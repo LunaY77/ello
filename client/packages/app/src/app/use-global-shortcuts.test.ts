@@ -303,6 +303,111 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
     }
   });
 
+  it('yields non-macOS Ctrl+T inside .xterm terminals, supports event.code KeyT, and prioritizes current route sessionId over stale activeSpaceKey', () => {
+    const originalDesktop = window.elloDesktop;
+    const wb = getWorkbenchActions();
+    wb.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_alpha_old',
+      title: 'Alpha Old',
+      isHome: false,
+    });
+    wb.openSessionTab({
+      botId: 'bot_beta',
+      sessionId: 'sess_beta_route',
+      title: 'Beta Target',
+      isHome: false,
+    });
+    // Force stale activeSpaceKey back to bot_alpha while URL already points to /s/sess_beta_route
+    wb.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_alpha_old',
+      title: 'Alpha Old',
+      isHome: false,
+    });
+    location.hash = '#/s/sess_beta_route';
+
+    // Simulate non-macOS (Windows/Linux) platform
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'win32',
+    } as typeof window.elloDesktop;
+
+    const xterm = document.createElement('div');
+    xterm.className = 'xterm';
+    const xtermInput = document.createElement('textarea');
+    xtermInput.className = 'xterm-helper-textarea';
+    xterm.appendChild(xtermInput);
+    document.body.appendChild(xterm);
+
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      // 1. Focus inside .xterm on non-macOS: Ctrl+T must yield to terminal (^T) and NOT open launcher
+      xtermInput.focus();
+      const termCtrlT = new KeyboardEvent('keydown', {
+        key: 't',
+        code: 'KeyT',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        xtermInput.dispatchEvent(termCtrlT);
+      });
+      expect(termCtrlT.defaultPrevented).toBe(false);
+      expect(
+        getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_beta')]
+          ?.layoutsBySessionId.sess_beta_route,
+      ).toEqual({
+        type: 'group',
+        id: 'g-1',
+        tabs: ['session:sess_beta_route'],
+        active: 'session:sess_beta_route',
+      });
+
+      // 2. Outside terminal with non-Latin event.key + code KeyT: opens launcher in route owner bot_beta / sess_beta_route (NOT stale bot_alpha)
+      xtermInput.blur();
+      const nonLatinCtrlT = new KeyboardEvent('keydown', {
+        key: 'е',
+        code: 'KeyT',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(nonLatinCtrlT);
+      });
+      expect(nonLatinCtrlT.defaultPrevented).toBe(true);
+
+      const betaLayout =
+        getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_beta')]
+          ?.layoutsBySessionId.sess_beta_route;
+      expect(betaLayout?.type === 'group' ? betaLayout.tabs : []).toEqual([
+        'session:sess_beta_route',
+        'launcher:g-1',
+      ]);
+      // Stale bot_alpha session stays completely untouched
+      const alphaLayout =
+        getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_alpha')]
+          ?.layoutsBySessionId.sess_alpha_old;
+      expect(alphaLayout?.type === 'group' ? alphaLayout.tabs : []).toEqual([
+        'session:sess_alpha_old',
+      ]);
+    } finally {
+      xterm.remove();
+      if (originalDesktop === undefined) {
+        delete (window as { elloDesktop?: typeof window.elloDesktop })
+          .elloDesktop;
+      } else {
+        window.elloDesktop = originalDesktop;
+      }
+      unmount();
+    }
+  });
+
   it('protects the focused main session on Cmd/Ctrl+W and closes only the focused side split tab', () => {
     const mac = isMac();
     const wb = getWorkbenchActions();

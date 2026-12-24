@@ -44,6 +44,7 @@ export {
   WORKBENCH_TAB_MIME,
   applyCompactViewOverrides,
   collectStableLayoutTabIds,
+  computeCanvasContentViewport,
   computeInnerWorkbenchViewport,
   extractSideTabIds,
   getDropEdgeLabel,

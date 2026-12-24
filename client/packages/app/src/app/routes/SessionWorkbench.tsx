@@ -38,6 +38,7 @@ import {
 } from '@/features/session';
 import {
   BrowserTab,
+  computeCanvasContentViewport,
   createBrowserSubTabId,
   deleteBrowserSessionSnapshot,
   destroyPtyEntriesByPrefix,
@@ -51,6 +52,7 @@ import {
   NewTabLauncher,
   PromptContextTab,
   resolveAttachedBackendTerminalId,
+  SPLIT_GUTTER_SIZE,
   SplitWorkbenchCanvas,
   TerminalTab,
   usePtyStore,
@@ -171,6 +173,20 @@ function deriveLauncherRecentStatus(
   return 'idle';
 }
 
+let launcherEntitySeq = 0;
+
+/** 生成碰撞无关的启动器新建实体后缀（单调递增序号 + UUID/时间戳，杜绝同毫秒碰撞）。 */
+function nextLauncherEntitySuffix(): string {
+  launcherEntitySeq += 1;
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return `${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}_${launcherEntitySeq.toString(36)}`;
+  }
+  return `${Date.now().toString(36)}_${launcherEntitySeq.toString(36)}`;
+}
+
 function LiveNewTabLauncherPane({
   botId,
   sessionKey,
@@ -270,7 +286,11 @@ function LiveNewTabLauncherPane({
         sessionKey,
         tab.id,
         nextTab,
-        { openInRightSplit, viewport },
+        {
+          openInRightSplit,
+          viewport: computeCanvasContentViewport(viewport),
+          gutterSize: SPLIT_GUTTER_SIZE,
+        },
       );
     },
     [effectiveBotId, sessionKey, tab.id, viewport],
@@ -279,7 +299,7 @@ function LiveNewTabLauncherPane({
   const handleNewChat = useCallback(
     ({ openInRightSplit }: { openInRightSplit: boolean }) => {
       if (!effectiveBotId) return;
-      const draftId = `draft:${effectiveBotId}:${Date.now().toString(36)}`;
+      const draftId = `draft:${effectiveBotId}:${nextLauncherEntitySuffix()}`;
       promote(
         {
           id: draftId,
@@ -297,7 +317,7 @@ function LiveNewTabLauncherPane({
   const handleOpenTerminal = useCallback(
     ({ openInRightSplit }: { openInRightSplit: boolean }) => {
       if (!effectiveBotId) return;
-      const termId = `term_${effectiveBotId}_${Date.now().toString(36)}`;
+      const termId = `term_${effectiveBotId}_${nextLauncherEntitySuffix()}`;
       promote(
         {
           id: `term:${termId}`,
@@ -354,7 +374,7 @@ function LiveNewTabLauncherPane({
     }) => {
       if (!effectiveBotId) return;
       getWorkbenchActions().setCodeTreeOpen(true);
-      const cleanPath = filePath?.trim() ?? '';
+      const cleanPath = filePath?.trim() || changedFiles[0]?.path || '';
       promote(
         {
           id: cleanPath
@@ -373,7 +393,15 @@ function LiveNewTabLauncherPane({
         openInRightSplit,
       );
     },
-    [codeWorktreeId, contextSessionId, effectiveBotId, promote, sessionKey, t],
+    [
+      changedFiles,
+      codeWorktreeId,
+      contextSessionId,
+      effectiveBotId,
+      promote,
+      sessionKey,
+      t,
+    ],
   );
 
   const handleOpenRecentSession = useCallback(
@@ -1592,6 +1620,7 @@ export function SessionWorkbench({
   const isSplit = countPanes(activeSessionLayout) > 1;
   const initialFocusedGroupId =
     spaceV3?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
+  const launcherFocusSeq = useLauncherFocusSeq();
 
   return (
     <div
@@ -1613,6 +1642,7 @@ export function SessionWorkbench({
         onTabClosed={handleTabClosed}
         initialFocusedGroupId={initialFocusedGroupId}
         onFocusedGroupChange={handleFocusedGroupChange}
+        externalRevealSignal={launcherFocusSeq}
         onOpenNewTab={botId ? handleOpenNewTabInGroup : undefined}
       />
 

@@ -1040,8 +1040,8 @@ export function pruneUnknownTabs(
 }
 
 /**
- * 在指定叶分组 `targetGroupId` 末尾打开并激活 `tabId`（幂等：若该分组已存在该标签则仅切换激活）。
- * 若目标分组不存在则回退到首个叶分组，确保永不丢失新标签。
+ * 在指定叶分组 `targetGroupId` 末尾打开并激活 `tabId`（全树幂等：若该标签已存在于任意分组则直接聚焦，
+ * 杜绝同一 `tabId` 跨分屏重复挂载；若目标分组不存在则回退到首个叶分组）。
  */
 export function openTabInGroup(
   node: LayoutNode,
@@ -1054,6 +1054,10 @@ export function openTabInGroup(
     (targetGroupId && isUnsafeObjectKey(targetGroupId))
   ) {
     return node;
+  }
+  const existingGroup = findGroupByTab(node, tabId);
+  if (existingGroup) {
+    return setActiveTabInGroup(node, existingGroup.id, tabId);
   }
   const target =
     (targetGroupId ? findGroupById(node, targetGroupId) : null) ??

@@ -173,6 +173,28 @@ function isEditableOrTerminalElement(el: HTMLElement | null): boolean {
   return false;
 }
 
+function isTerminalElement(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  return (
+    el.classList.contains('xterm-helper-textarea') ||
+    Boolean(el.closest('.xterm'))
+  );
+}
+
+function isTerminalTarget(target: EventTarget | null): boolean {
+  if (target instanceof HTMLElement && isTerminalElement(target)) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.activeElement instanceof HTMLElement &&
+    isTerminalElement(document.activeElement)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
   if (target instanceof HTMLElement && isEditableOrTerminalElement(target)) {
     return true;
@@ -853,23 +875,37 @@ export function useGlobalShortcuts(): void {
           }
         }
 
-        // 3. ⌘T 统一等价顶栏 `+`（会话页在当前聚焦分屏打开 NewTabLauncher，非会话页锁定归属 Bot 新建）；
+        // 3. ⌘T / Ctrl+T 统一等价顶栏 `+`（会话页在当前聚焦分屏打开 NewTabLauncher，非会话页锁定归属 Bot 新建）；
         //    ⌘W 关闭当前会话聚焦分屏的非主会话标签
         if (mod && !event.altKey) {
           const lower = event.key.toLowerCase();
-          if (lower === 't' && isBotsWorkspaceRoute(routeKind)) {
+          const isKeyT = lower === 't' || event.code === 'KeyT';
+          if (isKeyT && isBotsWorkspaceRoute(routeKind)) {
+            // 非 macOS 下 Ctrl+T 为终端原生 ^T 字符交换键，焦点在内置终端内时让渡
+            if (!mac && isTerminalTarget(event.target)) {
+              return;
+            }
             const parsedRoute = parseRouteEntityIds();
             if (parsedRoute.kind === 'session' && parsedRoute.sessionId) {
               const wb = getWorkbenchState();
               const activeKey = wb.activeSpaceKey;
+              // 优先按当前路由 sessionId 解析归属 Bot 与会话键，与 SessionWorkbench 保持一致，避免切会话瞬态误开到旧会话
+              const ownerBotId = resolveOwnerBotIdForSession(
+                parsedRoute.sessionId,
+              );
               const botId =
-                (activeKey ? parseSpaceKey(activeKey).id : null) ??
-                resolveOwnerBotIdForSession(parsedRoute.sessionId);
+                ownerBotId ?? (activeKey ? parseSpaceKey(activeKey).id : null);
               if (botId) {
                 event.preventDefault();
-                const spaceV3 = wb.spacesV3ByKey[botSpaceKey(botId)];
+                const targetSpaceKey = botSpaceKey(botId);
+                const compatLayout = wb.spacesByKey[targetSpaceKey];
+                const primaryActive = compatLayout?.primary.tabs.find(
+                  (tab) => tab.id === compatLayout.primary.activeTabId,
+                );
                 const sessionKey =
-                  spaceV3?.activeSessionId ?? parsedRoute.sessionId;
+                  primaryActive?.kind === 'draft'
+                    ? primaryActive.id
+                    : parsedRoute.sessionId;
                 getWorkbenchActions().openSessionLauncherTab(
                   botId,
                   sessionKey,

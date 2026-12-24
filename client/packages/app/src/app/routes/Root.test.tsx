@@ -918,6 +918,44 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       expect(draftTabs).toHaveLength(1);
       expect(draftTabs[0]?.botId).toBe(devLeadId);
 
+      // Opening launcher from a second session prioritizes current route sessionId over stale spaceV3.activeSessionId
+      const secondSession = backend.addSession({
+        id: 'sess-route-priority-2',
+        bot_id: devLeadId,
+        title: 'Route Priority Chat',
+      });
+      await act(async () => {
+        await router.navigate(`/s/${secondSession.id}`);
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/s/${secondSession.id}`);
+      });
+      // Simulate stale spaceV3.activeSessionId still pointing to homeSessionId before TopBar + click
+      act(() => {
+        const key = botSpaceKey(devLeadId);
+        const space = getWorkbenchState().spacesV3ByKey[key];
+        if (space) {
+          getWorkbenchActions().setSessionLayout(
+            key,
+            homeSessionId,
+            space.layoutsBySessionId[homeSessionId] ?? {
+              type: 'group',
+              id: 'g-1',
+              tabs: [`session:${homeSessionId}`],
+              active: `session:${homeSessionId}`,
+            },
+          );
+        }
+      });
+      await user.click(screen.getByTestId('chrome-new-session'));
+      expect(await screen.findByTestId('new-tab-launcher')).toBeInTheDocument();
+      const secondSessionLayout =
+        getWorkbenchState().spacesV3ByKey[botSpaceKey(devLeadId)]
+          ?.layoutsBySessionId[secondSession.id];
+      expect(
+        secondSessionLayout?.type === 'group' ? secondSessionLayout.tabs : [],
+      ).toContain('launcher:g-1');
+
       // Disabling Bot floor tint zeroes --bot-chroma immediately
       act(() => {
         getPrefsActions().setBotFloorEnabled(false);

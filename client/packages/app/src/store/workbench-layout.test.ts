@@ -1069,6 +1069,40 @@ describe('workbench-layout pure binary split tree engine', () => {
       'launcher:g-1',
     ]);
 
+    // Defense-in-depth: openTabInGroup never duplicates a tabId that already lives in another group
+    const twoPanesWithLauncherInRight: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-1',
+        tabs: ['session:main'],
+        active: 'session:main',
+      },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: ['file:a.ts', 'launcher:g-1'],
+        active: 'file:a.ts',
+      },
+    });
+    const dedupCrossGroup = openTabInGroup(
+      twoPanesWithLauncherInRight,
+      'g-1',
+      'launcher:g-1',
+    );
+    const allTabsAfterCross = listGroups(dedupCrossGroup).flatMap(
+      (g) => g.tabs,
+    );
+    expect(
+      allTabsAfterCross.filter((id) => id === 'launcher:g-1'),
+    ).toHaveLength(1);
+    expect(findGroupByTab(dedupCrossGroup, 'launcher:g-1')?.active).toBe(
+      'launcher:g-1',
+    );
+
     // 2. replaceLauncherTabInLayout promotes launcher in-place with zero leftover launcher tab
     const replaced = deepFreeze(
       replaceLauncherTabInLayout(
@@ -1132,5 +1166,26 @@ describe('workbench-layout pure binary split tree engine', () => {
     expect(findGroupByTab(narrowSplit, 'launcher:g-1')).toBeNull();
     expect(countPanes(narrowSplit)).toBe(1);
     expect(findGroupByTab(narrowSplit, 'browser:1')?.active).toBe('browser:1');
+
+    // Exact 8px gutter boundary: 648px content width splits into 320 + 8 + 320 (allowed), 647px falls back (319.5 < 320)
+    const exactGutterAllowed = splitLauncherTabRightInLayout(
+      withLauncher,
+      'launcher:g-1',
+      'browser:1',
+      'session:main',
+      { viewport: { width: 648, height: 700 }, gutterSize: 8 },
+    );
+    expect(countPanes(exactGutterAllowed)).toBe(2);
+    const exactGutterBlocked = splitLauncherTabRightInLayout(
+      withLauncher,
+      'launcher:g-1',
+      'browser:1',
+      'session:main',
+      { viewport: { width: 647, height: 700 }, gutterSize: 8 },
+    );
+    expect(countPanes(exactGutterBlocked)).toBe(1);
+    expect(findGroupByTab(exactGutterBlocked, 'browser:1')?.active).toBe(
+      'browser:1',
+    );
   });
 });

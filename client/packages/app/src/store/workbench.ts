@@ -1713,7 +1713,21 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             };
           }
 
-          const launcherId = `launcher:${targetGroupId}`;
+          // 分配全树唯一启动器 ID：即使先前 `launcher:g-1` 被拖拽移入其他分屏，再点 `g-1` 的 `+` 也绝不碰撞重复 tabId。
+          const usedTabIds = new Set<string>(Object.keys(prevSpace.tabsById));
+          for (const group of groups) {
+            for (const tabId of group.tabs) {
+              usedTabIds.add(tabId);
+            }
+          }
+          let launcherId = `launcher:${targetGroupId}`;
+          if (usedTabIds.has(launcherId)) {
+            let suffix = 2;
+            while (usedTabIds.has(`launcher:${targetGroupId}:${suffix}`)) {
+              suffix += 1;
+            }
+            launcherId = `launcher:${targetGroupId}:${suffix}`;
+          }
           const returnTabId =
             targetGroup?.active && targetGroup.active !== launcherId
               ? targetGroup.active

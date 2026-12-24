@@ -18,7 +18,7 @@ import {
   SPLIT_RATIO_RESET,
   WORKBENCH_SPACES_STORAGE_KEY,
 } from './workbench';
-import { countPanes } from './workbench-layout';
+import { countPanes, listGroups, moveTab } from './workbench-layout';
 import { WORKBENCH_V3_STORAGE_KEY } from './workbench-migration';
 
 beforeEach(() => {
@@ -1021,5 +1021,75 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
         sessionId
       ];
     expect(focusedGroup).toBe(rightGroupId);
+  });
+
+  it('allocates globally unique launcher tabIds after dragging a launcher across split panes', () => {
+    const actions = getWorkbenchActions();
+    const botId = 'bot_launcher_drag';
+    const sessionId = 'sess_launcher_drag';
+    const key = botSpaceKey(botId);
+
+    actions.openSessionTab({
+      botId,
+      sessionId,
+      title: 'Main Chat',
+    });
+    actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        filePath: 'src/app.ts',
+        title: 'app.ts',
+        sessionId,
+      },
+      'secondary',
+    );
+
+    // 1. Open launcher inside g-1 -> receives launcher:g-1
+    const firstLauncher = actions.openSessionLauncherTab(botId, sessionId, {
+      groupId: 'g-1',
+    });
+    expect(firstLauncher.id).toBe('launcher:g-1');
+
+    // 2. Drag launcher:g-1 from g-1 into g-2 center
+    const layoutBeforeDrag =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(layoutBeforeDrag).toBeDefined();
+    if (!layoutBeforeDrag) return;
+    const draggedLayout = moveTab(
+      layoutBeforeDrag,
+      firstLauncher.id,
+      'g-2',
+      'center',
+      { width: 1400, height: 800 },
+    );
+    actions.setSessionLayout(key, sessionId, draggedLayout);
+
+    // 3. Click + on g-1 again -> must allocate a globally unique ID instead of colliding with launcher:g-1 in g-2
+    const secondLauncher = actions.openSessionLauncherTab(botId, sessionId, {
+      groupId: 'g-1',
+    });
+    expect(secondLauncher.id).not.toBe(firstLauncher.id);
+    expect(secondLauncher.id).toBe('launcher:g-1:2');
+
+    const finalLayout =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(finalLayout).toBeDefined();
+    if (!finalLayout) return;
+    const groups = listGroups(finalLayout);
+    const allTabs = groups.flatMap((g) => g.tabs);
+    expect(new Set(allTabs).size).toBe(allTabs.length);
+    expect(groups.find((g) => g.id === 'g-1')?.tabs).toContain(
+      secondLauncher.id,
+    );
+    expect(groups.find((g) => g.id === 'g-2')?.tabs).toContain(
+      firstLauncher.id,
+    );
+
+    // 4. Subsequent + on g-1 stays idempotent and returns launcher:g-1:2
+    const repeatOnG1 = actions.openSessionLauncherTab(botId, sessionId, {
+      groupId: 'g-1',
+    });
+    expect(repeatOnG1.id).toBe(secondLauncher.id);
   });
 });

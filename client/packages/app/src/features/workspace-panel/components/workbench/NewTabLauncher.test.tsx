@@ -266,8 +266,10 @@ describe('NewTabLauncher', () => {
     ).not.toContain('claude-opus-4-6');
     expect(screen.getAllByTestId(/^launcher-row-file-/)).toHaveLength(3);
 
-    // Clicking a changed file opens it in CodeBrowserPanel
-    await user.click(screen.getByTestId('launcher-file-AppSidebar.tsx'));
+    // Clicking a changed file opens it in CodeBrowserPanel (data-testid keyed by unique file.path)
+    await user.click(
+      screen.getByTestId('launcher-file-client/src/AppSidebar.tsx'),
+    );
     expect(onOpenCode).toHaveBeenCalledWith({
       filePath: 'client/src/AppSidebar.tsx',
       openInRightSplit: false,
@@ -291,5 +293,100 @@ describe('NewTabLauncher', () => {
     await user.type(input, 'no-such-match-xyz');
     expect(screen.getByTestId('new-tab-launcher-empty')).toBeVisible();
     expect(container.textContent).not.toMatch(CJK_RE);
+  });
+
+  it('handles Escape when focus leaves Omnibox via Tab, clamps ArrowUp/ArrowDown after list shrinks, and disambiguates duplicate basenames by file.path', async () => {
+    const user = userEvent.setup();
+    const onDismiss = vi.fn();
+    const onOpenCode = vi.fn();
+    const duplicateBaseFiles: readonly LauncherWorkspaceFile[] = [
+      {
+        path: 'src/a/index.ts',
+        fileName: 'index.ts',
+        dirTail: 'a',
+        flag: 'M',
+      },
+      {
+        path: 'src/b/index.ts',
+        fileName: 'index.ts',
+        dirTail: 'b',
+        flag: 'A',
+      },
+    ];
+
+    const { rerender } = render(
+      <NewTabLauncher
+        botName="Backend"
+        recentSessions={SAMPLE_RECENTS}
+        changedFiles={duplicateBaseFiles}
+        compactOverride={false}
+        isMac
+        onNewChat={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenBrowser={vi.fn()}
+        onOpenCode={onOpenCode}
+        onOpenRecentSession={vi.fn()}
+        onViewAllChats={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    // 1. Duplicate basename files have distinct data-testid keyed by full path
+    const fileA = screen.getByTestId('launcher-file-src/a/index.ts');
+    const fileB = screen.getByTestId('launcher-file-src/b/index.ts');
+    expect(fileA).not.toBe(fileB);
+    await user.click(fileB);
+    expect(onOpenCode).toHaveBeenCalledWith({
+      filePath: 'src/b/index.ts',
+      openInRightSplit: false,
+    });
+
+    // 2. activeIndex is now at last item (src/b/index.ts); shrink list externally -> ArrowDown clamps base to [0, len-1] and wraps to 0
+    const input = screen.getByTestId<HTMLInputElement>(
+      'new-tab-launcher-input',
+    );
+    expect(
+      screen.getByTestId('launcher-row-file-src/b/index.ts'),
+    ).toHaveAttribute('data-selected', 'true');
+
+    rerender(
+      <NewTabLauncher
+        botName="Backend"
+        recentSessions={[]}
+        changedFiles={[]}
+        compactOverride={false}
+        isMac
+        onNewChat={vi.fn()}
+        onOpenTerminal={vi.fn()}
+        onOpenBrowser={vi.fn()}
+        onOpenCode={onOpenCode}
+        onOpenRecentSession={vi.fn()}
+        onViewAllChats={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    );
+    // Clamped index is 3 (action 'code'); ArrowDown wraps cleanly to 0 ('new-chat')
+    input.focus();
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getByTestId('launcher-row-action-new-chat')).toHaveAttribute(
+      'data-selected',
+      'true',
+    );
+
+    // 3. Type query, Tab focus away from input onto an action button, press Escape -> clears query & refocuses input; second Escape dismisses
+    await user.type(input, 'code');
+    const codeBtn = screen.getByTestId('launcher-action-code');
+    codeBtn.focus();
+    expect(document.activeElement).toBe(codeBtn);
+
+    fireEvent.keyDown(codeBtn, { key: 'Escape' });
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    const chatBtn = screen.getByTestId('launcher-action-new-chat');
+    chatBtn.focus();
+    fireEvent.keyDown(chatBtn, { key: 'Escape' });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

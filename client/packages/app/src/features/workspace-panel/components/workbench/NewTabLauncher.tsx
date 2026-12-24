@@ -385,16 +385,20 @@ export function NewTabLauncher({
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         if (model.flat.length > 0) {
-          setActiveIndex((prev) => (prev + 1) % model.flat.length);
+          setActiveIndex((prev) => {
+            const base = Math.min(Math.max(0, prev), model.flat.length - 1);
+            return (base + 1) % model.flat.length;
+          });
         }
         return;
       }
       if (event.key === 'ArrowUp') {
         event.preventDefault();
         if (model.flat.length > 0) {
-          setActiveIndex(
-            (prev) => (prev - 1 + model.flat.length) % model.flat.length,
-          );
+          setActiveIndex((prev) => {
+            const base = Math.min(Math.max(0, prev), model.flat.length - 1);
+            return (base - 1 + model.flat.length) % model.flat.length;
+          });
         }
         return;
       }
@@ -470,6 +474,23 @@ export function NewTabLauncher({
     ],
   );
 
+  const handleContainerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented || isImeComposingKeyEvent(event)) return;
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (query.length > 0) {
+        setQuery('');
+        setActiveIndex(0);
+        inputRef.current?.focus();
+      } else {
+        onDismiss();
+      }
+    },
+    [onDismiss, query.length],
+  );
+
   const isSplitModifierClick = (
     event: ReactMouseEvent<HTMLButtonElement>,
   ): boolean => event.metaKey || event.ctrlKey;
@@ -481,6 +502,7 @@ export function NewTabLauncher({
       ref={containerRef}
       data-testid="new-tab-launcher"
       data-compact={isCompact ? 'true' : 'false'}
+      onKeyDown={handleContainerKeyDown}
       className={cn(
         'flex h-full min-h-0 flex-1 justify-center overflow-y-auto bg-paper text-foreground',
         isCompact
@@ -729,7 +751,7 @@ export function NewTabLauncher({
               return (
                 <div
                   key={file.path}
-                  data-testid={`launcher-row-file-${file.fileName}`}
+                  data-testid={`launcher-row-file-${file.path}`}
                   data-selected={isSelected ? 'true' : 'false'}
                   onMouseEnter={() => {
                     if (idx >= 0 && idx !== activeIndex) {
@@ -743,7 +765,7 @@ export function NewTabLauncher({
                 >
                   <button
                     type="button"
-                    data-testid={`launcher-file-${file.fileName}`}
+                    data-testid={`launcher-file-${file.path}`}
                     onClick={(event) => {
                       activateEntry(entry, isSplitModifierClick(event));
                     }}

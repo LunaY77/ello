@@ -1457,14 +1457,21 @@ export default function RootRoute() {
   const creatingTopBarSessionRef = useRef(false);
 
   const handleTopBarNewTab = useCallback(() => {
-    // 1. `/s/:sessionId` 单栏或分屏态：在当前聚焦分屏幂等打开/激活 NewTabLauncher
+    // 1. `/s/:sessionId` 单栏或分屏态：与 SessionWorkbench 保持一致，优先当前路由 sessionId，再回退活跃会话键
     if (showingForegroundSession && resolvedSpaceKey && parsedSpace) {
-      const spaceV3 = getWorkbenchState().spacesV3ByKey[resolvedSpaceKey];
+      const wb = getWorkbenchState();
+      const compat = wb.spacesByKey[resolvedSpaceKey];
+      const primaryActive = compat?.primary.tabs.find(
+        (tab) => tab.id === compat.primary.activeTabId,
+      );
+      const spaceV3 = wb.spacesV3ByKey[resolvedSpaceKey];
       const sessionKey =
-        spaceV3?.activeSessionId ??
-        routeSessionId ??
-        activeSpaceBotEntity?.home_session_id ??
-        `home:${parsedSpace.id}`;
+        primaryActive?.kind === 'draft'
+          ? primaryActive.id
+          : (routeSessionId ??
+            spaceV3?.activeSessionId ??
+            activeSpaceBotEntity?.home_session_id ??
+            `home:${parsedSpace.id}`);
       getWorkbenchActions().openSessionLauncherTab(parsedSpace.id, sessionKey, {
         title: t('launcher.newTab'),
       });
