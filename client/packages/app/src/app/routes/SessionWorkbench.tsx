@@ -317,12 +317,12 @@ function LiveNewTabLauncherPane({
   const handleOpenTerminal = useCallback(
     ({ openInRightSplit }: { openInRightSplit: boolean }) => {
       if (!effectiveBotId) return;
-      const termId = `term_${effectiveBotId}_${nextLauncherEntitySuffix()}`;
+      // 新建本地工作区终端严禁预设 `terminalId`（`resolveAttachedBackendTerminalId` 会把 `term_*` 视作待附着的既有后端终端导致 404）。
+      const tabId = `terminal:${effectiveBotId}:${nextLauncherEntitySuffix()}`;
       promote(
         {
-          id: `term:${termId}`,
+          id: tabId,
           kind: 'terminal',
-          terminalId: termId,
           title: t('launcher.actionTerminal'),
           botId: effectiveBotId,
           sessionId: contextSessionId ?? undefined,

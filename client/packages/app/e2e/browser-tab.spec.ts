@@ -37,8 +37,10 @@ async function connectAndOpenBrowser(page: Page, url: string, token: string) {
   await connectToShell(page, url, token);
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
 
-  // Open Browser directly in the right split pane alongside the conversation
-  await page.getByTestId('workbench-open-browser').click();
+  // Open Browser directly in the right split pane alongside the conversation via TopBar '+' -> NewTabLauncher
+  await page.getByTestId('chrome-new-session').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-action-split-browser').click();
   await expect(page.getByTestId('browser-tab')).toBeVisible();
   const addressInput = page.getByLabel('页面地址');
   await addressInput.fill('localhost:5173');

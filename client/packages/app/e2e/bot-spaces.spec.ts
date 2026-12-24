@@ -24,6 +24,21 @@ async function resolveShiftShortcut(page: Page, key: string): Promise<string> {
   }, key);
 }
 
+/** 通过顶栏 `+` 打开 NewTabLauncher，并按需原地打开或拆入右侧分屏。 */
+async function openFromLauncher(
+  page: Page,
+  action: 'terminal' | 'browser' | 'code',
+  options?: { openInRightSplit?: boolean },
+): Promise<void> {
+  await page.getByTestId('chrome-new-session').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  if (options?.openInRightSplit) {
+    await page.getByTestId(`launcher-action-split-${action}`).click();
+  } else {
+    await page.getByTestId(`launcher-action-${action}`).click();
+  }
+}
+
 let server: GoServerHandle | null = null;
 
 test.afterEach(async () => {
@@ -56,12 +71,12 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
       .locator('[data-testid^="pane-tab-close-"]'),
   ).toHaveCount(0);
 
-  // 2. Open Terminal & Browser via top workbench bar, then verify cross-Bot Space isolation
-  await page.getByTestId('workbench-open-terminal').click();
+  // 2. Open Terminal (right split) & Browser (in focused right split) via TopBar '+' -> NewTabLauncher, then verify cross-Bot Space isolation
+  await openFromLauncher(page, 'terminal', { openInRightSplit: true });
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.getByTestId('split-pane-g-2')).toBeVisible();
 
-  await page.getByTestId('workbench-open-browser').click();
+  await openFromLauncher(page, 'browser');
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
   // Switch to another Bot (Researcher) -> isolated space has 0 terminal/browser tabs from Dev Lead
@@ -82,7 +97,7 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
-  await page.getByTestId('workbench-open-file').click();
+  await openFromLauncher(page, 'code', { openInRightSplit: true });
   await expect(page.getByTestId('split-pane-g-2')).toBeVisible();
   await expect(page.getByTestId('code-tree-drawer')).toHaveAttribute(
     'data-drawer-side',
@@ -149,10 +164,10 @@ test('Per-session split regression: switching bots and sessions never leaks tool
 
   const botsSection = page.getByTestId('chrome-bots-section');
 
-  // 1. Open Bot A (Dev Lead) Home session and open Terminal in right split pane
+  // 1. Open Bot A (Dev Lead) Home session and open Terminal in right split pane via TopBar '+' -> NewTabLauncher
   await openBotHomeSession(page, 'Dev Lead');
   await expect(page.getByTestId('chrome-zoom-bot-sessions')).toBeVisible();
-  await page.getByTestId('workbench-open-terminal').click();
+  await openFromLauncher(page, 'terminal', { openInRightSplit: true });
 
   const secPane = page.getByTestId('split-pane-g-2');
   await expect(secPane).toBeVisible();
@@ -175,23 +190,31 @@ test('Per-session split regression: switching bots and sessions never leaks tool
   ).toHaveCount(0);
 
   // 3. Open historical chat from Bot Overview -> starts clean in its own 1-pane layout,
-  //    re-entering Home restores Home's terminal, and clicking sidebar session restores historical chat cleanly
+  //    re-entering Home restores Home's terminal and tucks idle historical chat back into Bot Overview,
+  //    and re-opening the historical chat restores its clean 1-pane layout
   await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
   await expect(page.getByTestId('chrome-zoom-session-title')).toContainText(
     'AgentCatalog 权限审查',
   );
+  await expect(
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'AgentCatalog 权限审查' })
+      .first(),
+  ).toBeVisible();
 
   await openBotHomeSession(page, 'Dev Lead');
   await expect(
     page.getByTestId('split-pane-g-2').locator('[data-tab-kind="terminal"]'),
   ).toHaveCount(1);
+  await expect(
+    botsSection
+      .locator('[data-testid^="chrome-bot-session-"]')
+      .filter({ hasText: 'AgentCatalog 权限审查' }),
+  ).toHaveCount(0);
 
-  await botsSection
-    .locator('[data-testid^="chrome-bot-session-"]')
-    .filter({ hasText: 'AgentCatalog 权限审查' })
-    .first()
-    .click();
+  await openBotHistoryChat(page, 'Dev Lead', 'AgentCatalog 权限审查');
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
   await expect(page.getByTestId('chrome-zoom-session-title')).toContainText(
     'AgentCatalog 权限审查',
