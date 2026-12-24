@@ -921,4 +921,144 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     bridge.stop();
     controller.abort();
   });
+
+  it('refreshes bots and sessions sidebar caches on terminal run.activity, run.state, and swarm cancellation deltas', () => {
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('expected seed bot');
+    const session: Session = {
+      ...backend.addSession({
+        id: 'sess_cancel_sync',
+        title: 'Cancel Sync',
+        bot_id: bot.id,
+      }),
+      active_run: {
+        id: 'run_cancel_1',
+        status: 'running',
+        started_at: '2026-12-25T00:00:00Z',
+        current_activity: 'Working',
+      },
+    };
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<Session>(queryKeys.session(session.id), session);
+    queryClient.setQueryData<{ items: Session[] }>(['sessions'], {
+      items: [session],
+    });
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: createStubApi((handlers) => {
+        activeHandlers = handlers;
+      }),
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected global stream handlers');
+
+    // 1. Terminal run.activity (cancelled) clears active_run in session + paged ['sessions'] and invalidates ['bots'] & ['sessions'].
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 201,
+        event: 'run.activity',
+        entity: 'run',
+        entity_id: 'run_cancel_1',
+        op: 'activity',
+        revision: 0,
+        payload: {
+          run_id: 'run_cancel_1',
+          session_id: session.id,
+          bot_id: bot.id,
+          status: 'cancelled',
+        },
+        scope: { bot_id: bot.id, session_id: session.id },
+        at: '2026-12-25T00:00:05Z',
+      },
+    });
+
+    expect(
+      queryClient.getQueryData<Session>(queryKeys.session(session.id))
+        ?.active_run,
+    ).toBeNull();
+    expect(
+      queryClient.getQueryData<{ items: Session[] }>(['sessions'])?.items[0]
+        ?.active_run,
+    ).toBeNull();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botDetail(bot.id),
+    });
+
+    // 2. swarm_task / swarm_dispatch cancellation also clears active_run and invalidates ['bots'] & ['sessions'].
+    invalidateSpy.mockClear();
+    queryClient.setQueryData<Session>(queryKeys.session(session.id), session);
+    queryClient.setQueryData<{ items: Session[] }>(['sessions'], {
+      items: [session],
+    });
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 202,
+        event: 'entity.changed',
+        entity: 'swarm_task',
+        entity_id: 'task_cancel_1',
+        op: 'state_changed',
+        revision: 3,
+        payload: {
+          status: 'cancelled',
+          assigned_session_id: session.id,
+          assigned_bot_id: bot.id,
+        },
+        scope: { swarm_id: 'swarm_1', bot_id: bot.id, session_id: session.id },
+        at: '2026-12-25T00:00:10Z',
+      },
+    });
+
+    expect(
+      queryClient.getQueryData<Session>(queryKeys.session(session.id))
+        ?.active_run,
+    ).toBeNull();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.session(session.id),
+    });
+
+    // 3. swarm_dispatch cancelled payload invalidates ['bots'] & ['sessions'] as well.
+    invalidateSpy.mockClear();
+    handlers.onFrame({
+      kind: 'delta',
+      data: {
+        seq: 203,
+        event: 'entity.changed',
+        entity: 'swarm_dispatch',
+        entity_id: 'disp_cancel_1',
+        op: 'state_changed',
+        revision: 2,
+        payload: { status: 'cancelled' },
+        scope: { bot_id: bot.id, session_id: session.id },
+        at: '2026-12-25T00:00:12Z',
+      },
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] });
+
+    bridge.stop();
+    controller.abort();
+  });
 });

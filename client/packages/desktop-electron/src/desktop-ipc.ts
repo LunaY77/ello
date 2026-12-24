@@ -142,18 +142,98 @@ export function validateOpenInPath(
 const MAX_LOCAL_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const SENSITIVE_DIR_SEGMENT_RE =
   /^(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
+const WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
 const SENSITIVE_BASENAME_PATTERNS = [
-  /^\.env(?:\.|$)/i,
+  /^\.env/i,
   /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
   /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
-  /^ello\.db(?:-(?:wal|shm|journal))?$/i,
+  /^ello\.db(?:[.-](?:wal|shm|journal)|\.|$)/i,
   /^(?:server_identity\.json|connector\.key)$/i,
   /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
   /^(?:shadow|passwd|sudoers)$/i,
 ];
 
-function isSensitiveLocalPath(targetPath: string): boolean {
-  const normalized = targetPath.replaceAll('\\', '/');
+function safeRealpathLocal(rawPath: string): string | null {
+  try {
+    const resolveReal =
+      typeof realpathSync.native === 'function'
+        ? realpathSync.native
+        : realpathSync;
+    return resolveReal(rawPath);
+  } catch {
+    return null;
+  }
+}
+
+function isUnderElloRunSubtree(
+  normalizedSlashPath: string,
+  homeDirectory: string,
+): boolean {
+  const candidates: string[] = [];
+  if (homeDirectory.trim()) {
+    candidates.push(path.join(homeDirectory.trim(), '.ello'));
+  }
+  if (process.env.ELLO_DATA_DIR?.trim()) {
+    candidates.push(process.env.ELLO_DATA_DIR.trim());
+  }
+  if (process.env.ELLO_HOME?.trim()) {
+    candidates.push(process.env.ELLO_HOME.trim());
+  }
+
+  const targetLower = normalizedSlashPath.toLowerCase();
+  for (const rawHome of candidates) {
+    const variants = [rawHome];
+    const realHome = safeRealpathLocal(rawHome);
+    if (realHome && realHome !== rawHome) {
+      variants.push(realHome);
+    }
+    for (const candidateHome of variants) {
+      const cleanHome = candidateHome
+        .replaceAll('\\', '/')
+        .replace(/\/+$/, '')
+        .toLowerCase();
+      if (!cleanHome) continue;
+      if (
+        targetLower === `${cleanHome}/run` ||
+        targetLower.startsWith(`${cleanHome}/run/`)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasUnsafeLocalSegment(targetPath: string): boolean {
+  if (/^(?:\\\\|\/\/)[?.][\\/]/.test(targetPath)) {
+    return true;
+  }
+  const withoutDrive = /^[a-zA-Z]:[\\/]/.test(targetPath)
+    ? targetPath.slice(2)
+    : targetPath;
+  const segments = withoutDrive
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter(Boolean);
+  return segments.some(
+    (seg) =>
+      seg !== '.' &&
+      seg !== '..' &&
+      (seg.includes(':') ||
+        /[. ]$/.test(seg) ||
+        WINDOWS_RESERVED_DEVICE_RE.test(seg)),
+  );
+}
+
+function isSensitiveLocalPath(
+  targetPath: string,
+  homeDirectory: string = homedir(),
+): boolean {
+  const normalized = targetPath.replaceAll('\\', '/').replace(/\/+$/, '');
+  if (isUnderElloRunSubtree(normalized, homeDirectory)) {
+    return true;
+  }
   const segments = normalized.split('/').filter(Boolean);
   if (segments.some((seg) => SENSITIVE_DIR_SEGMENT_RE.test(seg))) {
     return true;
@@ -164,16 +244,22 @@ function isSensitiveLocalPath(targetPath: string): boolean {
 
 /**
  * 安全只读读取本机绝对路径文本文件（如内置 `SKILL.md` 或跨仓源码）：
- * - 拒绝非绝对路径、`..` 穿越与控制字符；
- * - 对入参与 `realpathSync` 真实路径双向阻断敏感凭据路径（`.env*`/`.ssh`/`*credentials*`/`*secret*`/`Keychain` 等）；
+ * - 拒绝非绝对路径、`..` 穿越、NTFS ADS、保留设备名与控制字符；
+ * - 对入参与 `realpathSync` 真实路径双向阻断敏感凭据与控制面路径（`.env*`/`.ssh`/`*.pem`/`*.key`/`ello.db*`/`api.token`/`connector.key`/`server_identity.json`/`$ELLO_HOME/run/`/`Keychain` 等）；
  * - 限制为普通文件、大小 `<= 2 MiB` 且非二进制（前 8KB 无 NUL 字节）。
  */
 export function readSafeLocalTextFile(
   rawFilePath: string,
   homeDirectory: string = homedir(),
 ): DesktopReadLocalTextFileResult {
+  if (hasUnsafeLocalSegment(rawFilePath.trim())) {
+    throw new Error('Refused to read path with unsafe local syntax');
+  }
   const normalized = validateOpenInPath(rawFilePath, homeDirectory);
-  if (isSensitiveLocalPath(normalized)) {
+  if (
+    hasUnsafeLocalSegment(normalized) ||
+    isSensitiveLocalPath(normalized, homeDirectory)
+  ) {
     throw new Error('Refused to read sensitive credential or key file');
   }
   const resolveReal =
@@ -181,7 +267,7 @@ export function readSafeLocalTextFile(
       ? realpathSync.native
       : realpathSync;
   const realPath = resolveReal(normalized);
-  if (isSensitiveLocalPath(realPath)) {
+  if (isSensitiveLocalPath(realPath, homeDirectory)) {
     throw new Error('Refused to read sensitive credential or key file');
   }
   const stat = lstatSync(realPath);

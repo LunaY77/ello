@@ -185,6 +185,10 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 			RelPosix: "",
 		}, nil
 	}
+	if IsSensitivePath(strings.Join(segments, "/"), nil) {
+		return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+			WithDetails(map[string]string{"path": rawRelPath})
+	}
 	logical := rootReal
 	resolvedCur := rootReal
 	for i, seg := range segments {
@@ -195,10 +199,15 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 			if errors.Is(lErr, os.ErrNotExist) {
 				rem := append([]string{resolvedCur}, segments[i:]...)
 				restLogical := append([]string{logical}, segments[i+1:]...)
+				resolvedMissing := filepath.Clean(filepath.Join(rem...))
+				if IsSensitivePath(resolvedMissing, CollectSensitiveElloHomes("")) {
+					return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+						WithDetails(map[string]string{"path": rawRelPath})
+				}
 				return ContainedPath{
 					RootReal: rootReal,
 					Logical:  filepath.Clean(filepath.Join(restLogical...)),
-					Resolved: filepath.Clean(filepath.Join(rem...)),
+					Resolved: resolvedMissing,
 					RelPosix: strings.Join(segments, "/"),
 				}, nil
 			}
@@ -215,6 +224,10 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Resolved path enters forbidden VCS directory.").
 					WithDetails(map[string]string{"path": rawRelPath})
 			}
+			if IsSensitivePath(targetReal, CollectSensitiveElloHomes("")) {
+				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+					WithDetails(map[string]string{"path": rawRelPath})
+			}
 			resolvedCur = targetReal
 			continue
 		}
@@ -223,6 +236,10 @@ func ResolveWorkspacePath(root, rawRelPath string, allowRoot bool) (ContainedPat
 				WithDetails(map[string]string{"path": rawRelPath})
 		}
 		resolvedCur = stepPath
+	}
+	if IsSensitivePath(resolvedCur, CollectSensitiveElloHomes("")) {
+		return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+			WithDetails(map[string]string{"path": rawRelPath})
 	}
 	return ContainedPath{
 		RootReal: rootReal,

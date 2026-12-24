@@ -22,6 +22,9 @@ function cleanupLeasedTerminalResources(tid: string): void {
   }
 }
 
+export type WorkbenchFileRootKind =
+  'worktree' | 'bot_workspace' | 'item_artifacts' | 'session_scratch';
+
 export interface WorkbenchCommandPayload {
   command_id?: string;
   action?:
@@ -35,6 +38,9 @@ export interface WorkbenchCommandPayload {
   focus?: boolean | 'smart';
   url?: string;
   file_path?: string;
+  root_kind?: WorkbenchFileRootKind;
+  root_id?: string;
+  allowed_local_root?: string;
   line?: number;
   view_mode?: SpaceFileViewMode;
   terminal_id?: string;
@@ -357,8 +363,43 @@ export function dispatchWorkbenchCommand(
     typeof payload.line === 'number' && payload.line > 0
       ? payload.line
       : undefined;
-  const filePath =
-    typeof payload.file_path === 'string' ? payload.file_path : undefined;
+  const rawFilePath =
+    typeof payload.file_path === 'string' ? payload.file_path.trim() : '';
+  const rootKind: WorkbenchFileRootKind | undefined =
+    payload.root_kind === 'worktree' ||
+    payload.root_kind === 'bot_workspace' ||
+    payload.root_kind === 'item_artifacts' ||
+    payload.root_kind === 'session_scratch'
+      ? payload.root_kind
+      : undefined;
+  const rootId =
+    typeof payload.root_id === 'string' ? payload.root_id.trim() : '';
+  const allowedLocalRoot =
+    typeof payload.allowed_local_root === 'string' &&
+    payload.allowed_local_root.trim()
+      ? payload.allowed_local_root.trim()
+      : undefined;
+
+  let filePath: string | undefined = rawFilePath || undefined;
+  let explicitWorktreeId: string | undefined;
+  if (tabKind === 'file' && rawFilePath && rootKind && rootId) {
+    if (rootKind === 'worktree') {
+      explicitWorktreeId = rootId;
+      const prefix = `worktree:${rootId}/`;
+      filePath = rawFilePath.startsWith(prefix)
+        ? rawFilePath.slice(prefix.length)
+        : rawFilePath;
+    } else {
+      const prefix = `${rootKind}:${rootId}/`;
+      const cleanedRel = rawFilePath.replace(/^\.\//, '').replace(/^\/+/, '');
+      filePath = rawFilePath.startsWith(prefix)
+        ? rawFilePath
+        : `${prefix}${cleanedRel}`;
+    }
+  } else if (rootKind === 'worktree' && rootId) {
+    explicitWorktreeId = rootId;
+  }
+
   const viewMode = line
     ? 'source'
     : (parseViewMode(payload.view_mode) ??
@@ -373,7 +414,9 @@ export function dispatchWorkbenchCommand(
       id: typeof payload.tab_id === 'string' ? payload.tab_id : undefined,
       title: typeof payload.title === 'string' ? payload.title : undefined,
       sessionId: resolvedSessionId ?? undefined,
+      worktreeId: explicitWorktreeId,
       url: typeof payload.url === 'string' ? payload.url : undefined,
+      allowedLocalRoot,
       filePath,
       viewMode,
       revealLine: line,
