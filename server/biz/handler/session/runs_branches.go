@@ -191,6 +191,23 @@ func (h *Handler) PromoteSession(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, resp)
 }
 
+// PreviewSideChatMerge handles POST /v1/sessions/:sid/side-chats/:side_id/merge-preview.
+func (h *Handler) PreviewSideChatMerge(ctx context.Context, c *app.RequestContext) {
+	var req sessionmodel.PreviewSideChatMergeRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	resp, err := h.svc.PreviewSideChatMerge(ctx, req.GetSid(), req.GetSideId(), sessionsvc.PreviewSideChatMergeRequest{
+		Mode: journal.SideChatMergeMode(req.GetMode()),
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
 // MergeSideChat handles POST /v1/sessions/:sid/side-chats/:side_id/merge.
 func (h *Handler) MergeSideChat(ctx context.Context, c *app.RequestContext) {
 	var req sessionmodel.MergeSideChatRequest

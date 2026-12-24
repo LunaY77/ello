@@ -1652,8 +1652,10 @@ func (s *Service) verifyNodeBelongsToSession(ctx context.Context, sessionID, nod
 
 type sideChatMergedNoticeMeta struct {
 	SideChatSessionID string `json:"side_chat_session_id"`
+	Title             string `json:"title,omitempty"`
 	Mode              string `json:"mode"`
 	TurnsMerged       int    `json:"turns_merged"`
+	Conclusion        string `json:"conclusion,omitempty"`
 }
 
 type sessionUpdatedAtPatch struct {
@@ -1684,6 +1686,8 @@ func (s *Service) PromoteSession(ctx context.Context, sessionID string, req Prom
 	if err := s.scheduler.AssertNoActiveRun(ctx, sessionID); err != nil {
 		return nil, err
 	}
+	prevTitle := existing.Title
+	wasBtw := existing.SessionKind == string(KindBtw)
 	expectedRev := existing.Revision
 	if req.ExpectedRevision != nil {
 		expectedRev = *req.ExpectedRevision
@@ -1724,6 +1728,12 @@ func (s *Service) PromoteSession(ctx context.Context, sessionID string, req Prom
 	})
 	if err != nil {
 		return nil, err
+	}
+	if req.Title == nil || strings.TrimSpace(*req.Title) == "" {
+		s.scheduleAutoTitle(ctx, sessionID, AutoTitleOptions{
+			ReplaceableBtwTitle: prevTitle,
+			PromotedFromBtw:     wasBtw,
+		})
 	}
 	return s.GetSession(ctx, sessionID)
 }
@@ -1775,12 +1785,15 @@ func (s *Service) MergeSideChat(
 	if err != nil {
 		return nil, err
 	}
-	summary, turnsMerged := sessionjournal.CompileSideChatMerge(sideRecs, sideRow.ID, prefixCount, mode, req.Conclusion)
+	summary, cleanConclusion, turnsMerged := sessionjournal.CompileSideChatMergeDetailed(sideRecs, sideRow.ID, prefixCount, mode, req.Conclusion)
+	mergeTitle := resolveSideChatMergeTitle(sideRow, sideRecs, prefixCount)
 
 	mergedNode, err := s.journal.AppendNotice(ctx, mainRow.ID, "side_chat.merged", summary, sideChatMergedNoticeMeta{
 		SideChatSessionID: sideRow.ID,
+		Title:             mergeTitle,
 		Mode:              string(mode),
 		TurnsMerged:       turnsMerged,
+		Conclusion:        cleanConclusion,
 	}, nil)
 	if err != nil {
 		return nil, err
@@ -1863,12 +1876,35 @@ func lockSessionPair(sched *scheduler.RunScheduler, idA, idB string) func() {
 	}
 }
 
+func resolveSideChatMergeTitle(sideRow *model.Session, sideRecs []*daljournal.Record, prefixCount int) string {
+	if sideRow != nil {
+		if trimmed := strings.TrimSpace(sideRow.Title); trimmed != "" {
+			return sessionjournal.TruncateRunes(trimmed, 80)
+		}
+	}
+	for _, t := range sessionjournal.ExtractSideChatDialogue(sideRecs, prefixCount) {
+		if t.Role == "user" && strings.TrimSpace(t.Text) != "" {
+			return sessionjournal.TruncateRunes(t.Text, 80)
+		}
+	}
+	return "btw"
+}
+
 func (s *Service) resolveSideChatPrefixCount(
 	ctx context.Context,
 	mainRow, sideRow *model.Session,
 	sideRecs []*daljournal.Record,
 ) (int, error) {
-	for i, rec := range sideRecs {
+	// Prioritize the explicit btw.branch_boundary notice over any earlier
+	// inherited handoff notice so parent history never leaks into side turns.
+	for i := len(sideRecs) - 1; i >= 0; i-- {
+		rec := sideRecs[i]
+		if rec != nil && rec.Kind == daljournal.KindSystemNotice && isBtwBranchBoundaryFor(rec.Data, mainRow.ID) {
+			return i + 1, nil
+		}
+	}
+	for i := len(sideRecs) - 1; i >= 0; i-- {
+		rec := sideRecs[i]
 		if rec != nil && rec.Kind == daljournal.KindSystemNotice && isHandoffPackFrom(rec.Data, mainRow.ID) {
 			return i + 1, nil
 		}
@@ -1886,14 +1922,24 @@ func (s *Service) resolveSideChatPrefixCount(
 	return len(chain), nil
 }
 
+func isBtwBranchBoundaryFor(raw json.RawMessage, mainSessionID string) bool {
+	var notice storedHandoffNoticeEnvelope
+	if err := json.Unmarshal(raw, &notice); err != nil {
+		return false
+	}
+	if notice.Code != sessionjournal.BtwBranchBoundaryNoticeCode {
+		return false
+	}
+	src := strings.TrimSpace(notice.Metadata.SourceSessionID)
+	return mainSessionID == "" || src == "" || src == mainSessionID
+}
+
 func isHandoffPackFrom(raw json.RawMessage, mainSessionID string) bool {
 	var notice storedHandoffNoticeEnvelope
 	if err := json.Unmarshal(raw, &notice); err != nil {
 		return false
 	}
-	if notice.Code != "handoff.pack" &&
-		notice.Code != "handoff.received" &&
-		notice.Code != sessionjournal.BtwBranchBoundaryNoticeCode {
+	if notice.Code != "handoff.pack" && notice.Code != "handoff.received" {
 		return false
 	}
 	return notice.Metadata.SourceSessionID == mainSessionID

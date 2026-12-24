@@ -1676,6 +1676,42 @@ export const MESSAGES = {
   'approval.toolMessage': ['发消息', 'Send message'],
   'approval.toolDelegate': ['分派', 'Delegate'],
   'approval.toolTimer': ['定时器', 'Timer'],
+
+  // Side Question Merge Preview
+  'sideQuestion.mergeModalTitle': [
+    '确认带回结论',
+    'Confirm conclusion to bring back',
+  ],
+  'sideQuestion.modeDistilled': ['提炼要点', 'Distilled summary'],
+  'sideQuestion.modeVerbatim': ['原文记录', 'Full transcript'],
+  'sideQuestion.redistill': ['重新提炼', 'Re-distill'],
+  'sideQuestion.distilling': ['正在提炼旁问要点…', 'Distilling key points…'],
+  'sideQuestion.skipDistillMerge': [
+    '跳过提炼，直接带回',
+    'Skip and bring back now',
+  ],
+  'sideQuestion.heuristicFallbackHint': [
+    '已按规则整理要点，可微调后带回',
+    'Organized with local rules — edit before bringing back',
+  ],
+  'sideQuestion.previewFailedHint': [
+    '暂未拉取提炼草稿，已预填本地整理内容',
+    'Draft unavailable — prefilled locally',
+  ],
+  'sideQuestion.editorLabel': [
+    '待带回主会话的结论正文（Markdown）',
+    'Conclusion Markdown to add to main session',
+  ],
+  'sideQuestion.editorPlaceholder': [
+    '输入或微调要带回主会话的 Markdown 结论…',
+    'Edit the Markdown conclusion to bring back…',
+  ],
+  'sideQuestion.confirmMerge': ['确认带回', 'Bring back'],
+  'sideQuestion.cancelMerge': ['取消', 'Cancel'],
+  'sideQuestion.turnsAnalyzed': [
+    '基于 {count} 条旁问记录',
+    'Based on {count} side-chat turns',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

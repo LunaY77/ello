@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gen/field"
@@ -24,6 +25,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/biz/service/session/visuals"
+	"github.com/LunaY77/ello/server/biz/service/utilityllm"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -71,6 +73,7 @@ type Options struct {
 	BotOfferCreator                BotOfferCreatorPort
 	OnBotOfferResolved             func(ctx context.Context, ev BotOfferResolvedEvent)
 	OnSessionTerminated            func(sessionID string)
+	UtilityLLM                     utilityllm.Completer
 	Logger                         *slog.Logger
 }
 
@@ -96,6 +99,12 @@ type Service struct {
 	botOfferCreator     BotOfferCreatorPort
 	onBotOfferResolved  func(ctx context.Context, ev BotOfferResolvedEvent)
 	onSessionTerminated func(sessionID string)
+	utilityLLM          utilityllm.Completer
+	autoTitleInFlight   sync.Map
+	autoTitleWG         sync.WaitGroup
+	autoTitleClosed     atomic.Bool
+	autoTitleCancelMu   sync.Mutex
+	autoTitleCancels    map[string]context.CancelFunc
 }
 
 // NewService constructs a Service wiring DAL, JSONL v4 Journal, RunScheduler,
@@ -152,7 +161,7 @@ func NewService(opts Options) (*Service, error) {
 		Gate:             gate,
 		AgyQuotaProvider: opts.AgyQuotaProvider,
 	})
-	return &Service{
+	svc := &Service{
 		db:                  opts.DB,
 		journal:             jCoord,
 		scheduler:           sched,
@@ -169,7 +178,11 @@ func NewService(opts Options) (*Service, error) {
 		botOfferCreator:     opts.BotOfferCreator,
 		onBotOfferResolved:  opts.OnBotOfferResolved,
 		onSessionTerminated: opts.OnSessionTerminated,
-	}, nil
+		utilityLLM:          opts.UtilityLLM,
+		autoTitleCancels:    make(map[string]context.CancelFunc),
+	}
+	sched.SetOnRunCompleted(svc.handleRunCompletedAutoTitle)
+	return svc, nil
 }
 
 // SetBotOfferCreator attaches or replaces the BotOfferCreatorPort used for

@@ -5,6 +5,7 @@ import { StrictMode, useState } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { LiveSideQuestionPane } from './LiveSideQuestionPane';
+import { SideQuestionFoldRow } from './SideQuestionFoldRow';
 
 import {
   bindSideChatHostSignal,
@@ -13,6 +14,7 @@ import {
   setActiveSideChatFlight,
 } from '@/features/session';
 import { getConnectionActions } from '@/store/connection';
+import { getOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
@@ -146,6 +148,28 @@ describe('LiveSideQuestionPane', () => {
 
       if (
         method === 'POST' &&
+        /^\/v1\/sessions\/sess_main_live_btw\/side-chats\/[^/]+\/merge-preview$/.test(
+          url.pathname,
+        )
+      ) {
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: activeSideSessionId,
+            draft_conclusion: '- 校验通过，结论安全可带回。',
+            turns_analyzed: 2,
+            distilled_by: 'heuristic',
+            model: null,
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        );
+      }
+
+      if (
+        method === 'POST' &&
         /^\/v1\/sessions\/sess_main_live_btw\/side-chats\/[^/]+\/merge$/.test(
           url.pathname,
         )
@@ -207,12 +231,21 @@ describe('LiveSideQuestionPane', () => {
       expected_revision: 1,
     });
 
-    // After stream completes, 409 SESSION_BUSY on merge displays natural-language hint without exposing raw error code
+    // After stream completes, clicking merge opens editable confirmation modal;
+    // confirming against 409 SESSION_BUSY closes modal and displays natural-language hint
     const mergeBtn = await screen.findByTestId('side-question-merge-btn');
     await waitFor(() => {
       expect(mergeBtn).toBeEnabled();
     });
     await user.click(mergeBtn);
+
+    const confirmBtn = await screen.findByTestId(
+      'side-question-merge-confirm-btn',
+    );
+    await waitFor(() => {
+      expect(confirmBtn).toBeEnabled();
+    });
+    await user.click(confirmBtn);
 
     await waitFor(() => {
       expect(mergeCalls).toHaveLength(1);
@@ -442,6 +475,24 @@ describe('LiveSideQuestionPane', () => {
       if (
         method === 'POST' &&
         url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${runningSideId}/merge-preview`
+      ) {
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: runningSideId,
+            draft_conclusion: '- 已自动附着并完成回复。',
+            turns_analyzed: 2,
+            distilled_by: 'heuristic',
+            model: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
           `/v1/sessions/${sourceSession.id}/side-chats/${runningSideId}/merge`
       ) {
         mergeRequests += 1;
@@ -499,8 +550,15 @@ describe('LiveSideQuestionPane', () => {
       expect(promoteBtn).toBeEnabled();
     });
 
-    // Synchronous mutex prevents concurrent merge + promote double-dispatch
+    // Open preview modal, confirm merge, and verify synchronous mutex blocks concurrent promote
     await user.click(mergeBtn);
+    const confirmBtn = await screen.findByTestId(
+      'side-question-merge-confirm-btn',
+    );
+    await waitFor(() => {
+      expect(confirmBtn).toBeEnabled();
+    });
+    await user.click(confirmBtn);
     fireEvent.click(promoteBtn);
     expect(mergeRequests).toBe(1);
     expect(promoteRequests).toBe(0);
@@ -1189,5 +1247,407 @@ describe('LiveSideQuestionPane', () => {
         initialTriggerLabel,
       );
     });
+  });
+
+  it('supports editable merge preview modal with mode switch, re-distill, native browser occlusion, and edited Markdown submission', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_distill_modal',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Distill Main',
+    });
+    const sideId = 'sess_side_distill_modal';
+    backend.addSession({
+      id: sideId,
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'btw',
+      forked_from_session_id: sourceSession.id,
+      title: 'WAL 锁机制排查',
+    });
+
+    const previewCalls: Array<{ mode?: string }> = [];
+    const mergeBodies: Array<Record<string, unknown>> = [];
+    let previewSeq = 0;
+
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${sideId}/records`
+      ) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                seq: 1,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'user',
+                    content: [{ type: 'input_text', text: 'WAL 会阻塞读吗？' }],
+                  },
+                  meta: { at: '2026-12-24T10:00:00Z' },
+                },
+              },
+              {
+                seq: 2,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text: '读不阻塞写。' }],
+                  },
+                  meta: { at: '2026-12-24T10:00:01Z' },
+                },
+              },
+            ],
+            has_more: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${sideId}/merge-preview`
+      ) {
+        previewSeq += 1;
+        const parsed = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as { mode?: string };
+        previewCalls.push(parsed);
+        const isVerbatim = parsed.mode === 'verbatim_tail';
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: sideId,
+            draft_conclusion: isVerbatim
+              ? '- **user**: WAL 会阻塞读吗？\n- **assistant**: 读不阻塞写。'
+              : `- **要点 #${String(previewSeq)}**：WAL 读写分离不阻塞`,
+            turns_analyzed: 4,
+            distilled_by: isVerbatim ? 'verbatim' : 'llm',
+            model: isVerbatim ? null : 'gemini-2.5-flash',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${sideId}/merge`
+      ) {
+        const parsed = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as Record<string, unknown>;
+        mergeBodies.push(parsed);
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: sideId,
+            merged_node_id: 'nd_merged_1',
+            merged_seq: 10,
+            summary: `<side_chat_conclusion session_id="${sideId}">\n${typeof parsed.conclusion === 'string' ? parsed.conclusion : ''}\n</side_chat_conclusion>`,
+            turns_merged: 4,
+            kv_cache_preserved: true,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = `fork:${sideId}`;
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          sideSessionId: sideId,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'WAL 锁机制排查',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    await screen.findByText('读不阻塞写。');
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.click(screen.getByTestId('side-question-merge-btn'));
+
+    // Modal opens, occludes native browser, and hydrates distilled preview
+    expect(
+      await screen.findByTestId('side-question-merge-modal'),
+    ).toBeInTheDocument();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
+
+    const editor = await screen.findByTestId('side-question-merge-editor');
+    await waitFor(() => {
+      expect(editor).toHaveValue('- **要点 #1**：WAL 读写分离不阻塞');
+    });
+    expect(
+      screen.getByTestId('side-question-merge-distill-meta'),
+    ).toHaveTextContent('基于 4 条旁问记录');
+
+    // Switch to verbatim_tail mode
+    await user.click(screen.getByTestId('side-question-merge-mode-verbatim'));
+    await waitFor(() => {
+      expect(editor).toHaveValue(
+        '- **user**: WAL 会阻塞读吗？\n- **assistant**: 读不阻塞写。',
+      );
+    });
+
+    // Switch back to distilled summary and click re-distill
+    await user.click(screen.getByTestId('side-question-merge-mode-summary'));
+    await waitFor(() => {
+      expect(editor).toHaveValue('- **要点 #3**：WAL 读写分离不阻塞');
+    });
+    await user.click(screen.getByTestId('side-question-merge-redistill-btn'));
+    await waitFor(() => {
+      expect(editor).toHaveValue('- **要点 #4**：WAL 读写分离不阻塞');
+    });
+    expect(previewCalls.map((c) => c.mode)).toEqual([
+      'summary',
+      'verbatim_tail',
+      'summary',
+      'summary',
+    ]);
+
+    // User edits the Markdown conclusion and confirms merge
+    await user.clear(editor);
+    await user.type(editor, '- **最终决定**：使用 WriterDB(1) + ReaderDB(4)');
+    await user.click(screen.getByTestId('side-question-merge-confirm-btn'));
+
+    await waitFor(() => {
+      expect(mergeBodies).toHaveLength(1);
+    });
+    expect(mergeBodies[0]).toEqual({
+      mode: 'summary',
+      conclusion: '- **最终决定**：使用 WriterDB(1) + ReaderDB(4)',
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId('side-question-merge-modal')).toBeNull();
+    });
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(getSideChatState().threads[tabId]?.status).toBe('merged');
+  });
+
+  it('offers skip-distill quick merge while preview is loading and shows gentle fallback hint without error when distilled_by is heuristic', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_skip_fallback',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Skip Fallback Main',
+    });
+    const sideId = 'sess_side_skip_fallback';
+    backend.addSession({
+      id: sideId,
+      bot_id: SEED_BOT_IDS.devLead,
+      session_kind: 'btw',
+      forked_from_session_id: sourceSession.id,
+      title: 'Quick Side',
+    });
+
+    let previewMode: 'heuristic' | 'hang' = 'heuristic';
+    let previewSignal: AbortSignal | undefined;
+    const mergeBodies: Array<Record<string, unknown>> = [];
+
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${sideId}/records`
+      ) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                seq: 1,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'user',
+                    content: [{ type: 'input_text', text: '简单问一句' }],
+                  },
+                  meta: { at: '2026-12-24T10:00:00Z' },
+                },
+              },
+              {
+                seq: 2,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text: '直接答复。' }],
+                  },
+                  meta: { at: '2026-12-24T10:00:01Z' },
+                },
+              },
+            ],
+            has_more: false,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${sideId}/merge-preview`
+      ) {
+        previewSignal = init?.signal ?? undefined;
+        if (previewMode === 'hang') {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              },
+              { once: true },
+            );
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: sideId,
+            draft_conclusion:
+              '- **Question**: 简单问一句\n- **Conclusion**: 直接答复。',
+            turns_analyzed: 2,
+            distilled_by: 'heuristic',
+            model: null,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname ===
+          `/v1/sessions/${sourceSession.id}/side-chats/${sideId}/merge`
+      ) {
+        const parsed = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as Record<string, unknown>;
+        mergeBodies.push(parsed);
+        return new Response(
+          JSON.stringify({
+            main_session_id: sourceSession.id,
+            side_chat_id: sideId,
+            merged_node_id: 'nd_skip_1',
+            merged_seq: 6,
+            summary: `<side_chat_conclusion session_id="${sideId}">\n- 直接答复。\n</side_chat_conclusion>`,
+            turns_merged: 2,
+            kv_cache_preserved: true,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = `fork:${sideId}`;
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          sideSessionId: sideId,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'Quick Side',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    await screen.findByText('直接答复。');
+
+    // 1. Heuristic fallback shows a gentle non-error hint (no error alert)
+    await user.click(screen.getByTestId('side-question-merge-btn'));
+    expect(
+      await screen.findByTestId('side-question-merge-fallback-hint'),
+    ).toHaveTextContent('已按规则整理要点，可微调后带回');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    // Cancel and re-open while preview is slow/hanging
+    await user.click(screen.getByTestId('side-question-merge-cancel-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('side-question-merge-modal')).toBeNull();
+    });
+
+    previewMode = 'hang';
+    await user.click(screen.getByTestId('side-question-merge-btn'));
+    expect(
+      await screen.findByTestId('side-question-merge-loading'),
+    ).toBeInTheDocument();
+
+    // Click "跳过提炼，直接带回" -> aborts slow preview and submits merge immediately
+    await user.click(screen.getByTestId('side-question-merge-skip-btn'));
+    await waitFor(() => {
+      expect(mergeBodies).toHaveLength(1);
+    });
+    expect(previewSignal?.aborted).toBe(true);
+    expect(mergeBodies[0]).toEqual({ mode: 'summary', conclusion: null });
+    expect(getSideChatState().threads[tabId]?.status).toBe('merged');
+  });
+
+  it('strips <side_chat_conclusion> XML envelope cleanly in SideQuestionFoldRow and renders Markdown', () => {
+    renderWithProviders(
+      <SideQuestionFoldRow
+        data={{
+          id: 'sess_side_xml_fold',
+          tabId: 'fork:main:sess_side_xml_fold',
+          question: 'WAL 并发验证',
+          status: 'merged',
+          conclusionSummary:
+            '<side_chat_conclusion session_id="sess_side_xml_fold">\n- **核心结论**：启用 `WAL` 模式\n</side_chat_conclusion>',
+          turnCount: 4,
+        }}
+        onOpen={() => undefined}
+      />,
+    );
+
+    const card = screen.getByTestId(
+      'side-question-conclusion-sess_side_xml_fold',
+    );
+    expect(card.textContent).toContain('核心结论');
+    expect(card.textContent).not.toContain('<side_chat_conclusion');
+    expect(card.textContent).not.toContain('</side_chat_conclusion>');
+    expect(card.querySelector('strong')?.textContent).toBe('核心结论');
+    expect(card.querySelector('code')?.textContent).toBe('WAL');
   });
 });

@@ -134,7 +134,10 @@ func newTestFixture(t *testing.T, runner scheduler.RunnerPort, quotaFn func() *s
 	if err != nil {
 		t.Fatalf("session.NewService: %v", err)
 	}
-	t.Cleanup(func() { svc.Bus().Close() })
+	t.Cleanup(func() {
+		svc.Close()
+		svc.Bus().Close()
+	})
 
 	return &testFixture{
 		db: db, store: store, svc: svc, git: git, tmpDir: tmpDir,
