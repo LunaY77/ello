@@ -1959,4 +1959,163 @@ describe('Transcript', () => {
     const turnNodes = document.querySelectorAll('[data-turn-key]');
     expect(turnNodes).toHaveLength(1);
   });
+
+  it('anchors promoted and ready SideQuestionFoldRow strictly after its originating turn rather than sticking to the bottom after later turns arrive', () => {
+    getPrefsActions().setLocale('zh-CN');
+
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        node_id: 'nd_t1_user',
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第一轮问题：设计缓存层' }],
+          },
+          meta: { at: '2026-12-24T09:00:00Z', run_id: 'run_t1' },
+        },
+      },
+      {
+        seq: 2,
+        node_id: 'nd_t1_reply',
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              { type: 'output_text', text: '第一轮答复：采用分层缓存。' },
+            ],
+          },
+          meta: { at: '2026-12-24T09:00:01Z', run_id: 'run_t1' },
+        },
+      },
+      {
+        seq: 3,
+        node_id: 'nd_t1_end',
+        kind: 'run.ended',
+        data: {
+          run_id: 'run_t1',
+          status: 'completed',
+          at: '2026-12-24T09:00:02Z',
+        },
+      },
+      {
+        seq: 4,
+        node_id: 'nd_t2_user',
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第二轮问题：补充失效策略' }],
+          },
+          meta: { at: '2026-12-24T09:01:00Z', run_id: 'run_t2' },
+        },
+      },
+      {
+        seq: 5,
+        node_id: 'nd_t2_reply',
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              { type: 'output_text', text: '第二轮答复：按版本键失效。' },
+            ],
+          },
+          meta: { at: '2026-12-24T09:01:01Z', run_id: 'run_t2' },
+        },
+      },
+      {
+        seq: 6,
+        node_id: 'nd_t3_user',
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第三轮问题：压测目标 QPS' }],
+          },
+          meta: { at: '2026-12-24T09:02:00Z', run_id: 'run_t3' },
+        },
+      },
+      {
+        seq: 7,
+        node_id: 'nd_t3_reply',
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              { type: 'output_text', text: '第三轮答复：单节点 5k QPS。' },
+            ],
+          },
+          meta: { at: '2026-12-24T09:02:01Z', run_id: 'run_t3' },
+        },
+      },
+    ];
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-btw-anchor-order"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+        sideQuestions={[
+          {
+            id: 'side_promoted_t1',
+            tabId: 'fork:s-btw-anchor-order:side_promoted_t1',
+            question: '缓存击穿怎么防？',
+            status: 'promoted',
+            promotedSessionId: 'side_promoted_t1',
+            forkedAtNodeId: 'nd_t1_end',
+            anchorSeq: 3,
+          },
+          {
+            id: 'side_unanchored_tail',
+            tabId: 'fork:s-btw-anchor-order:tail',
+            question: '无锚点兜底旁问',
+            status: 'ready',
+          },
+        ]}
+      />,
+    );
+
+    const turn1 = screen.getByText('第一轮答复：采用分层缓存。');
+    const turn2 = screen.getByText('第二轮问题：补充失效策略');
+    const turn3 = screen.getByText('第三轮答复：单节点 5k QPS。');
+    const anchoredRow = screen.getByTestId(
+      'side-question-fold-row-side_promoted_t1',
+    );
+    const tailRow = screen.getByTestId(
+      'side-question-fold-row-side_unanchored_tail',
+    );
+
+    // Anchored fold row MUST appear strictly after Turn 1 and strictly before Turn 2 (never stuck at bottom!)
+    expect(
+      Boolean(
+        turn1.compareDocumentPosition(anchoredRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(
+      Boolean(
+        anchoredRow.compareDocumentPosition(turn2) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+
+    // Unanchored fallback row still sits cleanly after Turn 3
+    expect(
+      Boolean(
+        turn3.compareDocumentPosition(tailRow) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+  });
 });

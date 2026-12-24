@@ -547,6 +547,104 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 	}
 }
 
+func TestBtwForkAnchorMetadataOverridesAndBranchBoundary(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	root, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(sse.HarnessClaude), Title: "Parent Architecture",
+		ModelOverride: strPtr("claude-opus-4-6"),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	n1 := appendTurn(t, fx, root.ID, "user", "## Retry Policy\nInspect exponential backoff settings.", false)
+	n2 := appendTurn(t, fx, root.ID, "assistant", "**Backoff** uses jittered intervals.\nSecond line omitted.", false)
+
+	// Fork btw anchored at n2 with independent lightweight model/effort/fast overrides.
+	btwFork, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
+		UpToNodeID:     &n2.NodeID,
+		Mode:           session.ForkModeBtw,
+		Title:          strPtr("Backoff side check"),
+		ModelOverride:  strPtr("claude-haiku-4-5"),
+		EffortOverride: strPtr("low"),
+		FastOverride:   boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+	if btwFork.Session.Overrides.Model == nil || *btwFork.Session.Overrides.Model != "claude-haiku-4-5" {
+		t.Fatalf("expected side model override claude-haiku-4-5, got %+v", btwFork.Session.Overrides)
+	}
+	if btwFork.Session.Overrides.Effort == nil || *btwFork.Session.Overrides.Effort != "low" {
+		t.Fatalf("expected side effort override low, got %+v", btwFork.Session.Overrides)
+	}
+	if btwFork.Session.Overrides.Fast == nil || !*btwFork.Session.Overrides.Fast {
+		t.Fatalf("expected side fast override true, got %+v", btwFork.Session.Overrides)
+	}
+
+	// Verify parent session overrides remain completely untouched and SideChatSummary carries fork_anchor_seq + origin_snippet.
+	parentView, err := fx.svc.GetSession(ctx, root.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	if parentView.Overrides.Model == nil || *parentView.Overrides.Model != "claude-opus-4-6" {
+		t.Fatalf("parent session model override was polluted: %+v", parentView.Overrides)
+	}
+	if len(parentView.SideChats) != 1 {
+		t.Fatalf("expected 1 side chat summary, got %d", len(parentView.SideChats))
+	}
+	sc := parentView.SideChats[0]
+	if sc.ForkedAtNodeID == nil || *sc.ForkedAtNodeID != n2.NodeID {
+		t.Fatalf("expected forked_at_node_id=%s, got %+v", n2.NodeID, sc.ForkedAtNodeID)
+	}
+	if sc.ForkAnchorSeq == nil || *sc.ForkAnchorSeq != n2.Seq {
+		t.Fatalf("expected fork_anchor_seq=%d, got %+v", n2.Seq, sc.ForkAnchorSeq)
+	}
+	if sc.OriginSnippet == nil || *sc.OriginSnippet != "Backoff uses jittered intervals." {
+		t.Fatalf("expected clean first-line origin_snippet, got %+v", sc.OriginSnippet)
+	}
+	_ = n1
+
+	// Verify btw.branch_boundary notice exists in the forked journal and MergeSideChat merges ONLY post-boundary turns.
+	_, btwRecs, err := fx.svc.Journal().ReadActiveRecords(ctx, btwFork.Session.ID)
+	if err != nil {
+		t.Fatalf("ReadActiveRecords btw: %v", err)
+	}
+	foundBoundary := false
+	for _, rec := range btwRecs {
+		if rec != nil && rec.Kind == journal.KindSystemNotice && strings.Contains(string(rec.Data), sessjournal.BtwBranchBoundaryNoticeCode) {
+			foundBoundary = true
+			if !strings.Contains(string(rec.Data), "[Branch Boundary]") || !strings.Contains(string(rec.Data), root.ID) {
+				t.Fatalf("unexpected boundary notice payload: %s", string(rec.Data))
+			}
+		}
+	}
+	if !foundBoundary {
+		t.Fatalf("expected persisted btw.branch_boundary notice in forked btw journal")
+	}
+
+	appendTurn(t, fx, btwFork.Session.ID, "user", "Is jitter bounded?", false)
+	appendTurn(t, fx, btwFork.Session.ID, "assistant", "Yes, capped at 30s.", false)
+
+	merged, err := fx.svc.MergeSideChat(ctx, root.ID, btwFork.Session.ID, session.MergeSideChatRequest{
+		Mode: sessjournal.SideChatMergeSummary,
+	})
+	if err != nil {
+		t.Fatalf("MergeSideChat: %v", err)
+	}
+	if merged.TurnsMerged != 2 {
+		t.Fatalf("expected exactly 2 post-boundary side turns merged, got %d (summary=%q)", merged.TurnsMerged, merged.Summary)
+	}
+	if strings.Contains(merged.Summary, "Inspect exponential backoff") {
+		t.Fatalf("merged summary leaked parent history before branch boundary: %q", merged.Summary)
+	}
+	if !strings.Contains(merged.Summary, "Is jitter bounded?") || !strings.Contains(merged.Summary, "Yes, capped at 30s.") {
+		t.Fatalf("merged summary missing side Q&A: %q", merged.Summary)
+	}
+}
+
 func TestSessionRewindAndRestore(t *testing.T) {
 	ctx := context.Background()
 	fx := newTestFixture(t, nil, nil)

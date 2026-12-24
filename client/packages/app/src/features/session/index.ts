@@ -9,6 +9,11 @@ export {
   type ContextPopoverProps,
 } from './components/composer/ContextPopover';
 export {
+  ModelPickerPopover,
+  type ModelPickerPopoverProps,
+  type ModelSelection,
+} from './components/composer/ModelPickerPopover';
+export {
   DelegatedSessionPeekPane,
   LiveDelegationPeekPane,
   LiveDelegationPill,
@@ -36,16 +41,24 @@ export {
 } from './components/transcript/transcript-state';
 export { Markdown } from './components/transcript/Markdown';
 export {
+  abortActiveSideChatFlight,
   buildSideChatMergeSummary,
   buildSideChatReply,
+  clearActiveSideChatFlight,
   detectSideChatApprovalCommand,
+  getActiveSideChatFlight,
   getSideChatState,
+  registerSideChatMount,
+  setActiveSideChatFlight,
   streamTextIntoSideChat,
   useSideChatStore,
   type EnsureSideChatInput,
   type MergedSideChatReceipt,
+  type SideChatActiveFlight,
   type SideChatApproval,
+  type SideChatLaunchStatus,
   type SideChatMergeMode,
+  type SideChatModelOverride,
   type SideChatStatus,
   type SideChatThread,
   type SideChatTurn,

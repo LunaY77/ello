@@ -21,9 +21,21 @@ import { DeckMarkdown } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
+/**
+ * 带父会话原位锚点信息的旁问折叠行扩展接口（本地声明，零触碰共享分屏类型文件）。
+ */
+export interface AnchoredSideQuestionFoldRowData extends SideQuestionFoldRowData {
+  /** 旁问分叉自父会话的真实节点 ID（优先用于原位匹配对应轮次）。 */
+  forkedAtNodeId?: string;
+  /** 旁问分叉点在父会话中的单调序号（匹配轮次序号区间）。 */
+  anchorSeq?: number;
+  /** 源自父会话分叉消息的干净单行摘录。 */
+  originSnippet?: string;
+}
+
 export interface SideQuestionFoldRowProps {
   /** 旁问折叠行数据。 */
-  data: SideQuestionFoldRowData;
+  data: SideQuestionFoldRowData | AnchoredSideQuestionFoldRowData;
   /** 点击行或「打开旁问」按钮时的回调（用于复开或聚焦对应旁问标签）。 */
   onOpen: (data: SideQuestionFoldRowData) => void;
   /** 已带回状态下初始是否展开结论摘要（默认 `true`）。 */

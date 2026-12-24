@@ -651,6 +651,28 @@ func (s *RunScheduler) buildRunExecRequest(
 	}
 
 	var (
+		forkedFromID  string
+		forkedAtNode  string
+		forkAnchorSeq int64
+		originSnippet string
+	)
+	if sessRow.ForkedFromSessionID != nil {
+		forkedFromID = strings.TrimSpace(*sessRow.ForkedFromSessionID)
+	}
+	if sessRow.ForkedAtNodeID != nil {
+		forkedAtNode = strings.TrimSpace(*sessRow.ForkedAtNodeID)
+	}
+	if sessRow.SessionKind == "btw" && forkedFromID != "" && s.journal != nil {
+		anchorMeta := s.journal.ResolveForkAnchorMeta(ctx, forkedFromID, sessRow.ForkedAtNodeID)
+		if anchorMeta.AnchorSeq != nil {
+			forkAnchorSeq = *anchorMeta.AnchorSeq
+		}
+		if anchorMeta.OriginSnippet != nil {
+			originSnippet = *anchorMeta.OriginSnippet
+		}
+	}
+
+	var (
 		systemPrompt   string
 		firstRunPrompt string
 		elloHome       string
@@ -672,19 +694,23 @@ func (s *RunScheduler) buildRunExecRequest(
 			botRole = botRow.Role
 		}
 		assembled, err := asm.Assemble(ctx, sessionprompt.Input{
-			BotID:           sessRow.BotID,
-			BotName:         botName,
-			BotRole:         botRole,
-			SessionID:       sessRow.ID,
-			SessionKind:     sessRow.SessionKind,
-			HarnessID:       active.harnessID,
-			ProjectID:       projID,
-			ProjectName:     projName,
-			ProjectRootPath: projRootPath,
-			WorktreeBranch:  wtBranch,
-			WorktreePath:    wtPath,
-			PermissionMode:  eff.PermissionMode,
-			FirstRun:        s.isFirstRun(ctx, sessRow, active.runID),
+			BotID:               sessRow.BotID,
+			BotName:             botName,
+			BotRole:             botRole,
+			SessionID:           sessRow.ID,
+			SessionKind:         sessRow.SessionKind,
+			ForkedFromSessionID: forkedFromID,
+			ForkedAtNodeID:      forkedAtNode,
+			ForkAnchorSeq:       forkAnchorSeq,
+			OriginSnippet:       originSnippet,
+			HarnessID:           active.harnessID,
+			ProjectID:           projID,
+			ProjectName:         projName,
+			ProjectRootPath:     projRootPath,
+			WorktreeBranch:      wtBranch,
+			WorktreePath:        wtPath,
+			PermissionMode:      eff.PermissionMode,
+			FirstRun:            s.isFirstRun(ctx, sessRow, active.runID),
 		})
 		if err != nil {
 			s.logger.WarnContext(ctx, "failed to assemble host system prompt for run",
@@ -715,6 +741,8 @@ func (s *RunScheduler) buildRunExecRequest(
 		active,
 		harnessRef,
 		handoffMarkdown,
+		forkAnchorSeq,
+		originSnippet,
 	)
 	return RunExecRequest{
 		RunID:                   active.runID,
@@ -799,6 +827,8 @@ func (s *RunScheduler) resolveExternalContextSync(
 	active *activeRunState,
 	harnessRef *string,
 	explicitHandoff string,
+	forkAnchorSeq int64,
+	originSnippet string,
 ) (handoffMD string, rollbackTurns int, fallbackHandoff string) {
 	if active.harnessID == sse.HarnessNative || s.journal == nil || s.db == nil {
 		return explicitHandoff, 0, ""
@@ -814,7 +844,7 @@ func (s *RunScheduler) resolveExternalContextSync(
 		if strings.TrimSpace(explicitHandoff) != "" {
 			return explicitHandoff, 0, ""
 		}
-		return synthesizePreTurnExternalHandoff(sessRow.ID, preNodes, preRecs), 0, ""
+		return synthesizePreTurnExternalHandoff(sessRow, preNodes, preRecs, forkAnchorSeq, originSnippet), 0, ""
 	}
 
 	lastSyncedIdx := -1
@@ -847,20 +877,30 @@ func (s *RunScheduler) resolveExternalContextSync(
 	if active.harnessID == sse.HarnessCodex {
 		rollbackTurns = s.computeCodexPendingRollbackTurns(ctx, sessRow.ID, active.runID)
 		if rollbackTurns > 0 {
-			fallbackHandoff = synthesizePreTurnExternalHandoff(sessRow.ID, preNodes, preRecs)
+			fallbackHandoff = synthesizePreTurnExternalHandoff(sessRow, preNodes, preRecs, forkAnchorSeq, originSnippet)
 		}
 	}
 	return handoffMD, rollbackTurns, fallbackHandoff
 }
 
 func synthesizePreTurnExternalHandoff(
-	sessionID string,
+	sessRow *model.Session,
 	preNodes []*model.SessionNode,
 	preRecs []*daljournal.Record,
+	forkAnchorSeq int64,
+	originSnippet string,
 ) string {
-	if len(preNodes) == 0 || len(preRecs) == 0 {
+	if sessRow == nil || len(preNodes) == 0 || len(preRecs) == 0 {
 		return ""
 	}
+	sourceSessionID := sessRow.ID
+	if sessRow.ForkedFromSessionID != nil && strings.TrimSpace(*sessRow.ForkedFromSessionID) != "" {
+		sourceSessionID = strings.TrimSpace(*sessRow.ForkedFromSessionID)
+	}
+	if sessRow.SessionKind == "btw" {
+		return synthesizeBtwExternalHandoff(sessRow, sourceSessionID, preRecs, forkAnchorSeq, originSnippet)
+	}
+
 	latestCompIdx := -1
 	for i := len(preNodes) - 1; i >= 0; i-- {
 		if preNodes[i] != nil && preNodes[i].Kind == daljournal.KindCompaction {
@@ -890,7 +930,7 @@ func synthesizePreTurnExternalHandoff(
 		if s := strings.TrimSpace(comp.Summary); s != "" {
 			sections = append(sections, "## Compacted Conversation Summary\n"+s)
 		}
-		if tailMD := renderContextNoticesAndTurns(sessionID, tailRecs); tailMD != "" {
+		if tailMD := renderContextNoticesAndTurns(sourceSessionID, tailRecs); tailMD != "" {
 			sections = append(sections, tailMD)
 		}
 		return strings.Join(sections, "\n\n")
@@ -922,10 +962,87 @@ func synthesizePreTurnExternalHandoff(
 	}
 	pack := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
 		Strategy:        sessionjournal.HandoffRecentTurns,
-		SourceSessionID: sessionID,
+		SourceSessionID: sourceSessionID,
+		ForkedAtNodeID:  sessRow.ForkedAtNodeID,
 		Records:         preRecs,
 	})
 	return joinNonEmpty("\n\n", strings.Join(handoffNotices, "\n\n"), pack)
+}
+
+// synthesizeBtwExternalHandoff compiles inherited parent dialogue for a /btw
+// side-chat with a wider turn window, true parent SourceSessionID, and explicit
+// branch boundary divider. If a cross-harness handoff.pack was already
+// persisted at fork time, it is reused directly; if prior /btw turns exist
+// after the branch boundary (e.g. after harness ref reset), they are placed
+// strictly below the boundary marker.
+func synthesizeBtwExternalHandoff(
+	sessRow *model.Session,
+	parentSessionID string,
+	preRecs []*daljournal.Record,
+	forkAnchorSeq int64,
+	originSnippet string,
+) string {
+	boundaryIdx := -1
+	var persistedHandoff string
+	for i, rec := range preRecs {
+		if rec == nil || rec.Kind != daljournal.KindSystemNotice || len(rec.Data) == 0 {
+			continue
+		}
+		var notice journalNoticeSnapshot
+		if json.Unmarshal(rec.Data, &notice) != nil {
+			continue
+		}
+		code := strings.TrimSpace(notice.Code)
+		if code == sessionjournal.BtwBranchBoundaryNoticeCode {
+			boundaryIdx = i
+		} else if (code == "handoff.pack" || code == "handoff.received") && strings.TrimSpace(notice.Text) != "" {
+			persistedHandoff = strings.TrimSpace(notice.Text)
+			boundaryIdx = i
+		}
+	}
+
+	parentRecs := preRecs
+	var sideRecs []*daljournal.Record
+	if boundaryIdx >= 0 {
+		parentRecs = preRecs[:boundaryIdx]
+		if boundaryIdx+1 < len(preRecs) {
+			sideRecs = preRecs[boundaryIdx+1:]
+		}
+	}
+
+	var parentSection string
+	if persistedHandoff != "" {
+		parentSection = persistedHandoff
+		if !strings.Contains(parentSection, "[Branch Boundary]") {
+			parentSection = joinNonEmpty("\n\n", parentSection, sessionjournal.FormatBtwBranchBoundary(parentSessionID, forkAnchorSeq, originSnippet))
+		}
+	} else {
+		parentSection = sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
+			Strategy:        sessionjournal.HandoffBtwBranch,
+			SourceSessionID: parentSessionID,
+			ForkedAtNodeID:  sessRow.ForkedAtNodeID,
+			ForkAnchorSeq:   forkAnchorSeq,
+			OriginSnippet:   originSnippet,
+			Records:         parentRecs,
+		})
+	}
+
+	hasSideDialogue := false
+	for _, rec := range sideRecs {
+		if rec != nil && rec.Kind == daljournal.KindItem {
+			hasSideDialogue = true
+			break
+		}
+	}
+	if !hasSideDialogue {
+		return parentSection
+	}
+	sidePack := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
+		Strategy:        sessionjournal.HandoffFullTranscript,
+		SourceSessionID: sessRow.ID,
+		Records:         sideRecs,
+	})
+	return joinNonEmpty("\n\n", parentSection, sidePack)
 }
 
 func renderContextNoticesAndTurns(sessionID string, recs []*daljournal.Record) string {

@@ -14,6 +14,10 @@ import (
 // length after secret redaction and Markdown stripping.
 const MaxMessagePreviewRunes = 120
 
+// MaxOriginSnippetRunes bounds the single-line origin snippet derived from a
+// parent session's fork anchor message for btw side-chat provenance headers.
+const MaxOriginSnippetRunes = 100
+
 var (
 	previewCodeFenceRe   = regexp.MustCompile("(?m)^[ \t]*(?:```|~~~)[^\\n]*$")
 	previewImageLinkRe   = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
@@ -49,6 +53,30 @@ func FormatMessagePreview(rawText string, redactor *eventbus.SecretRedactor) str
 		return ""
 	}
 	return r.RedactAndTruncate(collapsed, MaxMessagePreviewRunes)
+}
+
+// FormatOriginSnippet extracts the first non-empty visible line from rawText,
+// scrubs secrets before Markdown stripping, and caps the result at
+// MaxOriginSnippetRunes so side-chat provenance headers stay single-line and
+// safe to display verbatim.
+func FormatOriginSnippet(rawText string, redactor *eventbus.SecretRedactor) string {
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" {
+		return ""
+	}
+	r := redactor
+	if r == nil {
+		r = eventbus.NewSecretRedactor()
+	}
+	redacted := r.RedactText(trimmed)
+	for _, rawLine := range strings.Split(strings.ReplaceAll(redacted, "\r\n", "\n"), "\n") {
+		stripped := strings.TrimSpace(stripMarkdownForPreview(rawLine))
+		collapsed := collapseSingleLine(stripped)
+		if collapsed != "" {
+			return r.RedactAndTruncate(collapsed, MaxOriginSnippetRunes)
+		}
+	}
+	return FormatMessagePreview(trimmed, r)
 }
 
 func stripMarkdownForPreview(text string) string {

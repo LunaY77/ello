@@ -31,6 +31,8 @@ message SideChatSummaryView {
   string updated_at = 4 [(api.go_tag) = 'json:"updated_at"'];
   string status = 5 [(api.go_tag) = 'json:"status"'];
   bool has_active_run = 6 [(api.go_tag) = 'json:"has_active_run"'];
+  optional int64 fork_anchor_seq = 7;
+  optional string origin_snippet = 8;
 }
 
 // EffectiveConfigView reports resolved runtime configuration for a session.
@@ -462,6 +464,9 @@ message ForkSessionRequest {
   optional string target_harness = 5 [(api.body) = "target_harness"];
   optional string handoff_strategy = 6 [(api.body) = "handoff_strategy"];
   optional string title = 7 [(api.body) = "title"];
+  optional string model_override = 8 [(api.body) = "model_override"];
+  optional string effort_override = 9 [(api.body) = "effort_override"];
+  optional bool fast_override = 10 [(api.body) = "fast_override"];
 }
 
 // ForkSessionView returns the newly created fork session and lineage metadata.

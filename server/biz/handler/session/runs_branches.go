@@ -147,6 +147,9 @@ func (h *Handler) ForkSession(ctx context.Context, c *app.RequestContext) {
 		TargetHarness:   targetHarness,
 		HandoffStrategy: journal.HandoffStrategy(req.GetHandoffStrategy()),
 		Title:           req.Title,
+		ModelOverride:   req.ModelOverride,
+		EffortOverride:  req.EffortOverride,
+		FastOverride:    req.FastOverride,
 	})
 	if err != nil {
 		pack.Error(c, err)

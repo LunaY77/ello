@@ -1498,6 +1498,9 @@ type ForkSessionRequest struct {
 	TargetHarness   string `json:"target_harness,omitempty"`
 	HandoffStrategy string `json:"handoff_strategy,omitempty"`
 	Title           string `json:"title,omitempty"`
+	ModelOverride   string `json:"model_override,omitempty"`
+	EffortOverride  string `json:"effort_override,omitempty"`
+	FastOverride    bool   `json:"fast_override,omitempty"`
 }
 
 // ForkSessionView is an IDL-generated DTO for the Ello CLI.
@@ -5355,6 +5358,8 @@ type SideChatSummaryView struct {
 	UpdatedAt      string `json:"updated_at,omitempty"`
 	Status         string `json:"status,omitempty"`
 	HasActiveRun   bool   `json:"has_active_run,omitempty"`
+	ForkAnchorSeq  int64  `json:"fork_anchor_seq,omitempty"`
+	OriginSnippet  string `json:"origin_snippet,omitempty"`
 }
 
 // SignalTerminalRequest is an IDL-generated DTO for the Ello CLI.

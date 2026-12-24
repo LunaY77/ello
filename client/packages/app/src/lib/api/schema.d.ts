@@ -4101,8 +4101,11 @@ export interface components {
     ForkMode: 'btw' | 'handoff' | 'branch' | 'standalone' | 'edit_fork';
     /** @description ForkSessionRequest creates a forked session from a node or head. */
     ForkSessionRequest: {
+      effort_override?: string | null;
+      fast_override?: boolean | null;
       handoff_strategy?: components['schemas']['HandoffStrategy'] | null;
       mode?: components['schemas']['ForkMode'] | null;
+      model_override?: string | null;
       target_bot_id?: string | null;
       target_harness?: components['schemas']['HarnessId'] | null;
       title?: string | null;
@@ -5547,9 +5550,12 @@ export interface components {
     SideChatStatus: 'active' | 'merged' | 'promoted';
     /** @description SideChatSummaryView summarizes an ephemeral or promoted btw side-chat attached to a session. */
     SideChatSummaryView: {
+      /** Format: int64 */
+      fork_anchor_seq?: number | null;
       forked_at_node_id?: string | null;
       has_active_run: boolean;
       id: string;
+      origin_snippet?: string | null;
       status: components['schemas']['SideChatStatus'];
       title: string;
       updated_at: string;

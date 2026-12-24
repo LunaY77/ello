@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import type { ReasoningEffort } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
 
 export type SideChatStatus =
@@ -11,6 +12,16 @@ export type SideChatStatus =
   | 'error';
 
 export type SideChatMergeMode = 'summary' | 'verbatim_tail';
+
+/** 首轮 `/btw <question>` 自动发起状态机，确保 React StrictMode 双挂载不丢消息。 */
+export type SideChatLaunchStatus = 'pending' | 'launching' | 'sent' | 'failed';
+
+/** 旁问独立模型配置覆写（不影响父会话）。 */
+export interface SideChatModelOverride {
+  model: string;
+  effort: ReasoningEffort;
+  fast: boolean;
+}
 
 export interface SideChatApproval {
   id: string;
@@ -37,6 +48,7 @@ export interface SideChatThread {
   sourceSessionId: string;
   sourceSeq?: number;
   sourceNodeId?: string;
+  originSnippet?: string;
   sideSessionId?: string;
   botId: string | null;
   title: string;
@@ -48,14 +60,20 @@ export interface SideChatThread {
   mergeMode?: SideChatMergeMode;
   promotedSessionId?: string;
   errorMessage?: string;
-  /** 仅内存中暂存的初始旁问问题（由主会话 `/btw <问题>` 传入，面板挂载消费后即清空）。 */
+  /** 旁问独立选择的模型/思考强度配置（未创建后端会话前暂存于此，首轮 fork 时直接生效）。 */
+  modelOverride?: SideChatModelOverride;
+  /** 仅内存中暂存的初始旁问问题，由受控状态机 `pending -> launching -> sent | failed` 驱动。 */
   pendingPrompt?: string;
+  pendingPromptStatus?: SideChatLaunchStatus;
 }
 
 export interface MergedSideChatReceipt {
   id: string;
   sideChatId: string;
   sourceSessionId: string;
+  sourceSeq?: number;
+  sourceNodeId?: string;
+  originSnippet?: string;
   title: string;
   mode: SideChatMergeMode;
   summary: string;
@@ -69,11 +87,128 @@ export interface EnsureSideChatInput {
   sourceSessionId: string;
   sourceSeq?: number;
   sourceNodeId?: string;
+  originSnippet?: string;
   sideSessionId?: string;
   botId: string | null;
   title: string;
   excerpt?: string;
+  modelOverride?: SideChatModelOverride;
   pendingPrompt?: string;
+}
+
+/** 模块级受控在途请求句柄：跨 React StrictMode 模拟卸载/重挂保活，避免建链中断。 */
+export interface SideChatActiveFlight {
+  tabId: string;
+  controller: AbortController;
+  stage: 'launching' | 'streaming';
+  sideSessionId: string | null;
+  turnId: string;
+  prompt: string;
+}
+
+const activeFlightsByTabId = new Map<string, SideChatActiveFlight>();
+const mountCountByTabId = new Map<string, number>();
+const deferredCloseTimersByTabId = new Map<
+  string,
+  ReturnType<typeof setTimeout>
+>();
+
+/** 读取指定旁问标签当前在途请求句柄。 */
+export function getActiveSideChatFlight(
+  tabId: string,
+): SideChatActiveFlight | undefined {
+  return activeFlightsByTabId.get(tabId);
+}
+
+/** 注册或更新指定旁问标签的在途请求句柄。 */
+export function setActiveSideChatFlight(
+  tabId: string,
+  flight: SideChatActiveFlight,
+): void {
+  const prevTimer = deferredCloseTimersByTabId.get(tabId);
+  if (prevTimer !== undefined) {
+    clearTimeout(prevTimer);
+    deferredCloseTimersByTabId.delete(tabId);
+  }
+  activeFlightsByTabId.set(tabId, flight);
+}
+
+/** 仅当句柄仍匹配给定 controller 时释放登记，避免误删新发起的请求。 */
+export function clearActiveSideChatFlight(
+  tabId: string,
+  controller: AbortController,
+): void {
+  const current = activeFlightsByTabId.get(tabId);
+  if (current && current.controller === controller) {
+    activeFlightsByTabId.delete(tabId);
+  }
+}
+
+/** 显式中止并清理指定旁问标签的在途请求（用户点击停止、关闭标签或重置状态时调用）。 */
+export function abortActiveSideChatFlight(tabId: string): void {
+  const timer = deferredCloseTimersByTabId.get(tabId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    deferredCloseTimersByTabId.delete(tabId);
+  }
+  const flight = activeFlightsByTabId.get(tabId);
+  if (!flight) return;
+  activeFlightsByTabId.delete(tabId);
+  if (!flight.controller.signal.aborted) {
+    flight.controller.abort();
+  }
+}
+
+/**
+ * 登记旁问面板实例挂载并返回对应的卸载清理函数：
+ * - StrictMode 同步模拟卸载后会在同一事件循环内立刻重挂，`mountCount` 回升并取消延迟收尾，
+ *   正在进行的 `fork -> attachStream -> sendMessage` 建链与流式接收不受任何干扰；
+ * - 真正关闭标签（非 `launching` 建链阶段且卸载后不再重挂）时才延迟释放前端 SSE 连接，防止连接泄漏。
+ */
+export function registerSideChatMount(tabId: string): () => void {
+  const pendingTimer = deferredCloseTimersByTabId.get(tabId);
+  if (pendingTimer !== undefined) {
+    clearTimeout(pendingTimer);
+    deferredCloseTimersByTabId.delete(tabId);
+  }
+  mountCountByTabId.set(tabId, (mountCountByTabId.get(tabId) ?? 0) + 1);
+
+  return () => {
+    const nextCount = Math.max(0, (mountCountByTabId.get(tabId) ?? 1) - 1);
+    if (nextCount > 0) {
+      mountCountByTabId.set(tabId, nextCount);
+      return;
+    }
+    mountCountByTabId.delete(tabId);
+
+    const timer = setTimeout(() => {
+      deferredCloseTimersByTabId.delete(tabId);
+      if ((mountCountByTabId.get(tabId) ?? 0) > 0) return;
+      const flight = activeFlightsByTabId.get(tabId);
+      // 建链中（fork -> sendMessage）绝不因瞬时卸载中断；流式订阅在真实关标签后断开前端连接。
+      if (flight && flight.stage === 'streaming') {
+        activeFlightsByTabId.delete(tabId);
+        if (!flight.controller.signal.aborted) {
+          flight.controller.abort();
+        }
+      }
+    }, 0);
+    deferredCloseTimersByTabId.set(tabId, timer);
+  };
+}
+
+function abortAllActiveSideChatFlights(): void {
+  for (const timer of deferredCloseTimersByTabId.values()) {
+    clearTimeout(timer);
+  }
+  deferredCloseTimersByTabId.clear();
+  for (const flight of activeFlightsByTabId.values()) {
+    if (!flight.controller.signal.aborted) {
+      flight.controller.abort();
+    }
+  }
+  activeFlightsByTabId.clear();
+  mountCountByTabId.clear();
 }
 
 interface SideChatStoreState {
@@ -97,16 +232,26 @@ interface SideChatStoreState {
         | 'errorMessage'
         | 'mergedAt'
         | 'mergeMode'
+        | 'originSnippet'
         | 'promotedSessionId'
         | 'sideSessionId'
+        | 'sourceNodeId'
+        | 'sourceSeq'
       >
     >,
+  ) => void;
+  setModelOverride: (
+    sideChatId: string,
+    override: SideChatModelOverride,
   ) => void;
   mergeToMain: (
     sideChatId: string,
     mode?: SideChatMergeMode,
   ) => MergedSideChatReceipt | null;
   markPromoted: (sideChatId: string, promotedSessionId: string) => void;
+  claimPendingPrompt: (sideChatId: string) => string | null;
+  markPendingPromptSent: (sideChatId: string) => void;
+  markPendingPromptFailed: (sideChatId: string) => void;
   consumePendingPrompt: (sideChatId: string) => string | null;
   removeThread: (sideChatId: string) => void;
   reset: () => void;
@@ -165,7 +310,7 @@ export function detectSideChatApprovalCommand(prompt: string): string | null {
   return null;
 }
 
-/** 生成旁路流式回复内容（mock-backed 协议实现，切真后直接替换为 Session SSE）。 */
+/** 生成旁路流式回复内容（离线无后端连接时的兜底演示回复）。 */
 export function buildSideChatReply(
   prompt: string,
   title: string,
@@ -180,16 +325,16 @@ export function buildSideChatReply(
   if (approvalOutcome === 'allowed') {
     return locale === 'en'
       ? `Approved command finished cleanly on the branched context${topic}.\n\n- Exit code: \`0\` (all targeted checks passed)\n- Conclusion for **"${prompt}"**: safe to apply without altering the main thread prefix.\n- Use **Add to chat** above to append this conclusion to the main thread tail, or **Promote** to continue in a standalone session.`
-      : `已执行你批准的检查命令${topic}：\n\n- 退出码：\`0\`（目标校验全部通过）\n- 关于「${prompt}」的结论：当前方案可行，且主对话前缀未被改写。\n- 点击右上角「回并主对话」可将结论追加至主对话尾部（保留 KV Cache），或点「转正会话」无损转为独立会话。`;
+      : `已执行你批准的检查命令${topic}：\n\n- 退出码：\`0\`（目标校验全部通过）\n- 关于「${prompt}」的结论：当前方案可行，且主对话前缀未被改写。\n- 点击右上角「带回结论」可将结论追加至主对话尾部（保留 KV Cache），或点「转成会话」无损转为独立会话。`;
   }
   if (approvalOutcome === 'denied') {
     return locale === 'en'
       ? `Skipped running the command as requested. Based purely on the read-only context${topic} for **"${prompt}"**:\n\n- No files or workspace state were modified.\n- You can still merge this read-only note back via **Add to chat** or promote this branch.`
-      : `已按你的决定跳过命令执行。仅基于只读上下文${topic}回答「${prompt}」：\n\n- 未改动任何工作区文件或进程状态。\n- 你仍可点击右上角「回并主对话」把这条只读结论追加到主对话尾部。`;
+      : `已按你的决定跳过命令执行。仅基于只读上下文${topic}回答「${prompt}」：\n\n- 未改动任何工作区文件或进程状态。\n- 你仍可点击右上角「带回结论」把这条只读结论追加到主对话尾部。`;
   }
   return locale === 'en'
     ? `Focused side-chat analysis for **"${prompt}"**${topic}:\n\n- Main thread history and prompt cache prefix remain untouched.\n- Key finding: isolate state updates behind a dedicated adapter so rollback stays non-destructive.\n- Ready when you are: **Add to chat** appends a structured summary to the tail, or **Promote** keeps all side turns in a standalone session.`
-    : `基于当前旁路上下文${topic}，关于「${prompt}」的结论如下：\n\n- 主对话历史与前缀 KV Cache 保持纯净，未受本次旁路探索干扰。\n- 建议要点：将变更状态收敛到独立适配层，确保回退与恢复均无损可逆。\n- 探索完成后可点右上角「回并主对话」将结论追加到主对话尾部，或点「转正会话」无损保留全部轮次。`;
+    : `基于当前旁路上下文${topic}，关于「${prompt}」的结论如下：\n\n- 主对话历史与前缀 KV Cache 保持纯净，未受本次旁路探索干扰。\n- 建议要点：将变更状态收敛到独立适配层，确保回退与恢复均无损可逆。\n- 探索完成后可点右上角「带回结论」将结论追加到主对话尾部，或点「转成会话」无损保留全部轮次。`;
 }
 
 export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
@@ -199,7 +344,32 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
 
   ensureThread: (input) => {
     const existing = get().threads[input.id];
-    if (existing) return existing;
+    if (existing) {
+      const nextSideId = existing.sideSessionId ?? input.sideSessionId;
+      const nextSourceNodeId = existing.sourceNodeId ?? input.sourceNodeId;
+      const nextSourceSeq = existing.sourceSeq ?? input.sourceSeq;
+      const nextOriginSnippet = existing.originSnippet ?? input.originSnippet;
+      if (
+        nextSideId !== existing.sideSessionId ||
+        nextSourceNodeId !== existing.sourceNodeId ||
+        nextSourceSeq !== existing.sourceSeq ||
+        nextOriginSnippet !== existing.originSnippet
+      ) {
+        const patched: SideChatThread = {
+          ...existing,
+          sideSessionId: nextSideId,
+          sourceNodeId: nextSourceNodeId,
+          sourceSeq: nextSourceSeq,
+          originSnippet: nextOriginSnippet,
+        };
+        set((state) => ({
+          threads: { ...state.threads, [input.id]: patched },
+        }));
+        return patched;
+      }
+      return existing;
+    }
+    const trimmedPending = input.pendingPrompt?.trim();
     const created: SideChatThread = {
       id: input.id,
       sourceSessionId: input.sourceSessionId,
@@ -209,11 +379,15 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
         (input.sourceSeq !== undefined
           ? `nd_seq_${input.sourceSeq}`
           : undefined),
+      originSnippet: input.originSnippet,
       sideSessionId: input.sideSessionId,
       botId: input.botId,
       title: input.title,
       excerpt: input.excerpt,
-      ...(input.pendingPrompt ? { pendingPrompt: input.pendingPrompt } : {}),
+      ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
+      ...(trimmedPending
+        ? { pendingPrompt: trimmedPending, pendingPromptStatus: 'pending' }
+        : {}),
       status: 'active',
       turns: [],
       updatedAt: new Date().toISOString(),
@@ -284,6 +458,23 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
     });
   },
 
+  setModelOverride: (sideChatId, override) => {
+    set((state) => {
+      const current = state.threads[sideChatId];
+      if (!current) return state;
+      return {
+        threads: {
+          ...state.threads,
+          [sideChatId]: {
+            ...current,
+            modelOverride: override,
+            updatedAt: new Date().toISOString(),
+          },
+        },
+      };
+    });
+  },
+
   mergeToMain: (sideChatId, mode = 'summary') => {
     const thread = get().threads[sideChatId];
     if (!thread || !thread.sourceSessionId) return null;
@@ -292,6 +483,9 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
       id: `merge_${sideChatId}_${Date.now().toString(36)}`,
       sideChatId: thread.sideSessionId ?? sideChatId,
       sourceSessionId: thread.sourceSessionId,
+      sourceSeq: thread.sourceSeq,
+      sourceNodeId: thread.sourceNodeId,
+      originSnippet: thread.originSnippet ?? thread.excerpt,
       title: thread.title,
       mode,
       summary: buildSideChatMergeSummary(thread, mode),
@@ -346,10 +540,34 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
     }));
   },
 
-  consumePendingPrompt: (sideChatId) => {
+  claimPendingPrompt: (sideChatId) => {
     const current = get().threads[sideChatId];
     const prompt = current?.pendingPrompt?.trim() || null;
     if (!current || !prompt) return null;
+    if (
+      current.pendingPromptStatus &&
+      current.pendingPromptStatus !== 'pending'
+    ) {
+      return null;
+    }
+    set((state) => {
+      const target = state.threads[sideChatId];
+      if (!target) return state;
+      return {
+        threads: {
+          ...state.threads,
+          [sideChatId]: {
+            ...target,
+            pendingPrompt: prompt,
+            pendingPromptStatus: 'launching',
+          },
+        },
+      };
+    });
+    return prompt;
+  },
+
+  markPendingPromptSent: (sideChatId) => {
     set((state) => {
       const target = state.threads[sideChatId];
       if (!target) return state;
@@ -357,14 +575,40 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
       return {
         threads: {
           ...state.threads,
-          [sideChatId]: rest,
+          [sideChatId]: {
+            ...rest,
+            pendingPromptStatus: 'sent',
+          },
         },
       };
     });
-    return prompt;
+  },
+
+  markPendingPromptFailed: (sideChatId) => {
+    set((state) => {
+      const target = state.threads[sideChatId];
+      if (!target) return state;
+      return {
+        threads: {
+          ...state.threads,
+          [sideChatId]: {
+            ...target,
+            pendingPromptStatus: 'failed',
+          },
+        },
+      };
+    });
+  },
+
+  consumePendingPrompt: (sideChatId) => {
+    const claimed = get().claimPendingPrompt(sideChatId);
+    if (!claimed) return null;
+    get().markPendingPromptSent(sideChatId);
+    return claimed;
   },
 
   removeThread: (sideChatId) => {
+    abortActiveSideChatFlight(sideChatId);
     set((state) => {
       const next: Record<string, SideChatThread> = {};
       for (const [id, thread] of Object.entries(state.threads)) {
@@ -375,6 +619,7 @@ export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
   },
 
   reset: () => {
+    abortAllActiveSideChatFlights();
     set({
       threads: {},
       mergedBySession: {},

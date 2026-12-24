@@ -113,6 +113,10 @@ type Input struct {
 	BotRole                string
 	SessionID              string
 	SessionKind            string
+	ForkedFromSessionID    string
+	ForkedAtNodeID         string
+	ForkAnchorSeq          int64
+	OriginSnippet          string
 	HarnessID              sse.HarnessID
 	AGYFallbackHostContext bool
 	ProjectID              string
@@ -244,6 +248,8 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 
 	layers := make([]Layer, 0, 7)
 
+	isBtw := strings.TrimSpace(in.SessionKind) == "btw"
+
 	// 1. Identity & Runtime Context.
 	runtimeText := renderRuntimeContextLayer(botName, botID, in, botHomeDir, botWorkspaceDir, scratchDir)
 	layers = append(layers, makeLayer("host_runtime", CategoryHostRuntime, "Identity & Runtime Context", false, "", runtimeText, 0))
@@ -254,7 +260,11 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 	if skillDocPath != "" && skillDocPath != FallbackBundledSkillPath {
 		toolsSourcePath = skillDocPath
 	}
-	layers = append(layers, makeLayer("tools", CategoryTools, "Tools", false, toolsSourcePath, renderToolsSection(skillDocPath), 0))
+	toolsContent := renderToolsSection(skillDocPath)
+	if isBtw {
+		toolsContent = renderBtwToolsSection(skillDocPath)
+	}
+	layers = append(layers, makeLayer("tools", CategoryTools, "Tools", false, toolsSourcePath, toolsContent, 0))
 
 	// 3. Global Rules ($ELLO_HOME/RULES.md — omitted when missing or empty).
 	if rawRules, ok := a.readConfinedText(sb, "RULES.md"); ok {
@@ -289,8 +299,12 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 	memContent, truncatedLines := renderMemoryLayer(rawMemory, a.maxMemoryLines, a.maxMemoryTokens)
 	layers = append(layers, makeLayer("memory", CategoryMemory, "MEMORY.md", true, memoryPath, memContent, truncatedLines))
 
-	// 6. Core Rules.
-	layers = append(layers, makeLayer("core_rules", CategoryCoreRules, "Rules", false, "", coreRulesSectionTemplate, 0))
+	// 6. Core Rules (replaced with dedicated read-only /btw side-chat instructions in btw sessions).
+	if isBtw {
+		layers = append(layers, makeLayer("core_rules", CategoryCoreRules, "Side Chat Rules (/btw)", false, "", renderBtwRulesSection(in), 0))
+	} else {
+		layers = append(layers, makeLayer("core_rules", CategoryCoreRules, "Rules", false, "", coreRulesSectionTemplate, 0))
+	}
 
 	// 7. Conditional First Run onboarding (Home session before first assistant turn).
 	firstRunText := ""
@@ -477,6 +491,25 @@ func renderRuntimeContextLayer(
 		kind = "home"
 	}
 	fmt.Fprintf(&b, "- Session: `%s` (kind: `%s`)\n", strings.TrimSpace(in.SessionID), kind)
+	if kind == "btw" {
+		if parentID := strings.TrimSpace(in.ForkedFromSessionID); parentID != "" {
+			var anchorDetails []string
+			if nodeID := strings.TrimSpace(in.ForkedAtNodeID); nodeID != "" {
+				anchorDetails = append(anchorDetails, fmt.Sprintf("node `%s`", nodeID))
+			}
+			if in.ForkAnchorSeq > 0 {
+				anchorDetails = append(anchorDetails, fmt.Sprintf("turn %d", in.ForkAnchorSeq))
+			}
+			if len(anchorDetails) > 0 {
+				fmt.Fprintf(&b, "- Side-chat branch origin: forked from parent session `%s` (%s)\n", parentID, strings.Join(anchorDetails, ", "))
+			} else {
+				fmt.Fprintf(&b, "- Side-chat branch origin: forked from parent session `%s`\n", parentID)
+			}
+		}
+		if snippet := strings.TrimSpace(in.OriginSnippet); snippet != "" {
+			fmt.Fprintf(&b, "- Started from: %q\n", snippet)
+		}
+	}
 
 	fmt.Fprintf(&b, "- Workspace: %s\n", formatWorkspaceClause(in, botWorkspaceDir, scratchDir))
 

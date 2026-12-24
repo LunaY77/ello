@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { IMAGE_MAX_BYTES } from '../../model/images';
 import { NewSessionView } from '../NewSessionView';
+import { getSideChatState } from '../transcript/side-chat-store';
 
 import { Composer } from './Composer';
 
@@ -883,5 +884,77 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.click(screen.getByTestId('composer-queue-interrupt-now'));
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit.mock.calls[0]?.[0]).toBe('第二条加急任务');
+  });
+
+  it('clears Tiptap document and draft completely before opening /btw side question and preserves anchor metadata', async () => {
+    getSideChatState().reset();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'ses-btw-clear',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Main Session',
+    });
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <Composer
+        sessionId={session.id}
+        btwAnchor={{
+          nodeId: 'nd_turn1_reply',
+          seq: 4,
+          snippet: '第一轮架构结论',
+        }}
+        initialSegments={[
+          { type: 'slash_command', command: '/btw', source: 'builtin' },
+          { type: 'text', text: ' 为什么这里用退避窗口？' },
+        ]}
+        onSubmit={onSubmit}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    expect(box.textContent).toContain('为什么这里用退避窗口？');
+
+    await user.click(box);
+    await user.keyboard('{Enter}');
+
+    // Must not submit to main session onSubmit; opens side chat thread with pendingPrompt + real anchor
+    expect(onSubmit).not.toHaveBeenCalled();
+    const threads = Object.values(getSideChatState().threads);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]).toMatchObject({
+      sourceSessionId: session.id,
+      sourceNodeId: 'nd_turn1_reply',
+      sourceSeq: 4,
+      originSnippet: '第一轮架构结论',
+      pendingPrompt: '为什么这里用退避窗口？',
+      pendingPromptStatus: 'pending',
+    });
+
+    // Both Tiptap editor DOM (including slash-command chip) and Zustand draft must be completely cleared
+    expect(box.textContent.trim()).toBe('');
+    expect(box.querySelector('[data-composer-token]')).toBeNull();
+    expect(
+      getComposerDraftsState().drafts[draftKey(session.id)],
+    ).toBeUndefined();
+
+    // Clicking toolbar composer-btw-btn consumes existing plain text and clears the main input cleanly
+    await user.type(box, '再确认一下超时时间');
+    expect(box.textContent).toContain('再确认一下超时时间');
+    await user.click(screen.getByTestId('composer-btw-btn'));
+
+    const allThreads = Object.values(getSideChatState().threads);
+    expect(allThreads).toHaveLength(2);
+    const secondThread = allThreads.find(
+      (item) => item.pendingPrompt === '再确认一下超时时间',
+    );
+    expect(secondThread).toBeDefined();
+    expect(secondThread?.sourceNodeId).toBe('nd_turn1_reply');
+    expect(box.textContent.trim()).toBe('');
+    expect(
+      getComposerDraftsState().drafts[draftKey(session.id)],
+    ).toBeUndefined();
   });
 });

@@ -100,11 +100,21 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
+/** 带父会话分叉锚点信息的旁问折叠行（用于在对话时间线中严格原位锚定）。 */
+export interface AnchoredSideQuestionFoldRowData extends SideQuestionFoldRowData {
+  /** 旁问分叉自父会话的节点 ID。 */
+  forkedAtNodeId?: string;
+  /** 旁问分叉点在父会话中的单调序号。 */
+  anchorSeq?: number;
+  /** 源自父会话分叉消息的单行摘录。 */
+  originSnippet?: string;
+}
+
 const NO_DRAFTS: readonly Draft[] = [];
 const NO_RUN_ERRORS: readonly StreamRunError[] = EMPTY_STREAM_RUN_ERRORS;
 const NO_OUTBOX: readonly OutboxRow[] = [];
 const NO_MERGED: readonly MergedSideChatReceipt[] = [];
-const NO_SIDE_QUESTIONS: readonly SideQuestionFoldRowData[] = [];
+const NO_SIDE_QUESTIONS: readonly AnchoredSideQuestionFoldRowData[] = [];
 const NO_PROMOTED: readonly SideChatTurn[] = [];
 const INITIAL_RECT = { width: 800, height: 600 };
 
@@ -142,7 +152,7 @@ interface Props {
   /** 回并至主线程尾部的 `btw` 旁路结论回执（保护前缀 KV Cache）。 */
   mergedSideChats?: readonly MergedSideChatReceipt[];
   /** 当前会话尚未以持久化合并记录展示的 `/btw` 旁问折叠行（进行中/就绪/已带回结论/已转会话）。 */
-  sideQuestions?: readonly SideQuestionFoldRowData[];
+  sideQuestions?: readonly AnchoredSideQuestionFoldRowData[];
   /** 点击已回并旁路回执里的“查看旁路记录”回调。 */
   onInspectSideChat?: (sideChatId: string) => void;
   /** 由 `btw` 无损转正带入的旁路轮次。 */
@@ -212,7 +222,11 @@ type VirtualEntry =
     }
   | { kind: 'tail-outbox'; key: string; row: OutboxRow }
   | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
-  | { kind: 'side-question-fold'; key: string; row: SideQuestionFoldRowData }
+  | {
+      kind: 'side-question-fold';
+      key: string;
+      row: AnchoredSideQuestionFoldRowData;
+    }
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
   | { kind: 'live-approval'; key: string; approval: InboxItem }
@@ -228,6 +242,134 @@ type VirtualEntry =
     }
   | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
+
+const SYNTHETIC_SEQ_NODE_RE = /^nd_seq_(\d+)$/;
+
+interface SideAnchorLocator {
+  forkedAtNodeId?: string;
+  anchorSeq?: number;
+}
+
+interface SideAnchorPlacement<T> {
+  afterTurn: Map<string, T[]>;
+  tail: T[];
+}
+
+/**
+ * 将旁问折叠条或未落盘合并回执按原发起锚点严格原地插入对应 `Turn` 之后：
+ * 1. 优先用 `forkedAtNodeId` 直接命中轮次内的 `owner` / `text` 节点 ID；
+ * 2. 其次通过 `transcript.records` 将任意 `node_id`（含 `run.ended` / 工具节点）映射为真实 `seq`，
+ *    或使用服务端返回的 `anchorSeq` / 合成 `nd_seq_<n>` 落入对应轮次的 `[minSeq, nextMinSeq)` 区间；
+ * 3. 仅当历史数据既无 `forkedAtNodeId` 也无 `anchorSeq` 时才兜底置尾。
+ */
+function placeAnchoredSideItems<T>(
+  turns: readonly Turn[],
+  recordSeqByNodeId: ReadonlyMap<string, number>,
+  items: readonly T[],
+  locate: (item: T) => SideAnchorLocator,
+): SideAnchorPlacement<T> {
+  const afterTurn = new Map<string, T[]>();
+  const tail: T[] = [];
+  if (items.length === 0) {
+    return { afterTurn, tail };
+  }
+  if (turns.length === 0) {
+    return { afterTurn, tail: [...items] };
+  }
+
+  const turnMeta = turns.map((turn) => {
+    const nodeIds = new Set<string>();
+    let minSeq: number | null = null;
+    for (const step of turn.steps) {
+      if ('nodeId' in step && typeof step.nodeId === 'string' && step.nodeId) {
+        nodeIds.add(step.nodeId);
+      }
+      if (
+        'seq' in step &&
+        typeof step.seq === 'number' &&
+        Number.isFinite(step.seq)
+      ) {
+        if (minSeq === null || step.seq < minSeq) {
+          minSeq = step.seq;
+        }
+      }
+    }
+    return { key: turn.key, nodeIds, minSeq };
+  });
+
+  const appendToTurn = (turnKey: string, item: T) => {
+    const bucket = afterTurn.get(turnKey);
+    if (bucket) bucket.push(item);
+    else afterTurn.set(turnKey, [item]);
+  };
+
+  for (const item of items) {
+    const { forkedAtNodeId, anchorSeq } = locate(item);
+    const trimmedNodeId = forkedAtNodeId?.trim() || '';
+
+    // 1. 精确匹配轮次内步骤的 nodeId
+    if (trimmedNodeId) {
+      let matchedTurnKey: string | null = null;
+      for (const meta of turnMeta) {
+        if (meta.nodeIds.has(trimmedNodeId)) {
+          matchedTurnKey = meta.key;
+          break;
+        }
+      }
+      if (matchedTurnKey !== null) {
+        appendToTurn(matchedTurnKey, item);
+        continue;
+      }
+    }
+
+    // 2. 按记录 seq 或 anchorSeq 落入对应轮次序号区间
+    let resolvedSeq: number | undefined;
+    if (trimmedNodeId) {
+      const fromRecord = recordSeqByNodeId.get(trimmedNodeId);
+      if (fromRecord !== undefined) {
+        resolvedSeq = fromRecord;
+      }
+    }
+    if (
+      resolvedSeq === undefined &&
+      typeof anchorSeq === 'number' &&
+      Number.isFinite(anchorSeq) &&
+      anchorSeq > 0
+    ) {
+      resolvedSeq = anchorSeq;
+    }
+    if (resolvedSeq === undefined && trimmedNodeId) {
+      const syntheticMatch = SYNTHETIC_SEQ_NODE_RE.exec(trimmedNodeId);
+      if (syntheticMatch?.[1]) {
+        const parsed = Number.parseInt(syntheticMatch[1], 10);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          resolvedSeq = parsed;
+        }
+      }
+    }
+
+    if (resolvedSeq !== undefined) {
+      let anchorTurnKey: string | null = null;
+      for (const meta of turnMeta) {
+        if (meta.minSeq !== null && meta.minSeq <= resolvedSeq) {
+          anchorTurnKey = meta.key;
+        }
+      }
+      if (anchorTurnKey === null) {
+        anchorTurnKey = turnMeta[0]?.key ?? null;
+      }
+      if (anchorTurnKey !== null) {
+        appendToTurn(anchorTurnKey, item);
+        continue;
+      }
+    }
+
+    // 3. 既无 nodeId 也无 anchorSeq 的历史数据兜底置尾
+    tail.push(item);
+  }
+
+  return { afterTurn, tail };
+}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -622,6 +764,41 @@ export function Transcript({
 
   const bootstrapWorktrees = useBootstrapWorktrees();
   const turns = useMemo(() => groupTurns(steps), [steps]);
+  const recordSeqByNodeId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const line of transcript.records) {
+      if (line.node_id) {
+        map.set(line.node_id, line.seq);
+      }
+    }
+    return map;
+  }, [transcript.records]);
+  const mergedSideChatPlacement = useMemo(
+    () =>
+      placeAnchoredSideItems(
+        turns,
+        recordSeqByNodeId,
+        unpersistedMergedSideChats,
+        (receipt) => ({
+          forkedAtNodeId: receipt.sourceNodeId,
+          anchorSeq: receipt.sourceSeq,
+        }),
+      ),
+    [recordSeqByNodeId, turns, unpersistedMergedSideChats],
+  );
+  const sideQuestionPlacement = useMemo(
+    () =>
+      placeAnchoredSideItems(
+        turns,
+        recordSeqByNodeId,
+        visibleSideQuestionRows,
+        (row) => ({
+          forkedAtNodeId: row.forkedAtNodeId,
+          anchorSeq: row.anchorSeq,
+        }),
+      ),
+    [recordSeqByNodeId, turns, visibleSideQuestionRows],
+  );
 
   // 预计算每轮专属的已修改文件快照及最后一轮含变更的 Turn Key（仅最新变更轮且 <=6 文件默认展开）
   const { turnChangedFilesByKey, latestChangedTurnKey } = useMemo(() => {
@@ -754,6 +931,28 @@ export function Transcript({
       if (anchoredApprovals) {
         pushApprovalEntries(anchoredApprovals, turn.key);
       }
+      const anchoredMergedSides = mergedSideChatPlacement.afterTurn.get(
+        turn.key,
+      );
+      if (anchoredMergedSides) {
+        for (const receipt of anchoredMergedSides) {
+          list.push({
+            kind: 'merged-side-chat',
+            key: `merged:${receipt.id}`,
+            receipt,
+          });
+        }
+      }
+      const anchoredSideRows = sideQuestionPlacement.afterTurn.get(turn.key);
+      if (anchoredSideRows) {
+        for (const row of anchoredSideRows) {
+          list.push({
+            kind: 'side-question-fold',
+            key: `side-question:${row.id}`,
+            row,
+          });
+        }
+      }
     });
     for (const row of placement.tail) {
       list.push({ kind: 'tail-outbox', key: `outbox:${row.id}`, row });
@@ -765,14 +964,14 @@ export function Transcript({
         turns: promotedTurns,
       });
     }
-    for (const receipt of unpersistedMergedSideChats) {
+    for (const receipt of mergedSideChatPlacement.tail) {
       list.push({
         kind: 'merged-side-chat',
         key: `merged:${receipt.id}`,
         receipt,
       });
     }
-    for (const row of visibleSideQuestionRows) {
+    for (const row of sideQuestionPlacement.tail) {
       list.push({
         kind: 'side-question-fold',
         key: `side-question:${row.id}`,
@@ -813,10 +1012,10 @@ export function Transcript({
     mergedLiveDraft,
     draftPlacement,
     approvalPlacement,
+    mergedSideChatPlacement,
+    sideQuestionPlacement,
     promotedTurns,
     sessionId,
-    unpersistedMergedSideChats,
-    visibleSideQuestionRows,
     unpersistedRunErrors,
     liveBrowserHandoffs,
     outgoing,
@@ -1424,6 +1623,7 @@ export function Transcript({
         sourceSessionId: sessionId,
         sourceSeq: resolvedSeq,
         sourceNodeId: resolvedNodeId,
+        originSnippet: excerpt,
         botId: resolvedBotId,
         title: resolvedTitle,
         excerpt,

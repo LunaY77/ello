@@ -46,18 +46,36 @@ func (s *Service) ForkSession(ctx context.Context, sessionID string, req ForkReq
 	return s.forkSessionLocked(ctx, sessionID, req)
 }
 
+type forkOverrides struct {
+	model  *string
+	effort *string
+	fast   *bool
+}
+
+type btwBranchBoundaryNoticeMeta struct {
+	SourceSessionID string  `json:"source_session_id"`
+	ForkedAtNodeID  *string `json:"forked_at_node_id,omitempty"`
+	ForkAnchorSeq   int64   `json:"fork_anchor_seq,omitempty"`
+	OriginSnippet   string  `json:"origin_snippet,omitempty"`
+}
+
 func (s *Service) forkSessionLocked(ctx context.Context, sessionID string, req ForkRequest) (*ForkResponse, error) {
 	source, targetBot, err := s.validateForkInputs(ctx, sessionID, req)
 	if err != nil {
 		return nil, err
 	}
 	plan := buildForkPlan(source, targetBot, req)
-	newRow, err := s.insertForkedSessionRow(ctx, source, targetBot, plan.harness, plan.kind, plan.ephemeral, plan.forkPoint, plan.title, plan.useHandoff)
+	overrides := forkOverrides{
+		model:  req.ModelOverride,
+		effort: req.EffortOverride,
+		fast:   req.FastOverride,
+	}
+	newRow, err := s.insertForkedSessionRow(ctx, source, targetBot, plan.harness, plan.kind, plan.ephemeral, plan.forkPoint, plan.title, plan.useHandoff, overrides)
 	if err != nil {
 		return nil, err
 	}
 	cwd := s.resolveSessionCWD(ctx, source.WorktreeID, targetBot.ID)
-	effModel := resolveEffectiveModel(source.ModelOverride, targetBot.DefaultModel)
+	effModel := resolveEffectiveModel(newRow.ModelOverride, targetBot.DefaultModel)
 	return s.finalizeForkedJournal(ctx, source, targetBot, newRow, plan, cwd, effModel)
 }
 
@@ -127,8 +145,16 @@ func (s *Service) finalizeForkedJournal(
 	plan forkPlan,
 	cwd, effModel string,
 ) (*ForkResponse, error) {
+	var anchorMeta sessionjournal.ForkAnchorMeta
+	if plan.mode == ForkModeBtw {
+		anchorMeta = s.journal.ResolveForkAnchorMeta(ctx, source.ID, plan.forkPoint)
+	}
 	if plan.useHandoff {
-		summary, copied, err := s.initHandoffSession(ctx, source, newRow, plan.forkPoint, plan.strategy, cwd, targetBot.Name, effModel)
+		strategy := plan.strategy
+		if plan.mode == ForkModeBtw {
+			strategy = sessionjournal.HandoffBtwBranch
+		}
+		summary, copied, err := s.initHandoffSession(ctx, source, newRow, plan.forkPoint, strategy, anchorMeta, cwd, targetBot.Name, effModel)
 		if err != nil {
 			return nil, err
 		}
@@ -136,19 +162,44 @@ func (s *Service) finalizeForkedJournal(
 		if err != nil {
 			return nil, err
 		}
-		strat := plan.strategy
 		return &ForkResponse{
 			Session:             *hydrated,
 			ForkedFromSessionID: source.ID,
 			ForkedAtNodeID:      plan.forkPoint,
 			CopiedNodes:         copied,
-			HandoffStrategy:     &strat,
+			HandoffStrategy:     &strategy,
 			HandoffSummary:      &summary,
 		}, nil
 	}
 	copied, _, err := s.journal.ForkJournal(ctx, source.ID, newRow.ID, plan.forkPoint, cwd, targetBot.Name, effModel)
 	if err != nil {
 		return nil, err
+	}
+	if plan.mode == ForkModeBtw {
+		var anchorSeq int64
+		if anchorMeta.AnchorSeq != nil {
+			anchorSeq = *anchorMeta.AnchorSeq
+		}
+		originSnippet := ""
+		if anchorMeta.OriginSnippet != nil {
+			originSnippet = *anchorMeta.OriginSnippet
+		}
+		boundaryText := sessionjournal.FormatBtwBranchBoundary(source.ID, anchorSeq, originSnippet)
+		if _, bErr := s.journal.AppendNotice(
+			ctx,
+			newRow.ID,
+			sessionjournal.BtwBranchBoundaryNoticeCode,
+			boundaryText,
+			btwBranchBoundaryNoticeMeta{
+				SourceSessionID: source.ID,
+				ForkedAtNodeID:  plan.forkPoint,
+				ForkAnchorSeq:   anchorSeq,
+				OriginSnippet:   originSnippet,
+			},
+			nil,
+		); bErr != nil {
+			return nil, bErr
+		}
 	}
 	hydrated, err := s.GetSession(ctx, newRow.ID)
 	if err != nil {
@@ -1308,7 +1359,7 @@ func (s *Service) createHandoverForkLocked(
 	}
 	forkPoint := sse.CloneStringPtr(liveSource.ActiveHeadNodeID)
 	title := buildHandoverTitle(liveSource, sourceBot, targetBot)
-	newRow, err := s.insertForkedSessionRow(ctx, liveSource, targetBot, sse.NormalizeHarnessID(targetBot.DefaultHarnessID), KindProject, false, forkPoint, title, true)
+	newRow, err := s.insertForkedSessionRow(ctx, liveSource, targetBot, sse.NormalizeHarnessID(targetBot.DefaultHarnessID), KindProject, false, forkPoint, title, true, forkOverrides{})
 	if err != nil {
 		return nil, err
 	}
@@ -1408,6 +1459,7 @@ func (s *Service) initHandoffSession(
 	source, target *model.Session,
 	forkPoint *string,
 	strategy sessionjournal.HandoffStrategy,
+	anchorMeta sessionjournal.ForkAnchorMeta,
 	cwd, agent, effModel string,
 ) (string, int, error) {
 	if _, err := s.journal.InitSession(ctx, target.ID, cwd, agent, effModel, &source.ID, forkPoint); err != nil {
@@ -1417,10 +1469,20 @@ func (s *Service) initHandoffSession(
 	if err != nil {
 		return "", 0, err
 	}
+	var anchorSeq int64
+	if anchorMeta.AnchorSeq != nil {
+		anchorSeq = *anchorMeta.AnchorSeq
+	}
+	originSnippet := ""
+	if anchorMeta.OriginSnippet != nil {
+		originSnippet = *anchorMeta.OriginSnippet
+	}
 	summary := sessionjournal.CompileHandoffPack(sessionjournal.HandoffPackInput{
 		Strategy:        strategy,
 		SourceSessionID: source.ID,
 		ForkedAtNodeID:  forkPoint,
+		ForkAnchorSeq:   anchorSeq,
+		OriginSnippet:   originSnippet,
 		Records:         srcRecs,
 	})
 	if _, err := s.journal.AppendNotice(ctx, target.ID, "handoff.pack", summary, handoffPackNoticeMeta{
@@ -1443,15 +1505,27 @@ func (s *Service) insertForkedSessionRow(
 	forkPoint *string,
 	title string,
 	clearModelOverride bool,
+	overrides forkOverrides,
 ) (*model.Session, error) {
 	now := s.db.NowISO()
 	newID := constants.MustNewPrefixedID(constants.PrefixSession)
 	var modelOverride *string
-	if !clearModelOverride {
+	if overrides.model != nil && strings.TrimSpace(*overrides.model) != "" {
+		v := strings.TrimSpace(*overrides.model)
+		modelOverride = &v
+	} else if !clearModelOverride {
 		modelOverride = sse.CloneStringPtr(source.ModelOverride)
 	}
+	effortOverride := sse.CloneStringPtr(source.EffortOverride)
+	if overrides.effort != nil && strings.TrimSpace(*overrides.effort) != "" {
+		v := strings.TrimSpace(*overrides.effort)
+		effortOverride = &v
+	}
 	var fastOverride *int64
-	if source.FastOverride != nil {
+	if overrides.fast != nil {
+		v := boolToInt64(*overrides.fast)
+		fastOverride = &v
+	} else if source.FastOverride != nil {
 		v := *source.FastOverride
 		fastOverride = &v
 	}
@@ -1470,7 +1544,7 @@ func (s *Service) insertForkedSessionRow(
 		Ephemeral:              boolToInt64(ephemeral),
 		Title:                  title,
 		ModelOverride:          modelOverride,
-		EffortOverride:         sse.CloneStringPtr(source.EffortOverride),
+		EffortOverride:         effortOverride,
 		FastOverride:           fastOverride,
 		PermissionModeOverride: sse.CloneStringPtr(source.PermissionModeOverride),
 		ComputerTargetOverride: sse.CloneStringPtr(source.ComputerTargetOverride),
@@ -1817,7 +1891,9 @@ func isHandoffPackFrom(raw json.RawMessage, mainSessionID string) bool {
 	if err := json.Unmarshal(raw, &notice); err != nil {
 		return false
 	}
-	if notice.Code != "handoff.pack" && notice.Code != "handoff.received" {
+	if notice.Code != "handoff.pack" &&
+		notice.Code != "handoff.received" &&
+		notice.Code != sessionjournal.BtwBranchBoundaryNoticeCode {
 		return false
 	}
 	return notice.Metadata.SourceSessionID == mainSessionID
