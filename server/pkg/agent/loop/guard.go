@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -193,7 +194,7 @@ func failureRoundFingerprint(calls []agent.ToolCall, results []agent.Message) [3
 		writeHashField(h, &lenBuf, CanonicalCallFingerprint(call))
 		writeHashField(h, &lenBuf, string(res.Outcome))
 		if code, ok := nonZeroExitCode(res.Metadata); ok {
-			writeHashField(h, &lenBuf, strconv.Itoa(code))
+			writeHashField(h, &lenBuf, code)
 		} else {
 			writeHashField(h, &lenBuf, "")
 		}
@@ -230,25 +231,76 @@ func isToolFailure(msg agent.Message) bool {
 	return nonZero
 }
 
-func nonZeroExitCode(meta map[string]any) (int, bool) {
+// nonZeroExitCode extracts a canonical non-zero exit code string from tool
+// metadata. Pointer types (such as *int from BashOutputTool) are nil-checked
+// so a typed-nil exit_code representing a running background task never panics
+// or counts as a failure.
+func nonZeroExitCode(meta map[string]any) (string, bool) {
 	if len(meta) == 0 {
-		return 0, false
+		return "", false
 	}
 	raw, ok := meta["exit_code"]
 	if !ok || raw == nil {
-		return 0, false
+		return "", false
 	}
 	switch v := raw.(type) {
 	case int:
-		return v, v != 0
+		if v == 0 {
+			return "", false
+		}
+		return strconv.Itoa(v), true
+	case *int:
+		if v == nil || *v == 0 {
+			return "", false
+		}
+		return strconv.Itoa(*v), true
+	case int32:
+		if v == 0 {
+			return "", false
+		}
+		return strconv.FormatInt(int64(v), 10), true
+	case *int32:
+		if v == nil || *v == 0 {
+			return "", false
+		}
+		return strconv.FormatInt(int64(*v), 10), true
 	case int64:
-		return int(v), v != 0
+		if v == 0 {
+			return "", false
+		}
+		return strconv.FormatInt(v, 10), true
+	case *int64:
+		if v == nil || *v == 0 {
+			return "", false
+		}
+		return strconv.FormatInt(*v, 10), true
+	case uint:
+		if v == 0 {
+			return "", false
+		}
+		return strconv.FormatUint(uint64(v), 10), true
+	case uint64:
+		if v == 0 {
+			return "", false
+		}
+		return strconv.FormatUint(v, 10), true
 	case float64:
-		return int(v), int(v) != 0
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v == 0 {
+			return "", false
+		}
+		return strconv.FormatFloat(v, 'f', 0, 64), true
 	case json.Number:
-		n, err := v.Int64()
-		return int(n), err == nil && n != 0
+		if n, err := v.Int64(); err == nil {
+			if n == 0 {
+				return "", false
+			}
+			return strconv.FormatInt(n, 10), true
+		}
+		if f, err := v.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && math.Trunc(f) == f && f != 0 {
+			return strconv.FormatFloat(f, 'f', 0, 64), true
+		}
+		return "", false
 	default:
-		return 0, false
+		return "", false
 	}
 }
