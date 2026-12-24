@@ -21,16 +21,31 @@ const (
 	RoleExecutionNode Role = "execution_node"
 	RoleRemoteMobile  Role = "remote_mobile"
 	RoleRemoteNode    Role = "remote_node"
+	RoleAgentRun      Role = "agent_run"
 )
 
 // Principal represents an authenticated caller injected into request context
 // by the Auth middleware.
 type Principal struct {
-	Kind     string   `json:"kind"`
-	DeviceID string   `json:"device_id,omitempty"`
-	Role     Role     `json:"role"`
-	Scopes   []string `json:"scopes"`
-	HostID   string   `json:"host_id,omitempty"`
+	Kind      string   `json:"kind"`
+	DeviceID  string   `json:"device_id,omitempty"`
+	Role      Role     `json:"role"`
+	Scopes    []string `json:"scopes"`
+	HostID    string   `json:"host_id,omitempty"`
+	BotID     string   `json:"bot_id,omitempty"`
+	SessionID string   `json:"session_id,omitempty"`
+	RunID     string   `json:"run_id,omitempty"`
+}
+
+// IsAgentRun reports whether p represents an authenticated scoped Agent run
+// principal (ert_ token / RoleAgentRun), which must never obtain host-control
+// privileges on public control-plane endpoints.
+func (p *Principal) IsAgentRun() bool {
+	if p == nil {
+		return false
+	}
+	return canonicalRoleClass(p.Role) == RoleAgentRun ||
+		strings.EqualFold(strings.TrimSpace(p.Kind), string(RoleAgentRun))
 }
 
 // CanManageControlPlane reports whether p may access control-plane management

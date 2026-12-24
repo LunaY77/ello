@@ -332,7 +332,7 @@ func TestBrowserProfilesCRUDAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create profile: %v", err)
 	}
-	if created.ID != customID || created.PartitionKey != "persist:"+customID {
+	if created.ID != customID || created.PartitionKey != "persist:ello-profile-"+customID {
 		t.Fatalf("unexpected profile view: %+v", created)
 	}
 
@@ -2105,5 +2105,129 @@ func TestApprovalCoordinatorBoundedEvictionAndRestartNoReplay(t *testing.T) {
 	rPostRestart, err := svc2.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionFill, Selector: &sel, Value: &val}, execCtx)
 	if err != nil || rPostRestart.OK || !rPostRestart.ApprovalRequired || rPostRestart.ApprovalInboxItemID == nil || *rPostRestart.ApprovalInboxItemID == preRestartCardID || calls != 1 {
 		t.Fatalf("post-restart service MUST NOT replay pre-restart card %s: res=%+v calls=%d err=%v", preRestartCardID, rPostRestart, calls, err)
+	}
+}
+
+func TestDesktopHostBridgeActionRPCParamsAndTabLifecycleNotifications(t *testing.T) {
+	ctx := context.Background()
+	env := newBrowserTestEnv(t, nil)
+
+	env.dispatcher.registerHost(t, "desktop_mac_1", []protocol.Capability{protocol.CapabilityWebviewBrowser}, "", "darwin")
+
+	var (
+		mu             sync.Mutex
+		capturedMethod []string
+		capturedAction map[string]any
+	)
+	env.dispatcher.callFunc = func(_ context.Context, _ string, method string, params any) (json.RawMessage, error) {
+		raw, _ := json.Marshal(params)
+		var decoded map[string]any
+		_ = json.Unmarshal(raw, &decoded)
+		mu.Lock()
+		capturedMethod = append(capturedMethod, method)
+		if method == "browser.action" {
+			capturedAction = decoded
+		}
+		mu.Unlock()
+		return json.RawMessage(`{
+			"ok": true,
+			"output": "Scrolled up 640px",
+			"url": "http://127.0.0.1:5173/demo",
+			"title": "Demo",
+			"console_errors": ["warn-err"],
+			"dialogs": [],
+			"downloads": [{"filename":"report.csv","url":"http://127.0.0.1:5173/report.csv"}],
+			"new_tab_ids": ["http://127.0.0.1:5173/pop"],
+			"blocked_print": false
+		}`), nil
+	}
+
+	prof, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{
+		ProfileID: ports.NonEmptyStrPtr("desktop_sync_prof"),
+		Name:      "Desktop Sync",
+		ScopeKind: browser.ProfileScopeGlobal,
+	})
+	if err != nil {
+		t.Fatalf("CreateProfile: %v", err)
+	}
+	if prof.PartitionKey != "persist:ello-profile-desktop_sync_prof" {
+		t.Fatalf("expected unified partition_key, got %q", prof.PartitionKey)
+	}
+
+	var createdScopeJSON string
+	env.db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "browser" && ev.Action == dal.ChangeActionCreated {
+			createdScopeJSON = ev.ScopeJSON
+		}
+	})
+
+	// 1. CreateTab persists Outbox event with scope.bot_id AND notifies desktop browser.tabs.create.
+	tab, err := env.svc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: prof.ID,
+		SessionID: &env.sessionID,
+		ProjectID: &env.projectID,
+		URL:       "http://127.0.0.1:5173/demo",
+		OpenedBy:  "bot:" + env.botID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTab: %v", err)
+	}
+
+	// Verify Outbox scope includes bot_id so renderer Workbench mounts the tab in the bot space.
+	if !strings.Contains(createdScopeJSON, `"bot_id":"`+env.botID+`"`) {
+		t.Fatalf("expected outbox scope_json to include bot_id=%q, got %s", env.botID, createdScopeJSON)
+	}
+
+	// 2. ExecuteAction forwards extra_args, timeout_ms, initiated_by_bot_id, initiated_by_bot_name to desktop RPC.
+	res, err := env.svc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{
+		Action:    browser.ActionScroll,
+		TimeoutMS: 9500,
+		ExtraArgs: &browser.ActionExtraArgs{
+			Direction:  "up",
+			Amount:     640,
+			PromptText: "note-pt",
+		},
+	}, browser.ExecutionContext{
+		BotID:                 env.botID,
+		SessionID:             &env.sessionID,
+		SessionPermissionMode: permission.ModeFullAccess,
+		PermissionPolicy:      permission.Policy{AllowFullAccess: true},
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("ExecuteAction(scroll): res=%+v err=%v", res, err)
+	}
+	mu.Lock()
+	gotAction := capturedAction
+	mu.Unlock()
+	if gotAction["timeout_ms"] != float64(9500) {
+		t.Fatalf("expected timeout_ms=9500 forwarded to desktop RPC, got %+v", gotAction)
+	}
+	if gotAction["initiated_by_bot_id"] != env.botID {
+		t.Fatalf("expected initiated_by_bot_id=%q forwarded, got %+v", env.botID, gotAction)
+	}
+	if gotAction["initiated_by_bot_name"] == "" {
+		t.Fatalf("expected non-empty initiated_by_bot_name forwarded, got %+v", gotAction)
+	}
+	extraMap, _ := gotAction["extra_args"].(map[string]any)
+	if extraMap["direction"] != "up" || extraMap["amount"] != float64(640) || extraMap["prompt_text"] != "note-pt" {
+		t.Fatalf("expected full extra_args forwarded, got %+v", gotAction["extra_args"])
+	}
+	if len(res.Effects.Downloads) != 1 || res.Effects.Downloads[0].InitiatedByBotID != env.botID {
+		t.Fatalf("expected attributed downloads effect, got %+v", res.Effects.Downloads)
+	}
+	if len(res.Effects.ConsoleErrors) != 1 || len(res.Effects.NewTabIDs) != 1 {
+		t.Fatalf("expected console_errors & new_tab_ids preserved, got %+v", res.Effects)
+	}
+
+	// 3. CloseTab notifies desktop browser.tabs.close.
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:"+env.botID, false); err != nil {
+		t.Fatalf("CloseTab: %v", err)
+	}
+	mu.Lock()
+	methods := append([]string(nil), capturedMethod...)
+	mu.Unlock()
+	wantOrder := []string{"browser.tabs.create", "browser.action", "browser.tabs.close"}
+	if strings.Join(methods, ",") != strings.Join(wantOrder, ",") {
+		t.Fatalf("desktop HostBridge RPC sequence = %v, want %v", methods, wantOrder)
 	}
 }

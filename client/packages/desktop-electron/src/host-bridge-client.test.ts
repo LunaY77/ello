@@ -316,18 +316,38 @@ describe('HostBridgeClient', () => {
     expect(gotoResp.result.navigated).toBe(true);
     expect(gotoResp.result.url).toBe('https://example.com/next');
 
-    // Mock executeJavaScript for click/fill on the real WebContents instance
-    const tabWc = windowManager.getTabWebContents('btab_auto01');
-    expect(tabWc).not.toBeNull();
-    if (tabWc) {
-      tabWc.executeJavaScript = vi.fn(() =>
-        Promise.resolve({
-          ok: true,
-          output: 'Clicked @e1',
-          cursor: { x: 100, y: 60, label: '@e1' },
-        }),
-      );
-    }
+    // Configure CDP debugger responder for click on the real WebContents instance
+    const tabWc = mock.createdViews[0]?.webContents;
+    expect(tabWc).toBeDefined();
+    tabWc?.mockDebugger.setCommandResponder((method, params) => {
+      if (method === 'Runtime.evaluate') {
+        const expr =
+          typeof params?.expression === 'string' ? params.expression : '';
+        if (expr.includes('printCountBefore')) {
+          return {
+            result: {
+              value: {
+                ok: true,
+                x: 100,
+                y: 60,
+                label: '@e1',
+                printCountBefore: 0,
+              },
+            },
+          };
+        }
+        return {
+          result: {
+            value: {
+              url: 'https://example.com/next',
+              title: '',
+              printCount: 0,
+            },
+          },
+        };
+      }
+      return {};
+    });
 
     ws?.simulateMessage({
       jsonrpc: '2.0',
@@ -348,6 +368,15 @@ describe('HostBridgeClient', () => {
     expect(clickResp.id).toBe('srv-act-click');
     expect(clickResp.result.ok).toBe(true);
     expect(clickResp.result.output).toBe('Clicked @e1');
+    expect(
+      tabWc?.mockDebugger.commands.some(
+        (c) =>
+          c.method === 'Input.dispatchMouseEvent' &&
+          c.params?.type === 'mousePressed' &&
+          c.params.x === 100 &&
+          c.params.y === 60,
+      ),
+    ).toBe(true);
 
     // browser.action screenshot captures PNG dataUrl
     ws?.simulateMessage({

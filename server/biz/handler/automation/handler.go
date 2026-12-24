@@ -10,6 +10,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	automodel "github.com/LunaY77/ello/server/biz/model/public/automation"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
@@ -102,6 +103,10 @@ func (h *Handler) CreateBrowserProfile(ctx context.Context, c *app.RequestContex
 	if !h.ensureBrowser(c) {
 		return
 	}
+	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
+		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot create browser profiles via public control-plane endpoints."))
+		return
+	}
 	var req automodel.CreateBrowserProfileRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
@@ -149,6 +154,10 @@ func (h *Handler) DeleteBrowserProfile(ctx context.Context, c *app.RequestContex
 	if !h.ensureBrowser(c) {
 		return
 	}
+	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
+		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot delete browser profiles via public control-plane endpoints."))
+		return
+	}
 	var req automodel.DeleteBrowserProfileRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
@@ -159,6 +168,53 @@ func (h *Handler) DeleteBrowserProfile(ctx context.Context, c *app.RequestContex
 		return
 	}
 	pack.NoContent(c)
+}
+
+// resolvePublicAgentCaller detects whether the incoming public /v1/browser/*
+// request originates from a scoped Agent run (RoleAgentRun principal, attached
+// InternalCallerScope, or Bearer ert_ run token). Such callers are NEVER
+// granted HostControl privileges or user-tab ownership on public routes.
+func resolvePublicAgentCaller(
+	ctx context.Context,
+	c *app.RequestContext,
+) (isAgentRun bool, botID, sessionID, runID string, scope *workitem.InternalCallerScope) {
+	if principal, ok := middleware.PrincipalFromRequest(c); ok && principal != nil {
+		if principal.IsAgentRun() {
+			isAgentRun = true
+			botID = strings.TrimSpace(principal.BotID)
+			sessionID = strings.TrimSpace(principal.SessionID)
+			runID = strings.TrimSpace(principal.RunID)
+		}
+	} else if principal, ok := middleware.PrincipalFromContext(ctx); ok && principal != nil {
+		if principal.IsAgentRun() {
+			isAgentRun = true
+			botID = strings.TrimSpace(principal.BotID)
+			sessionID = strings.TrimSpace(principal.SessionID)
+			runID = strings.TrimSpace(principal.RunID)
+		}
+	}
+	if sc, ok := resolveInternalCallerScope(ctx, c); ok && sc != nil {
+		isAgentRun = true
+		scope = sc
+		if botID == "" {
+			botID = strings.TrimSpace(sc.BotID)
+		}
+		if sessionID == "" {
+			sessionID = strings.TrimSpace(sc.SessionID)
+		}
+		if runID == "" {
+			runID = strings.TrimSpace(sc.RunID)
+		}
+	}
+	if c != nil {
+		rawAuth := strings.TrimSpace(string(c.Request.Header.Peek("Authorization")))
+		if parts := strings.SplitN(rawAuth, " ", 2); len(parts) == 2 &&
+			strings.EqualFold(parts[0], "Bearer") &&
+			strings.HasPrefix(strings.TrimSpace(parts[1]), "ert_") {
+			isAgentRun = true
+		}
+	}
+	return isAgentRun, botID, sessionID, runID, scope
 }
 
 func (h *Handler) ensureBrowser(c *app.RequestContext) bool {

@@ -1193,3 +1193,180 @@ func TestInternalBrowserOpenURLInitialNavEnforcesGotoPermissionAndApproval(t *te
 		t.Fatalf("target server must receive 0 hits across all denied/unapproved calls, got %d", hits)
 	}
 }
+
+func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	dbPair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	t.Cleanup(func() { _ = dbPair.Close() })
+
+	now := dbPair.NowISO()
+	botID, otherBotID, sessionID, projectID := "bot_agent_run", "bot_other", "sess_agent_run", "proj_agent_run"
+	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Project.WithContext(ctx).Create(&model.Project{
+			ID: projectID, Name: "p", RootPath: tmp, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		for _, bid := range []string{botID, otherBotID} {
+			if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+				ID: bid, Name: bid, NameKey: bid, Role: "worker",
+				AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				return nil, err
+			}
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessionID, SessionKind: "project", BotID: botID, ProjectID: &projectID, HarnessID: "native", Title: "s", CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed db: %v", err)
+	}
+
+	inboxSvc, err := inbox.NewService(dbPair, nil)
+	if err != nil {
+		t.Fatalf("inbox svc: %v", err)
+	}
+	redactor := eventbus.NewSecretRedactor()
+	runner := &stubRunner{}
+	driver := browser.NewHeadlessDriver("agent-browser", runner, redactor)
+	pool := browser.NewHeadlessBrowserPool(tmp, driver, browser.HeadlessBrowserPoolConfig{}, nil)
+	t.Cleanup(func() { _ = pool.Close(ctx) })
+
+	browserSvc, err := browser.NewBrowserService(browser.ServiceConfig{
+		DB:           dbPair,
+		Driver:       driver,
+		HeadlessPool: pool,
+		Permissions:  permission.NewEngine(nil, nil),
+		Inbox:        inboxSvc,
+		Redactor:     redactor,
+	})
+	if err != nil {
+		t.Fatalf("browser svc: %v", err)
+	}
+	if err := browserSvc.EnsureDefaultProfile(ctx); err != nil {
+		t.Fatalf("EnsureDefaultProfile: %v", err)
+	}
+
+	verifier := stubVerifier{tokens: map[string]*middleware.Principal{
+		"admin-tok": {Kind: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}},
+		"ert_agent_run_secret": {
+			Kind:      "agent_run",
+			Role:      middleware.RoleAgentRun,
+			BotID:     botID,
+			SessionID: sessionID,
+		},
+	}}
+
+	opt := config.NewOptions(nil)
+	opt.CustomBinder = pack.NewStrictBinder()
+	engine := route.NewEngine(opt)
+	h := NewHandler(Config{Browser: browserSvc})
+	autorouter.RegisterProtected(engine, h, autorouter.MiddlewareConfig{Verifier: verifier})
+	autorouter.RegisterInternalProtected(engine, h, func(cCtx context.Context, c *app.RequestContext) {
+		SetInternalCallerScope(c, &workitem.InternalCallerScope{
+			RunID:     "run_agent_1",
+			SessionID: sessionID,
+			BotID:     botID,
+		})
+		c.Next(cCtx)
+	})
+
+	authAdmin := ut.Header{Key: "Authorization", Value: "Bearer admin-tok"}
+	authAgent := ut.Header{Key: "Authorization", Value: "Bearer ert_agent_run_secret"}
+
+	// Create a user-owned tab and an agent-owned tab via admin.
+	userTab, err := browserSvc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: browser.DefaultProfileID,
+		URL:       "https://example.com/user-tab",
+		OpenedBy:  "user",
+	})
+	if err != nil {
+		t.Fatalf("CreateTab(user): %v", err)
+	}
+	agentTab, err := browserSvc.CreateTab(ctx, browser.CreateTabInput{
+		ProfileID: browser.DefaultProfileID,
+		SessionID: &sessionID,
+		URL:       "https://example.com/agent-tab",
+		OpenedBy:  "bot:" + botID,
+	})
+	if err != nil {
+		t.Fatalf("CreateTab(agent): %v", err)
+	}
+
+	// 1. Router-level RBAC rejects RoleAgentRun across protected /v1/browser/* endpoints with 403.
+	if w := doReq(engine, http.MethodPost, "/v1/browser/profiles", `{"name":"Sneaky"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Router RBAC RoleAgentRun POST /v1/browser/profiles expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(engine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/action", `{"action":"click","selector":"#buy"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Router RBAC RoleAgentRun POST /v1/browser/tabs/:id/action expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// 2. Handler-level defense-in-depth: even if RoleAgentRun principal reaches tabs_handler/handler directly
+	//    (via Auth middleware without router RequireRoles), the handler MUST force HostControl=false, block
+	//    profile CRUD/takeover/user-tab mutation, and strip full_access escalation.
+	directOpt := config.NewOptions(nil)
+	directOpt.CustomBinder = pack.NewStrictBinder()
+	directEngine := route.NewEngine(directOpt)
+	authOnly := middleware.Auth(verifier)
+	directEngine.POST("/v1/browser/profiles", authOnly, h.CreateBrowserProfile)
+	directEngine.DELETE("/v1/browser/profiles/:profile_id", authOnly, h.DeleteBrowserProfile)
+	directEngine.POST("/v1/browser/tabs", authOnly, h.CreateBrowserTab)
+	directEngine.PATCH("/v1/browser/tabs/:browser_tab_id", authOnly, h.PatchBrowserTab)
+	directEngine.DELETE("/v1/browser/tabs/:browser_tab_id", authOnly, h.DeleteBrowserTab)
+	directEngine.POST("/v1/browser/tabs/:browser_tab_id/handoff/takeover", authOnly, h.TakeoverBrowserTabHandoff)
+	directEngine.POST("/v1/browser/tabs/:browser_tab_id/action", authOnly, h.ExecuteBrowserTabAction)
+	directEngine.POST("/v1/browser/tabs/:browser_tab_id/batch", authOnly, h.ExecuteBrowserTabBatch)
+
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/profiles", `{"name":"Sneaky"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST /v1/browser/profiles expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodDelete, "/v1/browser/profiles/default", "", authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun DELETE /v1/browser/profiles/default expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs", `{"profile_id":"default","url":"https://example.com","opened_by":"user"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST /tabs opened_by=user expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs", `{"profile_id":"default","url":"https://example.com","opened_by":"bot:`+otherBotID+`"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST /tabs other bot expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPatch, "/v1/browser/tabs/"+userTab.BrowserTabID, `{"title":"Hijacked"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun PATCH user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodDelete, "/v1/browser/tabs/"+userTab.BrowserTabID+"?force=true&actor=user", "", authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun DELETE user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/handoff/takeover", `{"reason":"spoof"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Handler RoleAgentRun POST takeover expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	wAct := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/action",
+		`{"action":"click","selector":"#buy","allow_full_access":true,"session_permission_mode":"full_access","bot_permission_mode":"full_access"}`, authAgent)
+	if wAct.Code != http.StatusOK || !bytes.Contains(wAct.Body.Bytes(), []byte(`"approval_required":true`)) {
+		t.Fatalf("Handler RoleAgentRun public /action MUST enforce approval (HostControl=false), got code=%d body=%s", wAct.Code, wAct.Body.String())
+	}
+	wBatch := doReq(directEngine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/batch",
+		`{"steps":[{"action":"click","selector":"#buy"}],"allow_full_access":true,"session_permission_mode":"full_access"}`, authAgent)
+	if wBatch.Code != http.StatusOK || !bytes.Contains(wBatch.Body.Bytes(), []byte(`"approval_required":true`)) {
+		t.Fatalf("Handler RoleAgentRun public /batch MUST enforce approval (HostControl=false), got code=%d body=%s", wBatch.Code, wBatch.Body.String())
+	}
+
+	// 3. Internal POST /internal/v1/browser/handoff-resume hyphen alias works identically to handoff_resume.
+	if w := doReq(engine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
+		t.Fatalf("admin takeover expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	wAlias := doReq(engine, http.MethodPost, "/internal/v1/browser/handoff-resume",
+		`{"browser_tab_id":"`+agentTab.BrowserTabID+`","action":"completed"}`)
+	if wAlias.Code != http.StatusOK || !bytes.Contains(wAlias.Body.Bytes(), []byte(`"handoff_active":false`)) {
+		t.Fatalf("POST /internal/v1/browser/handoff-resume alias expected 200 with handoff_active=false, got code=%d body=%s", wAlias.Code, wAlias.Body.String())
+	}
+}

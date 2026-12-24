@@ -66,16 +66,20 @@ type BrowserSecretRef struct {
 
 // BrowserActionRequest runs a single browser action via POST /internal/v1/browser/action.
 type BrowserActionRequest struct {
-	BrowserTabID string            `json:"browser_tab_id"`
-	Action       string            `json:"action"`
-	URL          string            `json:"url,omitempty"`
-	Ref          string            `json:"ref,omitempty"`
-	Selector     string            `json:"selector,omitempty"`
-	Value        *string           `json:"value,omitempty"`
-	SecretRef    *BrowserSecretRef `json:"secret_ref,omitempty"`
-	Key          string            `json:"key,omitempty"`
-	ExpectURL    string            `json:"expect_url,omitempty"`
-	TimeoutMS    int               `json:"timeout_ms,omitempty"`
+	BrowserTabID    string                  `json:"browser_tab_id"`
+	Action          string                  `json:"action"`
+	URL             string                  `json:"url,omitempty"`
+	Ref             string                  `json:"ref,omitempty"`
+	Selector        string                  `json:"selector,omitempty"`
+	Value           *string                 `json:"value,omitempty"`
+	SecretRef       *BrowserSecretRef       `json:"secret_ref,omitempty"`
+	Key             string                  `json:"key,omitempty"`
+	ExpectURL       string                  `json:"expect_url,omitempty"`
+	Delta           *bool                   `json:"delta,omitempty"`
+	InteractiveOnly *bool                   `json:"interactive_only,omitempty"`
+	Compact         *bool                   `json:"compact,omitempty"`
+	TimeoutMS       int                     `json:"timeout_ms,omitempty"`
+	ExtraArgs       *BrowserActionExtraArgs `json:"extra_args,omitempty"`
 }
 
 // BrowserBatchRequest executes a sequence of actions via POST /internal/v1/browser/batch.
@@ -95,9 +99,10 @@ type BrowserCloseRequest struct {
 // BrowserHandoffResumeRequest resumes a tab after human intervention via
 // POST /internal/v1/browser/handoff_resume.
 type BrowserHandoffResumeRequest struct {
-	BrowserTabID string `json:"browser_tab_id"`
-	Action       string `json:"action"`
-	Note         string `json:"note,omitempty"`
+	BrowserTabID         string `json:"browser_tab_id"`
+	Action               string `json:"action"`
+	Note                 string `json:"note,omitempty"`
+	ExpectedControlEpoch *int64 `json:"expected_control_epoch,omitempty"`
 }
 
 // BrowserTabs calls POST /internal/v1/browser/tabs.

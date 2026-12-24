@@ -5,6 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -364,5 +368,148 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 	}
 	if env.ErrorCode != "PATH_ACCESS_DENIED" || !strings.Contains(env.UsageHint, "127.0.0.1") || !strings.Contains(env.UsageHint, "http.server") {
 		t.Fatalf("expected 127.0.0.1 HTTP alternative in usage_hint, got %+v", env)
+	}
+}
+
+func TestBrowserActionExtraArgsHandoffEpochAndScreenshotOutFormatIntegrity(t *testing.T) {
+	// Build a genuine 4x4 JPEG image and a genuine 4x4 PNG image for format transcoding checks.
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			img.Set(x, y, color.RGBA{R: 30, G: 140, B: 220, A: 255})
+		}
+	}
+	var jpegBuf, pngBuf bytes.Buffer
+	if err := jpeg.Encode(&jpegBuf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("encode test jpeg: %v", err)
+	}
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatalf("encode test png: %v", err)
+	}
+
+	var (
+		lastActionReq map[string]any
+		lastResumeReq map[string]any
+		shotPayload   string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/internal/v1/browser/action":
+			lastActionReq = nil
+			_ = json.NewDecoder(r.Body).Decode(&lastActionReq)
+			out := "ok"
+			if lastActionReq["action"] == "screenshot" {
+				out = shotPayload
+			}
+			resp, _ := json.Marshal(map[string]any{
+				"ok":     true,
+				"action": "action",
+				"data": map[string]any{
+					"ok":             true,
+					"browser_tab_id": "btab_fmt",
+					"output":         out,
+				},
+			})
+			_, _ = w.Write(resp)
+		case "/internal/v1/browser/handoff_resume":
+			lastResumeReq = nil
+			_ = json.NewDecoder(r.Body).Decode(&lastResumeReq)
+			_, _ = w.Write([]byte(`{"ok":true,"action":"handoff_resume","data":{"handoff_active":false}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setupBridgeEnv(t, srv.URL)
+
+	// 1. scroll --direction & --amount populate extra_args
+	if _, stderr, err := runCLI([]string{
+		"browser", "action", "--tab-id", "btab_fmt", "--action", "scroll", "--direction", "up", "--amount", "650", "--json",
+	}, nil); err != nil {
+		t.Fatalf("scroll with --direction/--amount failed: err=%v stderr=%q", err, stderr)
+	}
+	extra, _ := lastActionReq["extra_args"].(map[string]any)
+	if extra["direction"] != "up" || extra["amount"] != float64(650) {
+		t.Fatalf("expected extra_args={direction:up, amount:650}, got %+v", lastActionReq)
+	}
+
+	// Invalid --direction fails validation before HTTP call
+	if _, errOut, err := runCLI([]string{
+		"browser", "action", "--tab-id", "btab_fmt", "--action", "scroll", "--direction", "sideways", "--json",
+	}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
+		t.Fatalf("expected VALIDATION_ERROR for invalid --direction, got err=%v stderr=%q", err, errOut)
+	}
+
+	// 2. dialog --prompt-text populates extra_args.prompt_text
+	if _, stderr, err := runCLI([]string{
+		"browser", "action", "--tab-id", "btab_fmt", "--action", "dialog", "--value", "accept", "--prompt-text", "hello-prompt", "--json",
+	}, nil); err != nil {
+		t.Fatalf("dialog with --prompt-text failed: err=%v stderr=%q", err, stderr)
+	}
+	extra, _ = lastActionReq["extra_args"].(map[string]any)
+	if extra["prompt_text"] != "hello-prompt" {
+		t.Fatalf("expected extra_args.prompt_text='hello-prompt', got %+v", lastActionReq)
+	}
+
+	// 3. handoff-resume --expected-control-epoch populates expected_control_epoch
+	if _, stderr, err := runCLI([]string{
+		"browser", "handoff-resume", "--tab-id", "btab_fmt", "--action", "completed", "--expected-control-epoch", "3", "--json",
+	}, nil); err != nil {
+		t.Fatalf("handoff-resume with --expected-control-epoch failed: err=%v stderr=%q", err, stderr)
+	}
+	if lastResumeReq["expected_control_epoch"] != float64(3) {
+		t.Fatalf("expected expected_control_epoch=3, got %+v", lastResumeReq)
+	}
+
+	// 4. --out .png receiving a JPEG data URI MUST transcode to real PNG bytes (never JPEG bytes in .png)
+	outDir := t.TempDir()
+	pngOut := filepath.Join(outDir, "transcoded.png")
+	shotPayload = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpegBuf.Bytes())
+	if _, stderr, err := runCLI([]string{
+		"browser", "screenshot", "--tab-id", "btab_fmt", "--selector", "#hero", "--out", pngOut, "--json",
+	}, nil); err != nil {
+		t.Fatalf("screenshot jpeg->png failed: err=%v stderr=%q", err, stderr)
+	}
+	if lastActionReq["selector"] != "#hero" {
+		t.Fatalf("expected selector '#hero' forwarded, got %+v", lastActionReq)
+	}
+	writtenPng, err := os.ReadFile(pngOut)
+	if err != nil {
+		t.Fatalf("read transcoded png: %v", err)
+	}
+	if !bytes.HasPrefix(writtenPng, []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}) {
+		t.Fatalf("expected genuine PNG magic header, got %x", writtenPng[:min(16, len(writtenPng))])
+	}
+	if _, err := png.Decode(bytes.NewReader(writtenPng)); err != nil {
+		t.Fatalf("transcoded .png is not a valid PNG image: %v", err)
+	}
+
+	// 5. --out .jpg receiving a PNG data URI transcodes to genuine JPEG bytes
+	jpgOut := filepath.Join(outDir, "transcoded.jpg")
+	shotPayload = "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngBuf.Bytes())
+	if _, stderr, err := runCLI([]string{
+		"browser", "screenshot", "--tab-id", "btab_fmt", "--out", jpgOut, "--json",
+	}, nil); err != nil {
+		t.Fatalf("screenshot png->jpg failed: err=%v stderr=%q", err, stderr)
+	}
+	writtenJpg, err := os.ReadFile(jpgOut)
+	if err != nil {
+		t.Fatalf("read transcoded jpg: %v", err)
+	}
+	if !bytes.HasPrefix(writtenJpg, []byte{0xff, 0xd8, 0xff}) {
+		t.Fatalf("expected genuine JPEG magic header, got %x", writtenJpg[:min(16, len(writtenJpg))])
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(writtenJpg)); err != nil {
+		t.Fatalf("transcoded .jpg is not a valid JPEG image: %v", err)
+	}
+
+	// 6. Corrupt non-image payload written to .png fails closed
+	badPngOut := filepath.Join(outDir, "corrupt.png")
+	shotPayload = "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("not-an-image"))
+	if _, errOut, err := runCLI([]string{
+		"browser", "screenshot", "--tab-id", "btab_fmt", "--out", badPngOut, "--json",
+	}, nil); err == nil || !strings.Contains(errOut, "INVALID_SCREENSHOT_DATA") {
+		t.Fatalf("expected INVALID_SCREENSHOT_DATA for non-image bytes to .png, got err=%v stderr=%q", err, errOut)
 	}
 }

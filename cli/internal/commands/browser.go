@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -436,24 +438,28 @@ func newBrowserScreenshotCmd(rt *cliRuntime) *cobra.Command {
 
 func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		tabID     string
-		action    string
-		targetURL string
-		ref       string
-		selector  string
-		value     string
-		secretRef string
-		key       string
-		expectURL string
-		outPath   string
-		timeoutMS int
+		tabID      string
+		action     string
+		targetURL  string
+		ref        string
+		selector   string
+		value      string
+		secretRef  string
+		key        string
+		direction  string
+		amount     int
+		waitMS     int
+		promptText string
+		expectURL  string
+		outPath    string
+		timeoutMS  int
 	)
 	cmd := &cobra.Command{
 		Use:   "action",
 		Short: "Execute a single controlled browser action",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser action [--tab-id 'btab_...'] --action click|fill|goto|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--out '<file>'] --json"
+			const hint = "ello browser action [--tab-id 'btab_...'] --action click|fill|goto|scroll|dialog|upload|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--direction up|down|left|right] [--amount 400] [--out '<file>'] --json"
 			trimmedAction := strings.TrimSpace(action)
 			if trimmedAction == "" {
 				return rt.failValidation("--action is required.", hint)
@@ -474,6 +480,38 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 			if timeoutMS < 100 || timeoutMS > 120000 {
 				return rt.failValidation("--timeout-ms must be between 100 and 120000.", hint)
 			}
+			var extra *api.BrowserActionExtraArgs
+			ensureExtra := func() *api.BrowserActionExtraArgs {
+				if extra == nil {
+					extra = &api.BrowserActionExtraArgs{}
+				}
+				return extra
+			}
+			if cmd.Flags().Changed("direction") {
+				normDir := strings.ToLower(strings.TrimSpace(direction))
+				switch normDir {
+				case "up", "down", "left", "right":
+					ensureExtra().Direction = normDir
+				default:
+					return rt.failValidation(fmt.Sprintf("Invalid --direction %q (allowed: up, down, left, right).", direction), hint)
+				}
+			}
+			if cmd.Flags().Changed("amount") {
+				if amount <= 0 || amount > 100000 {
+					return rt.failValidation("--amount must be between 1 and 100000 pixels.", hint)
+				}
+				ensureExtra().Amount = int32(amount)
+			}
+			if cmd.Flags().Changed("ms") {
+				if waitMS <= 0 || waitMS > 120000 {
+					return rt.failValidation("--ms must be between 1 and 120000 milliseconds.", hint)
+				}
+				ensureExtra().Ms = int32(waitMS)
+			}
+			if cmd.Flags().Changed("prompt-text") {
+				ensureExtra().PromptText = promptText
+			}
+
 			req := &api.BrowserActionRequest{
 				BrowserTabID: strings.TrimSpace(tabID),
 				Action:       trimmedAction,
@@ -483,6 +521,7 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 				Key:          key,
 				ExpectURL:    strings.TrimSpace(expectURL),
 				TimeoutMS:    timeoutMS,
+				ExtraArgs:    extra,
 			}
 			if cmd.Flags().Changed("value") {
 				v := value
@@ -514,13 +553,17 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
-	cmd.Flags().StringVar(&action, "action", "", "Browser action: goto|click|fill|type|press|scroll|screenshot|...")
+	cmd.Flags().StringVar(&action, "action", "", "Browser action: goto|click|hover|fill|type|select|press|scroll|dialog|upload|wait|eval|read|screenshot|snapshot")
 	cmd.Flags().StringVar(&targetURL, "url", "", "Navigation URL for goto")
 	cmd.Flags().StringVar(&ref, "ref", "", "Snapshot element ref (e.g. @e1)")
 	cmd.Flags().StringVar(&selector, "selector", "", "CSS selector")
-	cmd.Flags().StringVar(&value, "value", "", "Text value for fill/type/eval")
+	cmd.Flags().StringVar(&value, "value", "", "Text value for fill/type/select/eval/dialog/upload/scroll")
 	cmd.Flags().StringVar(&secretRef, "secret-ref", "", "Credential handle for fill/type")
 	cmd.Flags().StringVar(&key, "key", "", "Key name for press action")
+	cmd.Flags().StringVar(&direction, "direction", "", "Scroll direction for scroll action: up|down|left|right")
+	cmd.Flags().IntVar(&amount, "amount", 0, "Scroll distance in pixels for scroll action")
+	cmd.Flags().IntVar(&waitMS, "ms", 0, "Wait duration in milliseconds for wait action")
+	cmd.Flags().StringVar(&promptText, "prompt-text", "", "Prompt response text for dialog accept action")
 	cmd.Flags().StringVar(&expectURL, "expect-url", "", "Expected current URL guard")
 	cmd.Flags().StringVar(&outPath, "out", "", "Write decoded screenshot bytes directly to file and print compact metadata")
 	cmd.Flags().IntVar(&timeoutMS, "timeout-ms", 15000, "Action timeout in milliseconds (100-120000)")
@@ -700,6 +743,70 @@ func renderBrowserFailureResult(rt *cliRuntime, resp map[string]any, errCode, er
 	}
 }
 
+var (
+	pngMagicBytes  = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+	jpegMagicBytes = []byte{0xff, 0xd8, 0xff}
+)
+
+func isPNGBytes(data []byte) bool {
+	return len(data) >= len(pngMagicBytes) && bytes.Equal(data[:len(pngMagicBytes)], pngMagicBytes)
+}
+
+func isJPEGBytes(data []byte) bool {
+	return len(data) >= len(jpegMagicBytes) && bytes.Equal(data[:len(jpegMagicBytes)], jpegMagicBytes)
+}
+
+// encodeScreenshotForTargetPath ensures the bytes written to --out strictly
+// match the requested file extension: a .png destination always receives real
+// PNG bytes (transcoding JPEG payloads via stdlib image/jpeg + image/png when
+// the desktop bridge fell back to JPEG), and .jpg/.jpeg always receives real
+// JPEG bytes. Corrupt or unrecognized payloads fail closed.
+func encodeScreenshotForTargetPath(outPath string, decoded []byte) ([]byte, string, error) {
+	ext := strings.ToLower(strings.TrimSpace(filepath.Ext(outPath)))
+	switch ext {
+	case ".png":
+		if isPNGBytes(decoded) {
+			return decoded, "png", nil
+		}
+		if isJPEGBytes(decoded) {
+			img, err := jpeg.Decode(bytes.NewReader(decoded))
+			if err != nil {
+				return nil, "", fmt.Errorf("decode JPEG screenshot for PNG conversion: %w", err)
+			}
+			var out bytes.Buffer
+			if err := png.Encode(&out, img); err != nil {
+				return nil, "", fmt.Errorf("encode screenshot as PNG: %w", err)
+			}
+			return out.Bytes(), "png", nil
+		}
+		return nil, "", errors.New("screenshot payload is neither PNG nor JPEG and cannot be written as .png")
+	case ".jpg", ".jpeg":
+		if isJPEGBytes(decoded) {
+			return decoded, "jpeg", nil
+		}
+		if isPNGBytes(decoded) {
+			img, err := png.Decode(bytes.NewReader(decoded))
+			if err != nil {
+				return nil, "", fmt.Errorf("decode PNG screenshot for JPEG conversion: %w", err)
+			}
+			var out bytes.Buffer
+			if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 90}); err != nil {
+				return nil, "", fmt.Errorf("encode screenshot as JPEG: %w", err)
+			}
+			return out.Bytes(), "jpeg", nil
+		}
+		return nil, "", errors.New("screenshot payload is neither PNG nor JPEG and cannot be written as JPEG")
+	default:
+		if isPNGBytes(decoded) {
+			return decoded, "png", nil
+		}
+		if isJPEGBytes(decoded) {
+			return decoded, "jpeg", nil
+		}
+		return decoded, "raw", nil
+	}
+}
+
 func writeBrowserScreenshotOut(rt *cliRuntime, resp map[string]any, outPath, hint string) error {
 	rawOutput := firstNonEmpty(
 		nestedMapString(resp, "data", "output"),
@@ -709,7 +816,11 @@ func writeBrowserScreenshotOut(rt *cliRuntime, resp map[string]any, outPath, hin
 	if err != nil {
 		return rt.fail("INVALID_SCREENSHOT_DATA", err.Error(), hint, 1, nil)
 	}
-	savedPath, err := writeSafeScreenshotFile(outPath, decoded)
+	encoded, format, err := encodeScreenshotForTargetPath(outPath, decoded)
+	if err != nil {
+		return rt.fail("INVALID_SCREENSHOT_DATA", err.Error(), hint, 1, nil)
+	}
+	savedPath, err := writeSafeScreenshotFile(outPath, encoded)
 	if err != nil {
 		return rt.fail("SCREENSHOT_WRITE_FAILED", err.Error(), hint, 1, nil)
 	}
@@ -717,13 +828,15 @@ func writeBrowserScreenshotOut(rt *cliRuntime, resp map[string]any, outPath, hin
 		return rt.printer().WriteJSON(map[string]any{
 			"ok":         true,
 			"saved_path": savedPath,
-			"bytes":      len(decoded),
+			"bytes":      len(encoded),
+			"format":     format,
 		})
 	}
 	return rt.printer().WriteKV([][2]string{
 		{"OK", "true"},
 		{"SAVED_PATH", savedPath},
-		{"BYTES", strconv.Itoa(len(decoded))},
+		{"BYTES", strconv.Itoa(len(encoded))},
+		{"FORMAT", format},
 	})
 }
 
@@ -890,31 +1003,40 @@ func newBrowserCloseCmd(rt *cliRuntime) *cobra.Command {
 
 func newBrowserHandoffResumeCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		tabID  string
-		action string
-		note   string
+		tabID                string
+		action               string
+		note                 string
+		expectedControlEpoch int64
 	)
 	cmd := &cobra.Command{
 		Use:   "handoff-resume",
 		Short: "Resume a browser tab after human intervention completes or cancels",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser handoff-resume --tab-id 'btab_...' [--action completed|cancel] [--note '<note>'] --json"
+			const hint = "ello browser handoff-resume --tab-id 'btab_...' [--action completed|cancel] [--note '<note>'] [--expected-control-epoch <n>] --json"
 			if strings.TrimSpace(tabID) == "" {
 				return rt.failValidation("--tab-id is required.", hint)
 			}
 			if action != "completed" && action != "cancel" {
 				return rt.failValidation(fmt.Sprintf("Invalid --action %q (allowed: completed, cancel).", action), hint)
 			}
+			req := &api.BrowserHandoffResumeRequest{
+				BrowserTabID: strings.TrimSpace(tabID),
+				Action:       action,
+				Note:         note,
+			}
+			if cmd.Flags().Changed("expected-control-epoch") {
+				if expectedControlEpoch < 0 {
+					return rt.failValidation("--expected-control-epoch must be >= 0.", hint)
+				}
+				epoch := expectedControlEpoch
+				req.ExpectedControlEpoch = &epoch
+			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.BrowserHandoffResume(cmd.Context(), &api.BrowserHandoffResumeRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
-				Action:       action,
-				Note:         note,
-			})
+			resp, err := client.BrowserHandoffResume(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -928,5 +1050,6 @@ func newBrowserHandoffResumeCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
 	cmd.Flags().StringVar(&action, "action", "completed", "Resume decision: completed|cancel")
 	cmd.Flags().StringVar(&note, "note", "", "Optional handoff note")
+	cmd.Flags().Int64Var(&expectedControlEpoch, "expected-control-epoch", 0, "Optional expected control_epoch guard for optimistic handoff resume")
 	return cmd
 }

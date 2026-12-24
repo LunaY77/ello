@@ -150,10 +150,12 @@ const SENSITIVE_LOCAL_FILE_PATTERNS = [
   /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
   /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
   /^ello\.db(?:-(?:wal|shm|journal))?$/i,
-  /^(?:server_identity\.json|connector\.key)$/i,
+  /^(?:server_identity\.json|connector\.key|api\.token)$/i,
   /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
   /^(?:shadow|passwd|sudoers)$/i,
 ];
+const WIN_RESERVED_DEVICE_NAME_RE =
+  /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const FORBIDDEN_SYSTEM_ROOTS = [
   '/etc',
   '/private/etc',
@@ -484,9 +486,9 @@ export function isForbiddenLocalRoot(
 }
 
 /**
- * 判断本地文件路径是否命中敏感凭据目录或敏感文件名（用于 `file://` 主文档与子资源双向门禁）。
+ * 判断本地文件路径是否命中敏感凭据目录或敏感文件名（用于 `file://` 与 `upload` 双向门禁）。
  */
-function isSensitiveLocalFilePath(
+export function isSensitiveLocalFilePath(
   resolvedFilePath: string,
   homeDirectory: string = homedir(),
   options?: LocalPathGuardOptions,
@@ -497,6 +499,74 @@ function isSensitiveLocalFilePath(
   const normalized = canonicalizeLocalPath(resolvedFilePath);
   const base = normalized.split('/').filter(Boolean).at(-1) ?? '';
   return SENSITIVE_LOCAL_FILE_PATTERNS.some((re) => re.test(base));
+}
+
+function hasUnsafeUploadPathSyntax(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed || hasControlChar(trimmed)) {
+    return 'Upload file path must be a valid non-empty path without control characters';
+  }
+  const stripped = stripWindowsExtendedPrefix(trimmed);
+  // Reject NTFS Alternate Data Streams (e.g. file.txt:stream or ::$DATA) after optional drive prefix.
+  const withoutDrive = WIN_DRIVE_PATH_RE.test(stripped)
+    ? stripped.slice(2)
+    : stripped;
+  if (withoutDrive.includes(':')) {
+    return 'Upload file path must not contain NTFS alternate data streams or colons';
+  }
+  const segments = stripped.split(/[\\/]+/).filter(Boolean);
+  for (const seg of segments) {
+    if (WIN_RESERVED_DEVICE_NAME_RE.test(seg)) {
+      return `Upload file path contains reserved device name "${seg}"`;
+    }
+    if (/[. ]$/.test(seg) && seg !== '.' && seg !== '..') {
+      return `Upload file path segment "${seg}" must not end with a trailing dot or space`;
+    }
+  }
+  return null;
+}
+
+/**
+ * 校验浏览器 `upload` 动作待上传的本地文件路径：
+ * - 拒绝空值、控制字符、NTFS ADS、尾部点/空格与 Windows 保留设备名；
+ * - 经 `realpathSync.native` 消除符号链接/重解析点与大小写伪装并确认目标为真实存在的常规文件；
+ * - 复用 `isSensitiveLocalFilePath` 与 `isForbiddenLocalRoot` 严拦 `.ssh`/`.aws`/Keychain/`ello.db*`/`api.token`/`connector.key`/`$ELLO_HOME/run/` 等全部敏感路径。
+ */
+export function validateLocalUploadFilePath(
+  rawPath: string,
+  homeDirectory: string = homedir(),
+  options?: LocalPathGuardOptions,
+): string {
+  const syntaxErr = hasUnsafeUploadPathSyntax(rawPath);
+  if (syntaxErr) {
+    throw new Error(syntaxErr);
+  }
+  const trimmed = rawPath.trim();
+  const stripped = stripWindowsExtendedPrefix(trimmed);
+  if (isSensitiveLocalFilePath(stripped, homeDirectory, options)) {
+    throw new Error(`Refused to upload sensitive local file: "${rawPath}"`);
+  }
+  let resolved: string;
+  try {
+    resolved = resolveNativeRealpath(trimmed);
+  } catch {
+    throw new Error(
+      `Upload file does not exist or is inaccessible: "${rawPath}"`,
+    );
+  }
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(resolved);
+  } catch {
+    throw new Error(`Upload file cannot be inspected: "${rawPath}"`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`Upload target must be a regular file: "${rawPath}"`);
+  }
+  if (isSensitiveLocalFilePath(resolved, homeDirectory, options)) {
+    throw new Error(`Refused to upload sensitive local file: "${rawPath}"`);
+  }
+  return resolved;
 }
 
 /**
@@ -797,6 +867,21 @@ export function downloadHandoffReasonLabel(locale: DesktopLocale): string {
   return locale === 'en' ? 'File download triggered' : '触发文件下载';
 }
 
+export interface TabDownloadNotification {
+  browserTabId: string;
+  filename: string;
+  url: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  initiatedByBotId?: string;
+  initiatedByBotName?: string;
+}
+
+export interface TabWindowOpenNotification {
+  browserTabId: string;
+  url: string;
+}
+
 /**
  * 管理 Ello 主 `BrowserWindow` 与基于 Electron 30+ `WebContentsView` 的隔离内嵌浏览器池。
  */
@@ -839,6 +924,14 @@ export class WindowManager implements CdpTargetResolver {
   >();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
+  >();
+  private readonly tabDownloadObservers = new Map<
+    string,
+    Set<(info: TabDownloadNotification) => void>
+  >();
+  private readonly tabWindowOpenObservers = new Map<
+    string,
+    Set<(info: TabWindowOpenNotification) => void>
   >();
 
   constructor(
@@ -915,6 +1008,57 @@ export class WindowManager implements CdpTargetResolver {
     return {
       elloHome: this.elloHome,
       platform: this.platform,
+    };
+  }
+
+  /** 按当前实例隔离 `homeDirectory`/`elloHome` 策略校验并解析 `upload` 本地文件路径。 */
+  validateUploadFilePath(rawPath: string): string {
+    return validateLocalUploadFilePath(
+      rawPath,
+      this.homeDirectory,
+      this.pathGuardOptions(),
+    );
+  }
+
+  /** 订阅指定标签页的 `will-download` 下载副作用事件（用于 HostBridge `effects.downloads` 实时采集）。 */
+  onTabDownload(
+    browserTabId: string,
+    listener: (info: TabDownloadNotification) => void,
+  ): () => void {
+    let set = this.tabDownloadObservers.get(browserTabId);
+    if (!set) {
+      set = new Set();
+      this.tabDownloadObservers.set(browserTabId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.tabDownloadObservers.get(browserTabId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.tabDownloadObservers.delete(browserTabId);
+      }
+    };
+  }
+
+  /** 订阅指定标签页拦截到的新窗口/弹窗打开事件（用于 HostBridge `effects.new_tab_ids` 采集）。 */
+  onTabWindowOpen(
+    browserTabId: string,
+    listener: (info: TabWindowOpenNotification) => void,
+  ): () => void {
+    let set = this.tabWindowOpenObservers.get(browserTabId);
+    if (!set) {
+      set = new Set();
+      this.tabWindowOpenObservers.set(browserTabId, set);
+    }
+    set.add(listener);
+    return () => {
+      const current = this.tabWindowOpenObservers.get(browserTabId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.tabWindowOpenObservers.delete(browserTabId);
+      }
     };
   }
 
@@ -1127,6 +1271,31 @@ export class WindowManager implements CdpTargetResolver {
         totalBytes > 0
           ? totalBytes
           : undefined;
+
+      const downloadObservers = this.tabDownloadObservers.get(
+        ownerTab.browserTabId,
+      );
+      if (downloadObservers && downloadObservers.size > 0) {
+        const notice: TabDownloadNotification = {
+          browserTabId: ownerTab.browserTabId,
+          filename,
+          url: rawUrl,
+          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+          ...(ownerTab.lastAgentAction.botId
+            ? { initiatedByBotId: ownerTab.lastAgentAction.botId }
+            : {}),
+          ...(ownerTab.lastAgentAction.botName
+            ? { initiatedByBotName: ownerTab.lastAgentAction.botName }
+            : {}),
+        };
+        for (const observer of [...downloadObservers]) {
+          try {
+            observer(notice);
+          } catch {
+            // 忽略单个观察者异常，确保后续下载确认横幅推送必达。
+          }
+        }
+      }
 
       this.sendToRenderer(DESKTOP_IPC_CHANNELS.eventHandoffRequired, {
         browser_tab_id: ownerTab.browserTabId,
@@ -2577,6 +2746,8 @@ export class WindowManager implements CdpTargetResolver {
     const tab = this.tabs.get(browserTabId);
     if (!tab) return false;
     this.cancelPendingDownloadsForTab(browserTabId);
+    this.tabDownloadObservers.delete(browserTabId);
+    this.tabWindowOpenObservers.delete(browserTabId);
     this.tabs.delete(browserTabId);
     this.releaseOrDestroyTabViewOnly(tab, !this.quitting);
     for (const cb of this.onTabClosedCallbacks) {
@@ -2693,6 +2864,18 @@ export class WindowManager implements CdpTargetResolver {
           homeDirectory: this.homeDirectory,
           ...this.pathGuardOptions(),
         });
+        const popupObservers = this.tabWindowOpenObservers.get(
+          tab.browserTabId,
+        );
+        if (popupObservers && popupObservers.size > 0) {
+          for (const observer of [...popupObservers]) {
+            try {
+              observer({ browserTabId: tab.browserTabId, url: validUrl });
+            } catch {
+              // 忽略单个弹窗观察者异常。
+            }
+          }
+        }
         void this.navigate(
           tab.browserTabId,
           validUrl,

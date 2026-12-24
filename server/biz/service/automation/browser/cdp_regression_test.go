@@ -463,3 +463,170 @@ func TestFindHeadlessChromeBinaryWindowsDiscovery(t *testing.T) {
 		}
 	})
 }
+
+func TestCDPSessionScreenshotSelectorClipAndPromptDialog(t *testing.T) {
+	ctx := context.Background()
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	var (
+		mu               sync.Mutex
+		capturedClip     map[string]any
+		capturedPrompt   string
+		capturedAccepted bool
+	)
+
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var req cdpRequest
+			if json.Unmarshal(raw, &req) != nil {
+				continue
+			}
+			switch req.Method {
+			case "Runtime.evaluate":
+				paramsBytes, _ := json.Marshal(req.Params)
+				expr := string(paramsBytes)
+				switch {
+				case strings.Contains(expr, "getBoundingClientRect"):
+					_ = conn.WriteJSON(map[string]any{
+						"id": req.ID,
+						"result": map[string]any{
+							"result": map[string]any{
+								"value": map[string]any{
+									"ok":     true,
+									"x":      15,
+									"y":      25,
+									"width":  200,
+									"height": 120,
+								},
+							},
+						},
+					})
+				default:
+					_ = conn.WriteJSON(map[string]any{
+						"id": req.ID,
+						"result": map[string]any{
+							"result": map[string]any{
+								"value": map[string]any{"url": "http://127.0.0.1:9999/clip", "title": "Clip"},
+							},
+						},
+					})
+				}
+			case "Page.captureScreenshot":
+				paramsBytes, _ := json.Marshal(req.Params)
+				var p map[string]any
+				_ = json.Unmarshal(paramsBytes, &p)
+				if clip, ok := p["clip"].(map[string]any); ok {
+					mu.Lock()
+					capturedClip = clip
+					mu.Unlock()
+				}
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{"data": "iVBORw0KGgo="},
+				})
+			case "Page.handleJavaScriptDialog":
+				paramsBytes, _ := json.Marshal(req.Params)
+				var p map[string]any
+				_ = json.Unmarshal(paramsBytes, &p)
+				mu.Lock()
+				capturedAccepted, _ = p["accept"].(bool)
+				capturedPrompt, _ = p["promptText"].(string)
+				mu.Unlock()
+				_ = conn.WriteJSON(map[string]any{
+					"id":     req.ID,
+					"result": map[string]any{},
+				})
+			}
+		}
+	}))
+	defer wsSrv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	conn, resp, err := (&websocket.Dialer{}).Dial(wsURL, nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial mock CDP ws: %v", err)
+	}
+	waitDone := make(chan struct{})
+	close(waitDone)
+	sess := &cdpSession{
+		conn:      conn,
+		redactor:  eventbus.NewSecretRedactor(),
+		pending:   make(map[int64]chan cdpResponse),
+		downloads: make(map[string]*cdpTrackedDownload),
+		readDone:  make(chan struct{}),
+		waitDone:  waitDone,
+	}
+	go sess.readLoop()
+	defer func() { _ = sess.close(ctx) }()
+
+	// 1. Screenshot with selector captures region clip
+	shotOut, err := sess.executeAction(ctx, ActionRequest{
+		Action:    ActionScreenshot,
+		Selector:  ports.NonEmptyStrPtr("#card"),
+		TimeoutMS: 2000,
+	}, "", false)
+	if err != nil || !shotOut.OK || !strings.HasPrefix(shotOut.Output, "data:image/png;base64,") {
+		t.Fatalf("selector screenshot failed: out=%+v err=%v", shotOut, err)
+	}
+	mu.Lock()
+	clip := capturedClip
+	mu.Unlock()
+	if clip["x"] != float64(15) || clip["y"] != float64(25) || clip["width"] != float64(200) || clip["height"] != float64(120) {
+		t.Fatalf("unexpected screenshot clip: %+v", clip)
+	}
+
+	// 2. Dialog with prompt_text forwards promptText to Page.handleJavaScriptDialog
+	dlgOut, err := sess.executeAction(ctx, ActionRequest{
+		Action:    ActionDialog,
+		Value:     ports.NonEmptyStrPtr("accept"),
+		ExtraArgs: &ActionExtraArgs{PromptText: "approve-123"},
+		TimeoutMS: 2000,
+	}, "", false)
+	if err != nil || !dlgOut.OK {
+		t.Fatalf("dialog with prompt_text failed: out=%+v err=%v", dlgOut, err)
+	}
+	mu.Lock()
+	gotAccept, gotPrompt := capturedAccepted, capturedPrompt
+	mu.Unlock()
+	if !gotAccept || gotPrompt != "approve-123" {
+		t.Fatalf("expected accept=true promptText='approve-123', got accept=%v prompt=%q", gotAccept, gotPrompt)
+	}
+
+	// 3. resolveScrollArgs parses extra_args & value variants cleanly
+	dir, amt, err := resolveScrollArgs(ActionRequest{Action: ActionScroll, Value: ports.NonEmptyStrPtr("left 320")})
+	if err != nil || dir != "left" || amt != 320 {
+		t.Fatalf("resolveScrollArgs('left 320') = (%q, %d, %v)", dir, amt, err)
+	}
+	dir, amt, err = resolveScrollArgs(ActionRequest{Action: ActionScroll, Value: ports.NonEmptyStrPtr("-180")})
+	if err != nil || dir != "up" || amt != 180 {
+		t.Fatalf("resolveScrollArgs('-180') = (%q, %d, %v)", dir, amt, err)
+	}
+
+	// 4. Headless DOM action script includes React select prototype setter + input/change & fail-closed press focus check
+	script := buildCDPDOMActionScript(`{"action":"select"}`)
+	for _, needle := range []string{
+		"HTMLSelectElement.prototype",
+		"new Event('input'",
+		"new Event('change'",
+		"OPTION_NOT_FOUND",
+		"FOCUS_TARGET_MISSING",
+		"pe === document.body || pe === document.documentElement",
+	} {
+		if !strings.Contains(script, needle) {
+			t.Fatalf("headless DOM action script missing %q", needle)
+		}
+	}
+}

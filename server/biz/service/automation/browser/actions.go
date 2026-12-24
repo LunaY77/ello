@@ -18,15 +18,22 @@ import (
 )
 
 type browserActionRPCParams struct {
-	BrowserTabID string     `json:"browser_tab_id"`
-	ProfileID    string     `json:"profile_id"`
-	Action       ActionKind `json:"action"`
-	Selector     *string    `json:"selector,omitempty"`
-	Ref          *string    `json:"ref,omitempty"`
-	URL          *string    `json:"url,omitempty"`
-	Key          *string    `json:"key,omitempty"`
-	ExpectURL    *string    `json:"expect_url,omitempty"`
-	Value        *string    `json:"value,omitempty"`
+	BrowserTabID       string           `json:"browser_tab_id"`
+	ProfileID          string           `json:"profile_id"`
+	Action             ActionKind       `json:"action"`
+	Selector           *string          `json:"selector,omitempty"`
+	Ref                *string          `json:"ref,omitempty"`
+	URL                *string          `json:"url,omitempty"`
+	Key                *string          `json:"key,omitempty"`
+	ExpectURL          *string          `json:"expect_url,omitempty"`
+	Value              *string          `json:"value,omitempty"`
+	Delta              *bool            `json:"delta,omitempty"`
+	InteractiveOnly    *bool            `json:"interactive_only,omitempty"`
+	Compact            *bool            `json:"compact,omitempty"`
+	TimeoutMS          int              `json:"timeout_ms,omitempty"`
+	ExtraArgs          *ActionExtraArgs `json:"extra_args,omitempty"`
+	InitiatedByBotID   string           `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string           `json:"initiated_by_bot_name,omitempty"`
 }
 
 type browserSnapshotRPCParams struct {
@@ -666,7 +673,7 @@ func (s *Service) dispatchBrowserAction(
 	authorizedInitNav headlessInitialNav,
 ) (HostKind, DriverOutput, error) {
 	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
-		out, err := s.runDesktopAction(ctx, route.HostID, route.CDPWSURL, tab, req, resolvedSecret, hasSecret)
+		out, err := s.runDesktopAction(ctx, route.HostID, route.CDPWSURL, tab, req, execCtx, resolvedSecret, hasSecret)
 		if err == nil {
 			return HostKindDesktop, out, nil
 		}
@@ -698,6 +705,7 @@ func (s *Service) runDesktopAction(
 	hostID, cdpWSURL string,
 	tab TabView,
 	req ActionRequest,
+	execCtx ExecutionContext,
 	resolvedSecret string,
 	hasSecret bool,
 ) (DriverOutput, error) {
@@ -708,18 +716,28 @@ func (s *Service) runDesktopAction(
 	if hasSecret {
 		valPtr = &resolvedSecret
 	}
+	attrBotID := resolveReadOnlyAttributionBotID(execCtx, tab)
+	botName := s.lookupBotName(ctx, attrBotID)
+	timeoutMS := req.EffectiveTimeoutMS()
 	params := browserActionRPCParams{
-		BrowserTabID: tab.BrowserTabID,
-		ProfileID:    tab.ProfileID,
-		Action:       req.Action,
-		Selector:     req.Selector,
-		Ref:          req.Ref,
-		URL:          req.URL,
-		Key:          req.Key,
-		ExpectURL:    req.ExpectURL,
-		Value:        valPtr,
+		BrowserTabID:       tab.BrowserTabID,
+		ProfileID:          tab.ProfileID,
+		Action:             req.Action,
+		Selector:           req.Selector,
+		Ref:                req.Ref,
+		URL:                req.URL,
+		Key:                req.Key,
+		ExpectURL:          req.ExpectURL,
+		Value:              valPtr,
+		Delta:              req.Delta,
+		InteractiveOnly:    req.InteractiveOnly,
+		Compact:            req.Compact,
+		TimeoutMS:          timeoutMS,
+		ExtraArgs:          req.ExtraArgs,
+		InitiatedByBotID:   attrBotID,
+		InitiatedByBotName: botName,
 	}
-	timeout := time.Duration(req.EffectiveTimeoutMS()) * time.Millisecond
+	timeout := time.Duration(timeoutMS) * time.Millisecond
 	raw, err := s.dispatcher.CallHost(ctx, hostID, "browser.action", params, timeout)
 	if err != nil {
 		return DriverOutput{}, err
@@ -807,7 +825,7 @@ func (s *Service) dispatchBatchStep(
 	}
 
 	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" {
-		out, ok, err := s.tryDesktopBatchStep(ctx, route, tab, idx, step, batchReq.EffectiveBail(), expectURL, resolvedSecret, hasSecret, stepSecrets)
+		out, ok, err := s.tryDesktopBatchStep(ctx, route, tab, idx, step, execCtx, batchReq.EffectiveBail(), expectURL, resolvedSecret, hasSecret, stepSecrets)
 		if err != nil {
 			return HostKindDesktop, DriverBatchStepOutput{}, err
 		}
@@ -838,6 +856,7 @@ func (s *Service) tryDesktopBatchStep(
 	tab TabView,
 	idx int,
 	step ActionRequest,
+	execCtx ExecutionContext,
 	bail bool,
 	expectURL *string,
 	resolvedSecret string,
@@ -855,7 +874,7 @@ func (s *Service) tryDesktopBatchStep(
 		}
 		return DriverBatchStepOutput{}, false, err
 	}
-	out, err := s.runDesktopAction(ctx, route.HostID, "", tab, step, resolvedSecret, hasSecret)
+	out, err := s.runDesktopAction(ctx, route.HostID, "", tab, step, execCtx, resolvedSecret, hasSecret)
 	if err == nil {
 		return driverOutputToBatchStep(idx, out), true, nil
 	}

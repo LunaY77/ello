@@ -749,13 +749,12 @@ func validateDriverActionRequest(req ActionRequest, hasSecret bool) error {
 		key := ports.FirstNonEmpty(ports.DerefStr(req.Key), ports.DerefStr(req.Value), "Enter")
 		return validateDriverArg("key", key)
 	case ActionScroll:
-		rawDir := ""
-		if req.ExtraArgs != nil {
-			rawDir = req.ExtraArgs.Direction
-		}
-		_, err := validateDriverDirection(rawDir)
+		_, _, err := resolveScrollArgs(req)
 		return err
 	case ActionDialog:
+		if req.ExtraArgs != nil && hasControlChar(req.ExtraArgs.PromptText) {
+			return errno.ValidationError.WithMessage("Driver argument \"prompt_text\" must not contain control characters.")
+		}
 		_, err := validateDriverDialogAction(ports.DerefStr(req.Value))
 		return err
 	case ActionEval:
@@ -807,6 +806,9 @@ func buildActionSubcommand(req ActionRequest, resolvedSecret string, hasSecret b
 		if req.ExtraArgs != nil && req.ExtraArgs.Annotate {
 			cmd = append(cmd, "--annotate")
 		}
+		if target != "" {
+			cmd = append(cmd, "--selector", target)
+		}
 		return cmd, nil, nil
 	case ActionClick:
 		return []string{"click", "--", target}, nil, nil
@@ -825,15 +827,7 @@ func buildActionSubcommand(req ActionRequest, resolvedSecret string, hasSecret b
 		}
 		return []string{"press", "--", key}, nil, nil
 	case ActionScroll:
-		rawDir := ""
-		amt := 400
-		if req.ExtraArgs != nil {
-			rawDir = req.ExtraArgs.Direction
-			if req.ExtraArgs.Amount > 0 {
-				amt = req.ExtraArgs.Amount
-			}
-		}
-		dir, err := validateDriverDirection(rawDir)
+		dir, amt, err := resolveScrollArgs(req)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -872,6 +866,61 @@ func targetSelector(req ActionRequest) string {
 		return strings.TrimSpace(*req.Selector)
 	}
 	return ""
+}
+
+// resolveScrollArgs parses scroll direction and pixel amount consistently from
+// req.ExtraArgs and optional req.Value (supporting "<direction>", "<pixels>",
+// or "<direction> <pixels>").
+func resolveScrollArgs(req ActionRequest) (string, int, error) {
+	rawDir := ""
+	amt := 0
+	if req.ExtraArgs != nil {
+		rawDir = strings.TrimSpace(req.ExtraArgs.Direction)
+		if req.ExtraArgs.Amount > 0 {
+			amt = req.ExtraArgs.Amount
+		}
+	}
+	if val := strings.TrimSpace(ports.DerefStr(req.Value)); val != "" {
+		if hasControlChar(val) {
+			return "", 0, errno.ValidationError.WithMessage("Driver argument \"value\" must not contain control characters.")
+		}
+		fields := strings.Fields(val)
+		switch len(fields) {
+		case 1:
+			if n, err := strconv.Atoi(fields[0]); err == nil {
+				if n < 0 {
+					if rawDir == "" {
+						rawDir = "up"
+					}
+					n = -n
+				}
+				if amt == 0 && n > 0 {
+					amt = n
+				}
+			} else if rawDir == "" {
+				rawDir = fields[0]
+			}
+		case 2:
+			if rawDir == "" {
+				rawDir = fields[0]
+			}
+			if n, err := strconv.Atoi(fields[1]); err == nil && n > 0 && amt == 0 {
+				amt = n
+			} else if err != nil || n <= 0 {
+				return "", 0, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid scroll amount %q; expected positive integer pixels.", fields[1]))
+			}
+		default:
+			return "", 0, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid scroll value %q; expected direction, pixels, or '<direction> <pixels>'.", val))
+		}
+	}
+	dir, err := validateDriverDirection(rawDir)
+	if err != nil {
+		return "", 0, err
+	}
+	if amt <= 0 {
+		amt = 400
+	}
+	return dir, amt, nil
 }
 
 // Fail-closed JSON wire response parsing for headless CLI and desktop RPC.
