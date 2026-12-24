@@ -7777,6 +7777,49 @@
         ],
         "type": "string"
       },
+      "PreviewSideChatMergeRequest": {
+        "description": "PreviewSideChatMergeRequest distills a btw side-chat into an editable\n conclusion draft without mutating either session.",
+        "properties": {
+          "mode": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PreviewSideChatMergeResponse": {
+        "description": "PreviewSideChatMergeResponse returns the distilled conclusion draft and source method.",
+        "properties": {
+          "distilled_by": {
+            "type": "string"
+          },
+          "draft_conclusion": {
+            "type": "string"
+          },
+          "main_session_id": {
+            "type": "string"
+          },
+          "model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "side_chat_id": {
+            "type": "string"
+          },
+          "turns_analyzed": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "distilled_by",
+          "draft_conclusion",
+          "main_session_id",
+          "side_chat_id",
+          "turns_analyzed"
+        ],
+        "type": "object"
+      },
       "ProbeHarnessesRequest": {
         "description": "ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses.",
         "properties": {
@@ -19016,6 +19059,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MergeSideChatResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "SessionService"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/side-chats/{side_id}/merge-preview": {
+      "post": {
+        "operationId": "SessionService_PreviewSideChatMerge",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "side_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewSideChatMergeRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewSideChatMergeResponse"
                 }
               }
             },

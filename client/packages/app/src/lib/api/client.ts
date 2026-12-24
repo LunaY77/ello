@@ -192,6 +192,7 @@ export class ApiClient {
   readonly listSessionBranches: SessionActionsApi['listSessionBranches'];
   readonly listSessionDelegations: SessionsApi['listSessionDelegations'];
   readonly promoteSession: SessionActionsApi['promoteSession'];
+  readonly previewSideChatMerge: SessionActionsApi['previewSideChatMerge'];
   readonly mergeSideChat: SessionActionsApi['mergeSideChat'];
   readonly handoverSession: SessionActionsApi['handoverSession'];
   readonly resolveBotOffer: SessionActionsApi['resolveBotOffer'];
@@ -388,6 +389,7 @@ export class ApiClient {
     this.listSessionBranches = sessionActions.listSessionBranches;
     this.listSessionDelegations = sessions.listSessionDelegations;
     this.promoteSession = sessionActions.promoteSession;
+    this.previewSideChatMerge = sessionActions.previewSideChatMerge;
     this.mergeSideChat = sessionActions.mergeSideChat;
     this.handoverSession = sessionActions.handoverSession;
     this.resolveBotOffer = sessionActions.resolveBotOffer;

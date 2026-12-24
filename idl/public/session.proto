@@ -518,6 +518,24 @@ message PromoteSessionRequest {
   optional int64 expected_revision = 3 [(api.body) = "expected_revision"];
 }
 
+// PreviewSideChatMergeRequest distills a btw side-chat into an editable
+// conclusion draft without mutating either session.
+message PreviewSideChatMergeRequest {
+  string sid = 1 [(api.path) = "sid"];
+  string side_id = 2 [(api.path) = "side_id"];
+  optional string mode = 3 [(api.body) = "mode"];
+}
+
+// PreviewSideChatMergeResponse returns the distilled conclusion draft and source method.
+message PreviewSideChatMergeResponse {
+  string main_session_id = 1 [(api.go_tag) = 'json:"main_session_id"'];
+  string side_chat_id = 2 [(api.go_tag) = 'json:"side_chat_id"'];
+  string draft_conclusion = 3 [(api.go_tag) = 'json:"draft_conclusion"'];
+  int32 turns_analyzed = 4 [(api.go_tag) = 'json:"turns_analyzed"'];
+  string distilled_by = 5 [(api.go_tag) = 'json:"distilled_by"'];
+  optional string model = 6;
+}
+
 // MergeSideChatRequest merges a btw side-chat back into its parent session.
 message MergeSideChatRequest {
   string sid = 1 [(api.path) = "sid"];
@@ -1010,6 +1028,14 @@ service SessionService {
     option (api.post) = "/v1/sessions/:sid/rewind";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/rewind"
+      body: "*"
+    };
+  }
+
+  rpc PreviewSideChatMerge(PreviewSideChatMergeRequest) returns (PreviewSideChatMergeResponse) {
+    option (api.post) = "/v1/sessions/:sid/side-chats/:side_id/merge-preview";
+    option (google.api.http) = {
+      post: "/v1/sessions/{sid}/side-chats/{side_id}/merge-preview"
       body: "*"
     };
   }

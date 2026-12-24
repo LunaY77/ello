@@ -532,6 +532,22 @@ type PromoteSessionRequest struct {
 	ExpectedRevision *int64  `json:"expected_revision,omitempty"`
 }
 
+// PreviewSideChatMergeRequest defines parameters for POST /v1/sessions/{sid}/side-chats/{side_id}/merge-preview.
+type PreviewSideChatMergeRequest struct {
+	Mode journal.SideChatMergeMode `json:"mode,omitempty"`
+}
+
+// PreviewSideChatMergeResponse returns a side-effect-free distilled conclusion
+// draft and metadata for user review before committing a side-chat merge.
+type PreviewSideChatMergeResponse struct {
+	MainSessionID   string  `json:"main_session_id"`
+	SideChatID      string  `json:"side_chat_id"`
+	DraftConclusion string  `json:"draft_conclusion"`
+	TurnsAnalyzed   int     `json:"turns_analyzed"`
+	DistilledBy     string  `json:"distilled_by"`
+	Model           *string `json:"model,omitempty"`
+}
+
 // MergeSideChatRequest defines parameters for POST /v1/sessions/{sid}/side-chats/{side_id}/merge.
 type MergeSideChatRequest struct {
 	Mode       journal.SideChatMergeMode `json:"mode,omitempty"`

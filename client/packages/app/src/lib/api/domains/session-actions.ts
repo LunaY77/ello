@@ -23,6 +23,17 @@ import type {
   StopSessionResponse,
 } from '../types';
 
+/** 旁问提炼预览草稿来源方式。 */
+export type SideChatMergeDistillSource = 'llm' | 'heuristic' | 'verbatim';
+
+/** 旁问提炼预览请求体。 */
+export type PreviewSideChatMergeRequest =
+  components['schemas']['PreviewSideChatMergeRequest'];
+
+/** 旁问提炼预览响应体。 */
+export type PreviewSideChatMergeResponse =
+  components['schemas']['PreviewSideChatMergeResponse'];
+
 /** 原子审批/决议动作枚举（对齐后端单事务 `ResolveBotOffer`，不修改生成的 `schema.d.ts`）。 */
 export type BotOfferResolveAction = 'accept' | 'approve' | 'dismiss' | 'reopen';
 
@@ -189,6 +200,26 @@ export function createSessionActionsApi(transport: ApiTransport) {
           body,
           signal,
         }),
+      );
+    },
+
+    previewSideChatMerge: (
+      sid: string,
+      sideId: string,
+      body: Partial<PreviewSideChatMergeRequest> = {},
+      signal?: AbortSignal,
+    ): Promise<PreviewSideChatMergeResponse> => {
+      return transport.unwrap(
+        transport.client.POST(
+          '/v1/sessions/{sid}/side-chats/{side_id}/merge-preview',
+          {
+            params: { path: { sid, side_id: sideId } },
+            body: {
+              mode: body.mode ?? 'summary',
+            },
+            signal,
+          },
+        ),
       );
     },
 

@@ -121,6 +121,15 @@ function parseOfferStatus(raw: unknown): BotOfferStatus {
     : 'pending';
 }
 
+function stripSideChatConclusionEnvelope(raw: string): string {
+  const trimmed = raw.trim();
+  const match =
+    /^<side_chat_conclusion\b[^>]*>([\s\S]*?)<\/side_chat_conclusion>$/.exec(
+      trimmed,
+    );
+  return match?.[1] !== undefined ? match[1].trim() : trimmed;
+}
+
 function parseHarnessId(raw: unknown): HarnessId | undefined {
   return raw === 'native' ||
     raw === 'claude' ||
@@ -737,8 +746,15 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           typeof meta.title === 'string' && meta.title.trim().length > 0
             ? meta.title.trim()
             : 'btw';
-        const summary =
+        const metaConclusion =
+          typeof meta.conclusion === 'string' &&
+          meta.conclusion.trim().length > 0
+            ? meta.conclusion.trim()
+            : '';
+        const rawText =
           typeof line.data.text === 'string' ? line.data.text.trim() : '';
+        const summary =
+          metaConclusion || stripSideChatConclusionEnvelope(rawText);
         state.steps.push({
           kind: 'side_chat.merged',
           key,

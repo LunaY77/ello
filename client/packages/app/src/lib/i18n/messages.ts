@@ -1716,6 +1716,42 @@ export const MESSAGES = {
   'launcher.changedCount': ['{count} 个变更', '{count} changed'],
   'launcher.noMatches': ['没有匹配的会话或文件', 'No matching chats or files'],
 
+  // Side Question Merge Preview
+  'sideQuestion.mergeModalTitle': [
+    '确认带回结论',
+    'Confirm conclusion to bring back',
+  ],
+  'sideQuestion.modeDistilled': ['提炼要点', 'Distilled summary'],
+  'sideQuestion.modeVerbatim': ['原文记录', 'Full transcript'],
+  'sideQuestion.redistill': ['重新提炼', 'Re-distill'],
+  'sideQuestion.distilling': ['正在提炼旁问要点…', 'Distilling key points…'],
+  'sideQuestion.skipDistillMerge': [
+    '跳过提炼，直接带回',
+    'Skip and bring back now',
+  ],
+  'sideQuestion.heuristicFallbackHint': [
+    '已按规则整理要点，可微调后带回',
+    'Organized with local rules — edit before bringing back',
+  ],
+  'sideQuestion.previewFailedHint': [
+    '暂未拉取提炼草稿，已预填本地整理内容',
+    'Draft unavailable — prefilled locally',
+  ],
+  'sideQuestion.editorLabel': [
+    '待带回主会话的结论正文（Markdown）',
+    'Conclusion Markdown to add to main session',
+  ],
+  'sideQuestion.editorPlaceholder': [
+    '输入或微调要带回主会话的 Markdown 结论…',
+    'Edit the Markdown conclusion to bring back…',
+  ],
+  'sideQuestion.confirmMerge': ['确认带回', 'Bring back'],
+  'sideQuestion.cancelMerge': ['取消', 'Cancel'],
+  'sideQuestion.turnsAnalyzed': [
+    '基于 {count} 条旁问记录',
+    'Based on {count} side-chat turns',
+  ],
+
   // Session activity unified localization
   'sessionActivity.statePlanned': ['已规划', 'Planned'],
   'sessionActivity.stateInProgress': ['进行中', 'In progress'],

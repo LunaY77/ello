@@ -225,3 +225,100 @@ func TestCreateAndPatchSessionRejectInvalidPermissionModeOverrideWith422(t *test
 		t.Fatalf("valid patch permission_mode_override status = %d, want 200 (body=%s)", recGoodPatch.Code, recGoodPatch.Body.String())
 	}
 }
+
+func TestHTTPPreviewSideChatMergeEndpointAndValidation(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	t.Setenv("HOME", tmpDir)
+	t.Setenv("USERPROFILE", tmpDir)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+
+	now := db.NowISO()
+	const botID = "bot_btw_preview_1"
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:               botID,
+			Name:             "PreviewBot",
+			NameKey:          "previewbot",
+			Enabled:          1,
+			DefaultHarnessID: "native",
+			Revision:         1,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		})
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	svc, err := sessionsvc.NewService(sessionsvc.Options{
+		DB:           db,
+		JournalStore: store,
+		ElloHome:     tmpDir,
+	})
+	if err != nil {
+		t.Fatalf("session.NewService: %v", err)
+	}
+	defer func() {
+		svc.Close()
+		svc.Bus().Close()
+	}()
+
+	parent, err := svc.CreateSession(ctx, sessionsvc.CreateRequest{
+		BotID: botID,
+		Title: "Parent HTTP Preview",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+	btw, err := svc.ForkSession(ctx, parent.ID, sessionsvc.ForkRequest{
+		Mode: sessionsvc.ForkModeBtw,
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+
+	srv := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	sessionrouter.Register(srv, sessionhandler.NewHandler(svc))
+
+	previewPath := "/v1/sessions/" + parent.ID + "/side-chats/" + btw.Session.ID + "/merge-preview"
+
+	// 1. Default body returns 200 OK with distilled_by="heuristic".
+	recOK := ut.PerformRequest(srv.Engine, http.MethodPost, previewPath,
+		&ut.Body{Body: bytes.NewReader([]byte(`{}`)), Len: 2},
+		ut.Header{Key: "Content-Type", Value: "application/json"},
+	)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("merge-preview status = %d, want 200 (body=%s)", recOK.Code, recOK.Body.String())
+	}
+	var previewResp struct {
+		MainSessionID string `json:"main_session_id"`
+		SideChatID    string `json:"side_chat_id"`
+		DistilledBy   string `json:"distilled_by"`
+	}
+	if err := json.Unmarshal(recOK.Body.Bytes(), &previewResp); err != nil {
+		t.Fatalf("unmarshal preview response: %v", err)
+	}
+	if previewResp.MainSessionID != parent.ID || previewResp.SideChatID != btw.Session.ID || previewResp.DistilledBy != "heuristic" {
+		t.Fatalf("unexpected preview response: %+v", previewResp)
+	}
+
+	// 2. Invalid mode returns 422 VALIDATION_ERROR.
+	badBody := []byte(`{"mode":"bogus_mode"}`)
+	recBad := ut.PerformRequest(srv.Engine, http.MethodPost, previewPath,
+		&ut.Body{Body: bytes.NewReader(badBody), Len: len(badBody)},
+		ut.Header{Key: "Content-Type", Value: "application/json"},
+	)
+	if recBad.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid mode status = %d, want 422 (body=%s)", recBad.Code, recBad.Body.String())
+	}
+}

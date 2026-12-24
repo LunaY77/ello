@@ -68,6 +68,7 @@ type RunSchedulerOptions struct {
 	GlobalActivity          GlobalRunActivityPublisher
 	OnSessionStopped        func(sessionID string)
 	OnWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
+	OnRunCompleted          func(ctx context.Context, sessRow *model.Session, runID string)
 	WakeDelayThreshold      time.Duration
 	WakeDelaySweepInterval  time.Duration
 	Clock                   func() time.Time
@@ -101,6 +102,7 @@ type RunScheduler struct {
 	activity                *RunActivityTracker
 	onSessionStopped        func(sessionID string)
 	onWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
+	onRunCompleted          func(ctx context.Context, sessRow *model.Session, runID string)
 	wakeDelayThreshold      time.Duration
 	wakeDelaySweepInterval  time.Duration
 	clock                   func() time.Time
@@ -155,6 +157,7 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		activity:                tracker,
 		onSessionStopped:        opts.OnSessionStopped,
 		onWorkItemWakePersisted: opts.OnWorkItemWakePersisted,
+		onRunCompleted:          opts.OnRunCompleted,
 		wakeDelayThreshold:      wakeThreshold,
 		wakeDelaySweepInterval:  wakeSweep,
 		clock:                   clk,
@@ -227,6 +230,27 @@ func (s *RunScheduler) getOnWorkItemWakePersisted() func(ctx context.Context, co
 	}
 	s.activeMu.Lock()
 	fn := s.onWorkItemWakePersisted
+	s.activeMu.Unlock()
+	return fn
+}
+
+// SetOnRunCompleted configures the post-persistence callback invoked after a
+// run completes and commits cleanly to SQLite.
+func (s *RunScheduler) SetOnRunCompleted(fn func(ctx context.Context, sessRow *model.Session, runID string)) {
+	if s == nil {
+		return
+	}
+	s.activeMu.Lock()
+	s.onRunCompleted = fn
+	s.activeMu.Unlock()
+}
+
+func (s *RunScheduler) getOnRunCompleted() func(ctx context.Context, sessRow *model.Session, runID string) {
+	if s == nil {
+		return nil
+	}
+	s.activeMu.Lock()
+	fn := s.onRunCompleted
 	s.activeMu.Unlock()
 	return fn
 }

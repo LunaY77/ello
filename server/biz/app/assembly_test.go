@@ -433,7 +433,7 @@ func installOfflineGHStub(t *testing.T, root string) {
 }
 
 // TestFullRuntimeAssemblyPublicAndInternalRoutes verifies that app.New
-// mounts all 214 public OpenAPI routes + WebSocket gateways (with zero
+// mounts all 215 public OpenAPI routes + WebSocket gateways (with zero
 // /internal/ leakage) and all 68 internal Agent Bridge routes, enforces static
 // route priority, route-level 50 MiB artifact body limits without relaxing the
 // global limit, webhook HMAC + 1 MiB body limit without Bearer auth, internal
@@ -481,7 +481,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	defer func() { _ = stopRuntime() }()
 
-	// 1. Verify all 214 public OpenAPI routes and 68 internal routes mounted cleanly.
+	// 1. Verify all 215 public OpenAPI routes and 68 internal routes mounted cleanly.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
@@ -519,8 +519,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			}
 		}
 	}
-	if expectedPublic != 214 {
-		t.Fatalf("expected 214 public routes in docs/openapi.json, got %d", expectedPublic)
+	if expectedPublic != 215 {
+		t.Fatalf("expected 215 public routes in docs/openapi.json, got %d", expectedPublic)
 	}
 	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
 		if _, ok := pubRoutes[wsRoute]; !ok {

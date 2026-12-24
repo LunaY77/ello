@@ -199,6 +199,11 @@ func (s *RunScheduler) persistTerminalOutcome(
 		s.publishContextUpdated(sessRow, active.harnessID, active.runID, outcome)
 	}
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, outcome.Status)
+	if outcome.Status == RunStatusCompleted {
+		if fn := s.getOnRunCompleted(); fn != nil {
+			fn(ctx, sessRow, active.runID)
+		}
+	}
 }
 
 func (s *RunScheduler) writeTerminalOutcomeWithRetry(
