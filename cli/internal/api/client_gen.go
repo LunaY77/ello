@@ -4699,6 +4699,23 @@ type PrListResult struct {
 	Cached    bool     `json:"cached,omitempty"`
 }
 
+// PreviewSideChatMergeRequest is an IDL-generated DTO for the Ello CLI.
+type PreviewSideChatMergeRequest struct {
+	Sid    string `json:"-"`
+	SideId string `json:"-"`
+	Mode   string `json:"mode,omitempty"`
+}
+
+// PreviewSideChatMergeResponse is an IDL-generated DTO for the Ello CLI.
+type PreviewSideChatMergeResponse struct {
+	MainSessionId   string `json:"main_session_id,omitempty"`
+	SideChatId      string `json:"side_chat_id,omitempty"`
+	DraftConclusion string `json:"draft_conclusion,omitempty"`
+	TurnsAnalyzed   int32  `json:"turns_analyzed,omitempty"`
+	DistilledBy     string `json:"distilled_by,omitempty"`
+	Model           string `json:"model,omitempty"`
+}
+
 // ProbeConnectorRequest is an IDL-generated DTO for the Ello CLI.
 type ProbeConnectorRequest struct {
 	Cid string `json:"-"`
@@ -11184,6 +11201,36 @@ func (c *Client) PauseBot(ctx context.Context, req *BotActionRequest) (*BotView,
 	var resp BotView
 	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("PauseBot: %w", err)
+	}
+	return &resp, nil
+}
+
+// PreviewSideChatMerge calls POST /v1/sessions/:sid/side-chats/:side_id/merge-preview.
+func (c *Client) PreviewSideChatMerge(ctx context.Context, req *PreviewSideChatMergeRequest) (*PreviewSideChatMergeResponse, error) {
+	routePath := "/v1/sessions/:sid/side-chats/:side_id/merge-preview"
+	var query url.Values
+	if req == nil {
+		return nil, fmt.Errorf("PreviewSideChatMerge: request with required path parameters is nil")
+	}
+	encodedSid, err := encodePathParam("sid", req.Sid)
+	if err != nil {
+		return nil, fmt.Errorf("PreviewSideChatMerge: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":sid", encodedSid)
+	routePath = strings.ReplaceAll(routePath, "{sid}", encodedSid)
+	encodedSideId, err := encodePathParam("side_id", req.SideId)
+	if err != nil {
+		return nil, fmt.Errorf("PreviewSideChatMerge: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":side_id", encodedSideId)
+	routePath = strings.ReplaceAll(routePath, "{side_id}", encodedSideId)
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp PreviewSideChatMergeResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("PreviewSideChatMerge: %w", err)
 	}
 	return &resp, nil
 }

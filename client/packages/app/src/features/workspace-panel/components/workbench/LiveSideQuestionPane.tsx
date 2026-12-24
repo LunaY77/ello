@@ -11,7 +11,7 @@
  */
 
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ShieldAlert, X } from 'lucide-react';
+import { Check, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -24,7 +24,17 @@ import type {
   SideQuestionStatus,
 } from './split-workbench-types';
 
+import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Textarea } from '@/components/ui/textarea';
 import {
   queryKeys,
   useBots,
@@ -54,6 +64,7 @@ import {
   type SideChatTurn,
 } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import {
   ApiError,
   createIdempotencyKey,
@@ -70,6 +81,7 @@ import {
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import type { PanelTab } from '@/store/workbench';
+import { cn } from '@/utils/cn';
 
 const BTW_BRANCH_BOUNDARY_CODE = 'btw.branch_boundary';
 
@@ -150,6 +162,49 @@ function isBusyConflictError(err: unknown): boolean {
   return false;
 }
 
+type SideChatMergeMode = 'summary' | 'verbatim_tail';
+type SideChatDistillSource = 'llm' | 'heuristic' | 'verbatim';
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
+function buildLocalSideChatDraft(
+  turns: readonly SideChatTurn[],
+  mode: SideChatMergeMode,
+): string {
+  const nonEmpty = turns
+    .map((turn) => ({ role: turn.role, text: turn.text.trim() }))
+    .filter((turn) => turn.text.length > 0);
+  if (nonEmpty.length === 0) return '';
+  if (mode === 'verbatim_tail') {
+    return nonEmpty
+      .map((turn) => `- **${turn.role}**: ${turn.text}`)
+      .join('\n');
+  }
+  const users = nonEmpty.filter((turn) => turn.role === 'user');
+  const assistants = nonEmpty.filter((turn) => turn.role === 'assistant');
+  const lines: string[] = [];
+  if (users[0]) {
+    lines.push(`- ${users[0].text.slice(0, 320)}`);
+  }
+  if (assistants.length > 1) {
+    for (const mid of assistants.slice(0, -1).slice(-2)) {
+      lines.push(`- ${mid.text.slice(0, 280)}`);
+    }
+  }
+  const lastAssistant = assistants[assistants.length - 1];
+  if (lastAssistant) {
+    lines.push(`- ${lastAssistant.text.slice(0, 800)}`);
+  }
+  return lines.join('\n');
+}
+
+function normalizeDistillSource(raw: string): SideChatDistillSource {
+  if (raw === 'llm' || raw === 'verbatim') return raw;
+  return 'heuristic';
+}
+
 function formatHHMM(iso: string): string | undefined {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return undefined;
@@ -226,11 +281,23 @@ export function LiveSideQuestionPane({
   const storeThread = useSideChatStore((state) => state.threads[tab.id]);
   const [merging, setMerging] = useState(false);
   const [promoting, setPromoting] = useState(false);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeMode, setMergeMode] = useState<SideChatMergeMode>('summary');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [draftConclusion, setDraftConclusion] = useState('');
+  const [distilledBy, setDistilledBy] = useState<SideChatDistillSource | null>(
+    null,
+  );
+  const [distillModel, setDistillModel] = useState<string | null>(null);
+  const [turnsAnalyzed, setTurnsAnalyzed] = useState<number | null>(null);
+  const [previewFallbackNotice, setPreviewFallbackNotice] = useState(false);
   const [resolvingApprovalId, setResolvingApprovalId] = useState<string | null>(
     null,
   );
   const [mergeBlockedReason, setMergeBlockedReason] =
     useState<SideQuestionMergeBlockReason | null>(null);
+
+  useNativeBrowserOcclusion(mergeModalOpen);
   const [lastPrompt, setLastPrompt] = useState('');
   const [effortByModel, setEffortByModel] = useState<
     Record<string, ReasoningEffort>
@@ -270,6 +337,8 @@ export function LiveSideQuestionPane({
   const mountedRef = useRef(true);
   const exitActionLockRef = useRef<'merge' | 'promote' | null>(null);
   const approvalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const previewReqSeqRef = useRef(0);
   const [recordsHydrated, setRecordsHydrated] = useState(!liveSideSessionId);
 
   const isMounted = useCallback(() => mountedRef.current, []);
@@ -287,6 +356,8 @@ export function LiveSideQuestionPane({
       attachedRunSideIdRef.current = null;
       modelPatchSeqRef.current += 1;
       modelRollbackSnapshotRef.current = null;
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
       unregisterMount();
     };
   }, [shell, tab.id]);
@@ -1432,7 +1503,88 @@ export function LiveSideQuestionPane({
     thread.turns,
   ]);
 
-  const handleMergeConclusion = useCallback(async () => {
+  const loadMergePreview = useCallback(
+    async (targetMode: SideChatMergeMode) => {
+      previewAbortRef.current?.abort();
+      const seq = ++previewReqSeqRef.current;
+      setMergeMode(targetMode);
+      setPreviewFallbackNotice(false);
+      setDistillModel(null);
+
+      const currentTurns = getSideChatState().threads[tab.id]?.turns ?? [];
+      if (
+        !isLiveBackend ||
+        !shell ||
+        !tab.sourceSessionId ||
+        !sideSessionIdRef.current
+      ) {
+        setDraftConclusion(buildLocalSideChatDraft(currentTurns, targetMode));
+        setDistilledBy(
+          targetMode === 'verbatim_tail' ? 'verbatim' : 'heuristic',
+        );
+        setTurnsAnalyzed(currentTurns.length);
+        setPreviewLoading(false);
+        return;
+      }
+
+      const controller = new AbortController();
+      previewAbortRef.current = controller;
+      setDraftConclusion('');
+      setDistilledBy(null);
+      setDistillModel(null);
+      setTurnsAnalyzed(null);
+      setPreviewFallbackNotice(false);
+      setPreviewLoading(true);
+      try {
+        const res = await shell.api.previewSideChatMerge(
+          tab.sourceSessionId,
+          sideSessionIdRef.current,
+          { mode: targetMode },
+          controller.signal,
+        );
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          seq !== previewReqSeqRef.current
+        ) {
+          return;
+        }
+        setDraftConclusion(res.draft_conclusion);
+        setDistilledBy(normalizeDistillSource(res.distilled_by));
+        setDistillModel(res.model?.trim() ? res.model.trim() : null);
+        setTurnsAnalyzed(res.turns_analyzed);
+        setPreviewFallbackNotice(false);
+      } catch (err) {
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          seq !== previewReqSeqRef.current
+        ) {
+          return;
+        }
+        if (isBusyConflictError(err)) {
+          setMergeModalOpen(false);
+          setMergeBlockedReason('conflict_409');
+          return;
+        }
+        const fallbackTurns = getSideChatState().threads[tab.id]?.turns ?? [];
+        setDraftConclusion(buildLocalSideChatDraft(fallbackTurns, targetMode));
+        setDistilledBy(
+          targetMode === 'verbatim_tail' ? 'verbatim' : 'heuristic',
+        );
+        setTurnsAnalyzed(fallbackTurns.length);
+        setPreviewFallbackNotice(true);
+      } finally {
+        if (mountedRef.current && seq === previewReqSeqRef.current) {
+          setPreviewLoading(false);
+        }
+      }
+    },
+    [isLiveBackend, shell, tab.id, tab.sourceSessionId],
+  );
+
+  const handleOpenMergePreview = useCallback(() => {
     if (
       exitActionLockRef.current !== null ||
       isStreaming ||
@@ -1444,60 +1596,120 @@ export function LiveSideQuestionPane({
     ) {
       return;
     }
-    exitActionLockRef.current = 'merge';
-    setMerging(true);
     setMergeBlockedReason(null);
-    try {
-      if (
-        isLiveBackend &&
-        shell &&
-        tab.sourceSessionId &&
-        sideSessionIdRef.current
-      ) {
-        await shell.api.mergeSideChat(
-          tab.sourceSessionId,
-          sideSessionIdRef.current,
-          { mode: 'summary' },
-        );
-        await Promise.all([
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.session(tab.sourceSessionId),
-          }),
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.transcript(tab.sourceSessionId),
-          }),
-        ]);
-      }
-      const receipt = getSideChatState().mergeToMain(tab.id, 'summary');
-      if (receipt) {
-        toast.success(t('fork.addedToChat'));
-      }
-    } catch (err) {
-      if (isBusyConflictError(err)) {
-        setMergeBlockedReason('conflict_409');
-      } else {
-        toast.error(describeError(err, locale).text);
-      }
-    } finally {
-      exitActionLockRef.current = null;
-      if (isMounted()) setMerging(false);
-    }
+    setMergeModalOpen(true);
+    void loadMergePreview('summary');
   }, [
     isAwaitingApproval,
-    isLiveBackend,
     isMerged,
-    isMounted,
     isPromoted,
     isStreaming,
-    locale,
+    loadMergePreview,
     merging,
     promoting,
-    queryClient,
-    shell,
-    t,
-    tab.id,
-    tab.sourceSessionId,
   ]);
+
+  const handleMergeModalOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      if (!nextOpen) {
+        if (merging) return;
+        previewAbortRef.current?.abort();
+        previewAbortRef.current = null;
+        previewReqSeqRef.current += 1;
+        setPreviewLoading(false);
+        setMergeModalOpen(false);
+      } else {
+        setMergeModalOpen(true);
+      }
+    },
+    [merging],
+  );
+
+  const submitMergeConclusion = useCallback(
+    async (mode: SideChatMergeMode, conclusion?: string) => {
+      if (
+        exitActionLockRef.current !== null ||
+        isStreaming ||
+        isAwaitingApproval ||
+        isMerged ||
+        isPromoted ||
+        merging ||
+        promoting
+      ) {
+        return;
+      }
+      previewAbortRef.current?.abort();
+      previewAbortRef.current = null;
+      previewReqSeqRef.current += 1;
+      setPreviewLoading(false);
+
+      exitActionLockRef.current = 'merge';
+      setMerging(true);
+      setMergeBlockedReason(null);
+      try {
+        const trimmedConclusion = conclusion?.trim();
+        if (
+          isLiveBackend &&
+          shell &&
+          tab.sourceSessionId &&
+          sideSessionIdRef.current
+        ) {
+          await shell.api.mergeSideChat(
+            tab.sourceSessionId,
+            sideSessionIdRef.current,
+            {
+              mode,
+              ...(trimmedConclusion ? { conclusion: trimmedConclusion } : {}),
+            },
+          );
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.session(tab.sourceSessionId),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.transcript(tab.sourceSessionId),
+            }),
+          ]);
+        }
+        const receipt = getSideChatState().mergeToMain(tab.id, mode);
+        if (isMounted()) {
+          setMergeModalOpen(false);
+        }
+        if (receipt) {
+          toast.success(t('fork.addedToChat'));
+        }
+      } catch (err) {
+        if (isBusyConflictError(err)) {
+          if (isMounted()) {
+            setMergeModalOpen(false);
+          }
+          setMergeBlockedReason('conflict_409');
+        } else {
+          // 保留确认弹窗及用户已编辑草稿，避免瞬态失败导致内容丢失。
+          toast.error(describeError(err, locale).text);
+        }
+      } finally {
+        exitActionLockRef.current = null;
+        if (isMounted()) setMerging(false);
+      }
+    },
+    [
+      isAwaitingApproval,
+      isLiveBackend,
+      isMerged,
+      isMounted,
+      isPromoted,
+      isStreaming,
+      locale,
+      merging,
+      promoting,
+      queryClient,
+      shell,
+      t,
+      tab.id,
+      tab.sourceSessionId,
+    ],
+  );
 
   const handlePromote = useCallback(async () => {
     if (
@@ -1704,41 +1916,208 @@ export function LiveSideQuestionPane({
   );
 
   return (
-    <SideQuestionPane
-      title={thread.title}
-      messages={paneMessages}
-      status={paneStatus}
-      mergeBlockedReason={mergeBlockedReason}
-      merging={merging}
-      promoting={promoting}
-      sideSessionId={liveSideSessionId}
-      originSnippet={originSnippet}
-      composerToolbarLeading={modelPickerSlot}
-      onMergeConclusion={() => {
-        void handleMergeConclusion();
-      }}
-      onPromote={() => {
-        void handlePromote();
-      }}
-      onOpenPromotedSession={
-        thread.promotedSessionId
-          ? () => {
-              if (thread.promotedSessionId) {
-                navigate(thread.promotedSessionId);
+    <>
+      <SideQuestionPane
+        title={thread.title}
+        messages={paneMessages}
+        status={paneStatus}
+        mergeBlockedReason={mergeBlockedReason}
+        merging={merging}
+        promoting={promoting}
+        sideSessionId={liveSideSessionId}
+        originSnippet={originSnippet}
+        composerToolbarLeading={modelPickerSlot}
+        onMergeConclusion={handleOpenMergePreview}
+        onPromote={() => {
+          void handlePromote();
+        }}
+        onOpenPromotedSession={
+          thread.promotedSessionId
+            ? () => {
+                if (thread.promotedSessionId) {
+                  navigate(thread.promotedSessionId);
+                }
               }
-            }
-          : undefined
-      }
-      onClose={onClose ? handleClose : undefined}
-      onSendMessage={handleSendMessage}
-      onStop={isStreaming ? handleStop : undefined}
-      inlineSlot={inlineSlot}
-      errorMessage={
-        thread.status === 'error' ? (thread.errorMessage ?? null) : null
-      }
-      onRetry={thread.status === 'error' ? handleRetry : undefined}
-      hideCloseButton={hideCloseButton}
-      className={className}
-    />
+            : undefined
+        }
+        onClose={onClose ? handleClose : undefined}
+        onSendMessage={handleSendMessage}
+        onStop={isStreaming ? handleStop : undefined}
+        inlineSlot={inlineSlot}
+        errorMessage={
+          thread.status === 'error' ? (thread.errorMessage ?? null) : null
+        }
+        onRetry={thread.status === 'error' ? handleRetry : undefined}
+        hideCloseButton={hideCloseButton}
+        className={className}
+      />
+
+      <Dialog open={mergeModalOpen} onOpenChange={handleMergeModalOpenChange}>
+        <DialogContent
+          data-testid="side-question-merge-modal"
+          className="sm:max-w-xl"
+        >
+          <DialogHeader>
+            <DialogTitle>{t('sideQuestion.mergeModalTitle')}</DialogTitle>
+            <DialogDescription className="sr-only">
+              {t('sideQuestion.editorLabel')}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="group"
+              aria-label={t('sideQuestion.mergeModalTitle')}
+              className="inline-flex items-center rounded-md bg-muted p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="side-question-merge-mode-summary"
+                aria-pressed={mergeMode === 'summary'}
+                disabled={merging}
+                onClick={() => {
+                  if (mergeMode !== 'summary') {
+                    void loadMergePreview('summary');
+                  }
+                }}
+                className={cn(
+                  'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50',
+                  mergeMode === 'summary'
+                    ? 'bg-paper text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('sideQuestion.modeDistilled')}
+              </button>
+              <button
+                type="button"
+                data-testid="side-question-merge-mode-verbatim"
+                aria-pressed={mergeMode === 'verbatim_tail'}
+                disabled={merging}
+                onClick={() => {
+                  if (mergeMode !== 'verbatim_tail') {
+                    void loadMergePreview('verbatim_tail');
+                  }
+                }}
+                className={cn(
+                  'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50',
+                  mergeMode === 'verbatim_tail'
+                    ? 'bg-paper text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('sideQuestion.modeVerbatim')}
+              </button>
+            </div>
+
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="side-question-merge-redistill-btn"
+              disabled={previewLoading || merging}
+              onClick={() => {
+                void loadMergePreview(mergeMode);
+              }}
+            >
+              <RefreshCw aria-hidden="true" className="size-3" />
+              <span>{t('sideQuestion.redistill')}</span>
+            </Button>
+          </div>
+
+          {previewLoading ? (
+            <div
+              role="status"
+              data-testid="side-question-merge-loading"
+              className="flex items-center justify-between gap-2 rounded-lg border border-border bg-paper px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Breathing />
+                <span>{t('sideQuestion.distilling')}</span>
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="side-question-merge-skip-btn"
+                disabled={merging}
+                onClick={() => {
+                  void submitMergeConclusion(mergeMode);
+                }}
+              >
+                {t('sideQuestion.skipDistillMerge')}
+              </Button>
+            </div>
+          ) : null}
+
+          <Textarea
+            rows={8}
+            value={draftConclusion}
+            disabled={previewLoading || merging}
+            data-testid="side-question-merge-editor"
+            aria-label={t('sideQuestion.editorLabel')}
+            placeholder={t('sideQuestion.editorPlaceholder')}
+            onChange={(event) => {
+              setDraftConclusion(event.target.value);
+            }}
+            className="min-h-40 font-mono text-xs leading-relaxed"
+          />
+
+          {!previewLoading &&
+          (previewFallbackNotice ||
+            distilledBy === 'heuristic' ||
+            (distilledBy === 'llm' && turnsAnalyzed !== null)) ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              {previewFallbackNotice || distilledBy === 'heuristic' ? (
+                <span data-testid="side-question-merge-fallback-hint">
+                  {previewFallbackNotice
+                    ? t('sideQuestion.previewFailedHint')
+                    : t('sideQuestion.heuristicFallbackHint')}
+                </span>
+              ) : (
+                <span data-testid="side-question-merge-distill-meta">
+                  {t('sideQuestion.turnsAnalyzed', {
+                    count: turnsAnalyzed ?? 0,
+                  })}
+                </span>
+              )}
+              {distilledBy === 'llm' && distillModel ? (
+                <span className="font-mono text-2xs text-muted-foreground">
+                  {distillModel}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="side-question-merge-cancel-btn"
+              disabled={merging}
+              onClick={() => {
+                handleMergeModalOpenChange(false);
+              }}
+            >
+              {t('sideQuestion.cancelMerge')}
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              data-testid="side-question-merge-confirm-btn"
+              loading={merging}
+              disabled={
+                merging || previewLoading || draftConclusion.trim().length === 0
+              }
+              onClick={() => {
+                void submitMergeConclusion(mergeMode, draftConclusion);
+              }}
+            >
+              {t('sideQuestion.confirmMerge')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

@@ -325,14 +325,26 @@ test('btw side chat streaming, real inb_* approval, Add to chat merge, lossless 
     timeout: 20_000,
   });
 
-  // Exit 1: 带回结论 (KV-cache preserving tail append in main transcript via SideQuestionFoldRow)
+  // Exit 1: 带回结论 (editable preview modal -> KV-cache preserving tail append in main transcript via SideQuestionFoldRow)
   await sidePane.getByTestId('side-question-merge-btn').click();
+  const mergeModal = page.getByTestId('side-question-merge-modal');
+  await expect(mergeModal).toBeVisible();
+  const mergeEditor = mergeModal.getByTestId('side-question-merge-editor');
+  await expect(mergeEditor).not.toHaveValue('', { timeout: 15_000 });
+  const confirmMergeBtn = mergeModal.getByTestId(
+    'side-question-merge-confirm-btn',
+  );
+  await expect(confirmMergeBtn).toBeEnabled({ timeout: 15_000 });
+  await confirmMergeBtn.click();
+  await expect(mergeModal).toBeHidden();
   await expect(
     sidePane.getByTestId('side-question-merged-notice'),
   ).toBeVisible();
-  await expect(
-    page.locator('[data-testid^="side-question-conclusion-"]').first(),
-  ).toBeVisible();
+  const conclusionCard = page
+    .locator('[data-testid^="side-question-conclusion-"]')
+    .first();
+  await expect(conclusionCard).toBeVisible();
+  await expect(conclusionCard).not.toContainText('<side_chat_conclusion');
 
   // Open a second btw on wt-5-connectors and test Exit 2: lossless 转成会话
   await openBotHistoryChat(page, 'Dev Lead', 'wt-5-connectors');

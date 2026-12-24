@@ -77,6 +77,18 @@ type storedContentPart struct {
 	ExpandedText json.RawMessage `json:"expanded_text"`
 }
 
+// SideChatTurn represents one portable user or assistant turn extracted from
+// a btw side-chat journal after its branch boundary.
+type SideChatTurn struct {
+	Role string
+	Text string
+}
+
+type sideChatQAPair struct {
+	question string
+	answer   string
+}
+
 type portableTurn struct {
 	role string
 	text string
@@ -207,8 +219,182 @@ func formatBtwBranchPack(in HandoffPackInput, sourceURI string, turns []portable
 	return strings.Join(blocks, "\n\n")
 }
 
+// ExtractSideChatDialogue extracts only user and assistant turns occurring
+// strictly after prefixNodeCount in records.
+func ExtractSideChatDialogue(records []*daljournal.Record, prefixNodeCount int) []SideChatTurn {
+	tail := records
+	if prefixNodeCount >= 0 && prefixNodeCount <= len(records) {
+		tail = records[prefixNodeCount:]
+	}
+	allTurns := projectPortableTurns(tail)
+	dialogue := make([]SideChatTurn, 0, len(allTurns))
+	for _, t := range allTurns {
+		if t.role == "user" || t.role == "assistant" {
+			dialogue = append(dialogue, SideChatTurn{Role: t.role, Text: t.text})
+		}
+	}
+	return dialogue
+}
+
+// StripSideChatConclusionXML removes an outer `<side_chat_conclusion ...>`
+// envelope when present, returning the clean inner Markdown conclusion body.
+func StripSideChatConclusionXML(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	const openPrefix = "<side_chat_conclusion"
+	const closeTag = "</side_chat_conclusion>"
+	if !strings.HasPrefix(trimmed, openPrefix) || !strings.HasSuffix(trimmed, closeTag) {
+		return trimmed
+	}
+	if len(trimmed) <= len(openPrefix) {
+		return trimmed
+	}
+	next := trimmed[len(openPrefix)]
+	if next != '>' && next != ' ' && next != '\t' && next != '\r' && next != '\n' {
+		return trimmed
+	}
+	closeOpenIdx := strings.IndexByte(trimmed, '>')
+	if closeOpenIdx < 0 {
+		return trimmed
+	}
+	inner := trimmed[closeOpenIdx+1 : len(trimmed)-len(closeTag)]
+	return strings.TrimSpace(inner)
+}
+
+// FormatSideChatConclusionXML wraps a clean Markdown conclusion body inside
+// the canonical `<side_chat_conclusion session_id="...">` boundary tag so
+// Native and external engines ingest merged side-chat outcomes cleanly.
+func FormatSideChatConclusionXML(sideSessionID, conclusion string) string {
+	cleanID := sanitizeXMLAttrValue(sideSessionID)
+	body := StripSideChatConclusionXML(conclusion)
+	if body == "" {
+		body = "No additional exploration turns recorded."
+	}
+	return fmt.Sprintf("<side_chat_conclusion session_id=%q>\n%s\n</side_chat_conclusion>", cleanID, body)
+}
+
+func sanitizeXMLAttrValue(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	replacer := strings.NewReplacer("\"", "", "'", "", "<", "", ">", "", "\r", "", "\n", "")
+	return replacer.Replace(cleaned)
+}
+
+// CompileSideChatDraft builds a clean, unwrapped Markdown draft from side-chat
+// dialogue turns using either full verbatim turns or deterministic multi-turn
+// heuristic condensation.
+func CompileSideChatDraft(dialogue []SideChatTurn, mode SideChatMergeMode) string {
+	if len(dialogue) == 0 {
+		return "No additional exploration turns recorded."
+	}
+	if mode == SideChatMergeVerbatimTail {
+		lines := make([]string, 0, len(dialogue))
+		for _, t := range dialogue {
+			lines = append(lines, fmt.Sprintf("- **%s**: %s", t.Role, t.Text))
+		}
+		return strings.Join(lines, "\n")
+	}
+	return buildHeuristicSideChatConclusion(dialogue)
+}
+
+func buildHeuristicSideChatConclusion(dialogue []SideChatTurn) string {
+	pairs := groupSideChatPairs(dialogue)
+	if len(pairs) == 0 {
+		return "No additional exploration turns recorded."
+	}
+	if len(pairs) == 1 {
+		p := pairs[0]
+		lines := make([]string, 0, 2)
+		if p.question != "" {
+			lines = append(lines, "- **Question**: "+TruncateRunes(p.question, handoffSnippetMaxRunes))
+		}
+		if p.answer != "" {
+			lines = append(lines, "- **Conclusion**: "+TruncateRunes(p.answer, 800))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	lines := make([]string, 0, min(len(pairs)+2, 7))
+	first := pairs[0]
+	if first.question != "" {
+		lines = append(lines, "- **Core question**: "+TruncateRunes(first.question, 320))
+	}
+	if first.answer != "" {
+		lines = append(lines, "- **Initial finding**: "+TruncateRunes(first.answer, 320))
+	}
+
+	// Cover intermediate follow-up rounds (bounded to keep the digest concise).
+	const maxMiddleHighlights = 3
+	middle := pairs[1 : len(pairs)-1]
+	startMid := max(0, len(middle)-maxMiddleHighlights)
+	for _, mid := range middle[startMid:] {
+		switch {
+		case mid.question != "" && mid.answer != "":
+			lines = append(lines, fmt.Sprintf("- **Follow-up**: %s — %s",
+				TruncateRunes(mid.question, 160),
+				TruncateRunes(mid.answer, 280),
+			))
+		case mid.answer != "":
+			lines = append(lines, "- **Finding**: "+TruncateRunes(mid.answer, 320))
+		case mid.question != "":
+			lines = append(lines, "- **Follow-up**: "+TruncateRunes(mid.question, 240))
+		}
+	}
+
+	last := pairs[len(pairs)-1]
+	if last.question != "" && last.answer != "" {
+		lines = append(lines, fmt.Sprintf("- **Final check**: %s", TruncateRunes(last.question, 200)))
+		lines = append(lines, "- **Conclusion**: "+TruncateRunes(last.answer, 800))
+	} else if last.answer != "" {
+		lines = append(lines, "- **Conclusion**: "+TruncateRunes(last.answer, 800))
+	} else if last.question != "" {
+		lines = append(lines, "- **Open note**: "+TruncateRunes(last.question, 400))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func groupSideChatPairs(dialogue []SideChatTurn) []sideChatQAPair {
+	pairs := make([]sideChatQAPair, 0, (len(dialogue)+1)/2)
+	for _, turn := range dialogue {
+		text := strings.TrimSpace(turn.Text)
+		if text == "" {
+			continue
+		}
+		if turn.Role == "user" {
+			pairs = append(pairs, sideChatQAPair{question: text})
+			continue
+		}
+		if len(pairs) > 0 && pairs[len(pairs)-1].answer == "" {
+			pairs[len(pairs)-1].answer = text
+		} else {
+			pairs = append(pairs, sideChatQAPair{answer: text})
+		}
+	}
+	return pairs
+}
+
+// CompileSideChatMergeDetailed compiles newly explored btw side-chat turns into
+// both the canonical `<side_chat_conclusion session_id="...">` XML payload for
+// model context injection and the clean inner Markdown body for UI rendering.
+func CompileSideChatMergeDetailed(
+	records []*daljournal.Record,
+	sideSessionID string,
+	prefixNodeCount int,
+	mode SideChatMergeMode,
+	conclusion *string,
+) (summaryXML, cleanConclusion string, turnsMerged int) {
+	dialogue := ExtractSideChatDialogue(records, prefixNodeCount)
+	turnsMerged = len(dialogue)
+
+	if conclusion != nil && strings.TrimSpace(*conclusion) != "" {
+		cleanConclusion = StripSideChatConclusionXML(*conclusion)
+	} else {
+		cleanConclusion = CompileSideChatDraft(dialogue, mode)
+	}
+	summaryXML = FormatSideChatConclusionXML(sideSessionID, cleanConclusion)
+	return summaryXML, cleanConclusion, turnsMerged
+}
+
 // CompileSideChatMerge compiles newly explored btw side-chat turns into a
-// tail-append summary so the main session's prefix KV cache stays intact.
+// tail-append XML summary so the main session's prefix KV cache stays intact.
 func CompileSideChatMerge(
 	records []*daljournal.Record,
 	sideSessionID string,
@@ -216,53 +402,8 @@ func CompileSideChatMerge(
 	mode SideChatMergeMode,
 	conclusion *string,
 ) (summary string, turnsMerged int) {
-	sideURI := FormatSessionURI(sideSessionID, "")
-	tail := records
-	if prefixNodeCount >= 0 && prefixNodeCount <= len(records) {
-		tail = records[prefixNodeCount:]
-	}
-	allTurns := projectPortableTurns(tail)
-	dialogue := make([]portableTurn, 0, len(allTurns))
-	for _, t := range allTurns {
-		if t.role == "user" || t.role == "assistant" {
-			dialogue = append(dialogue, t)
-		}
-	}
-	turnsMerged = len(dialogue)
-
-	if conclusion != nil && strings.TrimSpace(*conclusion) != "" {
-		return fmt.Sprintf("## Side Chat Conclusion (`%s`)\n%s", sideURI, strings.TrimSpace(*conclusion)), turnsMerged
-	}
-	if len(dialogue) == 0 {
-		return fmt.Sprintf("## Side Chat Merged (`%s`)\nNo additional exploration turns recorded.", sideURI), 0
-	}
-	if mode == SideChatMergeVerbatimTail {
-		lines := make([]string, 0, len(dialogue)+1)
-		lines = append(lines, fmt.Sprintf("## Side Chat Transcript (`%s`)", sideURI))
-		for _, t := range dialogue {
-			lines = append(lines, fmt.Sprintf("- **%s**: %s", t.role, t.text))
-		}
-		return strings.Join(lines, "\n"), turnsMerged
-	}
-
-	var questions, answers []string
-	for _, t := range dialogue {
-		if t.role == "user" {
-			questions = append(questions, t.text)
-		} else {
-			answers = append(answers, t.text)
-		}
-	}
-	lines := []string{fmt.Sprintf("## Side Chat Conclusion (`%s`)", sideURI)}
-	if len(questions) > 0 {
-		lines = append(lines, "- Question: "+TruncateRunes(questions[0], handoffSnippetMaxRunes))
-	}
-	if len(answers) > 0 {
-		lines = append(lines, "- Conclusion: "+TruncateRunes(answers[len(answers)-1], 800))
-	} else if len(questions) > 0 {
-		lines = append(lines, "- Notes: "+TruncateRunes(questions[len(questions)-1], 800))
-	}
-	return strings.Join(lines, "\n"), turnsMerged
+	summaryXML, _, merged := CompileSideChatMergeDetailed(records, sideSessionID, prefixNodeCount, mode, conclusion)
+	return summaryXML, merged
 }
 
 // ExtractContentText extracts plain text from either a JSON string or a Records

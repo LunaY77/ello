@@ -45,6 +45,16 @@ export interface SideQuestionFoldRowProps {
   className?: string;
 }
 
+/** 剥离 `<side_chat_conclusion ...>` 外壳标签，确保卡片正文始终渲染干净的 Markdown。 */
+function stripSideChatConclusionEnvelope(raw: string): string {
+  const trimmed = raw.trim();
+  const match =
+    /^<side_chat_conclusion\b[^>]*>([\s\S]*?)<\/side_chat_conclusion>$/.exec(
+      trimmed,
+    );
+  return match?.[1] !== undefined ? match[1].trim() : trimmed;
+}
+
 /**
  * 原会话内的 `/btw` 旁问折叠行。
  */
@@ -59,7 +69,9 @@ export function SideQuestionFoldRow({
   const [expanded, setExpanded] = useState(defaultExpanded);
 
   const questionText = pick(data.question);
-  const conclusionText = pick(data.conclusionSummary).trim();
+  const conclusionText = stripSideChatConclusionEnvelope(
+    pick(data.conclusionSummary),
+  );
   const isMerged = data.status === 'merged';
   const isStreaming = data.status === 'streaming';
   const isPromoted = data.status === 'promoted';

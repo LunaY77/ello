@@ -41,6 +41,7 @@ import (
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/utilityllm"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/biz/service/workspace/prs"
@@ -289,6 +290,11 @@ func initBotAndSessionAndHarness(
 	if hub != nil && hub.Bus() != nil {
 		globalActivity = globalEventBusAdapter{bus: hub.Bus()}
 	}
+	utilitySvc := utilityllm.NewService(utilityllm.Options{
+		ElloHome:        dataDir,
+		Redactor:        redactor.Redactor(),
+		SecretRegistrar: redactor.RegisterSecret,
+	})
 	baseCtx := context.WithoutCancel(ctx)
 	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
 		DB:             pair,
@@ -301,6 +307,7 @@ func initBotAndSessionAndHarness(
 		Redactor:       redactor.Redactor(),
 		GlobalActivity: globalActivity,
 		ElloHome:       dataDir,
+		UtilityLLM:     utilitySvc,
 		AgyQuotaProvider: func() *sessionsvc.QuotaSnapshotForUsage {
 			if b.harnessRegistry == nil {
 				return nil

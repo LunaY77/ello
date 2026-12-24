@@ -1869,6 +1869,22 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/sessions/{sid}/side-chats/{side_id}/merge-preview': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post: operations['SessionService_PreviewSideChatMerge'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/sessions/{sid}/stop': {
     parameters: {
       query?: never;
@@ -4957,6 +4973,23 @@ export interface components {
     /** @enum {string} */
     PrUnavailableReason:
       'gh_not_authenticated' | 'offline' | 'unsupported_provider';
+    /**
+     * @description PreviewSideChatMergeRequest distills a btw side-chat into an editable
+     *      conclusion draft without mutating either session.
+     */
+    PreviewSideChatMergeRequest: {
+      mode?: string | null;
+    };
+    /** @description PreviewSideChatMergeResponse returns the distilled conclusion draft and source method. */
+    PreviewSideChatMergeResponse: {
+      distilled_by: string;
+      draft_conclusion: string;
+      main_session_id: string;
+      model?: string | null;
+      side_chat_id: string;
+      /** Format: int32 */
+      turns_analyzed: number;
+    };
     /** @description ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses. */
     ProbeHarnessesRequest: {
       harness_ids?: components['schemas']['HarnessId'][];
@@ -10300,6 +10333,33 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['MergeSideChatResponse'];
+        };
+      };
+    };
+  };
+  SessionService_PreviewSideChatMerge: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        side_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PreviewSideChatMergeRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PreviewSideChatMergeResponse'];
         };
       };
     };

@@ -184,3 +184,41 @@ func TestNativeRecordsToAgentMessagesInjectsBtwBranchBoundary(t *testing.T) {
 		t.Fatalf("msgs[2] = %q, want side question", msgs[2].Content)
 	}
 }
+
+func TestNativeFormatContextNoticeDeduplicatesSideChatMergedXML(t *testing.T) {
+	conclusion := "- **Core decision**: Separate writer and reader pools."
+	wrappedXML := sessjournal.FormatSideChatConclusionXML("sess_side_dedup", conclusion)
+	rawNotice, err := json.Marshal(map[string]any{
+		"code": "side_chat.merged",
+		"text": wrappedXML,
+		"metadata": map[string]any{
+			"side_chat_session_id": "sess_side_dedup",
+			"title":                "SQLite WAL",
+			"mode":                 "summary",
+			"turns_merged":         4,
+			"conclusion":           conclusion,
+		},
+	})
+	if err != nil {
+		t.Fatalf("marshal merged notice: %v", err)
+	}
+
+	nodes := []*model.SessionNode{
+		{NodeID: "nd_m1", Seq: 1, Kind: daljournal.KindSystemNotice},
+	}
+	records := []*daljournal.Record{
+		{NodeID: "nd_m1", Seq: 1, Kind: daljournal.KindSystemNotice, Data: rawNotice},
+	}
+
+	msgs := recordsToAgentMessages(nodes, records)
+	if len(msgs) != 1 {
+		t.Fatalf("len(msgs) = %d, want 1", len(msgs))
+	}
+	got := msgs[0].Content
+	if count := strings.Count(got, conclusion); count != 1 {
+		t.Fatalf("expected merged conclusion injected exactly once, got %d occurrences in %q", count, got)
+	}
+	if !strings.Contains(got, `<side_chat_conclusion session_id="sess_side_dedup">`) {
+		t.Fatalf("expected canonical <side_chat_conclusion> tag preserved, got %q", got)
+	}
+}

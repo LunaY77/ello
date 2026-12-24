@@ -1012,11 +1012,18 @@ func formatContextNoticeBody(notice storedSystemNoticeRecord) string {
 	for _, key := range []string{"handoff_markdown", "markdown", "conclusion", "summary"} {
 		if rawVal, ok := detailFields[key]; ok {
 			var s string
-			if err := json.Unmarshal(rawVal, &s); err == nil && strings.TrimSpace(s) != "" {
-				if nt == "side_chat.merged" && primaryText != "" && s != primaryText {
-					return fmt.Sprintf("<system-context type=%q>\n%s\n%s\n</system-context>", nt, primaryText, strings.TrimSpace(s))
+			if err := json.Unmarshal(rawVal, &s); err == nil {
+				trimmedS := strings.TrimSpace(s)
+				if trimmedS == "" {
+					continue
 				}
-				return fmt.Sprintf("<system-context type=%q>\n%s\n</system-context>", nt, strings.TrimSpace(s))
+				if nt == "side_chat.merged" && primaryText != "" {
+					if sessjournal.StripSideChatConclusionXML(primaryText) == trimmedS {
+						return fmt.Sprintf("<system-context type=%q>\n%s\n</system-context>", nt, primaryText)
+					}
+					return fmt.Sprintf("<system-context type=%q>\n%s\n%s\n</system-context>", nt, primaryText, trimmedS)
+				}
+				return fmt.Sprintf("<system-context type=%q>\n%s\n</system-context>", nt, trimmedS)
 			}
 		}
 	}
