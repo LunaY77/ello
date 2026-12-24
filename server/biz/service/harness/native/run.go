@@ -1314,7 +1314,7 @@ func (f *nativeEventForwarder) Emit(ev loop.Event) {
 			Trigger:   string(ev.CompactionKind),
 			ErrorCode: classifyAgentErrorCode(ev.Err),
 		})
-	case loop.EventApprovalRequested, loop.EventApprovalResolved, loop.EventLoopNudge, loop.EventRunCompleted, loop.EventRunFailed:
+	case loop.EventApprovalRequested, loop.EventApprovalResolved, loop.EventRunCompleted, loop.EventRunFailed:
 	}
 }
 

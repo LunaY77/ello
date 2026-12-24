@@ -23,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent/builtin"
 	"github.com/LunaY77/ello/server/pkg/agent/compaction"
+	"github.com/LunaY77/ello/server/pkg/agent/loop"
 	"github.com/LunaY77/ello/server/pkg/agent/mcp"
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
@@ -30,7 +31,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
-const defaultNativeMaxTurns = 40
+const defaultNativeMaxTurns = loop.DefaultMaxTurns
 
 // Options configures the in-process Native Adapter backed by pkg/agent.
 type Options struct {

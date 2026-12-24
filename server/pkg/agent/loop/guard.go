@@ -1,8 +1,12 @@
 package loop
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,58 +14,59 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 )
 
-// GuardAction is the enforcement tier returned by LoopGuard.
-type GuardAction string
-
-// LoopGuard enforcement tiers: ok (continue), nudge (L1 tail reminder), trip (L2 abort).
+// Default Guard thresholds balancing long-horizon task freedom with hard
+// runaway and deadlock protection.
 const (
-	GuardActionOK    GuardAction = "ok"
-	GuardActionNudge GuardAction = "nudge"
-	GuardActionTrip  GuardAction = "trip"
+	DefaultMaxTurns              = 200
+	DefaultRepeatStop            = 8
+	DefaultCompactionMinProgress = 3
 )
 
-// GuardConfig configures deterministic runaway/deadlock budgets and thresholds.
+// GuardAction is the enforcement verdict returned by Guard.
+type GuardAction string
+
+// Guard enforcement actions: ok (continue) and trip (abort run immediately).
+const (
+	GuardActionOK   GuardAction = "ok"
+	GuardActionTrip GuardAction = "trip"
+)
+
+// GuardConfig configures physical run budgets and deadlock circuit-breaker
+// thresholds. Zero or out-of-range values fall back to DefaultGuardConfig().
 type GuardConfig struct {
-	MaxTurns              int
-	MaxTokens             int
-	Timeout               time.Duration
-	RepeatWarn            int
-	RepeatStop            int
-	FailWarn              int
-	FailStop              int
-	PingPongCycles        int
+	// MaxTurns caps the total number of model turns in a single run.
+	// Defaults to DefaultMaxTurns (200) when <= 0.
+	MaxTurns int
+	// MaxTokens caps cumulative input+output tokens for a single run (0 disables).
+	MaxTokens int
+	// Timeout caps total wall-clock duration for a single run (0 disables).
+	Timeout time.Duration
+	// RepeatStop trips the guard when the exact same canonical tool-call batch
+	// produces the exact same failing output for this many consecutive rounds.
+	// Defaults to DefaultRepeatStop (8) when < 2.
+	RepeatStop int
+	// CompactionMinProgress requires at least this many tool rounds between
+	// consecutive context compactions before tripping on a compaction stall.
+	// Defaults to DefaultCompactionMinProgress (3) when < 1.
 	CompactionMinProgress int
 }
 
-// DefaultGuardConfig returns sensible production LoopGuard defaults.
+// DefaultGuardConfig returns the default production Guard configuration.
 func DefaultGuardConfig() GuardConfig {
 	return GuardConfig{
-		MaxTurns:              50,
-		RepeatWarn:            3,
-		RepeatStop:            5,
-		FailWarn:              4,
-		FailStop:              7,
-		PingPongCycles:        3,
-		CompactionMinProgress: 3,
+		MaxTurns:              DefaultMaxTurns,
+		RepeatStop:            DefaultRepeatStop,
+		CompactionMinProgress: DefaultCompactionMinProgress,
 	}
 }
 
 func (c GuardConfig) withDefaults() GuardConfig {
 	def := DefaultGuardConfig()
-	if c.RepeatWarn < 2 {
-		c.RepeatWarn = def.RepeatWarn
+	if c.MaxTurns <= 0 {
+		c.MaxTurns = def.MaxTurns
 	}
-	if c.RepeatStop < 3 {
+	if c.RepeatStop < 2 {
 		c.RepeatStop = def.RepeatStop
-	}
-	if c.FailWarn < 2 {
-		c.FailWarn = def.FailWarn
-	}
-	if c.FailStop < 3 {
-		c.FailStop = def.FailStop
-	}
-	if c.PingPongCycles < 2 {
-		c.PingPongCycles = def.PingPongCycles
 	}
 	if c.CompactionMinProgress < 1 {
 		c.CompactionMinProgress = def.CompactionMinProgress
@@ -69,22 +74,24 @@ func (c GuardConfig) withDefaults() GuardConfig {
 	return c
 }
 
-// GuardVerdict captures one LoopGuard evaluation.
+// GuardVerdict captures one Guard evaluation. When Action is GuardActionTrip,
+// Reason holds a machine-readable code and Message describes the abort cause.
 type GuardVerdict struct {
-	Action   GuardAction
-	Reason   string
-	Reminder string
+	Action  GuardAction
+	Reason  string
+	Message string
 }
 
-// Guard detects identical tool-call repetition, consecutive tool failure
-// streaks, A<->B ping-pong cycles, and compaction stalls deterministically.
+// Guard enforces deterministic deadlock circuit breakers for a single run:
+//   - repeated identical failing tool rounds (same canonical calls + same failing outputs),
+//   - compaction stalls (consecutive compactions with fewer than CompactionMinProgress tool rounds).
+//
+// Guard never mutates conversation history or injects reminder messages.
 type Guard struct {
 	cfg                   GuardConfig
-	lastRoundFP           string
-	repeatStreak          int
-	failStreak            int
-	recentRoundFPs        []string
-	pingPongNudged        bool
+	hasFailureFP          bool
+	lastFailureFP         [32]byte
+	repeatFailStreak      int
 	roundsSinceCompaction int
 	compactionCount       int
 }
@@ -92,8 +99,7 @@ type Guard struct {
 // NewGuard creates a Guard initialized with cfg.
 func NewGuard(cfg GuardConfig) *Guard {
 	return &Guard{
-		cfg:            cfg.withDefaults(),
-		recentRoundFPs: make([]string, 0, 16),
+		cfg: cfg.withDefaults(),
 	}
 }
 
@@ -112,115 +118,58 @@ func CanonicalCallFingerprint(call agent.ToolCall) string {
 	return call.Name + ":" + canonical
 }
 
-// RecordToolRound evaluates one completed tool round and returns ok/nudge/trip.
+// RecordToolRound evaluates one completed tool round. It advances compaction
+// progress tracking and trips only when RepeatStop consecutive rounds invoke
+// the exact same canonical tool calls and produce the exact same failing output.
 func (g *Guard) RecordToolRound(round *tool.Round) GuardVerdict {
-	if round == nil {
+	if round == nil || len(round.Calls) == 0 {
 		return GuardVerdict{Action: GuardActionOK}
 	}
-	parts := make([]string, len(round.Calls))
-	names := make([]string, len(round.Calls))
-	for i, c := range round.Calls {
-		parts[i] = CanonicalCallFingerprint(c)
-		names[i] = c.Name
-	}
-	roundFP := strings.Join(parts, "|")
 	results := round.Results()
 	g.roundsSinceCompaction++
 
-	if roundFP == g.lastRoundFP {
-		g.repeatStreak++
+	if len(results) != len(round.Calls) || !allToolFailures(results) {
+		g.resetFailureStreak()
+		return GuardVerdict{Action: GuardActionOK}
+	}
+
+	fp := failureRoundFingerprint(round.Calls, results)
+	if g.hasFailureFP && fp == g.lastFailureFP {
+		g.repeatFailStreak++
 	} else {
-		g.lastRoundFP = roundFP
-		g.repeatStreak = 1
+		g.hasFailureFP = true
+		g.lastFailureFP = fp
+		g.repeatFailStreak = 1
 	}
 
-	if allFailed(results) {
-		g.failStreak++
-	} else {
-		g.failStreak = 0
-	}
-
-	g.recentRoundFPs = append(g.recentRoundFPs, roundFP)
-	if len(g.recentRoundFPs) > 16 {
-		g.recentRoundFPs = g.recentRoundFPs[len(g.recentRoundFPs)-16:]
-	}
-
-	if v := g.checkTrips(names); v.Action != GuardActionOK {
-		return v
-	}
-	return g.checkNudges(names)
-}
-
-func (g *Guard) checkTrips(names []string) GuardVerdict {
-	if g.repeatStreak >= g.cfg.RepeatStop {
-		return GuardVerdict{
-			Action:   GuardActionTrip,
-			Reason:   "repeated_identical_call",
-			Reminder: fmt.Sprintf("LoopGuard tripped: identical tool call (%s) repeated %d times.", strings.Join(names, ", "), g.repeatStreak),
+	if g.repeatFailStreak >= g.cfg.RepeatStop {
+		names := make([]string, len(round.Calls))
+		for i, c := range round.Calls {
+			names[i] = c.Name
 		}
-	}
-	if g.failStreak >= g.cfg.FailStop {
 		return GuardVerdict{
-			Action:   GuardActionTrip,
-			Reason:   "consecutive_tool_failures",
-			Reminder: fmt.Sprintf("LoopGuard tripped: %d consecutive tool rounds all failed.", g.failStreak),
-		}
-	}
-	if g.isPingPong(g.cfg.PingPongCycles + 1) {
-		return GuardVerdict{
-			Action:   GuardActionTrip,
-			Reason:   "pingpong_loop",
-			Reminder: "LoopGuard tripped: persistent A<->B ping-pong tool loop did not resolve after reminder.",
-		}
-	}
-	return GuardVerdict{Action: GuardActionOK}
-}
-
-func (g *Guard) checkNudges(names []string) GuardVerdict {
-	if g.repeatStreak == g.cfg.RepeatWarn {
-		return GuardVerdict{
-			Action: GuardActionNudge,
-			Reason: "repeated_identical_call",
-			Reminder: fmt.Sprintf(
-				"<system-reminder>\nYou have invoked the exact same tool call (%s) %d times in a row. "+
-					"Stop repeating the same call; inspect the output carefully and choose a different approach.\n</system-reminder>",
+			Action: GuardActionTrip,
+			Reason: "repeated_identical_failure",
+			Message: fmt.Sprintf(
+				"loop guard tripped: identical failing tool call (%s) repeated %d times",
 				strings.Join(names, ", "),
-				g.repeatStreak,
+				g.repeatFailStreak,
 			),
-		}
-	}
-	if g.failStreak == g.cfg.FailWarn {
-		return GuardVerdict{
-			Action: GuardActionNudge,
-			Reason: "consecutive_tool_failures",
-			Reminder: fmt.Sprintf(
-				"<system-reminder>\nThe last %d consecutive tool rounds all failed. "+
-					"Pause and diagnose the root cause before running another tool call; do not blindly retry.\n</system-reminder>",
-				g.failStreak,
-			),
-		}
-	}
-	if g.isPingPong(g.cfg.PingPongCycles) && !g.pingPongNudged {
-		g.pingPongNudged = true
-		return GuardVerdict{
-			Action: GuardActionNudge,
-			Reason: "pingpong_loop",
-			Reminder: "<system-reminder>\nYou are oscillating in an A<->B tool call cycle without making forward progress. " +
-				"Step back, verify your assumptions, and try a genuinely different strategy.\n</system-reminder>",
 		}
 	}
 	return GuardVerdict{Action: GuardActionOK}
 }
 
-// RecordCompaction trips if consecutive compactions occur without meaningful tool progress.
+// RecordCompaction trips if consecutive compactions occur without meaningful
+// tool progress between them.
 func (g *Guard) RecordCompaction() GuardVerdict {
 	g.compactionCount++
 	if g.compactionCount >= 2 && g.roundsSinceCompaction < g.cfg.CompactionMinProgress {
 		return GuardVerdict{
 			Action: GuardActionTrip,
 			Reason: "compaction_stall",
-			Reminder: fmt.Sprintf(
-				"LoopGuard tripped: only %d tool round(s) progressed between consecutive compactions (minimum %d).",
+			Message: fmt.Sprintf(
+				"loop guard tripped: only %d tool round(s) progressed between consecutive compactions (minimum %d)",
 				g.roundsSinceCompaction,
 				g.cfg.CompactionMinProgress,
 			),
@@ -230,36 +179,76 @@ func (g *Guard) RecordCompaction() GuardVerdict {
 	return GuardVerdict{Action: GuardActionOK}
 }
 
-func (g *Guard) isPingPong(cycles int) bool {
-	needed := cycles * 2
-	if len(g.recentRoundFPs) < needed {
-		return false
-	}
-	tail := g.recentRoundFPs[len(g.recentRoundFPs)-needed:]
-	first, second := tail[0], tail[1]
-	if first == second {
-		return false
-	}
-	for i := range needed {
-		want := first
-		if i%2 == 1 {
-			want = second
+func (g *Guard) resetFailureStreak() {
+	g.hasFailureFP = false
+	g.lastFailureFP = [32]byte{}
+	g.repeatFailStreak = 0
+}
+
+func failureRoundFingerprint(calls []agent.ToolCall, results []agent.Message) [32]byte {
+	h := sha256.New()
+	var lenBuf [8]byte
+	for i, call := range calls {
+		res := results[i]
+		writeHashField(h, &lenBuf, CanonicalCallFingerprint(call))
+		writeHashField(h, &lenBuf, string(res.Outcome))
+		if code, ok := nonZeroExitCode(res.Metadata); ok {
+			writeHashField(h, &lenBuf, strconv.Itoa(code))
+		} else {
+			writeHashField(h, &lenBuf, "")
 		}
-		if tail[i] != want {
+		writeHashField(h, &lenBuf, strings.TrimSpace(res.Text()))
+	}
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func writeHashField(h hash.Hash, lenBuf *[8]byte, value string) {
+	binary.LittleEndian.PutUint64(lenBuf[:], uint64(len(value)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = h.Write([]byte(value))
+}
+
+func allToolFailures(results []agent.Message) bool {
+	if len(results) == 0 {
+		return false
+	}
+	for _, r := range results {
+		if !isToolFailure(r) {
 			return false
 		}
 	}
 	return true
 }
 
-func allFailed(results []agent.Message) bool {
-	if len(results) == 0 {
-		return false
+func isToolFailure(msg agent.Message) bool {
+	if msg.Outcome == agent.OutcomeFailed || msg.Outcome == agent.OutcomeRetry {
+		return true
 	}
-	for _, r := range results {
-		if r.Outcome != agent.OutcomeFailed {
-			return false
-		}
+	_, nonZero := nonZeroExitCode(msg.Metadata)
+	return nonZero
+}
+
+func nonZeroExitCode(meta map[string]any) (int, bool) {
+	if len(meta) == 0 {
+		return 0, false
 	}
-	return true
+	raw, ok := meta["exit_code"]
+	if !ok || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case int:
+		return v, v != 0
+	case int64:
+		return int(v), v != 0
+	case float64:
+		return int(v), int(v) != 0
+	case json.Number:
+		n, err := v.Int64()
+		return int(n), err == nil && n != 0
+	default:
+		return 0, false
+	}
 }
