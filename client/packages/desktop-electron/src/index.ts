@@ -59,6 +59,7 @@ export {
   resolveStartupBackgroundColor,
   trayMenuLabels,
   type DesktopLocale,
+  type ElloApplicationMenuOptions,
   type ElectronApp,
   type ElectronBeforeQuitEvent,
   type ElectronBrowserWindow,

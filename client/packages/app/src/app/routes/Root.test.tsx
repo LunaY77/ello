@@ -42,6 +42,7 @@ import type {
 import { registerNavigator } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
+import { resetNavHistoryState } from '@/store/nav-history';
 import {
   getOverlaysActions,
   getOverlaysState,
@@ -76,6 +77,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     });
     resetOverlaysState();
     resetWorkbenchState();
+    resetNavHistoryState();
   });
 
   afterEach(() => {
@@ -1186,5 +1188,195 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
       expect(onRenameOpenChange).toHaveBeenCalledWith(false);
     });
+  });
+
+  it('handles Cmd+[/] inside focused #composer, yields inside .xterm, navigates back from /settings, and deduplicates Electron IPC + keydown without double-stepping', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+
+    const botId = SEED_BOT_IDS.devLead;
+    const targetSession = backend.addSession({
+      id: 'sess-nav-shortcuts',
+      bot_id: botId,
+      title: 'Shortcut Session',
+    });
+    const sessionId = targetSession.id;
+
+    let navHistoryCb:
+      | ((payload: {
+          direction: 'back' | 'forward';
+          fromBrowserView?: boolean;
+        }) => void)
+      | null = null;
+    const navHistoryUnsub = vi.fn(() => {
+      navHistoryCb = null;
+    });
+    const onNavHistory = vi.fn<NonNullable<ElloDesktopBridge['onNavHistory']>>(
+      (cb) => {
+        navHistoryCb = cb;
+        return navHistoryUnsub;
+      },
+    );
+
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      onNavHistory,
+    } as unknown as ElloDesktopBridge;
+
+    const router = createMemoryRouter(
+      [
+        {
+          path: paths.root.path,
+          element: (
+            <TooltipProvider>
+              <ConnectionProvider
+                credentials={shell.credentials}
+                shellOptions={shell.shellOptions}
+              >
+                <RootRoute />
+              </ConnectionProvider>
+            </TooltipProvider>
+          ),
+          children: [
+            { index: true, element: <IndexRoute /> },
+            { path: paths.bot.path, element: <BotRoute /> },
+            { path: paths.session.path, element: <SessionRoute /> },
+            { path: paths.settings.path, element: <SettingsRoute /> },
+          ],
+        },
+      ],
+      { initialEntries: ['/'] },
+    );
+
+    const unregister = registerNavigator(
+      (to, options) => void router.navigate(to, options),
+    );
+
+    // 创建一个模拟 .xterm 焦点宿主用于验证终端让渡与嵌套浏览器穿透
+    const xtermHost = document.createElement('div');
+    xtermHost.className = 'xterm';
+    const xtermTextarea = document.createElement('textarea');
+    xtermTextarea.className = 'xterm-helper-textarea';
+    xtermHost.appendChild(xtermTextarea);
+    document.body.appendChild(xtermHost);
+
+    try {
+      const { unmount } = render(<RouterProvider router={router} />);
+      expect(await screen.findByTestId('all-bots-canvas')).toBeInTheDocument();
+      expect(onNavHistory).toHaveBeenCalledTimes(1);
+
+      // 构造 3 步路由栈：/ -> /b/:botId -> /s/:sessionId -> /settings/usage
+      await act(async () => {
+        await router.navigate(`/b/${botId}`);
+      });
+      expect(
+        await screen.findByTestId('bot-overview-page'),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await router.navigate(`/s/${sessionId}`);
+      });
+      expect(
+        await screen.findByTestId('session-workbench'),
+      ).toBeInTheDocument();
+
+      // 1. 聚焦会话 #composer（contenteditable="true"）时按 ⌘[ 后退到 /b/:botId，再按 ⌘] 前进回 /s/:sessionId
+      const composer = await waitFor(() => {
+        const el = document.getElementById('composer');
+        if (!el) throw new Error('expected #composer');
+        return el;
+      });
+      await act(async () => {
+        composer.focus();
+        fireEvent.keyDown(composer, {
+          key: '[',
+          code: 'BracketLeft',
+          metaKey: true,
+          bubbles: true,
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/b/${botId}`);
+      });
+
+      await act(async () => {
+        fireEvent.keyDown(window, {
+          key: ']',
+          code: 'BracketRight',
+          metaKey: true,
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/s/${sessionId}`);
+      });
+
+      // 2. 聚焦 .xterm 终端时，渲染层 keydown ⌘[ 与主框架来源 IPC 均让渡，绝不离开当前会话
+      await act(async () => {
+        xtermTextarea.focus();
+        fireEvent.keyDown(xtermTextarea, {
+          key: '[',
+          code: 'BracketLeft',
+          metaKey: true,
+          bubbles: true,
+        });
+        navHistoryCb?.({ direction: 'back' });
+        await Promise.resolve();
+      });
+      expect(router.state.location.pathname).toBe(`/s/${sessionId}`);
+
+      // 3. 嵌套 WebContentsView 聚焦触发的 IPC（fromBrowserView: true）不受主框残留 .xterm 焦点影响，可靠后退一步
+      await act(async () => {
+        navHistoryCb?.({ direction: 'back', fromBrowserView: true });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/b/${botId}`);
+      });
+      await act(async () => {
+        xtermTextarea.blur();
+        await Promise.resolve();
+      });
+
+      // 回到 /s/:sessionId 后进入 /settings/usage（此时 LiveTopBar 已卸载）
+      await act(async () => {
+        await router.navigate(`/s/${sessionId}`);
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/s/${sessionId}`);
+      });
+      await act(async () => {
+        await router.navigate('/settings/usage');
+      });
+      expect(await screen.findByTestId('usage-section')).toBeInTheDocument();
+      expect(screen.queryByTestId('chrome-topbar')).toBeNull();
+
+      // 4. 在 /settings/usage 下按 ⌘[（且同时模拟原生菜单 IPC + 渲染层 keydown 并发到达），仅后退 1 步到 /s/:sessionId，绝不连跳两步到 /b/:botId！
+      await act(async () => {
+        navHistoryCb?.({ direction: 'back' });
+        fireEvent.keyDown(window, {
+          key: '[',
+          code: 'BracketLeft',
+          metaKey: true,
+        });
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe(`/s/${sessionId}`);
+      });
+      expect(router.state.location.pathname).not.toBe(`/b/${botId}`);
+
+      unmount();
+      expect(navHistoryUnsub).toHaveBeenCalledTimes(1);
+    } finally {
+      xtermHost.remove();
+      unregister();
+    }
   });
 });

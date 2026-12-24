@@ -46,6 +46,8 @@ export type {
   DesktopIpcRendererLike,
   DesktopLocale,
   DesktopLogLevel,
+  DesktopNavHistoryDirection,
+  DesktopNavHistoryEvent,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileRequest,

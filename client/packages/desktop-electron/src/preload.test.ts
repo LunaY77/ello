@@ -273,9 +273,14 @@ describe('preload & main bootstrap', () => {
     ]);
   });
 
-  it('builds application menu without default zoomIn/zoomOut/resetZoom roles across macOS and Windows', () => {
+  it('builds application menu without default zoomIn/zoomOut/resetZoom roles and wires History Back/Forward across platforms', () => {
     for (const targetPlatform of ['darwin', 'win32', 'linux'] as const) {
-      const template = buildElloApplicationMenuTemplate(targetPlatform);
+      const triggered: string[] = [];
+      const template = buildElloApplicationMenuTemplate(targetPlatform, {
+        onNavHistory: (direction) => {
+          triggered.push(direction);
+        },
+      });
       const allRoles = new Set<string>();
       for (const item of template) {
         if (typeof item.role === 'string') {
@@ -296,6 +301,31 @@ describe('preload & main bootstrap', () => {
       expect(allRoles.has('zoomin')).toBe(false);
       expect(allRoles.has('zoomout')).toBe(false);
       expect(allRoles.has('resetzoom')).toBe(false);
+
+      const historyMenu = template.find((item) => item.label === 'History');
+      expect(historyMenu).toBeDefined();
+      const historyItems = (historyMenu?.submenu ?? []) as Array<
+        Record<string, unknown>
+      >;
+      const backItem = historyItems.find((item) => item.label === 'Back');
+      const forwardItem = historyItems.find((item) => item.label === 'Forward');
+      expect(backItem?.accelerator).toBe(
+        targetPlatform === 'darwin' ? 'Command+[' : 'Alt+Left',
+      );
+      expect(forwardItem?.accelerator).toBe(
+        targetPlatform === 'darwin' ? 'Command+]' : 'Alt+Right',
+      );
+      if (targetPlatform === 'darwin') {
+        expect(backItem?.registerAccelerator).toBeUndefined();
+        expect(forwardItem?.registerAccelerator).toBeUndefined();
+      } else {
+        expect(backItem?.registerAccelerator).toBe(false);
+        expect(forwardItem?.registerAccelerator).toBe(false);
+      }
+
+      (backItem?.click as (() => void) | undefined)?.();
+      (forwardItem?.click as (() => void) | undefined)?.();
+      expect(triggered).toEqual(['back', 'forward']);
     }
   });
 
@@ -339,6 +369,40 @@ describe('preload & main bootstrap', () => {
             (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNotificationClick,
           ),
       ).toBe(true);
+
+      // 触发原生 History 菜单前进/后退并通过 IPC 转发至主渲染进程（含嵌套浏览器聚焦标记）
+      mock.triggerNavHistoryMenu('back');
+      expect(
+        mock
+          .getMainWebContents()
+          ?.sentMessages.filter(
+            (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNavHistory,
+          ),
+      ).toEqual([
+        {
+          channel: DESKTOP_IPC_CHANNELS.eventNavHistory,
+          args: [{ direction: 'back' }],
+        },
+      ]);
+
+      await appHandle.windowManager.createTab({
+        browserTabId: 'btab_nav_focus',
+        url: 'http://localhost:5173',
+        bounds: { x: 0, y: 0, width: 640, height: 480, visible: true },
+      });
+      mock.createdViews[0]?.webContents.setFocused(true);
+      mock.triggerNavHistoryMenu('forward');
+      expect(
+        mock
+          .getMainWebContents()
+          ?.sentMessages.filter(
+            (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNavHistory,
+          )
+          .at(-1),
+      ).toEqual({
+        channel: DESKTOP_IPC_CHANNELS.eventNavHistory,
+        args: [{ direction: 'forward', fromBrowserView: true }],
+      });
 
       // second-instance / activate 聚焦主窗口
       const beforeFocus = mock.mainWindowFocusCount;

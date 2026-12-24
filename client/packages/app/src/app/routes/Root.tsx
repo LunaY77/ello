@@ -2,13 +2,20 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type ReactNode,
 } from 'react';
-import { useLocation, useOutlet } from 'react-router';
+import {
+  NavigationType,
+  useLocation,
+  useNavigate,
+  useNavigationType,
+  useOutlet,
+} from 'react-router';
 import { toast } from 'sonner';
 
 import { syncRouteToTab, useGlobalShortcuts } from '../use-global-shortcuts';
@@ -94,7 +101,21 @@ import {
 import { useRoute } from '@/lib/navigation';
 import { isMac } from '@/lib/platform';
 import {
+  createNavHistoryTriggerGuard,
+  formatNavLocation,
+  getNavHistoryActions,
+  getNavHistoryState,
+  isLiveNavPath,
+  isTerminalNavShortcutTarget,
+  matchNavHistoryShortcut,
+  matchNavMouseButton,
+  registerPrimaryNavHistoryBridge,
+  type NavTraversalPlan,
+  type NavTriggerSource,
+} from '@/store/nav-history';
+import {
   getOverlaysActions,
+  getOverlaysState,
   useCloseActiveTabRequestSeq,
   useFocusComposerRequestSeq,
   useOpenWorktreePickerRequestSeq,
@@ -130,6 +151,162 @@ interface PendingCloseSpaceTerminal {
   backendTerminalId: string | null;
   pid?: number | null;
   ports?: readonly number[];
+}
+
+function readBrowserHistoryIndex(): number | null {
+  if (typeof window === 'undefined') return null;
+  const idx = (window.history.state as { idx?: unknown } | null)?.idx;
+  return typeof idx === 'number' && Number.isFinite(idx) ? idx : null;
+}
+
+/**
+ * 根壳常驻路由历史与导航快捷键桥接器：
+ * - 跨越全路由（含卸载 `LiveTopBar` 的 `/settings`）持续记录路由历史栈并在 `POP` 命中已删实体时自动跳过；
+ * - 统一监听全平台前进/后退快捷键（macOS `⌘[`/`⌘]`、Win/Linux `Ctrl+[`/`Ctrl+]` 与 `Alt+←`/`Alt+→`）、
+ *   鼠标前进/后退侧键，以及 Electron 桌面主进程经原生 `History` 菜单与嵌套 `WebContentsView` 转发的导航 IPC；
+ * - 内置跨来源防重入守卫，确保单次按键不会因原生菜单 IPC 与渲染层 `keydown` 并行到达而连跳两步。
+ */
+function NavHistoryShortcutBridge() {
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const routerNavigate = useNavigate();
+  const triggerGuardRef = useRef(createNavHistoryTriggerGuard());
+
+  useLayoutEffect(() => registerPrimaryNavHistoryBridge(), []);
+
+  const executeTraversal = useCallback(
+    (plan: NavTraversalPlan) => {
+      if (!plan.target) return;
+      const currentIdx = readBrowserHistoryIndex();
+      if (currentIdx !== null && plan.targetHistoryIdx !== null) {
+        const delta = plan.targetHistoryIdx - currentIdx;
+        if (delta !== 0) {
+          void routerNavigate(delta);
+          return;
+        }
+      }
+      void routerNavigate(plan.target, { replace: true });
+    },
+    [routerNavigate],
+  );
+
+  const triggerDirection = useCallback(
+    (
+      direction: 'back' | 'forward',
+      source: NavTriggerSource,
+      options?: { fromBrowserView?: boolean },
+    ) => {
+      const overlays = getOverlaysState();
+      if (overlays.dialog !== null) return;
+
+      if (
+        source === 'ipc' &&
+        !options?.fromBrowserView &&
+        typeof document !== 'undefined' &&
+        document.hasFocus() &&
+        isTerminalNavShortcutTarget(document.activeElement)
+      ) {
+        return;
+      }
+
+      if (!triggerGuardRef.current.shouldAllow(direction, source)) {
+        return;
+      }
+
+      if (overlays.deck !== null) {
+        if (direction === 'back') {
+          getOverlaysActions().closeDeck();
+        }
+        return;
+      }
+
+      const plan =
+        direction === 'back'
+          ? getNavHistoryActions().stepBackPlan()
+          : getNavHistoryActions().stepForwardPlan();
+      executeTraversal(plan);
+    },
+    [executeTraversal],
+  );
+
+  const currentPath = formatNavLocation(location);
+  useEffect(() => {
+    const prevIndex = getNavHistoryState().index;
+    getNavHistoryActions().record(
+      currentPath,
+      navigationType,
+      readBrowserHistoryIndex(),
+    );
+    if (navigationType === NavigationType.Pop) {
+      const snap = getNavHistoryState();
+      if (!isLiveNavPath(currentPath, snap.liveCatalog)) {
+        const movedForward = snap.index > prevIndex;
+        const skipPlan = movedForward
+          ? getNavHistoryActions().stepForwardPlan()
+          : getNavHistoryActions().stepBackPlan();
+        if (skipPlan.target) {
+          executeTraversal(skipPlan);
+        }
+      }
+    }
+  }, [currentPath, executeTraversal, navigationType]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const overlays = getOverlaysState();
+      if (overlays.dialog !== null) return;
+      const direction = matchNavHistoryShortcut(event, { mac: isMac() });
+      if (!direction) return;
+      if (overlays.deck !== null) {
+        if (direction === 'back') {
+          event.preventDefault();
+          triggerDirection('back', 'keydown');
+        }
+        return;
+      }
+      event.preventDefault();
+      triggerDirection(direction, 'keydown');
+    };
+
+    const handleMouseSideButton = (event: MouseEvent) => {
+      const overlays = getOverlaysState();
+      if (overlays.dialog !== null) return;
+      const direction = matchNavMouseButton(event);
+      if (!direction) return;
+      if (overlays.deck !== null) {
+        if (direction === 'back') {
+          event.preventDefault();
+          triggerDirection('back', 'mouse');
+        }
+        return;
+      }
+      event.preventDefault();
+      triggerDirection(direction, 'mouse');
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mouseup', handleMouseSideButton);
+
+    const desktopBridge =
+      typeof window !== 'undefined' ? window.elloDesktop : undefined;
+    const unsubDesktopNav =
+      desktopBridge?.isElectron &&
+      typeof desktopBridge.onNavHistory === 'function'
+        ? desktopBridge.onNavHistory((payload) => {
+            triggerDirection(payload.direction, 'ipc', {
+              fromBrowserView: payload.fromBrowserView,
+            });
+          })
+        : undefined;
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mouseup', handleMouseSideButton);
+      unsubDesktopNav?.();
+    };
+  }, [triggerDirection]);
+
+  return null;
 }
 
 /**
@@ -1394,6 +1571,7 @@ export default function RootRoute() {
   return (
     <ChromeLiveApiContext.Provider value={shell?.api ?? null}>
       <ProviderQuotaApiProvider api={shell?.api ?? null}>
+        <NavHistoryShortcutBridge />
         <a
           href="#composer"
           onClick={(event) => {

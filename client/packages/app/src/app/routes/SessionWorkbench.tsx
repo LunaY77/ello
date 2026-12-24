@@ -999,6 +999,19 @@ export function SessionWorkbench({
     [activeSessionKey, spaceKey],
   );
 
+  const handleReorderTab = useCallback(
+    (groupId: string, fromTabId: string, targetIndex: number) => {
+      getWorkbenchActions().reorderTabInGroup(
+        spaceKey,
+        activeSessionKey,
+        groupId,
+        fromTabId,
+        targetIndex,
+      );
+    },
+    [activeSessionKey, spaceKey],
+  );
+
   const handleTabClosed = useCallback(
     (
       closedTabId: string,
@@ -1241,6 +1254,7 @@ export function SessionWorkbench({
         key={`${spaceKey}:${activeSessionKey}`}
         layout={activeSessionLayout}
         onLayoutChange={handleLayoutChange}
+        onReorderTab={handleReorderTab}
         tabs={splitTabs}
         protectedSessionTabId={protectedSessionTabId}
         renderTabContent={renderTabContent}

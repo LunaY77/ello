@@ -1925,4 +1925,114 @@ describe('WindowManager', () => {
       manager.captureTabFreezeFrame('btab_freeze_dead'),
     ).resolves.toBeNull();
   });
+
+  it('forwards nav-history shortcuts from focused WebContentsView on non-macOS without double-forwarding on macOS', async () => {
+    // 1. Windows/Linux：嵌套 WebContentsView 收到 Alt+ArrowLeft/Right 或 Ctrl+[/] 时拦截并转发主渲染进程
+    const winMock = createMockElectronRuntime();
+    const winManager = new WindowManager(winMock.runtime, {
+      platform: 'win32',
+    });
+    await winManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    await winManager.createTab({
+      browserTabId: 'btab_win_nav',
+      url: 'http://localhost:5173',
+      bounds: { x: 0, y: 0, width: 800, height: 600, visible: true },
+    });
+
+    const winTabWc = winMock.createdViews[0]?.webContents;
+    expect(winTabWc).toBeDefined();
+    winTabWc?.setFocused(true);
+    expect(winManager.hasFocusedBrowserTab()).toBe(true);
+
+    let prevented = false;
+    winTabWc?.emit(
+      'before-input-event',
+      {
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      { type: 'keyDown', key: 'ArrowLeft', alt: true },
+    );
+    expect(prevented).toBe(true);
+
+    winTabWc?.emit(
+      'before-input-event',
+      { preventDefault: () => undefined },
+      { type: 'keyDown', key: ']', code: 'BracketRight', control: true },
+    );
+    // 自动重复按键与 IME 组字态按键均忽略
+    winTabWc?.emit(
+      'before-input-event',
+      { preventDefault: () => undefined },
+      {
+        type: 'keyDown',
+        key: 'ArrowLeft',
+        alt: true,
+        isAutoRepeat: true,
+      },
+    );
+    let composingPrevented = false;
+    winTabWc?.emit(
+      'before-input-event',
+      {
+        preventDefault: () => {
+          composingPrevented = true;
+        },
+      },
+      {
+        type: 'keyDown',
+        key: '[',
+        code: 'BracketLeft',
+        control: true,
+        isComposing: true,
+      },
+    );
+    expect(composingPrevented).toBe(false);
+
+    const winSent =
+      winMock
+        .getMainWebContents()
+        ?.sentMessages.filter(
+          (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNavHistory,
+        ) ?? [];
+    expect(winSent).toEqual([
+      {
+        channel: DESKTOP_IPC_CHANNELS.eventNavHistory,
+        args: [{ direction: 'back', fromBrowserView: true }],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.eventNavHistory,
+        args: [{ direction: 'forward', fromBrowserView: true }],
+      },
+    ]);
+
+    // 2. macOS：由原生 History 菜单统一拦截 Command+[/]，before-input-event 不重复转发
+    const macMock = createMockElectronRuntime();
+    const macManager = new WindowManager(macMock.runtime, {
+      platform: 'darwin',
+    });
+    await macManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+    await macManager.createTab({
+      browserTabId: 'btab_mac_nav',
+      url: 'http://localhost:5173',
+      bounds: { x: 0, y: 0, width: 800, height: 600, visible: true },
+    });
+    const macTabWc = macMock.createdViews[0]?.webContents;
+    macTabWc?.emit(
+      'before-input-event',
+      { preventDefault: () => undefined },
+      { type: 'keyDown', key: '[', code: 'BracketLeft', meta: true },
+    );
+    const macSent =
+      macMock
+        .getMainWebContents()
+        ?.sentMessages.filter(
+          (m) => m.channel === DESKTOP_IPC_CHANNELS.eventNavHistory,
+        ) ?? [];
+    expect(macSent).toEqual([]);
+
+    winManager.disposeAllTabs();
+    macManager.disposeAllTabs();
+  });
 });

@@ -170,15 +170,23 @@ function isValidViewport(viewport: ViewportSize): boolean {
   );
 }
 
+/** 将分割线占位归一化为非负有限数值（默认 0，保持纯几何调用向后兼容）。 */
+function sanitizeGutter(gutterSize: number): number {
+  if (!Number.isFinite(gutterSize) || gutterSize <= 0) return 0;
+  return gutterSize;
+}
+
 /**
  * 校验布局树在给定视口下是否所有叶节点均满足 `MIN_PANE_WIDTH × MIN_PANE_HEIGHT`。
+ * 支持传入 `gutterSize`，按二叉树真实层级逐层扣减分割线占用。
  */
 function allPanesMeetMinSize(
   node: LayoutNode,
   viewport: ViewportSize,
+  gutterSize = 0,
 ): boolean {
   if (!isValidViewport(viewport)) return false;
-  const rects = computePaneRects(node, viewport);
+  const rects = computePaneRects(node, viewport, gutterSize);
   for (const rect of Object.values(rects)) {
     if (
       rect.width + SIZE_EPSILON < MIN_PANE_WIDTH ||
@@ -192,27 +200,35 @@ function allPanesMeetMinSize(
 
 /**
  * 计算子树在保持自身内部 `ratio` 不变的前提下，为保证内部全部叶节点均满足
- * `MIN_PANE_WIDTH × MIN_PANE_HEIGHT` 所需的最小外接宽高。
+ * `MIN_PANE_WIDTH × MIN_PANE_HEIGHT` 所需的最小外接宽高（含逐层分割线占位）。
  */
-function computeRequiredSubtreeSize(node: LayoutNode): ViewportSize {
+function computeRequiredSubtreeSize(
+  node: LayoutNode,
+  gutterSize = 0,
+): ViewportSize {
   if (node.type === 'group') {
     return { width: MIN_PANE_WIDTH, height: MIN_PANE_HEIGHT };
   }
-  const reqA = computeRequiredSubtreeSize(node.a);
-  const reqB = computeRequiredSubtreeSize(node.b);
+  const safeGutter = sanitizeGutter(gutterSize);
+  const reqA = computeRequiredSubtreeSize(node.a, safeGutter);
+  const reqB = computeRequiredSubtreeSize(node.b, safeGutter);
   const safeRatio = Math.min(
     1 - SIZE_EPSILON,
     Math.max(SIZE_EPSILON, sanitizeRatio(node.ratio)),
   );
   if (node.dir === 'row') {
     return {
-      width: Math.max(reqA.width / safeRatio, reqB.width / (1 - safeRatio)),
+      width:
+        safeGutter +
+        Math.max(reqA.width / safeRatio, reqB.width / (1 - safeRatio)),
       height: Math.max(reqA.height, reqB.height),
     };
   }
   return {
     width: Math.max(reqA.width, reqB.width),
-    height: Math.max(reqA.height / safeRatio, reqB.height / (1 - safeRatio)),
+    height:
+      safeGutter +
+      Math.max(reqA.height / safeRatio, reqB.height / (1 - safeRatio)),
   };
 }
 
@@ -282,16 +298,40 @@ function replaceGroupNode(
   return { ...node, a: nextA, b: nextB };
 }
 
-/** 向指定分组末尾追加标签（幂等去重）并激活该标签。 */
+/** 向指定分组追加或在指定索引插入标签（幂等去重）并激活该标签。 */
 function appendAndActivateTab(
   root: LayoutNode,
   groupId: string,
   tabId: string,
+  insertIndex?: number,
 ): LayoutNode {
   return replaceGroupNode(root, groupId, (group) => {
-    const exists = group.tabs.includes(tabId);
-    if (exists && group.active === tabId) return group;
-    const nextTabs = exists ? group.tabs : [...group.tabs, tabId];
+    const existingIdx = group.tabs.indexOf(tabId);
+    const hasExplicitIndex =
+      insertIndex !== undefined && Number.isFinite(insertIndex);
+    if (existingIdx >= 0) {
+      if (!hasExplicitIndex) {
+        if (group.active === tabId) return group;
+        return { ...group, active: tabId };
+      }
+      const without = group.tabs.filter((id) => id !== tabId);
+      const clamped = Math.min(
+        without.length,
+        Math.max(0, Math.trunc(insertIndex)),
+      );
+      without.splice(clamped, 0, tabId);
+      return { ...group, tabs: without, active: tabId };
+    }
+    const nextTabs = [...group.tabs];
+    if (hasExplicitIndex) {
+      const clamped = Math.min(
+        nextTabs.length,
+        Math.max(0, Math.trunc(insertIndex)),
+      );
+      nextTabs.splice(clamped, 0, tabId);
+    } else {
+      nextTabs.push(tabId);
+    }
     return { ...group, tabs: nextTabs, active: tabId };
   });
 }
@@ -336,12 +376,13 @@ function applyMoveUnchecked(
   tabId: string,
   targetGroupId: string,
   edge: DropEdge,
+  insertIndex?: number,
 ): LayoutNode | null {
   const afterRemove = removeTabFromGroup(root, sourceGroupId, tabId);
   if (!afterRemove) return null;
   if (!findGroupById(afterRemove, targetGroupId)) return null;
   if (edge === 'center') {
-    return appendAndActivateTab(afterRemove, targetGroupId, tabId);
+    return appendAndActivateTab(afterRemove, targetGroupId, tabId, insertIndex);
   }
   return splitGroupWithTab(afterRemove, targetGroupId, edge, tabId);
 }
@@ -422,13 +463,15 @@ export function isSingleSessionOnly(node: LayoutNode): boolean {
 
 /**
  * 在给定容器视口尺寸下计算每个叶分组的绝对几何矩形（`x / y / width / height`）。
- * 采用剩余减法（`rect.width - aWidth`）避免子块相加时的浮点漂移。
+ * 采用剩余减法（`available - aSize`）避免子块相加时的浮点漂移，并按 `split` 节点逐层扣减 `gutterSize`。
  */
 export function computePaneRects(
   node: LayoutNode,
   viewport: ViewportSize,
+  gutterSize = 0,
 ): Record<string, PaneRect> {
   const rects: Record<string, PaneRect> = {};
+  const safeGutter = sanitizeGutter(gutterSize);
   const rootWidth =
     Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
   const rootHeight =
@@ -443,8 +486,9 @@ export function computePaneRects(
     }
     const ratio = sanitizeRatio(current.ratio);
     if (current.dir === 'row') {
-      const aWidth = rect.width * ratio;
-      const bWidth = rect.width - aWidth;
+      const availableWidth = Math.max(0, rect.width - safeGutter);
+      const aWidth = availableWidth * ratio;
+      const bWidth = availableWidth - aWidth;
       visit(current.a, {
         x: rect.x,
         y: rect.y,
@@ -452,15 +496,16 @@ export function computePaneRects(
         height: rect.height,
       });
       visit(current.b, {
-        x: rect.x + aWidth,
+        x: rect.x + aWidth + safeGutter,
         y: rect.y,
         width: bWidth,
         height: rect.height,
       });
       return;
     }
-    const aHeight = rect.height * ratio;
-    const bHeight = rect.height - aHeight;
+    const availableHeight = Math.max(0, rect.height - safeGutter);
+    const aHeight = availableHeight * ratio;
+    const bHeight = availableHeight - aHeight;
     visit(current.a, {
       x: rect.x,
       y: rect.y,
@@ -469,7 +514,7 @@ export function computePaneRects(
     });
     visit(current.b, {
       x: rect.x,
-      y: rect.y + aHeight,
+      y: rect.y + aHeight + safeGutter,
       width: rect.width,
       height: bHeight,
     });
@@ -487,7 +532,7 @@ export function computePaneRects(
  * 2. 同组中心落点，或单标签组向自身四向拆格（无意义空操作）-> `'same_group'`；
  * 3. 计算净分屏数（若源分组仅 1 个标签，搬移后源分组折叠，拖换位不增加分屏数）：
  *    超 `maxPanes` -> `'max_panes'`；
- * 4. 四向拆格预演结果中任意叶节点小于 `320 × 200` -> `'min_size'`。
+ * 4. 四向拆格预演结果中任意叶节点小于 `320 × 200`（按树结构逐层扣减 `gutterSize`）-> `'min_size'`。
  */
 export function canDropTab(
   node: LayoutNode,
@@ -496,6 +541,7 @@ export function canDropTab(
   edge: DropEdge,
   viewport: ViewportSize,
   maxPanes = MAX_PANES,
+  gutterSize = 0,
 ): CanDropResult {
   if (
     !sourceTabId ||
@@ -543,7 +589,7 @@ export function canDropTab(
   if (!candidate) {
     return { allowed: false, reason: 'invalid' };
   }
-  if (!allPanesMeetMinSize(candidate, viewport)) {
+  if (!allPanesMeetMinSize(candidate, viewport, gutterSize)) {
     return { allowed: false, reason: 'min_size' };
   }
 
@@ -562,6 +608,7 @@ export function openToolTab(
   sessionTabId: string,
   tabId: string,
   viewport?: ViewportSize,
+  gutterSize = 0,
 ): LayoutNode {
   if (!tabId || isUnsafeObjectKey(tabId)) return node;
 
@@ -585,7 +632,7 @@ export function openToolTab(
 
   if (countPanes(node) < MAX_PANES) {
     const candidate = splitGroupWithTab(node, sessionGroup.id, 'right', tabId);
-    if (!viewport || allPanesMeetMinSize(candidate, viewport)) {
+    if (!viewport || allPanesMeetMinSize(candidate, viewport, gutterSize)) {
       return candidate;
     }
   }
@@ -607,6 +654,7 @@ export function openCompareSession(
   currentSessionTabId: string,
   otherSessionTabId: string,
   viewport?: ViewportSize,
+  gutterSize = 0,
 ): LayoutNode {
   if (!otherSessionTabId || isUnsafeObjectKey(otherSessionTabId)) return node;
 
@@ -633,7 +681,7 @@ export function openCompareSession(
       'right',
       otherSessionTabId,
     );
-    if (!viewport || allPanesMeetMinSize(candidate, viewport)) {
+    if (!viewport || allPanesMeetMinSize(candidate, viewport, gutterSize)) {
       return candidate;
     }
   }
@@ -667,7 +715,7 @@ export function closeTab(
 }
 
 /**
- * 将 `tabId` 拖拽搬移到目标分组 `targetGroupId` 的指定落点（支持组内合并、四向拆格与单标签格拖换位）。
+ * 将 `tabId` 拖拽搬移到目标分组 `targetGroupId` 的指定落点（支持组内合并/指定位置插入、四向拆格与单标签格拖换位）。
  * 若 `canDropTab` 拒绝（超分屏上限、任意子叶小于 `320 × 200` 或非法落点），原样返回原树不破坏布局。
  */
 export function moveTab(
@@ -677,6 +725,8 @@ export function moveTab(
   edge: DropEdge,
   viewport: ViewportSize,
   maxPanes = MAX_PANES,
+  gutterSize = 0,
+  insertIndex?: number,
 ): LayoutNode {
   const verdict = canDropTab(
     node,
@@ -685,6 +735,7 @@ export function moveTab(
     edge,
     viewport,
     maxPanes,
+    gutterSize,
   );
   if (!verdict.allowed) return node;
 
@@ -692,8 +743,62 @@ export function moveTab(
   if (!sourceGroup) return node;
 
   return (
-    applyMoveUnchecked(node, sourceGroup.id, tabId, targetGroupId, edge) ?? node
+    applyMoveUnchecked(
+      node,
+      sourceGroup.id,
+      tabId,
+      targetGroupId,
+      edge,
+      insertIndex,
+    ) ?? node
   );
+}
+
+/**
+ * 调整指定叶分组 `groupId` 内标签 `fromTabId` 的排列位置到目标索引 `targetIndex`：
+ * - 严格钳制 `targetIndex` 至 `[0, group.tabs.length - 1]`，自动忽略非有限值与原型链保留键；
+ * - 受保护主会话标签允许参与组内重排，且绝不丢弃、重复或破坏 `active` 有效性；
+ * - 目标位置与原位置一致时返回原树引用（零冗余渲染）。
+ */
+export function reorderTabInGroup(
+  node: LayoutNode,
+  groupId: string,
+  fromTabId: string,
+  targetIndex: number,
+): LayoutNode {
+  if (
+    !groupId ||
+    !fromTabId ||
+    isUnsafeObjectKey(groupId) ||
+    isUnsafeObjectKey(fromTabId) ||
+    !Number.isFinite(targetIndex)
+  ) {
+    return node;
+  }
+
+  return replaceGroupNode(node, groupId, (group) => {
+    const fromIndex = group.tabs.indexOf(fromTabId);
+    if (fromIndex < 0 || group.tabs.length <= 1) return group;
+
+    const clampedTarget = Math.min(
+      group.tabs.length - 1,
+      Math.max(0, Math.trunc(targetIndex)),
+    );
+    if (clampedTarget === fromIndex) return group;
+
+    const nextTabs = [...group.tabs];
+    const [moved] = nextTabs.splice(fromIndex, 1);
+    if (moved === undefined) return group;
+    nextTabs.splice(clampedTarget, 0, moved);
+    const nextActive = nextTabs.includes(group.active)
+      ? group.active
+      : (nextTabs[0] ?? '');
+    return {
+      ...group,
+      tabs: nextTabs,
+      active: nextActive,
+    };
+  });
 }
 
 /**
@@ -706,20 +811,25 @@ export function resizeSplit(
   splitId: string,
   nextRatio: number,
   viewport: ViewportSize,
+  gutterSize = 0,
 ): LayoutNode {
   if (!splitId || !Number.isFinite(nextRatio) || !isValidViewport(viewport)) {
     return node;
   }
+  const safeGutter = sanitizeGutter(gutterSize);
 
   const update = (current: LayoutNode, rect: PaneRect): LayoutNode => {
     if (current.type === 'group') return current;
 
     if (current.id === splitId) {
-      const axisSize = current.dir === 'row' ? rect.width : rect.height;
+      const axisSize = Math.max(
+        0,
+        (current.dir === 'row' ? rect.width : rect.height) - safeGutter,
+      );
       if (axisSize <= 0) return current;
 
-      const reqA = computeRequiredSubtreeSize(current.a);
-      const reqB = computeRequiredSubtreeSize(current.b);
+      const reqA = computeRequiredSubtreeSize(current.a, safeGutter);
+      const reqB = computeRequiredSubtreeSize(current.b, safeGutter);
       const minAxisA = current.dir === 'row' ? reqA.width : reqA.height;
       const minAxisB = current.dir === 'row' ? reqB.width : reqB.height;
 
@@ -740,22 +850,24 @@ export function resizeSplit(
     let rectA: PaneRect;
     let rectB: PaneRect;
     if (current.dir === 'row') {
-      const aWidth = rect.width * ratio;
+      const availableWidth = Math.max(0, rect.width - safeGutter);
+      const aWidth = availableWidth * ratio;
       rectA = { x: rect.x, y: rect.y, width: aWidth, height: rect.height };
       rectB = {
-        x: rect.x + aWidth,
+        x: rect.x + aWidth + safeGutter,
         y: rect.y,
-        width: rect.width - aWidth,
+        width: availableWidth - aWidth,
         height: rect.height,
       };
     } else {
-      const aHeight = rect.height * ratio;
+      const availableHeight = Math.max(0, rect.height - safeGutter);
+      const aHeight = availableHeight * ratio;
       rectA = { x: rect.x, y: rect.y, width: rect.width, height: aHeight };
       rectB = {
         x: rect.x,
-        y: rect.y + aHeight,
+        y: rect.y + aHeight + safeGutter,
         width: rect.width,
-        height: rect.height - aHeight,
+        height: availableHeight - aHeight,
       };
     }
 

@@ -56,9 +56,8 @@ import {
   formatNavLocation,
   getNavHistoryActions,
   getNavHistoryState,
+  hasPrimaryNavHistoryBridge,
   isLiveNavPath,
-  matchNavHistoryShortcut,
-  matchNavMouseButton,
   useNavCanGoBack,
   useNavCanGoForward,
   type NavTraversalPlan,
@@ -108,8 +107,6 @@ export interface LiveTopBarProps {
   hasLeadingSidebar?: boolean;
   /** 外部弹出层需要由顶栏代管原生浏览器避让时设为 `true`。 */
   occludeNativeBrowser?: boolean;
-  /** 是否注册全局 `⌘[`/`⌘]`（非 macOS `Alt+←`/`Alt+→`）与鼠标侧键历史导航监听（默认 `true`）。 */
-  enableHistoryShortcuts?: boolean;
   simulateMacTrafficLights?: boolean;
   isMac?: boolean;
   ariaLabel?: string;
@@ -124,18 +121,15 @@ function readBrowserHistoryIndex(): number | null {
 }
 
 /**
- * 路由历史栈同步桥接器：
- * 将 React Router 的 `PUSH`/`REPLACE`/`POP` 落地同步至 `nav-history` Store，
- * 支持 `←`/`→` 按钮、键盘快捷键与鼠标侧键精确回退/前进，并在实体被删除后自动跳过失效条目。
+ * 顶栏路由历史同步辅助器：
+ * - 为 `TopBar` 的 `←` / `→` 按钮提供精确的 React Router 跳转执行器；
+ * - 当未处于根壳常驻 `NavHistoryShortcutBridge` 内部（如独立组件测试或 Storybook）时自动记录路由变更；
+ * - 全局键盘快捷键与鼠标侧键监听统一常驻挂载于 `Root.tsx`，此处仅保留顶栏 UI 联动。
  */
-function LiveTopBarNavHistoryBridge({
+function LiveTopBarNavHistorySync({
   traverseRef,
-  enableShortcuts,
-  mac,
 }: {
   traverseRef: RefObject<((plan: NavTraversalPlan) => void) | null>;
-  enableShortcuts: boolean;
-  mac: boolean;
 }) {
   const location = useLocation();
   const navigationType = useNavigationType();
@@ -166,6 +160,7 @@ function LiveTopBarNavHistoryBridge({
 
   const currentPath = formatNavLocation(location);
   useEffect(() => {
+    if (hasPrimaryNavHistoryBridge()) return;
     const prevIndex = getNavHistoryState().index;
     getNavHistoryActions().record(
       currentPath,
@@ -185,57 +180,6 @@ function LiveTopBarNavHistoryBridge({
       }
     }
   }, [currentPath, executeTraversal, navigationType]);
-
-  useEffect(() => {
-    if (!enableShortcuts) return;
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      const overlays = getOverlaysState();
-      if (overlays.dialog !== null) return;
-      const direction = matchNavHistoryShortcut(event, { mac });
-      if (!direction) return;
-      if (overlays.deck !== null) {
-        if (direction === 'back') {
-          event.preventDefault();
-          getOverlaysActions().closeDeck();
-        }
-        return;
-      }
-      event.preventDefault();
-      const plan =
-        direction === 'back'
-          ? getNavHistoryActions().stepBackPlan()
-          : getNavHistoryActions().stepForwardPlan();
-      executeTraversal(plan);
-    };
-
-    const handleMouseSideButton = (event: MouseEvent) => {
-      const overlays = getOverlaysState();
-      if (overlays.dialog !== null) return;
-      const direction = matchNavMouseButton(event);
-      if (!direction) return;
-      if (overlays.deck !== null) {
-        if (direction === 'back') {
-          event.preventDefault();
-          getOverlaysActions().closeDeck();
-        }
-        return;
-      }
-      event.preventDefault();
-      const plan =
-        direction === 'back'
-          ? getNavHistoryActions().stepBackPlan()
-          : getNavHistoryActions().stepForwardPlan();
-      executeTraversal(plan);
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('mouseup', handleMouseSideButton);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('mouseup', handleMouseSideButton);
-    };
-  }, [enableShortcuts, executeTraversal, mac]);
 
   return null;
 }
@@ -266,7 +210,6 @@ function LiveTopBarInner({
   onNewSession,
   hasLeadingSidebar = false,
   occludeNativeBrowser = false,
-  enableHistoryShortcuts = true,
   simulateMacTrafficLights,
   isMac,
   ariaLabel,
@@ -600,13 +543,7 @@ function LiveTopBarInner({
 
   return (
     <>
-      {inRouter ? (
-        <LiveTopBarNavHistoryBridge
-          traverseRef={traverseRef}
-          enableShortcuts={enableHistoryShortcuts}
-          mac={mac}
-        />
-      ) : null}
+      {inRouter ? <LiveTopBarNavHistorySync traverseRef={traverseRef} /> : null}
       <TopBar
         sidebarVisualState={sidebarVisualState}
         sidebarMode={sidebarMode}
@@ -660,7 +597,7 @@ function LiveTopBarWithRouter(props: LiveTopBarProps) {
 /**
  * 真实路由与历史栈接入的桌面主顶栏容器：
  * - 自动从当前路由与控制面数据派生 3 级面包屑（`所有 Bot › [Avatar] <Bot>的会话 N › <Session>`）；
- * - 接入真实 `nav-history` 前进/后退历史栈与键盘/鼠标侧键导航；
+ * - 接入真实 `nav-history` 前进/后退历史栈按钮（全局快捷键与侧键由根壳常驻桥接）；
  * - Electron macOS 非全屏无框窗下自动按需启用左侧红绿灯安全留白，浏览器/Windows/全屏不留空；
  * - 暴露 `actionsSlot` 承接当前页右侧扩展操作按钮，并对内置会话菜单对称执行 `useNativeBrowserOcclusion`。
  */

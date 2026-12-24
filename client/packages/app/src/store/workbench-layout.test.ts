@@ -18,6 +18,7 @@ import {
   openCompareSession,
   openToolTab,
   pruneUnknownTabs,
+  reorderTabInGroup,
   resizeSplit,
   setActiveTabInGroup,
   type LayoutNode,
@@ -853,5 +854,192 @@ describe('workbench-layout pure binary split tree engine', () => {
     expect(
       (fracAfter['g-1']?.width ?? 0) + (fracAfter['g-2']?.width ?? 0),
     ).toBeCloseTo(1279.5, 6);
+  });
+
+  it('reorders tabs within a group with boundary clamping, protected tab support, and cross-group indexed insert', () => {
+    const layout: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-1',
+        tabs: ['session:main', 'file:a.ts', 'term:1'],
+        active: 'session:main',
+      },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: ['browser:preview'],
+        active: 'browser:preview',
+      },
+    });
+
+    // 同栏把末尾标签移到最前，保留 active 有效且不丢受保护主会话标签
+    const movedFirst = reorderTabInGroup(layout, 'g-1', 'term:1', 0);
+    expect(findGroupByTab(movedFirst, 'term:1')?.tabs).toEqual([
+      'term:1',
+      'session:main',
+      'file:a.ts',
+    ]);
+    expect(findGroupByTab(movedFirst, 'session:main')?.active).toBe(
+      'session:main',
+    );
+
+    // 主会话标签允许参与组内重排，负数与越界索引自动钳制
+    const mainToEnd = reorderTabInGroup(layout, 'g-1', 'session:main', 99);
+    expect(findGroupByTab(mainToEnd, 'session:main')?.tabs).toEqual([
+      'file:a.ts',
+      'term:1',
+      'session:main',
+    ]);
+    const backToStart = reorderTabInGroup(mainToEnd, 'g-1', 'session:main', -5);
+    expect(findGroupByTab(backToStart, 'session:main')?.tabs).toEqual([
+      'session:main',
+      'file:a.ts',
+      'term:1',
+    ]);
+
+    // 原位不动、非法索引或原型保留键均原样返回原引用
+    expect(reorderTabInGroup(layout, 'g-1', 'file:a.ts', 1)).toBe(layout);
+    expect(reorderTabInGroup(layout, 'g-1', 'file:a.ts', Number.NaN)).toBe(
+      layout,
+    );
+    expect(reorderTabInGroup(layout, '__proto__', 'file:a.ts', 0)).toBe(layout);
+    expect(reorderTabInGroup(layout, 'g-1', 'missing', 0)).toBe(layout);
+
+    // 跨栏中心合入支持指定插入索引（插入到 g-1 索引 1，原单标签格 g-2 自动折叠）
+    const insertedMid = moveTab(
+      layout,
+      'browser:preview',
+      'g-1',
+      'center',
+      DESKTOP_VIEWPORT,
+      MAX_PANES,
+      0,
+      1,
+    );
+    expect(countPanes(insertedMid)).toBe(1);
+    expect(findGroupByTab(insertedMid, 'browser:preview')?.tabs).toEqual([
+      'session:main',
+      'browser:preview',
+      'file:a.ts',
+      'term:1',
+    ]);
+    expect(findGroupByTab(insertedMid, 'browser:preview')?.active).toBe(
+      'browser:preview',
+    );
+  });
+
+  it('deducts per-split gutters recursively so 902x740 content allows left-1 + right-2 and 2x2 while rejecting 3 horizontal columns', () => {
+    // 1200×800 默认桌面窗扣除 272px 侧栏与 10px 外距后画布宽 918×756，扣 16px 画布内边距后净内容区 902×740
+    const contentViewport: ViewportSize = { width: 902, height: 740 };
+    const gutter = 8;
+
+    const twoPane: LayoutNode = deepFreeze({
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-1',
+        tabs: ['session:main', 'file:left.ts'],
+        active: 'session:main',
+      },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: ['file:right.ts', 'term:1'],
+        active: 'file:right.ts',
+      },
+    });
+
+    // 右栏纵向拆出第 3 格（左 1 + 右上下 2）：每格宽 447 >= 320，右侧每格高 366 >= 200 -> 允许
+    expect(
+      canDropTab(
+        twoPane,
+        'term:1',
+        'g-2',
+        'bottom',
+        contentViewport,
+        MAX_PANES,
+        gutter,
+      ),
+    ).toEqual({ allowed: true });
+
+    const threePane = moveTab(
+      twoPane,
+      'term:1',
+      'g-2',
+      'bottom',
+      contentViewport,
+      MAX_PANES,
+      gutter,
+    );
+    expect(countPanes(threePane)).toBe(3);
+    const rects3 = computePaneRects(threePane, contentViewport, gutter);
+    expect(rects3['g-1']).toEqual({ x: 0, y: 0, width: 447, height: 740 });
+    expect(rects3['g-2']).toEqual({ x: 455, y: 0, width: 447, height: 366 });
+    expect(rects3['g-3']).toEqual({ x: 455, y: 374, width: 447, height: 366 });
+
+    // 左栏继续纵向拆出第 4 格（2×2 四格）：每格 447×366 -> 允许
+    expect(
+      canDropTab(
+        threePane,
+        'file:left.ts',
+        'g-1',
+        'bottom',
+        contentViewport,
+        MAX_PANES,
+        gutter,
+      ),
+    ).toEqual({ allowed: true });
+    const fourPane = moveTab(
+      threePane,
+      'file:left.ts',
+      'g-1',
+      'bottom',
+      contentViewport,
+      MAX_PANES,
+      gutter,
+    );
+    expect(countPanes(fourPane)).toBe(4);
+    for (const rect of Object.values(
+      computePaneRects(fourPane, contentViewport, gutter),
+    )) {
+      expect(rect.width).toBe(447);
+      expect(rect.height).toBe(366);
+    }
+
+    // 902px 净宽下横向再拆第 3 列（右列 447px -> (447-8)/2 = 219.5 < 320）-> 真实几何拒绝
+    expect(
+      canDropTab(
+        twoPane,
+        'term:1',
+        'g-2',
+        'right',
+        contentViewport,
+        MAX_PANES,
+        gutter,
+      ),
+    ).toEqual({ allowed: false, reason: 'min_size' });
+
+    // 带逐层 gutter 的 resizeSplit 钳制：左右列均不低于 320px
+    const clampedRow = resizeSplit(
+      threePane,
+      's-1',
+      0.1,
+      contentViewport,
+      gutter,
+    );
+    const clampedRects = computePaneRects(clampedRow, contentViewport, gutter);
+    expect(clampedRects['g-1']?.width).toBeCloseTo(MIN_PANE_WIDTH, 6);
+    expect(
+      (clampedRects['g-1']?.width ?? 0) +
+        gutter +
+        (clampedRects['g-2']?.width ?? 0),
+    ).toBeCloseTo(contentViewport.width, 6);
   });
 });

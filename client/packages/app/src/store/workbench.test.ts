@@ -857,4 +857,70 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       unsubscribe();
     }
   });
+
+  it('reorders tabs within a session layout group via reorderTabInGroup and keeps compat secondary tabs aligned', () => {
+    const actions = getWorkbenchActions();
+    const botId = 'bot_reorder_group';
+    const sessionId = 'sess_reorder_group';
+    const key = botSpaceKey(botId);
+
+    actions.openSessionTab({
+      botId,
+      sessionId,
+      title: 'Main Session',
+    });
+    const fileTab = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'a.ts',
+        filePath: 'a.ts',
+        sessionId,
+      },
+      'secondary',
+    );
+    const termTab = actions.openToolTab(
+      botId,
+      {
+        kind: 'terminal',
+        title: 'Terminal',
+        terminalId: 'term_reorder_1',
+        sessionId,
+      },
+      'secondary',
+    );
+    const browserTab = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'Preview',
+        browserTabId: 'btab_reorder_1',
+        url: 'http://127.0.0.1:5173',
+        sessionId,
+      },
+      'secondary',
+    );
+
+    const beforeLayout =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(beforeLayout?.type).toBe('split');
+    const rightGroupId =
+      beforeLayout?.type === 'split' && beforeLayout.b.type === 'group'
+        ? beforeLayout.b.id
+        : 'g-2';
+
+    actions.reorderTabInGroup(key, sessionId, rightGroupId, browserTab.id, 0);
+
+    const afterLayout =
+      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+    expect(
+      afterLayout?.type === 'split' && afterLayout.b.type === 'group'
+        ? afterLayout.b.tabs
+        : [],
+    ).toEqual([browserTab.id, fileTab.id, termTab.id]);
+
+    expect(
+      getWorkbenchState().spacesByKey[key]?.secondary?.tabs.map((t) => t.id),
+    ).toEqual([browserTab.id, fileTab.id, termTab.id]);
+  });
 });

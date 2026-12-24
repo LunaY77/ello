@@ -5,9 +5,11 @@ import {
   MAX_NAV_HISTORY_ENTRIES,
   canStepBack,
   canStepForward,
+  createNavHistoryTriggerGuard,
   formatNavLocation,
   getNavHistoryActions,
   getNavHistoryState,
+  isTerminalNavShortcutTarget,
   matchNavHistoryShortcut,
   matchNavMouseButton,
   normalizeNavPath,
@@ -133,7 +135,7 @@ describe('nav-history (pure logic)', () => {
     expect(actions.stepForward()).toBeNull();
   });
 
-  it('matches Cmd+[/] on macOS, Alt+Left/Right on non-macOS, and ignores inputs/IME', () => {
+  it('matches Cmd+[/] on macOS (including inside composer/inputs while yielding to xterm), Ctrl+[/] and Alt+Arrows on non-macOS, and guards cross-source double-triggers', () => {
     const base = {
       key: '[',
       code: 'BracketLeft',
@@ -147,7 +149,7 @@ describe('nav-history (pure logic)', () => {
       target: { tagName: 'DIV' },
     };
 
-    // macOS Cmd+[ / Cmd+]
+    // macOS Cmd+[ / Cmd+]：放行普通元素、#composer（contenteditable）与常规文本输入框
     expect(
       matchNavHistoryShortcut({ ...base, metaKey: true }, { mac: true }),
     ).toBe('back');
@@ -157,6 +159,34 @@ describe('nav-history (pure logic)', () => {
         { mac: true },
       ),
     ).toBe('forward');
+    expect(
+      matchNavHistoryShortcut(
+        {
+          ...base,
+          metaKey: true,
+          target: { tagName: 'DIV', isContentEditable: true },
+        },
+        { mac: true },
+      ),
+    ).toBe('back');
+    expect(
+      matchNavHistoryShortcut(
+        {
+          ...base,
+          key: ']',
+          code: 'BracketRight',
+          metaKey: true,
+          target: { tagName: 'INPUT' },
+        },
+        { mac: true },
+      ),
+    ).toBe('forward');
+    expect(
+      matchNavHistoryShortcut(
+        { ...base, metaKey: true, target: { tagName: 'TEXTAREA' } },
+        { mac: true },
+      ),
+    ).toBe('back');
     // macOS 下不响应 Alt+ArrowLeft
     expect(
       matchNavHistoryShortcut(
@@ -165,7 +195,7 @@ describe('nav-history (pure logic)', () => {
       ),
     ).toBeNull();
 
-    // Windows / Linux Alt+Left / Alt+Right
+    // Windows / Linux: Alt+Left / Alt+Right 在非编辑态生效，编辑态继续让渡避免抢占按词移动
     expect(
       matchNavHistoryShortcut(
         { ...base, key: 'ArrowLeft', code: 'ArrowLeft', altKey: true },
@@ -178,45 +208,87 @@ describe('nav-history (pure logic)', () => {
         { mac: false },
       ),
     ).toBe('forward');
+    expect(
+      matchNavHistoryShortcut(
+        {
+          ...base,
+          key: 'ArrowLeft',
+          code: 'ArrowLeft',
+          altKey: true,
+          target: { tagName: 'INPUT' },
+        },
+        { mac: false },
+      ),
+    ).toBeNull();
+    expect(
+      matchNavHistoryShortcut(
+        {
+          ...base,
+          key: 'ArrowRight',
+          code: 'ArrowRight',
+          altKey: true,
+          target: { tagName: 'DIV', isContentEditable: true },
+        },
+        { mac: false },
+      ),
+    ).toBeNull();
+    // Windows / Linux: Ctrl+[ / Ctrl+] 放行 #composer 与输入框，但对 .xterm 终端保持让渡
+    expect(
+      matchNavHistoryShortcut(
+        {
+          ...base,
+          ctrlKey: true,
+          target: { tagName: 'DIV', isContentEditable: true },
+        },
+        { mac: false },
+      ),
+    ).toBe('back');
+    expect(
+      matchNavHistoryShortcut(
+        {
+          ...base,
+          key: ']',
+          code: 'BracketRight',
+          ctrlKey: true,
+          target: { tagName: 'TEXTAREA' },
+        },
+        { mac: false },
+      ),
+    ).toBe('forward');
     // 非 macOS 下不响应 Meta+[
     expect(
       matchNavHistoryShortcut({ ...base, metaKey: true }, { mac: false }),
     ).toBeNull();
 
-    // 输入框、文本域、富文本、终端与 IME 组字期间严禁误抢
+    // 内置终端（.xterm / .xterm-helper-textarea）与 IME 组字期间全平台严禁误抢
+    const xtermTarget = {
+      tagName: 'TEXTAREA',
+      closest: (sel: string) => sel.includes('.xterm'),
+    };
+    const xtermHelperTarget = {
+      tagName: 'TEXTAREA',
+      classList: {
+        contains: (token: string) => token === 'xterm-helper-textarea',
+      },
+    };
+    expect(isTerminalNavShortcutTarget(xtermTarget)).toBe(true);
+    expect(isTerminalNavShortcutTarget(xtermHelperTarget)).toBe(true);
     expect(
       matchNavHistoryShortcut(
-        { ...base, metaKey: true, target: { tagName: 'INPUT' } },
+        { ...base, metaKey: true, target: xtermTarget },
         { mac: true },
       ),
     ).toBeNull();
     expect(
       matchNavHistoryShortcut(
-        { ...base, metaKey: true, target: { tagName: 'TEXTAREA' } },
+        { ...base, metaKey: true, target: xtermHelperTarget },
         { mac: true },
       ),
     ).toBeNull();
     expect(
       matchNavHistoryShortcut(
-        {
-          ...base,
-          metaKey: true,
-          target: { tagName: 'DIV', isContentEditable: true },
-        },
-        { mac: true },
-      ),
-    ).toBeNull();
-    expect(
-      matchNavHistoryShortcut(
-        {
-          ...base,
-          metaKey: true,
-          target: {
-            tagName: 'DIV',
-            closest: (sel: string) => sel.includes('.xterm'),
-          },
-        },
-        { mac: true },
+        { ...base, ctrlKey: true, target: xtermTarget },
+        { mac: false },
       ),
     ).toBeNull();
     expect(
@@ -231,6 +303,14 @@ describe('nav-history (pure logic)', () => {
         { mac: true },
       ),
     ).toBeNull();
+
+    // 跨来源防双触发守卫：ipc + keydown 在时间窗内同方向到达仅放行一次；同源连按或超窗正常放行
+    const guard = createNavHistoryTriggerGuard(80);
+    expect(guard.shouldAllow('back', 'ipc', 1000)).toBe(true);
+    expect(guard.shouldAllow('back', 'keydown', 1020)).toBe(false);
+    expect(guard.shouldAllow('back', 'ipc', 1030)).toBe(true);
+    expect(guard.shouldAllow('forward', 'keydown', 1040)).toBe(true);
+    expect(guard.shouldAllow('forward', 'ipc', 1200)).toBe(true);
   });
 
   it('skips deleted Bots and Sessions during back/forward traversal and computes browser history delta without stack inversion', () => {

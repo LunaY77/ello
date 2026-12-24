@@ -114,6 +114,7 @@ export const DESKTOP_EVENT_ROUTES: Readonly<DesktopEventMap> =
     eventNotificationClick: defineEventRoute(
       'ello:desktop:event:notification-click',
     ),
+    eventNavHistory: defineEventRoute('ello:desktop:event:nav-history'),
   });
 
 /** 桌面端主进程、Preload 与渲染器共享的全部 IPC 通道常量（唯一事实源）。 */
@@ -167,6 +168,7 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   eventQuitHoldPrompt: DESKTOP_EVENT_ROUTES.eventQuitHoldPrompt.channel,
   eventProxySse: DESKTOP_EVENT_ROUTES.eventProxySse.channel,
   eventNotificationClick: DESKTOP_EVENT_ROUTES.eventNotificationClick.channel,
+  eventNavHistory: DESKTOP_EVENT_ROUTES.eventNavHistory.channel,
 });
 
 /** Electron 桌面渲染进程允许的最小与最大缩放倍率（对应 12–18px 字号区间及适度裕量）。 */
@@ -303,6 +305,7 @@ export function createElloDesktopBridge(
     onProxySseEvent: (listener) => subscribe('eventProxySse', listener),
     onNotificationClick: (listener) =>
       subscribe('eventNotificationClick', listener),
+    onNavHistory: (listener) => subscribe('eventNavHistory', listener),
   };
 
   return Object.freeze(bridge);

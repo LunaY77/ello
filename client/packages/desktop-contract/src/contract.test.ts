@@ -173,5 +173,24 @@ describe('@ello/desktop-contract', () => {
     expect(
       listeners.get(DESKTOP_IPC_CHANNELS.eventNotificationClick)?.size ?? 0,
     ).toBe(0);
+
+    const navEvents: Array<{ direction: string; fromBrowserView?: boolean }> =
+      [];
+    const unsubNav = bridge.onNavHistory((payload) => {
+      navEvents.push(payload);
+    });
+    for (const cb of listeners.get(DESKTOP_IPC_CHANNELS.eventNavHistory) ??
+      []) {
+      cb({}, { direction: 'back', fromBrowserView: true });
+      cb({}, { direction: 'forward' });
+    }
+    expect(navEvents).toEqual([
+      { direction: 'back', fromBrowserView: true },
+      { direction: 'forward' },
+    ]);
+    unsubNav();
+    expect(listeners.get(DESKTOP_IPC_CHANNELS.eventNavHistory)?.size ?? 0).toBe(
+      0,
+    );
   });
 });

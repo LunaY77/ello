@@ -1,6 +1,9 @@
 import { createRequire } from 'node:module';
 
-import type { DesktopLocale } from '@ello/desktop-contract';
+import type {
+  DesktopLocale,
+  DesktopNavHistoryDirection,
+} from '@ello/desktop-contract';
 
 import {
   createElloTrayNativeImage,
@@ -107,6 +110,7 @@ export interface ElectronWebContents {
   ): Promise<void>;
   isLoading?(): boolean;
   isLoadingMainFrame?(): boolean;
+  isFocused?(): boolean;
   canGoBack?(): boolean;
   canGoForward?(): boolean;
   goBack?(): void;
@@ -382,10 +386,10 @@ export interface ElectronRuntime {
     onQuit: () => void;
   }): ElectronTrayHandle | null;
   /**
-   * 安装移除默认 `zoomIn` / `zoomOut` / `resetZoom` 快捷键的应用菜单，
-   * 避免 Electron 原生菜单越权修改主窗口 `webContents` 缩放倍率导致与 `prefs.fontSize` 脱节。
+   * 安装应用菜单（移除默认 `zoomIn` / `zoomOut` / `resetZoom` 快捷键，并注册 `History` 前进/后退菜单项），
+   * 避免原生缩放快捷键与字号系统冲突，同时确保嵌套 `WebContentsView` 聚焦时仍可触发前进/后退导航。
    */
-  configureApplicationMenu?(): void;
+  configureApplicationMenu?(options?: ElloApplicationMenuOptions): void;
   showNotification?(options: {
     id: number;
     title: string;
@@ -431,16 +435,25 @@ interface RawElectronModule {
   nativeImage?: MinimalNativeImageFactory;
 }
 
+export interface ElloApplicationMenuOptions {
+  /** 用户触发原生 `History -> Back / Forward` 菜单或加速器时的转发回调。 */
+  onNavHistory?: (direction: DesktopNavHistoryDirection) => void;
+}
+
 /**
- * 构造移除原生 `resetZoom` / `zoomIn` / `zoomOut` 项的应用菜单模板：
- * 保留 `appMenu`（macOS）、`fileMenu`、`editMenu`、`windowMenu` 与 `View`（刷新/DevTools/全屏），
- * 确保 `⌘=` / `⌘-` / `⌘0`（Win/Linux `Ctrl+=` / `Ctrl+-` / `Ctrl+0`）唯一经由渲染器字号系统与 `setZoomFactor` 控制。
+ * 构造移除原生 `resetZoom` / `zoomIn` / `zoomOut` 项并包含 `History` 前进/后退的应用菜单模板：
+ * - 保留 `appMenu`（macOS）、`fileMenu`、`editMenu`、`View`（刷新/DevTools/全屏）、`History` 与 `windowMenu`；
+ * - macOS 下注册 `Command+[` / `Command+]` 原生加速器，即使焦点在嵌入式 `WebContentsView` 也能触发后退/前进；
+ * - Windows/Linux 下展示 `Alt+Left` / `Alt+Right` 菜单项并设置 `registerAccelerator: false`，
+ *   避免全局抢占输入框/终端的按词移动，键盘事件交由渲染器与嵌入式 `WebContentsView` 的 `before-input-event` 精准处理。
  */
 export function buildElloApplicationMenuTemplate(
   platform: NodeJS.Platform = process.platform,
+  options?: ElloApplicationMenuOptions,
 ): Record<string, unknown>[] {
+  const isDarwin = platform === 'darwin';
   const template: Record<string, unknown>[] = [];
-  if (platform === 'darwin') {
+  if (isDarwin) {
     template.push({ role: 'appMenu' });
   }
   template.push(
@@ -454,6 +467,27 @@ export function buildElloApplicationMenuTemplate(
         { role: 'toggleDevTools' },
         { type: 'separator' },
         { role: 'togglefullscreen' },
+      ],
+    },
+    {
+      label: 'History',
+      submenu: [
+        {
+          label: 'Back',
+          accelerator: isDarwin ? 'Command+[' : 'Alt+Left',
+          ...(isDarwin ? {} : { registerAccelerator: false }),
+          click: () => {
+            options?.onNavHistory?.('back');
+          },
+        },
+        {
+          label: 'Forward',
+          accelerator: isDarwin ? 'Command+]' : 'Alt+Right',
+          ...(isDarwin ? {} : { registerAccelerator: false }),
+          click: () => {
+            options?.onNavHistory?.('forward');
+          },
+        },
       ],
     },
     { role: 'windowMenu' },
@@ -654,12 +688,12 @@ export function loadElectronRuntime(): ElectronRuntime {
         return null;
       }
     },
-    configureApplicationMenu: () => {
+    configureApplicationMenu: (menuOptions) => {
       if (!mod.Menu?.buildFromTemplate || !mod.Menu.setApplicationMenu) {
         return;
       }
       const menu = mod.Menu.buildFromTemplate(
-        buildElloApplicationMenuTemplate(process.platform),
+        buildElloApplicationMenuTemplate(process.platform, menuOptions),
       );
       mod.Menu.setApplicationMenu(menu);
     },

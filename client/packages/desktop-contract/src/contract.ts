@@ -15,6 +15,7 @@ import type {
   DesktopBrowserDownloadDecision,
   DesktopLocale,
   DesktopLogLevel,
+  DesktopNavHistoryEvent,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileRequest,
@@ -275,6 +276,10 @@ export interface DesktopEventMap {
     'ello:desktop:event:notification-click',
     DesktopNotificationClickEvent
   >;
+  eventNavHistory: DesktopEventRoute<
+    'ello:desktop:event:nav-history',
+    DesktopNavHistoryEvent
+  >;
 }
 
 export type DesktopInvokeKey = keyof DesktopInvokeMap;
@@ -427,5 +432,8 @@ export interface ElloDesktopBridge {
   ): () => void;
   onNotificationClick(
     listener: (payload: DesktopNotificationClickEvent) => void,
+  ): () => void;
+  onNavHistory?(
+    listener: (payload: DesktopNavHistoryEvent) => void,
   ): () => void;
 }

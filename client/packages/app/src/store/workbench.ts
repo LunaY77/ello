@@ -19,6 +19,7 @@ import {
   findGroupByTab,
   listGroups,
   openCompareSession as openCompareSessionInLayout,
+  reorderTabInGroup as reorderTabInGroupInLayout,
   setActiveTabInGroup,
   type LayoutNode,
 } from './workbench-layout';
@@ -333,6 +334,13 @@ export interface WorkbenchActions {
     spaceKey: SpaceKey,
     sessionKey: string,
     nextLayout: LayoutNode,
+  ) => void;
+  reorderTabInGroup: (
+    spaceKey: SpaceKey,
+    sessionKey: string,
+    groupId: string,
+    fromTabId: string,
+    targetIndex: number,
   ) => void;
   setSessionFocusedGroup: (
     spaceKey: SpaceKey,
@@ -1322,6 +1330,97 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             spacesV3ByKey: {
               ...state.spacesV3ByKey,
               [spaceKey]: nextSpaceV3,
+            },
+          };
+        });
+      },
+
+      reorderTabInGroup: (
+        spaceKey,
+        sessionKey,
+        groupId,
+        fromTabId,
+        targetIndex,
+      ) => {
+        commitSpaces((state) => {
+          const prevSpace = ensureBotSpaceV3(state.spacesV3ByKey, spaceKey);
+          const compat = state.spacesByKey[spaceKey];
+          const storedLayout = prevSpace.layoutsBySessionId[sessionKey];
+          const baseLayout =
+            storedLayout ??
+            (compat?.secondary && compat.secondary.tabs.length > 0
+              ? {
+                  type: 'split' as const,
+                  id: 's-1',
+                  dir: 'row' as const,
+                  ratio: compat.splitRatio,
+                  a: createSinglePaneLayout(
+                    protectedMainTabIdForSessionKey(sessionKey),
+                  ),
+                  b: {
+                    type: 'group' as const,
+                    id: 'g-2',
+                    tabs: compat.secondary.tabs.map((t) => t.id),
+                    active:
+                      compat.secondary.activeTabId ||
+                      (compat.secondary.tabs[0]?.id ?? ''),
+                  },
+                }
+              : createSinglePaneLayout(
+                  protectedMainTabIdForSessionKey(sessionKey),
+                ));
+
+          const nextLayout = reorderTabInGroupInLayout(
+            baseLayout,
+            groupId,
+            fromTabId,
+            targetIndex,
+          );
+          if (nextLayout === baseLayout && storedLayout) {
+            return null;
+          }
+
+          let nextSpacesByKey = state.spacesByKey;
+          if (compat?.secondary) {
+            const updatedGroup = listGroups(nextLayout).find(
+              (group) => group.id === groupId,
+            );
+            if (
+              updatedGroup &&
+              updatedGroup.tabs.length === compat.secondary.tabs.length
+            ) {
+              const secById = new Map(
+                compat.secondary.tabs.map((tab) => [tab.id, tab] as const),
+              );
+              const reorderedSecondary = updatedGroup.tabs
+                .map((id) => secById.get(id))
+                .filter((tab): tab is SpaceTab => tab !== undefined);
+              if (reorderedSecondary.length === compat.secondary.tabs.length) {
+                nextSpacesByKey = {
+                  ...state.spacesByKey,
+                  [spaceKey]: {
+                    ...compat,
+                    secondary: {
+                      ...compat.secondary,
+                      tabs: reorderedSecondary,
+                    },
+                  },
+                };
+              }
+            }
+          }
+
+          return {
+            spacesByKey: nextSpacesByKey,
+            spacesV3ByKey: {
+              ...state.spacesV3ByKey,
+              [spaceKey]: {
+                ...prevSpace,
+                layoutsBySessionId: {
+                  ...prevSpace.layoutsBySessionId,
+                  [sessionKey]: nextLayout,
+                },
+              },
             },
           };
         });
