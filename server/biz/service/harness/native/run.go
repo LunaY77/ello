@@ -996,7 +996,7 @@ func appendStoredSystemNotice(history []agent.Message, nodeID string, raw json.R
 func formatContextNoticeBody(notice storedSystemNoticeRecord) string {
 	nt := core.FirstNonEmpty(strings.TrimSpace(notice.Code), strings.TrimSpace(notice.NoticeType))
 	switch nt {
-	case "side_chat.merged", "handoff.received", "handoff.pack", "session.handover":
+	case "side_chat.merged", "handoff.received", "handoff.pack", "session.handover", sessjournal.BtwBranchBoundaryNoticeCode:
 	default:
 		return ""
 	}

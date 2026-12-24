@@ -547,6 +547,104 @@ func TestSessionForkBranchesPromoteAndSideChatMerge(t *testing.T) {
 	}
 }
 
+func TestBtwForkAnchorMetadataOverridesAndBranchBoundary(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	root, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID: fx.botA, ProjectID: &fx.projID, WorktreeID: &fx.wtID,
+		HarnessID: harnessPtr(sse.HarnessClaude), Title: "Parent Architecture",
+		ModelOverride: strPtr("claude-opus-4-6"),
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	n1 := appendTurn(t, fx, root.ID, "user", "## Retry Policy\nInspect exponential backoff settings.", false)
+	n2 := appendTurn(t, fx, root.ID, "assistant", "**Backoff** uses jittered intervals.\nSecond line omitted.", false)
+
+	// Fork btw anchored at n2 with independent lightweight model/effort/fast overrides.
+	btwFork, err := fx.svc.ForkSession(ctx, root.ID, session.ForkRequest{
+		UpToNodeID:     &n2.NodeID,
+		Mode:           session.ForkModeBtw,
+		Title:          strPtr("Backoff side check"),
+		ModelOverride:  strPtr("claude-haiku-4-5"),
+		EffortOverride: strPtr("low"),
+		FastOverride:   boolPtr(true),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+	if btwFork.Session.Overrides.Model == nil || *btwFork.Session.Overrides.Model != "claude-haiku-4-5" {
+		t.Fatalf("expected side model override claude-haiku-4-5, got %+v", btwFork.Session.Overrides)
+	}
+	if btwFork.Session.Overrides.Effort == nil || *btwFork.Session.Overrides.Effort != "low" {
+		t.Fatalf("expected side effort override low, got %+v", btwFork.Session.Overrides)
+	}
+	if btwFork.Session.Overrides.Fast == nil || !*btwFork.Session.Overrides.Fast {
+		t.Fatalf("expected side fast override true, got %+v", btwFork.Session.Overrides)
+	}
+
+	// Verify parent session overrides remain completely untouched and SideChatSummary carries fork_anchor_seq + origin_snippet.
+	parentView, err := fx.svc.GetSession(ctx, root.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	if parentView.Overrides.Model == nil || *parentView.Overrides.Model != "claude-opus-4-6" {
+		t.Fatalf("parent session model override was polluted: %+v", parentView.Overrides)
+	}
+	if len(parentView.SideChats) != 1 {
+		t.Fatalf("expected 1 side chat summary, got %d", len(parentView.SideChats))
+	}
+	sc := parentView.SideChats[0]
+	if sc.ForkedAtNodeID == nil || *sc.ForkedAtNodeID != n2.NodeID {
+		t.Fatalf("expected forked_at_node_id=%s, got %+v", n2.NodeID, sc.ForkedAtNodeID)
+	}
+	if sc.ForkAnchorSeq == nil || *sc.ForkAnchorSeq != n2.Seq {
+		t.Fatalf("expected fork_anchor_seq=%d, got %+v", n2.Seq, sc.ForkAnchorSeq)
+	}
+	if sc.OriginSnippet == nil || *sc.OriginSnippet != "Backoff uses jittered intervals." {
+		t.Fatalf("expected clean first-line origin_snippet, got %+v", sc.OriginSnippet)
+	}
+	_ = n1
+
+	// Verify btw.branch_boundary notice exists in the forked journal and MergeSideChat merges ONLY post-boundary turns.
+	_, btwRecs, err := fx.svc.Journal().ReadActiveRecords(ctx, btwFork.Session.ID)
+	if err != nil {
+		t.Fatalf("ReadActiveRecords btw: %v", err)
+	}
+	foundBoundary := false
+	for _, rec := range btwRecs {
+		if rec != nil && rec.Kind == journal.KindSystemNotice && strings.Contains(string(rec.Data), sessjournal.BtwBranchBoundaryNoticeCode) {
+			foundBoundary = true
+			if !strings.Contains(string(rec.Data), "[Branch Boundary]") || !strings.Contains(string(rec.Data), root.ID) {
+				t.Fatalf("unexpected boundary notice payload: %s", string(rec.Data))
+			}
+		}
+	}
+	if !foundBoundary {
+		t.Fatalf("expected persisted btw.branch_boundary notice in forked btw journal")
+	}
+
+	appendTurn(t, fx, btwFork.Session.ID, "user", "Is jitter bounded?", false)
+	appendTurn(t, fx, btwFork.Session.ID, "assistant", "Yes, capped at 30s.", false)
+
+	merged, err := fx.svc.MergeSideChat(ctx, root.ID, btwFork.Session.ID, session.MergeSideChatRequest{
+		Mode: sessjournal.SideChatMergeSummary,
+	})
+	if err != nil {
+		t.Fatalf("MergeSideChat: %v", err)
+	}
+	if merged.TurnsMerged != 2 {
+		t.Fatalf("expected exactly 2 post-boundary side turns merged, got %d (summary=%q)", merged.TurnsMerged, merged.Summary)
+	}
+	if strings.Contains(merged.Summary, "Inspect exponential backoff") {
+		t.Fatalf("merged summary leaked parent history before branch boundary: %q", merged.Summary)
+	}
+	if !strings.Contains(merged.Summary, "Is jitter bounded?") || !strings.Contains(merged.Summary, "Yes, capped at 30s.") {
+		t.Fatalf("merged summary missing side Q&A: %q", merged.Summary)
+	}
+}
+
 func TestSessionRewindAndRestore(t *testing.T) {
 	ctx := context.Background()
 	fx := newTestFixture(t, nil, nil)
@@ -1374,5 +1472,191 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 		Status: session.BotOfferDismissed,
 	}); err != nil {
 		t.Fatalf("ResolveBotOffer must succeed even when hook panics, got %v", err)
+	}
+}
+
+func TestBtwForkAnchorSkipsContiguousReasoningAndToolItems(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	parent, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botA,
+		HarnessID: harnessPtr(sse.HarnessNative),
+		Title:     "Mid-Run Tool Chain Parent",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+
+	appendTurn(t, fx, parent.ID, "user", "Check auth middleware", false)
+	appendTurn(t, fx, parent.ID, "assistant", "Inspecting token verifier pipeline", false)
+
+	// Append 12 contiguous assistant reasoning + function_call items (Kind="item",
+	// Role="assistant") with zero visible dialogue text — well past 4 nodes.
+	runID := "run_tool_chain_1"
+	var lastToolNode *model.SessionNode
+	for i := 1; i <= 6; i++ {
+		if _, err := fx.svc.Journal().AppendReasoning(ctx, sessjournal.AppendReasoningParams{
+			SessionID:   parent.ID,
+			SummaryText: "Internal reasoning step",
+			RunID:       &runID,
+			ResponseID:  "resp_chain",
+		}); err != nil {
+			t.Fatalf("AppendReasoning #%d: %v", i, err)
+		}
+		lastToolNode, err = fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
+			SessionID:  parent.ID,
+			CallID:     "call_step_" + string(rune('0'+i)),
+			Name:       "read",
+			Arguments:  `{"file_path":"auth.go"}`,
+			RunID:      &runID,
+			ResponseID: "resp_chain",
+		})
+		if err != nil {
+			t.Fatalf("AppendFunctionCall #%d: %v", i, err)
+		}
+	}
+
+	// Append a later visible message after the anchor to verify Seq <= anchorSeq
+	// prevents future turns from leaking into an earlier anchor's origin_snippet.
+	appendTurn(t, fx, parent.ID, "assistant", "Later turn message after fork anchor", false)
+
+	forkResp, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &lastToolNode.NodeID,
+		Title:      strPtr("btw: mid-run tool check"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession btw: %v", err)
+	}
+
+	hydrated, err := fx.svc.GetSession(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	if len(hydrated.SideChats) != 1 {
+		t.Fatalf("expected 1 side chat, got %d", len(hydrated.SideChats))
+	}
+	sc := hydrated.SideChats[0]
+	if sc.ID != forkResp.Session.ID {
+		t.Fatalf("side chat ID = %q, want %q", sc.ID, forkResp.Session.ID)
+	}
+	if sc.ForkAnchorSeq == nil || *sc.ForkAnchorSeq != lastToolNode.Seq {
+		t.Fatalf("ForkAnchorSeq = %v, want %d", sc.ForkAnchorSeq, lastToolNode.Seq)
+	}
+	if sc.OriginSnippet == nil || *sc.OriginSnippet != "Inspecting token verifier pipeline" {
+		t.Fatalf("OriginSnippet = %v, want %q", sc.OriginSnippet, "Inspecting token verifier pipeline")
+	}
+}
+
+func TestBtwForkAnchorBatchSiblingCacheDoesNotSkipOrShortCircuitNewerDialogue(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t, nil, nil)
+
+	parent, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:     fx.botA,
+		HarnessID: harnessPtr(sse.HarnessNative),
+		Title:     "Sibling Anchor Batch Parent",
+	}, "")
+	if err != nil {
+		t.Fatalf("CreateSession parent: %v", err)
+	}
+
+	n1 := appendTurn(t, fx, parent.ID, "user", "First parent turn n1", false)
+	n2 := appendTurn(t, fx, parent.ID, "assistant", "Second parent turn n2", false)
+	runID := "run_sibling_batch_1"
+	toolAfterN2, err := fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
+		SessionID:  parent.ID,
+		CallID:     "call_after_n2",
+		Name:       "read",
+		Arguments:  `{"file_path":"a.go"}`,
+		RunID:      &runID,
+		ResponseID: "resp_sib_1",
+	})
+	if err != nil {
+		t.Fatalf("AppendFunctionCall after n2: %v", err)
+	}
+	appendTurn(t, fx, parent.ID, "assistant", "Third parent turn n3", false)
+	toolAfterN3, err := fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
+		SessionID:  parent.ID,
+		CallID:     "call_after_n3",
+		Name:       "read",
+		Arguments:  `{"file_path":"b.go"}`,
+		RunID:      &runID,
+		ResponseID: "resp_sib_2",
+	})
+	if err != nil {
+		t.Fatalf("AppendFunctionCall after n3: %v", err)
+	}
+
+	// Side A directly anchors on n2 (populates checkedNodes[n2] with non-empty snippet).
+	sideA, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &n2.NodeID,
+		Title:      strPtr("btw: direct n2"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideA: %v", err)
+	}
+	// Side B anchors on toolAfterN2: must still resolve to n2 (NOT skip n2 to n1).
+	sideB, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &toolAfterN2.NodeID,
+		Title:      strPtr("btw: tool after n2"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideB: %v", err)
+	}
+	// Side C directly anchors on older n1, while Side D anchors on toolAfterN3
+	// after unread newer dialogue n3: Side D must resolve to n3 (NOT short-circuit
+	// to older cached n2 or n1).
+	sideC, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &n1.NodeID,
+		Title:      strPtr("btw: direct n1"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideC: %v", err)
+	}
+	sideD, err := fx.svc.ForkSession(ctx, parent.ID, session.ForkRequest{
+		Mode:       session.ForkModeBtw,
+		UpToNodeID: &toolAfterN3.NodeID,
+		Title:      strPtr("btw: tool after n3"),
+	})
+	if err != nil {
+		t.Fatalf("ForkSession sideD: %v", err)
+	}
+
+	hydrated, err := fx.svc.GetSession(ctx, parent.ID)
+	if err != nil {
+		t.Fatalf("GetSession parent: %v", err)
+	}
+	gotByID := make(map[string]session.SideChatSummary, len(hydrated.SideChats))
+	for _, sc := range hydrated.SideChats {
+		gotByID[sc.ID] = sc
+	}
+
+	cases := []struct {
+		name        string
+		sideID      string
+		wantSeq     int64
+		wantSnippet string
+	}{
+		{name: "sideA direct n2", sideID: sideA.Session.ID, wantSeq: n2.Seq, wantSnippet: "Second parent turn n2"},
+		{name: "sideB tool after n2 keeps cached n2", sideID: sideB.Session.ID, wantSeq: toolAfterN2.Seq, wantSnippet: "Second parent turn n2"},
+		{name: "sideC direct n1", sideID: sideC.Session.ID, wantSeq: n1.Seq, wantSnippet: "First parent turn n1"},
+		{name: "sideD tool after n3 reads unread n3 over older cache", sideID: sideD.Session.ID, wantSeq: toolAfterN3.Seq, wantSnippet: "Third parent turn n3"},
+	}
+	for _, tc := range cases {
+		sc, ok := gotByID[tc.sideID]
+		if !ok {
+			t.Fatalf("%s: side chat %s missing from GetSession", tc.name, tc.sideID)
+		}
+		if sc.ForkAnchorSeq == nil || *sc.ForkAnchorSeq != tc.wantSeq {
+			t.Fatalf("%s: ForkAnchorSeq = %v, want %d", tc.name, sc.ForkAnchorSeq, tc.wantSeq)
+		}
+		if sc.OriginSnippet == nil || *sc.OriginSnippet != tc.wantSnippet {
+			t.Fatalf("%s: OriginSnippet = %v, want %q", tc.name, sc.OriginSnippet, tc.wantSnippet)
+		}
 	}
 }

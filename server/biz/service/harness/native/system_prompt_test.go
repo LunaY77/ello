@@ -2,16 +2,19 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
+	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -126,5 +129,58 @@ func TestNativeBuildSystemMessagesSingleSoulInjectionAndRedaction(t *testing.T) 
 	}
 	if strings.Contains(sysFallback, rawSecret) {
 		t.Fatalf("raw secret leaked in fallback SOUL read!")
+	}
+}
+
+func TestNativeRecordsToAgentMessagesInjectsBtwBranchBoundary(t *testing.T) {
+	boundaryText := sessjournal.FormatBtwBranchBoundary("sess_parent_1", 4, "Review backoff formula")
+	boundaryRaw, err := json.Marshal(map[string]any{
+		"code": sessjournal.BtwBranchBoundaryNoticeCode,
+		"text": boundaryText,
+	})
+	if err != nil {
+		t.Fatalf("marshal boundary notice: %v", err)
+	}
+
+	nodes := []*model.SessionNode{
+		{NodeID: "nd_p1", Seq: 1, Kind: daljournal.KindItem},
+		{NodeID: "nd_b1", Seq: 2, Kind: daljournal.KindSystemNotice},
+		{NodeID: "nd_s1", Seq: 3, Kind: daljournal.KindItem},
+	}
+	records := []*daljournal.Record{
+		{
+			NodeID: "nd_p1",
+			Seq:    1,
+			Kind:   daljournal.KindItem,
+			Data:   json.RawMessage(`{"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Parent conclusion"}]}}`),
+		},
+		{
+			NodeID: "nd_b1",
+			Seq:    2,
+			Kind:   daljournal.KindSystemNotice,
+			Data:   boundaryRaw,
+		},
+		{
+			NodeID: "nd_s1",
+			Seq:    3,
+			Kind:   daljournal.KindItem,
+			Data:   json.RawMessage(`{"item":{"type":"message","role":"user","content":[{"type":"input_text","text":"Side question"}]}}`),
+		},
+	}
+
+	msgs := recordsToAgentMessages(nodes, records)
+	if len(msgs) != 3 {
+		t.Fatalf("len(msgs) = %d, want 3: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Content != "Parent conclusion" {
+		t.Fatalf("msgs[0] = %q, want parent message", msgs[0].Content)
+	}
+	if !strings.Contains(msgs[1].Content, `<system-context type="btw.branch_boundary">`) ||
+		!strings.Contains(msgs[1].Content, "[Branch Boundary]") ||
+		!strings.Contains(msgs[1].Content, "sess_parent_1") {
+		t.Fatalf("msgs[1] missing btw.branch_boundary context wrapper: %q", msgs[1].Content)
+	}
+	if msgs[2].Content != "Side question" {
+		t.Fatalf("msgs[2] = %q, want side question", msgs[2].Content)
 	}
 }

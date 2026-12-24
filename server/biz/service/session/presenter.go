@@ -205,7 +205,7 @@ func hydrateSessionsWithJournal(
 	if jCoord != nil && jCoord.Store() != nil {
 		backfillMissingPreviewsBatch(ctx, db, jCoord, logger, rows)
 	}
-	hctx, err := loadHydrateContext(ctx, db, rows)
+	hctx, err := loadHydrateContext(ctx, db, jCoord, rows)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +327,12 @@ func backfillMissingPreviewsBatch(
 	}
 }
 
-func loadHydrateContext(ctx context.Context, db *dal.DBPair, rows []*model.Session) (*hydrateContext, error) {
+func loadHydrateContext(
+	ctx context.Context,
+	db *dal.DBPair,
+	jCoord *sessionjournal.Coordinator,
+	rows []*model.Session,
+) (*hydrateContext, error) {
 	sessionIDs := make([]string, 0, len(rows))
 	botIDSet := make(map[string]struct{}, len(rows)*2)
 	wtIDSet := make(map[string]struct{}, len(rows))
@@ -359,7 +364,7 @@ func loadHydrateContext(ctx context.Context, db *dal.DBPair, rows []*model.Sessi
 	if err := loadBotsWorktreesAndWorkflows(ctx, db, botIDSet, wtIDSet, wfIDSet, hctx); err != nil {
 		return nil, err
 	}
-	if err := loadRunsQueuesAndSideChats(ctx, db, sessionIDs, hctx); err != nil {
+	if err := loadRunsQueuesAndSideChats(ctx, db, jCoord, sessionIDs, hctx); err != nil {
 		return nil, err
 	}
 	return hctx, nil
@@ -410,6 +415,7 @@ func loadBotsWorktreesAndWorkflows(
 func loadRunsQueuesAndSideChats(
 	ctx context.Context,
 	db *dal.DBPair,
+	jCoord *sessionjournal.Coordinator,
 	sessionIDs []string,
 	hctx *hydrateContext,
 ) error {
@@ -466,15 +472,27 @@ func loadRunsQueuesAndSideChats(
 		hctx.queueCounts[qi.SessionID]++
 	}
 
+	var anchorMetaBySide map[string]sessionjournal.ForkAnchorMeta
+	if len(sideRows) > 0 {
+		if jCoord != nil {
+			anchorMetaBySide = jCoord.BatchResolveForkAnchorMeta(ctx, sideRows)
+		} else {
+			anchorMetaBySide = sessionjournal.BatchResolveForkAnchorSeqOnly(ctx, db, sideRows)
+		}
+	}
+
 	for _, side := range sideRows {
 		if side.ForkedFromSessionID == nil {
 			continue
 		}
 		parentID := *side.ForkedFromSessionID
+		meta := anchorMetaBySide[side.ID]
 		hctx.sideChats[parentID] = append(hctx.sideChats[parentID], SideChatSummary{
 			ID:             side.ID,
 			Title:          side.Title,
 			ForkedAtNodeID: sse.CloneStringPtr(side.ForkedAtNodeID),
+			ForkAnchorSeq:  meta.AnchorSeq,
+			OriginSnippet:  sse.CloneStringPtr(meta.OriginSnippet),
 			UpdatedAt:      side.UpdatedAt,
 			Status:         sideChatStatusForRow(side),
 			HasActiveRun:   hctx.activeRuns[side.ID] != nil,

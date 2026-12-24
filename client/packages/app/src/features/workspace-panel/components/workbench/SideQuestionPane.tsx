@@ -1,27 +1,37 @@
 /**
  * `/btw` 旁问面板组件（`SideQuestionPane`）。
  *
- * 视觉与行为规范（对齐设计定稿 §3.4 与 `assets/10-side-question-light.png` / `10-side-question-dark.png`）：
+ * 视觉与行为规范：
  * 1. 使用 `--paper-inset` 轻底色与主会话 `--paper` 形成克制区分，内部顶栏底线与输入框描边采用 `border-foreground/12`
  *    确保明暗双主题清晰分隔；
  * 2. 顶部操作区保持单行紧凑不折行，提供「转成会话」「带回结论」与可选关闭按钮（在分屏标签格承载时通过
  *    `hideCloseButton` 隐藏内部 `×` 避免双重关闭钮）；
  * 3. 当旁问处于回复中（`streaming`）或后端返回 409 冲突（`mergeBlockedReason === 'conflict_409'`）时禁用「带回结论」
  *    并以自然中文/英文同行提示，不向用户暴露 `409` / `merge` 等技术术语；进入 `merged` / `promoted` 终态时自动屏蔽残留冲突提示；
- * 4. 支持就地继续追问（`Enter` 发送、`Shift+Enter` 换行，遵循 IME 组合输入保护）。
+ * 4. 助手回复复用主对话完整 Markdown 渲染管线（加粗、行内代码、代码块、列表、表格与安全外链），
+ *    并在底部提供自适应多行输入区与独立模型/思考强度选择器插槽。
  */
 
+import { QueryClientContext } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowUp,
   ArrowUpRight,
   Check,
+  CornerDownRight,
   MessageCircleQuestion,
   RotateCcw,
   Square,
   X,
 } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import {
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 
 import {
   SPLIT_WORKBENCH_COPY,
@@ -37,15 +47,22 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { DeckMarkdown } from '@/features/approvals';
+import { Markdown } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
 import type { LocalizedText } from '@/lib/i18n';
 import { cn } from '@/utils/cn';
+
+/** 旁问单条消息（扩展可选 `streaming` 标识以驱动增量 Markdown 渲染，完全兼容 `SideQuestionMessage`）。 */
+export interface SideQuestionPaneMessage extends SideQuestionMessage {
+  streaming?: boolean;
+}
 
 export interface SideQuestionPaneProps {
   /** 旁问问题标题（可选，供独立渲染或无障碍区域标识使用）。 */
   title?: string | LocalizedText;
   /** 旁问对话消息列表。 */
-  messages: readonly SideQuestionMessage[];
+  messages: readonly SideQuestionPaneMessage[];
   /** 当前旁问状态。 */
   status: SideQuestionStatus;
   /** 显式阻断「带回结论」的原因（如后端 `409 Conflict`）；`status === 'streaming'` 时自动阻断，终态自动忽略。 */
@@ -72,6 +89,12 @@ export interface SideQuestionPaneProps {
   onStop?: () => void;
   /** 隐藏顶部操作区自带关闭钮（分屏标签格承载时传入，保留标签头单一关闭入口）。 */
   hideCloseButton?: boolean;
+  /** 当前旁问对应的后端会话 ID（供 `<Markdown />` 视觉卡与链接上下文使用）。 */
+  sideSessionId?: string | null;
+  /** 源自父会话的分叉摘录（顶部轻量展示 `↳ Started from "…"` / `源自「…」`）。 */
+  originSnippet?: string | null;
+  /** 底部输入区工具栏左侧插槽（例如独立的 `ModelPickerPopover`）。 */
+  composerToolbarLeading?: ReactNode;
   className?: string;
 }
 
@@ -95,16 +118,32 @@ export function SideQuestionPane({
   onRetry,
   onStop,
   hideCloseButton = false,
+  sideSessionId = null,
+  originSnippet = null,
+  composerToolbarLeading,
   className,
 }: SideQuestionPaneProps) {
   const { pick } = useI18n();
+  const queryClient = useContext(QueryClientContext);
   const statusId = useId();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
 
   const isStreaming = status === 'streaming';
   const isMerged = status === 'merged';
   const isPromoted = status === 'promoted';
   const hasAssistantAnswer = messages.some((msg) => msg.role === 'assistant');
+  const cleanOriginSnippet = originSnippet?.trim() ?? '';
+
+  // 自适应多行输入高度（清空时立即复位为单行）。
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    if (draft.length > 0 && el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+    }
+  }, [draft]);
 
   // 已进入终态（merged / promoted）时自动屏蔽上层可能残留的冲突提示。
   const effectiveBlockReason: SideQuestionMergeBlockReason | null =
@@ -280,6 +319,24 @@ export function SideQuestionPane({
       {/* 旁问记录流 */}
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div className="mx-auto flex w-full max-w-[min(64ch,100%)] flex-col gap-3.5">
+          {cleanOriginSnippet ? (
+            <div
+              data-testid="side-question-origin"
+              className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <CornerDownRight
+                aria-hidden="true"
+                className="size-3.5 shrink-0"
+              />
+              <span className="min-w-0 truncate">
+                {pick({
+                  zh: `源自「${cleanOriginSnippet}」`,
+                  en: `Started from "${cleanOriginSnippet}"`,
+                })}
+              </span>
+            </div>
+          ) : null}
+
           {messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 py-12 text-center text-sm text-muted-foreground">
               <MessageCircleQuestion
@@ -295,7 +352,7 @@ export function SideQuestionPane({
                 return (
                   <div
                     key={message.id}
-                    className="ml-auto max-w-[85%] rounded-xl rounded-br-xs border border-foreground/12 bg-paper px-3.5 py-2 text-sm leading-relaxed text-foreground"
+                    className="ml-auto max-w-[85%] rounded-xl rounded-br-xs border border-foreground/12 bg-paper px-3.5 py-2 text-sm leading-relaxed whitespace-pre-wrap text-foreground"
                   >
                     {body}
                   </div>
@@ -304,9 +361,19 @@ export function SideQuestionPane({
               return (
                 <div
                   key={message.id}
-                  className="text-sm leading-relaxed whitespace-pre-wrap text-foreground"
+                  data-testid="side-question-assistant-msg"
+                  className="min-w-0 text-sm leading-relaxed text-foreground"
                 >
-                  {body}
+                  {queryClient ? (
+                    <Markdown
+                      text={body}
+                      streaming={Boolean(message.streaming)}
+                      draft={Boolean(message.streaming)}
+                      sessionId={sideSessionId}
+                    />
+                  ) : (
+                    <DeckMarkdown content={body} surface="paper" />
+                  )}
                 </div>
               );
             })
@@ -348,10 +415,11 @@ export function SideQuestionPane({
         </div>
       </div>
 
-      {/* 底部轻输入条 */}
+      {/* 底部完整输入区：自适应多行文本 + 独立模型/思考强度选择器 + 发送/停止按钮 */}
       <div className="shrink-0 px-4 pb-3.5">
-        <div className="mx-auto flex w-full max-w-[min(64ch,100%)] items-end gap-2 rounded-[var(--radius-paper)] border border-foreground/12 bg-paper px-3 py-2 shadow-[var(--paper-lift)] focus-within:border-ring">
+        <div className="mx-auto flex w-full max-w-[min(64ch,100%)] flex-col gap-1.5 rounded-[var(--radius-paper)] border border-foreground/12 bg-paper px-3 py-2 shadow-[var(--paper-lift)] focus-within:border-ring">
           <textarea
+            ref={textareaRef}
             rows={1}
             value={draft}
             disabled={isStreaming || isPromoted}
@@ -371,33 +439,40 @@ export function SideQuestionPane({
                 submitDraft();
               }
             }}
-            className="max-h-32 min-w-0 flex-1 resize-none bg-transparent py-1 text-sm leading-5 text-foreground outline-none placeholder:text-muted-faint disabled:opacity-50"
+            className="max-h-36 min-h-6 w-full min-w-0 resize-none bg-transparent py-0.5 text-sm leading-5 text-foreground outline-none placeholder:text-muted-faint disabled:opacity-50"
           />
-          {isStreaming && onStop ? (
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="outline"
-              data-testid="side-question-stop-btn"
-              aria-label={pick({ zh: '停止回复', en: 'Stop reply' })}
-              onClick={onStop}
-            >
-              <Square aria-hidden="true" className="size-3 fill-current" />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="default"
-              disabled={
-                !draft.trim() || isStreaming || isPromoted || !onSendMessage
-              }
-              aria-label={pick(SPLIT_WORKBENCH_COPY.sideQuestionSend)}
-              onClick={submitDraft}
-            >
-              <ArrowUp aria-hidden="true" className="size-3.5" />
-            </Button>
-          )}
+
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1">
+              {composerToolbarLeading}
+            </div>
+
+            {isStreaming && onStop ? (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                data-testid="side-question-stop-btn"
+                aria-label={pick({ zh: '停止回复', en: 'Stop reply' })}
+                onClick={onStop}
+              >
+                <Square aria-hidden="true" className="size-3 fill-current" />
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="default"
+                disabled={
+                  !draft.trim() || isStreaming || isPromoted || !onSendMessage
+                }
+                aria-label={pick(SPLIT_WORKBENCH_COPY.sideQuestionSend)}
+                onClick={submitDraft}
+              >
+                <ArrowUp aria-hidden="true" className="size-3.5" />
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     </section>

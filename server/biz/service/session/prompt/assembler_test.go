@@ -376,3 +376,61 @@ func TestAssemblerBoundedUTF8Truncation(t *testing.T) {
 		t.Fatalf("unexpected truncated emoji soul layer: %+v", soulLayer)
 	}
 }
+
+func TestAssemblerBtwSideChatSystemInstructionsAndReadOnlyRules(t *testing.T) {
+	home := setupTestElloHome(
+		t,
+		"bot_01BTW",
+		"- Keep replies concise.\n",
+		"# Helper Bot\n\nConcise technical assistant.\n",
+		"- 2026-12-20 Prefer Go standard library.\n",
+	)
+
+	asm := NewAssembler(Options{ElloHome: home})
+	res, err := asm.Assemble(context.Background(), Input{
+		BotID:               "bot_01BTW",
+		BotName:             "Helper Bot",
+		SessionID:           "sess_01BTW_SIDE",
+		SessionKind:         "btw",
+		ForkedFromSessionID: "sess_01PARENT",
+		ForkedAtNodeID:      "nd_01ANCHOR",
+		ForkAnchorSeq:       7,
+		OriginSnippet:       "Explain the retry backoff window",
+		HarnessID:           sse.HarnessAgy,
+		WorktreeBranch:      "feat/retry",
+		WorktreePath:        "/repos/ello/worktrees/retry",
+		PermissionMode:      "accept_edits",
+	})
+	if err != nil {
+		t.Fatalf("Assemble btw: %v", err)
+	}
+
+	for _, want := range []string{
+		"- Session: `sess_01BTW_SIDE` (kind: `btw`)",
+		"forked from parent session `sess_01PARENT` (node `nd_01ANCHOR`, turn 7)",
+		`Started from: "Explain the retry backoff window"`,
+		"## Side Chat (/btw)",
+		"branched from parent session `sess_01PARENT` (anchor `nd_01ANCHOR`, turn 7)",
+		"Operate strictly in **read-only** mode by default",
+		"NEVER edit, create, delete, format, or commit code/files",
+		"NEVER modify `MEMORY.md`",
+		"NEVER create or change Work Items",
+		"NEVER spawn background tasks, subagents",
+	} {
+		if !strings.Contains(res.FullText, want) {
+			t.Fatalf("btw prompt missing %q:\n%s", want, res.FullText)
+		}
+	}
+
+	for _, forbidden := range []string{
+		"ello items create",
+		"ello memory write",
+		"ello swarm spawn",
+		"ello space stage",
+		"Stage deliverables cleanly for your owner",
+	} {
+		if strings.Contains(res.FullText, forbidden) {
+			t.Fatalf("btw prompt must omit mutating core-rules directive %q:\n%s", forbidden, res.FullText)
+		}
+	}
+}

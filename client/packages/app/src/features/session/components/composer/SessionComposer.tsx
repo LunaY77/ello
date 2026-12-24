@@ -96,7 +96,7 @@ import {
 } from '@/lib/composer';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
-import { navigateBot, useRoute } from '@/lib/navigation';
+import { navigate, navigateBot, useRoute } from '@/lib/navigation';
 import {
   type Attachment,
   type ComposerChip,
@@ -500,6 +500,12 @@ export interface SessionComposerProps {
   } | null;
   /** 权限变更回调（返回完整四级权限值）。 */
   onPermissionChange?: (next: ComposerPermissionMode) => void;
+  /** 主会话当前末轮节点锚点（供 `/btw` 旁问原位锚定与 `Started from` 溯源使用）。 */
+  btwAnchor?: {
+    nodeId?: string;
+    seq?: number;
+    snippet?: string;
+  } | null;
   /** 交出一条消息，附带保序结构化 `segments[]`、投递策略与代码批注 ID。 */
   onSubmit: (
     text: string,
@@ -539,10 +545,12 @@ export function SessionComposer({
   editingBanner = null,
   onStop,
   onPermissionChange,
+  btwAnchor = null,
   onSubmit,
 }: SessionComposerProps) {
   const key = draftKeyOverride ?? draftKey(sessionId);
   const shell = useShell();
+  const materializingBtwRef = useRef(false);
   const queryClient = useQueryClient();
   const { locale, t, pick } = useI18n();
   const route = useRoute();
@@ -1106,54 +1114,183 @@ export function SessionComposer({
     }
   }, [locale, queryClient, running, sessionId, shell, t]);
 
+  const clearEditorAndDraftSync = useCallback(() => {
+    // 严格先同步清空 ProseMirror 编辑器、Zustand 草稿与芯片状态，再触发任何布局或分屏切换，
+    // 避免 Portal 节点迁移与 draft 重读竞态导致主输入框残留 `>_ btw` 芯片或原文。
+    editorRef.current?.clear();
+    clearDraft(key);
+    clearComposerChips(key, true);
+    lastEditorPlainTextRef.current = '';
+    lastEditorSegmentsRef.current = undefined;
+    prevImageRefIdsRef.current = new Set();
+    flushDeletedAttachmentCache();
+    setError(null);
+    setHasMissingImageError(false);
+    browsing.current = null;
+    triggerRef.current = null;
+    setTrigger(null);
+    setDrillBot(null);
+  }, [clearComposerChips, clearDraft, flushDeletedAttachmentCache, key]);
+
   const openBtwSideQuestion = useCallback(
     (initialQuestion?: string) => {
       const cleanQuestion = initialQuestion?.trim() ?? '';
-      const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
       const targetBotId = ctx.bot?.id ?? botId;
       const resolvedTitle = cleanQuestion
         ? cleanQuestion.slice(0, 60)
         : t('panel.tabFork');
 
-      getSideChatState().ensureThread({
-        id: forkId,
-        sourceSessionId: sessionId ?? 's-local',
-        botId: targetBotId ?? null,
-        title: resolvedTitle,
-        ...(cleanQuestion ? { pendingPrompt: cleanQuestion } : {}),
-      });
+      const launchForSession = (resolvedSessionId: string | null) => {
+        const effectiveSourceSessionId = resolvedSessionId ?? 's-local';
+        const forkId = `fork:${resolvedSessionId ?? 'new'}:${Date.now().toString(36)}`;
+        const anchorNodeId = resolvedSessionId ? btwAnchor?.nodeId : undefined;
+        const anchorSeq = resolvedSessionId ? btwAnchor?.seq : undefined;
+        const anchorSnippet = resolvedSessionId
+          ? btwAnchor?.snippet?.trim() || undefined
+          : undefined;
 
-      if (targetBotId) {
-        getWorkbenchActions().openToolTab(
-          targetBotId,
-          {
-            kind: 'fork',
-            id: forkId,
-            title: resolvedTitle,
-            sessionId: sessionId ?? undefined,
-            worktreeId: effectiveWorktreeId ?? undefined,
-            forkTab: {
-              id: forkId,
-              kind: 'fork',
-              sourceSessionId: sessionId ?? undefined,
-              botId: targetBotId,
-              title: resolvedTitle,
-            },
-          },
-          'secondary',
-        );
-      } else {
-        getWorkbenchActions().openPanelTab({
+        getSideChatState().ensureThread({
           id: forkId,
-          kind: 'fork',
-          sourceSessionId: sessionId ?? undefined,
-          botId: ctx.bot?.id,
+          sourceSessionId: effectiveSourceSessionId,
+          sourceSeq: anchorSeq,
+          sourceNodeId: anchorNodeId,
+          originSnippet: anchorSnippet,
+          botId: targetBotId ?? null,
           title: resolvedTitle,
+          excerpt: anchorSnippet,
+          ...(cleanQuestion ? { pendingPrompt: cleanQuestion } : {}),
         });
+
+        if (targetBotId) {
+          getWorkbenchActions().openToolTab(
+            targetBotId,
+            {
+              kind: 'fork',
+              id: forkId,
+              title: resolvedTitle,
+              sessionId: resolvedSessionId ?? undefined,
+              worktreeId: effectiveWorktreeId ?? undefined,
+              forkTab: {
+                id: forkId,
+                kind: 'fork',
+                sourceSessionId: resolvedSessionId ?? undefined,
+                sourceSeq: anchorSeq,
+                sourceNodeId: anchorNodeId,
+                botId: targetBotId,
+                title: resolvedTitle,
+                excerpt: anchorSnippet,
+              },
+            },
+            'secondary',
+          );
+        } else {
+          getWorkbenchActions().openPanelTab({
+            id: forkId,
+            kind: 'fork',
+            sourceSessionId: resolvedSessionId ?? undefined,
+            sourceSeq: anchorSeq,
+            sourceNodeId: anchorNodeId,
+            botId: ctx.bot?.id,
+            title: resolvedTitle,
+            excerpt: anchorSnippet,
+          });
+        }
+      };
+
+      // 若主会话尚未物化（sessionId === null）且已连线真实后端，先物化主会话再发起 `/btw` fork，
+      // 通过在途防重锁避免连按触发重复创建会话，绝不静默落入 mock `s-local`。
+      if (!sessionId && shell && targetBotId) {
+        if (materializingBtwRef.current) return;
+        materializingBtwRef.current = true;
+        void shell.api
+          .createSession({
+            bot_id: targetBotId,
+            session_kind: 'project',
+            project_id: selectedFooterProjectId ?? null,
+            worktree_id: selectedFooterWorktreeId ?? null,
+            ...(localModelOverride
+              ? {
+                  model_override: localModelOverride.model,
+                  effort_override: localModelOverride.effort,
+                  fast_override: localModelOverride.fast,
+                }
+              : {}),
+          })
+          .then((created) => {
+            queryClient.setQueryData(queryKeys.session(created.id), created);
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionsRoot(),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.bootstrap(),
+            });
+            navigate(created.id);
+            launchForSession(created.id);
+          })
+          .catch((err: unknown) => {
+            toast.error(describeError(err, locale).text);
+          })
+          .finally(() => {
+            materializingBtwRef.current = false;
+          });
+        return;
       }
+
+      launchForSession(sessionId);
     },
-    [botId, ctx.bot?.id, effectiveWorktreeId, sessionId, t],
+    [
+      botId,
+      btwAnchor?.nodeId,
+      btwAnchor?.seq,
+      btwAnchor?.snippet,
+      ctx.bot?.id,
+      effectiveWorktreeId,
+      localModelOverride,
+      locale,
+      queryClient,
+      selectedFooterProjectId,
+      selectedFooterWorktreeId,
+      sessionId,
+      shell,
+      t,
+    ],
   );
+
+  const openBtwConsumingPlainDraft = useCallback(() => {
+    const currentDoc = editorRef.current?.getSerialized() ?? serialized;
+    const draftsState = getComposerDraftsState();
+    const latestDraft = draftsState.drafts[key] ?? EMPTY_DRAFT;
+    const hasNonTextPayload =
+      latestDraft.attachments.length > 0 ||
+      (latestDraft.browserComments?.length ?? 0) > 0 ||
+      (latestDraft.quotes?.length ?? 0) > 0 ||
+      (draftsState.composerChips[key] ?? []).some(
+        (chip) =>
+          chip.type !== 'bot' &&
+          !(chip.type === 'note' && commentNoteKeys.has(chip.id)),
+      );
+    if (!hasNonTextPayload && currentDoc.hasContent) {
+      const firstSeg = currentDoc.segments[0];
+      let extracted: string;
+      if (firstSeg?.type === 'slash_command' && firstSeg.command === '/btw') {
+        extracted = segmentsToPlainText(currentDoc.segments.slice(1)).trim();
+      } else {
+        const trimmed = currentDoc.plainText.trim();
+        const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/i.exec(trimmed);
+        extracted = btwMatch ? (btwMatch[1] ?? '').trim() : trimmed;
+      }
+      clearEditorAndDraftSync();
+      openBtwSideQuestion(extracted || undefined);
+      return;
+    }
+    openBtwSideQuestion();
+  }, [
+    clearEditorAndDraftSync,
+    commentNoteKeys,
+    key,
+    openBtwSideQuestion,
+    serialized,
+  ]);
 
   const runStandaloneWorkbenchCommand = useCallback(
     (command: string): boolean => {
@@ -1278,14 +1415,8 @@ export function SessionComposer({
           }
         }
         if (matchedBtw) {
+          clearEditorAndDraftSync();
           openBtwSideQuestion(btwQuestion || undefined);
-          editorRef.current?.clear();
-          clearDraft(key);
-          clearComposerChips(key, true);
-          flushDeletedAttachmentCache();
-          setError(null);
-          setHasMissingImageError(false);
-          browsing.current = null;
           return;
         }
       }
@@ -1445,6 +1576,7 @@ export function SessionComposer({
       busy,
       clearComposerChips,
       clearDraft,
+      clearEditorAndDraftSync,
       commentNoteKeys,
       flushDeletedAttachmentCache,
       followUpMode,
@@ -2412,7 +2544,7 @@ export function SessionComposer({
                       en: 'Ask a side question (/btw)',
                     })}
                     onClick={() => {
-                      openBtwSideQuestion();
+                      openBtwConsumingPlainDraft();
                     }}
                     className="ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-45"
                   >

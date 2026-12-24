@@ -25,11 +25,13 @@ import {
 import { RewindDialog } from './transcript/RewindDialog';
 import { RewindRestoreBanner } from './transcript/RewindRestoreBanner';
 import {
+  bindSideChatHostSignal,
   getSideChatState,
   useSideChatStore,
 } from './transcript/side-chat-store';
 import {
   Transcript,
+  type AnchoredSideQuestionFoldRowData,
   type PendingDecisionVisibility,
   type TranscriptJumpHandle,
 } from './transcript/Transcript';
@@ -106,6 +108,22 @@ import { formatCompactAge } from '@/utils/format';
 const NO_MERGED = [] as const;
 const NO_PROMOTED = [] as const;
 const NO_OUTBOX = [] as const;
+
+function firstCleanLine(raw: string, maxLen = 100): string | undefined {
+  for (const line of raw.replace(/\r\n/g, '\n').split('\n')) {
+    const cleaned = line
+      .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|[-*+][ \t]+|\d+\.[ \t]+)/, '')
+      .replace(/[`*_~]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned) {
+      return cleaned.length > maxLen
+        ? `${cleaned.slice(0, maxLen - 1).trimEnd()}…`
+        : cleaned;
+    }
+  }
+  return undefined;
+}
 
 const EMPTY_PENDING_DECISION_VISIBILITY: PendingDecisionVisibility = {
   sessionId: '',
@@ -265,6 +283,13 @@ function SessionPane({
   );
   const sideChatThreads = useSideChatStore((state) => state.threads);
 
+  // 即使旁问面板未打开，也绑定当前宿主连接信号，切主机/断开连接时自动清空旁问模块缓存。
+  useEffect(() => {
+    if (shell) {
+      bindSideChatHostSignal(shell.signal);
+    }
+  }, [shell]);
+
   const delegationsQuery = useSessionDelegations(
     sessionId,
     transcript.status === 'ready',
@@ -291,8 +316,41 @@ function SessionPane({
     return null;
   }, [liveDelegations, sessionId, spaceV3]);
 
-  const sideQuestionRows = useMemo<SideQuestionFoldRowData[]>(() => {
-    const rows: SideQuestionFoldRowData[] = [];
+  const latestBtwAnchor = useMemo(() => {
+    let nodeId: string | undefined;
+    let seq: number | undefined;
+    // 锚点节点与序号取自 transcript.records 最新记录，避免 up_to_node_id 截断尾部工具调用/输出。
+    for (let i = transcript.records.length - 1; i >= 0; i -= 1) {
+      const rec = transcript.records[i];
+      if (!rec) continue;
+      seq ??= rec.seq;
+      if (!nodeId && rec.node_id) nodeId = rec.node_id;
+      if (nodeId) break;
+    }
+
+    // 溯源摘录仍取最近一条可见对话文本（text / owner），并在无 records 时兜底补齐锚点。
+    let snippet: string | undefined;
+    for (let i = stepsResult.steps.length - 1; i >= 0; i -= 1) {
+      const step = stepsResult.steps[i];
+      if (!step) continue;
+      if (step.kind === 'text') {
+        nodeId ??= step.nodeId;
+        seq ??= step.seq;
+        snippet ??= firstCleanLine(step.text);
+        if (snippet) break;
+      } else if (step.kind === 'owner') {
+        nodeId ??= step.nodeId;
+        seq ??= step.seq;
+        snippet ??= firstCleanLine(step.input.body);
+        if (snippet) break;
+      }
+    }
+    if (!nodeId && seq === undefined && !snippet) return null;
+    return { nodeId, seq, snippet };
+  }, [stepsResult.steps, transcript.records]);
+
+  const sideQuestionRows = useMemo<AnchoredSideQuestionFoldRowData[]>(() => {
+    const rows: AnchoredSideQuestionFoldRowData[] = [];
     const seenIds = new Set<string>();
     const localThreadsForSession = Object.values(sideChatThreads).filter(
       (item) => item.sourceSessionId === sessionId,
@@ -356,6 +414,14 @@ function SessionPane({
         turnCount:
           receipt?.turnCount ??
           (local && local.turns.length > 0 ? local.turns.length : undefined),
+        forkedAtNodeId:
+          summary.forked_at_node_id ?? local?.sourceNodeId ?? undefined,
+        anchorSeq: summary.fork_anchor_seq ?? local?.sourceSeq ?? undefined,
+        originSnippet:
+          summary.origin_snippet ??
+          local?.originSnippet ??
+          local?.excerpt ??
+          undefined,
       });
     }
 
@@ -390,6 +456,9 @@ function SessionPane({
         turnCount:
           receipt?.turnCount ??
           (thread.turns.length > 0 ? thread.turns.length : undefined),
+        forkedAtNodeId: thread.sourceNodeId,
+        anchorSeq: thread.sourceSeq,
+        originSnippet: thread.originSnippet ?? thread.excerpt,
       });
     }
 
@@ -868,13 +937,18 @@ function SessionPane({
         id: tabId,
         kind: 'fork' as const,
         sourceSessionId: thread?.sourceSessionId ?? sessionId,
-        sourceSeq: thread?.sourceSeq,
+        sourceSeq:
+          thread?.sourceSeq ?? sideSummary?.fork_anchor_seq ?? undefined,
         sourceNodeId:
           thread?.sourceNodeId ?? sideSummary?.forked_at_node_id ?? undefined,
         sideSessionId: resolvedSideSessionId,
         botId: resolvedBotId ?? undefined,
         title: resolvedTitle,
-        excerpt: thread?.excerpt,
+        excerpt:
+          thread?.originSnippet ??
+          thread?.excerpt ??
+          sideSummary?.origin_snippet ??
+          undefined,
       };
       if (resolvedBotId) {
         getWorkbenchActions().openToolTab(
@@ -1342,6 +1416,7 @@ function SessionPane({
         history={history}
         running={running}
         isSplitPane={isSplitPane}
+        btwAnchor={latestBtwAnchor}
         editingBanner={
           editingTurn
             ? {

@@ -147,6 +147,15 @@ export function createSessionActionsApi(transport: ApiTransport) {
         target_bot_id: body.target_bot_id ?? null,
         target_harness: body.target_harness ?? null,
         title: body.title ?? null,
+        ...(body.model_override !== undefined
+          ? { model_override: body.model_override }
+          : {}),
+        ...(body.effort_override !== undefined
+          ? { effort_override: body.effort_override }
+          : {}),
+        ...(body.fast_override !== undefined
+          ? { fast_override: body.fast_override }
+          : {}),
       } as unknown as components['schemas']['ForkSessionRequest'];
       return transport.unwrap(
         transport.client.POST('/v1/sessions/{sid}/fork', {

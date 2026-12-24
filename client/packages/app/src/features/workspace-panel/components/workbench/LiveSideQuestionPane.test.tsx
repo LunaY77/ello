@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode, useState } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { LiveSideQuestionPane } from './LiveSideQuestionPane';
 
-import { getSideChatState } from '@/features/session';
+import {
+  bindSideChatHostSignal,
+  getActiveSideChatFlight,
+  getSideChatState,
+  setActiveSideChatFlight,
+} from '@/features/session';
+import { getConnectionActions } from '@/store/connection';
 import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
@@ -506,5 +513,681 @@ describe('LiveSideQuestionPane', () => {
       expect(getSideChatState().threads[tabId]?.status).toBe('merged');
     });
     expect(promoteRequests).toBe(0);
+  });
+
+  it('survives React StrictMode double-mount for /btw <question>, sends forkSession -> sendMessage once, renders Markdown, and shows origin snippet', async () => {
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_strict_btw',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'StrictMode Parent',
+    });
+
+    const forkPayloads: Array<Record<string, unknown>> = [];
+    const sendPayloads: Array<{ path: string; body: Record<string, unknown> }> =
+      [];
+    const encoder = new TextEncoder();
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+      null;
+    let createdSideId = '';
+
+    const formatFrame = (
+      seq: number,
+      event: string,
+      payload: Record<string, unknown>,
+    ): Uint8Array =>
+      encoder.encode(
+        `id: ${String(seq)}\nevent: ${event}\ndata: ${JSON.stringify({
+          seq,
+          event,
+          session_id: createdSideId,
+          run_id: 'run_strict_1',
+          harness: 'native',
+          at: '2026-12-24T09:00:00Z',
+          payload,
+        })}\n\n`,
+      );
+
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'POST' &&
+        url.pathname === `/v1/sessions/${sourceSession.id}/fork`
+      ) {
+        const parsed = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as Record<string, unknown>;
+        forkPayloads.push(parsed);
+        // 模拟真实网络微延迟，确保 StrictMode 同步卸载/重挂落在 forkSession 返回之前
+        await Promise.resolve();
+        const res = await baseFetch(input, init);
+        const cloned = res.clone();
+        const data = (await cloned.json()) as { session?: { id?: string } };
+        if (data.session?.id) {
+          createdSideId = data.session.id;
+        }
+        return res;
+      }
+
+      if (
+        method === 'GET' &&
+        /^\/v1\/sessions\/([^/]+)\/stream$/.test(url.pathname) &&
+        !url.pathname.includes(sourceSession.id)
+      ) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+
+      if (
+        method === 'POST' &&
+        /^\/v1\/sessions\/([^/]+)\/messages$/.test(url.pathname) &&
+        !url.pathname.includes(sourceSession.id)
+      ) {
+        const parsed = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as Record<string, unknown>;
+        sendPayloads.push({ path: url.pathname, body: parsed });
+        streamController?.enqueue(
+          formatFrame(1, 'text.delta', {
+            delta:
+              '重点结论：**只读旁路** 支持 `backoff()` 与列表：\n\n- 保持主线纯净\n- 支持独立模型',
+          }),
+        );
+        streamController?.enqueue(
+          formatFrame(2, 'run.state', { status: 'completed' }),
+        );
+        streamController?.close();
+        streamController = null;
+        return new Response(
+          JSON.stringify({
+            session_id: createdSideId,
+            disposition: 'started',
+            delivery_mode: 'auto',
+            input_id: 'inp_strict_1',
+            run_id: 'run_strict_1',
+          }),
+          { status: 202, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = 'fork:sess_main_strict_btw:strict1';
+    getSideChatState().ensureThread({
+      id: tabId,
+      sourceSessionId: sourceSession.id,
+      sourceNodeId: 'nd_anchor_turn1',
+      sourceSeq: 2,
+      originSnippet: '核对指数退避重试参数',
+      botId: SEED_BOT_IDS.devLead,
+      title: '为什么选指数退避？',
+      pendingPrompt: '为什么选指数退避？',
+    });
+
+    renderWithProviders(
+      <StrictMode>
+        <LiveSideQuestionPane
+          tab={{
+            id: tabId,
+            kind: 'fork',
+            sourceSessionId: sourceSession.id,
+            sourceNodeId: 'nd_anchor_turn1',
+            sourceSeq: 2,
+            botId: SEED_BOT_IDS.devLead,
+            title: '为什么选指数退避？',
+            excerpt: '核对指数退避重试参数',
+          }}
+          fallbackBotId={SEED_BOT_IDS.devLead}
+        />
+      </StrictMode>,
+      { shell },
+    );
+
+    // Must execute forkSession exactly once and sendMessage exactly once (zero StrictMode swallow/orphan)
+    await waitFor(() => {
+      expect(sendPayloads).toHaveLength(1);
+    });
+    expect(forkPayloads).toHaveLength(1);
+    expect(forkPayloads[0]).toMatchObject({
+      mode: 'btw',
+      up_to_node_id: 'nd_anchor_turn1',
+    });
+
+    // Origin provenance banner renders cleanly
+    expect(screen.getByTestId('side-question-origin')).toHaveTextContent(
+      '源自「核对指数退避重试参数」',
+    );
+
+    // Assistant reply renders structured Markdown (strong, inline code, list) with zero raw ** syntax
+    const assistantMsg = await screen.findByTestId(
+      'side-question-assistant-msg',
+    );
+    await waitFor(() => {
+      expect(
+        assistantMsg.querySelector('[data-streamdown="strong"], strong')
+          ?.textContent,
+      ).toBe('只读旁路');
+    });
+    expect(assistantMsg.querySelector('code')?.textContent).toBe('backoff()');
+    expect(assistantMsg.querySelectorAll('li').length).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(assistantMsg.textContent).not.toContain('**只读旁路**');
+  });
+
+  it('supports independent model switching via ModelPickerPopover without mutating parent session and slices records after btw.branch_boundary', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const sideId = 'sess_side_model_pick';
+    const sourceSession = backend.addSession({
+      id: 'sess_main_model_isolation',
+      bot_id: SEED_BOT_IDS.devLead,
+      harness_id: 'claude',
+      title: 'Parent Model Session',
+      side_chats: [
+        {
+          id: sideId,
+          title: 'Model Switch Side',
+          status: 'active',
+          has_active_run: false,
+          updated_at: '2026-12-24T09:00:00Z',
+          origin_snippet: '父会话摘录首行',
+        },
+      ],
+    });
+    backend.addSession({
+      id: sideId,
+      bot_id: SEED_BOT_IDS.devLead,
+      harness_id: 'claude',
+      session_kind: 'btw',
+      forked_from_session_id: sourceSession.id,
+      title: 'Model Switch Side',
+    });
+
+    const patchCalls: Array<{ path: string; body: Record<string, unknown> }> =
+      [];
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${sideId}/records`
+      ) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                seq: 1,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'user',
+                    content: [
+                      {
+                        type: 'input_text',
+                        text: '父会话旧消息不应出现在旁问',
+                      },
+                    ],
+                  },
+                  meta: { at: '2026-12-24T08:50:00Z' },
+                },
+              },
+              {
+                seq: 2,
+                kind: 'system.notice',
+                data: {
+                  code: 'btw.branch_boundary',
+                  text: '--- [Branch Boundary] ---',
+                },
+              },
+              {
+                seq: 3,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'user',
+                    content: [{ type: 'input_text', text: '旁问真实问题' }],
+                  },
+                  meta: { at: '2026-12-24T09:00:00Z' },
+                },
+              },
+              {
+                seq: 4,
+                kind: 'item',
+                data: {
+                  item: {
+                    type: 'message',
+                    role: 'assistant',
+                    content: [{ type: 'output_text', text: '旁问真实答复' }],
+                  },
+                  meta: { at: '2026-12-24T09:00:01Z' },
+                },
+              },
+            ],
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (method === 'PATCH' && /^\/v1\/sessions\/[^/]+$/.test(url.pathname)) {
+        const parsed = JSON.parse(
+          typeof init?.body === 'string' ? init.body : '{}',
+        ) as Record<string, unknown>;
+        patchCalls.push({ path: url.pathname, body: parsed });
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = `fork:${sideId}`;
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          sideSessionId: sideId,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'Model Switch Side',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    // Reopening slices cleanly at btw.branch_boundary: parent message hidden, side Q&A visible
+    expect(await screen.findByText('旁问真实问题')).toBeInTheDocument();
+    expect(await screen.findByText('旁问真实答复')).toBeInTheDocument();
+    expect(screen.queryByText('父会话旧消息不应出现在旁问')).toBeNull();
+
+    // Open ModelPickerPopover in side pane and choose another available model
+    const pickerTrigger = await screen.findByTestId('model-picker-trigger');
+    await user.click(pickerTrigger);
+    const menu = await screen.findByTestId('model-picker-menu');
+    const optionButtons = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('button[data-model-id]'),
+    );
+    const targetOption = optionButtons.find(
+      (btn) => btn.getAttribute('aria-checked') !== 'true',
+    );
+    expect(targetOption).toBeTruthy();
+    if (!targetOption) {
+      throw new Error('expected alternative model option');
+    }
+    const chosenModelId = targetOption.getAttribute('data-model-id') ?? '';
+    await user.click(targetOption);
+
+    // PATCH must target ONLY the side session with expected_revision and never touch parent session
+    await waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+    });
+    expect(patchCalls[0]?.path).toBe(`/v1/sessions/${sideId}`);
+    expect(patchCalls[0]?.body).toMatchObject({
+      model_override: chosenModelId,
+    });
+    expect(typeof patchCalls[0]?.body.expected_revision).toBe('number');
+    // Server confirmation clears local/store optimistic override so server truth wins
+    await waitFor(() => {
+      expect(getSideChatState().threads[tabId]?.modelOverride).toBeUndefined();
+    });
+  });
+
+  it('aborts SSE immediately when transitioning launching -> streaming after permanent unmount, and resets flights on host switch/disconnect', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_launch_unmount',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Launch Unmount Main',
+    });
+
+    const streamSignals: AbortSignal[] = [];
+    let releaseSendMessage: () => void = () => undefined;
+    const sendGate = new Promise<void>((resolve) => {
+      releaseSendMessage = resolve;
+    });
+    let sendStarted = false;
+    const sideId = 'sess_side_launch_unmount';
+
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (
+        method === 'POST' &&
+        url.pathname === `/v1/sessions/${sourceSession.id}/fork`
+      ) {
+        const sideSession = backend.addSession({
+          id: sideId,
+          bot_id: SEED_BOT_IDS.devLead,
+          title: 'Launch Unmount Side',
+          session_kind: 'btw',
+          forked_from_session_id: sourceSession.id,
+        });
+        return new Response(
+          JSON.stringify({
+            session: sideSession,
+            forked_from_session_id: sourceSession.id,
+            forked_at_node_id: null,
+            copied_nodes: 1,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (
+        method === 'GET' &&
+        url.pathname === `/v1/sessions/${sideId}/stream`
+      ) {
+        const signal = init?.signal;
+        if (signal) streamSignals.push(signal);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            signal?.addEventListener('abort', () => {
+              try {
+                controller.close();
+              } catch {
+                // already closed
+              }
+            });
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }
+
+      if (
+        method === 'POST' &&
+        url.pathname === `/v1/sessions/${sideId}/messages`
+      ) {
+        sendStarted = true;
+        await sendGate;
+        return new Response(
+          JSON.stringify({
+            input_id: 'in_unmount_1',
+            run_id: 'run_unmount_1',
+            session_id: sideId,
+            delivery: 'started',
+          }),
+          { status: 202, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = 'fork:launch-unmount';
+    function ToggleablePane() {
+      const [open, setOpen] = useState(true);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="close-tab-now"
+            onClick={() => {
+              setOpen(false);
+            }}
+          >
+            Close
+          </button>
+          {open ? (
+            <LiveSideQuestionPane
+              tab={{
+                id: tabId,
+                kind: 'fork',
+                sourceSessionId: sourceSession.id,
+                botId: SEED_BOT_IDS.devLead,
+                title: 'Launch Unmount',
+              }}
+              initialPrompt="测试建链阶段关标签"
+              fallbackBotId={SEED_BOT_IDS.devLead}
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    renderWithProviders(<ToggleablePane />, { shell });
+
+    // Wait until SSE opened and sendMessage is in-flight while flight is still launching
+    await waitFor(() => {
+      expect(sendStarted).toBe(true);
+      expect(streamSignals).toHaveLength(1);
+    });
+    expect(getActiveSideChatFlight(tabId)?.stage).toBe('launching');
+
+    // Permanently unmount pane during launching (host connection stays alive)
+    await user.click(screen.getByTestId('close-tab-now'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(streamSignals[0]?.aborted).toBe(false);
+
+    // Finish sendMessage -> promoting to streaming must re-check mount count and abort SSE immediately
+    await act(async () => {
+      releaseSendMessage();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(streamSignals[0]?.aborted).toBe(true);
+      expect(getActiveSideChatFlight(tabId)).toBeUndefined();
+    });
+
+    // Host switch / disconnect resets module-level flights and cached side-chat state
+    const hostLife = new AbortController();
+    bindSideChatHostSignal(hostLife.signal);
+    const flightController = new AbortController();
+    getSideChatState().ensureThread({
+      id: 'fork:host-switch',
+      sourceSessionId: sourceSession.id,
+      botId: SEED_BOT_IDS.devLead,
+      title: 'Host Switch Thread',
+    });
+    setActiveSideChatFlight('fork:host-switch', {
+      tabId: 'fork:host-switch',
+      controller: flightController,
+      stage: 'launching',
+      sideSessionId: null,
+      turnId: 'a-host-switch',
+      prompt: 'test',
+    });
+    hostLife.abort();
+    expect(flightController.signal.aborted).toBe(true);
+    expect(getActiveSideChatFlight('fork:host-switch')).toBeUndefined();
+    expect(Object.keys(getSideChatState().threads)).toHaveLength(0);
+
+    // Connection store transition from live -> new host beginConnection also clears side-chat store
+    const reconnectFlight = new AbortController();
+    getSideChatState().ensureThread({
+      id: 'fork:reconnect',
+      sourceSessionId: sourceSession.id,
+      botId: SEED_BOT_IDS.devLead,
+      title: 'Reconnect Thread',
+    });
+    setActiveSideChatFlight('fork:reconnect', {
+      tabId: 'fork:reconnect',
+      controller: reconnectFlight,
+      stage: 'streaming',
+      sideSessionId: null,
+      turnId: 'a-reconnect',
+      prompt: 'test',
+    });
+    getConnectionActions().markLive();
+    getConnectionActions().beginConnection();
+    expect(reconnectFlight.signal.aborted).toBe(true);
+    expect(getActiveSideChatFlight('fork:reconnect')).toBeUndefined();
+    expect(Object.keys(getSideChatState().threads)).toHaveLength(0);
+  });
+
+  it('rolls back optimistic model selection on PATCH failure and safely retries once on 409 REVISION_CONFLICT', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const sourceSession = backend.addSession({
+      id: 'sess_main_model_rollback',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Model Rollback Main',
+    });
+    const sideId = 'sess_side_model_rollback';
+    const sideSession = backend.addSession({
+      id: sideId,
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Model Rollback Side',
+      session_kind: 'btw',
+      forked_from_session_id: sourceSession.id,
+    });
+    const initialModel =
+      sideSession.overrides.model ?? sideSession.effective_config.model;
+
+    let failMode: '500' | '409-then-ok' = '500';
+    let conflictCount = 0;
+    const patchCalls: Array<Record<string, unknown>> = [];
+
+    const baseFetch = backend.fetch;
+    const shell = createTestShell(backend);
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (method === 'PATCH' && url.pathname === `/v1/sessions/${sideId}`) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '{}';
+        const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+        patchCalls.push(parsed);
+        if (failMode === '500') {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'INTERNAL_ERROR',
+                message: 'Model switch failed',
+              },
+            }),
+            { status: 500, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (conflictCount === 0) {
+          conflictCount += 1;
+          // Bump server revision so refetch observes the fresh revision
+          sideSession.revision += 1;
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: 'REVISION_CONFLICT',
+                message: 'Stale revision',
+              },
+            }),
+            { status: 409, headers: { 'content-type': 'application/json' } },
+          );
+        }
+      }
+
+      return baseFetch(input, init);
+    };
+
+    const tabId = `fork:${sideId}`;
+    renderWithProviders(
+      <LiveSideQuestionPane
+        tab={{
+          id: tabId,
+          kind: 'fork',
+          sourceSessionId: sourceSession.id,
+          sideSessionId: sideId,
+          botId: SEED_BOT_IDS.devLead,
+          title: 'Model Rollback Side',
+        }}
+        fallbackBotId={SEED_BOT_IDS.devLead}
+      />,
+      { shell },
+    );
+
+    const pickerTrigger = await screen.findByTestId('model-picker-trigger');
+    // Wait until useSession + useHarnesses hydrate the real server model label
+    await waitFor(() => {
+      expect(pickerTrigger.textContent).toMatch(/Claude|Gemini|GPT|MiniMax/i);
+    });
+    const initialTriggerLabel = pickerTrigger.textContent;
+
+    // 1. Trigger 500 failure -> UI and store override must roll back to previous model
+    await user.click(pickerTrigger);
+    const menu1 = await screen.findByTestId('model-picker-menu');
+    const option1 = Array.from(
+      menu1.querySelectorAll<HTMLButtonElement>('button[data-model-id]'),
+    ).find((btn) => btn.getAttribute('aria-checked') !== 'true');
+    if (!option1) throw new Error('expected alternative model option');
+    const chosenModelId = option1.getAttribute('data-model-id') ?? '';
+    expect(chosenModelId).not.toBe(initialModel);
+    await user.click(option1);
+
+    await waitFor(() => {
+      expect(patchCalls).toHaveLength(1);
+      expect(getSideChatState().threads[tabId]?.modelOverride).toBeUndefined();
+      expect(screen.getByTestId('model-picker-trigger').textContent).toBe(
+        initialTriggerLabel,
+      );
+    });
+
+    // 2. Trigger 409 REVISION_CONFLICT -> refreshes fresh revision and retries once to server truth
+    failMode = '409-then-ok';
+    await user.click(screen.getByTestId('model-picker-trigger'));
+    const menu2 = await screen.findByTestId('model-picker-menu');
+    const option2 = menu2.querySelector<HTMLButtonElement>(
+      `button[data-model-id="${chosenModelId}"]`,
+    );
+    if (!option2) throw new Error('expected target model option on retry');
+    await user.click(option2);
+
+    await waitFor(() => {
+      expect(patchCalls).toHaveLength(3);
+    });
+    expect(patchCalls[2]?.model_override).toBe(chosenModelId);
+    expect(patchCalls[2]?.expected_revision).toBe(sideSession.revision - 1);
+    await waitFor(() => {
+      expect(getSideChatState().threads[tabId]?.modelOverride).toBeUndefined();
+      expect(screen.getByTestId('model-picker-trigger').textContent).not.toBe(
+        initialTriggerLabel,
+      );
+    });
   });
 });

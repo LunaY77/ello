@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { IMAGE_MAX_BYTES } from '../../model/images';
 import { NewSessionView } from '../NewSessionView';
+import { getSideChatState } from '../transcript/side-chat-store';
 
 import { Composer } from './Composer';
 
@@ -883,5 +884,144 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.click(screen.getByTestId('composer-queue-interrupt-now'));
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit.mock.calls[0]?.[0]).toBe('第二条加急任务');
+  });
+
+  it('clears Tiptap document and draft completely before opening /btw side question and preserves anchor metadata', async () => {
+    getSideChatState().reset();
+    const backend = new FakeBackend();
+    const session = backend.addSession({
+      id: 'ses-btw-clear',
+      bot_id: SEED_BOT_IDS.devLead,
+      title: 'Main Session',
+    });
+    const onSubmit = vi.fn();
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <Composer
+        sessionId={session.id}
+        btwAnchor={{
+          nodeId: 'nd_turn1_reply',
+          seq: 4,
+          snippet: '第一轮架构结论',
+        }}
+        initialSegments={[
+          { type: 'slash_command', command: '/btw', source: 'builtin' },
+          { type: 'text', text: ' 为什么这里用退避窗口？' },
+        ]}
+        onSubmit={onSubmit}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    expect(box.textContent).toContain('为什么这里用退避窗口？');
+
+    await user.click(box);
+    await user.keyboard('{Enter}');
+
+    // Must not submit to main session onSubmit; opens side chat thread with pendingPrompt + real anchor
+    expect(onSubmit).not.toHaveBeenCalled();
+    const threads = Object.values(getSideChatState().threads);
+    expect(threads).toHaveLength(1);
+    expect(threads[0]).toMatchObject({
+      sourceSessionId: session.id,
+      sourceNodeId: 'nd_turn1_reply',
+      sourceSeq: 4,
+      originSnippet: '第一轮架构结论',
+      pendingPrompt: '为什么这里用退避窗口？',
+      pendingPromptStatus: 'pending',
+    });
+
+    // Both Tiptap editor DOM (including slash-command chip) and Zustand draft must be completely cleared
+    expect(box.textContent.trim()).toBe('');
+    expect(box.querySelector('[data-composer-token]')).toBeNull();
+    expect(
+      getComposerDraftsState().drafts[draftKey(session.id)],
+    ).toBeUndefined();
+
+    // Clicking toolbar composer-btw-btn consumes existing plain text and clears the main input cleanly
+    await user.type(box, '再确认一下超时时间');
+    expect(box.textContent).toContain('再确认一下超时时间');
+    await user.click(screen.getByTestId('composer-btw-btn'));
+
+    const allThreads = Object.values(getSideChatState().threads);
+    expect(allThreads).toHaveLength(2);
+    const secondThread = allThreads.find(
+      (item) => item.pendingPrompt === '再确认一下超时时间',
+    );
+    expect(secondThread).toBeDefined();
+    expect(secondThread?.sourceNodeId).toBe('nd_turn1_reply');
+    expect(box.textContent.trim()).toBe('');
+    expect(
+      getComposerDraftsState().drafts[draftKey(session.id)],
+    ).toBeUndefined();
+  });
+
+  it('deduplicates rapid /btw materialization clicks when sessionId is null so only one session is created', async () => {
+    getSideChatState().reset();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const baseFetch = backend.fetch;
+
+    let createCalls = 0;
+    let releaseCreate: () => void = () => undefined;
+    const createGate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+
+    shell.shellOptions.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof Request
+            ? input.url
+            : input.toString(),
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (method === 'POST' && url.pathname === '/v1/sessions') {
+        createCalls += 1;
+        await createGate;
+      }
+      return baseFetch(input, init);
+    };
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <Composer
+        sessionId={null}
+        botId={SEED_BOT_IDS.devLead}
+        onSubmit={vi.fn()}
+      />,
+      { shell },
+    );
+
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    // Wait deterministically for ConnectionProvider shell + bots/harnesses hydration
+    await waitFor(() => {
+      expect(screen.getByTestId('model-picker-trigger').textContent).toMatch(
+        /Claude|Gemini|GPT|MiniMax/i,
+      );
+    });
+
+    // Submit /btw twice rapidly before createSession resolves: in-flight lock must keep createCalls at 1
+    await user.click(box);
+    await user.type(box, '/btw 第一个旁问{Enter}');
+    await waitFor(() => {
+      expect(createCalls).toBe(1);
+    });
+
+    await user.type(box, '/btw 重复触发旁问{Enter}');
+    expect(box.textContent.trim()).toBe('');
+    expect(createCalls).toBe(1);
+
+    releaseCreate();
+    await waitFor(() => {
+      expect(Object.keys(getSideChatState().threads)).toHaveLength(1);
+    });
+    expect(createCalls).toBe(1);
+    expect(Object.values(getSideChatState().threads)[0]?.pendingPrompt).toBe(
+      '第一个旁问',
+    );
   });
 });

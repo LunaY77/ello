@@ -151,6 +151,8 @@ type SideChatSummary struct {
 	ID             string  `json:"id"`
 	Title          string  `json:"title"`
 	ForkedAtNodeID *string `json:"forked_at_node_id"`
+	ForkAnchorSeq  *int64  `json:"fork_anchor_seq,omitempty"`
+	OriginSnippet  *string `json:"origin_snippet,omitempty"`
 	UpdatedAt      string  `json:"updated_at"`
 	Status         string  `json:"status"`
 	HasActiveRun   bool    `json:"has_active_run"`
@@ -482,6 +484,9 @@ type ForkRequest struct {
 	TargetHarness   *sse.HarnessID          `json:"target_harness,omitempty"`
 	HandoffStrategy journal.HandoffStrategy `json:"handoff_strategy,omitempty"`
 	Title           *string                 `json:"title,omitempty"`
+	ModelOverride   *string                 `json:"model_override,omitempty"`
+	EffortOverride  *string                 `json:"effort_override,omitempty"`
+	FastOverride    *bool                   `json:"fast_override,omitempty"`
 }
 
 // ForkResponse returns the newly forked session and lineage metadata.

@@ -60,6 +60,28 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		botName = trimmed
 	}
 
+	var (
+		forkedFromID  string
+		forkedAtNode  string
+		forkAnchorSeq int64
+		originSnippet string
+	)
+	if sessRow.ForkedFromSessionID != nil {
+		forkedFromID = strings.TrimSpace(*sessRow.ForkedFromSessionID)
+	}
+	if sessRow.ForkedAtNodeID != nil {
+		forkedAtNode = strings.TrimSpace(*sessRow.ForkedAtNodeID)
+	}
+	if sessRow.SessionKind == string(KindBtw) && forkedFromID != "" && s.journal != nil {
+		anchorMeta := s.journal.ResolveForkAnchorMeta(ctx, forkedFromID, sessRow.ForkedAtNodeID)
+		if anchorMeta.AnchorSeq != nil {
+			forkAnchorSeq = *anchorMeta.AnchorSeq
+		}
+		if anchorMeta.OriginSnippet != nil {
+			originSnippet = *anchorMeta.OriginSnippet
+		}
+	}
+
 	asm := s.effectivePromptAssembler()
 	preview, err := asm.AssemblePreview(ctx, sessionprompt.Input{
 		BotID:                  botRow.ID,
@@ -67,6 +89,10 @@ func (s *Service) GetSessionPromptPreview(ctx context.Context, sessionID string)
 		BotRole:                botRow.Role,
 		SessionID:              sessRow.ID,
 		SessionKind:            sessRow.SessionKind,
+		ForkedFromSessionID:    forkedFromID,
+		ForkedAtNodeID:         forkedAtNode,
+		ForkAnchorSeq:          forkAnchorSeq,
+		OriginSnippet:          originSnippet,
 		HarnessID:              harnessID,
 		AGYFallbackHostContext: s.resolveAGYFallbackHostContext(ctx),
 		ProjectID:              ws.projectID,

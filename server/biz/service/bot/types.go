@@ -286,6 +286,8 @@ type SideChatSummaryView struct {
 	ID             string  `json:"id"`
 	Title          string  `json:"title"`
 	ForkedAtNodeID *string `json:"forked_at_node_id"`
+	ForkAnchorSeq  *int64  `json:"fork_anchor_seq,omitempty"`
+	OriginSnippet  *string `json:"origin_snippet,omitempty"`
 	UpdatedAt      string  `json:"updated_at"`
 	Status         string  `json:"status"`
 	HasActiveRun   bool    `json:"has_active_run"`

@@ -1,7 +1,10 @@
 /**
  * 生产接线版 `/btw` 旁问面板（`LiveSideQuestionPane`）：
  * - 在线时完整对接 `POST /v1/sessions/{sid}/fork`（`mode: 'btw'`）、`GET /v1/sessions/{side_id}/stream`、
+ *   `PATCH /v1/sessions/{side_id}`（独立模型/思考档位切换）、
  *   `POST /v1/sessions/{sid}/side-chats/{side_id}/merge` 与 `POST /v1/sessions/{side_id}/promote`；
+ * - 首轮 `/btw <question>` 启动状态机与在途句柄托管在 `side-chat-store`，严格免疫 React StrictMode 双挂载竞态，
+ *   不会因模拟卸载中止 `fork -> attachStream -> sendMessage` 建链流程；
  * - 命令授权事件严格消费后端 `approval.requested` 携带的真实 `inbox_item_id` / `args_hash` / `revision`，
  *   并立即 invalidate `['inbox']`，绝不伪造 `apr-*` 假 ID；
  * - 当后端返回 `409` / `SESSION_BUSY` 时切换为自然中文/英文温和阻断提示，绝不暴露原始错误码。
@@ -12,37 +15,89 @@ import { Check, ShieldAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
-import { SideQuestionPane } from './SideQuestionPane';
+import {
+  SideQuestionPane,
+  type SideQuestionPaneMessage,
+} from './SideQuestionPane';
 import type {
   SideQuestionMergeBlockReason,
-  SideQuestionMessage,
   SideQuestionStatus,
 } from './split-workbench-types';
 
 import { Button } from '@/components/ui/button';
-import { queryKeys, useSession, useShell } from '@/features/connection';
 import {
+  queryKeys,
+  useBots,
+  useHarnesses,
+  useSession,
+  useShell,
+} from '@/features/connection';
+import {
+  abortActiveSideChatFlight,
+  bindSideChatHostSignal,
   buildSideChatReply,
+  clearActiveSideChatFlight,
   detectSideChatApprovalCommand,
+  getActiveSideChatFlight,
   getSideChatState,
+  isSideChatMounted,
+  ModelPickerPopover,
+  promoteSideChatFlightToStreaming,
+  registerSideChatMount,
+  setActiveSideChatFlight,
   streamTextIntoSideChat,
   useSideChatStore,
+  type ModelSelection,
   type SideChatApproval,
+  type SideChatModelOverride,
   type SideChatThread,
   type SideChatTurn,
 } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
-import { ApiError, createIdempotencyKey, type RecordLine } from '@/lib/api';
+import {
+  ApiError,
+  createIdempotencyKey,
+  type HarnessId,
+  type ReasoningEffort,
+  type RecordLine,
+  type Session,
+} from '@/lib/api';
+import {
+  buildHarnessCapabilityCatalog,
+  defaultEffortForModel,
+  resolveModelCapability,
+} from '@/lib/composer';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import type { PanelTab } from '@/store/workbench';
 
+const BTW_BRANCH_BOUNDARY_CODE = 'btw.branch_boundary';
+
+/**
+ * 从后端拉取的旁问记录中提取对话轮次：
+ * 若记录内包含 `btw.branch_boundary` 分支边界通知，仅提取边界之后的旁问专属问答，
+ * 避免复开旁问时把复制自父会话的全部主线记录重复灌入右侧面板。
+ */
 function extractTurnsFromRecords(
   records: readonly RecordLine[],
 ): SideChatTurn[] {
+  let startIdx = 0;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i];
+    if (
+      rec?.kind === 'system.notice' &&
+      typeof rec.data.code === 'string' &&
+      rec.data.code === BTW_BRANCH_BOUNDARY_CODE
+    ) {
+      startIdx = i + 1;
+      break;
+    }
+  }
+
   const turns: SideChatTurn[] = [];
-  for (const line of records) {
-    if (line.kind !== 'item') continue;
+  for (let i = startIdx; i < records.length; i += 1) {
+    const line = records[i];
+    if (!line || line.kind !== 'item') continue;
     const { item, meta } = line.data;
     if (item.type !== 'message') continue;
     if (item.role === 'user') {
@@ -102,6 +157,34 @@ function formatHHMM(iso: string): string | undefined {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+function normalizeHarnessId(raw: string | null | undefined): HarnessId {
+  switch (raw) {
+    case 'claude':
+    case 'codex':
+    case 'agy':
+    case 'native':
+      return raw;
+    default:
+      return 'native';
+  }
+}
+
+function normalizeEffort(raw: string | null | undefined): ReasoningEffort {
+  switch (raw) {
+    case 'none':
+    case 'minimal':
+    case 'low':
+    case 'medium':
+    case 'high':
+    case 'xhigh':
+    case 'max':
+    case 'ultra':
+      return raw;
+    default:
+      return 'medium';
+  }
+}
+
 export interface LiveSideQuestionPaneProps {
   tab: PanelTab;
   fallbackBotId: string | null;
@@ -115,7 +198,7 @@ export interface LiveSideQuestionPaneProps {
 }
 
 /**
- * 生产接线版 `/btw` 旁问面板：复用纯展示组件 `SideQuestionPane`，完整打通后端 fork/stream/approval/merge/promote。
+ * 生产接线版 `/btw` 旁问面板：复用纯展示组件 `SideQuestionPane`，完整打通后端 fork/stream/model-patch/approval/merge/promote。
  */
 export function LiveSideQuestionPane({
   tab,
@@ -128,6 +211,8 @@ export function LiveSideQuestionPane({
   const { t, locale, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
+  const { harnesses } = useHarnesses();
+  const { bots } = useBots();
 
   const sourceSessionId = tab.sourceSessionId ?? 's-local';
   const botId = tab.botId ?? fallbackBotId;
@@ -147,57 +232,85 @@ export function LiveSideQuestionPane({
   const [mergeBlockedReason, setMergeBlockedReason] =
     useState<SideQuestionMergeBlockReason | null>(null);
   const [lastPrompt, setLastPrompt] = useState('');
-  const [liveSideSessionId, setLiveSideSessionId] = useState<string | null>(
-    tab.sideSessionId ?? storeThread?.sideSessionId ?? null,
+  const [effortByModel, setEffortByModel] = useState<
+    Record<string, ReasoningEffort>
+  >({});
+  const [localModelOverride, setLocalModelOverride] =
+    useState<SideChatModelOverride | null>(
+      () => storeThread?.modelOverride ?? null,
+    );
+
+  const liveSideSessionId =
+    tab.sideSessionId ?? storeThread?.sideSessionId ?? null;
+  const { data: liveSideSession } = useSession(
+    isLiveBackend && liveSideSessionId ? liveSideSessionId : null,
   );
 
-  const sideSessionIdRef = useRef<string | null>(
-    tab.sideSessionId ?? storeThread?.sideSessionId ?? null,
-  );
+  const sideSessionIdRef = useRef<string | null>(liveSideSessionId);
+  sideSessionIdRef.current = liveSideSessionId;
   const sourceSessionRef = useRef(sourceSession);
   sourceSessionRef.current = sourceSession;
+  const localModelOverrideRef = useRef<SideChatModelOverride | null>(
+    localModelOverride ?? storeThread?.modelOverride ?? null,
+  );
+  localModelOverrideRef.current =
+    localModelOverride ?? storeThread?.modelOverride ?? null;
+  const effortByModelRef = useRef(effortByModel);
+  effortByModelRef.current = effortByModel;
+  const modelPatchSeqRef = useRef(0);
+  const modelRollbackSnapshotRef = useRef<{
+    local: SideChatModelOverride | null;
+    store: SideChatModelOverride | undefined;
+    effortByModel: Record<string, ReasoningEffort>;
+  } | null>(null);
+
   const hydratedSideIdRef = useRef<string | null>(null);
   const attachedRunSideIdRef = useRef<string | null>(null);
   const completedLocallySideIdRef = useRef<string | null>(null);
-  const autoSentPromptRef = useRef<string | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const exitActionLockRef = useRef<'merge' | 'promote' | null>(null);
   const approvalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
-  const [recordsHydrated, setRecordsHydrated] = useState(
-    !(tab.sideSessionId ?? storeThread?.sideSessionId),
-  );
+  const [recordsHydrated, setRecordsHydrated] = useState(!liveSideSessionId);
+
   const isMounted = useCallback(() => mountedRef.current, []);
 
-  // 独立空依赖挂载/卸载守卫：仅组件真实卸载时中止活跃 SSE，严禁因切换语言或更新标题误杀流
+  // 注册模块级挂载计数与宿主连接信号：StrictMode 模拟卸载后立刻重挂不中断正在进行的
+  // fork -> stream -> sendMessage 建链；切主机或停机时立即中止在途 SSE 并清理缓存。
   useEffect(() => {
     mountedRef.current = true;
+    if (shell) {
+      bindSideChatHostSignal(shell.signal);
+    }
+    const unregisterMount = registerSideChatMount(tab.id);
     return () => {
       mountedRef.current = false;
-      abortRef.current?.abort();
-      abortRef.current = null;
       attachedRunSideIdRef.current = null;
+      modelPatchSeqRef.current += 1;
+      modelRollbackSnapshotRef.current = null;
+      unregisterMount();
     };
-  }, []);
+  }, [shell, tab.id]);
 
   // 仅同步旁问线程元数据与后端会话 ID，不触发任何流中止
   useEffect(() => {
     if (tab.sideSessionId) {
       sideSessionIdRef.current = tab.sideSessionId;
-      setLiveSideSessionId(tab.sideSessionId);
     }
     getSideChatState().ensureThread({
       id: tab.id,
       sourceSessionId,
       sourceSeq: tab.sourceSeq,
       sourceNodeId: tab.sourceNodeId,
+      originSnippet: tab.excerpt,
       sideSessionId: tab.sideSessionId,
       botId,
       title: tab.title || t('panel.tabFork'),
       excerpt: tab.excerpt,
+      ...(initialPrompt?.trim() ? { pendingPrompt: initialPrompt.trim() } : {}),
     });
   }, [
     botId,
+    initialPrompt,
     sourceSessionId,
     t,
     tab.excerpt,
@@ -209,14 +322,15 @@ export function LiveSideQuestionPane({
   ]);
 
   // 复开已有旁问会话时，从后端拉取真实记录水合历史轮次，并按 SideChatSummaryView.status 对齐终态
-  // 严禁把易变的 `storeThread` 或 `sourceSession?.side_chats` 放入依赖数组，避免首帧水合请求被 cleanup 误中止。
   useEffect(() => {
     if (!isLiveBackend || !shell || !liveSideSessionId) {
       setRecordsHydrated(true);
       return;
     }
     const existingThread = getSideChatState().threads[tab.id];
+    const activeFlight = getActiveSideChatFlight(tab.id);
     if (
+      activeFlight ||
       hydratedSideIdRef.current === liveSideSessionId ||
       (existingThread && existingThread.turns.length > 0)
     ) {
@@ -247,6 +361,7 @@ export function LiveSideQuestionPane({
         getSideChatState().upsertThread({
           ...current,
           sideSessionId: liveSideSessionId,
+          originSnippet: serverSummary?.origin_snippet ?? current.originSnippet,
           status: nextStatus,
           ...(hydrated.length > 0 ? { turns: hydrated } : {}),
         });
@@ -259,6 +374,12 @@ export function LiveSideQuestionPane({
       });
     return () => {
       controller.abort();
+      if (hydratedSideIdRef.current === liveSideSessionId) {
+        const current = getSideChatState().threads[tab.id];
+        if (!current || current.turns.length === 0) {
+          hydratedSideIdRef.current = null;
+        }
+      }
     };
   }, [isLiveBackend, liveSideSessionId, shell, tab.id]);
 
@@ -269,6 +390,7 @@ export function LiveSideQuestionPane({
         sourceSessionId,
         sourceSeq: tab.sourceSeq,
         sourceNodeId: tab.sourceNodeId,
+        originSnippet: tab.excerpt,
         sideSessionId: liveSideSessionId ?? tab.sideSessionId,
         botId,
         title: tab.title || t('panel.tabFork'),
@@ -297,22 +419,216 @@ export function LiveSideQuestionPane({
   const isMerged = thread.status === 'merged';
   const isPromoted = thread.status === 'promoted';
 
+  // 解析旁问专属引擎与模型能力目录（完全独立于主会话，不影响父会话配置）。
+  const harnessCatalog = useMemo(
+    () => buildHarnessCapabilityCatalog(harnesses),
+    [harnesses],
+  );
+  const resolvedBot = useMemo(
+    () =>
+      bots.find(
+        (b) =>
+          b.id ===
+          (liveSideSession?.bot_id ?? sourceSession?.bot_id ?? botId ?? ''),
+      ) ?? null,
+    [botId, bots, liveSideSession?.bot_id, sourceSession?.bot_id],
+  );
+  const activeEngine: HarnessId = normalizeHarnessId(
+    liveSideSession?.harness_id ??
+      sourceSession?.harness_id ??
+      resolvedBot?.default_harness_id,
+  );
+  const engineModels = harnessCatalog[activeEngine].models;
+  const fallbackModelId =
+    engineModels.find((item) => item.available)?.id ??
+    engineModels[0]?.id ??
+    '';
+
+  const effectiveOverride = localModelOverride ?? thread.modelOverride ?? null;
+  const activeModel =
+    effectiveOverride?.model ??
+    liveSideSession?.overrides.model ??
+    liveSideSession?.effective_config.model ??
+    sourceSession?.overrides.model ??
+    sourceSession?.effective_config.model ??
+    resolvedBot?.default_model ??
+    fallbackModelId;
+  const activeModelCap = useMemo(
+    () => resolveModelCapability(harnessCatalog, activeEngine, activeModel),
+    [activeEngine, activeModel, harnessCatalog],
+  );
+  const activeEffort: ReasoningEffort =
+    effectiveOverride?.effort ??
+    normalizeEffort(
+      liveSideSession?.overrides.effort ??
+        liveSideSession?.effective_config.effort ??
+        sourceSession?.overrides.effort ??
+        sourceSession?.effective_config.effort ??
+        resolvedBot?.default_effort ??
+        (activeModelCap ? defaultEffortForModel(activeModelCap) : 'medium'),
+    );
+  const activeFast: boolean =
+    effectiveOverride?.fast ??
+    liveSideSession?.overrides.fast ??
+    liveSideSession?.effective_config.fast ??
+    sourceSession?.overrides.fast ??
+    sourceSession?.effective_config.fast ??
+    resolvedBot?.default_fast ??
+    false;
+
+  const handleModelChange = useCallback(
+    (next: ModelSelection) => {
+      const targetSideId = sideSessionIdRef.current;
+      const isLivePatch = Boolean(isLiveBackend && shell && targetSideId);
+      if (isLivePatch && modelRollbackSnapshotRef.current === null) {
+        modelRollbackSnapshotRef.current = {
+          local: localModelOverrideRef.current,
+          store: getSideChatState().threads[tab.id]?.modelOverride,
+          effortByModel: { ...effortByModelRef.current },
+        };
+      }
+
+      const prevCap = resolveModelCapability(
+        harnessCatalog,
+        activeEngine,
+        activeModel,
+      );
+      const nextCap = resolveModelCapability(
+        harnessCatalog,
+        next.engine ?? activeEngine,
+        next.model,
+      );
+      setEffortByModel((prev) => {
+        const updated: Record<string, ReasoningEffort> = { ...prev };
+        if (prevCap && prevCap.id !== nextCap?.id) {
+          updated[prevCap.id] = activeEffort;
+          updated[activeModel] = activeEffort;
+        }
+        if (nextCap) {
+          updated[nextCap.id] = next.effort;
+        }
+        updated[next.model] = next.effort;
+        effortByModelRef.current = updated;
+        return updated;
+      });
+      const override: SideChatModelOverride = {
+        model: next.model,
+        effort: next.effort,
+        fast: next.fast,
+      };
+      localModelOverrideRef.current = override;
+      setLocalModelOverride(override);
+      getSideChatState().setModelOverride(tab.id, override);
+
+      if (!isLiveBackend || !shell || !targetSideId) return;
+
+      const reqSeq = ++modelPatchSeqRef.current;
+      const patchBody = {
+        model_override: next.model,
+        effort_override: next.effort,
+        fast_override: next.fast,
+      };
+
+      void (async () => {
+        try {
+          let updated: Session;
+          try {
+            updated = await shell.patchSession(targetSideId, patchBody);
+          } catch (err) {
+            if (
+              err instanceof ApiError &&
+              err.conflict &&
+              !shell.signal.aborted &&
+              reqSeq === modelPatchSeqRef.current
+            ) {
+              // 409 REVISION_CONFLICT：刷新服务端最新会话版本并安全重试一次。
+              const fresh = await shell.api.getSession(
+                targetSideId,
+                shell.signal,
+              );
+              queryClient.setQueryData(queryKeys.session(targetSideId), fresh);
+              updated = await shell.patchSession(targetSideId, {
+                ...patchBody,
+                expected_revision: fresh.revision,
+              });
+            } else {
+              throw err;
+            }
+          }
+          if (reqSeq !== modelPatchSeqRef.current) return;
+          modelRollbackSnapshotRef.current = null;
+          queryClient.setQueryData(queryKeys.session(targetSideId), updated);
+          // 服务端确认后清除本地乐观覆写，回归 liveSideSession 服务端真值。
+          localModelOverrideRef.current = null;
+          if (mountedRef.current) {
+            setLocalModelOverride(null);
+          }
+          getSideChatState().setModelOverride(tab.id, undefined);
+        } catch (err: unknown) {
+          if (reqSeq !== modelPatchSeqRef.current) return;
+          const snapshot = modelRollbackSnapshotRef.current;
+          modelRollbackSnapshotRef.current = null;
+          const rollbackLocal = snapshot?.local ?? null;
+          const rollbackStore = snapshot?.store;
+          localModelOverrideRef.current = rollbackLocal;
+          if (mountedRef.current) {
+            setLocalModelOverride(rollbackLocal);
+            if (snapshot) {
+              effortByModelRef.current = snapshot.effortByModel;
+              setEffortByModel(snapshot.effortByModel);
+            }
+          }
+          getSideChatState().setModelOverride(tab.id, rollbackStore);
+          if (!shell.signal.aborted) {
+            toast.error(describeError(err, locale).text);
+          }
+        }
+      })();
+    },
+    [
+      activeEffort,
+      activeEngine,
+      activeModel,
+      harnessCatalog,
+      isLiveBackend,
+      locale,
+      queryClient,
+      shell,
+      tab.id,
+    ],
+  );
+
   const ensureLiveSideSession = useCallback(
     async (questionTitle?: string): Promise<string | null> => {
       if (!shell || !tab.sourceSessionId) return null;
-      if (sideSessionIdRef.current) return sideSessionIdRef.current;
+      const existingId =
+        sideSessionIdRef.current ??
+        getSideChatState().threads[tab.id]?.sideSessionId ??
+        null;
+      if (existingId) {
+        sideSessionIdRef.current = existingId;
+        return existingId;
+      }
       const rawTitle = questionTitle?.trim() || tab.title?.trim() || '';
+      const currentThread = getSideChatState().threads[tab.id];
+      const pendingOverride =
+        localModelOverrideRef.current ?? currentThread?.modelOverride ?? null;
       const forked = await shell.api.forkSession(tab.sourceSessionId, {
         mode: 'btw',
-        up_to_node_id: tab.sourceNodeId ?? null,
+        up_to_node_id: tab.sourceNodeId ?? currentThread?.sourceNodeId ?? null,
         title: rawTitle ? rawTitle.slice(0, 80) : null,
+        ...(pendingOverride
+          ? {
+              model_override: pendingOverride.model,
+              effort_override: pendingOverride.effort,
+              fast_override: pendingOverride.fast,
+            }
+          : {}),
       });
       const sideId = forked.session.id;
       hydratedSideIdRef.current = sideId;
       sideSessionIdRef.current = sideId;
-      if (mountedRef.current) {
-        setLiveSideSessionId(sideId);
-      }
+      queryClient.setQueryData(queryKeys.session(sideId), forked.session);
       const currentStatus =
         getSideChatState().threads[tab.id]?.status ?? 'active';
       getSideChatState().setStatus(tab.id, currentStatus, {
@@ -339,10 +655,19 @@ export function LiveSideQuestionPane({
       turnId: string,
       approvalOutcome?: 'allowed' | 'denied',
     ) => {
-      abortRef.current?.abort();
+      abortActiveSideChatFlight(tab.id);
       const controller = new AbortController();
-      abortRef.current = controller;
-      setMergeBlockedReason(null);
+      setActiveSideChatFlight(tab.id, {
+        tabId: tab.id,
+        controller,
+        stage: 'streaming',
+        sideSessionId: null,
+        turnId,
+        prompt,
+      });
+      if (mountedRef.current) {
+        setMergeBlockedReason(null);
+      }
       getSideChatState().setStatus(tab.id, 'streaming', {
         errorMessage: undefined,
       });
@@ -359,12 +684,10 @@ export function LiveSideQuestionPane({
         signal: controller.signal,
         chunkDelayMs: 12,
       });
-      if (!mountedRef.current) return;
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
+      clearActiveSideChatFlight(tab.id, controller);
+      getSideChatState().markPendingPromptSent(tab.id);
       getSideChatState().setStatus(tab.id, 'active');
-      if (!finished) {
+      if (!finished && mountedRef.current) {
         toast.message(t('fork.stopped'));
       }
     },
@@ -387,11 +710,8 @@ export function LiveSideQuestionPane({
           sideId,
           {
             onFrame: (frame) => {
-              if (
-                !mountedRef.current ||
-                controller.signal.aborted ||
-                frame.kind !== 'event'
-              ) {
+              // 允许在 StrictMode 重挂过渡期间继续写入 Zustand，仅在显式中止时停写
+              if (controller.signal.aborted || frame.kind !== 'event') {
                 return;
               }
               const evt = frame.data;
@@ -449,11 +769,7 @@ export function LiveSideQuestionPane({
                     summary?: string;
                   },
                 ) => {
-                  if (
-                    !mountedRef.current ||
-                    controller.signal.aborted ||
-                    !resolvedId
-                  ) {
+                  if (controller.signal.aborted || !resolvedId) {
                     return;
                   }
                   getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
@@ -485,7 +801,7 @@ export function LiveSideQuestionPane({
                       controller.signal,
                     )
                     .then((res) => {
-                      if (!mountedRef.current || controller.signal.aborted) {
+                      if (controller.signal.aborted) {
                         return;
                       }
                       const pending = res.items.find(
@@ -529,7 +845,9 @@ export function LiveSideQuestionPane({
                   streaming: false,
                 }));
                 getSideChatState().setStatus(tab.id, 'active');
-                setMergeBlockedReason(null);
+                if (mountedRef.current) {
+                  setMergeBlockedReason(null);
+                }
                 if (tab.sourceSessionId) {
                   void queryClient.invalidateQueries({
                     queryKey: queryKeys.session(tab.sourceSessionId),
@@ -582,6 +900,18 @@ export function LiveSideQuestionPane({
     if (!serverSummary) return;
 
     if (
+      serverSummary.origin_snippet &&
+      !getSideChatState().threads[tab.id]?.originSnippet
+    ) {
+      const current = getSideChatState().threads[tab.id];
+      if (current) {
+        getSideChatState().setStatus(tab.id, current.status, {
+          originSnippet: serverSummary.origin_snippet,
+        });
+      }
+    }
+
+    if (
       serverSummary.status === 'merged' ||
       serverSummary.status === 'promoted'
     ) {
@@ -598,7 +928,7 @@ export function LiveSideQuestionPane({
       }
       const current = getSideChatState().threads[tab.id];
       if (
-        abortRef.current === null &&
+        !getActiveSideChatFlight(tab.id) &&
         current &&
         current.status === 'streaming'
       ) {
@@ -629,7 +959,7 @@ export function LiveSideQuestionPane({
     }
 
     if (
-      abortRef.current !== null ||
+      getActiveSideChatFlight(tab.id) ||
       attachedRunSideIdRef.current === liveSideSessionId ||
       completedLocallySideIdRef.current === liveSideSessionId
     ) {
@@ -661,7 +991,14 @@ export function LiveSideQuestionPane({
     }
 
     const controller = new AbortController();
-    abortRef.current = controller;
+    setActiveSideChatFlight(tab.id, {
+      tabId: tab.id,
+      controller,
+      stage: 'streaming',
+      sideSessionId: liveSideSessionId,
+      turnId: targetTurnId,
+      prompt: promptHint,
+    });
     getSideChatState().setStatus(tab.id, 'streaming', {
       sideSessionId: liveSideSessionId,
       errorMessage: undefined,
@@ -674,7 +1011,7 @@ export function LiveSideQuestionPane({
         controller.signal,
       )
       .then((res) => {
-        if (!mountedRef.current || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
         const pending = res.items.find(
           (item) => item.kind === 'cmd' && item.state === 'pending',
         );
@@ -704,7 +1041,6 @@ export function LiveSideQuestionPane({
       initialText,
     )
       .then(async ({ receivedDelta }) => {
-        if (!isMounted()) return;
         getSideChatState().updateTurn(tab.id, targetTurnId, (turn) => ({
           ...turn,
           streaming: false,
@@ -714,7 +1050,6 @@ export function LiveSideQuestionPane({
             const res = await shell.api.records(liveSideSessionId, {
               limit: 200,
             });
-            if (!isMounted()) return;
             const hydrated = extractTurnsFromRecords(res.records);
             const latest = getSideChatState().threads[tab.id];
             if (latest && hydrated.length > 0) {
@@ -740,9 +1075,7 @@ export function LiveSideQuestionPane({
         }
       })
       .finally(() => {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
+        clearActiveSideChatFlight(tab.id, controller);
         if (attachedRunSideIdRef.current === liveSideSessionId) {
           attachedRunSideIdRef.current = null;
         }
@@ -750,7 +1083,6 @@ export function LiveSideQuestionPane({
   }, [
     attachLiveSideStream,
     isLiveBackend,
-    isMounted,
     liveSideSessionId,
     queryClient,
     recordsHydrated,
@@ -765,33 +1097,62 @@ export function LiveSideQuestionPane({
     async (prompt: string, turnId: string) => {
       if (!shell) return;
       completedLocallySideIdRef.current = null;
-      abortRef.current?.abort();
+      abortActiveSideChatFlight(tab.id);
       const controller = new AbortController();
-      abortRef.current = controller;
-      setMergeBlockedReason(null);
+      const flight = {
+        tabId: tab.id,
+        controller,
+        stage: 'launching' as 'launching' | 'streaming',
+        sideSessionId: sideSessionIdRef.current,
+        turnId,
+        prompt,
+      };
+      setActiveSideChatFlight(tab.id, flight);
+      if (mountedRef.current) {
+        setMergeBlockedReason(null);
+      }
       getSideChatState().setStatus(tab.id, 'streaming', {
         errorMessage: undefined,
       });
 
       try {
         const sideId = await ensureLiveSideSession(prompt);
-        if (controller.signal.aborted || !isMounted()) return;
+        // 仅当显式停止或关闭标签中止了 controller 时退出；绝不因 StrictMode 模拟卸载中断建链
+        if (controller.signal.aborted) return;
         if (!sideId) throw new Error('Side chat session could not be created');
 
-        const streamPromise = attachLiveSideStream(
-          sideId,
-          turnId,
-          prompt,
-          controller,
-        );
+        flight.sideSessionId = sideId;
+        // 若 forkSession 期间面板已永久卸载，则跳过无主 SSE 订阅，仅确保 sendMessage 送达后立刻收尾。
+        const streamPromise = isSideChatMounted(tab.id)
+          ? attachLiveSideStream(sideId, turnId, prompt, controller)
+          : Promise.resolve({ receivedDelta: false });
 
         await shell.api.sendMessage(sideId, {
           segments: [{ type: 'text', text: prompt }],
           delivery_mode: 'auto',
         });
 
+        // 跃迁至 streaming 时复核中止状态与存活挂载计数：
+        // - aborted（停止/切主机）：静默退出，绝不污染新状态；
+        // - unmounted（建链期间面板已永久卸载）：标记已发送并立刻中止 SSE，避免连接泄漏；
+        // - streaming：正常等待流式完成。
+        const transition = promoteSideChatFlightToStreaming(tab.id, controller);
+        if (transition === 'aborted') {
+          await streamPromise;
+          return;
+        }
+        getSideChatState().markPendingPromptSent(tab.id);
+        if (transition === 'unmounted') {
+          await streamPromise;
+          if (tab.sourceSessionId && !shell.signal.aborted) {
+            void queryClient.invalidateQueries({
+              queryKey: queryKeys.session(tab.sourceSessionId),
+            });
+          }
+          return;
+        }
+
         await streamPromise;
-        if (!isMounted()) return;
         getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
           ...turn,
           streaming: false,
@@ -810,16 +1171,18 @@ export function LiveSideQuestionPane({
         if (!wasAborted) {
           controller.abort();
         }
-        if (!mountedRef.current) return;
         if (wasAborted) {
           getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
             ...turn,
             streaming: false,
           }));
           getSideChatState().setStatus(tab.id, 'active');
-          toast.message(t('fork.stopped'));
+          if (mountedRef.current) {
+            toast.message(t('fork.stopped'));
+          }
           return;
         }
+        getSideChatState().markPendingPromptFailed(tab.id);
         getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
           ...turn,
           streaming: false,
@@ -828,15 +1191,12 @@ export function LiveSideQuestionPane({
           errorMessage: describeError(err, locale).text,
         });
       } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
+        clearActiveSideChatFlight(tab.id, controller);
       }
     },
     [
       attachLiveSideStream,
       ensureLiveSideSession,
-      isMounted,
       locale,
       queryClient,
       shell,
@@ -892,6 +1252,7 @@ export function LiveSideQuestionPane({
         getSideChatState().setStatus(tab.id, 'awaiting_approval', {
           errorMessage: undefined,
         });
+        getSideChatState().markPendingPromptSent(tab.id);
         return;
       }
 
@@ -915,29 +1276,26 @@ export function LiveSideQuestionPane({
     ],
   );
 
-  // 主会话运行中或空闲时提交 `/btw <问题>` 后，面板挂载时自动发起首轮旁问
-  // 若已绑定真实后端会话，则等 `shell` 就绪后再消费 `pendingPrompt`，绝不在连接首帧回退到离线模拟回复。
+  // 主会话运行中或空闲时提交 `/btw <问题>` 后，面板挂载时通过 Store 级受控状态机自动发起首轮旁问。
+  // StrictMode 二次挂载时 `claimPendingPrompt` 因状态已是 `launching`（且在途请求仍在运行）而幂等跳过，
+  // 组件无缝接回正在进行的流式渲染，零孤儿会话、零丢失 `sendMessage`。
   useEffect(() => {
-    if (thread.turns.length > 0) return;
+    if (getActiveSideChatFlight(tab.id)) return;
     if (tab.sourceSessionId && tab.sourceSessionId !== 's-local' && !shell) {
       return;
     }
-    const queuedPrompt =
-      initialPrompt?.trim() ||
-      getSideChatState().consumePendingPrompt(tab.id) ||
-      '';
-    if (!queuedPrompt || autoSentPromptRef.current === queuedPrompt) {
-      return;
-    }
-    autoSentPromptRef.current = queuedPrompt;
-    handleSendMessage(queuedPrompt);
+    const current = getSideChatState().threads[tab.id];
+    if (!current || current.turns.length > 0) return;
+    const claimedPrompt = getSideChatState().claimPendingPrompt(tab.id);
+    if (!claimedPrompt) return;
+    handleSendMessage(claimedPrompt);
   }, [
     handleSendMessage,
-    initialPrompt,
     shell,
+    storeThread?.pendingPrompt,
+    storeThread?.pendingPromptStatus,
     tab.id,
     tab.sourceSessionId,
-    thread.turns.length,
   ]);
 
   const handleApprovalDecision = useCallback(
@@ -1028,15 +1386,21 @@ export function LiveSideQuestionPane({
   );
 
   const handleStop = useCallback(() => {
-    abortRef.current?.abort();
+    abortActiveSideChatFlight(tab.id);
     if (isLiveBackend && shell && sideSessionIdRef.current) {
       void shell.api.stopSession(sideSessionIdRef.current).catch(() => {});
     }
-  }, [isLiveBackend, shell]);
+  }, [isLiveBackend, shell, tab.id]);
+
+  const handleClose = useCallback(() => {
+    abortActiveSideChatFlight(tab.id);
+    onClose?.();
+  }, [onClose, tab.id]);
 
   const handleRetry = useCallback(() => {
     const retryPrompt =
       lastPrompt ||
+      thread.pendingPrompt?.trim() ||
       [...thread.turns].reverse().find((turn) => turn.role === 'user')?.text ||
       '';
     if (!retryPrompt) {
@@ -1064,6 +1428,7 @@ export function LiveSideQuestionPane({
     streamLiveReply,
     streamOfflineReply,
     tab.id,
+    thread.pendingPrompt,
     thread.turns,
   ]);
 
@@ -1115,12 +1480,13 @@ export function LiveSideQuestionPane({
       }
     } finally {
       exitActionLockRef.current = null;
-      if (mountedRef.current) setMerging(false);
+      if (isMounted()) setMerging(false);
     }
   }, [
     isAwaitingApproval,
     isLiveBackend,
     isMerged,
+    isMounted,
     isPromoted,
     isStreaming,
     locale,
@@ -1159,10 +1525,23 @@ export function LiveSideQuestionPane({
           );
           targetSessionId = promoted.id;
         } else {
+          const currentThread = getSideChatState().threads[tab.id];
+          const pendingOverride =
+            localModelOverrideRef.current ??
+            currentThread?.modelOverride ??
+            null;
           const forked = await shell.api.forkSession(tab.sourceSessionId, {
             mode: 'standalone',
-            up_to_node_id: tab.sourceNodeId ?? null,
+            up_to_node_id:
+              tab.sourceNodeId ?? currentThread?.sourceNodeId ?? null,
             title: tab.title ? `${tab.title} (btw)` : null,
+            ...(pendingOverride
+              ? {
+                  model_override: pendingOverride.model,
+                  effort_override: pendingOverride.effort,
+                  fast_override: pendingOverride.fast,
+                }
+              : {}),
           });
           targetSessionId = forked.session.id;
         }
@@ -1189,11 +1568,12 @@ export function LiveSideQuestionPane({
       }
     } finally {
       exitActionLockRef.current = null;
-      if (mountedRef.current) setPromoting(false);
+      if (isMounted()) setPromoting(false);
     }
   }, [
     isAwaitingApproval,
     isLiveBackend,
+    isMounted,
     isStreaming,
     locale,
     merging,
@@ -1216,7 +1596,7 @@ export function LiveSideQuestionPane({
         ? 'streaming'
         : 'ready';
 
-  const paneMessages: SideQuestionMessage[] = useMemo(
+  const paneMessages: SideQuestionPaneMessage[] = useMemo(
     () =>
       thread.turns
         .filter((turn) => turn.text.trim().length > 0)
@@ -1225,9 +1605,27 @@ export function LiveSideQuestionPane({
           role: turn.role,
           content: turn.text,
           timestamp: formatHHMM(turn.createdAt),
+          streaming: Boolean(turn.streaming),
         })),
     [thread.turns],
   );
+
+  const originSnippet = useMemo(() => {
+    const serverSummary = liveSideSessionId
+      ? sourceSession?.side_chats.find((item) => item.id === liveSideSessionId)
+      : undefined;
+    return (
+      serverSummary?.origin_snippet?.trim() ||
+      thread.originSnippet?.trim() ||
+      tab.excerpt?.trim() ||
+      null
+    );
+  }, [
+    liveSideSessionId,
+    sourceSession?.side_chats,
+    tab.excerpt,
+    thread.originSnippet,
+  ]);
 
   const pendingApprovalEntry = useMemo(() => {
     for (let i = thread.turns.length - 1; i >= 0; i -= 1) {
@@ -1292,6 +1690,19 @@ export function LiveSideQuestionPane({
     </div>
   ) : null;
 
+  const modelPickerSlot = (
+    <ModelPickerPopover
+      engine={activeEngine}
+      model={activeModel}
+      effort={activeEffort}
+      fast={activeFast}
+      disabled={isStreaming || isPromoted}
+      catalog={harnessCatalog}
+      effortByModel={effortByModel}
+      onChange={handleModelChange}
+    />
+  );
+
   return (
     <SideQuestionPane
       title={thread.title}
@@ -1300,6 +1711,9 @@ export function LiveSideQuestionPane({
       mergeBlockedReason={mergeBlockedReason}
       merging={merging}
       promoting={promoting}
+      sideSessionId={liveSideSessionId}
+      originSnippet={originSnippet}
+      composerToolbarLeading={modelPickerSlot}
       onMergeConclusion={() => {
         void handleMergeConclusion();
       }}
@@ -1315,7 +1729,7 @@ export function LiveSideQuestionPane({
             }
           : undefined
       }
-      onClose={onClose}
+      onClose={onClose ? handleClose : undefined}
       onSendMessage={handleSendMessage}
       onStop={isStreaming ? handleStop : undefined}
       inlineSlot={inlineSlot}

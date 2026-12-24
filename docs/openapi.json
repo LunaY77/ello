@@ -4853,6 +4853,14 @@
       "ForkSessionRequest": {
         "description": "ForkSessionRequest creates a forked session from a node or head.",
         "properties": {
+          "effort_override": {
+            "nullable": true,
+            "type": "string"
+          },
+          "fast_override": {
+            "nullable": true,
+            "type": "boolean"
+          },
           "handoff_strategy": {
             "allOf": [
               {
@@ -4868,6 +4876,10 @@
               }
             ],
             "nullable": true
+          },
+          "model_override": {
+            "nullable": true,
+            "type": "string"
           },
           "target_bot_id": {
             "nullable": true,
@@ -9700,6 +9712,11 @@
       "SideChatSummaryView": {
         "description": "SideChatSummaryView summarizes an ephemeral or promoted btw side-chat attached to a session.",
         "properties": {
+          "fork_anchor_seq": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
           "forked_at_node_id": {
             "nullable": true,
             "type": "string"
@@ -9708,6 +9725,10 @@
             "type": "boolean"
           },
           "id": {
+            "type": "string"
+          },
+          "origin_snippet": {
+            "nullable": true,
             "type": "string"
           },
           "status": {
