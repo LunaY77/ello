@@ -1925,11 +1925,8 @@ describe('SplitWorkbench components', () => {
       screen.getByTestId(`pane-tab-close-${LAUNCHER_ID}`),
     ).toBeInTheDocument();
 
-    // Per-pane + button triggers onOpenNewTab with that pane's groupId
-    const panePlusBtn = screen.getByTestId('pane-add-tab-g-1');
-    expect(panePlusBtn.className).toContain('size-[26px]');
-    await user.click(panePlusBtn);
-    expect(onOpenNewTab).toHaveBeenCalledWith('g-1');
+    // Single-pane layout suppresses per-pane + button so only the top bar + exists
+    expect(screen.queryByTestId('pane-add-tab-g-1')).not.toBeInTheDocument();
 
     // Closing the transient launcher tab collapses back to single-session pure chat mode (header hidden)
     await user.click(screen.getByTestId(`pane-tab-close-${LAUNCHER_ID}`));
@@ -1938,6 +1935,72 @@ describe('SplitWorkbench components', () => {
       'true',
     );
     expect(screen.queryByTestId('pane-header-g-1')).not.toBeInTheDocument();
+  });
+
+  it('renders per-pane + buttons only when >= 2 split panes exist and renders BotAvatar on delegated session tabs', async () => {
+    const user = userEvent.setup();
+    const onOpenNewTab = vi.fn();
+    const COMPARE_ID = 'session:delegated-fe';
+    const layout: LayoutNode = {
+      type: 'split',
+      id: 's-1',
+      dir: 'row',
+      ratio: 0.5,
+      a: {
+        type: 'group',
+        id: 'g-1',
+        tabs: [SESSION_ID],
+        active: SESSION_ID,
+      },
+      b: {
+        type: 'group',
+        id: 'g-2',
+        tabs: [COMPARE_ID],
+        active: COMPARE_ID,
+      },
+    };
+    const tabs: Record<string, SplitWorkbenchTab> = {
+      ...BASE_TABS,
+      [COMPARE_ID]: {
+        id: COMPARE_ID,
+        kind: 'compare_session',
+        title: 'Frontend delegation',
+        badge: 'Frontend',
+        sessionId: 'delegated-fe',
+        botId: 'bot-fe',
+        botName: 'Frontend',
+        botAvatar: 'preset:frontend',
+      },
+    };
+
+    renderWithTooltip(
+      <SplitWorkbenchCanvas
+        layout={layout}
+        onLayoutChange={() => undefined}
+        tabs={tabs}
+        protectedSessionTabId={SESSION_ID}
+        viewportOverride={{ width: 1280, height: 720 }}
+        onOpenNewTab={onOpenNewTab}
+        renderTabContent={(tab) => (
+          <div data-testid={`content-${tab.id}`}>{tab.id}</div>
+        )}
+      />,
+    );
+
+    const g1Plus = screen.getByTestId('pane-add-tab-g-1');
+    const g2Plus = screen.getByTestId('pane-add-tab-g-2');
+    expect(g1Plus.className).toContain('size-[26px]');
+    expect(g2Plus.className).toContain('size-[26px]');
+    await user.click(g1Plus);
+    await user.click(g2Plus);
+    expect(onOpenNewTab).toHaveBeenNthCalledWith(1, 'g-1');
+    expect(onOpenNewTab).toHaveBeenNthCalledWith(2, 'g-2');
+
+    // Delegated session tab displays pure bot badge and avatar without nested peek tabs
+    const compareTab = screen.getByTestId(`pane-tab-${COMPARE_ID}`);
+    expect(compareTab).toHaveTextContent('Frontend delegation');
+    expect(compareTab).toHaveTextContent('Frontend');
+    expect(compareTab.querySelector('img')).not.toBeNull();
   });
 
   it('resets narrow overlay, compactActiveByGroup overrides, and maximizedGroupId when external store opens or promotes NewTabLauncher', async () => {

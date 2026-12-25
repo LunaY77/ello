@@ -32,7 +32,6 @@ export type WorkbenchTabKind =
   | 'file'
   | 'btw'
   | 'compare_session'
-  | 'delegation_peek'
   | 'context';
 
 /** 单个分屏标签的展示元数据（实际内容通过 `tabId` 稳定映射渲染）。 */
@@ -46,6 +45,8 @@ export interface SplitWorkbenchTab {
   badge?: string | LocalizedText;
   /** 关联会话 ID（主会话、对照会话或旁问来源会话）。 */
   sessionId?: string;
+  /** 关联 Bot ID（供一级分屏会话标签头渲染确定性归属头像）。 */
+  botId?: string;
   /** 关联 Bot 纯名（零 `@` 前缀）。 */
   botName?: string;
   /** 关联 Bot 头像标识或地址。 */

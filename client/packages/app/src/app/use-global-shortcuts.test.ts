@@ -445,14 +445,14 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       expect(getOverlaysState().closeActiveTabRequestSeq).toBe(0);
       expect(getWorkbenchState().closeSplitTabRequest).toBeNull();
 
-      // 2. Open a side delegation peek split (focuses g-2): Cmd/Ctrl+W closes only that side split tab
-      const peekTab = wb.openSessionDelegationPeekTab(
+      // 2. Open a side compare session split (focuses g-2): Cmd/Ctrl+W closes only that side split tab
+      wb.openSessionCompareTab(
         'bot_alpha',
         'sess_closeable',
+        'sess_child_1',
+        'Inspect API',
         {
-          delegationId: 'del_1',
-          childSessionId: 'sess_child_1',
-          title: 'Inspect API',
+          botId: 'bot_worker',
           botName: 'Worker',
         },
       );
@@ -474,7 +474,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       expect(getWorkbenchState().closeSplitTabRequest).toMatchObject({
         spaceKey,
         sessionKey: 'sess_closeable',
-        tabId: peekTab.id,
+        tabId: 'session:sess_child_1',
       });
     } finally {
       unmount();
