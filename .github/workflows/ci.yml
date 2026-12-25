@@ -230,7 +230,7 @@ jobs:
           pnpm --dir client --filter @ello/app gen:api
           git diff --exit-code client/packages/app/src/lib/api/schema.d.ts
 
-      - name: Restore ESLint and Prettier caches
+      - name: Restore Prettier cache
         if: >-
           needs.changes.outputs.ci == 'true' ||
           needs.changes.outputs.client_app == 'true' ||
@@ -240,16 +240,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            client/packages/app/.eslintcache
-            client/packages/desktop-contract/.eslintcache
-            client/packages/desktop-electron/.eslintcache
             client/packages/app/.prettiercache
             client/packages/desktop-contract/.prettiercache
             client/packages/desktop-electron/.prettiercache
-          key: client-lint-format-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/eslint.config.js', 'client/packages/*/.prettierrc*', 'client/packages/*/tsconfig*.json') }}-${{ github.sha }}
+          key: client-prettier-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/.prettierrc*', 'client/packages/*/.prettierignore') }}-${{ github.sha }}
           restore-keys: |
-            client-lint-format-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/eslint.config.js', 'client/packages/*/.prettierrc*', 'client/packages/*/tsconfig*.json') }}-
-            client-lint-format-${{ runner.os }}-
+            client-prettier-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/.prettierrc*', 'client/packages/*/.prettierignore') }}-
 
       - name: Typecheck, lint, and format check (parallel)
         env:
@@ -270,7 +266,7 @@ jobs:
           PID_LINT=""
           PID_FMT=""
           if [ "${RUN_LINT_FORMAT}" = "true" ]; then
-            pnpm --dir client -r --if-present lint >"${LOG_DIR}/lint.log" 2>&1 &
+            pnpm --dir client -r --if-present lint --no-cache >"${LOG_DIR}/lint.log" 2>&1 &
             PID_LINT=$!
             pnpm --dir client -r --if-present format:check >"${LOG_DIR}/format.log" 2>&1 &
             PID_FMT=$!

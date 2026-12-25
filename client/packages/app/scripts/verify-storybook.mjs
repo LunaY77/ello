@@ -172,7 +172,11 @@ async function switchStoryInPlace(page, storyId) {
   const switched = await page.evaluate(
     async ({ id, timeoutMs }) => {
       const preview = window.__STORYBOOK_PREVIEW__;
-      if (!preview?.channel || !window.axe) {
+      if (
+        !preview?.channel ||
+        typeof preview.storyStoreValue?.userGlobals?.update !== 'function' ||
+        !window.axe
+      ) {
         return false;
       }
 
@@ -185,12 +189,10 @@ async function switchStoryInPlace(page, storyId) {
       document.head.appendChild(snapStyle);
 
       try {
-        if (preview.storyStoreValue?.userGlobals?.update) {
-          preview.storyStoreValue.userGlobals.update({
-            theme: 'light',
-            a11y: { manual: true },
-          });
-        }
+        preview.storyStoreValue.userGlobals.update({
+          theme: 'light',
+          a11y: { manual: true },
+        });
         document.documentElement.classList.remove('dark');
         document.documentElement.style.colorScheme = 'light';
 
@@ -360,10 +362,8 @@ async function main() {
         const story = stories[cursor];
         cursor += 1;
 
-        if (!pageReady || storiesOnPage >= RECYCLE_AFTER_STORIES) {
-          if (storiesOnPage >= RECYCLE_AFTER_STORIES) {
-            await resetPage();
-          }
+        if (storiesOnPage >= RECYCLE_AFTER_STORIES) {
+          await resetPage();
         }
 
         const lightErrors = [];

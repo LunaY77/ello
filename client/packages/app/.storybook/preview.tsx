@@ -3,8 +3,17 @@ import { useLayoutEffect, useState, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 
 import '../src/index.css';
+import { useAnnounceStore } from '../src/components/announcer/announce-store';
+import { resetChromeHoverPeek } from '../src/components/layouts/chrome';
 import { TooltipProvider } from '../src/components/ui/tooltip';
 import { ConnectionProvider } from '../src/features/connection';
+import { getSideChatState, getTranscriptState } from '../src/features/session';
+import { useWorkbenchWorktreesStore } from '../src/features/sessions';
+import {
+  destroyAllPtyEntries,
+  resetBrowserSessionSnapshots,
+  usePtyStore,
+} from '../src/features/workspace-panel';
 import { resetComposerDraftsState } from '../src/store/composer-drafts';
 import { resetConnectionState } from '../src/store/connection';
 import { resetDelegationVisibilityState } from '../src/store/delegation-visibility';
@@ -18,11 +27,7 @@ import {
   TEST_BASE_URL,
 } from '../src/testing/RenderWithProviders';
 
-// Story 默认内存假后端；单页切换 story 时由 StoryProviders 为每个 story 创建独立隔离实例。
-export const storyShell = createTestShell();
-getPrefsActions().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
-
-/** 切换 story 时重置全部客户端 Zustand Store 与本地存储，确保单页复页巡检零跨 story 状态污染。 */
+/** 切换 story 时重置全部客户端模块级 Zustand Store、PTY 连接池与本地存储，确保单页复页巡检零跨 story 状态污染。 */
 function resetStoryRuntimeState(): void {
   try {
     window.localStorage.clear();
@@ -34,6 +39,14 @@ function resetStoryRuntimeState(): void {
   } catch {
     // 隐私模式或受限环境忽略
   }
+  destroyAllPtyEntries();
+  usePtyStore.getState().reset();
+  resetBrowserSessionSnapshots();
+  useAnnounceStore.setState({ message: '', id: 0 });
+  resetChromeHoverPeek();
+  getSideChatState().reset();
+  getTranscriptState().reset();
+  useWorkbenchWorktreesStore.getState().reset();
   resetPrefsState();
   resetWorkbenchState();
   resetOverlaysState();

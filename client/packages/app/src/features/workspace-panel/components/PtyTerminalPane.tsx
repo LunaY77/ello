@@ -614,8 +614,6 @@ export function PtyTerminalPane({
         setLogs(nextLogs);
       },
       onModeChange: (nextMode) => {
-        const nextRuntime = getPtyEntryRuntime(poolKey);
-        transportRef.current = nextRuntime?.transport ?? null;
         setMode(nextMode);
       },
       onActiveProcessChange: (isActive, label) => {
@@ -646,7 +644,6 @@ export function PtyTerminalPane({
       onRendererChange: (backend, mounted) => {
         const nextRuntime = getPtyEntryRuntime(poolKey);
         adapterRef.current = nextRuntime?.adapter ?? null;
-        transportRef.current = nextRuntime?.transport ?? null;
         setActiveBackend(backend);
         setXtermMounted(mounted);
       },
@@ -1088,19 +1085,27 @@ export function PtyTerminalPane({
     });
   }, []);
 
+  const getActiveTransport = useCallback(
+    (): PtyTransport | null =>
+      poolKey
+        ? (getPtyEntryRuntime(poolKey)?.transport ?? null)
+        : transportRef.current,
+    [poolKey],
+  );
+
   const handlePasteClipboard = useCallback(() => {
     if (typeof navigator === 'undefined') return;
     void navigator.clipboard
       .readText()
       .then((text) => {
         if (text) {
-          transportRef.current?.sendInput(text);
+          getActiveTransport()?.sendInput(text);
         }
       })
       .catch(() => {
         // Ignore clipboard permission denials in non-secure contexts
       });
-  }, []);
+  }, [getActiveTransport]);
 
   const handleSurfaceContextMenu = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
@@ -1170,22 +1175,22 @@ export function PtyTerminalPane({
     if (event.ctrlKey) {
       if (event.key.toLowerCase() === 'c') {
         event.preventDefault();
-        transportRef.current?.interrupt();
+        getActiveTransport()?.interrupt();
       } else if (event.key.toLowerCase() === 'l') {
         event.preventDefault();
-        transportRef.current?.clear();
+        getActiveTransport()?.clear();
       }
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
-      transportRef.current?.sendInput('\r');
+      getActiveTransport()?.sendInput('\r');
     } else if (event.key === 'Backspace') {
       event.preventDefault();
-      transportRef.current?.sendInput('\x7f');
+      getActiveTransport()?.sendInput('\x7f');
     } else if (event.key.length === 1) {
       event.preventDefault();
-      transportRef.current?.sendInput(event.key);
+      getActiveTransport()?.sendInput(event.key);
     }
   };
 
@@ -1288,7 +1293,7 @@ export function PtyTerminalPane({
                   size="icon-xs"
                   aria-label="Ctrl+C"
                   onClick={() => {
-                    transportRef.current?.interrupt();
+                    getActiveTransport()?.interrupt();
                   }}
                 >
                   <CircleStop
@@ -1528,7 +1533,7 @@ export function PtyTerminalPane({
           <ContextMenuSeparator />
           <ContextMenuItem
             onSelect={() => {
-              transportRef.current?.clear();
+              getActiveTransport()?.clear();
             }}
           >
             <Trash2 aria-hidden className="size-3.5" />
