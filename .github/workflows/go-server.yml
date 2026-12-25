@@ -62,6 +62,16 @@ jobs:
           working-directory: server
           args: --build-tags=live_l1 ./...
 
+      - name: Cross-OS lint cli/ and server/ for GOOS=windows (golangci-lint v2)
+        shell: bash
+        env:
+          GOOS: windows
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          (cd cli && golangci-lint run ./...)
+          (cd server && golangci-lint run --build-tags=live_l1 ./...)
+
       - name: Verify Go formatting across cli/ and server/ (gci + gofumpt)
         shell: bash
         run: |
@@ -178,10 +188,15 @@ jobs:
         run: |
           set -euo pipefail
           cd server
+          RAW_PKGS="$(go list ./... | tr -d '\r')"
           UNIT_PKGS=()
           while IFS= read -r pkg; do
             [[ -n "${pkg}" ]] && UNIT_PKGS+=("${pkg}")
-          done < <(go list ./... | tr -d '\r' | grep -v '/tests/integration')
+          done < <(printf '%s\n' "${RAW_PKGS}" | grep -vE '/tests/integration($|/)')
+          if [[ "${#UNIT_PKGS[@]}" -eq 0 ]]; then
+            echo "No unit packages matched after filtering server packages" >&2
+            exit 1
+          fi
           go test -race -count=1 "${UNIT_PKGS[@]}"
 
   go-test-integration:
@@ -209,7 +224,7 @@ jobs:
             cli/go.sum
             server/go.sum
 
-      - name: Build ello-server and ello binaries for integration tests
+      - name: Build ello-server binary for integration tests
         shell: bash
         env:
           CGO_ENABLED: "0"
@@ -223,7 +238,6 @@ jobs:
           BIN_DIR="${RUNNER_TEMP}/ello-bin"
           mkdir -p "${BIN_DIR}"
           (cd server && go build -trimpath -o "${BIN_DIR}/ello-server${EXT}" ./cmd/ello-server)
-          (cd cli && go build -trimpath -o "${BIN_DIR}/ello${EXT}" ./cmd/ello)
 
       - name: Test server/tests/integration with race detector
         shell: bash
