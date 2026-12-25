@@ -43,6 +43,8 @@ export interface ClearCompletedUndoSnapshot {
   hostId: string;
   sessionId: string;
   clearedIds: string[];
+  /** 本次批量清除写入的精确指纹表（撤销时仅当当前指纹仍匹配本次写入值才回滚，防覆盖后续新操作）。 */
+  clearedFingerprints: Record<string, string>;
   previousDismissedById: Record<string, string | undefined>;
   previousRetiredBeforeAt: string | null;
   hadRecordBefore: boolean;
@@ -579,10 +581,16 @@ const useDelegationVisibilityStore = create<DelegationVisibilityStore>()((
         );
 
         const clearedIds: string[] = [];
+        const clearedFingerprints: Record<string, string> = {};
         const previousDismissedById: Record<string, string | undefined> = {};
 
         for (const item of visibleCompleted) {
           clearedIds.push(item.id);
+          setOwn(
+            clearedFingerprints,
+            item.id,
+            deriveDelegationFingerprint(item),
+          );
           const prevFp =
             prevRec && hasOwn(prevRec.dismissedById, item.id)
               ? prevRec.dismissedById[item.id]
@@ -594,6 +602,7 @@ const useDelegationVisibilityStore = create<DelegationVisibilityStore>()((
           hostId: normalizedHost,
           sessionId: cleanSid,
           clearedIds,
+          clearedFingerprints,
           previousDismissedById,
           previousRetiredBeforeAt: prevRec?.retiredBeforeAt ?? null,
           hadRecordBefore: prevRec !== undefined,
@@ -608,8 +617,13 @@ const useDelegationVisibilityStore = create<DelegationVisibilityStore>()((
           const nextDismissed: Record<string, string> = {
             ...(prev?.dismissedById ?? {}),
           };
-          for (const item of visibleCompleted) {
-            setOwn(nextDismissed, item.id, deriveDelegationFingerprint(item));
+          for (const id of clearedIds) {
+            const fp = hasOwn(clearedFingerprints, id)
+              ? clearedFingerprints[id]
+              : undefined;
+            if (fp !== undefined) {
+              setOwn(nextDismissed, id, fp);
+            }
           }
           return {
             retiredBeforeAt: prev?.retiredBeforeAt ?? null,
@@ -629,12 +643,24 @@ const useDelegationVisibilityStore = create<DelegationVisibilityStore>()((
           return;
         }
         updateSessionRecord(snapshot.hostId, snapshot.sessionId, (prev) => {
-          if (!prev && !snapshot.hadRecordBefore) return null;
+          // 若记录已被清空或淘汰，绝不复活已清理会话
+          if (!prev) return null;
           let nextDismissed: Record<string, string> = {
-            ...(prev?.dismissedById ?? {}),
+            ...prev.dismissedById,
           };
+          let mutated = false;
           for (const id of snapshot.clearedIds) {
             if (!isSafeKey(id)) continue;
+            const writtenFp = hasOwn(snapshot.clearedFingerprints, id)
+              ? snapshot.clearedFingerprints[id]
+              : undefined;
+            const currentFp = hasOwn(nextDismissed, id)
+              ? nextDismissed[id]
+              : undefined;
+            // 仅当当前指纹仍等于本次清除写入的指纹时才回滚，避免误撤后续新一轮的手动收起
+            if (writtenFp === undefined || currentFp !== writtenFp) {
+              continue;
+            }
             const prevValue = hasOwn(snapshot.previousDismissedById, id)
               ? snapshot.previousDismissedById[id]
               : undefined;
@@ -643,14 +669,17 @@ const useDelegationVisibilityStore = create<DelegationVisibilityStore>()((
             } else {
               setOwn(nextDismissed, id, prevValue);
             }
+            mutated = true;
           }
-          const nextRetired =
-            prev?.retiredBeforeAt ?? snapshot.previousRetiredBeforeAt;
-          if (nextRetired === null && Object.keys(nextDismissed).length === 0) {
+          if (!mutated) return prev;
+          if (
+            prev.retiredBeforeAt === null &&
+            Object.keys(nextDismissed).length === 0
+          ) {
             return null;
           }
           return {
-            retiredBeforeAt: nextRetired,
+            retiredBeforeAt: prev.retiredBeforeAt,
             dismissedById: nextDismissed,
             touchedAt: nowMs,
           };

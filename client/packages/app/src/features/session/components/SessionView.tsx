@@ -111,6 +111,8 @@ import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  useActiveSpaceKey,
+  useLastBotSpaceKey,
   useSpaceV3,
 } from '@/store/workbench';
 import { listGroups } from '@/store/workbench-layout';
@@ -350,15 +352,29 @@ function SessionPane({
     sessionId,
   ]);
 
-  const spaceV3 = useSpaceV3(ctx.bot ? botSpaceKey(ctx.bot.id) : null);
+  const activeSpaceKey = useActiveSpaceKey();
+  const lastBotSpaceKey = useLastBotSpaceKey();
+  const ownSpaceKey = ctx.bot
+    ? botSpaceKey(ctx.bot.id)
+    : session?.bot_id
+      ? botSpaceKey(session.bot_id)
+      : null;
+  const foregroundSpaceKey = activeSpaceKey ?? lastBotSpaceKey;
+  const delegationSpaceV3 = useSpaceV3(
+    isSplitPane ? foregroundSpaceKey : ownSpaceKey,
+  );
+  const delegationLayoutSessionKey = isSplitPane
+    ? (delegationSpaceV3?.activeSessionId ?? null)
+    : sessionId;
   const openDelegationSessionIds = useMemo<ReadonlySet<string>>(() => {
     const openIds = new Set<string>();
-    if (!spaceV3) return openIds;
-    const sessionLayout = spaceV3.layoutsBySessionId[sessionId];
+    if (!delegationSpaceV3 || !delegationLayoutSessionKey) return openIds;
+    const sessionLayout =
+      delegationSpaceV3.layoutsBySessionId[delegationLayoutSessionKey];
     if (!sessionLayout) return openIds;
     for (const group of listGroups(sessionLayout)) {
       for (const tabId of group.tabs) {
-        const tab = spaceV3.tabsById[tabId];
+        const tab = delegationSpaceV3.tabsById[tabId];
         if (
           tab?.kind === 'session' &&
           tab.sessionId &&
@@ -369,7 +385,7 @@ function SessionPane({
       }
     }
     return openIds;
-  }, [sessionId, spaceV3]);
+  }, [delegationLayoutSessionKey, delegationSpaceV3, sessionId]);
 
   const latestBtwAnchor = useMemo(() => {
     let nodeId: string | undefined;
@@ -523,6 +539,33 @@ function SessionPane({
   const handleOpenDelegationTab = useCallback(
     (item: LiveDelegationItem) => {
       const wb = getWorkbenchState();
+      if (isSplitPane) {
+        // 副分屏内打开二级子委派时写入当前前台工作台空间与当前激活会话布局；无法解析前台工作台时回退整页导航
+        const fgSpaceKey = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+        const fgBotId =
+          fgSpaceKey && fgSpaceKey.startsWith('bot:')
+            ? fgSpaceKey.slice(4)
+            : null;
+        const fgSessionKey = fgSpaceKey
+          ? (wb.spacesV3ByKey[fgSpaceKey]?.activeSessionId ?? null)
+          : null;
+        if (!fgBotId || !fgSessionKey) {
+          navigate(item.sessionId);
+          return;
+        }
+        getWorkbenchActions().openSessionCompareTab(
+          fgBotId,
+          fgSessionKey,
+          item.sessionId,
+          item.title || item.botName,
+          {
+            botId: item.botId,
+            botName: item.botName,
+            botAvatar: item.botAvatar,
+          },
+        );
+        return;
+      }
       const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
       const fallbackBotId =
         activeSpace && activeSpace.startsWith('bot:')
@@ -545,7 +588,7 @@ function SessionPane({
         },
       );
     },
-    [ctx.bot?.id, session?.bot_id, sessionId],
+    [ctx.bot?.id, isSplitPane, session?.bot_id, sessionId],
   );
 
   const handleOpenFullDelegationSession = useCallback(
@@ -1555,14 +1598,6 @@ function SessionPane({
             : null
         }
         onSubmit={(text, attachments, meta) => {
-          // 空闲态发起新一轮对话时推进已完成委派翻篇水位线（运行中插队 steer 绝不触发翻篇）
-          if (!running && meta?.deliveryMode !== 'steer') {
-            getDelegationVisibilityActions().retireCompletedOnNewTurn(
-              activeHostId,
-              sessionId,
-              { currentItems: liveDelegations },
-            );
-          }
           const activeEditing = editingTurn;
           if (activeEditing) {
             setEditingTurn(null);
@@ -1601,6 +1636,14 @@ function SessionPane({
               }
             })();
             return;
+          }
+          // 空闲态向原会话发起新一轮对话时推进已完成委派翻篇水位线（运行中插队 steer 与 edit_fork 分叉均不触发翻篇）
+          if (!running && meta?.deliveryMode !== 'steer') {
+            getDelegationVisibilityActions().retireCompletedOnNewTurn(
+              activeHostId,
+              sessionId,
+              { currentItems: liveDelegations },
+            );
           }
           const activeQuote = getTranscriptState().replyQuotes[sessionId];
           if (activeQuote) {

@@ -17,13 +17,18 @@ import {
   getComposerDraftsActions,
   getComposerDraftsState,
 } from '@/store/composer-drafts';
-import { resetDelegationVisibilityState } from '@/store/delegation-visibility';
+import {
+  getDelegationVisibilityState,
+  resetDelegationVisibilityState,
+} from '@/store/delegation-visibility';
 import { getPrefsActions } from '@/store/prefs';
 import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  resetWorkbenchState,
 } from '@/store/workbench';
+import { listGroups } from '@/store/workbench-layout';
 import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -926,5 +931,198 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     fireEvent.click(undoBtn);
     expect(await screen.findByTestId('live-delegation-pill')).toBeVisible();
     firstRender.unmount();
+  });
+
+  it('routes level-2 delegation clicks and Open badges inside a split-pane child session to the foreground workbench, falling back to navigate when unresolved', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const recentStartedAt = new Date(Date.now() - 45_000).toISOString();
+
+    const fgParent = backend.addSession({
+      id: 'sess_fg_workbench_parent',
+      title: 'Foreground Lead Session',
+      bot_id: SEED_BOT_IDS.devLead,
+    });
+    const childDelegation = backend.addSession({
+      id: 'sess_split_child_researcher',
+      title: 'Researcher Child',
+      bot_id: SEED_BOT_IDS.researcher,
+      parent_session_id: fgParent.id,
+      session_kind: 'delegation',
+    });
+    const subDelegation = backend.addSession({
+      id: 'sess_l2_qa_sub',
+      title: 'Check Lint',
+      bot_id: SEED_BOT_IDS.qaWatch,
+      parent_session_id: childDelegation.id,
+      session_kind: 'delegation',
+    });
+    backend.delegationsBySession[childDelegation.id] = [
+      {
+        id: 'del_l2_sub',
+        session_id: subDelegation.id,
+        bot_id: SEED_BOT_IDS.qaWatch,
+        bot_name: 'Ops',
+        title: 'Check Lint',
+        status: 'running',
+        current_activity: 'Running vitest',
+        elapsed_seconds: 12,
+        started_at: recentStartedAt,
+        sub_worker_count: 0,
+        pending_decision: null,
+      },
+    ];
+
+    // Establish foreground workbench under devLead's active session
+    resetWorkbenchState();
+    getWorkbenchActions().openSessionTab({
+      botId: SEED_BOT_IDS.devLead,
+      sessionId: fgParent.id,
+      title: fgParent.title,
+    });
+
+    const shell = createTestShell(backend);
+    renderWithProviders(
+      <SessionView sessionId={childDelegation.id} isSplitPane />,
+      { shell },
+    );
+
+    await user.click(await screen.findByTestId('live-delegation-pill'));
+    await user.click(
+      await screen.findByTestId('live-delegation-row-trigger-del_l2_sub'),
+    );
+
+    const fgSpaceKey = botSpaceKey(SEED_BOT_IDS.devLead);
+    await waitFor(() => {
+      const fgSpace = getWorkbenchState().spacesV3ByKey[fgSpaceKey];
+      const fgLayout = fgSpace?.layoutsBySessionId[fgParent.id];
+      const fgTabIds = fgLayout
+        ? listGroups(fgLayout).flatMap((group) => group.tabs)
+        : [];
+      expect(fgTabIds).toContain(`session:${subDelegation.id}`);
+      expect(fgSpace?.tabsById[`session:${subDelegation.id}`]?.sessionId).toBe(
+        subDelegation.id,
+      );
+    });
+
+    // Background researcher space must remain untouched
+    expect(
+      getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.researcher)],
+    ).toBeUndefined();
+
+    // Reopening popover in the split pane reflects Open badge from the foreground workbench layout
+    await user.click(screen.getByTestId('live-delegation-pill'));
+    expect(
+      await screen.findByTestId('live-delegation-open-badge-del_l2_sub'),
+    ).toBeVisible();
+
+    // When foreground workbench cannot be resolved, clicking falls back to full-page navigation
+    const navSpy = vi.fn();
+    const unregisterNav = registerNavigator(navSpy);
+    try {
+      resetWorkbenchState();
+      await user.click(
+        screen.getByTestId('live-delegation-row-trigger-del_l2_sub'),
+      );
+      await waitFor(() => {
+        expect(navSpy).toHaveBeenCalledWith(`/s/${subDelegation.id}`, {
+          replace: false,
+          state: undefined,
+        });
+      });
+    } finally {
+      unregisterNav();
+    }
+  });
+
+  it('does not retire completed delegations on the original parent session when submitting an edit_fork turn', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const recentStartedAt = new Date(Date.now() - 60_000).toISOString();
+    const parentSession = backend.addSession({
+      id: 'sess_edit_fork_keeps_done',
+      title: 'Parent With Done Delegation',
+      bot_id: SEED_BOT_IDS.devLead,
+    });
+    backend.appendRecord(parentSession.id, {
+      node_id: 'node-ef-u1',
+      parent_node_id: null,
+      kind: 'item',
+      data: {
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: '<event kind="owner.message" channel="app" time="2026-12-25T08:00:00Z" reply="expected">\n原始问题\n</event>',
+            },
+          ],
+        },
+        meta: {
+          input_id: 'event:201',
+          event: {
+            id: 201,
+            kind: 'owner.message',
+            source: 'app',
+            payload: { text: '原始问题', channel: 'app' },
+          },
+        },
+      },
+    });
+    backend.appendRecord(parentSession.id, {
+      node_id: 'node-ef-a1',
+      parent_node_id: 'node-ef-u1',
+      kind: 'item',
+      data: {
+        item: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '原始回复' }],
+        },
+        meta: {},
+      },
+    });
+    backend.delegationsBySession[parentSession.id] = [
+      {
+        id: 'del_keep_after_edit_fork',
+        session_id: 'sess_keep_child',
+        bot_id: SEED_BOT_IDS.researcher,
+        bot_name: 'Researcher',
+        title: 'Completed Research',
+        status: 'completed',
+        current_activity: 'Done',
+        elapsed_seconds: 20,
+        started_at: recentStartedAt,
+        sub_worker_count: 0,
+        pending_decision: null,
+      },
+    ];
+
+    open(backend, `/s/${parentSession.id}`);
+    expect(await screen.findByText('原始问题')).toBeInTheDocument();
+    expect(await screen.findByTestId('live-delegation-pill')).toBeVisible();
+
+    const editBtn = screen.getByRole('button', { name: /编辑/ });
+    await user.click(editBtn);
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    await user.clear(box);
+    await user.type(box, '分叉改写问题{Enter}');
+
+    await waitFor(() => {
+      const forkReq = backend.requests.find(
+        (req) =>
+          req.method === 'POST' &&
+          req.path === `/v1/sessions/${parentSession.id}/fork`,
+      );
+      expect(forkReq).toBeDefined();
+    });
+
+    // Original parent session must NOT have its completed delegation waterline advanced by edit_fork
+    const byHost = getDelegationVisibilityState().byHost;
+    for (const hostRecords of Object.values(byHost)) {
+      expect(hostRecords[parentSession.id]?.retiredBeforeAt ?? null).toBeNull();
+    }
   });
 });

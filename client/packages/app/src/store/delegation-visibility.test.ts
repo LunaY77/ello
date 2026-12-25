@@ -350,6 +350,85 @@ describe('delegation-visibility store & lifecycle rules (Node)', () => {
       ).toEqual(['d2', 'd3']);
     });
 
+    it('records clearedFingerprints, refuses to resurrect a cleared session on undo, and skips rollback when an item was re-dismissed with a newer fingerprint', () => {
+      const actions = getDelegationVisibilityActions();
+      const nowMs = Date.parse('2026-12-25T10:00:00.000Z');
+      const d1 = makeItem({
+        id: 'd1',
+        status: 'completed',
+        startedAt: '2026-12-25T08:00:00.000Z',
+        elapsedSeconds: 30,
+      });
+      const d2 = makeItem({
+        id: 'd2',
+        status: 'completed',
+        startedAt: '2026-12-25T08:05:00.000Z',
+        elapsedSeconds: 45,
+      });
+      const d3 = makeItem({
+        id: 'd3',
+        status: 'completed',
+        startedAt: '2026-12-25T08:10:00.000Z',
+        elapsedSeconds: 60,
+      });
+
+      const snapshot1 = actions.clearCompletedDelegations(
+        'host-1',
+        'sess-cleared',
+        [d1, d2],
+        nowMs,
+      );
+      expect(snapshot1.clearedFingerprints).toEqual({
+        d1: deriveDelegationFingerprint(d1),
+        d2: deriveDelegationFingerprint(d2),
+      });
+
+      // Deleting the session visibility record prevents undo from resurrecting it
+      actions.clearSessionVisibility('host-1', 'sess-cleared');
+      expect(
+        getDelegationVisibilityState().byHost['host-1']?.['sess-cleared'],
+      ).toBeUndefined();
+      actions.undoClearCompletedDelegations(snapshot1, nowMs + 1000);
+      expect(
+        getDelegationVisibilityState().byHost['host-1']?.['sess-cleared'],
+      ).toBeUndefined();
+
+      // If d2 is reused and manually dismissed again with a newer fingerprint, undo only rolls back untouched d3
+      const snapshot2 = actions.clearCompletedDelegations(
+        'host-1',
+        'sess-drift',
+        [d2, d3],
+        nowMs,
+      );
+      const d2NextRound = makeItem({
+        id: 'd2',
+        status: 'completed',
+        startedAt: '2026-12-25T09:30:00.000Z',
+        elapsedSeconds: 20,
+      });
+      actions.dismissDelegation(
+        'host-1',
+        'sess-drift',
+        d2NextRound,
+        nowMs + 500,
+      );
+
+      actions.undoClearCompletedDelegations(snapshot2, nowMs + 1000);
+      const recAfterUndo =
+        getDelegationVisibilityState().byHost['host-1']?.['sess-drift'];
+      expect(recAfterUndo?.dismissedById['d2']).toBe(
+        deriveDelegationFingerprint(d2NextRound),
+      );
+      expect(recAfterUndo?.dismissedById['d3']).toBeUndefined();
+      expect(
+        filterVisibleDelegations(
+          [d2NextRound, d3],
+          recAfterUndo,
+          nowMs + 1500,
+        ).map((item) => item.id),
+      ).toEqual(['d3']);
+    });
+
     it('isolates records per hostId, persists to localStorage, and evicts oldest sessions beyond 120', () => {
       const actions = getDelegationVisibilityActions();
       const item = makeItem({ id: 'd-lru', status: 'completed' });

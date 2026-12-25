@@ -90,7 +90,9 @@ import {
   closeTab,
   countPanes,
   createSinglePaneLayout,
+  findGroupByTab,
   listGroups,
+  setActiveTabInGroup,
   type LayoutNode,
   type ViewportSize,
 } from '@/store/workbench-layout';
@@ -833,25 +835,36 @@ function SessionWorkbenchPaneContent({
                         normalizedTarget,
                   )
               : undefined;
-          if (existingOtherFileTab && botId) {
-            wbActions.openToolTab(
-              botId,
-              {
-                kind: 'file',
-                id: existingOtherFileTab.id,
-                title: baseNameOfPath(nextPath),
-                filePath: nextPath,
-                sessionId: tabContextSessionId ?? undefined,
-                worktreeId: tabCodeWorktreeId ?? undefined,
-                viewMode: opts?.line
-                  ? 'source'
-                  : MARKDOWN_EXT_RE.test(nextPath)
-                    ? 'preview'
-                    : 'source',
-                revealLine: opts?.line,
-              },
-              'secondary',
+          if (existingOtherFileTab && currentLayout) {
+            wbActions.updateSpaceTab(spaceKey, existingOtherFileTab.id, {
+              filePath: nextPath,
+              title: baseNameOfPath(nextPath),
+              viewMode: opts?.line
+                ? 'source'
+                : MARKDOWN_EXT_RE.test(nextPath)
+                  ? 'preview'
+                  : 'source',
+              revealLine: opts?.line,
+            });
+            const targetGroup = findGroupByTab(
+              currentLayout,
+              existingOtherFileTab.id,
             );
+            if (targetGroup) {
+              const focusedLayout = setActiveTabInGroup(
+                currentLayout,
+                targetGroup.id,
+                existingOtherFileTab.id,
+              );
+              if (focusedLayout !== currentLayout) {
+                wbActions.setSessionLayout(spaceKey, sessionKey, focusedLayout);
+              }
+              wbActions.setSessionFocusedGroup(
+                spaceKey,
+                sessionKey,
+                targetGroup.id,
+              );
+            }
           } else {
             wbActions.updateSpaceTab(spaceKey, tab.id, {
               filePath: nextPath,

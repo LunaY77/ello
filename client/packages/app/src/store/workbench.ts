@@ -42,7 +42,6 @@ import {
   pruneUnreferencedSpaceV3Tabs,
   removeTabFromSpaceV3,
   renameTabIdInLayout,
-  tabsRepresentSameEntity,
   upsertToolTabInSpaceV3,
   writeWorkbenchSpacesV3Raw,
 } from './workbench-space-sync';
@@ -521,15 +520,6 @@ const VALID_FILE_VIEW_MODES = new Set<SpaceFileViewMode>([
   'source',
   'diff',
 ]);
-
-function extractUrlOrigin(rawUrl: string | undefined): string | null {
-  if (!rawUrl) return null;
-  try {
-    return new URL(rawUrl).origin;
-  } catch {
-    return null;
-  }
-}
 
 let tabSeqCounter = 1;
 
@@ -2915,13 +2905,22 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
           const prevSpaceV3 = ensureBotSpaceV3(state.spacesV3ByKey, key);
+          const explicitSessionHint =
+            input.sessionId ?? input.forkTab?.sourceSessionId ?? null;
+          // 若调用方显式指定已有 tab.id 且未传 sessionId（如增量补全已有 fork 元数据），回溯该 tab 所在原会话键
+          const explicitExistingSessionKey =
+            !explicitSessionHint && input.id && input.id in prevSpaceV3.tabsById
+              ? (Object.entries(prevSpaceV3.layoutsBySessionId).find(
+                  ([, node]) => findGroupByTab(node, input.id ?? '') !== null,
+                )?.[0] ?? null)
+              : null;
           const { sessionKey: targetSessionKey, mainTab } =
             resolveActiveSessionKeyForSpace(
               state,
               botId,
               layout,
               prevSpaceV3,
-              input.sessionId ?? input.forkTab?.sourceSessionId ?? null,
+              explicitSessionHint ?? explicitExistingSessionKey,
             );
           const withV3 = (
             patch: Partial<WorkbenchState>,
@@ -2943,7 +2942,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             ? state.lastBotSpaceKey
             : key;
 
-          // 跨分屏同实体去重：优先在当前会话全部活跃分屏格中按业务实体键（及可选 reuseOrigin）查重
+          // 跨分屏同实体去重与同源复用严格收敛在当前 targetSessionKey 布局内，严禁跨会话扫描或修改其他会话槽位
           const sessionV3Layout =
             prevSpaceV3.layoutsBySessionId[targetSessionKey];
           const matchedInSessionV3 = sessionV3Layout
@@ -2964,7 +2963,37 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               layout.secondary?.tabs.some((tab) => tab.id === matchedId) ??
               false;
             let nextCompat = layout;
-            if (inPrimary) {
+            if (inPrimary && pane === 'secondary') {
+              const filteredPrimary = layout.primary.tabs.filter(
+                (tab) => tab.id !== matchedId,
+              );
+              const nextPrimary = normalizeBotPrimaryPane(botId, {
+                tabs: filteredPrimary,
+                activeTabId:
+                  layout.primary.activeTabId === matchedId
+                    ? homeTabId(botId)
+                    : layout.primary.activeTabId,
+              });
+              const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
+                (tab) => tab.id !== matchedId,
+              );
+              const nextSecActiveId =
+                shouldFocus || !layout.secondary
+                  ? matchedId
+                  : layout.secondary.activeTabId;
+              nextCompat = {
+                ...layout,
+                primary: nextPrimary,
+                secondary: {
+                  tabs: enforcePaneCap(
+                    [...prevSecTabs, resolvedTab],
+                    nextSecActiveId,
+                  ),
+                  activeTabId: nextSecActiveId,
+                },
+                focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
+              };
+            } else if (inPrimary) {
               const filteredSec = layout.secondary
                 ? layout.secondary.tabs.filter((tab) => tab.id !== matchedId)
                 : null;
@@ -3018,139 +3047,23 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             );
           }
 
-          // 同源复用（browser --reuse-origin，覆盖主副两栏）
-          const targetOrigin =
-            input.kind === 'browser' && input.reuseOrigin
-              ? extractUrlOrigin(input.url)
-              : null;
-          if (targetOrigin) {
-            const existingOriginPrimary = layout.primary.tabs.find(
-              (tab) =>
-                tab.kind === 'browser' &&
-                extractUrlOrigin(tab.url) === targetOrigin,
+          // 当前会话无同实体命中：若自动生成的 computedId 已被同 Bot 其他会话占用，分配会话隔离 ID 避免串台与关闭误删
+          if (!input.id) {
+            const ownedByAnotherSession = Object.entries(
+              prevSpaceV3.layoutsBySessionId,
+            ).some(
+              ([otherSessionKey, otherLayout]) =>
+                otherSessionKey !== targetSessionKey &&
+                findGroupByTab(otherLayout, resolvedTab.id) !== null,
             );
-            const existingOriginSecondary = layout.secondary?.tabs.find(
-              (tab) =>
-                tab.kind === 'browser' &&
-                extractUrlOrigin(tab.url) === targetOrigin,
-            );
-            const existingOrigin =
-              existingOriginSecondary ?? existingOriginPrimary;
-            if (existingOrigin) {
-              resolvedTab = mergeExistingTab(existingOrigin);
-              if (existingOriginSecondary && layout.secondary) {
-                return withV3(
-                  {
-                    activeSpaceKey: nextActiveSpaceKey,
-                    lastBotSpaceKey: nextLastBotSpaceKey,
-                    spacesByKey: {
-                      ...state.spacesByKey,
-                      [key]: {
-                        ...layout,
-                        secondary: {
-                          tabs: layout.secondary.tabs.map((tab) =>
-                            tab.id === existingOriginSecondary.id
-                              ? resolvedTab
-                              : tab,
-                          ),
-                          activeTabId: shouldFocus
-                            ? resolvedTab.id
-                            : layout.secondary.activeTabId,
-                        },
-                        focusedPane: shouldFocus
-                          ? 'secondary'
-                          : layout.focusedPane,
-                      },
-                    },
-                  },
-                  resolvedTab,
-                );
-              }
-              return withV3(
-                {
-                  activeSpaceKey: nextActiveSpaceKey,
-                  lastBotSpaceKey: nextLastBotSpaceKey,
-                  spacesByKey: {
-                    ...state.spacesByKey,
-                    [key]: {
-                      ...layout,
-                      primary: {
-                        tabs: layout.primary.tabs.map((tab) =>
-                          tab.id === existingOrigin.id ? resolvedTab : tab,
-                        ),
-                        activeTabId: shouldFocus
-                          ? resolvedTab.id
-                          : layout.primary.activeTabId,
-                      },
-                      focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
-                    },
-                  },
-                },
-                resolvedTab,
-              );
+            if (ownedByAnotherSession) {
+              const scopedId = `${computedId}::${targetSessionKey}`;
+              const uniqueId =
+                scopedId in prevSpaceV3.tabsById
+                  ? `${scopedId}::${String(seq)}`
+                  : scopedId;
+              resolvedTab = { ...resolvedTab, id: uniqueId };
             }
-          }
-
-          // 若同 ID 或同实体已存在于左栏或右栏，直接聚焦复用（绝不跨栏重复挂载）
-          const matchPrimary = layout.primary.tabs.find(
-            (tab) =>
-              tab.id === computedId ||
-              tabsRepresentSameEntity(tab, resolvedTab),
-          );
-          if (matchPrimary && pane !== 'secondary') {
-            resolvedTab = mergeExistingTab(matchPrimary);
-            return withV3(
-              {
-                activeSpaceKey: nextActiveSpaceKey,
-                lastBotSpaceKey: nextLastBotSpaceKey,
-                spacesByKey: {
-                  ...state.spacesByKey,
-                  [key]: {
-                    ...layout,
-                    primary: {
-                      tabs: layout.primary.tabs.map((tab) =>
-                        tab.id === matchPrimary.id ? resolvedTab : tab,
-                      ),
-                      activeTabId: shouldFocus
-                        ? resolvedTab.id
-                        : layout.primary.activeTabId,
-                    },
-                    focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
-                  },
-                },
-              },
-              resolvedTab,
-            );
-          }
-          const matchSecondary = layout.secondary?.tabs.find(
-            (tab) =>
-              tab.id === computedId ||
-              tabsRepresentSameEntity(tab, resolvedTab),
-          );
-          if (matchSecondary && layout.secondary && pane !== 'primary') {
-            resolvedTab = mergeExistingTab(matchSecondary);
-            return withV3(
-              {
-                activeSpaceKey: nextActiveSpaceKey,
-                lastBotSpaceKey: nextLastBotSpaceKey,
-                spacesByKey: {
-                  ...state.spacesByKey,
-                  [key]: {
-                    ...layout,
-                    secondary: {
-                      tabs: layout.secondary.tabs.map((tab) =>
-                        tab.id === matchSecondary.id ? resolvedTab : tab,
-                      ),
-                      activeTabId: shouldFocus
-                        ? resolvedTab.id
-                        : layout.secondary.activeTabId,
-                    },
-                    focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
-                  },
-                },
-              },
-              resolvedTab,
-            );
           }
 
           const targetPane: SpacePaneKey =
@@ -3160,24 +3073,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
               : 'primary');
 
           if (targetPane === 'secondary') {
-            // 若原在左栏则增量合并元数据并顺滑移至右栏
-            if (matchPrimary) {
-              resolvedTab = mergeExistingTab(matchPrimary);
-            }
-            const removedId = resolvedTab.id;
-            const filteredPrimary = layout.primary.tabs.filter(
-              (tab) => tab.id !== removedId && tab.id !== computedId,
-            );
-            const nextPrimary = normalizeBotPrimaryPane(botId, {
-              tabs: filteredPrimary,
-              activeTabId:
-                layout.primary.activeTabId === removedId ||
-                layout.primary.activeTabId === computedId
-                  ? homeTabId(botId)
-                  : layout.primary.activeTabId,
-            });
             const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
-              (tab) => tab.id !== removedId && tab.id !== computedId,
+              (tab) => tab.id !== resolvedTab.id,
             );
             const nextSecActiveId =
               shouldFocus || !layout.secondary
@@ -3195,7 +3092,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   ...state.spacesByKey,
                   [key]: {
                     ...layout,
-                    primary: nextPrimary,
                     secondary: {
                       tabs: nextSecTabs,
                       activeTabId: nextSecActiveId,
@@ -3208,33 +3104,12 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             );
           }
 
-          if (matchSecondary) {
-            resolvedTab = mergeExistingTab(matchSecondary);
-          }
-          const nextSecondaryAfterMove = layout.secondary
-            ? (() => {
-                const remaining = layout.secondary.tabs.filter(
-                  (tab) => tab.id !== resolvedTab.id && tab.id !== computedId,
-                );
-                if (remaining.length === 0) return null;
-                return {
-                  tabs: remaining,
-                  activeTabId: remaining.some(
-                    (tab) => tab.id === layout.secondary?.activeTabId,
-                  )
-                    ? layout.secondary.activeTabId
-                    : (remaining[0]?.id ?? ''),
-                };
-              })()
-            : null;
           const nextPrimaryActiveId = shouldFocus
             ? resolvedTab.id
             : layout.primary.activeTabId;
           const nextPrimary = normalizeBotPrimaryPane(botId, {
             tabs: [
-              ...layout.primary.tabs.filter(
-                (tab) => tab.id !== resolvedTab.id && tab.id !== computedId,
-              ),
+              ...layout.primary.tabs.filter((tab) => tab.id !== resolvedTab.id),
               resolvedTab,
             ],
             activeTabId: nextPrimaryActiveId,
@@ -3248,7 +3123,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 [key]: {
                   ...layout,
                   primary: nextPrimary,
-                  secondary: nextSecondaryAfterMove,
                   focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
                 },
               },

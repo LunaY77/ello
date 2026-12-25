@@ -1326,4 +1326,165 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(readSessionScrollSnapshot(Number.NaN)).toBeNull();
     expect(readSessionScrollSnapshot(undefined)).toBeNull();
   });
+
+  it('isolates entity deduplication and reuseOrigin per session within the same bot space without hijacking or disposing another session tabs', () => {
+    const actions = getWorkbenchActions();
+    const botId = 'bot_cross_session_isolation';
+    const key = botSpaceKey(botId);
+
+    actions.openSessionTab({
+      botId,
+      sessionId: 'sess_a',
+      title: 'Session A',
+    });
+    actions.openSessionTab({
+      botId,
+      sessionId: 'sess_b',
+      title: 'Session B',
+    });
+    actions.openSessionTab({
+      botId,
+      sessionId: 'sess_c',
+      title: 'Session C',
+    });
+
+    // Session A opens a browser tab and a file tab
+    const browserA = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Device',
+        url: 'https://github.com/login/device',
+        sessionId: 'sess_a',
+      },
+      'secondary',
+    );
+    const fileA = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_a',
+      },
+      'secondary',
+    );
+
+    // Session B opens the same URL and same file path: must get distinct tab IDs and browserTabIds
+    const browserB = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Device',
+        url: 'https://github.com/login/device',
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(browserB.id).not.toBe(browserA.id);
+    expect(browserB.browserTabId).not.toBe(browserA.browserTabId);
+
+    // In-session reuseOrigin inside Session B reuses browserB only, leaving browserA intact
+    const browserBReused = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Settings',
+        url: 'https://github.com/settings',
+        reuseOrigin: true,
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(browserBReused.id).toBe(browserB.id);
+    expect(browserBReused.browserTabId).toBe(browserB.browserTabId);
+    expect(
+      getWorkbenchState().spacesV3ByKey[key]?.tabsById[browserA.id]?.url,
+    ).toBe('https://github.com/login/device');
+
+    // Session C opens a same-origin URL with reuseOrigin: true and must NOT hijack browserA or browserB
+    const browserC = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Pulls',
+        url: 'https://github.com/pulls',
+        reuseOrigin: true,
+        sessionId: 'sess_c',
+      },
+      'secondary',
+    );
+    expect(browserC.id).not.toBe(browserA.id);
+    expect(browserC.id).not.toBe(browserB.id);
+    expect(browserC.browserTabId).not.toBe(browserA.browserTabId);
+    expect(browserC.browserTabId).not.toBe(browserB.browserTabId);
+
+    // Session B opens the same file path: gets an isolated tab ID and deduplicates inside Session B only
+    const fileB = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(fileB.id).not.toBe(fileA.id);
+
+    const fileBDedup = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(fileBDedup.id).toBe(fileB.id);
+
+    const fileADedup = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_a',
+      },
+      'secondary',
+    );
+    expect(fileADedup.id).toBe(fileA.id);
+
+    // Closing Session B's tabs must NEVER remove or dispose Session A's browser or file tabs
+    const disposedIds: string[] = [];
+    const unregister = registerWorkbenchTabDisposer((tabs) => {
+      for (const tab of tabs) {
+        disposedIds.push(tab.id);
+      }
+    });
+    try {
+      actions.closeSpaceTab(key, 'secondary', browserB.id);
+      actions.closeSpaceTab(key, 'secondary', fileB.id);
+    } finally {
+      unregister();
+    }
+
+    expect(disposedIds).toContain(browserB.id);
+    expect(disposedIds).toContain(fileB.id);
+    expect(disposedIds).not.toContain(browserA.id);
+    expect(disposedIds).not.toContain(fileA.id);
+
+    const spaceAfterClose = getWorkbenchState().spacesV3ByKey[key];
+    expect(spaceAfterClose?.tabsById[browserA.id]?.browserTabId).toBe(
+      browserA.browserTabId,
+    );
+    expect(spaceAfterClose?.tabsById[fileA.id]?.filePath).toBe('src/app.ts');
+    const sessALayout = spaceAfterClose?.layoutsBySessionId['sess_a'];
+    const sessATabs = sessALayout
+      ? listGroups(sessALayout).flatMap((g) => g.tabs)
+      : [];
+    expect(sessATabs).toContain(browserA.id);
+    expect(sessATabs).toContain(fileA.id);
+  });
 });
