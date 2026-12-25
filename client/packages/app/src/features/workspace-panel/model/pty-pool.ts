@@ -439,6 +439,7 @@ function bootTransport(
 ): void {
   if (entry.destroyed) return;
   entry.transport?.dispose();
+  entry.transport = null;
   const transport = createPtyTransport({
     cwd: entry.cwd,
     branch: entry.branch,

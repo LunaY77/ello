@@ -1,5 +1,12 @@
-// @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import {
   botSpaceKey,
@@ -22,14 +29,23 @@ import {
 import { countPanes, listGroups, moveTab } from './workbench-layout';
 import { WORKBENCH_V3_STORAGE_KEY } from './workbench-migration';
 
+import { installMemoryStorage } from '@/testing/memory-storage';
+
+const storageHarness = installMemoryStorage();
+
 beforeEach(() => {
-  localStorage.clear();
+  storageHarness.storage.clear();
   resetWorkbenchState();
   vi.useFakeTimers();
 });
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+afterAll(() => {
+  resetWorkbenchState();
+  storageHarness.restore();
 });
 
 describe('workbench store (Bot Spaces & per-session split)', () => {
