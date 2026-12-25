@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,15 +17,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/safefs"
+	"github.com/LunaY77/ello/server/pkg/safefs/safefstest"
 )
-
-func createNTFSJunction(t *testing.T, linkPath, targetPath string) {
-	t.Helper()
-	cmd := exec.Command("cmd", "/c", "mklink", "/J", linkPath, targetPath)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J %s -> %s failed: %v (%s)", linkPath, targetPath, err, string(out))
-	}
-}
 
 // TestWindowsNTFSJunctionGuardsAcrossServices verifies path sandbox guards against
 // real Windows NTFS Directory Junctions (escaping, chained, and dangling) across
@@ -50,16 +42,16 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 
 	// 1. Direct escaping NTFS junction: root/junc_escape -> outside
 	juncEscape := filepath.Join(root, "junc_escape")
-	createNTFSJunction(t, juncEscape, outside)
+	safefstest.CreateNTFSJunction(t, juncEscape, outside)
 
 	// 2. Chained NTFS junction: root/junc_chain -> root/junc_escape -> outside
 	juncChain := filepath.Join(root, "junc_chain")
-	createNTFSJunction(t, juncChain, juncEscape)
+	safefstest.CreateNTFSJunction(t, juncChain, juncEscape)
 
 	// 3. Dangling NTFS junction: target removed after junction creation
 	tempTarget := t.TempDir()
 	juncDangling := filepath.Join(root, "junc_dangling")
-	createNTFSJunction(t, juncDangling, tempTarget)
+	safefstest.CreateNTFSJunction(t, juncDangling, tempTarget)
 	if err := os.RemoveAll(tempTarget); err != nil {
 		t.Fatalf("remove dangling target: %v", err)
 	}
@@ -208,7 +200,7 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	createNTFSJunction(t, filepath.Join(wtRoot, "junc_escape"), outside)
+	safefstest.CreateNTFSJunction(t, filepath.Join(wtRoot, "junc_escape"), outside)
 
 	db := openTestDB(t)
 	_, wtID, botID, sessID := seedWorktreeAndSession(t, db, wtRoot)

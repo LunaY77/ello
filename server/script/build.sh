@@ -11,8 +11,6 @@
 #   --all                Build all 4 standard targets (linux/amd64, darwin/amd64,
 #                        darwin/arm64, windows/amd64).
 #   --universal          Combine darwin/amd64 and darwin/arm64 via lipo (macOS only).
-#   --winres             Invoke go-winres metadata embedding for windows/amd64 if
-#                        go-winres and server/cmd/<bin>/winres/winres.json exist.
 #   --stage-electron     Stage ONLY ello-server and ello (never ello-node) into
 #                        client/packages/desktop-electron/resources/bin/<os>-<arch>/.
 #   --out-dir <path>     Output root directory (default: <repo>/dist/bin).
@@ -30,12 +28,11 @@ VERSION="${ELLO_BUILD_VERSION:-0.1.0}"
 TARGETS=()
 BUILD_ALL=0
 BUILD_UNIVERSAL=0
-USE_WINRES="${ELLO_USE_WINRES:-0}"
 STAGE_ELECTRON=0
 
 usage() {
   cat >&2 <<'EOF'
-Usage: server/script/build.sh [--target <os/arch>]... [--all] [--universal] [--winres] [--stage-electron] [--out-dir <dir>] [--version <ver>]
+Usage: server/script/build.sh [--target <os/arch>]... [--all] [--universal] [--stage-electron] [--out-dir <dir>] [--version <ver>]
 Supported targets: linux/amd64, darwin/amd64, darwin/arm64, windows/amd64
 EOF
   exit 2
@@ -54,10 +51,6 @@ while [[ $# -gt 0 ]]; do
       ;;
     --universal)
       BUILD_UNIVERSAL=1
-      shift
-      ;;
-    --winres)
-      USE_WINRES=1
       shift
       ;;
     --stage-electron)
@@ -125,27 +118,6 @@ electron_platform_dir() {
   printf '%s-%s\n' "${node_os}" "${node_arch}"
 }
 
-maybe_prepare_winres() {
-  local pkg_dir="$1"
-  local goarch="$2"
-  if [[ "${USE_WINRES}" != "1" ]]; then
-    return 0
-  fi
-  if [[ ! -f "${pkg_dir}/winres/winres.json" ]]; then
-    return 0
-  fi
-  if ! command -v go-winres >/dev/null 2>&1; then
-    echo "[build.sh] --winres requested but go-winres is not installed; skipping resource embedding for ${pkg_dir}" >&2
-    return 0
-  fi
-  (cd "${pkg_dir}" && go-winres make --arch "${goarch}")
-}
-
-cleanup_winres_syso() {
-  local pkg_dir="$1"
-  rm -f "${pkg_dir}"/rsrc_windows_*.syso
-}
-
 build_target() {
   local target="$1"
   local goos="${target%%/*}"
@@ -166,12 +138,6 @@ build_target() {
   local ldflags="-s -w -X main.Version=${VERSION}"
   echo "[build.sh] Building ${goos}/${goarch} -> ${out_dir}"
 
-  if [[ "${goos}" == "windows" ]]; then
-    maybe_prepare_winres "${SERVER_DIR}/cmd/ello-server" "${goarch}"
-    maybe_prepare_winres "${CLI_DIR}/cmd/ello" "${goarch}"
-    maybe_prepare_winres "${SERVER_DIR}/cmd/ello-node" "${goarch}"
-  fi
-
   (
     cd "${SERVER_DIR}"
     CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
@@ -185,12 +151,6 @@ build_target() {
     CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
       go build -trimpath -ldflags="${ldflags}" -o "${out_dir}/ello${ext}" ./cmd/ello
   )
-
-  if [[ "${goos}" == "windows" ]]; then
-    cleanup_winres_syso "${SERVER_DIR}/cmd/ello-server"
-    cleanup_winres_syso "${CLI_DIR}/cmd/ello"
-    cleanup_winres_syso "${SERVER_DIR}/cmd/ello-node"
-  fi
 
   if [[ "${STAGE_ELECTRON}" -eq 1 ]]; then
     local stage_subdir

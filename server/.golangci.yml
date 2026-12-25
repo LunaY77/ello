@@ -95,33 +95,11 @@ linters:
         - name: context-as-argument
   exclusions:
     generated: lax
+    paths:
+      - biz/model/
+      - biz/router/
+      - biz/dal/query/
     rules:
       - path: _test\.go
         linters:
           - dupl
-      - path: biz/model/
-        linters:
-          - dupl
-          - nakedret
-          - nilnil
-          - revive
-          - staticcheck
-          - unused
-      - path: biz/router/
-        linters:
-          - dupl
-          - nakedret
-          - nilnil
-          - revive
-          - unused
-      - path: biz/dal/query/
-        linters:
-          - dupl
-          - nakedret
-          - nilnil
-          - revive
-          - staticcheck
-          - unused
-          - errcheck
-          - errorlint
-          - contextcheck

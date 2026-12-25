@@ -29,8 +29,60 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  go-verify:
-    name: Go Verify (${{ matrix.os }})
+  go-lint:
+    name: Go Lint & Archcheck (ubuntu-latest)
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.25.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+          cache-dependency-path: |
+            cli/go.sum
+            server/go.sum
+
+      - name: Lint cli/ (golangci-lint v2)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.16.0
+          working-directory: cli
+          args: ./...
+
+      - name: Lint server/ (golangci-lint v2)
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.16.0
+          working-directory: server
+          args: --build-tags=live_l1 ./...
+
+      - name: Verify Go formatting across cli/ and server/ (gci + gofumpt)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mod in cli server; do
+            FMT_DIFF="$(cd "${mod}" && golangci-lint fmt --diff ./...)"
+            if [[ -n "${FMT_DIFF}" ]]; then
+              echo "Unformatted Go files in ${mod}/:"
+              echo "${FMT_DIFF}"
+              exit 1
+            fi
+          done
+
+      - name: Run mechanical architecture and isolation gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash server/script/check_arch.sh
+
+  go-build-and-live:
+    name: Go Build & L1 Live (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -73,51 +125,6 @@ jobs:
           "${BIN_DIR}/ello-server${EXT}" version
           "${BIN_DIR}/ello-node${EXT}" version
 
-      - name: Lint cli/ (golangci-lint v2)
-        uses: golangci/golangci-lint-action@v7
-        with:
-          version: v2.16.0
-          working-directory: cli
-          args: ./...
-
-      - name: Lint server/ (golangci-lint v2)
-        uses: golangci/golangci-lint-action@v7
-        with:
-          version: v2.16.0
-          working-directory: server
-          args: --build-tags=live_l1 ./...
-
-      - name: Verify Go formatting across cli/ and server/ (gci + gofumpt)
-        shell: bash
-        run: |
-          set -euo pipefail
-          for mod in cli server; do
-            FMT_DIFF="$(cd "${mod}" && golangci-lint fmt --diff ./...)"
-            if [[ -n "${FMT_DIFF}" ]]; then
-              echo "Unformatted Go files in ${mod}/:"
-              echo "${FMT_DIFF}"
-              exit 1
-            fi
-          done
-
-      - name: Test cli/ with race detector
-        shell: bash
-        env:
-          CGO_ENABLED: "1"
-        run: |
-          set -euo pipefail
-          cd cli
-          go test -race -count=1 ./...
-
-      - name: Test server/ with race detector
-        shell: bash
-        env:
-          CGO_ENABLED: "1"
-        run: |
-          set -euo pipefail
-          cd server
-          go test -race -count=1 ./...
-
       - name: Run L1 live compiled-binary regression suite
         shell: bash
         env:
@@ -128,10 +135,101 @@ jobs:
           HOST_ARCH="$(go env GOARCH)"
           BIN_DIR="${RUNNER_TEMP}/ello-bin/${HOST_OS}-${HOST_ARCH}"
           cd server
-          ELLO_BIN_DIR="${BIN_DIR}" go test -tags live_l1 -v -count=1 -timeout 180s ./tests/live/...
+          ELLO_BIN_DIR="${BIN_DIR}" go test -tags live_l1 -v -count=1 -parallel 4 -timeout 180s ./tests/live/...
 
-      - name: Run mechanical architecture and isolation gate
+  go-test-unit:
+    name: Go Unit Tests -race (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.25.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+          cache-dependency-path: |
+            cli/go.sum
+            server/go.sum
+
+      - name: Test cli/ with race detector
         shell: bash
+        env:
+          CGO_ENABLED: "1"
         run: |
           set -euo pipefail
-          bash server/script/check_arch.sh
+          cd cli
+          go test -race -count=1 ./...
+
+      - name: Test server/ unit packages with race detector
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          cd server
+          UNIT_PKGS=()
+          while IFS= read -r pkg; do
+            [[ -n "${pkg}" ]] && UNIT_PKGS+=("${pkg}")
+          done < <(go list ./... | tr -d '\r' | grep -v '/tests/integration')
+          go test -race -count=1 "${UNIT_PKGS[@]}"
+
+  go-test-integration:
+    name: Go Integration Tests -race (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.25.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+          cache-dependency-path: |
+            cli/go.sum
+            server/go.sum
+
+      - name: Build ello-server and ello binaries for integration tests
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          HOST_OS="$(go env GOOS)"
+          EXT=""
+          if [[ "${HOST_OS}" == "windows" ]]; then
+            EXT=".exe"
+          fi
+          BIN_DIR="${RUNNER_TEMP}/ello-bin"
+          mkdir -p "${BIN_DIR}"
+          (cd server && go build -trimpath -o "${BIN_DIR}/ello-server${EXT}" ./cmd/ello-server)
+          (cd cli && go build -trimpath -o "${BIN_DIR}/ello${EXT}" ./cmd/ello)
+
+      - name: Test server/tests/integration with race detector
+        shell: bash
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          cd server
+          ELLO_BIN_DIR="${RUNNER_TEMP}/ello-bin" go test -race -count=1 -timeout 300s ./tests/integration/...

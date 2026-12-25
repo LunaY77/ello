@@ -78,6 +78,7 @@ func (s *recordingSink) snapshot() []sse.StreamEvent {
 }
 
 func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -204,6 +205,7 @@ func TestClaudeStreamJSONApprovalRedactionAndSteer(t *testing.T) {
 }
 
 func TestClaudeTreeGuardReapsGrandchildOnCancel(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -275,6 +277,7 @@ func runtimeGoschedWait() {
 }
 
 func TestCodexJSONRPCBidirectionalAndDisconnectCleanup(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -338,17 +341,15 @@ func TestCodexJSONRPCBidirectionalAndDisconnectCleanup(t *testing.T) {
 }
 
 func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	tmpDir := t.TempDir()
-	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
-	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	noSync := false
+	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions"), SyncOnWrite: &noSync})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
@@ -389,16 +390,22 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 		Redactor: eventbus.NewSecretRedactor(),
 	}
 
+	gatePolicy := scheduler.DefaultConcurrencyPolicy()
+	gatePolicy.LaunchStagger = 0
 	svc, err := session.NewService(session.Options{
 		DB:           db,
 		JournalStore: store,
 		Runner:       bridge,
+		Gate:         scheduler.NewConcurrencyGate(&gatePolicy, nil),
 		ElloHome:     tmpDir,
 	})
 	if err != nil {
 		t.Fatalf("session.NewService: %v", err)
 	}
-	defer svc.Bus().Close()
+	t.Cleanup(func() {
+		svc.Close()
+		svc.Bus().Close()
+	})
 
 	claudeID := sse.HarnessClaude
 	sess, err := svc.CreateSession(ctx, session.CreateRequest{
@@ -438,6 +445,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 // CLI option injection guards for Claude argv and uniform FilterSubprocessEnv
 // credential stripping (no override re-injection, suffix denylist, value alias).
 func TestClaudeArgvOptionInjectionAndFilterSubprocessEnv(t *testing.T) {
+	t.Parallel()
 	adapter := claude.NewAdapter(claude.Options{Binary: "claude"})
 	badRef := "--dangerously-skip-permissions"
 	argv := adapter.BuildArgv(core.RunRequest{
@@ -519,6 +527,7 @@ func TestClaudeArgvOptionInjectionAndFilterSubprocessEnv(t *testing.T) {
 // JSON-RPC `"id": null` is treated as a notification (not a server request)
 // and DefaultVersionProber executes through TreeGuard cleanly.
 func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -550,6 +559,7 @@ func TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber(t *testing.T) {
 }
 
 func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
+	t.Parallel()
 	interactiveCalled := false
 	bridge := &core.PermissionApprovalBridge{
 		Engine: permission.NewEngine(nil, nil),
@@ -595,6 +605,7 @@ func TestPermissionApprovalBridgeBlocksL3WhenCommandIsJSONNull(t *testing.T) {
 }
 
 func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
+	t.Parallel()
 	rejectCases := []json.RawMessage{
 		json.RawMessage(`null`),
 		json.RawMessage(`[]`),
@@ -637,6 +648,7 @@ func TestExtractClaudeControlRequestStrictJSONAndL3Protection(t *testing.T) {
 }
 
 func TestPermissionApprovalBridgeBlocksCaseShadowingAcrossAllHarnesses(t *testing.T) {
+	t.Parallel()
 	worktree := t.TempDir()
 	elloHome := t.TempDir()
 	safeFileJSON, _ := json.Marshal(filepath.Join(worktree, "ok.txt"))
@@ -721,6 +733,7 @@ func (b errApprovalBridge) Decide(_ context.Context, _ core.ApprovalRequest) (co
 }
 
 func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	oldRef := "thr_expired_1"
@@ -794,6 +807,7 @@ func TestCodexThreadResumeFailsOnAuthErrorAndFallsBackOnlyOnNotFound(t *testing.
 }
 
 func TestDetailedVersionProberAndApprovalErrorSurfacing(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -846,11 +860,7 @@ func TestApprovalRequestedEmitsAfterInboxCommitWithFullPayloadAndZeroNoise(t *te
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "ello.db")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
 	now := "2026-12-23T02:00:00Z"
 	if err := db.WriterDB.WithContext(ctx).Create(&model.Bot{
@@ -1035,6 +1045,7 @@ gotReq:
 }
 
 func TestClaudeAndCodexPhasedDeltaItemIndex(t *testing.T) {
+	t.Parallel()
 	// 1. Claude StreamState increments item_index across tool_use / tool_result boundaries.
 	claudeSink := newCapturingSink(nil)
 	claudeReq := core.RunRequest{

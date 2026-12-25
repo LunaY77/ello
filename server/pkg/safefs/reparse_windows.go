@@ -3,6 +3,7 @@
 package safefs
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,4 +141,36 @@ func RestrictSecretFilePermissions(path string) error {
 // TightenExistingSecretPermissions reapplies the protected owner-only DACL on Windows.
 func TightenExistingSecretPermissions(path string, _ os.FileInfo) error {
 	return RestrictSecretFilePermissions(path)
+}
+
+// OpenReadShared opens path for reading with FILE_SHARE_READ |
+// FILE_SHARE_WRITE | FILE_SHARE_DELETE so concurrent atomic replacements
+// (MoveFileExW / os.Rename) succeed without returning ERROR_ACCESS_DENIED
+// while readers hold the file open.
+func OpenReadShared(path string) (*os.File, error) {
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	h, err := windows.CreateFile(
+		ptr,
+		windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_ATTRIBUTE_NORMAL,
+		0,
+	)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+// isTransientRenameError reports whether err is a transient Windows sharing or
+// access-denied error that can happen briefly while another handle closes
+// concurrently with MoveFileExW.
+func isTransientRenameError(err error) bool {
+	return errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+		errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }

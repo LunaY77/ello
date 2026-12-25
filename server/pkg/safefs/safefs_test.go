@@ -3,10 +3,14 @@ package safefs_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/LunaY77/ello/server/pkg/safefs"
@@ -211,5 +215,89 @@ func TestScratchDirForDeterministicHashedLayout(t *testing.T) {
 	}
 	if got := safefs.ScratchDirFor(home, "   "); got != "" {
 		t.Fatalf("ScratchDirFor blank session = %q, want empty", got)
+	}
+}
+
+func TestOpenReadSharedAndConcurrentReplaceFileAtomic(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "models.json")
+
+	// Missing file returns os.ErrNotExist.
+	if _, err := safefs.OpenReadShared(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenReadShared(missing) err = %v, want os.ErrNotExist", err)
+	}
+
+	if err := safefs.ReplaceFileAtomic(target, []byte(`{"version":0}`), 0o600, false); err != nil {
+		t.Fatalf("initial ReplaceFileAtomic: %v", err)
+	}
+
+	// Verify single OpenReadShared read returns valid contents.
+	f, err := safefs.OpenReadShared(target)
+	if err != nil {
+		t.Fatalf("OpenReadShared: %v", err)
+	}
+	initialRaw, err := io.ReadAll(f)
+	_ = f.Close()
+	if err != nil || string(initialRaw) != `{"version":0}` {
+		t.Fatalf("OpenReadShared read = (%q, %v), want version 0", string(initialRaw), err)
+	}
+
+	// Hammer the same path concurrently with OpenReadShared readers and
+	// ReplaceFileAtomic writers to verify zero sharing/access-denied errors
+	// and atomic whole-document reads on all platforms.
+	const (
+		writerIters = 25
+		readerCount = 4
+	)
+	stopReaders := make(chan struct{})
+	errCh := make(chan error, readerCount+1)
+	var wg sync.WaitGroup
+
+	for range readerCount {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+				}
+				rf, openErr := safefs.OpenReadShared(target)
+				if openErr != nil {
+					errCh <- fmt.Errorf("concurrent OpenReadShared: %w", openErr)
+					return
+				}
+				raw, readErr := io.ReadAll(rf)
+				_ = rf.Close()
+				if readErr != nil {
+					errCh <- fmt.Errorf("concurrent read: %w", readErr)
+					return
+				}
+				var payload struct {
+					Version int `json:"version"`
+				}
+				if uErr := json.Unmarshal(raw, &payload); uErr != nil {
+					errCh <- fmt.Errorf("torn read %q: %w", string(raw), uErr)
+					return
+				}
+			}
+		}()
+	}
+
+	for i := 1; i <= writerIters; i++ {
+		body := fmt.Sprintf(`{"version":%d}`, i)
+		if wErr := safefs.ReplaceFileAtomic(target, []byte(body), 0o600, false); wErr != nil {
+			errCh <- fmt.Errorf("ReplaceFileAtomic iter %d: %w", i, wErr)
+			break
+		}
+	}
+	close(stopReaders)
+	wg.Wait()
+	close(errCh)
+
+	for rErr := range errCh {
+		t.Fatalf("concurrent read/replace failed: %v", rErr)
 	}
 }
