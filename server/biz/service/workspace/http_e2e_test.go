@@ -47,7 +47,7 @@ func (v staticAdminVerifier) VerifyStreamTicket(_ context.Context, _, _ string) 
 
 func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, db *dal.DBPair, browser *wssvc.DirectoryBrowser, cleanup func()) {
 	t.Helper()
-	middleware.RegisterGoPoolPanicHandler(nil)
+	ensureWorkspaceGoPoolPanicHandler()
 
 	pair := openTestDB(t)
 	br, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})

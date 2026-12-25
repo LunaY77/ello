@@ -13,6 +13,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
+	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
@@ -86,20 +87,29 @@ func (r *httpPromoteFakeRunner) StartRun(_ context.Context, req scheduler.RunExe
 	return h, nil
 }
 
+var registerSessionGoPoolOnce sync.Once
+
+func ensureSessionGoPoolPanicHandler() {
+	registerSessionGoPoolOnce.Do(func() {
+		middleware.RegisterGoPoolPanicHandler(nil)
+	})
+}
+
 func TestHTTPPromoteSessionQueueItemInterruptAndQueryValidation(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	middleware.RegisterGoPoolPanicHandler(nil)
+	ensureSessionGoPoolPanicHandler()
 
 	tmpDir := t.TempDir()
-	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
-	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	noSync := false
+	store, err := journal.NewStore(journal.Options{
+		BaseDir:     filepath.Join(tmpDir, "sessions"),
+		SyncOnWrite: &noSync,
+	})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
@@ -129,17 +139,23 @@ func TestHTTPPromoteSessionQueueItemInterruptAndQueryValidation(t *testing.T) {
 		t.Fatalf("seed bot: %v", err)
 	}
 
+	gatePolicy := scheduler.DefaultConcurrencyPolicy()
+	gatePolicy.LaunchStagger = 0
 	runner := &httpPromoteFakeRunner{startedCh: make(chan *httpPromoteFakeHandle, 8)}
 	svc, err := sessionsvc.NewService(sessionsvc.Options{
 		DB:           db,
 		JournalStore: store,
 		Runner:       runner,
+		Gate:         scheduler.NewConcurrencyGate(&gatePolicy, nil),
 		ElloHome:     tmpDir,
 	})
 	if err != nil {
 		t.Fatalf("session.NewService: %v", err)
 	}
-	defer svc.Bus().Close()
+	t.Cleanup(func() {
+		svc.Close()
+		svc.Bus().Close()
+	})
 
 	agyID := sse.HarnessAgy
 	sess, err := svc.CreateSession(ctx, sessionsvc.CreateRequest{
@@ -166,11 +182,11 @@ func TestHTTPPromoteSessionQueueItemInterruptAndQueryValidation(t *testing.T) {
 	h.Use(middleware.Recovery(), middleware.RequestID())
 	sessionrouter.Register(h, sessionhandler.NewHandler(svc))
 	go func() { _ = h.Run() }()
-	defer func() {
+	t.Cleanup(func() {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer shutCancel()
 		_ = h.Shutdown(shutCtx)
-	}()
+	})
 
 	// Start active run #1 and queue Q1 & Q2.
 	queueMode := scheduler.DeliveryQueue
@@ -255,7 +271,7 @@ func TestHTTPPromoteSessionQueueItemInterruptAndQueryValidation(t *testing.T) {
 
 	select {
 	case <-h1.cancelCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("expected run #1 cancelled after ?interrupt=true")
 	}
 
@@ -268,13 +284,34 @@ func TestHTTPPromoteSessionQueueItemInterruptAndQueryValidation(t *testing.T) {
 			t.Fatalf("expected run #2 input queued-2-urgent, got %q", gotInput)
 		}
 		h2.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "done-2"}
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Q2 run after ?interrupt=true")
 	}
 	select {
 	case h3 := <-runner.startedCh:
+		drainChecked := make(chan struct{}, 1)
+		if err := db.ReaderDB.Callback().Query().After("gorm:query").Register("test:observe_promote_drain", func(gdb *gorm.DB) {
+			if gdb != nil && gdb.Statement != nil && gdb.Statement.Table == "run_queue_items" {
+				select {
+				case drainChecked <- struct{}{}:
+				default:
+				}
+			}
+		}); err != nil {
+			t.Fatalf("register drain observer: %v", err)
+		}
 		h3.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "done-1"}
-	case <-time.After(2 * time.Second):
+		if err := svc.Scheduler().WaitActiveRun(ctx, sess.ID); err != nil {
+			t.Fatalf("WaitActiveRun after Q1 drain: %v", err)
+		}
+		select {
+		case <-drainChecked:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for post-run empty queue drain check")
+		}
+		unlock := svc.Scheduler().LockSession(sess.ID)
+		unlock()
+	case <-time.After(10 * time.Second):
 		t.Fatal("timed out waiting for Q1 drain")
 	}
 }

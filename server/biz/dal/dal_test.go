@@ -31,6 +31,7 @@ import (
 // SQLITE_BUSY, rejects writes on ReaderDB, and maps unique constraint
 // violations to gorm.ErrDuplicatedKey.
 func TestDualPoolSQLiteWALConcurrencyAndErrorMapping(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "ello-dual-pool.db")
 
@@ -168,15 +169,8 @@ func TestDualPoolSQLiteWALConcurrencyAndErrorMapping(t *testing.T) {
 // TestWriteTxCancelledContextShortCircuits verifies that WriteTx honors ctx
 // cancellation immediately without executing the transaction callback.
 func TestWriteTxCancelledContextShortCircuits(t *testing.T) {
-	pair, err := dal.Open(context.Background(), dal.Options{
-		Path: ":memory:",
-	})
-	if err != nil {
-		t.Fatalf("dal.Open failed: %v", err)
-	}
-	defer func() {
-		_ = pair.Close()
-	}()
+	t.Parallel()
+	pair := dal.OpenMigratedMemoryDB(t)
 
 	cancelledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -199,6 +193,7 @@ func TestWriteTxCancelledContextShortCircuits(t *testing.T) {
 // and invokes OnSlowTx when elapsed exceeds SlowTxWarn (100ms), without any
 // real wall-clock sleep.
 func TestWriteTxSlowTransactionStructuredWarning(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -256,6 +251,7 @@ func TestWriteTxSlowTransactionStructuredWarning(t *testing.T) {
 // connects WriterDB and ReaderDB to the same uniquely named shared-memory DB
 // while isolating distinct DBPair instances from each other.
 func TestOpenInMemoryDualPoolSharedAndIsolated(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	pair1, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -337,6 +333,7 @@ func TestOpenInMemoryDualPoolSharedAndIsolated(t *testing.T) {
 // create the exact target DB file, preserve WAL mode on WriterDB, and preserve
 // query_only(ON) write rejection on ReaderDB.
 func TestOpenEscapesSQLiteURIReservedCharacters(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	subDirs := []string{"proj#1", "dir%20encoded"}
 	if runtime.GOOS != "windows" {
@@ -399,16 +396,11 @@ func TestOpenEscapesSQLiteURIReservedCharacters(t *testing.T) {
 // TestWriteTxRejectsInvalidOutboxJSON verifies that raw string Scope/Patch
 // values passed to OutboxEvent must be syntactically valid JSON.
 func TestWriteTxRejectsInvalidOutboxJSON(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open failed: %v", err)
-	}
-	defer func() {
-		_ = pair.Close()
-	}()
+	pair := dal.OpenMigratedMemoryDB(t)
 
-	err = pair.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+	err := pair.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
 		return []dal.OutboxEvent{{
 			Entity:   "bot",
 			Action:   dal.ChangeActionUpdated,
