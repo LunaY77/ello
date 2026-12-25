@@ -39,17 +39,11 @@ export const KIND_TEXT: Record<
 /** 系统不允许时怎么打开：桌面版在系统设置里，浏览器在地址栏旁的站点设置里。 */
 export const DENIED_HOW: Record<'desktop' | 'browser', LocalizedText> = {
   desktop: {
-    zh: '打开「系统设置」→「通知」，在列表里找到 Ello，把“允许通知”打开。改好后回到这里，状态会自动更新。',
-    en: 'Enable notifications for Ello in System Settings → Notifications, then return here.',
+    zh: '请打开「系统设置 → 通知」，在列表中找到 Ello 并开启允许通知。',
+    en: 'Enable notifications for Ello in System Settings → Notifications.',
   },
   browser: {
-    zh: '点地址栏左边的站点图标，把这个网站的“通知”改为允许；或者在浏览器的站点设置里改。改好后回到这里，状态会自动更新。',
-    en: 'Allow notifications for this site in your browser site settings, then return here.',
+    zh: '请点击地址栏左侧站点图标，将本网站的通知权限改为允许。',
+    en: 'Allow notifications for this site in your browser site settings.',
   },
-};
-
-/** 桌面版读不到系统通知开关时的原因。 */
-export const NOT_READABLE: LocalizedText = {
-  zh: '桌面版的通知插件不提供系统里通知开关的真实状态，所以 Ello 只能照常发，发不发得出来取决于系统设置。',
-  en: 'The desktop notification bridge cannot read OS notification permission directly, so delivery depends on System Settings.',
 };

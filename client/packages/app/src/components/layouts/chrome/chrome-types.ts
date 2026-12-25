@@ -59,7 +59,7 @@ export type HostStatus = 'online' | 'reconnecting' | 'offline';
 /** 底部明暗主题态。 */
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-/** 设置目录 13 个分区标识。 */
+/** 设置目录分区标识（8 个一级分区与兼容路由别名）。 */
 export type SettingsTabId =
   | 'general'
   | 'appearance'
@@ -343,9 +343,9 @@ export interface SettingsNavProps {
 }
 
 /**
- * 13 项分组设置目录定义：
- * - 工作台（7 项）：通用 / 外观 / 终端 / 工作目录 / 快捷键 / 联网搜索 / 引擎
- * - 服务与用量（6 项）：用量 / 模型 / Bot / 通知 / 连接 / 服务状态
+ * 8 项分组设置目录定义：
+ * - 工作台（5 项）：通用 / 外观 / 终端 / 工作目录 / 引擎与模型
+ * - 服务与用量（3 项）：通知 / 用量 / 连接与诊断
  */
 export const SETTINGS_NAV_GROUPS: readonly SettingsGroup[] = [
   {
@@ -357,21 +357,21 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsGroup[] = [
         groupId: 'workspace',
         label: { zh: '通用', en: 'General' },
         keywords:
-          'general 通用 send enter cmd-enter 发送 permission 权限 ask restart 重启 language 语言',
+          'general 通用 send enter cmd-enter 发送 permission 权限 ask restart 重启 shortcuts 快捷键 keyboard keymap',
       },
       {
         id: 'appearance',
         groupId: 'workspace',
         label: { zh: '外观', en: 'Appearance' },
         keywords:
-          'appearance 外观 theme 主题 light 浅色 dark 深色 system 跟随系统 font zoom 字号 缩放 floor paper',
+          'appearance 外观 theme 主题 light 浅色 dark 深色 system 跟随系统 language locale 语言 font zoom 字号 缩放 floor paper',
       },
       {
         id: 'terminal',
         groupId: 'workspace',
         label: { zh: '终端', en: 'Terminal' },
         keywords:
-          'terminal 终端 shell zsh bash cursor 光标 font scrollback 回滚 webgl gpu',
+          'terminal 终端 shell zsh bash cursor 光标 font scrollback 回滚 webgl gpu ghostty',
       },
       {
         id: 'workspaces',
@@ -381,25 +381,11 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsGroup[] = [
           'workspaces 工作目录 repo repository 仓库 project 项目 git worktree 工作树 branch 分支',
       },
       {
-        id: 'shortcuts',
-        groupId: 'workspace',
-        label: { zh: '快捷键', en: 'Shortcuts' },
-        keywords:
-          'shortcuts 快捷键 keyboard keymap kbd 键位 global composer 发送 esc',
-      },
-      {
-        id: 'search',
-        groupId: 'workspace',
-        label: { zh: '联网搜索', en: 'Web Search' },
-        keywords:
-          'search 联网搜索 web grounding gemini deepseek tavily api key 连通性',
-      },
-      {
         id: 'engines',
         groupId: 'workspace',
-        label: { zh: '引擎', en: 'Engines' },
+        label: { zh: '引擎与模型', en: 'Engines & Models' },
         keywords:
-          'engines 引擎 claude codex antigravity harness probe 探测 runtime',
+          'engines 引擎 models 模型 catalog 目录 skills 技能 context 上下文 vision effort reasoning 推理 claude codex antigravity harness probe 探测 runtime',
       },
     ],
   },
@@ -408,6 +394,13 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsGroup[] = [
     label: { zh: '服务与用量', en: 'Service & Usage' },
     items: [
       {
+        id: 'notifications',
+        groupId: 'service-usage',
+        label: { zh: '通知', en: 'Notifications' },
+        keywords:
+          'notifications 通知 focus 前台 静默 免打扰 mute 静音 alert 提醒 sound 提示音 permission 权限',
+      },
+      {
         id: 'usage',
         groupId: 'service-usage',
         label: { zh: '用量', en: 'Usage' },
@@ -415,38 +408,11 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsGroup[] = [
           'usage 用量 quota 额度 token tokens cost 成本 billing 账单 provider claude codex antigravity limit 限额',
       },
       {
-        id: 'models',
-        groupId: 'service-usage',
-        label: { zh: '模型', en: 'Models' },
-        keywords:
-          'models 模型 catalog 目录 context 上下文 vision effort reasoning 推理',
-      },
-      {
-        id: 'agents',
-        groupId: 'service-usage',
-        label: { zh: 'Bot', en: 'Bots' },
-        keywords: 'agents bot bots skills 技能 角色 persona soul',
-      },
-      {
-        id: 'notifications',
-        groupId: 'service-usage',
-        label: { zh: '通知', en: 'Notifications' },
-        keywords:
-          'notifications 通知 dnd 免打扰 mute 静音 alert 提醒 sound 提示音',
-      },
-      {
         id: 'connections',
         groupId: 'service-usage',
-        label: { zh: '连接', en: 'Connections' },
+        label: { zh: '连接与诊断', en: 'Connection & Diagnostics' },
         keywords:
-          'connections 连接 server 服务 url token 令牌 host 主机 remote 远程 proxy 代理',
-      },
-      {
-        id: 'status',
-        groupId: 'service-usage',
-        label: { zh: '服务状态', en: 'Service Status' },
-        keywords:
-          'status 服务状态 health 健康 diagnostics 诊断 wal db sqlite logs 日志 observability',
+          'connections 连接 status 服务状态 health 健康 diagnostics 诊断 wal db sqlite logs 日志 observability server 服务 url token 令牌 host 主机 remote 远程',
       },
     ],
   },

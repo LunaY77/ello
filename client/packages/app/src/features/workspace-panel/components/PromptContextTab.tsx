@@ -52,12 +52,12 @@ import { ApiError, isAbort } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { formatCompactTokens } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
-import { navigateBot } from '@/lib/navigation';
+import { navigateTo } from '@/lib/navigation';
 import { cn } from '@/utils/cn';
 
 const COPIED_RESET_MS = 1_200;
 
-/** `MEMORY.md` 为系统自动维护的记忆索引层，在提示词预览中仅作只读索引展示，引导至右栏「记忆」编辑具体记忆主题。 */
+/** `MEMORY.md` 为系统自动维护的记忆索引层，在提示词预览中仅作只读索引展示，引导至 Bot 记忆库编辑具体记忆主题。 */
 function isMemoryIndexLayer(layer: PromptPreviewLayer): boolean {
   return (
     layer.edit_target === 'bot_memory' ||
@@ -502,7 +502,12 @@ export function PromptContextTab({
 
   const handleOpenMemoryTab = useCallback(() => {
     if (!resolvedBotId) return;
-    navigateBot(resolvedBotId, { tab: 'about', viewTransition: true });
+    navigateTo(
+      `/b/${encodeURIComponent(resolvedBotId)}?tab=memory`,
+      false,
+      undefined,
+      { viewTransition: true },
+    );
   }, [resolvedBotId]);
 
   const handleCopyLayer = useCallback(
@@ -1040,8 +1045,8 @@ export function PromptContextTab({
                           >
                             <span>
                               {pick({
-                                zh: '前往右栏编辑记忆',
-                                en: 'Edit topics in Memory',
+                                zh: '前往记忆库编辑',
+                                en: 'Edit in Memory',
                               })}
                             </span>
                             <ArrowUpRight aria-hidden className="size-3" />

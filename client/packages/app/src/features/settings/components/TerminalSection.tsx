@@ -237,13 +237,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
       data-testid="settings-terminal-section"
       className="flex flex-col gap-5 text-sm"
     >
-      <SettingsSectionHeader
-        title={pick({ zh: '终端', en: 'Terminal' })}
-        description={pick({
-          zh: '配置内置终端的等宽字体、光标形态、剪贴板交互与缓冲行为，改动即时同步至所有活跃终端。',
-          en: 'Configure monospace font, cursor style, clipboard behavior, and scrollback. Changes apply live to active terminals.',
-        })}
-      />
+      <SettingsSectionHeader title={pick({ zh: '终端', en: 'Terminal' })} />
 
       {/* 1. 字体与光标 */}
       <SettingsGroup title={pick({ zh: '字体与光标', en: 'Font & Cursor' })}>
@@ -251,10 +245,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
 
         <SettingsRow
           title={pick({ zh: '等宽字体', en: 'Font family' })}
-          description={pick({
-            zh: '用于终端画布渲染的等宽字体栈。',
-            en: 'Monospace font stack used for terminal rendering.',
-          })}
           searchText="font family monospace sf mono jetbrains menlo fira code 字体 等宽"
           control={
             <Select
@@ -305,10 +295,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
 
         <SettingsRow
           title={pick({ zh: '字号与行高', en: 'Font size & line height' })}
-          description={pick({
-            zh: '改动即时触发活跃终端重新计算行列并自适应画布。',
-            en: 'Changes immediately refit active terminals to the viewport.',
-          })}
           searchText="font size line height px 字号 行高"
           control={
             <div className="flex flex-wrap items-center gap-2">
@@ -373,10 +359,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
 
         <SettingsRow
           title={pick({ zh: '光标形态', en: 'Cursor style' })}
-          description={pick({
-            zh: '未聚焦分屏自动切换为空心轮廓防视觉干扰。',
-            en: 'Unfocused split panes automatically render as an outline cursor.',
-          })}
           searchText="cursor style bar block underline 光标 形态 竖线 方块 下划线"
           control={
             <SegmentedControl
@@ -393,10 +375,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
 
         <SettingsRow
           title={pick({ zh: '光标闪烁', en: 'Cursor blink' })}
-          description={pick({
-            zh: '系统开启「减弱动态效果」时自动保持静态光标。',
-            en: 'Automatically stays static when prefers-reduced-motion is enabled.',
-          })}
           searchText="cursor blink animation reduced motion 光标 闪烁"
           control={
             <Switch
@@ -417,10 +395,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
       >
         <SettingsRow
           title={pick({ zh: '输入时自动滚动到底部', en: 'Scroll on input' })}
-          description={pick({
-            zh: '查看历史输出时，键入字符立即跳回当前提示符。',
-            en: 'Jump back to the active prompt when typing while scrolled up.',
-          })}
           searchText="scroll on input bottom 滚动 输入"
           control={
             <Switch
@@ -438,11 +412,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
         />
 
         <SettingsRow
-          title={pick({ zh: '选中即自动复制', en: 'Copy on select' })}
-          description={pick({
-            zh: '在终端拖选文本结束后自动写入系统剪贴板。',
-            en: 'Automatically copy selected terminal text to the clipboard.',
-          })}
+          title={pick({ zh: '选中文本自动复制', en: 'Copy on select' })}
           searchText="copy on select clipboard 选中 复制 剪贴板"
           control={
             <Switch
@@ -458,15 +428,15 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
 
         <SettingsRow
           title={pick({ zh: '右键直接粘贴', en: 'Right-click to paste' })}
-          description={
+          tooltip={
             mac
               ? pick({
-                  zh: '开启后右键直接粘贴剪贴板内容；按住 Control+点击 可打开右键菜单。',
-                  en: 'Paste on right-click; hold Control+Click to open the context menu.',
+                  zh: '按住 Control+点击 可打开右键菜单',
+                  en: 'Hold Control+Click to open the context menu',
                 })
               : pick({
-                  zh: '开启后右键直接粘贴剪贴板内容；按住 Shift+右键 可打开右键菜单。',
-                  en: 'Paste on right-click; hold Shift+Right-click to open the context menu.',
+                  zh: '按住 Shift+右键 可打开右键菜单',
+                  en: 'Hold Shift+Right-click to open the context menu',
                 })
           }
           searchText="right click paste clipboard context menu 右键 粘贴"
@@ -491,10 +461,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
             title={pick({
               zh: 'macOS Option 键作为 Meta',
               en: 'macOS Option key as Meta',
-            })}
-            description={pick({
-              zh: '启用后支持 ⌥B / ⌥F / ⌥D 等行内跳词快捷键。',
-              en: 'Enables readline word navigation shortcuts like ⌥B, ⌥F, and ⌥D.',
             })}
             searchText="macos option meta alt key 键"
             control={
@@ -566,10 +532,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
             zh: 'GPU 加速渲染 (WebGL)',
             en: 'GPU acceleration (WebGL)',
           })}
-          description={pick({
-            zh: '自动模式下优先使用 WebGL，遇上下文异常时静默回退 DOM 渲染。',
-            en: 'Auto prefers WebGL and silently falls back to DOM rendering on errors.',
-          })}
           searchText="gpu webgl dom renderer 渲染 加速"
           control={
             <SegmentedControl
@@ -592,10 +554,6 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
             zh: '粗体使用高亮 ANSI 色彩',
             en: 'Draw bold text in bright colors',
           })}
-          description={pick({
-            zh: '为加粗的 ANSI 文本自动提亮对应前景色。',
-            en: 'Render bold ANSI text using the bright color palette.',
-          })}
           searchText="bold bright ansi color 粗体 高亮 色彩"
           control={
             <Switch
@@ -614,12 +572,8 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
 
         <SettingsRow
           title={pick({
-            zh: '历史回滚行数 (Scrollback)',
+            zh: '历史回滚行数',
             en: 'Scrollback buffer lines',
-          })}
-          description={pick({
-            zh: '每个终端窗格保留的最大历史行数（500–50,000）。',
-            en: 'Maximum scrollback lines retained per terminal pane (500–50,000).',
           })}
           searchText="scrollback buffer lines history 历史 回滚 行数 缓冲"
           control={

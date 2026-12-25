@@ -169,7 +169,10 @@ export function isLauncherUrlInput(raw: string): boolean {
 }
 
 /**
- * 将工作树绝对路径压缩为紧凑展示短路径（如 `/Users/alice/Code/ello` -> `~/ello` 或末级目录名）。
+ * 将工作树绝对路径压缩为紧凑展示短路径：
+ * - 用户主目录下返回 `~/<leaf>`（如 `/Users/alice/Code/ello` → `~/ello`）；
+ * - 临时工作区（`/private/tmp/...`、`/tmp/...`、`/var/folders/...`）仅保留最末仓库短名（如 `nebula-core`）；
+ * - 其余路径保留末尾两段。
  */
 export function formatShortWorktreePath(
   rawPath: string | null | undefined,
@@ -191,6 +194,12 @@ export function formatShortWorktreePath(
   }
 
   const parts = normalized.split('/').filter(Boolean);
+  if (
+    /^\/(?:private\/tmp|tmp|var\/folders)\//i.test(normalized) ||
+    parts.length <= 1
+  ) {
+    return parts.at(-1) ?? normalized;
+  }
   if (parts.length <= 2) return normalized;
   return parts.slice(-2).join('/');
 }
@@ -300,12 +309,11 @@ export function filterLauncherEntries(params: {
   );
   const actions = [...dynamicActions, ...filteredBaseActions];
 
-  const maxRecents = 4;
+  // 启动器聚焦当前工作区工具与变更文件（全局跨会话搜索留给 ⌘K）：
+  // - 工作区变更紧跟核心工具动作之后；
+  // - 当前 Bot 最近会话仅保留紧凑续聊（全宽上限 2 条；窄分屏默认隐藏，输入搜索词时按需匹配）。
   const maxFiles = isCompact ? 3 : 4;
-
-  const recents = recentSessions
-    .filter((session) => matchesQuery(session.title))
-    .slice(0, maxRecents);
+  const maxRecents = isCompact && !q ? 0 : 2;
 
   const files = changedFiles
     .filter((file) =>
@@ -313,10 +321,17 @@ export function filterLauncherEntries(params: {
     )
     .slice(0, maxFiles);
 
+  const recents =
+    maxRecents > 0
+      ? recentSessions
+          .filter((session) => matchesQuery(session.title))
+          .slice(0, maxRecents)
+      : [];
+
   const flat: LauncherFlatItem[] = [
     ...actions.map((item): LauncherFlatItem => ({ section: 'action', item })),
-    ...recents.map((item): LauncherFlatItem => ({ section: 'recent', item })),
     ...files.map((item): LauncherFlatItem => ({ section: 'file', item })),
+    ...recents.map((item): LauncherFlatItem => ({ section: 'recent', item })),
   ];
 
   return { actions, recents, files, flat };

@@ -238,13 +238,15 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   const nonBotsMain = page.getByRole('main');
   await expect(
     nonBotsMain
-      .getByRole('list', { name: '工作流' })
+      .getByRole('list', { name: '自动化' })
       .getByText('每日技术早报', { exact: true }),
   ).toBeVisible();
   await page.getByTestId('chrome-nav-connectors').click();
   await expect(nonBotsMain.getByText(/长连接/)).toBeVisible();
   await switchLocaleViaSettings(page, 'en');
-  await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
+  await expect(
+    nonBotsMain.getByRole('button', { name: 'Add connector' }),
+  ).toBeVisible();
 
   expect(failures).toEqual([]);
 });

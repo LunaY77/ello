@@ -14,6 +14,7 @@ import { toast } from 'sonner';
 
 import { GitHubConnectorPanel } from './GitHubConnectorPanel';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -30,21 +31,29 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import {
   queryKeys,
   useConnectorWhitelist,
   useShell,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  Bot,
-  Connector,
-  GitHubConnectorStatusView,
-  PeerKind,
-  UpdateConnectorInput,
+import {
+  isBotColorToken,
+  isBotIconName,
+  type Bot,
+  type Connector,
+  type GitHubConnectorStatusView,
+  type PeerKind,
+  type UpdateConnectorInput,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
+
+function stripAtPrefix(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw.trim().replace(/^@+/, '');
+}
 
 interface ConnectorCardProps {
   connector: Connector;
@@ -118,17 +127,23 @@ export function ConnectorCard({
   const defaultBotObj = bots.find((b) => b.id === connector.default_bot_id);
   const defaultBotName = defaultBotObj?.name ?? connector.default_bot_id ?? '—';
 
+  const activeGithubUser = githubStatusQuery.data?.active_user?.trim() || null;
+
   const subtitle =
     connector.kind === 'github'
       ? connector.transport_mode === 'reverse'
-        ? pick({
-            zh: 'GitHub · Webhook + ETag 对账',
-            en: 'GitHub · Webhook + ETag reconcile',
-          })
-        : pick({
-            zh: 'GitHub · ETag 304 免配额轮询',
-            en: 'GitHub · ETag 304 polling',
-          })
+        ? activeGithubUser
+          ? `${activeGithubUser} · Webhook`
+          : 'GitHub · Webhook'
+        : activeGithubUser
+          ? pick({
+              zh: `gh CLI · ${activeGithubUser} · 轮询监听`,
+              en: `gh CLI · ${activeGithubUser} · Polling`,
+            })
+          : pick({
+              zh: 'gh CLI · 轮询监听',
+              en: 'gh CLI · Polling',
+            })
       : connector.kind === 'feishu'
         ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
         : connector.endpoint || t('conn.longConn');
@@ -443,7 +458,7 @@ export function ConnectorCard({
                           : 'text-muted-foreground hover:text-foreground',
                       )}
                     >
-                      {pick({ zh: 'ETag 轮询', en: 'ETag polling' })}
+                      {pick({ zh: '轮询监听', en: 'Polling' })}
                     </button>
                     <button
                       type="button"
@@ -724,76 +739,119 @@ export function ConnectorCard({
         </div>
       )}
 
-      {/* Allowed bots toggle chips (non-GitHub connectors; GitHub uses dedicated Bot ACL policy section) */}
+      {/* Allowed bots compact switch list (non-GitHub connectors; GitHub uses dedicated Bot ACL policy section) */}
       {connector.kind !== 'github' && (
-        <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">
-          <span className="text-muted-foreground">{t('conn.allowBots')}</span>
-          <div className="flex flex-wrap gap-1.5">
-            {bots.map((bot) => {
-              const active = allowedBotIds.includes(bot.id);
-              return (
-                <button
-                  key={bot.id}
+        <section
+          aria-label={t('conn.allowBots')}
+          data-testid="connector-bot-acl-section"
+          className="border-t border-border px-4 py-3 text-xs"
+        >
+          <div className="mb-2 text-xs font-medium text-muted-foreground">
+            {t('conn.allowBots')}
+          </div>
+          <div className="divide-y divide-border/70 overflow-hidden rounded-[var(--radius-md)] border border-border bg-card">
+            {bots.length === 0 ? (
+              <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                {pick({ zh: '暂无可授权的 Bot', en: 'No bots available' })}
+              </div>
+            ) : (
+              bots.map((bot) => {
+                const pureName = stripAtPrefix(bot.name) || bot.id;
+                const active = allowedBotIds.includes(bot.id);
+                const roleLabel = bot.role.trim();
+                return (
+                  <div
+                    key={bot.id}
+                    data-testid={`connector-bot-acl-row-${bot.id}`}
+                    className="flex h-10 items-center justify-between gap-3 px-3"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <BotAvatar
+                        botId={bot.id}
+                        icon={isBotIconName(bot.icon) ? bot.icon : undefined}
+                        color={
+                          isBotColorToken(bot.color) ? bot.color : 'indigo'
+                        }
+                        avatar={bot.avatar_ref}
+                        name={pureName}
+                        size="xs"
+                        className="size-[22px] shrink-0"
+                      />
+                      <span className="max-w-[180px] shrink-0 truncate text-sm font-medium text-foreground">
+                        {pureName}
+                      </span>
+                      {roleLabel && roleLabel !== pureName ? (
+                        <span
+                          title={roleLabel}
+                          className="inline-block h-[18px] max-w-[200px] min-w-0 truncate rounded-[var(--radius-sm)] bg-secondary px-1.5 align-middle text-2xs leading-[18px] text-muted-foreground"
+                        >
+                          {roleLabel}
+                        </span>
+                      ) : null}
+                    </div>
+                    <Switch
+                      checked={active}
+                      aria-label={pick({
+                        zh: `允许 ${pureName} 使用 ${connector.name}`,
+                        en: `Allow ${pureName} to use ${connector.name}`,
+                      })}
+                      data-testid={`connector-bot-acl-switch-${bot.id}`}
+                      onCheckedChange={() => {
+                        onToggleBotAcl(bot.id, active);
+                      }}
+                    />
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Default reply bot selector — chat messaging connectors (e.g. Feishu) only */}
+      {connector.kind === 'feishu' && (
+        <div
+          data-testid="connector-default-bot-row"
+          className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center"
+        >
+          <span className="text-muted-foreground">{t('conn.defaultBot')}</span>
+          <div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
                   type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    onToggleBotAcl(bot.id, active);
-                  }}
-                  className={cn(
-                    'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-sans text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    active
-                      ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
-                      : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-                  )}
+                  variant="outline"
+                  size="xs"
+                  aria-label={`${connector.name} ${t('conn.defaultBot')} ${defaultBotName}`}
+                  className="h-7 gap-2 font-sans text-xs"
                 >
-                  <span>{bot.name}</span>
-                  {active && <Check className="size-3 text-primary" />}
-                </button>
-              );
-            })}
+                  <span>{defaultBotName}</span>
+                  <ChevronDown className="size-3.5 text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="min-w-44">
+                {bots.map((bot) => (
+                  <DropdownMenuItem
+                    key={bot.id}
+                    onSelect={() => {
+                      onUpdate(
+                        { default_bot_id: bot.id },
+                        `${t('conn.defaultSet')} ${bot.name}`,
+                      );
+                    }}
+                    className="justify-between font-sans text-xs"
+                  >
+                    <span>{bot.name}</span>
+                    {connector.default_bot_id === bot.id && (
+                      <Check className="size-3.5 text-primary" />
+                    )}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
       )}
-
-      {/* Default reply bot selector */}
-      <div className="grid grid-cols-1 gap-2 border-t border-border px-4 py-3 text-xs sm:grid-cols-[140px_1fr] sm:items-center">
-        <span className="text-muted-foreground">{t('conn.defaultBot')}</span>
-        <div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                aria-label={`${connector.name} ${t('conn.defaultBot')} ${defaultBotName}`}
-                className="h-7 gap-2 font-sans text-xs"
-              >
-                <span>{defaultBotName}</span>
-                <ChevronDown className="size-3.5 text-muted-foreground" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="min-w-44">
-              {bots.map((bot) => (
-                <DropdownMenuItem
-                  key={bot.id}
-                  onSelect={() => {
-                    onUpdate(
-                      { default_bot_id: bot.id },
-                      `${t('conn.defaultSet')} ${bot.name}`,
-                    );
-                  }}
-                  className="justify-between font-sans text-xs"
-                >
-                  <span>{bot.name}</span>
-                  {connector.default_bot_id === bot.id && (
-                    <Check className="size-3.5 text-primary" />
-                  )}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      </div>
 
       {/* Delete connector confirmation dialog */}
       <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>

@@ -119,7 +119,7 @@ const BADGE_CLASS: Record<FileGitBadge, string> = {
  * C22 · 左置高密度 24px 可拖拽调宽目录树与全文搜索抽屉：
  * - 位于代码查看器左侧（`border-r`），与顶栏最左 `FolderTree` 按钮垂直对齐；
  * - 默认 `228px`，可拖拽范围 `200px–340px`（受限于容器 `45%`），`0ms` 跟手并持久化至 `ello.workbench.codeTreeWidth`，双击复位；
- * - 窄分屏（`< 480px`）自动切换为贴左边缘浮层抽屉，点击文件后自动收起；
+ * - 窄于 `820px` 自动切换为贴左边缘浮层抽屉（不挤压代码区宽度），点击文件后自动收起；
  * - 复用后端 `GET /v1/worktrees/{wid}/search` 全文检索。
  */
 export function CodeTreeDrawer({

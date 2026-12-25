@@ -44,7 +44,7 @@ function render(sink: NotificationSink, backend = new FakeBackend()) {
   );
 }
 
-describe('DND schedule helpers (C32)', () => {
+describe('DND schedule helpers', () => {
   it('handles overnight schedule 23:00-08:00 correctly', () => {
     expect(isOvernightSchedule('23:00', '08:00')).toBe(true);
     expect(validateDndSchedule('23:00', '08:00')).toBeNull();
@@ -87,7 +87,7 @@ describe('DND schedule helpers (C32)', () => {
   });
 });
 
-describe('Notifications page (C32)', () => {
+describe('NotificationsSection (single source of truth)', () => {
   beforeEach(() => {
     patchPrefsState({
       notifications: {
@@ -108,35 +108,62 @@ describe('Notifications page (C32)', () => {
     });
   });
 
-  it('uses Radix Switch exclusively with zero native checkbox inputs', async () => {
-    const { container } = render(sinkWith('granted'));
-    expect(await screen.findByText('系统允许通知。')).toBeInTheDocument();
+  it('uses Radix Switch exclusively with zero gray subtitles, zero P0 duplicate shield, and includes foreground focus mute switch', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const { container } = render(sinkWith('granted'), backend);
+
+    expect(await screen.findByText('已授权')).toBeInTheDocument();
     expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(
       0,
     );
-    expect(screen.getByRole('switch', { name: '允许通知' })).toHaveAttribute(
-      'aria-checked',
-      'true',
+    expect(
+      screen.getByRole('switch', { name: '允许系统通知' }),
+    ).toHaveAttribute('aria-checked', 'true');
+
+    // Foreground mute switch sends PATCH /v1/settings from NotificationsSection
+    const focusMuteSwitch = screen.getByRole('switch', {
+      name: '窗口在前台时不弹系统通知',
+    });
+    expect(focusMuteSwitch).toHaveAttribute('aria-checked', 'true');
+    await user.click(focusMuteSwitch);
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'PATCH' &&
+            req.path === '/v1/settings' &&
+            (req.body as { suppress_notifications_while_focused?: boolean })
+              .suppress_notifications_while_focused === false,
+        ),
+      ).toBe(true);
+    });
+
+    // No jargon ("DND", "Tasks 徽标") or duplicate orange P0 shield badge
+    expect(container.textContent).not.toContain('DND');
+    expect(container.textContent).not.toContain('Tasks 徽标');
+    expect(screen.getByTestId('notify-tier-p0-row').textContent).not.toContain(
+      'P0',
     );
   });
 
-  it('says it cannot confirm when the desktop plugin cannot read the system state', async () => {
+  it('shows only Unknown badge and Open System Settings button without NOT_READABLE disclaimer when permission is unknown', async () => {
     render(sinkWith('unknown'));
+    const row = await screen.findByTestId('notification-permission-row');
+    expect(within(row).getByText('未确认')).toBeInTheDocument();
     expect(
-      await screen.findByText(/无法确认系统是否允许通知，请到系统设置里查看/),
-    ).toBeInTheDocument();
-    expect(screen.queryByText('系统允许通知。')).toBeNull();
+      within(row).getByTestId('notification-open-system-settings'),
+    ).toHaveTextContent('打开系统设置');
+    expect(row.textContent).not.toContain('桌面版的通知插件');
   });
 
-  it('syncs 4-way presets with P0/P1 switches, hides fake P2 proactive row, and switches to custom on manual toggle', async () => {
+  it('syncs presets with tier switches and switches to custom on manual toggle', async () => {
     const user = userEvent.setup();
     render(sinkWith('granted'));
-    await screen.findByText('系统允许通知。');
+    await screen.findByText('已授权');
 
-    // Unwired P2 proactive fake row must remain hidden
     expect(screen.queryByTestId('notify-tier-p2-row')).toBeNull();
 
-    // Select P0 Only preset
     await user.click(screen.getByRole('button', { name: '仅紧急' }));
     expect(getPrefsState().notifications.preset).toBe('p0-only');
     expect(getPrefsState().notifications.tiers).toEqual({
@@ -144,29 +171,24 @@ describe('Notifications page (C32)', () => {
       p1: false,
       p2: false,
     });
-    expect(getPrefsState().notifications.answer).toBe(false);
-    expect(getPrefsState().notifications.proactive).toBe(false);
 
-    // Manually toggle P1 on -> automatically switches preset to custom
     await user.click(
-      screen.getByRole('switch', { name: 'P1 · 常规完成与 @ 提及' }),
+      screen.getByRole('switch', { name: '常规任务完成与提及提醒' }),
     );
     expect(getPrefsState().notifications.preset).toBe('custom');
     expect(getPrefsState().notifications.tiers.p1).toBe(true);
-    expect(getPrefsState().notifications.answer).toBe(true);
 
-    // Turning off master switch disables tier switches
-    await user.click(screen.getByRole('switch', { name: '允许通知' }));
+    await user.click(screen.getByRole('switch', { name: '允许系统通知' }));
     expect(getPrefsState().notifications.enabled).toBe(false);
     expect(
-      screen.getByRole('switch', { name: 'P0 · Needs you / 审批与报错' }),
+      screen.getByRole('switch', { name: '待处理决策、审批与异常提醒' }),
     ).toBeDisabled();
   });
 
-  it('toggles DND, allowP0Bypass, and shows overnight hint for 23:00-08:00', async () => {
+  it('toggles Do Not Disturb, urgent bypass, and shows overnight hint for 23:00-08:00', async () => {
     const user = userEvent.setup();
     render(sinkWith('granted'));
-    await screen.findByText('系统允许通知。');
+    await screen.findByText('已授权');
 
     expect(screen.getByTestId('dnd-overnight-hint')).toHaveTextContent(
       '次日 08:00',
@@ -175,7 +197,11 @@ describe('Notifications page (C32)', () => {
     await user.click(screen.getByRole('switch', { name: '立即开启免打扰' }));
     expect(getPrefsState().notifications.dnd.enabled).toBe(true);
 
-    await user.click(screen.getByRole('switch', { name: 'P0 Needs you 穿透' }));
+    await user.click(
+      screen.getByRole('switch', {
+        name: '免打扰期间仍显示紧急审批与报错提醒',
+      }),
+    );
     expect(getPrefsState().notifications.dnd.allowP0Bypass).toBe(false);
   });
 
@@ -187,14 +213,11 @@ describe('Notifications page (C32)', () => {
 
     render(sinkWith('granted'), backend);
 
-    expect(screen.queryByText(/跨设备同步/)).toBeNull();
-
     const botSwitch = await screen.findByRole('switch', {
       name: `静音 ${firstBot.name}`,
     });
     expect(botSwitch).toHaveAttribute('aria-checked', 'false');
 
-    // Mute bot succeeds
     await user.click(botSwitch);
     await waitFor(() => {
       expect(
@@ -207,7 +230,6 @@ describe('Notifications page (C32)', () => {
       expect(botSwitch).toHaveAttribute('aria-checked', 'true');
     });
 
-    // Bot unmute fails -> rolls back to muted=true and displays inline error
     backend.failNext(
       (req) =>
         req.method === 'POST' && req.path === `/v1/bots/${firstBot.id}/unmute`,
@@ -255,64 +277,50 @@ describe('Notifications page (C32)', () => {
     });
   });
 
-  it('says plainly that the system does not allow notifications, and how to turn them on', async () => {
-    render(sinkWith('denied'));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      '系统没有允许通知',
-    );
-    expect(screen.getByRole('alert')).toHaveTextContent('站点');
+  it('handles denied, default (requestable), and unsupported permission states cleanly', async () => {
+    const deniedView = render(sinkWith('denied'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('已拒绝');
+    expect(
+      screen.getByTestId('notification-open-system-settings'),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '申请通知权限' })).toBeNull();
-  });
+    deniedView.unmount();
 
-  it('offers to ask the system when it has not been asked yet', async () => {
     const sink = sinkWith('default', 'granted');
     const user = userEvent.setup();
-    render(sink);
+    const defaultView = render(sink);
     await user.click(
       await screen.findByRole('button', { name: '申请通知权限' }),
     );
     expect(sink.asked).toBe(1);
-    expect(await screen.findByText('系统允许通知。')).toBeInTheDocument();
-  });
+    expect(await screen.findByText('已授权')).toBeInTheDocument();
+    defaultView.unmount();
 
-  it('says so when the environment has no notifications', async () => {
     render(sinkWith('unsupported'));
-    expect(
-      await screen.findByText('这个浏览器不支持系统通知。'),
-    ).toBeInTheDocument();
-  });
-
-  it('tells where mute states persist and where the system decides', async () => {
-    render(sinkWith('granted'));
-    expect(await screen.findByText(/持久化在控制面服务端/)).toBeInTheDocument();
-    expect(screen.getByText(/由浏览器决定/)).toBeInTheDocument();
+    expect(await screen.findByText('当前环境不支持')).toBeInTheDocument();
   });
 
   it('supports keyboard time editing with arbitrary minutes, normalization, invalid guard, and same-time rejection', async () => {
     const user = userEvent.setup();
     render(sinkWith('granted'));
-    await screen.findByText('系统允许通知。');
+    await screen.findByText('已授权');
 
-    // Enable scheduled DND
     await user.click(screen.getByRole('switch', { name: '定时免打扰' }));
 
     const startInput = screen.getByTestId('dnd-schedule-start');
     const endInput = screen.getByTestId('dnd-schedule-end');
 
-    // Direct keyboard input: arbitrary minute 23:15
     await user.clear(startInput);
     await user.type(startInput, '23:15{Enter}');
     expect(startInput).toHaveValue('23:15');
     expect(getPrefsState().notifications.dnd.schedule.start).toBe('23:15');
 
-    // Single-digit hour 8:05 normalizes to 08:05 on blur
     await user.clear(endInput);
     await user.type(endInput, '8:05');
     fireEvent.blur(endInput);
     expect(endInput).toHaveValue('08:05');
     expect(getPrefsState().notifications.dnd.schedule.end).toBe('08:05');
 
-    // Invalid format blocks save and sets aria-invalid
     await user.clear(startInput);
     await user.type(startInput, '25:99');
     fireEvent.blur(startInput);
@@ -322,7 +330,6 @@ describe('Notifications page (C32)', () => {
     );
     expect(getPrefsState().notifications.dnd.schedule.start).toBe('23:15');
 
-    // Restore valid time and test start === end rejection
     await user.clear(startInput);
     await user.type(startInput, '08:05{Enter}');
     expect(startInput).toHaveAttribute('aria-invalid', 'true');
@@ -352,9 +359,8 @@ describe('Notifications page (C32)', () => {
       </NotificationSinkContext.Provider>,
       { shell: createTestShell(new FakeBackend()) },
     );
-    await screen.findByText('系统允许通知。');
+    await screen.findByText('已授权');
 
-    // Open start time dual-column popover via clock trigger
     await user.click(screen.getByTestId('dnd-schedule-start-trigger'));
     const popover = await screen.findByTestId('dnd-schedule-start-popover');
     expect(popover).toBeVisible();
@@ -367,14 +373,12 @@ describe('Notifications page (C32)', () => {
     expect(screen.getByTestId('dnd-schedule-start')).toHaveValue('22:45');
     expect(getPrefsState().notifications.dnd.schedule.start).toBe('22:45');
 
-    // Pressing Escape closes the popover without triggering SettingsPage onBack
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByTestId('dnd-schedule-start-popover')).toBeNull();
     });
     expect(onBack).not.toHaveBeenCalled();
 
-    // Quick preset button applies value and closes popover
     await user.click(screen.getByTestId('dnd-schedule-start-trigger'));
     const reopened = await screen.findByTestId('dnd-schedule-start-popover');
     await user.click(within(reopened).getByRole('button', { name: '23:00' }));

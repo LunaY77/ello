@@ -277,7 +277,7 @@ describe('UsageSection (jsdom component tests)', () => {
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('renders all 4 layers inline without dialog chrome, strips @ from bot names, and toggles chart/breakdown dimensions', async () => {
+  it('renders streamlined 3-block layout without heatmap or token mix bar, draws honest daily bars, strips @ from bot names, and switches breakdown tabs', async () => {
     const user = userEvent.setup();
     const onRefresh = vi.fn();
 
@@ -291,23 +291,40 @@ describe('UsageSection (jsdom component tests)', () => {
 
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.queryByRole('button', { name: '关闭' })).toBeNull();
+    // 44-week heatmap and duplicate 4-color token mix card are removed
+    expect(screen.queryByTestId('usage-heatmap-card')).toBeNull();
+    expect(screen.queryByRole('grid', { name: '活跃度' })).toBeNull();
+    expect(screen.queryByTestId('usage-provider-mix-card')).toBeNull();
 
-    expect(screen.getByTestId('usage-section-kpi-tokens')).toHaveTextContent(
-      '42.8M',
-    );
+    // 3 core KPI cards: cost, tokens, cache hit rate
     expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
       '$38.42',
     );
-    expect(screen.getByTestId('usage-section-kpi-sessions')).toHaveTextContent(
-      '48',
+    expect(screen.getByTestId('usage-section-kpi-tokens')).toHaveTextContent(
+      '42.8M',
     );
     expect(screen.getByTestId('usage-section-kpi-cache')).toHaveTextContent(
       '71.4%',
     );
+    expect(screen.getByTestId('usage-section-subtitle')).toHaveTextContent(
+      '48',
+    );
 
-    const botCard = screen.getByTestId('usage-bot-card');
-    expect(within(botCard).getByText('LeadCoordinator')).toBeInTheDocument();
-    expect(within(botCard).queryByText('@LeadCoordinator')).toBeNull();
+    // Honest bar chart (no smooth cubic Bezier fake-peak curves)
+    const trendCard = screen.getByTestId('usage-trend-card');
+    const chartSvg = within(trendCard).getByRole('img', { name: '每日费用' });
+    expect(chartSvg).toHaveAttribute('data-chart-type', 'bar');
+    expect(chartSvg.querySelectorAll('path')).toHaveLength(0);
+    expect(
+      chartSvg.querySelectorAll('rect[data-testid^="usage-trend-bar-"]').length,
+    ).toBeGreaterThan(0);
+
+    // Unified breakdown card defaults to By Bot, strips @ prefix, and switches cleanly to By Model / By Day
+    const breakdownCard = screen.getByTestId('usage-breakdown-card');
+    expect(
+      within(breakdownCard).getByText('LeadCoordinator'),
+    ).toBeInTheDocument();
+    expect(within(breakdownCard).queryByText('@LeadCoordinator')).toBeNull();
 
     const tokensToggle = screen.getByTestId('usage-trend-tokens');
     await user.click(tokensToggle);
@@ -321,25 +338,17 @@ describe('UsageSection (jsdom component tests)', () => {
       '12月21日',
     );
 
+    const modelToggle = screen.getByTestId('usage-breakdown-model');
+    await user.click(modelToggle);
+    expect(modelToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(breakdownCard).getByText('claude-sonnet-4-5'),
+    ).toBeInTheDocument();
+
     const dayToggle = screen.getByTestId('usage-breakdown-day');
     await user.click(dayToggle);
     expect(dayToggle).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('2026-12-23')).toBeInTheDocument();
-
-    const heatmapWeekdays = screen.getByTestId('usage-heatmap-weekdays');
-    const heatmapScroll = screen.getByTestId('usage-heatmap-scroll');
-    expect(heatmapScroll.contains(heatmapWeekdays)).toBe(false);
-    const heatmap = screen.getByRole('grid', { name: '活跃度' });
-    const cells = within(heatmap).getAllByRole('gridcell');
-    expect(cells).toHaveLength(14);
-    const secondCell = cells[1];
-    expect(secondCell).toBeDefined();
-    if (secondCell) {
-      fireEvent.mouseEnter(secondCell);
-    }
-    expect(screen.getByTestId('usage-heatmap-readout')).toHaveTextContent(
-      '2026-12-11',
-    );
+    expect(within(breakdownCard).getByText('2026-12-23')).toBeInTheDocument();
 
     const tableScroll = screen.getByTestId('usage-breakdown-table-scroll');
     expect(tableScroll.className).toContain('max-h-[280px]');
@@ -380,7 +389,7 @@ describe('UsageSection (jsdom component tests)', () => {
       'LeadCoordinator',
     );
     expect(
-      within(screen.getByTestId('usage-bot-card')).queryByText(
+      within(screen.getByTestId('usage-breakdown-card')).queryByText(
         'BackendEngineer',
       ),
     ).toBeNull();
@@ -499,9 +508,7 @@ describe('UsageSection (jsdom component tests)', () => {
     expect(screen.getByTestId('usage-section-kpi-cost')).toHaveTextContent(
       '$0.00',
     );
-    expect(screen.getByTestId('usage-section-kpi-sessions')).toHaveTextContent(
-      '0',
-    );
+    expect(screen.getByTestId('usage-section-subtitle')).toHaveTextContent('0');
     expect(screen.getByTestId('usage-section-kpi-cache')).toHaveTextContent(
       '—',
     );
