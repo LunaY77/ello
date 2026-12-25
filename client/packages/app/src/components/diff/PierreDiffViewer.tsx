@@ -1,8 +1,9 @@
 import {
+  getHunkSeparatorSlotName,
   Virtualizer as PierreVirtualizer,
   type DiffLineAnnotation,
   type FileDiffMetadata,
-  type HunkData,
+  type PostRenderPhase,
   type SelectedLineRange,
 } from '@pierre/diffs';
 import {
@@ -32,6 +33,7 @@ import {
   type ErrorInfo,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 import {
   buildDiffCacheKeyPrefix,
@@ -46,6 +48,7 @@ import {
   hunksToUnifiedPatch,
   LARGE_DIFF_VIRTUALIZE_THRESHOLD,
   parsePatchToSimpleHunks,
+  resolveSlottedPierreHunkIndices,
   safeParsePierreFileDiff,
   singleHunkToPatch,
   type FallbackDiffLine,
@@ -215,9 +218,22 @@ function FocusableVirtualizer({
 }
 
 /**
+ * 传入 `@pierre/diffs/react` `<FileDiff>` 的稳定自定义分隔符函数标记：
+ * - 让底层 `DiffLayout` 生成 `<div data-separator="custom"><slot name="hunk-separator-..."></slot></div>` 并启用 `--diffs-column-width` 测量；
+ * - 由于 `@pierre/diffs/react` 托管模式下底层 `renderSeparators()` 会早退，实际分隔行内容由 `PierreFileDiffSurface` 通过 React `createPortal` 投射到 `<diffs-container>` 宿主的同名 slot。
+ */
+const CUSTOM_HUNK_SEPARATOR_MARKER = (): undefined => undefined;
+
+const SLOTTED_HUNK_BAR_STYLE: CSSProperties = {
+  width: 'var(--diffs-column-width, 100%)',
+};
+
+/**
  * 仅在 `@pierre/diffs` 引擎激活时挂载的渲染表面：
- * 首帧通过 `useDiffWorkerPool(true)` 同步获取共享 `WorkerPoolManager`，确保 `<FileDiff>` 首次 `ref`
- * 挂载即直接绑定 Worker Pool，并以 `key` 兜底任何降级/恢复切换。
+ * - 首帧通过 `useDiffWorkerPool(true)` 同步获取共享 `WorkerPoolManager`，确保 `<FileDiff>` 首次 `ref`
+ *   挂载即直接绑定 Worker Pool，并以 `key` 兜底任何降级/恢复切换；
+ * - 当开启 Hunk 行头动作时，通过 `onPostRender` 捕获 `<diffs-container>` 宿主元素，并以 React `createPortal`
+ *   将每个有效 Hunk 的 `@@ ... @@` 行头与 `+暂存 / 取消暂存 / 丢弃` 动作投射进 Shadow DOM 自定义 slot。
  */
 function PierreFileDiffSurface<LAnnotation = unknown>({
   fileDiff,
@@ -228,6 +244,11 @@ function PierreFileDiffSurface<LAnnotation = unknown>({
   lineAnnotations,
   renderAnnotation,
   selectedLines,
+  path,
+  prevPath,
+  effectiveHunks,
+  diffStyle,
+  hunkActions,
 }: {
   fileDiff: FileDiffMetadata;
   options: FileDiffOptions<LAnnotation, undefined>;
@@ -240,24 +261,208 @@ function PierreFileDiffSurface<LAnnotation = unknown>({
     fileDiff: FileDiffMetadata,
   ) => ReactNode;
   selectedLines?: SelectedLineRange | null;
+  path: string;
+  prevPath?: string | null;
+  effectiveHunks: readonly SimpleDiffHunk[];
+  diffStyle: DiffViewMode;
+  hunkActions?: DiffHunkActions;
 }) {
   const workerPool = useDiffWorkerPool(true);
   const poolBindingKey = workerPool ? 'worker-pool' : 'main-thread';
+  const [hostNode, setHostNode] = useState<HTMLElement | null>(null);
+  const [hoveredHunkIndex, setHoveredHunkIndex] = useState<number | null>(null);
+
+  const handlePostRender = useCallback(
+    (node: HTMLElement, _instance: unknown, phase: PostRenderPhase) => {
+      if (phase === 'unmount') {
+        setHostNode((current) => (current === node ? null : current));
+        return;
+      }
+      makeShadowCodeRegionsFocusable(node);
+      setHostNode((current) => (current === node ? current : node));
+    },
+    [],
+  );
+
+  const mergedOptions = useMemo<FileDiffOptions<LAnnotation, undefined>>(
+    () => ({
+      ...options,
+      onPostRender: handlePostRender,
+    }),
+    [handlePostRender, options],
+  );
+
+  const showHunkRowActions = hasAnyHunkActionHandler(hunkActions);
+  const slottedIndices = useMemo(
+    () =>
+      showHunkRowActions
+        ? resolveSlottedPierreHunkIndices(fileDiff.hunks, effectiveHunks.length)
+        : [],
+    [effectiveHunks.length, fileDiff.hunks, showHunkRowActions],
+  );
+
+  const slottedHunkPortals = useMemo(() => {
+    if (!hostNode || !showHunkRowActions || slottedIndices.length === 0) {
+      return null;
+    }
+
+    const portals: ReactNode[] = [];
+    for (const hunkIndex of slottedIndices) {
+      const hunk = effectiveHunks[hunkIndex];
+      if (!hunk) continue;
+      const headerText = formatHunkHeader(hunk);
+      const isHovered = hoveredHunkIndex === hunkIndex;
+      const onEnter = () => {
+        setHoveredHunkIndex(hunkIndex);
+      };
+      const onLeave = () => {
+        setHoveredHunkIndex((current) =>
+          current === hunkIndex ? null : current,
+        );
+      };
+
+      if (diffStyle === 'unified') {
+        const slotName = getHunkSeparatorSlotName('unified', hunkIndex);
+        portals.push(
+          createPortal(
+            <div slot={slotName} style={{ display: 'contents' }}>
+              <div
+                data-hunk-header="true"
+                data-hunk-index={hunkIndex}
+                style={SLOTTED_HUNK_BAR_STYLE}
+                onMouseEnter={onEnter}
+                onMouseLeave={onLeave}
+                className="group/hunk absolute inset-y-0 left-0 flex items-center justify-between gap-2 bg-muted/85 px-2.5 font-mono text-2xs text-muted-foreground select-none"
+              >
+                <span className="min-w-0 truncate">{headerText}</span>
+                <InlineHunkActions
+                  path={path}
+                  prevPath={prevPath}
+                  hunk={hunk}
+                  hunkIndex={hunkIndex}
+                  actions={hunkActions}
+                  forceVisible={isHovered}
+                />
+              </div>
+            </div>,
+            hostNode,
+            slotName,
+          ),
+        );
+        continue;
+      }
+
+      const includeDeletions = fileDiff.type !== 'new';
+      const includeAdditions = fileDiff.type !== 'deleted';
+
+      if (includeDeletions && includeAdditions) {
+        const delSlot = getHunkSeparatorSlotName('deletions', hunkIndex);
+        const addSlot = getHunkSeparatorSlotName('additions', hunkIndex);
+        portals.push(
+          createPortal(
+            <div slot={delSlot} style={{ display: 'contents' }}>
+              <div
+                data-hunk-header="true"
+                data-hunk-index={hunkIndex}
+                style={SLOTTED_HUNK_BAR_STYLE}
+                onMouseEnter={onEnter}
+                onMouseLeave={onLeave}
+                className="group/hunk absolute inset-y-0 left-0 flex items-center bg-muted/85 px-2.5 font-mono text-2xs text-muted-foreground select-none"
+              >
+                <span className="min-w-0 truncate">{headerText}</span>
+              </div>
+            </div>,
+            hostNode,
+            delSlot,
+          ),
+          createPortal(
+            <div slot={addSlot} style={{ display: 'contents' }}>
+              <div
+                data-hunk-actions-bar="true"
+                data-hunk-index={hunkIndex}
+                style={SLOTTED_HUNK_BAR_STYLE}
+                onMouseEnter={onEnter}
+                onMouseLeave={onLeave}
+                className="group/hunk absolute inset-y-0 left-0 flex items-center justify-end bg-muted/85 px-2.5 font-mono text-2xs text-muted-foreground select-none"
+              >
+                <InlineHunkActions
+                  path={path}
+                  prevPath={prevPath}
+                  hunk={hunk}
+                  hunkIndex={hunkIndex}
+                  actions={hunkActions}
+                  forceVisible={isHovered}
+                />
+              </div>
+            </div>,
+            hostNode,
+            addSlot,
+          ),
+        );
+      } else {
+        const singleSide = includeAdditions ? 'additions' : 'deletions';
+        const slotName = getHunkSeparatorSlotName(singleSide, hunkIndex);
+        portals.push(
+          createPortal(
+            <div slot={slotName} style={{ display: 'contents' }}>
+              <div
+                data-hunk-header="true"
+                data-hunk-index={hunkIndex}
+                style={SLOTTED_HUNK_BAR_STYLE}
+                onMouseEnter={onEnter}
+                onMouseLeave={onLeave}
+                className="group/hunk absolute inset-y-0 left-0 flex items-center justify-between gap-2 bg-muted/85 px-2.5 font-mono text-2xs text-muted-foreground select-none"
+              >
+                <span className="min-w-0 truncate">{headerText}</span>
+                <InlineHunkActions
+                  path={path}
+                  prevPath={prevPath}
+                  hunk={hunk}
+                  hunkIndex={hunkIndex}
+                  actions={hunkActions}
+                  forceVisible={isHovered}
+                />
+              </div>
+            </div>,
+            hostNode,
+            slotName,
+          ),
+        );
+      }
+    }
+
+    return portals;
+  }, [
+    diffStyle,
+    effectiveHunks,
+    fileDiff.type,
+    hostNode,
+    hoveredHunkIndex,
+    hunkActions,
+    path,
+    prevPath,
+    showHunkRowActions,
+    slottedIndices,
+  ]);
+
+  const fileDiffElement = (
+    <FileDiff<LAnnotation>
+      key={poolBindingKey}
+      fileDiff={fileDiff}
+      options={mergedOptions}
+      style={style}
+      lineAnnotations={lineAnnotations}
+      renderAnnotation={renderAnnotation}
+      selectedLines={selectedLines}
+      disableWorkerPool={workerPool === undefined}
+    />
+  );
 
   return (
     <WorkerPoolContext.Provider value={workerPool}>
       {shouldVirtualize ? (
         <FocusableVirtualizer className={scrollClassName}>
-          <FileDiff<LAnnotation>
-            key={poolBindingKey}
-            fileDiff={fileDiff}
-            options={options}
-            style={style}
-            lineAnnotations={lineAnnotations}
-            renderAnnotation={renderAnnotation}
-            selectedLines={selectedLines}
-            disableWorkerPool={workerPool === undefined}
-          />
+          {fileDiffElement}
         </FocusableVirtualizer>
       ) : (
         <div
@@ -265,18 +470,10 @@ function PierreFileDiffSurface<LAnnotation = unknown>({
           data-diff-scroll-container="true"
           className={scrollClassName}
         >
-          <FileDiff<LAnnotation>
-            key={poolBindingKey}
-            fileDiff={fileDiff}
-            options={options}
-            style={style}
-            lineAnnotations={lineAnnotations}
-            renderAnnotation={renderAnnotation}
-            selectedLines={selectedLines}
-            disableWorkerPool={workerPool === undefined}
-          />
+          {fileDiffElement}
         </div>
       )}
+      {slottedHunkPortals}
     </WorkerPoolContext.Provider>
   );
 }
@@ -300,12 +497,14 @@ function InlineHunkActions({
   hunk,
   hunkIndex,
   actions,
+  forceVisible = false,
 }: {
   path: string;
   prevPath?: string | null;
   hunk: SimpleDiffHunk;
   hunkIndex: number;
   actions: DiffHunkActions;
+  forceVisible?: boolean;
 }) {
   const { pick } = useI18n();
   const isBusy = actions.busyHunkIndex === hunkIndex;
@@ -314,7 +513,10 @@ function InlineHunkActions({
   return (
     <span
       data-testid={`diff-hunk-row-actions-${hunkIndex}`}
-      className="inline-flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover/hunk:opacity-100 focus-within:opacity-100"
+      className={cn(
+        'inline-flex shrink-0 items-center gap-0.5 transition-opacity duration-[120ms] group-hover/hunk:opacity-100 focus-within:opacity-100',
+        forceVisible ? 'opacity-100' : 'opacity-0',
+      )}
     >
       {actions.onStageHunk && actions.mode !== 'staged' && (
         <Button
@@ -378,109 +580,6 @@ function InlineHunkActions({
       )}
     </span>
   );
-}
-
-/** 构造 `@pierre/diffs` 自定义 Hunk 分隔行 DOM（将 `+暂存 / 取消暂存 / 丢弃` 直接迁入 `@@ ... @@` 行头右侧，悬停/聚焦显现）。 */
-function buildPierreHunkSeparatorElement(params: {
-  hunkData: HunkData;
-  hunk: SimpleDiffHunk | undefined;
-  path: string;
-  prevPath?: string | null;
-  actions: DiffHunkActions;
-  labels: {
-    stage: string;
-    unstage: string;
-    discard: string;
-    stageAria: (idx: number) => string;
-    unstageAria: (idx: number) => string;
-    discardAria: (idx: number) => string;
-  };
-}): HTMLElement {
-  const { hunkData, hunk, path, prevPath, actions, labels } = params;
-  const row = document.createElement('div');
-  row.dataset.hunkHeader = 'true';
-  row.dataset.hunkIndex = String(hunkData.hunkIndex);
-  row.className =
-    'group/hunk flex items-center justify-between gap-2 bg-muted/65 px-2.5 py-1 font-mono text-2xs text-muted-foreground select-none';
-
-  const headerSpan = document.createElement('span');
-  headerSpan.className = 'min-w-0 truncate';
-  headerSpan.textContent = hunk
-    ? formatHunkHeader(hunk)
-    : `@@ ${hunkData.lines} @@`;
-  row.appendChild(headerSpan);
-
-  // 并排模式下只在新增侧（右侧）放操作按钮，避免左右重复
-  const showActionsHere =
-    hunk !== undefined &&
-    (hunkData.type === 'unified' || hunkData.type === 'additions');
-  if (!showActionsHere) {
-    return row;
-  }
-
-  const actionsWrap = document.createElement('span');
-  actionsWrap.dataset.testid = `diff-hunk-row-actions-${hunkData.hunkIndex}`;
-  actionsWrap.className =
-    'inline-flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover/hunk:opacity-100 focus-within:opacity-100';
-
-  const isBusy = actions.busyHunkIndex === hunkData.hunkIndex;
-  const hunkPatch = singleHunkToPatch(path, hunk, prevPath);
-
-  const appendBtn = (
-    text: string,
-    ariaLabel: string,
-    extraClass: string,
-    onClick: () => void,
-  ) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.disabled = isBusy;
-    btn.setAttribute('aria-label', ariaLabel);
-    btn.className = `inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-sm px-1.5 font-sans text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 ${extraClass}`;
-    btn.textContent = text;
-    btn.addEventListener('click', (event) => {
-      event.stopPropagation();
-      onClick();
-    });
-    actionsWrap.appendChild(btn);
-  };
-
-  if (actions.onStageHunk && actions.mode !== 'staged') {
-    const onStage = actions.onStageHunk;
-    appendBtn(
-      `+${labels.stage}`,
-      labels.stageAria(hunkData.hunkIndex),
-      'text-diff-add-fg hover:bg-diff-add-bg',
-      () => {
-        onStage(hunkData.hunkIndex, hunkPatch);
-      },
-    );
-  }
-  if (actions.onUnstageHunk && actions.mode !== 'unstaged') {
-    const onUnstage = actions.onUnstageHunk;
-    appendBtn(
-      `-${labels.unstage}`,
-      labels.unstageAria(hunkData.hunkIndex),
-      'text-muted-foreground hover:bg-accent hover:text-foreground',
-      () => {
-        onUnstage(hunkData.hunkIndex, hunkPatch);
-      },
-    );
-  }
-  if (actions.onDiscardHunk) {
-    const onDiscard = actions.onDiscardHunk;
-    appendBtn(
-      labels.discard,
-      labels.discardAria(hunkData.hunkIndex),
-      'text-diff-del-fg hover:bg-diff-del-bg',
-      () => {
-        onDiscard(hunkData.hunkIndex, hunkPatch);
-      },
-    );
-  }
-
-  row.appendChild(actionsWrap);
-  return row;
 }
 
 function renderLineSegments(line: FallbackDiffLine): ReactNode {
@@ -1064,73 +1163,32 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
 
   const hasHunkRowActions = hasAnyHunkActionHandler(hunkActions);
 
-  const hunkActionLabels = useMemo(
+  const pierreOptions = useMemo<FileDiffOptions<LAnnotation, undefined>>(
     () => ({
-      stage: pick({ zh: '暂存', en: 'Stage' }),
-      unstage: pick({ zh: '取消暂存', en: 'Unstage' }),
-      discard: pick({ zh: '丢弃', en: 'Discard' }),
-      stageAria: (idx: number) =>
-        pick({ zh: `暂存变更块 #${idx + 1}`, en: `Stage hunk #${idx + 1}` }),
-      unstageAria: (idx: number) =>
-        pick({
-          zh: `取消暂存变更块 #${idx + 1}`,
-          en: `Unstage hunk #${idx + 1}`,
-        }),
-      discardAria: (idx: number) =>
-        pick({
-          zh: `丢弃变更块 #${idx + 1}`,
-          en: `Discard hunk #${idx + 1}`,
-        }),
-    }),
-    [pick],
-  );
-
-  const pierreOptions = useMemo<FileDiffOptions<LAnnotation, undefined>>(() => {
-    const separatorOption: FileDiffOptions<
-      LAnnotation,
-      undefined
-    >['hunkSeparators'] = hasHunkRowActions
-      ? (hunkData: HunkData) =>
-          buildPierreHunkSeparatorElement({
-            hunkData,
-            hunk: effectiveHunks[hunkData.hunkIndex],
-            path,
-            prevPath,
-            actions: hunkActions,
-            labels: hunkActionLabels,
-          })
-      : 'metadata';
-
-    return {
       theme: ELLO_DIFF_SHIKI_THEMES,
       themeType: domTheme,
       diffStyle: activeDiffStyle,
       diffIndicators: 'classic',
       lineDiffType: 'word-alt',
       overflow: 'scroll',
-      hunkSeparators: separatorOption,
+      hunkSeparators: hasHunkRowActions
+        ? CUSTOM_HUNK_SEPARATOR_MARKER
+        : 'metadata',
       disableFileHeader: true,
       enableLineSelection,
       onLineSelected: enableLineSelection
         ? handlePierreLineSelected
         : undefined,
       unsafeCSS: ELLO_PIERRE_UNSAFE_CSS,
-      onPostRender: (node) => {
-        makeShadowCodeRegionsFocusable(node);
-      },
-    };
-  }, [
-    activeDiffStyle,
-    domTheme,
-    effectiveHunks,
-    enableLineSelection,
-    handlePierreLineSelected,
-    hasHunkRowActions,
-    hunkActionLabels,
-    hunkActions,
-    path,
-    prevPath,
-  ]);
+    }),
+    [
+      activeDiffStyle,
+      domTheme,
+      enableLineSelection,
+      handlePierreLineSelected,
+      hasHunkRowActions,
+    ],
+  );
 
   const pierreHostStyle = useMemo<CSSProperties>(
     () =>
@@ -1303,6 +1361,11 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
             lineAnnotations={lineAnnotations}
             renderAnnotation={renderAnnotation}
             selectedLines={selectedLines}
+            path={path}
+            prevPath={prevPath}
+            effectiveHunks={effectiveHunks}
+            diffStyle={activeDiffStyle}
+            hunkActions={hunkActions}
           />
         </DiffRenderErrorBoundary>
       ) : (

@@ -127,6 +127,12 @@ export function ConnectionSection({
   );
   const [retryingObs, setRetryingObs] = useState(false);
 
+  useEffect(() => {
+    if (defaultDiagnosticsExpanded) {
+      setDiagToggleOverride(true);
+    }
+  }, [defaultDiagnosticsExpanded]);
+
   const {
     data: obs,
     isError: obsError,

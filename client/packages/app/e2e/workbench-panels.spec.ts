@@ -225,8 +225,18 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await expect(
     usageSection.getByTestId('usage-section-kpi-grid'),
   ).toBeVisible();
+  await expect(
+    usageSection.getByTestId('usage-section-kpi-cost'),
+  ).toBeVisible();
+  await expect(
+    usageSection.getByTestId('usage-section-kpi-tokens'),
+  ).toBeVisible();
+  await expect(
+    usageSection.getByTestId('usage-section-kpi-cache'),
+  ).toBeVisible();
   await expect(usageSection.getByTestId('usage-trend-card')).toBeVisible();
-  await expect(usageSection.getByTestId('usage-heatmap-card')).toBeVisible();
+  await expect(usageSection.getByTestId('usage-heatmap-card')).toHaveCount(0);
+  await expect(usageSection.getByTestId('usage-breakdown-card')).toBeVisible();
   await expect(usageSection.getByTestId('usage-limits-card')).toBeVisible();
   await usageSection.getByTestId('usage-breakdown-day').click();
   await expect(usageSection.getByText(todayUtc)).toBeVisible();

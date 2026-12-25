@@ -62,7 +62,7 @@ import { cn } from '@/utils/cn';
 /**
  * 用量面板局部防融边语义变量：
  * 100% 由全局语义 Token 通过 `color-mix()` 实时派生，零硬编码颜色字面量，
- * 确保暗色 `--paper` 内的 `--paper-inset` 卡片、进度条轨道与热力图空格均清晰可辨。
+ * 确保暗色 `--paper` 内的 `--paper-inset` 卡片与进度条轨道均清晰可辨。
  */
 const USAGE_SURFACE_STYLE = {
   '--usage-inset-border':

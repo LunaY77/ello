@@ -270,6 +270,37 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     ).toHaveAttribute('data-full-path', longTmpPath);
   });
 
+  it('preserves POSIX and Windows root paths cleanly without a leading middot', async () => {
+    for (const { rawPath, expectedShort } of [
+      { rawPath: '/', expectedShort: '/' },
+      { rawPath: '\\', expectedShort: '/' },
+      { rawPath: 'C:\\', expectedShort: 'C:/' },
+    ]) {
+      const backend = new FakeBackend();
+      if (backend.worktrees[0]) {
+        backend.worktrees[0].path = rawPath;
+        backend.worktrees[0].branch = 'dev';
+      }
+      const view = renderWithProviders(
+        <TerminalTab
+          sessionId={null}
+          worktreeId={backend.worktrees[0]?.id}
+          offlineMock
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      const microbar = screen.getByTestId('terminal-microbar');
+      await waitFor(() => {
+        expect(microbar).toHaveTextContent(`${expectedShort} · dev`);
+      });
+      expect(
+        within(microbar).getByTestId('terminal-header-path').textContent,
+      ).toBe(`${expectedShort} · dev`);
+      view.unmount();
+    }
+  });
+
   it('creates independent outer terminal tabs via openToolTab', () => {
     resetWorkbenchState();
     const wb = getWorkbenchActions();

@@ -6,7 +6,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -112,6 +112,12 @@ export function EnginesSection({
     intent: AgySignInIntent;
     autoStart: boolean;
   }>({ open: false, intent: 'sign_in', autoStart: false });
+
+  useEffect(() => {
+    if (defaultSkillsExpanded) {
+      setSkillsExpanded(true);
+    }
+  }, [defaultSkillsExpanded]);
 
   const searchMatchesSkills =
     trimmedQuery.length > 0 &&

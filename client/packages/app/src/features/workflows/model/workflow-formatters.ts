@@ -50,6 +50,9 @@ export function formatWorkflowInterval(
     return isEn ? 'Interval' : '按间隔执行';
   }
   const whole = Math.round(seconds);
+  if (whole <= 0) {
+    return isEn ? 'Interval' : '按间隔执行';
+  }
   if (whole % 86_400 === 0) {
     const days = whole / 86_400;
     if (days === 1) return isEn ? 'Every day' : '每天';
@@ -60,15 +63,31 @@ export function formatWorkflowInterval(
     if (hours === 1) return isEn ? 'Every hour' : '每小时';
     return isEn ? `Every ${hours} hours` : `每 ${hours} 小时`;
   }
+  if (whole > 3_600) {
+    const hours = Math.floor(whole / 3_600);
+    const remAfterHours = whole % 3_600;
+    const mins = Math.floor(remAfterHours / 60);
+    const secs = remAfterHours % 60;
+    if (isEn) {
+      const parts = [`${hours}h`];
+      if (mins > 0) parts.push(`${mins}m`);
+      if (secs > 0) parts.push(`${secs}s`);
+      return `Every ${parts.join(' ')}`;
+    }
+    const parts = [`${hours} 小时`];
+    if (mins > 0) parts.push(`${mins} 分钟`);
+    if (secs > 0) parts.push(`${secs} 秒`);
+    return `每 ${parts.join(' ')}`;
+  }
   if (whole % 60 === 0) {
     const mins = whole / 60;
     if (mins === 1) return isEn ? 'Every minute' : '每分钟';
     return isEn ? `Every ${mins} min` : `每 ${mins} 分钟`;
   }
-  if (whole > 3_600) {
-    const hours = Math.floor(whole / 3_600);
-    const mins = Math.round((whole % 3_600) / 60);
-    return isEn ? `Every ${hours}h ${mins}m` : `每 ${hours} 小时 ${mins} 分钟`;
+  if (whole > 60) {
+    const mins = Math.floor(whole / 60);
+    const secs = whole % 60;
+    return isEn ? `Every ${mins}m ${secs}s` : `每 ${mins} 分 ${secs} 秒`;
   }
   return isEn ? `Every ${whole}s` : `每 ${whole} 秒`;
 }
@@ -96,7 +115,7 @@ export function formatWorkflowCron(
     dowPart = '*',
   ] = parts;
 
-  // 每 N 分钟：*/N * * * *
+  // 每 N 分钟：*/N * * * *（步长需在 1..59 内）
   const everyMinMatch = /^\*\/(\d+)$/.exec(minPart);
   if (
     everyMinMatch &&
@@ -106,11 +125,14 @@ export function formatWorkflowCron(
     dowPart === '*'
   ) {
     const n = Number(everyMinMatch[1]);
-    if (n === 1) return isEn ? 'Every minute' : '每分钟';
-    return isEn ? `Every ${n} min` : `每 ${n} 分钟`;
+    if (n >= 1 && n <= 59) {
+      if (n === 1) return isEn ? 'Every minute' : '每分钟';
+      return isEn ? `Every ${n} min` : `每 ${n} 分钟`;
+    }
+    return trimmed;
   }
 
-  // 每 N 小时：0 */N * * * 或 0 * * * *
+  // 每 N 小时：m */N * * * 或 m * * * *（分钟 0..59，小时步长 1..23，保留非零分钟不丢弃）
   if (
     domPart === '*' &&
     monPart === '*' &&
@@ -118,17 +140,32 @@ export function formatWorkflowCron(
     /^\d{1,2}$/.test(minPart)
   ) {
     const minute = Number(minPart);
-    if (hourPart === '*') {
-      if (minute === 0) return isEn ? 'Every hour' : '每小时';
-      return isEn
-        ? `Hourly at :${padTwo(minute)}`
-        : `每小时 ${padTwo(minute)} 分`;
-    }
-    const everyHourMatch = /^\*\/(\d+)$/.exec(hourPart);
-    if (everyHourMatch) {
-      const n = Number(everyHourMatch[1]);
-      if (n === 1 && minute === 0) return isEn ? 'Every hour' : '每小时';
-      return isEn ? `Every ${n} hours` : `每 ${n} 小时`;
+    if (minute >= 0 && minute <= 59) {
+      if (hourPart === '*') {
+        if (minute === 0) return isEn ? 'Every hour' : '每小时';
+        return isEn
+          ? `Hourly at :${padTwo(minute)}`
+          : `每小时 ${padTwo(minute)} 分`;
+      }
+      const everyHourMatch = /^\*\/(\d+)$/.exec(hourPart);
+      if (everyHourMatch) {
+        const n = Number(everyHourMatch[1]);
+        if (n >= 1 && n <= 23) {
+          if (n === 1) {
+            if (minute === 0) return isEn ? 'Every hour' : '每小时';
+            return isEn
+              ? `Hourly at :${padTwo(minute)}`
+              : `每小时 ${padTwo(minute)} 分`;
+          }
+          if (minute === 0) {
+            return isEn ? `Every ${n} hours` : `每 ${n} 小时`;
+          }
+          return isEn
+            ? `Every ${n} hours at :${padTwo(minute)}`
+            : `每 ${n} 小时 ${padTwo(minute)} 分`;
+        }
+        return trimmed;
+      }
     }
   }
 

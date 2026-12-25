@@ -241,6 +241,10 @@ export function computePromptContextOverview(input: {
     sessionWindow: sessionContext?.window,
     modelContextWindow,
   });
+  const sessionWin = positiveFiniteInt(sessionContext?.window);
+  const catalogWin = positiveFiniteInt(modelContextWindow);
+  const windowOverriddenByCatalog =
+    catalogWin !== null && (sessionWin === null || sessionWin !== maxTokens);
   const previewPromptTokens = clampNonNegInt(
     promptPreview?.total_prompt_tokens,
   );
@@ -311,7 +315,9 @@ export function computePromptContextOverview(input: {
         runningTotal,
         promptTokens + toolsTokens + messagesTokens,
       );
-      const freeTokens = clampNonNegInt(bd.free_space);
+      const freeTokens = windowOverriddenByCatalog
+        ? Math.max(0, maxTokens - totalUsed)
+        : clampNonNegInt(bd.free_space);
       const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
       return {
         totalUsed,
@@ -373,7 +379,9 @@ export function computePromptContextOverview(input: {
     const messagesTokens = clampNonNegInt(bd.messages);
     const breakdownSum = promptTokens + toolsTokens + messagesTokens;
     const totalUsed = rawTokens > 0 ? rawTokens : breakdownSum;
-    const freeTokens = clampNonNegInt(bd.free_space);
+    const freeTokens = windowOverriddenByCatalog
+      ? Math.max(0, maxTokens - totalUsed)
+      : clampNonNegInt(bd.free_space);
     const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
     return {
       totalUsed,

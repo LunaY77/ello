@@ -364,6 +364,64 @@ describe('prompt-context-helpers', () => {
     expect(missingHarnessOverview.maxTokens).toBe(DEFAULT_CONTEXT_MAX_TOKENS);
   });
 
+  it('recomputes freeTokens from effective contextWindow when model catalog overrides stale session window', () => {
+    const staleBreakdown = {
+      precision: 'exact' as const,
+      system_prompt: 12_000,
+      skills: 3_000,
+      memory_files: 1_200,
+      system_tools: 10_000,
+      messages: 20_000,
+      free_space: 153_800,
+      autocompact_buffer: 0,
+    };
+
+    const idleOverview = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 46_200,
+        prev_tokens: 46_200,
+        window: 200_000,
+        breakdown: staleBreakdown,
+      },
+      modelContextWindow: 400_000,
+      running: false,
+    });
+    expect(idleOverview.maxTokens).toBe(400_000);
+    expect(idleOverview.totalUsed).toBe(46_200);
+    expect(idleOverview.freeTokens).toBe(353_800);
+
+    const streamingOverview = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 46_200,
+        prev_tokens: 46_200,
+        window: 200_000,
+        breakdown: staleBreakdown,
+      },
+      modelContextWindow: 400_000,
+      running: true,
+    });
+    expect(streamingOverview.maxTokens).toBe(400_000);
+    expect(streamingOverview.totalUsed).toBe(46_200);
+    expect(streamingOverview.freeTokens).toBe(353_800);
+
+    // When catalog window matches session window, preserve backend-reported free_space
+    const matchingOverview = computePromptContextOverview({
+      mode: 'session',
+      sessionContext: {
+        tokens: 46_200,
+        prev_tokens: 46_200,
+        window: 200_000,
+        breakdown: { ...staleBreakdown, free_space: 140_000 },
+      },
+      modelContextWindow: 200_000,
+      running: false,
+    });
+    expect(matchingOverview.maxTokens).toBe(200_000);
+    expect(matchingOverview.freeTokens).toBe(140_000);
+  });
+
   it('detects Chinese IME composing events and parses prompt lines safely', () => {
     expect(isImeComposingEvent({ isComposing: true })).toBe(true);
     expect(isImeComposingEvent({ keyCode: 229 })).toBe(true);

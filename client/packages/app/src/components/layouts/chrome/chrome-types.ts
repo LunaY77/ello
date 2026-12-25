@@ -53,7 +53,7 @@ export type HostStatus = 'online' | 'reconnecting' | 'offline';
 /** 底部明暗主题态。 */
 export type ThemeMode = 'light' | 'dark' | 'system';
 
-/** 设置目录 13 个分区标识。 */
+/** 设置目录分区标识（8 个一级分区与兼容路由别名）。 */
 export type SettingsTabId =
   | 'general'
   | 'appearance'

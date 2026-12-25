@@ -2,7 +2,10 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { SimpleDiffHunk } from './diff-model';
+import {
+  resolveSlottedPierreHunkIndices,
+  type SimpleDiffHunk,
+} from './diff-model';
 import { DiffRenderErrorBoundary, PierreDiffViewer } from './PierreDiffViewer';
 
 import { renderWithProviders } from '@/testing/RenderWithProviders';
@@ -207,6 +210,79 @@ describe('PierreDiffViewer', () => {
     expect(viewer).toHaveAttribute('data-diff-style', 'unified');
     expect(screen.queryByTestId('diff-mode-split')).toBeNull();
     expect(screen.getByTestId('diff-mode-unified')).toBeInTheDocument();
+  });
+
+  it('resolves slotted Pierre hunk indices skipping collapsedBefore=0 and trailing EOF slots', () => {
+    expect(
+      resolveSlottedPierreHunkIndices(
+        [
+          { collapsedBefore: 0 },
+          { collapsedBefore: 12 },
+          { collapsedBefore: 4 },
+        ],
+        3,
+      ),
+    ).toEqual([1, 2]);
+    expect(
+      resolveSlottedPierreHunkIndices(
+        [
+          { collapsedBefore: 8 },
+          { collapsedBefore: 15 },
+          { collapsedBefore: 20 },
+        ],
+        2,
+      ),
+    ).toEqual([0, 1]);
+    expect(resolveSlottedPierreHunkIndices([], 0)).toEqual([]);
+  });
+
+  it('renders inline hunk headers and invokes stage/discard callbacks for every hunk in multi-hunk diffs', async () => {
+    const user = userEvent.setup();
+    const onStageHunk = vi.fn();
+    const onDiscardHunk = vi.fn();
+    const multiHunks: SimpleDiffHunk[] = [
+      {
+        old_start: 1,
+        old_lines: 2,
+        new_start: 1,
+        new_lines: 2,
+        header: '@@ -1,2 +1,2 @@ function first() {',
+        lines: ['-const a = 1;', '+const a = 2;', ' return a;'],
+      },
+      {
+        old_start: 40,
+        old_lines: 2,
+        new_start: 40,
+        new_lines: 2,
+        header: '@@ -40,2 +40,2 @@ function second() {',
+        lines: ['-const b = 1;', '+const b = 2;', ' return b;'],
+      },
+    ];
+
+    renderWithProviders(
+      <PierreDiffViewer
+        path="src/multi.ts"
+        hunks={multiHunks}
+        hunkActions={{
+          mode: 'unstaged',
+          onStageHunk,
+          onDiscardHunk,
+        }}
+      />,
+    );
+
+    expect(screen.getByTestId('diff-hunk-row-actions-0')).toBeInTheDocument();
+    expect(screen.getByTestId('diff-hunk-row-actions-1')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '暂存变更块 #2' }));
+    expect(onStageHunk).toHaveBeenCalledTimes(1);
+    expect(onStageHunk.mock.calls[0]?.[0]).toBe(1);
+    expect(onStageHunk.mock.calls[0]?.[1]).toContain('@@ -40,2 +40,2 @@');
+
+    await user.click(screen.getByRole('button', { name: '丢弃变更块 #1' }));
+    expect(onDiscardHunk).toHaveBeenCalledTimes(1);
+    expect(onDiscardHunk.mock.calls[0]?.[0]).toBe(0);
+    expect(onDiscardHunk.mock.calls[0]?.[1]).toContain('@@ -1,2 +1,2 @@');
   });
 
   it('catches child mount/ShadowDOM errors on the first pass without double-throwing and recovers when resetKey changes', () => {

@@ -237,7 +237,7 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     await expect(ctxTrigger).toBeVisible();
     await expect(ctxTrigger).toHaveAttribute(
       'aria-label',
-      /Context [1-9].*\/200k/,
+      /Context [1-9].* \/ (?:200\.0K|1M|[1-9]\d*(?:\.\d+)?[KM])/,
       { timeout: 15_000 },
     );
 

@@ -679,4 +679,58 @@ describe('General, Appearance, Workspaces, Shortcuts & Responsive shell', () => 
     expect(screen.getByTestId('settings-narrow-bar')).toBeInTheDocument();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
+
+  it('expands diagnostics and global skills when mounted sections receive route-alias prop updates', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    let setDiagExpanded!: (next: boolean) => void;
+    function ConnectionAliasHarness() {
+      const [expanded, setExpanded] = useState(false);
+      setDiagExpanded = setExpanded;
+      return <ConnectionSection defaultDiagnosticsExpanded={expanded} />;
+    }
+
+    const connView = renderWithProviders(<ConnectionAliasHarness />, {
+      gate: true,
+      shell,
+    });
+    expect(
+      await screen.findByTestId('connection-diagnostics-toggle'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('connection-diagnostics-panel')).toBeNull();
+
+    act(() => {
+      setDiagExpanded(true);
+    });
+    expect(
+      await screen.findByTestId('connection-diagnostics-panel'),
+    ).toBeInTheDocument();
+    connView.unmount();
+
+    let setSkillsExpanded!: (next: boolean) => void;
+    function EnginesAliasHarness() {
+      const [expanded, setExpanded] = useState(false);
+      setSkillsExpanded = setExpanded;
+      return <EnginesSection defaultSkillsExpanded={expanded} />;
+    }
+
+    const engView = renderWithProviders(<EnginesAliasHarness />, {
+      gate: true,
+      shell,
+    });
+    const skillsToggle = await screen.findByTestId('engines-skills-toggle');
+    expect(skillsToggle).toHaveAttribute('aria-expanded', 'false');
+
+    act(() => {
+      setSkillsExpanded(true);
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('engines-skills-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      );
+    });
+    engView.unmount();
+  });
 });

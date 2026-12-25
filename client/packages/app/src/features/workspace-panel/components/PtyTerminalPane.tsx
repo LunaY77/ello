@@ -78,11 +78,17 @@ import {
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
-/** 将工作树绝对路径格式化为终端顶栏短目录名（如 `/private/tmp/.../repos/nebula-core` → `nebula-core`、`~/code/ello` → `ello`）。 */
+/** 将工作树绝对路径格式化为终端顶栏短目录名（如 `/private/tmp/.../repos/nebula-core` → `nebula-core`、`~/code/ello` → `ello`、`/` → `/`、`C:\` → `C:/`）。 */
 function formatTerminalShortDir(rawCwd: string): string {
-  const normalized = rawCwd.trim().replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!normalized) return '';
-  if (normalized === '~' || normalized === '/') return normalized;
+  const trimmed = rawCwd.trim();
+  if (!trimmed) return '';
+  const slashNormalized = trimmed.replace(/\\/g, '/');
+  if (slashNormalized === '~') return '~';
+  if (/^\/+$/.test(slashNormalized)) return '/';
+  const windowsDriveRoot = /^([A-Za-z]:)\/+$/.exec(slashNormalized);
+  if (windowsDriveRoot?.[1]) return `${windowsDriveRoot[1]}/`;
+  const normalized = slashNormalized.replace(/\/+$/, '');
+  if (!normalized) return '/';
   const parts = normalized.split('/').filter(Boolean);
   return parts.at(-1) ?? normalized;
 }
