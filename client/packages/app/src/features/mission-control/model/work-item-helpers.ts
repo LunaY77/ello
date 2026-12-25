@@ -22,15 +22,15 @@ export interface ProgressMetrics {
 }
 
 export interface MissionControlRowEntry {
-  /** 列表唯一渲染键（跨组置顶投影与原始子项可并存，不冲突）。 */
+  /** 列表唯一渲染键（`item:<id>`）。 */
   rowKey: string;
   item: WorkItemView;
   bucket: MissionControlBucket;
-  /** `parent` 根项、`child` 缩进 1px L 形委派子项、`projected` 跨组置顶审批投影、`orphan` 筛选结果孤儿项。 */
+  /** 保留兼容字段类型；扁平任务列表统一按单层条目渲染。 */
   variant: 'parent' | 'child' | 'projected' | 'orphan';
-  /** `variant === 'child'` 时标识是否为该父节点下最后一个可见子项（末项竖干截断无悬尾）。 */
+  /** 保留兼容字段，扁平列表恒为 `false`。 */
   isLastChild: boolean;
-  /** 当为投影行或筛选孤儿项时展示 `↳ {parentTitle}` 面包屑。 */
+  /** 可选保留字段，扁平列表不展示父子面包屑。 */
   parentTitle?: string;
 }
 

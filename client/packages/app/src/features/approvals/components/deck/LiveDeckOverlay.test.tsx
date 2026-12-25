@@ -1125,10 +1125,23 @@ describe('LiveDeckOverlay', () => {
         },
       },
     });
-    backend.appendOwnerMessage(
-      session.id,
-      '[work_item_comment] item_id=wi_paste_act 协议唤醒头不应出现在右栏',
-    );
+    backend.appendRecord(session.id, {
+      kind: 'item',
+      source_kind: 'work_item_comment',
+      data: {
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: '[work_item_comment] item=wi_paste_act comment_id=cmt_wake_1\n协议唤醒头不应出现在右栏',
+            },
+          ],
+        },
+        meta: { run_id: 'run_paste_act', at: '2026-12-24T03:01:00.000Z' },
+      },
+    });
     backend.appendItem(session.id, {
       type: 'function_call',
       call_id: 'call_item_update',

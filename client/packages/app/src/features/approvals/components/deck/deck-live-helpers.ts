@@ -446,9 +446,26 @@ export function mapWorkItemResources(
   return { attachments, swarmLinks };
 }
 
+function formatCommentBodyWithAttachments(
+  body: string,
+  attachments: readonly string[] | null | undefined,
+): string {
+  const trimmedBody = body.trim();
+  const attachmentSuffix =
+    attachments && attachments.length > 0
+      ? attachments.map(extractFilenameFromUri).join(', ')
+      : '';
+  if (trimmedBody && attachmentSuffix) {
+    return `${trimmedBody} (${attachmentSuffix})`;
+  }
+  return trimmedBody || attachmentSuffix;
+}
+
 /**
  * 将工作项评论列表映射为「动态（Activity）」时间线条目（保留 `source` 供右栏 1.6s 高亮定位）：
- * - 已答复的历史提问自动生成 `foldedAskQuestion` / `foldedAnswerText`，默认折叠为安静单行；
+ * - 已答复的历史提问自动生成 `foldedAskQuestion` / `foldedAnswerText` 默认折叠为安静单行，
+ *   并跳过已被折叠消费的对应 `reply_to_comment_id` 回复，避免正文卡重复渲染；
+ * - 纯附件答复自动回退为附件文件名摘要；
  * - 系统流转条目归类为 `quiet` 安静事件卡，正文汇报与用户留言归类为 `substantive` 正文卡。
  */
 export function mapCommentsToDeckActivities(
@@ -464,8 +481,23 @@ export function mapCommentsToDeckActivities(
     }
   }
 
+  // 预先计算所有将被折叠进历史已答复提问的 reply ID，避免下方再渲染重复正文卡
+  const consumedReplyIds = new Set<string>();
+  for (const comment of comments) {
+    const isAsk = comment.kind === 'ask' || Boolean(comment.ask);
+    if (!isAsk || comment.id === activeAskCommentId) continue;
+    const matchedReply = replyByAskId.get(comment.id);
+    if (matchedReply) {
+      consumedReplyIds.add(matchedReply.id);
+    }
+  }
+
   const out: DeckActivityEntry[] = [];
   for (const comment of comments) {
+    if (consumedReplyIds.has(comment.id)) {
+      continue;
+    }
+
     const bot = comment.author_bot_id
       ? botsById.get(comment.author_bot_id)
       : undefined;
@@ -494,18 +526,15 @@ export function mapCommentsToDeckActivities(
       kind = 'status';
     }
 
-    const attachmentSuffix =
-      comment.attachments && comment.attachments.length > 0
-        ? comment.attachments.map(extractFilenameFromUri).join(', ')
-        : '';
     const trimmedBody = comment.body.trim();
+    const formattedComment = formatCommentBodyWithAttachments(
+      comment.body,
+      comment.attachments,
+    );
     const displayText =
-      trimmedBody && attachmentSuffix
-        ? `${trimmedBody} (${attachmentSuffix})`
-        : trimmedBody ||
-          comment.ask?.question.trim() ||
-          attachmentSuffix ||
-          (locale === 'en' ? 'Updated work item' : '更新了工作项');
+      formattedComment ||
+      comment.ask?.question.trim() ||
+      (locale === 'en' ? 'Updated work item' : '更新了工作项');
 
     const tsLabel =
       timeOfDay(comment.created_at, locale) ||
@@ -523,7 +552,10 @@ export function mapCommentsToDeckActivities(
       : null;
     const foldedAnswerText =
       isAnsweredHistoricalAsk && matchedReply
-        ? matchedReply.body.trim() || displayText
+        ? formatCommentBodyWithAttachments(
+            matchedReply.body,
+            matchedReply.attachments,
+          ) || (locale === 'en' ? 'Answered' : '已答复')
         : null;
 
     out.push({
@@ -590,25 +622,83 @@ function extractUserInputText(content: string | InputContent[]): string {
 
 const EVENT_OPEN_RE = /^<event((?:\s+[\w.-]+="[^"]*")*)\s*>\s*$/;
 const EVENT_KIND_ATTR_RE = /\bkind="([^"]*)"/;
+const EVENT_FILE_EXTRA_RE = /^\[file\] (.+?) \((.+), (\d+) bytes\)$/;
+const EVENT_CARRIED_EXTRA_RE =
+  /^\[earlier message from you, sent ([^\]]+)\] ?(.*)$/;
+const EVENT_SCHEDULE_EXTRA_RE = /^\[schedule\] (.+)$/;
+const EVENT_SENT_BEFORE_EXTRA_RE = /^\[sent before, ([^\]]+)\] ?(.*)$/;
+const EVENT_DELEGATION_EXTRA_RE = /^\[delegation (\S+) (\S+) (\S+)\]$/;
+const EVENT_APPROVAL_EXTRA_RE = /^\[approval (\S+) (\S+)\]$/;
 
-/** 判断用户消息正文是否属于工作项协议唤醒头（右栏纯净对话需彻底过滤）。 */
-function isWorkItemProtocolWakeHeader(text: string): boolean {
-  const trimmed = text.trim();
+const WORK_ITEM_WAKE_SOURCE_KINDS = new Set([
+  'work_item_ask_answered',
+  'work_item_comment',
+]);
+const WORK_ITEM_WAKE_HEADER_RE =
+  /^\[work_item_(?:ask_answered|comment)\]\s*(.*)$/i;
+const WORK_ITEM_WAKE_ITEM_RE = /(?:^|\s)item=([^\s(]+)/i;
+const WORK_ITEM_WAKE_STATUS_RE = /(?:^|\s)status=([^\s]+)/i;
+const WORK_ITEM_WAKE_COMMENT_ID_RE = /(?:^|\s)comment_id=([^\s]+)/i;
+
+/**
+ * 与全仓 `workitem-wake-parser.ts` 保持严格一致的工作项协议唤醒判定：
+ * - 优先按 `source_kind` 白名单守卫：`'work_item_ask_answered'` / `'work_item_comment'` 必判为唤醒；
+ * - 当 `source_kind` 显式存在且属于普通通道（如 `'app'` / `'connector'`）时绝不误判，
+ *   保护普通对话中用户手打 `[work_item_*]` 前缀文本；
+ * - 当 `source_kind` 缺省时，仅匹配含完整结构化协议元字段（`item=` 且带 `comment_id=` 或 `status=`）的报文头。
+ */
+function isWorkItemWakeRecord(
+  text: string,
+  sourceKind?: string | null,
+): boolean {
+  const normalizedSource = sourceKind?.trim() || '';
+  if (normalizedSource) {
+    return WORK_ITEM_WAKE_SOURCE_KINDS.has(normalizedSource);
+  }
+  const firstLine = text.trim().split('\n')[0]?.trim() ?? '';
+  const match = WORK_ITEM_WAKE_HEADER_RE.exec(firstLine);
+  if (!match) return false;
+  const headerRest = match[1] ?? '';
   return (
-    trimmed.startsWith('[work_item_ask_answered]') ||
-    trimmed.startsWith('[work_item_comment]') ||
-    /^\[work_item_[a-z0-9_]+\]/i.test(trimmed)
+    WORK_ITEM_WAKE_ITEM_RE.test(headerRest) &&
+    (WORK_ITEM_WAKE_COMMENT_ID_RE.test(headerRest) ||
+      WORK_ITEM_WAKE_STATUS_RE.test(headerRest))
   );
 }
 
+function isEventProtocolExtraLine(
+  line: string,
+  eventKind: string | null,
+): boolean {
+  if (EVENT_FILE_EXTRA_RE.test(line) || EVENT_CARRIED_EXTRA_RE.test(line)) {
+    return true;
+  }
+  if (
+    eventKind === 'timer.due' &&
+    (EVENT_SCHEDULE_EXTRA_RE.test(line) ||
+      EVENT_SENT_BEFORE_EXTRA_RE.test(line))
+  ) {
+    return true;
+  }
+  if (eventKind === 'delegation.done' && EVENT_DELEGATION_EXTRA_RE.test(line)) {
+    return true;
+  }
+  if (eventKind === 'approval.answered' && EVENT_APPROVAL_EXTRA_RE.test(line)) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * 解包会话记录中的 `<event kind="...">\n正文\n</event>` 协议信封，并过滤工作项唤醒事件：
- * - 返回 `null` 表示该条属于工作项生命周期/协议唤醒，右栏纯净原话不予展示；
- * - 否则返回去除信封标签后的真实用户正文。
+ * 解包会话记录中的 `<event kind="...">\n正文\n</event>` 协议信封（含剥离附加协议行），
+ * 并按 `source_kind` 与结构化工作项唤醒规则精确过滤工作项协议唤醒：
+ * - 返回 `null` 表示该条属于工作项协议唤醒，右栏纯净原话不予展示；
+ * - 否则返回去除信封与附加协议行后的真实用户正文。
  */
 function unwrapDeckUserMessage(
   rawText: string,
   metaEventKind?: string | null,
+  sourceKind?: string | null,
 ): string | null {
   const normalizedMetaKind = metaEventKind?.trim().toLowerCase() ?? '';
   if (
@@ -618,13 +708,27 @@ function unwrapDeckUserMessage(
     return null;
   }
 
+  const normalizedSource = sourceKind?.trim() || '';
+  if (normalizedSource && WORK_ITEM_WAKE_SOURCE_KINDS.has(normalizedSource)) {
+    return null;
+  }
+
   let body = rawText.trim();
+  if (!metaEventKind && isWorkItemWakeRecord(body, sourceKind)) {
+    return null;
+  }
+
   const lines = body.split('\n');
   const openMatch = EVENT_OPEN_RE.exec(lines[0] ?? '');
   if (openMatch) {
     const kindMatch = EVENT_KIND_ATTR_RE.exec(openMatch[1] ?? '');
     const attrKind = kindMatch?.[1]?.trim().toLowerCase() ?? '';
-    if (attrKind.startsWith('work_item.') || attrKind.startsWith('item.')) {
+    const effectiveKind = normalizedMetaKind || attrKind || null;
+    if (
+      effectiveKind &&
+      (effectiveKind.startsWith('work_item.') ||
+        effectiveKind.startsWith('item.'))
+    ) {
       return null;
     }
     let end = lines.length;
@@ -632,16 +736,30 @@ function unwrapDeckUserMessage(
       end -= 1;
     }
     const hasClose = lines[end - 1]?.trim() === '</event>';
-    body = lines
-      .slice(1, hasClose ? end - 1 : end)
-      .join('\n')
-      .trim();
+    const inner = lines.slice(1, hasClose ? end - 1 : end);
+    const bodyLines: string[] = [];
+    const extractedFiles: string[] = [];
+    for (const line of inner) {
+      const fileMatch = EVENT_FILE_EXTRA_RE.exec(line);
+      if (fileMatch?.[2]) {
+        extractedFiles.push(fileMatch[2]);
+        continue;
+      }
+      if (isEventProtocolExtraLine(line, effectiveKind)) {
+        continue;
+      }
+      bodyLines.push(line);
+    }
+    body = bodyLines.join('\n').trim();
+    if (!metaEventKind && isWorkItemWakeRecord(body, sourceKind)) {
+      return null;
+    }
+    if (!body && extractedFiles.length > 0) {
+      return extractedFiles.join(', ');
+    }
   }
 
-  if (!body || isWorkItemProtocolWakeHeader(body)) {
-    return null;
-  }
-  return body;
+  return body || null;
 }
 
 /** 判断工具调用是否属于工作项内部读写工具（右栏纯净对话需彻底过滤）。 */
@@ -788,6 +906,32 @@ export function mapRecordLinesToDeckMessages(
 ): DeckTranscriptMessage[] {
   const out: DeckTranscriptMessage[] = [];
   const sorted = [...records].sort((a, b) => a.seq - b.seq);
+  const activePrompt = pendingQuestionPrompt?.trim() || null;
+
+  // 仅当任务真实处于待决态（activePrompt 非空）时定位唯一待决 ask_user 节点：
+  // 命中 anchor 时锁定该锚点节点，否则锁定最后一条 ask_user，彻底避免已完成任务或多轮历史提问误标「等你处理」
+  let targetNeedsYouAskSeq: number | null = null;
+  if (activePrompt) {
+    let lastAskSeq: number | null = null;
+    for (const rec of sorted) {
+      if (rec.kind !== 'item') continue;
+      if (
+        rec.data.item.type === 'function_call' &&
+        rec.data.item.name === 'ask_user'
+      ) {
+        const recNodeId = rec.node_id?.trim() || `seq-${rec.seq}`;
+        if (anchor && (anchor.nodeId === recNodeId || anchor.seq === rec.seq)) {
+          targetNeedsYouAskSeq = rec.seq;
+          break;
+        }
+        lastAskSeq = rec.seq;
+      }
+    }
+    if (targetNeedsYouAskSeq === null) {
+      targetNeedsYouAskSeq = lastAskSeq;
+    }
+  }
+
   let processBucket: PendingProcessBucket | null = null;
 
   for (const rec of sorted) {
@@ -807,7 +951,11 @@ export function mapRecordLinesToDeckMessages(
 
     if (item.type === 'message' && item.role === 'user') {
       const rawText = extractUserInputText(item.content);
-      const cleanUserText = unwrapDeckUserMessage(rawText, meta.event?.kind);
+      const cleanUserText = unwrapDeckUserMessage(
+        rawText,
+        meta.event?.kind,
+        rec.source_kind,
+      );
       if (!cleanUserText) continue;
       processBucket = flushProcessBucket(processBucket, locale, out);
       out.push({
@@ -871,12 +1019,10 @@ export function mapRecordLinesToDeckMessages(
       }
 
       if (item.name === 'ask_user') {
-        const isAnchoredAsk = Boolean(
-          anchor && (anchor.nodeId === nodeId || anchor.seq === rec.seq),
-        );
-        const extractedPrompt = extractAskUserQuestionFromArgs(item.arguments);
-        const activePrompt = pendingQuestionPrompt?.trim() || null;
-        if (isAnchoredAsk || activePrompt) {
+        if (activePrompt !== null && rec.seq === targetNeedsYouAskSeq) {
+          const extractedPrompt = extractAskUserQuestionFromArgs(
+            item.arguments,
+          );
           processBucket = flushProcessBucket(processBucket, locale, out);
           out.push({
             id: `${nodeId}:${rec.seq}`,
@@ -884,10 +1030,7 @@ export function mapRecordLinesToDeckMessages(
             seq: rec.seq,
             runId,
             role: 'needs_you_anchor',
-            content:
-              extractedPrompt ||
-              activePrompt ||
-              (locale === 'en' ? 'Waiting for your decision' : '等待你的决定'),
+            content: extractedPrompt || activePrompt,
             timestampLabel: itemTs,
           });
         }

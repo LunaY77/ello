@@ -208,7 +208,7 @@ function DeckPopstateBlocker({
 /**
  * 全局唯一真实数据「一叠（Deck）」浮层容器（挂载于 `Root.tsx`）：
  * - 统一承接会话决策卡、会话顶部任务条、Mission Control、系统通知、`⌘K` 搜索与 Bot 主页打开的工作项；
- * - 对接 `GET /v1/items/{id}`（含双向依赖 `dependents` 与 `swarm_id`）、`GET /v1/sessions/{sid}/records?around_seq=...`、
+ * - 对接 `GET /v1/items/{id}`（含关联链接与 `swarm_id`）、`GET /v1/sessions/{sid}/records?around_seq=...`、
  *   原子 `POST /v1/inbox/{id}/resolve`（含 `attachments[]`）、`plain: true/false` 评论唤醒及右上角 `⋯` 全量运维操作；
  * - 按 `item:<id>` 持久化未提交草稿，409 冲突无缝刷新收敛，断网保留草稿可重试，跨 Bot 锁序队列自动推进下一件；
  * - URL 保持不变，打开期间由 `DeckDialog` 自动避让 Electron 原生 `WebContentsView`，返回键（`⌘[` / `Alt+←` / 鼠标侧键 / 浏览器返回）优先关闭一叠。

@@ -42,10 +42,7 @@ import type {
   MissionControlItem,
   MissionControlPageProps,
 } from './mission-control-types';
-import {
-  INLINE_BOT_CHIP_LIMIT,
-  MissionControlFilterBar,
-} from './MissionControlFilterBar';
+import { MissionControlFilterBar } from './MissionControlFilterBar';
 import { MissionControlRow } from './MissionControlRow';
 
 import { Button } from '@/components/ui/button';
@@ -78,8 +75,9 @@ const NEUTRAL_FLOOR_STYLE: CSSProperties = {
 /**
  * 全局任务页 `MissionControlPage`（单层扁平居中宽列表 + 全局唯一「一叠 Deck」联动）：
  * - 中性 `--floor`（`--bot-chroma: 0`）+ 居中 `max-w-[1000px]` 分组 `--paper` 卡片列表；
- * - Bot 数量 `<= 6` 仅展示单排筛选芯片，`> 6` 仅展示单个下拉选择器（绝不同时叠加两套）；
- * - 严格单层扁平分组（`等你处理 -> 进行中 -> 等待中 -> 已规划 -> 折叠已完成`），零跨层双重投影与父子树导轨，
+ * - 统一采用单个紧凑 Bot 多选下拉筛选器（`B` 键呼出，零重复第二排芯片）；
+ * - 严格单层扁平分组（`等你处理 -> 进行中 -> 等待中 -> 已规划 -> 折叠已完成`），对任何传入的
+ *   `items` / `childrenByParent` / `needsYouChildren` 按 `item.id` 去重拍平（零遗漏、零跨层双重投影、零父子树导轨），
  *   页头任务计数与实际活跃行数 1:1 严格一致；
  * - 生产路由通过 `onOpenDeckItem` 统一路由至 `Root.tsx` 全局唯一 `LiveDeckOverlay`，
  *   独立预览/测试省略 `onOpenDeckItem` 时原地挂载 `DeckDialog`；开启期间后台列表置 `inert` 防穿透，
@@ -87,6 +85,8 @@ const NEUTRAL_FLOOR_STYLE: CSSProperties = {
  */
 export function MissionControlPage({
   items,
+  childrenByParent = EMPTY_CHILDREN,
+  needsYouChildren = EMPTY_ITEMS,
   doneRootItems = EMPTY_ITEMS,
   bots: allBots,
   deckItemsById,
@@ -173,15 +173,36 @@ export function MissionControlPage({
     return map;
   }, [allBots]);
 
+  // 按 item.id 去重拍平 items / childrenByParent / needsYouChildren，确保历史带 parent_item_id 的工作项零丢弃、零重复投影
+  const flattenedItems = useMemo(() => {
+    const map = new Map<string, MissionControlItem>();
+    for (const item of items) {
+      map.set(item.id, item);
+    }
+    for (const childList of Object.values(childrenByParent)) {
+      for (const child of childList) {
+        if (!map.has(child.id)) {
+          map.set(child.id, child);
+        }
+      }
+    }
+    for (const urgentChild of needsYouChildren) {
+      if (!map.has(urgentChild.id)) {
+        map.set(urgentChild.id, urgentChild);
+      }
+    }
+    return Array.from(map.values());
+  }, [childrenByParent, items, needsYouChildren]);
+
   // 汇总全部已加载扁平工作项（用于活态统计、Bot 可见性与全局急跳）
   const allLoadedItems = useMemo(() => {
     const map = new Map<string, MissionControlItem>();
-    for (const item of items) map.set(item.id, item);
+    for (const item of flattenedItems) map.set(item.id, item);
     for (const item of doneRootItems) {
       if (!map.has(item.id)) map.set(item.id, item);
     }
     return Array.from(map.values());
-  }, [doneRootItems, items]);
+  }, [doneRootItems, flattenedItems]);
 
   const visibleBots = useMemo(
     () => filterBotsForMissionControl(allBots, allLoadedItems, selectedBotSet),
@@ -191,16 +212,16 @@ export function MissionControlPage({
   // 关键词搜索与多选 Bot 联合过滤
   const baseRootItems = useMemo(() => {
     if (!isSearchMode) {
-      return [...items];
+      return flattenedItems;
     }
     return collectSearchMatchedItems(
-      items,
+      flattenedItems,
       EMPTY_CHILDREN,
       doneRootItems,
       EMPTY_ITEMS,
       debouncedQuery,
     );
-  }, [debouncedQuery, doneRootItems, isSearchMode, items]);
+  }, [debouncedQuery, doneRootItems, flattenedItems, isSearchMode]);
 
   const { matchedRoots } = useMemo(
     () => filterWorkItemTreeByBots(baseRootItems, {}, selectedBotSet),
@@ -320,7 +341,6 @@ export function MissionControlPage({
 
   const listSurfaceRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const firstBotChipRef = useRef<HTMLButtonElement>(null);
   const rowElementsRef = useRef<Map<string, HTMLElement>>(new Map());
   const lastNonNullDeckItemIdRef = useRef<string | null>(initialOpenDeckItemId);
   const previousSelectedIndexRef = useRef<number>(0);
@@ -659,11 +679,7 @@ export function MissionControlPage({
 
       if (event.key === 'b' || event.key === 'B') {
         event.preventDefault();
-        if (visibleBots.length <= INLINE_BOT_CHIP_LIMIT) {
-          firstBotChipRef.current?.focus();
-        } else {
-          setBotPickerOpen((prev) => !prev);
-        }
+        setBotPickerOpen((prev) => !prev);
         return;
       }
 
@@ -732,7 +748,6 @@ export function MissionControlPage({
     openDeckForRow,
     paneActive,
     selectedIndex,
-    visibleBots.length,
     visibleRows,
   ]);
 
@@ -821,7 +836,6 @@ export function MissionControlPage({
             scope={scope}
             onScopeChange={setScope}
             searchInputRef={searchInputRef}
-            firstChipRef={firstBotChipRef}
             headingLevel={headingLevel}
           />
 

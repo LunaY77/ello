@@ -1118,7 +1118,7 @@ function Narrow720pxStory() {
   );
 }
 
-/** 12+ 常驻 Bot：自动收拢为单一 Bot 下拉多选器（不重复叠排芯片条）。 */
+/** 14 个常驻 Bot：统一单下拉多选器按活跃中 / 其余常驻分组并支持按名搜索。 */
 function ManyBotsOverflowStory() {
   const { pick } = useI18n();
   const manyBots: MissionControlBot[] = useMemo(

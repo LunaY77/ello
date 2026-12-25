@@ -344,7 +344,7 @@ describe('MissionControlPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders flat list with exact header-to-row count match, zero short-id hash codes, zero tree stems/progress rings, unified breathing dot, and non-overlapping Bot filter modes', async () => {
+  it('renders flat list with flattened historical children, exact header-to-row count match, zero short-id hash codes, zero tree stems/progress rings, unified breathing dot, and single compact Bot dropdown', async () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
 
@@ -380,7 +380,8 @@ describe('MissionControlPage', () => {
     expect(root.textContent).not.toMatch(/#[A-Z0-9]{4}\b/);
     expect(root.textContent).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
 
-    // 5. Flat list: zero projected child double-rendering, zero tree stems, zero expand chevrons, zero ProgressRing
+    // 5. Flat list: historical item with parent_item_id (wi-112) is flattened (NOT dropped and NOT double-projected),
+    // zero tree stems, zero expand chevrons, zero ProgressRing
     expect(root.querySelectorAll('[data-slot="mc-tree-stem"]')).toHaveLength(0);
     expect(root.querySelectorAll('[data-slot="mc-expand-btn"]')).toHaveLength(
       0,
@@ -390,22 +391,26 @@ describe('MissionControlPage', () => {
     ).toHaveLength(0);
     expect(root.querySelectorAll('[data-row-variant="child"]')).toHaveLength(0);
 
-    // Header count strictly equals exact rendered row count (5 active items)
+    const flatChildRows = root.querySelectorAll('[data-item-id="wi-112"]');
+    expect(flatChildRows).toHaveLength(1);
+    expect(flatChildRows[0]).toHaveAttribute('data-row-key', 'item:wi-112');
+    expect(flatChildRows[0]).toHaveAttribute('data-row-variant', 'flat');
+
+    // Header count strictly equals exact rendered row count (5 roots + 1 active flattened child wi-112 = 6)
     const renderedRows = root.querySelectorAll('[data-slot="mc-row"]');
-    expect(renderedRows).toHaveLength(fixture.items.length);
-    expect(screen.getByTestId('mc-active-count')).toHaveTextContent(
-      `${fixture.items.length} 项任务`,
-    );
+    expect(renderedRows).toHaveLength(6);
+    expect(screen.getByTestId('mc-active-count')).toHaveTextContent('6 项任务');
 
-    // 6. <= 6 bots: ONLY single-row chip strip, NO dropdown trigger
-    expect(screen.getByTestId('mc-live-strip')).toBeInTheDocument();
-    expect(screen.queryByTestId('mc-bot-trigger')).toBeNull();
-    // Running bot uses unified cool-blue breathing dot
+    // Running row renders cool-blue running status glyph
     expect(
-      root.querySelectorAll('[data-slot="mc-running-breath-dot"]').length,
-    ).toBeGreaterThanOrEqual(0);
+      root.querySelectorAll('[data-slot="mc-status-running"]').length,
+    ).toBeGreaterThan(0);
 
-    // 7. Switching to All keeps Done collapsed by default, clicking expands it
+    // 6. Single compact Bot dropdown always used (even for <= 6 bots), zero duplicate second-row chip strip
+    expect(screen.getByTestId('mc-bot-trigger')).toBeInTheDocument();
+    expect(screen.queryByTestId('mc-live-strip')).toBeNull();
+
+    // 7. Switching to All keeps Done collapsed by default; expanding shows both done root and flattened done child
     await user.click(screen.getByTestId('mc-scope-all'));
     const doneToggle = screen.getByTestId('mc-done-toggle');
     expect(doneToggle).toHaveAttribute('aria-expanded', 'false');
@@ -414,13 +419,17 @@ describe('MissionControlPage', () => {
     await user.click(doneToggle);
     expect(doneToggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('已完成冒烟迁移')).toBeInTheDocument();
+    expect(screen.getByText('720px 窄屏断点适配')).toBeInTheDocument();
 
-    // 8. > 6 bots: ONLY single dropdown selector, NO second-row chip strip
+    // 8. Opening Bot Popover with a purely running bot renders unified cool-blue breathing dot (> 0)
+    const runningOnlyItems = fixture.items.filter(
+      (it) => it.status !== 'needs_you',
+    );
     rerender(
       <TooltipProvider>
         <MissionControlPage
-          key="many-bots"
-          items={fixture.items}
+          key="running-breath-dot"
+          items={runningOnlyItems}
           doneRootItems={fixture.doneRootItems}
           bots={buildManyBots(fixture.bots, 'zh')}
           deckItemsById={fixture.deckItemsById}
@@ -429,6 +438,11 @@ describe('MissionControlPage', () => {
     );
     expect(screen.getByTestId('mc-bot-trigger')).toBeInTheDocument();
     expect(screen.queryByTestId('mc-live-strip')).toBeNull();
+    await user.click(screen.getByTestId('mc-bot-trigger'));
+    const popover = screen.getByTestId('mc-bot-popover');
+    expect(
+      popover.querySelectorAll('[data-slot="mc-running-breath-dot"]').length,
+    ).toBeGreaterThan(0);
   });
 
   it('opens real DeckDialog on click, sets inert on background list, submits & advances to next, and restores exact focus on Esc', async () => {
@@ -509,12 +523,11 @@ describe('MissionControlPage', () => {
   it('supports j/k/Enter/B///Cmd+Shift+U keyboard loop and enforces IME, repeat, editable, inert, and overlay guards', async () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
-    const manyBots = buildManyBots(fixture.bots, 'zh');
 
     renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        bots={manyBots}
+        bots={fixture.bots}
         deckItemsById={fixture.deckItemsById}
       />,
     );
@@ -568,7 +581,8 @@ describe('MissionControlPage', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
-    // B opens searchable multi-select Bot Popover (> 6 bots) with paused active Bot preserved & unified breathing dot
+    // B always opens searchable multi-select Bot Popover regardless of bot count (<= 6 included),
+    // preserving paused active Bot & zero Braille spinner characters
     await user.keyboard('b');
     const popover = screen.getByTestId('mc-bot-popover');
     expect(within(popover).getByText(/归档运维/)).toBeInTheDocument();
@@ -862,7 +876,7 @@ describe('MissionControlPage', () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
 
-    const { rerender } = renderWithTooltip(
+    renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
         doneRootItems={fixture.doneRootItems}
@@ -878,13 +892,14 @@ describe('MissionControlPage', () => {
     expect(scopeAllBtn).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
-    // 2. Pressing Enter on focused inline Bot chip (<= 6 bots) toggles filter without opening DeckDialog
-    const liveChip = screen.getByTestId('mc-live-chip-bot-lead');
-    liveChip.focus();
+    // 2. Pressing Enter on focused Bot dropdown trigger opens Popover without opening DeckDialog
+    const botTrigger = screen.getByTestId('mc-bot-trigger');
+    botTrigger.focus();
     await user.keyboard('{Enter}');
-    expect(liveChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
-    await user.keyboard('{Enter}');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('mc-bot-popover')).toBeNull();
 
     // 3. Search input Escape respects IME composing & repeat, plain Escape blurs cleanly
     const searchInput = screen.getByTestId('mc-search-input');
@@ -898,18 +913,7 @@ describe('MissionControlPage', () => {
     fireEvent.keyDown(searchInput, { key: 'Escape' });
     expect(searchInput).not.toHaveFocus();
 
-    // 4. Bot Popover Escape (> 6 bots) respects IME composing & repeat
-    rerender(
-      <TooltipProvider>
-        <MissionControlPage
-          key="many-bots-esc"
-          items={fixture.items}
-          doneRootItems={fixture.doneRootItems}
-          bots={buildManyBots(fixture.bots, 'zh')}
-          deckItemsById={fixture.deckItemsById}
-        />
-      </TooltipProvider>,
-    );
+    // 4. Bot Popover Escape respects IME composing & repeat
     await user.click(screen.getByTestId('mc-bot-trigger'));
     const popoverSearch = screen.getByTestId('mc-bot-popover-search');
     fireEvent.keyDown(popoverSearch, { key: 'Escape', isComposing: true });
