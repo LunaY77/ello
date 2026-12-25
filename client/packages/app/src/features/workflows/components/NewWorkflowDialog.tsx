@@ -238,7 +238,9 @@ export function WorkflowEditorDialog({
         });
         await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
         onOpenChange(false);
-        toast.success(pick({ zh: '已保存工作流修改', en: 'Workflow updated' }));
+        toast.success(
+          pick({ zh: '已保存自动化修改', en: 'Automation updated' }),
+        );
       } else {
         await shell.api.createWorkflow({
           name: trimmed,
@@ -265,8 +267,8 @@ export function WorkflowEditorDialog({
         await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
         toast.error(
           pick({
-            zh: '工作流已被其他端修改，已自动刷新最新内容',
-            en: 'Workflow modified concurrently; refreshed latest version',
+            zh: '自动化已被其他端修改，已自动刷新最新内容',
+            en: 'Automation modified concurrently; refreshed latest version',
           }),
         );
       } else {
@@ -283,12 +285,12 @@ export function WorkflowEditorDialog({
         <DialogHeader>
           <DialogTitle>
             {isEdit
-              ? pick({ zh: '编辑工作流', en: 'Edit workflow' })
+              ? pick({ zh: '编辑自动化', en: 'Edit automation' })
               : t('wf.new')}
           </DialogTitle>
           <DialogDescription className="sr-only">
             {isEdit
-              ? pick({ zh: '编辑工作流配置', en: 'Edit workflow settings' })
+              ? pick({ zh: '编辑自动化配置', en: 'Edit automation settings' })
               : t('wf.new')}
           </DialogDescription>
         </DialogHeader>
@@ -492,8 +494,8 @@ export function WorkflowEditorDialog({
                 setPrompt(event.target.value);
               }}
               placeholder={pick({
-                zh: '留空则默认使用工作流名称作为执行说明',
-                en: 'Defaults to workflow name if left empty',
+                zh: '留空则默认使用自动化名称作为执行说明',
+                en: 'Defaults to automation name if left empty',
               })}
             />
           </div>

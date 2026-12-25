@@ -11,6 +11,7 @@ import {
   type SessionPermissionMode,
   type Worktree,
 } from '@/lib/api';
+import { DEFAULT_CONTEXT_MAX_TOKENS } from '@/lib/composer';
 
 export interface DefaultSessionWorkspace {
   projectId: string | null;
@@ -81,7 +82,14 @@ export interface ResolvedSessionContext {
 }
 
 const DEFAULT_ENGINE: HarnessId = 'claude';
-const DEFAULT_CTX_WINDOW = 200_000;
+
+function positiveFiniteInt(value: number | undefined | null): number | null {
+  if (value === undefined || value === null || !Number.isFinite(value)) {
+    return null;
+  }
+  const rounded = Math.round(value);
+  return rounded > 0 ? rounded : null;
+}
 
 export interface ResolveSessionContextInput {
   session: Session | null | undefined;
@@ -155,11 +163,23 @@ export function resolveSessionContext({
       ? bot.default_permission_mode
       : 'ask');
 
-  const modelSpec = harnessInfo?.models.find((m) => m.model_id === model);
+  const botModelForHarness =
+    !bot?.default_harness_id || bot.default_harness_id === engine
+      ? botModel
+      : null;
+  const modelSpec =
+    (model
+      ? harnessInfo?.models.find((m) => m.model_id === model)
+      : undefined) ??
+    (botModelForHarness
+      ? harnessInfo?.models.find((m) => m.model_id === botModelForHarness)
+      : undefined) ??
+    harnessInfo?.models[0];
+  // 与 PromptContextTab 共享同一口径：优先采用模型目录真实 context_window，其次采用会话正数上限，最后兜底默认上限
   const ctxWindow =
-    effectiveSession?.context.window && effectiveSession.context.window > 0
-      ? effectiveSession.context.window
-      : (modelSpec?.context_window ?? DEFAULT_CTX_WINDOW);
+    positiveFiniteInt(modelSpec?.context_window) ??
+    positiveFiniteInt(effectiveSession?.context.window) ??
+    DEFAULT_CONTEXT_MAX_TOKENS;
 
   return {
     session: effectiveSession,

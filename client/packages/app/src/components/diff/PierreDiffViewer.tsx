@@ -2,6 +2,7 @@ import {
   Virtualizer as PierreVirtualizer,
   type DiffLineAnnotation,
   type FileDiffMetadata,
+  type HunkData,
   type SelectedLineRange,
 } from '@pierre/diffs';
 import {
@@ -23,7 +24,9 @@ import {
   Fragment,
   memo,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type ErrorInfo,
@@ -61,6 +64,9 @@ import { cn } from '@/utils/cn';
 
 export type DiffViewMode = 'unified' | 'split';
 
+/** 允许切换并排（Split）视图的最小代码区宽度（px）；窄于此宽度自动隐藏并排按钮并回退统一视图。 */
+export const SPLIT_DIFF_MIN_WIDTH_PX = 760;
+
 export interface DiffHunkActions {
   /** 当前 Hunk 是否已处于暂存态（控制主操作为 Stage 还是 Unstage）。 */
   mode?: 'unstaged' | 'staged' | 'mixed';
@@ -80,7 +86,7 @@ export interface PierreDiffViewerProps<LAnnotation = unknown> {
   hunks?: readonly SimpleDiffHunk[];
   /** 原始 Unified Diff 补丁文本。 */
   patch?: string;
-  /** 内嵌在 `ChangedFilesCard` 行内展开时隐藏重复的顶部文件路径条。 */
+  /** 内嵌在代码浏览器或对话卡片内时隐藏重复的顶部文件路径条。 */
   compact?: boolean;
   /** 初始 Diff 布局（非受控默认 `'unified'`）。 */
   defaultDiffStyle?: DiffViewMode;
@@ -89,6 +95,8 @@ export interface PierreDiffViewerProps<LAnnotation = unknown> {
   onDiffStyleChange?: (style: DiffViewMode) => void;
   /** 是否显示 Unified / Split 切换按钮（非 compact 默认开启）。 */
   showViewModeToggle?: boolean;
+  /** 是否允许并排视图（窄于 `SPLIT_DIFF_MIN_WIDTH_PX` 时自动隐藏并排并回退统一视图）。 */
+  allowSplit?: boolean;
   /** 滚动容器高度类名（默认 `max-h-[calc(320rem/14)]`）。 */
   maxHeightClassName?: string;
   className?: string;
@@ -273,104 +281,206 @@ function PierreFileDiffSurface<LAnnotation = unknown>({
   );
 }
 
-/** Hunk 级 Stage / Unstage / Discard 操作条。 */
-function HunkActionStrip({
+function hasAnyHunkActionHandler(
+  actions: DiffHunkActions | undefined,
+): actions is DiffHunkActions {
+  return Boolean(
+    actions &&
+    (actions.onStageHunk || actions.onUnstageHunk || actions.onDiscardHunk),
+  );
+}
+
+/**
+ * 变更块 `@@ ... @@` 行头右侧的悬停动作组（`+暂存 / 取消暂存 / 丢弃`）：
+ * 默认隐藏以保持阅读区洁净，悬停所在行头或键盘聚焦时显现。
+ */
+function InlineHunkActions({
   path,
   prevPath,
-  hunks,
+  hunk,
+  hunkIndex,
   actions,
 }: {
   path: string;
   prevPath?: string | null;
-  hunks: readonly SimpleDiffHunk[];
+  hunk: SimpleDiffHunk;
+  hunkIndex: number;
   actions: DiffHunkActions;
 }) {
   const { pick } = useI18n();
-  const hasAnyHandler = Boolean(
-    actions.onStageHunk || actions.onUnstageHunk || actions.onDiscardHunk,
-  );
-  if (!hasAnyHandler || hunks.length === 0) return null;
+  const isBusy = actions.busyHunkIndex === hunkIndex;
+  const hunkPatch = singleHunkToPatch(path, hunk, prevPath);
 
   return (
-    <div
-      data-testid="diff-hunk-actions"
-      className="flex flex-wrap items-center gap-1.5 border-b border-border/60 bg-muted/45 px-2.5 py-1 font-mono text-2xs"
+    <span
+      data-testid={`diff-hunk-row-actions-${hunkIndex}`}
+      className="inline-flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover/hunk:opacity-100 focus-within:opacity-100"
     >
-      {hunks.map((hunk, index) => {
-        const isBusy = actions.busyHunkIndex === index;
-        const hunkPatch = singleHunkToPatch(path, hunk, prevPath);
-        const headerLabel = `@@ -${hunk.old_start},${hunk.old_lines} +${hunk.new_start},${hunk.new_lines} @@`;
-        return (
-          <div
-            key={`${hunk.old_start}-${hunk.new_start}-${index}`}
-            data-hunk-index={index}
-            className="inline-flex items-center gap-1 rounded-sm border border-border/70 bg-card px-1.5 py-0.5"
-          >
-            <span className="text-muted-foreground select-none">
-              {hunks.length > 1 ? `#${index + 1}` : headerLabel}
-            </span>
-            {actions.onStageHunk && actions.mode !== 'staged' && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={isBusy}
-                aria-label={pick({
-                  zh: `暂存变更块 #${index + 1}`,
-                  en: `Stage hunk #${index + 1}`,
-                })}
-                onClick={() => {
-                  actions.onStageHunk?.(index, hunkPatch);
-                }}
-                className="h-5 gap-0.5 px-1.5 font-sans text-2xs text-diff-add-fg hover:bg-diff-add-bg"
-              >
-                <Plus aria-hidden className="size-3" />
-                <span>{pick({ zh: '暂存', en: 'Stage' })}</span>
-              </Button>
-            )}
-            {actions.onUnstageHunk && actions.mode !== 'unstaged' && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={isBusy}
-                aria-label={pick({
-                  zh: `取消暂存变更块 #${index + 1}`,
-                  en: `Unstage hunk #${index + 1}`,
-                })}
-                onClick={() => {
-                  actions.onUnstageHunk?.(index, hunkPatch);
-                }}
-                className="h-5 gap-0.5 px-1.5 font-sans text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <Minus aria-hidden className="size-3" />
-                <span>{pick({ zh: '取消暂存', en: 'Unstage' })}</span>
-              </Button>
-            )}
-            {actions.onDiscardHunk && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={isBusy}
-                aria-label={pick({
-                  zh: `丢弃变更块 #${index + 1}`,
-                  en: `Discard hunk #${index + 1}`,
-                })}
-                onClick={() => {
-                  actions.onDiscardHunk?.(index, hunkPatch);
-                }}
-                className="h-5 gap-0.5 px-1.5 font-sans text-2xs text-diff-del-fg hover:bg-diff-del-bg"
-              >
-                <RotateCcw aria-hidden className="size-3" />
-                <span>{pick({ zh: '丢弃', en: 'Discard' })}</span>
-              </Button>
-            )}
-          </div>
-        );
-      })}
-    </div>
+      {actions.onStageHunk && actions.mode !== 'staged' && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={isBusy}
+          aria-label={pick({
+            zh: `暂存变更块 #${hunkIndex + 1}`,
+            en: `Stage hunk #${hunkIndex + 1}`,
+          })}
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.onStageHunk?.(hunkIndex, hunkPatch);
+          }}
+          className="h-5 gap-0.5 px-1.5 font-sans text-2xs text-diff-add-fg hover:bg-diff-add-bg"
+        >
+          <Plus aria-hidden className="size-3" />
+          <span>{pick({ zh: '暂存', en: 'Stage' })}</span>
+        </Button>
+      )}
+      {actions.onUnstageHunk && actions.mode !== 'unstaged' && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={isBusy}
+          aria-label={pick({
+            zh: `取消暂存变更块 #${hunkIndex + 1}`,
+            en: `Unstage hunk #${hunkIndex + 1}`,
+          })}
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.onUnstageHunk?.(hunkIndex, hunkPatch);
+          }}
+          className="h-5 gap-0.5 px-1.5 font-sans text-2xs text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <Minus aria-hidden className="size-3" />
+          <span>{pick({ zh: '取消暂存', en: 'Unstage' })}</span>
+        </Button>
+      )}
+      {actions.onDiscardHunk && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="xs"
+          disabled={isBusy}
+          aria-label={pick({
+            zh: `丢弃变更块 #${hunkIndex + 1}`,
+            en: `Discard hunk #${hunkIndex + 1}`,
+          })}
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.onDiscardHunk?.(hunkIndex, hunkPatch);
+          }}
+          className="h-5 gap-0.5 px-1.5 font-sans text-2xs text-diff-del-fg hover:bg-diff-del-bg"
+        >
+          <RotateCcw aria-hidden className="size-3" />
+          <span>{pick({ zh: '丢弃', en: 'Discard' })}</span>
+        </Button>
+      )}
+    </span>
   );
+}
+
+/** 构造 `@pierre/diffs` 自定义 Hunk 分隔行 DOM（将 `+暂存 / 取消暂存 / 丢弃` 直接迁入 `@@ ... @@` 行头右侧，悬停/聚焦显现）。 */
+function buildPierreHunkSeparatorElement(params: {
+  hunkData: HunkData;
+  hunk: SimpleDiffHunk | undefined;
+  path: string;
+  prevPath?: string | null;
+  actions: DiffHunkActions;
+  labels: {
+    stage: string;
+    unstage: string;
+    discard: string;
+    stageAria: (idx: number) => string;
+    unstageAria: (idx: number) => string;
+    discardAria: (idx: number) => string;
+  };
+}): HTMLElement {
+  const { hunkData, hunk, path, prevPath, actions, labels } = params;
+  const row = document.createElement('div');
+  row.dataset.hunkHeader = 'true';
+  row.dataset.hunkIndex = String(hunkData.hunkIndex);
+  row.className =
+    'group/hunk flex items-center justify-between gap-2 bg-muted/65 px-2.5 py-1 font-mono text-2xs text-muted-foreground select-none';
+
+  const headerSpan = document.createElement('span');
+  headerSpan.className = 'min-w-0 truncate';
+  headerSpan.textContent = hunk
+    ? formatHunkHeader(hunk)
+    : `@@ ${hunkData.lines} @@`;
+  row.appendChild(headerSpan);
+
+  // 并排模式下只在新增侧（右侧）放操作按钮，避免左右重复
+  const showActionsHere =
+    hunk !== undefined &&
+    (hunkData.type === 'unified' || hunkData.type === 'additions');
+  if (!showActionsHere) {
+    return row;
+  }
+
+  const actionsWrap = document.createElement('span');
+  actionsWrap.dataset.testid = `diff-hunk-row-actions-${hunkData.hunkIndex}`;
+  actionsWrap.className =
+    'inline-flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-[120ms] group-hover/hunk:opacity-100 focus-within:opacity-100';
+
+  const isBusy = actions.busyHunkIndex === hunkData.hunkIndex;
+  const hunkPatch = singleHunkToPatch(path, hunk, prevPath);
+
+  const appendBtn = (
+    text: string,
+    ariaLabel: string,
+    extraClass: string,
+    onClick: () => void,
+  ) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.disabled = isBusy;
+    btn.setAttribute('aria-label', ariaLabel);
+    btn.className = `inline-flex h-5 cursor-pointer items-center gap-0.5 rounded-sm px-1.5 font-sans text-2xs font-medium transition-colors disabled:pointer-events-none disabled:opacity-50 ${extraClass}`;
+    btn.textContent = text;
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      onClick();
+    });
+    actionsWrap.appendChild(btn);
+  };
+
+  if (actions.onStageHunk && actions.mode !== 'staged') {
+    const onStage = actions.onStageHunk;
+    appendBtn(
+      `+${labels.stage}`,
+      labels.stageAria(hunkData.hunkIndex),
+      'text-diff-add-fg hover:bg-diff-add-bg',
+      () => {
+        onStage(hunkData.hunkIndex, hunkPatch);
+      },
+    );
+  }
+  if (actions.onUnstageHunk && actions.mode !== 'unstaged') {
+    const onUnstage = actions.onUnstageHunk;
+    appendBtn(
+      `-${labels.unstage}`,
+      labels.unstageAria(hunkData.hunkIndex),
+      'text-muted-foreground hover:bg-accent hover:text-foreground',
+      () => {
+        onUnstage(hunkData.hunkIndex, hunkPatch);
+      },
+    );
+  }
+  if (actions.onDiscardHunk) {
+    const onDiscard = actions.onDiscardHunk;
+    appendBtn(
+      labels.discard,
+      labels.discardAria(hunkData.hunkIndex),
+      'text-diff-del-fg hover:bg-diff-del-bg',
+      () => {
+        onDiscard(hunkData.hunkIndex, hunkPatch);
+      },
+    );
+  }
+
+  row.appendChild(actionsWrap);
+  return row;
 }
 
 function renderLineSegments(line: FallbackDiffLine): ReactNode {
@@ -391,8 +501,10 @@ function renderLineSegments(line: FallbackDiffLine): ReactNode {
   ));
 }
 
-/** 无 Shadow DOM / jsdom / 异常时的可访问语义表格降级渲染器（完整支持 Unified & Split & 词级高亮 & 行选与批注）。 */
+/** 无 Shadow DOM / jsdom / 异常时的可访问语义表格降级渲染器（完整支持 Unified & Split & 词级高亮 & 行头 Hunk 动作 & 行选与批注）。 */
 function FallbackDiffTable({
+  path,
+  prevPath,
   hunks,
   diffStyle,
   gutterCh,
@@ -401,7 +513,10 @@ function FallbackDiffTable({
   selectedLines,
   onLineSelected,
   renderFallbackAnnotation,
+  hunkActions,
 }: {
+  path: string;
+  prevPath?: string | null;
   hunks: readonly SimpleDiffHunk[];
   diffStyle: DiffViewMode;
   gutterCh: number;
@@ -413,7 +528,9 @@ function FallbackDiffTable({
     lineNumber: number,
     side: 'additions' | 'deletions',
   ) => ReactNode;
+  hunkActions?: DiffHunkActions;
 }) {
+  const showHunkRowActions = hasAnyHunkActionHandler(hunkActions);
   const parsedHunks = useMemo(
     () => hunks.map((hunk) => ({ hunk, lines: buildFallbackHunkLines(hunk) })),
     [hunks],
@@ -484,12 +601,29 @@ function FallbackDiffTable({
             diffStyle === 'split' ? buildFallbackSplitRows(lines) : null;
           return (
             <tbody key={hunkIndex}>
-              <tr>
+              <tr
+                data-hunk-header="true"
+                data-hunk-index={hunkIndex}
+                className="group/hunk"
+              >
                 <td
                   colSpan={diffStyle === 'split' ? 4 : 3}
                   className="border-y border-border/60 bg-muted/65 px-2.5 py-1 font-mono text-2xs text-muted-foreground select-none"
                 >
-                  {formatHunkHeader(hunk)}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate">
+                      {formatHunkHeader(hunk)}
+                    </span>
+                    {showHunkRowActions ? (
+                      <InlineHunkActions
+                        path={path}
+                        prevPath={prevPath}
+                        hunk={hunk}
+                        hunkIndex={hunkIndex}
+                        actions={hunkActions}
+                      />
+                    ) : null}
+                  </div>
                 </td>
               </tr>
               {splitRows
@@ -765,6 +899,7 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
   diffStyle: controlledDiffStyle,
   onDiffStyleChange,
   showViewModeToggle,
+  allowSplit = true,
   maxHeightClassName = 'max-h-[calc(320rem/14)]',
   className,
   testId = 'diff-view',
@@ -781,13 +916,36 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
 }: PierreDiffViewerProps<LAnnotation>) {
   const { pick } = useI18n();
   const domTheme = useDomTheme();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
   const [uncontrolledDiffStyle, setUncontrolledDiffStyle] =
     useState<DiffViewMode>(defaultDiffStyle);
 
-  const activeDiffStyle =
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0;
+      if (width <= 0) return;
+      setContainerWidth(Math.floor(width));
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
+
+  const canSplit =
+    allowSplit &&
+    (containerWidth === 0 || containerWidth >= SPLIT_DIFF_MIN_WIDTH_PX);
+
+  const requestedDiffStyle =
     controlledDiffStyle !== undefined
       ? controlledDiffStyle
       : uncontrolledDiffStyle;
+  const activeDiffStyle: DiffViewMode = canSplit
+    ? requestedDiffStyle
+    : 'unified';
 
   const handleSetDiffStyle = useCallback(
     (next: DiffViewMode) => {
@@ -904,15 +1062,53 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
     [onLineSelected],
   );
 
-  const pierreOptions = useMemo<FileDiffOptions<LAnnotation, undefined>>(
+  const hasHunkRowActions = hasAnyHunkActionHandler(hunkActions);
+
+  const hunkActionLabels = useMemo(
     () => ({
+      stage: pick({ zh: '暂存', en: 'Stage' }),
+      unstage: pick({ zh: '取消暂存', en: 'Unstage' }),
+      discard: pick({ zh: '丢弃', en: 'Discard' }),
+      stageAria: (idx: number) =>
+        pick({ zh: `暂存变更块 #${idx + 1}`, en: `Stage hunk #${idx + 1}` }),
+      unstageAria: (idx: number) =>
+        pick({
+          zh: `取消暂存变更块 #${idx + 1}`,
+          en: `Unstage hunk #${idx + 1}`,
+        }),
+      discardAria: (idx: number) =>
+        pick({
+          zh: `丢弃变更块 #${idx + 1}`,
+          en: `Discard hunk #${idx + 1}`,
+        }),
+    }),
+    [pick],
+  );
+
+  const pierreOptions = useMemo<FileDiffOptions<LAnnotation, undefined>>(() => {
+    const separatorOption: FileDiffOptions<
+      LAnnotation,
+      undefined
+    >['hunkSeparators'] = hasHunkRowActions
+      ? (hunkData: HunkData) =>
+          buildPierreHunkSeparatorElement({
+            hunkData,
+            hunk: effectiveHunks[hunkData.hunkIndex],
+            path,
+            prevPath,
+            actions: hunkActions,
+            labels: hunkActionLabels,
+          })
+      : 'metadata';
+
+    return {
       theme: ELLO_DIFF_SHIKI_THEMES,
       themeType: domTheme,
       diffStyle: activeDiffStyle,
       diffIndicators: 'classic',
       lineDiffType: 'word-alt',
       overflow: 'scroll',
-      hunkSeparators: 'metadata',
+      hunkSeparators: separatorOption,
       disableFileHeader: true,
       enableLineSelection,
       onLineSelected: enableLineSelection
@@ -922,9 +1118,19 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
       onPostRender: (node) => {
         makeShadowCodeRegionsFocusable(node);
       },
-    }),
-    [activeDiffStyle, domTheme, enableLineSelection, handlePierreLineSelected],
-  );
+    };
+  }, [
+    activeDiffStyle,
+    domTheme,
+    effectiveHunks,
+    enableLineSelection,
+    handlePierreLineSelected,
+    hasHunkRowActions,
+    hunkActionLabels,
+    hunkActions,
+    path,
+    prevPath,
+  ]);
 
   const pierreHostStyle = useMemo<CSSProperties>(
     () =>
@@ -940,8 +1146,19 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
     effectiveHunks.length === 0 &&
     unifiedPatch.trim().length === 0;
 
+  // @pierre/diffs 仅在 collapsedBefore > 0 时渲染分隔行；当第 0 个变更块从文件首行开始时，补一行齐平的 @@ 行头以承载悬停动作。
+  const firstPierreHunk = pierreFileDiff?.hunks[0];
+  const firstSimpleHunk = effectiveHunks[0];
+  const showLeadingFirstHunkHeader =
+    usePierreEngine &&
+    hasHunkRowActions &&
+    firstSimpleHunk !== undefined &&
+    (firstPierreHunk?.collapsedBefore ?? 0) === 0;
+
   const fallbackNode = (
     <FallbackDiffTable
+      path={path}
+      prevPath={prevPath}
       hunks={effectiveHunks}
       diffStyle={activeDiffStyle}
       gutterCh={gutterCh}
@@ -950,6 +1167,7 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
       selectedLines={selectedLines}
       onLineSelected={onLineSelected}
       renderFallbackAnnotation={renderFallbackAnnotation}
+      hunkActions={hunkActions}
     />
   );
 
@@ -960,6 +1178,7 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
 
   return (
     <div
+      ref={containerRef}
       data-testid={testId}
       data-gutter-ch={gutterCh}
       data-diff-engine={usePierreEngine ? 'pierre' : 'fallback'}
@@ -974,7 +1193,10 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
       )}
     >
       {!compact && (
-        <div className="flex items-center gap-2 border-b border-border/70 bg-muted px-2.5 py-1 font-mono text-xs">
+        <div
+          data-testid="diff-standalone-header"
+          className="flex items-center gap-2 border-b border-border/70 bg-muted px-2.5 py-1 font-mono text-xs"
+        >
           <span className="min-w-0 flex-1 truncate select-all">{path}</span>
           <DiffStats added={stats.added} removed={stats.removed} />
           {showToggle && !isBinary && !isEmpty && (
@@ -1000,35 +1222,47 @@ function PierreDiffViewerInner<LAnnotation = unknown>({
                 <Rows2 aria-hidden className="size-3" />
                 <span>{pick({ zh: '统一', en: 'Unified' })}</span>
               </button>
-              <button
-                type="button"
-                aria-pressed={activeDiffStyle === 'split'}
-                data-testid="diff-mode-split"
-                onClick={() => {
-                  handleSetDiffStyle('split');
-                }}
-                className={cn(
-                  'inline-flex h-4 cursor-pointer items-center gap-1 rounded-[3px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
-                  activeDiffStyle === 'split'
-                    ? 'bg-accent text-foreground'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                <Columns2 aria-hidden className="size-3" />
-                <span>{pick({ zh: '并排', en: 'Split' })}</span>
-              </button>
+              {canSplit && (
+                <button
+                  type="button"
+                  aria-pressed={activeDiffStyle === 'split'}
+                  data-testid="diff-mode-split"
+                  onClick={() => {
+                    handleSetDiffStyle('split');
+                  }}
+                  className={cn(
+                    'inline-flex h-4 cursor-pointer items-center gap-1 rounded-[3px] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    activeDiffStyle === 'split'
+                      ? 'bg-accent text-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Columns2 aria-hidden className="size-3" />
+                  <span>{pick({ zh: '并排', en: 'Split' })}</span>
+                </button>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {hunkActions && !isBinary && !isEmpty && (
-        <HunkActionStrip
-          path={path}
-          prevPath={prevPath}
-          hunks={effectiveHunks}
-          actions={hunkActions}
-        />
+      {showLeadingFirstHunkHeader && (
+        <div
+          data-hunk-header="true"
+          data-hunk-index={0}
+          className="group/hunk flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/65 px-2.5 py-1 font-mono text-2xs text-muted-foreground select-none"
+        >
+          <span className="min-w-0 truncate">
+            {formatHunkHeader(firstSimpleHunk)}
+          </span>
+          <InlineHunkActions
+            path={path}
+            prevPath={prevPath}
+            hunk={firstSimpleHunk}
+            hunkIndex={0}
+            actions={hunkActions}
+          />
+        </div>
       )}
 
       {isBinary ? (

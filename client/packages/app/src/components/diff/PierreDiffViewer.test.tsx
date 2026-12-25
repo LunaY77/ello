@@ -125,6 +125,17 @@ describe('PierreDiffViewer', () => {
     expect(screen.getByTestId('inline-test-annotation')).toHaveTextContent(
       'Review note on L11',
     );
+    // Floating HunkActionStrip is removed; actions live inline on the right of each @@ hunk header row
+    expect(screen.queryByTestId('diff-hunk-actions')).toBeNull();
+    const hunkHeaderRow = screen
+      .getByTestId('diff-view')
+      .querySelector<HTMLElement>(
+        'tr[data-hunk-header="true"][data-hunk-index="0"]',
+      );
+    if (!hunkHeaderRow) throw new Error('missing inline hunk header row');
+    expect(
+      hunkHeaderRow.querySelector('[data-testid="diff-hunk-row-actions-0"]'),
+    ).not.toBeNull();
 
     await user.click(screen.getByRole('button', { name: '暂存变更块 #1' }));
     expect(onStageHunk).toHaveBeenCalledTimes(1);
@@ -180,6 +191,22 @@ describe('PierreDiffViewer', () => {
     const updatedText = screen.getByTestId('diff-view').textContent;
     expect(updatedText).toContain('2222');
     expect(updatedText).not.toContain('9090');
+  });
+
+  it('hides Split button and forces unified style when allowSplit is false', () => {
+    renderWithProviders(
+      <PierreDiffViewer
+        path="src/narrow.ts"
+        hunks={SAMPLE_HUNKS}
+        defaultDiffStyle="split"
+        allowSplit={false}
+      />,
+    );
+
+    const viewer = screen.getByTestId('diff-view');
+    expect(viewer).toHaveAttribute('data-diff-style', 'unified');
+    expect(screen.queryByTestId('diff-mode-split')).toBeNull();
+    expect(screen.getByTestId('diff-mode-unified')).toBeInTheDocument();
   });
 
   it('catches child mount/ShadowDOM errors on the first pass without double-throwing and recovers when resetKey changes', () => {

@@ -234,11 +234,18 @@ describe('prompt-context-helpers', () => {
     expect(fallbackDefault.maxTokens).toBeGreaterThan(1);
     expect(formatOverviewPct(fallbackDefault.usedPct)).toBe('0.2%');
 
-    // Positive session window always wins over modelContextWindow
+    // Model catalog context_window takes priority over stale/default sessionWindow
+    expect(
+      resolveEffectiveContextWindow({
+        sessionWindow: 200_000,
+        modelContextWindow: 400_000,
+      }),
+    ).toBe(400_000);
+    // When model catalog window is absent, positive sessionWindow is used
     expect(
       resolveEffectiveContextWindow({
         sessionWindow: 256_000,
-        modelContextWindow: 1_000_000,
+        modelContextWindow: null,
       }),
     ).toBe(256_000);
     // Negative / zero / NaN session window falls back cleanly

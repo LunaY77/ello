@@ -509,7 +509,7 @@ describe('Chrome/AppShell', () => {
     expect(document.body.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
-  it('renders Settings 13-section directory with macOS 44px vs fullscreen 12px top band, cross-tab search, and Escape keyboard handling', () => {
+  it('renders Settings 8-section directory with macOS 44px vs fullscreen 12px top band, cross-tab search, and Escape keyboard handling', () => {
     const onSelect = vi.fn<(tab: SettingsTabId) => void>();
     const onBack = vi.fn();
 
@@ -527,13 +527,13 @@ describe('Chrome/AppShell', () => {
       'h-[44px]',
     );
 
-    // 2. 13 grouped sections including Usage
+    // 2. 8 grouped sections including Engines & Models, Usage, Connection & Diagnostics
     const totalSections = SETTINGS_NAV_GROUPS.reduce(
       (sum, group) => sum + group.items.length,
       0,
     );
-    expect(totalSections).toBe(13);
-    expect(screen.getAllByTestId(/^chrome-settings-item-/)).toHaveLength(13);
+    expect(totalSections).toBe(8);
+    expect(screen.getAllByTestId(/^chrome-settings-item-/)).toHaveLength(8);
     expect(screen.getByTestId('chrome-settings-item-usage')).toHaveTextContent(
       '用量',
     );
@@ -775,10 +775,10 @@ describe('Chrome/AppShell', () => {
     expect(usageHits).toHaveLength(1);
     expect(usageHits[0]?.items.map((item) => item.id)).toEqual(['usage']);
 
-    // Group-title fallback: searching "工作台" has no direct item match, so expands all 7 Workspace items
+    // Group-title fallback: searching "工作台" has no direct item match, so expands all 5 Workspace items
     const workspaceHits = filterSettingsGroups(SETTINGS_NAV_GROUPS, '工作台');
     expect(workspaceHits).toHaveLength(1);
-    expect(workspaceHits[0]?.items).toHaveLength(7);
+    expect(workspaceHits[0]?.items).toHaveLength(5);
 
     // Escape IME composing / repeat / whitespace-only query handling
     const onBack = vi.fn();

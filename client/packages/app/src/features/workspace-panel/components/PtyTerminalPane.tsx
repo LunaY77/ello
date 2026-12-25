@@ -78,6 +78,15 @@ import {
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
+/** 将工作树绝对路径格式化为终端顶栏短目录名（如 `/private/tmp/.../repos/nebula-core` → `nebula-core`、`~/code/ello` → `ello`）。 */
+function formatTerminalShortDir(rawCwd: string): string {
+  const normalized = rawCwd.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!normalized) return '';
+  if (normalized === '~' || normalized === '/') return normalized;
+  const parts = normalized.split('/').filter(Boolean);
+  return parts.at(-1) ?? normalized;
+}
+
 function fitAndResizeAdapter(
   adapter: TerminalRendererAdapter,
   transport: PtyTransport | null,
@@ -1174,6 +1183,15 @@ export function PtyTerminalPane({
   const modPrefix = isMac() ? '⌘' : 'Ctrl+';
   const showAbnormalStatus =
     effectiveMode === 'connecting' || effectiveMode === 'error';
+  const shortDir = formatTerminalShortDir(cwd);
+  const cleanBranch = branch.trim();
+  const headerPathLabel = cleanBranch
+    ? isSplit
+      ? `zsh · ${shortDir} · ${cleanBranch}`
+      : `${shortDir} · ${cleanBranch}`
+    : isSplit
+      ? `zsh · ${shortDir}`
+      : shortDir;
 
   return (
     <div
@@ -1198,9 +1216,24 @@ export function PtyTerminalPane({
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          <span className="min-w-0 truncate font-mono">
-            {isSplit ? `zsh · ${cwd} (${branch})` : `${cwd} (${branch})`}
-          </span>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                data-testid="terminal-header-path"
+                data-full-path={cwd}
+                className="min-w-0 truncate font-mono"
+              >
+                {headerPathLabel}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              align="start"
+              className="max-w-md font-mono text-2xs break-all"
+            >
+              {cwd}
+            </TooltipContent>
+          </Tooltip>
           {showAbnormalStatus ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-2xs">
               <span

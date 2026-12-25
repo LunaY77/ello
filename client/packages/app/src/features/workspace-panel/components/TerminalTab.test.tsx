@@ -232,15 +232,42 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     expect(within(panel).queryByText('PTY 已连接')).not.toBeInTheDocument();
     expect(within(panel).queryByText('离线 PTY 模拟')).not.toBeInTheDocument();
 
-    // Single-pane 28px microbar has ONLY cwd (branch) + Columns2 + Rows2
+    // Single-pane 28px microbar displays short repo/dir name · branch (never raw long path) + Columns2 + Rows2
     const microbar = within(panel).getByTestId('terminal-microbar');
-    expect(microbar).toHaveTextContent('~/code/ello');
+    expect(microbar).toHaveTextContent('ello · dev');
     expect(
       within(microbar).getByRole('button', { name: '水平分屏' }),
     ).toBeInTheDocument();
     expect(
       within(microbar).getByRole('button', { name: '垂直分屏' }),
     ).toBeInTheDocument();
+  });
+
+  it('displays short repo name and branch in terminal header while keeping long temp path in tooltip data', async () => {
+    const backend = new FakeBackend();
+    const longTmpPath =
+      '/private/tmp/oacp-502/64fbb33c/run-mVNhoX/ello-docs-capture-6hbbfog0/user-home/repos/nebula-core';
+    if (backend.worktrees[0]) {
+      backend.worktrees[0].path = longTmpPath;
+      backend.worktrees[0].branch = 'feat/workbench-split';
+    }
+    renderWithProviders(
+      <TerminalTab
+        sessionId={null}
+        worktreeId={backend.worktrees[0]?.id}
+        offlineMock
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const microbar = screen.getByTestId('terminal-microbar');
+    await waitFor(() => {
+      expect(microbar).toHaveTextContent('nebula-core · feat/workbench-split');
+    });
+    expect(microbar.textContent).not.toContain('/private/tmp');
+    expect(
+      within(microbar).getByTestId('terminal-header-path'),
+    ).toHaveAttribute('data-full-path', longTmpPath);
   });
 
   it('creates independent outer terminal tabs via openToolTab', () => {
@@ -1265,7 +1292,7 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       });
       await waitFor(() => {
         expect(screen.getByTestId('terminal-microbar')).toHaveTextContent(
-          '~/code/ello-wt2 (feat/branch-change)',
+          'ello-wt2 · feat/branch-change',
         );
       });
       expect(connectPooled).toHaveBeenCalledTimes(2);

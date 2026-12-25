@@ -1,5 +1,12 @@
-import { KeyRound, RefreshCw, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  KeyRound,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -9,6 +16,7 @@ import {
 
 import { AgySignInCard } from './AgySignInCard';
 import {
+  CollapsibleSettingsList,
   SettingsGroup,
   SettingsInlineError,
   SettingsSectionHeader,
@@ -18,32 +26,67 @@ import {
 
 import { HarnessIcon } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import {
   queryKeys,
   useAgyAuthStatus,
   useHarnesses,
   useShell,
+  useSkills,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   HARNESS_ORDER,
   type AgyAuthStatusResponse,
   type AgySignInIntent,
+  type HarnessId,
+  type SkillDescriptor,
 } from '@/lib/api';
-import { HARNESS_UI_META } from '@/lib/composer';
+import { formatContextWindow, HARNESS_UI_META } from '@/lib/composer';
+import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 
 export interface EnginesSectionProps {
   /** 供 Storybook / 单测覆盖 Antigravity 登录态与进行中登录流。 */
   agyAuthOverride?: AgyAuthStatusResponse | null;
+  /** 默认展开全局 Skills 目录（例如从技能目录链接跳转进入时）。 */
+  defaultSkillsExpanded?: boolean;
+  /** 默认展开指定引擎的模型列表（供 Storybook 或测试使用）。 */
+  defaultExpandedEngineIds?: readonly HarnessId[];
+}
+
+function formatSkillSource(
+  source: SkillDescriptor['source'],
+  pick: (labels: { zh: string; en: string }) => string,
+): string {
+  switch (source) {
+    case 'builtin':
+      return pick({ zh: '内置', en: 'Built-in' });
+    case 'project':
+      return pick({ zh: '项目', en: 'Project' });
+    case 'personal':
+      return pick({ zh: '个人目录', en: 'Personal' });
+    case 'bot':
+      return pick({ zh: 'Bot 专属', en: 'Bot' });
+    case 'plugin':
+      return pick({ zh: '插件', en: 'Plugin' });
+    default:
+      return String(source);
+  }
 }
 
 /**
- * C31 · 引擎管理：统一迁入 SettingsGroup，动态消费 `GET /v1/harnesses`、
- * `POST /v1/harnesses/probe` 与 Antigravity 登录/熔断复位控制面（RFC-1C §2.3）。
+ * 引擎与模型设置分区：
+ * - 统一展示已注册执行引擎、CLI 运行时状态与 Antigravity 登录/熔断复位控制面；
+ * - 每个引擎行下按需展开其探测到的模型列表（支持长列表 5 行截断与跨分区关键词搜索自动展开）；
+ * - 底部折叠收纳全局只读 Skills 目录，避免空壳目录占用一级菜单。
  */
-export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
-  const { t, pick } = useI18n();
+export function EnginesSection({
+  agyAuthOverride,
+  defaultSkillsExpanded = false,
+  defaultExpandedEngineIds = [],
+}: EnginesSectionProps) {
+  const { pick } = useI18n();
   const shell = useShell();
   const { byId, isError, refetch } = useHarnesses();
   const agyAuthQuery = useAgyAuthStatus(agyAuthOverride === undefined);
@@ -52,16 +95,36 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
       ? agyAuthOverride
       : (agyAuthQuery.data ?? null);
   const { query, sectionMatched } = useSettingsSearch();
+  const trimmedQuery = query.trim();
+
   const [checking, setChecking] = useState(false);
   const [checked, setChecked] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [retryingLoad, setRetryingLoad] = useState(false);
+  const [retryingSkills, setRetryingSkills] = useState(false);
   const [resettingBreaker, setResettingBreaker] = useState(false);
+  const [expandedEngines, setExpandedEngines] = useState<
+    Record<string, boolean>
+  >(() => Object.fromEntries(defaultExpandedEngineIds.map((id) => [id, true])));
+  const [skillsExpanded, setSkillsExpanded] = useState(defaultSkillsExpanded);
   const [signInPanel, setSignInPanel] = useState<{
     open: boolean;
     intent: AgySignInIntent;
     autoStart: boolean;
   }>({ open: false, intent: 'sign_in', autoStart: false });
+
+  const searchMatchesSkills =
+    trimmedQuery.length > 0 &&
+    !sectionMatched &&
+    matchesSettingsQuery(trimmedQuery, 'skills 技能 slash command');
+  const effectiveSkillsExpanded = skillsExpanded || searchMatchesSkills;
+
+  const {
+    skills,
+    isLoading: skillsLoading,
+    isError: skillsError,
+    refetch: refetchSkills,
+  } = useSkills({}, effectiveSkillsExpanded || trimmedQuery.length > 0);
 
   const activeServerFlow = agyAuth?.flow ?? null;
   const hasActiveServerFlow =
@@ -131,30 +194,72 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
     }
   };
 
-  const visibleHarnesses =
-    query.trim().length > 0 && !sectionMatched
-      ? HARNESS_ORDER.filter((id) => {
-          const info = byId.get(id);
-          const meta = HARNESS_UI_META[id];
-          return matchesSettingsQuery(
-            query,
-            id,
-            meta.label.zh,
-            meta.label.en,
-            info?.cli_version,
-            'engines harness cli google auth 引擎 登录 熔断',
-          );
-        })
-      : HARNESS_ORDER;
+  const handleRetrySkills = async () => {
+    if (retryingSkills) return;
+    setRetryingSkills(true);
+    try {
+      await refetchSkills();
+    } finally {
+      setRetryingSkills(false);
+    }
+  };
+
+  const visibleHarnesses = useMemo(() => {
+    if (trimmedQuery.length === 0 || sectionMatched) {
+      return HARNESS_ORDER;
+    }
+    return HARNESS_ORDER.filter((id) => {
+      const info = byId.get(id);
+      const meta = HARNESS_UI_META[id];
+      const engineMatches = matchesSettingsQuery(
+        trimmedQuery,
+        id,
+        meta.label.zh,
+        meta.label.en,
+        info?.cli_version,
+        'engines harness cli google auth 引擎 模型 登录 熔断',
+      );
+      if (engineMatches) return true;
+      return Boolean(
+        info?.models.some((m) =>
+          matchesSettingsQuery(
+            trimmedQuery,
+            m.display_name,
+            m.model_id,
+            'models 模型',
+          ),
+        ),
+      );
+    });
+  }, [byId, sectionMatched, trimmedQuery]);
+
+  const visibleSkills = useMemo(() => {
+    if (trimmedQuery.length === 0 || sectionMatched || searchMatchesSkills) {
+      return skills;
+    }
+    return skills.filter((skill) =>
+      matchesSettingsQuery(
+        trimmedQuery,
+        skill.name,
+        skill.slash_command,
+        skill.summary,
+        skill.description,
+        skill.source,
+        'skills 技能',
+      ),
+    );
+  }, [searchMatchesSkills, sectionMatched, skills, trimmedQuery]);
+
+  const showSkillsGroup =
+    trimmedQuery.length === 0 ||
+    sectionMatched ||
+    searchMatchesSkills ||
+    visibleSkills.length > 0;
 
   return (
     <div className="flex flex-col gap-5">
       <SettingsSectionHeader
-        title={t('settings.engines')}
-        description={pick({
-          zh: '查看本机可用的推理引擎与 CLI 运行时状态，按需重新探测可用模型。',
-          en: 'Inspect available execution harnesses and local CLI runtimes, or re-probe installed models.',
-        })}
+        title={pick({ zh: '引擎与模型', en: 'Engines & Models' })}
         actions={
           <Button
             type="button"
@@ -210,7 +315,7 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
           checked ? (
             <span
               role="status"
-              className="text-[11px] font-medium text-muted-foreground"
+              className="text-2xs font-medium text-muted-foreground"
             >
               {pick({ zh: '探测完成', en: 'Probe complete' })}
             </span>
@@ -219,7 +324,7 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
       >
         {visibleHarnesses.length > 0 ? (
           <ul
-            aria-label={t('settings.engines')}
+            aria-label={pick({ zh: '引擎与模型', en: 'Engines & Models' })}
             className="divide-y divide-border/70"
           >
             {visibleHarnesses.map((id) => {
@@ -238,7 +343,30 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
               const ready = isBuiltin
                 ? !unhealthy
                 : Boolean(info && info.installed && info.healthy);
-              const modelCount = info ? info.models.length : 0;
+              const models = info?.models ?? [];
+              const modelCount = models.length;
+
+              const matchedModels =
+                trimmedQuery.length > 0 && !sectionMatched
+                  ? models.filter((m) =>
+                      matchesSettingsQuery(
+                        trimmedQuery,
+                        m.display_name,
+                        m.model_id,
+                      ),
+                    )
+                  : models;
+              const autoExpandForModelSearch =
+                trimmedQuery.length > 0 &&
+                !sectionMatched &&
+                matchedModels.length > 0 &&
+                matchedModels.length < models.length;
+              const modelsToDisplay = autoExpandForModelSearch
+                ? matchedModels
+                : models;
+              const modelsExpanded =
+                modelCount > 0 &&
+                (Boolean(expandedEngines[id]) || autoExpandForModelSearch);
 
               let badgeTone: SettingsStatusTone = unhealthy
                 ? 'error'
@@ -277,22 +405,57 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
               return (
                 <li
                   key={id}
-                  data-testid={isAgy ? 'engine-row-agy' : undefined}
-                  className="flex flex-col px-4 py-2.5"
+                  data-testid={`engine-row-${id}`}
+                  className="flex flex-col"
                 >
-                  <div className="flex min-h-[36px] flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {modelCount > 0 ? (
+                        <button
+                          type="button"
+                          aria-expanded={modelsExpanded}
+                          aria-label={pick({
+                            zh: `展开 ${meta.label.zh} 模型列表`,
+                            en: `Toggle ${meta.label.en} models`,
+                          })}
+                          data-testid={`engine-models-toggle-${id}`}
+                          onClick={() => {
+                            setExpandedEngines((prev) => ({
+                              ...prev,
+                              [id]: !prev[id],
+                            }));
+                          }}
+                          className="inline-flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          {modelsExpanded ? (
+                            <ChevronDown
+                              aria-hidden="true"
+                              className="size-3.5"
+                            />
+                          ) : (
+                            <ChevronRight
+                              aria-hidden="true"
+                              className="size-3.5"
+                            />
+                          )}
+                        </button>
+                      ) : (
+                        <span
+                          aria-hidden="true"
+                          className="inline-block size-5 shrink-0"
+                        />
+                      )}
                       <span
                         aria-hidden="true"
-                        className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-border bg-muted/40 text-foreground"
+                        className="flex size-7 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border border-border bg-muted/40 text-foreground"
                       >
                         <HarnessIcon engine={id} size={16} />
                       </span>
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px] font-medium text-foreground">
+                        <div className="truncate text-sm font-medium text-foreground">
                           {pick(meta.label)}
                         </div>
-                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                        <div className="mt-0.5 truncate font-mono text-2xs text-muted-foreground tabular-nums">
                           {info?.cli_version ??
                             (isBuiltin
                               ? pick({ zh: '内置内核', en: 'Built-in runtime' })
@@ -300,7 +463,12 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                                   zh: '未检测到 CLI',
                                   en: 'CLI not detected',
                                 }))}
-                          {modelCount > 0 ? ` · ${modelCount} models` : ''}
+                          {modelCount > 0
+                            ? pick({
+                                zh: ` · ${modelCount} 个模型`,
+                                en: ` · ${modelCount} models`,
+                              })
+                            : ''}
                           {info?.upgrade_available && info.latest_version
                             ? ` · ↑ ${info.latest_version}`
                             : ''}
@@ -319,7 +487,7 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                           onClick={() => {
                             void handleResetBreaker();
                           }}
-                          className="h-7 gap-1 px-2 text-[11px]"
+                          className="h-7 gap-1 px-2 text-2xs"
                         >
                           <RotateCcw aria-hidden="true" className="size-3" />
                           <span>
@@ -343,7 +511,7 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                               autoStart: true,
                             });
                           }}
-                          className="h-7 gap-1 px-2.5 text-[11px]"
+                          className="h-7 gap-1 px-2.5 text-2xs"
                         >
                           <KeyRound aria-hidden="true" className="size-3" />
                           <span>
@@ -368,7 +536,7 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                               autoStart: true,
                             });
                           }}
-                          className="h-7 px-2 text-[11px]"
+                          className="h-7 px-2 text-2xs"
                         >
                           {pick({ zh: '切换账号', en: 'Switch account' })}
                         </Button>
@@ -381,7 +549,7 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                   </div>
 
                   {isAgy && showAgySignInCard && (
-                    <div className="mt-2.5">
+                    <div className="px-4 pb-3">
                       <AgySignInCard
                         intent={activeServerFlow?.intent ?? signInPanel.intent}
                         initialFlow={
@@ -415,12 +583,212 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                       />
                     </div>
                   )}
+
+                  {modelsExpanded && (
+                    <div
+                      data-testid={`engine-models-panel-${id}`}
+                      className="border-t border-border/60 bg-muted/25"
+                    >
+                      <CollapsibleSettingsList
+                        items={modelsToDisplay}
+                        limit={5}
+                        ariaLabel={pick({
+                          zh: `${meta.label.zh} 可用模型`,
+                          en: `${meta.label.en} models`,
+                        })}
+                        testIdPrefix={`engine-models-${id}`}
+                        getKey={(model) => `${id}:${model.model_id}`}
+                        expandLabel={(remaining) =>
+                          pick({
+                            zh: `展开其余 ${remaining} 个模型`,
+                            en: `Show ${remaining} more models`,
+                          })
+                        }
+                        collapseLabel={pick({ zh: '收起', en: 'Show less' })}
+                        renderItem={(model) => (
+                          <div className="flex min-h-[44px] items-center justify-between gap-3 py-2 pr-4 pl-11">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                                <span className="text-xs font-medium [overflow-wrap:anywhere] text-foreground">
+                                  {model.display_name || model.model_id}
+                                </span>
+                                {model.display_name &&
+                                  model.display_name !== model.model_id && (
+                                    <span className="font-mono text-2xs [overflow-wrap:anywhere] text-muted-foreground">
+                                      {model.model_id}
+                                    </span>
+                                  )}
+                              </div>
+                              <p className="mt-0.5 text-2xs text-muted-foreground tabular-nums">
+                                {pick({ zh: '上下文', en: 'Context' })}{' '}
+                                {formatContextWindow(model.context_window)} ·{' '}
+                                {model.supports_vision
+                                  ? pick({ zh: '支持图片', en: 'Vision' })
+                                  : pick({ zh: '纯文本', en: 'Text only' })}
+                                {model.effort_levels.length > 0
+                                  ? ` · ${model.effort_levels.join(' / ')}`
+                                  : ''}
+                              </p>
+                            </div>
+                            <SettingsStatusBadge
+                              tone={model.available ? 'ready' : 'error'}
+                            >
+                              {model.available
+                                ? pick({ zh: '已就绪', en: 'Ready' })
+                                : pick({ zh: '不可用', en: 'Unavailable' })}
+                            </SettingsStatusBadge>
+                          </div>
+                        )}
+                      />
+                    </div>
+                  )}
                 </li>
               );
             })}
           </ul>
         ) : null}
       </SettingsGroup>
+
+      {/* 全局只读 Skills 目录（默认折叠，按需展开） */}
+      {showSkillsGroup && (
+        <SettingsGroup
+          title={pick({ zh: '全局 Skills 目录', en: 'Global Skills' })}
+        >
+          <div data-testid="engines-skills-section">
+            <button
+              type="button"
+              aria-expanded={effectiveSkillsExpanded}
+              data-testid="engines-skills-toggle"
+              onClick={() => {
+                setSkillsExpanded((prev) => !prev);
+              }}
+              className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground">
+                {effectiveSkillsExpanded ? (
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                ) : (
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                )}
+                <Sparkles
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span>
+                  {pick({ zh: '可用 Skills', en: 'Available skills' })}
+                </span>
+              </span>
+              <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+                {effectiveSkillsExpanded
+                  ? visibleSkills.length
+                  : pick({ zh: '展开查看', en: 'Expand' })}
+              </span>
+            </button>
+
+            {effectiveSkillsExpanded && (
+              <div className="border-t border-border/60">
+                {skillsError ? (
+                  <SettingsInlineError
+                    message={pick({
+                      zh: '读取 Skills 列表失败。',
+                      en: 'Failed to load skills.',
+                    })}
+                    retrying={retryingSkills}
+                    retryLabel={pick({ zh: '重试', en: 'Retry' })}
+                    onRetry={() => {
+                      void handleRetrySkills();
+                    }}
+                  />
+                ) : skillsLoading ? (
+                  <div className="flex flex-col gap-2.5 p-4" aria-busy="true">
+                    <Skeleton className="h-4 w-48" />
+                    <Skeleton className="h-4 w-64" />
+                  </div>
+                ) : visibleSkills.length > 0 ? (
+                  <CollapsibleSettingsList
+                    items={visibleSkills}
+                    limit={8}
+                    ariaLabel={pick({ zh: 'Skills 列表', en: 'Skills list' })}
+                    testIdPrefix="skills"
+                    getKey={(skill) => skill.id}
+                    getItemAriaLabel={(skill) => skill.name}
+                    expandLabel={(remaining) =>
+                      pick({
+                        zh: `展开其余 ${remaining} 项`,
+                        en: `Show ${remaining} more`,
+                      })
+                    }
+                    collapseLabel={pick({ zh: '收起', en: 'Show less' })}
+                    renderItem={(skill) => <SkillOverviewRow skill={skill} />}
+                  />
+                ) : (
+                  <div className="px-4 py-4 text-xs text-muted-foreground">
+                    {pick({
+                      zh: '当前尚未发现可用的 Skills 技能。',
+                      en: 'No skills discovered yet.',
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </SettingsGroup>
+      )}
+    </div>
+  );
+}
+
+function SkillOverviewRow({ skill }: { skill: SkillDescriptor }) {
+  const { pick } = useI18n();
+  return (
+    <div
+      data-testid={`skill-row-${skill.id}`}
+      className="flex flex-col gap-1.5 px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <span className="truncate text-sm font-medium text-foreground">
+            {skill.name}
+          </span>
+          {skill.slash_command && (
+            <span className="rounded-[var(--radius-xs)] bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+              {skill.slash_command}
+            </span>
+          )}
+        </div>
+        <SettingsStatusBadge tone="neutral">
+          {formatSkillSource(skill.source, pick)}
+        </SettingsStatusBadge>
+      </div>
+      {(skill.summary || skill.description) && (
+        <p className="text-xs [overflow-wrap:anywhere] text-muted-foreground">
+          {skill.summary || skill.description}
+        </p>
+      )}
+      {skill.harness_ids.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-2xs text-muted-foreground">
+          <span>{pick({ zh: '支持引擎：', en: 'Engines:' })}</span>
+          {skill.harness_ids.map((hid) => (
+            <span
+              key={hid}
+              className="inline-flex items-center gap-1 rounded-[var(--radius-xs)] border border-border bg-muted/40 px-1.5 py-0.5 text-2xs text-foreground"
+            >
+              <HarnessIcon engine={hid} size={11} />
+              <span>{harnessText(hid)}</span>
+            </span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -55,11 +55,25 @@ const SETTINGS_TAB_ICONS: Record<
   status: Activity,
 };
 
+const CANONICAL_SETTINGS_TAB_MAP: Partial<
+  Record<SettingsTabId, SettingsTabId>
+> = {
+  shortcuts: 'general',
+  search: 'general',
+  models: 'engines',
+  agents: 'engines',
+  status: 'connections',
+};
+
+function resolveHighlightedTab(tab: SettingsTabId): SettingsTabId {
+  return CANONICAL_SETTINGS_TAB_MAP[tab] ?? tab;
+}
+
 /**
  * 单条 `272px` 设置目录侧栏（复用同一左侧栏轨道，隐藏 `Toggle Sidebar`）：
  * - macOS 窗口态（`hasMacTrafficLights === true`）：顶部保留 `44px` 红绿灯拖拽安全带，`← 设置` 固定从 `y = 44px` 起排；
  * - macOS 全屏 / Win / Linux（`hasMacTrafficLights === false`）：顶部拖拽带收缩为 `12px` 紧凑上边距；
- * - 内置跨 Tab 搜索框与 13 项分组分区目录（工作台 7 项、服务与用量 6 项）。
+ * - 内置跨 Tab 搜索框与 8 项分组分区目录（工作台 5 项、服务与用量 3 项）。
  */
 export function SettingsNav({
   activeTab,
@@ -75,6 +89,7 @@ export function SettingsNav({
 }: SettingsNavProps) {
   const { pick } = useChromeI18n();
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
+  const highlightedTab = resolveHighlightedTab(activeTab);
 
   const [uncontrolledQuery, setUncontrolledQuery] =
     useState(defaultSearchQuery);
@@ -194,7 +209,7 @@ export function SettingsNav({
           ) : null}
         </div>
 
-        {/* 13 项分组目录 */}
+        {/* 8 项分组目录 */}
         <nav
           aria-label={pick({ zh: '设置分区', en: 'Settings sections' })}
           className="flex flex-col gap-[2px]"
@@ -227,7 +242,7 @@ export function SettingsNav({
                 </div>
                 {group.items.map((item) => {
                   const Icon = SETTINGS_TAB_ICONS[item.id];
-                  const isActive = activeTab === item.id;
+                  const isActive = highlightedTab === item.id;
                   const label = pick(item.label);
                   return (
                     <button

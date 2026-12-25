@@ -636,7 +636,90 @@ export function NewTabLauncher({
           </div>
         ) : null}
 
-        {/* 当前 Bot 的最近会话 */}
+        {/* 工作区变更（紧跟核心工作区工具，避免与 ⌘K 全局会话跳转重复） */}
+        {model.files.length > 0 ? (
+          <section
+            data-testid="new-tab-launcher-changes"
+            aria-label={t('launcher.workspaceChanges')}
+            className={cn(
+              'flex flex-col gap-[2px]',
+              isCompact ? 'mt-[18px]' : 'mt-[22px]',
+            )}
+          >
+            <div className="flex items-center justify-between px-[10px] pb-[6px]">
+              <span className="flex items-center gap-[6px]">
+                <span className="text-2xs font-medium text-muted-foreground">
+                  {t('launcher.workspaceChanges')}
+                </span>
+                <span className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-muted px-[5px] font-mono text-2xs text-muted-foreground tabular-nums">
+                  {resolvedChangedCount}
+                </span>
+              </span>
+            </div>
+
+            {model.files.map((file) => {
+              const idx = flatIndexByKey.get(`file:${file.path}`) ?? -1;
+              const isSelected = idx === clampedIndex;
+              const entry: LauncherFlatItem = { section: 'file', item: file };
+              return (
+                <div
+                  key={file.path}
+                  data-testid={`launcher-row-file-${file.path}`}
+                  data-selected={isSelected ? 'true' : 'false'}
+                  onMouseEnter={() => {
+                    if (idx >= 0 && idx !== activeIndex) {
+                      setActiveIndex(idx);
+                    }
+                  }}
+                  className={cn(
+                    'flex h-[34px] items-center rounded-[var(--radius-sm)] pr-[6px] transition-none',
+                    isSelected ? 'bg-accent' : 'hover:bg-accent/65',
+                  )}
+                >
+                  <button
+                    type="button"
+                    data-testid={`launcher-file-${file.path}`}
+                    onClick={(event) => {
+                      activateEntry(entry, isSplitModifierClick(event));
+                    }}
+                    className="flex h-full min-w-0 flex-1 items-center gap-[10px] rounded-[var(--radius-sm)] pr-[8px] pl-[10px] text-left focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <span
+                      className={cn(
+                        'inline-flex size-[16px] shrink-0 items-center justify-center',
+                        isSelected
+                          ? 'text-foreground'
+                          : 'text-muted-foreground',
+                      )}
+                    >
+                      <FileCode2 aria-hidden="true" className="size-[14px]" />
+                    </span>
+                    <span className="shrink-0 font-mono text-xs font-medium text-foreground">
+                      {file.fileName}
+                    </span>
+                    {file.dirTail ? (
+                      <span className="ml-auto min-w-0 truncate font-mono text-2xs text-muted-foreground">
+                        {file.dirTail}
+                      </span>
+                    ) : (
+                      <span className="ml-auto" />
+                    )}
+                    <span
+                      className={cn(
+                        'w-[14px] shrink-0 text-center font-mono text-2xs font-semibold',
+                        gitFlagClass(file.flag),
+                      )}
+                    >
+                      {file.flag}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+        ) : null}
+
+        {/* 当前 Bot 紧凑续聊（上限 2 条，窄分屏默认隐去以聚焦工具流） */}
         {model.recents.length > 0 ? (
           <section
             data-testid="new-tab-launcher-recents"
@@ -716,89 +799,6 @@ export function NewTabLauncher({
                         {session.ageLabel}
                       </span>
                     ) : null}
-                  </button>
-                </div>
-              );
-            })}
-          </section>
-        ) : null}
-
-        {/* 工作区变更 */}
-        {model.files.length > 0 ? (
-          <section
-            data-testid="new-tab-launcher-changes"
-            aria-label={t('launcher.workspaceChanges')}
-            className={cn(
-              'flex flex-col gap-[2px]',
-              isCompact ? 'mt-[18px]' : 'mt-[22px]',
-            )}
-          >
-            <div className="flex items-center justify-between px-[10px] pb-[6px]">
-              <span className="flex items-center gap-[6px]">
-                <span className="text-2xs font-medium text-muted-foreground">
-                  {t('launcher.workspaceChanges')}
-                </span>
-                <span className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-muted px-[5px] font-mono text-2xs text-muted-foreground tabular-nums">
-                  {resolvedChangedCount}
-                </span>
-              </span>
-            </div>
-
-            {model.files.map((file) => {
-              const idx = flatIndexByKey.get(`file:${file.path}`) ?? -1;
-              const isSelected = idx === clampedIndex;
-              const entry: LauncherFlatItem = { section: 'file', item: file };
-              return (
-                <div
-                  key={file.path}
-                  data-testid={`launcher-row-file-${file.path}`}
-                  data-selected={isSelected ? 'true' : 'false'}
-                  onMouseEnter={() => {
-                    if (idx >= 0 && idx !== activeIndex) {
-                      setActiveIndex(idx);
-                    }
-                  }}
-                  className={cn(
-                    'flex h-[34px] items-center rounded-[var(--radius-sm)] pr-[6px] transition-none',
-                    isSelected ? 'bg-accent' : 'hover:bg-accent/65',
-                  )}
-                >
-                  <button
-                    type="button"
-                    data-testid={`launcher-file-${file.path}`}
-                    onClick={(event) => {
-                      activateEntry(entry, isSplitModifierClick(event));
-                    }}
-                    className="flex h-full min-w-0 flex-1 items-center gap-[10px] rounded-[var(--radius-sm)] pr-[8px] pl-[10px] text-left focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <span
-                      className={cn(
-                        'inline-flex size-[16px] shrink-0 items-center justify-center',
-                        isSelected
-                          ? 'text-foreground'
-                          : 'text-muted-foreground',
-                      )}
-                    >
-                      <FileCode2 aria-hidden="true" className="size-[14px]" />
-                    </span>
-                    <span className="shrink-0 font-mono text-xs font-medium text-foreground">
-                      {file.fileName}
-                    </span>
-                    {file.dirTail ? (
-                      <span className="ml-auto min-w-0 truncate font-mono text-2xs text-muted-foreground">
-                        {file.dirTail}
-                      </span>
-                    ) : (
-                      <span className="ml-auto" />
-                    )}
-                    <span
-                      className={cn(
-                        'w-[14px] shrink-0 text-center font-mono text-2xs font-semibold',
-                        gitFlagClass(file.flag),
-                      )}
-                    >
-                      {file.flag}
-                    </span>
                   </button>
                 </div>
               );
