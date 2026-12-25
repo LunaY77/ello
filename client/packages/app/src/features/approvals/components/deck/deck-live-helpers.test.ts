@@ -13,7 +13,6 @@ import {
   mapAttentionItemToDeckSummary,
   mapCommentsToDeckActivities,
   mapRecordLinesToDeckMessages,
-  mapWorkItemDependencies,
   mapWorkItemResources,
   removePersistedDeckDraft,
   resetPersistedDeckDrafts,
@@ -156,26 +155,6 @@ function makeDetail(
 }
 
 describe('deck-live-helpers', () => {
-  it('maps bidirectional dependencies (blocked_by + blocks) with server titles and statuses', () => {
-    const deps = mapWorkItemDependencies(makeDetail());
-    expect(deps).toEqual([
-      {
-        id: 'dep-wi_upstream',
-        title: '后端原子附件契约',
-        status: 'done',
-        relation: 'blocked_by',
-        targetItemId: 'wi_upstream',
-      },
-      {
-        id: 'dep-blocks-wi_downstream',
-        title: 'Bot 空间集成收口',
-        status: 'waiting',
-        relation: 'blocks',
-        targetItemId: 'wi_downstream',
-      },
-    ]);
-  });
-
   it('maps PR snapshot, safe external URL, and swarm_id fallback chip cleanly', () => {
     const res = mapWorkItemResources(makeDetail(), 'zh-CN');
     expect(res.swarmLinks).toEqual([]);
@@ -253,7 +232,7 @@ describe('deck-live-helpers', () => {
     expect(mapAttentionItemToDeckSummary(cmdOnlyEntry, botsById)).toBeNull();
   });
 
-  it('maps session records to ordered Deck transcript messages and preserves anchored tool calls', () => {
+  it('maps session records to pure Deck transcript messages with folded process summary and clickable needs_you_anchor', () => {
     const records: RecordLine[] = [
       {
         seq: 12,
@@ -286,6 +265,22 @@ describe('deck-live-helpers', () => {
         },
       },
       {
+        seq: 10.5,
+        node_id: 'nd_read',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-22T08:10:30.000Z',
+        data: {
+          item: {
+            type: 'function_call',
+            call_id: 'c_read',
+            name: 'read_file',
+            arguments: '{"path":"README.md"}',
+          },
+          meta: { run_id: 'run_1', at: '2026-12-22T08:10:30.000Z' },
+        },
+      },
+      {
         seq: 11,
         node_id: 'nd_11',
         kind: 'item',
@@ -296,7 +291,7 @@ describe('deck-live-helpers', () => {
             type: 'function_call',
             call_id: 'c_1',
             name: 'ask_user',
-            arguments: '{}',
+            arguments: JSON.stringify({ question: '是否立即切流？' }),
           },
           meta: { run_id: 'run_1', at: '2026-12-22T08:11:00.000Z' },
         },
@@ -311,14 +306,38 @@ describe('deck-live-helpers', () => {
     });
     expect(msgs.map((m) => [m.seq, m.role])).toEqual([
       [10, 'user'],
-      [11, 'activity'],
+      [10.5, 'process'],
+      [11, 'needs_you_anchor'],
       [12, 'assistant'],
     ]);
+    expect(msgs[1]?.content).toBe('读取了 1 个文件');
+    expect(msgs[2]?.content).toBe('是否立即切流？');
   });
 
-  it('builds complete live DeckItem stripping @ prefix and omitting decision form for command-only approvals', () => {
+  it('builds flat live DeckItem stripping @ prefix, folding answered historical asks, and omitting decision form for command-only approvals', () => {
     const botsById = new Map([[BOT_ALPHA.id, BOT_ALPHA]]);
     const comments: WorkItemCommentView[] = [
+      {
+        id: 'cmt_old_ask',
+        item_id: 'wi_main',
+        author_kind: 'bot',
+        author_bot_id: BOT_ALPHA.id,
+        kind: 'ask',
+        body: '先确认打包平台？',
+        attachments: [],
+        created_at: '2026-12-22T08:15:00.000Z',
+      },
+      {
+        id: 'cmt_old_reply',
+        item_id: 'wi_main',
+        author_kind: 'user',
+        author_bot_id: null,
+        kind: 'comment',
+        reply_to_comment_id: 'cmt_old_ask',
+        body: '先打 macOS arm64',
+        attachments: [],
+        created_at: '2026-12-22T08:20:00.000Z',
+      },
       {
         id: 'cmt_1',
         item_id: 'wi_main',
@@ -363,10 +382,20 @@ describe('deck-live-helpers', () => {
       revision: 1,
     };
 
-    const activities = mapCommentsToDeckActivities(comments, botsById, 'zh-CN');
-    expect(activities).toHaveLength(2);
-    expect(activities[0]?.authorName).toBe('Dev Lead');
-    expect(activities[1]?.text).toContain('proof.png');
+    const activities = mapCommentsToDeckActivities(
+      comments,
+      botsById,
+      'zh-CN',
+      'cmt_1',
+    );
+    expect(activities).toHaveLength(4);
+    expect(activities[0]?.foldedAskQuestion).toBe('先确认打包平台？');
+    expect(activities[0]?.foldedAnswerText).toBe('先打 macOS arm64');
+    expect(activities[0]?.cardTone).toBe('quiet');
+    expect(activities[2]?.authorName).toBe('Dev Lead');
+    expect(activities[2]?.foldedAskQuestion).toBeNull();
+    expect(activities[2]?.cardTone).toBe('substantive');
+    expect(activities[3]?.text).toContain('proof.png');
 
     const deckItem = buildLiveDeckItem({
       item: makeDetail(),
@@ -379,8 +408,6 @@ describe('deck-live-helpers', () => {
       clockNow: Date.parse('2026-12-22T09:00:00.000Z'),
     });
     expect(deckItem.bot.name).toBe('Dev Lead');
-    expect(deckItem.subtasks).toHaveLength(1);
-    expect(deckItem.dependencies).toHaveLength(2);
     expect(deckItem.question?.options?.map((o) => o.id)).toEqual([
       'opt_a',
       'opt_b',
@@ -638,7 +665,7 @@ describe('deck-live-helpers', () => {
     ).toBe('now');
   });
 
-  it('localizes session.activity system notices in Deck readonly transcript instead of exposing raw English Created (Planned)', () => {
+  it('filters out work-item lifecycle system.notice, item_* tool calls, and protocol wake headers from Deck readonly transcript', () => {
     const records: RecordLine[] = [
       {
         seq: 1,
@@ -660,40 +687,107 @@ describe('deck-live-helpers', () => {
       },
       {
         seq: 2,
-        node_id: 'nd_act_2',
-        kind: 'system.notice',
+        node_id: 'nd_tool_item',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:00:30.000Z',
+        data: {
+          item: {
+            type: 'function_call',
+            call_id: 'call_item_set',
+            name: 'item_set_status',
+            arguments: '{"status":"in_progress"}',
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:00:30.000Z' },
+        },
+      },
+      {
+        seq: 3,
+        node_id: 'nd_wake_1',
+        kind: 'item',
+        run_id: 'run_1',
         created_at: '2026-12-24T03:01:00.000Z',
         data: {
-          code: 'session.activity',
-          text: '[UAT 专项] 长会话默认落底: Planned -> In progress',
-          metadata: {
-            domain: 'work_item',
-            verb: 'item_updated',
-            entity_id: 'wi_uat_1',
-            state: 'in_progress',
-            subject_label: '[UAT 专项] 长会话默认落底',
-            summary: 'Planned -> In progress',
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_comment] item_id=wi_uat_1 请继续推进',
+              },
+            ],
           },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:00.000Z' },
+        },
+      },
+      {
+        seq: 4,
+        node_id: 'nd_wake_2',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:01:10.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] item_id=wi_uat_1 answer=A',
+              },
+            ],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:10.000Z' },
+        },
+      },
+      {
+        seq: 5,
+        node_id: 'nd_real_user',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:01:20.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '<event kind="owner.message" channel="app" time="2026-12-24T03:01:20Z" reply="expected">\n把真实原话展示出来\n</event>',
+              },
+            ],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:20.000Z' },
+        },
+      },
+      {
+        seq: 6,
+        node_id: 'nd_real_assistant',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:01:30.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '好的，已整理完成。' }],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:30.000Z' },
         },
       },
     ];
 
     const zhMessages = mapRecordLinesToDeckMessages(records, 'zh-CN');
-    expect(zhMessages).toHaveLength(2);
-    expect(zhMessages[0]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · 已创建（已规划）',
-    );
-    expect(zhMessages[0]?.content).not.toContain('Created (Planned)');
-    expect(zhMessages[1]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · 已规划 → 进行中',
-    );
+    expect(zhMessages.map((m) => [m.seq, m.role, m.content])).toEqual([
+      [5, 'user', '把真实原话展示出来'],
+      [6, 'assistant', '好的，已整理完成。'],
+    ]);
 
     const enMessages = mapRecordLinesToDeckMessages(records, 'en');
-    expect(enMessages[0]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · Created (Planned)',
-    );
-    expect(enMessages[1]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · Planned → In progress',
-    );
+    expect(enMessages.map((m) => [m.seq, m.role])).toEqual([
+      [5, 'user'],
+      [6, 'assistant'],
+    ]);
   });
 });

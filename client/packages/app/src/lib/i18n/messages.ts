@@ -1772,12 +1772,6 @@ export const MESSAGES = {
   'sessionActivity.verbWatchOver': ['等待结束 ·', 'Wait over ·'],
   'sessionActivity.verbWatchCancelled': ['已取消监听 ·', 'Cancelled ·'],
 
-  // Deck subtask / ancestor back navigation
-  'deck.parentBreadcrumb': ['父任务导航', 'Parent task navigation'],
-  'deck.parentTask': ['父任务', 'Parent task'],
-  'deck.backToPrevious': ['返回上一项', 'Back to previous'],
-  'deck.backToItem': ['返回 {title}', 'Back to {title}'],
-
   // Approvals & Deck attachment pre-validation
   'approvals.attachmentEmpty': [
     '无法上传空文件「{name}」',

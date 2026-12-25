@@ -1465,48 +1465,17 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     }
   });
 
-  it('pops Deck navStack first on Electron onNavHistory back (deduplicated with DOM keydown) and closes Deck only when stack is empty', async () => {
+  it('closes flat Deck once on concurrent Electron onNavHistory back and DOM keydown without double-navigating the underlying route', async () => {
     const backend = new FakeBackend();
     const botId = SEED_BOT_IDS.devLead;
     backend.workItems = [
       {
-        id: 'wi_elec_parent',
+        id: 'wi_elec_flat',
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
         parent_item_id: null,
         depth: 0,
-        title: 'Electron 父任务',
-        description: '',
-        done_means: '',
-        status: 'in_progress',
-        priority: 'p1',
-        project_id: null,
-        worktree_id: null,
-        session_id: null,
-        swarm_task_id: null,
-        pending_inbox_count: 0,
-        pending_inbox_ids: [],
-        blocked_by_item_ids: [],
-        progress: {
-          total: 1,
-          done: 0,
-          cancelled: 0,
-          in_progress: 1,
-          needs_you: 0,
-          waiting: 0,
-        },
-        revision: 1,
-        created_at: '2026-12-24T03:00:00.000Z',
-        updated_at: '2026-12-24T03:00:00.000Z',
-        waiting_since: null,
-      },
-      {
-        id: 'wi_elec_child',
-        owner_bot_id: botId,
-        owner_bot_name: 'Dev Lead',
-        parent_item_id: 'wi_elec_parent',
-        depth: 1,
-        title: 'Electron 子任务',
+        title: 'Electron 扁平任务',
         description: '',
         done_means: '',
         status: 'in_progress',
@@ -1527,8 +1496,8 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
           waiting: 0,
         },
         revision: 1,
-        created_at: '2026-12-24T03:01:00.000Z',
-        updated_at: '2026-12-24T03:01:00.000Z',
+        created_at: '2026-12-24T03:00:00.000Z',
+        updated_at: '2026-12-24T03:00:00.000Z',
         waiting_since: null,
       },
     ];
@@ -1581,7 +1550,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
           ],
         },
       ],
-      { initialEntries: [`/b/${botId}`] },
+      { initialEntries: ['/', `/b/${botId}`], initialIndex: 1 },
     );
 
     const unregister = registerNavigator(
@@ -1589,33 +1558,24 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     );
 
     try {
-      const user = userEvent.setup();
       const { unmount } = render(<RouterProvider router={router} />);
       expect(
         await screen.findByTestId('bot-overview-page'),
       ).toBeInTheDocument();
 
-      // 1. 打开父任务并下钻到子任务
+      // 1. 打开扁平任务一叠
       act(() => {
-        getOverlaysActions().openDeckItem('wi_elec_parent');
+        getOverlaysActions().openDeckItem('wi_elec_flat');
       });
       const dialog = await screen.findByTestId('deck-dialog');
       await waitFor(() => {
         expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-          'Electron 父任务',
-        );
-      });
-      await user.click(
-        await within(dialog).findByTestId('deck-subtask-wi_elec_child'),
-      );
-      await waitFor(() => {
-        expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-          'Electron 子任务',
+          'Electron 扁平任务',
         );
       });
 
       // 2. 模拟 macOS Electron 菜单加速键（onNavHistory IPC）与 DOM ⌘[ 同次并发到达：
-      //    仅弹栈退回父任务，绝不双触发误关一叠或改路由
+      //    仅关闭一叠一次，绝不双触发误退底层路由（仍停留在 /b/:botId）
       await act(async () => {
         navHistoryCb?.({ direction: 'back' });
         fireEvent.keyDown(window, {
@@ -1623,19 +1583,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
           code: 'BracketLeft',
           metaKey: true,
         });
-        await Promise.resolve();
-      });
-      await waitFor(() => {
-        expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-          'Electron 父任务',
-        );
-      });
-      expect(getOverlaysState().deck?.itemId).toBe('wi_elec_parent');
-      expect(router.state.location.pathname).toBe(`/b/${botId}`);
-
-      // 3. 栈空后再次触发 Electron onNavHistory back：关闭一叠且路由保持不变
-      await act(async () => {
-        navHistoryCb?.({ direction: 'back' });
         await Promise.resolve();
       });
       await waitFor(() => {

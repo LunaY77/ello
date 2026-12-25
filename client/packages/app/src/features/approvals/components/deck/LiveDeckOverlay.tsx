@@ -16,7 +16,7 @@ import {
   formatChoiceAnswerLabel,
 } from '../../model/choice';
 import { approvalStatusOf } from '../../model/status';
-import { useAttention, type AttentionItem } from '../../model/use-attention';
+import { useAttention } from '../../model/use-attention';
 import {
   formatSelectedOptionLabels,
   type DecisionAttachment,
@@ -51,7 +51,6 @@ import {
   readDeckDraft,
   reconcileDeckQueue,
   stripLeadingAtPrefix,
-  type DeckAncestorRef,
   type DeckAttachment,
   type DeckBotRef,
   type DeckDraftRecord,
@@ -86,8 +85,6 @@ import {
   type InboxItem,
   type InboxResolveRequest,
   type RecordLine,
-  type WorkItemDetailView,
-  type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { translate } from '@/lib/i18n';
@@ -99,7 +96,6 @@ import {
 } from '@/store/nav-history';
 import {
   getOverlaysState,
-  registerDeckBackHandler,
   useDeckOverlay,
   useOverlaysActions,
 } from '@/store/overlays';
@@ -153,59 +149,6 @@ function readFileAsBase64(file: File): Promise<string> {
     };
     reader.readAsDataURL(file);
   });
-}
-
-function findCachedWorkItem(
-  queryClient: ReturnType<typeof useQueryClient>,
-  attentionItems: readonly AttentionItem[],
-  itemId: string | null,
-): WorkItemView | null {
-  if (!itemId) return null;
-  const cachedDetail = queryClient.getQueryData<WorkItemDetailView>(
-    workItemQueryKeys.detail(itemId),
-  );
-  if (cachedDetail) return cachedDetail;
-
-  const fromAttention = attentionItems.find(
-    (entry) => entry.workItemId === itemId,
-  )?.workItem;
-  if (fromAttention) return fromAttention;
-
-  const listQueries = queryClient.getQueriesData({
-    queryKey: workItemQueryKeys.all(),
-  });
-  for (const [, data] of listQueries) {
-    if (!data || typeof data !== 'object') continue;
-    const record = data as Record<string, unknown>;
-    if (Array.isArray(record.items)) {
-      for (const entry of record.items) {
-        if (
-          entry &&
-          typeof entry === 'object' &&
-          (entry as { id?: unknown }).id === itemId
-        ) {
-          return entry as WorkItemView;
-        }
-      }
-    }
-    if (Array.isArray(record.pages)) {
-      for (const page of record.pages) {
-        if (!page || typeof page !== 'object') continue;
-        const pageItems = (page as { items?: unknown }).items;
-        if (!Array.isArray(pageItems)) continue;
-        for (const entry of pageItems) {
-          if (
-            entry &&
-            typeof entry === 'object' &&
-            (entry as { id?: unknown }).id === itemId
-          ) {
-            return entry as WorkItemView;
-          }
-        }
-      }
-    }
-  }
-  return null;
 }
 
 function getUploadedAttachmentUris(
@@ -279,11 +222,6 @@ export function LiveDeckOverlay() {
 
   const lastViewedItemIdRef = useRef<string | null>(null);
   const navigateRef = useRef<((href: string) => void) | null>(null);
-  const backHandlerRef = useRef<(() => boolean) | null>(null);
-
-  const registerBackHandler = useCallback((handler: (() => boolean) | null) => {
-    backHandlerRef.current = handler;
-  }, []);
 
   const navigateFromDeck = useCallback((href: string) => {
     if (navigateRef.current) {
@@ -297,18 +235,12 @@ export function LiveDeckOverlay() {
     closeDeck(lastViewedItemIdRef.current ?? deck?.itemId ?? null);
   }, [closeDeck, deck?.itemId]);
 
-  // 将当前一叠内部导航栈处理器注册至 overlays store，使 macOS Electron 菜单 / IPC onNavHistory 同样优先弹栈
-  useEffect(() => {
-    if (!open) return undefined;
-    return registerDeckBackHandler(() => backHandlerRef.current?.() ?? false);
-  }, [open]);
-
   const handlePopstateBack = useCallback(() => {
     goBackOrCloseDeck('popstate');
   }, [goBackOrCloseDeck]);
 
   // 捕获阶段拦截返回快捷键（⌘[ / Alt+←）与鼠标返回侧键（button === 3）：
-  // 存在前景模态弹窗（dialog !== null）时放行；复用 store 跨源去重，优先弹出下钻导航栈，栈空才关闭一叠
+  // 存在前景模态弹窗（dialog !== null）时放行；复用 store 跨源去重直接关闭一叠
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -352,7 +284,6 @@ export function LiveDeckOverlay() {
           deckItemId={deck.itemId}
           initialQueueOrder={deck.queueOrder}
           scopedQueue={Boolean(deck.scopedQueue)}
-          onRegisterBackHandler={registerBackHandler}
           onTrackViewedItem={(id) => {
             lastViewedItemIdRef.current = id;
           }}
@@ -371,7 +302,6 @@ interface LiveDeckOverlaySessionProps {
   deckItemId: string;
   initialQueueOrder: readonly string[];
   scopedQueue: boolean;
-  onRegisterBackHandler: (handler: (() => boolean) | null) => void;
   onTrackViewedItem: (itemId: string | null) => void;
   onSyncStoreItem: (itemId: string, queueOrder: readonly string[]) => void;
   onNavigate: (href: string) => void;
@@ -382,7 +312,6 @@ function LiveDeckOverlaySession({
   deckItemId,
   initialQueueOrder,
   scopedQueue,
-  onRegisterBackHandler,
   onTrackViewedItem,
   onSyncStoreItem,
   onNavigate,
@@ -390,7 +319,7 @@ function LiveDeckOverlaySession({
 }: LiveDeckOverlaySessionProps) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { locale, pick, t } = useI18n();
+  const { locale, pick } = useI18n();
   const mountedRef = useRef(true);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pendingUploadTargetRef = useRef<{
@@ -564,95 +493,6 @@ function LiveDeckOverlaySession({
 
   const activeWorkItem =
     detailQuery.data ?? fallbackAttentionEntry?.workItem ?? null;
-
-  // 当前打开的一叠下钻返回栈（支持子任务 / 依赖项逐级回退）及冷打开祖先链（最多 2 跳：父 + 祖父）
-  const [navStack, setNavStack] = useState<string[]>([]);
-  const navStackRef = useRef(navStack);
-  navStackRef.current = navStack;
-  const visitedTitlesRef = useRef<Map<string, string>>(new Map());
-
-  const parentId =
-    activeWorkItem?.parent_item_id &&
-    activeWorkItem.parent_item_id !== currentItemId
-      ? activeWorkItem.parent_item_id
-      : null;
-  const cachedParentWorkItem = useMemo(
-    () => findCachedWorkItem(queryClient, attention.items, parentId),
-    [attention.items, parentId, queryClient],
-  );
-  const parentDetailQuery = useWorkItemDetailQuery(
-    parentId,
-    Boolean(parentId && !cachedParentWorkItem),
-  );
-  const parentWorkItem = parentDetailQuery.data ?? cachedParentWorkItem;
-
-  const grandParentId =
-    parentWorkItem?.parent_item_id &&
-    parentWorkItem.parent_item_id !== currentItemId &&
-    parentWorkItem.parent_item_id !== parentId
-      ? parentWorkItem.parent_item_id
-      : null;
-  const cachedGrandParentWorkItem = useMemo(
-    () => findCachedWorkItem(queryClient, attention.items, grandParentId),
-    [attention.items, grandParentId, queryClient],
-  );
-  const grandParentDetailQuery = useWorkItemDetailQuery(
-    grandParentId,
-    Boolean(grandParentId && !cachedGrandParentWorkItem),
-  );
-  const grandParentWorkItem =
-    grandParentDetailQuery.data ?? cachedGrandParentWorkItem;
-
-  const ancestors = useMemo<DeckAncestorRef[]>(() => {
-    if (!parentId) return [];
-    const chain: DeckAncestorRef[] = [];
-    if (grandParentId) {
-      chain.push({
-        id: grandParentId,
-        title:
-          grandParentWorkItem?.title.trim() ||
-          visitedTitlesRef.current.get(grandParentId) ||
-          t('deck.parentTask'),
-      });
-    }
-    chain.push({
-      id: parentId,
-      title:
-        parentWorkItem?.title.trim() ||
-        visitedTitlesRef.current.get(parentId) ||
-        t('deck.parentTask'),
-    });
-    return chain;
-  }, [
-    grandParentId,
-    grandParentWorkItem?.title,
-    parentId,
-    parentWorkItem?.title,
-    t,
-  ]);
-
-  const backItemId =
-    navStack.length > 0 ? (navStack[navStack.length - 1] ?? null) : null;
-  const backTarget = useMemo<DeckAncestorRef | null>(() => {
-    if (!backItemId) return null;
-    const cached = findCachedWorkItem(queryClient, attention.items, backItemId);
-    const title =
-      cached?.title.trim() ||
-      (parentId === backItemId ? parentWorkItem?.title.trim() : '') ||
-      (grandParentId === backItemId ? grandParentWorkItem?.title.trim() : '') ||
-      visitedTitlesRef.current.get(backItemId) ||
-      t('deck.backToPrevious');
-    return { id: backItemId, title };
-  }, [
-    attention.items,
-    backItemId,
-    grandParentId,
-    grandParentWorkItem?.title,
-    parentId,
-    parentWorkItem?.title,
-    queryClient,
-    t,
-  ]);
 
   const mergedComments = useMemo(
     () =>
@@ -926,6 +766,16 @@ function LiveDeckOverlaySession({
     [locale, shell, transcriptSlice],
   );
 
+  const pendingQuestionPromptForTranscript = useMemo(() => {
+    if (!activeWorkItem || activeWorkItem.status !== 'needs_you') return null;
+    if (queue.answeredIds.includes(activeWorkItem.id)) return null;
+    return (
+      activeWorkItem.active_ask?.question.trim() ||
+      activeChoiceInbox?.title.trim() ||
+      activeWorkItem.title
+    );
+  }, [activeChoiceInbox?.title, activeWorkItem, queue.answeredIds]);
+
   const sourceExcerpt = useMemo<DeckSourceExcerpt | null>(() => {
     if (!targetSessionId) {
       return { state: 'no_session', messages: [] };
@@ -936,6 +786,7 @@ function LiveDeckOverlaySession({
         : [],
       locale,
       primaryAnchor,
+      pendingQuestionPromptForTranscript,
     );
     const state =
       primaryAnchor && !primaryAnchor.reachable
@@ -973,6 +824,7 @@ function LiveDeckOverlaySession({
     };
   }, [
     locale,
+    pendingQuestionPromptForTranscript,
     pick,
     primaryAnchor,
     targetSession,
@@ -1090,22 +942,6 @@ function LiveDeckOverlaySession({
   const handleSelectItem = useCallback(
     (targetItemId: string) => {
       if (!targetItemId || targetItemId === currentItemId) return;
-      if (currentItemId) {
-        if (activeWorkItem?.title.trim()) {
-          visitedTitlesRef.current.set(
-            currentItemId,
-            activeWorkItem.title.trim(),
-          );
-        }
-        setNavStack((prev) => {
-          const next =
-            prev[prev.length - 1] === currentItemId
-              ? prev
-              : [...prev, currentItemId];
-          navStackRef.current = next;
-          return next;
-        });
-      }
       const nextOrder = queue.lockedOrder.includes(targetItemId)
         ? queue.lockedOrder
         : [...queue.lockedOrder, targetItemId];
@@ -1118,62 +954,8 @@ function LiveDeckOverlaySession({
       }));
       onSyncStoreItem(targetItemId, nextOrder);
     },
-    [activeWorkItem?.title, currentItemId, onSyncStoreItem, queue.lockedOrder],
-  );
-
-  const handleGoBack = useCallback((): boolean => {
-    const stack = navStackRef.current;
-    if (stack.length === 0) return false;
-    const prevId = stack[stack.length - 1];
-    if (!prevId) return false;
-    const nextStack = stack.slice(0, -1);
-    navStackRef.current = nextStack;
-    setNavStack(nextStack);
-    const latestQueue = latestQueueRef.current;
-    const nextOrder = latestQueue.lockedOrder.includes(prevId)
-      ? latestQueue.lockedOrder
-      : [...latestQueue.lockedOrder, prevId];
-    setQueue((prev) => ({
-      ...prev,
-      lockedOrder: prev.lockedOrder.includes(prevId)
-        ? prev.lockedOrder
-        : [...prev.lockedOrder, prevId],
-      currentItemId: prevId,
-    }));
-    onSyncStoreItem(prevId, nextOrder);
-    return true;
-  }, [onSyncStoreItem]);
-
-  const handleSelectAncestor = useCallback(
-    (ancestorId: string) => {
-      if (!ancestorId || ancestorId === currentItemId) return;
-      setNavStack((prev) => {
-        const idx = prev.lastIndexOf(ancestorId);
-        const next = idx >= 0 ? prev.slice(0, idx) : [];
-        navStackRef.current = next;
-        return next;
-      });
-      const nextOrder = queue.lockedOrder.includes(ancestorId)
-        ? queue.lockedOrder
-        : [...queue.lockedOrder, ancestorId];
-      setQueue((prev) => ({
-        ...prev,
-        lockedOrder: prev.lockedOrder.includes(ancestorId)
-          ? prev.lockedOrder
-          : [...prev.lockedOrder, ancestorId],
-        currentItemId: ancestorId,
-      }));
-      onSyncStoreItem(ancestorId, nextOrder);
-    },
     [currentItemId, onSyncStoreItem, queue.lockedOrder],
   );
-
-  useEffect(() => {
-    onRegisterBackHandler(handleGoBack);
-    return () => {
-      onRegisterBackHandler(null);
-    };
-  }, [handleGoBack, onRegisterBackHandler]);
 
   const handleNextItem = useCallback(() => {
     const nextId = getNextDeckItemId(queue, queuePoolItems);
@@ -1181,8 +963,6 @@ function LiveDeckOverlaySession({
       queue.currentItemId && !queue.answeredIds.includes(queue.currentItemId)
         ? [...new Set([...queue.skippedIds, queue.currentItemId])]
         : queue.skippedIds;
-    navStackRef.current = [];
-    setNavStack([]);
     setQueue((prev) => ({
       ...prev,
       currentItemId: nextId,
@@ -1812,11 +1592,6 @@ function LiveDeckOverlaySession({
           await shell.api.deleteWorkItem(itemId, true);
           if (!mountedRef.current) return;
           setDrafts(removePersistedDeckDraft(itemId));
-          setNavStack((prev) => {
-            const next = prev.filter((id) => id !== itemId);
-            navStackRef.current = next;
-            return next;
-          });
           invalidateWorkItemQueries(queryClient, itemId);
           void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
           toast.success(pick({ zh: '已删除任务', en: 'Task deleted' }));
@@ -2027,16 +1802,6 @@ function LiveDeckOverlaySession({
         onDraftChange={handleDraftChange}
         onClose={onClose}
         onSelectItem={handleSelectItem}
-        ancestors={ancestors}
-        backTarget={backTarget}
-        onGoBack={
-          navStack.length > 0
-            ? () => {
-                handleGoBack();
-              }
-            : undefined
-        }
-        onSelectAncestor={handleSelectAncestor}
         onNextItem={handleNextItem}
         onDecisionSubmit={handleDecisionSubmit}
         onDecisionRetry={handleDecisionSubmit}

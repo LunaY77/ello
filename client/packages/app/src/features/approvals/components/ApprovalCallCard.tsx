@@ -160,15 +160,6 @@ export function ApprovalCallCard({
   );
 }
 
-/**
- * 窄栏卡片内将超长审批 ID（如 30 字符 ULID `inb_01MA9...`）收拢为前缀 + 末 6 位短码，
- * 完整 ID 仍通过 `title` 与 `aria-label` 暴露，避免右侧徽标在窄宽下挤压左侧标题逐字竖排。
- */
-function formatCompactApprovalId(id: string): string {
-  if (id.length <= 14) return `#${id}`;
-  return `#${id.slice(0, 4)}…${id.slice(-6)}`;
-}
-
 function decidedViaLabel(approval: InboxItem): string | null {
   const res = approval.resolution as { decided_via?: unknown } | null;
   if (!res || typeof res.decided_via !== 'string' || !res.decided_via) {
@@ -231,9 +222,6 @@ function Card({
   if (status === 'pending' && !resolvedElsewhere) {
     const bashTimeout =
       view.kind === 'bash' ? (view.timeout ?? BASH_DEFAULT_TIMEOUT) : null;
-    const footerHint = approval.args_hash
-      ? pick({ zh: '携带 args_hash 校验', en: 'Verified with args_hash' })
-      : undefined;
 
     return (
       <section
@@ -265,21 +253,11 @@ function Card({
               )}
             </div>
           </div>
-          <div className="ml-auto flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
-            <span
-              data-testid="approval-id-badge"
-              title={`#${approval.id}`}
-              aria-label={`#${approval.id}`}
-              className="inline-flex h-5 max-w-[96px] items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums"
-            >
-              <span className="truncate">
-                {formatCompactApprovalId(approval.id)}
-              </span>
-            </span>
-            {bashTimeout !== null && (
+          {bashTimeout !== null && (
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
               <span className="font-mono tabular-nums">{bashTimeout}s</span>
-            )}
-          </div>
+            </div>
+          )}
         </div>
 
         <ActionDetail view={view} hideBashTimeout />
@@ -289,7 +267,6 @@ function Card({
           kind={approval.kind}
           expectedRevision={approval.revision}
           expectedArgsHash={approval.args_hash}
-          hint={footerHint}
           onAlreadyResolved={() => {
             setResolvedElsewhere(true);
           }}
@@ -363,13 +340,6 @@ function Card({
               {t(ALREADY_ANSWERED_KEY)}
             </span>
           )}
-          <span
-            title={`#${approval.id}`}
-            aria-label={`#${approval.id}`}
-            className="hidden max-w-[96px] truncate @[420px]:inline"
-          >
-            {formatCompactApprovalId(approval.id)}
-          </span>
           {via && <span className="hidden @[420px]:inline">{via}</span>}
           {resolvedTime && (
             <span className="whitespace-nowrap">{resolvedTime}</span>
