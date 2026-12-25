@@ -131,6 +131,10 @@ func (h *bridgedRunHandle) finishRunSpan(out scheduler.RunOutcome, waitErr error
 		if !h.runSpan.IsRecording() {
 			return
 		}
+		emittedChildUsage := false
+		if reporter, ok := h.inner.(core.GenerationUsageReporter); ok && reporter.EmittedGenerationUsage() {
+			emittedChildUsage = true
+		}
 		attrs := make([]attribute.KeyValue, 0, 8)
 		if h.policy != tracer.ContentPolicyNone {
 			resolvedModel := strings.TrimSpace(h.modelID)
@@ -140,17 +144,22 @@ func (h *bridgedRunHandle) finishRunSpan(out scheduler.RunOutcome, waitErr error
 			if resolvedModel != "" {
 				attrs = append(attrs, attribute.String(core.AttrGenAIRequestModel, resolvedModel))
 			}
-			if out.Usage != nil {
-				attrs = append(attrs,
-					attribute.Int64(core.AttrGenAIUsageInputTokens, out.Usage.InputTokens),
-					attribute.Int64(core.AttrGenAIUsageOutputTokens, out.Usage.OutputTokens),
-				)
-				if usageJSON := core.MarshalUsageDetailsJSON(out.Usage); usageJSON != "" {
-					attrs = append(attrs, attribute.String(core.AttrLangfuseUsageDetails, usageJSON))
+			// Skip writing aggregate usage/cost onto the parent `ello.run` span
+			// when per-turn `ello.generation` child spans already reported them,
+			// preventing 2x aggregation in Langfuse.
+			if !emittedChildUsage {
+				if out.Usage != nil {
+					attrs = append(attrs,
+						attribute.Int64(core.AttrGenAIUsageInputTokens, out.Usage.InputTokens),
+						attribute.Int64(core.AttrGenAIUsageOutputTokens, out.Usage.OutputTokens),
+					)
+					if usageJSON := core.MarshalUsageDetailsJSON(out.Usage); usageJSON != "" {
+						attrs = append(attrs, attribute.String(core.AttrLangfuseUsageDetails, usageJSON))
+					}
 				}
-			}
-			if costJSON := core.MarshalCostDetailsJSON(out.CostUSDEst); costJSON != "" {
-				attrs = append(attrs, attribute.String(core.AttrLangfuseCostDetails, costJSON))
+				if costJSON := core.MarshalCostDetailsJSON(out.CostUSDEst); costJSON != "" {
+					attrs = append(attrs, attribute.String(core.AttrLangfuseCostDetails, costJSON))
+				}
 			}
 		}
 		if h.policy == tracer.ContentPolicyFull && strings.TrimSpace(out.AssistantText) != "" {
@@ -163,7 +172,7 @@ func (h *bridgedRunHandle) finishRunSpan(out scheduler.RunOutcome, waitErr error
 			h.runSpan.SetAttributes(attrs...)
 		}
 		if waitErr != nil {
-			h.runSpan.RecordError(waitErr)
+			tracer.RecordRedactedError(h.runSpan, waitErr)
 		}
 		if errSummary != "" {
 			h.runSpan.SetStatus(codes.Error, tracer.RedactSpanText(errSummary, maxRunErrorDescBytes))
@@ -334,8 +343,7 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 	})
 	if startErr != nil {
 		otelSink.CloseOpenTools("run failed to start")
-		runSpan.RecordError(startErr)
-		runSpan.SetStatus(codes.Error, tracer.RedactSpanText(startErr.Error(), maxRunErrorDescBytes))
+		tracer.RecordRedactedError(runSpan, startErr)
 		runSpan.End()
 		if cleanup != nil {
 			cleanup()

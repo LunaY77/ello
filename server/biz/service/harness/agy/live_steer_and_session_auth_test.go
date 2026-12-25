@@ -429,6 +429,18 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 		},
 	}
 
+	// Inject stale host TRACEPARENT / TRACESTATE to verify pooled `agy acp`
+	// strips host trace headers so `ello` CLI strictly consumes the rotated
+	// per-session `<acpSessionId>.json` payload instead of host env vars.
+	const (
+		staleHostTP = "00-11111111111111111111111111111111-2222222222222222-01"
+		staleHostTS = "vendor=stale"
+		run1TP      = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"
+		run1TS      = "vendor=turn1"
+	)
+	t.Setenv("TRACEPARENT", staleHostTP)
+	t.Setenv("TRACESTATE", staleHostTS)
+
 	// Turn 1: starts pooled agy acp process, strips dynamic bridge env vars,
 	// publishes `<acpSessionId>.json`, and keeps token alive after normal end_turn.
 	h1, err := adapter.Start(ctx, core.RunRequest{
@@ -448,8 +460,14 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 				"ELLO_RUN_ID":       "run_t1",
 				"ELLO_SESSION_ID":   sessID,
 				"ELLO_BOT_ID":       botID,
+				"TRACEPARENT":       run1TP,
+				"TRACESTATE":        run1TS,
 			},
-			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
+			ExtraPass: map[string]struct{}{
+				"ELLO_RUN_TOKEN": {},
+				"TRACEPARENT":    {},
+				"TRACESTATE":     {},
+			},
 		},
 		Inputs:             []scheduler.RunInputItem{{InputID: "in1", Text: "TURN1_ARM_IDLE_TIMER"}},
 		BridgeTokenCleanup: func() { tok1Revoked.Store(true) },
@@ -475,19 +493,33 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 		t.Fatal("turn 1 token must stay alive across idle end_turn")
 	}
 
-	// Verify pooled process env stripped dynamic per-run vars and injected ELLO_ACP_SESSION_ENV_DIR.
+	// Verify pooled process env stripped dynamic per-run vars (including stale
+	// host TRACEPARENT/TRACESTATE) and injected ELLO_ACP_SESSION_ENV_DIR.
 	envRaw, err := os.ReadFile(envDumpFile)
 	if err != nil {
 		t.Fatalf("read env dump: %v", err)
 	}
 	envStr := string(envRaw)
-	for _, forbidden := range []string{"ELLO_RUN_TOKEN=", "ELLO_RUN_ID=", "ELLO_SESSION_ID=", "ELLO_BOT_ID="} {
+	for _, forbidden := range []string{"ELLO_RUN_TOKEN=", "ELLO_RUN_ID=", "ELLO_SESSION_ID=", "ELLO_BOT_ID=", "TRACEPARENT=", "TRACESTATE="} {
 		if strings.Contains(envStr, forbidden) {
 			t.Fatalf("pooled agy acp process env leaked %q", forbidden)
 		}
 	}
 	if !strings.Contains(envStr, ACPSessionEnvDirEnvVar+"="+sessionEnvDir) {
 		t.Fatalf("pooled agy acp process env missing %s", ACPSessionEnvDirEnvVar)
+	}
+	// Verify `<acpSessionId>.json` carries the run's fresh traceparent instead of stale host env.
+	turn1AuthBytes, err := os.ReadFile(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json"))
+	if err != nil {
+		t.Fatalf("read acp session auth file: %v", err)
+	}
+	var publishedAuth ACPSessionAuthPayload
+	if err := json.Unmarshal(turn1AuthBytes, &publishedAuth); err != nil {
+		t.Fatalf("unmarshal acp session auth file: %v", err)
+	}
+	if publishedAuth.Traceparent != run1TP || publishedAuth.Tracestate != run1TS {
+		t.Fatalf("published acp auth trace mismatch: got tp=%q ts=%q, want %q/%q",
+			publishedAuth.Traceparent, publishedAuth.Tracestate, run1TP, run1TS)
 	}
 
 	// Wait for idle reactive timer permission + journal persistence between turns.

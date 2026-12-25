@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,12 +91,12 @@ func installInMemoryOTel(t *testing.T, policy tracer.ContentPolicy, redactor *ev
 	t.Cleanup(func() {
 		_ = tp.Shutdown(context.Background())
 		_ = shutdown(context.Background())
-		otel.SetTracerProvider(prevTP)
-		otel.SetTextMapPropagator(prevProp)
 		_, _ = tracer.Init(tracer.Config{
 			Exporter:      tracer.ExporterNone,
 			ContentPolicy: prevState.ContentPolicy,
 		})
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
 	})
 	return memExp
 }
@@ -340,6 +341,127 @@ func TestSessionRunnerBridgeAndOTelEventSinkSpans(t *testing.T) {
 			t.Fatal("metadata policy must omit gen_ai.tool.call.result")
 		}
 	})
+
+	t.Run("metadata_policy_redacts_recorded_errors_in_events_and_status", func(t *testing.T) {
+		const (
+			startKey   = "sk-ant-api03-startleak1234567890abcdef"
+			waitKey    = "sk-ant-api03-waitleak1234567890abcdef"
+			streamKey  = "sk-ant-api03-nativeleak1234567890abcdef"
+			bearerLeak = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJsZWFrIn0.secretpart12345"
+		)
+		memExp := installInMemoryOTel(t, tracer.ContentPolicyMetadata, redactor)
+
+		// 1. StartRun failure with embedded secret.
+		failStartRunner := &failingStartRunner{
+			id:  sse.HarnessClaude,
+			err: errors.New("start failed key=" + startKey + " Authorization: Bearer " + bearerLeak),
+		}
+		regStart := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{})
+		regStart.Register(failStartRunner)
+		bridgeStart := &harnesssvc.SessionRunnerBridge{Registry: regStart, Redactor: redactor}
+		if _, err := bridgeStart.StartRun(context.Background(), scheduler.RunExecRequest{
+			RunID: "run_start_err", SessionID: "sess_err_1", BotID: "bot_err",
+			HarnessID: sse.HarnessClaude, Model: "claude-sonnet-4-6",
+		}); err == nil {
+			t.Fatal("expected StartRun error")
+		}
+
+		// 2. Wait failure with embedded secret.
+		failWaitRunner := &stubOTelRunner{
+			id: sse.HarnessCodex,
+			onStart: func(_ context.Context, _ core.RunRequest) (scheduler.RunOutcome, error) {
+				return scheduler.RunOutcome{
+					Status:       scheduler.RunStatusFailed,
+					ErrorMessage: ptrStr("wait failed key=" + waitKey + " Authorization: Bearer " + bearerLeak),
+				}, errors.New("wait failed key=" + waitKey + " Authorization: Bearer " + bearerLeak)
+			},
+		}
+		regWait := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{})
+		regWait.Register(failWaitRunner)
+		bridgeWait := &harnesssvc.SessionRunnerBridge{Registry: regWait, Redactor: redactor}
+		hWait, err := bridgeWait.StartRun(context.Background(), scheduler.RunExecRequest{
+			RunID: "run_wait_err", SessionID: "sess_err_2", BotID: "bot_err",
+			HarnessID: sse.HarnessCodex, Model: "gpt-5.3-codex",
+		})
+		if err != nil {
+			t.Fatalf("StartRun wait case: %v", err)
+		}
+		_, _ = hWait.Wait(context.Background())
+
+		// 3. Native provider Stream error with embedded secret.
+		tmp := t.TempDir()
+		t.Setenv("HOME", tmp)
+		t.Setenv("USERPROFILE", tmp)
+		pair, err := dal.Open(context.Background(), dal.Options{Path: filepath.Join(tmp, "native_err.db")})
+		if err != nil {
+			t.Fatalf("dal.Open: %v", err)
+		}
+		defer func() { _ = pair.Close() }()
+		seedBotAndSession(context.Background(), t, pair, "bot_nat_err", "sess_nat_err", "run_nat_err")
+		jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+		if err != nil {
+			t.Fatalf("journal.NewStore: %v", err)
+		}
+		nativeAdapter := native.NewAdapter(native.Options{
+			ElloHome:           tmp,
+			DB:                 pair,
+			Journal:            jStore,
+			JournalCoordinator: sessjournal.NewCoordinator(pair, jStore),
+			Redactor:           redactor,
+			Resolver: provider.StaticResolver{
+				Model: provider.ResolvedModel{
+					Provider: failingStreamProvider{err: errors.New("provider failed key=" + streamKey + " Authorization: Bearer " + bearerLeak)},
+					Profile: provider.ModelProfile{
+						Name: "gpt-4o-mini", Vendor: provider.VendorOpenAI, APIModel: "gpt-4o-mini",
+						ContextWindow: 128000, MaxOutputTokens: 4096,
+					},
+				},
+			},
+		})
+		regNat := harnesssvc.NewRegistry(harnesssvc.RegistryOptions{Native: nativeAdapter})
+		bridgeNat := &harnesssvc.SessionRunnerBridge{Registry: regNat, Redactor: redactor}
+		hNat, err := bridgeNat.StartRun(context.Background(), scheduler.RunExecRequest{
+			RunID: "run_nat_err", SessionID: "sess_nat_err", BotID: "bot_nat_err",
+			HarnessID: sse.HarnessNative, Model: "gpt-4o-mini", PermissionMode: "accept_edits", CWD: tmp,
+			Inputs: []scheduler.RunInputItem{{InputID: "in_e1", Text: "trigger error"}},
+		})
+		if err != nil {
+			t.Fatalf("StartRun native err case: %v", err)
+		}
+		_, _ = hNat.Wait(context.Background())
+
+		spans := memExp.GetSpans()
+		if len(spans) < 4 {
+			t.Fatalf("expected >= 4 error spans (start, wait, native run, native gen), got %d", len(spans))
+		}
+		leaks := []string{startKey, waitKey, streamKey, bearerLeak}
+		sawExceptionEvent := false
+		for _, sp := range spans {
+			for _, secret := range leaks {
+				if strings.Contains(sp.Status.Description, secret) {
+					t.Fatalf("span %q status leaked secret %q: %q", sp.Name, secret, sp.Status.Description)
+				}
+				for _, kv := range sp.Attributes {
+					if strings.Contains(kv.Value.String(), secret) {
+						t.Fatalf("span %q attr %q leaked secret %q: %q", sp.Name, kv.Key, secret, kv.Value.String())
+					}
+				}
+				for _, ev := range sp.Events {
+					if ev.Name == "exception" {
+						sawExceptionEvent = true
+					}
+					for _, kv := range ev.Attributes {
+						if strings.Contains(kv.Value.String(), secret) {
+							t.Fatalf("span %q event %q attr %q leaked secret %q: %q", sp.Name, ev.Name, kv.Key, secret, kv.Value.String())
+						}
+					}
+				}
+			}
+		}
+		if !sawExceptionEvent {
+			t.Fatal("expected at least one recorded exception event across error spans")
+		}
+	})
 }
 
 func TestNativeAdapterMultiTurnGenerationSpansNoDuplicateWrapper(t *testing.T) {
@@ -470,6 +592,21 @@ func TestNativeAdapterMultiTurnGenerationSpansNoDuplicateWrapper(t *testing.T) {
 	}
 
 	runSC := runSpans[0].SpanContext
+	// Parent `ello.run` MUST NOT duplicate usage_details/cost_details when
+	// per-turn `ello.generation` child spans already reported them (prevents 2x
+	// aggregation in Langfuse).
+	parentRunAttrs := spanAttrMap(runSpans[0].Attributes)
+	for _, forbidden := range []string{
+		core.AttrGenAIUsageInputTokens,
+		core.AttrGenAIUsageOutputTokens,
+		core.AttrLangfuseUsageDetails,
+		core.AttrLangfuseCostDetails,
+	} {
+		if _, dup := parentRunAttrs[forbidden]; dup {
+			t.Fatalf("native parent ello.run duplicated %q when generation spans already reported usage", forbidden)
+		}
+	}
+
 	for i, gs := range genSpans {
 		if gs.SpanContext.TraceID() != runSC.TraceID() || gs.Parent.SpanID() != runSC.SpanID() {
 			t.Fatalf("generation[%d] wrong parent: trace=%s parent=%s (want %s/%s)",
@@ -485,6 +622,65 @@ func TestNativeAdapterMultiTurnGenerationSpansNoDuplicateWrapper(t *testing.T) {
 			t.Fatalf("generation[%d] missing expected attributes: %+v", i, attrs)
 		}
 	}
+
+	// Verify exact 1x aggregation of usage_details and cost_details across ALL
+	// spans in the trace.
+	var (
+		totalInput     int64
+		totalOutput    int64
+		totalCacheRead int64
+		totalCostUSD   float64
+	)
+	for _, sp := range memExp.GetSpans() {
+		attrs := spanAttrMap(sp.Attributes)
+		if rawUsage, ok := attrs[core.AttrLangfuseUsageDetails]; ok {
+			var u map[string]int64
+			if err := json.Unmarshal([]byte(rawUsage.AsString()), &u); err != nil {
+				t.Fatalf("unmarshal usage_details on %q: %v", sp.Name, err)
+			}
+			totalInput += u["input"]
+			totalOutput += u["output"]
+			totalCacheRead += u["cache_read"]
+		}
+		if rawCost, ok := attrs[core.AttrLangfuseCostDetails]; ok {
+			var c map[string]float64
+			if err := json.Unmarshal([]byte(rawCost.AsString()), &c); err != nil {
+				t.Fatalf("unmarshal cost_details on %q: %v", sp.Name, err)
+			}
+			totalCostUSD += c["total"]
+		}
+	}
+	if totalInput != 190 || totalOutput != 35 || totalCacheRead != 40 {
+		t.Fatalf("trace-wide 1x usage mismatch: got in=%d out=%d cache_read=%d, want 190/35/40",
+			totalInput, totalOutput, totalCacheRead)
+	}
+	if out.CostUSDEst <= 0 || math.Abs(totalCostUSD-out.CostUSDEst) > 1e-12 {
+		t.Fatalf("trace-wide 1x cost mismatch: got %.12f, want %.12f", totalCostUSD, out.CostUSDEst)
+	}
+}
+
+type failingStartRunner struct {
+	id  sse.HarnessID
+	err error
+}
+
+func (r *failingStartRunner) ID() sse.HarnessID               { return r.id }
+func (r *failingStartRunner) Capabilities() core.Capabilities { return core.Capabilities{} }
+func (r *failingStartRunner) Close() error                    { return nil }
+func (r *failingStartRunner) Probe(context.Context) (core.ProbeResult, error) {
+	return core.ProbeResult{HarnessID: r.id, Installed: true, Healthy: true}, nil
+}
+
+func (r *failingStartRunner) Start(context.Context, core.RunRequest) (core.RunHandle, error) {
+	return nil, r.err
+}
+
+type failingStreamProvider struct {
+	err error
+}
+
+func (p failingStreamProvider) Stream(context.Context, agent.StreamRequest) (<-chan agent.StreamDelta, error) {
+	return nil, p.err
 }
 
 type echoProbeTool struct{}

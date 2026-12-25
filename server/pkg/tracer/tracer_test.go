@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
@@ -32,6 +34,21 @@ import (
 )
 
 func TestInitNoOpZeroOverhead(t *testing.T) {
+	prevTP := otel.GetTracerProvider()
+	t.Cleanup(func() { otel.SetTracerProvider(prevTP) })
+
+	// Install an active SDK provider first to verify Init(ExporterNone)
+	// explicitly resets the global provider back to no-op.
+	memExp := tracetest.NewInMemoryExporter()
+	activeTP := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	defer func() { _ = activeTP.Shutdown(context.Background()) }()
+	otel.SetTracerProvider(activeTP)
+	activeCtx, activeSpan := tracer.StartSpan(context.Background(), "before.noop")
+	if !activeSpan.IsRecording() || tracer.ActiveTraceID(activeCtx) == "" {
+		t.Fatal("expected recording span before Init(ExporterNone)")
+	}
+	activeSpan.End()
+
 	health := tracer.NewExportHealth(nil, nil)
 	shutdown, err := tracer.Init(tracer.Config{
 		ServiceName: "ello-test",
@@ -42,6 +59,12 @@ func TestInitNoOpZeroOverhead(t *testing.T) {
 		t.Fatalf("Init(none) error = %v", err)
 	}
 	defer func() { _ = shutdown(context.Background()) }()
+
+	noopCtx, noopSpan := tracer.StartSpan(context.Background(), "after.noop")
+	noopSpan.End()
+	if noopSpan.IsRecording() || tracer.ActiveTraceID(noopCtx) != "" {
+		t.Fatalf("expected non-recording no-op span after Init(ExporterNone), got trace=%q", tracer.ActiveTraceID(noopCtx))
+	}
 
 	st := tracer.ActiveState()
 	if st.Exporter != tracer.ExporterNone || st.LangfuseConfigured {
@@ -486,18 +509,25 @@ func TestExporterBothFileAndLangfuseWithEnvResolution(t *testing.T) {
 
 func TestSpanAttributeRedactorScrubAndTruncation(t *testing.T) {
 	const (
-		dynSecret = "dyn-runtime-secret-token-987654"
-		apiKey    = "sk-ant-api03-secretvalue1234567890abcdef"
-		bearerTok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue"
-		basicTok  = "dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk"
-		pemKey    = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtestkeymaterial\n-----END RSA PRIVATE KEY-----"
-		envSecret = "OPENAI_API_KEY=sk-proj-envsecretvalue9876543210"
+		dynSecret     = "dyn-runtime-secret-token-987654"
+		apiKey        = "sk-ant-api03-secretvalue1234567890abcdef"
+		bearerTok     = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue"
+		basicTok      = "dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk"
+		pemKey        = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtestkeymaterial\n-----END RSA PRIVATE KEY-----"
+		envSecret     = "OPENAI_API_KEY=sk-proj-envsecretvalue9876543210"
+		runToken      = "ert_0123456789abcdef0123456789"
+		lfPubShort    = "pk-lf-12345678"
+		lfSecShort    = "sk-lf-87654321"
+		dynLangfusePK = "custom-selfhosted-lf-pub-9911"
+		dynLangfuseSK = "custom-selfhosted-lf-sec-8822"
 	)
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(16, 4, dynSecret)))
 	shutdown, err := tracer.Init(tracer.Config{
-		Exporter:      tracer.ExporterNone,
-		ContentPolicy: tracer.ContentPolicyFull,
-		Redactor:      redactor,
+		Exporter:          tracer.ExporterNone,
+		ContentPolicy:     tracer.ContentPolicyFull,
+		LangfusePublicKey: dynLangfusePK,
+		LangfuseSecretKey: dynLangfuseSK,
+		Redactor:          redactor,
 	})
 	if err != nil {
 		t.Fatalf("Init: %v", err)
@@ -511,18 +541,48 @@ func TestSpanAttributeRedactorScrubAndTruncation(t *testing.T) {
 		"Authorization: Basic " + basicTok,
 		pemKey,
 		envSecret,
+		"token=" + runToken,
+		"lf_pub=" + lfPubShort,
+		"lf_sec=" + lfSecShort,
+		"dyn_lf_pub=" + dynLangfusePK,
+		"dyn_lf_sec=" + dynLangfuseSK,
+		"ELLO_RUN_TOKEN=envrunsecretvalue99",
+		"LANGFUSE_PUBLIC_KEY=envlfpubsecret88",
 	}, "\n")
 	scrubbed := tracer.RedactSpanText(rawText)
-	for _, secret := range []string{dynSecret, apiKey, bearerTok, basicTok, "MIIEpAIBAAKCAQEAtestkeymaterial", "sk-proj-envsecretvalue9876543210"} {
+	for _, secret := range []string{
+		dynSecret, apiKey, bearerTok, basicTok,
+		"MIIEpAIBAAKCAQEAtestkeymaterial",
+		"sk-proj-envsecretvalue9876543210",
+		runToken, lfPubShort, lfSecShort,
+		dynLangfusePK, dynLangfuseSK,
+		"envrunsecretvalue99", "envlfpubsecret88",
+	} {
 		if strings.Contains(scrubbed, secret) {
 			t.Fatalf("RedactSpanText leaked secret %q in output:\n%s", secret, scrubbed)
 		}
 	}
 
-	// Structured tool arguments & tool results scrub sensitive JSON keys too.
-	argsOut := tracer.RedactToolArguments(`{"password":"my-secret-password","api_key":"abc123456","command":"echo hi"}`)
-	if strings.Contains(argsOut, "my-secret-password") || strings.Contains(argsOut, "abc123456") || !strings.Contains(argsOut, "echo hi") {
+	// Structured tool arguments, escaped JSON string literals, nested JSON
+	// payloads, and tool results scrub sensitive JSON keys cleanly.
+	argsOut := tracer.RedactToolArguments(`{"password":"my-secret-password","api_key":"abc123456","run_token":"rt-secret-111","command":"echo hi"}`)
+	if strings.Contains(argsOut, "my-secret-password") || strings.Contains(argsOut, "abc123456") || strings.Contains(argsOut, "rt-secret-111") || !strings.Contains(argsOut, "echo hi") {
 		t.Fatalf("unexpected RedactToolArguments output: %s", argsOut)
+	}
+	escapedArgs := `"{\"password\":\"escaped-pass-123\",\"nested\":{\"secret\":\"escaped-sec-456\",\"pwd\":\"escaped-pwd-789\",\"device_token\":\"escaped-dev-000\"},\"safe\":\"keep\"}"`
+	escapedOut := tracer.RedactToolArguments(escapedArgs)
+	for _, leak := range []string{"escaped-pass-123", "escaped-sec-456", "escaped-pwd-789", "escaped-dev-000"} {
+		if strings.Contains(escapedOut, leak) {
+			t.Fatalf("RedactToolArguments(escaped JSON) leaked %q in output: %s", leak, escapedOut)
+		}
+	}
+	if !strings.Contains(escapedOut, "keep") {
+		t.Fatalf("RedactToolArguments(escaped JSON) dropped non-secret field: %s", escapedOut)
+	}
+	rawJSONArgs := json.RawMessage(`{"payload":"{\"secret\":\"inline-sec-321\",\"run_token\":\"inline-rt-654\"}"}`)
+	rawJSONOut := tracer.RedactToolArguments(rawJSONArgs)
+	if strings.Contains(rawJSONOut, "inline-sec-321") || strings.Contains(rawJSONOut, "inline-rt-654") {
+		t.Fatalf("RedactToolArguments(nested JSON string) leaked secret: %s", rawJSONOut)
 	}
 	resOut := tracer.RedactToolResult("bash", json.RawMessage(`{"access_token":"tok-secret-999","output":"ok Bearer `+bearerTok+`"}`))
 	if strings.Contains(resOut, "tok-secret-999") || strings.Contains(resOut, bearerTok) || !strings.Contains(resOut, "ok") {
@@ -537,6 +597,39 @@ func TestSpanAttributeRedactorScrubAndTruncation(t *testing.T) {
 	}
 	if strings.Contains(truncated, "dyn-runtime") || !strings.HasSuffix(truncated, "...[truncated]") {
 		t.Fatalf("expected fully scrubbed truncated output, got %q", truncated)
+	}
+
+	// RecordRedactedError must scrub both span exception events and status description.
+	memExp := tracetest.NewInMemoryExporter()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	otel.SetTracerProvider(tp)
+	defer func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	}()
+	_, errSpan := tracer.StartSpan(context.Background(), "ello.err.redaction")
+	tracer.RecordRedactedError(errSpan, errors.New("upstream failed key="+apiKey+" Authorization: Bearer "+bearerTok))
+	errSpan.End()
+
+	spans := memExp.GetSpans()
+	if len(spans) != 1 {
+		t.Fatalf("expected 1 span, got %d", len(spans))
+	}
+	gotSpan := spans[0]
+	if gotSpan.Status.Code != codes.Error || strings.Contains(gotSpan.Status.Description, apiKey) || strings.Contains(gotSpan.Status.Description, bearerTok) {
+		t.Fatalf("RecordRedactedError leaked secret in status: %+v", gotSpan.Status)
+	}
+	if len(gotSpan.Events) == 0 {
+		t.Fatal("expected RecordRedactedError to record an exception event")
+	}
+	for _, ev := range gotSpan.Events {
+		for _, kv := range ev.Attributes {
+			val := kv.Value.String()
+			if strings.Contains(val, apiKey) || strings.Contains(val, bearerTok) {
+				t.Fatalf("RecordRedactedError leaked secret in event %q attr %q = %q", ev.Name, kv.Key, val)
+			}
+		}
 	}
 }
 
@@ -566,6 +659,9 @@ func TestGlobalW3CPropagatorInjectExtractAndMalformedFallback(t *testing.T) {
 	}
 
 	parentCtx, parentSpan := tracer.StartSpan(context.Background(), "parent.op")
+	if tracer.HasRemoteParent(parentCtx) {
+		t.Fatal("local root span must not report HasRemoteParent == true")
+	}
 	parentSC := parentSpan.SpanContext()
 	headerTP, headerTS := tracer.InjectTraceHeaders(parentCtx)
 	if !strings.Contains(headerTP, parentSC.TraceID().String()) || !strings.Contains(headerTP, parentSC.SpanID().String()) {
@@ -573,7 +669,13 @@ func TestGlobalW3CPropagatorInjectExtractAndMalformedFallback(t *testing.T) {
 	}
 
 	extractedCtx := tracer.ExtractTraceContext(context.Background(), headerTP, headerTS)
-	_, childSpan := tracer.StartSpan(extractedCtx, "child.op")
+	if !tracer.HasRemoteParent(extractedCtx) {
+		t.Fatal("extracted remote context must report HasRemoteParent == true")
+	}
+	childCtx, childSpan := tracer.StartSpan(extractedCtx, "child.op")
+	if !tracer.HasRemoteParent(childCtx) {
+		t.Fatal("local span created from extracted remote parent must report HasRemoteParent == true")
+	}
 	childSC := childSpan.SpanContext()
 	childSpan.End()
 	parentSpan.End()

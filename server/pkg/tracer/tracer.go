@@ -23,6 +23,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 // ExporterKind selects the active OpenTelemetry span export destination.
@@ -138,6 +139,24 @@ func InjectTraceHeaders(ctx context.Context) (traceparent, tracestate string) {
 	return strings.TrimSpace(carrier["traceparent"]), strings.TrimSpace(carrier["tracestate"])
 }
 
+// HasRemoteParent reports whether ctx carries a propagated remote trace —
+// either directly via an extracted remote SpanContext or via an active local
+// SDK span whose parent SpanContext is remote (such as an HTTP server span
+// created from an inbound W3C traceparent header).
+func HasRemoteParent(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() && sc.IsRemote() {
+		return true
+	}
+	if ro, ok := trace.SpanFromContext(ctx).(sdktrace.ReadOnlySpan); ok {
+		parent := ro.Parent()
+		return parent.IsValid() && parent.IsRemote()
+	}
+	return false
+}
+
 // ExtractTraceContext restores a remote W3C TraceContext (and optional
 // tracestate) onto ctx via the globally registered TextMapPropagator.
 // When traceparent is empty, ctx is returned unchanged. When traceparent is
@@ -172,17 +191,20 @@ func Init(cfg Config) (ShutdownFunc, error) {
 	if err := validateContentPolicy(resolved.ContentPolicy); err != nil {
 		return nil, err
 	}
-	setActiveSpanRedactor(resolved.Redactor)
+	setActiveSpanRedactor(resolved.Redactor, resolved.LangfusePublicKey, resolved.LangfuseSecretKey)
+	effectiveRedactor := composeSecretRedactor(resolved.Redactor, resolved.LangfusePublicKey, resolved.LangfuseSecretKey)
+	resolved.Redactor = effectiveRedactor
 
 	health := resolved.Health
 	if health == nil {
 		health = ProcessExportHealth()
 	}
-	if resolved.Redactor != nil {
-		health.SetRedactor(resolved.Redactor)
+	if effectiveRedactor != nil {
+		health.SetRedactor(effectiveRedactor)
 	}
 
 	if resolved.Exporter == ExporterNone {
+		otel.SetTracerProvider(noop.NewTracerProvider())
 		setActiveState(StateSnapshot{
 			Exporter:      ExporterNone,
 			ContentPolicy: resolved.ContentPolicy,

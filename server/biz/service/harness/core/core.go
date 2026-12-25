@@ -281,6 +281,15 @@ type BridgeTokenRetainer interface {
 	RetainsBridgeToken() bool
 }
 
+// GenerationUsageReporter is an optional interface implemented by RunHandle
+// instances whose adapter records per-turn `ello.generation` OpenTelemetry
+// spans carrying token usage and cost details. SessionRunnerBridge checks this
+// before finalizing the parent `ello.run` span so usage and cost are never
+// double-counted across parent and child observations in Langfuse.
+type GenerationUsageReporter interface {
+	EmittedGenerationUsage() bool
+}
+
 // RunHandle controls a live executing harness run.
 type RunHandle interface {
 	RunID() string

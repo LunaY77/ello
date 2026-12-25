@@ -2,9 +2,13 @@ package tracer
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -14,11 +18,32 @@ import (
 // oversized single-span payloads never trigger OTLP collector rejections.
 const DefaultMaxSpanPayloadBytes = 24 * 1024
 
-const truncatedPayloadSuffix = "...[truncated]"
+const (
+	truncatedPayloadSuffix = "...[truncated]"
+	maxSpanErrorDescBytes  = 512
+)
 
 type spanRedactorHolder struct {
-	span  *eventbus.SpanAttributeRedactor
-	extra SecretRedactor
+	span    *eventbus.SpanAttributeRedactor
+	dynamic *eventbus.SecretRedactor
+	extra   SecretRedactor
+}
+
+type compositeSecretRedactor struct {
+	first  SecretRedactor
+	second SecretRedactor
+}
+
+// RedactText sequentially scrubs text through both composed secret redactors.
+func (c compositeSecretRedactor) RedactText(text string, extraSecrets ...string) string {
+	out := text
+	if c.first != nil {
+		out = c.first.RedactText(out, extraSecrets...)
+	}
+	if c.second != nil {
+		out = c.second.RedactText(out, extraSecrets...)
+	}
+	return out
 }
 
 var (
@@ -28,16 +53,51 @@ var (
 	}
 )
 
-func setActiveSpanRedactor(redactor SecretRedactor) {
+func buildDynamicSecretRedactor(secrets ...string) *eventbus.SecretRedactor {
+	cleaned := make([]string, 0, len(secrets))
+	for _, s := range secrets {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			cleaned = append(cleaned, trimmed)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	reg := eventbus.NewInMemorySecretRegistry(
+		eventbus.DefaultMaxSecrets,
+		eventbus.DefaultMinSecretLength,
+		cleaned...,
+	)
+	return eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
+}
+
+func composeSecretRedactor(base SecretRedactor, dynamicSecrets ...string) SecretRedactor {
+	dyn := buildDynamicSecretRedactor(dynamicSecrets...)
+	if dyn == nil {
+		return base
+	}
+	if base == nil {
+		return dyn
+	}
+	return compositeSecretRedactor{first: base, second: dyn}
+}
+
+func setActiveSpanRedactor(redactor SecretRedactor, dynamicSecrets ...string) {
+	dyn := buildDynamicSecretRedactor(dynamicSecrets...)
 	var holder spanRedactorHolder
 	switch r := redactor.(type) {
 	case *eventbus.SecretRedactor:
-		holder = spanRedactorHolder{span: eventbus.NewSpanAttributeRedactor(r)}
+		holder = spanRedactorHolder{
+			span:    eventbus.NewSpanAttributeRedactor(r),
+			dynamic: dyn,
+		}
 	case nil:
-		holder = spanRedactorHolder{span: eventbus.NewSpanAttributeRedactor(nil)}
+		holder = spanRedactorHolder{
+			span: eventbus.NewSpanAttributeRedactor(dyn),
+		}
 	default:
 		holder = spanRedactorHolder{
-			span:  eventbus.NewSpanAttributeRedactor(nil),
+			span:  eventbus.NewSpanAttributeRedactor(dyn),
 			extra: r,
 		}
 	}
@@ -56,6 +116,33 @@ func currentSpanRedactor() spanRedactorHolder {
 	return h
 }
 
+func applyExtraRedaction(h spanRedactorHolder, text string) string {
+	out := text
+	if h.dynamic != nil {
+		out = h.dynamic.RedactText(out)
+	}
+	if h.extra != nil {
+		out = h.extra.RedactText(out)
+	}
+	return out
+}
+
+// RecordRedactedError records err on span as an OpenTelemetry exception event
+// and sets span status to codes.Error using strictly secret-scrubbed,
+// byte-bounded text. Always prefer this helper over raw span.RecordError so
+// credentials embedded in error messages can never bypass redaction.
+func RecordRedactedError(span trace.Span, err error) {
+	if span == nil || err == nil || !span.IsRecording() {
+		return
+	}
+	safeDesc := RedactSpanText(strings.TrimSpace(err.Error()), maxSpanErrorDescBytes)
+	if safeDesc == "" {
+		safeDesc = "error"
+	}
+	span.RecordError(errors.New(safeDesc))
+	span.SetStatus(codes.Error, safeDesc)
+}
+
 // RedactSpanText scrubs sensitive credentials (API keys, Bearer/Basic auth,
 // PEM private keys, sensitive env assignments, and dynamic registered secrets)
 // from text via SpanAttributeRedactor and bounds the UTF-8 byte length.
@@ -67,25 +154,21 @@ func RedactSpanText(text string, maxBytes ...int) string {
 		return ""
 	}
 	h := currentSpanRedactor()
-	cleaned := h.span.RedactText(text)
-	if h.extra != nil {
-		cleaned = h.extra.RedactText(cleaned)
-	}
+	cleaned := applyExtraRedaction(h, h.span.RedactText(text))
 	return truncateUTF8Bytes(cleaned, resolvePayloadByteLimit(maxBytes...))
 }
 
 // RedactToolArguments scrubs structured or JSON-encoded tool arguments via
 // SpanAttributeRedactor (masking both sensitive JSON key names and secret text
-// patterns) and bounds the UTF-8 byte length.
+// patterns) and bounds the UTF-8 byte length. Raw JSON objects, arrays, and
+// escaped JSON string literals are normalized before recursive redaction.
 func RedactToolArguments(arguments any, maxBytes ...int) string {
 	if arguments == nil {
 		return ""
 	}
+	normalized := normalizeJSONPayloadForRedaction(arguments)
 	h := currentSpanRedactor()
-	cleaned := h.span.RedactToolArguments(arguments)
-	if h.extra != nil {
-		cleaned = h.extra.RedactText(cleaned)
-	}
+	cleaned := applyExtraRedaction(h, h.span.RedactToolArguments(normalized))
 	return truncateUTF8Bytes(cleaned, resolvePayloadByteLimit(maxBytes...))
 }
 
@@ -99,10 +182,7 @@ func RedactToolResult(toolName string, result any, maxBytes ...int) string {
 	}
 	normalized := normalizeJSONPayloadForRedaction(result)
 	h := currentSpanRedactor()
-	cleaned := h.span.RedactToolResult(toolName, normalized, eventbus.ToolRedactionMeta{})
-	if h.extra != nil {
-		cleaned = h.extra.RedactText(cleaned)
-	}
+	cleaned := applyExtraRedaction(h, h.span.RedactToolResult(toolName, normalized, eventbus.ToolRedactionMeta{}))
 	return truncateUTF8Bytes(cleaned, resolvePayloadByteLimit(maxBytes...))
 }
 
@@ -114,13 +194,19 @@ func RedactSpanAttribute(key string, value any) (any, bool) {
 	if !ok {
 		return nil, false
 	}
-	if str, isStr := cleaned.(string); isStr {
-		if h.extra != nil {
-			str = h.extra.RedactText(str)
-		}
+	switch v := cleaned.(type) {
+	case string:
+		str := applyExtraRedaction(h, v)
 		return truncateUTF8Bytes(str, DefaultMaxSpanPayloadBytes), true
+	case []string:
+		out := make([]string, len(v))
+		for i, item := range v {
+			out[i] = truncateUTF8Bytes(applyExtraRedaction(h, item), DefaultMaxSpanPayloadBytes)
+		}
+		return out, true
+	default:
+		return cleaned, true
 	}
-	return cleaned, true
 }
 
 func normalizeJSONPayloadForRedaction(v any) any {
@@ -139,24 +225,23 @@ func normalizeJSONPayloadForRedaction(v any) any {
 	if trimmed == "" {
 		return ""
 	}
-	// Decode JSON string literals (for example `"plain output"`) first so
-	// embedded JSON objects or plain-text secret patterns are redacted cleanly.
-	if strings.HasPrefix(trimmed, "\"") {
-		var s string
-		if err := json.Unmarshal([]byte(trimmed), &s); err == nil {
-			innerTrim := strings.TrimSpace(s)
-			if strings.HasPrefix(innerTrim, "{") || strings.HasPrefix(innerTrim, "[") {
-				var parsed any
-				if json.Unmarshal([]byte(innerTrim), &parsed) == nil {
-					return parsed
-				}
-			}
-			return s
+	// Unwrap escaped JSON string literals (up to two layers) so embedded JSON
+	// objects or plain-text secret patterns are parsed and scrubbed by key name.
+	cur := trimmed
+	for range 2 {
+		if !strings.HasPrefix(cur, "\"") {
+			break
 		}
+		var s string
+		if err := json.Unmarshal([]byte(cur), &s); err != nil {
+			break
+		}
+		cur = strings.TrimSpace(s)
+		raw = s
 	}
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
+	if strings.HasPrefix(cur, "{") || strings.HasPrefix(cur, "[") {
 		var parsed any
-		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		if json.Unmarshal([]byte(cur), &parsed) == nil {
 			return parsed
 		}
 	}

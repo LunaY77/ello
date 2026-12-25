@@ -87,9 +87,9 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 	prevProp := otel.GetTextMapPropagator()
 	prevState := tracer.ActiveState()
 	t.Cleanup(func() {
+		_, _ = tracer.Init(tracer.Config{Exporter: tracer.ExporterNone, ContentPolicy: prevState.ContentPolicy})
 		otel.SetTracerProvider(prevTP)
 		otel.SetTextMapPropagator(prevProp)
-		_, _ = tracer.Init(tracer.Config{Exporter: tracer.ExporterNone, ContentPolicy: prevState.ContentPolicy})
 	})
 
 	// 1. Boot a real App instance (with Internal Agent Bridge mounted with OTel
@@ -108,6 +108,11 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 			ReaderMaxOpenConns: 4,
 			BusyTimeoutMS:      5000,
 		},
+		Telemetry: configs.TelemetryConfig{
+			ServiceName: "ello-trace-prop-test",
+			Exporter:    "file",
+			FileDir:     filepath.Join(tmp, "traces"),
+		},
 	}
 	readyCh := make(chan struct{}, 1)
 	appInst, err := New(ctx, Options{
@@ -121,11 +126,15 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 		t.Fatalf("app.New: %v", err)
 	}
 
-	// Install in-memory OTel exporter after app.New so all spans are captured synchronously.
+	// Attach a synchronous in-memory span processor to the real TracerProvider
+	// initialized by app.New so both Hertz Internal Agent Bridge server spans
+	// and ello.run spans are captured deterministically.
 	memExp := tracetest.NewInMemoryExporter()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
-	otel.SetTracerProvider(tp)
-	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	sdkTP, ok := otel.GetTracerProvider().(*sdktrace.TracerProvider)
+	if !ok {
+		t.Fatalf("expected *sdktrace.TracerProvider initialized by app.New, got %T", otel.GetTracerProvider())
+	}
+	sdkTP.RegisterSpanProcessor(sdktrace.NewSimpleSpanProcessor(memExp))
 
 	serveCtx, cancelServe := context.WithCancel(context.Background())
 	serveErrCh := make(chan error, 1)
@@ -183,6 +192,7 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 		workerBlockCh   = make(chan struct{})
 		workerStartedCh = make(chan struct{}, 4)
 		workerRunCount  int
+		untracedRunID   string
 	)
 	stubRunner := &crossBotStubRunner{
 		onStart: func(runCtx context.Context, req hcore.RunRequest) (scheduler.RunOutcome, error) {
@@ -198,6 +208,9 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 				capturedMu.Lock()
 				workerRunCount++
 				idx := workerRunCount
+				if len(req.Inputs) > 0 && req.Inputs[0].InputID == "in_worker_3_untraced" {
+					untracedRunID = req.RunID
+				}
 				capturedMu.Unlock()
 				workerStartedCh <- struct{}{}
 				if idx == 1 {
@@ -354,7 +367,10 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 	}
 	<-workerStartedCh
 
-	// While worker #1 is running, queue worker #2 with the same Traceparent.
+	// While worker #1 is running, queue BOTH a traced turn (#2) and an
+	// independent untraced user turn (#3) to verify:
+	//  - queued turn #2 restores its persisted Traceparent, while
+	//  - queued turn #3 starts a fresh root trace instead of inheriting worker #1's trace.
 	workerSub2, err := schedAdapter.SubmitMessage(ctx, ports.RunSubmissionRequest{
 		SessionID:    "sess_worker",
 		InputID:      "in_worker_2",
@@ -373,11 +389,26 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 		t.Fatalf("expected persisted run_queue_items.traceparent=%q, got %+v err=%v", gotLeadTP, qRow, err)
 	}
 
-	// Unblock worker #1 and wait for both worker #1 and drained worker #2 to finish.
+	untracedQueueSub, err := sessSvc.Scheduler().SubmitMessage(ctx, "sess_worker", scheduler.RunInputItem{
+		InputID: "in_worker_3_untraced",
+		Text:    "Independent queued user message",
+	}, scheduler.DeliveryQueue, "user", nil)
+	if err != nil || untracedQueueSub.QueueItemID == nil {
+		t.Fatalf("worker SubmitMessage #3 (untraced queued): %+v err=%v", untracedQueueSub, err)
+	}
+
+	// Unblock worker #1 and wait for worker #1, drained #2, and drained #3 to finish.
 	close(workerBlockCh)
+	<-workerStartedCh
 	<-workerStartedCh
 	if err := sessSvc.Scheduler().WaitActiveRun(ctx, "sess_worker"); err != nil {
 		t.Fatalf("WaitActiveRun worker: %v", err)
+	}
+	capturedMu.Lock()
+	gotUntracedRunID := untracedRunID
+	capturedMu.Unlock()
+	if gotUntracedRunID == "" {
+		t.Fatal("expected untraced queued item to have launched a run")
 	}
 
 	// Step D: Resolve the persisted event_wait -> wakes Lead session on the SAME trace!
@@ -429,6 +460,12 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 				badTPRunTraceID = sp.SpanContext.TraceID().String()
 				if badTPRunTraceID == leadTraceID || sp.Parent.IsValid() {
 					t.Fatalf("malformed traceparent run must start fresh root trace, got trace=%s parent=%+v", badTPRunTraceID, sp.Parent)
+				}
+				continue
+			}
+			if runIDAttr == gotUntracedRunID {
+				if sp.SpanContext.TraceID().String() == leadTraceID || sp.Parent.IsValid() {
+					t.Fatalf("untraced queued run must detach from prior trace and start a fresh root trace, got trace=%s parent=%+v", sp.SpanContext.TraceID(), sp.Parent)
 				}
 				continue
 			}

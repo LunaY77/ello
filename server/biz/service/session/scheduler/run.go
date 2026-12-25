@@ -1385,7 +1385,9 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 }
 
 func (s *RunScheduler) scheduleQueueDrain(ctx context.Context, sessionID string) {
-	drainCtx := context.WithoutCancel(ctx)
+	// Detach any inherited active run or HTTP SpanContext so an independent
+	// queued item without its own Traceparent starts a fresh root trace.
+	drainCtx := trace.ContextWithSpanContext(context.WithoutCancel(ctx), trace.SpanContext{})
 	gopool.CtxGo(drainCtx, func() {
 		s.drainNextQueuedItem(drainCtx, sessionID)
 	})

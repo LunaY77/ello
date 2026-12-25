@@ -3,11 +3,11 @@ package native
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
@@ -16,8 +16,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
-
-const maxGenerationErrorDescBytes = 512
 
 // otelGenerationProvider wraps an agent.Provider to record a child
 // `ello.generation` OpenTelemetry span (`langfuse.observation.type="generation"`)
@@ -29,13 +27,14 @@ type otelGenerationProvider struct {
 	botName      string
 	runID        string
 	defaultModel string
+	emittedUsage atomic.Bool
 }
 
 func newOTelGenerationProvider(
 	inner agent.Provider,
 	req core.RunRequest,
 	defaultModel string,
-) agent.Provider {
+) *otelGenerationProvider {
 	if inner == nil {
 		return nil
 	}
@@ -47,6 +46,15 @@ func newOTelGenerationProvider(
 		runID:        strings.TrimSpace(req.RunID),
 		defaultModel: strings.TrimSpace(defaultModel),
 	}
+}
+
+// EmittedUsage reports whether at least one recording `ello.generation` span
+// recorded token usage during this run.
+func (p *otelGenerationProvider) EmittedUsage() bool {
+	if p == nil {
+		return false
+	}
+	return p.emittedUsage.Load()
 }
 
 // Stream opens an `ello.generation` child span parented to ctx (the active
@@ -91,8 +99,7 @@ func (p *otelGenerationProvider) Stream(ctx context.Context, req agent.StreamReq
 
 	upstream, err := p.inner.Stream(genCtx, req)
 	if err != nil {
-		genSpan.RecordError(err)
-		genSpan.SetStatus(codes.Error, tracer.RedactSpanText(err.Error(), maxGenerationErrorDescBytes))
+		tracer.RecordRedactedError(genSpan, err)
 		genSpan.End()
 		return nil, err
 	}
@@ -142,19 +149,19 @@ func (p *otelGenerationProvider) Stream(ctx context.Context, req agent.StreamReq
 				if streamErr == nil {
 					streamErr = genCtx.Err()
 				}
-				finishGenerationSpan(genSpan, policy, resolvedModel, usage, outputBuf.String(), streamErr)
+				p.finishGenerationSpan(genSpan, policy, resolvedModel, usage, outputBuf.String(), streamErr)
 				return
 			}
 		}
 		if streamErr == nil && !completedClean && genCtx.Err() != nil {
 			streamErr = genCtx.Err()
 		}
-		finishGenerationSpan(genSpan, policy, resolvedModel, usage, outputBuf.String(), streamErr)
+		p.finishGenerationSpan(genSpan, policy, resolvedModel, usage, outputBuf.String(), streamErr)
 	})
 	return out, nil
 }
 
-func finishGenerationSpan(
+func (p *otelGenerationProvider) finishGenerationSpan(
 	genSpan trace.Span,
 	policy tracer.ContentPolicy,
 	modelName string,
@@ -188,6 +195,7 @@ func finishGenerationSpan(
 					attrs = append(attrs, attribute.String(core.AttrLangfuseCostDetails, costJSON))
 				}
 			}
+			p.emittedUsage.Store(true)
 		}
 	}
 	if policy == tracer.ContentPolicyFull && strings.TrimSpace(outputText) != "" {
@@ -200,8 +208,7 @@ func finishGenerationSpan(
 		genSpan.SetAttributes(attrs...)
 	}
 	if streamErr != nil {
-		genSpan.RecordError(streamErr)
-		genSpan.SetStatus(codes.Error, tracer.RedactSpanText(streamErr.Error(), maxGenerationErrorDescBytes))
+		tracer.RecordRedactedError(genSpan, streamErr)
 	}
 }
 

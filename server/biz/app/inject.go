@@ -209,6 +209,11 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}
 
 	redactor := NewSecretRedactorAdapter(apiToken)
+	for _, envKey := range []string{"LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"} {
+		if secret := strings.TrimSpace(os.Getenv(envKey)); secret != "" {
+			redactor.RegisterSecret(secret)
+		}
+	}
 	middleware.RegisterGoPoolPanicHandler(func(_ context.Context, r any, stack []byte) {
 		msg := redactor.RedactText(fmt.Sprintf("gopool panic recovered: %v\n%s\n", r, string(stack)))
 		_, _ = io.WriteString(errWriter, msg)

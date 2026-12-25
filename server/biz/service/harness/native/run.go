@@ -43,14 +43,24 @@ import (
 )
 
 type nativeRunHandle struct {
-	runID  string
-	state  *loop.RunState
-	cancel context.CancelFunc
-	done   chan struct{}
+	runID       string
+	state       *loop.RunState
+	genProvider *otelGenerationProvider
+	cancel      context.CancelFunc
+	done        chan struct{}
 
 	mu      sync.Mutex
 	outcome scheduler.RunOutcome
 	err     error
+}
+
+// EmittedGenerationUsage reports whether at least one recording per-turn
+// `ello.generation` span emitted token usage for this run.
+func (h *nativeRunHandle) EmittedGenerationUsage() bool {
+	if h == nil || h.genProvider == nil {
+		return false
+	}
+	return h.genProvider.EmittedUsage()
 }
 
 func (a *Adapter) launchHandle(
@@ -111,8 +121,13 @@ func (a *Adapter) launchHandle(
 	if strings.TrimSpace(modelName) == "" {
 		modelName = effectiveModel
 	}
+	genProvider := newOTelGenerationProvider(resolved.Provider, req, modelName)
+	var engProvider agent.Provider
+	if genProvider != nil {
+		engProvider = genProvider
+	}
 	eng, err := loop.NewEngine(loop.Config{
-		Provider:        newOTelGenerationProvider(resolved.Provider, req, modelName),
+		Provider:        engProvider,
 		Model:           modelName,
 		MaxOutputTokens: maxOut,
 		ReasoningEffort: req.Effort,
@@ -128,10 +143,11 @@ func (a *Adapter) launchHandle(
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	handle := &nativeRunHandle{
-		runID:  req.RunID,
-		state:  runState,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		runID:       req.RunID,
+		state:       runState,
+		genProvider: genProvider,
+		cancel:      cancel,
+		done:        make(chan struct{}),
 	}
 	userMsg, userInput := prepareNativeTurnInput(req)
 	if userMsg != nil {
