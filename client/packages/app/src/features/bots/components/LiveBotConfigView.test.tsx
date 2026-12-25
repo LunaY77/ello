@@ -374,8 +374,7 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(updated?.avatar_ref).toMatch(/^data:image\/png;base64,/);
     });
 
-    // 2. Engine & Model：切换推理深度与默认模型
-    await user.click(screen.getByTestId('subnav-item-engine'));
+    // 2. Engine & Model：切换推理深度与默认模型（单栏纵向直接可见）
     await screen.findByTestId('bot-config-section-engine');
     await user.click(screen.getByTestId('effort-stop-low'));
 
@@ -385,7 +384,6 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     });
 
     // 3. Permissions & Workspaces：切换权限模式、主机、谁能调用与目录读写/只读授权
-    await user.click(screen.getByTestId('subnav-item-permissions'));
     await screen.findByTestId('bot-config-section-permissions');
     await user.click(screen.getByTestId('perm-tile-full_access'));
     await user.click(screen.getByTestId('computer-target-cloud'));
@@ -417,7 +415,6 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     }
 
     // 4. Skills：切换技能写入 PATCH allowed_skills
-    await user.click(screen.getByTestId('subnav-item-connectors'));
     await screen.findByTestId('skills-list');
     const firstSkill = backend.skills[0];
     if (firstSkill) {
@@ -437,7 +434,6 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     }
 
     // 5. Inline Delete Bot：确认删除触发 DELETE /v1/bots/{id} 与 onDeleted 回调
-    await user.click(screen.getByTestId('subnav-item-general'));
     await user.click(screen.getByTestId('open-delete-bot-btn'));
     await user.click(screen.getByTestId('confirm-delete-bot-btn'));
 
@@ -505,9 +501,8 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
     });
 
-    // 2. MEMORY.md 索引：遗忘 + 6s 撤销无损写回 PUT /v1/bots/{id}/memory-index（带 expected_etag）
-    await user.click(screen.getByTestId('subnav-item-memory'));
-    await user.click(await screen.findByTestId('memory-tab-index'));
+    // 2. MEMORY.md 索引：点击左侧清单中的 MEMORY.md，遗忘 + 6s 撤销无损写回 PUT /v1/bots/{id}/memory-index
+    await user.click(await screen.findByTestId('memory-file-index'));
 
     const factNode = await screen.findByText(
       'Owner locked CLI-Parity as North Star',
@@ -538,8 +533,7 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       ).length,
     ).toBeGreaterThanOrEqual(2);
 
-    // 3. 主题笔记 CRUD：新建笔记 -> 编辑显式保存 -> 切换手动保护锁
-    await user.click(screen.getByTestId('memory-tab-topics'));
+    // 3. 主题笔记 CRUD：直接点击左侧清单顶部「+」新建笔记 -> 编辑显式保存 -> 切换手动保护锁
     await user.click(screen.getByTestId('memory-new-note-btn'));
     const dialog = await screen.findByTestId('new-topic-note-dialog');
     await user.type(
@@ -591,11 +585,10 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(updated?.maintenance).toBe('auto');
     });
 
-    // 4. 项目共享记忆只读展示
-    await user.click(screen.getByTestId('memory-tab-project'));
-    expect(
+    // 4. 项目共享记忆只读展示（同一左侧清单直达）
+    await user.click(
       await screen.findByTestId('project-memory-item-api-contracts.md'),
-    ).toBeInTheDocument();
+    );
     expect(screen.getByTestId('memory-project-panel')).toHaveTextContent(
       'All endpoints must live in',
     );
@@ -675,24 +668,31 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     );
 
     await screen.findByTestId('bot-config-section-general');
+    expect(
+      CJK_RE.test(container.textContent),
+      `Leaked Chinese in LiveBotConfigView en config view: ${container.textContent}`,
+    ).toBe(false);
 
-    const tabs = [
-      'general',
-      'engine',
-      'permissions',
-      'connectors',
-      'soul',
-      'memory',
-    ] as const;
+    await user.click(screen.getByTestId('bot-header-tab-memory'));
+    await screen.findByTestId('bot-config-section-soul');
+    expect(
+      CJK_RE.test(container.textContent),
+      `Leaked Chinese in LiveBotConfigView en soul view: ${container.textContent}`,
+    ).toBe(false);
 
-    for (const tab of tabs) {
-      await user.click(screen.getByTestId(`subnav-item-${tab}`));
-      await screen.findByTestId(`bot-config-section-${tab}`);
-      expect(
-        CJK_RE.test(container.textContent),
-        `Leaked Chinese in LiveBotConfigView en tab "${tab}": ${container.textContent}`,
-      ).toBe(false);
-    }
+    await user.click(screen.getByTestId('memory-file-index'));
+    await screen.findByTestId('memory-index-panel');
+    expect(
+      CJK_RE.test(container.textContent),
+      `Leaked Chinese in LiveBotConfigView en memory index: ${container.textContent}`,
+    ).toBe(false);
+
+    await user.click(screen.getByTestId('topic-item-coding-rules.md'));
+    await screen.findByTestId('memory-topics-panel');
+    expect(
+      CJK_RE.test(container.textContent),
+      `Leaked Chinese in LiveBotConfigView en topic note: ${container.textContent}`,
+    ).toBe(false);
   });
 
   it('P1-1: rejects SVG, empty MIME, 0-byte, and oversized avatar uploads and scrubs malicious rendered avatar_ref', async () => {
@@ -1072,7 +1072,6 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
   });
 
   it('P1-4: preserves rapid consecutive skill toggles, recomputes deltas on REVISION_CONFLICT, and never retries BOT_NAME_CONFLICT', async () => {
-    const user = userEvent.setup();
     const backend = new FakeBackend();
     const targetBot = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
     if (targetBot) {
@@ -1153,8 +1152,7 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(updated?.allowed_skills).toContain(skill2.name);
     });
 
-    // BOT_NAME_CONFLICT (HTTP 409, retryable: false) 严禁触发重试
-    await user.click(screen.getByTestId('subnav-item-general'));
+    // BOT_NAME_CONFLICT (HTTP 409, retryable: false) 严禁触发重试（单栏配置页直接可见）
     const nameInput = await screen.findByTestId('general-name-input');
     injectNameConflictOnce = true;
     fireEvent.change(nameInput, { target: { value: 'DuplicateBot' } });
@@ -1348,7 +1346,6 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     });
 
     // 3. P2-1: 拒绝 Go 保留字 / Windows 设备名主题创建，零 PUT 发出
-    await user.click(screen.getByTestId('memory-tab-topics'));
     await user.click(screen.getByTestId('memory-new-note-btn'));
     const dialog = await screen.findByTestId('new-topic-note-dialog');
     await user.type(within(dialog).getByTestId('new-topic-slug-input'), 'soul');
@@ -1396,8 +1393,8 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
       expect(topicPut409Count).toBe(0);
     });
 
-    // 5. SOUL.md 连按 ⌘S 防重入且零自撞 409
-    await user.click(screen.getByTestId('subnav-item-soul'));
+    // 5. SOUL.md 连按 ⌘S 防重入且零自撞 409（同一左侧清单点击 SOUL.md）
+    await user.click(screen.getByTestId('memory-file-soul'));
     await user.click(await screen.findByTestId('soul-mode-source'));
     const soulTextarea = await screen.findByTestId('soul-source-textarea');
     fireEvent.change(soulTextarea, {

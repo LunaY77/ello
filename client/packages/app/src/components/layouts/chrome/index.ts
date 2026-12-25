@@ -65,6 +65,7 @@ export {
   type SidebarVisualState,
   type ThemeMode,
   type TopBarBot,
+  type TopBarGlobalPage,
   type TopBarProps,
   type TopBarSession,
   type ZoomLevel,

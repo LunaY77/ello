@@ -210,10 +210,12 @@ export function ConnectScreen({
       : null,
   );
   const [manualOpen, setManualOpen] = useState(
-    defaultManualOpen ||
-      (!credentials.localAvailable &&
-        previous?.source === 'manual' &&
-        initialError !== null),
+    () =>
+      !initialPairingUri.trim() &&
+      ((defaultManualOpen && !credentials.localAvailable) ||
+        (!credentials.localAvailable &&
+          previous?.source === 'manual' &&
+          initialError !== null)),
   );
   const probeControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
@@ -432,31 +434,23 @@ export function ConnectScreen({
             onSubmit={(event) => void submitPairing(event)}
             className="flex flex-col gap-2.5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <Label
-                htmlFor={pairId}
-                className="text-[13px] font-medium text-foreground"
-              >
-                {pick({ zh: '粘贴配对链接', en: 'Paste pairing link' })}
-              </Label>
-              {parsedPair?.ok && (
-                <span
-                  data-testid="connect-pair-role-pill"
-                  className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground"
-                >
-                  {parsedPair.data.role === 'ui_client'
-                    ? pick({ zh: '客户端', en: 'Client' })
-                    : pick({ zh: '执行节点', en: 'Node' })}
-                </span>
-              )}
-            </div>
+            <Label
+              htmlFor={pairId}
+              className="text-[13px] font-medium text-foreground"
+            >
+              {pick({ zh: '粘贴配对链接', en: 'Paste pairing link' })}
+            </Label>
 
             <Input
               id={pairId}
               data-testid="connect-pair-input"
               value={pairUri}
               onChange={(event) => {
-                setPairUri(event.target.value);
+                const nextValue = event.target.value;
+                setPairUri(nextValue);
+                if (nextValue.trim().length > 0 && manualOpen) {
+                  setManualOpen(false);
+                }
                 if (error) setError(null);
               }}
               placeholder="ello://pair?v=1&..."
@@ -497,15 +491,18 @@ export function ConnectScreen({
               </div>
             )}
 
-            <Button
-              type="submit"
-              data-testid="connect-pair-submit"
-              disabled={busy !== null || !parsedPair?.ok}
-              className="mt-1 h-[34px] w-full rounded-[7px]"
-            >
-              {busy === 'pair' && <Loader2 className="animate-spin" />}
-              {pick({ zh: '连接', en: 'Connect' })}
-            </Button>
+            {!manualOpen && (
+              <Button
+                type="submit"
+                variant={parsedPair?.ok ? 'default' : 'outline'}
+                data-testid="connect-pair-submit"
+                disabled={busy !== null || !parsedPair?.ok}
+                className="mt-1 h-[34px] w-full rounded-[7px]"
+              >
+                {busy === 'pair' && <Loader2 className="animate-spin" />}
+                {pick({ zh: '连接', en: 'Connect' })}
+              </Button>
+            )}
           </form>
 
           {/* 单色 .security-surface 异常提示条（严禁大面积红/琥珀底色） */}
@@ -604,7 +601,6 @@ export function ConnectScreen({
 
                 <Button
                   type="submit"
-                  variant="outline"
                   data-testid="connect-manual-submit"
                   disabled={busy !== null || !validAddress || !token.trim()}
                   className="h-[34px] w-full rounded-[7px]"

@@ -27,6 +27,8 @@ export interface BotConfigConnectorsSectionProps {
   readonly connectors: readonly BotConfigConnectorItem[];
   readonly skills: readonly BotConfigSkillItem[];
   readonly savedVisible?: boolean;
+  readonly embedded?: boolean;
+  readonly sectionId?: string;
   readonly onToggleConnectorAcl?: (
     connectorId: string,
     allowed: boolean,
@@ -44,6 +46,8 @@ export function BotConfigConnectorsSection({
   connectors,
   skills,
   savedVisible = false,
+  embedded = false,
+  sectionId,
   onToggleConnectorAcl,
   onOpenGlobalConnectors,
   onToggleSkill,
@@ -92,24 +96,42 @@ export function BotConfigConnectorsSection({
 
   return (
     <div
+      id={sectionId}
       data-testid="bot-config-section-connectors"
-      className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14"
+      className={
+        embedded
+          ? 'scroll-mt-14 pt-8 pb-4'
+          : 'min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14'
+      }
     >
-      <div className="mx-auto w-full max-w-[680px]">
-        <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
-            {pick({ zh: '连接器与技能', en: 'Connectors & Skills' })}
-          </h1>
-          <span
-            aria-live="polite"
-            className={cn(
-              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
-              savedVisible ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
-            <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
-          </span>
+      <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[680px]'}>
+        <div
+          className={cn(
+            'flex items-center justify-between gap-3 border-b border-border-subtle',
+            embedded ? 'pb-3' : 'pb-[18px]',
+          )}
+        >
+          {embedded ? (
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-foreground">
+              {pick({ zh: '连接器与技能', en: 'Connectors & Skills' })}
+            </h2>
+          ) : (
+            <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
+              {pick({ zh: '连接器与技能', en: 'Connectors & Skills' })}
+            </h1>
+          )}
+          {embedded ? null : (
+            <span
+              aria-live="polite"
+              className={cn(
+                'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+                savedVisible ? 'opacity-100' : 'opacity-0',
+              )}
+            >
+              <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
+              <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
+            </span>
+          )}
         </div>
 
         {/* 分区 1：连接器授权（严格仅 GitHub + 飞书） */}
@@ -146,7 +168,6 @@ export function BotConfigConnectorsSection({
             supportedConnectors.map((conn) => {
               const isConnected = conn.connectionState === 'connected';
               const connName = pick(conn.name);
-              const transport = pick(conn.transportSummary);
               const isChecked = isConnected && conn.allowed;
               // 多飞书实例时在 data-testid 上携带连接器 ID 唯一化，单实例保持简洁稳定键
               const hasMultipleOfKind =
@@ -163,42 +184,28 @@ export function BotConfigConnectorsSection({
                   key={conn.id}
                   data-testid={rowTestId}
                   data-connector-id={conn.id}
-                  className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b border-border-subtle py-2"
+                  className="flex min-h-[44px] items-center justify-between gap-3 border-b border-border-subtle py-1.5"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <span
                       className={cn(
-                        'inline-grid size-7 shrink-0 place-items-center rounded-[var(--radius-md)] border border-foreground/[0.07] bg-paper-inset text-foreground',
+                        'inline-grid size-6 shrink-0 place-items-center rounded-[var(--radius-sm)] border border-foreground/[0.07] bg-paper-inset text-foreground',
                         !isConnected && 'opacity-60',
                       )}
                     >
-                      <BotConfigBrandIcon kind={conn.kind} size={16} />
+                      <BotConfigBrandIcon kind={conn.kind} size={14} />
                     </span>
-                    <span className="text-sm font-medium whitespace-nowrap text-foreground">
+                    <span className="truncate text-sm font-medium text-foreground">
                       {connName}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
-                      {transport}
                     </span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-3.5">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-2xs font-medium whitespace-nowrap text-muted-foreground">
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          'size-1.5 shrink-0 rounded-full',
-                          isConnected
-                            ? 'bg-success'
-                            : 'border border-muted-foreground bg-transparent',
-                        )}
-                      />
-                      <span>
-                        {isConnected
-                          ? pick({ zh: '已连接', en: 'Connected' })
-                          : pick({ zh: '未连接', en: 'Disconnected' })}
+                  <div className="flex shrink-0 items-center gap-3">
+                    {!isConnected ? (
+                      <span className="text-2xs font-medium whitespace-nowrap text-muted-foreground">
+                        {pick({ zh: '未连接', en: 'Disconnected' })}
                       </span>
-                    </span>
+                    ) : null}
                     <button
                       type="button"
                       role="switch"

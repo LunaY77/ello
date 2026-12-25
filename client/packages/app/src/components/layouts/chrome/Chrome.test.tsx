@@ -487,8 +487,11 @@ describe('Chrome/AppShell', () => {
       'All Bots',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
-      "Lead's chats",
+      'Lead',
     );
+    expect(
+      screen.getByTestId('chrome-zoom-bot-sessions').textContent,
+    ).not.toContain('chats');
     expect(
       screen.getByTestId('chrome-zoom-bot-sessions').textContent,
     ).not.toContain('@');
@@ -965,7 +968,7 @@ describe('Chrome/AppShell', () => {
     await user.hover(botSessionsAncestor);
     expect(
       await screen.findByRole('tooltip', {
-        name: /Principal Architecture Coordinator的会话.*⌘⇧L/,
+        name: /Principal Architecture Coordinator.*⌘⇧L/,
       }),
     ).toBeInTheDocument();
 
@@ -1037,9 +1040,101 @@ describe('Chrome/AppShell', () => {
     await user.hover(screen.getByTestId('chrome-zoom-bot-sessions'));
     expect(
       await screen.findByRole('tooltip', {
-        name: /Lead的会话.*Ctrl\+Shift\+L/,
+        name: /Lead.*Ctrl\+Shift\+L/,
       }),
     ).toBeInTheDocument();
+
+    // 5. 全局页面（任务 / 自动化 / 连接器）展示「所有 Bot › 当前页」，且「所有 Bot」可点击返回
+    const onSelectAllBots = vi.fn();
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <TopBar
+          sidebarVisualState="pinned"
+          canGoBack
+          canGoForward={false}
+          zoomLevel="global-page"
+          globalPage={{
+            id: 'automations',
+            title: { zh: '自动化', en: 'Automations' },
+          }}
+          onSelectAllBots={onSelectAllBots}
+          isMac
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId('chrome-zoom-all-bots')).not.toHaveAttribute(
+      'aria-current',
+    );
+    expect(screen.getByTestId('chrome-zoom-global-page')).toHaveTextContent(
+      '自动化',
+    );
+    expect(screen.getByTestId('chrome-zoom-global-page')).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await user.click(screen.getByTestId('chrome-zoom-all-bots'));
+    expect(onSelectAllBots).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides duplicate needs-you mini-avatars in 72px collapsed rail, omits theme moon button and duplicate create-group button', async () => {
+    const user = userEvent.setup();
+    const onViewAllNeedsYou = vi.fn();
+    const needsYou: readonly NeedsYouItem[] = [
+      {
+        id: 'ny-1',
+        title: '审批一',
+        botId: 'b1',
+        botName: '主控',
+        waitingDuration: '5 分钟',
+      },
+      {
+        id: 'ny-2',
+        title: '审批二',
+        botId: 'b2',
+        botName: '开发',
+        waitingDuration: '2 分钟',
+      },
+    ];
+    const bots: readonly SidebarBot[] = [
+      { id: 'b1', name: '主控', avatar: 'preset:lead', status: 'needs_you' },
+      { id: 'b2', name: '开发', avatar: 'preset:backend', status: 'idle' },
+    ];
+
+    const { rerender } = render(
+      <TooltipProvider delayDuration={0}>
+        <AppSidebar
+          pinned={false}
+          needsYouItems={needsYou}
+          onViewAllNeedsYou={onViewAllNeedsYou}
+          ungroupedBots={bots}
+        />
+      </TooltipProvider>,
+    );
+
+    // 72px 收起态：仅保留顶部暖琥珀数字徽标按钮，不重复堆叠待办小头像行
+    expect(screen.getByTestId('chrome-needs-you-count')).toHaveTextContent('2');
+    expect(screen.queryByTestId('chrome-needs-you-row-ny-1')).toBeNull();
+    expect(screen.queryByTestId('chrome-needs-you-row-ny-2')).toBeNull();
+    await user.click(screen.getByTestId('chrome-needs-you-collapsed-trigger'));
+    expect(onViewAllNeedsYou).toHaveBeenCalledTimes(1);
+
+    // 展开态：无重复新建分组按钮，无底栏月亮主题切换按钮
+    rerender(
+      <TooltipProvider delayDuration={0}>
+        <AppSidebar
+          pinned
+          needsYouItems={needsYou}
+          onViewAllNeedsYou={onViewAllNeedsYou}
+          ungroupedBots={bots}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId('chrome-needs-you-row-ny-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('chrome-create-group')).toBeNull();
+    expect(screen.queryByTestId('chrome-toggle-theme')).toBeNull();
+    expect(screen.getByTestId('chrome-create-bot')).toBeInTheDocument();
+    expect(screen.getByTestId('chrome-toggle-dnd')).toBeInTheDocument();
+    expect(screen.getByTestId('chrome-open-settings')).toBeInTheDocument();
   });
 
   it('renders smart live-session tree with sibling collapse button, single-highlight rule, overflow jump, collapsed summary pills, and monochrome delegation icon', async () => {

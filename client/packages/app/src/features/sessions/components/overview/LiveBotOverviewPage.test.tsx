@@ -1,8 +1,10 @@
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { useLocation } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { parseBotOverviewTab } from '../../model/bot-overview-mappers';
 
 import type { BotOverviewTab } from './bot-overview-types';
 import { LiveBotOverviewPage } from './LiveBotOverviewPage';
@@ -307,7 +309,7 @@ describe('LiveBotOverviewPage', () => {
       ).toBeInTheDocument();
     });
 
-    // 3. 再次归档成功：默认隐藏，勾选「包含已归档」后可见
+    // 3. 再次归档成功：默认隐藏，在顶部筛选下拉中开启「包含已归档」后可见
     await user.click(
       screen.getByTestId(`bot-overview-session-menu-${editableSession.id}`),
     );
@@ -319,7 +321,8 @@ describe('LiveBotOverviewPage', () => {
         screen.queryByTestId(`bot-overview-session-row-${editableSession.id}`),
       ).not.toBeInTheDocument();
     });
-    await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
+    await user.click(screen.getByTestId('bot-overview-origin-filter'));
+    await user.click(screen.getByTestId('bot-overview-archived-toggle'));
     await waitFor(() => {
       expect(
         screen.getByTestId(`bot-overview-session-row-${editableSession.id}`),
@@ -595,14 +598,18 @@ describe('LiveBotOverviewPage', () => {
     const { shell } = createInstrumentedShell(backend);
     renderWithProviders(<LiveBotOverviewPage botId={botId} />, { shell });
 
-    // 1. 在会话缩略图卡上点击待处理任务条，直接打开全局唯一一叠
+    // 1. 在会话列表行上点击待拍板一键入口，直接打开全局唯一一叠
     await waitFor(() => {
       expect(
-        screen.getByTestId(`session-thumbnail-open-item-${askingSession.id}`),
+        screen.getByTestId(
+          `bot-overview-session-open-item-btn-${askingSession.id}`,
+        ),
       ).toBeInTheDocument();
     });
     await user.click(
-      screen.getByTestId(`session-thumbnail-open-item-${askingSession.id}`),
+      screen.getByTestId(
+        `bot-overview-session-open-item-btn-${askingSession.id}`,
+      ),
     );
     expect(getOverlaysState().deck).toMatchObject({
       itemId: 'witem_oldest_ask',
@@ -769,6 +776,9 @@ describe('LiveBotOverviewPage', () => {
     expect(screen.getByTestId('bot-overview-tab-items')).toHaveTextContent(
       'Items',
     );
+    expect(screen.getByTestId('bot-overview-tab-memory')).toHaveTextContent(
+      'Persona & Memory',
+    );
     expect(screen.getByTestId('bot-overview-tab-about')).toHaveTextContent(
       'Config',
     );
@@ -782,14 +792,93 @@ describe('LiveBotOverviewPage', () => {
     });
     expect(root.textContent).not.toMatch(CJK_RE);
 
+    await user.click(screen.getByTestId('bot-overview-tab-memory'));
+    await waitFor(() => {
+      expect(within(root).getByTestId('memory-file-list')).toBeInTheDocument();
+    });
+    expect(within(root).queryByTestId('bot-config-subnav')).toBeNull();
+    expect(
+      within(root).getByTestId('memory-file-list').textContent,
+    ).not.toMatch(CJK_RE);
+
     await user.click(screen.getByTestId('bot-overview-tab-about'));
     await waitFor(() => {
-      expect(within(root).getByTestId('bot-config-view')).toBeInTheDocument();
+      expect(
+        within(root).getByTestId('bot-config-single-column'),
+      ).toBeInTheDocument();
     });
-    // 校验导航标签无中文漏翻
+    expect(within(root).queryByTestId('bot-config-subnav')).toBeNull();
+    // 校验顶部锚点无中文漏翻
     expect(
-      within(root).getByTestId('bot-config-subnav').textContent,
+      within(root).getByTestId('bot-config-anchors').textContent,
     ).not.toMatch(CJK_RE);
+  });
+
+  it('maps ?tab=about&section=memory directly to Persona & Memory tab and preserves ?tab=memory / ?tab=about contract', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    const { shell } = createInstrumentedShell(backend);
+
+    function RouteContractHarness() {
+      const [searchParams, setSearchParams] = useSearchParams();
+      const location = useLocation();
+      const activeTab = parseBotOverviewTab(searchParams.get('tab'));
+      const handleTabChange = (nextTab: BotOverviewTab) => {
+        setSearchParams(
+          (prev) => {
+            const next = new URLSearchParams(prev);
+            if (nextTab === 'chats') {
+              next.delete('tab');
+            } else {
+              next.set('tab', nextTab);
+            }
+            return next;
+          },
+          { replace: true },
+        );
+      };
+      return (
+        <>
+          <div data-testid="route-search-probe">{location.search}</div>
+          <LiveBotOverviewPage
+            botId={botId}
+            activeTab={activeTab}
+            onTabChange={handleTabChange}
+          />
+        </>
+      );
+    }
+
+    renderWithProviders(<RouteContractHarness />, {
+      shell,
+      route: `/b/${botId}?tab=about&section=memory`,
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('live-bot-overview-memory-panel'),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('memory-index-panel')).toBeInTheDocument();
+      expect(screen.getByTestId('route-search-probe')).toHaveTextContent(
+        '?tab=memory',
+      );
+    });
+    expect(screen.getByTestId('bot-overview-tab-memory')).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+
+    // 切回「配置」页签后 URL 保持 ?tab=about 且正常显示单栏配置页
+    await user.click(screen.getByTestId('bot-overview-tab-about'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('live-bot-overview-config-panel'),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('route-search-probe')).toHaveTextContent(
+        '?tab=about',
+      );
+    });
   });
 
   it('sanitizes malicious avatar_ref (data:image/svg+xml and javascript:) in rendered BotOverview header', async () => {

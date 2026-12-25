@@ -416,7 +416,7 @@ describe('PromptContextTab & dual entry points', () => {
       await screen.findByTestId('prompt-layer-content-soul'),
     ).toHaveTextContent(/开发负责人/);
 
-    await user.click(await screen.findByTestId('subnav-item-soul'));
+    await user.click(await screen.findByTestId('bot-header-tab-memory'));
     await user.click(await screen.findByTestId('soul-mode-source'));
     const soulEditor = await screen.findByTestId('soul-source-textarea');
     await user.clear(soulEditor);

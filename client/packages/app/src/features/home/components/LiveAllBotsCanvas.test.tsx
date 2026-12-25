@@ -205,12 +205,22 @@ describe('LiveAllBotsCanvas', () => {
     ).toBeInTheDocument();
   });
 
-  it('opens global Deck via openDeckItem with full pending queue order when clicking a top Needs you shortcut', async () => {
+  it('hides duplicate top AttentionShortcutStrip when sidebar is expanded and shows it to open global Deck when sidebar is collapsed (72px)', async () => {
     const user = userEvent.setup();
     const backend = createConfiguredBackend();
     const shell = createTestShell(backend);
 
-    renderWithProviders(<LiveAllBotsCanvas />, { shell });
+    // 1. 展开态侧栏已展示「等你处理」，首页主区隐藏重复快捷条
+    getPrefsActions().setSidebarCollapsed(false);
+    const { rerender } = renderWithProviders(<LiveAllBotsCanvas />, { shell });
+    await screen.findByTestId('all-bots-canvas');
+    expect(screen.queryByTestId('all-bots-attention-strip')).toBeNull();
+
+    // 2. 侧栏收起至 72px 窄态时，首页主区顶部显示快捷条且点击直接打开全局一叠（锁序队列）
+    act(() => {
+      getPrefsActions().setSidebarCollapsed(true);
+    });
+    rerender(<LiveAllBotsCanvas />);
 
     const newerCard = await screen.findByTestId(
       'attention-shortcut-card-witem_newer',
@@ -263,17 +273,13 @@ describe('LiveAllBotsCanvas', () => {
         `/s/${encodeURIComponent(expectedSessionId)}`,
       );
 
-      // 无修饰键 ↓（或 j）聚焦首个可见 Bot，Enter 进入对应 Bot 页
+      // 无修饰键 ↓（或 j）聚焦首个可见 Bot，Enter 进入对应 Bot 页（无常驻键盘教学条）
+      expect(screen.queryByTestId('live-all-bots-focus-hint')).toBeNull();
       (document.activeElement as HTMLElement | null)?.blur();
       await act(async () => {
         fireEvent.keyDown(window, { key: 'ArrowDown' });
         await Promise.resolve();
       });
-
-      const enterHintBtn = screen.getByTestId(
-        'live-all-bots-enter-focused-btn',
-      );
-      expect(enterHintBtn).toBeInTheDocument();
 
       const focusedArticle = screen
         .getAllByTestId(/^bot-swimlane-/)
@@ -470,6 +476,7 @@ describe('LiveAllBotsCanvas', () => {
   it('renders zero Chinese leakage in English locale across ready canvas, dialogs, search empty, error, and zero-Bot states', async () => {
     const user = userEvent.setup();
     getPrefsActions().setLocale('en');
+    getPrefsActions().setSidebarCollapsed(true);
 
     const backend = createConfiguredBackend();
     // 把测试夹具中的 Bot 名称与角色置为英文，严格验证所有 UI 壳层文案零漏中文
@@ -534,12 +541,13 @@ describe('LiveAllBotsCanvas', () => {
     );
 
     await screen.findByTestId('all-bots-folder-bfld_eng');
-    const hint = screen.getByTestId('live-all-bots-focus-hint');
-    expect(hint.textContent).toContain('↑');
-    expect(hint.textContent).toContain('↓');
-    expect(hint.textContent).not.toContain('⌘');
-    expect(hint.textContent).not.toContain('Alt');
-    expect(hint.textContent).not.toContain('Ctrl');
+    expect(screen.queryByTestId('live-all-bots-focus-hint')).toBeNull();
+
+    const getFocusedBotId = () =>
+      screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .find((el) => el.getAttribute('data-focused') === 'true')
+        ?.getAttribute('data-bot-id') ?? null;
 
     // 带任意修饰键（⌘/Alt/Ctrl/Shift）的方向键归属全局变焦，严禁触发画布焦点漫游
     await act(async () => {
@@ -551,9 +559,7 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(window, { key: 'j', metaKey: true });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+    expect(getFocusedBotId()).toBeNull();
 
     // repeat: true 与 IME（isComposing / keyCode: 229）均被拦截
     await act(async () => {
@@ -563,9 +569,7 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(window, { key: 'j', keyCode: 229 });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+    expect(getFocusedBotId()).toBeNull();
 
     // 在搜索输入框、textarea 与 .xterm 终端内按下 ↓ / j 均不被劫持
     const searchInput = screen.getByTestId('live-all-bots-search');
@@ -575,9 +579,7 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(searchInput, { key: 'j' });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+    expect(getFocusedBotId()).toBeNull();
 
     const textarea = screen.getByTestId('external-textarea');
     textarea.focus();
@@ -586,9 +588,7 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(textarea, { key: 'k' });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+    expect(getFocusedBotId()).toBeNull();
 
     const xtermEl = screen.getByTestId('external-xterm');
     xtermEl.focus();
@@ -597,9 +597,7 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(xtermEl, { key: 'j' });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+    expect(getFocusedBotId()).toBeNull();
 
     // 打开下拉菜单（[role="menu"] + nativeBrowserOccludedCount > 0）时拦截 ↓ / j
     xtermEl.blur();
@@ -610,9 +608,7 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(window, { key: 'j' });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+    expect(getFocusedBotId()).toBeNull();
     await user.keyboard('{Escape}');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
@@ -625,9 +621,7 @@ describe('LiveAllBotsCanvas', () => {
         fireEvent.keyDown(window, { key: 'ArrowDown' });
         await Promise.resolve();
       });
-      expect(
-        screen.queryByTestId('live-all-bots-enter-focused-btn'),
-      ).not.toBeInTheDocument();
+      expect(getFocusedBotId()).toBeNull();
     } finally {
       alertDialog.remove();
     }
@@ -638,13 +632,8 @@ describe('LiveAllBotsCanvas', () => {
       fireEvent.keyDown(window, { key: 'j' });
       await Promise.resolve();
     });
-    expect(
-      screen.getByTestId('live-all-bots-enter-focused-btn'),
-    ).toBeInTheDocument();
-    const firstFocused = screen
-      .getAllByTestId(/^bot-swimlane-/)
-      .find((el) => el.getAttribute('data-focused') === 'true')
-      ?.getAttribute('data-bot-id');
+    const firstFocused = getFocusedBotId();
+    expect(firstFocused).toBeTruthy();
 
     await act(async () => {
       fireEvent.keyDown(window, { key: 'ArrowDown' });
@@ -912,8 +901,10 @@ describe('LiveAllBotsCanvas', () => {
       await Promise.resolve();
     });
     expect(
-      screen.getByTestId('live-all-bots-enter-focused-btn'),
-    ).toBeInTheDocument();
+      screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .some((el) => el.getAttribute('data-focused') === 'true'),
+    ).toBe(true);
 
     await user.click(screen.getByTestId('live-all-bots-new-folder-btn'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
@@ -938,8 +929,10 @@ describe('LiveAllBotsCanvas', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     expect(screen.getByTestId('live-all-bots-search')).toHaveValue('');
     expect(
-      screen.queryByTestId('live-all-bots-enter-focused-btn'),
-    ).not.toBeInTheDocument();
+      screen
+        .getAllByTestId(/^bot-swimlane-/)
+        .some((el) => el.getAttribute('data-focused') === 'true'),
+    ).toBe(false);
 
     // 释放旧主机晚到回包：不得污染 Host B 文件夹列表、全局 prefs 或弹错主机 Toast
     const prefsBefore = [...getPrefsState().collapsedFolderIds];
@@ -986,20 +979,17 @@ describe('LiveAllBotsCanvas', () => {
     const leftGroup = searchWrapper?.parentElement;
     const newFolderBtn = screen.getByTestId('live-all-bots-new-folder-btn');
     const actionsGroup = newFolderBtn.parentElement;
-    const focusHint = screen.getByTestId('live-all-bots-focus-hint');
 
     // Left flex item holds a positive wrap basis so flexbox wraps actions to row 2 at ~400px inner width
-    expect(leftGroup?.className).toContain('flex-[1_1_240px]');
-    expect(leftGroup?.className).toContain('min-w-[min(240px,100%)]');
+    expect(leftGroup?.className).toContain('flex-[1_1_220px]');
+    expect(leftGroup?.className).toContain('min-w-[min(220px,100%)]');
     // Search wrapper shrinks safely inside its flex item without overflowing into adjacent buttons
     expect(searchWrapper?.className).toContain('min-w-0');
     expect(searchWrapper?.className).not.toContain('min-w-[200px]');
     expect(searchWrapper?.className).toContain(
-      '@[520px]/all-bots:max-w-[300px]',
+      '@[520px]/all-bots:max-w-[240px]',
     );
-    // Focus hint is gated by canvas container width rather than raw viewport sm:
-    expect(focusHint.className).toContain('@[780px]/all-bots:flex');
-    expect(focusHint.className).not.toContain('sm:flex');
+    expect(screen.queryByTestId('live-all-bots-focus-hint')).toBeNull();
     expect(actionsGroup?.className).toContain('flex-wrap');
   });
 });

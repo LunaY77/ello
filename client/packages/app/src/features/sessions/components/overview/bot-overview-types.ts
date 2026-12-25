@@ -153,8 +153,8 @@ export interface BotOverviewProfile {
   readonly paused?: boolean;
 }
 
-/** Bot 页三切页标识（对应 `/b/:botId?tab=chats|items|about`）。 */
-export type BotOverviewTab = 'chats' | 'items' | 'about';
+/** Bot 页四切页标识（对应 `/b/:botId?tab=chats|items|memory|about`）。 */
+export type BotOverviewTab = 'chats' | 'items' | 'memory' | 'about';
 
 /** Bot 页页面加载状态。 */
 export type BotOverviewLoadState = 'ready' | 'loading' | 'error';

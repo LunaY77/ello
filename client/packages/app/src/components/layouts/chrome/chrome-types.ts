@@ -44,8 +44,14 @@ export type SidebarVisualState = 'collapsed' | 'hover-peek' | 'pinned';
 /** Bot 头像右下角运行/待办状态点类型。 */
 export type SidebarBotStatus = 'idle' | 'running' | 'needs_you' | 'failed';
 
-/** 顶部 3 级变焦导航当前所处层级。 */
-export type ZoomLevel = 'all-bots' | 'bot-sessions' | 'session';
+/** 顶部面包屑导航当前所处层级。 */
+export type ZoomLevel = 'all-bots' | 'bot-sessions' | 'session' | 'global-page';
+
+/** 全局单页路由（任务 / 自动化 / 连接器）在顶栏面包屑中的标题摘要。 */
+export interface TopBarGlobalPage {
+  id: 'tasks' | 'automations' | 'connectors';
+  title: string | LocalizedText;
+}
 
 /** 底部主机连接状态。 */
 export type HostStatus = 'online' | 'reconnecting' | 'offline';
@@ -277,10 +283,12 @@ export interface TopBarProps {
   canGoForward: boolean;
   onGoBack?: () => void;
   onGoForward?: () => void;
-  /** 当前变焦层级：`all-bots` → `bot-sessions` → `session`。 */
+  /** 当前导航层级：`all-bots` / `global-page` / `bot-sessions` / `session`。 */
   zoomLevel: ZoomLevel;
   activeBot?: TopBarBot | null;
   activeSession?: TopBarSession | null;
+  /** 全局页面（任务 / 自动化 / 连接器）面包屑当前页摘要。 */
+  globalPage?: TopBarGlobalPage | null;
   onSelectAllBots?: () => void;
   onSelectBotSessions?: () => void;
   /** 会话菜单「⋯」触发回调与展开态。 */
