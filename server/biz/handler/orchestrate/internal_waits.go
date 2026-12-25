@@ -53,6 +53,7 @@ func (h *Handler) InternalCreateEventWait(ctx context.Context, c *app.RequestCon
 		utc := parsed.UTC()
 		deadline = &utc
 	}
+	tp, ts := extractTraceHeaders(c, nil, nil)
 	view, err := h.eventWaits.Create(ctx, eventwait.CreateInput{
 		TargetBotID:     scope.BotID,
 		TargetSessionID: scope.SessionID,
@@ -62,6 +63,8 @@ func (h *Handler) InternalCreateEventWait(ctx context.Context, c *app.RequestCon
 		Timeout:         timeout,
 		DeadlineAt:      deadline,
 		PromptNote:      strings.TrimSpace(req.GetPromptNote()),
+		Traceparent:     derefTrimmed(tp),
+		Tracestate:      derefTrimmed(ts),
 	})
 	if err != nil {
 		h.writeInternalDomainError(ctx, c, err)

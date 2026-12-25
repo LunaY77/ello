@@ -17,6 +17,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 // Option customizes optional dependencies on Service.
@@ -102,6 +103,14 @@ func (s *Service) ArmInTx(
 	p ports.ArmEventWaitParams,
 	now string,
 ) (string, []dal.OutboxEvent, error) {
+	tp := ""
+	if p.Traceparent != nil {
+		tp = strings.TrimSpace(*p.Traceparent)
+	}
+	ts := ""
+	if p.Tracestate != nil {
+		ts = strings.TrimSpace(*p.Tracestate)
+	}
 	row, evs, err := s.CreateInTx(ctx, tx, CreateInput{
 		TargetBotID:     p.TargetBotID,
 		TargetSessionID: p.TargetSessionID,
@@ -109,6 +118,8 @@ func (s *Service) ArmInTx(
 		WaitKind:        WaitKind(strings.TrimSpace(p.WaitKind)),
 		MatchRefID:      p.MatchRefID,
 		PromptNote:      p.PromptNote,
+		Traceparent:     tp,
+		Tracestate:      ts,
 	}, "", p.DeadlineISO, now)
 	if err != nil {
 		return "", nil, err
@@ -183,6 +194,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*View, error) {
 			WaitKind:        in.WaitKind,
 			MatchRefID:      matchRefID,
 			PromptNote:      strings.TrimSpace(in.PromptNote),
+			Traceparent:     strings.TrimSpace(in.Traceparent),
+			Tracestate:      strings.TrimSpace(in.Tracestate),
 		}, waitID, deadlinePtr, nowISO)
 		if txErr != nil {
 			return nil, txErr
@@ -238,6 +251,16 @@ func (s *Service) CreateInTx(
 		resolvedAt = &ts
 	}
 
+	tp := strings.TrimSpace(in.Traceparent)
+	ts := strings.TrimSpace(in.Tracestate)
+	if tp == "" {
+		ctxTP, ctxTS := tracer.InjectTraceHeaders(ctx)
+		tp = ctxTP
+		if ts == "" {
+			ts = ctxTS
+		}
+	}
+
 	row := &model.EventWait{
 		ID:              waitID,
 		TargetBotID:     strings.TrimSpace(in.TargetBotID),
@@ -248,6 +271,8 @@ func (s *Service) CreateInTx(
 		DeadlineAt:      deadlineISO,
 		PromptNote:      strings.TrimSpace(in.PromptNote),
 		State:           string(state),
+		Traceparent:     tp,
+		Tracestate:      ts,
 		CreatedAt:       nowISO,
 		ResolvedAt:      resolvedAt,
 	}
@@ -493,6 +518,8 @@ func (s *Service) ResolveMatchingInTx(
 			WaitKind:        r.WaitKind,
 			MatchRefID:      r.MatchRefID,
 			PromptNote:      r.PromptNote,
+			Traceparent:     r.Traceparent,
+			Tracestate:      r.Tracestate,
 		}
 		scope := map[string]string{"bot_id": r.TargetBotID, "session_id": r.TargetSessionID}
 		if r.WorkItemID != nil {
@@ -575,6 +602,8 @@ func (s *Service) DispatchResolvedWakes(
 			SourceKind:   "event_wait",
 			TriggerKind:  "swarm_critical_wake",
 			DeliveryMode: "auto",
+			Traceparent:  optionalNonEmptyString(w.Traceparent),
+			Tracestate:   optionalNonEmptyString(w.Tracestate),
 		}); err != nil {
 			s.logger.WarnContext(wakeCtx, "eventwait: failed to wake target session on early resolution",
 				"wait_id", w.ID, "session_id", w.TargetSessionID, "wait_kind", w.WaitKind, "err", err)
@@ -658,6 +687,8 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 				SourceKind:   "event_wait",
 				TriggerKind:  "swarm_critical_wake",
 				DeliveryMode: "auto",
+				Traceparent:  optionalNonEmptyString(cand.Traceparent),
+				Tracestate:   optionalNonEmptyString(cand.Tracestate),
 			}); wErr != nil {
 				s.logger.WarnContext(ctx, "eventwait: failed to wake target session on timeout",
 					"wait_id", cand.ID, "session_id", cand.TargetSessionID, "err", wErr)
@@ -758,6 +789,14 @@ func formatTimeoutWakeText(w *model.EventWait, liveStatus string) string {
 		fmt.Fprintf(&b, "\nNote: %s", strings.TrimSpace(w.PromptNote))
 	}
 	return b.String()
+}
+
+func optionalNonEmptyString(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	return &trimmed
 }
 
 func dedupeNonEmpty(in []string) []string {

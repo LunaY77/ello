@@ -20,8 +20,10 @@ import (
 	"github.com/cloudwego/hertz/pkg/common/ut"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
@@ -365,5 +367,240 @@ func TestNewHertzSuiteCreatesRealServerTracerAndMiddleware(t *testing.T) {
 	w := ut.PerformRequest(h.Engine, consts.MethodGet, "/ping", nil)
 	if w.Code != http.StatusOK || w.Body.String() != "pong" {
 		t.Fatalf("GET /ping = (%d, %q), want (200, pong)", w.Code, w.Body.String())
+	}
+}
+
+func TestExporterBothFileAndLangfuseWithEnvResolution(t *testing.T) {
+	defaultDir := filepath.Join(t.TempDir(), "default-traces")
+	customDir := filepath.Join(t.TempDir(), "custom-traces")
+
+	// 1. Providing DefaultFileDir alone MUST NOT enable file export when no
+	// exporter or Langfuse endpoint is configured.
+	t.Setenv("ELLO_TELEMETRY_EXPORTER", "")
+	t.Setenv("ELLO_TELEMETRY_CONTENT_POLICY", "")
+	t.Setenv("ELLO_TELEMETRY_FILE_DIR", "")
+	t.Setenv("LANGFUSE_BASE_URL", "")
+	t.Setenv("LANGFUSE_PUBLIC_KEY", "")
+	t.Setenv("LANGFUSE_SECRET_KEY", "")
+
+	shutdownNone, err := tracer.Init(tracer.Config{
+		ServiceName:    "ello-default-none",
+		DefaultFileDir: defaultDir,
+	})
+	if err != nil {
+		t.Fatalf("Init(default none): %v", err)
+	}
+	_ = shutdownNone(context.Background())
+	if st := tracer.ActiveState(); st.Exporter != tracer.ExporterNone || tracer.CurrentContentPolicy() != tracer.ContentPolicyMetadata {
+		t.Fatalf("expected default ExporterNone + metadata policy, got %+v", st)
+	}
+
+	// 2. Invalid content policy fails closed with an explicit error.
+	if _, err := tracer.Init(tracer.Config{
+		Exporter:      tracer.ExporterNone,
+		ContentPolicy: tracer.ContentPolicy("invalid_policy"),
+	}); err == nil {
+		t.Fatal("expected Init to reject unsupported content policy")
+	}
+
+	// 3. ELLO_TELEMETRY_EXPORTER=file uses DefaultFileDir when FileDir is unset.
+	t.Setenv("ELLO_TELEMETRY_EXPORTER", "file")
+	t.Setenv("ELLO_TELEMETRY_CONTENT_POLICY", "none")
+	healthFile := tracer.NewExportHealth(nil, nil)
+	shutdownFile, err := tracer.Init(tracer.Config{
+		ServiceName:    "ello-file-default",
+		DefaultFileDir: defaultDir,
+		Health:         healthFile,
+		SyncExport:     true,
+	})
+	if err != nil {
+		t.Fatalf("Init(env file): %v", err)
+	}
+	_, spFile := tracer.StartSpan(context.Background(), "ello.file.default")
+	spFile.End()
+	_ = shutdownFile(context.Background())
+	if tracer.CurrentContentPolicy() != tracer.ContentPolicyNone {
+		t.Fatalf("CurrentContentPolicy = %q, want none", tracer.CurrentContentPolicy())
+	}
+	entries, err := os.ReadDir(defaultDir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected 1 jsonl trace file in DefaultFileDir, got %d (err=%v)", len(entries), err)
+	}
+
+	// 4. ELLO_TELEMETRY_EXPORTER=both exports to BOTH local JSONL and Langfuse OTLP.
+	var otlpHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != tracer.LangfuseOTLPPath {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		otlpHits.Add(1)
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+		respBytes, _ := proto.Marshal(&coltracepb.ExportTraceServiceResponse{})
+		_, _ = w.Write(respBytes)
+	}))
+	defer srv.Close()
+
+	t.Setenv("ELLO_TELEMETRY_EXPORTER", "both")
+	t.Setenv("ELLO_TELEMETRY_CONTENT_POLICY", "full")
+	t.Setenv("ELLO_TELEMETRY_FILE_DIR", customDir)
+	t.Setenv("LANGFUSE_BASE_URL", srv.URL)
+	t.Setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-both")
+	t.Setenv("LANGFUSE_SECRET_KEY", "sk-lf-both-secret")
+
+	healthBoth := tracer.NewExportHealth(nil, nil)
+	shutdownBoth, err := tracer.Init(tracer.Config{
+		ServiceName: "ello-both",
+		Health:      healthBoth,
+		SyncExport:  true,
+	})
+	if err != nil {
+		t.Fatalf("Init(both): %v", err)
+	}
+	defer func() { _ = shutdownBoth(context.Background()) }()
+
+	st := tracer.ActiveState()
+	if st.Exporter != tracer.ExporterBoth || !st.LangfuseConfigured || tracer.CurrentContentPolicy() != tracer.ContentPolicyFull {
+		t.Fatalf("unexpected both state: %+v", st)
+	}
+
+	_, spBoth := tracer.StartSpan(context.Background(), "ello.both.span")
+	spBoth.End()
+
+	if otlpHits.Load() != 1 {
+		t.Fatalf("expected 1 OTLP export hit in both mode, got %d", otlpHits.Load())
+	}
+	bothFiles, err := os.ReadDir(customDir)
+	if err != nil || len(bothFiles) != 1 {
+		t.Fatalf("expected 1 JSONL file in customDir, got %d (err=%v)", len(bothFiles), err)
+	}
+	raw, err := os.ReadFile(filepath.Join(customDir, bothFiles[0].Name()))
+	if err != nil || !strings.Contains(string(raw), `"name":"ello.both.span"`) {
+		t.Fatalf("expected ello.both.span in JSONL file, got %q (err=%v)", string(raw), err)
+	}
+	if snap := healthBoth.Snapshot(); snap.ExportedSpans != 2 || snap.FailedExports != 0 {
+		t.Fatalf("expected 2 exported spans across both backends, got %+v", snap)
+	}
+}
+
+func TestSpanAttributeRedactorScrubAndTruncation(t *testing.T) {
+	const (
+		dynSecret = "dyn-runtime-secret-token-987654"
+		apiKey    = "sk-ant-api03-secretvalue1234567890abcdef"
+		bearerTok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signaturevalue"
+		basicTok  = "dXNlcjpzdXBlcnNlY3JldHBhc3N3b3Jk"
+		pemKey    = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAtestkeymaterial\n-----END RSA PRIVATE KEY-----"
+		envSecret = "OPENAI_API_KEY=sk-proj-envsecretvalue9876543210"
+	)
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(16, 4, dynSecret)))
+	shutdown, err := tracer.Init(tracer.Config{
+		Exporter:      tracer.ExporterNone,
+		ContentPolicy: tracer.ContentPolicyFull,
+		Redactor:      redactor,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	rawText := strings.Join([]string{
+		"dynamic=" + dynSecret,
+		"key=" + apiKey,
+		"Authorization: Bearer " + bearerTok,
+		"Authorization: Basic " + basicTok,
+		pemKey,
+		envSecret,
+	}, "\n")
+	scrubbed := tracer.RedactSpanText(rawText)
+	for _, secret := range []string{dynSecret, apiKey, bearerTok, basicTok, "MIIEpAIBAAKCAQEAtestkeymaterial", "sk-proj-envsecretvalue9876543210"} {
+		if strings.Contains(scrubbed, secret) {
+			t.Fatalf("RedactSpanText leaked secret %q in output:\n%s", secret, scrubbed)
+		}
+	}
+
+	// Structured tool arguments & tool results scrub sensitive JSON keys too.
+	argsOut := tracer.RedactToolArguments(`{"password":"my-secret-password","api_key":"abc123456","command":"echo hi"}`)
+	if strings.Contains(argsOut, "my-secret-password") || strings.Contains(argsOut, "abc123456") || !strings.Contains(argsOut, "echo hi") {
+		t.Fatalf("unexpected RedactToolArguments output: %s", argsOut)
+	}
+	resOut := tracer.RedactToolResult("bash", json.RawMessage(`{"access_token":"tok-secret-999","output":"ok Bearer `+bearerTok+`"}`))
+	if strings.Contains(resOut, "tok-secret-999") || strings.Contains(resOut, bearerTok) || !strings.Contains(resOut, "ok") {
+		t.Fatalf("unexpected RedactToolResult output: %s", resOut)
+	}
+
+	// Secret straddling truncation boundary must be fully scrubbed BEFORE cutting.
+	straddling := strings.Repeat("a", 50) + dynSecret + strings.Repeat("b", 100)
+	truncated := tracer.RedactSpanText(straddling, 64)
+	if len(truncated) > 64 {
+		t.Fatalf("expected truncated length <= 64, got %d (%q)", len(truncated), truncated)
+	}
+	if strings.Contains(truncated, "dyn-runtime") || !strings.HasSuffix(truncated, "...[truncated]") {
+		t.Fatalf("expected fully scrubbed truncated output, got %q", truncated)
+	}
+}
+
+func TestGlobalW3CPropagatorInjectExtractAndMalformedFallback(t *testing.T) {
+	memExp := tracetest.NewInMemoryExporter()
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	shutdown, err := tracer.Init(tracer.Config{Exporter: tracer.ExporterNone})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+	otel.SetTracerProvider(tp)
+
+	fields := otel.GetTextMapPropagator().Fields()
+	joined := strings.Join(fields, ",")
+	if !strings.Contains(joined, "traceparent") || !strings.Contains(joined, "baggage") {
+		t.Fatalf("expected global W3C propagator fields, got %v", fields)
+	}
+
+	parentCtx, parentSpan := tracer.StartSpan(context.Background(), "parent.op")
+	parentSC := parentSpan.SpanContext()
+	headerTP, headerTS := tracer.InjectTraceHeaders(parentCtx)
+	if !strings.Contains(headerTP, parentSC.TraceID().String()) || !strings.Contains(headerTP, parentSC.SpanID().String()) {
+		t.Fatalf("unexpected injected traceparent %q (parent=%s/%s)", headerTP, parentSC.TraceID(), parentSC.SpanID())
+	}
+
+	extractedCtx := tracer.ExtractTraceContext(context.Background(), headerTP, headerTS)
+	_, childSpan := tracer.StartSpan(extractedCtx, "child.op")
+	childSC := childSpan.SpanContext()
+	childSpan.End()
+	parentSpan.End()
+
+	if childSC.TraceID() != parentSC.TraceID() {
+		t.Fatalf("child TraceID = %s, want parent TraceID %s", childSC.TraceID(), parentSC.TraceID())
+	}
+
+	// Malformed traceparent safely degrades to a fresh root trace with zero errors.
+	malformedCtx := tracer.ExtractTraceContext(parentCtx, "not-a-valid-traceparent", "")
+	_, freshSpan := tracer.StartSpan(malformedCtx, "fresh.root")
+	freshSC := freshSpan.SpanContext()
+	freshSpan.End()
+	if !freshSC.IsValid() || freshSC.TraceID() == parentSC.TraceID() {
+		t.Fatalf("expected fresh root trace for malformed traceparent, got %s (parent=%s)", freshSC.TraceID(), parentSC.TraceID())
+	}
+
+	spans := memExp.GetSpans()
+	byName := make(map[string]tracetest.SpanStub, len(spans))
+	for _, s := range spans {
+		byName[s.Name] = s
+	}
+	childStub, ok := byName["child.op"]
+	if !ok || childStub.Parent.SpanID() != parentSC.SpanID() {
+		t.Fatalf("expected child.op ParentSpanID=%s, got %+v", parentSC.SpanID(), childStub.Parent)
+	}
+	if freshStub := byName["fresh.root"]; freshStub.Parent.IsValid() {
+		t.Fatalf("expected fresh.root to have no parent span, got %+v", freshStub.Parent)
 	}
 }

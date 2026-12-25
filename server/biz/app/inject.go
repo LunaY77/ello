@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -214,10 +215,14 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	})
 
 	shutdownTracer, err := tracer.Init(tracer.Config{
-		ServiceName:  opts.Config.Telemetry.ServiceName,
-		OTLPEndpoint: opts.Config.Telemetry.OTLPEndpoint,
-		Health:       tracer.ProcessExportHealth(),
-		Redactor:     redactor.Redactor(),
+		ServiceName:    opts.Config.Telemetry.ServiceName,
+		Exporter:       tracer.ExporterKind(firstNonEmptyStr(strings.TrimSpace(os.Getenv("ELLO_TELEMETRY_EXPORTER")), strings.TrimSpace(opts.Config.Telemetry.Exporter))),
+		ContentPolicy:  tracer.ContentPolicy(firstNonEmptyStr(strings.TrimSpace(os.Getenv("ELLO_TELEMETRY_CONTENT_POLICY")), strings.TrimSpace(opts.Config.Telemetry.ContentPolicy))),
+		OTLPEndpoint:   opts.Config.Telemetry.OTLPEndpoint,
+		FileDir:        firstNonEmptyStr(strings.TrimSpace(os.Getenv("ELLO_TELEMETRY_FILE_DIR")), strings.TrimSpace(opts.Config.Telemetry.FileDir)),
+		DefaultFileDir: filepath.Join(dataDir, "traces"),
+		Health:         tracer.ProcessExportHealth(),
+		Redactor:       redactor.Redactor(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init otel tracer: %w", err)

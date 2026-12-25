@@ -25,7 +25,6 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -41,7 +40,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/skill"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
-	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 type nativeRunHandle struct {
@@ -114,7 +112,7 @@ func (a *Adapter) launchHandle(
 		modelName = effectiveModel
 	}
 	eng, err := loop.NewEngine(loop.Config{
-		Provider:        resolved.Provider,
+		Provider:        newOTelGenerationProvider(resolved.Provider, req, modelName),
 		Model:           modelName,
 		MaxOutputTokens: maxOut,
 		ReasoningEffort: req.Effort,
@@ -160,18 +158,8 @@ func (a *Adapter) executeRun(
 	defer close(handle.done)
 	defer handle.cancel()
 
-	spanCtx, span := tracer.StartSpan(
-		runCtx,
-		"ello.native.run",
-		attribute.String("ello.run_id", req.RunID),
-		attribute.String("ello.session_id", req.SessionID),
-		attribute.String("ello.bot_id", req.BotID),
-		attribute.String("gen_ai.request.model", modelName),
-	)
-	defer span.End()
-
 	core.EmitEvent(req, sse.EventRunState, nativeRunStatePayload{State: "streaming"})
-	res, err := eng.Run(spanCtx, runState, userInput)
+	res, err := eng.Run(runCtx, runState, userInput)
 
 	var outcome scheduler.RunOutcome
 	extraSecrets := a.dynamicSecretsSnapshot()

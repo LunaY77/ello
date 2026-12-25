@@ -425,7 +425,7 @@ func (s *ObservabilityService) resolveState() tracer.StateSnapshot {
 		if base != "" {
 			st.LangfuseBaseURL = &base
 		}
-		if st.Exporter == tracer.ExporterLangfuse || st.Exporter == tracer.ExporterNone {
+		if st.Exporter == tracer.ExporterLangfuse || st.Exporter == tracer.ExporterBoth || st.Exporter == tracer.ExporterNone {
 			st.LangfuseConfigured = true
 		}
 	}

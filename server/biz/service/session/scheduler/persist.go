@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gen/field"
@@ -18,6 +19,7 @@ import (
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 const (
@@ -450,6 +452,28 @@ func (s *RunScheduler) updateRunStatus(
 		}}, nil
 	})
 	return updated, err
+}
+
+func (s *RunScheduler) recordRunTraceID(ctx context.Context, runID, traceID, parentSpanID string) {
+	if s.db == nil || strings.TrimSpace(runID) == "" || !tracer.IsValidTraceID(traceID) {
+		return
+	}
+	writeCtx := context.WithoutCancel(ctx)
+	err := s.db.WriteTx(writeCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		r := tx.Run
+		assigns := []field.AssignExpr{r.TraceID.Value(strings.TrimSpace(traceID))}
+		if trimmedParent := strings.TrimSpace(parentSpanID); trimmedParent != "" {
+			assigns = append(assigns, r.ParentSpanID.Value(trimmedParent))
+		}
+		_, uErr := r.WithContext(writeCtx).Where(r.ID.Eq(runID)).UpdateSimple(assigns...)
+		return nil, uErr
+	})
+	if err != nil {
+		s.logger.WarnContext(writeCtx, "failed to record run trace_id",
+			"run_id", runID,
+			"error", err,
+		)
+	}
 }
 
 func (s *RunScheduler) recordRunPID(ctx context.Context, runID string, pid int64) {

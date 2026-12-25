@@ -54,6 +54,8 @@ var perRunBridgeEnvKeys = map[string]struct{}{
 	"ELLO_SWARM_ID":      {},
 	"ELLO_DISPATCH_ID":   {},
 	"ELLO_RUN_AUTH_FILE": {},
+	"TRACEPARENT":        {},
+	"TRACESTATE":         {},
 }
 
 // ACPSessionAuthPayload is the JSON credential file schema written to
@@ -67,6 +69,8 @@ type ACPSessionAuthPayload struct {
 	ProjectID   string `json:"project_id,omitempty"`
 	SwarmID     string `json:"swarm_id,omitempty"`
 	DispatchID  string `json:"dispatch_id,omitempty"`
+	Traceparent string `json:"traceparent,omitempty"`
+	Tracestate  string `json:"tracestate,omitempty"`
 }
 
 // ValidateACPSessionID verifies that id is a safe single-segment file stem
@@ -120,6 +124,8 @@ func ExtractSessionAuthPayload(env map[string]string) (ACPSessionAuthPayload, bo
 		ProjectID:   strings.TrimSpace(env["ELLO_PROJECT_ID"]),
 		SwarmID:     strings.TrimSpace(env["ELLO_SWARM_ID"]),
 		DispatchID:  strings.TrimSpace(env["ELLO_DISPATCH_ID"]),
+		Traceparent: strings.TrimSpace(env["TRACEPARENT"]),
+		Tracestate:  strings.TrimSpace(env["TRACESTATE"]),
 	}, true
 }
 

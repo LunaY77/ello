@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -25,6 +26,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/safefs"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 // ErrNoRecoverableRun is returned (HTTP 409 NO_RECOVERABLE_RUN) when
@@ -274,6 +276,8 @@ type RunInputItem struct {
 	ReplyToNodeID     *string           `json:"reply_to_node_id,omitempty"`
 	SourceKind        string            `json:"source_kind,omitempty"`
 	SourceConnectorID *string           `json:"source_connector_id,omitempty"`
+	Traceparent       string            `json:"traceparent,omitempty"`
+	Tracestate        string            `json:"tracestate,omitempty"`
 }
 
 // RunSubmissionResult reports how RunScheduler accepted a message submission.
@@ -310,6 +314,7 @@ type RunExecRequest struct {
 	RunID                   string
 	SessionID               string
 	BotID                   string
+	BotName                 string
 	ProjectID               string
 	AllowedSkills           []string
 	ScratchDir              string
@@ -371,6 +376,13 @@ type RunHandle interface {
 	Cancel(ctx context.Context) error
 	ForceKill(ctx context.Context) error
 	Wait(ctx context.Context) (RunOutcome, error)
+}
+
+// TraceContextProvider is an optional interface implemented by RunHandle
+// instances that own an active OpenTelemetry run span, exposing its
+// SpanContext so RunScheduler can persist runs.trace_id in SQLite.
+type TraceContextProvider interface {
+	RunSpanContext() trace.SpanContext
 }
 
 // RunnerPort decouples RunScheduler from concrete external/native harness implementations.
@@ -451,6 +463,7 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
 	s.signalOrphanWatcher()
 
+	tp, ts := firstTraceHeadersFromInputs(inputs)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	active := &activeRunState{
 		runID:            runID,
@@ -458,6 +471,8 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 		botID:            sessRow.BotID,
 		harnessID:        harnessID,
 		dispatchID:       sse.CloneStringPtr(dispatchID),
+		traceparent:      tp,
+		tracestate:       ts,
 		cancelFunc:       cancel,
 		drainQueueOnExit: true,
 		done:             make(chan struct{}),
@@ -472,6 +487,15 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 		s.executeRun(runCtx, &sessCopy, active, inputs, triggerKind, priority, mergedHandoff)
 	})
 	return nil
+}
+
+func firstTraceHeadersFromInputs(inputs []RunInputItem) (traceparent, tracestate string) {
+	for _, inp := range inputs {
+		if tp := strings.TrimSpace(inp.Traceparent); tp != "" {
+			return tp, strings.TrimSpace(inp.Tracestate)
+		}
+	}
+	return "", ""
 }
 
 func joinNonEmpty(sep string, parts ...string) string {
@@ -525,7 +549,8 @@ func (s *RunScheduler) executeRun(
 	s.appendRunStartedRecord(ctx, sessRow.ID, active.runID, startedAt)
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, RunStatusRunning)
 
-	outcome := s.invokeRunner(ctx, sessRow, active, inputs, handoffMarkdown)
+	runCtx := tracer.ExtractTraceContext(ctx, active.traceparent, active.tracestate)
+	outcome := s.invokeRunner(runCtx, sessRow, active, inputs, handoffMarkdown)
 	s.persistTerminalOutcome(persistCtx, sessRow, active, outcome)
 }
 
@@ -555,14 +580,31 @@ func (s *RunScheduler) invokeRunner(
 		}
 	}
 	req := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
+	parentSpanID := ""
+	if parentSC := trace.SpanContextFromContext(ctx); parentSC.IsValid() {
+		parentSpanID = parentSC.SpanID().String()
+	}
 	handle, err := s.runner.StartRun(ctx, req)
 	if err != nil {
+		if traceID := tracer.ActiveTraceID(ctx); tracer.IsValidTraceID(traceID) {
+			s.recordRunTraceID(ctx, active.runID, traceID, parentSpanID)
+		}
 		if ctx.Err() != nil {
 			return RunOutcome{Status: RunStatusCancelled}
 		}
 		msg := err.Error()
 		code := "HARNESS_PROCESS_ERROR"
 		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
+	}
+
+	spanCtx := ctx
+	if provider, ok := handle.(TraceContextProvider); ok {
+		if sc := provider.RunSpanContext(); sc.IsValid() {
+			spanCtx = trace.ContextWithSpanContext(ctx, sc)
+		}
+	}
+	if traceID := tracer.ActiveTraceID(spanCtx); tracer.IsValidTraceID(traceID) {
+		s.recordRunTraceID(ctx, active.runID, traceID, parentSpanID)
 	}
 
 	active.mu.Lock()
@@ -774,10 +816,15 @@ func (s *RunScheduler) buildRunExecRequest(
 		forkAnchorSeq,
 		originSnippet,
 	)
+	botName := ""
+	if botRow != nil {
+		botName = strings.TrimSpace(botRow.Name)
+	}
 	return RunExecRequest{
 		RunID:                   active.runID,
 		SessionID:               sessRow.ID,
 		BotID:                   sessRow.BotID,
+		BotName:                 botName,
 		ProjectID:               projID,
 		AllowedSkills:           allowedSkills,
 		ScratchDir:              scratchDir,

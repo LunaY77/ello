@@ -241,6 +241,7 @@ type RunRequest struct {
 	RunID                   string
 	SessionID               string
 	BotID                   string
+	BotName                 string
 	ProjectID               string
 	AllowedSkills           []string
 	ScratchDir              string
