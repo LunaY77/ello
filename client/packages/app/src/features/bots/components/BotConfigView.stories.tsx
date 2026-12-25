@@ -20,6 +20,7 @@ import type {
   BotConfigConnectorItem,
   BotConfigDocMode,
   BotConfigMemoryFact,
+  BotConfigMemoryItemKey,
   BotConfigMemoryTab,
   BotConfigProfile,
   BotConfigProfilePatch,
@@ -28,6 +29,7 @@ import type {
   BotConfigSectionId,
   BotConfigSkillItem,
   BotConfigTopicNote,
+  BotConfigWorkspaceView,
 } from './bot-config-types';
 import { BotConfigView } from './BotConfigView';
 
@@ -84,7 +86,9 @@ const SHELL_BOTS: readonly SidebarBot[] = [
 ];
 
 interface BotConfigStoryHarnessProps {
+  readonly view?: BotConfigWorkspaceView;
   readonly defaultSection?: BotConfigSectionId;
+  readonly initialMemoryItem?: BotConfigMemoryItemKey;
   readonly initialHarnessPickerOpen?: boolean;
   readonly initialModelPickerOpen?: boolean;
   readonly initialDeleteConfirmOpen?: boolean;
@@ -101,7 +105,9 @@ interface BotConfigStoryHarnessProps {
 }
 
 function BotConfigStoryInner({
+  view,
   defaultSection = 'engine',
+  initialMemoryItem,
   initialHarnessPickerOpen = false,
   initialModelPickerOpen = false,
   initialDeleteConfirmOpen = false,
@@ -249,7 +255,9 @@ function BotConfigStoryInner({
       topicNotes={topicNotes}
       projectMemories={STORY_PROJECT_MEMORIES}
       transferTargets={STORY_TRANSFER_TARGETS}
+      view={view}
       defaultSection={defaultSection}
+      initialMemoryItem={initialMemoryItem}
       initialHarnessPickerOpen={initialHarnessPickerOpen}
       initialModelPickerOpen={initialModelPickerOpen}
       initialDeleteConfirmOpen={initialDeleteConfirmOpen}
@@ -378,9 +386,10 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 1. 完整可交互 6 页签工作区：可自由切换通用/引擎/权限/连接器/SOUL.md/记忆库，体验所有搜索弹层与编辑撤销交互。 */
+/** 1. 完整单栏配置工作区：顶部轻锚点直达身份/引擎/权限/连接器与技能，可体验所有搜索弹层与编辑交互。 */
 export const InteractiveFullConfig: Story = {
   args: {
+    view: 'config',
     defaultSection: 'engine',
   },
 };
@@ -388,6 +397,7 @@ export const InteractiveFullConfig: Story = {
 /** 2. 执行引擎品牌图标弹层展开态：9 枚执行引擎分组（已安装就绪 5 / 其他可用引擎 4）+ 搜索 + 键盘导航。 */
 export const HarnessPickerOpen: Story = {
   args: {
+    view: 'config',
     defaultSection: 'engine',
     initialHarnessPickerOpen: true,
   },
@@ -396,51 +406,57 @@ export const HarnessPickerOpen: Story = {
 /** 3. 38 模型多供应商搜索分组弹层展开态：最近使用 + 6 大供应商分组 + 等宽上下文规格 + 唯一主勾选。 */
 export const ModelPicker38ModelsOpen: Story = {
   args: {
+    view: 'config',
     defaultSection: 'engine',
     initialModelPickerOpen: true,
   },
 };
 
-/** 4. 通用与身份页签：头像快捷预设/全部预设、纯名无 @、职责、分组选择、单暂停态、通知胶囊与内联删除二次确认。 */
+/** 4. 通用与身份分组：头像快捷预设/全部预设、纯名无 @、职责、分组选择、单暂停态、通知胶囊与内联删除二次确认。 */
 export const GeneralIdentitySection: Story = {
   args: {
+    view: 'config',
     defaultSection: 'general',
   },
 };
 
-/** 5. 权限与工作区页签：3 档精致权限单选块（零灰色副标题、零 >20px 琥珀铺底）+ 运行主机 + 谁能调用 + 工作目录读写切换。 */
+/** 5. 权限与工作区分组：3 档精致权限单选块（零灰色副标题、零 >20px 琥珀铺底）+ 运行主机 + 谁能调用 + 工作目录读写切换。 */
 export const PermissionsAndWorkspaceSection: Story = {
   args: {
+    view: 'config',
     defaultSection: 'permissions',
   },
 };
 
-/** 6. 连接器与技能页签：严格仅 GitHub 与飞书（Feishu）2 项连接器授权 + 14 个可按来源筛选/搜索的装配技能。 */
+/** 6. 连接器与技能分组：紧凑 Bot 开关清单（GitHub 与飞书）+ 14 个可按来源筛选/搜索的装配技能。 */
 export const ConnectorsGitHubFeishuAndSkills: Story = {
   args: {
+    view: 'config',
     defaultSection: 'connectors',
   },
 };
 
-/** 7. SOUL.md 全幅沉浸式 148 行长文档工作区：解除 680px 表单约束，70ch 舒展读宽 + 10 节无框本页目录 + 源码模式。 */
+/** 7. 人设与记忆（SOUL.md）：左侧分组文件清单直达 SOUL.md，右侧全宽 70ch 舒展阅读 + 本页目录 + 源码模式。 */
 export const SoulLongMarkdownDocument: Story = {
   args: {
-    defaultSection: 'soul',
+    view: 'memory',
+    initialMemoryItem: 'soul',
     initialSoulMode: 'preview',
   },
 };
 
-/** 8. 记忆库双层记忆大画布：主题笔记 244px 文件清单 + 长文档阅读/编辑，可一键切换 MEMORY.md 28 条索引遗忘撤销与项目记忆。 */
+/** 8. 人设与记忆（记忆库）：统一左侧分组文件清单涵盖 SOUL.md / MEMORY.md / 主题笔记 / 项目记忆，右侧专注编辑与遗忘撤销。 */
 export const MemoryDualLayerWorkspace: Story = {
   args: {
-    defaultSection: 'memory',
-    initialMemoryTab: 'topics',
+    view: 'memory',
+    initialMemoryItem: 'index',
   },
 };
 
-/** 9. 720px 窄屏与英文长文案响应式边界态：左侧子导航自动退让为顶部紧凑分区条，全页 0px 横向溢出，隔离 en 语言无污染。 */
+/** 9. 720px 窄屏与英文长文案响应式边界态：单栏配置在窄屏自然收口，全页 0px 横向溢出，隔离 en 语言无污染。 */
 export const Narrow720pxResponsive: Story = {
   args: {
+    view: 'config',
     defaultSection: 'permissions',
     showDesktopShell: false,
     narrowWidth: 720,

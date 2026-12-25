@@ -126,7 +126,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
-  it('switches cleanly across all 6 left navigation sections and renders pure Bot names with zero @ prefix', () => {
+  it('renders single-column 4-group config without inner 192px sidebar, switches to flattened 2-column Persona & Memory, and strips @ prefix', () => {
     const profileWithAt: BotConfigProfile = {
       ...createStoryDefaultProfile('zh-CN'),
       name: '@主控',
@@ -140,28 +140,27 @@ describe('BotConfigView (jsdom component tests)', () => {
       screen.getByTestId('bot-config-header-name').textContent,
     ).not.toContain('@');
 
-    expect(screen.getByTestId('bot-config-section-engine')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('subnav-item-general'));
+    // 彻底无 192px 内嵌左侧子导航栏，配置页 4 个分组以单栏纵向一次呈现 + 顶部轻锚点
+    expect(screen.queryByTestId('bot-config-subnav')).toBeNull();
+    expect(screen.getByTestId('bot-config-anchors')).toBeInTheDocument();
     expect(
       screen.getByTestId('bot-config-section-general'),
     ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('subnav-item-permissions'));
+    expect(screen.getByTestId('bot-config-section-engine')).toBeInTheDocument();
     expect(
       screen.getByTestId('bot-config-section-permissions'),
     ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('subnav-item-connectors'));
     expect(
       screen.getByTestId('bot-config-section-connectors'),
     ).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('subnav-item-soul'));
-    expect(screen.getByTestId('bot-config-section-soul')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId('subnav-item-memory'));
+    // 切换至平级「人设与记忆」页签：扁平 2 栏统一文件清单（无 3 段子标签）
+    fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
     expect(screen.getByTestId('bot-config-section-memory')).toBeInTheDocument();
+    expect(screen.queryByTestId('memory-tab-index')).toBeNull();
+    expect(screen.getByTestId('memory-file-soul')).toBeInTheDocument();
+    expect(screen.getByTestId('memory-file-index')).toBeInTheDocument();
+    expect(screen.getByTestId('bot-config-section-soul')).toBeInTheDocument();
   });
 
   it('supports Harness & 38-Model command popovers keyboard nav, IME guard, and symmetric native browser occlusion', () => {
@@ -398,13 +397,20 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(screen.getByTestId('soul-line-status')).toHaveTextContent('已保存');
   });
 
-  it('supports Memory dual-layer tabs, fact forget/undo restoration, and project memory read-only view', () => {
+  it('supports flattened 2-column Persona & Memory file list, fact forget/undo restoration, topic notes, and project memory read-only view', () => {
     render(<ControlledBotConfigHarness defaultSection="memory" />);
 
+    expect(screen.getByTestId('memory-file-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('memory-tab-index')).toBeNull();
+    expect(screen.getByTestId('bot-config-section-soul')).toBeInTheDocument();
+
+    // 点击左侧清单中的主题笔记
+    const firstTopicSlug = STORY_TOPIC_NOTES[0]?.slug ?? '';
+    fireEvent.click(screen.getByTestId(`topic-item-${firstTopicSlug}`));
     expect(screen.getByTestId('memory-topics-panel')).toBeInTheDocument();
 
-    // 切换至 MEMORY.md 索引并遗忘 + 撤销恢复
-    fireEvent.click(screen.getByTestId('memory-tab-index'));
+    // 点击左侧清单中的 MEMORY.md 并遗忘 + 撤销恢复
+    fireEvent.click(screen.getByTestId('memory-file-index'));
     expect(screen.getByTestId('memory-fact-m01')).toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('memory-forget-m01'));
@@ -415,42 +421,49 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(screen.getByTestId('memory-fact-m01')).toBeInTheDocument();
     expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
 
-    // 切换至项目共享记忆
-    fireEvent.click(screen.getByTestId('memory-tab-project'));
+    // 点击左侧清单中的项目共享记忆
+    const firstProjSlug = STORY_PROJECT_MEMORIES[0]?.slug ?? '';
+    fireEvent.click(screen.getByTestId(`project-memory-item-${firstProjSlug}`));
     expect(screen.getByTestId('memory-project-panel')).toBeInTheDocument();
     expect(screen.getByTestId('memory-project-panel')).toHaveTextContent(
       '只读共享',
     );
   });
 
-  it('renders zero leaked Chinese characters across all 6 sections in English (en) locale', () => {
+  it('renders zero leaked Chinese characters across Config and Persona & Memory views in English (en) locale', () => {
     const { container } = render(
       <ControlledBotConfigHarness locale="en" defaultSection="general" />,
     );
 
-    const sections: readonly BotConfigSectionId[] = [
-      'general',
-      'engine',
-      'permissions',
-      'connectors',
-      'soul',
-      'memory',
-    ];
+    // 单栏配置页 4 个分组全部可见，检查英文零漏中文
+    expect(
+      CJK_RE.test(container.textContent),
+      'Leaked Chinese in en locale config view',
+    ).toBe(false);
 
-    for (const sec of sections) {
-      fireEvent.click(screen.getByTestId(`subnav-item-${sec}`));
-      expect(
-        CJK_RE.test(container.textContent),
-        `Leaked Chinese in en locale section "${sec}"`,
-      ).toBe(false);
-    }
-
-    // 额外展开两个命令弹层检查英文零漏中文
-    fireEvent.click(screen.getByTestId('subnav-item-engine'));
+    // 展开两个命令弹层检查英文零漏中文
     fireEvent.click(screen.getByTestId('harness-picker-trigger'));
     expect(CJK_RE.test(container.textContent)).toBe(false);
 
     fireEvent.click(screen.getByTestId('model-picker-trigger'));
+    expect(CJK_RE.test(container.textContent)).toBe(false);
+    fireEvent.keyDown(screen.getByTestId('model-picker-search-input'), {
+      key: 'Escape',
+    });
+
+    // 切至「人设与记忆」并逐一点击 SOUL.md / MEMORY.md / 主题笔记 / 项目记忆
+    fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
+    expect(CJK_RE.test(container.textContent)).toBe(false);
+
+    fireEvent.click(screen.getByTestId('memory-file-index'));
+    expect(CJK_RE.test(container.textContent)).toBe(false);
+
+    const firstTopicSlug = STORY_TOPIC_NOTES[0]?.slug ?? '';
+    fireEvent.click(screen.getByTestId(`topic-item-${firstTopicSlug}`));
+    expect(CJK_RE.test(container.textContent)).toBe(false);
+
+    const firstProjSlug = STORY_PROJECT_MEMORIES[0]?.slug ?? '';
+    fireEvent.click(screen.getByTestId(`project-memory-item-${firstProjSlug}`));
     expect(CJK_RE.test(container.textContent)).toBe(false);
   });
 
@@ -646,8 +659,7 @@ describe('BotConfigView (jsdom component tests)', () => {
         screen.getByTestId('fallback-model-picker-trigger'),
       );
 
-      // 4. General 分组弹层与 Permissions 目录弹层 Esc 关闭归还焦点且忽略 WebKit keyCode 229
-      fireEvent.click(screen.getByTestId('subnav-item-general'));
+      // 4. General 分组弹层与 Permissions 目录弹层 Esc 关闭归还焦点且忽略 WebKit keyCode 229（单栏配置页直接可见）
       const folderTrigger = screen.getByTestId('general-folder-trigger');
       fireEvent.click(folderTrigger);
       expect(screen.getByTestId('general-folder-popover')).toBeInTheDocument();
@@ -661,7 +673,6 @@ describe('BotConfigView (jsdom component tests)', () => {
       ).not.toBeInTheDocument();
       expect(document.activeElement).toBe(folderTrigger);
 
-      fireEvent.click(screen.getByTestId('subnav-item-permissions'));
       const addWsBtn = screen.getByTestId('add-workspace-btn');
       fireEvent.click(addWsBtn);
       expect(
@@ -699,14 +710,15 @@ describe('BotConfigView (jsdom component tests)', () => {
       });
       expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
 
-      // 2. 切换记忆子 Tab 立即收起撤销条
+      // 2. 切换记忆文件立即收起撤销条
       fireEvent.click(screen.getByTestId('memory-forget-m02'));
       expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId('memory-tab-topics'));
+      const firstTopicSlug = STORY_TOPIC_NOTES[0]?.slug ?? '';
+      fireEvent.click(screen.getByTestId(`topic-item-${firstTopicSlug}`));
       expect(screen.queryByTestId('memory-undo-bar')).not.toBeInTheDocument();
 
       // 3. 外部 facts 列表变化立即收起撤销条
-      fireEvent.click(screen.getByTestId('memory-tab-index'));
+      fireEvent.click(screen.getByTestId('memory-file-index'));
       fireEvent.click(screen.getByTestId('memory-forget-m03'));
       expect(screen.getByTestId('memory-undo-bar')).toBeInTheDocument();
       rerender(
@@ -824,8 +836,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     fireEvent.click(screen.getByTestId('open-delete-bot-btn'));
     expect(screen.getByTestId('delete-bot-confirm-box')).toBeInTheDocument();
 
-    // P2-2: 多飞书实例 data-testid 必须携带 connector ID 唯一化
-    fireEvent.click(screen.getByTestId('subnav-item-connectors'));
+    // P2-2: 多飞书实例 data-testid 必须携带 connector ID 唯一化（单栏配置页直接可见）
     const connectorsList = screen.getByTestId('connectors-list');
     expect(
       within(connectorsList).getByTestId('connector-row-github'),
@@ -854,7 +865,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(new Set(rowTestIds).size).toBe(rowTestIds.length);
 
     // P1-2: SOUL.md 与同名主题笔记草稿在切换 botId 时彻底隔离
-    fireEvent.click(screen.getByTestId('subnav-item-soul'));
+    fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
     fireEvent.click(screen.getByTestId('soul-mode-source'));
     fireEvent.change(screen.getByTestId('soul-source-textarea'), {
       target: { value: '# Alpha Unsaved Draft' },
@@ -896,7 +907,7 @@ describe('BotConfigView (jsdom component tests)', () => {
     expect(screen.queryByTestId('soul-dirty-dot')).not.toBeInTheDocument();
 
     // 同名主题笔记草稿跨 Bot 切换同样隔离
-    fireEvent.click(screen.getByTestId('subnav-item-memory'));
+    fireEvent.click(screen.getByTestId('topic-item-shared-slug.md'));
     fireEvent.click(screen.getByTestId('topic-mode-edit'));
     fireEvent.change(screen.getByTestId('topic-editor-textarea'), {
       target: { value: '# Beta Unsaved Topic Draft' },
@@ -931,6 +942,7 @@ describe('BotConfigView (jsdom component tests)', () => {
       </ChromeLocaleContext.Provider>,
     );
 
+    fireEvent.click(screen.getByTestId('topic-item-shared-slug.md'));
     expect(screen.getByTestId('memory-topics-panel')).toHaveTextContent(
       'Alpha Topic Content',
     );

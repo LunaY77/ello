@@ -46,6 +46,8 @@ export interface BotConfigEngineSectionProps {
   readonly initialHarnessPickerOpen?: boolean;
   readonly initialModelPickerOpen?: boolean;
   readonly savedVisible?: boolean;
+  readonly embedded?: boolean;
+  readonly sectionId?: string;
   readonly onUpdateProfile: (patch: BotConfigProfilePatch) => void;
 }
 
@@ -62,6 +64,8 @@ export function BotConfigEngineSection({
   initialHarnessPickerOpen = false,
   initialModelPickerOpen = false,
   savedVisible = false,
+  embedded = false,
+  sectionId,
   onUpdateProfile,
 }: BotConfigEngineSectionProps) {
   const { pick } = useChromeI18n();
@@ -165,24 +169,42 @@ export function BotConfigEngineSection({
 
   return (
     <div
+      id={sectionId}
       data-testid="bot-config-section-engine"
-      className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14"
+      className={
+        embedded
+          ? 'scroll-mt-14 border-b border-border-subtle py-8'
+          : 'min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14'
+      }
     >
-      <div className="mx-auto w-full max-w-[680px]">
-        <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
-            {pick({ zh: '引擎与模型', en: 'Engine & Model' })}
-          </h1>
-          <span
-            aria-live="polite"
-            className={cn(
-              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
-              savedVisible ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
-            <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
-          </span>
+      <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[680px]'}>
+        <div
+          className={cn(
+            'flex items-center justify-between gap-3 border-b border-border-subtle',
+            embedded ? 'pb-3' : 'pb-[18px]',
+          )}
+        >
+          {embedded ? (
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-foreground">
+              {pick({ zh: '引擎与模型', en: 'Engine & Model' })}
+            </h2>
+          ) : (
+            <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
+              {pick({ zh: '引擎与模型', en: 'Engine & Model' })}
+            </h1>
+          )}
+          {embedded ? null : (
+            <span
+              aria-live="polite"
+              className={cn(
+                'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+                savedVisible ? 'opacity-100' : 'opacity-0',
+              )}
+            >
+              <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
+              <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
+            </span>
+          )}
         </div>
 
         {/* Row 1: 执行引擎 */}

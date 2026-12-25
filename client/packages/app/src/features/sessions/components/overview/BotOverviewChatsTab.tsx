@@ -6,6 +6,7 @@ import {
   Columns2,
   CornerDownRight,
   Ellipsis,
+  Home,
   ListChecks,
   ListFilter,
   Loader2,
@@ -34,7 +35,6 @@ import {
   partitionBotSessions,
 } from './bot-overview-helpers';
 import type { SessionThumbnailItem } from './bot-overview-types';
-import { SessionThumbnailCard } from './SessionThumbnailCard';
 
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
@@ -47,6 +47,7 @@ import {
 } from '@/components/ui/dialog';
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -60,7 +61,7 @@ import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion'
 import { useNow } from '@/hooks/use-now';
 import { cn } from '@/utils/cn';
 
-/** 默认首屏渲染的安静会话条数。 */
+/** 默认首屏渲染的历史安静会话条数。 */
 const DEFAULT_INITIAL_QUIET_COUNT = 6;
 /** 每次点击「更早的 N 个」增量展开条数，避免 100+ 会话一次性灌入 DOM。 */
 const DEFAULT_QUIET_PAGE_SIZE = 20;
@@ -79,7 +80,7 @@ export interface BotOverviewChatsTabProps {
   readonly now?: number;
   readonly onOpenSession?: (sessionId: string) => void;
   readonly onOpenBeside?: (sessionId: string) => void;
-  /** 点击会话卡片或行上的待处理工作项时直接打开全局一叠（Deck）。 */
+  /** 点击会话上的待处理工作项时直接打开全局一叠（Deck）。 */
   readonly onOpenItem?: (itemId: string) => void;
   readonly onLoadMoreQuiet?: () => void;
   /** 可选实时会话写操作（由 `LiveBotOverviewPage` 注入）。 */
@@ -101,7 +102,6 @@ export interface BotOverviewChatsTabProps {
 interface SessionActionsMenuProps {
   readonly session: SessionThumbnailItem;
   readonly resolvedTitle: string;
-  readonly testIdPrefix: 'bot-overview-session' | 'bot-overview-card-session';
   readonly open: boolean;
   readonly pending: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -113,10 +113,9 @@ interface SessionActionsMenuProps {
     archived: boolean,
   ) => Promise<void> | void;
   readonly onDeleteSession?: (sessionId: string) => Promise<void> | void;
-  readonly triggerClassName?: string;
 }
 
-/** 判断列表行是否实际挂载会话操作菜单（与 `mountedMenuKeys` 共享同一判定逻辑）。 */
+/** 判断会话行是否实际挂载操作菜单（与 `mountedMenuKeys` 共享同一判定逻辑）。 */
 function hasRowActionMenu(
   session: SessionThumbnailItem,
   opts: {
@@ -139,7 +138,6 @@ function hasRowActionMenu(
 function SessionActionsMenu({
   session,
   resolvedTitle,
-  testIdPrefix,
   open,
   pending,
   onOpenChange,
@@ -148,7 +146,6 @@ function SessionActionsMenu({
   onRequestRename,
   onArchiveSession,
   onDeleteSession,
-  triggerClassName,
 }: SessionActionsMenuProps) {
   const { pick } = useI18n();
   const isHome = session.kind === 'home';
@@ -170,15 +167,12 @@ function SessionActionsMenu({
         <button
           type="button"
           disabled={pending}
-          data-testid={`${testIdPrefix}-menu-${session.id}`}
+          data-testid={`bot-overview-session-menu-${session.id}`}
           aria-label={pick({
             zh: `会话操作：${resolvedTitle}`,
             en: `Session actions: ${resolvedTitle}`,
           })}
-          className={cn(
-            'ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] bg-paper text-muted-foreground shadow-[var(--paper-lift)] transition-[opacity,background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
-            triggerClassName,
-          )}
+          className="ello-press inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] bg-paper text-muted-foreground shadow-[var(--paper-lift)] transition-[opacity,background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
         >
           {pending ? (
             <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
@@ -190,7 +184,7 @@ function SessionActionsMenu({
       <DropdownMenuContent align="end" className="w-44">
         {onOpenBeside ? (
           <DropdownMenuItem
-            data-testid={`${testIdPrefix}-beside-${session.id}`}
+            data-testid={`bot-overview-session-beside-${session.id}`}
             onSelect={() => {
               onOpenBeside(session.id);
             }}
@@ -202,7 +196,7 @@ function SessionActionsMenu({
 
         {pendingWorkItemId && onOpenItem ? (
           <DropdownMenuItem
-            data-testid={`${testIdPrefix}-open-item-${session.id}`}
+            data-testid={`bot-overview-session-open-item-${session.id}`}
             onSelect={() => {
               onOpenItem(pendingWorkItemId);
             }}
@@ -215,7 +209,7 @@ function SessionActionsMenu({
         {onRequestRename ? (
           <DropdownMenuItem
             disabled={pending}
-            data-testid={`${testIdPrefix}-rename-${session.id}`}
+            data-testid={`bot-overview-session-rename-${session.id}`}
             onSelect={() => {
               onRequestRename(session);
             }}
@@ -230,7 +224,7 @@ function SessionActionsMenu({
         {!isHome && onArchiveSession ? (
           <DropdownMenuItem
             disabled={pending}
-            data-testid={`${testIdPrefix}-archive-${session.id}`}
+            data-testid={`bot-overview-session-archive-${session.id}`}
             onSelect={() => {
               void onArchiveSession(session.id, !session.archived);
             }}
@@ -251,7 +245,7 @@ function SessionActionsMenu({
         {!isHome && onDeleteSession ? (
           <DropdownMenuItem
             disabled={pending}
-            data-testid={`${testIdPrefix}-delete-${session.id}`}
+            data-testid={`bot-overview-session-delete-${session.id}`}
             onSelect={() => {
               void onDeleteSession(session.id);
             }}
@@ -266,9 +260,10 @@ function SessionActionsMenu({
   );
 }
 
-/** 单条安静/检索结果会话行，悬停或键盘聚焦时右侧浮现「放到旁边」与操作菜单。 */
-function QuietSessionRow({
+/** 统一纵向会话行（支持主对话紧凑置顶卡与普通活跃/历史列表行，悬停或聚焦显示快捷操作，零按钮嵌套）。 */
+function SessionListRow({
   session,
+  pinnedHome = false,
   now,
   menuOpen,
   pending,
@@ -281,6 +276,7 @@ function QuietSessionRow({
   onDeleteSession,
 }: {
   readonly session: SessionThumbnailItem;
+  readonly pinnedHome?: boolean;
   readonly now?: number;
   readonly menuOpen: boolean;
   readonly pending: boolean;
@@ -308,10 +304,15 @@ function QuietSessionRow({
   const subtitle =
     session.state === 'asking' && session.pendingQuestionTitle?.trim()
       ? session.pendingQuestionTitle.trim()
-      : session.lastMessagePreview?.trim() ||
-        pick({ zh: '暂无消息', en: 'No messages yet' });
+      : session.state === 'running' && session.runningActivityLabel?.trim()
+        ? session.runningActivityLabel.trim()
+        : session.lastMessagePreview?.trim() ||
+          pick({ zh: '暂无消息', en: 'No messages yet' });
 
   const besideLabel = pick({ zh: '放到旁边', en: 'Open beside' });
+  const pendingWorkItemId = session.pendingWorkItemId?.trim() || null;
+  const canOpenPendingItem =
+    session.state === 'asking' && Boolean(pendingWorkItemId && onOpenItem);
   const canOpenBeside = Boolean(onOpenBeside);
   const hasMutationMenu = hasRowActionMenu(session, {
     hasRename: Boolean(onRequestRename),
@@ -323,22 +324,46 @@ function QuietSessionRow({
 
   return (
     <div
-      data-slot="bot-overview-session-row"
-      data-testid={`bot-overview-session-row-${session.id}`}
-      className="group/row relative flex items-center gap-1 rounded-[var(--radius-lg)] transition-[background-color] duration-[var(--duration-row)] ease-[var(--ease-row)] hover:bg-foreground/[0.05]"
+      data-slot={
+        pinnedHome ? 'bot-overview-home-card' : 'bot-overview-session-row'
+      }
+      data-testid={
+        pinnedHome
+          ? 'bot-overview-home-card'
+          : `bot-overview-session-row-${session.id}`
+      }
+      data-session-id={session.id}
+      className={cn(
+        'group/row relative flex items-center gap-1 transition-[background-color,box-shadow] duration-[var(--duration-row)] ease-[var(--ease-row)]',
+        pinnedHome
+          ? 'rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)] pointer-hover:hover:bg-[color-mix(in_srgb,var(--foreground)_2%,var(--paper))]'
+          : 'rounded-[var(--radius-lg)] hover:bg-foreground/[0.05]',
+      )}
     >
       <button
         type="button"
         onClick={() => {
           onOpenSession?.(session.id);
         }}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[var(--radius-lg)] px-2.5 py-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className={cn(
+          'flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          pinnedHome
+            ? 'rounded-[var(--radius-xl)] px-3.5 py-2.5'
+            : 'rounded-[var(--radius-lg)] px-2.5 py-2',
+        )}
       >
         <span
           aria-hidden="true"
-          className="grid size-[22px] shrink-0 place-items-center rounded-[var(--radius-sm)] bg-foreground/[0.06] text-muted-foreground"
+          className={cn(
+            'grid shrink-0 place-items-center rounded-[var(--radius-sm)] text-muted-foreground',
+            pinnedHome
+              ? 'size-7 bg-paper-inset text-foreground'
+              : 'size-[22px] bg-foreground/[0.06]',
+          )}
         >
-          {cleanOriginBot ? (
+          {pinnedHome ? (
+            <Home className="size-3.5" />
+          ) : cleanOriginBot ? (
             <CornerDownRight className="size-3" />
           ) : workflowName ? (
             <CalendarClock className="size-3.5" />
@@ -352,11 +377,18 @@ function QuietSessionRow({
             <span
               className={cn(
                 'min-w-0 truncate text-sm text-foreground',
-                session.state === 'quiet' ? 'font-[450]' : 'font-[550]',
+                pinnedHome || session.state !== 'quiet'
+                  ? 'font-semibold'
+                  : 'font-[450]',
               )}
             >
               {resolvedTitle}
             </span>
+            {pinnedHome ? (
+              <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground">
+                {pick({ zh: '主对话', en: 'Home' })}
+              </span>
+            ) : null}
             {cleanOriginBot ? (
               <span
                 data-slot="quiet-session-origin"
@@ -383,7 +415,9 @@ function QuietSessionRow({
               'block truncate text-xs',
               session.state === 'asking'
                 ? 'text-warning'
-                : 'text-muted-foreground',
+                : session.state === 'running'
+                  ? 'text-foreground/80'
+                  : 'text-muted-foreground',
             )}
           >
             {subtitle}
@@ -419,11 +453,35 @@ function QuietSessionRow({
         </span>
       </button>
 
+      {/* 待拍板会话提供一键直达全局一叠的微胶囊（<= 20px，与主按钮平级零嵌套） */}
+      {canOpenPendingItem && pendingWorkItemId ? (
+        <button
+          type="button"
+          data-testid={`bot-overview-session-open-item-btn-${session.id}`}
+          onClick={() => {
+            onOpenItem?.(pendingWorkItemId);
+          }}
+          className={cn(
+            'ello-press mr-2 inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] bg-warning-surface px-1.5 text-2xs font-medium whitespace-nowrap text-warning transition-[opacity,background-color] duration-[120ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring',
+            hasRowActions &&
+              (menuOpen
+                ? 'opacity-0'
+                : 'group-focus-within/row:opacity-0 pointer-hover:group-hover/row:opacity-0'),
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+          />
+          <span>{pick({ zh: '去处理', en: 'Review' })}</span>
+        </button>
+      ) : null}
+
       {/* 右侧悬停 / 键盘聚焦显现操作组（与行主按钮平级，零按钮嵌套） */}
       {hasRowActions ? (
         <div
           className={cn(
-            'absolute right-2 flex items-center gap-1 transition-opacity duration-[120ms] ease-[var(--ease-out)]',
+            'absolute right-2.5 flex items-center gap-1 transition-opacity duration-[120ms] ease-[var(--ease-out)]',
             menuOpen
               ? 'pointer-events-auto opacity-100'
               : 'pointer-events-none opacity-0 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100 pointer-hover:group-hover/row:pointer-events-auto pointer-hover:group-hover/row:opacity-100',
@@ -453,7 +511,6 @@ function QuietSessionRow({
             <SessionActionsMenu
               session={session}
               resolvedTitle={resolvedTitle}
-              testIdPrefix="bot-overview-session"
               open={menuOpen}
               pending={pending}
               onOpenChange={onMenuOpenChange}
@@ -621,9 +678,9 @@ function RenameSessionDialog({
 
 /**
  * Bot 概览页「会话」切页：
- * - 上半区：固定首张主对话缩略图（`home` 档 `292×150`）+ 活跃会话缩略图（`active` 档 `220×136`）；
- * - 中部：搜索框 + 轻量单色「来源筛选」下拉菜单（零他家 Bot 头像）+ 可选「新建会话」按钮 + 勾选「包含已归档」；
- * - 下半区：安静会话按日期分组（先展示 6 条 + 精确「更早的 N 个」增量加载按钮），悬停/聚焦显示「放到旁边」与操作菜单；
+ * - 顶部统一工具栏：搜索框 + 合并「来源与归档筛选」下拉菜单（零孤立复选框）+ `+ 新建会话` 按钮；
+ * - 置顶主对话：仅将「主对话」作一行紧凑纸面卡置顶呈现；
+ * - 统一纵向列表：活跃会话与按日分组的历史会话统一纵向排布，搜索与筛选即时作用于整份列表；
  * - 所有下拉菜单与弹窗统一受控接入 `useNativeBrowserOcclusion`。
  */
 export function BotOverviewChatsTab({
@@ -649,15 +706,14 @@ export function BotOverviewChatsTab({
   const [selectedOriginKey, setSelectedOriginKey] = useState<string | null>(
     null,
   );
-  const [originMenuOpen, setOriginMenuOpen] = useState(false);
-  /** 按实际渲染槽位隔离的操作菜单受控键：`card:<id>`（活跃条）或 `row:<id>`（列表行）。 */
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const [actionMenuKey, setActionMenuKey] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<SessionThumbnailItem | null>(
     null,
   );
   const [visibleQuietLimit, setVisibleQuietLimit] = useState(initialQuietCount);
-  const originTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const closeOriginMenuByPointerRef = useRef(false);
+  const filterTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeFilterMenuByPointerRef = useRef(false);
 
   const liveNow = useNow(now === undefined, 60_000);
   const bucketNow = now ?? liveNow;
@@ -672,7 +728,6 @@ export function BotOverviewChatsTab({
     [sessions, includeArchived],
   );
 
-  /** 当取消勾选归档导致当前选中的来源项消失时自动清空来源过滤。 */
   const activeOriginOption = useMemo(
     () =>
       selectedOriginKey
@@ -684,16 +739,22 @@ export function BotOverviewChatsTab({
   const activeOriginKey = activeOriginOption?.key ?? null;
 
   const isFiltering = query.trim().length > 0 || activeOriginKey !== null;
+  const hasActiveFilterBadge = activeOriginOption !== null || includeArchived;
+
+  const visibleHomeSession = useMemo(() => {
+    if (!homeSession) return null;
+    if (!isFiltering) return homeSession;
+    return matchesSessionFilter(homeSession, query, activeOriginKey)
+      ? homeSession
+      : null;
+  }, [activeOriginKey, homeSession, isFiltering, query]);
 
   const filteredActive = useMemo(() => {
-    if (!isFiltering) return [];
-    const pool = homeSession
-      ? [homeSession, ...activeSessions]
-      : activeSessions;
-    return pool.filter((item) =>
+    if (!isFiltering) return activeSessions;
+    return activeSessions.filter((item) =>
       matchesSessionFilter(item, query, activeOriginKey),
     );
-  }, [activeOriginKey, activeSessions, homeSession, isFiltering, query]);
+  }, [activeOriginKey, activeSessions, isFiltering, query]);
 
   const filteredQuiet = useMemo(() => {
     if (!isFiltering) return quietSessions;
@@ -727,7 +788,9 @@ export function BotOverviewChatsTab({
 
   const searchPlaceholderCount =
     activeOriginKey !== null
-      ? filteredActive.length + filteredQuiet.length
+      ? (visibleHomeSession ? 1 : 0) +
+        filteredActive.length +
+        filteredQuiet.length
       : (homeSession ? 1 : 0) + activeSessions.length + unfilteredQuietTotal;
 
   const hasAnySessions = sessions.length > 0;
@@ -735,10 +798,6 @@ export function BotOverviewChatsTab({
   const workflowOriginOptions = originOptions.filter(
     (opt) => opt.kind === 'workflow',
   );
-  const hasCardMutationActions =
-    Boolean(onRenameSession) ||
-    Boolean(onArchiveSession) ||
-    Boolean(onDeleteSession);
 
   // 计算本次渲染实际挂载的全部操作菜单槽位集合，严格同步清理已卸载的菜单与重命名弹窗，彻底杜绝原生浏览器遮挡泄漏。
   const mountedMenuKeys = useMemo(() => {
@@ -750,16 +809,15 @@ export function BotOverviewChatsTab({
       hasDelete: Boolean(onDeleteSession),
       hasOpenItem: Boolean(onOpenItem),
     };
-    if (hasCardMutationActions) {
-      for (const session of activeSessions) {
-        keys.add(`card:${session.id}`);
-      }
+    if (
+      visibleHomeSession &&
+      hasRowActionMenu(visibleHomeSession, rowMenuOpts)
+    ) {
+      keys.add(`row:${visibleHomeSession.id}`);
     }
-    if (isFiltering) {
-      for (const session of filteredActive) {
-        if (hasRowActionMenu(session, rowMenuOpts)) {
-          keys.add(`row:${session.id}`);
-        }
+    for (const session of filteredActive) {
+      if (hasRowActionMenu(session, rowMenuOpts)) {
+        keys.add(`row:${session.id}`);
       }
     }
     for (const session of shownQuiet) {
@@ -769,20 +827,17 @@ export function BotOverviewChatsTab({
     }
     return keys;
   }, [
-    activeSessions,
     filteredActive,
     hasAnySessions,
-    hasCardMutationActions,
-    isFiltering,
     onArchiveSession,
     onDeleteSession,
     onOpenItem,
     onRenameSession,
     shownQuiet,
+    visibleHomeSession,
   ]);
 
-  const effectiveOriginMenuOpen =
-    hasAnySessions && originMenuOpen && originOptions.length > 0;
+  const effectiveFilterMenuOpen = hasAnySessions && filterMenuOpen;
   const effectiveActionMenuKey =
     actionMenuKey !== null && mountedMenuKeys.has(actionMenuKey)
       ? actionMenuKey
@@ -795,8 +850,8 @@ export function BotOverviewChatsTab({
       ? renameTarget
       : null;
 
-  if (originMenuOpen && !effectiveOriginMenuOpen) {
-    setOriginMenuOpen(false);
+  if (filterMenuOpen && !effectiveFilterMenuOpen) {
+    setFilterMenuOpen(false);
   }
   if (actionMenuKey !== null && effectiveActionMenuKey === null) {
     setActionMenuKey(null);
@@ -806,7 +861,7 @@ export function BotOverviewChatsTab({
   }
 
   const anyOverlayOpen =
-    effectiveOriginMenuOpen ||
+    effectiveFilterMenuOpen ||
     effectiveActionMenuKey !== null ||
     effectiveRenameTarget !== null;
   useNativeBrowserOcclusion(anyOverlayOpen);
@@ -819,12 +874,13 @@ export function BotOverviewChatsTab({
   const handleClearFilters = () => {
     setQuery('');
     setSelectedOriginKey(null);
+    setIncludeArchived(false);
   };
 
-  /** 清除按钮卸载前将焦点安全归还给来源筛选触发器，避免焦点跌回 document.body。 */
-  const handleClearOrigin = () => {
+  const handleClearDropdownFilters = () => {
     setSelectedOriginKey(null);
-    originTriggerRef.current?.focus();
+    setIncludeArchived(false);
+    filterTriggerRef.current?.focus();
   };
 
   const handleRequestRename = onRenameSession
@@ -872,204 +928,141 @@ export function BotOverviewChatsTab({
     );
   }
 
+  const filterButtonLabel = activeOriginOption
+    ? includeArchived
+      ? pick({
+          zh: `来源：${activeOriginOption.label} · 含归档`,
+          en: `${activeOriginOption.label} · Archived`,
+        })
+      : pick({
+          zh: `来源：${activeOriginOption.label}`,
+          en: `Origin: ${activeOriginOption.label}`,
+        })
+    : includeArchived
+      ? pick({ zh: '含已归档', en: 'Incl. archived' })
+      : pick({ zh: '筛选', en: 'Filter' });
+
+  const hasNoVisibleResults =
+    !visibleHomeSession &&
+    filteredActive.length === 0 &&
+    dateBuckets.length === 0;
+
   return (
     <div className="flex flex-col gap-4">
-      {/* 上半区：横向固定主对话缩略图（home 292×150）+ 活跃会话缩略图（active 220×136） */}
-      {homeSession || activeSessions.length > 0 ? (
-        <section
-          aria-label={pick({
-            zh: '主对话与活跃会话',
-            en: 'Home and active sessions',
-          })}
-          data-testid="bot-overview-active-strip"
-          className="-mx-2 -mb-2 flex items-end gap-3.5 overflow-x-auto px-2 pt-2 pb-3"
-        >
-          {homeSession ? (
-            <SessionThumbnailCard
-              session={homeSession}
-              size="home"
-              onOpen={onOpenSession}
-              onOpenItem={onOpenItem}
-            />
-          ) : null}
-          {activeSessions.map((session) => {
-            const cardMenuKey = `card:${session.id}`;
-            const isMenuOpen = effectiveActionMenuKey === cardMenuKey;
-            const isPending = pendingSessionIds?.has(session.id) ?? false;
-            const resolvedTitle =
-              session.title.trim() ||
-              pick({ zh: '未命名会话', en: 'Untitled session' });
+      {/* 顶部统一工具栏：搜索框 + 来源与归档筛选下拉 + `+ 新建会话` */}
+      <div
+        data-testid="bot-overview-chats-toolbar"
+        className="flex flex-wrap items-center gap-2"
+      >
+        <div className="flex min-h-[40px] min-w-[200px] flex-1 items-center gap-2 rounded-[var(--radius-xl)] bg-paper px-3 py-1.5 shadow-[var(--paper-lift)] focus-within:ring-1 focus-within:ring-ring">
+          <Search
+            aria-hidden="true"
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+            }}
+            aria-label={pick({ zh: '搜索会话', en: 'Search sessions' })}
+            placeholder={pick({
+              zh: `搜索 ${searchPlaceholderCount} 个会话`,
+              en:
+                searchPlaceholderCount === 1
+                  ? 'Search 1 chat'
+                  : `Search ${searchPlaceholderCount} chats`,
+            })}
+            className="min-w-[140px] flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+          />
 
-            if (!hasCardMutationActions) {
-              return (
-                <SessionThumbnailCard
-                  key={session.id}
-                  session={session}
-                  size="active"
-                  onOpen={onOpenSession}
-                  onOpenItem={onOpenItem}
-                />
-              );
-            }
-
-            return (
-              <div
-                key={session.id}
-                className="group/active-card relative flex-none"
-              >
-                <SessionThumbnailCard
-                  session={session}
-                  size="active"
-                  onOpen={onOpenSession}
-                  onOpenItem={onOpenItem}
-                />
-                <div
-                  className={cn(
-                    'absolute top-2 right-2 z-10 transition-opacity duration-[120ms] ease-[var(--ease-out)]',
-                    isMenuOpen
-                      ? 'pointer-events-auto opacity-100'
-                      : 'pointer-events-none opacity-0 group-focus-within/active-card:pointer-events-auto group-focus-within/active-card:opacity-100 pointer-hover:group-hover/active-card:pointer-events-auto pointer-hover:group-hover/active-card:opacity-100',
-                  )}
-                >
-                  <SessionActionsMenu
-                    session={session}
-                    resolvedTitle={resolvedTitle}
-                    testIdPrefix="bot-overview-card-session"
-                    open={isMenuOpen}
-                    pending={isPending}
-                    onOpenChange={(nextOpen) => {
-                      setActionMenuKey(nextOpen ? cardMenuKey : null);
-                    }}
-                    onOpenBeside={onOpenBeside}
-                    onOpenItem={onOpenItem}
-                    onRequestRename={handleRequestRename}
-                    onArchiveSession={onArchiveSession}
-                    onDeleteSession={onDeleteSession}
-                    triggerClassName="size-6"
-                  />
-                </div>
-              </div>
-            );
-          })}
-        </section>
-      ) : null}
-
-      {/* 中部：搜索框 + 轻量单色「来源筛选」下拉触发器 + 可选「新建会话」按钮 */}
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex min-h-[40px] min-w-[200px] flex-1 items-center gap-2 rounded-[var(--radius-xl)] bg-paper px-3 py-1.5 shadow-[var(--paper-lift)] focus-within:ring-1 focus-within:ring-ring">
-            <Search
-              aria-hidden="true"
-              className="size-3.5 shrink-0 text-muted-foreground"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
+          {query ? (
+            <button
+              type="button"
+              aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
+              onClick={() => {
+                setQuery('');
               }}
-              aria-label={pick({ zh: '搜索会话', en: 'Search sessions' })}
-              placeholder={pick({
-                zh: `搜索 ${searchPlaceholderCount} 个会话`,
-                en:
-                  searchPlaceholderCount === 1
-                    ? 'Search 1 chat'
-                    : `Search ${searchPlaceholderCount} chats`,
-              })}
-              className="min-w-[140px] flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
-            />
-
-            {query ? (
-              <button
-                type="button"
-                aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
-                onClick={() => {
-                  setQuery('');
-                }}
-                className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground"
-              >
-                <X aria-hidden="true" className="size-3.5" />
-              </button>
-            ) : null}
-          </div>
-
-          {originOptions.length > 0 ? (
-            <div
-              data-slot="bot-overview-origin-filter-group"
-              data-active={activeOriginOption ? 'true' : 'false'}
-              className={cn(
-                'inline-flex h-10 shrink-0 items-center overflow-hidden rounded-[var(--radius-xl)] transition-[background-color,box-shadow] duration-[120ms] ease-[var(--ease-out)]',
-                activeOriginOption
-                  ? 'bg-foreground/[0.09] text-foreground ring-1 ring-foreground/20 dark:bg-foreground/[0.13] dark:ring-foreground/25'
-                  : 'bg-paper text-muted-foreground shadow-[var(--paper-lift)]',
-                'has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring',
-              )}
+              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-[var(--radius-sm)] text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground"
             >
-              <DropdownMenu
-                open={effectiveOriginMenuOpen}
-                onOpenChange={(nextOpen) => {
-                  if (nextOpen) {
-                    closeOriginMenuByPointerRef.current = false;
-                  }
-                  setOriginMenuOpen(nextOpen);
-                }}
-              >
-                <DropdownMenuTrigger asChild>
-                  <button
-                    ref={originTriggerRef}
-                    type="button"
-                    data-testid="bot-overview-origin-filter"
-                    className={cn(
-                      'ello-press inline-flex h-full cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors duration-[120ms] outline-none focus-visible:bg-foreground/[0.06]',
-                      activeOriginOption
-                        ? 'rounded-l-[var(--radius-xl)] pr-2.5 text-foreground hover:bg-foreground/[0.05]'
-                        : 'rounded-[var(--radius-xl)] text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {activeOriginOption?.kind === 'workflow' ? (
-                      <CalendarClock
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-foreground/75"
-                      />
-                    ) : activeOriginOption?.kind === 'bot' ? (
-                      <CornerDownRight
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-foreground/75"
-                      />
-                    ) : (
-                      <ListFilter
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-muted-foreground"
-                      />
-                    )}
-                    <span className="max-w-[160px] truncate">
-                      {activeOriginOption
-                        ? pick({
-                            zh: `来源：${activeOriginOption.label}`,
-                            en: `Origin: ${activeOriginOption.label}`,
-                          })
-                        : pick({ zh: '来源：全部', en: 'Origin: All' })}
-                    </span>
-                    <ChevronDown
-                      aria-hidden="true"
-                      className="size-3.5 shrink-0 opacity-70"
-                    />
-                  </button>
-                </DropdownMenuTrigger>
+              <X aria-hidden="true" className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
 
-                <DropdownMenuContent
-                  align="end"
-                  className="w-[220px]"
-                  onPointerDownOutside={() => {
-                    closeOriginMenuByPointerRef.current = true;
-                  }}
-                  onCloseAutoFocus={(event) => {
-                    if (closeOriginMenuByPointerRef.current) {
-                      closeOriginMenuByPointerRef.current = false;
-                      event.preventDefault();
-                    }
-                  }}
-                >
+        <div
+          data-slot="bot-overview-origin-filter-group"
+          data-active={hasActiveFilterBadge ? 'true' : 'false'}
+          className={cn(
+            'inline-flex h-10 shrink-0 items-center overflow-hidden rounded-[var(--radius-xl)] transition-[background-color,box-shadow] duration-[120ms] ease-[var(--ease-out)]',
+            hasActiveFilterBadge
+              ? 'bg-foreground/[0.09] text-foreground ring-1 ring-foreground/20 dark:bg-foreground/[0.13] dark:ring-foreground/25'
+              : 'bg-paper text-muted-foreground shadow-[var(--paper-lift)]',
+            'has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring',
+          )}
+        >
+          <DropdownMenu
+            open={effectiveFilterMenuOpen}
+            onOpenChange={(nextOpen) => {
+              if (nextOpen) {
+                closeFilterMenuByPointerRef.current = false;
+              }
+              setFilterMenuOpen(nextOpen);
+            }}
+          >
+            <DropdownMenuTrigger asChild>
+              <button
+                ref={filterTriggerRef}
+                type="button"
+                data-testid="bot-overview-origin-filter"
+                className={cn(
+                  'ello-press inline-flex h-full cursor-pointer items-center gap-1.5 px-3 text-xs font-medium transition-colors duration-[120ms] outline-none focus-visible:bg-foreground/[0.06]',
+                  hasActiveFilterBadge
+                    ? 'rounded-l-[var(--radius-xl)] pr-2.5 text-foreground hover:bg-foreground/[0.05]'
+                    : 'rounded-[var(--radius-xl)] text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {activeOriginOption?.kind === 'workflow' ? (
+                  <CalendarClock
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-foreground/75"
+                  />
+                ) : activeOriginOption?.kind === 'bot' ? (
+                  <CornerDownRight
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-foreground/75"
+                  />
+                ) : (
+                  <ListFilter
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                )}
+                <span className="max-w-[180px] truncate">
+                  {filterButtonLabel}
+                </span>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 opacity-70"
+                />
+              </button>
+            </DropdownMenuTrigger>
+
+            <DropdownMenuContent
+              align="end"
+              className="w-[228px]"
+              onPointerDownOutside={() => {
+                closeFilterMenuByPointerRef.current = true;
+              }}
+              onCloseAutoFocus={(event) => {
+                if (closeFilterMenuByPointerRef.current) {
+                  closeFilterMenuByPointerRef.current = false;
+                  event.preventDefault();
+                }
+              }}
+            >
+              {originOptions.length > 0 ? (
+                <>
                   <DropdownMenuRadioGroup
                     value={activeOriginKey ?? ALL_ORIGINS_RADIO_VALUE}
                     onValueChange={(nextValue) => {
@@ -1084,7 +1077,7 @@ export function BotOverviewChatsTab({
                       value={ALL_ORIGINS_RADIO_VALUE}
                       data-testid="bot-overview-origin-option-all"
                       onPointerDown={() => {
-                        closeOriginMenuByPointerRef.current = true;
+                        closeFilterMenuByPointerRef.current = true;
                       }}
                       className="flex cursor-pointer items-center gap-2 text-xs"
                     >
@@ -1105,7 +1098,7 @@ export function BotOverviewChatsTab({
                             value={option.key}
                             data-testid={`bot-overview-origin-option-${option.key}`}
                             onPointerDown={() => {
-                              closeOriginMenuByPointerRef.current = true;
+                              closeFilterMenuByPointerRef.current = true;
                             }}
                             className="flex cursor-pointer items-center gap-2 text-xs"
                           >
@@ -1136,7 +1129,7 @@ export function BotOverviewChatsTab({
                             value={option.key}
                             data-testid={`bot-overview-origin-option-${option.key}`}
                             onPointerDown={() => {
-                              closeOriginMenuByPointerRef.current = true;
+                              closeFilterMenuByPointerRef.current = true;
                             }}
                             className="flex cursor-pointer items-center gap-2 text-xs"
                           >
@@ -1155,93 +1148,107 @@ export function BotOverviewChatsTab({
                       </>
                     ) : null}
                   </DropdownMenuRadioGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
 
-              {activeOriginOption ? (
-                <>
-                  <span
-                    aria-hidden="true"
-                    className="h-4 w-px shrink-0 bg-foreground/15"
-                  />
-                  <button
-                    type="button"
-                    data-testid="bot-overview-origin-filter-clear"
-                    aria-label={pick({
-                      zh: '清除来源筛选',
-                      en: 'Clear origin filter',
-                    })}
-                    onClick={handleClearOrigin}
-                    className="inline-flex h-full shrink-0 cursor-pointer items-center justify-center rounded-r-[var(--radius-xl)] px-2.5 text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-foreground/[0.08] hover:text-foreground focus-visible:bg-foreground/[0.06]"
-                  >
-                    <X aria-hidden="true" className="size-3.5" />
-                  </button>
+                  <DropdownMenuSeparator />
                 </>
               ) : null}
-            </div>
-          ) : null}
 
-          {onCreateSession ? (
-            <button
-              type="button"
-              data-testid="bot-overview-new-session"
-              disabled={isCreatingSession}
-              onClick={onCreateSession}
-              className="ello-press inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-xl)] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-[opacity] duration-[120ms] ease-[var(--ease-out)] outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {isCreatingSession ? (
-                <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
-              ) : (
-                <Plus aria-hidden="true" className="size-3.5" />
-              )}
-              <span>{pick({ zh: '新建会话', en: 'New session' })}</span>
-            </button>
-          ) : null}
-        </div>
+              <DropdownMenuCheckboxItem
+                checked={includeArchived}
+                data-testid="bot-overview-archived-toggle"
+                onCheckedChange={(checked) => {
+                  setIncludeArchived(checked);
+                }}
+                onPointerDown={() => {
+                  closeFilterMenuByPointerRef.current = true;
+                }}
+                className="flex cursor-pointer items-center gap-2 text-xs"
+              >
+                <span className="min-w-0 flex-1 truncate">
+                  {archivedCount > 0
+                    ? pick({
+                        zh: `包含已归档 (${archivedCount})`,
+                        en: `Include archived (${archivedCount})`,
+                      })
+                    : pick({ zh: '包含已归档', en: 'Include archived' })}
+                </span>
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
-        {/* 次行：包含已归档勾选 + 筛选重置 */}
-        <div className="flex flex-wrap items-center gap-2 px-0.5">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground select-none hover:text-foreground">
-            <input
-              type="checkbox"
-              checked={includeArchived}
-              onChange={(event) => {
-                setIncludeArchived(event.target.checked);
-              }}
-              className="size-3.5 cursor-pointer rounded-[var(--radius-xs)] accent-primary"
-            />
-            <span>
-              {archivedCount > 0
-                ? pick({
-                    zh: `包含已归档 (${archivedCount})`,
-                    en: `Include archived (${archivedCount})`,
-                  })
-                : pick({ zh: '包含已归档', en: 'Include archived' })}
-            </span>
-          </label>
-
-          {isFiltering ? (
-            <button
-              type="button"
-              onClick={handleClearFilters}
-              className="ml-auto cursor-pointer rounded-[var(--radius-sm)] px-2 py-0.5 text-xs text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-foreground/[0.06] hover:text-foreground"
-            >
-              {pick({ zh: '清除筛选', en: 'Clear filters' })}
-            </button>
+          {hasActiveFilterBadge ? (
+            <>
+              <span
+                aria-hidden="true"
+                className="h-4 w-px shrink-0 bg-foreground/15"
+              />
+              <button
+                type="button"
+                data-testid="bot-overview-origin-filter-clear"
+                aria-label={pick({
+                  zh: '清除筛选条件',
+                  en: 'Clear filters',
+                })}
+                onClick={handleClearDropdownFilters}
+                className="inline-flex h-full shrink-0 cursor-pointer items-center justify-center rounded-r-[var(--radius-xl)] px-2.5 text-muted-foreground transition-[background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-foreground/[0.08] hover:text-foreground focus-visible:bg-foreground/[0.06]"
+              >
+                <X aria-hidden="true" className="size-3.5" />
+              </button>
+            </>
           ) : null}
         </div>
+
+        {onCreateSession ? (
+          <button
+            type="button"
+            data-testid="bot-overview-new-session"
+            disabled={isCreatingSession}
+            onClick={onCreateSession}
+            className="ello-press inline-flex h-10 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-xl)] bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-[opacity] duration-[120ms] ease-[var(--ease-out)] outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isCreatingSession ? (
+              <Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+            ) : (
+              <Plus aria-hidden="true" className="size-3.5" />
+            )}
+            <span>{pick({ zh: '新建会话', en: 'New session' })}</span>
+          </button>
+        ) : null}
       </div>
 
-      {/* 检索/筛选态命中的活跃会话区 */}
-      {isFiltering && filteredActive.length > 0 ? (
-        <section className="flex flex-col gap-0.5">
+      {/* 置顶单行主对话紧凑卡 */}
+      {visibleHomeSession ? (
+        <SessionListRow
+          session={visibleHomeSession}
+          pinnedHome
+          now={now}
+          menuOpen={effectiveActionMenuKey === `row:${visibleHomeSession.id}`}
+          pending={pendingSessionIds?.has(visibleHomeSession.id) ?? false}
+          onMenuOpenChange={(nextOpen) => {
+            setActionMenuKey(nextOpen ? `row:${visibleHomeSession.id}` : null);
+          }}
+          onOpenSession={onOpenSession}
+          onOpenBeside={onOpenBeside}
+          onOpenItem={onOpenItem}
+          onRequestRename={handleRequestRename}
+          onArchiveSession={onArchiveSession}
+          onDeleteSession={onDeleteSession}
+        />
+      ) : null}
+
+      {/* 活跃会话纵向列表（按状态优先级与最近时间排布） */}
+      {filteredActive.length > 0 ? (
+        <section
+          data-testid="bot-overview-active-list"
+          className="flex flex-col gap-0.5"
+        >
           <h2 className="px-2.5 pb-1 text-xs font-medium text-muted-foreground">
-            {pick({ zh: '活跃会话', en: 'Active sessions' })}
+            {pick({ zh: '活跃会话', en: 'Active' })}
           </h2>
           {filteredActive.map((session) => {
             const rowMenuKey = `row:${session.id}`;
             return (
-              <QuietSessionRow
+              <SessionListRow
                 key={session.id}
                 session={session}
                 now={now}
@@ -1262,7 +1269,7 @@ export function BotOverviewChatsTab({
         </section>
       ) : null}
 
-      {/* 下半区：安静会话按日期分组 + 精确「更早的 N 个」增量加载 */}
+      {/* 历史会话按日期分组 + 精确「更早的 N 个」增量加载 */}
       {dateBuckets.length > 0 ? (
         <div
           data-testid="bot-overview-quiet-list"
@@ -1276,7 +1283,7 @@ export function BotOverviewChatsTab({
               {bucket.sessions.map((session) => {
                 const rowMenuKey = `row:${session.id}`;
                 return (
-                  <QuietSessionRow
+                  <SessionListRow
                     key={session.id}
                     session={session}
                     now={now}
@@ -1313,7 +1320,7 @@ export function BotOverviewChatsTab({
             </div>
           ) : null}
         </div>
-      ) : isFiltering && filteredActive.length === 0 ? (
+      ) : hasNoVisibleResults ? (
         <div
           data-testid="bot-overview-filter-empty"
           className="flex flex-col items-center justify-center gap-2 rounded-[var(--radius-paper)] bg-paper px-6 py-10 text-center shadow-[var(--paper-lift)]"

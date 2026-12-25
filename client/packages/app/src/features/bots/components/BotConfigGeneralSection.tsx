@@ -38,6 +38,9 @@ export interface BotConfigGeneralSectionProps {
   readonly transferTargets?: readonly BotConfigTransferOption[];
   readonly initialDeleteConfirmOpen?: boolean;
   readonly savedVisible?: boolean;
+  /** 嵌入单栏纵向配置页时去掉内层独立滚动容器，并以 `<h2>` 保持全页单一 `<h1>` 层次。 */
+  readonly embedded?: boolean;
+  readonly sectionId?: string;
   readonly onUpdateProfile: (patch: BotConfigProfilePatch) => void;
   readonly onUploadAvatar?: (file?: File) => void;
   readonly onDeleteBot?: (transferTargetId: string) => void | Promise<void>;
@@ -54,6 +57,8 @@ export function BotConfigGeneralSection({
   transferTargets,
   initialDeleteConfirmOpen = false,
   savedVisible = false,
+  embedded = false,
+  sectionId,
   onUpdateProfile,
   onUploadAvatar,
   onDeleteBot,
@@ -214,24 +219,42 @@ export function BotConfigGeneralSection({
 
   return (
     <div
+      id={sectionId}
       data-testid="bot-config-section-general"
-      className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14"
+      className={
+        embedded
+          ? 'scroll-mt-14 border-b border-border-subtle pb-8'
+          : 'min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14'
+      }
     >
-      <div className="mx-auto w-full max-w-[680px]">
-        <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
-            {pick({ zh: '通用与身份', en: 'General & Identity' })}
-          </h1>
-          <span
-            aria-live="polite"
-            className={cn(
-              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
-              savedVisible ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
-            <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
-          </span>
+      <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[680px]'}>
+        <div
+          className={cn(
+            'flex items-center justify-between gap-3 border-b border-border-subtle',
+            embedded ? 'pb-3' : 'pb-[18px]',
+          )}
+        >
+          {embedded ? (
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-foreground">
+              {pick({ zh: '身份与通用', en: 'Identity & General' })}
+            </h2>
+          ) : (
+            <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
+              {pick({ zh: '通用与身份', en: 'General & Identity' })}
+            </h1>
+          )}
+          {embedded ? null : (
+            <span
+              aria-live="polite"
+              className={cn(
+                'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+                savedVisible ? 'opacity-100' : 'opacity-0',
+              )}
+            >
+              <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
+              <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
+            </span>
+          )}
         </div>
 
         {/* 头像 */}

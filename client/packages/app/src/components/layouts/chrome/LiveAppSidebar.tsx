@@ -1,13 +1,5 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronsUpDown, FolderPlus, Plus } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type SyntheticEvent as ReactSyntheticEvent,
-} from 'react';
+import { Check, ChevronsUpDown, Plus } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInRouterContext, useNavigate } from 'react-router';
 
 import { AppSidebar } from './AppSidebar';
@@ -18,7 +10,6 @@ import {
   projectSidebarWorkspace,
 } from './chrome-live-mappers';
 import {
-  CHROME_QUERY_KEYS,
   useChromeAttentionData,
   useChromeBotFolders,
   useChromeBots,
@@ -37,7 +28,6 @@ import {
   type SidebarBotSession,
   type SidebarNavItemId,
   type SidebarVisualState,
-  type ThemeMode,
 } from './chrome-types';
 
 import {
@@ -45,11 +35,6 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { paths, type Route } from '@/config/paths';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { useNow } from '@/hooks/use-now';
@@ -64,7 +49,6 @@ import {
   HOST_HEALTHZ_TIMEOUT_MS,
   probeHostHealthz,
 } from '@/lib/api/domains/system';
-import { desktopSetThemeSource } from '@/lib/desktop';
 import { navigateTo, useRoute } from '@/lib/navigation';
 import { useConnectionPhase } from '@/store/connection';
 import {
@@ -82,7 +66,6 @@ import {
   usePrefsActions,
   useSidebarCollapsedBotIds,
   useSidebarPrefs,
-  useTheme,
   type SavedHostProfile,
 } from '@/store/prefs';
 import { useSpacesByKey } from '@/store/workbench';
@@ -189,7 +172,6 @@ function LiveAppSidebarInner({
   onSelectNeedsYou,
   onViewAllNeedsYou,
   onCreateBot,
-  onCreateGroup,
   onOpenSettings,
   onSwitchHostProfile,
   onAddHost,
@@ -204,14 +186,12 @@ function LiveAppSidebarInner({
   navigateHref: (href: string) => void;
 }) {
   const { locale, pick } = useChromeI18n();
-  const queryClient = useQueryClient();
   const api = useChromeLiveApi(apiOverride);
   const nowMs = useNow(true, 30_000);
 
   const sidebarPrefs = useSidebarPrefs();
   const collapsedFolderIds = useCollapsedFolderIds();
   const collapsedBotIds = useSidebarCollapsedBotIds();
-  const theme = useTheme();
   const dndActive = useIsDndActive();
   const hostProfiles = useHostProfiles();
   const activeHostProfile = useActiveHostProfile();
@@ -229,19 +209,12 @@ function LiveAppSidebarInner({
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [hostSwitching, setHostSwitching] = useState(false);
   const [hostSwitchError, setHostSwitchError] = useState<string | null>(null);
-  const [createGroupOpen, setCreateGroupOpen] = useState(false);
-  const [groupNameDraft, setGroupNameDraft] = useState('');
-  const [groupCreating, setGroupCreating] = useState(false);
-  const [groupError, setGroupError] = useState<string | null>(null);
   const [probedStatusById, setProbedStatusById] = useState<
     ReadonlyMap<string, ProbedHostStatus>
   >(() => new Map());
 
-  const groupInputRef = useRef<HTMLInputElement | null>(null);
   const hostSwitchInFlightRef = useRef(false);
   const hostSwitchReqSeqRef = useRef(0);
-  const createGroupInFlightRef = useRef(false);
-  const createGroupReqSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -249,15 +222,12 @@ function LiveAppSidebarInner({
     return () => {
       mountedRef.current = false;
       hostSwitchInFlightRef.current = false;
-      createGroupInFlightRef.current = false;
       setChromeHoverPeek(false);
     };
   }, []);
 
-  // 严格对称避让 Electron 原生浏览器：仅非固定悬停展开、主机弹层或新建分组弹层激活期间持有避让计数，关闭或卸载归零。
-  useNativeBrowserOcclusion(
-    (!pinned && hoverPeek) || hostMenuOpen || createGroupOpen,
-  );
+  // 严格对称避让 Electron 原生浏览器：仅非固定悬停展开或主机弹层激活期间持有避让计数，关闭或卸载归零。
+  useNativeBrowserOcclusion((!pinned && hoverPeek) || hostMenuOpen);
 
   const botsData = useChromeBots(api, botsOverride);
   const foldersData = useChromeBotFolders(api, foldersOverride);
@@ -398,14 +368,6 @@ function LiveAppSidebarInner({
     probeFetchOverride,
     resolvedHostProfile,
   ]);
-
-  useEffect(() => {
-    if (createGroupOpen) {
-      queueMicrotask(() => {
-        groupInputRef.current?.focus();
-      });
-    }
-  }, [createGroupOpen]);
 
   const handlePinnedChange = useCallback(
     (nextPinned: boolean) => {
@@ -582,88 +544,12 @@ function LiveAppSidebarInner({
     [onSwitchHostProfile, pick, prefsActions],
   );
 
-  const handleCreateGroupOpenChange = useCallback((nextOpen: boolean) => {
-    if (!nextOpen && createGroupInFlightRef.current) return;
-    createGroupReqSeqRef.current += 1;
-    if (nextOpen) {
-      setGroupNameDraft('');
-      setGroupError(null);
-    }
-    setCreateGroupOpen(nextOpen);
-  }, []);
-
-  const handleSubmitCreateGroup = useCallback(
-    async (event: ReactSyntheticEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      const trimmed = groupNameDraft.trim();
-      if (!trimmed || createGroupInFlightRef.current) return;
-      if (!api) {
-        setGroupError(
-          pick({
-            zh: '服务尚未连接，暂时无法创建分组',
-            en: 'Service is not connected; unable to create group',
-          }),
-        );
-        return;
-      }
-      createGroupInFlightRef.current = true;
-      const reqSeq = ++createGroupReqSeqRef.current;
-      setGroupCreating(true);
-      setGroupError(null);
-      try {
-        await api.createBotFolder({ name: trimmed });
-        await queryClient.invalidateQueries({
-          queryKey: CHROME_QUERY_KEYS.botFolders(),
-        });
-        if (mountedRef.current && createGroupReqSeqRef.current === reqSeq) {
-          setGroupNameDraft('');
-          setCreateGroupOpen(false);
-        }
-      } catch (err: unknown) {
-        if (mountedRef.current && createGroupReqSeqRef.current === reqSeq) {
-          setGroupError(
-            err instanceof Error && err.message.trim()
-              ? err.message
-              : pick({ zh: '创建分组失败', en: 'Failed to create group' }),
-          );
-        }
-      } finally {
-        if (createGroupReqSeqRef.current === reqSeq) {
-          createGroupInFlightRef.current = false;
-        }
-        if (mountedRef.current && createGroupReqSeqRef.current === reqSeq) {
-          setGroupCreating(false);
-        }
-      }
-    },
-    [api, groupNameDraft, pick, queryClient],
-  );
-
   const handleToggleDnd = useCallback(() => {
     prefsActions.setDnd({
       enabled: !dndActive,
       untilIso: null,
     });
   }, [dndActive, prefsActions]);
-
-  const effectiveThemeMode: ThemeMode = useMemo(() => {
-    if (theme === 'dark') return 'dark';
-    if (theme === 'light') return 'light';
-    if (
-      typeof document !== 'undefined' &&
-      document.documentElement.classList.contains('dark')
-    ) {
-      return 'dark';
-    }
-    return 'light';
-  }, [theme]);
-
-  const handleToggleTheme = useCallback(() => {
-    const nextTheme: ThemeMode =
-      effectiveThemeMode === 'dark' ? 'light' : 'dark';
-    prefsActions.setTheme(nextTheme);
-    void desktopSetThemeSource(nextTheme);
-  }, [effectiveThemeMode, prefsActions]);
 
   const handleOpenSettings = useCallback(() => {
     if (onOpenSettings) {
@@ -857,101 +743,6 @@ function LiveAppSidebarInner({
     ],
   );
 
-  const createGroupLabel = pick({ zh: '新建分组', en: 'New group' });
-
-  const builtInCreateGroupSlot = !onCreateGroup ? (
-    <Popover open={createGroupOpen} onOpenChange={handleCreateGroupOpenChange}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              data-testid={`${testIdPrefix}-create-group`}
-              aria-label={createGroupLabel}
-              aria-haspopup="dialog"
-              aria-expanded={createGroupOpen}
-              className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-            >
-              <FolderPlus aria-hidden="true" className="size-[13px]" />
-            </button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">{createGroupLabel}</TooltipContent>
-      </Tooltip>
-      <PopoverContent
-        side="bottom"
-        align="end"
-        sideOffset={6}
-        data-testid={`${testIdPrefix}-create-group-popover`}
-        aria-label={pick({ zh: '新建 Bot 分组', en: 'New Bot group' })}
-        onEscapeKeyDown={(event) => {
-          if (createGroupInFlightRef.current) event.preventDefault();
-        }}
-        onPointerDownOutside={(event) => {
-          if (createGroupInFlightRef.current) event.preventDefault();
-        }}
-        className="w-[248px] rounded-[var(--radius-lg)] border border-border bg-popover p-2.5 shadow-md"
-      >
-        <form
-          onSubmit={(event) => {
-            void handleSubmitCreateGroup(event);
-          }}
-          className="flex flex-col gap-2"
-        >
-          <label
-            htmlFor={`${testIdPrefix}-create-group-input`}
-            className="text-2xs font-medium text-muted-foreground"
-          >
-            {createGroupLabel}
-          </label>
-          <input
-            ref={groupInputRef}
-            id={`${testIdPrefix}-create-group-input`}
-            type="text"
-            data-testid={`${testIdPrefix}-create-group-input`}
-            value={groupNameDraft}
-            disabled={groupCreating}
-            onChange={(event) => {
-              setGroupNameDraft(event.target.value);
-            }}
-            placeholder={pick({ zh: '输入分组名称…', en: 'Group name…' })}
-            className="h-8 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none disabled:opacity-60"
-          />
-          {groupError ? (
-            <p
-              role="alert"
-              data-testid={`${testIdPrefix}-create-group-error`}
-              className="text-2xs text-destructive"
-            >
-              {groupError}
-            </p>
-          ) : null}
-          <div className="flex items-center justify-end gap-1.5">
-            <button
-              type="button"
-              data-testid={`${testIdPrefix}-create-group-cancel`}
-              disabled={groupCreating}
-              onClick={() => {
-                handleCreateGroupOpenChange(false);
-              }}
-              className="ello-press h-7 rounded-[var(--radius-sm)] px-2 text-2xs text-muted-foreground hover:bg-foreground/[0.05] hover:text-foreground disabled:opacity-50"
-            >
-              {pick({ zh: '取消', en: 'Cancel' })}
-            </button>
-            <button
-              type="submit"
-              data-testid={`${testIdPrefix}-create-group-submit`}
-              disabled={!groupNameDraft.trim() || groupCreating}
-              className="ello-press h-7 rounded-[var(--radius-sm)] bg-primary px-2.5 text-2xs font-medium text-primary-foreground disabled:opacity-50"
-            >
-              {pick({ zh: '创建', en: 'Create' })}
-            </button>
-          </div>
-        </form>
-      </PopoverContent>
-    </Popover>
-  ) : undefined;
-
   const activeNavId = resolveActiveNavFromRoute(route);
 
   return (
@@ -965,7 +756,7 @@ function LiveAppSidebarInner({
           deriveSidebarVisualState(state === 'pinned', state === 'hover-peek'),
         );
       }}
-      lockExpanded={lockExpanded || hostMenuOpen || createGroupOpen}
+      lockExpanded={lockExpanded || hostMenuOpen}
       onAnimationTransition={onAnimationTransition}
       activeNavId={activeNavId}
       onSelectNav={handleSelectNav}
@@ -981,8 +772,6 @@ function LiveAppSidebarInner({
       onToggleBotCollapsed={handleToggleBotCollapsed}
       onToggleGroup={handleToggleGroup}
       onCreateBot={handleCreateBot}
-      onCreateGroup={onCreateGroup}
-      createGroupSlot={builtInCreateGroupSlot}
       quotaSlot={quotaSlot}
       host={{
         id: resolvedHostProfile?.id ?? HOST_PROFILE_ID_LOCAL,
@@ -994,8 +783,6 @@ function LiveAppSidebarInner({
       hostSlot={renderHostSlot}
       dndEnabled={dndActive}
       onToggleDnd={handleToggleDnd}
-      themeMode={effectiveThemeMode}
-      onToggleTheme={handleToggleTheme}
       onOpenSettings={handleOpenSettings}
       simulateMacTrafficLights={simulateMacTrafficLights}
       isMac={isMac}

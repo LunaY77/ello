@@ -3,9 +3,7 @@ import {
   Bell,
   BellOff,
   ChevronsUpDown,
-  Moon,
   Settings,
-  Sun,
 } from 'lucide-react';
 import {
   forwardRef,
@@ -104,19 +102,11 @@ export const ProviderQuotaTriggerButton = forwardRef<
   );
 
   if (variant === 'collapsed') {
-    const collapsedValue = resolveCollapsedDisplayValue(
+    const collapsedDisplay = resolveCollapsedDisplay(
       summary,
       displayPercent,
       displayMode,
     );
-    // 限流时保持满宽红条作为可见警示，其余情况随显示百分比平滑缩放。
-    const barFillPercent = summary.isRateLimited
-      ? 100
-      : displayPercent !== null
-        ? displayPercent
-        : summary.provider?.billingKind === 'unlimited_local'
-          ? 100
-          : 0;
 
     return (
       <button
@@ -147,42 +137,64 @@ export const ProviderQuotaTriggerButton = forwardRef<
           />
         )}
 
-        <span
-          className={cn(
-            'text-2xs leading-none font-semibold',
-            summary.severity === 'critical'
-              ? 'text-destructive'
-              : summary.severity === 'warning'
-                ? 'text-warning'
-                : 'text-foreground',
-          )}
-        >
-          {collapsedValue}
-        </span>
+        {collapsedDisplay.kind === 'text' ? (
+          <span
+            className={cn(
+              'max-w-[46px] truncate text-2xs leading-none font-semibold',
+              summary.severity === 'critical'
+                ? 'text-destructive'
+                : summary.severity === 'warning'
+                  ? 'text-warning'
+                  : 'text-foreground',
+            )}
+          >
+            {collapsedDisplay.text}
+          </span>
+        ) : (
+          <span
+            data-testid="provider-quota-collapsed-icon"
+            className="inline-flex items-center justify-center"
+          >
+            <ProviderIcon
+              iconKey={collapsedDisplay.iconKey ?? 'custom'}
+              size={15}
+              monochrome
+              className={
+                summary.severity === 'critical'
+                  ? 'text-destructive'
+                  : summary.severity === 'warning'
+                    ? 'text-warning'
+                    : 'text-muted-foreground'
+              }
+            />
+          </span>
+        )}
 
         {srContext.suffix && (
           <span className="sr-only">{srContext.suffix}</span>
         )}
 
-        <span
-          aria-hidden="true"
-          data-testid="provider-quota-collapsed-bar"
-          className="h-[3px] w-[30px] overflow-hidden rounded-full bg-foreground/12"
-        >
+        {collapsedDisplay.showBar ? (
           <span
-            style={{
-              transform: `scaleX(${(barFillPercent / 100).toFixed(4)})`,
-            }}
-            className={cn(
-              'block h-full w-full origin-left rounded-full transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none',
-              summary.severity === 'critical'
-                ? 'bg-destructive'
-                : summary.severity === 'warning'
-                  ? 'bg-warning-dot'
-                  : 'bg-muted-foreground',
-            )}
-          />
-        </span>
+            aria-hidden="true"
+            data-testid="provider-quota-collapsed-bar"
+            className="h-[3px] w-[30px] overflow-hidden rounded-full bg-foreground/12"
+          >
+            <span
+              style={{
+                transform: `scaleX(${(collapsedDisplay.barFillPercent / 100).toFixed(4)})`,
+              }}
+              className={cn(
+                'block h-full w-full origin-left rounded-full transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+                summary.severity === 'critical'
+                  ? 'bg-destructive'
+                  : summary.severity === 'warning'
+                    ? 'bg-warning-dot'
+                    : 'bg-muted-foreground',
+              )}
+            />
+          </span>
+        ) : null}
       </button>
     );
   }
@@ -410,18 +422,93 @@ function ExpandedStatusReading({
   );
 }
 
-function resolveCollapsedDisplayValue(
+interface CollapsedQuotaDisplay {
+  readonly kind: 'text' | 'icon';
+  readonly text?: string;
+  readonly iconKey?: string;
+  readonly showBar: boolean;
+  readonly barFillPercent: number;
+}
+
+/**
+ * 推导 72px 收起态微块的展示形态：
+ * - 周期配额/限流态展示百分比与对应比例细进度条；
+ * - 按量/24h 计量供应商优先展示紧凑金额（如 `$0.75`）或 Token 简写，无数据时退回单色供应商图标，
+ *   始终隐藏无意义的 0% 细灰杠，绝不展示 `--` + 空条；
+ * - 未登录 / 读取失败 / 无数据时展示单色供应商图标，不渲染假进度条。
+ */
+function resolveCollapsedDisplay(
   summary: PrimaryQuotaSummary,
   displayPercent: number | null,
   displayMode: QuotaDisplayMode,
-): string {
+): CollapsedQuotaDisplay {
   if (summary.isRateLimited) {
-    return displayMode === 'used' ? '100%' : '0%';
+    return {
+      kind: 'text',
+      text: displayMode === 'used' ? '100%' : '0%',
+      showBar: true,
+      barFillPercent: 100,
+    };
   }
-  if (displayPercent !== null) return `${displayPercent}%`;
-  if (summary.provider?.loading) return '···';
-  if (summary.provider?.billingKind === 'unlimited_local') return '∞';
-  return '--';
+  if (displayPercent !== null) {
+    return {
+      kind: 'text',
+      text: `${displayPercent}%`,
+      showBar: true,
+      barFillPercent: displayPercent,
+    };
+  }
+  if (summary.provider?.loading) {
+    return {
+      kind: 'text',
+      text: '···',
+      showBar: false,
+      barFillPercent: 0,
+    };
+  }
+  if (summary.provider?.billingKind === 'unlimited_local') {
+    return {
+      kind: 'text',
+      text: '∞',
+      showBar: false,
+      barFillPercent: 0,
+    };
+  }
+  if (
+    summary.provider?.billingKind === 'metered' ||
+    summary.provider?.billingKind === 'pay_as_you_go'
+  ) {
+    const rawCost = summary.provider.meteredSummary?.todayCostText?.trim();
+    if (rawCost) {
+      return {
+        kind: 'text',
+        text: rawCost.replace(/\s+/g, ''),
+        showBar: false,
+        barFillPercent: 0,
+      };
+    }
+    const tokens = summary.provider.meteredSummary?.todayTokens;
+    if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
+      return {
+        kind: 'text',
+        text: formatCompactTokens(tokens),
+        showBar: false,
+        barFillPercent: 0,
+      };
+    }
+    return {
+      kind: 'icon',
+      iconKey: summary.provider.iconKey,
+      showBar: false,
+      barFillPercent: 0,
+    };
+  }
+  return {
+    kind: 'icon',
+    iconKey: summary.provider?.iconKey ?? 'custom',
+    showBar: false,
+    barFillPercent: 0,
+  };
 }
 
 function buildTriggerScreenReaderContext(
@@ -574,7 +661,7 @@ export interface ProviderQuotaTriggerProps {
 /**
  * 侧栏左下角完整底栏容器（收起 `72px` / 展开 `272px`）：
  * - 收起态：居中 `52×36px` 额度微块 + 下方 `32×32px` 主机状态圆点；
- * - 展开态：按需顶部 `26px` 降级诊断条（正常态 0px）+ `32px` 通用多供应商额度触发行 + `32px` 主机/免打扰/明暗/设置收口行。
+ * - 展开态：按需顶部 `26px` 降级诊断条（正常态 0px）+ `32px` 通用多供应商额度触发行 + `32px` 主机/免打扰/设置收口行。
  */
 export function ProviderQuotaTrigger({
   variant,
@@ -584,12 +671,10 @@ export function ProviderQuotaTrigger({
   diagnostic = null,
   host,
   dndEnabled = false,
-  isDarkTheme = false,
   quotaActive = false,
   nowMsOverride,
   onQuotaClick,
   onToggleDnd,
-  onToggleTheme,
   onOpenSettings,
   renderQuotaTrigger,
   className,
@@ -762,23 +847,6 @@ export function ProviderQuotaTrigger({
                 <BellOff aria-hidden="true" className="size-3.5" />
               ) : (
                 <Bell aria-hidden="true" className="size-3.5" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              data-testid="provider-quota-theme-btn"
-              aria-label={pick({ zh: '切换明暗外观', en: 'Toggle theme' })}
-              onClick={onToggleTheme}
-              className={cn(
-                'ello-press inline-flex size-[26px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground hover:bg-accent/70 hover:text-foreground',
-                FOCUS_RING,
-              )}
-            >
-              {isDarkTheme ? (
-                <Moon aria-hidden="true" className="size-3.5" />
-              ) : (
-                <Sun aria-hidden="true" className="size-3.5" />
               )}
             </button>
 

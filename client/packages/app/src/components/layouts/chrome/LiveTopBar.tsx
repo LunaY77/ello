@@ -589,6 +589,7 @@ function LiveTopBarInner({
         zoomLevel={projected.zoomLevel}
         activeBot={projected.activeBot}
         activeSession={projected.activeSession}
+        globalPage={projected.globalPage}
         onSelectAllBots={handleSelectAllBots}
         onSelectBotSessions={handleSelectBotSessions}
         onOpenSessionMenu={onOpenSessionMenu}
@@ -632,7 +633,7 @@ function LiveTopBarWithRouter(props: LiveTopBarProps) {
 
 /**
  * 真实路由与历史栈接入的桌面主顶栏容器：
- * - 自动从当前路由与控制面数据派生 3 级面包屑（`所有 Bot › [Avatar] <Bot>的会话 N › <Session>`）；
+ * - 自动从当前路由与控制面数据派生面包屑（`所有 Bot › [Avatar] <Bot 纯名> › <Session>` 或 `所有 Bot › 任务 / 自动化 / 连接器`）；
  * - 接入真实 `nav-history` 前进/后退历史栈按钮（全局快捷键与侧键由根壳常驻桥接）；
  * - Electron macOS 非全屏无框窗下自动按需启用左侧红绿灯安全留白，浏览器/Windows/全屏不留空；
  * - 暴露 `actionsSlot` 承接当前页右侧扩展操作按钮，并对内置会话菜单对称执行 `useNativeBrowserOcclusion`。

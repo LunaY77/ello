@@ -1,11 +1,18 @@
 import type { LocalizedText } from '@/lib/i18n';
 
-/** 配置页左侧子导航 6 大分区标识（预留纵向扩展能力）。 */
+/** Bot 配置分区标识（配置页 4 个纵向分组与人设/记忆深链键）。 */
 export type BotConfigSectionId =
   'general' | 'engine' | 'permissions' | 'connectors' | 'soul' | 'memory';
 
-/** 顶栏 3 Tab 极简切换标识（`会话 | 任务 | 配置`）。 */
-export type BotConfigHeaderTabId = 'chats' | 'items' | 'config';
+/** Bot 配置工作区顶层视图模式：`config`（单栏 4 组配置）或 `memory`（扁平 2 栏人设与记忆）。 */
+export type BotConfigWorkspaceView = 'config' | 'memory';
+
+/** 顶栏 4 Tab 极简切换标识（`会话 | 任务 | 人设与记忆 | 配置`）。 */
+export type BotConfigHeaderTabId = 'chats' | 'items' | 'memory' | 'config';
+
+/** 人设与记忆统一文件清单中的选中条目键。 */
+export type BotConfigMemoryItemKey =
+  'soul' | 'index' | `topic:${string}` | `project:${string}`;
 
 /**
  * 本 Bot 支持授权的连接器类型（Owner 拍板硬约束：仅实现 `github` 与 `feishu`，
@@ -224,12 +231,16 @@ export interface BotConfigViewProps {
   readonly projectMemories: readonly BotConfigProjectMemory[];
   readonly transferTargets?: readonly BotConfigTransferOption[];
 
-  /** 受控/非受控左侧导航分区。 */
+  /** 当前工作区模式：`config`（单栏 4 组配置）或 `memory`（2 栏人设与记忆）；未传时按 `section` 自动推导。 */
+  readonly view?: BotConfigWorkspaceView;
+  /** 可选锚点/深链分区标识（用于配置页锚点定位或兼容按分区指定视图）。 */
   readonly section?: BotConfigSectionId;
   readonly defaultSection?: BotConfigSectionId;
   readonly onSectionChange?: (section: BotConfigSectionId) => void;
+  /** 人设与记忆视图下的初始选中文件键（`soul` / `index` / `topic:<slug>` / `project:<project>/<slug>`）。 */
+  readonly initialMemoryItem?: BotConfigMemoryItemKey;
 
-  /** 顶栏 3 Tab（默认高亮 `'config'`）。 */
+  /** 顶栏 4 Tab（默认高亮 `'config'`）。 */
   readonly activeHeaderTab?: BotConfigHeaderTabId;
   readonly onHeaderTabChange?: (tab: BotConfigHeaderTabId) => void;
   /** 当外层路由已绘制 Bot 页头时可隐藏内置页头。 */

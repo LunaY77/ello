@@ -5,7 +5,7 @@ import {
   useState,
   type CSSProperties,
 } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 
 import {
   buildBotOverviewDeckQueueOrder,
@@ -34,11 +34,12 @@ import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const CONFIG_TAB_LABEL = { zh: '配置', en: 'Config' } as const;
+const MEMORY_TAB_LABEL = { zh: '人设与记忆', en: 'Persona & Memory' } as const;
 
 export interface LiveBotOverviewPageProps {
   /** 目标 Bot ID（对应路由 `/b/:botId`）。 */
   readonly botId: string;
-  /** 外部受控切页（供路由与 `?tab=chats|items|about` 双向同步）。 */
+  /** 外部受控切页（供路由与 `?tab=chats|items|memory|about` 双向同步）。 */
   readonly activeTab?: BotOverviewTab;
   readonly defaultTab?: BotOverviewTab;
   readonly onTabChange?: (tab: BotOverviewTab) => void;
@@ -83,6 +84,7 @@ function LiveBotOverviewContent({
   className,
 }: LiveBotOverviewPageProps) {
   const { pick } = useI18n();
+  const location = useLocation();
   const navigate = useNavigate();
   const { openDeckItem } = useOverlaysActions();
   const botFloor = useBotFloorPrefs();
@@ -91,11 +93,61 @@ function LiveBotOverviewContent({
     useState<BotOverviewTab>(defaultTab);
   const [itemsStatusFilter, setItemsStatusFilter] =
     useState<BotOverviewItemStatusFilter>('all');
+  const [memoryDeepLinkItem, setMemoryDeepLinkItem] = useState<
+    'soul' | 'index' | undefined
+  >(undefined);
 
-  const resolvedTab = controlledTab ?? uncontrolledTab;
+  // 兼容 `?tab=about&section=memory` / `?tab=about&section=soul` 深链：立即映射至「人设与记忆」并原地规范化 URL 为 `?tab=memory`
+  const searchParams = useMemo(
+    () => new URLSearchParams(location.search),
+    [location.search],
+  );
+  const rawTabParam = searchParams.get('tab')?.trim().toLowerCase() ?? null;
+  const rawSectionParam =
+    searchParams.get('section')?.trim().toLowerCase() ?? null;
+  const isSectionMemoryRedirect =
+    (rawTabParam === 'about' || rawTabParam === 'config') &&
+    (rawSectionParam === 'memory' || rawSectionParam === 'soul');
+
+  useEffect(() => {
+    if (!isSectionMemoryRedirect) return;
+    setMemoryDeepLinkItem(rawSectionParam === 'soul' ? 'soul' : 'index');
+    if (controlledTab === undefined) {
+      setUncontrolledTab('memory');
+    }
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.set('tab', 'memory');
+    nextParams.delete('section');
+    void navigate(
+      {
+        pathname: location.pathname,
+        search: `?${nextParams.toString()}`,
+      },
+      { replace: true },
+    );
+  }, [
+    controlledTab,
+    isSectionMemoryRedirect,
+    location.pathname,
+    location.search,
+    navigate,
+    rawSectionParam,
+  ]);
+
+  const resolvedTab: BotOverviewTab = isSectionMemoryRedirect
+    ? 'memory'
+    : (controlledTab ?? uncontrolledTab);
+  const initialMemoryItem = isSectionMemoryRedirect
+    ? rawSectionParam === 'soul'
+      ? 'soul'
+      : 'index'
+    : memoryDeepLinkItem;
 
   const handleTabChange = useCallback(
     (nextTab: BotOverviewTab) => {
+      if (nextTab !== 'memory') {
+        setMemoryDeepLinkItem(undefined);
+      }
       if (controlledTab === undefined) {
         setUncontrolledTab(nextTab);
       }
@@ -220,6 +272,26 @@ function LiveBotOverviewContent({
     [live],
   );
 
+  const renderMemoryTab = useCallback(
+    () => (
+      <div
+        data-testid="live-bot-overview-memory-panel"
+        className="flex min-h-[560px] flex-1 flex-col"
+      >
+        <LiveBotConfigView
+          key={`${botId}-memory`}
+          botId={botId}
+          view="memory"
+          initialMemoryItem={initialMemoryItem}
+          hideHeader
+          onDeleted={onBotDeleted}
+          className="min-h-0 flex-1"
+        />
+      </div>
+    ),
+    [botId, initialMemoryItem, onBotDeleted],
+  );
+
   const renderAboutTab = useCallback(
     () => (
       <div
@@ -227,8 +299,9 @@ function LiveBotOverviewContent({
         className="flex min-h-[560px] flex-1 flex-col"
       >
         <LiveBotConfigView
-          key={botId}
+          key={`${botId}-config`}
           botId={botId}
+          view="config"
           hideHeader
           onDeleted={onBotDeleted}
           className="min-h-0 flex-1"
@@ -255,6 +328,8 @@ function LiveBotOverviewContent({
         items={live.items}
         tab={resolvedTab}
         onTabChange={handleTabChange}
+        memoryTabLabel={MEMORY_TAB_LABEL}
+        renderMemoryTab={renderMemoryTab}
         aboutTabLabel={CONFIG_TAB_LABEL}
         renderAboutTab={renderAboutTab}
         showItemsStatusFilter
@@ -283,11 +358,10 @@ function LiveBotOverviewContent({
 }
 
 /**
- * 生产级 Bot 概览页容器（支持 `/b/:botId?tab=chats|items|about`）：
- * - 顶部三页签：`会话`（`chats`）、`任务`（`items`）、`配置`（`about`），支持外部受控 `activeTab` + `onTabChange`；
- * - `会话` 页签对接真实会话列表与新建/重命名/归档/关闭删改（防连击与失败回滚）；
- * - `任务` 页签展示该 Bot 归属与参与的工作项，支持按状态筛选并调用 `openDeckItem` 拉起全局一叠；
- * - `配置` 页签直接嵌入 `LiveBotConfigView`，零重复造轮子；
+ * 生产级 Bot 概览页容器（支持 `/b/:botId?tab=chats|items|memory|about`）：
+ * - 顶部四平级页签：`会话`（`chats`）、`任务`（`items`）、`人设与记忆`（`memory`）、`配置`（`about`），支持外部受控 `activeTab` + `onTabChange`；
+ * - 兼容 `?tab=about&section=memory` / `?tab=about&section=soul` 深链并原地规范化至 `?tab=memory`；
+ * - `人设与记忆` 与 `配置` 页签直接嵌入 `LiveBotConfigView`（分别以扁平 2 栏与单栏纵向模式呈现），零内嵌侧栏；
  * - 外层以 `key={botId}` 彻底隔离跨 Bot 状态，杜绝切换 Bot 时局部状态或异步回包串台。
  */
 export function LiveBotOverviewPage(props: LiveBotOverviewPageProps) {
