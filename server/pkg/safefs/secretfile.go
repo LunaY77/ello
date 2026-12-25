@@ -180,7 +180,7 @@ func ReplaceFileAtomic(dst string, content []byte, perm fs.FileMode, restrictSec
 	if err != nil {
 		return err
 	}
-	if err := retryAtomicRename(tmpPath, dst, os.Rename, isTransientRenameError, time.Sleep); err != nil {
+	if err := retryAtomicRename(tmpPath, dst, renameReplaceAtomic, isTransientRenameError, time.Sleep); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("atomic rename %s: %w", dst, err)
 	}

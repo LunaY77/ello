@@ -243,6 +243,35 @@ func TestOpenReadSharedAndConcurrentReplaceFileAtomic(t *testing.T) {
 		t.Fatalf("OpenReadShared read = (%q, %v), want version 0", string(initialRaw), err)
 	}
 
+	// Verify ReplaceFileAtomic succeeds while an OpenReadShared reader holds the
+	// previous version open, preserving old contents on the open handle while
+	// fresh opens observe the replaced contents (POSIX rename semantics).
+	held, err := safefs.OpenReadShared(target)
+	if err != nil {
+		t.Fatalf("OpenReadShared before replace: %v", err)
+	}
+	defer func() { _ = held.Close() }()
+
+	if err := safefs.ReplaceFileAtomic(target, []byte(`{"version":1}`), 0o600, false); err != nil {
+		t.Fatalf("ReplaceFileAtomic while OpenReadShared handle held: %v", err)
+	}
+
+	heldRaw, err := io.ReadAll(held)
+	if err != nil || string(heldRaw) != `{"version":0}` {
+		t.Fatalf("held OpenReadShared read = (%q, %v), want version 0", string(heldRaw), err)
+	}
+	_ = held.Close()
+
+	afterF, err := safefs.OpenReadShared(target)
+	if err != nil {
+		t.Fatalf("OpenReadShared after replace: %v", err)
+	}
+	afterRaw, err := io.ReadAll(afterF)
+	_ = afterF.Close()
+	if err != nil || string(afterRaw) != `{"version":1}` {
+		t.Fatalf("post-replace OpenReadShared read = (%q, %v), want version 1", string(afterRaw), err)
+	}
+
 	// Hammer the same path concurrently with OpenReadShared readers and
 	// ReplaceFileAtomic writers to verify zero sharing/access-denied errors
 	// and atomic whole-document reads on all platforms.
