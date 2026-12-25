@@ -25,7 +25,7 @@ test.afterEach(async () => {
   }
 });
 
-test('Bot groups end-to-end: inline popover create, Bot Config folder assignment, collapsed avatar/pending rollup, and SQLite reload persistence', async ({
+test('Bot groups end-to-end: home canvas folder dialog create, Bot Config folder assignment, collapsed avatar/pending rollup, and SQLite reload persistence', async ({
   page,
 }) => {
   mockOpenAI = await startMockOpenAIServer((ctx) => {
@@ -88,13 +88,15 @@ test('Bot groups end-to-end: inline popover create, Bot Config folder assignment
   await expect(botsSection.getByText('Dev Lead').first()).toBeVisible();
   await expect(botsSection.getByText('Researcher').first()).toBeVisible();
 
-  // 1. Create group #1 via inline Popover in LiveAppSidebar
-  await page.getByTestId('chrome-create-group').click();
-  const createPopover = page.getByTestId('chrome-create-group-popover');
-  await expect(createPopover).toBeVisible();
-  await createPopover.getByTestId('chrome-create-group-input').fill('工程研发');
-  await createPopover.getByTestId('chrome-create-group-submit').click();
-  await expect(createPopover).toBeHidden();
+  // 1. Create group #1 via home canvas "New folder" dialog
+  await page.getByTestId('live-all-bots-new-folder-btn').click();
+  const createDialog = page.getByTestId('live-all-bots-create-folder-dialog');
+  await expect(createDialog).toBeVisible();
+  await createDialog
+    .getByTestId('live-all-bots-folder-name-input')
+    .fill('工程研发');
+  await createDialog.getByTestId('live-all-bots-folder-name-submit').click();
+  await expect(createDialog).toBeHidden();
 
   const engGroup = botsSection
     .locator('[data-testid^="chrome-bot-group-"]')
@@ -105,14 +107,15 @@ test('Bot groups end-to-end: inline popover create, Bot Config folder assignment
   const engId = engTestId.replace(/^chrome-bot-group-/, '');
   expect(engId).not.toBe('');
 
-  // 2. Create group #2
-  await page.getByTestId('chrome-create-group').click();
-  const createPopover2 = page.getByTestId('chrome-create-group-popover');
-  await createPopover2
-    .getByTestId('chrome-create-group-input')
+  // 2. Create group #2 via home canvas "New folder" dialog
+  await page.getByTestId('live-all-bots-new-folder-btn').click();
+  const createDialog2 = page.getByTestId('live-all-bots-create-folder-dialog');
+  await expect(createDialog2).toBeVisible();
+  await createDialog2
+    .getByTestId('live-all-bots-folder-name-input')
     .fill('日常运营');
-  await createPopover2.getByTestId('chrome-create-group-submit').click();
-  await expect(createPopover2).toBeHidden();
+  await createDialog2.getByTestId('live-all-bots-folder-name-submit').click();
+  await expect(createDialog2).toBeHidden();
 
   const opsGroup = botsSection
     .locator('[data-testid^="chrome-bot-group-"]')

@@ -154,6 +154,16 @@ describe('BotConfigView (jsdom component tests)', () => {
       screen.getByTestId('bot-config-section-connectors'),
     ).toBeInTheDocument();
 
+    // 删除 Bot 危险区位于单栏配置页最底部（连接器与技能分组之后）
+    const connectorsSection = screen.getByTestId(
+      'bot-config-section-connectors',
+    );
+    const dangerZone = screen.getByTestId('bot-config-danger-zone');
+    expect(
+      connectorsSection.compareDocumentPosition(dangerZone) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).not.toBe(0);
+
     // 切换至平级「人设与记忆」页签：扁平 2 栏统一文件清单（无 3 段子标签）
     fireEvent.click(screen.getByTestId('bot-header-tab-memory'));
     expect(screen.getByTestId('bot-config-section-memory')).toBeInTheDocument();

@@ -123,6 +123,20 @@ function BotConfigStoryInner({
 }: Omit<BotConfigStoryHarnessProps, 'localeOverride'>) {
   const { locale, pick } = useChromeI18n();
 
+  const initialView: BotConfigWorkspaceView =
+    view ??
+    (defaultSection === 'soul' || defaultSection === 'memory'
+      ? 'memory'
+      : 'config');
+  const [trackedViewArg, setTrackedViewArg] =
+    useState<BotConfigWorkspaceView>(initialView);
+  const [activeView, setActiveView] =
+    useState<BotConfigWorkspaceView>(initialView);
+  if (initialView !== trackedViewArg) {
+    setTrackedViewArg(initialView);
+    setActiveView(initialView);
+  }
+
   const [sidebarVisualState, setSidebarVisualState] =
     useState<SidebarVisualState>('collapsed');
   const [sidebarPinned, setSidebarPinned] = useState(false);
@@ -255,7 +269,15 @@ function BotConfigStoryInner({
       topicNotes={topicNotes}
       projectMemories={STORY_PROJECT_MEMORIES}
       transferTargets={STORY_TRANSFER_TARGETS}
-      view={view}
+      view={activeView}
+      activeHeaderTab={activeView === 'memory' ? 'memory' : 'config'}
+      onHeaderTabChange={(tabId) => {
+        if (tabId === 'memory') {
+          setActiveView('memory');
+        } else if (tabId === 'config') {
+          setActiveView('config');
+        }
+      }}
       defaultSection={defaultSection}
       initialMemoryItem={initialMemoryItem}
       initialHarnessPickerOpen={initialHarnessPickerOpen}

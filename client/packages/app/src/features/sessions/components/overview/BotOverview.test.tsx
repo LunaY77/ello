@@ -764,9 +764,10 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     await user.click(screen.getByRole('tab', { name: 'Persona & Memory' }));
-    expect(
-      screen.getByTestId('bot-overview-memory-static'),
-    ).toBeInTheDocument();
+    const staticMemory = screen.getByTestId('bot-overview-memory-static');
+    expect(staticMemory).toBeInTheDocument();
+    // 未提供交互回调时，静态记忆摘要降级为非交互只读块（零死按钮）
+    expect(within(staticMemory).queryAllByRole('button')).toHaveLength(0);
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
     await user.click(screen.getByRole('tab', { name: 'Config' }));
@@ -793,11 +794,12 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       />,
     );
 
-    // 顶部统一工具栏位于主对话紧凑卡与纵向列表之上，且零横向活跃卡片条
+    // 顶部统一工具栏位于主对话紧凑卡与纵向列表之上，且零横向活跃卡片条；默认标题「主对话」不重复渲染右侧徽标
     expect(
       screen.getByTestId('bot-overview-chats-toolbar'),
     ).toBeInTheDocument();
     expect(screen.getByTestId('bot-overview-home-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-overview-home-badge')).toBeNull();
     expect(screen.getByTestId('bot-overview-active-list')).toBeInTheDocument();
     expect(screen.queryByTestId('bot-overview-active-strip')).toBeNull();
 

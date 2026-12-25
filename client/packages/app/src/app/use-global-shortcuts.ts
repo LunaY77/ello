@@ -289,14 +289,11 @@ function getFirstOverviewSessionIdFromDom(): string | null {
   );
   if (!overview || overview.closest('[inert]')) return null;
 
-  const firstCard = overview.querySelector<HTMLElement>(
-    '[data-testid^="session-thumbnail-card-"]',
+  const homeCard = overview.querySelector<HTMLElement>(
+    '[data-testid="bot-overview-home-card"]',
   );
-  if (firstCard) {
-    const sid = firstCard
-      .getAttribute('data-testid')
-      ?.replace(/^session-thumbnail-card-/, '')
-      .trim();
+  if (homeCard) {
+    const sid = homeCard.getAttribute('data-session-id')?.trim();
     if (sid) return sid;
   }
 
@@ -304,9 +301,22 @@ function getFirstOverviewSessionIdFromDom(): string | null {
     '[data-testid^="bot-overview-session-row-"]',
   );
   if (firstRow) {
-    const sid = firstRow
+    const sid =
+      firstRow.getAttribute('data-session-id')?.trim() ||
+      firstRow
+        .getAttribute('data-testid')
+        ?.replace(/^bot-overview-session-row-/, '')
+        .trim();
+    if (sid) return sid;
+  }
+
+  const firstCard = overview.querySelector<HTMLElement>(
+    '[data-testid^="session-thumbnail-card-"]',
+  );
+  if (firstCard) {
+    const sid = firstCard
       .getAttribute('data-testid')
-      ?.replace(/^bot-overview-session-row-/, '')
+      ?.replace(/^session-thumbnail-card-/, '')
       .trim();
     if (sid) return sid;
   }

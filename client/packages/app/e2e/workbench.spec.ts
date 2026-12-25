@@ -224,12 +224,12 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   await page.keyboard.press('Enter');
   await expect(page.getByText(/ELLO_PTY_42_PASSED/).last()).toBeVisible();
 
-  // Zoom up to Bot overview -> Config tab -> SOUL.md preview & source editor
+  // Zoom up to Bot overview -> Persona & Memory tab -> SOUL.md preview & source editor
   await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
-  await page.getByTestId('bot-overview-tab-about').click();
-  await expect(page.getByTestId('bot-config-view')).toBeVisible();
-  await page.getByTestId('subnav-item-soul').click();
+  await page.getByTestId('bot-overview-tab-memory').click();
+  await expect(page.getByTestId('bot-config-section-memory')).toBeVisible();
+  await page.getByTestId('memory-file-soul').click();
   await page.getByTestId('soul-mode-source').click();
   await expect(page.getByTestId('soul-source-textarea')).toBeVisible();
 

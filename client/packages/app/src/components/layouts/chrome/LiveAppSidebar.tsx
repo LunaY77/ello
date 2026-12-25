@@ -105,8 +105,6 @@ export interface LiveAppSidebarProps {
   onSelectNeedsYou?: (item: NeedsYouItem) => void;
   onViewAllNeedsYou?: () => void;
   onCreateBot?: () => void;
-  /** 覆盖默认原地新建分组弹层行为。 */
-  onCreateGroup?: () => void;
   onOpenSettings?: () => void;
   /** 切换已保存主机书签的回调（支持同步或异步 Promise，由连接层注入）。 */
   onSwitchHostProfile?: (profile: SavedHostProfile) => void | Promise<void>;

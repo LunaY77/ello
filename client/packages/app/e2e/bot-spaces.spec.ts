@@ -46,7 +46,7 @@ test.afterEach(async () => {
   server = null;
 });
 
-test('Three-level zoom routes, per-session split workbench, cross-Bot isolation, and Bot Overview 3 tabs', async ({
+test('Three-level zoom routes, per-session split workbench, cross-Bot isolation, and Bot Overview 4 tabs', async ({
   page,
 }) => {
   server = await startGoServer({ workspaceFiles: DEFAULT_WORKSPACE_FILES });
@@ -114,23 +114,29 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   // Closing last side tab auto-collapses split back to single pane
   await expect(page.getByTestId('split-pane-g-2')).toHaveCount(0);
 
-  // 4. Zoom up from session workbench to /b/:botId (Single Bot Overview) with 3 tabs & ?tab= sync
+  // 4. Zoom up from session workbench to /b/:botId (Single Bot Overview) with 4 flat tabs & ?tab= sync
   await page.getByTestId('chrome-zoom-bot-sessions').click();
   const overview = page.getByTestId('bot-overview-page');
   await expect(overview).toBeVisible();
   await expect(overview.getByTestId('bot-overview-tab-chats')).toBeVisible();
   await expect(overview.getByTestId('bot-overview-tab-items')).toBeVisible();
+  await expect(overview.getByTestId('bot-overview-tab-memory')).toBeVisible();
   await expect(overview.getByTestId('bot-overview-tab-about')).toBeVisible();
 
   await overview.getByTestId('bot-overview-tab-items').click();
   await expect(page).toHaveURL(/tab=items/);
 
+  await overview.getByTestId('bot-overview-tab-memory').click();
+  await expect(page).toHaveURL(/tab=memory/);
+  await expect(page.getByTestId('bot-config-section-memory')).toBeVisible();
+  await expect(page.getByTestId('memory-file-list')).toBeVisible();
+  await page.getByTestId('memory-file-index').click();
+  await expect(page.getByTestId('memory-index-panel')).toBeVisible();
+
   await overview.getByTestId('bot-overview-tab-about').click();
   await expect(page).toHaveURL(/tab=about/);
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
-  await page.getByTestId('subnav-item-memory').click();
-  await page.getByTestId('memory-tab-topics').click();
-  await expect(page.getByTestId('memory-topics-panel')).toBeVisible();
+  await expect(page.getByTestId('bot-config-single-column')).toBeVisible();
 
   // 5. Global zoom shortcuts: Cmd/Ctrl+Shift+H -> / All Bots canvas, Cmd/Ctrl+Shift+L -> /b/:botId
   const allBotsShortcut = await resolveShiftShortcut(page, 'H');
@@ -142,10 +148,7 @@ test('Three-level zoom routes, per-session split workbench, cross-Bot isolation,
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
 
   // Re-entering Dev Lead Home session preserves Home's own Terminal & Browser split
-  await overview
-    .locator('[data-slot="session-thumbnail-card"][data-size="home"]')
-    .first()
-    .click();
+  await overview.getByTestId('bot-overview-home-card').first().click();
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 

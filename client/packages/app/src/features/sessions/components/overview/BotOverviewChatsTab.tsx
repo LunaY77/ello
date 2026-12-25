@@ -320,6 +320,15 @@ function SessionListRow({
     hasDelete: Boolean(onDeleteSession),
     hasOpenItem: Boolean(onOpenItem),
   });
+  const homeBadgeLabel = pick({ zh: '主对话', en: 'Home' });
+  const normalizedTitle = resolvedTitle.trim().toLowerCase();
+  const showHomeBadge =
+    pinnedHome &&
+    normalizedTitle !== homeBadgeLabel.toLowerCase() &&
+    normalizedTitle !== '主对话' &&
+    normalizedTitle !== 'home' &&
+    normalizedTitle !== 'home chat';
+
   const hasRowActions = canOpenBeside || hasMutationMenu;
 
   return (
@@ -384,9 +393,12 @@ function SessionListRow({
             >
               {resolvedTitle}
             </span>
-            {pinnedHome ? (
-              <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground">
-                {pick({ zh: '主对话', en: 'Home' })}
+            {showHomeBadge ? (
+              <span
+                data-testid="bot-overview-home-badge"
+                className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground"
+              >
+                {homeBadgeLabel}
               </span>
             ) : null}
             {cleanOriginBot ? (

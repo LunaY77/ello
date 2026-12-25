@@ -850,4 +850,64 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       unmount();
     }
   });
+
+  it('zooms into bot-overview-home-card data-session-id first on Cmd/Alt+ArrowDown before falling back to bot-overview-session-row-* when cache is cold', () => {
+    const mac = isMac();
+    location.hash = '#/b/bot_alpha';
+
+    const overview = document.createElement('div');
+    overview.setAttribute('data-testid', 'bot-overview-page');
+    overview.innerHTML = `
+      <div data-testid="bot-overview-session-row-sess_secondary" data-session-id="sess_secondary">Secondary</div>
+      <div data-testid="bot-overview-home-card" data-session-id="sess_home_primary">Home</div>
+    `;
+    document.body.appendChild(overview);
+
+    const navCalls: string[] = [];
+    const unregister = registerNavigator((to) => {
+      navCalls.push(to);
+      location.hash = `#${to}`;
+    });
+    const { unmount } = renderHook(() => {
+      useGlobalShortcuts();
+    });
+
+    try {
+      const evHome = new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        metaKey: mac,
+        altKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(evHome);
+      });
+      expect(evHome.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/s/sess_home_primary');
+
+      // Remove pinned home card -> falls back to bot-overview-session-row-*
+      location.hash = '#/b/bot_alpha';
+      overview
+        .querySelector('[data-testid="bot-overview-home-card"]')
+        ?.remove();
+      const evFallback = new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        code: 'ArrowDown',
+        metaKey: mac,
+        altKey: !mac,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        window.dispatchEvent(evFallback);
+      });
+      expect(evFallback.defaultPrevented).toBe(true);
+      expect(navCalls.at(-1)).toBe('/s/sess_secondary');
+    } finally {
+      unregister();
+      unmount();
+    }
+  });
 });

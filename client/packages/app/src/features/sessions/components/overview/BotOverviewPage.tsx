@@ -492,50 +492,88 @@ export function BotOverviewPage({
                     ) : null}
                   </div>
                   {about.personalityAndMemory.soulSummary ? (
-                    <button
-                      type="button"
-                      onClick={onOpenSoul}
-                      className="flex flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.06]"
-                    >
-                      <span className="font-mono text-xs font-semibold text-foreground">
-                        SOUL.md
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {about.personalityAndMemory.soulSummary}
-                      </span>
-                    </button>
+                    onOpenSoul ? (
+                      <button
+                        type="button"
+                        onClick={onOpenSoul}
+                        className="flex cursor-pointer flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.06]"
+                      >
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          SOUL.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.soulSummary}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          SOUL.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.soulSummary}
+                        </span>
+                      </div>
+                    )
                   ) : null}
                   {about.personalityAndMemory.memoryIndexSummary ? (
-                    <button
-                      type="button"
-                      onClick={onOpenMemoryIndex}
-                      className="flex flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.06]"
-                    >
-                      <span className="font-mono text-xs font-semibold text-foreground">
-                        MEMORY.md
-                      </span>
-                      <span className="text-xs text-muted-foreground">
-                        {about.personalityAndMemory.memoryIndexSummary}
-                      </span>
-                    </button>
+                    onOpenMemoryIndex ? (
+                      <button
+                        type="button"
+                        onClick={onOpenMemoryIndex}
+                        className="flex cursor-pointer flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.06]"
+                      >
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          MEMORY.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.memoryIndexSummary}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          MEMORY.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.memoryIndexSummary}
+                        </span>
+                      </div>
+                    )
                   ) : null}
                   {about.personalityAndMemory.memoryTopics.length > 0 ? (
                     <div className="flex flex-col gap-1.5">
-                      {about.personalityAndMemory.memoryTopics.map((topic) => (
-                        <button
-                          key={topic.name}
-                          type="button"
-                          onClick={() => onOpenMemoryTopic?.(topic.name)}
-                          className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] px-3 py-2 text-left text-xs transition-colors hover:bg-foreground/[0.05]"
-                        >
-                          <span className="font-mono font-medium text-foreground">
-                            memory/{topic.name}.md
-                          </span>
-                          <span className="truncate text-muted-foreground">
-                            {topic.description}
-                          </span>
-                        </button>
-                      ))}
+                      {about.personalityAndMemory.memoryTopics.map((topic) =>
+                        onOpenMemoryTopic ? (
+                          <button
+                            key={topic.name}
+                            type="button"
+                            onClick={() => {
+                              onOpenMemoryTopic(topic.name);
+                            }}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-md)] px-3 py-2 text-left text-xs transition-colors hover:bg-foreground/[0.05]"
+                          >
+                            <span className="font-mono font-medium text-foreground">
+                              memory/{topic.name}.md
+                            </span>
+                            <span className="truncate text-muted-foreground">
+                              {topic.description}
+                            </span>
+                          </button>
+                        ) : (
+                          <div
+                            key={topic.name}
+                            className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] px-3 py-2 text-left text-xs"
+                          >
+                            <span className="font-mono font-medium text-foreground">
+                              memory/{topic.name}.md
+                            </span>
+                            <span className="truncate text-muted-foreground">
+                              {topic.description}
+                            </span>
+                          </div>
+                        ),
+                      )}
                     </div>
                   ) : null}
                 </div>

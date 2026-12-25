@@ -639,7 +639,9 @@ export interface ProviderQuotaTriggerProps {
   host?: ProviderQuotaHostInfo;
   /** 是否开启免打扰（影响展开态底栏铃铛状态）。 */
   dndEnabled?: boolean;
-  /** 当前是否暗色主题（用于明暗图标提示）。 */
+  /**
+   * @deprecated 明暗主题切换已收纳至「设置 → 外观」与 ⌘K 命令面板，此处仅保留兼容外部调用方传入。
+   */
   isDarkTheme?: boolean;
   /** Popover 开启时高亮额度触发器。 */
   quotaActive?: boolean;
@@ -649,7 +651,9 @@ export interface ProviderQuotaTriggerProps {
   onQuotaClick?: () => void;
   /** 点击免打扰切换回调。 */
   onToggleDnd?: () => void;
-  /** 点击明暗主题切换回调。 */
+  /**
+   * @deprecated 明暗主题切换已收纳至「设置 → 外观」与 ⌘K 命令面板，此处仅保留兼容外部调用方传入。
+   */
   onToggleTheme?: () => void;
   /** 点击设置图标回调。 */
   onOpenSettings?: () => void;

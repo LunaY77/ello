@@ -14,7 +14,10 @@ import type {
 } from './bot-config-types';
 import { BotConfigConnectorsSection } from './BotConfigConnectorsSection';
 import { BotConfigEngineSection } from './BotConfigEngineSection';
-import { BotConfigGeneralSection } from './BotConfigGeneralSection';
+import {
+  BotConfigDangerZone,
+  BotConfigGeneralSection,
+} from './BotConfigGeneralSection';
 import { BotConfigMemorySection } from './BotConfigMemorySection';
 import { BotConfigPermissionsSection } from './BotConfigPermissionsSection';
 
@@ -402,17 +405,15 @@ export function BotConfigView({
                 <BotConfigGeneralSection
                   key={`${profile.id}-general`}
                   embedded
+                  hideDangerZone
                   sectionId={`${anchorUid}-group-general`}
                   profile={profile}
                   folders={folders}
-                  transferTargets={transferTargets}
-                  initialDeleteConfirmOpen={initialDeleteConfirmOpen}
                   savedVisible={savedSection === 'general'}
                   onUpdateProfile={(patch) => {
                     handleUpdateProfileWithFeedback('general', patch);
                   }}
                   onUploadAvatar={onUploadAvatar}
-                  onDeleteBot={onDeleteBot}
                 />
 
                 <BotConfigEngineSection
@@ -478,6 +479,15 @@ export function BotConfigView({
                       onToggleSkill(skillId, enabled),
                     );
                   }}
+                />
+
+                <BotConfigDangerZone
+                  key={`${profile.id}-danger`}
+                  profile={profile}
+                  transferTargets={transferTargets}
+                  initialDeleteConfirmOpen={initialDeleteConfirmOpen}
+                  onDeleteBot={onDeleteBot}
+                  className="mt-8 border-t border-border-subtle pt-3"
                 />
               </div>
             </div>
