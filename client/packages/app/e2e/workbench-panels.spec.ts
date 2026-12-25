@@ -130,10 +130,13 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   });
 
   // Execute one real Native turn so GET /v1/usage aggregates real cost, token, and heatmap rows.
+  // Sample UTC dates before and after the turn to handle midnight UTC rollovers deterministically.
   const aclId = seeded.aclSessionId ?? '';
+  const beforeUtc = new Date().toISOString().slice(0, 10);
   const turnResp = await server.sendMessage(aclId, '汇总权限模型与测试状态');
   expect(turnResp.status).toBe(202);
   await server.waitForSessionIdle(aclId, { minSeq: 2 });
+  const afterUtc = new Date().toISOString().slice(0, 10);
 
   const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -178,6 +181,11 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   // Type a real long-running foreground command into the real Go PTY shell
   const firstPane = terminalSection.locator('[data-pty-pane]').first();
   await expect(firstPane.locator('.xterm')).toBeVisible();
+  // Wait for PTY WebSocket connection and initial shell prompt before typing commands
+  await expect(firstPane.getByText(/连接中|Connecting/)).toHaveCount(0);
+  await expect(firstPane.getByRole('log')).toHaveText(/\S/, {
+    timeout: 15_000,
+  });
   await firstPane.locator('.xterm').click();
   await page.keyboard.type('sleep 30');
   await page.keyboard.press('Enter');
@@ -205,8 +213,11 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await guardDialog.getByRole('button', { name: '取消' }).click();
   await expect(guardDialog).toBeHidden();
 
-  // Interrupt the running sleep process cleanly so shell returns idle before teardown
+  // Interrupt the running sleep process cleanly and wait for stopped state before navigating away
   await firstPane.getByRole('button', { name: 'Ctrl+C' }).click();
+  await expect(firstPane.getByRole('button', { name: 'Ctrl+C' })).toBeHidden({
+    timeout: 15_000,
+  });
 
   // Zoom up to Bot overview and verify embedded Bot Config view
   await page.getByTestId('chrome-zoom-bot-sessions').click();
@@ -215,7 +226,7 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await expect(page.getByTestId('bot-config-view')).toBeVisible();
 
   // Open embedded Usage section via ⌘U / Ctrl+U -> Settings /settings/usage + real Go UsageReportResponse
-  const todayUtc = new Date().toISOString().slice(0, 10);
+  const utcDatePattern = new RegExp([beforeUtc, afterUtc].join('|'));
   const usageShortcut = await resolvePrimaryShortcut(page, 'u');
   await page.keyboard.press(usageShortcut);
   const settingsPage = page.getByTestId('settings-page');
@@ -239,7 +250,7 @@ test('Bot overview config, rg Contents search, split Terminal (⌘J), and Usage 
   await expect(usageSection.getByTestId('usage-breakdown-card')).toBeVisible();
   await expect(usageSection.getByTestId('usage-limits-card')).toBeVisible();
   await usageSection.getByTestId('usage-breakdown-day').click();
-  await expect(usageSection.getByText(todayUtc)).toBeVisible();
+  await expect(usageSection.getByText(utcDatePattern)).toBeVisible();
   await usageSection.getByTestId('usage-trend-tokens').click();
   await expect(
     usageSection.getByTestId('usage-limits-card').getByText('全局并发上限'),

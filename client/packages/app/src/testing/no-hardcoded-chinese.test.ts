@@ -591,6 +591,7 @@ describe('i18n guard: no hardcoded Chinese in production sources', () => {
       const failures: string[] = [];
       for (const { fullPath, relPath } of files) {
         const sourceText = readFileSync(fullPath, 'utf8');
+        if (!CJK_RE.test(sourceText)) continue;
         const hits = scanHardcodedChinese(relPath, sourceText);
         const maxAllowed = LEGACY_CHINESE_RATCHET[relPath] ?? 0;
         if (hits.length > maxAllowed) {

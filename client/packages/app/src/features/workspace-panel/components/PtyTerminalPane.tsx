@@ -614,6 +614,8 @@ export function PtyTerminalPane({
         setLogs(nextLogs);
       },
       onModeChange: (nextMode) => {
+        const nextRuntime = getPtyEntryRuntime(poolKey);
+        transportRef.current = nextRuntime?.transport ?? null;
         setMode(nextMode);
       },
       onActiveProcessChange: (isActive, label) => {
@@ -644,6 +646,7 @@ export function PtyTerminalPane({
       onRendererChange: (backend, mounted) => {
         const nextRuntime = getPtyEntryRuntime(poolKey);
         adapterRef.current = nextRuntime?.adapter ?? null;
+        transportRef.current = nextRuntime?.transport ?? null;
         setActiveBackend(backend);
         setXtermMounted(mounted);
       },

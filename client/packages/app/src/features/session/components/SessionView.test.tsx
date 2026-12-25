@@ -836,14 +836,19 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     // Close popover and submit a new idle turn via Composer
     await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('live-delegation-row-del_fail_turn'),
+      ).not.toBeInTheDocument();
+    });
     const composer = screen.getByRole('textbox', { name: '消息' });
     await user.type(composer, 'Proceed with next step');
     const sendBtn = screen.getByRole('button', { name: '发送' });
     await user.click(sendBtn);
 
     // Completed item retires automatically while failed item stays pinned
-    await waitFor(async () => {
-      await user.click(screen.getByTestId('live-delegation-pill'));
+    await user.click(screen.getByTestId('live-delegation-pill'));
+    await waitFor(() => {
       expect(
         screen.queryByTestId('live-delegation-row-del_done_turn'),
       ).not.toBeInTheDocument();

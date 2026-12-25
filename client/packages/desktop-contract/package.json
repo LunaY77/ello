@@ -15,10 +15,10 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json",
     "test": "vitest run",
-    "lint": "eslint --cache --cache-location .eslintcache src --max-warnings 0",
-    "lint:fix": "eslint --cache --cache-location .eslintcache src --fix",
+    "lint": "eslint --cache --cache-location .eslintcache --cache-strategy content src --max-warnings 0",
+    "lint:fix": "eslint --cache --cache-location .eslintcache --cache-strategy content src --fix",
     "format": "prettier --write \"src/**/*.ts\" \"*.{ts,js}\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"*.{ts,js}\""
+    "format:check": "prettier --cache --cache-location .prettiercache --cache-strategy content --check \"src/**/*.ts\" \"*.{ts,js}\""
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

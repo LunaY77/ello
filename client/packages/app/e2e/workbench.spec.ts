@@ -217,8 +217,14 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   await page.getByTestId('pane-add-tab-g-2').click();
   await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
   await page.getByTestId('launcher-action-terminal').click();
-  const xtermCanvas = page.locator('.xterm').first();
+  const terminalPane = page.locator('[data-pty-pane]').first();
+  const xtermCanvas = terminalPane.locator('.xterm');
   await expect(xtermCanvas).toBeVisible();
+  // Wait for PTY WebSocket connection and initial shell prompt before typing commands
+  await expect(terminalPane.getByText(/连接中|Connecting/)).toHaveCount(0);
+  await expect(terminalPane.getByRole('log')).toHaveText(/\S/, {
+    timeout: 15_000,
+  });
   await xtermCanvas.click();
   await page.keyboard.type('echo "ELLO_PTY_42_PASSED"');
   await page.keyboard.press('Enter');

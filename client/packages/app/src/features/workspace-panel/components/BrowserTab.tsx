@@ -563,9 +563,7 @@ export function BrowserTab({
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(freezeRafRef.current);
       } else {
-        clearTimeout(
-          freezeRafRef.current as unknown as ReturnType<typeof setTimeout>,
-        );
+        clearTimeout(freezeRafRef.current);
       }
       freezeRafRef.current = null;
     }
