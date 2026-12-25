@@ -31,7 +31,6 @@ import {
   useWorktreePorts,
 } from '@/features/connection';
 import {
-  LiveDelegationPeekPane,
   NewSessionView,
   SessionView,
   useSideChatStore,
@@ -95,7 +94,10 @@ import {
   type LayoutNode,
   type ViewportSize,
 } from '@/store/workbench-layout';
-import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
+import {
+  normalizeEntityFilePath,
+  protectedMainTabIdForSessionKey,
+} from '@/store/workbench-space-sync';
 import { relativeTime } from '@/utils/format';
 
 const HTML_EXT_RE = /\.(html|htm)$/i;
@@ -478,8 +480,6 @@ function toWorkbenchTabKind(
       return 'file';
     case 'fork':
       return 'btw';
-    case 'delegation_peek':
-      return 'delegation_peek';
     case 'context':
       return 'context';
     default:
@@ -601,7 +601,9 @@ function SessionWorkbenchPaneContent({
           />
         );
       }
-      return <SessionView key={sid} sessionId={sid} />;
+      return (
+        <SessionView key={sid} sessionId={sid} isSplitPane={!isMainSession} />
+      );
     }
     case 'draft': {
       const targetBotId = tab.botId ?? botId ?? undefined;
@@ -812,16 +814,56 @@ function SessionWorkbenchPaneContent({
             'secondary',
           );
         } else {
-          wbActions.updateSpaceTab(spaceKey, tab.id, {
-            filePath: nextPath,
-            title: baseNameOfPath(nextPath),
-            viewMode: opts?.line
-              ? 'source'
-              : MARKDOWN_EXT_RE.test(nextPath)
-                ? 'preview'
-                : 'source',
-            revealLine: opts?.line,
-          });
+          const normalizedTarget = normalizeEntityFilePath(nextPath);
+          const currentSpaceV3 = getWorkbenchState().spacesV3ByKey[spaceKey];
+          const currentLayout = currentSpaceV3?.layoutsBySessionId[sessionKey];
+          const existingOtherFileTab =
+            botId && currentSpaceV3 && currentLayout && normalizedTarget
+              ? listGroups(currentLayout)
+                  .flatMap((group) => group.tabs)
+                  .map((tid) => currentSpaceV3.tabsById[tid])
+                  .find(
+                    (candidate): candidate is SpaceTab =>
+                      candidate !== undefined &&
+                      candidate.id !== tab.id &&
+                      candidate.kind === 'file' &&
+                      typeof candidate.filePath === 'string' &&
+                      candidate.filePath.length > 0 &&
+                      normalizeEntityFilePath(candidate.filePath) ===
+                        normalizedTarget,
+                  )
+              : undefined;
+          if (existingOtherFileTab && botId) {
+            wbActions.openToolTab(
+              botId,
+              {
+                kind: 'file',
+                id: existingOtherFileTab.id,
+                title: baseNameOfPath(nextPath),
+                filePath: nextPath,
+                sessionId: tabContextSessionId ?? undefined,
+                worktreeId: tabCodeWorktreeId ?? undefined,
+                viewMode: opts?.line
+                  ? 'source'
+                  : MARKDOWN_EXT_RE.test(nextPath)
+                    ? 'preview'
+                    : 'source',
+                revealLine: opts?.line,
+              },
+              'secondary',
+            );
+          } else {
+            wbActions.updateSpaceTab(spaceKey, tab.id, {
+              filePath: nextPath,
+              title: baseNameOfPath(nextPath),
+              viewMode: opts?.line
+                ? 'source'
+                : MARKDOWN_EXT_RE.test(nextPath)
+                  ? 'preview'
+                  : 'source',
+              revealLine: opts?.line,
+            });
+          }
         }
         if (opts?.line && opts.line > 0) {
           wbActions.setCodeFlash({
@@ -882,37 +924,6 @@ function SessionWorkbenchPaneContent({
           tab={forkMeta}
           fallbackBotId={botId}
           hideCloseButton
-          onClose={onCloseTab}
-        />
-      );
-    }
-    case 'delegation_peek': {
-      const childSid = tab.delegationSessionId ?? '';
-      const parentSid = tab.sessionId ?? tabContextSessionId ?? sessionKey;
-      if (!childSid) return null;
-      return (
-        <LiveDelegationPeekPane
-          key={tab.id}
-          parentSessionId={parentSid}
-          childSessionId={childSid}
-          isActive={isActive}
-          fallbackMeta={{
-            delegationId: tab.delegationId,
-            botId: tab.botId ?? botId ?? undefined,
-            botName: tab.botName,
-            botAvatar: tab.botAvatar,
-            title: tab.title,
-          }}
-          onSelectPeer={(peer) => {
-            if (!botId) return;
-            wbActions.openSessionDelegationPeekTab(botId, parentSid, {
-              delegationId: peer.id,
-              childSessionId: peer.sessionId,
-              title: peer.title,
-              botName: peer.botName,
-              botAvatar: peer.botAvatar,
-            });
-          }}
           onClose={onCloseTab}
         />
       );
@@ -1304,6 +1315,16 @@ export function SessionWorkbench({
         const kind = toWorkbenchTabKind(spaceTab, isMain);
         const sideThread =
           spaceTab.kind === 'fork' ? sideChatThreads[spaceTab.id] : undefined;
+        const matchedBot =
+          kind === 'compare_session' && spaceTab.botId
+            ? bots.find((b) => b.id === spaceTab.botId)
+            : undefined;
+        const resolvedBotName = (spaceTab.botName ?? matchedBot?.name ?? '')
+          .trim()
+          .replace(/^[@＠]+/, '')
+          .trim();
+        const resolvedBotAvatar =
+          spaceTab.botAvatar ?? matchedBot?.avatar_ref ?? null;
         result[tabId] = {
           id: tabId,
           kind,
@@ -1319,15 +1340,16 @@ export function SessionWorkbench({
                     ? pick({ zh: '浏览器', en: 'Browser' })
                     : pick({ zh: '会话', en: 'Conversation' })),
           ...(kind === 'compare_session'
-            ? { badge: { zh: '对照', en: 'Compare' } }
+            ? resolvedBotName
+              ? { badge: resolvedBotName }
+              : { badge: { zh: '对照', en: 'Compare' } }
             : kind === 'btw'
               ? { badge: { zh: '旁问', en: 'Side question' } }
-              : kind === 'delegation_peek' && spaceTab.botName
-                ? { badge: spaceTab.botName.replace(/^@+/, '') }
-                : {}),
+              : {}),
           sessionId: spaceTab.sessionId,
-          botName: spaceTab.botName,
-          botAvatar: spaceTab.botAvatar,
+          botId: spaceTab.botId,
+          botName: resolvedBotName || undefined,
+          botAvatar: resolvedBotAvatar,
           running:
             spaceTab.kind === 'terminal'
               ? Boolean(spaceTab.hasActiveProcess)
@@ -1344,6 +1366,7 @@ export function SessionWorkbench({
     return result;
   }, [
     activeSessionLayout,
+    bots,
     pick,
     protectedSessionTabId,
     resolvedSpaceTabsById,

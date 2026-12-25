@@ -1787,6 +1787,62 @@ export const MESSAGES = {
     '文件「{name}」超过 20 MB 上限，无法上传',
     'File "{name}" exceeds the 20 MB limit',
   ],
+
+  // Delegation popover & completed lifecycle
+  'delegation.popoverTitle': ['本会话委派', 'Session delegations'],
+  'delegation.srPrefix': ['本会话委派：', 'Session delegations: '],
+  'delegation.expandList': ['展开本会话委派清单', 'Expand session delegations'],
+  'delegation.collapseList': [
+    '收起本会话委派清单',
+    'Collapse session delegations',
+  ],
+  'delegation.running': ['运行中', 'running'],
+  'delegation.needsYou': ['待确认', 'needs you'],
+  'delegation.failed': ['失败', 'failed'],
+  'delegation.completedSection': ['已完成', 'Completed'],
+  'delegation.doneShort': ['已完成', 'done'],
+  'delegation.allDoneSingular': ['已完成 1 项委派', '1 delegation done'],
+  'delegation.allDonePlural': [
+    '已完成 {count} 项委派',
+    '{count} delegations done',
+  ],
+  'delegation.clearCompleted': ['清除已完成', 'Clear completed'],
+  'delegation.dismissAllCompletedAria': [
+    '收起全部已完成委派',
+    'Dismiss all completed delegations',
+  ],
+  'delegation.showEarlierCompleted': [
+    '显示更早的 {count} 项已完成',
+    'Show {count} earlier completed',
+  ],
+  'delegation.openBadge': ['已打开', 'Open'],
+  'delegation.reviewAction': ['处理', 'Review'],
+  'delegation.openFullSession': ['切换到完整视图', 'Open full session'],
+  'delegation.openFullSessionAria': [
+    '打开 {name} 完整会话',
+    'Open {name} full session',
+  ],
+  'delegation.dismissCompletedTooltip': [
+    '从列表收起（保留会话）',
+    'Hide from list (keeps session)',
+  ],
+  'delegation.dismissFailedTooltip': [
+    '已知晓，从列表收起（保留会话）',
+    'Dismiss from list (keeps session)',
+  ],
+  'delegation.clearedToastSingular': [
+    '已收起 1 项已完成委派',
+    'Cleared 1 completed delegation',
+  ],
+  'delegation.clearedToastPlural': [
+    '已收起 {count} 项已完成委派',
+    'Cleared {count} completed delegations',
+  ],
+  'delegation.undo': ['撤销', 'Undo'],
+  'delegation.teammateFallback': ['协作者', 'Teammate'],
+  'delegation.fromParentSession': ['来自主会话', 'From parent session'],
+  'delegation.backToParent': ['回到主会话', 'Back to parent'],
+  'delegation.openFullView': ['完整视图', 'Full view'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

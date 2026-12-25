@@ -39,7 +39,6 @@ import {
   PanelRightOpen,
   Plus,
   Terminal as TerminalIcon,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -81,6 +80,7 @@ import {
   type WorkbenchViewportMode,
 } from './split-workbench-types';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import {
@@ -200,8 +200,6 @@ function renderTabKindIcon(kind: WorkbenchTabKind, className?: string) {
       return <Plus aria-hidden="true" className={className} />;
     case 'compare_session':
       return <Columns2 aria-hidden="true" className={className} />;
-    case 'delegation_peek':
-      return <Users aria-hidden="true" className={className} />;
     case 'browser':
       return <Globe aria-hidden="true" className={className} />;
     case 'terminal':
@@ -213,6 +211,25 @@ function renderTabKindIcon(kind: WorkbenchTabKind, className?: string) {
     case 'context':
       return <Layers aria-hidden="true" className={className} />;
   }
+}
+
+function renderTabLeadingVisual(tab: SplitWorkbenchTab, fallbackTitle: string) {
+  if (tab.kind === 'compare_session' && (tab.botId || tab.botAvatar)) {
+    const cleanName = (tab.botName || fallbackTitle)
+      .trim()
+      .replace(/^[@＠]+/, '')
+      .trim();
+    return (
+      <BotAvatar
+        botId={tab.botId}
+        avatar={tab.botAvatar}
+        name={cleanName || fallbackTitle}
+        size="2xs"
+        className="size-4 shrink-0"
+      />
+    );
+  }
+  return renderTabKindIcon(tab.kind, 'size-3.5 shrink-0');
 }
 
 /** 根据允许拆格方向计算纸面让出空间时的内缩偏移类（`180ms var(--ease-out)`）。 */
@@ -494,7 +511,7 @@ function LeafPane({
                         isProtected ? 'px-2.5' : 'pr-1.5 pl-2.5',
                       )}
                     >
-                      {renderTabKindIcon(tab.kind, 'size-3.5 shrink-0')}
+                      {renderTabLeadingVisual(tab, titleText)}
                       <span className="min-w-0 truncate font-medium">
                         {titleText}
                       </span>
@@ -801,7 +818,7 @@ function SplitBranch({
         onFocusGroup={onFocusGroup}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
-        onOpenNewTab={onOpenNewTab}
+        onOpenNewTab={paneCount > 1 ? onOpenNewTab : undefined}
         newTabShortcut={newTabShortcut}
         onToggleMaximize={onToggleMaximize}
         onPointerDownTab={onPointerDownTab}
@@ -2846,7 +2863,7 @@ export function SplitWorkbenchCanvas({
                             }}
                             className="flex h-full min-w-0 items-center gap-1.5 pr-1.5 pl-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring"
                           >
-                            {renderTabKindIcon(tab.kind, 'size-3.5 shrink-0')}
+                            {renderTabLeadingVisual(tab, titleText)}
                             <span className="min-w-0 truncate font-medium">
                               {titleText}
                             </span>
@@ -2964,7 +2981,7 @@ export function SplitWorkbenchCanvas({
             }}
             className="pointer-events-none fixed z-50 inline-flex max-w-[240px] items-center gap-1.5 rounded-md border border-border bg-popover/95 px-2.5 py-1 text-xs font-medium text-foreground shadow-md backdrop-blur-xs"
           >
-            {renderTabKindIcon(draggedTab.kind, 'size-3.5 shrink-0')}
+            {renderTabLeadingVisual(draggedTab, draggedTabTitle)}
             <span className="min-w-0 truncate">{draggedTabTitle}</span>
           </div>
         </>
