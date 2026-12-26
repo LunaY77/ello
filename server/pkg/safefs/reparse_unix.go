@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 )
+
+const openReadNoBlockFlag = os.O_RDONLY | syscall.O_NONBLOCK
 
 // IsSymlinkOrReparsePoint inspects path via os.Lstat without following symlinks.
 func IsSymlinkOrReparsePoint(path string) (bool, error) {

@@ -4,8 +4,12 @@ package pty_test
 
 import (
 	"bytes"
+	"fmt"
+	"os"
+	"os/signal"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,12 +17,41 @@ import (
 	"github.com/LunaY77/ello/server/pkg/pty"
 )
 
+const ptySignalHelperEnv = "GO_WANT_PTY_SIGNAL_HELPER"
+
+// TestPTYSendSignalHelperProcess acts as a deterministic Go subprocess for
+// TestPTYSendSignalTERMAndHUPDoNotForceKillOrDestroyGuard. Installing explicit
+// signal.Notify handlers overrides any inherited SIG_IGN disposition (such as
+// SIGHUP ignored by background runners/daemons), unlike non-interactive /bin/sh
+// trap builtins which POSIX forbids from overriding SIG_IGN.
+func TestPTYSendSignalHelperProcess(t *testing.T) {
+	if os.Getenv(ptySignalHelperEnv) != "1" {
+		return
+	}
+	sigCh := make(chan os.Signal, 8)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)
+	fmt.Println("READY")
+	for sig := range sigCh {
+		switch sig {
+		case syscall.SIGTERM:
+			fmt.Println("GOT_TERM")
+		case syscall.SIGHUP:
+			fmt.Println("GOT_HUP")
+		}
+	}
+}
+
 // TestPTYSendSignalTERMAndHUPDoNotForceKillOrDestroyGuard verifies that
 // SendSignal(SIGTERM/SIGHUP) delivers the exact POSIX signal to the process
 // group without escalating to SIGKILL or destroying the underlying TreeGuard.
 func TestPTYSendSignalTERMAndHUPDoNotForceKillOrDestroyGuard(t *testing.T) {
-	script := `trap 'echo GOT_TERM' TERM; trap 'echo GOT_HUP' HUP; echo READY; while :; do sleep 0.05; done`
-	sess, err := pty.Start(80, 24, "sh", "-c", script)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	t.Setenv(ptySignalHelperEnv, "1")
+
+	sess, err := pty.Start(80, 24, exe, "-test.run=^TestPTYSendSignalHelperProcess$")
 	if err != nil {
 		t.Fatalf("pty.Start: %v", err)
 	}

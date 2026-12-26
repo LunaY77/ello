@@ -438,8 +438,10 @@ func redactJSONArrayToken(r *eventbus.SecretRedactor, trimmed json.RawMessage, s
 }
 
 // EncodeWireFrame converts a StreamItem into a structured WireFrame. Events
-// already scrubbed and pre-encoded by EventBus.Publish reuse their cached
-// wireData directly with zero per-subscriber redaction or JSON marshaling.
+// pre-encoded by EventBus.Publish reuse their cached wireData directly when
+// either the caller passed no redactor or the event was already scrubbed at
+// publish time; when an event arrived from an unredacted bus and the caller
+// provides a non-nil redactor, Payload is scrubbed and re-encoded before emit.
 func (it StreamItem) EncodeWireFrame(redactor *eventbus.SecretRedactor) (WireFrame, error) {
 	if it.Resync != nil {
 		raw, err := MarshalCanonicalJSONBytes(it.Resync)
@@ -454,7 +456,7 @@ func (it StreamItem) EncodeWireFrame(redactor *eventbus.SecretRedactor) (WireFra
 	if it.Event == nil {
 		return WireFrame{}, errno.InternalError.WithMessage("empty session stream item")
 	}
-	if len(it.Event.wireData) > 0 {
+	if len(it.Event.wireData) > 0 && (redactor == nil || it.Event.redacted) {
 		return WireFrame{
 			ID:    strconv.FormatInt(it.Event.Seq, 10),
 			Event: string(it.Event.Event),

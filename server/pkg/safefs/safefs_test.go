@@ -330,3 +330,47 @@ func TestOpenReadSharedAndConcurrentReplaceFileAtomic(t *testing.T) {
 		t.Fatalf("concurrent read/replace failed: %v", rErr)
 	}
 }
+
+func TestSandboxReadFileRejectsDirectoryAndOversizedFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+
+	sb, err := safefs.Open(root)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = sb.Close() }()
+
+	if _, err := sb.WriteFile("dir/file.txt", []byte("12345"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, _, err := sb.ReadFile("dir"); !errors.Is(err, safefs.ErrUnsafePath) {
+		t.Fatalf("ReadFile(dir) = %v, want ErrUnsafePath", err)
+	}
+
+	// Exact limit passes; 1 byte over limit fails with ErrFileTooLarge.
+	data, _, err := sb.ReadFileLimit("dir/file.txt", 5)
+	if err != nil || string(data) != "12345" {
+		t.Fatalf("ReadFileLimit(exact=5) = (%q, %v), want 12345", string(data), err)
+	}
+	if _, _, err := sb.ReadFileLimit("dir/file.txt", 4); !errors.Is(err, safefs.ErrFileTooLarge) {
+		t.Fatalf("ReadFileLimit(limit=4) = %v, want ErrFileTooLarge", err)
+	}
+
+	// Oversized file above DefaultMaxReadFileBytes is rejected via sparse Truncate
+	// without allocating 32 MiB on disk or in memory.
+	bigPath := filepath.Join(root, "oversized.bin")
+	bf, err := os.Create(bigPath)
+	if err != nil {
+		t.Fatalf("create oversized sparse file: %v", err)
+	}
+	if err := bf.Truncate(safefs.DefaultMaxReadFileBytes + 1); err != nil {
+		_ = bf.Close()
+		t.Fatalf("truncate sparse file: %v", err)
+	}
+	_ = bf.Close()
+
+	if _, _, err := sb.ReadFile("oversized.bin"); !errors.Is(err, safefs.ErrFileTooLarge) {
+		t.Fatalf("ReadFile(oversized.bin) = %v, want ErrFileTooLarge", err)
+	}
+}

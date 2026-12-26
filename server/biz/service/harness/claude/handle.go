@@ -227,6 +227,9 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 		ctrl.Arguments,
 		ctrl.RawArguments,
 	)
+	if ctx.Err() != nil {
+		return nil
+	}
 	body := claudeControlResponseBody{
 		Behavior: "deny",
 		Message:  core.FirstNonEmpty(decision.Reason, "Denied by Ello approval policy"),
@@ -261,6 +264,9 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 		return appErr
 	}
 	if err := h.mp.WriteLine(raw); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		slog.ErrorContext(ctx, "failed to write Claude approval response to stdin",
 			"run_id", h.runID,
 			"request_id", ctrl.RequestID,

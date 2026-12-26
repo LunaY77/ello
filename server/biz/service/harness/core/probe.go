@@ -52,9 +52,14 @@ var NeverOverrideEnvNames = map[string]struct{}{
 
 // FilterSubprocessEnv delegates subprocess credential sanitization to
 // pkg/envguard.SanitizeEnvWithExtraPass so all external harnesses enforce the
-// unified host secret denylist (including DATABASE_URL, REDIS_URL, *_PASSWD,
-// *_AUTH, *_CREDENTIALS, never-pass master keys, and value-alias smuggling).
+// unified host secret denylist (including *_KEY, DATABASE_URL, REDIS_URL,
+// *_PASSWD, *_AUTH, *_CREDENTIALS, never-pass master keys, and value-alias
+// smuggling). A nil base starts from an empty environment rather than
+// inheriting os.Environ().
 func FilterSubprocessEnv(base []string, overrides map[string]string, extraPass map[string]struct{}) []string {
+	if base == nil {
+		base = []string{}
+	}
 	return envguard.SanitizeEnvWithExtraPass(base, overrides, extraPass)
 }
 

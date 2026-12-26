@@ -29,6 +29,7 @@ var neverPassKeys = map[string]struct{}{
 
 var sensitiveExactKeys = map[string]struct{}{
 	"ELLO_API_TOKEN":                 {},
+	"ELLO_ENCRYPTION_KEY":            {},
 	"ELLO_MASTER_KEY":                {},
 	"GOOGLE_API_KEY":                 {},
 	"GOOGLE_APPLICATION_CREDENTIALS": {},
@@ -84,6 +85,7 @@ var sensitiveSuffixes = []string{
 	"_SECRET_KEY",
 	"_ACCESS_KEY",
 	"_ENCRYPT_KEY",
+	"_KEY",
 	"_TOKEN",
 	"_SECRET",
 	"_PASSWORD",
@@ -100,6 +102,9 @@ func IsSensitiveKey(key string) bool {
 	upper := strings.ToUpper(strings.TrimSpace(key))
 	if upper == "" {
 		return false
+	}
+	if _, protected := neverPassKeys[upper]; protected {
+		return true
 	}
 	if _, exact := sensitiveExactKeys[upper]; exact {
 		return true
