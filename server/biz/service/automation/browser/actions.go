@@ -1582,7 +1582,7 @@ func selectTargetPointer(req ActionRequest) *string {
 
 // CheckOpenURLPolicy enforces explicit browser_goto deny policies (such as
 // DenyTools["browser_goto"] or read-only plan mode) when an Agent opens a tab
-// with a non-blank initial URL via POST /internal/v1/browser/open.
+// with a non-blank initial URL via POST /v1/browser/open.
 func (s *Service) CheckOpenURLPolicy(ctx context.Context, rawURL string, execCtx ExecutionContext) error {
 	trimmed := strings.TrimSpace(rawURL)
 	if isBlankPageURL(trimmed) {

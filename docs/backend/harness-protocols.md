@@ -1,6 +1,6 @@
 # 多引擎执行协议（Harness）、并发门禁与跨引擎同步
 
-本篇阐述 `server/biz/service/harness/{core,native,claude,codex,agy,skills}/` 对四大执行引擎（Native、Claude Code、Codex、Antigravity）的子进程协议适配、并发配额与 `300ms` 启动错峰门禁、三层权限继承及 `full_access` 全放行透传规则，以及 `session_harness_threads` 同会话跨引擎增量同步机制。关联阅读：[Agent 执行循环](../kernel/agent-loop.md) · [本机 Internal Agent Bridge](./internal-agent-bridge.md) · [三层权限体系与内联审批](../product/07-permissions-and-inline-approvals.md) · [四类会话与上下文](../product/05-sessions-composer-and-context.md)。
+本篇阐述 `server/biz/service/harness/{core,native,claude,codex,agy,skills}/` 对四大执行引擎（Native、Claude Code、Codex、Antigravity）的子进程协议适配、并发配额与 `300ms` 启动错峰门禁、三层权限继承及 `full_access` 全放行透传规则，以及 `session_harness_threads` 同会话跨引擎增量同步机制。关联阅读：[Agent 执行循环](../kernel/agent-loop.md) · [控制面架构](./control-plane.md) · [三层权限体系与内联审批](../product/07-permissions-and-inline-approvals.md) · [四类会话与上下文](../product/05-sessions-composer-and-context.md)。
 
 ---
 
@@ -36,7 +36,7 @@ Ello 支持同一工作台内的不同 Bot（乃至同一会话的不同轮次�
 ### 2.2 子进程环境隔离、反参数注入与整树回收不变量
 
 1. **宿主机只读零污染与环境清洗**：
-   - `FilterSubprocessEnv` 先剥离 `ELLO_API_TOKEN`、其他模型与连接器密钥，仅注入 `MintRunSubprocessEnv` 签发的当前 Run 最小变量集（`ELLO_INTERNAL_URL`、`ELLO_RUN_TOKEN`、`ELLO_URL`、`ELLO_CLI_COMMAND`、前置 `PATH`、`ELLO_RUN_ID`、`ELLO_SESSION_ID`、`ELLO_BOT_ID` 及可选 `ELLO_PROJECT_ID`）；
+   - `FilterSubprocessEnv` 先剥离 `ELLO_API_TOKEN`、其他模型与连接器密钥，仅注入 `MintRunSubprocessEnv` 签发的当前 Run 最小变量集（`ELLO_URL`、`ELLO_RUN_TOKEN`、`ELLO_CLI_COMMAND`、前置 `PATH`、`ELLO_RUN_ID`、`ELLO_SESSION_ID`、`ELLO_BOT_ID` 及可选 `ELLO_PROJECT_ID` / `ELLO_DISPATCH_ID` / `ELLO_SWARM_ID` / `TRACEPARENT`）；
    - 对宿主机 `~/.claude` 与 `~/.codex` 配置目录严格只读探测，**零写入、零注入临时 MCP 配置**。
 2. **提示词严禁走 `argv` & 连字符参数防注入**：
    - 所有用户消息、多模态内容与交接上下文一律通过子进程 `stdin` 协议帧传入，防止提示词出现在操作系统 `ps` 进程参数列表或触发命令行长度溢出；

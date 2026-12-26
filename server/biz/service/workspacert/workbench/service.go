@@ -99,7 +99,7 @@ type AckRecord struct {
 	Detail    *string `json:"detail,omitempty"`
 }
 
-// SpaceTerminalRunRequest configures POST /internal/v1/workbench/terminal/run.
+// SpaceTerminalRunRequest configures POST /v1/workbench/terminals/run.
 type SpaceTerminalRunRequest struct {
 	Cmd         string
 	Name        string
@@ -121,7 +121,7 @@ type SpaceTerminalRunRequest struct {
 	WorktreeID  string
 }
 
-// SpaceTerminalRunResponse is returned by POST /internal/v1/workbench/terminal/run.
+// SpaceTerminalRunResponse is returned by POST /v1/workbench/terminals/run.
 type SpaceTerminalRunResponse struct {
 	OK             bool            `json:"ok"`
 	TerminalID     string          `json:"terminal_id"`
@@ -143,7 +143,7 @@ type SpaceTerminalRunResponse struct {
 	AckStatus      string          `json:"ack_status"`
 }
 
-// SpaceBrowserOpenRequest configures POST /internal/v1/workbench/browser/open.
+// SpaceBrowserOpenRequest configures POST /v1/workbench/browser/open.
 type SpaceBrowserOpenRequest struct {
 	URL         string
 	Split       string
@@ -158,7 +158,7 @@ type SpaceBrowserOpenRequest struct {
 	WorktreeID  string
 }
 
-// SpaceBrowserOpenResponse is returned by POST /internal/v1/workbench/browser/open.
+// SpaceBrowserOpenResponse is returned by POST /v1/workbench/browser/open.
 type SpaceBrowserOpenResponse struct {
 	OK           bool    `json:"ok"`
 	CommandID    string  `json:"command_id"`
@@ -173,7 +173,7 @@ type SpaceBrowserOpenResponse struct {
 	AckStatus    string  `json:"ack_status"`
 }
 
-// SpaceFileOpenRequest configures POST /internal/v1/workbench/file/open.
+// SpaceFileOpenRequest configures POST /v1/workbench/file/open.
 type SpaceFileOpenRequest struct {
 	Path       string
 	Line       *int
@@ -186,7 +186,7 @@ type SpaceFileOpenRequest struct {
 	WorktreeID string
 }
 
-// SpaceFileOpenResponse is returned by POST /internal/v1/workbench/file/open.
+// SpaceFileOpenResponse is returned by POST /v1/workbench/file/open.
 type SpaceFileOpenResponse struct {
 	OK        bool    `json:"ok"`
 	CommandID string  `json:"command_id"`
@@ -201,7 +201,7 @@ type SpaceFileOpenResponse struct {
 	AckStatus string  `json:"ack_status"`
 }
 
-// SpaceStageRequest configures POST /internal/v1/workbench/stage.
+// SpaceStageRequest configures POST /v1/workbench/stage.
 type SpaceStageRequest struct {
 	Cmd         string
 	Name        string
@@ -225,7 +225,7 @@ type SpaceStageRequest struct {
 	WorktreeID  string
 }
 
-// SpaceStageResponse is returned by POST /internal/v1/workbench/stage.
+// SpaceStageResponse is returned by POST /v1/workbench/stage.
 type SpaceStageResponse struct {
 	OK                bool            `json:"ok"`
 	TerminalID        string          `json:"terminal_id"`
@@ -265,7 +265,7 @@ type SpaceListOptions struct {
 	IncludeExited bool
 }
 
-// SpaceListResponse is returned by GET /internal/v1/workbench/list.
+// SpaceListResponse is returned by GET /v1/workbench/list.
 type SpaceListResponse struct {
 	OK                bool           `json:"ok"`
 	BotID             string         `json:"bot_id"`
@@ -276,7 +276,7 @@ type SpaceListResponse struct {
 	ExitedHiddenCount int            `json:"exited_hidden_count"`
 }
 
-// SpaceCleanupRequest configures POST /internal/v1/workbench/cleanup.
+// SpaceCleanupRequest configures POST /v1/workbench/cleanup.
 type SpaceCleanupRequest struct {
 	LeaseID   string
 	AllOwned  bool
@@ -284,7 +284,7 @@ type SpaceCleanupRequest struct {
 	SessionID string
 }
 
-// SpaceCleanupResponse is returned by POST /internal/v1/workbench/cleanup.
+// SpaceCleanupResponse is returned by POST /v1/workbench/cleanup.
 type SpaceCleanupResponse struct {
 	OK     bool               `json:"ok"`
 	Report SpaceCleanupReport `json:"report"`

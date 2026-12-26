@@ -87,7 +87,10 @@ function changeEventToDelta(item: ChangeEvent): GlobalDeltaEvent {
     item.action === 'updated' ||
     item.action === 'deleted' ||
     item.action === 'revoked' ||
-    item.action === 'state_changed'
+    item.action === 'state_changed' ||
+    item.action === 'activity' ||
+    item.action === 'command' ||
+    item.action === 'navigate'
       ? item.action
       : 'updated';
   const scope: Record<string, string> = {};
@@ -215,12 +218,10 @@ export function watchChanges(options: WatchOptions): Watcher {
           life.signal,
         );
         if (isAborted()) return;
-        // 服务端优雅断开 SSE（如超时或排水）：先做一次 changes 兜底补偿，再按轻量退避重连
-        if (!streamState.opened) {
-          const ok = await catchUpViaChanges();
-          if (isAborted()) return;
-          if (!ok) failures += 1;
-        }
+        // 服务端优雅断开 SSE（如超时或排水）或未正常打开即返回时，均先通过 changes 补拉防漏事件
+        const ok = await catchUpViaChanges();
+        if (isAborted()) return;
+        if (!ok && !streamState.opened) failures += 1;
       } catch (error) {
         if (isAbort(error) || isAborted()) return;
         if (error instanceof ApiError && error.unauthorized) {

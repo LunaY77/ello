@@ -10,7 +10,7 @@ import (
 )
 
 // InternalProjectSummary describes a read-only project visible to the calling
-// Bot over the Internal Agent Bridge (GET /internal/v1/projects).
+// Bot over GET /v1/projects.
 type InternalProjectSummary struct {
 	ID         string `json:"id"`
 	Name       string `json:"name"`
@@ -18,7 +18,7 @@ type InternalProjectSummary struct {
 	AccessRole string `json:"access_role"`
 }
 
-// InternalProjectListResponse is returned by GET /internal/v1/projects.
+// InternalProjectListResponse is returned by scoped project listing.
 type InternalProjectListResponse struct {
 	OK         bool                     `json:"ok"`
 	Items      []InternalProjectSummary `json:"items"`

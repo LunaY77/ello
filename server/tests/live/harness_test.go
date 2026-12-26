@@ -179,8 +179,6 @@ type readyFilePayload struct {
 	Event        string `json:"event"`
 	Addr         string `json:"addr"`
 	URL          string `json:"url"`
-	InternalAddr string `json:"internal_addr"`
-	InternalURL  string `json:"internal_url"`
 	APITokenPath string `json:"api_token_path"`
 	DatabasePath string `json:"database_path"`
 	Version      string `json:"version"`
@@ -199,7 +197,6 @@ type liveServer struct {
 	ElloHome     string
 	BaseURL      string
 	Addr         string
-	InternalURL  string
 	APIToken     string
 	APITokenPath string
 	DatabasePath string
@@ -250,7 +247,6 @@ func startLiveServer(t *testing.T, opts liveServerOpts) *liveServer {
 		"--data-dir", elloHome,
 		"serve",
 		"--addr", "127.0.0.1:0",
-		"--internal-addr", "127.0.0.1:0",
 		"--ready-file", readyFile,
 	}
 	cmd := exec.Command(bins.Server, args...)
@@ -306,7 +302,6 @@ func startLiveServer(t *testing.T, opts liveServerOpts) *liveServer {
 
 	srv.BaseURL = strings.TrimRight(ready.URL, "/")
 	srv.Addr = ready.Addr
-	srv.InternalURL = strings.TrimRight(ready.InternalURL, "/")
 	srv.APIToken = token
 	srv.APITokenPath = ready.APITokenPath
 	srv.DatabasePath = ready.DatabasePath

@@ -21,7 +21,7 @@ import (
 // TestL1ManagedWorktreeHTMLPreview compiles real ello-server and ello binaries
 // and verifies end-to-end against a live daemon that:
 //  1. A managed child worktree created under $ELLO_HOME/worktrees/<project_id>/<branch>
-//     can preview its local preview.html via POST /internal/v1/workbench/browser/open
+//     can preview its local preview.html via POST /v1/workbench/browser/open
 //     and emits a live `workbench.command` SSE event with a file:// URI.
 //  2. Sensitive $ELLO_HOME paths (bots/<id>/evil.html), ELLO_CHAT_SCRATCH_DIR
 //     (scratch.html), and symlink escapes inside the managed worktree remain
@@ -379,7 +379,7 @@ func main() {
 		os.Exit(2)
 	}
 	payload, _ := json.Marshal(map[string]any{"url": os.Args[1]})
-	req, err := http.NewRequest(http.MethodPost, os.Getenv("ELLO_INTERNAL_URL")+"/internal/v1/workbench/browser/open", bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, os.Getenv("ELLO_URL")+"/v1/workbench/browser/open", bytes.NewReader(payload))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

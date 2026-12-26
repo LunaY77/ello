@@ -12,8 +12,7 @@
 
 为确保 Electron 桌面端自动托管、`ello-server` 独立守护进程与 `ello` CLI 零配置协同，三端统一收敛至同一组默认基准：
 - **默认数据根目录**：**`~/.ello`**（保存 `ello.db`、`api.token`、`connector.key`、`server_identity.json`、`run/server.json`、`models.json`、`bots/`、`projects/`、`worktrees/`、`sessions/`、`skills/`、`traces/`）；
-- **默认公开监听地址**：**`127.0.0.1:18421`**（监听就绪后原子写入 `~/.ello/run/server.json`，多 Worktree 并行测试可传 `127.0.0.1:0` 动态分配空闲端口）；
-- **默认内部桥接地址**：**`127.0.0.1:0`**（或 `unix://<path>`，`0600` 权限，严格限制本机回环）。
+- **默认监听地址**：**`127.0.0.1:18421`**（单一控制面监听器；监听就绪后原子写入 `~/.ello/run/server.json`，多 Worktree 并行测试可传 `127.0.0.1:0` 动态分配空闲端口，`RoleAgentRun` 请求强制校验传输层回环或 UDS）。
 
 ### 1.2 标准 YAML 配置结构与启动强校验不变量
 
@@ -45,17 +44,16 @@ telemetry:
 | `--data-dir` | `ELLO_DATA_DIR`、`ELLO_HOME` | 运行时数据根目录（默认 `~/.ello`） |
 | `--config` | `ELLO_CONFIG` | 指定 YAML 配置文件路径；显式传入但文件不存在时直接报错退出，不静默吞错 |
 | `--db` | `ELLO_DB_PATH` | 显式覆盖 SQLite `ello.db` 文件路径（单测支持 `:memory:` 命名隔离内存库） |
-| `--addr` | `ELLO_SERVER_ADDR` | 覆盖公开控制面监听地址（如 `127.0.0.1:18421` 或 `127.0.0.1:0`） |
-| `--internal-addr` | `ELLO_INTERNAL_ADDR` | 覆盖本机 Internal Agent Bridge 地址（非回环地址启动即拒） |
+| `--addr` | `ELLO_SERVER_ADDR` | 覆盖控制面监听地址（如 `127.0.0.1:18421` 或 `127.0.0.1:0`） |
 | `--token` | `ELLO_API_TOKEN`（CLI 另兼容 `ELLO_TOKEN`） | 覆盖本机 `local_admin` Bearer Token |
 | `--pairing-endpoint` | `ELLO_PAIRING_ENDPOINT` | 覆盖生成 `ello://pair?v=1...` 二维码/配对链接时内嵌的可达地址（如 Tailscale MagicDNS 地址） |
 | `--allow-public` / `--refuse-public` | — | 控制启动期是否允许直接绑定公网 IP 监听地址（`--refuse-public` 默认 `true` 且优先级高于 `--allow-public`；绑定任何非回环监听地址时均会输出一次结构化启动安全告警） |
-| `--ready-file` | — | 双监听均进入可连接态后，以临时文件 rename 方式原子写入 `ReadyEvent` JSON |
+| `--ready-file` | — | 控制面监听进入可连接态后，以临时文件 rename 方式原子写入 `ReadyEvent` JSON |
 | —（仅环境变量） | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_BASE_URL` | 上游模型与追踪密钥**严禁写入 YAML 配置文件**；仅通过进程环境或加密凭据库按需读取 |
 
 - **同账号本机 `api.token` 信任边界与 Fail-Closed Agent 隔离**：
   - `ello-server` 启动时在 `$ELLO_HOME/api.token` 以仅当前操作系统账号可读权限（`0600`）生成本机 `local_admin` 凭据；本机同 OS 账号下的独立终端与桌面应用可自动读取该凭据访问回环控制面（即**同账号本机信任边界**）。
-  - 凡处于 Agent Run 上下文（存在 `ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话凭据文件），`ello` CLI 严格执行 **Fail-Closed**：仅使用受限 `ert_*` 令牌访问 `/v1/`，**严禁静默回退读取宿主机 `api.token`**，对 `ello token`、`ello devices` 等宿主专用命令直接本地阻断并返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
+  - 凡处于 Agent Run 上下文（存在 `ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话凭据文件），`ello` CLI 严格执行 **Fail-Closed**：仅使用受限 `ert_*` 令牌访问本机回环/UDS `/v1/`，**严禁静默回退读取宿主机 `api.token`**，对 `ello token`、`ello devices` 等宿主专用命令直接本地阻断并返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
 
 ### 1.4 `ello doctor [--ping]` 固定诊断 Schema
 

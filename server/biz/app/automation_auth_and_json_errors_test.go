@@ -275,7 +275,7 @@ func TestClaudeAuthEnvHotInvalidation(t *testing.T) {
 	}
 }
 
-func TestDualHertzJSON404And405ErrorEnvelopes(t *testing.T) {
+func TestUnifiedHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -288,7 +288,6 @@ func TestDualHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 	rt, err := app.New(ctx, app.Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -347,13 +346,14 @@ func TestDualHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 		}
 	}
 
-	// Public Hertz: 404 NoRoute (unmatched path and leaked internal path) and 405 NoMethod.
+	// Unified Hertz: 404 NoRoute and 405 NoMethod return JSON envelopes.
 	checkJSONErr(t, http.MethodGet, rt.BaseURL+"/v1/nonexistent", rt.APIToken, http.StatusNotFound, errno.ResourceNotFound.Key)
-	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/internal/v1/ask", rt.APIToken, http.StatusNotFound, errno.ResourceNotFound.Key)
+	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/internal/ask", rt.APIToken, http.StatusNotFound, errno.ResourceNotFound.Key)
 	checkJSONErr(t, http.MethodDelete, rt.BaseURL+"/v1/automations", rt.APIToken, http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
+	checkJSONErr(t, http.MethodDelete, rt.BaseURL+"/v1/whoami", rt.APIToken, http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
 	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/healthz", "", http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
 
-	// Public CORS OPTIONS preflight must still return 204 No Content (not 405).
+	// CORS OPTIONS preflight must still return 204 No Content (not 405).
 	optReq, _ := http.NewRequestWithContext(ctx, http.MethodOptions, rt.BaseURL+"/v1/automations/constraints", nil)
 	optReq.Header.Set("Origin", "http://127.0.0.1:5173")
 	optResp, err := http.DefaultClient.Do(optReq)
@@ -364,10 +364,6 @@ func TestDualHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 	if optResp.StatusCode != http.StatusNoContent {
 		t.Fatalf("OPTIONS preflight status = %d, want 204", optResp.StatusCode)
 	}
-
-	// Internal Agent Bridge Hertz: 404 NoRoute and 405 NoMethod return JSON envelopes.
-	checkJSONErr(t, http.MethodGet, rt.InternalURL+"/internal/v1/nonexistent", "", http.StatusNotFound, errno.ResourceNotFound.Key)
-	checkJSONErr(t, http.MethodDelete, rt.InternalURL+"/internal/v1/whoami", "", http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
 
 	// Multi-byte UTF-8 path exceeding 256 bytes must truncate on rune boundary (valid UTF-8).
 	longUTF8Path := "/v1/" + strings.Repeat("汉", 120)

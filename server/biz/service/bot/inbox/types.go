@@ -195,7 +195,7 @@ type ResolveView struct {
 	ResumedVia string `json:"resumed_via"`
 }
 
-// AskUserResult is the response returned by POST /internal/v1/ask.
+// AskUserResult is the response returned by POST /v1/ask.
 type AskUserResult struct {
 	OK                bool     `json:"ok"`
 	InboxItemID       string   `json:"inbox_item_id"`

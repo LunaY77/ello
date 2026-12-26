@@ -654,6 +654,180 @@
         ],
         "type": "object"
       },
+      "AskItemView": {
+        "description": "AskItemView summarizes one choice Inbox item in the calling Bot and Session scope.",
+        "properties": {
+          "choice": {
+            "nullable": true,
+            "type": "string"
+          },
+          "comment_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "multi_select": {
+            "type": "boolean"
+          },
+          "option_details": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemAskOptionView"
+            },
+            "type": "array"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "recommended": {
+            "nullable": true,
+            "type": "string"
+          },
+          "reply_text": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resolved_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InboxState"
+          },
+          "work_item_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment_id",
+          "created_at",
+          "inbox_item_id",
+          "multi_select",
+          "options",
+          "question",
+          "state",
+          "work_item_id"
+        ],
+        "type": "object"
+      },
+      "AskUserRequest": {
+        "description": "AskUserRequest submits a structured Needs You choice card bound to a work item.",
+        "properties": {
+          "cancel_on_timeout": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "item_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "multi_select": {
+            "type": "boolean"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "question": {
+            "type": "string"
+          },
+          "recommended": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "wait": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "AskUserResponse": {
+        "description": "AskUserResponse returns the created or resolved choice Inbox card and bound work item metadata.",
+        "properties": {
+          "approved": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "attachments": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cancelled": {
+            "type": "boolean"
+          },
+          "choice": {
+            "nullable": true,
+            "type": "string"
+          },
+          "comment_id": {
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reply_text": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selected_label": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selected_option_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selected_option_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "comment_id",
+          "inbox_item_id",
+          "ok",
+          "status",
+          "work_item_id"
+        ],
+        "type": "object"
+      },
       "AuthMode": {
         "enum": [
           "personal_subscription",
@@ -1447,6 +1621,64 @@
         },
         "type": "object"
       },
+      "BotCreateOfferProposal": {
+        "description": "BotCreateOfferProposal describes the normalized pending Bot offer payload.",
+        "properties": {
+          "avatar_ref": {
+            "nullable": true,
+            "type": "string"
+          },
+          "connector_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default_effort": {
+            "$ref": "#/components/schemas/ReasoningEffortLevel"
+          },
+          "default_fast": {
+            "type": "boolean"
+          },
+          "default_harness_id": {
+            "$ref": "#/components/schemas/HarnessId"
+          },
+          "default_model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "$ref": "#/components/schemas/BotPermissionMode"
+          },
+          "initial_soul": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connector_ids",
+          "default_effort",
+          "default_fast",
+          "default_harness_id",
+          "default_permission_mode",
+          "initial_soul",
+          "name",
+          "project_ids",
+          "role"
+        ],
+        "type": "object"
+      },
       "BotDeleteMode": {
         "enum": [
           "archive",
@@ -1981,6 +2213,59 @@
         },
         "type": "object"
       },
+      "BotOfferResponse": {
+        "description": "BotOfferResponse is returned with HTTP 201 Created by POST /v1/bots/offer.",
+        "properties": {
+          "created_bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "offer_id": {
+            "type": "string"
+          },
+          "offered_at": {
+            "type": "string"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/BotCreateOfferProposal"
+          },
+          "proposer_bot_id": {
+            "type": "string"
+          },
+          "proposer_bot_name": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BotOfferStatus"
+          }
+        },
+        "required": [
+          "node_id",
+          "offer_id",
+          "offered_at",
+          "proposal",
+          "proposer_bot_id",
+          "proposer_bot_name",
+          "seq",
+          "session_id",
+          "status"
+        ],
+        "type": "object"
+      },
       "BotOfferStatus": {
         "enum": [
           "pending",
@@ -1994,6 +2279,62 @@
           "superseded"
         ],
         "type": "string"
+      },
+      "BotOfferStatusResponse": {
+        "description": "BotOfferStatusResponse reports the current resolution status and created Bot metadata of an offer.",
+        "properties": {
+          "created_bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "created_bot_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "offer_id": {
+            "type": "string"
+          },
+          "offered_at": {
+            "type": "string"
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/BotCreateOfferProposal"
+          },
+          "proposer_bot_id": {
+            "type": "string"
+          },
+          "proposer_bot_name": {
+            "type": "string"
+          },
+          "raw_status": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resolved_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BotOfferStatus"
+          }
+        },
+        "required": [
+          "offer_id",
+          "offered_at",
+          "proposal",
+          "proposer_bot_id",
+          "proposer_bot_name",
+          "session_id",
+          "status"
+        ],
+        "type": "object"
       },
       "BotPage": {
         "description": "BotPage returns a cursor-paginated slice of Bots.",
@@ -2823,7 +3164,7 @@
         "type": "string"
       },
       "BrowserHandoffResumeResponse": {
-        "description": "BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume.",
+        "description": "BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume\n and POST /v1/browser/handoff-resume.",
         "properties": {
           "resolved_inbox_item_id": {
             "nullable": true,
@@ -3080,6 +3421,100 @@
         ],
         "type": "object"
       },
+      "CancelAskRequest": {
+        "description": "CancelAskRequest cancels a pending choice Inbox ask card created by the caller Bot.",
+        "properties": {
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CancelAskResponse": {
+        "description": "CancelAskResponse confirms cancellation of a pending choice Inbox ask card.",
+        "properties": {
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resolved_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InboxState"
+          },
+          "work_item_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "inbox_item_id",
+          "ok",
+          "state"
+        ],
+        "type": "object"
+      },
+      "CancelBotOfferRequest": {
+        "description": "CancelBotOfferRequest cancels a pending Bot creation offer in the caller session.",
+        "properties": {
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CancelBotSoulEditRequest": {
+        "description": "CancelBotSoulEditRequest cancels a pending SOUL.md diff proposal created by the caller Bot.",
+        "properties": {
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CancelBotSoulEditResponse": {
+        "description": "CancelBotSoulEditResponse confirms cancellation of a pending SOUL.md diff proposal.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "resolved_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/InboxState"
+          }
+        },
+        "required": [
+          "bot_id",
+          "inbox_item_id",
+          "ok",
+          "state"
+        ],
+        "type": "object"
+      },
       "CancelDelegationRequest": {
         "description": "CancelDelegationRequest binds POST /v1/delegate/cancel.",
         "properties": {
@@ -3151,6 +3586,46 @@
           "status",
           "task_id"
         ],
+        "type": "object"
+      },
+      "CaptureBrowserSnapshotRequest": {
+        "description": "CaptureBrowserSnapshotRequest captures a semantic DOM snapshot via POST /v1/browser/snapshot.\n When browser_tab_id is empty inside an Agent Run, the latest active session tab is used.",
+        "properties": {
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "compact": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "computer_target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComputerTarget"
+              }
+            ],
+            "nullable": true
+          },
+          "delta": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "interactive_only": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "is_background_automation": {
+            "type": "boolean"
+          },
+          "preferred_host_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "selector": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "ChangeEventItem": {
@@ -3346,6 +3821,38 @@
           "cancelled"
         ],
         "type": "string"
+      },
+      "CloseBrowserTabRequest": {
+        "description": "CloseBrowserTabRequest closes a managed browser tab via POST /v1/browser/close.",
+        "properties": {
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "CloseBrowserTabResponse": {
+        "description": "CloseBrowserTabResponse confirms tab closure via POST /v1/browser/close.",
+        "properties": {
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "browser_tab_id",
+          "closed",
+          "ok"
+        ],
+        "type": "object"
       },
       "CodeCommentListResponse": {
         "description": "CodeCommentListResponse returns keyset-paginated code review comments.",
@@ -4288,6 +4795,58 @@
             "format": "int64",
             "nullable": true,
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "CreateBotOfferRequest": {
+        "description": "CreateBotOfferRequest submits a pending Bot creation proposal card for owner approval.",
+        "properties": {
+          "avatar_ref": {
+            "nullable": true,
+            "type": "string"
+          },
+          "connector_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default_effort": {
+            "$ref": "#/components/schemas/ReasoningEffortLevel"
+          },
+          "default_fast": {
+            "type": "boolean"
+          },
+          "default_harness_id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HarnessId"
+              }
+            ],
+            "nullable": true
+          },
+          "default_model": {
+            "nullable": true,
+            "type": "string"
+          },
+          "default_permission_mode": {
+            "$ref": "#/components/schemas/BotPermissionMode"
+          },
+          "initial_soul": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "project_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "role": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -7859,6 +8418,29 @@
         ],
         "type": "object"
       },
+      "ListAsksResponse": {
+        "description": "ListAsksResponse returns keyset-paginated choice Inbox items in caller scope.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AskItemView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "items"
+        ],
+        "type": "object"
+      },
       "ListBotMailInboxRequest": {
         "description": "ListBotMailInboxRequest binds POST /v1/mail/inbox.",
         "properties": {
@@ -7909,6 +8491,25 @@
         "required": [
           "items",
           "mail_unread_count",
+          "ok"
+        ],
+        "type": "object"
+      },
+      "ListBotOffersResponse": {
+        "description": "ListBotOffersResponse returns Bot creation offers proposed in the caller session.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotOfferStatusResponse"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
           "ok"
         ],
         "type": "object"
@@ -8613,6 +9214,39 @@
           "exporter",
           "langfuse_configured"
         ],
+        "type": "object"
+      },
+      "OpenBrowserTabRequest": {
+        "description": "OpenBrowserTabRequest opens a managed browser tab via POST /v1/browser/open.\n When profile_id is empty, the server resolves a default managed profile within\n the authenticated caller scope.",
+        "properties": {
+          "computer_target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComputerTarget"
+              }
+            ],
+            "nullable": true
+          },
+          "is_background_automation": {
+            "type": "boolean"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "preferred_host_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "OrchestrateEmptyResponse": {
@@ -9491,6 +10125,105 @@
           "layers",
           "session_id",
           "total_prompt_tokens"
+        ],
+        "type": "object"
+      },
+      "ProposeBotSoulEditRequest": {
+        "description": "ProposeBotSoulEditRequest submits a proposed SOUL.md edit for owner diff approval.",
+        "properties": {
+          "expected_revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "proposed_content": {
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timeout_seconds": {
+            "format": "double",
+            "nullable": true,
+            "type": "number"
+          },
+          "wait": {
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "ProposeBotSoulEditResponse": {
+        "description": "ProposeBotSoulEditResponse returns the created or resolved SOUL.md diff approval card.",
+        "properties": {
+          "added_lines": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "approved": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "base_revision": {
+            "nullable": true,
+            "type": "string"
+          },
+          "base_sha256": {
+            "type": "string"
+          },
+          "bot_id": {
+            "type": "string"
+          },
+          "bot_name": {
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "type": "string"
+          },
+          "new_sha256": {
+            "nullable": true,
+            "type": "string"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "proposed_sha256": {
+            "type": "string"
+          },
+          "reason": {
+            "nullable": true,
+            "type": "string"
+          },
+          "removed_lines": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          },
+          "unified_diff": {
+            "type": "string"
+          },
+          "updated_at": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "added_lines",
+          "base_sha256",
+          "bot_id",
+          "bot_name",
+          "inbox_item_id",
+          "ok",
+          "proposed_sha256",
+          "removed_lines",
+          "status",
+          "unified_diff"
         ],
         "type": "object"
       },
@@ -10517,8 +11250,12 @@
             "type": "array"
           },
           "decided_via": {
-            "nullable": true,
-            "type": "string"
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/InboxDecidedVia"
+              }
+            ],
+            "nullable": true
           },
           "decision": {
             "nullable": true,
@@ -10542,7 +11279,7 @@
             "type": "boolean"
           },
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/InboxKind"
           },
           "note": {
             "nullable": true,
@@ -10712,6 +11449,34 @@
         ],
         "type": "object"
       },
+      "ResumeBrowserHandoffRequest": {
+        "description": "ResumeBrowserHandoffRequest resumes a browser tab after human intervention via\n POST /v1/browser/handoff-resume.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "decided_via": {
+            "$ref": "#/components/schemas/InboxDecidedVia"
+          },
+          "expected_args_hash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "expected_control_epoch": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "note": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "ResumeBrowserTabHandoffRequest": {
         "description": "ResumeBrowserTabHandoffRequest returns tab control from human back to agent.",
         "properties": {
@@ -10854,6 +11619,135 @@
           "override_prompt": {
             "nullable": true,
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RunBrowserActionRequest": {
+        "description": "RunBrowserActionRequest executes a single browser action via POST /v1/browser/action.",
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/BrowserActionKind"
+          },
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "compact": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "computer_target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComputerTarget"
+              }
+            ],
+            "nullable": true
+          },
+          "cursor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BrowserCursorPosition"
+              }
+            ],
+            "nullable": true
+          },
+          "delta": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "expect_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "extra_args": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BrowserActionExtraArgs"
+              }
+            ],
+            "nullable": true
+          },
+          "interactive_only": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "is_background_automation": {
+            "type": "boolean"
+          },
+          "key": {
+            "nullable": true,
+            "type": "string"
+          },
+          "preferred_host_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "ref": {
+            "nullable": true,
+            "type": "string"
+          },
+          "secret_ref": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSecretRefPayload"
+              }
+            ],
+            "nullable": true
+          },
+          "selector": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timeout_ms": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "value": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RunBrowserBatchRequest": {
+        "description": "RunBrowserBatchRequest executes a sequence of browser actions via POST /v1/browser/batch.",
+        "properties": {
+          "bail": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "browser_tab_id": {
+            "type": "string"
+          },
+          "computer_target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ComputerTarget"
+              }
+            ],
+            "nullable": true
+          },
+          "expect_url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "is_background_automation": {
+            "type": "boolean"
+          },
+          "preferred_host_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserActionStep"
+            },
+            "type": "array"
           }
         },
         "type": "object"
@@ -15018,6 +15912,7 @@
       },
       "WorkbenchAckStatus": {
         "enum": [
+          "navigated",
           "layout_applied",
           "ignored",
           "failed"
@@ -16498,6 +17393,127 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/v1/ask": {
+      "get": {
+        "description": "List agent asks Lists choice Inbox items scoped to the calling Bot and Session.",
+        "operationId": "BotService_ListAsks",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListAsksResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "List agent asks Lists choice Inbox items scoped to the calling Bot and Session",
+        "tags": [
+          "BotService"
+        ]
+      },
+      "post": {
+        "description": "Ask user for decision Submits a structured Needs You choice card bound to a work item and optionally blocks for inline resolution.",
+        "operationId": "BotService_AskUser",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskUserRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AskUserResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Ask user for decision Submits a structured Needs You choice card bound to a work item and optionally blocks for inline",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/ask/{inbox_item_id}/cancel": {
+      "post": {
+        "description": "Cancel pending ask Cancels a pending choice Inbox ask card created by the caller Bot.",
+        "operationId": "BotService_CancelAsk",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "inbox_item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelAskRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAskResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Cancel pending ask Cancels a pending choice Inbox ask card created by the caller Bot",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
     "/v1/auth/stream-ticket": {
       "post": {
         "description": "Issue one-time SSE or WebSocket stream ticket. Issues a 30-second single-use ticket scoped to events, session, terminal, or host_bridge.",
@@ -17344,6 +18360,227 @@
           }
         },
         "summary": "Create Bot Creates a new Bot with its Home Session, SOUL.md, and initial permissions",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/offer": {
+      "post": {
+        "description": "Create Bot creation offer Submits a pending Bot creation proposal card in the caller session for owner approval.",
+        "operationId": "BotService_CreateBotOffer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBotOfferRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOfferResponse"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "summary": "Create Bot creation offer Submits a pending Bot creation proposal card in the caller session for owner approval",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/offers": {
+      "get": {
+        "description": "List Bot creation offers Lists Bot creation offers proposed in the caller session with unified status filtering.",
+        "operationId": "BotService_ListBotOffers",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListBotOffersResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "List Bot creation offers Lists Bot creation offers proposed in the caller session with unified status filtering",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/offers/{offer_id}": {
+      "get": {
+        "description": "Get Bot creation offer Fetches the current resolution status and created Bot metadata of a Bot creation offer.",
+        "operationId": "BotService_GetBotOffer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOfferStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Get Bot creation offer Fetches the current resolution status and created Bot metadata of a Bot creation offer",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/offers/{offer_id}/cancel": {
+      "post": {
+        "description": "Cancel Bot creation offer Cancels a pending Bot creation offer proposed in the caller session.",
+        "operationId": "BotService_CancelBotOffer",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelBotOfferRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotOfferStatusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Cancel Bot creation offer Cancels a pending Bot creation offer proposed in the caller session",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/soul/proposals/{inbox_item_id}/cancel": {
+      "post": {
+        "description": "Cancel Bot SOUL.md proposal Cancels a pending SOUL.md diff proposal created by the caller Bot.",
+        "operationId": "BotService_CancelBotSoulEdit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "inbox_item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelBotSoulEditRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelBotSoulEditResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Cancel Bot SOUL.md proposal Cancels a pending SOUL.md diff proposal created by the caller Bot",
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/soul/propose": {
+      "post": {
+        "description": "Propose Bot SOUL.md edit Creates a pending SOUL.md diff approval card for the caller Bot and optionally waits for owner decision.",
+        "operationId": "BotService_ProposeBotSoulEdit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProposeBotSoulEditRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposeBotSoulEditResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Propose Bot SOUL.md edit Creates a pending SOUL.md diff approval card for the caller Bot and optionally waits for owner",
         "tags": [
           "BotService"
         ]
@@ -18352,9 +19589,169 @@
         ]
       }
     },
+    "/v1/browser/action": {
+      "post": {
+        "description": "Execute a guarded browser action. Runs a single action on browser_tab_id (or the latest session tab for screenshot/snapshot) with fail-closed agent security.",
+        "operationId": "AutomationService_RunBrowserAction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunBrowserActionRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserActionResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Execute a guarded browser action",
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/batch": {
+      "post": {
+        "description": "Execute a batch of guarded browser actions. Runs ordered action steps sequentially with fail-closed agent security.",
+        "operationId": "AutomationService_RunBrowserBatch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunBrowserBatchRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserBatchResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Execute a batch of guarded browser actions",
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/close": {
+      "post": {
+        "description": "Close a managed browser tab by ID. Enforces caller ownership and removes the tab registration.",
+        "operationId": "AutomationService_CloseBrowserTab",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseBrowserTabRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseBrowserTabResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Close a managed browser tab by ID",
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/handoff-resume": {
+      "post": {
+        "description": "Resume a browser tab after human intervention. Resolves any pending handoff card and returns tab control to the agent or caller.",
+        "operationId": "AutomationService_ResumeBrowserHandoff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResumeBrowserHandoffRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserHandoffResumeResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Resume a browser tab after human intervention",
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
+    "/v1/browser/open": {
+      "post": {
+        "description": "Open a managed browser tab with default profile resolution. Auto-selects the highest-priority visible profile when profile_id is omitted.",
+        "operationId": "AutomationService_OpenBrowserTab",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenBrowserTabRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserTabView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "summary": "Open a managed browser tab with default profile resolution",
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
     "/v1/browser/profiles": {
       "get": {
-        "description": "List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project, session).",
+        "description": "List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project); agent_run callers see only profiles visible to their scope.",
         "operationId": "AutomationService_ListBrowserProfiles",
         "parameters": [
           {
@@ -18388,7 +19785,7 @@
         ]
       },
       "post": {
-        "description": "Create a managed browser profile. Allocates an isolated browser partition for global, bot, project, or session use.",
+        "description": "Create a managed browser profile. Allocates an isolated browser partition for global, bot, or project use.",
         "operationId": "AutomationService_CreateBrowserProfile",
         "requestBody": {
           "content": {
@@ -18473,9 +19870,41 @@
         ]
       }
     },
+    "/v1/browser/snapshot": {
+      "post": {
+        "description": "Capture a semantic browser snapshot. Defaults to the current session's latest active open tab when browser_tab_id is omitted in an Agent Run.",
+        "operationId": "AutomationService_CaptureBrowserSnapshot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureBrowserSnapshotRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserSnapshotResult"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Capture a semantic browser snapshot",
+        "tags": [
+          "AutomationService"
+        ]
+      }
+    },
     "/v1/browser/tabs": {
       "get": {
-        "description": "List controlled browser tabs. Optionally filters open tabs by session_id or project_id.",
+        "description": "List controlled browser tabs. Optionally filters open tabs by session_id or project_id; agent_run callers are confined to their own run scope.",
         "operationId": "AutomationService_ListBrowserTabs",
         "parameters": [
           {
@@ -26680,7 +28109,7 @@
       "name": "AuthControlPlaneService"
     },
     {
-      "description": "AutomationService exposes all 14 public browser profile, tab, action, batch, snapshot, and human-handoff routes under /v1/browser.",
+      "description": "AutomationService exposes all 20 browser profile, tab, action, batch, snapshot, and human-handoff routes under /v1/browser.",
       "name": "AutomationService"
     },
     {

@@ -101,6 +101,7 @@ func RegisterProtected(
 	cfg middleware.RouteMiddlewareConfig,
 	extraMW ...app.HandlerFunc,
 ) {
+	cfg = cfg.WithSharedIdempotency()
 	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
 		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
 		if len(extraMW) == 0 {

@@ -1,4 +1,4 @@
-package agentbridge
+package bot
 
 import (
 	"context"
@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +13,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
+	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -25,28 +24,49 @@ import (
 )
 
 // shortAskWaitSlotSkipThreshold is the strict upper bound (in seconds) below
-// which POST /internal/v1/ask --wait keeps its concurrency slot instead of
-// releasing and reacquiring it, avoiding unnecessary slot churn on brief probes.
+// which POST /v1/ask --wait keeps its concurrency slot instead of releasing
+// and reacquiring it, avoiding unnecessary slot churn on brief probes.
 const shortAskWaitSlotSkipThreshold = 5.0
 
-// AskUser handles POST /internal/v1/ask.
+// AskChoicePayloadView decodes the canonical choice Inbox payload JSON for
+// GET /v1/ask listing projections.
+type AskChoicePayloadView struct {
+	ItemID      string               `json:"item_id"`
+	WorkItemID  string               `json:"work_item_id"`
+	CommentID   string               `json:"comment_id"`
+	Question    string               `json:"question"`
+	Recommended *string              `json:"recommended"`
+	MultiSelect bool                 `json:"multi_select"`
+	Options     []inbox.ChoiceOption `json:"options"`
+}
+
+// AskChoiceResolutionView decodes the committed selected_option_ids resolution
+// JSON on a resolved choice Inbox card.
+type AskChoiceResolutionView struct {
+	SelectedOptionIDs []string `json:"selected_option_ids"`
+	Note              string   `json:"note"`
+	Reason            string   `json:"reason"`
+}
+
+// AskUser handles POST /v1/ask for scoped RoleAgentRun callers.
 func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
 		return
 	}
 	if h == nil || (h.items == nil && h.inbox == nil) {
-		WriteInternalError(c, http.StatusServiceUnavailable, "ASK_PORT_UNAVAILABLE", "Ask inbox port is not configured.", false, nil)
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Ask inbox service is not configured."))
 		return
 	}
-	var req bridgemodel.AskUserRequest
+	var req botmodel.AskUserRequest
 	if err := pack.Bind(c, &req); err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	askOpts, recLabel, err := validateAskRequest(&req)
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 
@@ -58,7 +78,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 	if req.GetWait() {
 		preItemID, err = constants.NewPrefixedID(constants.PrefixInboxItem)
 		if err != nil {
-			WriteDomainError(c, err)
+			pack.Error(c, err)
 			return
 		}
 		// Pre-register the inline waiter BEFORE persisting the inbox row so
@@ -86,7 +106,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 			MultiSelect:    req.GetMultiSelect(),
 		}, h.waiters)
 		if aErr != nil {
-			WriteDomainError(c, aErr)
+			pack.Error(c, aErr)
 			return
 		}
 		item = &askRes.InboxItem
@@ -95,7 +115,7 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 	} else {
 		created, cErr := h.createAskInboxItem(ctx, scope, preItemID, &req, askOpts, recLabel)
 		if cErr != nil {
-			WriteDomainError(c, cErr)
+			pack.Error(c, cErr)
 			return
 		}
 		item = created
@@ -117,25 +137,25 @@ func (h *Handler) AskUser(ctx context.Context, c *app.RequestContext) {
 		ctx, *scope, item, workItemID, commentID, waitCh, cancelWaiter, req.TimeoutSeconds, req.GetCancelOnTimeout(),
 	)
 	if waitErr != nil {
-		WriteDomainError(c, waitErr)
+		pack.Error(c, waitErr)
 		return
 	}
 	pack.OK(c, resp)
 }
 
 func parseAskOptionSpec(raw string) (label string, desc *string) {
-	trimmed := strings.TrimSpace(raw)
-	if left, right, ok := strings.Cut(trimmed, " | "); ok {
+	trimmedSpec := strings.TrimSpace(raw)
+	if left, right, ok := strings.Cut(trimmedSpec, " | "); ok {
 		l := strings.TrimSpace(left)
 		r := strings.TrimSpace(right)
 		if l != "" && r != "" {
 			return l, &r
 		}
 	}
-	return trimmed, nil
+	return trimmedSpec, nil
 }
 
-func validateAskRequest(req *bridgemodel.AskUserRequest) ([]workitem.AskOption, *string, error) {
+func validateAskRequest(req *botmodel.AskUserRequest) ([]workitem.AskOption, *string, error) {
 	question := req.GetQuestion()
 	if strings.TrimSpace(question) == "" || utf8.RuneCountInString(question) > 4000 {
 		return nil, nil, errno.ValidationError.WithMessage("question length must be between 1 and 4000 characters.")
@@ -203,7 +223,7 @@ func (h *Handler) createAskInboxItem(
 	ctx context.Context,
 	scope *workitem.InternalCallerScope,
 	preItemID string,
-	req *bridgemodel.AskUserRequest,
+	req *botmodel.AskUserRequest,
 	askOpts []workitem.AskOption,
 	recLabel *string,
 ) (*inbox.ItemView, error) {
@@ -281,8 +301,8 @@ func (h *Handler) waitForAskResolution(
 	// Skip releasing the concurrency slot for very short wait probes (<5s) to
 	// avoid gratuitous slot churn. For normal waits (>=5s or unbounded), once a
 	// slot is released it MUST be fully reacquired via ReacquireSlot(ctx, ...)
-	// before returning an active HTTP 200 so the parent run never resumes as an
-	// uncounted ghost run stuck in waiting_for_user.
+	// before returning HTTP 200 so the parent run never resumes as an uncounted
+	// ghost run stuck in waiting_for_user.
 	shouldReleaseSlot := h.slots != nil &&
 		(timeoutSeconds == nil || *timeoutSeconds <= 0 || *timeoutSeconds >= shortAskWaitSlotSkipThreshold)
 	slotReleased := false
@@ -303,7 +323,7 @@ func (h *Handler) waitForAskResolution(
 	if slotReleased {
 		reacquired = true
 		if err := h.slots.ReacquireSlot(ctx, scope, item.ID); err != nil {
-			slog.WarnContext(ctx, "agentbridge: failed to reacquire concurrency slot after ask wait",
+			slog.WarnContext(ctx, "bot: failed to reacquire concurrency slot after ask wait",
 				"run_id", scope.RunID,
 				"inbox_item_id", item.ID,
 				"error", err,
@@ -343,11 +363,9 @@ func (h *Handler) awaitAskOutcome(
 		return h.buildAskResolutionResponse(item.ID, workItemID, commentID, res)
 	case <-waitCtx.Done():
 		// Unregister the inline waiter FIRST (atomic under AskWaiterRegistry.mu)
-		// before CancelAsk or ReacquireSlot runs. Because Notify sends into the
-		// buffered channel under the same mutex, any human answer committed
-		// strictly before cancelWaiter() is guaranteed to be readable below, and
-		// any answer arriving after cancelWaiter() observes Notify()==false and
-		// wakes the session via durable_resume (zero lost answers).
+		// before CancelAsk or ReacquireSlot runs so any human answer committed
+		// strictly before cancelWaiter() is readable below and any answer
+		// arriving after observes Notify()==false and wakes via durable_resume.
 		if cancelWaiter != nil {
 			cancelWaiter()
 		}
@@ -374,7 +392,7 @@ func (h *Handler) awaitAskOutcome(
 				if cErr == nil {
 					cancelled = true
 				} else if !errors.Is(cErr, errno.InboxAlreadyResolved) {
-					slog.WarnContext(ctx, "agentbridge: auto-cancel ask on wait timeout failed",
+					slog.WarnContext(ctx, "bot: auto-cancel ask on wait timeout failed",
 						"inbox_item_id", item.ID, "run_id", scope.RunID, "error", cErr)
 				}
 			} else if h.inbox != nil {
@@ -386,7 +404,7 @@ func (h *Handler) awaitAskOutcome(
 				if cErr == nil {
 					cancelled = true
 				} else if !errors.Is(cErr, errno.InboxAlreadyResolved) {
-					slog.WarnContext(ctx, "agentbridge: auto-dismiss ask on wait timeout failed",
+					slog.WarnContext(ctx, "bot: auto-dismiss ask on wait timeout failed",
 						"inbox_item_id", item.ID, "run_id", scope.RunID, "error", cErr)
 				}
 			}
@@ -466,90 +484,28 @@ func truncateRunes(s string, maxLen int) string {
 	return string(r[:maxLen])
 }
 
-// CreateBotOffer handles POST /internal/v1/bots/offer (HTTP 201 Created).
-// It delegates directly to session.Service.CreateBotOffer so the proposal is
-// written as a bot.create_offer system.notice node in the session's JSONL v4
-// journal and broadcast live over the session SSE bus.
-func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
-		return
-	}
-	if h == nil || h.botOffers == nil {
-		WriteInternalError(c, http.StatusServiceUnavailable, "BOT_OFFER_PORT_UNAVAILABLE", "Bot offer service is not configured on internal bridge.", false, nil)
-		return
-	}
-	var req bridgemodel.InternalBotOfferRequest
-	if err := pack.Bind(c, &req); err != nil {
-		WriteDomainError(c, err)
-		return
-	}
-	var harnessID *sse.HarnessID
-	if req.DefaultHarnessId != nil {
-		hid := sse.HarnessID(*req.DefaultHarnessId)
-		harnessID = &hid
-	}
-	resp, err := h.botOffers.CreateBotOffer(ctx, scope.SessionID, scope.BotID, nonEmptyPtr(scope.RunID), sessionsvc.BotCreateOfferRequest{
-		Name:                  req.GetName(),
-		Role:                  req.GetRole(),
-		AvatarRef:             req.AvatarRef,
-		InitialSoul:           req.GetInitialSoul(),
-		DefaultHarnessID:      harnessID,
-		DefaultModel:          req.DefaultModel,
-		DefaultEffort:         req.GetDefaultEffort(),
-		DefaultFast:           req.GetDefaultFast(),
-		DefaultPermissionMode: req.GetDefaultPermissionMode(),
-		ProjectIDs:            req.GetProjectIds(),
-		ConnectorIDs:          req.GetConnectorIds(),
-	})
+// CancelAsk handles POST /v1/ask/:inbox_item_id/cancel.
+func (h *Handler) CancelAsk(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
 	if err != nil {
-		WriteDomainError(c, err)
-		return
-	}
-	pack.Created(c, resp)
-}
-
-// AskChoicePayloadView decodes the canonical choice Inbox payload JSON for
-// GET /internal/v1/ask listing projections.
-type AskChoicePayloadView struct {
-	ItemID      string               `json:"item_id"`
-	WorkItemID  string               `json:"work_item_id"`
-	CommentID   string               `json:"comment_id"`
-	Question    string               `json:"question"`
-	Recommended *string              `json:"recommended"`
-	MultiSelect bool                 `json:"multi_select"`
-	Options     []inbox.ChoiceOption `json:"options"`
-}
-
-// AskChoiceResolutionView decodes the committed selected_option_ids resolution
-// JSON on a resolved choice Inbox card.
-type AskChoiceResolutionView struct {
-	SelectedOptionIDs []string `json:"selected_option_ids"`
-	Note              string   `json:"note"`
-	Reason            string   `json:"reason"`
-}
-
-// InternalCancelAsk handles POST /internal/v1/ask/:inbox_item_id/cancel.
-func (h *Handler) InternalCancelAsk(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
+		pack.Error(c, err)
 		return
 	}
 	if h == nil || h.items == nil {
-		WriteInternalError(c, http.StatusServiceUnavailable, "ASK_PORT_UNAVAILABLE", "Ask service is not configured.", false, nil)
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Ask service is not configured."))
 		return
 	}
-	var req bridgemodel.InternalCancelAskRequest
+	var req botmodel.CancelAskRequest
 	if _, err := pack.BindOptional(c, &req); err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	res, err := h.items.CancelAsk(ctx, *scope, req.GetInboxItemId(), req.Reason, h.waiters)
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	pack.OK(c, &bridgemodel.InternalCancelAskResponse{
+	pack.OK(c, &botmodel.CancelAskResponse{
 		Ok:          true,
 		InboxItemId: res.InboxItemID,
 		State:       res.State,
@@ -559,26 +515,27 @@ func (h *Handler) InternalCancelAsk(ctx context.Context, c *app.RequestContext) 
 	})
 }
 
-// InternalListAsks handles GET /internal/v1/ask, returning pending, resolved,
-// approved, rejected, cancelled, ignored, superseded, expired, or all choice
-// Inbox items scoped to the caller's Bot and Session.
-func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
+// ListAsks handles GET /v1/ask, returning pending, resolved, approved,
+// rejected, cancelled, ignored, superseded, expired, or all choice Inbox items
+// scoped to the caller's Bot and Session.
+func (h *Handler) ListAsks(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
 		return
 	}
 	if h == nil || h.inbox == nil {
-		WriteInternalError(c, http.StatusServiceUnavailable, "ASK_PORT_UNAVAILABLE", "Ask inbox port is not configured.", false, nil)
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Ask inbox service is not configured."))
 		return
 	}
-	var req bridgemodel.InternalListAsksRequest
+	var req botmodel.ListAsksRequest
 	if err := pack.Bind(c, &req); err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
+	limit, err := boundedInt32("limit", req.Limit, 50, 1, 200)
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	rawState := strings.ToLower(strings.TrimSpace(req.GetState()))
@@ -612,14 +569,12 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 		st := inbox.StateIgnored
 		statePtr = &st
 	case "superseded":
-		// Match both native state="superseded" rows and historical state="ignored"
-		// rows whose resolution reason starts with "superseded".
 		statePtr = nil
 		onlySuperseded = true
 	case "all":
 		statePtr = nil
 	default:
-		WriteDomainError(c, errno.ValidationError.WithMessage(
+		pack.Error(c, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid state %q (allowed: pending, resolved, approved, rejected, cancelled, ignored, superseded, expired, all).", rawState),
 		))
 		return
@@ -639,12 +594,12 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 		Limit:     queryLimit,
 	})
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
-	items := make([]*bridgemodel.InternalAskItemView, 0, len(page.Items))
+	items := make([]*botmodel.AskItemView, 0, len(page.Items))
 	for _, it := range page.Items {
-		view := h.toInternalAskItemView(it)
+		view := h.toAskItemView(it)
 		if onlySuperseded && view.State != "superseded" {
 			continue
 		}
@@ -659,18 +614,18 @@ func (h *Handler) InternalListAsks(ctx context.Context, c *app.RequestContext) {
 		hasMore = false
 		nextCur = nil
 	}
-	pack.OK(c, &bridgemodel.InternalListAsksResponse{
+	pack.OK(c, &botmodel.ListAsksResponse{
 		Items:      items,
 		NextCursor: nextCur,
 		HasMore:    hasMore,
 	})
 }
 
-func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.InternalAskItemView {
+func (h *Handler) toAskItemView(it inbox.ItemView) *botmodel.AskItemView {
 	question := it.Title
 	var (
 		opts        = make([]string, 0)
-		optDetails  []*bridgemodel.InternalWorkItemAskOptionView
+		optDetails  []*botmodel.WorkItemAskOptionView
 		multiSelect bool
 		recommended *string
 		labelByID   = make(map[string]string)
@@ -695,7 +650,7 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 				recommended = &rec
 			}
 			opts = make([]string, 0, len(payload.Options))
-			optDetails = make([]*bridgemodel.InternalWorkItemAskOptionView, 0, len(payload.Options))
+			optDetails = make([]*botmodel.WorkItemAskOptionView, 0, len(payload.Options))
 			for _, o := range payload.Options {
 				label := h.redactText(o.Label)
 				opts = append(opts, label)
@@ -705,7 +660,7 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 					d := h.redactText(strings.TrimSpace(*o.Description))
 					descPtr = &d
 				}
-				optDetails = append(optDetails, &bridgemodel.InternalWorkItemAskOptionView{
+				optDetails = append(optDetails, &botmodel.WorkItemAskOptionView{
 					Id:          o.ID,
 					Label:       label,
 					Description: descPtr,
@@ -749,7 +704,7 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 			}
 		}
 	}
-	return &bridgemodel.InternalAskItemView{
+	return &botmodel.AskItemView{
 		InboxItemId:   it.ID,
 		WorkItemId:    workItemID,
 		CommentId:     commentID,
@@ -764,4 +719,204 @@ func (h *Handler) toInternalAskItemView(it inbox.ItemView) *bridgemodel.Internal
 		CreatedAt:     it.CreatedAt,
 		ResolvedAt:    it.ResolvedAt,
 	}
+}
+
+func botOfferStatusViewToProto(v *sessionsvc.BotOfferStatusView) *botmodel.BotOfferStatusResponse {
+	p := v.Proposal
+	inbID := v.InboxItemID
+	if inbID == "" {
+		inbID = v.OfferID
+	}
+	return &botmodel.BotOfferStatusResponse{
+		OfferId:         v.OfferID,
+		InboxItemId:     &inbID,
+		SessionId:       v.SessionID,
+		ProposerBotId:   v.ProposerBotID,
+		ProposerBotName: v.ProposerBotName,
+		Status:          v.Status,
+		Proposal: &botmodel.BotCreateOfferProposal{
+			Name:                  p.Name,
+			Role:                  p.Role,
+			AvatarRef:             p.AvatarRef,
+			InitialSoul:           p.InitialSoul,
+			DefaultHarnessId:      string(p.DefaultHarnessID),
+			DefaultModel:          p.DefaultModel,
+			DefaultEffort:         p.DefaultEffort,
+			DefaultFast:           p.DefaultFast,
+			DefaultPermissionMode: p.DefaultPermissionMode,
+			ProjectIds:            p.ProjectIDs,
+			ConnectorIds:          p.ConnectorIDs,
+		},
+		CreatedBotId:   v.CreatedBotID,
+		CreatedBotName: v.CreatedBotName,
+		OfferedAt:      v.OfferedAt,
+		ResolvedAt:     v.ResolvedAt,
+		RawStatus:      v.RawStatus,
+	}
+}
+
+// CreateBotOffer handles POST /v1/bots/offer (HTTP 201 Created).
+func (h *Handler) CreateBotOffer(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if h == nil || h.botOfferLifecycle == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Bot offer service is not configured."))
+		return
+	}
+	var req botmodel.CreateBotOfferRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	var harnessID *sse.HarnessID
+	if req.DefaultHarnessId != nil {
+		hid := sse.HarnessID(*req.DefaultHarnessId)
+		harnessID = &hid
+	}
+	resp, err := h.botOfferLifecycle.CreateBotOffer(ctx, scope.SessionID, scope.BotID, nonEmptyPtr(scope.RunID), sessionsvc.BotCreateOfferRequest{
+		Name:                  req.GetName(),
+		Role:                  req.GetRole(),
+		AvatarRef:             req.AvatarRef,
+		InitialSoul:           req.GetInitialSoul(),
+		DefaultHarnessID:      harnessID,
+		DefaultModel:          req.DefaultModel,
+		DefaultEffort:         req.GetDefaultEffort(),
+		DefaultFast:           req.GetDefaultFast(),
+		DefaultPermissionMode: req.GetDefaultPermissionMode(),
+		ProjectIDs:            req.GetProjectIds(),
+		ConnectorIDs:          req.GetConnectorIds(),
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.Created(c, resp)
+}
+
+// ListBotOffers handles GET /v1/bots/offers with unified status normalization
+// (resolved/accepted/approved -> created, ignored -> dismissed).
+func (h *Handler) ListBotOffers(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if h == nil || h.botOfferLifecycle == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Bot offer service is not configured."))
+		return
+	}
+	var req botmodel.ListBotOffersRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	limit, err := boundedInt32("limit", req.Limit, 50, 1, 200)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	filterStatus := strings.ToLower(strings.TrimSpace(req.GetStatus()))
+	switch filterStatus {
+	case "accepted", "approved", "resolved":
+		filterStatus = "created"
+	case "ignored":
+		filterStatus = "dismissed"
+	}
+	switch filterStatus {
+	case "", "all", "pending", "created", "rejected", "dismissed", "cancelled", "expired", "superseded":
+	default:
+		pack.Error(c, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid offer status filter %q (allowed: pending, created, resolved, rejected, dismissed, ignored, cancelled, expired, superseded, all).", req.GetStatus()),
+		))
+		return
+	}
+
+	views, err := h.botOfferLifecycle.ListBotOffers(ctx, scope.SessionID, filterStatus, limit)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	items := make([]*botmodel.BotOfferStatusResponse, 0, len(views))
+	for i := range views {
+		items = append(items, botOfferStatusViewToProto(&views[i]))
+	}
+	pack.OK(c, &botmodel.ListBotOffersResponse{
+		Ok:    true,
+		Items: items,
+	})
+}
+
+// GetBotOffer handles GET /v1/bots/offers/:offer_id.
+func (h *Handler) GetBotOffer(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if h == nil || h.botOfferLifecycle == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Bot offer service is not configured."))
+		return
+	}
+	var req botmodel.GetBotOfferRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	offerID := strings.TrimSpace(req.GetOfferId())
+	if offerID == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("offer_id must not be empty."))
+		return
+	}
+	view, err := h.botOfferLifecycle.GetBotOffer(ctx, offerID, scope.SessionID, scope.BotID)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, botOfferStatusViewToProto(view))
+}
+
+// CancelBotOffer handles POST /v1/bots/offers/:offer_id/cancel.
+func (h *Handler) CancelBotOffer(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if h == nil || h.botOfferLifecycle == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Bot offer cancellation is not configured."))
+		return
+	}
+	var req botmodel.CancelBotOfferRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	offerID := strings.TrimSpace(req.GetOfferId())
+	if offerID == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("offer_id must not be empty."))
+		return
+	}
+	reason := ""
+	if req.Reason != nil {
+		reason = strings.TrimSpace(*req.Reason)
+	}
+	if _, err := h.botOfferLifecycle.CancelBotOffer(ctx, scope.SessionID, offerID, scope.BotID, reason); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if view, gErr := h.botOfferLifecycle.GetBotOffer(ctx, offerID, scope.SessionID, scope.BotID); gErr == nil && view != nil {
+		pack.OK(c, botOfferStatusViewToProto(view))
+		return
+	}
+	inbID := offerID
+	pack.OK(c, &botmodel.BotOfferStatusResponse{
+		OfferId:       offerID,
+		InboxItemId:   &inbID,
+		SessionId:     scope.SessionID,
+		ProposerBotId: scope.BotID,
+		Status:        "cancelled",
+	})
 }

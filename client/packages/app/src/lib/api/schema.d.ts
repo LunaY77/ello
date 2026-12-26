@@ -4,6 +4,50 @@
  */
 
 export interface paths {
+  '/v1/ask': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List agent asks Lists choice Inbox items scoped to the calling Bot and Session
+     * @description List agent asks Lists choice Inbox items scoped to the calling Bot and Session.
+     */
+    get: operations['BotService_ListAsks'];
+    put?: never;
+    /**
+     * Ask user for decision Submits a structured Needs You choice card bound to a work item and optionally blocks for inline
+     * @description Ask user for decision Submits a structured Needs You choice card bound to a work item and optionally blocks for inline resolution.
+     */
+    post: operations['BotService_AskUser'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/ask/{inbox_item_id}/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel pending ask Cancels a pending choice Inbox ask card created by the caller Bot
+     * @description Cancel pending ask Cancels a pending choice Inbox ask card created by the caller Bot.
+     */
+    post: operations['BotService_CancelAsk'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/auth/stream-ticket': {
     parameters: {
       query?: never;
@@ -362,6 +406,126 @@ export interface paths {
      * @description Create Bot Creates a new Bot with its Home Session, SOUL.md, and initial permissions.
      */
     post: operations['BotService_CreateBot'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/offer': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create Bot creation offer Submits a pending Bot creation proposal card in the caller session for owner approval
+     * @description Create Bot creation offer Submits a pending Bot creation proposal card in the caller session for owner approval.
+     */
+    post: operations['BotService_CreateBotOffer'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/offers': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bot creation offers Lists Bot creation offers proposed in the caller session with unified status filtering
+     * @description List Bot creation offers Lists Bot creation offers proposed in the caller session with unified status filtering.
+     */
+    get: operations['BotService_ListBotOffers'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/offers/{offer_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Bot creation offer Fetches the current resolution status and created Bot metadata of a Bot creation offer
+     * @description Get Bot creation offer Fetches the current resolution status and created Bot metadata of a Bot creation offer.
+     */
+    get: operations['BotService_GetBotOffer'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/offers/{offer_id}/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Bot creation offer Cancels a pending Bot creation offer proposed in the caller session
+     * @description Cancel Bot creation offer Cancels a pending Bot creation offer proposed in the caller session.
+     */
+    post: operations['BotService_CancelBotOffer'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/soul/proposals/{inbox_item_id}/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Bot SOUL.md proposal Cancels a pending SOUL.md diff proposal created by the caller Bot
+     * @description Cancel Bot SOUL.md proposal Cancels a pending SOUL.md diff proposal created by the caller Bot.
+     */
+    post: operations['BotService_CancelBotSoulEdit'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bots/soul/propose': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Propose Bot SOUL.md edit Creates a pending SOUL.md diff approval card for the caller Bot and optionally waits for owner
+     * @description Propose Bot SOUL.md edit Creates a pending SOUL.md diff approval card for the caller Bot and optionally waits for owner decision.
+     */
+    post: operations['BotService_ProposeBotSoulEdit'];
     delete?: never;
     options?: never;
     head?: never;
@@ -736,6 +900,106 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/browser/action': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Execute a guarded browser action
+     * @description Execute a guarded browser action. Runs a single action on browser_tab_id (or the latest session tab for screenshot/snapshot) with fail-closed agent security.
+     */
+    post: operations['AutomationService_RunBrowserAction'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/batch': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Execute a batch of guarded browser actions
+     * @description Execute a batch of guarded browser actions. Runs ordered action steps sequentially with fail-closed agent security.
+     */
+    post: operations['AutomationService_RunBrowserBatch'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/close': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Close a managed browser tab by ID
+     * @description Close a managed browser tab by ID. Enforces caller ownership and removes the tab registration.
+     */
+    post: operations['AutomationService_CloseBrowserTab'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/handoff-resume': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Resume a browser tab after human intervention
+     * @description Resume a browser tab after human intervention. Resolves any pending handoff card and returns tab control to the agent or caller.
+     */
+    post: operations['AutomationService_ResumeBrowserHandoff'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/open': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Open a managed browser tab with default profile resolution
+     * @description Open a managed browser tab with default profile resolution. Auto-selects the highest-priority visible profile when profile_id is omitted.
+     */
+    post: operations['AutomationService_OpenBrowserTab'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/browser/profiles': {
     parameters: {
       query?: never;
@@ -745,13 +1009,13 @@ export interface paths {
     };
     /**
      * List managed browser profiles
-     * @description List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project, session).
+     * @description List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project); agent_run callers see only profiles visible to their scope.
      */
     get: operations['AutomationService_ListBrowserProfiles'];
     put?: never;
     /**
      * Create a managed browser profile
-     * @description Create a managed browser profile. Allocates an isolated browser partition for global, bot, project, or session use.
+     * @description Create a managed browser profile. Allocates an isolated browser partition for global, bot, or project use.
      */
     post: operations['AutomationService_CreateBrowserProfile'];
     delete?: never;
@@ -784,6 +1048,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/browser/snapshot': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Capture a semantic browser snapshot
+     * @description Capture a semantic browser snapshot. Defaults to the current session's latest active open tab when browser_tab_id is omitted in an Agent Run.
+     */
+    post: operations['AutomationService_CaptureBrowserSnapshot'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/browser/tabs': {
     parameters: {
       query?: never;
@@ -793,7 +1077,7 @@ export interface paths {
     };
     /**
      * List controlled browser tabs
-     * @description List controlled browser tabs. Optionally filters open tabs by session_id or project_id.
+     * @description List controlled browser tabs. Optionally filters open tabs by session_id or project_id; agent_run callers are confined to their own run scope.
      */
     get: operations['AutomationService_ListBrowserTabs'];
     put?: never;
@@ -4462,6 +4746,52 @@ export interface components {
       usage_hint?: string | null;
       wake_mode: string;
     };
+    /** @description AskItemView summarizes one choice Inbox item in the calling Bot and Session scope. */
+    AskItemView: {
+      choice?: string | null;
+      comment_id: string;
+      created_at: string;
+      inbox_item_id: string;
+      multi_select: boolean;
+      option_details?: components['schemas']['WorkItemAskOptionView'][];
+      options: string[];
+      question: string;
+      recommended?: string | null;
+      reply_text?: string | null;
+      resolved_at?: string | null;
+      state: components['schemas']['InboxState'];
+      work_item_id: string;
+    };
+    /** @description AskUserRequest submits a structured Needs You choice card bound to a work item. */
+    AskUserRequest: {
+      cancel_on_timeout?: boolean | null;
+      item_id?: string | null;
+      multi_select?: boolean;
+      note?: string | null;
+      options?: string[];
+      question?: string;
+      recommended?: string | null;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      wait?: boolean;
+    };
+    /** @description AskUserResponse returns the created or resolved choice Inbox card and bound work item metadata. */
+    AskUserResponse: {
+      approved?: boolean | null;
+      attachments?: string[];
+      cancelled?: boolean;
+      choice?: string | null;
+      comment_id: string;
+      inbox_item_id: string;
+      note?: string | null;
+      ok: boolean;
+      reply_text?: string | null;
+      selected_label?: string | null;
+      selected_option_id?: string | null;
+      selected_option_ids?: string[];
+      status: string;
+      work_item_id: string;
+    };
     /** @enum {string} */
     AuthMode:
       'personal_subscription' | 'api_key' | 'enterprise_adc' | 'unknown';
@@ -4699,6 +5029,20 @@ export interface components {
       /** Format: int64 */
       expected_revision?: number | null;
     };
+    /** @description BotCreateOfferProposal describes the normalized pending Bot offer payload. */
+    BotCreateOfferProposal: {
+      avatar_ref?: string | null;
+      connector_ids: string[];
+      default_effort: components['schemas']['ReasoningEffortLevel'];
+      default_fast: boolean;
+      default_harness_id: components['schemas']['HarnessId'];
+      default_model?: string | null;
+      default_permission_mode: components['schemas']['BotPermissionMode'];
+      initial_soul: string;
+      name: string;
+      project_ids: string[];
+      role: string;
+    };
     /** @enum {string} */
     BotDeleteMode: 'archive' | 'hard';
     /** @description BotDetailView extends BotView with lightweight memory statistics. */
@@ -4848,6 +5192,21 @@ export interface components {
       project_ids?: string[];
       role?: string | null;
     };
+    /** @description BotOfferResponse is returned with HTTP 201 Created by POST /v1/bots/offer. */
+    BotOfferResponse: {
+      created_bot_id?: string | null;
+      inbox_item_id?: string | null;
+      node_id: string;
+      offer_id: string;
+      offered_at: string;
+      proposal: components['schemas']['BotCreateOfferProposal'];
+      proposer_bot_id: string;
+      proposer_bot_name: string;
+      /** Format: int64 */
+      seq: number;
+      session_id: string;
+      status: components['schemas']['BotOfferStatus'];
+    };
     /** @enum {string} */
     BotOfferStatus:
       | 'pending'
@@ -4859,6 +5218,21 @@ export interface components {
       | 'dismissed'
       | 'expired'
       | 'superseded';
+    /** @description BotOfferStatusResponse reports the current resolution status and created Bot metadata of an offer. */
+    BotOfferStatusResponse: {
+      created_bot_id?: string | null;
+      created_bot_name?: string | null;
+      inbox_item_id?: string | null;
+      offer_id: string;
+      offered_at: string;
+      proposal: components['schemas']['BotCreateOfferProposal'];
+      proposer_bot_id: string;
+      proposer_bot_name: string;
+      raw_status?: string | null;
+      resolved_at?: string | null;
+      session_id: string;
+      status: components['schemas']['BotOfferStatus'];
+    };
     /** @description BotPage returns a cursor-paginated slice of Bots. */
     BotPage: {
       has_more: boolean;
@@ -5112,7 +5486,10 @@ export interface components {
       | 'payment'
       | 'permission'
       | 'other';
-    /** @description BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume. */
+    /**
+     * @description BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume
+     *      and POST /v1/browser/handoff-resume.
+     */
     BrowserHandoffResumeResponse: {
       resolved_inbox_item_id?: string | null;
       session_woken?: boolean | null;
@@ -5187,6 +5564,36 @@ export interface components {
       title: string;
       url: string;
     };
+    /** @description CancelAskRequest cancels a pending choice Inbox ask card created by the caller Bot. */
+    CancelAskRequest: {
+      reason?: string | null;
+    };
+    /** @description CancelAskResponse confirms cancellation of a pending choice Inbox ask card. */
+    CancelAskResponse: {
+      inbox_item_id: string;
+      ok: boolean;
+      reason?: string | null;
+      resolved_at?: string | null;
+      state: components['schemas']['InboxState'];
+      work_item_id?: string | null;
+    };
+    /** @description CancelBotOfferRequest cancels a pending Bot creation offer in the caller session. */
+    CancelBotOfferRequest: {
+      reason?: string | null;
+    };
+    /** @description CancelBotSoulEditRequest cancels a pending SOUL.md diff proposal created by the caller Bot. */
+    CancelBotSoulEditRequest: {
+      reason?: string | null;
+    };
+    /** @description CancelBotSoulEditResponse confirms cancellation of a pending SOUL.md diff proposal. */
+    CancelBotSoulEditResponse: {
+      bot_id: string;
+      inbox_item_id: string;
+      ok: boolean;
+      reason?: string | null;
+      resolved_at?: string | null;
+      state: components['schemas']['InboxState'];
+    };
     /** @description CancelDelegationRequest binds POST /v1/delegate/cancel. */
     CancelDelegationRequest: {
       from_bot_id?: string | null;
@@ -5205,6 +5612,20 @@ export interface components {
       status: string;
       task?: components['schemas']['SwarmTaskView'] | null;
       task_id: string;
+    };
+    /**
+     * @description CaptureBrowserSnapshotRequest captures a semantic DOM snapshot via POST /v1/browser/snapshot.
+     *      When browser_tab_id is empty inside an Agent Run, the latest active session tab is used.
+     */
+    CaptureBrowserSnapshotRequest: {
+      browser_tab_id?: string;
+      compact?: boolean | null;
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      delta?: boolean | null;
+      interactive_only?: boolean | null;
+      is_background_automation?: boolean;
+      preferred_host_id?: string | null;
+      selector?: string | null;
     };
     /** @description ChangeEventItem represents one incremental control-plane delta record. */
     ChangeEventItem: {
@@ -5267,6 +5688,17 @@ export interface components {
     };
     /** @enum {string} */
     CloneJobStatus: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+    /** @description CloseBrowserTabRequest closes a managed browser tab via POST /v1/browser/close. */
+    CloseBrowserTabRequest: {
+      browser_tab_id?: string;
+      force?: boolean;
+    };
+    /** @description CloseBrowserTabResponse confirms tab closure via POST /v1/browser/close. */
+    CloseBrowserTabResponse: {
+      browser_tab_id: string;
+      closed: boolean;
+      ok: boolean;
+    };
     /** @description CodeCommentListResponse returns keyset-paginated code review comments. */
     CodeCommentListResponse: {
       has_more: boolean;
@@ -5552,6 +5984,20 @@ export interface components {
       name?: string;
       /** Format: int64 */
       position?: number | null;
+    };
+    /** @description CreateBotOfferRequest submits a pending Bot creation proposal card for owner approval. */
+    CreateBotOfferRequest: {
+      avatar_ref?: string | null;
+      connector_ids?: string[];
+      default_effort?: components['schemas']['ReasoningEffortLevel'];
+      default_fast?: boolean;
+      default_harness_id?: components['schemas']['HarnessId'] | null;
+      default_model?: string | null;
+      default_permission_mode?: components['schemas']['BotPermissionMode'];
+      initial_soul?: string;
+      name?: string;
+      project_ids?: string[];
+      role?: string;
     };
     /** @description CreateBotRequest defines the fields accepted by POST /v1/bots. */
     CreateBotRequest: {
@@ -6630,6 +7076,12 @@ export interface components {
       title?: string | null;
       url: string;
     };
+    /** @description ListAsksResponse returns keyset-paginated choice Inbox items in caller scope. */
+    ListAsksResponse: {
+      has_more: boolean;
+      items: components['schemas']['AskItemView'][];
+      next_cursor?: string | null;
+    };
     /** @description ListBotMailInboxRequest binds POST /v1/mail/inbox. */
     ListBotMailInboxRequest: {
       bot_id?: string | null;
@@ -6645,6 +7097,11 @@ export interface components {
       items: components['schemas']['BotMessageView'][];
       /** Format: int64 */
       mail_unread_count: number;
+      ok: boolean;
+    };
+    /** @description ListBotOffersResponse returns Bot creation offers proposed in the caller session. */
+    ListBotOffersResponse: {
+      items: components['schemas']['BotOfferStatusResponse'][];
       ok: boolean;
     };
     /** @description ListeningPortListResponse returns discovered listening ports for a worktree. */
@@ -6843,6 +7300,20 @@ export interface components {
       langfuse_base_url?: string | null;
       langfuse_configured: boolean;
       trace_url_template?: string | null;
+    };
+    /**
+     * @description OpenBrowserTabRequest opens a managed browser tab via POST /v1/browser/open.
+     *      When profile_id is empty, the server resolves a default managed profile within
+     *      the authenticated caller scope.
+     */
+    OpenBrowserTabRequest: {
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      is_background_automation?: boolean;
+      is_pinned?: boolean;
+      preferred_host_id?: string | null;
+      profile_id?: string;
+      title?: string;
+      url?: string;
     };
     /** @description OrchestrateEmptyResponse represents an empty HTTP 204 No Content response. */
     OrchestrateEmptyResponse: Record<string, never>;
@@ -7097,6 +7568,36 @@ export interface components {
       session_id: string;
       /** Format: int64 */
       total_prompt_tokens: number;
+    };
+    /** @description ProposeBotSoulEditRequest submits a proposed SOUL.md edit for owner diff approval. */
+    ProposeBotSoulEditRequest: {
+      expected_revision?: string | null;
+      proposed_content?: string;
+      reason?: string | null;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      wait?: boolean;
+    };
+    /** @description ProposeBotSoulEditResponse returns the created or resolved SOUL.md diff approval card. */
+    ProposeBotSoulEditResponse: {
+      /** Format: int32 */
+      added_lines: number;
+      approved?: boolean | null;
+      base_revision?: string | null;
+      base_sha256: string;
+      bot_id: string;
+      bot_name: string;
+      inbox_item_id: string;
+      new_sha256?: string | null;
+      note?: string | null;
+      ok: boolean;
+      proposed_sha256: string;
+      reason?: string | null;
+      /** Format: int32 */
+      removed_lines: number;
+      status: string;
+      unified_diff: string;
+      updated_at?: string | null;
     };
     /** @enum {string} */
     PtyStatus: 'running' | 'exited';
@@ -7423,14 +7924,14 @@ export interface components {
     ResolveInboxItemRequest: {
       action?: string | null;
       attachments?: string[];
-      decided_via?: string | null;
+      decided_via?: components['schemas']['InboxDecidedVia'] | null;
       decision?: string | null;
       edited_body?: string | null;
       expected_args_hash?: string | null;
       /** Format: int64 */
       expected_revision?: number | null;
       force?: boolean | null;
-      kind?: string;
+      kind?: components['schemas']['InboxKind'];
       note?: string | null;
       remember_scope?: string | null;
       selected_option_ids?: string[];
@@ -7484,6 +7985,19 @@ export interface components {
       revision: number;
       rewind_id: string;
     };
+    /**
+     * @description ResumeBrowserHandoffRequest resumes a browser tab after human intervention via
+     *      POST /v1/browser/handoff-resume.
+     */
+    ResumeBrowserHandoffRequest: {
+      action?: string;
+      browser_tab_id?: string;
+      decided_via?: components['schemas']['InboxDecidedVia'];
+      expected_args_hash?: string | null;
+      /** Format: int64 */
+      expected_control_epoch?: number | null;
+      note?: string | null;
+    };
     /** @description ResumeBrowserTabHandoffRequest returns tab control from human back to agent. */
     ResumeBrowserTabHandoffRequest: {
       action?: string;
@@ -7534,6 +8048,38 @@ export interface components {
         [key: string]: unknown;
       } | null;
       override_prompt?: string | null;
+    };
+    /** @description RunBrowserActionRequest executes a single browser action via POST /v1/browser/action. */
+    RunBrowserActionRequest: {
+      action?: components['schemas']['BrowserActionKind'];
+      browser_tab_id?: string;
+      compact?: boolean | null;
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      cursor?: components['schemas']['BrowserCursorPosition'] | null;
+      delta?: boolean | null;
+      expect_url?: string | null;
+      extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
+      interactive_only?: boolean | null;
+      is_background_automation?: boolean;
+      key?: string | null;
+      preferred_host_id?: string | null;
+      ref?: string | null;
+      secret_ref?: components['schemas']['BrowserSecretRefPayload'] | null;
+      selector?: string | null;
+      /** Format: int32 */
+      timeout_ms?: number;
+      url?: string | null;
+      value?: string | null;
+    };
+    /** @description RunBrowserBatchRequest executes a sequence of browser actions via POST /v1/browser/batch. */
+    RunBrowserBatchRequest: {
+      bail?: boolean | null;
+      browser_tab_id?: string;
+      computer_target?: components['schemas']['ComputerTarget'] | null;
+      expect_url?: string | null;
+      is_background_automation?: boolean;
+      preferred_host_id?: string | null;
+      steps?: components['schemas']['BrowserActionStep'][];
     };
     /** @description RunScoreResponse reports local persistence and Langfuse forwarding results. */
     RunScoreResponse: {
@@ -8748,7 +9294,7 @@ export interface components {
       ok: boolean;
     };
     /** @enum {string} */
-    WorkbenchAckStatus: 'layout_applied' | 'ignored' | 'failed';
+    WorkbenchAckStatus: 'navigated' | 'layout_applied' | 'ignored' | 'failed';
     /** @description WorkbenchBrowserOpenRequest opens an HTTP(S) or confined local HTML preview in a Bot Space. */
     WorkbenchBrowserOpenRequest: {
       bot_id?: string;
@@ -9186,6 +9732,80 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  BotService_ListAsks: {
+    parameters: {
+      query?: {
+        state?: string | null;
+        limit?: number | null;
+        cursor?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ListAsksResponse'];
+        };
+      };
+    };
+  };
+  BotService_AskUser: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AskUserRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AskUserResponse'];
+        };
+      };
+    };
+  };
+  BotService_CancelAsk: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        inbox_item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CancelAskRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CancelAskResponse'];
+        };
+      };
+    };
+  };
   AuthControlPlaneService_IssueStreamTicket: {
     parameters: {
       query?: {
@@ -9723,6 +10343,151 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['BotView'];
+        };
+      };
+    };
+  };
+  BotService_CreateBotOffer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CreateBotOfferRequest'];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotOfferResponse'];
+        };
+      };
+    };
+  };
+  BotService_ListBotOffers: {
+    parameters: {
+      query?: {
+        status?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ListBotOffersResponse'];
+        };
+      };
+    };
+  };
+  BotService_GetBotOffer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        offer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotOfferStatusResponse'];
+        };
+      };
+    };
+  };
+  BotService_CancelBotOffer: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        offer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CancelBotOfferRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BotOfferStatusResponse'];
+        };
+      };
+    };
+  };
+  BotService_CancelBotSoulEdit: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        inbox_item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CancelBotSoulEditRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CancelBotSoulEditResponse'];
+        };
+      };
+    };
+  };
+  BotService_ProposeBotSoulEdit: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ProposeBotSoulEditRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ProposeBotSoulEditResponse'];
         };
       };
     };
@@ -10320,6 +11085,126 @@ export interface operations {
       };
     };
   };
+  AutomationService_RunBrowserAction: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RunBrowserActionRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserActionResult'];
+        };
+      };
+    };
+  };
+  AutomationService_RunBrowserBatch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RunBrowserBatchRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserBatchResult'];
+        };
+      };
+    };
+  };
+  AutomationService_CloseBrowserTab: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CloseBrowserTabRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CloseBrowserTabResponse'];
+        };
+      };
+    };
+  };
+  AutomationService_ResumeBrowserHandoff: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ResumeBrowserHandoffRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserHandoffResumeResponse'];
+        };
+      };
+    };
+  };
+  AutomationService_OpenBrowserTab: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['OpenBrowserTabRequest'];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserTabView'];
+        };
+      };
+    };
+  };
   AutomationService_ListBrowserProfiles: {
     parameters: {
       query?: {
@@ -10405,6 +11290,30 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  AutomationService_CaptureBrowserSnapshot: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CaptureBrowserSnapshotRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['BrowserSnapshotResult'];
+        };
       };
     };
   };

@@ -1,6 +1,6 @@
 # AX-First CLI 与自包含技能分发架构
 
-本篇沉淀独立 `ello` 命令行工具（`cli/`）的 AX-First 架构设计、7 项硬契约、离线 OpenAPI 自省与实时 SSE 流引擎、桌面后台导航安全模型，以及从唯一真源 `skills-src/**` 经 `cli/tools/skillgen` 到 `ello skills` 能力门控与 6 条机械防漂移门禁的完整闭环。核心源码位于 `cli/`、`skills-src/`、`skills/`、`resources/skills/`、`server/biz/service/session/prompt/` 与 `server/cmd/archcheck/`。关联阅读：[独立 Go CLI 规范](../../cli/AGENTS.md) · [本机 Internal Agent Bridge](internal-agent-bridge.md) · [工程规范与门禁](../architecture/engineering.md) · [研发与测试 SOP](../sop/development-and-qa.md)。
+本篇沉淀独立 `ello` 命令行工具（`cli/`）的 AX-First 架构设计、7 项硬契约、单一 `/v1/` 控制面双身份通道、离线 OpenAPI 自省与实时 SSE 流引擎、桌面后台导航安全模型，以及从唯一真源 `skills-src/**` 经 `cli/tools/skillgen` 到 `ello skills` 能力门控与 6 条机械防漂移门禁的完整闭环。核心源码位于 `cli/`、`skills-src/`、`skills/`、`resources/skills/`、`server/biz/service/session/prompt/` 与 `server/cmd/archcheck/`。关联阅读：[独立 Go CLI 规范](../../cli/AGENTS.md) · [控制面与服务架构](control-plane.md) · [工程规范与门禁](../architecture/engineering.md) · [研发与测试 SOP](../sop/development-and-qa.md)。
 
 ---
 
@@ -39,9 +39,8 @@ flowchart TB
         Gate["300ms 非阻塞能力门控\ndesktop-ui (/healthz) · bot-session · host-admin"]
     end
 
-    subgraph Daemon["ello-server 控制面守护进程"]
-        PubAPI["/v1/* 统一控制面\n(/healthz, /v1/health, /v1/auth/whoami, /v1/events/stream, /v1/workbench/focus)"]
-        IntAPI["/internal/v1/* 本机回环桥\n(ask / bot offer / soul propose / browser)"]
+    subgraph Daemon["ello-server 单一控制面守护进程"]
+        PubAPI["统一 /v1/* 控制面监听器\n(/healthz, /v1/* 269 操作 · local_admin / ui_client / 回环 ert_* agent_run)"]
     end
 
     IDL --> IDLGen --> OpenAPIGz
@@ -59,7 +58,6 @@ flowchart TB
     APIGen --> Domain
     Hybrid --> PubAPI
     Domain --> PubAPI
-    Domain -. "Agent Run 受限回调" .-> IntAPI
 ```
 
 **模块物理隔离与目录分层**：
@@ -81,7 +79,7 @@ flowchart TB
 | **4** | **RFC 7807 自愈错误与 `guidance`** | 所有错误统一向 `stderr` 输出单行 RFC 7807 JSON：`{"ok":false,"error":{"type":"urn:ello:error:...","code":"...","message":"...","hint":"...","retryable":false}}`（服务端返回 `Retry-After` 时透传 `retry_after_seconds`）；关键成功与失败响应均按调用方真实身份内联 `guidance` 与 `next_actions`。 |
 | **5** | **纵深输入防幻觉与路径沙箱** | 请求发往网络或落盘前本地拦截路径穿越 `..`、ASCII 控制字符（`< 0x20` 或 `0x7f`）、资源 ID 夹带 `?`/`#`/`%` 双重编码、UNC / 设备前缀（`\\?\` / `\\.\`）、Windows 盘符相对路径（`C:foo`）、NTFS ADS（`:stream`）、尾点/尾空格、Windows 保留设备名（`CON`/`NUL`/`COM1` 等），并通过 `os.Lstat` + 重解析点检查阻断符号链接与 Windows NTFS Directory Junction。 |
 | **6** | **`--dry-run` 预演与 `--idempotency-key`** | 任意写/删命令均支持全局 `--dry-run`（本地完整校验并打印计划请求的 `method`/`path`/`query`/`headers`/`body` 或技能同步计划 `plan_digest`，零网络/零写盘）；写/发消息命令支持 `--idempotency-key` 透传 HTTP `Idempotency-Key` 头，确保重试幂等。 |
-| **7** | **同 OS UID 本地信任与 Fail-Closed `ert_*`** | 宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并仅对本机回环/UDS 读取 `0600` 权限的 `api.token`（远端地址强制显式 `--token` / `ELLO_API_TOKEN`）；**只要环境出现任意 Agent Run 标记**（`ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE`、`ELLO_ACP_SESSION_ENV_DIR`），立即进入 Fail-Closed 隔离态，**严禁回退读宿主机 `api.token`**，且本地拦截 `token`/`devices`/`events watch`/`bot delete`/`github policy`/`session list|new|send|stream|stop` 并返回退出码 `3` + `HOST_TOKEN_REQUIRED`。 |
+| **7** | **同 OS UID 本地信任与 Fail-Closed `ert_*`** | 宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并仅对本机回环/UDS 读取 `0600` 权限的 `api.token`（远端地址强制显式 `--token` / `ELLO_API_TOKEN`）；**只要环境出现任意 Agent Run 标记**（`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE`、`ELLO_ACP_SESSION_ENV_DIR`），立即进入 Fail-Closed 隔离态，客户端强制 `RequireLocal: true` 仅向本机回环/UDS `/v1/*` 发送 `ert_*` 令牌（绝不回退读宿主机 `api.token`，绝不向远端外泄运行令牌），且本地拦截 `token`/`devices`/`events watch`/`bot delete`/`github policy`/`session list\|new\|send\|stream\|stop` 并返回退出码 `3` + `HOST_TOKEN_REQUIRED`。 |
 
 ---
 

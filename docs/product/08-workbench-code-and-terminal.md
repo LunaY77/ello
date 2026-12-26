@@ -201,19 +201,20 @@ erDiagram
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
+### 5.1 工作台与隔离工作树统一 `/v1/` 接口（宿主与 `RoleAgentRun` 共用）
 
-- **工作台铺场、终端生命周期与清场**：
-  - `POST /internal/v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_seconds?: float, lease?: "acceptance" | "session" | "run" | "manual", no_open?: bool, item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`；返回真实托管的 `browser_tab_id` 与同源复用标记 `reused`，传 `no_open=true` 时仅登记后台服务与标签句柄而不强制前台弹出 UI）。
-  - `POST /internal/v1/workbench/terminal/run`：启动受管 PTY 并下发 `terminal_id`（支持 `wait_exit`、`tail_lines` 返回 `exited`、`exit_code`、`command_ok`（`exit_code == 0`，独立于顶层 RPC `ok: true`）、`tail_output` 与 `ack_status`（无 UI 订阅者或无头态为 `headless_ready`，桌面 UI 已应用布局为 `layout_applied`）；`lease` 缺省为 `"run"`，`reuse` 默认 `false`）。
-  - `GET /internal/v1/workbench/terminal/read`：按 `terminal_id` 与 `lines` 读取活跃或刚退出终端的实时状态与尾部输出（`alive`、`exit_code`、`output`、`truncated`）。
-  - `POST /internal/v1/workbench/terminal/wait`：阻塞等待目标终端满足输出正则（`wait_pattern`）、本地端口（`wait_port`）、HTTP 探活（`wait_http`）或进程退出（`wait_exit`），返回 `matched`、`alive`、`exited`、`exit_code`、`command_ok` 与尾部输出。
-  - `POST /internal/v1/workbench/terminal/kill`：立即终止目标终端进程组并原子释放关联租约与端口（返回 `killed`、`released_lease_ids`、`released_ports`）。
-  - `POST /internal/v1/workbench/file/open`：打开工作区文件（支持 `line` 与 `mode: "preview" | "source" | "diff"`）。
-  - `POST /internal/v1/workbench/browser/open`：在分屏打开受管预览地址或工作树本地 `.html`（同步返回托管 `browser_tab_id` 与 `reused`）。
-  - `GET /internal/v1/workbench/list`（查询时同步检查并自动回收已自然退出进程的僵尸租约；默认隐藏已退出终端并在 `exited_hidden_count` 汇报隐藏数，传 `include_exited=true` / `--all` 显示全量终端）与 `POST /internal/v1/workbench/cleanup`（按 `lease_id` 或 `all_owned=true` 终止进程、清理已退出终端记录返回 `report.pruned_exited_terminals` 并下发前端关标签事件）。
+- **工作台铺场、终端生命周期、导航与清场**：
+  - `POST /v1/workbench/stage`：请求 `{ cmd: string, url?: string, wait_port?: int, wait_http?: string, wait_pattern?: string, timeout_seconds?: float, lease?: "acceptance" | "session" | "run" | "manual", no_open?: bool, item_id?: string, split?: "right" | "current", reuse_origin?: bool, focus?: bool, title?: string, summary?: string, cwd?: string }`（省略 `url` 时由 `wait_port` 或 `wait_http` 自动推导；`lease` 缺省为 `"acceptance"`；返回真实托管的 `browser_tab_id` 与同源复用标记 `reused`，传 `no_open=true` 时仅登记后台服务与标签句柄而不强制前台弹出 UI）。
+  - `POST /v1/workbench/terminals/run`：启动受管 PTY 并下发 `terminal_id`（支持 `wait_exit`、`tail_lines` 返回 `exited`、`exit_code`、`command_ok`（`exit_code == 0`，独立于顶层 RPC `ok: true`）、`tail_output` 与 `ack_status`（无 UI 订阅者或无头态为 `headless_ready`，桌面 UI 已应用布局为 `layout_applied`）；`lease` 缺省为 `"run"`，`reuse` 默认 `false`）。
+  - `GET /v1/workbench/terminals/read`：按 `terminal_id` 与 `lines` 读取活跃或刚退出终端的实时状态与尾部输出（`alive`、`exit_code`、`output`、`truncated`）。
+  - `POST /v1/workbench/terminals/wait`：阻塞等待目标终端满足输出正则（`wait_pattern`）、本地端口（`wait_port`）、HTTP 探活（`wait_http`）或进程退出（`wait_exit`），返回 `matched`、`alive`、`exited`、`exit_code`、`command_ok` 与尾部输出。
+  - `POST /v1/workbench/terminals/kill`：立即终止目标终端进程组并原子释放关联租约与端口（返回 `killed`、`released_lease_ids`、`released_ports`）。
+  - `POST /v1/workbench/file/open`：打开工作区文件（支持 `line` 与 `mode: "preview" | "source" | "diff"`）。
+  - `POST /v1/workbench/browser/open`：在分屏打开受管预览地址或工作树本地 `.html`（同步返回托管 `browser_tab_id` 与 `reused`）。
+  - `POST /v1/workbench/focus`：对应 `ello open`，校验实体存在与调用方作用域后经 Global SSE 下发 `ui.navigate` 指令（`RoleAgentRun` 无条件强制 `focus=false`）并等待可选 `/v1/workbench/ack`。
+  - `GET /v1/workbench/list`（查询时同步检查并自动回收已自然退出进程的僵尸租约；默认隐藏已退出终端并在 `exited_hidden_count` 汇报隐藏数，传 `include_exited=true` / `--all` 显示全量终端）与 `POST /v1/workbench/cleanup`（按 `lease_id` 或 `all_owned=true` 终止进程、清理已退出终端记录返回 `report.pruned_exited_terminals` 并下发前端关标签事件）。
 - **项目枚举与隔离工作树管理**：
-  - `GET /internal/v1/projects`、`GET /internal/v1/worktree`、`POST /internal/v1/worktree/create`（默认 `create_branch=true` 并写入一致的 `holder_key` 租约前缀）、`POST /internal/v1/worktree/handover`、`POST /internal/v1/worktree/release`；未绑定具体项目的会话调用 `ello worktree list` 时自动经 `GET /internal/v1/projects` 枚举关联项目并汇总其工作树。
+  - `GET /v1/projects`、`GET /v1/worktrees/ps`、`GET /v1/projects/:pid/worktrees`、`POST /v1/projects/:pid/worktrees`（默认 `create_branch=true` 并写入一致的 `holder_key` 租约前缀）、`POST /v1/worktrees/:wid/handover`、`POST /v1/worktrees/:wid/release`；未绑定具体项目的会话调用 `ello worktree list` 时自动经 `GET /v1/projects` 枚举关联项目并汇总其工作树。
 
 ### 5.2 Public Control Plane（供桌面端 / Web / 人类 CLI 调用）
 

@@ -194,17 +194,17 @@ func TestCLIDiscoversACPSessionAuthFallbackAndSecurityValidation(t *testing.T) {
 	tmp := t.TempDir()
 	clearAllElloEnv(t, tmp)
 	t.Setenv("ELLO_DATA_DIR", filepath.Join(tmp, ".ello"))
-	t.Setenv("ELLO_INTERNAL_URL", srv.URL)
+	t.Setenv("ELLO_URL", srv.URL)
 
 	acpDir := filepath.Join(tmp, "acp-sessions")
 	_ = os.MkdirAll(acpDir, 0o700)
 	payload := map[string]string{
-		"internal_url": srv.URL,
-		"run_token":    "ert_acp_file_secret",
-		"run_id":       "run_acp_1",
-		"session_id":   "sess_acp_1",
-		"bot_id":       "bot_acp_1",
-		"dispatch_id":  "sdsp_acp_1",
+		"url":         srv.URL,
+		"run_token":   "ert_acp_file_secret",
+		"run_id":      "run_acp_1",
+		"session_id":  "sess_acp_1",
+		"bot_id":      "bot_acp_1",
+		"dispatch_id": "sdsp_acp_1",
 	}
 	raw, _ := json.Marshal(payload)
 	_ = os.WriteFile(filepath.Join(acpDir, "conv-abc_123.json"), raw, 0o600)

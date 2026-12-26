@@ -346,7 +346,8 @@ message ResumeBrowserTabHandoffRequest {
   optional int64 expected_control_epoch = 6 [(api.body) = "expected_control_epoch"];
 }
 
-// BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume.
+// BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume
+// and POST /v1/browser/handoff-resume.
 message BrowserHandoffResumeResponse {
   BrowserTabView tab = 1 [(api.go_tag) = 'json:"tab"'];
   optional string resolved_inbox_item_id = 2;
@@ -354,22 +355,105 @@ message BrowserHandoffResumeResponse {
   optional string wake_run_id = 4;
 }
 
-// AutomationService exposes all 14 public browser profile, tab, action, batch,
+// OpenBrowserTabRequest opens a managed browser tab via POST /v1/browser/open.
+// When profile_id is empty, the server resolves a default managed profile within
+// the authenticated caller scope.
+message OpenBrowserTabRequest {
+  string profile_id = 1 [(api.body) = "profile_id", (api.go_tag) = 'json:"profile_id"'];
+  string url = 2 [(api.body) = "url", (api.go_tag) = 'json:"url"'];
+  string title = 3 [(api.body) = "title"];
+  bool is_pinned = 4 [(api.body) = "is_pinned", (api.go_tag) = 'json:"is_pinned"'];
+  optional string computer_target = 5 [(api.body) = "computer_target"];
+  bool is_background_automation = 6 [(api.body) = "is_background_automation"];
+  optional string preferred_host_id = 7 [(api.body) = "preferred_host_id"];
+}
+
+// CaptureBrowserSnapshotRequest captures a semantic DOM snapshot via POST /v1/browser/snapshot.
+// When browser_tab_id is empty inside an Agent Run, the latest active session tab is used.
+message CaptureBrowserSnapshotRequest {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id", (api.go_tag) = 'json:"browser_tab_id"'];
+  optional bool delta = 2 [(api.body) = "delta"];
+  optional bool interactive_only = 3 [(api.body) = "interactive_only"];
+  optional bool compact = 4 [(api.body) = "compact"];
+  optional string selector = 5 [(api.body) = "selector"];
+  optional string computer_target = 6 [(api.body) = "computer_target"];
+  bool is_background_automation = 7 [(api.body) = "is_background_automation"];
+  optional string preferred_host_id = 8 [(api.body) = "preferred_host_id"];
+}
+
+// RunBrowserActionRequest executes a single browser action via POST /v1/browser/action.
+message RunBrowserActionRequest {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  string action = 2 [(api.body) = "action"];
+  optional string url = 3 [(api.body) = "url"];
+  optional string selector = 4 [(api.body) = "selector"];
+  optional string ref = 5 [(api.body) = "ref"];
+  optional string value = 6 [(api.body) = "value"];
+  optional BrowserSecretRefPayload secret_ref = 7 [(api.body) = "secret_ref"];
+  optional string key = 8 [(api.body) = "key"];
+  optional string expect_url = 9 [(api.body) = "expect_url"];
+  optional bool delta = 10 [(api.body) = "delta"];
+  optional bool interactive_only = 11 [(api.body) = "interactive_only"];
+  optional bool compact = 12 [(api.body) = "compact"];
+  int32 timeout_ms = 13 [(api.body) = "timeout_ms"];
+  optional BrowserCursorPosition cursor = 14 [(api.body) = "cursor"];
+  optional BrowserActionExtraArgs extra_args = 15 [(api.body) = "extra_args"];
+  optional string computer_target = 16 [(api.body) = "computer_target"];
+  bool is_background_automation = 17 [(api.body) = "is_background_automation"];
+  optional string preferred_host_id = 18 [(api.body) = "preferred_host_id"];
+}
+
+// RunBrowserBatchRequest executes a sequence of browser actions via POST /v1/browser/batch.
+message RunBrowserBatchRequest {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  repeated BrowserActionStep steps = 2 [(api.body) = "steps"];
+  optional bool bail = 3 [(api.body) = "bail"];
+  optional string expect_url = 4 [(api.body) = "expect_url"];
+  optional string computer_target = 5 [(api.body) = "computer_target"];
+  bool is_background_automation = 6 [(api.body) = "is_background_automation"];
+  optional string preferred_host_id = 7 [(api.body) = "preferred_host_id"];
+}
+
+// CloseBrowserTabRequest closes a managed browser tab via POST /v1/browser/close.
+message CloseBrowserTabRequest {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  bool force = 2 [(api.body) = "force"];
+}
+
+// CloseBrowserTabResponse confirms tab closure via POST /v1/browser/close.
+message CloseBrowserTabResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string browser_tab_id = 2 [(api.go_tag) = 'json:"browser_tab_id"'];
+  bool closed = 3 [(api.go_tag) = 'json:"closed"'];
+}
+
+// ResumeBrowserHandoffRequest resumes a browser tab after human intervention via
+// POST /v1/browser/handoff-resume.
+message ResumeBrowserHandoffRequest {
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  string action = 2 [(api.body) = "action"];
+  optional string note = 3 [(api.body) = "note"];
+  optional string expected_args_hash = 4 [(api.body) = "expected_args_hash"];
+  string decided_via = 5 [(api.body) = "decided_via"];
+  optional int64 expected_control_epoch = 6 [(api.body) = "expected_control_epoch"];
+}
+
+// AutomationService exposes all 20 browser profile, tab, action, batch,
 // snapshot, and human-handoff routes under /v1/browser.
 service AutomationService {
-  // List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project, session).
+  // List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project); agent_run callers see only profiles visible to their scope.
   rpc ListBrowserProfiles(ListBrowserProfilesRequest) returns (BrowserProfileListResponse) {
     option (api.get) = "/v1/browser/profiles";
     option (google.api.http) = {
       get: "/v1/browser/profiles"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:read"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:read"
     };
   }
 
-  // Create a managed browser profile. Allocates an isolated browser partition for global, bot, project, or session use.
+  // Create a managed browser profile. Allocates an isolated browser partition for global, bot, or project use.
   rpc CreateBrowserProfile(CreateBrowserProfileRequest) returns (BrowserProfileView) {
     option (api.post) = "/v1/browser/profiles";
     option (google.api.http) = {
@@ -406,15 +490,15 @@ service AutomationService {
     };
   }
 
-  // List controlled browser tabs. Optionally filters open tabs by session_id or project_id.
+  // List controlled browser tabs. Optionally filters open tabs by session_id or project_id; agent_run callers are confined to their own run scope.
   rpc ListBrowserTabs(ListBrowserTabsRequest) returns (BrowserTabListResponse) {
     option (api.get) = "/v1/browser/tabs";
     option (google.api.http) = {
       get: "/v1/browser/tabs"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:read"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:read"
     };
   }
 
@@ -426,8 +510,8 @@ service AutomationService {
       body: "*"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:write"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
     };
   }
 
@@ -438,8 +522,8 @@ service AutomationService {
       get: "/v1/browser/tabs/{browser_tab_id}"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:read"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:read"
     };
   }
 
@@ -463,8 +547,8 @@ service AutomationService {
       delete: "/v1/browser/tabs/{browser_tab_id}"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:write"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
     };
   }
 
@@ -476,8 +560,8 @@ service AutomationService {
       body: "*"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:write"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
     };
   }
 
@@ -489,8 +573,8 @@ service AutomationService {
       body: "*"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:write"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
     };
   }
 
@@ -501,8 +585,8 @@ service AutomationService {
       get: "/v1/browser/tabs/{browser_tab_id}/snapshot"
     };
     option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client"]
-      scope: "api:read"
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:read"
     };
   }
 
@@ -529,6 +613,84 @@ service AutomationService {
     option (ello.auth.route_auth) = {
       roles: ["local_admin", "ui_client"]
       scope: "api:write"
+    };
+  }
+
+  // Open a managed browser tab with default profile resolution. Auto-selects the highest-priority visible profile when profile_id is omitted.
+  rpc OpenBrowserTab(OpenBrowserTabRequest) returns (BrowserTabView) {
+    option (api.post) = "/v1/browser/open";
+    option (google.api.http) = {
+      post: "/v1/browser/open"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
+    };
+  }
+
+  // Capture a semantic browser snapshot. Defaults to the current session's latest active open tab when browser_tab_id is omitted in an Agent Run.
+  rpc CaptureBrowserSnapshot(CaptureBrowserSnapshotRequest) returns (BrowserSnapshotResult) {
+    option (api.post) = "/v1/browser/snapshot";
+    option (google.api.http) = {
+      post: "/v1/browser/snapshot"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:read"
+    };
+  }
+
+  // Execute a guarded browser action. Runs a single action on browser_tab_id (or the latest session tab for screenshot/snapshot) with fail-closed agent security.
+  rpc RunBrowserAction(RunBrowserActionRequest) returns (BrowserActionResult) {
+    option (api.post) = "/v1/browser/action";
+    option (google.api.http) = {
+      post: "/v1/browser/action"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
+    };
+  }
+
+  // Execute a batch of guarded browser actions. Runs ordered action steps sequentially with fail-closed agent security.
+  rpc RunBrowserBatch(RunBrowserBatchRequest) returns (BrowserBatchResult) {
+    option (api.post) = "/v1/browser/batch";
+    option (google.api.http) = {
+      post: "/v1/browser/batch"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
+    };
+  }
+
+  // Close a managed browser tab by ID. Enforces caller ownership and removes the tab registration.
+  rpc CloseBrowserTab(CloseBrowserTabRequest) returns (CloseBrowserTabResponse) {
+    option (api.post) = "/v1/browser/close";
+    option (google.api.http) = {
+      post: "/v1/browser/close"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
+    };
+  }
+
+  // Resume a browser tab after human intervention. Resolves any pending handoff card and returns tab control to the agent or caller.
+  rpc ResumeBrowserHandoff(ResumeBrowserHandoffRequest) returns (BrowserHandoffResumeResponse) {
+    option (api.post) = "/v1/browser/handoff-resume";
+    option (google.api.http) = {
+      post: "/v1/browser/handoff-resume"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "browser:write"
     };
   }
 }

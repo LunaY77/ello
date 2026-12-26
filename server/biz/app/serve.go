@@ -35,8 +35,8 @@ type serverDiscoveryFile struct {
 	StartedAt string `json:"started_at"`
 }
 
-// Serve runs both the public Hertz server and the isolated local-only Internal
-// Agent Bridge Hertz server until ctx is cancelled, then performs graceful shutdown.
+// Serve runs the unified control-plane Hertz server until ctx is cancelled,
+// then performs graceful shutdown.
 func (a *App) Serve(ctx context.Context) error {
 	a.started.Store(true)
 	bgCtx, cancelBG := context.WithCancel(ctx)
@@ -62,11 +62,8 @@ func (a *App) Serve(ctx context.Context) error {
 			return err
 		}
 	}
-	runErrCh := make(chan error, 2)
+	runErrCh := make(chan error, 1)
 	go func() { runErrCh <- a.Hertz.Run() }()
-	if a.InternalHertz != nil {
-		go func() { runErrCh <- a.InternalHertz.Run() }()
-	}
 
 	if err := a.waitUntilAccepting(ctx, runErrCh); err != nil {
 		stopBackground()
@@ -140,19 +137,7 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 }
 
 func (a *App) waitUntilAccepting(ctx context.Context, runErrCh <-chan error) error {
-	if err := waitListenerAccepting(ctx, "tcp", a.Addr, runErrCh); err != nil {
-		return err
-	}
-	if a.InternalListener != nil {
-		netKind := "tcp"
-		if a.domains != nil && a.domains.internalUnixPath != "" {
-			netKind = "unix"
-		}
-		if err := waitListenerAccepting(ctx, netKind, a.InternalAddr, runErrCh); err != nil {
-			return err
-		}
-	}
-	return nil
+	return waitListenerAccepting(ctx, "tcp", a.Addr, runErrCh)
 }
 
 func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <-chan error) error {
@@ -208,8 +193,6 @@ func (a *App) emitReady() error {
 		Event:        "server_listening",
 		Addr:         a.Addr,
 		URL:          a.BaseURL,
-		InternalAddr: a.InternalAddr,
-		InternalURL:  a.InternalURL,
 		APITokenPath: a.TokenPath,
 		DatabasePath: a.databasePath,
 		Version:      a.version,

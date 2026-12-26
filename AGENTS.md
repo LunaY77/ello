@@ -2,7 +2,7 @@
 
 本文件定义 Ello 全仓（`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/` 与 `docs/`）的架构边界、编码准则与提交验证门禁。
 - **专项规范**：[Go 后端工程规范](server/AGENTS.md) · [独立 Go CLI 规范](cli/AGENTS.md) · [Client 开发规范](client/AGENTS.md) · [桌面端设计规范 `DESIGN.md`](DESIGN.md)
-- **文档与流程**：[全仓 33 篇文档总导航](docs/README.md) · [研发流程与三层真机验证 SOP](docs/sop/development-and-qa.md)
+- **文档与流程**：[全仓文档总导航](docs/README.md) · [研发流程与三层真机验证 SOP](docs/sop/development-and-qa.md)
 
 ---
 
@@ -26,7 +26,7 @@
   - `cli/`（独立二进制 `ello`）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
-- **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（11 份公开业务域契约）是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto`（4 份内部契约）仅生成本机 Internal Agent Bridge 与 CLI 内部客户端。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（11 份控制面业务域契约）是统一 `/v1/*` 控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（0 条 `/internal/` 路径）和 `cli/internal/api/`。
 
 ---
 

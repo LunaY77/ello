@@ -481,12 +481,10 @@ describe('runtime-binaries', () => {
         binaryPath: '/bundled/bin/ello-server',
       });
       const canonicalElloHome = realpathSync.native(elloHome);
-      expect(spawnedArgs.slice(0, 7)).toEqual([
+      expect(spawnedArgs.slice(0, 5)).toEqual([
         'serve',
         '--addr',
         '127.0.0.1:18421',
-        '--internal-addr',
-        '127.0.0.1:0',
         '--data-dir',
         canonicalElloHome,
       ]);

@@ -1,21 +1,17 @@
-// Package connector provides thin Hertz HTTP handlers for the 18 public
-// connector control-plane/webhook routes (/v1/connectors/*) and 4 internal
-// GitHub Agent Bridge routes (/internal/v1/github/*).
+// Package connector provides thin Hertz HTTP handlers for the unified
+// connector control-plane, webhook, and GitHub routes (/v1/connectors/*,
+// /v1/github/*).
 package connector
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
-	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	conngh "github.com/LunaY77/ello/server/biz/service/connector/github"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -26,10 +22,6 @@ const (
 	maxConnectorLimit     = 200
 )
 
-type callerScopeCtxKey int
-
-const callerScopeKey callerScopeCtxKey = 1
-
 // Config injects domain services and middleware ports into Handler.
 type Config struct {
 	Manager      *conncore.Manager
@@ -38,7 +30,7 @@ type Config struct {
 	Redactor     conncore.SecretRedactor
 }
 
-// Handler wires the 18 public connector routes and 4 internal GitHub routes.
+// Handler wires the unified connector and GitHub control-plane routes.
 type Handler struct {
 	manager      *conncore.Manager
 	github       *conngh.Service
@@ -56,59 +48,6 @@ func NewHandler(cfg Config) *Handler {
 	}
 }
 
-// InternalErrorResponse matches the canonical Internal Agent Bridge error envelope.
-type InternalErrorResponse struct {
-	OK        bool              `json:"ok"`
-	ErrorCode string            `json:"error_code"`
-	Message   string            `json:"message"`
-	Retryable bool              `json:"retryable"`
-	Details   map[string]string `json:"details"`
-}
-
-// SetCallerScope attaches the authenticated internal run token scope to c.
-func SetCallerScope(c *app.RequestContext, scope *conncore.CallerScope) {
-	if c != nil && scope != nil {
-		c.Set(middleware.AgentScopeReqKey, scope)
-	}
-}
-
-// WithCallerScope attaches the authenticated internal run token scope to ctx.
-func WithCallerScope(ctx context.Context, scope *conncore.CallerScope) context.Context {
-	return context.WithValue(ctx, callerScopeKey, scope)
-}
-
-func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool) {
-	if c != nil {
-		if v, ok := c.Get(middleware.AgentScopeReqKey); ok {
-			if s, ok2 := v.(*conncore.CallerScope); ok2 && s != nil {
-				return s, true
-			}
-			if a, ok2 := v.(*middleware.AgentScope); ok2 && a != nil {
-				return connScopeFromAgentScope(a), true
-			}
-			if b, ok2 := v.(*workitem.InternalCallerScope); ok2 && b != nil {
-				return &conncore.CallerScope{
-					RunID:      b.RunID,
-					SessionID:  b.SessionID,
-					BotID:      b.BotID,
-					ProjectID:  b.ProjectID,
-					SwarmID:    b.SwarmID,
-					DispatchID: b.DispatchID,
-				}, true
-			}
-		}
-	}
-	if a, ok := middleware.AgentScopeFromRequest(ctx, c); ok && a != nil {
-		return connScopeFromAgentScope(a), true
-	}
-	if ctx != nil {
-		if s, ok := ctx.Value(callerScopeKey).(*conncore.CallerScope); ok && s != nil {
-			return s, true
-		}
-	}
-	return nil, false
-}
-
 func connScopeFromAgentScope(a *middleware.AgentScope) *conncore.CallerScope {
 	if a == nil {
 		return nil
@@ -121,21 +60,6 @@ func connScopeFromAgentScope(a *middleware.AgentScope) *conncore.CallerScope {
 		SwarmID:    a.SwarmID,
 		DispatchID: a.DispatchID,
 	}
-}
-
-// WriteInternalError writes a structured Internal Agent Bridge error envelope.
-func WriteInternalError(c *app.RequestContext, status int, errorCode, message string, retryable bool, details map[string]string) {
-	if details == nil {
-		details = map[string]string{}
-	}
-	c.Response.Header.Set("Content-Type", "application/json; charset=utf-8")
-	c.AbortWithStatusJSON(status, InternalErrorResponse{
-		OK:        false,
-		ErrorCode: errorCode,
-		Message:   message,
-		Retryable: retryable,
-		Details:   details,
-	})
 }
 
 func (h *Handler) activeRedactor() conncore.SecretRedactor {
@@ -175,42 +99,6 @@ func (h *Handler) sanitizeError(err error) errno.ErrNo {
 
 func (h *Handler) writeError(c *app.RequestContext, err error) {
 	pack.Error(c, h.sanitizeError(err))
-}
-
-func (h *Handler) writeInternalDomainError(c *app.RequestContext, err error) {
-	e := h.sanitizeError(err)
-	WriteInternalError(c, e.HTTPStatus, e.Key, e.Message, e.Retryable, e.Details)
-}
-
-func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool) {
-	scope, ok := resolveCallerScope(ctx, c)
-	if !ok {
-		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Missing, invalid, expired, or revoked ELLO_RUN_TOKEN.", false, nil)
-		return nil, false
-	}
-	if strings.TrimSpace(scope.BotID) == "" {
-		WriteInternalError(c, http.StatusUnauthorized, "INVALID_RUN_TOKEN", "Authenticated run token scope is missing bot_id.", false, nil)
-		return nil, false
-	}
-	if err := assertScopeHeadersMatch(c, scope); err != nil {
-		h.writeInternalDomainError(c, err)
-		return nil, false
-	}
-	return scope, true
-}
-
-func assertScopeHeadersMatch(c *app.RequestContext, scope *conncore.CallerScope) error {
-	if scope == nil {
-		return nil
-	}
-	return middleware.AssertAgentScopeHeadersMatch(c, &middleware.AgentScope{
-		RunID:      scope.RunID,
-		SessionID:  scope.SessionID,
-		BotID:      scope.BotID,
-		ProjectID:  scope.ProjectID,
-		SwarmID:    scope.SwarmID,
-		DispatchID: scope.DispatchID,
-	})
 }
 
 func (h *Handler) checkDraining() bool {

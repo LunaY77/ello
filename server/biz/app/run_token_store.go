@@ -30,7 +30,7 @@ type runTokenEntry struct {
 }
 
 // RunTokenStore issues, verifies, and revokes single-run ELLO_RUN_TOKEN
-// credentials exclusively for the local-only Internal Agent Bridge listener.
+// credentials for loopback-only RoleAgentRun authentication on /v1/*.
 type RunTokenStore struct {
 	mu      sync.RWMutex
 	byHash  map[string]*runTokenEntry

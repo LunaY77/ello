@@ -803,10 +803,10 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	}
 }
 
-// TestPublicRoutesOpenAPIContractAndIsolation verifies all 47 bot/folder/memory/
-// work-item/inbox public routes in canonical docs/openapi.json (methods, paths,
-// path-param exclusion from requestBody, attachment Range route), zero /internal/
-// leakage, and clean multi-router coexistence without exposing /internal/v1/*.
+// TestPublicRoutesOpenAPIContractAndIsolation verifies all 63 bot/folder/memory/
+// work-item/inbox/ask/offer/soul public routes in canonical docs/openapi.json
+// (methods, paths, path-param exclusion from requestBody, attachment Range route),
+// zero /internal/ leakage, and clean multi-router coexistence.
 func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 	genDoc := loadOpenAPIDoc(t, filepath.Join("..", "..", "..", "..", "docs", "openapi.json"))
 
@@ -817,7 +817,7 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 		}
 	}
 
-	// 2. Verify all 51 bot/folder/memory/work-item/inbox public routes exist and
+	// 2. Verify all 63 bot/folder/memory/work-item/inbox public routes exist and
 	// never leak path parameters into requestBody schemas.
 	matchedCount := 0
 	for routePath, genOps := range genDoc.Paths {
@@ -832,8 +832,8 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 			assertOpenAPINoPathParamLeak(t, method, routePath, genDoc.Components.Schemas, genOp)
 		}
 	}
-	if matchedCount != 57 {
-		t.Fatalf("expected 57 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
+	if matchedCount != 63 {
+		t.Fatalf("expected 63 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
 	}
 
 	// 3. Verify attachment Range endpoint is also present in docs/openapi.json.
@@ -842,7 +842,7 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 	}
 
 	// 4. Verify public routers (auth + workspace + bot) mount together cleanly
-	// without route-tree conflicts and NEVER expose /internal/v1/*.
+	// without route-tree conflicts and return 404 on unknown /internal/* paths.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -871,10 +871,10 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	for _, internalPath := range []string{"/internal/v1/ask", "/internal/v1/items", "/internal/v1/memory/search", "/internal/v1/bots/offer"} {
-		resp, _ := doReq(t, http.MethodPost, "http://"+addr+internalPath, "", nil, map[string]any{})
+	for _, unknownPath := range []string{"/internal/ask", "/internal/items", "/internal/memory/search", "/internal/bots/offer"} {
+		resp, _ := doReq(t, http.MethodPost, "http://"+addr+unknownPath, "", nil, map[string]any{})
 		if resp.StatusCode != http.StatusNotFound {
-			t.Fatalf("public listener exposed internal route %s (status=%d, want 404)", internalPath, resp.StatusCode)
+			t.Fatalf("control-plane listener exposed unexpected path %s (status=%d, want 404)", unknownPath, resp.StatusCode)
 		}
 	}
 }

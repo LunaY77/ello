@@ -34,8 +34,8 @@
   - 所有 Hertz 实例必须注册 `server.WithCustomBinder(pack.NewStrictBinder())`，通过 Hertz 原生 `c.BindAndValidate(&req)` 完成 path/query/header 绑定、严格 JSON 解码（`DisallowUnknownFields` + 尾随字节校验 + 禁止 path/query 字段经 body 覆盖）以及 IDL `[(api.vd) = "..."]` 声明式字段校验，错误统一返回 `422 VALIDATION_ERROR`，完整保留标准 REST 状态码（`200/201/204/400/401/403/404/409/413/422/429/500/503`）。
   - 严禁在 `biz/pack/` 外重复定义私有 JSON 编解码、query 解析或响应封装辅助函数。
 - **强类型 DI 路由生成与声明式路由鉴权（`server/cmd/idlgen`）**：
-  - 顶层 `idl/public/*.proto` 与 `idl/internal/*.proto` 经 `bash server/script/gen_idl.sh` 生成 `biz/model/.../*.pb.go` 以及全部 11 个领域（10 个公开域 + 1 个内部桥接域）的强类型 DI 路由 `biz/router/<domain>/routes_gen.go`（定义 `ServiceHandler` 接口 + `Register` / `RegisterProtected` 函数）。
-  - 全部 10 个公开域的路由鉴权策略在 `idl/public/*.proto` 中通过 `option (ello.auth.route_auth)`（定义于 `idl/public/auth_options.proto`）唯一声明，覆盖角色、Scope、幂等、流通道、公开写排空与单路由体积上限。`server/cmd/idlgen` 在生成期强制校验每一条公开 RPC 必须显式声明合法的 `roles` 或 `public: true`（缺漏或非法角色/Scope 直接拒绝生成），并统一经 `middleware.BuildRouteMiddleware` 生成 `RegisterProtected`，禁止在各 `biz/router/*` 包内手写重复鉴权表。
+  - 顶层 `idl/public/*.proto` 经 `bash server/script/gen_idl.sh` 生成 `biz/model/.../*.pb.go` 以及全部 10 个控制面领域的强类型 DI 路由 `biz/router/<domain>/routes_gen.go`（定义 `ServiceHandler` 接口 + `Register` / `RegisterProtected` 函数）。
+  - 全部 10 个控制面域的路由鉴权策略在 `idl/public/*.proto` 中通过 `option (ello.auth.route_auth)`（定义于 `idl/public/auth_options.proto`）唯一声明，覆盖角色、Scope、幂等、流通道、公开写排空与单路由体积上限。`server/cmd/idlgen` 在生成期强制校验每一条公开 RPC 必须显式声明合法的 `roles` 或 `public: true`（缺漏或非法角色/Scope 直接拒绝生成），并统一经 `middleware.BuildRouteMiddleware` 生成 `RegisterProtected`（自动共享单实例 `Idempotency` 存储，且 `Verifier == nil` 时对非 `public` 路由严格 fail-closed 返回 `503`），禁止在各 `biz/router/*` 包内手写重复鉴权表。
   - 严禁在 `biz/handler/**` 中使用全局单例 handler、假模型占位变量、私有请求 body 结构体或 `map[string]any`（强制 HTTP 接口层全部走强类型 Proto DTO）。
 - **Service 直连 `biz/dal` 与单源 Outbox**：
   - Service 层直接消费 `*dal.DBPair` 与 `biz/dal/` 仓库及 `gorm/gen` 生成查询，并通过 `DBPair.SetOnCommittedChange(func(*model.ChangeEvent))` 在内部写发布锁保护下按 `change_events.seq` 严格单调有序广播变更事件。
@@ -45,9 +45,9 @@
 - **DTO 与实体隔离**：`biz/model/` 仅放从 `idl/` 生成的传输层 DTO，`biz/dal/model/` 仅放 GORM 持久化实体，两者不在层间混用，在 `service` 层显式转换。
 - **统一 `/v1/` 鉴权与 `RoleAgentRun` Token Scope 底座（`server/biz/middleware/`）**：
   - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**；`middleware.BuildRouteMiddleware` 对 `!policy.Public && len(policy.Roles) == 0` 显式 fail-closed 返回 **`403 FORBIDDEN`**。
-  - **非回环监听启动告警与传输层 IP 提取（`client_ip.go`）**：公开控制面全部受保护路由统一依赖 Bearer Token 鉴权（不逐请求拦截经反向代理转发的合法来源 IP）；当公开监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址时，在启动期打印一次不泄 token 的结构化 `non_loopback_listen_warning` 告警。`middleware.ExtractRealClientIP` 严格从传输层 `c.RemoteAddr()` 提取对端 IP（无视 `X-Forwarded-For` / `X-Real-IP`），用于 `RoleAgentRun` 与 Internal Agent Bridge 物理回环校验。
+  - **非回环监听启动告警与传输层 IP 提取（`client_ip.go`）**：控制面全部受保护路由统一依赖 Bearer Token 鉴权（不逐请求拦截经反向代理转发的合法来源 IP）；当监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址时，在启动期打印一次不泄 token 的结构化 `non_loopback_listen_warning` 告警。`middleware.ExtractRealClientIP` 严格从传输层 `c.RemoteAddr()` 提取对端 IP（无视 `X-Forwarded-For` / `X-Real-IP`），用于 `RoleAgentRun` 物理回环校验与本地焦点权限判定。
   - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 FORBIDDEN`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
-  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`automations:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
+  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`bots:soul:propose`、`bots:offer`、`projects:read`、`sessions:read`、`items:{read,write}`、`ask:{read,write}`、`memory:{read,write}`、`automations:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`browser:{read,write}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围、受管浏览器租约与 8 处敏感上传路径拦截），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器配置档写路由。
 - **Handler 瘦身与声明式校验约定**：
   - 新增公开请求 DTO 的数值边界、必填非空、长度与枚举约束优先在 `idl/public/*.proto` 通过 `[(api.vd) = "@:...; msg:'...'"]` 声明，由 `c.BindAndValidate` 统一返回 `422 VALIDATION_ERROR`（需保留特定业务错误码如 `GITHUB_VALIDATION_ERROR` / `WORKFLOW_VALIDATION_ERROR` 的字段除外）。
   - 公开 Handler 优先使用 `pack.RunJSON` / `pack.RunCreated` / `pack.RunJSONPatch` / `pack.RunOptional` / `pack.RunVoid` / `pack.RunNoBody` 消除重复绑定与错误写回样板，保持薄 HTTP 协议翻译层职责。
@@ -62,8 +62,7 @@
    - SSE 使用 Hertz 内置 `pkg/protocol/sse`，必须启用 **15 秒 `: ping\n\n` 心跳断连检测** + 显式 `/cancel` 路由（避免跨平台断连感知差异）。
    - WebSocket 统一采用 Hertz `pkg/common/adaptor.HertzHandler` + `github.com/gorilla/websocket`，优雅停机采用原子关闭标记 + 锁协调一次性踢出并等待 `wg`/`ctx` 完成；**严禁引入 `hertz-contrib/websocket` 或 `hertz-contrib/swagger`**。
 2. **IDL 驱动与 OpenAPI 零漂移**：
-   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（100% 操作 `summary` 覆盖率）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
-   - `idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端，**严禁泄漏任何 `/internal/` 路径到 `docs/openapi.json`**。
+   - `idl/public/*.proto` 为统一 `/v1/*` 控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（100% 操作 `summary` 覆盖率，0 条 `/internal/` 路径）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
    - 严禁使用 `cloudwego/cwgo`。
 3. **透明可控的自研 Agent 工具箱**：
    - **严禁引入 `cloudwego/eino`**。基于官方一等 Go SDK（`openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`）、官方 `modelcontextprotocol/go-sdk` 与离线 `tiktoken-go` 实现 `server/pkg/agent/` 的 Loop、Tool Scheduler、Compaction、MCP 与 Skill 能力。

@@ -543,6 +543,12 @@ func (s *Service) PutBotTopic(ctx context.Context, botID, topic string, in PutTo
 	}
 
 	d := toTopicDetail(loaded, BotURI(botID, topic))
+	s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope:    "bot",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+	})
 	return &d, nil
 }
 
@@ -566,6 +572,13 @@ func (s *Service) DeleteBotTopic(ctx context.Context, botID, topic, expectedRevi
 		_, err = rebuildIndexInSandboxDir(s.sandbox, rootRel+"/memory", rootRel+"/"+MemoryIndexFilename)
 	}
 	unlock()
+	if err == nil {
+		s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionDeleted, map[string]string{"bot_id": botID}, memoryChangePatch{
+			Scope: "bot",
+			Topic: topic,
+			URI:   BotURI(botID, topic),
+		})
+	}
 	return err
 }
 
@@ -657,6 +670,12 @@ func (s *Service) PutProjectTopic(ctx context.Context, projectID, topic string, 
 		return nil, err
 	}
 	d := toTopicDetail(loaded, ProjectURI(projectID, topic))
+	s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionUpdated, map[string]string{"project_id": projectID}, memoryChangePatch{
+		Scope:    "project",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+	})
 	return &d, nil
 }
 
@@ -676,8 +695,15 @@ func (s *Service) DeleteProjectTopic(ctx context.Context, projectID, topic, expe
 	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, expectedRevision, false); err != nil {
 		return err
 	}
-	_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, "")
-	return err
+	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
+		return err
+	}
+	s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionDeleted, map[string]string{"project_id": projectID}, memoryChangePatch{
+		Scope: "project",
+		Topic: topic,
+		URI:   ProjectURI(projectID, topic),
+	})
+	return nil
 }
 
 // ResolveInternalScope strictly enforces fail-closed scope resolution:
@@ -1025,6 +1051,12 @@ func (s *Service) internalWriteAutoRevision(
 			return nil, err
 		}
 		d := toTopicDetail(loaded, ProjectURI(projectID, topic))
+		s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionUpdated, map[string]string{"project_id": projectID}, memoryChangePatch{
+			Scope:    "project",
+			Topic:    topic,
+			URI:      d.URI,
+			Revision: d.Revision,
+		})
 		return &d, nil
 	}
 
@@ -1066,6 +1098,12 @@ func (s *Service) internalWriteAutoRevision(
 		return nil, err
 	}
 	d := toTopicDetail(loaded, BotURI(botID, topic))
+	s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope:    "bot",
+		Topic:    topic,
+		URI:      d.URI,
+		Revision: d.Revision,
+	})
 	return &d, nil
 }
 
@@ -1189,8 +1227,15 @@ func (s *Service) internalDeleteAutoRevision(ctx context.Context, scope, botID, 
 		if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
 			return err
 		}
-		_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, "")
-		return err
+		if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, ""); err != nil {
+			return err
+		}
+		s.emitMemoryChange(ctx, ProjectURI(projectID, topic), dal.ChangeActionDeleted, map[string]string{"project_id": projectID}, memoryChangePatch{
+			Scope: "project",
+			Topic: topic,
+			URI:   ProjectURI(projectID, topic),
+		})
+		return nil
 	}
 
 	if _, err := s.requireBot(ctx, botID); err != nil {
@@ -1213,8 +1258,41 @@ func (s *Service) internalDeleteAutoRevision(ctx context.Context, scope, botID, 
 	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
 		return err
 	}
-	_, err = rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename)
-	return err
+	if _, err := rebuildIndexInSandboxDir(s.sandbox, memRel, rootRel+"/"+MemoryIndexFilename); err != nil {
+		return err
+	}
+	s.emitMemoryChange(ctx, BotURI(botID, topic), dal.ChangeActionDeleted, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope: "bot",
+		Topic: topic,
+		URI:   BotURI(botID, topic),
+	})
+	return nil
+}
+
+// emitMemoryChange appends a best-effort "memory" Outbox event to SQLite
+// change_events so GUI clients subscribed to Global SSE refresh Bot/Project
+// memory lists immediately after CLI or API mutations.
+func (s *Service) emitMemoryChange(
+	ctx context.Context,
+	entityID, action string,
+	scope map[string]string,
+	patch memoryChangePatch,
+) {
+	if s == nil || s.db == nil {
+		return
+	}
+	if err := s.db.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		return []dal.OutboxEvent{{
+			Entity:   "memory",
+			Action:   action,
+			EntityID: entityID,
+			Scope:    scope,
+			Patch:    patch,
+		}}, nil
+	}); err != nil {
+		s.logger.WarnContext(ctx, "memory: failed to emit change_events outbox entry",
+			"entity_id", entityID, "action", action, "error", err)
+	}
 }
 
 func botRootRel(botID string) (string, error) {

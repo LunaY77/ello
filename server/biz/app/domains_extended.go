@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"gorm.io/gorm"
 
@@ -303,17 +302,13 @@ func initOrchestrateDomain(
 
 func mountExtendedPublicRouters(
 	h *server.Hertz,
+	pair *dal.DBPair,
 	verifier middleware.TokenVerifier,
 	domains *domainBundle,
 	drain *DrainState,
-	idemStore middleware.IdempotencyStore,
+	mwCfg middleware.RouteMiddlewareConfig,
 	redactor *SecretRedactorAdapter,
 ) {
-	mwCfg := middleware.RouteMiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	}
 	hbHandler := hbhandler.NewHandler(hbhandler.Config{
 		Bridge:       domains.hostBridge,
 		Verifier:     verifier,
@@ -336,8 +331,10 @@ func mountExtendedPublicRouters(
 	orchrouter.RegisterProtected(h, orchHandler, mwCfg)
 
 	autoHandler := autohandler.NewHandler(autohandler.Config{
-		Browser:  domains.browserSvc,
-		Computer: domains.computerSvc,
+		Browser:                    domains.browserSvc,
+		Computer:                   domains.computerSvc,
+		ResolveInternalExecContext: makeAgentAutomationExecContextResolver(pair, domains.dataDir),
+		ApprovalWaitTimeout:        resolveBrowserApprovalWaitTimeout(),
 	})
 	autorouter.RegisterProtected(h, autoHandler, mwCfg, autorouter.RejectForbiddenBrowserPageIDMiddleware())
 
@@ -350,50 +347,11 @@ func mountExtendedPublicRouters(
 	connrouter.RegisterProtected(h, connHandler, mwCfg)
 }
 
-func mountExtendedInternalRouters(
-	ih *server.Hertz,
-	pair *dal.DBPair,
-	domains *domainBundle,
-	drain *DrainState,
-	redactor *SecretRedactorAdapter,
-	internalAuthMW []hertzapp.HandlerFunc,
-) {
-	var ewSvc *eventwait.Service
-	if domains.automationEngine != nil {
-		ewSvc, _ = domains.automationEngine.EventWaitSweeper().(*eventwait.Service)
-	}
-	orchHandler := orchhandler.NewHandler(orchhandler.Config{
-		Swarm:        domains.swarmSvc,
-		Mailbox:      domains.mailboxSvc,
-		Automation:   domains.automationEngine,
-		EventWaits:   ewSvc,
-		DrainChecker: drain,
-		Redactor:     redactor.Redactor(),
-	})
-	orchrouter.RegisterInternal(ih, orchHandler, internalAuthMW...)
-
-	autoHandler := autohandler.NewHandler(autohandler.Config{
-		Browser:                    domains.browserSvc,
-		Computer:                   domains.computerSvc,
-		ResolveInternalExecContext: makeInternalAutomationExecContextResolver(pair, domains.dataDir),
-		ApprovalWaitTimeout:        resolveBrowserApprovalWaitTimeout(),
-	})
-	autorouter.RegisterInternalProtected(ih, autoHandler, internalAuthMW...)
-
-	connHandler := connhandler.NewHandler(connhandler.Config{
-		Manager:      domains.connectorMgr,
-		GitHub:       domains.githubSvc,
-		DrainChecker: drain,
-		Redactor:     redactor.Redactor(),
-	})
-	connrouter.RegisterInternal(ih, connHandler, internalAuthMW...)
-}
-
-// makeInternalAutomationExecContextResolver resolves live Session > Bot > Global
-// permission tiers and computer_target defaults for internal Agent Bridge
-// browser actions, enabling full_access and smart_auto policies without leaking
-// DAL dependencies into biz/handler/automation.
-func makeInternalAutomationExecContextResolver(
+// makeAgentAutomationExecContextResolver resolves live Session > Bot > Global
+// permission tiers and computer_target defaults for scoped RoleAgentRun browser
+// actions, enabling full_access and smart_auto policies without leaking DAL
+// dependencies into biz/handler/automation.
+func makeAgentAutomationExecContextResolver(
 	pair *dal.DBPair,
 	dataDir string,
 ) autohandler.InternalExecContextResolver {

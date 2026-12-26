@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  dispatchUINavigate,
   dispatchWorkbenchCommand,
   resetProcessedWorkbenchCommands,
 } from './workbench-command-dispatcher';
@@ -11,6 +12,8 @@ import {
   hasPtyPoolEntry,
   usePtyStore,
 } from '@/features/workspace-panel';
+import { registerNavigator } from '@/lib/navigation';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsState } from '@/store/prefs';
 import {
   botSpaceKey,
@@ -139,6 +142,7 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     vi.unstubAllGlobals();
     destroyAllPtyEntries();
     usePtyStore.getState().reset();
+    resetOverlaysState();
   });
 
   it('resolves HashRouter routes (#/, #/mission-control, #/automations, #/b/:botId), deduplicates command_id, and releases keepAlive PTY pool resources on cleanup_lease', async () => {
@@ -327,5 +331,183 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     expect(browserTab?.allowedLocalRoot).toBe(
       '/Users/alice/.ello/bots/bot_alpha/workspace',
     );
+  });
+});
+
+describe('dispatchUINavigate (ello open gentle desktop navigation)', () => {
+  const fixedNow = Date.parse('2026-12-26T12:00:10.000Z');
+  let navigatedTargets: string[] = [];
+  let unregisterNav: (() => void) | null = null;
+
+  beforeEach(() => {
+    resetWorkbenchState();
+    resetOverlaysState();
+    resetProcessedWorkbenchCommands();
+    navigatedTargets = [];
+    unregisterNav = registerNavigator((to) => {
+      navigatedTargets.push(to);
+    });
+  });
+
+  afterEach(() => {
+    unregisterNav?.();
+    unregisterNav = null;
+    vi.unstubAllGlobals();
+    resetOverlaysState();
+  });
+
+  it('opens file and url tabs in background without stealing active space or route when focus is false', () => {
+    getWorkbenchActions().activateBotSpace('bot_current', 'Current');
+    getWorkbenchActions().activateBotSpace('bot_target', 'Target');
+    getWorkbenchActions().activateBotSpace('bot_current', 'Current');
+
+    const fileRes = dispatchUINavigate(
+      {
+        request_id: 'nav_file_bg',
+        target_type: 'file',
+        bot_id: 'bot_target',
+        worktree_id: 'wt_1',
+        file_path: 'src/main.go',
+        line: 42,
+        focus: false,
+        at: '2026-12-26T12:00:08.000Z',
+      },
+      { currentPathname: '/b/bot_current', now: () => fixedNow },
+    );
+
+    expect(fileRes.applied).toBe(true);
+    expect(fileRes.ackStatus).toBe('navigated');
+    expect(fileRes.backgroundStaged).toBe(true);
+    expect(getWorkbenchState().activeSpaceKey).toBe(botSpaceKey('bot_current'));
+    expect(navigatedTargets).toEqual([]);
+    const fileTab =
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_target')]?.secondary
+        ?.tabs[0];
+    expect(fileTab).toMatchObject({
+      kind: 'file',
+      filePath: 'src/main.go',
+      worktreeId: 'wt_1',
+      revealLine: 42,
+    });
+
+    const urlRes = dispatchUINavigate(
+      {
+        request_id: 'nav_url_bg',
+        target_type: 'url',
+        bot_id: 'bot_target',
+        url: 'http://127.0.0.1:5173/preview',
+        focus: false,
+        at: '2026-12-26T12:00:09.000Z',
+      },
+      { currentPathname: '/b/bot_current', now: () => fixedNow },
+    );
+    expect(urlRes.applied).toBe(true);
+    expect(urlRes.ackStatus).toBe('navigated');
+    expect(urlRes.backgroundStaged).toBe(true);
+    expect(getWorkbenchState().activeSpaceKey).toBe(botSpaceKey('bot_current'));
+    expect(navigatedTargets).toEqual([]);
+  });
+
+  it('activates Deck overlay or navigates route only when focus is explicitly true', () => {
+    getWorkbenchActions().activateBotSpace('bot_alpha', 'Alpha');
+
+    // work_item with focus: false MUST NOT pop Deck modal over user typing
+    const bgItem = dispatchUINavigate(
+      {
+        request_id: 'nav_item_bg',
+        target_type: 'work_item',
+        target_id: 'wi_quiet_1',
+        bot_id: 'bot_alpha',
+        focus: false,
+        at: '2026-12-26T12:00:09.000Z',
+      },
+      { currentPathname: '/b/bot_alpha', now: () => fixedNow },
+    );
+    expect(bgItem.applied).toBe(true);
+    expect(bgItem.ackStatus).toBe('navigated');
+    expect(bgItem.backgroundStaged).toBe(true);
+    expect(getOverlaysState().deck).toBeNull();
+    expect(getWorkbenchState().stageReadyNotice?.targetLabel).toBe(
+      'wi_quiet_1',
+    );
+
+    // work_item with focus: true opens Deck overlay directly
+    const fgItem = dispatchUINavigate(
+      {
+        request_id: 'nav_item_fg',
+        target_type: 'work_item',
+        target_id: 'wi_focus_2',
+        bot_id: 'bot_alpha',
+        focus: true,
+        at: '2026-12-26T12:00:09.500Z',
+      },
+      { currentPathname: '/b/bot_alpha', now: () => fixedNow },
+    );
+    expect(fgItem.applied).toBe(true);
+    expect(fgItem.ackStatus).toBe('navigated');
+    expect(fgItem.backgroundStaged).toBe(false);
+    expect(getOverlaysState().deck?.itemId).toBe('wi_focus_2');
+
+    // session with focus: true navigates route
+    const fgSession = dispatchUINavigate(
+      {
+        request_id: 'nav_sess_fg',
+        target_type: 'session',
+        target_id: 'sess_jump_9',
+        bot_id: 'bot_alpha',
+        focus: true,
+        at: '2026-12-26T12:00:09.500Z',
+      },
+      { currentPathname: '/mission-control', now: () => fixedNow },
+    );
+    expect(fgSession.applied).toBe(true);
+    expect(navigatedTargets).toEqual(['/s/sess_jump_9']);
+  });
+
+  it('deduplicates repeated request_id and drops commands older than 10 seconds', () => {
+    getWorkbenchActions().activateBotSpace('bot_alpha', 'Alpha');
+
+    const first = dispatchUINavigate(
+      {
+        request_id: 'nav_dedup_1',
+        target_type: 'session',
+        target_id: 'sess_once',
+        focus: true,
+        at: '2026-12-26T12:00:05.000Z',
+      },
+      { now: () => fixedNow },
+    );
+    expect(first.applied).toBe(true);
+    expect(first.deduped).toBeUndefined();
+    expect(navigatedTargets).toEqual(['/s/sess_once']);
+
+    const second = dispatchUINavigate(
+      {
+        request_id: 'nav_dedup_1',
+        target_type: 'session',
+        target_id: 'sess_once',
+        focus: true,
+        at: '2026-12-26T12:00:05.000Z',
+      },
+      { now: () => fixedNow },
+    );
+    expect(second.applied).toBe(false);
+    expect(second.deduped).toBe(true);
+    expect(navigatedTargets).toEqual(['/s/sess_once']);
+
+    const expired = dispatchUINavigate(
+      {
+        request_id: 'nav_stale_1',
+        target_type: 'work_item',
+        target_id: 'wi_stale',
+        focus: true,
+        at: '2026-12-26T11:59:59.000Z',
+      },
+      { now: () => fixedNow },
+    );
+    expect(expired.applied).toBe(false);
+    expect(expired.expired).toBe(true);
+    expect(expired.ackStatus).toBe('ignored');
+    expect(getOverlaysState().deck).toBeNull();
   });
 });

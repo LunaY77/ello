@@ -1,4 +1,4 @@
-// Package app wires the Hertz HTTP/SSE/WS servers, Internal Agent Bridge,
+// Package app wires the unified Hertz HTTP/SSE/WS control-plane server,
 // SQLite DAL, domain services, and lifecycle orchestration for ello-server.
 package app
 
@@ -46,7 +46,6 @@ type Options struct {
 	TokenPath        string
 	ConnectorKeyPath string
 	TokenOverride    string
-	InternalAddr     string
 	ServerName       string
 	PairingEndpoint  string
 	AllowPublic      bool
@@ -61,8 +60,6 @@ type ReadyEvent struct {
 	Event        string `json:"event"`
 	Addr         string `json:"addr"`
 	URL          string `json:"url"`
-	InternalAddr string `json:"internal_addr,omitempty"`
-	InternalURL  string `json:"internal_url,omitempty"`
 	APITokenPath string `json:"api_token_path,omitempty"`
 	DatabasePath string `json:"database_path"`
 	Version      string `json:"version"`

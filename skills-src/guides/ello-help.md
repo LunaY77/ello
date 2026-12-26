@@ -7,7 +7,7 @@ Read-only diagnostics and safe recovery procedures for `ello` CLI, `ello-server`
 Before diagnosing an error, establish which mode the shell is running in:
 
 1. **Standalone host shell**: No Agent Run env vars set. `ello` reads `$ELLO_DATA_DIR/run/server.json` (default `~/.ello`) and `$ELLO_DATA_DIR/api.token` on loopback/UDS endpoints.
-2. **Active Agent Run**: Any of `ELLO_RUN_TOKEN`, `ELLO_INTERNAL_URL`, `ELLO_SESSION_ID`, `ELLO_BOT_ID`, `ELLO_RUN_ID`, `ELLO_RUN_AUTH_FILE`, or `ELLO_ACP_SESSION_ENV_DIR` is set. `ello` operates in Fail-Closed scoped mode (`ert_*`) and never touches host `api.token`.
+2. **Active Agent Run**: Any of `ELLO_RUN_TOKEN`, `ELLO_SESSION_ID`, `ELLO_BOT_ID`, `ELLO_RUN_ID`, `ELLO_RUN_AUTH_FILE`, or `ELLO_ACP_SESSION_ENV_DIR` is set. `ello` operates in Fail-Closed scoped mode (`ert_*`) over loopback/UDS `/v1/` and never touches host `api.token`.
 3. **Remote host target**: `--base-url` / `ELLO_URL` points to a non-loopback HTTPS host; requires explicit `--token` or `ELLO_API_TOKEN`.
 
 ## 2. Read-Only Diagnostic Triad

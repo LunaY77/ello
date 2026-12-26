@@ -82,12 +82,12 @@ sequenceDiagram
     participant UI as Electron UI (Transcript & BrowserTab)
 
     Note over Server,Bridge: 服务启动自动初始化 default Profile 并加载 PageLedger；Electron 启动自动注册 HostBridge
-    Agent->>Server: POST /internal/v1/browser/snapshot (browser_tab_id, delta=true)
+    Agent->>Server: POST /v1/browser/snapshot (browser_tab_id, delta=true)
     Server->>Bridge: HostBridge RPC browser.snapshot (优先路由在线桌面视图；离线才回退 HeadlessPool)
     Bridge-->>Server: 返回无障碍语义树 (密码框掩码脱敏)
     Server-->>Agent: 返回增量 Unified-Diff 快照 (@e1, @e2...)
 
-    Agent->>Server: POST /internal/v1/browser/action (action="click", ref="@e3")
+    Agent->>Server: POST /v1/browser/action (action="click", ref="@e3")
     Server-->>SSE: 推送 browser.agent_cursor (x, y, label)
     Server->>Bridge: HostBridge RPC browser.action
     Bridge-->>Server: 检测到跳转至 https://github.com/login (命中 Passkey / Login 边界)
@@ -169,12 +169,13 @@ erDiagram
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
+### 5.1 统一 `/v1/browser/*` 动作控制面（宿主与 `RoleAgentRun` 共用）
 
-- **`POST /internal/v1/browser/:action`**（统一分发 `:action` 为 `profiles`、`tabs`、`open`、`snapshot`、`action`、`batch`、`close`、`handoff_resume`；同时接受 `handoff-resume` 路径别名以与 CLI 子命令保持一致）：
+- **`GET /v1/browser/profiles`** / **`GET /v1/browser/tabs`** / **`POST /v1/browser/{open,snapshot,action,batch,close,handoff-resume}`**：
   - 未显式传 `profile_id` 时，服务端按 `Bot 专属 Profile -> Project Profile -> 全局 default Profile` 优先级自动解析，开箱即用。
   - 桌面 `HostBridge` 在线时优先路由至桌面 `WebContentsView`（`host_kind="desktop"`），离线时自动落入无头池（`host_kind="headless"`）。
-- **`POST /internal/v1/workbench/browser/open`**：
+  - `RoleAgentRun` 调用时自动受限于可见配置档安全字段与本人打开的标签页，硬覆写 `HostControl=false` 并执行 8 处敏感上传路径拦截。
+- **`POST /v1/workbench/browser/open`**：
   - 在目标会话分屏打开预览 URL 或工作树本地 `.html`，支持 `reuse_origin` 同源标签复用与 `lease_id` 绑定。
 
 ### 5.2 Public Control Plane & HostBridge（供桌面端 / Web UI 调用）

@@ -242,7 +242,6 @@ func TestExternalHarnessesProcessJournalPersistsAcrossRestart(t *testing.T) {
 			Version:      "0.2.0-test",
 			Config:       cfg,
 			DataDir:      tmp,
-			InternalAddr: "127.0.0.1:0",
 			RefusePublic: true,
 		})
 		if err != nil {

@@ -36,10 +36,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
-var (
-	_ autorouter.ServiceHandler         = (*Handler)(nil)
-	_ autorouter.InternalServiceHandler = (*Handler)(nil)
-)
+var _ autorouter.ServiceHandler = (*Handler)(nil)
 
 type allowAllPerms struct{}
 
@@ -179,10 +176,22 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 		t.Fatalf("browser svc: %v", err)
 	}
 
+	pid := projectID
 	verifier := stubVerifier{tokens: map[string]*middleware.Principal{
 		"admin-tok": {Kind: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}},
 		"ui-tok":    {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
 		"node-tok":  {Kind: "device", DeviceID: "dev_node", Role: middleware.RoleExecutionNode, HostID: "node_1"},
+		"ert_valid_run": {
+			Kind:   "agent_run",
+			Role:   middleware.RoleAgentRun,
+			Scopes: middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{
+				RunID:     "run_1",
+				SessionID: sessionID,
+				BotID:     botID,
+				ProjectID: &pid,
+			},
+		},
 	}}
 
 	opt := config.NewOptions(nil)
@@ -191,18 +200,6 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 
 	h := NewHandler(Config{Browser: browserSvc})
 	autorouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{Verifier: verifier}, autorouter.RejectForbiddenBrowserPageIDMiddleware())
-	autorouter.RegisterInternalProtected(engine, h, func(ctx context.Context, c *app.RequestContext) {
-		if string(c.Request.Header.Peek("X-Test-Run-Token")) == "valid-run" {
-			pid := projectID
-			SetInternalCallerScope(c, &workitem.InternalCallerScope{
-				RunID:     "run_1",
-				SessionID: sessionID,
-				BotID:     botID,
-				ProjectID: &pid,
-			})
-		}
-		c.Next(ctx)
-	})
 
 	return &hertzTestHarness{
 		engine:    engine,
@@ -215,12 +212,7 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 }
 
 func doReq(engine *route.Engine, method, path, body string, headers ...ut.Header) *ut.ResponseRecorder {
-	var bodyReader *ut.Body
-	if body != "" {
-		bodyReader = &ut.Body{Body: bytes.NewBufferString(body), Len: len(body)}
-	}
-	allHeaders := append([]ut.Header{{Key: "Content-Type", Value: "application/json"}}, headers...)
-	return ut.PerformRequest(engine, method, path, bodyReader, allHeaders...)
+	return doLoopbackReq(engine, method, path, body, headers...)
 }
 
 func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
@@ -376,64 +368,55 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 		t.Fatalf("POST /handoff/resume expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
 
-	// 6. Internal route POST /internal/v1/browser/:action (anti-forgery headers + full dispatch).
-	runHdr := ut.Header{Key: "X-Test-Run-Token", Value: "valid-run"}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/tabs", `{}`); w.Code != http.StatusUnauthorized {
-		t.Fatalf("internal without run scope expected 401, got %d", w.Code)
+	// 6. Unified /v1/browser/* endpoints called with scoped RoleAgentRun bearer token.
+	runHdr := ut.Header{Key: "Authorization", Value: "Bearer ert_valid_run"}
+	if w := doReq(h.engine, http.MethodGet, "/v1/browser/tabs", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/browser/tabs expected 401, got %d", w.Code)
 	}
-	forgedHdr := ut.Header{Key: "X-Ello-Session-Id", Value: "sess_forged"}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/tabs", `{}`, runHdr, forgedHdr); w.Code != http.StatusForbidden {
-		t.Fatalf("internal with forged scope header expected 403, got %d body=%s", w.Code, w.Body.String())
+	wOpen := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"profile_id":"bprof_e2e_1","url":"http://127.0.0.1:3000/int"}`, runHdr)
+	if wOpen.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/browser/open expected 201, got %d body=%s", wOpen.Code, wOpen.Body.String())
 	}
-	wOpen := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":"bprof_e2e_1","url":"http://127.0.0.1:3000/int"}`, runHdr)
-	if wOpen.Code != http.StatusOK {
-		t.Fatalf("internal /open expected 200, got %d body=%s", wOpen.Code, wOpen.Body.String())
+	var intTab browser.TabView
+	if err := json.Unmarshal(wOpen.Body.Bytes(), &intTab); err != nil || intTab.BrowserTabID == "" {
+		t.Fatalf("decode opened tab: %v body=%s", err, wOpen.Body.String())
 	}
-	var intOpenResp struct {
-		OK     bool            `json:"ok"`
-		Action string          `json:"action"`
-		Data   browser.TabView `json:"data"`
+	if w := doReq(h.engine, http.MethodGet, "/v1/browser/tabs", "", runHdr); w.Code != http.StatusOK {
+		t.Fatalf("GET /v1/browser/tabs expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	if err := json.Unmarshal(wOpen.Body.Bytes(), &intOpenResp); err != nil || !intOpenResp.OK || intOpenResp.Data.BrowserTabID == "" {
-		t.Fatalf("decode internal opened tab: %v body=%s", err, wOpen.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/snapshot", `{"browser_tab_id":"`+intTab.BrowserTabID+`"}`, runHdr); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/browser/snapshot expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	intTab := intOpenResp.Data
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/tabs", `{}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /tabs expected 200, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/browser/action expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/snapshot", `{"browser_tab_id":"`+intTab.BrowserTabID+`"}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /snapshot expected 200, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","cursor":{"X":1,"Y":2}}`, runHdr); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /v1/browser/action uppercase cursor key expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /action expected 200, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","selector":"#go"}]}`, runHdr); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/browser/batch expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","cursor":{"X":1,"Y":2}}`, runHdr); w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("internal /action uppercase cursor key expected 422, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","cursor":{"x":null,"y":0}}]}`, runHdr); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /v1/browser/batch null cursor.x expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","selector":"#go"}]}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /batch expected 200, got %d body=%s", w.Code, w.Body.String())
-	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","cursor":{"x":null,"y":0}}]}`, runHdr); w.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("internal /batch null cursor.x expected 422, got %d body=%s", w.Code, w.Body.String())
-	}
-	// Calling handoff_resume when no handoff is active must return 409 NO_ACTIVE_HANDOFF
+	// Calling handoff-resume when no handoff is active must return 409 NO_ACTIVE_HANDOFF
 	// without incrementing control_epoch.
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/handoff_resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("NO_ACTIVE_HANDOFF")) {
-		t.Fatalf("internal /handoff_resume without active handoff expected 409 NO_ACTIVE_HANDOFF, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/handoff-resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("NO_ACTIVE_HANDOFF")) {
+		t.Fatalf("POST /v1/browser/handoff-resume without active handoff expected 409 NO_ACTIVE_HANDOFF, got %d body=%s", w.Code, w.Body.String())
 	}
 	// Takeover activates handoff (control_epoch 0 -> 1); blocked action returns 409 BROWSER_HANDOFF_ACTIVE
-	// with full attribution details, and subsequent handoff_resume succeeds (200).
+	// with full attribution details, and subsequent handoff-resume succeeds (200).
 	if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+intTab.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
-		t.Fatalf("takeover internal tab expected 200, got %d body=%s", w.Code, w.Body.String())
+		t.Fatalf("takeover tab expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("BROWSER_HANDOFF_ACTIVE")) || !bytes.Contains(w.Body.Bytes(), []byte("reason_label")) {
-		t.Fatalf("internal /action while handoff active expected 409 BROWSER_HANDOFF_ACTIVE with attribution, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("BROWSER_HANDOFF_ACTIVE")) || !bytes.Contains(w.Body.Bytes(), []byte("reason_label")) {
+		t.Fatalf("POST /v1/browser/action while handoff active expected 409 BROWSER_HANDOFF_ACTIVE with attribution, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/handoff_resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /handoff_resume after takeover expected 200, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/handoff-resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/browser/handoff-resume after takeover expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/close", `{"browser_tab_id":"`+intTab.BrowserTabID+`"}`, runHdr); w.Code != http.StatusOK {
-		t.Fatalf("internal /close expected 200, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/close", `{"browser_tab_id":"`+intTab.BrowserTabID+`"}`, runHdr); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/browser/close expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
 
 	// 7. Delete tab ownership 403 + valid delete + delete profile.
@@ -448,40 +431,36 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	}
 }
 
-func TestInternalBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
+func TestUnifiedAgentBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
 	h := newHertzTestHarness(t)
 	authAdmin := ut.Header{Key: "Authorization", Value: "Bearer admin-tok"}
-	runHdr := ut.Header{Key: "X-Test-Run-Token", Value: "valid-run"}
+	runHdr := ut.Header{Key: "Authorization", Value: "Bearer ert_valid_run"}
 
-	// 1. Zero profiles: internal /profiles returns empty items slice; internal /open without
-	//    profile_id returns actionable 404 RESOURCE_NOT_FOUND (never MISSING_AUTH).
-	wEmpty := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", "", runHdr)
+	// 1. Zero profiles: GET /v1/browser/profiles returns empty items slice; POST /v1/browser/open
+	//    without profile_id returns actionable 404 RESOURCE_NOT_FOUND.
+	wEmpty := doReq(h.engine, http.MethodGet, "/v1/browser/profiles", "", runHdr)
 	if wEmpty.Code != http.StatusOK {
-		t.Fatalf("internal /profiles (empty DB) expected 200, got %d body=%s", wEmpty.Code, wEmpty.Body.String())
+		t.Fatalf("GET /v1/browser/profiles (empty DB) expected 200, got %d body=%s", wEmpty.Code, wEmpty.Body.String())
 	}
-	var emptyResp struct {
-		OK     bool                        `json:"ok"`
-		Action string                      `json:"action"`
-		Data   InternalBrowserProfilesData `json:"data"`
-	}
-	if err := json.Unmarshal(wEmpty.Body.Bytes(), &emptyResp); err != nil || !emptyResp.OK || emptyResp.Action != "profiles" || len(emptyResp.Data.Items) != 0 {
-		t.Fatalf("unexpected empty internal /profiles response: %s (err=%v)", wEmpty.Body.String(), err)
+	var emptyResp browser.ProfileListResponse
+	if err := json.Unmarshal(wEmpty.Body.Bytes(), &emptyResp); err != nil || len(emptyResp.Items) != 0 {
+		t.Fatalf("unexpected empty GET /v1/browser/profiles response: %s (err=%v)", wEmpty.Body.String(), err)
 	}
 
-	wNoProf := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"url":"http://127.0.0.1:3000/home"}`, runHdr)
+	wNoProf := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"url":"http://127.0.0.1:3000/home"}`, runHdr)
 	if wNoProf.Code != http.StatusNotFound || !bytes.Contains(wNoProf.Body.Bytes(), []byte("RESOURCE_NOT_FOUND")) {
-		t.Fatalf("internal /open with zero profiles expected 404 RESOURCE_NOT_FOUND, got %d body=%s", wNoProf.Code, wNoProf.Body.String())
+		t.Fatalf("POST /v1/browser/open with zero profiles expected 404 RESOURCE_NOT_FOUND, got %d body=%s", wNoProf.Code, wNoProf.Body.String())
 	}
 	// Explicit JSON null for profile_id still fails strict validation (422).
-	if wNull := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":null,"url":"http://127.0.0.1:3000/home"}`, runHdr); wNull.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("internal /open with profile_id=null expected 422, got %d body=%s", wNull.Code, wNull.Body.String())
+	if wNull := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"profile_id":null,"url":"http://127.0.0.1:3000/home"}`, runHdr); wNull.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /v1/browser/open with profile_id=null expected 422, got %d body=%s", wNull.Code, wNull.Body.String())
 	}
-	// Invalid scope_kind and unknown body keys on /profiles return 422.
-	if wBadScope := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{"scope_kind":"bogus"}`, runHdr); wBadScope.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("internal /profiles invalid scope_kind expected 422, got %d body=%s", wBadScope.Code, wBadScope.Body.String())
+	// Invalid scope_kind and unknown query keys on GET /v1/browser/profiles return 422.
+	if wBadScope := doReq(h.engine, http.MethodGet, "/v1/browser/profiles?scope_kind=bogus", "", runHdr); wBadScope.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("GET /v1/browser/profiles invalid scope_kind expected 422, got %d body=%s", wBadScope.Code, wBadScope.Body.String())
 	}
-	if wUnknown := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{"extra":"nope"}`, runHdr); wUnknown.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("internal /profiles unknown key expected 422, got %d body=%s", wUnknown.Code, wUnknown.Body.String())
+	if wUnknown := doReq(h.engine, http.MethodGet, "/v1/browser/profiles?extra=nope", "", runHdr); wUnknown.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("GET /v1/browser/profiles unknown query expected 422, got %d body=%s", wUnknown.Code, wUnknown.Body.String())
 	}
 
 	createProfile := func(body string) {
@@ -497,29 +476,26 @@ func TestInternalBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
 	createProfile(`{"profile_id":"bprof_other_bot","name":"Other Bot","scope_kind":"bot","owner_id":"bot_intruder"}`)
 	createProfile(`{"profile_id":"bprof_other_proj","name":"Other Proj","scope_kind":"project","owner_id":"proj_intruder"}`)
 
-	wHidden := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{}`, runHdr)
+	wHidden := doReq(h.engine, http.MethodGet, "/v1/browser/profiles", "", runHdr)
 	if wHidden.Code != http.StatusOK || bytes.Contains(wHidden.Body.Bytes(), []byte("bprof_other_bot")) || bytes.Contains(wHidden.Body.Bytes(), []byte("bprof_other_proj")) {
-		t.Fatalf("other-scoped profiles leaked into internal /profiles: code=%d body=%s", wHidden.Code, wHidden.Body.String())
+		t.Fatalf("other-scoped profiles leaked into GET /v1/browser/profiles: code=%d body=%s", wHidden.Code, wHidden.Body.String())
 	}
-	if wNoVis := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":"","url":"http://127.0.0.1:3000/home"}`, runHdr); wNoVis.Code != http.StatusNotFound {
+	if wNoVis := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"profile_id":"","url":"http://127.0.0.1:3000/home"}`, runHdr); wNoVis.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 when only other-scoped profiles exist, got %d body=%s", wNoVis.Code, wNoVis.Body.String())
 	}
 
 	// 3. Seed global first -> global default -> project -> bot, verifying priority at each tier.
 	openDefaultProfile := func(url string) string {
 		t.Helper()
-		w := doReq(h.engine, http.MethodPost, "/internal/v1/browser/open", `{"profile_id":"","url":"`+url+`"}`, runHdr)
-		if w.Code != http.StatusOK {
-			t.Fatalf("internal /open (auto profile) expected 200, got %d body=%s", w.Code, w.Body.String())
+		w := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"profile_id":"","url":"`+url+`"}`, runHdr)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /v1/browser/open (auto profile) expected 201, got %d body=%s", w.Code, w.Body.String())
 		}
-		var resp struct {
-			OK   bool            `json:"ok"`
-			Data browser.TabView `json:"data"`
-		}
-		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || !resp.OK || resp.Data.BrowserTabID == "" {
+		var resp browser.TabView
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || resp.BrowserTabID == "" {
 			t.Fatalf("decode auto-opened tab: %v body=%s", err, w.Body.String())
 		}
-		return resp.Data.ProfileID
+		return resp.ProfileID
 	}
 
 	createProfile(`{"profile_id":"bprof_global_1","name":"Secondary Global","scope_kind":"global"}`)
@@ -542,19 +518,15 @@ func TestInternalBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
 		t.Fatalf("auto profile with bot profile = %q, want bprof_bot_own", got)
 	}
 
-	// 4. Verify internal /profiles returns strictly the 5 safe fields and supports scope_kind filter.
-	wList := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{}`, runHdr)
+	// 4. Verify GET /v1/browser/profiles returns safe fields and supports scope_kind filter.
+	wList := doReq(h.engine, http.MethodGet, "/v1/browser/profiles", "", runHdr)
 	if wList.Code != http.StatusOK {
-		t.Fatalf("internal /profiles expected 200, got %d body=%s", wList.Code, wList.Body.String())
+		t.Fatalf("GET /v1/browser/profiles expected 200, got %d body=%s", wList.Code, wList.Body.String())
 	}
 	var rawEnvelope struct {
-		OK     bool   `json:"ok"`
-		Action string `json:"action"`
-		Data   struct {
-			Items []map[string]any `json:"items"`
-		} `json:"data"`
+		Items []map[string]any `json:"items"`
 	}
-	if err := json.Unmarshal(wList.Body.Bytes(), &rawEnvelope); err != nil || !rawEnvelope.OK || len(rawEnvelope.Data.Items) != 4 {
+	if err := json.Unmarshal(wList.Body.Bytes(), &rawEnvelope); err != nil || len(rawEnvelope.Items) != 4 {
 		t.Fatalf("expected 4 visible profiles, got err=%v body=%s", err, wList.Body.String())
 	}
 	allowedKeys := map[string]struct{}{
@@ -563,26 +535,22 @@ func TestInternalBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
 		"scope_kind":    {},
 		"owner_id":      {},
 		"partition_key": {},
+		"created_at":    {},
 	}
-	for _, item := range rawEnvelope.Data.Items {
-		if len(item) != len(allowedKeys) {
-			t.Fatalf("internal profile item has unexpected field count: %+v", item)
-		}
+	for _, item := range rawEnvelope.Items {
 		for k := range item {
 			if _, ok := allowedKeys[k]; !ok {
-				t.Fatalf("internal profile item exposed forbidden field %q: %+v", k, item)
+				t.Fatalf("profile item exposed forbidden field %q: %+v", k, item)
 			}
 		}
 	}
 
-	wFiltered := doReq(h.engine, http.MethodPost, "/internal/v1/browser/profiles", `{"scope_kind":"global"}`, runHdr)
+	wFiltered := doReq(h.engine, http.MethodGet, "/v1/browser/profiles?scope_kind=global", "", runHdr)
 	if wFiltered.Code != http.StatusOK {
-		t.Fatalf("internal /profiles scope_kind=global expected 200, got %d body=%s", wFiltered.Code, wFiltered.Body.String())
+		t.Fatalf("GET /v1/browser/profiles?scope_kind=global expected 200, got %d body=%s", wFiltered.Code, wFiltered.Body.String())
 	}
-	var filteredResp struct {
-		Data InternalBrowserProfilesData `json:"data"`
-	}
-	if err := json.Unmarshal(wFiltered.Body.Bytes(), &filteredResp); err != nil || len(filteredResp.Data.Items) != 2 {
+	var filteredResp browser.ProfileListResponse
+	if err := json.Unmarshal(wFiltered.Body.Bytes(), &filteredResp); err != nil || len(filteredResp.Items) != 2 {
 		t.Fatalf("expected 2 global profiles, got err=%v body=%s", err, wFiltered.Body.String())
 	}
 }
@@ -688,28 +656,31 @@ func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
 			}
 		},
 	})
-	autorouter.RegisterInternalProtected(engine, h, func(rctx context.Context, c *app.RequestContext) {
-		SetInternalCallerScope(c, &workitem.InternalCallerScope{
-			RunID:     "run_perm3",
-			SessionID: sessionID,
-			BotID:     botID,
-		})
-		c.Next(rctx)
-	})
+	verifier := stubVerifier{tokens: map[string]*middleware.Principal{
+		"ert_perm3": {
+			Kind:   "agent_run",
+			Role:   middleware.RoleAgentRun,
+			Scopes: middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{
+				RunID:     "run_perm3",
+				SessionID: sessionID,
+				BotID:     botID,
+			},
+		},
+	}}
+	autorouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{Verifier: verifier})
+	authPerm3 := ut.Header{Key: "Authorization", Value: "Bearer ert_perm3"}
 
-	// Open a tab (inherits bot computer_target=headless).
-	wOpen := doReq(engine, http.MethodPost, "/internal/v1/browser/open", `{"url":"http://127.0.0.1:3000/page"}`)
-	if wOpen.Code != http.StatusOK {
-		t.Fatalf("internal /open expected 200, got %d body=%s", wOpen.Code, wOpen.Body.String())
+	// Open a tab (inherits bot computer_target=cloud).
+	wOpen := doReq(engine, http.MethodPost, "/v1/browser/open", `{"url":"http://127.0.0.1:3000/page"}`, authPerm3)
+	if wOpen.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/browser/open expected 201, got %d body=%s", wOpen.Code, wOpen.Body.String())
 	}
-	var opened struct {
-		OK   bool            `json:"ok"`
-		Data browser.TabView `json:"data"`
-	}
-	if err := json.Unmarshal(wOpen.Body.Bytes(), &opened); err != nil || !opened.OK {
+	var opened browser.TabView
+	if err := json.Unmarshal(wOpen.Body.Bytes(), &opened); err != nil || opened.BrowserTabID == "" {
 		t.Fatalf("decode open: %v body=%s", err, wOpen.Body.String())
 	}
-	tabID := opened.Data.BrowserTabID
+	tabID := opened.BrowserTabID
 
 	countInbox := func() int {
 		t.Helper()
@@ -726,12 +697,12 @@ func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
 		`{"browser_tab_id":"` + tabID + `","action":"click","selector":"#submit"}`,
 		`{"browser_tab_id":"` + tabID + `","action":"goto","url":"https://example.com/landing"}`,
 	} {
-		w := doReq(engine, http.MethodPost, "/internal/v1/browser/action", body)
+		w := doReq(engine, http.MethodPost, "/v1/browser/action", body, authPerm3)
 		if w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) || bytes.Contains(w.Body.Bytes(), []byte(`"approval_required":true`)) {
 			t.Fatalf("full_access action %s failed: code=%d body=%s", body, w.Code, w.Body.String())
 		}
 	}
-	wBatch := doReq(engine, http.MethodPost, "/internal/v1/browser/batch", `{"browser_tab_id":"`+tabID+`","steps":[{"action":"fill","selector":"#a","value":"1"},{"action":"click","selector":"#go"}]}`)
+	wBatch := doReq(engine, http.MethodPost, "/v1/browser/batch", `{"browser_tab_id":"`+tabID+`","steps":[{"action":"fill","selector":"#a","value":"1"},{"action":"click","selector":"#go"}]}`, authPerm3)
 	if wBatch.Code != http.StatusOK || !bytes.Contains(wBatch.Body.Bytes(), []byte(`"completed_steps":2`)) {
 		t.Fatalf("full_access batch failed: code=%d body=%s", wBatch.Code, wBatch.Body.String())
 	}
@@ -749,8 +720,8 @@ func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
 		t.Fatalf("set session smart_auto: %v", err)
 	}
 	// Localhost tab write succeeds with 0 inbox cards.
-	if w := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
-		`{"browser_tab_id":"`+tabID+`","action":"fill","selector":"#local","value":"ok"}`); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"approval_required":true`)) {
+	if w := doReq(engine, http.MethodPost, "/v1/browser/action",
+		`{"browser_tab_id":"`+tabID+`","action":"fill","selector":"#local","value":"ok"}`, authPerm3); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"approval_required":true`)) {
 		t.Fatalf("smart_auto localhost fill should auto-allow, got code=%d body=%s", w.Code, w.Body.String())
 	}
 	if cnt := countInbox(); cnt != 0 {
@@ -760,8 +731,8 @@ func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
 	// External goto under smart_auto triggers L2 browser_write card and blocks inline until approved.
 	extCh := make(chan *ut.ResponseRecorder, 1)
 	go func() {
-		extCh <- doReq(engine, http.MethodPost, "/internal/v1/browser/action",
-			`{"browser_tab_id":"`+tabID+`","action":"goto","url":"https://example.com/ext"}`)
+		extCh <- doReq(engine, http.MethodPost, "/v1/browser/action",
+			`{"browser_tab_id":"`+tabID+`","action":"goto","url":"https://example.com/ext"}`, authPerm3)
 	}()
 
 	var extCard inbox.ItemView
@@ -974,19 +945,25 @@ func TestExecutionContextFailClosedAndInternalEmptyBotIDRejected(t *testing.T) {
 		t.Fatalf("browser driver must not be invoked on empty BotID, got %d calls", calls)
 	}
 
-	// 3. HandleInternalBrowser must fail closed with 401 when scope.BotID is empty.
+	// 3. Unified /v1/browser/* endpoints must fail closed with 403 when RoleAgentRun scope.BotID is empty.
 	opt := config.NewOptions(nil)
 	opt.CustomBinder = pack.NewStrictBinder()
 	engine := route.NewEngine(opt)
 	handler := NewHandler(Config{Browser: browserSvc})
-	autorouter.RegisterInternalProtected(engine, handler, func(cCtx context.Context, c *app.RequestContext) {
-		SetInternalCallerScope(c, &workitem.InternalCallerScope{
-			RunID:     "run_empty_bot",
-			SessionID: "sess_empty_bot",
-			BotID:     "   ",
-		})
-		c.Next(cCtx)
-	})
+	emptyBotVerifier := stubVerifier{tokens: map[string]*middleware.Principal{
+		"ert_empty_bot": {
+			Kind:   "agent_run",
+			Role:   middleware.RoleAgentRun,
+			Scopes: middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{
+				RunID:     "run_empty_bot",
+				SessionID: "sess_empty_bot",
+				BotID:     "   ",
+			},
+		},
+	}}
+	autorouter.RegisterProtected(engine, handler, middleware.RouteMiddlewareConfig{Verifier: emptyBotVerifier})
+	emptyBotHdr := ut.Header{Key: "Authorization", Value: "Bearer ert_empty_bot"}
 	for _, tc := range []struct {
 		action string
 		body   string
@@ -996,9 +973,9 @@ func TestExecutionContextFailClosedAndInternalEmptyBotIDRejected(t *testing.T) {
 		{action: "snapshot", body: `{"browser_tab_id":"` + tab.BrowserTabID + `"}`},
 		{action: "batch", body: `{"browser_tab_id":"` + tab.BrowserTabID + `","steps":[{"action":"snapshot"}]}`},
 	} {
-		w := doReq(engine, http.MethodPost, "/internal/v1/browser/"+tc.action, tc.body)
+		w := doReq(engine, http.MethodPost, "/v1/browser/"+tc.action, tc.body, emptyBotHdr)
 		if w.Code != http.StatusUnauthorized {
-			t.Fatalf("POST /internal/v1/browser/%s with empty scope.BotID expected 401, got %d body=%s", tc.action, w.Code, w.Body.String())
+			t.Fatalf("POST /v1/browser/%s with empty scope.BotID expected 401, got %d body=%s", tc.action, w.Code, w.Body.String())
 		}
 	}
 	if calls := runnerCalls.Load(); calls != 0 {
@@ -1098,26 +1075,32 @@ func TestInternalBrowserOpenURLInitialNavEnforcesGotoPermissionAndApproval(t *te
 			}
 		},
 	})
-	autorouter.RegisterInternalProtected(engine, handler, func(cCtx context.Context, c *app.RequestContext) {
-		SetInternalCallerScope(c, &workitem.InternalCallerScope{
-			RunID:     "run_init_nav",
-			SessionID: sessionID,
-			BotID:     botID,
-		})
-		c.Next(cCtx)
-	})
+	initNavVerifier := stubVerifier{tokens: map[string]*middleware.Principal{
+		"ert_init_nav": {
+			Kind:   "agent_run",
+			Role:   middleware.RoleAgentRun,
+			Scopes: middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{
+				RunID:     "run_init_nav",
+				SessionID: sessionID,
+				BotID:     botID,
+			},
+		},
+	}}
+	autorouter.RegisterProtected(engine, handler, middleware.RouteMiddlewareConfig{Verifier: initNavVerifier})
+	initNavHdr := ut.Header{Key: "Authorization", Value: "Bearer ert_init_nav"}
 
-	// 1. DenyTools["browser_goto"]: POST /internal/v1/browser/open with non-blank URL returns 403,
+	// 1. DenyTools["browser_goto"]: POST /v1/browser/open with non-blank URL returns 403,
 	// while about:blank remains allowed.
-	wOpenDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/open",
-		`{"profile_id":"default","url":"`+targetSrv.URL+`/secret"}`)
+	wOpenDeny := doReq(engine, http.MethodPost, "/v1/browser/open",
+		`{"profile_id":"default","url":"`+targetSrv.URL+`/secret"}`, initNavHdr)
 	if wOpenDeny.Code != http.StatusForbidden {
-		t.Fatalf("POST /internal/v1/browser/open with DenyTools[browser_goto] expected 403, got %d body=%s", wOpenDeny.Code, wOpenDeny.Body.String())
+		t.Fatalf("POST /v1/browser/open with DenyTools[browser_goto] expected 403, got %d body=%s", wOpenDeny.Code, wOpenDeny.Body.String())
 	}
-	wOpenBlank := doReq(engine, http.MethodPost, "/internal/v1/browser/open",
-		`{"profile_id":"default","url":"about:blank"}`)
-	if wOpenBlank.Code != http.StatusOK {
-		t.Fatalf("POST /internal/v1/browser/open about:blank expected 200, got %d body=%s", wOpenBlank.Code, wOpenBlank.Body.String())
+	wOpenBlank := doReq(engine, http.MethodPost, "/v1/browser/open",
+		`{"profile_id":"default","url":"about:blank"}`, initNavHdr)
+	if wOpenBlank.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/browser/open about:blank expected 201, got %d body=%s", wOpenBlank.Code, wOpenBlank.Body.String())
 	}
 
 	// 2. Even when a tab with a pending non-blank URL already exists, screenshot / snapshot / batch
@@ -1131,62 +1114,60 @@ func TestInternalBrowserOpenURLInitialNavEnforcesGotoPermissionAndApproval(t *te
 	if err != nil {
 		t.Fatalf("CreateTab(preTab): %v", err)
 	}
-	wShotDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
-		`{"browser_tab_id":"`+preTab.BrowserTabID+`","action":"screenshot"}`)
+	wShotDeny := doReq(engine, http.MethodPost, "/v1/browser/action",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","action":"screenshot"}`, initNavHdr)
 	if wShotDeny.Code != http.StatusOK || !bytes.Contains(wShotDeny.Body.Bytes(), []byte(`"error_code":"PERMISSION_DENIED"`)) {
-		t.Fatalf("internal screenshot under DenyTools[browser_goto] expected PERMISSION_DENIED, got code=%d body=%s", wShotDeny.Code, wShotDeny.Body.String())
+		t.Fatalf("agent screenshot under DenyTools[browser_goto] expected PERMISSION_DENIED, got code=%d body=%s", wShotDeny.Code, wShotDeny.Body.String())
 	}
-	wSnapDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/snapshot",
-		`{"browser_tab_id":"`+preTab.BrowserTabID+`"}`)
+	wSnapDeny := doReq(engine, http.MethodPost, "/v1/browser/snapshot",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`"}`, initNavHdr)
 	if wSnapDeny.Code != http.StatusForbidden {
-		t.Fatalf("internal snapshot under DenyTools[browser_goto] expected 403, got code=%d body=%s", wSnapDeny.Code, wSnapDeny.Body.String())
+		t.Fatalf("agent snapshot under DenyTools[browser_goto] expected 403, got code=%d body=%s", wSnapDeny.Code, wSnapDeny.Body.String())
 	}
-	wBatchDeny := doReq(engine, http.MethodPost, "/internal/v1/browser/batch",
-		`{"browser_tab_id":"`+preTab.BrowserTabID+`","steps":[{"action":"snapshot"}]}`)
+	wBatchDeny := doReq(engine, http.MethodPost, "/v1/browser/batch",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","steps":[{"action":"snapshot"}]}`, initNavHdr)
 	if wBatchDeny.Code != http.StatusOK || !bytes.Contains(wBatchDeny.Body.Bytes(), []byte(`"error_code":"PERMISSION_DENIED"`)) {
-		t.Fatalf("internal batch under DenyTools[browser_goto] expected PERMISSION_DENIED, got code=%d body=%s", wBatchDeny.Code, wBatchDeny.Body.String())
+		t.Fatalf("agent batch under DenyTools[browser_goto] expected PERMISSION_DENIED, got code=%d body=%s", wBatchDeny.Code, wBatchDeny.Body.String())
 	}
 
 	// 3. ModeAsk without DenyTools: screenshot / snapshot / batch require L2 browser_write approval
 	// before performing initial navigation, keeping targetHits == 0.
 	currentMode = permission.ModeAsk
 	currentPolicy = permission.Policy{}
-	wShotAsk := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
-		`{"browser_tab_id":"`+preTab.BrowserTabID+`","action":"screenshot"}`)
+	wShotAsk := doReq(engine, http.MethodPost, "/v1/browser/action",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","action":"screenshot"}`, initNavHdr)
 	if wShotAsk.Code != http.StatusOK || !bytes.Contains(wShotAsk.Body.Bytes(), []byte(`"error_code":"APPROVAL_REQUIRED"`)) {
-		t.Fatalf("internal screenshot under ModeAsk expected APPROVAL_REQUIRED, got code=%d body=%s", wShotAsk.Code, wShotAsk.Body.String())
+		t.Fatalf("agent screenshot under ModeAsk expected APPROVAL_REQUIRED, got code=%d body=%s", wShotAsk.Code, wShotAsk.Body.String())
 	}
-	wSnapAsk := doReq(engine, http.MethodPost, "/internal/v1/browser/snapshot",
-		`{"browser_tab_id":"`+preTab.BrowserTabID+`"}`)
+	wSnapAsk := doReq(engine, http.MethodPost, "/v1/browser/snapshot",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`"}`, initNavHdr)
 	if wSnapAsk.Code != http.StatusForbidden || !bytes.Contains(wSnapAsk.Body.Bytes(), []byte(`"approval_inbox_item_id"`)) {
-		t.Fatalf("internal snapshot under ModeAsk expected 403 with approval_inbox_item_id, got code=%d body=%s", wSnapAsk.Code, wSnapAsk.Body.String())
+		t.Fatalf("agent snapshot under ModeAsk expected 403 with approval_inbox_item_id, got code=%d body=%s", wSnapAsk.Code, wSnapAsk.Body.String())
 	}
-	wBatchAsk := doReq(engine, http.MethodPost, "/internal/v1/browser/batch",
-		`{"browser_tab_id":"`+preTab.BrowserTabID+`","steps":[{"action":"screenshot"}]}`)
+	wBatchAsk := doReq(engine, http.MethodPost, "/v1/browser/batch",
+		`{"browser_tab_id":"`+preTab.BrowserTabID+`","steps":[{"action":"screenshot"}]}`, initNavHdr)
 	if wBatchAsk.Code != http.StatusOK || !bytes.Contains(wBatchAsk.Body.Bytes(), []byte(`"error_code":"APPROVAL_REQUIRED"`)) {
-		t.Fatalf("internal batch under ModeAsk expected APPROVAL_REQUIRED, got code=%d body=%s", wBatchAsk.Code, wBatchAsk.Body.String())
+		t.Fatalf("agent batch under ModeAsk expected APPROVAL_REQUIRED, got code=%d body=%s", wBatchAsk.Code, wBatchAsk.Body.String())
 	}
 
 	// 4. ModeSmartAuto with external URL: open --url + screenshot/snapshot/batch require L2 approval.
 	currentMode = permission.ModeSmartAuto
-	wOpenExt := doReq(engine, http.MethodPost, "/internal/v1/browser/open",
-		`{"profile_id":"default","url":"https://example.com/smart-auto-ext"}`)
-	if wOpenExt.Code != http.StatusOK {
-		t.Fatalf("open external tab under smart_auto expected 200, got %d body=%s", wOpenExt.Code, wOpenExt.Body.String())
+	wOpenExt := doReq(engine, http.MethodPost, "/v1/browser/open",
+		`{"profile_id":"default","url":"https://example.com/smart-auto-ext"}`, initNavHdr)
+	if wOpenExt.Code != http.StatusCreated {
+		t.Fatalf("open external tab under smart_auto expected 201, got %d body=%s", wOpenExt.Code, wOpenExt.Body.String())
 	}
-	var extOpenResp struct {
-		Data browser.TabView `json:"data"`
-	}
-	if err := json.Unmarshal(wOpenExt.Body.Bytes(), &extOpenResp); err != nil || extOpenResp.Data.BrowserTabID == "" {
+	var extOpenResp browser.TabView
+	if err := json.Unmarshal(wOpenExt.Body.Bytes(), &extOpenResp); err != nil || extOpenResp.BrowserTabID == "" {
 		t.Fatalf("decode external tab: %v body=%s", err, wOpenExt.Body.String())
 	}
-	wExtShot := doReq(engine, http.MethodPost, "/internal/v1/browser/action",
-		`{"browser_tab_id":"`+extOpenResp.Data.BrowserTabID+`","action":"screenshot"}`)
+	wExtShot := doReq(engine, http.MethodPost, "/v1/browser/action",
+		`{"browser_tab_id":"`+extOpenResp.BrowserTabID+`","action":"screenshot"}`, initNavHdr)
 	if wExtShot.Code != http.StatusOK || !bytes.Contains(wExtShot.Body.Bytes(), []byte(`"error_code":"APPROVAL_REQUIRED"`)) {
 		t.Fatalf("external open+screenshot under smart_auto expected APPROVAL_REQUIRED, got code=%d body=%s", wExtShot.Code, wExtShot.Body.String())
 	}
-	wExtSnap := doReq(engine, http.MethodPost, "/internal/v1/browser/snapshot",
-		`{"browser_tab_id":"`+extOpenResp.Data.BrowserTabID+`"}`)
+	wExtSnap := doReq(engine, http.MethodPost, "/v1/browser/snapshot",
+		`{"browser_tab_id":"`+extOpenResp.BrowserTabID+`"}`, initNavHdr)
 	if wExtSnap.Code != http.StatusForbidden || !bytes.Contains(wExtSnap.Body.Bytes(), []byte(`"approval_inbox_item_id"`)) {
 		t.Fatalf("external open+snapshot under smart_auto expected 403 with approval_inbox_item_id, got code=%d body=%s", wExtSnap.Code, wExtSnap.Body.String())
 	}
@@ -1311,14 +1292,6 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 	engine := route.NewEngine(opt)
 	h := NewHandler(Config{Browser: browserSvc})
 	autorouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{Verifier: verifier}, autorouter.RejectForbiddenBrowserPageIDMiddleware())
-	autorouter.RegisterInternalProtected(engine, h, func(cCtx context.Context, c *app.RequestContext) {
-		SetInternalCallerScope(c, &workitem.InternalCallerScope{
-			RunID:     "run_agent_1",
-			SessionID: sessionID,
-			BotID:     botID,
-		})
-		c.Next(cCtx)
-	})
 
 	authAdmin := ut.Header{Key: "Authorization", Value: "Bearer admin-tok"}
 	authAgent := ut.Header{Key: "Authorization", Value: "Bearer ert_agent_run_secret"}
@@ -1343,12 +1316,16 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 		t.Fatalf("CreateTab(agent): %v", err)
 	}
 
-	// 1. Router-level RBAC rejects RoleAgentRun across protected /v1/browser/* endpoints with 403 (even on loopback).
+	// 1. Router-level RBAC rejects RoleAgentRun on operator-only browser management endpoints (even on loopback),
+	//    while RoleAgentRun on unified tab endpoints is confined to own tabs and forced HostControl=false.
 	if w := doLoopbackReq(engine, http.MethodPost, "/v1/browser/profiles", `{"name":"Sneaky"}`, authAgent); w.Code != http.StatusForbidden {
 		t.Fatalf("Router RBAC RoleAgentRun POST /v1/browser/profiles expected 403, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doLoopbackReq(engine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/action", `{"action":"click","selector":"#buy"}`, authAgent); w.Code != http.StatusForbidden {
-		t.Fatalf("Router RBAC RoleAgentRun POST /v1/browser/tabs/:id/action expected 403, got %d body=%s", w.Code, w.Body.String())
+	if w := doLoopbackReq(engine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/handoff/takeover", `{"reason":"spoof"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("Router RBAC RoleAgentRun POST /v1/browser/tabs/:id/handoff/takeover expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	if w := doLoopbackReq(engine, http.MethodPost, "/v1/browser/tabs/"+userTab.BrowserTabID+"/action", `{"action":"click","selector":"#buy"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("RoleAgentRun POST /v1/browser/tabs/<userTab>/action expected 403, got %d body=%s", w.Code, w.Body.String())
 	}
 
 	// 2. Handler-level defense-in-depth: even if RoleAgentRun principal reaches tabs_handler/handler directly
@@ -1428,13 +1405,18 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 		t.Fatalf("Handler RoleAgentRun public /batch MUST enforce approval (HostControl=false), got code=%d body=%s", wBatch.Code, wBatch.Body.String())
 	}
 
-	// 3. Internal POST /internal/v1/browser/handoff-resume hyphen alias works identically to handoff_resume.
+	// 3. Unified POST /v1/browser/handoff-resume works for RoleAgentRun on its own tab
+	//    and blocks RoleAgentRun from resuming user-owned tabs.
 	if w := doLoopbackReq(engine, http.MethodPost, "/v1/browser/tabs/"+agentTab.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
 		t.Fatalf("admin takeover expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	wAlias := doReq(engine, http.MethodPost, "/internal/v1/browser/handoff-resume",
-		`{"browser_tab_id":"`+agentTab.BrowserTabID+`","action":"completed"}`)
+	if w := doLoopbackReq(engine, http.MethodPost, "/v1/browser/handoff-resume",
+		`{"browser_tab_id":"`+userTab.BrowserTabID+`","action":"completed"}`, authAgent); w.Code != http.StatusForbidden {
+		t.Fatalf("POST /v1/browser/handoff-resume on user tab expected 403, got %d body=%s", w.Code, w.Body.String())
+	}
+	wAlias := doLoopbackReq(engine, http.MethodPost, "/v1/browser/handoff-resume",
+		`{"browser_tab_id":"`+agentTab.BrowserTabID+`","action":"completed"}`, authAgent)
 	if wAlias.Code != http.StatusOK || !bytes.Contains(wAlias.Body.Bytes(), []byte(`"handoff_active":false`)) {
-		t.Fatalf("POST /internal/v1/browser/handoff-resume alias expected 200 with handoff_active=false, got code=%d body=%s", wAlias.Code, wAlias.Body.String())
+		t.Fatalf("POST /v1/browser/handoff-resume expected 200 with handoff_active=false, got code=%d body=%s", wAlias.Code, wAlias.Body.String())
 	}
 }

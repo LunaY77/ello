@@ -32,7 +32,7 @@
    - 只读查询命令严格无锁无副作用。
 5. **统一 `/v1/` 客户端与 Fail-Closed 凭据边界**：
    - 控制面命令统一调用 `/v1/` 接口：Agent Run 环境使用受限 `ELLO_RUN_TOKEN`（`ert_*`）访问本机回环/UDS `/v1/`；宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并读取本机 `api.token`（或使用显式 `--token` / `ELLO_API_TOKEN`）。
-   - **Fail-Closed 硬铁律**：只要环境中检测到任意 Agent Run 标记（`ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话文件），**严禁静默回退读取宿主机 `api.token`**；凭据不完整时立即以退出码 `3` 报错。
+   - **Fail-Closed 硬铁律**：只要环境中检测到任意 Agent Run 标记（`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话文件），**严禁静默回退读取宿主机 `api.token`**；凭据不完整时立即以退出码 `3` 报错。
    - `ello token`、`ello devices list|revoke`、`ello github policy`、`ello bot delete`、`ello events watch`、`ello session list|new|send|stream|stop` 等宿主专用命令在 Agent Run 上下文中本地预检直接返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
 6. **子命令退出码忠实传递**：
    - `ello terminal run --wait-exit` 与 `ello terminal wait --wait-exit` 在托管子命令返回 `command_ok:false` 或 `exit_code != 0` 时，必须完整输出含 `command_ok` 与 `exit_code` 的 JSON 并返回进程退出码 **`1`**，绝不假成功返回 `0`；`ello browser action|batch` 执行失败同理返回退出码 `1`。

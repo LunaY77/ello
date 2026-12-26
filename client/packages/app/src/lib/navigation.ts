@@ -61,6 +61,7 @@ export function runWithViewTransition(update: () => void): void {
 
 /** hash 路由下的当前 path（不含 `#`）。 */
 function currentPath(): string {
+  if (typeof location === 'undefined') return '/';
   return location.hash.replace(/^#/, '') || '/';
 }
 
@@ -74,7 +75,7 @@ export function navigateTo(
   if (currentPath() === to && state === undefined) return;
   const perform = () => {
     if (navigator) navigator(to, { replace, state });
-    else location.hash = to;
+    else if (typeof location !== 'undefined') location.hash = to;
   };
   if (options?.viewTransition) {
     runWithViewTransition(perform);

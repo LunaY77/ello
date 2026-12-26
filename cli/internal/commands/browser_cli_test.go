@@ -24,31 +24,23 @@ func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/internal/v1/browser/action":
+		case "/v1/browser/action":
 			_, _ = w.Write([]byte(`{
-				"ok": true,
-				"action": "action",
-				"data": {
-					"ok": false,
-					"browser_tab_id": "btab_1",
-					"error_code": "EVAL_ERROR",
-					"error_message": "ReferenceError: boom is not defined",
-					"effects": {"console_errors": ["ReferenceError: boom is not defined"]}
-				}
+				"ok": false,
+				"browser_tab_id": "btab_1",
+				"error_code": "EVAL_ERROR",
+				"error_message": "ReferenceError: boom is not defined",
+				"effects": {"console_errors": ["ReferenceError: boom is not defined"]}
 			}`))
-		case "/internal/v1/browser/batch":
+		case "/v1/browser/batch":
 			_, _ = w.Write([]byte(`{
-				"ok": true,
-				"action": "batch",
-				"data": {
-					"ok": false,
-					"browser_tab_id": "btab_1",
-					"completed_steps": 1,
-					"results": [
-						{"index": 0, "action": "click", "ok": true},
-						{"index": 1, "action": "eval", "ok": false, "error_code": "EVAL_ERROR", "error_message": "SyntaxError: unexpected token"}
-					]
-				}
+				"ok": false,
+				"browser_tab_id": "btab_1",
+				"completed_steps": 1,
+				"results": [
+					{"index": 0, "action": "click", "ok": true},
+					{"index": 1, "action": "eval", "ok": false, "error_code": "EVAL_ERROR", "error_message": "SyntaxError: unexpected token"}
+				]
 			}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -65,16 +57,14 @@ func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
 		t.Fatalf("expected ExitError(code=1, Reported=true) for failed browser action, got err=%v stderr=%q", err, stderr)
 	}
 	var actionEnv struct {
-		OK        bool           `json:"ok"`
-		ErrorCode string         `json:"error_code"`
-		Message   string         `json:"message"`
-		Action    string         `json:"action"`
-		Data      map[string]any `json:"data"`
+		OK        bool   `json:"ok"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
 	}
 	if decErr := json.Unmarshal([]byte(stdout), &actionEnv); decErr != nil {
 		t.Fatalf("decode failed action JSON: %v\nstdout=%q", decErr, stdout)
 	}
-	if actionEnv.OK || actionEnv.ErrorCode != "EVAL_ERROR" || !strings.Contains(actionEnv.Message, "ReferenceError: boom is not defined") || actionEnv.Action != "action" {
+	if actionEnv.OK || actionEnv.ErrorCode != "EVAL_ERROR" || !strings.Contains(actionEnv.Message, "ReferenceError: boom is not defined") {
 		t.Fatalf("unexpected failed action envelope: %+v", actionEnv)
 	}
 
@@ -89,12 +79,11 @@ func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
 		OK        bool   `json:"ok"`
 		ErrorCode string `json:"error_code"`
 		Message   string `json:"message"`
-		Action    string `json:"action"`
 	}
 	if decErr := json.Unmarshal([]byte(stdout), &batchEnv); decErr != nil {
 		t.Fatalf("decode failed batch JSON: %v\nstdout=%q", decErr, stdout)
 	}
-	if batchEnv.OK || batchEnv.ErrorCode != "EVAL_ERROR" || !strings.Contains(batchEnv.Message, "SyntaxError: unexpected token") || batchEnv.Action != "batch" {
+	if batchEnv.OK || batchEnv.ErrorCode != "EVAL_ERROR" || !strings.Contains(batchEnv.Message, "SyntaxError: unexpected token") {
 		t.Fatalf("unexpected failed batch envelope: %+v", batchEnv)
 	}
 }
@@ -105,22 +94,20 @@ func TestBrowserCLISuccessAlwaysHasTopLevelOKTrue(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/browser/profiles":
 			_, _ = w.Write([]byte(`{"items":[{"id":"bprof_1","name":"Default","scope_kind":"global","owner_id":"","partition_key":"persist:default"}]}`))
-		case "/internal/v1/browser/profiles":
-			_, _ = w.Write([]byte(`{"action":"profiles","data":{"items":[{"id":"bprof_1","name":"Default","scope_kind":"global","owner_id":"","partition_key":"persist:default"}]}}`))
-		case "/internal/v1/browser/tabs":
-			_, _ = w.Write([]byte(`{"action":"tabs","data":{"items":[]}}`))
-		case "/internal/v1/browser/open":
-			_, _ = w.Write([]byte(`{"action":"open","data":{"browser_tab_id":"btab_1"}}`))
-		case "/internal/v1/browser/snapshot":
-			_, _ = w.Write([]byte(`{"action":"snapshot","data":{"browser_tab_id":"btab_1","snapshot_text":"ok"}}`))
-		case "/internal/v1/browser/action":
-			_, _ = w.Write([]byte(`{"action":"action","data":{"ok":true,"browser_tab_id":"btab_1"}}`))
-		case "/internal/v1/browser/batch":
-			_, _ = w.Write([]byte(`{"action":"batch","data":{"ok":true,"completed_steps":1,"steps":[{"index":0,"ok":true}]}}`))
-		case "/internal/v1/browser/close":
-			_, _ = w.Write([]byte(`{"action":"close","data":{"closed":true}}`))
-		case "/internal/v1/browser/handoff_resume":
-			_, _ = w.Write([]byte(`{"action":"handoff_resume","data":{"handoff_active":false}}`))
+		case "/v1/browser/tabs":
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case "/v1/browser/open":
+			_, _ = w.Write([]byte(`{"id":"btab_1","profile_id":"bprof_1","url":"https://example.com"}`))
+		case "/v1/browser/snapshot":
+			_, _ = w.Write([]byte(`{"browser_tab_id":"btab_1","snapshot":"ok"}`))
+		case "/v1/browser/action":
+			_, _ = w.Write([]byte(`{"ok":true,"browser_tab_id":"btab_1"}`))
+		case "/v1/browser/batch":
+			_, _ = w.Write([]byte(`{"ok":true,"completed_steps":1,"results":[{"index":0,"ok":true}]}`))
+		case "/v1/browser/close":
+			_, _ = w.Write([]byte(`{"browser_tab_id":"btab_1","closed":true}`))
+		case "/v1/browser/handoff-resume":
+			_, _ = w.Write([]byte(`{"browser_tab_id":"btab_1","handoff_active":false}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -164,15 +151,11 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == "/internal/v1/browser/action" {
+		if r.URL.Path == "/v1/browser/action" {
 			resp, _ := json.Marshal(map[string]any{
-				"ok":     true,
-				"action": "action",
-				"data": map[string]any{
-					"ok":             true,
-					"browser_tab_id": "btab_shot",
-					"output":         dataURI,
-				},
+				"ok":             true,
+				"browser_tab_id": "btab_shot",
+				"output":         dataURI,
 			})
 			_, _ = w.Write(resp)
 			return
@@ -256,29 +239,26 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/internal/v1/browser/snapshot":
+		case "/v1/browser/snapshot":
 			_ = json.NewDecoder(r.Body).Decode(&gotSnapBody)
-			_, _ = w.Write([]byte(`{"ok":true,"action":"snapshot","data":{"browser_tab_id":"btab_recent","snapshot":"ok"}}`))
-		case "/internal/v1/browser/action":
+			_, _ = w.Write([]byte(`{"browser_tab_id":"btab_recent","snapshot":"ok"}`))
+		case "/v1/browser/action":
 			_ = json.NewDecoder(r.Body).Decode(&gotShotBody)
 			resp, _ := json.Marshal(map[string]any{
-				"ok":     true,
-				"action": "action",
-				"data": map[string]any{
-					"ok":             true,
-					"browser_tab_id": "btab_recent",
-					"output":         dataURI,
-				},
+				"ok":             true,
+				"browser_tab_id": "btab_recent",
+				"output":         dataURI,
 			})
 			_, _ = w.Write(resp)
-		case "/internal/v1/browser/open":
+		case "/v1/browser/open":
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{
-				"ok": false,
-				"error_code": "PATH_ACCESS_DENIED",
-				"message": "Local file:// navigation requires configured workspace roots.",
-				"details": {
-					"usage_hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead."
+				"error": {
+					"code": "PATH_ACCESS_DENIED",
+					"message": "Local file:// navigation requires configured workspace roots.",
+					"details": {
+						"usage_hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead."
+					}
 				}
 			}`))
 		default:
@@ -346,7 +326,7 @@ func TestBrowserActionExtraArgsHandoffEpochAndScreenshotOutFormatIntegrity(t *te
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/internal/v1/browser/action":
+		case "/v1/browser/action":
 			lastActionReq = nil
 			_ = json.NewDecoder(r.Body).Decode(&lastActionReq)
 			out := "ok"
@@ -354,19 +334,15 @@ func TestBrowserActionExtraArgsHandoffEpochAndScreenshotOutFormatIntegrity(t *te
 				out = shotPayload
 			}
 			resp, _ := json.Marshal(map[string]any{
-				"ok":     true,
-				"action": "action",
-				"data": map[string]any{
-					"ok":             true,
-					"browser_tab_id": "btab_fmt",
-					"output":         out,
-				},
+				"ok":             true,
+				"browser_tab_id": "btab_fmt",
+				"output":         out,
 			})
 			_, _ = w.Write(resp)
-		case "/internal/v1/browser/handoff_resume":
+		case "/v1/browser/handoff-resume":
 			lastResumeReq = nil
 			_ = json.NewDecoder(r.Body).Decode(&lastResumeReq)
-			_, _ = w.Write([]byte(`{"ok":true,"action":"handoff_resume","data":{"handoff_active":false}}`))
+			_, _ = w.Write([]byte(`{"browser_tab_id":"btab_fmt","handoff_active":false}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -481,29 +457,18 @@ func TestBrowserOpenFailClosedAndValidationBoundaries(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// 1. Standalone host `browser open` without bridge credentials fails closed (exit 3)
-	//    with zero HTTP calls (never probing /v1/browser/profiles).
+	// 1. `browser open --dry-run` emits exact payload targeting /v1/browser/open
+	//    with empty profile_id preserved for server-side default selection and zero HTTP calls.
 	setupHostEnv(t, srv.URL)
-	_, errOut, err := runCLI([]string{"browser", "open", "https://example.com"}, nil)
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
-		t.Fatalf("standalone browser open: expected exit 3, got err=%v stderr=%q", err, errOut)
-	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "MISSING_BRIDGE_CREDENTIALS" {
-		t.Fatalf("expected MISSING_BRIDGE_CREDENTIALS, got %+v", env)
-	}
-
-	// 2. `browser open --dry-run` emits exact payload targeting /internal/v1/browser/open
-	//    with empty profile_id preserved for bridge-side default selection and zero HTTP calls.
 	dryOut, dryErr, err := runCLI([]string{"browser", "open", "https://example.com", "--dry-run"}, nil)
 	if err != nil {
 		t.Fatalf("browser open --dry-run failed: err=%v stderr=%q", err, dryErr)
 	}
-	if !strings.Contains(dryOut, `"/internal/v1/browser/open"`) || !strings.Contains(dryOut, `"profile_id":""`) || !strings.Contains(dryOut, `"is_pinned":false`) {
+	if !strings.Contains(dryOut, `"/v1/browser/open"`) || !strings.Contains(dryOut, `"profile_id":""`) || !strings.Contains(dryOut, `"is_pinned":false`) {
 		t.Fatalf("unexpected browser open --dry-run output: %s", dryOut)
 	}
 
-	// 3. Validation boundary guards fail with exit 2 and zero HTTP calls.
+	// 2. Validation boundary guards fail with exit 2 and zero HTTP calls.
 	invalidCmds := [][]string{
 		{"browser", "open", "https://a.test", "--url", "https://b.test"},
 		{"browser", "open", "--url", ""},
@@ -518,7 +483,7 @@ func TestBrowserOpenFailClosedAndValidationBoundaries(t *testing.T) {
 	}
 	for _, argv := range invalidCmds {
 		_, vErrOut, vErr := runCLI(argv, nil)
-		exitErr = nil
+		var exitErr *ExitError
 		if !errors.As(vErr, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("%v: expected exit 2, got err=%v stderr=%q", argv, vErr, vErrOut)
 		}
@@ -527,6 +492,6 @@ func TestBrowserOpenFailClosedAndValidationBoundaries(t *testing.T) {
 		}
 	}
 	if hits != 0 {
-		t.Fatalf("expected ZERO HTTP calls across fail-closed, dry-run, and validation tests, got %d", hits)
+		t.Fatalf("expected ZERO HTTP calls across dry-run and validation tests, got %d", hits)
 	}
 }

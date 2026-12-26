@@ -32,7 +32,7 @@ type MutationSpec struct {
 	Body           any
 	HostOnlyCmd    string
 	Timeout        time.Duration
-	Bridge         bool
+	AgentOnly      bool
 }
 
 // ExecMutation runs a standard mutation flow: enforces optional HostOnlyCmd
@@ -60,20 +60,8 @@ func (r *Runtime) ExecMutation(
 		err    error
 	)
 	switch {
-	case spec.Bridge:
-		var creds BridgeCredentials
-		client, creds, err = r.BridgeClientWithTimeout(cmd, hint, spec.Timeout)
-		if err == nil {
-			caller = CallerContext{
-				IsAgentRun: true,
-				BaseURL:    creds.URL,
-				RunID:      creds.RunID,
-				SessionID:  creds.SessionID,
-				BotID:      creds.BotID,
-				ProjectID:  creds.ProjectID,
-				DispatchID: creds.DispatchID,
-			}
-		}
+	case spec.AgentOnly:
+		client, caller, err = r.RequireAgentV1ClientWithTimeout(cmd, hint, spec.Timeout)
 	case spec.HostOnlyCmd != "":
 		client, err = r.RequireHostV1Client(cmd, spec.HostOnlyCmd, hint)
 		if err == nil && spec.Timeout > 0 {

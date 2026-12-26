@@ -1,6 +1,15 @@
+import { paths, type BotRouteTab } from '@/config/paths';
+import type { UINavigatePayload } from '@/lib/api';
 import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
+import { navigateTo } from '@/lib/navigation';
+import {
+  getOverlaysActions,
+  SETTINGS_TABS,
+  type SettingsTab,
+} from '@/store/overlays';
 import {
   botSpaceKey,
+  extractBotIdFromSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
   type SpaceFileViewMode,
@@ -75,14 +84,55 @@ export interface DispatchWorkbenchCommandResult {
 }
 
 const MAX_PROCESSED_COMMAND_IDS = 256;
+const UI_NAVIGATE_MAX_AGE_MS = 10_000;
 const processedCommandResults = new Map<
   string,
   DispatchWorkbenchCommandResult
 >();
+const processedNavigateResults = new Map<string, DispatchUINavigateResult>();
 
-/** 清空已处理的 `command_id` 去重表（供单测隔离与连接切换重置使用）。 */
+export interface DispatchUINavigateContext {
+  fallbackBotId?: string | null;
+  fallbackBotName?: string | null;
+  fallbackSessionId?: string | null;
+  /** 兜底事件时间戳（当 `payload.at` 缺失时使用）。 */
+  eventAt?: string;
+  /** 当前路由路径（缺省读取 HashRouter 路径）。 */
+  currentPathname?: string;
+  /** 可注入当前时间戳（毫秒），用于单元测试确定性校验 10s 过期丢弃窗口。 */
+  now?: () => number;
+}
+
+export interface DispatchUINavigateResult {
+  applied: boolean;
+  ackStatus: 'navigated' | 'ignored';
+  backgroundStaged: boolean;
+  tabId: string | null;
+  deduped?: boolean;
+  expired?: boolean;
+}
+
+/** 清空已处理的 `command_id` 与 `ui.navigate` `request_id` 去重表（供单测隔离与连接切换重置使用）。 */
 export function resetProcessedWorkbenchCommands(): void {
   processedCommandResults.clear();
+  processedNavigateResults.clear();
+}
+
+function rememberNavigateResult(
+  requestId: string,
+  result: DispatchUINavigateResult,
+): DispatchUINavigateResult {
+  if (!requestId) return result;
+  if (processedNavigateResults.has(requestId)) {
+    processedNavigateResults.delete(requestId);
+  }
+  processedNavigateResults.set(requestId, result);
+  while (processedNavigateResults.size > MAX_PROCESSED_COMMAND_IDS) {
+    const oldest = processedNavigateResults.keys().next().value;
+    if (oldest === undefined) break;
+    processedNavigateResults.delete(oldest);
+  }
+  return result;
 }
 
 function rememberCommandResult(
@@ -468,4 +518,387 @@ export function dispatchWorkbenchCommand(
     backgroundStaged: !userInTargetSpace,
     tabId: openedTab.id,
   });
+}
+
+function isSettingsTab(raw: string): raw is SettingsTab {
+  return (SETTINGS_TABS as readonly string[]).includes(raw);
+}
+
+function parseBotRouteTab(raw: string | undefined): BotRouteTab | undefined {
+  if (raw === 'chats' || raw === 'items' || raw === 'about') return raw;
+  return undefined;
+}
+
+/**
+ * 解析并执行由 `POST /v1/workbench/focus`（`ello open`）经 Global SSE 下发的 `ui.navigate` 指令：
+ * - **幂等去重**：按 `request_id` 做有界 LRU 去重，重复帧直接忽略不重复导航或重复 ack；
+ * - **10s 过期丢弃**：事件时间戳超过 10 秒的积压导航指令自动静默丢弃；
+ * - **温和焦点礼仪**：默认 `focus: false` 仅后台挂载标签页/轻提示绝不抢夺当前输入焦点或路由；
+ *   仅当宿主机显式 `ello open --focus`（`focus: true`）时才激活标签页、弹出抽屉或切换路由。
+ */
+export function dispatchUINavigate(
+  rawPayload: Record<string, unknown>,
+  context: DispatchUINavigateContext = {},
+): DispatchUINavigateResult {
+  const payload = rawPayload as UINavigatePayload;
+  const requestId =
+    typeof payload.request_id === 'string' ? payload.request_id.trim() : '';
+  if (requestId) {
+    const previous = processedNavigateResults.get(requestId);
+    if (previous) {
+      return { ...previous, applied: false, deduped: true };
+    }
+  }
+
+  const nowMs = (context.now ?? Date.now)();
+  const rawAt =
+    (typeof payload.at === 'string' && payload.at.trim()) ||
+    context.eventAt?.trim() ||
+    '';
+  if (rawAt) {
+    const parsedAt = Date.parse(rawAt);
+    if (
+      Number.isFinite(parsedAt) &&
+      nowMs - parsedAt > UI_NAVIGATE_MAX_AGE_MS
+    ) {
+      return rememberNavigateResult(requestId, {
+        applied: false,
+        ackStatus: 'ignored',
+        backgroundStaged: false,
+        tabId: null,
+        expired: true,
+      });
+    }
+  }
+
+  const targetType =
+    typeof payload.target_type === 'string'
+      ? payload.target_type.trim().toLowerCase()
+      : '';
+  const targetId =
+    typeof payload.target_id === 'string' ? payload.target_id.trim() : '';
+  const wantsFocus = payload.focus === true;
+  const actions = getWorkbenchActions();
+  const state = getWorkbenchState();
+
+  const resolvedBotId =
+    (typeof payload.bot_id === 'string' && payload.bot_id.trim()) ||
+    context.fallbackBotId?.trim() ||
+    extractBotIdFromSpaceKey(state.activeSpaceKey) ||
+    extractBotIdFromSpaceKey(state.lastBotSpaceKey) ||
+    null;
+  const resolvedSessionId =
+    (typeof payload.session_id === 'string' && payload.session_id.trim()) ||
+    context.fallbackSessionId?.trim() ||
+    null;
+  const resolvedWorktreeId =
+    typeof payload.worktree_id === 'string' && payload.worktree_id.trim()
+      ? payload.worktree_id.trim()
+      : undefined;
+  const line =
+    typeof payload.line === 'number' && payload.line > 0
+      ? payload.line
+      : undefined;
+  const tabParam = typeof payload.tab === 'string' ? payload.tab.trim() : '';
+  const routePath = resolveCurrentWorkbenchRoutePath(context.currentPathname);
+
+  const stageNoticeIfBackground = (
+    botId: string,
+    tabId: string,
+    targetLabel: string,
+  ): void => {
+    const rawBotName = context.fallbackBotName?.trim() || botId;
+    actions.setStageReadyNotice({
+      id: requestId || `nav_${nowMs}`,
+      botId,
+      botName: rawBotName.replace(/^@+/, ''),
+      spaceKey: botSpaceKey(botId),
+      tabId,
+      pane: 'secondary',
+      summary: '',
+      targetLabel,
+      createdAt: nowMs,
+    });
+  };
+
+  switch (targetType) {
+    case 'file':
+    case 'diff': {
+      const filePath =
+        (typeof payload.file_path === 'string' && payload.file_path.trim()) ||
+        (targetType === 'file' ? targetId : '');
+      if (targetType === 'file' && !filePath) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      if (!resolvedBotId) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      const userInTargetSpace = isViewingTargetBotSpace(
+        routePath,
+        resolvedBotId,
+        state.activeSpaceKey,
+      );
+      const viewMode: SpaceFileViewMode | undefined =
+        targetType === 'diff'
+          ? 'diff'
+          : line
+            ? 'source'
+            : filePath && /\.(md|mdx)$/i.test(filePath)
+              ? 'preview'
+              : undefined;
+      const openedTab = actions.openToolTab(
+        resolvedBotId,
+        {
+          kind: 'file',
+          filePath: filePath || undefined,
+          worktreeId: resolvedWorktreeId,
+          sessionId: resolvedSessionId ?? undefined,
+          viewMode,
+          revealLine: line,
+          focus: wantsFocus,
+          preserveActiveSpace: !wantsFocus,
+        },
+        'secondary',
+      );
+      if (line && openedTab.filePath) {
+        actions.setCodeFlash({
+          file: openedTab.filePath,
+          start: line,
+          end: line,
+        });
+      }
+      if (wantsFocus && !userInTargetSpace) {
+        navigateTo(
+          resolvedSessionId
+            ? paths.session.getHref(resolvedSessionId)
+            : paths.bot.getHref(resolvedBotId),
+        );
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: openedTab.id,
+      });
+    }
+
+    case 'url':
+    case 'browser': {
+      const rawUrl =
+        (typeof payload.url === 'string' && payload.url.trim()) || targetId;
+      if (!rawUrl || !resolvedBotId) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      const userInTargetSpace = isViewingTargetBotSpace(
+        routePath,
+        resolvedBotId,
+        state.activeSpaceKey,
+      );
+      const openedTab = actions.openToolTab(
+        resolvedBotId,
+        {
+          kind: 'browser',
+          url: rawUrl,
+          sessionId: resolvedSessionId ?? undefined,
+          worktreeId: resolvedWorktreeId,
+          reuseOrigin: true,
+          focus: wantsFocus,
+          preserveActiveSpace: !wantsFocus,
+        },
+        'secondary',
+      );
+      if (wantsFocus && !userInTargetSpace) {
+        navigateTo(
+          resolvedSessionId
+            ? paths.session.getHref(resolvedSessionId)
+            : paths.bot.getHref(resolvedBotId),
+        );
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: openedTab.id,
+      });
+    }
+
+    case 'terminal': {
+      if (!targetId || !resolvedBotId) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      const userInTargetSpace = isViewingTargetBotSpace(
+        routePath,
+        resolvedBotId,
+        state.activeSpaceKey,
+      );
+      const openedTab = actions.openToolTab(
+        resolvedBotId,
+        {
+          kind: 'terminal',
+          terminalId: targetId,
+          sessionId: resolvedSessionId ?? undefined,
+          worktreeId: resolvedWorktreeId,
+          focus: wantsFocus,
+          preserveActiveSpace: !wantsFocus,
+        },
+        'secondary',
+      );
+      if (wantsFocus && !userInTargetSpace) {
+        navigateTo(
+          resolvedSessionId
+            ? paths.session.getHref(resolvedSessionId)
+            : paths.bot.getHref(resolvedBotId),
+        );
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: openedTab.id,
+      });
+    }
+
+    case 'work_item': {
+      if (!targetId) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      if (wantsFocus) {
+        getOverlaysActions().openDeckItem(targetId);
+      } else if (resolvedBotId) {
+        stageNoticeIfBackground(resolvedBotId, `item:${targetId}`, targetId);
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: null,
+      });
+    }
+
+    case 'session': {
+      const sid = resolvedSessionId || targetId;
+      if (!sid) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      if (wantsFocus) {
+        navigateTo(paths.session.getHref(sid));
+      } else if (resolvedBotId) {
+        stageNoticeIfBackground(resolvedBotId, `session:${sid}`, sid);
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: null,
+      });
+    }
+
+    case 'bot': {
+      const targetBotId =
+        (typeof payload.bot_id === 'string' && payload.bot_id.trim()) ||
+        targetId;
+      if (!targetBotId) {
+        return rememberNavigateResult(requestId, {
+          applied: false,
+          ackStatus: 'ignored',
+          backgroundStaged: false,
+          tabId: null,
+        });
+      }
+      const routeTab = parseBotRouteTab(tabParam);
+      if (wantsFocus) {
+        navigateTo(paths.bot.getHref(targetBotId, routeTab));
+      } else {
+        stageNoticeIfBackground(
+          targetBotId,
+          `home:${targetBotId}`,
+          context.fallbackBotName?.trim() || targetBotId,
+        );
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: null,
+      });
+    }
+
+    case 'mission_control': {
+      if (wantsFocus) {
+        navigateTo(paths.missionControl.getHref());
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: null,
+      });
+    }
+
+    case 'automations': {
+      if (wantsFocus) {
+        navigateTo(paths.automations.getHref());
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: null,
+      });
+    }
+
+    case 'settings': {
+      if (wantsFocus) {
+        if (tabParam && isSettingsTab(tabParam)) {
+          getOverlaysActions().openSettings(tabParam);
+        } else {
+          navigateTo(paths.settings.getHref(tabParam || undefined));
+        }
+      }
+      return rememberNavigateResult(requestId, {
+        applied: true,
+        ackStatus: 'navigated',
+        backgroundStaged: !wantsFocus,
+        tabId: null,
+      });
+    }
+
+    default:
+      return rememberNavigateResult(requestId, {
+        applied: false,
+        ackStatus: 'ignored',
+        backgroundStaged: false,
+        tabId: null,
+      });
+  }
 }

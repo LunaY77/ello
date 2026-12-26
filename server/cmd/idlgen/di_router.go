@@ -97,31 +97,6 @@ var diRouterTargets = map[string]diRouterTarget{
 		pkgName:   "workspacert",
 		isPublic:  true,
 	},
-	"internal/agent_bridge.proto": {
-		routerDir: "biz/router/agentbridge",
-		pkgName:   "agentbridge",
-	},
-	"internal/automation_bridge.proto": {
-		routerDir:      "biz/router/automation",
-		pkgName:        "automation",
-		fileName:       "internal_routes_gen.go",
-		ifaceName:      "InternalServiceHandler",
-		registerPrefix: "RegisterInternal",
-	},
-	"internal/connector_bridge.proto": {
-		routerDir:      "biz/router/connector",
-		pkgName:        "connector",
-		fileName:       "internal_routes_gen.go",
-		ifaceName:      "InternalServiceHandler",
-		registerPrefix: "RegisterInternal",
-	},
-	"internal/orchestrate_bridge.proto": {
-		routerDir:      "biz/router/orchestrate",
-		pkgName:        "orchestrate",
-		fileName:       "internal_routes_gen.go",
-		ifaceName:      "InternalServiceHandler",
-		registerPrefix: "RegisterInternal",
-	},
 }
 
 var allowedRouteRoles = map[string]string{
@@ -152,6 +127,10 @@ var allowedRouteScopes = map[string]string{
 	middleware.ScopeWorkbenchRead:      "middleware.ScopeWorkbenchRead",
 	middleware.ScopeWorkbenchWrite:     "middleware.ScopeWorkbenchWrite",
 	middleware.ScopeWorkbenchFocus:     "middleware.ScopeWorkbenchFocus",
+	middleware.ScopeApprovalsRead:      "middleware.ScopeApprovalsRead",
+	middleware.ScopeApprovalsWrite:     "middleware.ScopeApprovalsWrite",
+	middleware.ScopeBrowserRead:        "middleware.ScopeBrowserRead",
+	middleware.ScopeBrowserWrite:       "middleware.ScopeBrowserWrite",
 	middleware.ScopeGitHubRead:         "middleware.ScopeGitHubRead",
 	middleware.ScopeGitHubWrite:        "middleware.ScopeGitHubWrite",
 	middleware.ScopeMailAccess:         "middleware.ScopeMailAccess",
@@ -408,6 +387,7 @@ func writePublicRouteAuthSection(b *strings.Builder, svcName, protoFile, ifaceNa
 	b.WriteString("\tcfg middleware.RouteMiddlewareConfig,\n")
 	b.WriteString("\textraMW ...app.HandlerFunc,\n")
 	b.WriteString(") {\n")
+	b.WriteString("\tcfg = cfg.WithSharedIdempotency()\n")
 	b.WriteString("\tRegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {\n")
 	b.WriteString("\t\tchain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])\n")
 	b.WriteString("\t\tif len(extraMW) == 0 {\n")

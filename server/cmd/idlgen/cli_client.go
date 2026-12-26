@@ -335,7 +335,7 @@ func renderCLIClientGo(messages []cliMessage, methods []cliMethod) ([]byte, erro
 			writeCLIEnsureSlicesMethod(&b, msg)
 		}
 	}
-	b.WriteString("// Client invokes Ello public and internal HTTP/UDS endpoints using pure stdlib.\n")
+	b.WriteString("// Client invokes Ello control-plane HTTP/UDS endpoints using pure stdlib.\n")
 	b.WriteString("type Client struct {\n\ttr *transport.Client\n}\n\n")
 	b.WriteString("// NewClient creates a typed API Client backed by tr.\n")
 	b.WriteString("func NewClient(tr *transport.Client) *Client {\n\treturn &Client{tr: tr}\n}\n\n")

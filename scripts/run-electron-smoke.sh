@@ -92,7 +92,6 @@ env \
   USERPROFILE="$USER_HOME_DIR" \
   "$SERVER_BIN" serve \
     --addr "127.0.0.1:${SHELL_PORT}" \
-    --internal-addr "127.0.0.1:0" \
     --data-dir "$ELLO_HOME_DIR" \
     --ready-file "$READY_FILE" \
   > /dev/null 2> "$SERVER_LOG" \

@@ -1,16 +1,17 @@
 // Package app is the composition root for the Ello control-plane daemon.
 // It assembles real SQLite WAL persistence (explicit WriterDB/ReaderDB +
-// single-point post-commit ChangeEvent outbox), the public control-plane Hertz
-// engine, the strictly loopback/UDS Internal Agent Bridge Hertz engine, Ed25519
-// server identity and secret-file storage (via pkg/safefs), cross-domain narrow
-// port adapters, and graceful drain/shutdown lifecycle orchestration.
+// single-point post-commit ChangeEvent outbox), the unified /v1/ control-plane
+// Hertz engine (serving operators, UI clients, execution nodes, and loopback-
+// bound RoleAgentRun callers over one listener), Ed25519 server identity and
+// secret-file storage (via pkg/safefs), cross-domain narrow port adapters, and
+// graceful drain/shutdown lifecycle orchestration.
 //
 // Security and concurrency invariants:
 //   - All HTTP handlers and services are constructed and wired explicitly via
 //     constructor injection with zero global mutable handler singletons.
-//   - The Internal Agent Bridge listener and middleware enforce loopback TCP
-//     or Unix domain socket peers only and never mount /internal/v1/* routes on
-//     the public Hertz engine.
+//   - Single-run ert_ tokens authenticate as RoleAgentRun strictly over
+//     loopback TCP or Unix domain socket peers and enforce least-privilege
+//     per-route RBAC and scope policies declared in idl/public/*.proto.
 //   - Secret files (api.token, connector.key) use pkg/safefs ancestor
 //     reparse/symlink checks, os.OpenRoot confinement, and fail-closed owner-only
 //     permissions (0600 / Windows protected user-SID DACL).
@@ -58,42 +59,38 @@ import (
 
 // App owns all live subsystems of a wired ello-server daemon instance.
 type App struct {
-	Hertz            *server.Hertz
-	Listener         net.Listener
-	Addr             string
-	BaseURL          string
-	InternalHertz    *server.Hertz
-	InternalListener net.Listener
-	InternalAddr     string
-	InternalURL      string
-	APIToken         string
-	TokenPath        string
-	DB               *dal.DBPair
-	Hub              *realtime.Hub
-	PTYWS            *realtime.PTYWSGateway
-	Redactor         *SecretRedactorAdapter
-	RunTokens        *RunTokenStore
-	Devices          *authsvc.DeviceAuthService
-	Settings         *authsvc.SettingsService
-	Events           *authsvc.EventsService
-	Bootstrap        *authsvc.BootstrapService
-	Workspace        *wssvc.Service
-	Terminals        *terminal.Service
-	Workbench        *workbench.Service
-	Sessions         *sessionsvc.Service
-	Harnesses        *harnesssvc.Registry
-	Skills           *skills.SkillService
-	Observability    *harnesssvc.ObservabilityService
-	HostBridge       *hbhub.Bridge
-	Swarm            *swarm.Service
-	Mailbox          *mailbox.Service
-	Automations      *automation.Engine
-	Browser          *browser.Service
-	Computer         *computer.Service
-	Connectors       *core.Manager
-	GitHub           *github.Service
-	RecoveryReport   scheduler.StartupRecoveryReport
-	Drain            *DrainState
+	Hertz          *server.Hertz
+	Listener       net.Listener
+	Addr           string
+	BaseURL        string
+	APIToken       string
+	TokenPath      string
+	DB             *dal.DBPair
+	Hub            *realtime.Hub
+	PTYWS          *realtime.PTYWSGateway
+	Redactor       *SecretRedactorAdapter
+	RunTokens      *RunTokenStore
+	Devices        *authsvc.DeviceAuthService
+	Settings       *authsvc.SettingsService
+	Events         *authsvc.EventsService
+	Bootstrap      *authsvc.BootstrapService
+	Workspace      *wssvc.Service
+	Terminals      *terminal.Service
+	Workbench      *workbench.Service
+	Sessions       *sessionsvc.Service
+	Harnesses      *harnesssvc.Registry
+	Skills         *skills.SkillService
+	Observability  *harnesssvc.ObservabilityService
+	HostBridge     *hbhub.Bridge
+	Swarm          *swarm.Service
+	Mailbox        *mailbox.Service
+	Automations    *automation.Engine
+	Browser        *browser.Service
+	Computer       *computer.Service
+	Connectors     *core.Manager
+	GitHub         *github.Service
+	RecoveryReport scheduler.StartupRecoveryReport
+	Drain          *DrainState
 
 	version        string
 	domains        *domainBundle
@@ -190,7 +187,7 @@ func (a globalEventBusAdapter) ActiveGUISubscriberCount() int {
 
 // New assembles a real SQLite-backed ello-server App with Hertz
 // standard.NewTransporter, strict JSON binder, security middleware, Ed25519
-// ServerIdentity, all public and internal routes, Global SSE, and Device WS.
+// ServerIdentity, all unified /v1/ routes, Global SSE, and Device WS.
 func New(ctx context.Context, opts Options) (*App, error) {
 	if opts.Config == nil {
 		return nil, errors.New("server config is required")
@@ -293,7 +290,7 @@ func wireSubsystems(
 		dispatchLifecycleLeaseReclaim(reclaimCtx, pair, liveDomains.Load(), row)
 	})
 
-	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor, idemStore, errWriter)
+	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor)
 	if err != nil {
 		_ = ln.Close()
 		return nil, err
@@ -325,7 +322,7 @@ func wireSubsystems(
 		authsvc.WithGUISubscriberCounter(globalEventBusAdapter{bus: hub.Bus()}),
 	)
 
-	h := buildPublicServer(opts, version, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)
+	h := buildPublicServer(opts, version, ln, pair, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)
 	revNotifier.ptyWS = domains.ptyWSGateway
 
 	a := buildAppInstance(opts, version, ln, boundAddr, baseURL, tokenPath, apiToken, pair, hub, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, h, drain, wsTracker, shutdownTracer)
@@ -354,49 +351,45 @@ func buildAppInstance(
 	shutdownTracer func(context.Context) error,
 ) *App {
 	return &App{
-		Hertz:            h,
-		Listener:         ln,
-		Addr:             boundAddr,
-		BaseURL:          baseURL,
-		InternalHertz:    domains.internalHertz,
-		InternalListener: domains.internalListener,
-		InternalAddr:     domains.internalAddr,
-		InternalURL:      domains.internalURL,
-		APIToken:         apiToken,
-		TokenPath:        tokenPath,
-		DB:               pair,
-		Hub:              hub,
-		PTYWS:            domains.ptyWSGateway,
-		Redactor:         redactor,
-		RunTokens:        domains.runTokens,
-		Devices:          deviceSvc,
-		Settings:         settingsSvc,
-		Events:           eventsSvc,
-		Bootstrap:        bootstrapSvc,
-		Workspace:        domains.workspaceSvc,
-		Terminals:        domains.terminalSvc,
-		Workbench:        domains.workbenchSvc,
-		Sessions:         domains.sessionSvc,
-		Harnesses:        domains.harnessRegistry,
-		Skills:           domains.skillSvc,
-		Observability:    domains.observabilitySvc,
-		HostBridge:       domains.hostBridge,
-		Swarm:            domains.swarmSvc,
-		Mailbox:          domains.mailboxSvc,
-		Automations:      domains.automationEngine,
-		Browser:          domains.browserSvc,
-		Computer:         domains.computerSvc,
-		Connectors:       domains.connectorMgr,
-		GitHub:           domains.githubSvc,
-		RecoveryReport:   domains.recoveryReport,
-		Drain:            drain,
-		version:          version,
-		domains:          domains,
-		databasePath:     opts.Config.Database.Path,
-		readyFile:        opts.ReadyFile,
-		readyWriter:      opts.ReadyWriter,
-		wsTracker:        wsTracker,
-		shutdownTracer:   shutdownTracer,
+		Hertz:          h,
+		Listener:       ln,
+		Addr:           boundAddr,
+		BaseURL:        baseURL,
+		APIToken:       apiToken,
+		TokenPath:      tokenPath,
+		DB:             pair,
+		Hub:            hub,
+		PTYWS:          domains.ptyWSGateway,
+		Redactor:       redactor,
+		RunTokens:      domains.runTokens,
+		Devices:        deviceSvc,
+		Settings:       settingsSvc,
+		Events:         eventsSvc,
+		Bootstrap:      bootstrapSvc,
+		Workspace:      domains.workspaceSvc,
+		Terminals:      domains.terminalSvc,
+		Workbench:      domains.workbenchSvc,
+		Sessions:       domains.sessionSvc,
+		Harnesses:      domains.harnessRegistry,
+		Skills:         domains.skillSvc,
+		Observability:  domains.observabilitySvc,
+		HostBridge:     domains.hostBridge,
+		Swarm:          domains.swarmSvc,
+		Mailbox:        domains.mailboxSvc,
+		Automations:    domains.automationEngine,
+		Browser:        domains.browserSvc,
+		Computer:       domains.computerSvc,
+		Connectors:     domains.connectorMgr,
+		GitHub:         domains.githubSvc,
+		RecoveryReport: domains.recoveryReport,
+		Drain:          drain,
+		version:        version,
+		domains:        domains,
+		databasePath:   opts.Config.Database.Path,
+		readyFile:      opts.ReadyFile,
+		readyWriter:    opts.ReadyWriter,
+		wsTracker:      wsTracker,
+		shutdownTracer: shutdownTracer,
 	}
 }
 

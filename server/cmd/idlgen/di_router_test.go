@@ -227,6 +227,7 @@ func TestRenderDIRouterGeneratesDeterministicProtectedCode(t *testing.T) {
 	for _, want := range []string{
 		`func RegisterProtected(`,
 		`func RouteAuthPolicy(method string) (middleware.RoutePolicy, bool)`,
+		`cfg = cfg.WithSharedIdempotency()`,
 		`middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])`,
 		`"CreateItem":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true}`,
 		`"ReceiveWebhook": {Public: true, DrainGuard: true, MaxBodyBytes: 1048576}`,
@@ -301,8 +302,8 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 			t.Fatalf("committed %s does not match generated output for %s (re-run bash server/script/gen_idl.sh)", committedPath, protoRel)
 		}
 	}
-	if totalRPCs != 254 {
-		t.Fatalf("validated %d public RPCs across 10 compiled descriptors, want 254", totalRPCs)
+	if totalRPCs != 269 {
+		t.Fatalf("validated %d public RPCs across 10 compiled descriptors, want 269", totalRPCs)
 	}
 }
 

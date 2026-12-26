@@ -248,7 +248,7 @@ func TestArchcheckAllRulesInterceptViolations(t *testing.T) {
 		{
 			name: "openapi_internal_route_leak",
 			setup: func(t *testing.T, repoRoot, _ string) {
-				writeFixture(t, repoRoot, "docs/openapi.json", `{"openapi":"3.0.3","paths":{"/v1/health":{"get":{}},"/internal/v1/ask":{"post":{}}}}`)
+				writeFixture(t, repoRoot, "docs/openapi.json", `{"openapi":"3.0.3","paths":{"/v1/health":{"get":{}},"/internal/ask":{"post":{}}}}`)
 			},
 			wantRule: ruleOpenAPIContract,
 		},

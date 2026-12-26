@@ -80,7 +80,7 @@ sequenceDiagram
     participant DB as SQLite + Outbox
     participant SSE as Global Delta SSE (/v1/events/stream)
 
-    Caller->>Server: PUT /v1/bots/:bot_id/memory/:topic (或 POST /internal/v1/memory/write, scope="bot"|"project")
+    Caller->>Server: PUT /v1/bots/:bot_id/memory/:topic (或 PUT /v1/projects/:project_id/memory/:topic)
     Server->>Server: 校验 topic 正则 ^[a-z0-9][a-z0-9_-]{0,63}$ 且非保留词 / 非 Windows 保留设备名
     Server->>FS: os.OpenRoot 锁定对应 bot 或 project 记忆目录，读取旧文件计算 12-hex revision
     alt expected_revision 不匹配
@@ -160,14 +160,11 @@ erDiagram
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Internal Agent Bridge & Native 工具（供运行期 Bot 调用）
+### 5.1 Agent Run 统一 `/v1/` 记忆检索、人设提案与 Native 工具
 
-- **`GET /internal/v1/memory`**：按 `scope: "bot" | "project"`、`cursor` 与 `limit (1..200)` 分页列举可用主题记忆清单。
-- **`POST /internal/v1/memory/search`**：请求 `{ scope: "bot" | "project", query: string, limit?: int }`（`1..50`），返回匹配 Topic 摘要、相关度片段与 `revision`。
-- **`POST /internal/v1/memory/read`**：请求 `{ scope: "bot" | "project", topic: string }`，返回完整 Frontmatter 元数据、正文与 `revision`。
-- **`POST /internal/v1/memory/write`**：请求 `{ scope: "bot" | "project", topic: string, content: string, expected_revision?: string }`（省略 `expected_revision` 时自动读取当前修订号；支持 CLI `--content-file` / `--stdin` 免转义写入多行 Markdown），写入或更新 Topic 并自动重建对应 `MEMORY.md`。
-- **`POST /internal/v1/memory/delete`**：请求 `{ scope: "bot" | "project", topic: string, expected_revision?: string }`，安全删除指定主题并重建 `MEMORY.md`。
-- **`GET /internal/v1/bots/soul`** / **`POST /internal/v1/bots/soul/propose`**：读取当前 Bot 的 `SOUL.md` 正文与 SHA-256 摘要，或提交 `kind="soul_edit"` Unified Diff 审批提案（支持 `--wait` 释槽等待人类批准后原子写入）。
+- **`POST /v1/memory/search`**：请求 `{ scope: "bot" | "project", query: string, bot_id?: string, project_id?: string, limit?: int }`（`1..50`），返回匹配 Topic 摘要、相关度片段与 `revision`。
+- **Bot / Project 记忆读写与列表**：统一复用 `GET/PUT/DELETE /v1/bots/:bot_id/memory[/:topic]` 与 `/v1/projects/:project_id/memory[/:topic]`（`RoleAgentRun` 强制受限于自身 `bot_id` 与三层项目可见性授权，写操作自动重建对应 `MEMORY.md` 并提交 `entity="memory"` Outbox 事件）。
+- **`GET /v1/bots/:bot_id/soul`** / **`POST /v1/bots/soul/propose`** / **`POST /v1/bots/soul/proposals/:inbox_item_id/cancel`**：读取当前 Bot 的 `SOUL.md` 正文与 SHA-256 摘要，提交 `kind="soul_edit"` Unified Diff 审批提案（支持 `--wait` 释槽等待人类批准后原子写入），或撤回取消本人发起的挂起提案。
 - Native 引擎内置工具 `memory_search`、`memory_read`、`memory_write` 参数与上述两层契约 1:1 对齐，并完整注入当前会话关联的 `project_id`。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）

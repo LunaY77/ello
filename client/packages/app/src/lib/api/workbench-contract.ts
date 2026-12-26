@@ -5,7 +5,7 @@
 
 export interface WorkbenchCommandAckRequest {
   command_id: string;
-  status: 'layout_applied' | 'ignored' | 'failed';
+  status: 'layout_applied' | 'navigated' | 'ignored' | 'failed';
   detail?: string;
 }
 

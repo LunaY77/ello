@@ -319,7 +319,7 @@ func TestMintRunSubprocessEnvPreservedAcrossAllFourHarnessChains(t *testing.T) {
 
 	// Case 1: empty host PATH produces clean single-entry PATH without trailing separator.
 	t.Setenv("PATH", "")
-	emptyEnv, _, emptyCleanup := MintRunSubprocessEnv(ctx, nil, tokens, "http://127.0.0.1:43120", scheduler.RunExecRequest{
+	emptyEnv, _, emptyCleanup := MintRunSubprocessEnv(ctx, nil, tokens, "http://127.0.0.1:18421", scheduler.RunExecRequest{
 		RunID: "run_empty_path", SessionID: "sess_1", BotID: "bot_1",
 	})
 	if emptyCleanup != nil {
@@ -335,9 +335,9 @@ func TestMintRunSubprocessEnvPreservedAcrossAllFourHarnessChains(t *testing.T) {
 	// Case 2: minimal host PATH (/usr/bin:/bin) prepends binDir and survives all 4 harness filter chains.
 	minPath := "/usr/bin" + string(os.PathListSeparator) + "/bin"
 	t.Setenv("PATH", minPath)
-	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, nil, tokens, "http://127.0.0.1:43120", scheduler.RunExecRequest{
+	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, nil, tokens, "http://0.0.0.0:8765", scheduler.RunExecRequest{
 		RunID: "run_all_harnesses", SessionID: "sess_2", BotID: "bot_2",
-	}, "http://0.0.0.0:8765")
+	})
 	if envMap == nil || cleanup == nil {
 		t.Fatal("MintRunSubprocessEnv returned nil envMap or cleanup")
 	}
@@ -387,9 +387,6 @@ func TestMintRunSubprocessEnvPreservedAcrossAllFourHarnessChains(t *testing.T) {
 		}
 		if kv["ELLO_RUN_TOKEN"] != envMap["ELLO_RUN_TOKEN"] {
 			t.Fatalf("%s: ELLO_RUN_TOKEN missing or mutated", name)
-		}
-		if kv["ELLO_INTERNAL_URL"] != "http://127.0.0.1:43120" {
-			t.Fatalf("%s: ELLO_INTERNAL_URL = %q", name, kv["ELLO_INTERNAL_URL"])
 		}
 		if kv["ELLO_URL"] != "http://127.0.0.1:8765" {
 			t.Fatalf("%s: ELLO_URL = %q, want http://127.0.0.1:8765", name, kv["ELLO_URL"])

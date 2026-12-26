@@ -91,11 +91,11 @@ func runAskCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *askCmdOpts, hint st
 		httpTimeout = time.Duration(waitCap*float64(time.Second)) + askWaitTimeoutBuffer
 	}
 	return rt.ExecMutation(cmd, hint, clictx.MutationSpec{
-		Method:  http.MethodPost,
-		Path:    "/internal/v1/ask",
-		Body:    req,
-		Bridge:  true,
-		Timeout: httpTimeout,
+		Method:    http.MethodPost,
+		Path:      "/v1/ask",
+		Body:      req,
+		AgentOnly: true,
+		Timeout:   httpTimeout,
 	}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
 		resp, err := client.AskUserRaw(cmd.Context(), req)
 		if err != nil {

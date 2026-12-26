@@ -54,12 +54,12 @@ func normalizeOpenAPIRoute(p string) string {
 	return strings.Join(parts, "/")
 }
 
-// TestInternalBridgeRunTokenSubprocessEnvAndIsolation verifies that app.New
-// isolates all 36 internal routes onto the loopback Internal Agent Bridge
-// engine (zero /internal/ leakage on the public Hertz engine), wires the PTY WS
-// gateway, rejects non-loopback internal listeners, and passes ELLO_RUN_TOKEN
+// TestUnifiedControlPlaneRunTokenSubprocessEnvAndIsolation verifies that
+// app.New mounts all control-plane routes on the single Hertz engine (zero
+// /internal/ routes), wires the PTY WS gateway, authenticates scoped
+// RoleAgentRun ert_* tokens on /v1/* over loopback, and passes ELLO_RUN_TOKEN
 // via extraPass while blocking host secrets.
-func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
+func TestUnifiedControlPlaneRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "assembly.db")
@@ -71,7 +71,6 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -82,26 +81,19 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	pubRoutes := make(map[string]struct{})
 	for _, r := range rt.Hertz.Routes() {
 		if strings.Contains(r.Path, "/internal/") {
-			t.Fatalf("internal route %s %s leaked onto public Hertz engine", r.Method, r.Path)
+			t.Fatalf("unexpected /internal/ route %s %s on unified Hertz engine", r.Method, r.Path)
 		}
 		pubRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	intRoutes := make(map[string]struct{})
-	for _, r := range rt.InternalHertz.Routes() {
-		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
-	}
-	if len(intRoutes) != 79 {
-		t.Fatalf("expected 79 internal routes on internal Hertz engine, got %d", len(intRoutes))
-	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
-		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
+		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on Hertz engine")
 	}
 
-	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, scheduler.RunExecRequest{
+	envMap, extraPass, cleanup := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.BaseURL, scheduler.RunExecRequest{
 		RunID: "run_env_1", SessionID: "sess_env_1", BotID: "bot_env_1",
-	}, rt.BaseURL)
+	})
 	if envMap == nil || cleanup == nil {
-		t.Fatal("expected non-nil envMap and cleanup from mintRunSubprocessEnv")
+		t.Fatal("expected non-nil envMap and cleanup from MintRunSubprocessEnv")
 	}
 	if envMap["ELLO_URL"] != rt.BaseURL {
 		t.Fatalf("expected ELLO_URL=%q in minted subprocess env, got %q", rt.BaseURL, envMap["ELLO_URL"])
@@ -129,10 +121,6 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 		t.Fatal("expected ELLO_RUN_TOKEN to be revoked after cleanup()")
 	}
 
-	if _, _, _, _, err := InitInternalBridgeListener("0.0.0.0:19999"); err == nil {
-		t.Fatal("expected non-loopback internal bridge address to be rejected")
-	}
-
 	runCtx, cancelRun := context.WithCancel(ctx)
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- rt.Serve(runCtx) }()
@@ -156,17 +144,6 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	}
 	_ = healthResp.Body.Close()
 
-	pubIntReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/internal/v1/workbench/list", nil)
-	pubIntReq.Header.Set("Authorization", "Bearer "+rt.APIToken)
-	pubIntResp, err := http.DefaultClient.Do(pubIntReq)
-	if err != nil {
-		t.Fatalf("public /internal/v1/workbench/list: %v", err)
-	}
-	_ = pubIntResp.Body.Close()
-	if pubIntResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("public port /internal/v1/workbench/list = %d, want 404", pubIntResp.StatusCode)
-	}
-
 	now := rt.DB.NowISO()
 	_ = rt.DB.WriterDB.Create(&model.Bot{
 		ID: "bot_int_1", Name: "int-bot", NameKey: "int-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
@@ -181,24 +158,24 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 		t.Fatalf("Issue run token: %v", err)
 	}
 
-	unauthResp, err := http.Get(rt.InternalURL + "/internal/v1/workbench/list")
+	unauthResp, err := http.Get(rt.BaseURL + "/v1/workbench/list")
 	if err != nil {
-		t.Fatalf("internal unauth GET: %v", err)
+		t.Fatalf("unauth GET /v1/workbench/list: %v", err)
 	}
 	_ = unauthResp.Body.Close()
 	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("internal unauth /internal/v1/workbench/list = %d, want 401", unauthResp.StatusCode)
+		t.Fatalf("unauth /v1/workbench/list = %d, want 401", unauthResp.StatusCode)
 	}
 
-	authReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.InternalURL+"/internal/v1/workbench/list", nil)
+	authReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, rt.BaseURL+"/v1/workbench/list", nil)
 	authReq.Header.Set("Authorization", "Bearer "+tok)
 	authResp, err := http.DefaultClient.Do(authReq)
 	if err != nil {
-		t.Fatalf("internal auth GET: %v", err)
+		t.Fatalf("agent auth GET /v1/workbench/list: %v", err)
 	}
 	_ = authResp.Body.Close()
 	if authResp.StatusCode != http.StatusOK {
-		t.Fatalf("internal auth /internal/v1/workbench/list = %d, want 200", authResp.StatusCode)
+		t.Fatalf("agent auth /v1/workbench/list = %d, want 200", authResp.StatusCode)
 	}
 
 	_ = configs.ServerConfig{}
@@ -227,7 +204,6 @@ func TestAppOutboxSingleBroadcastAndSeqAlignment(t *testing.T) {
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -456,7 +432,6 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -497,13 +472,9 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	pubRoutes := make(map[string]struct{})
 	for _, r := range rt.Hertz.Routes() {
 		if strings.Contains(r.Path, "/internal/") {
-			t.Fatalf("internal route %s %s leaked onto public Hertz engine", r.Method, r.Path)
+			t.Fatalf("unexpected /internal/ route %s %s on unified Hertz engine", r.Method, r.Path)
 		}
 		pubRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
-	}
-	intRoutes := make(map[string]struct{})
-	for _, r := range rt.InternalHertz.Routes() {
-		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
 
 	expectedPublic := 0
@@ -516,20 +487,17 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			expectedPublic++
 			key := up + " " + normalizeOpenAPIRoute(p)
 			if _, ok := pubRoutes[key]; !ok {
-				t.Errorf("public OpenAPI route %s %s missing on public Hertz engine", up, p)
+				t.Errorf("public OpenAPI route %s %s missing on unified Hertz engine", up, p)
 			}
 		}
 	}
-	if expectedPublic != 254 {
-		t.Fatalf("expected 254 public routes in docs/openapi.json, got %d", expectedPublic)
+	if expectedPublic != 269 {
+		t.Fatalf("expected 269 unified routes in docs/openapi.json, got %d", expectedPublic)
 	}
 	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
 		if _, ok := pubRoutes[wsRoute]; !ok {
-			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
+			t.Errorf("missing WebSocket route %s on unified Hertz engine", wsRoute)
 		}
-	}
-	if len(intRoutes) != 79 {
-		t.Fatalf("expected 79 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -661,38 +629,40 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 		t.Fatalf("Issue run token: %v", err)
 	}
 
-	for _, ep := range [][2]string{
-		{http.MethodPost, "/internal/v1/mail/inbox"},
-		{http.MethodPost, "/internal/v1/browser/tabs"},
+	for _, ep := range [][3]string{
+		{http.MethodPost, "/v1/mail/inbox", `{}`},
+		{http.MethodGet, "/v1/browser/tabs", ""},
 	} {
-		st, _ = doReq(ep[0], rt.InternalURL+ep[1], "", []byte(`{}`), nil)
+		var bodyBytes []byte
+		if ep[2] != "" {
+			bodyBytes = []byte(ep[2])
+		}
+		st, _ = doReq(ep[0], rt.BaseURL+ep[1], "", bodyBytes, nil)
 		if st != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated %s %s = %d, want 401", ep[0], ep[1], st)
 		}
-		st, raw = doReq(ep[0], rt.InternalURL+ep[1], runTok, []byte(`{}`), nil)
+		st, raw = doReq(ep[0], rt.BaseURL+ep[1], runTok, bodyBytes, nil)
 		if st != http.StatusOK {
 			t.Fatalf("authenticated %s %s = %d %s, want 200", ep[0], ep[1], st, string(raw))
 		}
 	}
 
-	// Internal GitHub bridge route must reject missing Run Token at middleware
-	// and deterministically return 401 GITHUB_AUTH_ERROR when authenticated with
+	// Unified GitHub route rejects missing Run Token at middleware and
+	// deterministically returns 401 GITHUB_AUTH_ERROR when authenticated with
 	// an isolated empty GH_CONFIG_DIR (zero host gh login or network dependency).
-	st, raw = doReq(http.MethodGet, rt.InternalURL+"/internal/v1/github/status", "", nil, nil)
+	st, raw = doReq(http.MethodGet, rt.BaseURL+"/v1/github/status", "", nil, nil)
 	if st != http.StatusUnauthorized || strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
-		t.Fatalf("unauthenticated GET /internal/v1/github/status = %d %s, want middleware 401", st, string(raw))
+		t.Fatalf("unauthenticated GET /v1/github/status = %d %s, want middleware 401", st, string(raw))
 	}
-	st, raw = doReq(http.MethodGet, rt.InternalURL+"/internal/v1/github/status", runTok, nil, nil)
+	st, raw = doReq(http.MethodGet, rt.BaseURL+"/v1/github/status", runTok, nil, nil)
 	if st != http.StatusUnauthorized || !strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
-		t.Fatalf("authenticated offline GET /internal/v1/github/status = %d %s, want 401 GITHUB_AUTH_ERROR", st, string(raw))
+		t.Fatalf("authenticated offline GET /v1/github/status = %d %s, want 401 GITHUB_AUTH_ERROR", st, string(raw))
 	}
 
-	// Forged swarm_id header must fail with 403 SWARM_SCOPE_FORBIDDEN.
-	st, raw = doReq(http.MethodPost, rt.InternalURL+"/internal/v1/swarm/status", runTok, []byte(`{}`), map[string]string{
-		"X-Ello-Swarm-Id": "swarm_other_forged",
-	})
+	// Forged swarm_id in request body must fail with 403 SWARM_SCOPE_FORBIDDEN.
+	st, raw = doReq(http.MethodPost, rt.BaseURL+"/v1/delegate/status", runTok, []byte(`{"swarm_id":"swarm_other_forged"}`), nil)
 	if st != http.StatusForbidden || !strings.Contains(string(raw), "SWARM_SCOPE_FORBIDDEN") {
-		t.Fatalf("forged X-Ello-Swarm-Id = %d %s, want 403 SWARM_SCOPE_FORBIDDEN", st, string(raw))
+		t.Fatalf("forged swarm_id on /v1/delegate/status = %d %s, want 403 SWARM_SCOPE_FORBIDDEN", st, string(raw))
 	}
 
 	// 7. Verify clean graceful Shutdown leaves no background scheduler goroutine leak.
@@ -734,7 +704,6 @@ func TestPermissionApprovalBridgeFullAccessAllowsL2AndHardBlocksL3(t *testing.T)
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -921,7 +890,6 @@ func TestResolveBotOfferRecordsSessionNoticeWithoutMailboxSpam(t *testing.T) {
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1040,7 +1008,6 @@ func startAssembledHTTPAppWithMockLLM(t *testing.T, llmHandler http.HandlerFunc)
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {

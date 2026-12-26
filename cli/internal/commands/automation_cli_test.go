@@ -305,7 +305,7 @@ func TestAutomationCLIUnifiedV1WithAGYACPSessionAuth(t *testing.T) {
 	_ = os.MkdirAll(acpDir, 0o700)
 	_ = os.WriteFile(filepath.Join(elloHome, "api.token"), []byte("host_admin_secret_must_never_be_read"), 0o600)
 	convID := "conv_agy_388"
-	authPayload := `{"internal_url":"` + srv.URL + `","run_token":"ert_agy_scoped_token","run_id":"run_agy_1","session_id":"sess_agy_1","bot_id":"bot_agy"}`
+	authPayload := `{"url":"` + srv.URL + `","run_token":"ert_agy_scoped_token","run_id":"run_agy_1","session_id":"sess_agy_1","bot_id":"bot_agy"}`
 	_ = os.WriteFile(filepath.Join(acpDir, convID+".json"), []byte(authPayload), 0o600)
 
 	t.Setenv("ELLO_HOME", elloHome)

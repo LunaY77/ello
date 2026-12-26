@@ -8,8 +8,8 @@ package agy
 //     ELLO_RUN_ID, ELLO_SESSION_ID, ELLO_BOT_ID, ELLO_PROJECT_ID, ELLO_SWARM_ID,
 //     ELLO_DISPATCH_ID, TRACEPARENT, or TRACESTATE (from either per-run overrides
 //     or host environment inheritance) when SessionEnvDir is configured; instead
-//     `agy acp` inherits static ELLO_INTERNAL_URL, ELLO_URL,
-//     ELLO_ACP_SESSION_ENV_DIR, and bundled `ello` CLI PATH.
+//     `agy acp` inherits static ELLO_URL, ELLO_ACP_SESSION_ENV_DIR, and bundled
+//     `ello` CLI PATH.
 //   - `agy acp` automatically exports ANTIGRAVITY_CONVERSATION_ID=<acpSessionId>
 //     into every tool shell. This manager atomically publishes credentials to
 //     `$ELLO_HOME/run/acp-sessions/<acpSessionId>.json` via
@@ -62,7 +62,7 @@ var perRunBridgeEnvKeys = map[string]struct{}{
 // ACPSessionAuthPayload is the JSON credential file schema written to
 // `$ELLO_HOME/run/acp-sessions/<acpSessionId>.json` and consumed by `ello` CLI.
 type ACPSessionAuthPayload struct {
-	InternalURL string `json:"internal_url,omitempty"`
+	URL         string `json:"url,omitempty"`
 	RunToken    string `json:"run_token,omitempty"`
 	RunID       string `json:"run_id,omitempty"`
 	SessionID   string `json:"session_id,omitempty"`
@@ -117,7 +117,7 @@ func ExtractSessionAuthPayload(env map[string]string) (ACPSessionAuthPayload, bo
 		return ACPSessionAuthPayload{}, false
 	}
 	return ACPSessionAuthPayload{
-		InternalURL: strings.TrimSpace(env["ELLO_INTERNAL_URL"]),
+		URL:         strings.TrimSpace(env["ELLO_URL"]),
 		RunToken:    tok,
 		RunID:       strings.TrimSpace(env["ELLO_RUN_ID"]),
 		SessionID:   strings.TrimSpace(env["ELLO_SESSION_ID"]),

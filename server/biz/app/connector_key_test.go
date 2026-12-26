@@ -31,7 +31,6 @@ func TestConnectorMasterKeyPersistenceAcrossRestart(t *testing.T) {
 	app1, err := New(ctx, Options{
 		Config:       cfg1,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -66,7 +65,6 @@ func TestConnectorMasterKeyPersistenceAcrossRestart(t *testing.T) {
 	app2, err := New(ctx, Options{
 		Config:       cfg2,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {

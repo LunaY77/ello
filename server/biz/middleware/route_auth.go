@@ -12,9 +12,36 @@ import (
 // RouteMiddlewareConfig bundles the shared authentication, write-drain, and
 // idempotency dependencies consumed by generated public DI routers.
 type RouteMiddlewareConfig struct {
-	Verifier    TokenVerifier
-	DrainCheck  DrainChecker
-	Idempotency IdempotencyStore
+	Verifier           TokenVerifier
+	DrainCheck         DrainChecker
+	Idempotency        IdempotencyStore
+	IdempotencyHandler app.HandlerFunc
+}
+
+// NewRouteMiddlewareConfig constructs a RouteMiddlewareConfig with a single
+// shared Idempotency middleware instance (and keyLocker) reused across every
+// mounted route group.
+func NewRouteMiddlewareConfig(
+	verifier TokenVerifier,
+	drainCheck DrainChecker,
+	idempotency IdempotencyStore,
+) RouteMiddlewareConfig {
+	return RouteMiddlewareConfig{
+		Verifier:    verifier,
+		DrainCheck:  drainCheck,
+		Idempotency: idempotency,
+	}.WithSharedIdempotency()
+}
+
+// WithSharedIdempotency returns a copy of cfg whose IdempotencyHandler is
+// initialized once from cfg.Idempotency so every route registered with the
+// resulting config shares a single in-flight keyLocker instead of allocating a
+// separate locker per route.
+func (cfg RouteMiddlewareConfig) WithSharedIdempotency() RouteMiddlewareConfig {
+	if cfg.IdempotencyHandler == nil && cfg.Idempotency != nil {
+		cfg.IdempotencyHandler = Idempotency(cfg.Idempotency)
+	}
+	return cfg
 }
 
 // RoutePolicy captures the declarative per-RPC authentication, RBAC, scope,
@@ -31,18 +58,17 @@ type RoutePolicy struct {
 }
 
 // BuildRouteMiddleware assembles the ordered Hertz middleware chain for a
-// single public control-plane RPC from cfg and policy.
+// single control-plane RPC from cfg and policy.
 //
 // Ordering and fail-closed invariants:
 //   - Public routes skip Bearer authentication and optionally attach
 //     RequireWriteNotDraining followed by a per-route BodyLimit cap.
 //   - Non-public routes with an empty Roles list fail closed with HTTP 403
 //     FORBIDDEN so manually constructed empty policies can never bypass RBAC.
-//   - Protected routes run Auth -> RequireRole -> RequireScope -> Idempotency
-//     (when enabled) -> BodyLimit (when configured).
-//   - When cfg.Verifier is nil (unit tests mounting handlers without auth),
-//     auth/RBAC/scope middlewares are omitted for valid non-empty role policies
-//     while Idempotency and BodyLimit continue to function.
+//   - Non-public routes with a nil cfg.Verifier fail closed with HTTP 503
+//     SERVICE_UNAVAILABLE and never execute downstream handlers.
+//   - Protected routes run Auth -> RequireRole -> RequireScope -> shared
+//     Idempotency (when enabled) -> BodyLimit (when configured).
 func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {
 	if policy.Public {
 		return buildPublicRouteMiddleware(cfg, policy)
@@ -51,7 +77,7 @@ func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.H
 		return []app.HandlerFunc{denyUnconfiguredRoutePolicy()}
 	}
 	if cfg.Verifier == nil {
-		return buildUnverifiedRouteMiddleware(cfg, policy)
+		return []app.HandlerFunc{denyMissingVerifier()}
 	}
 	var opts []AuthOption
 	if ch := strings.TrimSpace(policy.StreamChannel); ch != "" {
@@ -64,8 +90,12 @@ func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.H
 	if sc := strings.TrimSpace(policy.Scope); sc != "" {
 		chain = append(chain, RequireScope(sc))
 	}
-	if policy.Idempotent && cfg.Idempotency != nil {
-		chain = append(chain, Idempotency(cfg.Idempotency))
+	if policy.Idempotent {
+		if cfg.IdempotencyHandler != nil {
+			chain = append(chain, cfg.IdempotencyHandler)
+		} else if cfg.Idempotency != nil {
+			chain = append(chain, Idempotency(cfg.Idempotency))
+		}
 	}
 	if policy.MaxBodyBytes > 0 {
 		chain = append(chain, BodyLimit(BodyLimitConfig{DefaultMaxBytes: policy.MaxBodyBytes}))
@@ -90,24 +120,18 @@ func denyUnconfiguredRoutePolicy() app.HandlerFunc {
 	}
 }
 
+func denyMissingVerifier() app.HandlerFunc {
+	return func(_ context.Context, c *app.RequestContext) {
+		WriteError(c, errno.ServiceUnavailable.
+			WithMessage("Authentication verifier is not configured.").
+			WithDetails(map[string]string{"reason": "route_auth_verifier_missing"}))
+	}
+}
+
 func buildPublicRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {
 	chain := make([]app.HandlerFunc, 0, 2)
 	if policy.DrainGuard && cfg.DrainCheck != nil {
 		chain = append(chain, RequireWriteNotDraining(cfg.DrainCheck))
-	}
-	if policy.MaxBodyBytes > 0 {
-		chain = append(chain, BodyLimit(BodyLimitConfig{DefaultMaxBytes: policy.MaxBodyBytes}))
-	}
-	if len(chain) == 0 {
-		return nil
-	}
-	return chain
-}
-
-func buildUnverifiedRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {
-	chain := make([]app.HandlerFunc, 0, 2)
-	if policy.Idempotent && cfg.Idempotency != nil {
-		chain = append(chain, Idempotency(cfg.Idempotency))
 	}
 	if policy.MaxBodyBytes > 0 {
 		chain = append(chain, BodyLimit(BodyLimitConfig{DefaultMaxBytes: policy.MaxBodyBytes}))

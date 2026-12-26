@@ -56,6 +56,7 @@ func buildPublicServer(
 	opts Options,
 	version string,
 	ln net.Listener,
+	pair *dal.DBPair,
 	redactor *SecretRedactorAdapter,
 	deviceSvc *authsvc.DeviceAuthService,
 	settingsSvc *authsvc.SettingsService,
@@ -110,7 +111,7 @@ func buildPublicServer(
 	}
 	verifier := newCompositeTokenVerifier(deviceSvc, runTokens)
 
-	mountPublicDomainRouters(h, verifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
+	mountPublicDomainRouters(h, pair, verifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
 
 	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
 		desktopOnline := hub != nil && hub.ActiveGUISubscriberCount() > 0
@@ -130,6 +131,7 @@ func buildPublicServer(
 
 func mountPublicDomainRouters(
 	h *server.Hertz,
+	pair *dal.DBPair,
 	verifier middleware.TokenVerifier,
 	deviceSvc *authsvc.DeviceAuthService,
 	settingsSvc *authsvc.SettingsService,
@@ -141,8 +143,9 @@ func mountPublicDomainRouters(
 	idemStore middleware.IdempotencyStore,
 	redactor *SecretRedactorAdapter,
 ) {
-	// Mount all 10 public control-plane domains via explicit constructor injection
-	// and per-route RBAC + Scope middleware; NEVER mount /internal/v1/* here.
+	// Mount all 10 unified control-plane domains via explicit constructor
+	// injection, declarative (ello.auth.route_auth) RBAC + Scope middleware,
+	// and a single shared Idempotency middleware instance across route groups.
 	authHandler := authhandler.NewHandler(
 		deviceSvc,
 		settingsSvc,
@@ -155,11 +158,7 @@ func mountPublicDomainRouters(
 			resolveBundledSkillPath(domains.dataDir),
 		),
 	)
-	mwCfg := middleware.RouteMiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	}
+	mwCfg := middleware.NewRouteMiddlewareConfig(verifier, drain, idemStore)
 	authrouter.RegisterProtected(h, authHandler, mwCfg)
 	wsHandler := workspacehandler.NewHandler(
 		domains.dirBrowser,
@@ -186,6 +185,7 @@ func mountPublicDomainRouters(
 		domains.inboxSvc,
 		domains.askWaiters,
 		bothandler.WithBotOfferResolver(domains.sessionSvc),
+		bothandler.WithSlotReleaser(domains.slotCoord),
 		bothandler.WithProjectVisibility(makeAgentProjectVisibilityChecker(domains)),
 		bothandler.WithSecretRedactor(redactor.Redactor()),
 	)
@@ -199,7 +199,7 @@ func mountPublicDomainRouters(
 		Authenticator: makePTYWSAuthenticator(verifier),
 	})
 	h.GET("/v1/terminals/:tid/ws", domains.ptyWSGateway.HertzHandler())
-	mountExtendedPublicRouters(h, verifier, domains, drain, idemStore, redactor)
+	mountExtendedPublicRouters(h, pair, verifier, domains, drain, mwCfg, redactor)
 }
 
 func makeWhoAmIAgentResolver(domains *domainBundle) authhandler.WhoAmIAgentContextResolver {

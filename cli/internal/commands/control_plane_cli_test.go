@@ -62,11 +62,11 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 			_, _ = w.Write([]byte(`{"bot_id":"bot_100","bot_name":"developer","content":"# Dev\n","sha256":"abc123","revision":"1"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots/bot_target/soul":
 			_, _ = w.Write([]byte(`{"bot_id":"bot_target","bot_name":"helper","content":"# Helper\n","sha256":"def456","revision":"2"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/propose":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots/soul/propose":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","status":"approved","approved":true,"bot_id":"bot_100","bot_name":"developer","base_revision":"1","unified_diff":"--- a\n+++ b\n","added_lines":1,"removed_lines":0}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/proposals/inb_soul_1/cancel":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots/soul/proposals/inb_soul_1/cancel":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","state":"cancelled","bot_id":"bot_100","reason":"withdrawn"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots/offers":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots/offers":
 			switch r.URL.Query().Get("status") {
 			case "", "all", "pending", "created", "accepted", "approved", "resolved", "rejected", "dismissed", "ignored", "cancelled", "expired", "superseded":
 				_, _ = w.Write([]byte(`{"ok":true,"items":[{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","status":"pending","proposal":{"name":"qa","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}]}`))
@@ -74,9 +74,9 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 				w.WriteHeader(http.StatusUnprocessableEntity)
 				_, _ = w.Write([]byte(`{"error":{"code":"VALIDATION_ERROR","message":"invalid offer status"}}`))
 			}
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offers/offer_1/cancel":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots/offers/offer_1/cancel":
 			_, _ = w.Write([]byte(`{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","status":"cancelled"}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offer":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots/offer":
 			_, _ = w.Write([]byte(`{"offer_id":"offer_2","session_id":"sess_100","proposer_bot_id":"bot_100","status":"pending","proposal":{"name":"qa2","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
 			if r.URL.Query().Get("cursor") == "cur_page_2" {
@@ -103,9 +103,9 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 			_, _ = w.Write([]byte(`{"name":"notes","revision":"3","updated_at":"2026-12-21T00:00:00Z","body":"ok"}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/v1/bots/bot_100/memory/notes":
 			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/ask/inb_1/cancel":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/ask/inb_1/cancel":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_1","state":"cancelled","reason":"done"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/ask":
 			_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_1","state":"cancelled","question":"Q","multi_select":true,"options":["Alpha","Beta"],"option_details":[{"id":"opt_1","label":"Alpha","description":"Fast path","recommended":true},{"id":"opt_2","label":"Beta","description":"Safe path","recommended":false}],"created_at":"2026-12-21T00:00:00Z"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/projects":
 			_, _ = w.Write([]byte(`{"items":[{"id":"proj_internal_1","name":"ello","root_path":"/tmp/ello"}],"has_more":false}`))
@@ -295,7 +295,7 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 	}
 
 	// Unfiltered approvals list with unified states --state resolved and --state ignored
-	// must query both /internal/v1/ask and /internal/v1/bots/offers cleanly without 422.
+	// must query both /v1/ask and /v1/bots/offers cleanly without 422.
 	for _, st := range []string{"resolved", "ignored"} {
 		out, stderr, err = runCLI([]string{"approvals", "list", "--state", st}, nil)
 		if err != nil {
@@ -367,7 +367,7 @@ func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *tes
 		raw, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/propose":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots/soul/propose":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_rej","status":"rejected","approved":false,"bot_id":"bot_100","added_lines":0,"removed_lines":0}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
 			mu.Lock()

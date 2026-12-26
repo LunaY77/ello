@@ -1315,17 +1315,17 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 		if err := os.WriteFile(stubPath, []byte("@echo off\r\necho ello-stub-v1\r\n"), 0o644); err != nil {
 			t.Fatalf("write ello.cmd: %v", err)
 		}
-		bashCmd = `ello --version; Write-Output ("CLI=" + $env:ELLO_CLI_COMMAND); Write-Output ("URL=" + $env:ELLO_INTERNAL_URL); Write-Output ("TOK=" + $env:ELLO_RUN_TOKEN)`
+		bashCmd = `ello --version; Write-Output ("CLI=" + $env:ELLO_CLI_COMMAND); Write-Output ("URL=" + $env:ELLO_URL); Write-Output ("TOK=" + $env:ELLO_RUN_TOKEN)`
 	} else {
 		stubPath = filepath.Join(binDir, "ello")
 		if err := os.WriteFile(stubPath, []byte("#!/bin/sh\necho ello-stub-v1\n"), 0o755); err != nil {
 			t.Fatalf("write ello stub: %v", err)
 		}
-		bashCmd = `ello --version && printf 'CLI=%s\nURL=%s\nTOK=%s\n' "$ELLO_CLI_COMMAND" "$ELLO_INTERNAL_URL" "$ELLO_RUN_TOKEN"`
+		bashCmd = `ello --version && printf 'CLI=%s\nURL=%s\nTOK=%s\n' "$ELLO_CLI_COMMAND" "$ELLO_URL" "$ELLO_RUN_TOKEN"`
 	}
 
 	runToken := "ert_native_test_secret_token_987654321"
-	internalURL := "http://127.0.0.1:49991"
+	apiURL := "http://127.0.0.1:49991"
 	bashArgsJSON, _ := json.Marshal(map[string]any{"command": bashCmd, "timeout": 15})
 	subArgsJSON, _ := json.Marshal(map[string]any{
 		"role":          "helper",
@@ -1405,10 +1405,10 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 			CWD:             tmp,
 			AllowFullAccess: true,
 			Env: map[string]string{
-				"PATH":              binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"ELLO_CLI_COMMAND":  stubPath,
-				"ELLO_INTERNAL_URL": internalURL,
-				"ELLO_RUN_TOKEN":    runToken,
+				"PATH":             binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"ELLO_CLI_COMMAND": stubPath,
+				"ELLO_URL":         apiURL,
+				"ELLO_RUN_TOKEN":   runToken,
 			},
 			ExtraPass: map[string]struct{}{
 				"ELLO_RUN_TOKEN": {},
@@ -1427,7 +1427,7 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 	}
 
 	// Verify both main bash tool output and subagent bash tool output saw bare `ello`,
-	// ELLO_CLI_COMMAND, ELLO_INTERNAL_URL, and redacted ELLO_RUN_TOKEN.
+	// ELLO_CLI_COMMAND, ELLO_URL, and redacted ELLO_RUN_TOKEN.
 	var mainBashOutput string
 	for _, ev := range sink.snapshot() {
 		if strings.Contains(string(ev.Payload), runToken) {
@@ -1445,7 +1445,7 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"ello-stub-v1", "CLI=" + stubPath, "URL=" + internalURL, "TOK=[REDACTED]"} {
+	for _, want := range []string{"ello-stub-v1", "CLI=" + stubPath, "URL=" + apiURL, "TOK=[REDACTED]"} {
 		if !strings.Contains(mainBashOutput, want) {
 			t.Fatalf("main bash output missing %q: %s", want, mainBashOutput)
 		}
@@ -1466,7 +1466,7 @@ func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
 	if strings.Contains(subToolOut, runToken) {
 		t.Fatalf("subagent bash tool result leaked raw ELLO_RUN_TOKEN: %s", subToolOut)
 	}
-	for _, want := range []string{"ello-stub-v1", "CLI=" + stubPath, "URL=" + internalURL, "TOK=[REDACTED]"} {
+	for _, want := range []string{"ello-stub-v1", "CLI=" + stubPath, "URL=" + apiURL, "TOK=[REDACTED]"} {
 		if !strings.Contains(subToolOut, want) {
 			t.Fatalf("subagent bash output missing %q: %s", want, subToolOut)
 		}

@@ -182,6 +182,80 @@ describe('watchChanges', () => {
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();
   });
+
+  it('catches up missed deltas via listChanges after graceful SSE EOF even when stream opened cleanly', async () => {
+    const listAfterArgs: number[] = [];
+    const receivedSeqs: number[] = [];
+    let streamCount = 0;
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
+    const watcher = watchChanges({
+      initialSeq: 10,
+      client: {
+        streamGlobalEvents: (_after, handlers) => {
+          streamCount += 1;
+          handlers.onOpen?.();
+          if (streamCount === 1) {
+            handlers.onFrame({
+              kind: 'delta',
+              data: {
+                seq: 11,
+                event: 'entity.changed',
+                entity: 'work_item',
+                entity_id: 'wi_11',
+                op: 'updated',
+                revision: 2,
+                payload: {},
+                scope: {},
+                at: '2026-12-26T00:00:00Z',
+              },
+            });
+            // Server closes SSE stream gracefully (EOF) without throwing.
+            return Promise.resolve();
+          }
+          watcher.stop();
+          resolveDone();
+          return Promise.resolve();
+        },
+        listChanges: (params) => {
+          listAfterArgs.push(params?.after ?? 0);
+          return Promise.resolve({
+            latest_seq: 12,
+            resync_required: false,
+            has_more: false,
+            items: [
+              {
+                seq: 12,
+                entity: 'work_item',
+                entity_id: 'wi_12',
+                action: 'updated',
+                patch: {},
+                scope: {},
+                created_at: '2026-12-26T00:00:01Z',
+              },
+            ],
+          });
+        },
+      },
+      onDeltas: (deltas) => {
+        for (const d of deltas) receivedSeqs.push(d.seq);
+      },
+      onReset: () => {},
+      onState: () => {},
+      sleep: () => Promise.resolve(),
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => {},
+      },
+    });
+
+    await done;
+    expect(listAfterArgs).toEqual([11]);
+    expect(receivedSeqs).toEqual([11, 12]);
+  });
 });
 
 describe('Desktop v2 contract query & normalization', () => {

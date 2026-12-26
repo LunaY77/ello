@@ -1,6 +1,6 @@
-// Command idlgen drives three-way code generation from top-level idl/:
+// Command idlgen drives three-way code generation from top-level idl/public/:
 //  1. CloudWeGo hz model + DI descriptor reflection -> server/biz/{model,router}
-//  2. protoc-gen-openapi (idl/public/*.proto ONLY) -> docs/openapi.json
+//  2. protoc-gen-openapi (idl/public/*.proto) -> docs/openapi.json + cli/internal/schemadata/openapi.json.gz
 //  3. Protobuf descriptor reflection -> cli/internal/api/client_gen.go (pure stdlib)
 package main
 
@@ -32,14 +32,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	internalProtos, err := globProtos(filepath.Join(idlDir, "internal"))
-	if err != nil {
-		return err
-	}
-	serviceProtos := make([]string, 0, len(publicProtos)+len(internalProtos))
+	serviceProtos := make([]string, 0, len(publicProtos))
 	openAPIProtos := make([]string, 0, len(publicProtos))
-	cliProtos := make([]string, 0, len(publicProtos)+len(internalProtos))
-	seenBasenames := make(map[string]string, len(publicProtos)+len(internalProtos))
+	cliProtos := make([]string, 0, len(publicProtos))
+	seenBasenames := make(map[string]string, len(publicProtos))
 	for _, p := range publicProtos {
 		base := filepath.Base(p)
 		if prev, dup := seenBasenames[base]; dup {
@@ -54,15 +50,6 @@ func run() error {
 		if base == "base.proto" {
 			continue
 		}
-		serviceProtos = append(serviceProtos, p)
-	}
-	for _, p := range internalProtos {
-		base := filepath.Base(p)
-		if prev, dup := seenBasenames[base]; dup {
-			return fmt.Errorf("duplicate proto basename %q (%s and %s) would collide in protoregistry", base, prev, p)
-		}
-		seenBasenames[base] = p
-		cliProtos = append(cliProtos, p)
 		serviceProtos = append(serviceProtos, p)
 	}
 

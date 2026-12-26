@@ -181,11 +181,10 @@ erDiagram
 ### 5.3 `ello` / `ello-server` CLI 契约
 
 ```bash
-# 1. 全链路环境与服务自检（校验 ~/.ello 数据目录、18421 端点、令牌、健康度、Internal Bridge 与 Git）
-ello doctor [--json|--text]
+# 1. 全链路环境与服务自检（校验 ~/.ello 数据目录、18421 单一控制面端点、令牌边界、健康度与 Git）
+ello doctor --ping
 
-# 2. 校验 CLI 控制面/内部桥端点安全性、本地令牌与服务连通性；或导出历史用量运行指标供外部审计
-ello config check [--base-url <url>] [--internal-url <url>] [--data-dir <dir>] [--ping] [--json|--text]
+# 2. 导出历史用量运行指标供外部审计
 ello-server --config ~/.ello/config.yaml telemetry export --format jsonl --since 2026-12-01T00:00:00Z --output ./usage-runs.jsonl
 
 # 3. 在线或停机离线状态下查看与应急吊销已配对设备

@@ -12,8 +12,7 @@ import (
 )
 
 // AgentScopeReqKey is the canonical Hertz RequestContext key holding the
-// authenticated single-run scope across both public /v1/* and internal
-// /internal/v1/* handlers.
+// authenticated single-run scope across /v1/* handlers.
 const AgentScopeReqKey = "ello.internal_caller_scope"
 
 // AgentRunTokenPrefix prefixes single-run agent bearer tokens issued by

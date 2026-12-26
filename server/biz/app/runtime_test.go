@@ -618,13 +618,13 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 		}
 	}
 
-	envA, _, cleanA := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, scheduler.RunExecRequest{
+	envA, _, cleanA := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.BaseURL, scheduler.RunExecRequest{
 		RunID: "run_l1_a", SessionID: *botA.HomeSessionID, BotID: botA.ID,
-	}, rt.BaseURL)
+	})
 	defer cleanA()
-	envB, _, cleanB := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, scheduler.RunExecRequest{
+	envB, _, cleanB := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.BaseURL, scheduler.RunExecRequest{
 		RunID: "run_l1_b", SessionID: *botB.HomeSessionID, BotID: botB.ID,
-	}, rt.BaseURL)
+	})
 	defer cleanB()
 
 	if _, leaked := envA["ELLO_API_TOKEN"]; leaked {
@@ -654,33 +654,33 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 		return outBuf.String(), errBuf.String(), err
 	}
 
-	// 1. ello doctor in scoped bridge env reports ok=true and bridge_run_token (scoped agent run).
-	if out, errOut, err := runCLI(envA, "doctor", "--json"); err != nil || !strings.Contains(out, `"ok": true`) || !strings.Contains(out, "bridge_run_token (scoped agent run)") {
+	// 1. ello doctor in scoped agent run env reports ok=true and scoped_agent_run_fail_closed.
+	if out, errOut, err := runCLI(envA, "doctor"); err != nil || !strings.Contains(out, `"ok":true`) || !strings.Contains(out, "scoped_agent_run_fail_closed") {
 		t.Fatalf("ello doctor failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	// 2. ello bot list routes via /internal/v1/bots.
-	if out, errOut, err := runCLI(envA, "bot", "list", "--json"); err != nil || !strings.Contains(out, "L1Alpha") || !strings.Contains(out, "L1Beta") {
+	// 2. ello bot list routes via unified /v1/bots.
+	if out, errOut, err := runCLI(envA, "bot", "list"); err != nil || !strings.Contains(out, "L1Alpha") || !strings.Contains(out, "L1Beta") {
 		t.Fatalf("ello bot list failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	// 3. Zero ELLO_API_TOKEN leak: ello devices list (public admin route) MUST fail 401 MISSING_AUTH without auto-loading disk api.token!
-	if out, errOut, err := runCLI(envA, "devices", "list", "--json"); err == nil || !strings.Contains(errOut, "MISSING_AUTH") {
-		t.Fatalf("SECURITY VIOLATION: expected 401 MISSING_AUTH on public admin route in bridge run, got err=%v stdout=%s stderr=%s", err, out, errOut)
+	// 3. Zero ELLO_API_TOKEN leak: ello devices list (host-only route) MUST fail HOST_TOKEN_REQUIRED without loading disk api.token!
+	if out, errOut, err := runCLI(envA, "devices", "list"); err == nil || !strings.Contains(errOut, "HOST_TOKEN_REQUIRED") {
+		t.Fatalf("SECURITY VIOLATION: expected HOST_TOKEN_REQUIRED on host-only route in agent run, got err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	// 4. ello whoami + ello session show + ello ask + ello ask list.
-	if out, errOut, err := runCLI(envA, "whoami", "--json"); err != nil || !strings.Contains(out, `"name": "L1Alpha"`) || !strings.Contains(out, rt.BaseURL) {
+	// 4. ello whoami + ello session show + ello ask + ello approvals list --kind choice_ask.
+	if out, errOut, err := runCLI(envA, "whoami"); err != nil || !strings.Contains(out, `"name":"L1Alpha"`) || !strings.Contains(out, rt.BaseURL) {
 		t.Fatalf("ello whoami failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if out, errOut, err := runCLI(envA, "ask", "--question", "Approve L1?", "--option", "Yes", "--option", "No", "--recommended", "Yes", "--json"); err != nil || !strings.Contains(out, `"status": "pending"`) {
+	if out, errOut, err := runCLI(envA, "ask", "--question", "Approve L1?", "--option", "Yes", "--option", "No", "--recommended", "Yes"); err != nil || !strings.Contains(out, `"status":"pending"`) {
 		t.Fatalf("ello ask failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if out, errOut, err := runCLI(envA, "ask", "list", "--state", "pending", "--json"); err != nil || !strings.Contains(out, "Approve L1?") {
-		t.Fatalf("ello ask list failed: err=%v stdout=%s stderr=%s", err, out, errOut)
+	if out, errOut, err := runCLI(envA, "approvals", "list", "--kind", "choice_ask", "--state", "pending"); err != nil || !strings.Contains(out, "Approve L1?") {
+		t.Fatalf("ello approvals list --kind choice_ask failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if out, errOut, err := runCLI(envA, "session", "show", "--json"); err != nil || !strings.Contains(out, `"pending_ask_count": 1`) {
+	if out, errOut, err := runCLI(envA, "session", "show", *botA.HomeSessionID); err != nil || !strings.Contains(out, `"pending_ask_count":1`) {
 		t.Fatalf("ello session show failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	// 5. ello bot create --offer + ello bot offer status (pending -> resolved created; Beta 404).
-	offOut, offErr, err := runCLI(envA, "bot", "create", "--offer", "--name", "L1Helper", "--role", "QA", "--json")
+	// 5. ello bot create --offer + ello approvals show (pending -> resolved created; Beta 404).
+	offOut, offErr, err := runCLI(envA, "bot", "create", "--offer", "--name", "L1Helper", "--role", "QA")
 	if err != nil {
 		t.Fatalf("ello bot create --offer failed: err=%v stdout=%s stderr=%s", err, offOut, offErr)
 	}
@@ -690,11 +690,11 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	if err := json.Unmarshal([]byte(offOut), &offObj); err != nil || offObj.OfferID == "" {
 		t.Fatalf("unmarshal offer_id: %v (%s)", err, offOut)
 	}
-	if out, errOut, err := runCLI(envA, "bot", "offer", "status", offObj.OfferID, "--json"); err != nil || !strings.Contains(out, `"status": "pending"`) {
-		t.Fatalf("ello bot offer status pending failed: err=%v stdout=%s stderr=%s", err, out, errOut)
+	if out, errOut, err := runCLI(envA, "approvals", "show", offObj.OfferID); err != nil || !strings.Contains(out, `"state":"pending"`) {
+		t.Fatalf("ello approvals show pending offer failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if _, errOut, err := runCLI(envB, "bot", "offer", "status", offObj.OfferID, "--json"); err == nil || !strings.Contains(errOut, "RESOURCE_NOT_FOUND") {
-		t.Fatalf("expected Beta offer status to fail 404, got err=%v stderr=%s", err, errOut)
+	if _, errOut, err := runCLI(envB, "approvals", "show", offObj.OfferID); err == nil || !strings.Contains(errOut, "RESOURCE_NOT_FOUND") {
+		t.Fatalf("expected Beta approvals show offer to fail 404, got err=%v stderr=%s", err, errOut)
 	}
 	createdID := botB.ID
 	if _, err := rt.Sessions.ResolveBotOffer(ctx, *botA.HomeSessionID, offObj.OfferID, sessionsvc.ResolveBotOfferRequest{
@@ -703,11 +703,11 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ResolveBotOffer: %v", err)
 	}
-	if out, errOut, err := runCLI(envA, "bot", "offer", "status", offObj.OfferID, "--json"); err != nil || !strings.Contains(out, `"status": "created"`) || !strings.Contains(out, createdID) {
-		t.Fatalf("ello bot offer status created failed: err=%v stdout=%s stderr=%s", err, out, errOut)
+	if out, errOut, err := runCLI(envA, "approvals", "show", offObj.OfferID); err != nil || !strings.Contains(out, `"state":"created"`) || !strings.Contains(out, createdID) {
+		t.Fatalf("ello approvals show created offer failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
 	// 6. ello items create + share read -> Beta show OK, Beta update 403 -> orphan needs_you CLI & HTTP 422.
-	itemOut, itemErr, err := runCLI(envA, "items", "create", "--title", "L1 Shared Item", "--json")
+	itemOut, itemErr, err := runCLI(envA, "items", "create", "--title", "L1 Shared Item")
 	if err != nil {
 		t.Fatalf("ello items create failed: err=%v stdout=%s stderr=%s", err, itemOut, itemErr)
 	}
@@ -717,25 +717,25 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	if err := json.Unmarshal([]byte(itemOut), &itemObj); err != nil || itemObj.ID == "" {
 		t.Fatalf("unmarshal item id: %v (%s)", err, itemOut)
 	}
-	if out, errOut, err := runCLI(envA, "items", "share", itemObj.ID, "--with", "L1Beta", "--access", "read", "--json"); err != nil || !strings.Contains(out, `"access_level": "read"`) {
+	if out, errOut, err := runCLI(envA, "items", "share", itemObj.ID, "--with", "L1Beta", "--access", "read"); err != nil || !strings.Contains(out, `"access_level":"read"`) {
 		t.Fatalf("ello items share failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if out, errOut, err := runCLI(envB, "items", "show", itemObj.ID, "--json"); err != nil || !strings.Contains(out, "L1 Shared Item") {
+	if out, errOut, err := runCLI(envB, "items", "show", itemObj.ID); err != nil || !strings.Contains(out, "L1 Shared Item") {
 		t.Fatalf("Beta items show after read share failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if _, errOut, err := runCLI(envB, "items", "update", itemObj.ID, "--title", "Hijack", "--json"); err == nil || !strings.Contains(errOut, "WORK_ITEM_SCOPE_FORBIDDEN") {
+	if _, errOut, err := runCLI(envB, "items", "update", itemObj.ID, "--title", "Hijack"); err == nil || !strings.Contains(errOut, "WORK_ITEM_SCOPE_FORBIDDEN") {
 		t.Fatalf("expected Beta write on read share to fail 403, got err=%v stderr=%s", err, errOut)
 	}
-	if _, errOut, err := runCLI(envA, "items", "update", itemObj.ID, "--status", "needs_you", "--json"); err == nil || !strings.Contains(errOut, "INVALID_ARGS") {
+	if _, errOut, err := runCLI(envA, "items", "update", itemObj.ID, "--status", "needs_you"); err == nil || !strings.Contains(errOut, "INVALID_ARGS") {
 		t.Fatalf("expected CLI items update --status needs_you guard, got err=%v stderr=%s", err, errOut)
 	}
-	// Also verify server-side HTTP 422 directly on PATCH /internal/v1/items/:id.
-	patchReq, _ := http.NewRequestWithContext(ctx, http.MethodPatch, rt.InternalURL+"/internal/v1/items/"+itemObj.ID, strings.NewReader(`{"expected_revision":2,"status":"needs_you"}`))
+	// Also verify server-side HTTP 422 directly on PATCH /v1/items/:id.
+	patchReq, _ := http.NewRequestWithContext(ctx, http.MethodPatch, rt.BaseURL+"/v1/items/"+itemObj.ID, strings.NewReader(`{"expected_revision":2,"status":"needs_you"}`))
 	patchReq.Header.Set("Authorization", "Bearer "+envA["ELLO_RUN_TOKEN"])
 	patchReq.Header.Set("Content-Type", "application/json")
 	patchResp, err := http.DefaultClient.Do(patchReq)
 	if err != nil {
-		t.Fatalf("direct PATCH /internal/v1/items: %v", err)
+		t.Fatalf("direct PATCH /v1/items: %v", err)
 	}
 	_ = patchResp.Body.Close()
 	if patchResp.StatusCode != http.StatusUnprocessableEntity {

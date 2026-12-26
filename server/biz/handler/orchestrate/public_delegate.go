@@ -1,7 +1,9 @@
 package orchestrate
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -395,4 +397,91 @@ func (h *Handler) CancelDelegation(ctx context.Context, c *app.RequestContext) {
 			Dispatch:     res.Dispatch,
 		}, nil
 	})
+}
+
+var (
+	allowedSwarmSpawnItemKeys = map[string]struct{}{
+		"to":              {},
+		"title":           {},
+		"spec":            {},
+		"worktree_id":     {},
+		"worktree_mode":   {},
+		"work_item_id":    {},
+		"max_attempts":    {},
+		"harness_id":      {},
+		"model":           {},
+		"thinking_effort": {},
+	}
+
+	nonNullSwarmSpawnItemKeys = map[string]struct{}{
+		"to":            {},
+		"title":         {},
+		"spec":          {},
+		"worktree_mode": {},
+		"max_attempts":  {},
+	}
+)
+
+// validateStrictSwarmSpawnItems validates every element of the nested items
+// array in POST /v1/delegate/start: rejects null or non-object elements,
+// unknown or case-variant JSON keys, and explicit JSON null on non-nullable
+// item fields while allowing nullable fields (worktree_id, work_item_id).
+func validateStrictSwarmSpawnItems(fields pack.FieldSet) error {
+	rawItemsField, ok := fields["items"]
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(rawItemsField)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return errno.ValidationError.WithMessage(`Field "items" cannot be null.`).
+			WithDetails(map[string]string{"field": "items"})
+	}
+	var rawItems []json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawItems); err != nil {
+		return errno.ValidationError.WithMessage(`Field "items" must be a JSON array.`).
+			WithDetails(map[string]string{"field": "items"})
+	}
+	for i, rawItem := range rawItems {
+		if err := validateSingleSwarmSpawnItem(i, rawItem); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSingleSwarmSpawnItem(idx int, rawItem json.RawMessage) error {
+	trimmed := bytes.TrimSpace(rawItem)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", idx)).
+			WithDetails(map[string]string{"field": fmt.Sprintf("items[%d]", idx)})
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a JSON object.", idx)).
+			WithDetails(map[string]string{"field": fmt.Sprintf("items[%d]", idx)})
+	}
+	for k, v := range obj {
+		if _, allowed := allowedSwarmSpawnItemKeys[k]; !allowed {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("json: unknown field %q in items[%d]", k, idx)).
+				WithDetails(map[string]string{"field": fmt.Sprintf("items[%d].%s", idx, k)})
+		}
+		if _, nonNull := nonNullSwarmSpawnItemKeys[k]; nonNull && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return errno.ValidationError.WithMessage(fmt.Sprintf("Field %q in items[%d] cannot be null.", k, idx)).
+				WithDetails(map[string]string{"field": fmt.Sprintf("items[%d].%s", idx, k)})
+		}
+	}
+	return nil
+}
+
+func parseWorktreeMode(raw string) (swarm.WorktreeMode, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	switch swarm.WorktreeMode(trimmed) {
+	case swarm.WorktreeModeNone, swarm.WorktreeModeNewChild, swarm.WorktreeModeExistingSharedReadonly, swarm.WorktreeModeExistingExclusive:
+		return swarm.WorktreeMode(trimmed), nil
+	default:
+		return "", errno.ValidationError.WithMessage("Invalid worktree_mode (allowed: none|new_child|existing_exclusive|existing_shared_readonly).")
+	}
 }

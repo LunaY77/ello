@@ -1,16 +1,15 @@
-package agentbridge
+package bot
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
-	bridgemodel "github.com/LunaY77/ello/server/biz/model/agentbridge"
+	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
@@ -23,62 +22,39 @@ const (
 	maxSoulWaitTimeout     = 3600 * time.Second
 )
 
-// InternalGetBotSoul handles GET /internal/v1/bots/soul, reading the calling
-// Bot's own SOUL.md document, SHA-256 digest, and revision metadata.
-func (h *Handler) InternalGetBotSoul(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
-		return
-	}
-	doc, botName, err := h.readCallerSoul(ctx, scope.BotID)
-	if err != nil {
-		WriteDomainError(c, err)
-		return
-	}
-	pack.OK(c, &bridgemodel.InternalBotSoulResponse{
-		Ok:        true,
-		BotId:     doc.BotID,
-		BotName:   botName,
-		Content:   h.redactText(doc.Content),
-		Sha256:    doc.SHA256,
-		Etag:      doc.ETag,
-		Revision:  doc.Revision,
-		UpdatedAt: doc.UpdatedAt,
-	})
-}
-
-// InternalProposeBotSoulEdit handles POST /internal/v1/bots/soul/propose.
-// It computes a standard Unified Diff + line stats, creates a pending
+// ProposeBotSoulEdit handles POST /v1/bots/soul/propose for scoped RoleAgentRun
+// callers. It computes a standard Unified Diff + line stats, creates a pending
 // kind="soul_edit" Inbox item, appends a system.notice (code="bot.soul_proposal")
 // to the caller's session, and optionally blocks waiting for owner approval
 // while releasing and reacquiring the LLM concurrency slot.
-func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
+func (h *Handler) ProposeBotSoulEdit(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
 		return
 	}
 	if h == nil || h.inbox == nil {
-		WriteInternalError(c, http.StatusServiceUnavailable, "INBOX_UNAVAILABLE", "Inbox service is not configured on internal bridge.", true, nil)
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Inbox service is not configured."))
 		return
 	}
-	var req bridgemodel.InternalProposeBotSoulEditRequest
+	var req botmodel.ProposeBotSoulEditRequest
 	fields, err := pack.BindPatch(c, &req)
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	if fields.IsNull("proposed_content") || strings.TrimSpace(req.GetProposedContent()) == "" {
-		WriteDomainError(c, errno.ValidationError.WithMessage("proposed_content must not be empty."))
+		pack.Error(c, errno.ValidationError.WithMessage("proposed_content must not be empty."))
 		return
 	}
 	if fields.Has("expected_revision") && (fields.IsNull("expected_revision") || strings.TrimSpace(req.GetExpectedRevision()) == "") {
-		WriteDomainError(c, errno.ValidationError.WithMessage("expected_revision must not be empty when provided."))
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision must not be empty when provided."))
 		return
 	}
 
 	doc, botName, err := h.readCallerSoul(ctx, scope.BotID)
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	baseSHA := doc.SHA256
@@ -90,7 +66,7 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 		if !strings.EqualFold(wantRev, doc.Revision) &&
 			!strings.EqualFold(wantRev, doc.ETag) &&
 			!strings.EqualFold(wantRev, baseSHA) {
-			WriteDomainError(c, errno.RevisionConflict.WithMessage(
+			pack.Error(c, errno.RevisionConflict.WithMessage(
 				fmt.Sprintf("SOUL.md revision mismatch: expected %q, current revision %q (sha256 %q).", wantRev, doc.Revision, baseSHA),
 			).WithDetails(map[string]string{
 				"expected_revision": wantRev,
@@ -102,7 +78,7 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 	}
 	proposedContent := req.GetProposedContent()
 	if proposedContent == doc.Content {
-		WriteDomainError(c, errno.ValidationError.WithMessage("proposed_content is identical to the current SOUL.md."))
+		pack.Error(c, errno.ValidationError.WithMessage("proposed_content is identical to the current SOUL.md."))
 		return
 	}
 
@@ -134,7 +110,7 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 		Reason:          reasonPtr,
 	})
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 
@@ -152,7 +128,7 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 		Payload:   json.RawMessage(payloadRaw),
 	})
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 
@@ -172,7 +148,7 @@ func (h *Handler) InternalProposeBotSoulEdit(ctx context.Context, c *app.Request
 	}
 
 	baseRev := doc.Revision
-	resp := &bridgemodel.InternalProposeBotSoulEditResponse{
+	resp := &botmodel.ProposeBotSoulEditResponse{
 		Ok:             true,
 		InboxItemId:    item.ID,
 		Status:         "pending",
@@ -229,7 +205,7 @@ func (h *Handler) readCallerSoul(ctx context.Context, botID string) (*botmemory.
 		}
 		return doc, botName, nil
 	}
-	return nil, "", errno.ServiceUnavailable.WithMessage("Bot SOUL service is not configured on internal bridge.")
+	return nil, "", errno.ServiceUnavailable.WithMessage("Bot SOUL service is not configured.")
 }
 
 func (h *Handler) waitForSoulResolution(
@@ -284,7 +260,7 @@ func (h *Handler) waitForSoulResolution(
 	}
 }
 
-func applySoulResolutionToResponse(resp *bridgemodel.InternalProposeBotSoulEditResponse, res *botinbox.ResolutionResult) {
+func applySoulResolutionToResponse(resp *botmodel.ProposeBotSoulEditResponse, res *botinbox.ResolutionResult) {
 	var dec botinbox.SoulEditResolutionMeta
 	if len(res.Resolution) > 0 {
 		_ = json.Unmarshal(res.Resolution, &dec)
@@ -306,30 +282,33 @@ func applySoulResolutionToResponse(resp *bridgemodel.InternalProposeBotSoulEditR
 	}
 }
 
-// InternalCancelBotSoulEdit handles POST /internal/v1/bots/soul/proposals/:inbox_item_id/cancel.
-func (h *Handler) InternalCancelBotSoulEdit(ctx context.Context, c *app.RequestContext) {
-	scope, ok := requireCallerScope(ctx, c)
-	if !ok {
+// CancelBotSoulEdit handles POST /v1/bots/soul/proposals/:inbox_item_id/cancel.
+// Only the originating Bot may cancel its own pending SOUL.md proposal; the
+// terminal state is unified as "cancelled" and any inline waiter is woken.
+func (h *Handler) CancelBotSoulEdit(ctx context.Context, c *app.RequestContext) {
+	scope, err := requireAgentScope(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
 		return
 	}
 	if h == nil || h.inbox == nil {
-		WriteInternalError(c, http.StatusServiceUnavailable, "INBOX_UNAVAILABLE", "Inbox service is not configured on internal bridge.", true, nil)
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Inbox service is not configured."))
 		return
 	}
-	var req bridgemodel.InternalCancelBotSoulEditRequest
+	var req botmodel.CancelBotSoulEditRequest
 	if _, err := pack.BindOptional(c, &req); err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	cancelRes, resolutionRes, err := h.inbox.CancelSoulEdit(ctx, req.GetInboxItemId(), scope.BotID, req.Reason)
 	if err != nil {
-		WriteDomainError(c, err)
+		pack.Error(c, err)
 		return
 	}
 	if h.waiters != nil && resolutionRes != nil {
 		h.waiters.Notify(cancelRes.InboxItemID, resolutionRes)
 	}
-	pack.OK(c, &bridgemodel.InternalCancelBotSoulEditResponse{
+	pack.OK(c, &botmodel.CancelBotSoulEditResponse{
 		Ok:          true,
 		InboxItemId: cancelRes.InboxItemID,
 		State:       string(cancelRes.State),

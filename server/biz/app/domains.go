@@ -3,20 +3,15 @@ package app
 import (
 	"context"
 	"fmt"
-	"io"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/cloudwego/hertz/pkg/app/server"
-
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
-	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
@@ -94,11 +89,6 @@ type domainBundle struct {
 	slotCoord        *runSlotCoordinator
 	ptyWSGateway     *realtime.PTYWSGateway
 	runTokens        *RunTokenStore
-	internalHertz    *server.Hertz
-	internalListener net.Listener
-	internalAddr     string
-	internalURL      string
-	internalUnixPath string
 	dataDir          string
 	publicURLMu      sync.RWMutex
 	publicURL        string
@@ -133,18 +123,8 @@ func assembleDomains(
 	hub *realtime.Hub,
 	drain *DrainState,
 	redactor *SecretRedactorAdapter,
-	idemStore middleware.IdempotencyStore,
-	errWriter io.Writer,
 ) (*domainBundle, error) {
 	b := &domainBundle{dataDir: strings.TrimSpace(dataDir)}
-	ln, boundAddr, internalURL, unixPath, err := InitInternalBridgeListener(opts.InternalAddr)
-	if err != nil {
-		return nil, err
-	}
-	b.internalListener = ln
-	b.internalAddr = boundAddr
-	b.internalURL = internalURL
-	b.internalUnixPath = unixPath
 	b.runTokens = NewRunTokenStore(WithRunTokenSecretRegistrar(redactor.RegisterSecret))
 
 	if err := initWorkspaceAndRuntime(dataDir, pair, hub, b); err != nil {
@@ -165,7 +145,6 @@ func assembleDomains(
 			return nil, fmt.Errorf("recover orphan running swarm tasks on startup: %w", err)
 		}
 	}
-	b.internalHertz = buildInternalBridgeServer(opts, pair, b, drain, redactor, idemStore, errWriter)
 	return b, nil
 }
 
@@ -265,7 +244,7 @@ func initBotAndSessionAndHarness(
 		Approval: buildPermissionApprovalBridge(dataDir, b),
 		Redactor: redactor.Redactor(),
 		EnvBuilder: func(runCtx context.Context, req scheduler.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
-			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.internalURL, req, b.getPublicURL())
+			return MintRunSubprocessEnv(runCtx, pair, b.runTokens, b.getPublicURL(), req)
 		},
 	}
 
@@ -357,6 +336,9 @@ func initBotAndSessionAndHarness(
 	}
 	wireSessionPromptAssembler(sessSvc, dataDir, redactor)
 	b.sessionSvc = sessSvc
+	if b.inboxSvc != nil {
+		b.inboxSvc.SetNoticeEmitter(sessSvc.EmitSystemNotice)
+	}
 	actPub := sessjournal.NewActivityPublisher(b.sessionSvc.Journal(), b.sessionSvc.Bus())
 	b.activityPub = actPub
 	b.workItemSvc.SetActivityPublisher(actPub)

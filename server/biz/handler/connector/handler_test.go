@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/cloudwego/hertz/pkg/route"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -31,21 +33,42 @@ import (
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
-var (
-	_ connrouter.ServiceHandler         = (*handler.Handler)(nil)
-	_ connrouter.InternalServiceHandler = (*handler.Handler)(nil)
-)
+var _ connrouter.ServiceHandler = (*handler.Handler)(nil)
 
 type testVerifier struct{}
 
 func (testVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
-	switch rawToken {
-	case "admin-token":
+	switch {
+	case rawToken == "admin-token":
 		return middleware.LocalAdminPrincipal(), nil
-	case "ui-token":
+	case rawToken == "ui-token":
 		return &middleware.Principal{Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{"*"}}, nil
-	case "node-token":
+	case rawToken == "node-token":
 		return &middleware.Principal{Kind: "device", DeviceID: "dev_node", Role: middleware.RoleExecutionNode, Scopes: []string{"host_bridge"}}, nil
+	case rawToken == "agent-empty-bot":
+		return &middleware.Principal{
+			Kind:       "agent_run",
+			Role:       middleware.RoleAgentRun,
+			Scopes:     middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{RunID: "run_empty", BotID: "   "},
+		}, nil
+	case strings.HasPrefix(rawToken, "agent:"):
+		parts := strings.SplitN(strings.TrimPrefix(rawToken, "agent:"), ":", 2)
+		botID := parts[0]
+		sessID := ""
+		if len(parts) == 2 {
+			sessID = parts[1]
+		}
+		return &middleware.Principal{
+			Kind:   "agent_run",
+			Role:   middleware.RoleAgentRun,
+			Scopes: middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{
+				RunID:     "run_test_1",
+				SessionID: sessID,
+				BotID:     botID,
+			},
+		}, nil
 	default:
 		return nil, errno.Unauthorized
 	}
@@ -182,20 +205,6 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *core.Manager, *
 	connrouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{
 		Verifier: testVerifier{},
 	})
-
-	// Mount internal routes with a test middleware that resolves scope from test headers.
-	connrouter.RegisterInternal(engine, h, func(ctx context.Context, c *app.RequestContext) {
-		if c.Request.Header.Peek("X-Test-Empty-Bot") != nil {
-			handler.SetCallerScope(c, &core.CallerScope{RunID: "run_empty", BotID: "   "})
-		} else if raw := strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Bot"))); raw != "" {
-			handler.SetCallerScope(c, &core.CallerScope{
-				RunID:     "run_test_1",
-				SessionID: strings.TrimSpace(string(c.Request.Header.Peek("X-Test-Session"))),
-				BotID:     raw,
-			})
-		}
-		c.Next(ctx)
-	})
 	return engine, db, mgr, &events, &outboxMu
 }
 
@@ -229,12 +238,29 @@ func seedSession(t *testing.T, db *dal.DBPair, botID string) string {
 	return id
 }
 
+type testLoopbackConn struct {
+	network.Conn
+	remote net.Addr
+}
+
+func (c testLoopbackConn) RemoteAddr() net.Addr { return c.remote }
+
 func doReq(engine *route.Engine, method, path, body string, headers ...ut.Header) *ut.ResponseRecorder {
-	var bodyArg *ut.Body
+	c := app.NewContext(0)
+	c.Request.SetMethod(method)
+	c.Request.SetRequestURI(path)
 	if body != "" {
-		bodyArg = &ut.Body{Body: bytes.NewBufferString(body), Len: len(body)}
+		c.Request.SetBodyString(body)
 	}
-	return ut.PerformRequest(engine, method, path, bodyArg, headers...)
+	for _, h := range headers {
+		c.Request.Header.Set(h.Key, h.Value)
+	}
+	c.SetConn(testLoopbackConn{remote: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 54321}})
+	engine.ServeHTTP(context.Background(), c)
+	w := ut.NewRecorder()
+	w.WriteHeader(c.Response.StatusCode())
+	_, _ = w.Write(c.Response.Body())
+	return w
 }
 
 func authHdr(token string) ut.Header {
@@ -404,65 +430,61 @@ func TestAll18PublicRoutesRBACStrictBindingAndWebhook(t *testing.T) {
 	}
 }
 
-func TestAll4InternalGitHubRoutesScopeAndOwnership(t *testing.T) {
+func agentAuthHdr(botID, sessID string) ut.Header {
+	return authHdr("agent:" + botID + ":" + sessID)
+}
+
+func TestAll4UnifiedGitHubRoutesScopeAndOwnership(t *testing.T) {
 	engine, db, _, _, _ := setupTestEngine(t)
-	botA := seedBot(t, db, "internal-bot-a")
-	botB := seedBot(t, db, "internal-bot-b")
+	botA := seedBot(t, db, "agent-bot-a")
+	botB := seedBot(t, db, "agent-bot-b")
 	sessA := seedSession(t, db, botA)
 
-	// Missing scope or blank scope.BotID -> 401.
-	if w := doReq(engine, "GET", "/internal/v1/github/status", ""); w.Code != 401 {
-		t.Fatalf("missing scope status = %d, want 401", w.Code)
+	// Unauthenticated -> 401; blank AgentScope.BotID -> 401 UNAUTHORIZED.
+	if w := doReq(engine, "GET", "/v1/github/status", ""); w.Code != 401 {
+		t.Fatalf("unauthenticated status = %d, want 401", w.Code)
 	}
-	if w := doReq(engine, "GET", "/internal/v1/github/status", "", ut.Header{Key: "X-Test-Empty-Bot", Value: "1"}); w.Code != 401 {
+	if w := doReq(engine, "GET", "/v1/github/status", "", authHdr("agent-empty-bot")); w.Code != 401 {
 		t.Fatalf("blank bot_id scope status = %d, want 401 (%s)", w.Code, w.Body.String())
 	}
-	// Forged X-Ello-Bot-Id -> 403 SWARM_SCOPE_FORBIDDEN.
-	if w := doReq(engine, "GET", "/internal/v1/github/status", "",
-		ut.Header{Key: "X-Test-Bot", Value: botA},
-		ut.Header{Key: "X-Ello-Bot-Id", Value: botB},
-	); w.Code != 403 || !strings.Contains(w.Body.String(), `"error_code":"SWARM_SCOPE_FORBIDDEN"`) {
-		t.Fatalf("forged X-Ello-Bot-Id = %d (%s), want 403 SWARM_SCOPE_FORBIDDEN", w.Code, w.Body.String())
-	}
 	// Handler.Redactor scrubs registered secrets echoed in error messages.
-	if w := doReq(engine, "GET", "/internal/v1/github/pr?ref=handler-leaked-secret-999", "",
-		ut.Header{Key: "X-Test-Bot", Value: botA},
+	if w := doReq(engine, "GET", "/v1/github/pr?ref=handler-leaked-secret-999", "",
+		agentAuthHdr(botA, sessA),
 	); w.Code != 400 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
-		t.Fatalf("internal error response leaked secret: %d (%s)", w.Code, w.Body.String())
+		t.Fatalf("github pr error response leaked secret: %d (%s)", w.Code, w.Body.String())
 	}
 	if w := doReq(engine, "GET", "/v1/connectors/handler-leaked-secret-999", "", authHdr("admin-token")); w.Code != 404 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
 		t.Fatalf("public error response leaked secret: %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 1. GET /internal/v1/github/status -> 200.
-	if w := doReq(engine, "GET", "/internal/v1/github/status", "",
-		ut.Header{Key: "X-Test-Bot", Value: botA},
-		ut.Header{Key: "X-Ello-Bot-Id", Value: botA},
+	// 1. GET /v1/github/status -> 200.
+	if w := doReq(engine, "GET", "/v1/github/status", "",
+		agentAuthHdr(botA, sessA),
 	); w.Code != 200 {
-		t.Fatalf("internal github status = %d (%s)", w.Code, w.Body.String())
+		t.Fatalf("agent github status = %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 2. GET /internal/v1/github/pr -> 200 (1st) + 304 cached (2nd) + invalid ref 400.
-	if w := doReq(engine, "GET", "/internal/v1/github/pr?ref=bad", "", ut.Header{Key: "X-Test-Bot", Value: botA}); w.Code != 400 {
+	// 2. GET /v1/github/pr -> 200 (1st) + 304 cached (2nd) + invalid ref 400.
+	if w := doReq(engine, "GET", "/v1/github/pr?ref=bad", "", agentAuthHdr(botA, sessA)); w.Code != 400 {
 		t.Fatalf("invalid PR ref = %d, want 400", w.Code)
 	}
-	wPR1 := doReq(engine, "GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", "", ut.Header{Key: "X-Test-Bot", Value: botA})
+	wPR1 := doReq(engine, "GET", "/v1/github/pr?ref=LunaY77/ello%23221", "", agentAuthHdr(botA, sessA))
 	if wPR1.Code != 200 || !strings.Contains(wPR1.Body.String(), `"spend":3`) {
-		t.Fatalf("internal pr 1 = %d (%s)", wPR1.Code, wPR1.Body.String())
+		t.Fatalf("agent pr 1 = %d (%s)", wPR1.Code, wPR1.Body.String())
 	}
-	wPR2 := doReq(engine, "GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", "", ut.Header{Key: "X-Test-Bot", Value: botA})
+	wPR2 := doReq(engine, "GET", "/v1/github/pr?ref=LunaY77/ello%23221", "", agentAuthHdr(botA, sessA))
 	if wPR2.Code != 200 || !strings.Contains(wPR2.Body.String(), `"not_modified":true`) || !strings.Contains(wPR2.Body.String(), `"spend":0`) {
-		t.Fatalf("internal pr 2 = %d (%s)", wPR2.Code, wPR2.Body.String())
+		t.Fatalf("agent pr 2 = %d (%s)", wPR2.Code, wPR2.Body.String())
 	}
 
-	// 3. POST /internal/v1/github/watch-pr -> 201 (and cross-bot body rejected 403).
-	if w := doReq(engine, "POST", "/internal/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","bot":"`+botB+`"}`,
-		jsonHdr(), ut.Header{Key: "X-Test-Bot", Value: botA},
+	// 3. POST /v1/github/watch-pr -> 201 (and cross-bot body rejected 403).
+	if w := doReq(engine, "POST", "/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","bot":"`+botB+`"}`,
+		jsonHdr(), agentAuthHdr(botA, sessA),
 	); w.Code != 403 {
 		t.Fatalf("cross-bot watch-pr = %d, want 403 (%s)", w.Code, w.Body.String())
 	}
-	wWatch := doReq(engine, "POST", "/internal/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","timeout_seconds":300}`,
-		jsonHdr(), ut.Header{Key: "X-Test-Bot", Value: botA}, ut.Header{Key: "X-Test-Session", Value: sessA},
+	wWatch := doReq(engine, "POST", "/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","timeout_seconds":300}`,
+		jsonHdr(), agentAuthHdr(botA, sessA),
 	)
 	if wWatch.Code != 201 {
 		t.Fatalf("POST watch-pr = %d (%s)", wWatch.Code, wWatch.Body.String())
@@ -473,18 +495,18 @@ func TestAll4InternalGitHubRoutesScopeAndOwnership(t *testing.T) {
 		t.Fatalf("expected owner_session_id %q, got %v", sessA, watchView.OwnerSessionID)
 	}
 
-	// 4. DELETE /internal/v1/github/watch-pr/:wait_id -> cross-bot 403, owner 200.
-	if w := doReq(engine, "DELETE", "/internal/v1/github/watch-pr/"+watchView.WaitID, "", ut.Header{Key: "X-Test-Bot", Value: botB}); w.Code != 403 {
+	// 4. DELETE /v1/github/watch-pr/:wait_id -> cross-bot 403, owner 200.
+	if w := doReq(engine, "DELETE", "/v1/github/watch-pr/"+watchView.WaitID, "", agentAuthHdr(botB, "sess_b")); w.Code != 403 {
 		t.Fatalf("cross-bot DELETE watch-pr = %d, want 403 (%s)", w.Code, w.Body.String())
 	}
-	if w := doReq(engine, "DELETE", "/internal/v1/github/watch-pr/"+watchView.WaitID, "", ut.Header{Key: "X-Test-Bot", Value: botA}); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"cancelled"`) {
+	if w := doReq(engine, "DELETE", "/v1/github/watch-pr/"+watchView.WaitID, "", agentAuthHdr(botA, sessA)); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"cancelled"`) {
 		t.Fatalf("owner DELETE watch-pr = %d (%s)", w.Code, w.Body.String())
 	}
 
 	// 5. Nonexistent --bot on watch-pr returns 404 RESOURCE_NOT_FOUND (not 403).
-	if w := doReq(engine, "POST", "/internal/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","bot":"nonexistent-ghost-bot"}`,
-		jsonHdr(), ut.Header{Key: "X-Test-Bot", Value: botA},
-	); w.Code != 404 || !strings.Contains(w.Body.String(), `"error_code":"RESOURCE_NOT_FOUND"`) {
+	if w := doReq(engine, "POST", "/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","bot":"nonexistent-ghost-bot"}`,
+		jsonHdr(), agentAuthHdr(botA, sessA),
+	); w.Code != 404 || !strings.Contains(w.Body.String(), `"code":"RESOURCE_NOT_FOUND"`) {
 		t.Fatalf("nonexistent --bot watch-pr = %d (%s), want 404 RESOURCE_NOT_FOUND", w.Code, w.Body.String())
 	}
 }
@@ -503,8 +525,8 @@ func TestGitHubPerBotPolicyAndAuditLogs(t *testing.T) {
 	}
 
 	// 2. Under mode="all", both botA and botB succeed and generate allowed audit entries.
-	if w := doReq(engine, "GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", "",
-		ut.Header{Key: "X-Test-Bot", Value: botB}, ut.Header{Key: "X-Test-Session", Value: sessB},
+	if w := doReq(engine, "GET", "/v1/github/pr?ref=LunaY77/ello%23221", "",
+		agentAuthHdr(botB, sessB),
 	); w.Code != 200 {
 		t.Fatalf("botB under mode=all = %d (%s)", w.Code, w.Body.String())
 	}
@@ -521,25 +543,22 @@ func TestGitHubPerBotPolicyAndAuditLogs(t *testing.T) {
 	}
 
 	// 4. Allowed botA succeeds; denied botB is blocked with 403 GITHUB_BOT_FORBIDDEN across status/pr/watch-pr.
-	if w := doReq(engine, "GET", "/internal/v1/github/status", "",
-		ut.Header{Key: "X-Test-Bot", Value: botA}, ut.Header{Key: "X-Test-Session", Value: sessA},
+	if w := doReq(engine, "GET", "/v1/github/status", "",
+		agentAuthHdr(botA, sessA),
 	); w.Code != 200 {
 		t.Fatalf("allowed botA status = %d (%s)", w.Code, w.Body.String())
 	}
 	for _, ep := range [][3]string{
-		{"GET", "/internal/v1/github/status", ""},
-		{"GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", ""},
-		{"POST", "/internal/v1/github/watch-pr", `{"subject":"LunaY77/ello#221"}`},
+		{"GET", "/v1/github/status", ""},
+		{"GET", "/v1/github/pr?ref=LunaY77/ello%23221", ""},
+		{"POST", "/v1/github/watch-pr", `{"subject":"LunaY77/ello#221"}`},
 	} {
-		hdrs := []ut.Header{
-			{Key: "X-Test-Bot", Value: botB},
-			{Key: "X-Test-Session", Value: sessB},
-		}
+		hdrs := []ut.Header{agentAuthHdr(botB, sessB)}
 		if ep[2] != "" {
 			hdrs = append(hdrs, jsonHdr())
 		}
 		w := doReq(engine, ep[0], ep[1], ep[2], hdrs...)
-		if w.Code != 403 || !strings.Contains(w.Body.String(), `"error_code":"GITHUB_BOT_FORBIDDEN"`) {
+		if w.Code != 403 || !strings.Contains(w.Body.String(), `"code":"GITHUB_BOT_FORBIDDEN"`) {
 			t.Fatalf("denied botB %s %s = %d (%s), want 403 GITHUB_BOT_FORBIDDEN", ep[0], ep[1], w.Code, w.Body.String())
 		}
 	}
@@ -575,39 +594,37 @@ func TestGitHubPerBotPolicyAndAuditLogs(t *testing.T) {
 		t.Fatalf("expected 1 remaining denied item with has_more=false, got %+v", page2)
 	}
 
-	// 6. Internal GET /internal/v1/github/audit strictly scopes to caller scope.BotID.
-	wIntA := doReq(engine, "GET", "/internal/v1/github/audit", "", ut.Header{Key: "X-Test-Bot", Value: botA})
-	if wIntA.Code != 200 {
-		t.Fatalf("internal audit botA = %d (%s)", wIntA.Code, wIntA.Body.String())
+	// 6. Agent Run GET /v1/connectors/audit-logs strictly scopes to caller scope.BotID.
+	wAgentA := doReq(engine, "GET", "/v1/connectors/audit-logs", "", agentAuthHdr(botA, sessA))
+	if wAgentA.Code != 200 {
+		t.Fatalf("agent audit botA = %d (%s)", wAgentA.Code, wAgentA.Body.String())
 	}
-	var intAuditA struct {
-		OK    bool                `json:"ok"`
+	var agentAuditA struct {
 		Items []core.AuditLogView `json:"items"`
 	}
-	if err := json.Unmarshal(wIntA.Body.Bytes(), &intAuditA); err != nil {
-		t.Fatalf("decode internal audit botA: %v", err)
+	if err := json.Unmarshal(wAgentA.Body.Bytes(), &agentAuditA); err != nil {
+		t.Fatalf("decode agent audit botA: %v", err)
 	}
-	if !intAuditA.OK || len(intAuditA.Items) != 1 || intAuditA.Items[0].BotID != botA {
-		t.Fatalf("botA internal audit leaked or missed entries: %+v", intAuditA)
+	if len(agentAuditA.Items) != 1 || agentAuditA.Items[0].BotID != botA {
+		t.Fatalf("botA agent audit leaked or missed entries: %+v", agentAuditA)
 	}
 
-	wIntB := doReq(engine, "GET", "/internal/v1/github/audit?outcome=denied", "", ut.Header{Key: "X-Test-Bot", Value: botB})
-	if wIntB.Code != 200 {
-		t.Fatalf("internal audit botB = %d (%s)", wIntB.Code, wIntB.Body.String())
+	wAgentB := doReq(engine, "GET", "/v1/connectors/audit-logs?outcome=denied", "", agentAuthHdr(botB, sessB))
+	if wAgentB.Code != 200 {
+		t.Fatalf("agent audit botB = %d (%s)", wAgentB.Code, wAgentB.Body.String())
 	}
-	var intAuditB struct {
-		OK    bool                `json:"ok"`
+	var agentAuditB struct {
 		Items []core.AuditLogView `json:"items"`
 	}
-	if err := json.Unmarshal(wIntB.Body.Bytes(), &intAuditB); err != nil {
-		t.Fatalf("decode internal audit botB: %v", err)
+	if err := json.Unmarshal(wAgentB.Body.Bytes(), &agentAuditB); err != nil {
+		t.Fatalf("decode agent audit botB: %v", err)
 	}
-	if !intAuditB.OK || len(intAuditB.Items) != 3 {
-		t.Fatalf("botB internal audit expected 3 denied entries, got %+v", intAuditB)
+	if len(agentAuditB.Items) != 3 {
+		t.Fatalf("botB agent audit expected 3 denied entries, got %+v", agentAuditB)
 	}
-	for _, it := range intAuditB.Items {
+	for _, it := range agentAuditB.Items {
 		if it.BotID != botB || it.Outcome != "denied" {
-			t.Fatalf("botB internal audit returned unexpected entry: %+v", it)
+			t.Fatalf("botB agent audit returned unexpected entry: %+v", it)
 		}
 	}
 }

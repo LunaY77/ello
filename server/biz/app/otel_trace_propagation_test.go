@@ -116,11 +116,10 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 	}
 	readyCh := make(chan struct{}, 1)
 	appInst, err := New(ctx, Options{
-		Config:       cfg,
-		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
-		ErrorWriter:  io.Discard,
-		ReadyWriter:  readySignalWriter{ch: readyCh},
+		Config:      cfg,
+		DataDir:     tmp,
+		ErrorWriter: io.Discard,
+		ReadyWriter: readySignalWriter{ch: readyCh},
 	})
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
@@ -230,7 +229,7 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 		Registry: reg,
 		Redactor: appInst.Redactor.Redactor(),
 		EnvBuilder: func(runCtx context.Context, req scheduler.RunExecRequest) (map[string]string, map[string]struct{}, func()) {
-			return MintRunSubprocessEnv(runCtx, appInst.DB, appInst.RunTokens, appInst.InternalURL, req, appInst.BaseURL)
+			return MintRunSubprocessEnv(runCtx, appInst.DB, appInst.RunTokens, appInst.BaseURL, req)
 		},
 	}
 	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmp, "sessions-trace")})
@@ -304,9 +303,8 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 		t.Fatalf("TRACEPARENT %q does not match lead runs.trace_id %q", gotLeadTP, leadTraceID)
 	}
 
-	// Step B: Call the real Internal Agent Bridge (`POST /internal/v1/waits`)
-	// with `Traceparent: gotLeadTP` -> verifies Internal Bridge OTel middleware
-	// and event_waits.traceparent persistence.
+	// Step B: Call unified control plane (`POST /v1/waits`) with `Traceparent: gotLeadTP`
+	// -> verifies OTel middleware and event_waits.traceparent persistence.
 	waitTok, err := appInst.RunTokens.Issue(workitem.InternalCallerScope{
 		RunID:     *leadSub.RunID,
 		SessionID: "sess_lead",
@@ -318,7 +316,7 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 	defer appInst.RunTokens.Revoke(waitTok)
 
 	waitReqBody := bytes.NewBufferString(`{"wait_kind":"mail_reply","match_ref_id":"bmsg_trace_1","timeout_seconds":300,"prompt_note":"resume after reply"}`)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, appInst.InternalURL+"/internal/v1/waits", waitReqBody)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, appInst.BaseURL+"/v1/waits", waitReqBody)
 	if err != nil {
 		t.Fatalf("NewRequest: %v", err)
 	}
@@ -329,12 +327,12 @@ func TestCrossBotTraceparentPropagationEventWaitsAndScoreResolution(t *testing.T
 	client := &http.Client{Timeout: 5 * time.Second}
 	waitResp, err := client.Do(httpReq)
 	if err != nil {
-		t.Fatalf("POST /internal/v1/waits failed: %v", err)
+		t.Fatalf("POST /v1/waits failed: %v", err)
 	}
 	respBytes, _ := io.ReadAll(waitResp.Body)
 	_ = waitResp.Body.Close()
 	if waitResp.StatusCode != http.StatusOK {
-		t.Fatalf("POST /internal/v1/waits status=%d body=%s", waitResp.StatusCode, string(respBytes))
+		t.Fatalf("POST /v1/waits status=%d body=%s", waitResp.StatusCode, string(respBytes))
 	}
 	var parsedWait struct {
 		OK   bool `json:"ok"`

@@ -1,6 +1,6 @@
 # 前端数据流、强类型契约与双通道实时同步
 
-本文档说明 `@ello/app` 从 Protobuf 到 TypeScript 的编译期强类型链路、每主机隔离的 `ConnectionSession` 与零轮询 `QueryClient` 缓存模型、Global Delta SSE（含 `run.activity` 实时委派感知与 `workbench.command`）、按需单流围观 `LiveDelegationPeekPane`、`/btw` 旁问面板与真实 `inb_*` 审批消费，以及全局一叠 `LiveDeckOverlay` 的 `around_seq` 原话切片加载机制。
+本文档说明 `@ello/app` 从 Protobuf 到 TypeScript 的编译期强类型链路、每主机隔离的 `ConnectionSession` 与零轮询 `QueryClient` 缓存模型、Global Delta SSE（含 `run.activity` 实时委派感知、`workbench.command` 与 `ui.navigate` 桌面跳转）、按需单流围观 `LiveDelegationPeekPane`、`/btw` 旁问面板与真实 `inb_*` 审批消费，以及全局一叠 `LiveDeckOverlay` 的 `around_seq` 原话切片加载机制。
 - **源码目录**：`client/packages/app/src/lib/api/`、`client/packages/app/src/features/connection/model/`、`client/packages/app/src/features/approvals/components/deck/`、`client/packages/app/src/features/session/components/delegation/`、`client/packages/app/src/features/workspace-panel/components/workbench/`
 - **关联文档**：[前端与桌面端架构总览](client-architecture.md) · [实时流式同步协议](../backend/realtime-streaming-protocols.md) · [全栈开发实战](../guides/fullstack-feature-walkthrough.md)
 
@@ -12,7 +12,7 @@
 
 ```mermaid
 flowchart LR
-  Proto["idl/public/*.proto\n(11 份公开业务域契约)"] -->|"make openapi\n(gen_idl.sh)"| OpenAPI["docs/openapi.json\n(164 路径 / 214 操作 / 0 internal)"]
+  Proto["idl/public/*.proto\n(11 份控制面业务域契约)"] -->|"make openapi\n(gen_idl.sh)"| OpenAPI["docs/openapi.json\n(269 操作 / 0 internal)"]
   OpenAPI -->|"pnpm --filter @ello/app gen:api\n(openapi-typescript)"| Schema["src/lib/api/schema.d.ts\n(编译期只读生成文件)"]
   Schema --> Client["openapi-fetch ApiClient\n(src/lib/api/client.ts & domains/*)"]
   Client --> Zod["Zod 4 运行时校验层\n(SSE 帧 / 错误信封 / 动态载荷)"]
@@ -38,9 +38,9 @@ flowchart LR
 
 ---
 
-## 3. 通道一：Global Delta SSE、`run.activity` 与 `workbench.command`
+## 3. 通道一：Global Delta SSE、`run.activity`、`workbench.command` 与 `ui.navigate`
 
-`ChangeSyncBridge`（`features/connection/model/change-sync-bridge.ts`）从 `bootstrap.latest_change_seq` 起步换取 30s 一次性流票据订阅 `GET /v1/events/stream`（15s `: ping` 心跳），断流自动经 `GET /v1/events/changes?after=lastSeq&limit=200` 增量追平，超出日志保留窗口收到 `resync_required` 时重载 bootstrap 快照：
+`ChangeSyncBridge`（`features/connection/model/change-sync-bridge.ts`）从 `bootstrap.latest_change_seq` 起步换取 30s 一次性流票据订阅 `GET /v1/events/stream?client=gui`（15s `: ping` 心跳），优雅断流或网络异常均自动经 `GET /v1/events/changes?after=lastSeq&limit=200` 增量追平，超出日志保留窗口收到 `resync_required` 时重载 bootstrap 快照，且所有原地 patch 强制校验 `revision` 单调递增防乱序回退：
 
 ```mermaid
 stateDiagram-v2
@@ -72,11 +72,12 @@ stateDiagram-v2
 | 事件 / 实体类别 | 前端同步动作 | 关键设计不变量 |
 | :--- | :--- | :--- |
 | **`run.activity`**（`entity: 'run', op: 'activity'`） | 原地 `setQueryData` 修补子会话 `queryKeys.session(sid)` 的 `active_run`（`status` / `current_activity` / 终态清零）及父会话 `sessionDelegations` 列表对应委派条目的 `status` 与 `current_activity` | **零额外 SSE 开销**：即使一个会话并行委派多名队友，底部活态胶囊 `LiveDelegationPill` 与列表浮层完全由单条 Global SSE 实时驱动，严禁为后台未围观的子会话预先开启 N 路 Per-Session SSE |
-| **`session` / `bot`** | 原地修补标量字段（`unread_count`、`last_read_seq`、`paused`、`muted`、`folder_id`），运行态跳变同步刷新关联 Bot 摘要 | 侧栏、画布泳道与单 Bot 概览毫秒级响应，无整表闪烁 |
-| **`work_item` / `inbox`** | 刷新对应工作项详情、评论列表（含 `active_ask`）、全局 `useAttention` 计数及打开中的 `LiveDeckOverlay` 队列 | 多端或会内拍板后，侧栏、Mission Control、会话内决策卡与全局一叠即时联动收敛 |
-| **`automation` / `connector` / `outbox_item`** | 失效自动化运行记录、连接器授权快照与一次性等待列表 | 保证定时任务回写与外发重试状态准确 |
-| **`fs` / `git`** | 仅失效目标 `worktree_id` 下的文件树与 Git 状态/Diff 缓存 | 变更半径严格收敛在单 Worktree 内 |
-| **`workbench.command`** | 交由 `workbench-command-dispatcher` 在目标 Bot 空间打开终端（附着真实 `terminal_id`）/文件/内置浏览器，或响应 `cleanup_lease` 自动回收租约临时标签 | 停留在其他页面时后台铺场仍准确落位并弹出 `StageReadyBanner` |
+| **`session` / `bot` / `memory`** | 原地按 `revision` 单调校验修补标量字段（`unread_count`、`last_read_seq`、`paused`、`muted`、`folder_id`），并失效 Bot/Project 记忆与提示词预览缓存 | 侧栏、画布泳道、单 Bot 概览与记忆面板毫秒级响应，无乱序回写 |
+| **`work_item` / `inbox` / `github_snapshot`** | 刷新工作项详情/评论/共享/产物、4 类统一审批、浏览器接力查询、GitHub PR 快照、全局 `useAttention` 计数及打开中的 `LiveDeckOverlay` 队列 | 多端、CLI 或会内拍板后，侧栏、Mission Control、会话内决策卡与全局一叠即时联动收敛 |
+| **`automation` / `automation_run` / `once_wait` / `event_wait` / `connector`** | 失效自动化规则、运行记录、一次性与事件等待列表及连接器授权快照 | 保证定时任务回写、事件等待与外发重试状态准确 |
+| **`worktree` / `terminal` / `fs` / `git` / `browser`** | 精准失效对应 `worktree_id` 的文件树、Git Diff、托管终端/端口列表与浏览器标签/接力状态 | 变更半径严格收敛在单 Worktree 与关联标签内 |
+| **`workbench.command`（`op: 'command'`）** | 交由 `workbench-command-dispatcher` 在目标 Bot 空间打开终端（附着真实 `terminal_id`）/文件/内置浏览器，或响应 `cleanup_lease` 自动回收租约临时标签并回执 `/v1/workbench/ack` | 停留在其他页面时后台铺场仍准确落位并弹出 `StageReadyBanner` |
+| **`ui.navigate`（`op: 'navigate'`）** | 交由 `dispatchUINavigate` 承接 `POST /v1/workbench/focus`（`ello open`）指令：执行 `request_id` 幂等去重与 `10s` 过期丢弃，默认 `focus: false` 仅后台挂载绝不抢焦点，仅显式 `focus: true` 时切换路由或打开一叠，并回执 `status: 'navigated'` | 保持人类焦点礼仪与多端温和协作 |
 
 ---
 
