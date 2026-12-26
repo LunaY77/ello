@@ -2226,12 +2226,18 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			t.Fatalf("download navigation polluted tab URL: got %q", dlEnv.Effects.URL)
 		}
 		// 5. Genuine /checkout triggered payment_checkout handoff with full attribution,
-		//    follow-up action returned BROWSER_HANDOFF_ACTIVE, and handoff-resume succeeded.
+		//    follow-up action returned 409 common.conflict (EXIT_CODE=5) with handoff
+		//    attribution, and handoff-resume succeeded.
 		if !strings.Contains(gotCheckout, "payment_checkout") || !strings.Contains(gotCheckout, "命中支付确认规则") || !strings.Contains(gotCheckout, "Issue355LiveBot") {
 			t.Fatalf("expected payment_checkout handoff with attribution, got:\n%s", gotCheckout)
 		}
-		if !strings.Contains(gotBlocked, "BROWSER_HANDOFF_ACTIVE") || !strings.Contains(gotBlocked, "命中支付确认规则") || strings.Contains(gotBlocked, "EXIT_CODE=0") {
-			t.Fatalf("expected blocked action BROWSER_HANDOFF_ACTIVE with attribution and non-zero exit, got:\n%s", gotBlocked)
+		if !strings.Contains(gotBlocked, "common.conflict") ||
+			!strings.Contains(gotBlocked, "EXIT_CODE=5") ||
+			!strings.Contains(gotBlocked, "命中支付确认规则") ||
+			!strings.Contains(gotBlocked, "payment_checkout") ||
+			!strings.Contains(gotBlocked, "Issue355LiveBot") ||
+			!strings.Contains(gotBlocked, "human handoff") {
+			t.Fatalf("expected blocked action common.conflict (EXIT_CODE=5) with handoff attribution, got:\n%s", gotBlocked)
 		}
 		if !strings.Contains(gotResumeOK, `"ok": true`) && !strings.Contains(gotResumeOK, `"ok":true`) {
 			t.Fatalf("expected handoff-resume after checkout to succeed, got:\n%s", gotResumeOK)
