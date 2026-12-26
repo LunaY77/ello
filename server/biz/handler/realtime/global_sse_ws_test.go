@@ -853,3 +853,230 @@ func TestGlobalEventBusActiveGUISubscriberCount(t *testing.T) {
 		t.Fatalf("ActiveGUISubscriberCount after closing all GUI clients = %d, want 0", got)
 	}
 }
+
+// TestGlobalEventBusRingWrapAroundAndReplayOrder verifies that the O(1) circular
+// replay ring preserves exact EarliestSeq/LatestSeq bounds, strictly ascending
+// Last-Event-ID replay order, cursor_evicted/cursor_ahead boundaries, and
+// slow-consumer resync_required metadata across multiple full 1,024-event wraps.
+func TestGlobalEventBusRingWrapAroundAndReplayOrder(t *testing.T) {
+	t.Parallel()
+
+	bus := realtime.NewGlobalEventBus(0, 64, nil) // default 1,024-slot ring
+	defer bus.Close()
+
+	if earliest, ok := bus.EarliestSeq(); ok || earliest != 0 {
+		t.Fatalf("empty bus EarliestSeq = (%d, %v), want (0, false)", earliest, ok)
+	}
+
+	const totalEvents = 2500
+	const wantEarliest = int64(totalEvents - 1024 + 1) // 1477
+	for i := 1; i <= totalEvents; i++ {
+		ev := bus.Publish("item", fmt.Sprintf("it_%d", i), "updated", nil, map[string]int{"n": i}, nil)
+		if ev.Seq != int64(i) {
+			t.Fatalf("publish %d seq = %d, want %d", i, ev.Seq, i)
+		}
+	}
+
+	if got := bus.LatestSeq(); got != totalEvents {
+		t.Fatalf("LatestSeq = %d, want %d", got, totalEvents)
+	}
+	earliest, ok := bus.EarliestSeq()
+	if !ok || earliest != wantEarliest {
+		t.Fatalf("EarliestSeq = (%d, %v), want (%d, true)", earliest, ok, wantEarliest)
+	}
+
+	// 1. Cursor immediately before earliest retained slot triggers cursor_evicted.
+	subEvicted := bus.Subscribe(strconv.FormatInt(wantEarliest-2, 10), "")
+	defer subEvicted.Close("test_done")
+	evictedFrame, hasEvicted := subEvicted.NextBacklog()
+	if !hasEvicted || evictedFrame.Resync == nil || evictedFrame.Resync.Reason != "cursor_evicted" {
+		t.Fatalf("expected cursor_evicted frame, got (%+v, %v)", evictedFrame, hasEvicted)
+	}
+	if evictedFrame.Resync.OldestAvailableSeq == nil || *evictedFrame.Resync.OldestAvailableSeq != wantEarliest || evictedFrame.Resync.LatestSeq != totalEvents {
+		t.Fatalf("unexpected cursor_evicted bounds: %+v", evictedFrame.Resync)
+	}
+
+	// 2. Cursor == wantEarliest-1 replays all 1,024 retained events in strict ascending order.
+	subFull := bus.Subscribe(strconv.FormatInt(wantEarliest-1, 10), "")
+	defer subFull.Close("test_done")
+	for wantSeq := wantEarliest; wantSeq <= totalEvents; wantSeq++ {
+		frame, hasFrame := subFull.NextBacklog()
+		if !hasFrame || frame.Delta == nil {
+			t.Fatalf("missing replay delta at seq %d: (%+v, %v)", wantSeq, frame, hasFrame)
+		}
+		if frame.Delta.Seq != wantSeq || frame.Delta.EntityID != fmt.Sprintf("it_%d", wantSeq) {
+			t.Fatalf("replayed frame = (seq=%d, id=%q), want (seq=%d, id=it_%d)", frame.Delta.Seq, frame.Delta.EntityID, wantSeq, wantSeq)
+		}
+	}
+	if extra, hasExtra := subFull.NextBacklog(); hasExtra {
+		t.Fatalf("unexpected extra backlog frame after full replay: %+v", extra)
+	}
+
+	// 3. Partial tail replay, caught-up cursor, and cursor_ahead.
+	subTail := bus.Subscribe(strconv.FormatInt(totalEvents-5, 10), "")
+	defer subTail.Close("test_done")
+	for wantSeq := int64(totalEvents - 4); wantSeq <= totalEvents; wantSeq++ {
+		frame, hasFrame := subTail.NextBacklog()
+		if !hasFrame || frame.Delta == nil || frame.Delta.Seq != wantSeq {
+			t.Fatalf("tail replay got (%+v, %v), want seq %d", frame, hasFrame, wantSeq)
+		}
+	}
+	if _, hasExtra := subTail.NextBacklog(); hasExtra {
+		t.Fatal("unexpected extra frame after tail replay")
+	}
+
+	subCaughtUp := bus.Subscribe(strconv.FormatInt(totalEvents, 10), "")
+	defer subCaughtUp.Close("test_done")
+	if _, hasFrame := subCaughtUp.NextBacklog(); hasFrame {
+		t.Fatal("caught-up cursor must not produce backlog")
+	}
+
+	subAhead := bus.Subscribe(strconv.FormatInt(totalEvents+1, 10), "")
+	defer subAhead.Close("test_done")
+	aheadFrame, hasAhead := subAhead.NextBacklog()
+	if !hasAhead || aheadFrame.Resync == nil || aheadFrame.Resync.Reason != "cursor_ahead" {
+		t.Fatalf("expected cursor_ahead frame, got (%+v, %v)", aheadFrame, hasAhead)
+	}
+	if aheadFrame.Resync.OldestAvailableSeq == nil || *aheadFrame.Resync.OldestAvailableSeq != wantEarliest {
+		t.Fatalf("unexpected cursor_ahead OldestAvailableSeq: %+v", aheadFrame.Resync)
+	}
+
+	// 4. Slow-consumer eviction on a wrapped ring reports accurate OldestAvailableSeq.
+	busSlow := realtime.NewGlobalEventBus(4, 2, nil)
+	defer busSlow.Close()
+	for i := 1; i <= 10; i++ {
+		busSlow.Publish("item", fmt.Sprintf("pre_%d", i), "updated", nil, nil, nil)
+	}
+	slowSub := busSlow.Subscribe("", "dev_wrap_slow")
+	defer slowSub.Close("test_done")
+	busSlow.Publish("item", "s1", "updated", nil, nil, nil) // seq 11
+	busSlow.Publish("item", "s2", "updated", nil, nil, nil) // seq 12
+	busSlow.Publish("item", "s3", "updated", nil, nil, nil) // seq 13 -> evicts slowSub, ring holds [10..13]
+
+	var slowResync *realtime.ResyncRequiredEvent
+	for {
+		select {
+		case frame := <-slowSub.Events():
+			if frame.Resync != nil {
+				slowResync = frame.Resync
+			}
+		default:
+			goto checkedSlow
+		}
+	}
+checkedSlow:
+	if slowResync == nil || slowResync.Reason != "slow_consumer" || slowResync.LatestSeq != 13 || slowResync.OldestAvailableSeq == nil || *slowResync.OldestAvailableSeq != 10 {
+		t.Fatalf("unexpected slow_consumer resync on wrapped ring: %+v", slowResync)
+	}
+
+	// 5. Boundary capacity maxReplay=1 wraps cleanly.
+	busOne := realtime.NewGlobalEventBus(1, 4, nil)
+	defer busOne.Close()
+	for i := 1; i <= 5; i++ {
+		busOne.Publish("item", fmt.Sprintf("one_%d", i), "updated", nil, nil, nil)
+	}
+	if e, ok := busOne.EarliestSeq(); !ok || e != 5 {
+		t.Fatalf("maxReplay=1 EarliestSeq = (%d, %v), want (5, true)", e, ok)
+	}
+	subOne := busOne.Subscribe("4", "")
+	defer subOne.Close("test_done")
+	fOne, okOne := subOne.NextBacklog()
+	if !okOne || fOne.Delta == nil || fOne.Delta.Seq != 5 {
+		t.Fatalf("maxReplay=1 replay got (%+v, %v), want seq 5", fOne, okOne)
+	}
+}
+
+// TestGlobalEventBusRingWrapAroundConcurrentRace stresses concurrent publishers
+// wrapping the default 1,024-slot ring multiple times alongside concurrent
+// replay subscribers, slow-consumer evictions, and device disconnects under -race.
+func TestGlobalEventBusRingWrapAroundConcurrentRace(t *testing.T) {
+	t.Parallel()
+
+	bus := realtime.NewGlobalEventBus(0, 8, nil) // default 1,024-slot ring, tight queue to trigger evictions
+	defer bus.Close()
+
+	const (
+		publishers    = 8
+		eventsPerPub  = 400
+		totalExpected = publishers * eventsPerPub // 3,200 (> 3 full wraps of 1,024)
+	)
+
+	stopReaders := make(chan struct{})
+	var readerWG sync.WaitGroup
+	for r := range 6 {
+		readerWG.Add(1)
+		go func(idx int) {
+			defer readerWG.Done()
+			devID := fmt.Sprintf("dev_ring_race_%d", idx)
+			for i := 0; ; i++ {
+				select {
+				case <-stopReaders:
+					return
+				default:
+				}
+				earliest, hasEarliest := bus.EarliestSeq()
+				latest := bus.LatestSeq()
+				if hasEarliest && earliest > latest {
+					t.Errorf("EarliestSeq %d exceeded later LatestSeq %d", earliest, latest)
+					return
+				}
+
+				var cursor string
+				switch i % 4 {
+				case 0:
+					cursor = strconv.FormatInt(max(0, latest-10), 10)
+				case 1:
+					cursor = "1" // frequently evicted after wrap-around
+				case 2:
+					cursor = strconv.FormatInt(latest+50, 10) // ahead
+				default:
+					cursor = ""
+				}
+				sub := bus.Subscribe(cursor, devID)
+				var prevSeq int64
+				for {
+					frame, ok := sub.NextBacklog()
+					if !ok {
+						break
+					}
+					if frame.Delta != nil {
+						if prevSeq > 0 && frame.Delta.Seq != prevSeq+1 {
+							t.Errorf("non-contiguous replay sequence: prev=%d cur=%d", prevSeq, frame.Delta.Seq)
+							sub.Close("err")
+							return
+						}
+						prevSeq = frame.Delta.Seq
+					}
+				}
+				if i%5 == 0 {
+					bus.DisconnectDevice(devID)
+				}
+				sub.Close("loop_done")
+				runtime.Gosched()
+			}
+		}(r)
+	}
+
+	var pubWG sync.WaitGroup
+	pubWG.Add(publishers)
+	for p := range publishers {
+		go func(pid int) {
+			defer pubWG.Done()
+			for n := range eventsPerPub {
+				bus.Publish("item", fmt.Sprintf("p%d_%d", pid, n), "updated", nil, map[string]int{"p": pid, "n": n}, nil)
+			}
+		}(p)
+	}
+
+	pubWG.Wait()
+	close(stopReaders)
+	readerWG.Wait()
+
+	if got := bus.LatestSeq(); got != totalExpected {
+		t.Fatalf("LatestSeq = %d, want %d", got, totalExpected)
+	}
+	wantEarliest := int64(totalExpected - 1024 + 1)
+	if earliest, ok := bus.EarliestSeq(); !ok || earliest != wantEarliest {
+		t.Fatalf("EarliestSeq = (%d, %v), want (%d, true)", earliest, ok, wantEarliest)
+	}
+}

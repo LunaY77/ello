@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -17,22 +18,43 @@ import (
 )
 
 const (
-	ptyWSCloseDrainTimeout   = 40 * time.Millisecond
-	ptyWSCloseDrainMaxFrames = 8
-	ptyWSCloseDrainReadLimit = 64 * 1024
+	ptyWSCloseDrainTimeout            = 40 * time.Millisecond
+	ptyWSCloseDrainMaxFrames          = 8
+	ptyWSCloseDrainReadLimit          = 64 * 1024
+	defaultPTYWSProcessIdleGracePolls = 2
 )
 
+// ptyWSConn serializes every WebSocket data frame, JSON control reply, Ping,
+// Pong, and Close control frame for one interactive PTY connection through
+// writeMu so concurrent PTY output, heartbeat pings, revocation kicks, and
+// graceful shutdown never race on gorilla/websocket's writer state.
 type ptyWSConn struct {
 	connID   string
 	deviceID string
 	conn     *websocket.Conn
-	hubEntry *wsEntry
 
 	writeMu        sync.Mutex
 	closeFrameSent bool
 	closeOnce      sync.Once
 	closed         atomic.Bool
 	cancel         context.CancelFunc
+
+	activityCh      chan struct{}
+	activityPending atomic.Bool
+}
+
+// markActivity records terminal I/O activity (PTY output, inbound input, or
+// signal delivery) and wakes an idle-backed-off process-state poller without
+// blocking the hot I/O path.
+func (c *ptyWSConn) markActivity() {
+	c.activityPending.Store(true)
+	if c.activityCh == nil {
+		return
+	}
+	select {
+	case c.activityCh <- struct{}{}:
+	default:
+	}
 }
 
 func (c *ptyWSConn) sendBinary(data []byte, timeout time.Duration) error {
@@ -41,7 +63,7 @@ func (c *ptyWSConn) sendBinary(data []byte, timeout time.Duration) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if c.closed.Load() {
+	if c.closed.Load() || c.closeFrameSent {
 		return websocket.ErrCloseSent
 	}
 	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
@@ -54,7 +76,7 @@ func (c *ptyWSConn) sendJSON(v any, timeout time.Duration) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if c.closed.Load() {
+	if c.closed.Load() || c.closeFrameSent {
 		return websocket.ErrCloseSent
 	}
 	_ = c.conn.SetWriteDeadline(time.Now().Add(timeout))
@@ -67,10 +89,38 @@ func (c *ptyWSConn) sendPing(timeout time.Duration) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
-	if c.closed.Load() {
+	if c.closed.Load() || c.closeFrameSent {
 		return websocket.ErrCloseSent
 	}
 	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(timeout))
+}
+
+func (c *ptyWSConn) sendPong(appData string, timeout time.Duration) error {
+	if c.closed.Load() {
+		return nil
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.closed.Load() || c.closeFrameSent {
+		return nil
+	}
+	err := c.conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(timeout))
+	if errors.Is(err, websocket.ErrCloseSent) {
+		return nil
+	}
+	return err
+}
+
+func (c *ptyWSConn) handlePeerClose(code int) error {
+	c.closed.Store(true)
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if !c.closeFrameSent {
+		c.closeFrameSent = true
+		msg := websocket.FormatCloseMessage(code, "")
+		_ = c.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+	}
+	return nil
 }
 
 func (c *ptyWSConn) sendCloseFrame(code int, reason string) {
@@ -125,6 +175,15 @@ func (c *ptyWSConn) closeWithCode(code int, reason string) {
 }
 
 func (g *PTYWSGateway) streamTerminalSession(ctx context.Context, pc *ptyWSConn, sess PTYSessionHandle) {
+	// Route peer-initiated WebSocket Ping and Close control replies through
+	// ptyWSConn.writeMu so no control frame bypasses serialized frame locking.
+	pc.conn.SetPingHandler(func(appData string) error {
+		return pc.sendPong(appData, g.writeTimeout)
+	})
+	pc.conn.SetCloseHandler(func(code int, _ string) error {
+		return pc.handlePeerClose(code)
+	})
+
 	detach := sess.AttachClient()
 	if detach != nil {
 		defer detach()
@@ -303,6 +362,7 @@ func (g *PTYWSGateway) handlePTYStreamEvent(pc *ptyWSConn, sess PTYSessionHandle
 		return true, true
 	}
 	if len(ev.Output) > 0 {
+		pc.markActivity()
 		if err := pc.sendBinary(ev.Output, g.writeTimeout); err != nil {
 			return true, false
 		}
@@ -321,6 +381,7 @@ func (g *PTYWSGateway) pumpWSToPTY(ctx context.Context, pc *ptyWSConn, sess PTYS
 		}
 		_ = pc.conn.SetReadDeadline(time.Now().Add(g.pingInterval + g.pongTimeout))
 		if msgType == websocket.BinaryMessage {
+			pc.markActivity()
 			_, _ = sess.Write(payload)
 			continue
 		}
@@ -338,6 +399,7 @@ func (g *PTYWSGateway) handleInboundText(pc *ptyWSConn, sess PTYSessionHandle, r
 			return
 		}
 	}
+	pc.markActivity()
 	_, _ = sess.Write([]byte(rawText))
 }
 
@@ -354,6 +416,7 @@ func (g *PTYWSGateway) handleJSONControlFrame(pc *ptyWSConn, sess PTYSessionHand
 			g.sendErrorFrame(pc, "INVALID_INPUT", "input frame requires string 'data'.")
 			return
 		}
+		pc.markActivity()
 		_, _ = sess.Write([]byte(data))
 	case "resize":
 		cols, okC := decodePositiveIntRaw(frame.Cols)
@@ -371,6 +434,7 @@ func (g *PTYWSGateway) handleJSONControlFrame(pc *ptyWSConn, sess PTYSessionHand
 			g.sendErrorFrame(pc, "INVALID_SIGNAL", "signal frame requires non-empty string 'signal'.")
 			return
 		}
+		pc.markActivity()
 		if err := sess.SendSignal(pty.SignalName(strings.ToUpper(strings.TrimSpace(sig)))); err != nil {
 			g.sendErrorFrame(pc, "INVALID_SIGNAL", err.Error())
 		}
@@ -403,6 +467,10 @@ func (g *PTYWSGateway) pumpHeartbeatPings(ctx context.Context, pc *ptyWSConn) {
 	}
 }
 
+// pumpProcessState polls foreground process metadata using adaptive exponential
+// backoff: active terminals poll at processPollInterval (default 250ms), silent
+// terminals smoothly step back to processPollMaxInterval (default 3s), and any
+// PTY input, output, or signal immediately restores agile polling.
 func (g *PTYWSGateway) pumpProcessState(
 	ctx context.Context,
 	pc *ptyWSConn,
@@ -410,26 +478,82 @@ func (g *PTYWSGateway) pumpProcessState(
 	lastActive bool,
 	lastLabel string,
 ) {
-	ticker := time.NewTicker(g.processPollInterval)
-	defer ticker.Stop()
+	base := g.processPollInterval
+	maxInterval := g.processPollMaxInterval
+	interval := base
+	silentPolls := 0
+
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
+
 	for {
+		// Select on activityCh only once backed off past base; while polling at
+		// base cadence, activityPending records activity without waking this
+		// goroutine on every chunk during high-throughput terminal output.
+		var wakeCh <-chan struct{}
+		if interval > base {
+			wakeCh = pc.activityCh
+		}
+
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-wakeCh:
+			pc.activityPending.Store(false)
+			silentPolls = 0
+			interval = base
+			timer.Reset(interval)
+		case <-timer.C:
 			if sess.Status() != "running" {
 				return
 			}
+			// Drain any buffered wake token strictly BEFORE swapping activityPending
+			// to false so a concurrent markActivity cannot lose its wakeup signal if
+			// this iteration transitions into backoff.
+			select {
+			case <-pc.activityCh:
+			default:
+			}
+			hadActivity := pc.activityPending.Swap(false)
+
 			active, label := sess.ForegroundProcessState(ctx)
-			if active == lastActive && label == lastLabel {
-				continue
+			changed := active != lastActive || label != lastLabel
+			if changed {
+				lastActive, lastLabel = active, label
+				if err := pc.sendJSON(buildProcessFrame(active, label), g.writeTimeout); err != nil {
+					return
+				}
 			}
-			lastActive, lastLabel = active, label
-			if err := pc.sendJSON(buildProcessFrame(active, label), g.writeTimeout); err != nil {
-				return
+
+			if hadActivity || changed {
+				silentPolls = 0
+				interval = base
+			} else {
+				if interval < maxInterval {
+					silentPolls++
+				}
+				interval = nextProcessPollInterval(base, maxInterval, silentPolls)
 			}
+			timer.Reset(interval)
 		}
 	}
+}
+
+func nextProcessPollInterval(base, maxInterval time.Duration, silentPolls int) time.Duration {
+	if base <= 0 || maxInterval <= base || silentPolls <= defaultPTYWSProcessIdleGracePolls {
+		return base
+	}
+	interval := base
+	for range silentPolls - defaultPTYWSProcessIdleGracePolls {
+		if interval >= maxInterval/2 {
+			return maxInterval
+		}
+		interval *= 2
+	}
+	if interval > maxInterval {
+		return maxInterval
+	}
+	return interval
 }
 
 func buildProcessFrame(active bool, label string) ptyProcessFrame {
