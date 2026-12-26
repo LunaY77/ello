@@ -7,6 +7,8 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
+
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for WorkspaceRuntimeService.
@@ -20,6 +22,7 @@ type ServiceHandler interface {
 	DeleteCodeComment(ctx context.Context, c *app.RequestContext)
 	DeleteTerminal(ctx context.Context, c *app.RequestContext)
 	DeleteWorktreePath(ctx context.Context, c *app.RequestContext)
+	FocusWorkbench(ctx context.Context, c *app.RequestContext)
 	GetCodeComment(ctx context.Context, c *app.RequestContext)
 	GetWorktreeTree(ctx context.Context, c *app.RequestContext)
 	ListCodeComments(ctx context.Context, c *app.RequestContext)
@@ -31,7 +34,83 @@ type ServiceHandler interface {
 	SearchWorktree(ctx context.Context, c *app.RequestContext)
 	SignalTerminal(ctx context.Context, c *app.RequestContext)
 	UpdateCodeComment(ctx context.Context, c *app.RequestContext)
+	WorkbenchBrowserOpen(ctx context.Context, c *app.RequestContext)
+	WorkbenchCleanup(ctx context.Context, c *app.RequestContext)
+	WorkbenchFileOpen(ctx context.Context, c *app.RequestContext)
+	WorkbenchList(ctx context.Context, c *app.RequestContext)
+	WorkbenchStage(ctx context.Context, c *app.RequestContext)
+	WorkbenchTerminalKill(ctx context.Context, c *app.RequestContext)
+	WorkbenchTerminalRead(ctx context.Context, c *app.RequestContext)
+	WorkbenchTerminalRun(ctx context.Context, c *app.RequestContext)
+	WorkbenchTerminalWait(ctx context.Context, c *app.RequestContext)
 	WriteWorktreeFile(ctx context.Context, c *app.RequestContext)
+}
+
+var routeAuthPolicies = map[string]middleware.RoutePolicy{
+	"AckWorkbenchCommand":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"BatchSendCodeComments": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateCodeComment":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateTerminal":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateWorktreeDir":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateWorktreeFile":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"DeleteCodeComment":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"DeleteTerminal":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"DeleteWorktreePath":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"FocusWorkbench":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchFocus, Idempotent: true},
+	"GetCodeComment":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetWorktreeTree":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListCodeComments":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListTerminals":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListWorktreePorts":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ReadWorktreeFile":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"RenameWorktreePath":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ResizeTerminal":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"SearchWorktree":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"SignalTerminal":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"UpdateCodeComment":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"WorkbenchBrowserOpen":  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WorkbenchCleanup":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WorkbenchFileOpen":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WorkbenchList":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchRead},
+	"WorkbenchStage":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WorkbenchTerminalKill": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WorkbenchTerminalRead": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchRead},
+	"WorkbenchTerminalRun":  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WorkbenchTerminalWait": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkbenchWrite, Idempotent: true},
+	"WriteWorktreeFile":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+}
+
+// RouteAuthPolicy returns a copy of the declarative auth policy for a WorkspaceRuntimeService RPC.
+func RouteAuthPolicy(method string) (middleware.RoutePolicy, bool) {
+	policy, ok := routeAuthPolicies[method]
+	if !ok {
+		return middleware.RoutePolicy{}, false
+	}
+	if len(policy.Roles) > 0 {
+		policy.Roles = append([]middleware.Role(nil), policy.Roles...)
+	}
+	return policy, true
+}
+
+// RegisterProtected mounts all WorkspaceRuntimeService routes onto r with declarative
+// authentication, RBAC, scope, idempotency, and drain policies from idl/public/workspace_runtime.proto.
+// Any extraMW handlers execute after the route auth policy and before the handler.
+func RegisterProtected(
+	r route.IRouter,
+	h ServiceHandler,
+	cfg middleware.RouteMiddlewareConfig,
+	extraMW ...app.HandlerFunc,
+) {
+	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
+		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
+		if len(extraMW) == 0 {
+			return chain
+		}
+		out := make([]app.HandlerFunc, 0, len(chain)+len(extraMW))
+		out = append(out, chain...)
+		out = append(out, extraMW...)
+		return out
+	})
 }
 
 // Register mounts all WorkspaceRuntimeService routes onto r with optional common middleware.
@@ -66,6 +145,16 @@ func RegisterWithMiddleware(
 	mount("POST", "/v1/terminals/:tid/resize", "ResizeTerminal", h.ResizeTerminal)
 	mount("POST", "/v1/terminals/:tid/signal", "SignalTerminal", h.SignalTerminal)
 	mount("POST", "/v1/workbench/ack", "AckWorkbenchCommand", h.AckWorkbenchCommand)
+	mount("POST", "/v1/workbench/browser/open", "WorkbenchBrowserOpen", h.WorkbenchBrowserOpen)
+	mount("POST", "/v1/workbench/cleanup", "WorkbenchCleanup", h.WorkbenchCleanup)
+	mount("POST", "/v1/workbench/file/open", "WorkbenchFileOpen", h.WorkbenchFileOpen)
+	mount("POST", "/v1/workbench/focus", "FocusWorkbench", h.FocusWorkbench)
+	mount("GET", "/v1/workbench/list", "WorkbenchList", h.WorkbenchList)
+	mount("POST", "/v1/workbench/stage", "WorkbenchStage", h.WorkbenchStage)
+	mount("POST", "/v1/workbench/terminals/kill", "WorkbenchTerminalKill", h.WorkbenchTerminalKill)
+	mount("GET", "/v1/workbench/terminals/read", "WorkbenchTerminalRead", h.WorkbenchTerminalRead)
+	mount("POST", "/v1/workbench/terminals/run", "WorkbenchTerminalRun", h.WorkbenchTerminalRun)
+	mount("POST", "/v1/workbench/terminals/wait", "WorkbenchTerminalWait", h.WorkbenchTerminalWait)
 	mount("GET", "/v1/worktrees/:wid/ports", "ListWorktreePorts", h.ListWorktreePorts)
 	mount("GET", "/v1/worktrees/:wid/terminals", "ListTerminals", h.ListTerminals)
 	mount("POST", "/v1/worktrees/:wid/terminals", "CreateTerminal", h.CreateTerminal)

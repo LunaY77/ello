@@ -12,8 +12,8 @@ import (
 
 func TestPrefixedULIDGenerateAndValidateAllCanonicalPrefixes(t *testing.T) {
 	prefixes := constants.AllIDPrefixes()
-	if len(prefixes) != 32 {
-		t.Fatalf("expected 32 canonical ID prefixes, got %d", len(prefixes))
+	if len(prefixes) != 33 {
+		t.Fatalf("expected 33 canonical ID prefixes, got %d", len(prefixes))
 	}
 
 	seen := make(map[string]struct{}, len(prefixes))

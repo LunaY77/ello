@@ -5,6 +5,7 @@ package ello.public.session;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/session";
 
@@ -113,6 +114,10 @@ message SessionView {
   optional string origin_bot_name = 35;
   optional string origin_workflow_id = 36;
   optional string origin_workflow_name = 37;
+  optional string worktree_path = 38;
+  int32 pending_inbox_count = 39 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  int32 pending_ask_count = 40 [(api.go_tag) = 'json:"pending_ask_count"'];
+  int32 work_item_count = 41 [(api.go_tag) = 'json:"work_item_count"'];
 }
 
 // ListSessionsRequest filters and paginates sessions.
@@ -866,234 +871,409 @@ message SessionDelegationsResponse {
 // SessionService exposes the public Session control-plane routes,
 // structured prompt preview routes, and GET /v1/usage.
 service SessionService {
+  // List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_workflow_id, live state, and search query.
   rpc ListSessions(ListSessionsRequest) returns (SessionListResponse) {
     option (api.get) = "/v1/sessions";
     option (google.api.http) = {
       get: "/v1/sessions"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Create a new session. Provisions a home, project, btw, delegation, or workflow session and initializes its JSONL journal and scratch directory.
   rpc CreateSession(CreateSessionRequest) returns (SessionView) {
     option (api.post) = "/v1/sessions";
     option (google.api.http) = {
       post: "/v1/sessions"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get session details. Returns hydrated session metadata, active run status, zero-preserving counts, and worktree path; agent_run callers may read only their own session.
   rpc GetSession(GetSessionRequest) returns (SessionView) {
     option (api.get) = "/v1/sessions/:sid";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "sessions:read"
+    };
   }
 
+  // Update session metadata and overrides. Partially patches title, pins, mute, read cursor, or runtime overrides under optimistic expected_revision.
   rpc PatchSession(PatchSessionRequest) returns (SessionView) {
     option (api.patch) = "/v1/sessions/:sid";
     option (google.api.http) = {
       patch: "/v1/sessions/{sid}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Delete a session. Stops any active run and permanently removes session sid and its journal files.
   rpc DeleteSession(DeleteSessionRequest) returns (SessionEmptyResponse) {
     option (api.delete) = "/v1/sessions/:sid";
     option (google.api.http) = {
       delete: "/v1/sessions/{sid}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Resolve an inline Bot creation offer. Accepts or dismisses a Bot creation proposal emitted inside session sid.
   rpc ResolveBotOffer(ResolveBotOfferRequest) returns (ResolveBotOfferResponse) {
     option (api.post) = "/v1/sessions/:sid/bot-offers/:offer_id";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/bot-offers/{offer_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List session DAG branches. Returns active and historical conversation branches recorded in session sid.
   rpc ListSessionBranches(ListSessionBranchesRequest) returns (SessionBranchesResponse) {
     option (api.get) = "/v1/sessions/:sid/branches";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/branches"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // List delegated child sessions and tasks. Aggregates child delegation sessions and Swarm tasks spawned from session sid; agent_run callers may inspect their own session or descendant child sessions.
   rpc ListSessionDelegations(ListSessionDelegationsRequest) returns (SessionDelegationsResponse) {
     option (api.get) = "/v1/sessions/:sid/delegations";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/delegations"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "sessions:read"
+    };
   }
 
+  // Cancel active run in a session. Signals cancellation to the currently running execution turn on session sid.
   rpc CancelSession(StopSessionRequest) returns (StopSessionView) {
     option (api.post) = "/v1/sessions/:sid/cancel";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/cancel"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Compact session context. Triggers manual context compaction on session sid to reclaim context window budget.
   rpc CompactSession(CompactSessionRequest) returns (CompactSessionView) {
     option (api.post) = "/v1/sessions/:sid/compact";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/compact"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Fork a session. Creates a new session branched from the head or a specific node in session sid.
   rpc ForkSession(ForkSessionRequest) returns (ForkSessionView) {
     option (api.post) = "/v1/sessions/:sid/fork";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/fork"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Hand over a session to another Bot. Transfers ownership of session sid with the requested harness continuity policy.
   rpc HandoverSession(HandoverSessionRequest) returns (HandoverSessionView) {
     option (api.post) = "/v1/sessions/:sid/handover";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/handover"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Send a message to a session. Enqueues or live-steers a multimodal user turn onto session sid and returns HTTP 202 Accepted.
   rpc SendSessionMessage(SendSessionMessageRequest) returns (MessageIngressResponse) {
     option (api.post) = "/v1/sessions/:sid/messages";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/messages"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Promote an ephemeral btw side-chat to a standalone session. Converts an ephemeral side-chat into a durable session when idle.
   rpc PromoteSession(PromoteSessionRequest) returns (SessionView) {
     option (api.post) = "/v1/sessions/:sid/promote";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/promote"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List queued messages for a session. Returns pending queued turns waiting to execute on session sid.
   rpc ListSessionQueue(ListSessionQueueRequest) returns (SessionQueueListResponse) {
     option (api.get) = "/v1/sessions/:sid/queue";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/queue"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Delete a queued session message. Removes queued turn qid from session sid before execution.
   rpc DeleteSessionQueueItem(DeleteSessionQueueItemRequest) returns (SessionEmptyResponse) {
     option (api.delete) = "/v1/sessions/:sid/queue/:qid";
     option (google.api.http) = {
       delete: "/v1/sessions/{sid}/queue/{qid}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Update a queued session message. Edits the payload or delivery mode of pending queue item qid.
   rpc PatchSessionQueueItem(PatchSessionQueueItemRequest) returns (QueueItemView) {
     option (api.patch) = "/v1/sessions/:sid/queue/:qid";
     option (google.api.http) = {
       patch: "/v1/sessions/{sid}/queue/{qid}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Promote a queued session message. Moves queue item qid to immediate execution with optional active-run interruption.
   rpc PromoteSessionQueueItem(PromoteSessionQueueItemRequest) returns (QueueItemView) {
     option (api.post) = "/v1/sessions/:sid/queue/:qid/promote";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/queue/{qid}/promote"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List session timeline records. Supports forward after_seq, reverse before_seq, and centered around_seq windowing over JSONL records.
   rpc ListSessionRecords(ListSessionRecordsRequest) returns (SessionRecordsResponse) {
     option (api.get) = "/v1/sessions/:sid/records";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/records"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Restore a session to a prior checkpoint. Reverts session conversation and optional Git checkpoint state to the requested node.
   rpc RestoreSession(RestoreSessionRequest) returns (RestoreSessionView) {
     option (api.post) = "/v1/sessions/:sid/restore";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/restore"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Resume an interrupted session run. Continues execution of session sid after interruption or pause.
   rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionView) {
     option (api.post) = "/v1/sessions/:sid/resume";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/resume"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Rewind a session branch. Moves the active branch pointer of session sid back to a target ancestor node.
   rpc RewindSession(RewindSessionRequest) returns (RewindSessionView) {
     option (api.post) = "/v1/sessions/:sid/rewind";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/rewind"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Preview merging a btw side-chat back into its parent session. Generates a non-mutating summary preview before committing the merge.
   rpc PreviewSideChatMerge(PreviewSideChatMergeRequest) returns (PreviewSideChatMergeResponse) {
     option (api.post) = "/v1/sessions/:sid/side-chats/:side_id/merge-preview";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/side-chats/{side_id}/merge-preview"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Merge a btw side-chat back into its parent session. Injects the selected side-chat summary into parent session sid.
   rpc MergeSideChat(MergeSideChatRequest) returns (MergeSideChatResponse) {
     option (api.post) = "/v1/sessions/:sid/side-chats/:side_id/merge";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/side-chats/{side_id}/merge"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Stop the active run in a session. Gracefully interrupts the active execution turn on session sid.
   rpc StopSession(StopSessionRequest) returns (StopSessionView) {
     option (api.post) = "/v1/sessions/:sid/stop";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/stop"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Subscribe to a single-session SSE stream. Streams live run text, reasoning, tool events, and 15-second keepalive pings for session sid.
   rpc StreamSession(StreamSessionRequest) returns (SessionEmptyResponse) {
     option (api.get) = "/v1/sessions/:sid/stream";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/stream"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+      stream_channel: "session"
+    };
   }
 
+  // Read a local image referenced by a session visual artifact. Streams a magic-byte-verified image confined within session sid's scratch root.
   rpc GetSessionVisualImage(GetSessionVisualImageRequest) returns (SessionEmptyResponse) {
     option (api.get) = "/v1/sessions/:sid/visuals/image";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/visuals/image"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Read a session HTML visual artifact. Returns sanitized HTML, revision, and hydrated local image references from session sid's scratch directory.
   rpc GetSessionVisual(GetSessionVisualRequest) returns (SessionVisualResponse) {
     option (api.get) = "/v1/sessions/:sid/visuals/:filename";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/visuals/{filename}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Get token usage and FinOps analytics. Aggregates token counts, estimated cost, heatmap activity, and quota utilization across harnesses and models.
   rpc GetUsage(GetUsageRequest) returns (UsageReportResponse) {
     option (api.get) = "/v1/usage";
     option (google.api.http) = {
       get: "/v1/usage"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Preview assembled system prompt layers for a session. Returns ordered prompt layers, token counts, and edit targets for session sid.
   rpc GetSessionPromptPreview(GetSessionPromptPreviewRequest) returns (PromptPreviewView) {
     option (api.get) = "/v1/sessions/:sid/prompt-preview";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/prompt-preview"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Preview assembled system prompt layers for a Bot. Returns ordered prompt layers, token counts, and edit targets for bot_id.
   rpc GetBotPromptPreview(GetBotPromptPreviewRequest) returns (PromptPreviewView) {
     option (api.get) = "/v1/bots/:bot_id/prompt-preview";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/prompt-preview"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 }

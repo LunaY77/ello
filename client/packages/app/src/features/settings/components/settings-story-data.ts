@@ -129,6 +129,7 @@ export const HEALTHY_HEALTH: Health = {
   active_runs: 1,
   connectors_connected: 2,
   desktop_host_online: false,
+  desktop_online: false,
   server_time: '2026-12-02T08:00:00Z',
   observability: BASE_OBS,
 };
@@ -142,6 +143,7 @@ export const DEGRADED_HEALTH: Health = {
   active_runs: 3,
   connectors_connected: 0,
   desktop_host_online: false,
+  desktop_online: false,
   server_time: '2026-12-02T08:00:00Z',
   observability: {
     ...BASE_OBS,

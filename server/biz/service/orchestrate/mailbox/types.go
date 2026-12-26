@@ -1,8 +1,8 @@
-// Package mailbox implements persistent Bot-to-Bot messaging within a Swarm:
-// Send (with silent status messages, thread hop ceiling, and same-turn SHA-256
-// deduplication), race-free blocking Ask/Reply with cycle-breaking deadlock
-// detection and LLM slot release/reacquisition, idempotent scheduler wake
-// delivery, and paginated Inbox/ListMessages queries.
+// Package mailbox implements pure point-to-point Bot-to-Bot messaging:
+// explicit session/item/home routing without virtual swarm_id creation,
+// physical non-wake status interception into WorkItem timelines, race-free
+// Ask/Reply with instant early-exit on target run termination, pull-only
+// Inbox preview, and atomic event_waits resolution.
 package mailbox
 
 import (
@@ -42,10 +42,11 @@ type MailAskStatus string
 
 // Canonical mail ask outcomes.
 const (
-	MailAskPending   MailAskStatus = "pending"
-	MailAskReplied   MailAskStatus = "replied"
-	MailAskTimeout   MailAskStatus = "timeout"
-	MailAskCancelled MailAskStatus = "cancelled"
+	MailAskPending                  MailAskStatus = "pending"
+	MailAskReplied                  MailAskStatus = "replied"
+	MailAskTargetExitedWithoutReply MailAskStatus = "target_exited_without_reply"
+	MailAskTimeout                  MailAskStatus = "timeout"
+	MailAskCancelled                MailAskStatus = "cancelled"
 )
 
 // MailWakeMode reports how a blocking mail ask was resolved or degraded.
@@ -66,8 +67,8 @@ const (
 	DefaultDeliveryCoalesceWindow = 80 * time.Millisecond
 	DefaultMaxDeliveryBatchSize   = 20
 
-	// MailSendUsageHint documents all 5 message kinds accepted by `ello mail send`.
-	MailSendUsageHint = "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff|task|question] --json"
+	// MailSendUsageHint documents all message kinds accepted by `ello mail send`.
+	MailSendUsageHint = "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff|task|question] [--item <item_id>|--session <sid>|--new-session] --json"
 )
 
 // PendingApprovalSummary describes a pending user approval blocking a target session.
@@ -75,7 +76,7 @@ type PendingApprovalSummary = ports.PendingApprovalSummary
 
 // TargetSessionDiagnostics summarizes real-time execution and approval state for
 // a target session when a mailbox Ask call returns pending, timeout, cancelled,
-// or cold_fallback.
+// early-exit, or cold_fallback.
 type TargetSessionDiagnostics struct {
 	State                string
 	ActiveRunID          *string
@@ -87,7 +88,7 @@ type TargetSessionDiagnostics struct {
 // BotMessageView is the redacted read-only projection of a bot_messages record.
 type BotMessageView struct {
 	ID            string           `json:"id"`
-	SwarmID       string           `json:"swarm_id"`
+	SwarmID       *string          `json:"swarm_id,omitempty"`
 	FromSessionID *string          `json:"from_session_id,omitempty"`
 	FromBotID     string           `json:"from_bot_id"`
 	ToSessionID   *string          `json:"to_session_id,omitempty"`
@@ -109,7 +110,7 @@ type BotMessageView struct {
 	ConsumedAt    *string          `json:"consumed_at,omitempty"`
 }
 
-// SwarmMessageListResponse is the paginated response for GET /v1/swarms/:swarm_id/messages.
+// SwarmMessageListResponse is the paginated response for message history queries.
 type SwarmMessageListResponse struct {
 	Items      []BotMessageView `json:"items"`
 	NextCursor *string          `json:"next_cursor,omitempty"`
@@ -125,6 +126,9 @@ type MailSendInput struct {
 	Body          string
 	Payload       json.RawMessage
 	SwarmID       *string
+	ItemID        *string
+	SessionID     *string
+	NewSession    bool
 	ThreadID      *string
 	DispatchID    *string
 	WorktreeID    *string
@@ -134,9 +138,14 @@ type MailSendInput struct {
 	WakeTarget    bool
 }
 
-// MailSendResult summarizes a sent or replied Bot Mailbox message.
+// MailSendResult summarizes a sent, recorded, or replied Bot Mailbox message.
 type MailSendResult struct {
 	Message             BotMessageView `json:"message"`
+	Recorded            bool           `json:"recorded"`
+	Delivered           bool           `json:"delivered"`
+	WorkItemID          *string        `json:"work_item_id,omitempty"`
+	CommentID           *string        `json:"comment_id,omitempty"`
+	UsageHint           *string        `json:"usage_hint,omitempty"`
 	WokeSessionID       *string        `json:"woke_session_id,omitempty"`
 	WokeRunID           *string        `json:"woke_run_id,omitempty"`
 	DeliveryDisposition *string        `json:"delivery_disposition,omitempty"`
@@ -154,6 +163,9 @@ type MailAskInput struct {
 	Question      string
 	Payload       json.RawMessage
 	SwarmID       *string
+	ItemID        *string
+	SessionID     *string
+	NewSession    bool
 	ThreadID      *string
 	DispatchID    *string
 	WorktreeID    *string
@@ -172,6 +184,8 @@ type MailAskResult struct {
 	WakeMode                   MailWakeMode             `json:"wake_mode"`
 	UsageHint                  *string                  `json:"usage_hint,omitempty"`
 	TargetState                *string                  `json:"target_state,omitempty"`
+	TargetRunStatus            *string                  `json:"target_run_status,omitempty"`
+	TargetLastSummary          *string                  `json:"target_last_summary,omitempty"`
 	TargetActiveRunID          *string                  `json:"target_active_run_id,omitempty"`
 	TargetPendingApprovalCount int                      `json:"target_pending_approval_count,omitempty"`
 	TargetPendingApprovals     []PendingApprovalSummary `json:"target_pending_approvals,omitempty"`

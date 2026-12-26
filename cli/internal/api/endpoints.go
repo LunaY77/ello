@@ -7,13 +7,17 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
+
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 // HealthzResponse represents the payload returned by GET /healthz.
 type HealthzResponse struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
+	OK            bool   `json:"ok"`
+	Version       string `json:"version"`
+	DesktopOnline bool   `json:"desktop_online"`
 }
 
 // Healthz probes the control-plane liveness endpoint.
@@ -34,125 +38,296 @@ func (c *Client) WithTimeout(timeout time.Duration) *Client {
 	return &Client{tr: c.tr.WithTimeout(timeout)}
 }
 
-// BrowserTabsRequest lists controlled browser tabs via POST /internal/v1/browser/tabs.
-type BrowserTabsRequest struct {
-	SessionID string `json:"session_id,omitempty"`
-	ProjectID string `json:"project_id,omitempty"`
+// WithHeader returns a shallow Client clone with an extra HTTP request header
+// attached (such as Idempotency-Key).
+func (c *Client) WithHeader(key, value string) *Client {
+	if c == nil {
+		return nil
+	}
+	return &Client{tr: c.tr.WithHeader(key, value)}
 }
 
-// BrowserOpenRequest opens a browser tab via POST /internal/v1/browser/open.
-type BrowserOpenRequest struct {
-	ProfileID      string `json:"profile_id"`
-	URL            string `json:"url"`
-	Title          string `json:"title,omitempty"`
-	IsPinned       bool   `json:"is_pinned"`
-	ComputerTarget string `json:"computer_target,omitempty"`
+// WithIdempotencyKey attaches the Idempotency-Key HTTP header when key is non-empty.
+func (c *Client) WithIdempotencyKey(key string) *Client {
+	if c == nil || strings.TrimSpace(key) == "" {
+		return c
+	}
+	return c.WithHeader("Idempotency-Key", strings.TrimSpace(key))
 }
 
-// BrowserSnapshotRequest captures an incremental DOM/accessibility snapshot via
-// POST /internal/v1/browser/snapshot using browser_tab_id exclusively.
-type BrowserSnapshotRequest struct {
-	BrowserTabID    string `json:"browser_tab_id"`
-	Delta           bool   `json:"delta"`
-	InteractiveOnly bool   `json:"interactive_only"`
-	Compact         bool   `json:"compact"`
-	Selector        string `json:"selector,omitempty"`
+// DoRawJSON executes an arbitrary authenticated JSON HTTP request against the
+// control plane and returns the raw JSON response bytes (nil/empty on 204/HEAD).
+func (c *Client) DoRawJSON(ctx context.Context, method, reqPath string, query url.Values, body any) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := c.tr.DoJSON(ctx, method, reqPath, query, body, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
-// BrowserSecretRef wraps an opaque credential handle for fill/type actions.
-type BrowserSecretRef struct {
-	SecretRef string `json:"secret_ref"`
+// StreamSSE subscribes to a control-plane Server-Sent Events stream using the
+// client's authenticated transport with Timeout: 0 and read-idle watchdog.
+func (c *Client) StreamSSE(
+	ctx context.Context,
+	reqPath string,
+	query url.Values,
+	opts transport.SSEOptions,
+	onEvent func(transport.SSEEvent) error,
+) error {
+	return c.tr.StreamSSE(ctx, reqPath, query, opts, onEvent)
 }
 
-// BrowserActionRequest runs a single browser action via POST /internal/v1/browser/action.
-type BrowserActionRequest struct {
-	BrowserTabID    string                  `json:"browser_tab_id"`
-	Action          string                  `json:"action"`
-	URL             string                  `json:"url,omitempty"`
-	Ref             string                  `json:"ref,omitempty"`
-	Selector        string                  `json:"selector,omitempty"`
-	Value           *string                 `json:"value,omitempty"`
-	SecretRef       *BrowserSecretRef       `json:"secret_ref,omitempty"`
-	Key             string                  `json:"key,omitempty"`
-	ExpectURL       string                  `json:"expect_url,omitempty"`
-	Delta           *bool                   `json:"delta,omitempty"`
-	InteractiveOnly *bool                   `json:"interactive_only,omitempty"`
-	Compact         *bool                   `json:"compact,omitempty"`
-	TimeoutMS       int                     `json:"timeout_ms,omitempty"`
-	ExtraArgs       *BrowserActionExtraArgs `json:"extra_args,omitempty"`
+// CreateWorkflowMap calls POST /v1/workflows preserving explicit boolean
+// false fields (such as enabled: false) and returning the generated WorkflowView.
+func (c *Client) CreateWorkflowMap(ctx context.Context, body map[string]any) (*WorkflowView, error) {
+	var resp WorkflowView
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/workflows", nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("CreateWorkflow: %w", err)
+	}
+	return &resp, nil
 }
 
-// BrowserBatchRequest executes a sequence of actions via POST /internal/v1/browser/batch.
-type BrowserBatchRequest struct {
-	BrowserTabID string          `json:"browser_tab_id"`
-	Steps        json.RawMessage `json:"steps"`
-	Bail         bool            `json:"bail"`
-	ExpectURL    string          `json:"expect_url,omitempty"`
+// UpdateWorkflowPatch calls PATCH /v1/workflows/:wf_id with exact JSON keys
+// so explicit false booleans and SQL NULL resets are transmitted verbatim.
+func (c *Client) UpdateWorkflowPatch(ctx context.Context, wfID string, body map[string]any) (*WorkflowView, error) {
+	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
+	if err != nil {
+		return nil, fmt.Errorf("UpdateWorkflow: %w", err)
+	}
+	var resp WorkflowView
+	if err := c.tr.DoJSON(ctx, http.MethodPatch, "/v1/workflows/"+encodedID, nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("UpdateWorkflow: %w", err)
+	}
+	return &resp, nil
 }
 
-// BrowserCloseRequest closes a managed browser tab via POST /internal/v1/browser/close.
-type BrowserCloseRequest struct {
-	BrowserTabID string `json:"browser_tab_id"`
-	Force        bool   `json:"force"`
+// RunWorkflowMap calls POST /v1/workflows/:wf_id/run preserving explicit empty
+// JSON objects such as event_payload: {}.
+func (c *Client) RunWorkflowMap(ctx context.Context, wfID string, body map[string]any) (*TriggerWorkflowResponse, error) {
+	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
+	if err != nil {
+		return nil, fmt.Errorf("RunWorkflow: %w", err)
+	}
+	var resp TriggerWorkflowResponse
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/workflows/"+encodedID+"/run", nil, body, &resp); err != nil {
+		return nil, fmt.Errorf("RunWorkflow: %w", err)
+	}
+	return &resp, nil
 }
 
-// BrowserHandoffResumeRequest resumes a tab after human intervention via
-// POST /internal/v1/browser/handoff_resume.
-type BrowserHandoffResumeRequest struct {
-	BrowserTabID         string `json:"browser_tab_id"`
-	Action               string `json:"action"`
-	Note                 string `json:"note,omitempty"`
-	ExpectedControlEpoch *int64 `json:"expected_control_epoch,omitempty"`
+// ListWorkflowRunsMap calls GET /v1/workflows/:wf_id/runs and returns raw JSON
+// objects so zero-valued integer fields (precheck_exit: 0, duration_ms: 0) and
+// empty items slices are preserved verbatim.
+func (c *Client) ListWorkflowRunsMap(ctx context.Context, wfID, cursor string, limit int32) (map[string]any, error) {
+	encodedID, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
+	if err != nil {
+		return nil, fmt.Errorf("ListWorkflowRuns: %w", err)
+	}
+	q := url.Values{}
+	if strings.TrimSpace(cursor) != "" {
+		q.Set("cursor", strings.TrimSpace(cursor))
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.FormatInt(int64(limit), 10))
+	}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows/"+encodedID+"/runs", q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("ListWorkflowRuns: %w", err)
+	}
+	return ensureMapSlices(resp, "items"), nil
 }
 
-// BrowserTabs calls POST /internal/v1/browser/tabs.
-func (c *Client) BrowserTabs(ctx context.Context, req *BrowserTabsRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserTabs", "/internal/v1/browser/tabs", req)
+// GetWorkflowRunMap calls GET /v1/workflows/:wf_id/runs/:wfr_id and returns the
+// decoded JSON map so zero-valued integer fields (precheck_exit: 0, duration_ms: 0)
+// are preserved verbatim.
+func (c *Client) GetWorkflowRunMap(ctx context.Context, wfID, wfrID string) (map[string]any, error) {
+	encWF, err := encodePathParam("wf_id", strings.TrimSpace(wfID))
+	if err != nil {
+		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+	}
+	encRun, err := encodePathParam("wfr_id", strings.TrimSpace(wfrID))
+	if err != nil {
+		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+	}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workflows/"+encWF+"/runs/"+encRun, nil, nil, &resp); err != nil {
+		return nil, fmt.Errorf("GetWorkflowRun: %w", err)
+	}
+	return resp, nil
 }
 
-// BrowserOpen calls POST /internal/v1/browser/open.
-func (c *Client) BrowserOpen(ctx context.Context, req *BrowserOpenRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserOpen", "/internal/v1/browser/open", req)
+// DelegationFollowupRequest continues or reassigns a delegation via POST
+// /v1/delegate/followup while preserving explicit dispatch_run=false.
+type DelegationFollowupRequest struct {
+	TaskID             string   `json:"task_id"`
+	To                 string   `json:"to,omitempty"`
+	FromBotID          string   `json:"from_bot_id,omitempty"`
+	FromSessionID      string   `json:"from_session_id,omitempty"`
+	WorktreeID         string   `json:"worktree_id,omitempty"`
+	Instruction        string   `json:"instruction,omitempty"`
+	Fresh              bool     `json:"fresh,omitempty"`
+	HarnessID          string   `json:"harness_id,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	ThinkingEffort     string   `json:"thinking_effort,omitempty"`
+	WaitTimeoutSeconds *float64 `json:"wait_timeout_seconds,omitempty"`
+	WaitNote           string   `json:"wait_note,omitempty"`
+	DispatchRun        bool     `json:"dispatch_run"`
 }
 
-// BrowserSnapshot calls POST /internal/v1/browser/snapshot.
-func (c *Client) BrowserSnapshot(ctx context.Context, req *BrowserSnapshotRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserSnapshot", "/internal/v1/browser/snapshot", req)
+// DelegationDoneRequest reports delegation completion via POST /v1/delegate/done
+// while preserving explicit empty JSON objects (`{}`) in result via json.RawMessage.
+type DelegationDoneRequest struct {
+	TaskID        string                     `json:"task_id"`
+	DispatchID    string                     `json:"dispatch_id"`
+	FromBotID     string                     `json:"from_bot_id,omitempty"`
+	FromSessionID string                     `json:"from_session_id,omitempty"`
+	Status        string                     `json:"status"`
+	Result        json.RawMessage            `json:"result,omitempty"`
+	Summary       string                     `json:"summary,omitempty"`
+	Artifacts     []DelegationArtifactHandle `json:"artifacts,omitempty"`
 }
 
-// BrowserAction calls POST /internal/v1/browser/action.
-func (c *Client) BrowserAction(ctx context.Context, req *BrowserActionRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserAction", "/internal/v1/browser/action", req)
+// MailSendRequest sends a point-to-point mailbox message via POST /v1/mail/send
+// while preserving explicit wake_target=false.
+type MailSendRequest struct {
+	FromBotID     string          `json:"from_bot_id,omitempty"`
+	FromSessionID string          `json:"from_session_id,omitempty"`
+	To            string          `json:"to,omitempty"`
+	ItemID        string          `json:"item_id,omitempty"`
+	SessionID     string          `json:"session_id,omitempty"`
+	NewSession    bool            `json:"new_session,omitempty"`
+	Body          string          `json:"body"`
+	Kind          string          `json:"kind"`
+	Payload       json.RawMessage `json:"payload,omitempty"`
+	ThreadID      string          `json:"thread_id,omitempty"`
+	WorktreeID    string          `json:"worktree_id,omitempty"`
+	WakeTarget    bool            `json:"wake_target"`
 }
 
-// BrowserBatch calls POST /internal/v1/browser/batch.
-func (c *Client) BrowserBatch(ctx context.Context, req *BrowserBatchRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserBatch", "/internal/v1/browser/batch", req)
+// MailAskRequest sends a peer Bot question via POST /v1/mail/ask while
+// preserving explicit empty JSON objects (`{}`) in payload via json.RawMessage.
+type MailAskRequest struct {
+	FromBotID      string          `json:"from_bot_id,omitempty"`
+	FromSessionID  string          `json:"from_session_id,omitempty"`
+	To             string          `json:"to,omitempty"`
+	ItemID         string          `json:"item_id,omitempty"`
+	SessionID      string          `json:"session_id,omitempty"`
+	NewSession     bool            `json:"new_session,omitempty"`
+	Question       string          `json:"question"`
+	Wait           bool            `json:"wait,omitempty"`
+	TimeoutSeconds float64         `json:"timeout_seconds,omitempty"`
+	Payload        json.RawMessage `json:"payload,omitempty"`
+	ThreadID       string          `json:"thread_id,omitempty"`
+	WorktreeID     string          `json:"worktree_id,omitempty"`
 }
 
-// BrowserClose calls POST /internal/v1/browser/close.
-func (c *Client) BrowserClose(ctx context.Context, req *BrowserCloseRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserClose", "/internal/v1/browser/close", req)
+// MailReplyRequest replies to a mailbox message via POST /v1/mail/reply while
+// preserving explicit empty JSON objects (`{}`) in payload via json.RawMessage.
+type MailReplyRequest struct {
+	FromBotID     string          `json:"from_bot_id,omitempty"`
+	FromSessionID string          `json:"from_session_id,omitempty"`
+	ReplyToMsgID  string          `json:"reply_to_msg_id"`
+	Body          string          `json:"body"`
+	Payload       json.RawMessage `json:"payload,omitempty"`
 }
 
-// BrowserHandoffResume calls POST /internal/v1/browser/handoff_resume.
-func (c *Client) BrowserHandoffResume(ctx context.Context, req *BrowserHandoffResumeRequest) (map[string]any, error) {
-	return c.postMap(ctx, "BrowserHandoffResume", "/internal/v1/browser/handoff_resume", req)
+// MailInboxRequest reads pending mailbox messages via POST /v1/mail/inbox
+// while preserving explicit include_queued=false.
+type MailInboxRequest struct {
+	BotID         string `json:"bot_id,omitempty"`
+	SessionID     string `json:"session_id,omitempty"`
+	MarkConsumed  bool   `json:"mark_consumed"`
+	IncludeQueued *bool  `json:"include_queued,omitempty"`
+	Limit         int    `json:"limit,omitempty"`
 }
 
-// GitHubStatusRequest queries local gh auth and quota status via GET /internal/v1/github/status.
-type GitHubStatusRequest struct {
-	RequireWorkflowScope bool
+// DelegateStart calls POST /v1/delegate/start preserving explicit dispatch_run=false
+// and top-level task_id/items fields in the raw response.
+func (c *Client) DelegateStart(ctx context.Context, body any) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateStart", "/v1/delegate/start", body)
 }
 
-// GitHubPRViewRequest queries a pull request snapshot via GET /internal/v1/github/pr.
-type GitHubPRViewRequest struct {
-	Ref     string
-	Host    string
-	Refresh bool
+// DelegateFollowup calls POST /v1/delegate/followup preserving explicit
+// dispatch_run=false and full task/dispatch fields (progress_summary, progress_note, result: {}).
+func (c *Client) DelegateFollowup(ctx context.Context, req *DelegationFollowupRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateFollowup", "/v1/delegate/followup", req)
 }
 
-// GitHubWatchPRRequest registers a one-shot PR watch via POST /internal/v1/github/watch-pr.
+// DelegateStatus calls POST /v1/delegate/status preserving full task/dispatch
+// fields (progress_summary, progress_note, result: {}) and non-nil tasks/dispatches slices.
+func (c *Client) DelegateStatus(ctx context.Context, req *DelegationStatusRequest) (map[string]any, error) {
+	resp, err := c.postMap(ctx, "DelegateStatus", "/v1/delegate/status", req)
+	if err != nil {
+		return nil, err
+	}
+	return ensureMapSlices(resp, "tasks", "dispatches"), nil
+}
+
+// DelegateWait calls POST /v1/delegate/wait preserving all response fields verbatim.
+func (c *Client) DelegateWait(ctx context.Context, req *WaitDelegationRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateWait", "/v1/delegate/wait", req)
+}
+
+// DelegateDone calls POST /v1/delegate/done preserving explicit result: {} on
+// both request and response payloads plus full task/dispatch fields.
+func (c *Client) DelegateDone(ctx context.Context, req *DelegationDoneRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateDone", "/v1/delegate/done", req)
+}
+
+// DelegateCancel calls POST /v1/delegate/cancel preserving all response fields verbatim.
+func (c *Client) DelegateCancel(ctx context.Context, req *CancelDelegationRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateCancel", "/v1/delegate/cancel", req)
+}
+
+// MailSend calls POST /v1/mail/send preserving explicit wake_target=false.
+func (c *Client) MailSend(ctx context.Context, req *MailSendRequest) (*SendBotMailResponse, error) {
+	var resp SendBotMailResponse
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/mail/send", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("MailSend: %w", err)
+	}
+	return &resp, nil
+}
+
+// MailAsk calls POST /v1/mail/ask preserving explicit empty payload objects (`{}`).
+func (c *Client) MailAsk(ctx context.Context, req *MailAskRequest) (map[string]any, error) {
+	return c.postMap(ctx, "MailAsk", "/v1/mail/ask", req)
+}
+
+// MailReply calls POST /v1/mail/reply preserving explicit empty payload objects (`{}`).
+func (c *Client) MailReply(ctx context.Context, req *MailReplyRequest) (map[string]any, error) {
+	return c.postMap(ctx, "MailReply", "/v1/mail/reply", req)
+}
+
+// MailInbox calls POST /v1/mail/inbox preserving explicit include_queued=false.
+func (c *Client) MailInbox(ctx context.Context, req *MailInboxRequest) (*ListBotMailInboxResponse, error) {
+	var resp ListBotMailInboxResponse
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/mail/inbox", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("MailInbox: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// GitHubPolicyUpdateRequest encodes PUT /v1/connectors/github/policy while
+// preserving explicit empty allowed_bot_ids slices (`[]`).
+type GitHubPolicyUpdateRequest struct {
+	Mode          string   `json:"mode"`
+	AllowedBotIDs []string `json:"allowed_bot_ids"`
+}
+
+// UpdateGitHubPolicyExact calls PUT /v1/connectors/github/policy preserving
+// explicit empty allowed_bot_ids slices (`[]`).
+func (c *Client) UpdateGitHubPolicyExact(ctx context.Context, req *GitHubPolicyUpdateRequest) (*GitHubAccessPolicyView, error) {
+	var resp GitHubAccessPolicyView
+	if err := c.tr.DoJSON(ctx, http.MethodPut, "/v1/connectors/github/policy", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("UpdateGitHubPolicy: %w", err)
+	}
+	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// GitHubWatchPRRequest registers a one-shot PR watch via POST /v1/github/watch-pr
+// while preserving explicit max_fix=0.
 type GitHubWatchPRRequest struct {
 	Subject        string `json:"subject"`
 	Bot            string `json:"bot,omitempty"`
@@ -164,287 +339,46 @@ type GitHubWatchPRRequest struct {
 	Prompt         string `json:"prompt,omitempty"`
 }
 
-// GitHubStatus calls GET /internal/v1/github/status.
-func (c *Client) GitHubStatus(ctx context.Context, req *GitHubStatusRequest) (map[string]any, error) {
-	q := make(url.Values)
-	if req != nil {
-		q.Set("require_workflow_scope", strconv.FormatBool(req.RequireWorkflowScope))
+// GitHubWatchPR calls POST /v1/github/watch-pr preserving explicit max_fix=0.
+func (c *Client) GitHubWatchPR(ctx context.Context, req *GitHubWatchPRRequest) (*PublicGitHubWatchPRView, error) {
+	var resp PublicGitHubWatchPRView
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/github/watch-pr", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("GitHubWatchPR: %w", err)
 	}
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/github/status", q, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GitHubStatus: %w", err)
-	}
-	return resp, nil
+	resp.ensureNonNilSlices()
+	return &resp, nil
 }
 
-// GitHubPRView calls GET /internal/v1/github/pr.
-func (c *Client) GitHubPRView(ctx context.Context, req *GitHubPRViewRequest) (map[string]any, error) {
-	if req == nil || req.Ref == "" {
-		return nil, fmt.Errorf("GitHubPRView: pr reference is required")
-	}
-	q := make(url.Values)
-	q.Set("ref", req.Ref)
-	if req.Host != "" {
-		q.Set("host", req.Host)
-	}
-	q.Set("refresh", strconv.FormatBool(req.Refresh))
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/github/pr", q, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GitHubPRView: %w", err)
-	}
-	return resp, nil
+// ProjectWorktreeCreatePayload encodes explicit options for POST /v1/projects/{pid}/worktrees
+// while preserving explicit acquire_lease=false and create_branch=false.
+type ProjectWorktreeCreatePayload struct {
+	Branch           string `json:"branch"`
+	BaseBranch       string `json:"base_branch,omitempty"`
+	CreateBranch     *bool  `json:"create_branch,omitempty"`
+	DisplayName      string `json:"display_name,omitempty"`
+	ParentWorktreeID string `json:"parent_worktree_id,omitempty"`
+	AcquireLease     *bool  `json:"acquire_lease,omitempty"`
+	LeaseMode        string `json:"lease_mode,omitempty"`
 }
 
-// GitHubWatchPR calls POST /internal/v1/github/watch-pr.
-func (c *Client) GitHubWatchPR(ctx context.Context, req *GitHubWatchPRRequest) (map[string]any, error) {
-	return c.postMap(ctx, "GitHubWatchPR", "/internal/v1/github/watch-pr", req)
-}
-
-// GitHubUnwatch calls DELETE /internal/v1/github/watch-pr/{wait_id}.
-func (c *Client) GitHubUnwatch(ctx context.Context, waitID string) (map[string]any, error) {
-	encoded, err := encodePathParam("wait_id", waitID)
+// CreateProjectWorktreeWithOptions calls POST /v1/projects/{pid}/worktrees preserving
+// explicit boolean flags such as acquire_lease and create_branch.
+func (c *Client) CreateProjectWorktreeWithOptions(ctx context.Context, projectID string, req *ProjectWorktreeCreatePayload) (*WorktreeCreateResponse, error) {
+	encPID, err := encodePathParam("pid", projectID)
 	if err != nil {
-		return nil, fmt.Errorf("GitHubUnwatch: %w", err)
+		return nil, fmt.Errorf("CreateProjectWorktreeWithOptions: %w", err)
 	}
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodDelete, "/internal/v1/github/watch-pr/"+encoded, nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GitHubUnwatch: %w", err)
+	var resp WorktreeCreateResponse
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/projects/"+encPID+"/worktrees", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("CreateProjectWorktreeWithOptions: %w", err)
 	}
-	return resp, nil
-}
-
-// GetGitHubPolicyRaw calls GET /v1/connectors/github/policy.
-func (c *Client) GetGitHubPolicyRaw(ctx context.Context) (map[string]any, error) {
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/connectors/github/policy", nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GetGitHubPolicyRaw: %w", err)
-	}
-	return resp, nil
-}
-
-// UpdateGitHubPolicyPayload updates the per-Bot GitHub credential access policy.
-type UpdateGitHubPolicyPayload struct {
-	Mode          string   `json:"mode"`
-	AllowedBotIDs []string `json:"allowed_bot_ids"`
-}
-
-// UpdateGitHubPolicyRaw calls PUT /v1/connectors/github/policy.
-func (c *Client) UpdateGitHubPolicyRaw(ctx context.Context, req *UpdateGitHubPolicyPayload) (map[string]any, error) {
-	if req == nil {
-		req = &UpdateGitHubPolicyPayload{}
-	}
-	if req.AllowedBotIDs == nil {
-		req.AllowedBotIDs = []string{}
-	}
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodPut, "/v1/connectors/github/policy", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("UpdateGitHubPolicyRaw: %w", err)
-	}
-	return resp, nil
-}
-
-// ListConnectorAuditLogsRaw calls GET /v1/connectors/audit-logs.
-func (c *Client) ListConnectorAuditLogsRaw(ctx context.Context, kind, cid, botID, outcome, cursor string, limit int32) (map[string]any, error) {
-	q := make(url.Values)
-	if kind != "" {
-		q.Set("kind", kind)
-	}
-	if cid != "" {
-		q.Set("cid", cid)
-	}
-	if botID != "" {
-		q.Set("bot_id", botID)
-	}
-	if outcome != "" {
-		q.Set("outcome", outcome)
-	}
-	if cursor != "" {
-		q.Set("cursor", cursor)
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.FormatInt(int64(limit), 10))
-	}
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/connectors/audit-logs", q, nil, &resp); err != nil {
-		return nil, fmt.Errorf("ListConnectorAuditLogsRaw: %w", err)
-	}
-	return resp, nil
-}
-
-// InternalListGitHubAuditRaw calls GET /internal/v1/github/audit.
-func (c *Client) InternalListGitHubAuditRaw(ctx context.Context, outcome, cursor string, limit int32) (map[string]any, error) {
-	q := make(url.Values)
-	if outcome != "" {
-		q.Set("outcome", outcome)
-	}
-	if cursor != "" {
-		q.Set("cursor", cursor)
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.FormatInt(int64(limit), 10))
-	}
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/github/audit", q, nil, &resp); err != nil {
-		return nil, fmt.Errorf("InternalListGitHubAuditRaw: %w", err)
-	}
-	return resp, nil
-}
-
-// BotOfferProposalExact mirrors InternalBotCreateOfferProposal for CLI JSON output.
-type BotOfferProposalExact struct {
-	Name                  string   `json:"name"`
-	Role                  string   `json:"role"`
-	AvatarRef             string   `json:"avatar_ref,omitempty"`
-	InitialSoul           string   `json:"initial_soul"`
-	DefaultHarnessId      string   `json:"default_harness_id"`
-	DefaultModel          string   `json:"default_model,omitempty"`
-	DefaultEffort         string   `json:"default_effort"`
-	DefaultFast           bool     `json:"default_fast"`
-	DefaultPermissionMode string   `json:"default_permission_mode"`
-	ProjectIds            []string `json:"project_ids"`
-	ConnectorIds          []string `json:"connector_ids"`
-}
-
-// BotOfferExactResponse decodes POST /internal/v1/bots/offer responses.
-type BotOfferExactResponse struct {
-	OfferId         string                 `json:"offer_id"`
-	SessionId       string                 `json:"session_id"`
-	NodeId          string                 `json:"node_id"`
-	Seq             int64                  `json:"seq"`
-	ProposerBotId   string                 `json:"proposer_bot_id"`
-	ProposerBotName string                 `json:"proposer_bot_name"`
-	Proposal        *BotOfferProposalExact `json:"proposal"`
-	Status          string                 `json:"status"`
-	CreatedBotId    string                 `json:"created_bot_id,omitempty"`
-	OfferedAt       string                 `json:"offered_at"`
-}
-
-// BotOfferStatusExactResponse decodes GET/POST /internal/v1/bots/offers* responses.
-type BotOfferStatusExactResponse struct {
-	OfferId         string                 `json:"offer_id"`
-	SessionId       string                 `json:"session_id"`
-	ProposerBotId   string                 `json:"proposer_bot_id"`
-	ProposerBotName string                 `json:"proposer_bot_name"`
-	Status          string                 `json:"status"`
-	Proposal        *BotOfferProposalExact `json:"proposal,omitempty"`
-	CreatedBotId    string                 `json:"created_bot_id,omitempty"`
-	CreatedBotName  string                 `json:"created_bot_name,omitempty"`
-	OfferedAt       string                 `json:"offered_at,omitempty"`
-	ResolvedAt      string                 `json:"resolved_at,omitempty"`
-	RawStatus       string                 `json:"raw_status,omitempty"`
-}
-
-// BotOfferListExactResponse wraps GET /internal/v1/bots/offers responses.
-type BotOfferListExactResponse struct {
-	Ok    bool                           `json:"ok"`
-	Items []*BotOfferStatusExactResponse `json:"items"`
-}
-
-// BotOfferPayload submits a Bot creation proposal card via POST /internal/v1/bots/offer.
-type BotOfferPayload struct {
-	Name                  string   `json:"name"`
-	Role                  string   `json:"role"`
-	AvatarRef             string   `json:"avatar_ref,omitempty"`
-	InitialSoul           string   `json:"initial_soul"`
-	DefaultHarnessID      string   `json:"default_harness_id,omitempty"`
-	DefaultModel          string   `json:"default_model,omitempty"`
-	DefaultEffort         string   `json:"default_effort"`
-	DefaultFast           bool     `json:"default_fast"`
-	DefaultPermissionMode string   `json:"default_permission_mode"`
-	ProjectIDs            []string `json:"project_ids,omitempty"`
-	ConnectorIDs          []string `json:"connector_ids,omitempty"`
-}
-
-// SubmitBotOffer calls POST /internal/v1/bots/offer.
-func (c *Client) SubmitBotOffer(ctx context.Context, req *BotOfferPayload) (*BotOfferExactResponse, error) {
-	var resp BotOfferExactResponse
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/bots/offer", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SubmitBotOffer: %w", err)
-	}
+	resp.ensureNonNilSlices()
 	return &resp, nil
-}
-
-// GetBotOfferExact calls GET /internal/v1/bots/offers/{offer_id}.
-func (c *Client) GetBotOfferExact(ctx context.Context, offerID string) (*BotOfferStatusExactResponse, error) {
-	encoded, err := encodePathParam("offer_id", offerID)
-	if err != nil {
-		return nil, fmt.Errorf("GetBotOfferExact: %w", err)
-	}
-	var resp BotOfferStatusExactResponse
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/bots/offers/"+encoded, nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("GetBotOfferExact: %w", err)
-	}
-	return &resp, nil
-}
-
-// ListBotOffersExact calls GET /internal/v1/bots/offers.
-func (c *Client) ListBotOffersExact(ctx context.Context, status string, limit int32) (*BotOfferListExactResponse, error) {
-	q := make(url.Values)
-	if status != "" {
-		q.Set("status", status)
-	}
-	if limit > 0 {
-		q.Set("limit", strconv.FormatInt(int64(limit), 10))
-	}
-	var resp BotOfferListExactResponse
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/bots/offers", q, nil, &resp); err != nil {
-		return nil, fmt.Errorf("ListBotOffersExact: %w", err)
-	}
-	if resp.Items == nil {
-		resp.Items = []*BotOfferStatusExactResponse{}
-	}
-	return &resp, nil
-}
-
-// CancelBotOfferExact calls POST /internal/v1/bots/offers/{offer_id}/cancel.
-func (c *Client) CancelBotOfferExact(ctx context.Context, offerID, reason string) (*BotOfferStatusExactResponse, error) {
-	encoded, err := encodePathParam("offer_id", offerID)
-	if err != nil {
-		return nil, fmt.Errorf("CancelBotOfferExact: %w", err)
-	}
-	var body any
-	if reason != "" {
-		body = map[string]string{"reason": reason}
-	}
-	var resp BotOfferStatusExactResponse
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/bots/offers/"+encoded+"/cancel", nil, body, &resp); err != nil {
-		return nil, fmt.Errorf("CancelBotOfferExact: %w", err)
-	}
-	return &resp, nil
-}
-
-// InternalProposeSoulPayload carries a SOUL.md edit proposal for POST /internal/v1/bots/soul/propose.
-type InternalProposeSoulPayload struct {
-	ProposedContent string   `json:"proposed_content"`
-	Reason          string   `json:"reason,omitempty"`
-	Wait            bool     `json:"wait"`
-	TimeoutSeconds  *float64 `json:"timeout_seconds,omitempty"`
-}
-
-// InternalGetBotSoulRaw calls GET /internal/v1/bots/soul.
-func (c *Client) InternalGetBotSoulRaw(ctx context.Context) (map[string]any, error) {
-	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/bots/soul", nil, nil, &resp); err != nil {
-		return nil, fmt.Errorf("InternalGetBotSoulRaw: %w", err)
-	}
-	return resp, nil
-}
-
-// InternalProposeBotSoulEditRaw calls POST /internal/v1/bots/soul/propose.
-func (c *Client) InternalProposeBotSoulEditRaw(ctx context.Context, req *InternalProposeSoulPayload) (map[string]any, error) {
-	return c.postMap(ctx, "InternalProposeBotSoulEditRaw", "/internal/v1/bots/soul/propose", req)
-}
-
-// AskUserRaw calls POST /internal/v1/ask and returns the raw decoded JSON map
-// so optional server fields (like omitting approved/choice/note on free-text
-// replies) are preserved verbatim without Go zero-value re-serialization.
-func (c *Client) AskUserRaw(ctx context.Context, req *AskUserRequest) (map[string]any, error) {
-	return c.postMap(ctx, "AskUserRaw", "/internal/v1/ask", req)
 }
 
 // GetWorkItemAttachmentBase64 fetches a work item attachment encoded as base64
-// JSON from either the internal Agent Bridge or public control-plane endpoint.
-func (c *Client) GetWorkItemAttachmentBase64(ctx context.Context, internal bool, itemID, attachmentID string) (map[string]any, error) {
+// JSON from GET /v1/items/{item_id}/attachments/{attachment_id}?encoding=base64.
+func (c *Client) GetWorkItemAttachmentBase64(ctx context.Context, itemID, attachmentID string) (map[string]any, error) {
 	encItem, err := encodePathParam("item_id", itemID)
 	if err != nil {
 		return nil, fmt.Errorf("GetWorkItemAttachmentBase64: %w", err)
@@ -453,35 +387,16 @@ func (c *Client) GetWorkItemAttachmentBase64(ctx context.Context, internal bool,
 	if err != nil {
 		return nil, fmt.Errorf("GetWorkItemAttachmentBase64: %w", err)
 	}
-	prefix := "/v1/items/"
-	if internal {
-		prefix = "/internal/v1/items/"
-	}
 	q := url.Values{"encoding": []string{"base64"}}
 	var resp map[string]any
-	if err := c.tr.DoJSON(ctx, http.MethodGet, prefix+encItem+"/attachments/"+encAtt, q, nil, &resp); err != nil {
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/items/"+encItem+"/attachments/"+encAtt, q, nil, &resp); err != nil {
 		return nil, fmt.Errorf("GetWorkItemAttachmentBase64: %w", err)
 	}
 	return resp, nil
 }
 
-// InternalUpdateWorkItemAuto calls PATCH /internal/v1/items/{item_id} with an
-// explicit JSON body map (allowing omitted expected_revision for server-side
-// atomic retry).
-func (c *Client) InternalUpdateWorkItemAuto(ctx context.Context, itemID string, body map[string]any) (*InternalWorkItemView, error) {
-	encItem, err := encodePathParam("item_id", itemID)
-	if err != nil {
-		return nil, fmt.Errorf("InternalUpdateWorkItemAuto: %w", err)
-	}
-	var resp InternalWorkItemView
-	if err := c.tr.DoJSON(ctx, http.MethodPatch, "/internal/v1/items/"+encItem, nil, body, &resp); err != nil {
-		return nil, fmt.Errorf("InternalUpdateWorkItemAuto: %w", err)
-	}
-	return &resp, nil
-}
-
-// SpaceTerminalRunPayload encodes explicit options for POST /internal/v1/workbench/terminal/run.
-type SpaceTerminalRunPayload struct {
+// TerminalRunPayload encodes explicit options for POST /v1/workbench/terminals/run.
+type TerminalRunPayload struct {
 	Cmd            string   `json:"cmd"`
 	Name           string   `json:"name,omitempty"`
 	Reuse          *bool    `json:"reuse,omitempty"`
@@ -497,16 +412,46 @@ type SpaceTerminalRunPayload struct {
 	Focus          *bool    `json:"focus,omitempty"`
 	Split          string   `json:"split,omitempty"`
 	Cwd            string   `json:"cwd,omitempty"`
+	BotID          string   `json:"bot_id,omitempty"`
+	SessionID      string   `json:"session_id,omitempty"`
+	WorktreeID     string   `json:"worktree_id,omitempty"`
 }
 
-// SpaceTerminalReadPayload encodes query options for GET /internal/v1/workbench/terminal/read.
-type SpaceTerminalReadPayload struct {
+// TerminalRunResult preserves exact exit_code=0 and command_ok=false fields
+// returned by POST /v1/workbench/terminals/run.
+type TerminalRunResult struct {
+	OK             bool    `json:"ok"`
+	TerminalID     string  `json:"terminal_id"`
+	PGID           int32   `json:"pgid"`
+	Name           string  `json:"name"`
+	Reused         bool    `json:"reused"`
+	LeaseID        string  `json:"lease_id"`
+	LeaseLevel     string  `json:"lease_level"`
+	ReadyMS        int64   `json:"ready_ms"`
+	Port           *int32  `json:"port,omitempty"`
+	HTTPStatus     *int32  `json:"http_status,omitempty"`
+	MatchedPattern *string `json:"matched_pattern,omitempty"`
+	Exited         bool    `json:"exited"`
+	ExitCode       *int32  `json:"exit_code,omitempty"`
+	CommandOK      *bool   `json:"command_ok,omitempty"`
+	TailOutput     string  `json:"tail_output,omitempty"`
+	LeaseReleased  bool    `json:"lease_released"`
+	CommandID      *string `json:"command_id,omitempty"`
+	AckStatus      string  `json:"ack_status"`
+}
+
+// TerminalReadPayload encodes query options for GET /v1/workbench/terminals/read.
+type TerminalReadPayload struct {
 	TerminalID string
 	Lines      int32
+	BotID      string
+	SessionID  string
+	WorktreeID string
 }
 
-// SpaceTerminalReadResult preserves exact JSON fields returned by GET /internal/v1/workbench/terminal/read.
-type SpaceTerminalReadResult struct {
+// TerminalReadResult preserves exact exit_code=0 and ports fields returned by
+// GET /v1/workbench/terminals/read.
+type TerminalReadResult struct {
 	OK         bool    `json:"ok"`
 	TerminalID string  `json:"terminal_id"`
 	Name       string  `json:"name"`
@@ -522,8 +467,8 @@ type SpaceTerminalReadResult struct {
 	StartedAt  string  `json:"started_at"`
 }
 
-// SpaceTerminalWaitPayload encodes explicit options for POST /internal/v1/workbench/terminal/wait.
-type SpaceTerminalWaitPayload struct {
+// TerminalWaitPayload encodes explicit options for POST /v1/workbench/terminals/wait.
+type TerminalWaitPayload struct {
 	TerminalID  string   `json:"terminal_id"`
 	WaitPattern string   `json:"wait_pattern,omitempty"`
 	WaitPort    *int32   `json:"wait_port,omitempty"`
@@ -531,67 +476,43 @@ type SpaceTerminalWaitPayload struct {
 	WaitExit    *bool    `json:"wait_exit,omitempty"`
 	TimeoutSec  *float64 `json:"timeout_sec,omitempty"`
 	TailLines   *int32   `json:"tail_lines,omitempty"`
+	BotID       string   `json:"bot_id,omitempty"`
+	SessionID   string   `json:"session_id,omitempty"`
+	WorktreeID  string   `json:"worktree_id,omitempty"`
 }
 
-// SpaceTerminalKillPayload encodes explicit options for POST /internal/v1/workbench/terminal/kill.
-type SpaceTerminalKillPayload struct {
+// TerminalWaitResult preserves exact boolean matched, exit_code=0, and
+// command_ok=false fields returned by POST /v1/workbench/terminals/wait.
+type TerminalWaitResult struct {
+	OK             bool    `json:"ok"`
+	TerminalID     string  `json:"terminal_id"`
+	Name           string  `json:"name"`
+	Matched        bool    `json:"matched"`
+	Alive          bool    `json:"alive"`
+	Exited         bool    `json:"exited"`
+	ExitCode       *int32  `json:"exit_code"`
+	CommandOK      *bool   `json:"command_ok,omitempty"`
+	ReadyMS        int64   `json:"ready_ms"`
+	Port           *int32  `json:"port,omitempty"`
+	HTTPStatus     *int32  `json:"http_status,omitempty"`
+	MatchedPattern *string `json:"matched_pattern,omitempty"`
+	TailOutput     string  `json:"tail_output"`
+	Output         string  `json:"output"`
+	LeaseID        string  `json:"lease_id,omitempty"`
+	LeaseReleased  bool    `json:"lease_released"`
+}
+
+// TerminalKillPayload encodes explicit options for POST /v1/workbench/terminals/kill.
+type TerminalKillPayload struct {
 	TerminalID   string   `json:"terminal_id"`
 	GraceSeconds *float64 `json:"grace_seconds,omitempty"`
+	BotID        string   `json:"bot_id,omitempty"`
+	SessionID    string   `json:"session_id,omitempty"`
+	WorktreeID   string   `json:"worktree_id,omitempty"`
 }
 
-// SpaceTerminalKillResult preserves exact JSON fields returned by POST /internal/v1/workbench/terminal/kill.
-type SpaceTerminalKillResult struct {
-	OK               bool     `json:"ok"`
-	TerminalID       string   `json:"terminal_id"`
-	Name             string   `json:"name"`
-	Killed           bool     `json:"killed"`
-	PGID             int32    `json:"pgid"`
-	ExitCode         *int32   `json:"exit_code"`
-	LeaseID          string   `json:"lease_id,omitempty"`
-	LeaseReleased    bool     `json:"lease_released"`
-	ReleasedLeaseIDs []string `json:"released_lease_ids"`
-	ReleasedPorts    []int32  `json:"released_ports"`
-}
-
-// SpaceBrowserOpenPayload encodes explicit options for POST /internal/v1/workbench/browser/open.
-type SpaceBrowserOpenPayload struct {
-	URL         string `json:"url"`
-	Split       string `json:"split,omitempty"`
-	ReuseOrigin *bool  `json:"reuse_origin,omitempty"`
-	Focus       *bool  `json:"focus,omitempty"`
-	NoOpen      *bool  `json:"no_open,omitempty"`
-	Title       string `json:"title,omitempty"`
-	LeaseID     string `json:"lease_id,omitempty"`
-	Summary     string `json:"summary,omitempty"`
-}
-
-// SpaceBrowserOpenResult preserves exact JSON fields returned by POST /internal/v1/workbench/browser/open.
-type SpaceBrowserOpenResult struct {
-	OK           bool    `json:"ok"`
-	CommandID    string  `json:"command_id"`
-	URL          string  `json:"url"`
-	Pane         string  `json:"pane"`
-	TabKind      string  `json:"tab_kind"`
-	ReuseOrigin  bool    `json:"reuse_origin"`
-	Reused       bool    `json:"reused"`
-	NoOpen       bool    `json:"no_open,omitempty"`
-	BrowserTabID *string `json:"browser_tab_id,omitempty"`
-	LeaseID      *string `json:"lease_id,omitempty"`
-	AckStatus    string  `json:"ack_status"`
-}
-
-// SpaceFileOpenPayload encodes explicit options for POST /internal/v1/workbench/file/open.
-type SpaceFileOpenPayload struct {
-	Path  string `json:"path"`
-	Line  *int32 `json:"line,omitempty"`
-	Mode  string `json:"mode,omitempty"`
-	Split string `json:"split,omitempty"`
-	Focus *bool  `json:"focus,omitempty"`
-	Title string `json:"title,omitempty"`
-}
-
-// SpaceStagePayload encodes explicit options for POST /internal/v1/workbench/stage.
-type SpaceStagePayload struct {
+// TerminalStagePayload encodes explicit options for POST /v1/workbench/stage.
+type TerminalStagePayload struct {
 	Cmd            string   `json:"cmd"`
 	Name           string   `json:"name,omitempty"`
 	Reuse          *bool    `json:"reuse,omitempty"`
@@ -609,79 +530,51 @@ type SpaceStagePayload struct {
 	Title          string   `json:"title,omitempty"`
 	Summary        string   `json:"summary,omitempty"`
 	Cwd            string   `json:"cwd,omitempty"`
+	BotID          string   `json:"bot_id,omitempty"`
+	SessionID      string   `json:"session_id,omitempty"`
+	WorktreeID     string   `json:"worktree_id,omitempty"`
 }
 
-// SpaceStageResult preserves exact JSON fields returned by POST /internal/v1/workbench/stage.
-type SpaceStageResult struct {
-	OK                bool    `json:"ok"`
-	TerminalID        string  `json:"terminal_id"`
-	PGID              int32   `json:"pgid"`
-	LeaseID           string  `json:"lease_id"`
-	LeaseLevel        string  `json:"lease_level"`
-	URL               string  `json:"url"`
-	Pane              string  `json:"pane"`
-	ReadyMS           int64   `json:"ready_ms"`
-	ReusedTerminal    bool    `json:"reused_terminal"`
-	Reused            bool    `json:"reused"`
-	NoOpen            bool    `json:"no_open,omitempty"`
-	BrowserTabID      *string `json:"browser_tab_id,omitempty"`
-	TerminalCommandID *string `json:"terminal_command_id,omitempty"`
-	BrowserCommandID  string  `json:"browser_command_id"`
-	AckStatus         string  `json:"ack_status"`
+// TerminalCleanupPayload encodes POST /v1/workbench/cleanup requests.
+type TerminalCleanupPayload struct {
+	LeaseID   string `json:"lease_id,omitempty"`
+	AllOwned  bool   `json:"all_owned,omitempty"`
+	BotID     string `json:"bot_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
 }
 
-// SpaceTerminalView represents one managed terminal entry returned by GET /internal/v1/workbench/list.
-type SpaceTerminalView struct {
-	TerminalID string  `json:"terminal_id"`
-	Name       string  `json:"name"`
-	Cmd        string  `json:"cmd"`
-	Alive      bool    `json:"alive"`
-	PGID       int32   `json:"pgid"`
-	ExitCode   *int32  `json:"exit_code"`
-	Ports      []int32 `json:"ports"`
-	LeaseID    string  `json:"lease_id,omitempty"`
-	StartedAt  string  `json:"started_at"`
+// TerminalRun calls POST /v1/workbench/terminals/run.
+func (c *Client) TerminalRun(ctx context.Context, req *TerminalRunPayload) (*TerminalRunResult, error) {
+	var resp TerminalRunResult
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/workbench/terminals/run", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("TerminalRun: %w", err)
+	}
+	return &resp, nil
 }
 
-// SpaceLeaseView represents one active lease entry returned by GET /internal/v1/workbench/list.
-type SpaceLeaseView struct {
-	LeaseID     string              `json:"lease_id"`
-	Level       string              `json:"level"`
-	BotID       string              `json:"bot_id"`
-	SessionID   string              `json:"session_id"`
-	RunID       string              `json:"run_id"`
-	ItemID      string              `json:"item_id,omitempty"`
-	TerminalIDs []string            `json:"terminal_ids"`
-	Terminals   []SpaceTerminalView `json:"terminals"`
-	BrowserTabs int32               `json:"browser_tabs"`
-	Released    bool                `json:"released"`
-}
-
-// WorktreeCreatePayload encodes explicit options for POST /internal/v1/worktree/create.
-type WorktreeCreatePayload struct {
-	ProjectID        string `json:"project_id,omitempty"`
-	Branch           string `json:"branch"`
-	BaseBranch       string `json:"base_branch,omitempty"`
-	DisplayName      string `json:"display_name,omitempty"`
-	ParentWorktreeID string `json:"parent_worktree_id,omitempty"`
-	AcquireLease     *bool  `json:"acquire_lease,omitempty"`
-	LeaseMode        string `json:"lease_mode,omitempty"`
-}
-
-// SpaceTerminalRead calls GET /internal/v1/workbench/terminal/read.
-func (c *Client) SpaceTerminalRead(ctx context.Context, req *SpaceTerminalReadPayload) (*SpaceTerminalReadResult, error) {
+// TerminalRead calls GET /v1/workbench/terminals/read.
+func (c *Client) TerminalRead(ctx context.Context, req *TerminalReadPayload) (*TerminalReadResult, error) {
 	q := url.Values{}
 	if req != nil {
 		if req.TerminalID != "" {
 			q.Set("terminal_id", req.TerminalID)
 		}
 		if req.Lines > 0 {
-			q.Set("lines", fmt.Sprintf("%d", req.Lines))
+			q.Set("lines", strconv.FormatInt(int64(req.Lines), 10))
+		}
+		if req.BotID != "" {
+			q.Set("bot_id", req.BotID)
+		}
+		if req.SessionID != "" {
+			q.Set("session_id", req.SessionID)
+		}
+		if req.WorktreeID != "" {
+			q.Set("worktree_id", req.WorktreeID)
 		}
 	}
-	var resp SpaceTerminalReadResult
-	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/workbench/terminal/read", q, nil, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceTerminalRead: %w", err)
+	var resp TerminalReadResult
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workbench/terminals/read", q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("TerminalRead: %w", err)
 	}
 	if resp.Ports == nil {
 		resp.Ports = []int32{}
@@ -689,62 +582,134 @@ func (c *Client) SpaceTerminalRead(ctx context.Context, req *SpaceTerminalReadPa
 	return &resp, nil
 }
 
-// SpaceTerminalKill calls POST /internal/v1/workbench/terminal/kill.
-func (c *Client) SpaceTerminalKill(ctx context.Context, req *SpaceTerminalKillPayload) (*SpaceTerminalKillResult, error) {
-	var resp SpaceTerminalKillResult
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/terminal/kill", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceTerminalKill: %w", err)
-	}
-	if resp.ReleasedLeaseIDs == nil {
-		resp.ReleasedLeaseIDs = []string{}
-	}
-	if resp.ReleasedPorts == nil {
-		resp.ReleasedPorts = []int32{}
+// TerminalWait calls POST /v1/workbench/terminals/wait.
+func (c *Client) TerminalWait(ctx context.Context, req *TerminalWaitPayload) (*TerminalWaitResult, error) {
+	var resp TerminalWaitResult
+	if err := c.tr.DoJSON(ctx, http.MethodPost, "/v1/workbench/terminals/wait", nil, req, &resp); err != nil {
+		return nil, fmt.Errorf("TerminalWait: %w", err)
 	}
 	return &resp, nil
 }
 
-// SpaceBrowserOpen calls POST /internal/v1/workbench/browser/open.
-func (c *Client) SpaceBrowserOpen(ctx context.Context, req *SpaceBrowserOpenPayload) (*SpaceBrowserOpenResult, error) {
-	var resp SpaceBrowserOpenResult
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/browser/open", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceBrowserOpen: %w", err)
+// TerminalKill calls POST /v1/workbench/terminals/kill preserving exact JSON fields.
+func (c *Client) TerminalKill(ctx context.Context, req *TerminalKillPayload) (map[string]any, error) {
+	resp, err := c.postMap(ctx, "TerminalKill", "/v1/workbench/terminals/kill", req)
+	if err != nil {
+		return nil, err
 	}
-	return &resp, nil
+	return ensureMapSlices(resp, "released_lease_ids", "released_ports"), nil
 }
 
-// SpaceFileOpen calls POST /internal/v1/workbench/file/open.
-func (c *Client) SpaceFileOpen(ctx context.Context, req *SpaceFileOpenPayload) (*InternalWorkbenchFileOpenResponse, error) {
-	var resp InternalWorkbenchFileOpenResponse
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/file/open", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceFileOpen: %w", err)
-	}
-	return &resp, nil
+// TerminalStage calls POST /v1/workbench/stage preserving exact JSON fields.
+func (c *Client) TerminalStage(ctx context.Context, req *TerminalStagePayload) (map[string]any, error) {
+	return c.postMap(ctx, "TerminalStage", "/v1/workbench/stage", req)
 }
 
-// SpaceStage calls POST /internal/v1/workbench/stage.
-func (c *Client) SpaceStage(ctx context.Context, req *SpaceStagePayload) (*SpaceStageResult, error) {
-	var resp SpaceStageResult
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/workbench/stage", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("SpaceStage: %w", err)
+// TerminalList calls GET /v1/workbench/list preserving exited_hidden_count and non-nil slices.
+func (c *Client) TerminalList(ctx context.Context, includeExited bool, botID, sessionID string) (map[string]any, error) {
+	q := url.Values{}
+	if includeExited {
+		q.Set("include_exited", "true")
 	}
-	return &resp, nil
+	if strings.TrimSpace(botID) != "" {
+		q.Set("bot_id", strings.TrimSpace(botID))
+	}
+	if strings.TrimSpace(sessionID) != "" {
+		q.Set("session_id", strings.TrimSpace(sessionID))
+	}
+	var resp map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/v1/workbench/list", q, nil, &resp); err != nil {
+		return nil, fmt.Errorf("TerminalList: %w", err)
+	}
+	return ensureMapSlices(resp, "leases", "terminals"), nil
 }
 
-// CreateWorktreeWithOptions calls POST /internal/v1/worktree/create preserving explicit false acquire_lease.
-func (c *Client) CreateWorktreeWithOptions(ctx context.Context, req *WorktreeCreatePayload) (*InternalWorktreeResponse, error) {
-	var resp InternalWorktreeResponse
-	if err := c.tr.DoJSON(ctx, http.MethodPost, "/internal/v1/worktree/create", nil, req, &resp); err != nil {
-		return nil, fmt.Errorf("CreateWorktreeWithOptions: %w", err)
+// TerminalCleanup calls POST /v1/workbench/cleanup preserving the nested report object.
+func (c *Client) TerminalCleanup(ctx context.Context, req *TerminalCleanupPayload) (map[string]any, error) {
+	resp, err := c.postMap(ctx, "TerminalCleanup", "/v1/workbench/cleanup", req)
+	if err != nil {
+		return nil, err
 	}
-	return &resp, nil
+	if report, ok := resp["report"].(map[string]any); ok {
+		ensureMapSlices(report, "cleaned_leases", "terminated_terminals", "released_ports", "errors")
+	}
+	return resp, nil
 }
 
-// SearchMemoryRaw calls POST /internal/v1/memory/search and returns the raw
-// decoded JSON map so optional server fields (such as match snippets or
-// excerpts) are preserved verbatim alongside the standard schema fields.
-func (c *Client) SearchMemoryRaw(ctx context.Context, req *MemorySearchRequest) (map[string]any, error) {
-	return c.postMap(ctx, "SearchMemoryRaw", "/internal/v1/memory/search", req)
+// AskUserRaw calls POST /internal/v1/ask and returns the decoded JSON map so
+// timeout cancellation metadata (cancelled=true) is preserved verbatim.
+func (c *Client) AskUserRaw(ctx context.Context, req *AskUserRequest) (map[string]any, error) {
+	return c.postMap(ctx, "AskUserRaw", "/internal/v1/ask", req)
+}
+
+// ProposeBotSoulEdit calls POST /internal/v1/bots/soul/propose and returns the
+// decoded JSON map so explicit false booleans (such as approved: false on
+// rejection) and zero line counts are preserved verbatim.
+func (c *Client) ProposeBotSoulEdit(ctx context.Context, req *InternalProposeBotSoulEditRequest) (map[string]any, error) {
+	return c.postMap(ctx, "ProposeBotSoulEdit", "/internal/v1/bots/soul/propose", req)
+}
+
+// BrowserOpenRequest opens a browser tab via POST /internal/v1/browser/open
+// while preserving explicit empty profile_id for bridge-side default selection.
+type BrowserOpenRequest struct {
+	ProfileID      string `json:"profile_id"`
+	URL            string `json:"url"`
+	Title          string `json:"title,omitempty"`
+	IsPinned       bool   `json:"is_pinned"`
+	ComputerTarget string `json:"computer_target,omitempty"`
+}
+
+// BrowserSnapshotRequest captures an incremental DOM/accessibility snapshot via
+// POST /internal/v1/browser/snapshot while preserving explicit false booleans.
+type BrowserSnapshotRequest struct {
+	BrowserTabID    string `json:"browser_tab_id"`
+	Delta           bool   `json:"delta"`
+	InteractiveOnly bool   `json:"interactive_only"`
+	Compact         bool   `json:"compact"`
+	Selector        string `json:"selector,omitempty"`
+}
+
+// BrowserActionRequest runs a single browser action via POST /internal/v1/browser/action
+// preserving explicit empty --value="" inputs via *string and typed extra_args.
+type BrowserActionRequest struct {
+	BrowserTabID    string                          `json:"browser_tab_id"`
+	Action          string                          `json:"action"`
+	URL             string                          `json:"url,omitempty"`
+	Ref             string                          `json:"ref,omitempty"`
+	Selector        string                          `json:"selector,omitempty"`
+	Value           *string                         `json:"value,omitempty"`
+	SecretRef       *InternalBrowserSecretRef       `json:"secret_ref,omitempty"`
+	Key             string                          `json:"key,omitempty"`
+	ExpectURL       string                          `json:"expect_url,omitempty"`
+	Delta           *bool                           `json:"delta,omitempty"`
+	InteractiveOnly *bool                           `json:"interactive_only,omitempty"`
+	Compact         *bool                           `json:"compact,omitempty"`
+	TimeoutMS       int                             `json:"timeout_ms,omitempty"`
+	ExtraArgs       *InternalBrowserActionExtraArgs `json:"extra_args,omitempty"`
+}
+
+// BrowserHandoffResumeRequest resumes a tab after human intervention via
+// POST /internal/v1/browser/handoff_resume while preserving explicit
+// zero-valued expected_control_epoch guards via *int64.
+type BrowserHandoffResumeRequest struct {
+	BrowserTabID         string `json:"browser_tab_id"`
+	Action               string `json:"action"`
+	Note                 string `json:"note,omitempty"`
+	ExpectedControlEpoch *int64 `json:"expected_control_epoch,omitempty"`
+}
+
+// BrowserBatchRequest executes a sequence of actions via POST /internal/v1/browser/batch
+// preserving explicit bail=false and verbatim JSON step objects.
+type BrowserBatchRequest struct {
+	BrowserTabID string          `json:"browser_tab_id"`
+	Steps        json.RawMessage `json:"steps"`
+	Bail         bool            `json:"bail"`
+	ExpectURL    string          `json:"expect_url,omitempty"`
+}
+
+// InternalBrowserPost posts a browser bridge action to /internal/v1/browser/<action>.
+func (c *Client) InternalBrowserPost(ctx context.Context, action string, body any) (map[string]any, error) {
+	return c.postMap(ctx, "InternalBrowserPost("+action+")", "/internal/v1/browser/"+action, body)
 }
 
 func (c *Client) postMap(ctx context.Context, op, routePath string, body any) (map[string]any, error) {
@@ -753,4 +718,16 @@ func (c *Client) postMap(ctx context.Context, op, routePath string, body any) (m
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	return resp, nil
+}
+
+func ensureMapSlices(m map[string]any, keys ...string) map[string]any {
+	if m == nil {
+		m = map[string]any{}
+	}
+	for _, k := range keys {
+		if _, ok := m[k]; !ok || m[k] == nil {
+			m[k] = []any{}
+		}
+	}
+	return m
 }

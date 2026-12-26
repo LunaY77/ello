@@ -217,26 +217,29 @@ erDiagram
 
 ### 5.3 `ello` CLI 契约
 
+`ello` CLI 默认输出单行紧凑确定性 JSON（支持 `--fields` 投影与 16 KiB 自动截断分页），所有会话接口统一走 `/v1/` 控制面：
+
 ```bash
-# 1. 运行期 Agent 自省（Internal Bridge）
-ello whoami [--json|--text]
-ello session show [--json|--text]
+# 1. 身份自省与会话查询（统一 /v1/，Agent Run 与宿主机均可调用）
+ello whoami [--fields <cols>]
+ello session show [session_id] [--fields <cols>]
+ello session delegations [session_id] [--fields <cols>]
 
-# 2. 会话检索与主会话实时委派查询（Public API）
-ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--json|--text]
-ello session delegations [session_id] [--json|--text]
+# 2. 宿主机独立会话生命周期（无 GUI 完整可用，Agent Run 内调用返回 exit 3 HOST_TOKEN_REQUIRED）
+ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--fields <cols>]
+ello session new --bot <name|id> [--title '<title>'] [--worktree <wid>] [--dry-run]
+ello session send <session_id> (--body '<msg>' | --body-file <path>) [--behavior auto|steer|queue|interrupt] [--idempotency-key <key>] [--dry-run]
+ello session stop <session_id> [--dry-run]
 
-# 3. 当前会话工作台终端、文件与浏览器协作原语（read/wait/kill 必填 <terminal_id> 或 --terminal-id <tid>）
-ello space terminal run --cmd '...' [--json|--text]
-ello space terminal read <terminal_id> [--lines 80] [--json|--text]
-ello space terminal wait <terminal_id> (--wait-pattern '<regex>' | --wait-port <port> | --wait-http '<url>' | --wait-exit) [--timeout 30] [--lines 80] [--json|--text]
-ello space terminal kill <terminal_id> [--json|--text]
-ello space file open <path> [--json|--text]
-ello space browser open <url> [--json|--text]
-ello space list [--json|--text]
+# 3. 关联受管终端与铺场（统一 /v1/workbench/*，完整契约见 08 篇）
+ello terminal run --command '<shell>' [--wait-exit | --ready-port <port> | --ready-http '<url>' | --ready-regex '<re>'] [--timeout 30] [--dry-run]
+ello terminal read <terminal_id> [--lines 80] [--cursor <offset>] [--fields <cols>]
+ello terminal wait <terminal_id> [--for exit|port|http|regex] [--wait-exit | --ready-port <port> | --ready-http '<url>' | --ready-regex '<re>'] [--timeout 30]
+ello terminal kill <terminal_id> [--dry-run]
+ello terminal list [--all] [--fields <cols>]
 ```
 
-> 消息发送、队列调序、跨 Bot 移交、提示词透视、上下文压缩与时光倒流通过 Public Control Plane `/v1/sessions/:sid/*` HTTP 接口与桌面会话界面直接执行。
+> 队列调序、跨 Bot 移交、提示词透视、上下文压缩与时光倒流通过 Public Control Plane `/v1/sessions/:sid/*` HTTP 接口与桌面会话界面直接执行。
 
 ---
 

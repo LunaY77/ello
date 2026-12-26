@@ -2,7 +2,10 @@ package workitem_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -180,14 +183,6 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 	if detail, err := fx.svc.InternalGetItem(ctx, scopeB, itemShared.ID); err != nil || detail.ID != itemShared.ID {
 		t.Fatalf("Beta read after share failed: %+v err=%v", detail, err)
 	}
-	// Beta can depend on a read-shared item when creating its own item.
-	if _, err := fx.svc.InternalCreateItem(ctx, scopeB, workitem.CreateInput{
-		OwnerBotID:       fx.botB,
-		Title:            "Downstream depending on shared item",
-		DependsOnItemIDs: []string{itemShared.ID},
-	}); err != nil {
-		t.Fatalf("expected Beta to depend on read-shared item, got %v", err)
-	}
 	// Beta STILL cannot update/comment/link/re-share on read-only share.
 	if _, err := fx.svc.InternalUpdateItem(ctx, scopeB, itemShared.ID, workitem.UpdateInput{
 		ExpectedRevision: itemShared.Revision + 1,
@@ -234,32 +229,23 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 	}
 }
 
-func TestWorkItemOrphanNeedsYouGuardAndBlockedByLifecycle(t *testing.T) {
+func TestWorkItemOrphanNeedsYouGuardAndFlatLifecycle(t *testing.T) {
 	ctx := context.Background()
 	fx := newTestFixture(t)
 
-	upstream, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
+	item, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID: fx.botA,
-		Title:      "Upstream dependency",
+		Title:      "Flat work item",
 		Status:     workitem.StatusInProgress,
 	})
 	if err != nil {
-		t.Fatalf("create upstream: %v", err)
-	}
-	downstream, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:       fx.botA,
-		Title:            "Downstream task",
-		Status:           workitem.StatusPlanned,
-		DependsOnItemIDs: []string{upstream.ID},
-	})
-	if err != nil {
-		t.Fatalf("create downstream: %v", err)
+		t.Fatalf("create item: %v", err)
 	}
 
 	// 1. Orphan transition -> needs_you without any linked pending inbox card is rejected with 422 VALIDATION_ERROR.
 	stNeedsYou := workitem.StatusNeedsYou
-	_, err = fx.svc.UpdateItem(ctx, upstream.ID, workitem.UpdateInput{
-		ExpectedRevision: upstream.Revision,
+	_, err = fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		ExpectedRevision: item.Revision,
 		Status:           &stNeedsYou,
 	})
 	if !errors.Is(err, errno.ValidationError) {
@@ -267,8 +253,8 @@ func TestWorkItemOrphanNeedsYouGuardAndBlockedByLifecycle(t *testing.T) {
 	}
 
 	// 2. AskNeedsYou atomically creates pending inbox + link + transitions to needs_you.
-	askRes, err := fx.svc.AskNeedsYou(ctx, upstream.ID, workitem.AskNeedsYouInput{
-		ExpectedRevision: upstream.Revision,
+	askRes, err := fx.svc.AskNeedsYou(ctx, item.ID, workitem.AskNeedsYouInput{
+		ExpectedRevision: item.Revision,
 		Question:         "Proceed with rollout?",
 		Options: []inbox.ChoiceOption{
 			{ID: "opt_1", Label: "Yes", Recommended: true},
@@ -279,51 +265,46 @@ func TestWorkItemOrphanNeedsYouGuardAndBlockedByLifecycle(t *testing.T) {
 		t.Fatalf("AskNeedsYou failed: %+v err=%v", askRes, err)
 	}
 
-	// 3. Resolve the inbox card, move item back to in_progress, then attempting -> needs_you again fails (no pending card).
+	// 3. waiting must not overwrite needs_you without force.
+	stWaiting := workitem.StatusWaiting
+	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		ExpectedRevision: askRes.Item.Revision,
+		Status:           &stWaiting,
+	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+		t.Fatalf("expected WorkItemIllegalTransition for needs_you -> waiting, got %v", err)
+	}
+
+	// 4. Resolve the inbox card, move item back to in_progress, then attempting -> needs_you again fails (no pending card).
 	if _, err := fx.inbSvc.Resolve(ctx, askRes.InboxItem.ID, inbox.ResolveInput{
 		Decision: map[string]any{"decision": "selected", "selected_option_ids": []string{"opt_1"}},
 	}); err != nil {
 		t.Fatalf("resolve inbox item: %v", err)
 	}
 	stInProg := workitem.StatusInProgress
-	progView, err := fx.svc.UpdateItem(ctx, upstream.ID, workitem.UpdateInput{
+	progView, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		ExpectedRevision: askRes.Item.Revision,
 		Status:           &stInProg,
 	})
 	if err != nil {
 		t.Fatalf("transition back to in_progress: %v", err)
 	}
-	if _, err := fx.svc.UpdateItem(ctx, upstream.ID, workitem.UpdateInput{
+	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		ExpectedRevision: progView.Revision,
 		Status:           &stNeedsYou,
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError after inbox card was resolved, got %v", err)
 	}
 
-	// 4. BLOCKED_BY projection: downstream is blocked while upstream != done, and clears automatically when upstream -> done.
-	detailBefore, err := fx.svc.GetItem(ctx, downstream.ID)
-	if err != nil || len(detailBefore.BlockedByItemIDs) != 1 || detailBefore.BlockedByItemIDs[0] != upstream.ID {
-		t.Fatalf("expected downstream blocked_by=[%s], got %+v err=%v", upstream.ID, detailBefore, err)
-	}
 	stDone := workitem.StatusDone
-	if _, err := fx.svc.UpdateItem(ctx, upstream.ID, workitem.UpdateInput{
+	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		ExpectedRevision: progView.Revision,
 		Status:           &stDone,
 	}); err != nil {
-		t.Fatalf("mark upstream done: %v", err)
+		t.Fatalf("mark item done: %v", err)
 	}
-	detailAfter, err := fx.svc.GetItem(ctx, downstream.ID)
-	if err != nil || len(detailAfter.BlockedByItemIDs) != 0 {
-		t.Fatalf("expected downstream blocked_by to clear after upstream done, got %+v err=%v", detailAfter, err)
-	}
-	listAfter, err := fx.svc.ListItems(ctx, workitem.ListOptions{OwnerBotID: &fx.botA})
-	if err != nil {
-		t.Fatalf("ListItems after upstream done: %v", err)
-	}
-	for _, it := range listAfter.Items {
-		if it.ID == downstream.ID && len(it.BlockedByItemIDs) != 0 {
-			t.Fatalf("expected list blocked_by empty after upstream done, got %v", it.BlockedByItemIDs)
-		}
+	detailAfter, err := fx.svc.GetItem(ctx, item.ID)
+	if err != nil || len(detailAfter.BlockedByItemIDs) != 0 || detailAfter.Depth != 1 || detailAfter.ParentItemID != nil {
+		t.Fatalf("expected flat completed detail, got %+v err=%v", detailAfter, err)
 	}
 }
 
@@ -361,8 +342,7 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 	fx.svc.SetCommentWakePort(wakePort)
 	fx.svc.SetAskWaiters(waiters)
 
-	// 1. 3-level hierarchy: root owned by botA -> child owned by botB -> grandchild owned by botC.
-	// Root owner botA MUST have write scope to ask on the depth=3 grandchild!
+	// 1. Flat WorkItems shared with write access allow collaborator Bot A to ask on Bot C's item.
 	root, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID: fx.botA,
 		SessionID:  &fx.sessA,
@@ -371,23 +351,16 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateItem root: %v", err)
 	}
-	child, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
-		ParentItemID: &root.ID,
-		OwnerBotID:   fx.botB,
-		SessionID:    &fx.sessB,
-		Title:        "Child migration task",
-	})
-	if err != nil {
-		t.Fatalf("CreateItem child: %v", err)
-	}
 	grandchild, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
-		ParentItemID: &child.ID,
-		OwnerBotID:   fx.botC,
-		SessionID:    &fx.sessC,
-		Title:        "Grandchild schema check",
+		OwnerBotID: fx.botC,
+		SessionID:  &fx.sessC,
+		Title:      "Shared schema check",
 	})
-	if err != nil || grandchild.Depth != 3 {
+	if err != nil || grandchild.Depth != 1 {
 		t.Fatalf("CreateItem grandchild: %+v err=%v", grandchild, err)
+	}
+	if _, err := fx.svc.ShareWorkItem(ctx, grandchild.ID, fx.botA, workitem.ShareAccessWrite, &fx.botC); err != nil {
+		t.Fatalf("ShareWorkItem: %v", err)
 	}
 
 	callerA := workitem.InternalCallerScope{
@@ -407,7 +380,7 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		},
 	}, waiters)
 	if err != nil {
-		t.Fatalf("AskOnWorkItem by ancestor root owner on depth=3 grandchild failed: %v", err)
+		t.Fatalf("AskOnWorkItem by write-shared bot failed: %v", err)
 	}
 	if ask1.Item.Status != workitem.StatusNeedsYou || ask1.Item.ActiveAsk == nil || ask1.Comment.Kind != workitem.CommentKindAsk {
 		t.Fatalf("unexpected ask1 result: %+v", ask1)
@@ -530,19 +503,10 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		t.Fatalf("expected ResolveChoiceInbox to wake hot waiter")
 	}
 
-	// 7. Cancelling an upstream dependency unblocks downstream blocked_by_item_ids,
-	// and cancelling an item with an open ask voids the ask & wakes its waiter.
-	depUp, err := fx.svc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: fx.botA, Title: "Optional upstream"})
+	// 7. Cancelling an item with an open ask voids the ask & wakes its waiter.
+	depUp, err := fx.svc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: fx.botA, Title: "Cancellable item"})
 	if err != nil {
 		t.Fatalf("CreateItem depUp: %v", err)
-	}
-	depDown, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:       fx.botA,
-		Title:            "Downstream item",
-		DependsOnItemIDs: []string{depUp.ID},
-	})
-	if err != nil || len(depDown.BlockedByItemIDs) != 1 {
-		t.Fatalf("expected depDown blocked by depUp, got %+v err=%v", depDown, err)
 	}
 	waitChCancel := waiters.Register("inb_cancel_1")
 	defer waiters.Discard("inb_cancel_1")
@@ -565,10 +529,6 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 	case <-waitChCancel:
 	default:
 		t.Fatalf("expected cancelling work item to wake open ask waiter")
-	}
-	downAfterCancel, err := fx.svc.GetItem(ctx, depDown.ID)
-	if err != nil || len(downAfterCancel.BlockedByItemIDs) != 0 {
-		t.Fatalf("expected cancelled upstream to unblock downstream, got %+v err=%v", downAfterCancel, err)
 	}
 
 	// 8. Force done requires non-empty ForceReason; human AllowReopen allows done -> in_progress while non-human rejects it.
@@ -931,7 +891,7 @@ func TestWaitingNoteAutoClearedWhenLeavingWaiting(t *testing.T) {
 
 	// 1. Staying in waiting while editing title preserves waiting_note.
 	setWaiting("等待 CI 完成")
-	renamed := "Waiting note cleanup verification (v2)"
+	renamed := "Waiting note cleanup verification (renamed)"
 	stayed, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		AutoRevision: true,
 		Title:        &renamed,
@@ -996,7 +956,22 @@ func TestWaitingNoteAutoClearedWhenLeavingWaiting(t *testing.T) {
 		t.Fatalf("expected waiting_note cleared on waiting -> needs_you via AskOnWorkItem, got %q", *askRes.Item.WaitingNote)
 	}
 
-	// 5. Transitioning out of waiting WITH explicit SetWaitingNote keeps the caller's explicit value.
+	// 5. While in needs_you, setting waiting without force is rejected; leaving needs_you -> in_progress first succeeds.
+	stWaitBlocked := workitem.StatusWaiting
+	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision: true,
+		Status:       &stWaitBlocked,
+	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+		t.Fatalf("expected WorkItemIllegalTransition for needs_you -> waiting, got %v", err)
+	}
+	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		AutoRevision: true,
+		Status:       &stInProg,
+	}); err != nil {
+		t.Fatalf("exit needs_you to in_progress: %v", err)
+	}
+
+	// 6. Transitioning out of waiting WITH explicit SetWaitingNote keeps the caller's explicit value.
 	setWaiting("等待第一轮检查")
 	explicitNote := "保留备注给排查参考"
 	withExplicit, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
@@ -1167,3 +1142,135 @@ func TestMultiSelectAskPersistsNormalizesAndWakesWithAskAnsweredSourceKind(t *te
 }
 
 func strPtr(v string) *string { return &v }
+
+func TestSharedArtifactsStoreRegisterListMetadataAndCompatibility(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	t.Setenv("HOME", dataDir)
+	t.Setenv("USERPROFILE", dataDir)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := db.NowISO()
+	if err := db.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID:                    "bot_art",
+		Name:                  "Researcher",
+		NameKey:               "researcher",
+		Role:                  "Research",
+		DefaultHarnessID:      "native",
+		DefaultEffort:         "medium",
+		DefaultPermissionMode: "accept_edits",
+		ComputerTarget:        "local",
+		WhoCanAsk:             "owner_only",
+		Enabled:               1,
+		Revision:              1,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	attachmentsDir := filepath.Join(dataDir, "attachments")
+	svc, err := workitem.NewService(db, attachmentsDir, nil)
+	if err != nil {
+		t.Fatalf("workitem.NewService: %v", err)
+	}
+
+	// Empty ListItems MUST serialize JSON with explicit "items":[] key.
+	emptyList, err := svc.ListItems(ctx, workitem.ListOptions{})
+	if err != nil {
+		t.Fatalf("ListItems empty: %v", err)
+	}
+	rawJSON, err := json.Marshal(emptyList)
+	if err != nil {
+		t.Fatalf("marshal emptyList: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"items":[]`) {
+		t.Fatalf("expected empty ListItems JSON to contain \"items\":[], got %s", string(rawJSON))
+	}
+
+	item, err := svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: "bot_art",
+		Title:      "Literature review deliverable",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	// 1. Write & register a report inside items/<id>/artifacts/reports/summary.md.
+	producer := "bot_art"
+	reg1, err := svc.RegisterArtifact(ctx, item.ID, workitem.RegisterArtifactInput{
+		Path:          "reports/summary.md",
+		Label:         "Executive summary",
+		Kind:          "report",
+		ProducerBotID: &producer,
+		Data:          []byte("# Findings\nKey metrics.\n"),
+	})
+	if err != nil {
+		t.Fatalf("RegisterArtifact bytes: %v", err)
+	}
+	if reg1.Source != workitem.ArtifactSourceArtifacts || reg1.SHA256 == "" || reg1.Label != "Executive summary" {
+		t.Fatalf("unexpected registered artifact: %+v", reg1)
+	}
+
+	// 2. Drop a file directly on disk under items/<id>/artifacts/data/metrics.json and register metadata.
+	artDir, err := svc.EnsureArtifactsDir(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("EnsureArtifactsDir: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(artDir, "data"), 0o700); err != nil {
+		t.Fatalf("mkdir data: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(artDir, "data", "metrics.json"), []byte(`{"latency_ms":12}`), 0o600); err != nil {
+		t.Fatalf("write metrics.json: %v", err)
+	}
+	reg2, err := svc.RegisterArtifact(ctx, item.ID, workitem.RegisterArtifactInput{
+		Path:  "data/metrics.json",
+		Label: "Latency benchmark",
+		Kind:  "data",
+	})
+	if err != nil || reg2.SizeBytes != 17 || reg2.ContentType != "application/json" {
+		t.Fatalf("RegisterArtifact existing file: %+v err=%v", reg2, err)
+	}
+
+	// 3. Compatibility read of historical attachments/<item_id>/ files.
+	savedAtt, err := svc.SaveAttachment(ctx, item.ID, "compat-note.txt", "text/plain", []byte("from attachments"))
+	if err != nil {
+		t.Fatalf("SaveAttachment: %v", err)
+	}
+
+	listed, err := svc.ListArtifacts(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ListArtifacts: %v", err)
+	}
+	if len(listed.Artifacts) != 3 {
+		t.Fatalf("expected 3 artifacts (2 in artifacts/ + 1 in attachments/), got %+v", listed.Artifacts)
+	}
+	meta, err := svc.GetArtifactMetadata(ctx, item.ID, savedAtt.Filename)
+	if err != nil || meta.Source != workitem.ArtifactSourceAttachments || meta.SizeBytes != 16 {
+		t.Fatalf("GetArtifactMetadata fallback failed: %+v err=%v", meta, err)
+	}
+
+	// 4. DetailView hydrates Artifacts and ArtifactsDir.
+	detail, err := svc.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetItem: %v", err)
+	}
+	if len(detail.Artifacts) != 3 || detail.ArtifactsDir == nil || *detail.ArtifactsDir != artDir {
+		t.Fatalf("unexpected DetailView artifacts: dir=%v count=%d", detail.ArtifactsDir, len(detail.Artifacts))
+	}
+
+	// 5. Path traversal and Windows reserved names are blocked.
+	for _, bad := range []string{"../escape.txt", "CON.txt", "notes.txt::$DATA", ".manifest.json"} {
+		if _, err := svc.RegisterArtifact(ctx, item.ID, workitem.RegisterArtifactInput{
+			Path: bad,
+			Data: []byte("bad"),
+		}); !errors.Is(err, errno.InvalidPathSegment) {
+			t.Errorf("RegisterArtifact(%q): expected InvalidPathSegment, got %v", bad, err)
+		}
+	}
+}

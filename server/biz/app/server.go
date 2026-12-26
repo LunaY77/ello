@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	workspacehandler "github.com/LunaY77/ello/server/biz/handler/workspace"
 	wsrthandler "github.com/LunaY77/ello/server/biz/handler/workspacert"
 	"github.com/LunaY77/ello/server/biz/middleware"
+	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	"github.com/LunaY77/ello/server/biz/pack"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
@@ -33,9 +36,9 @@ import (
 	workspacerouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wsrtrouter "github.com/LunaY77/ello/server/biz/router/workspacert"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
-	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 const (
@@ -44,8 +47,9 @@ const (
 )
 
 type healthzResponse struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
+	OK            bool   `json:"ok"`
+	Version       string `json:"version"`
+	DesktopOnline bool   `json:"desktop_online"`
 }
 
 func buildPublicServer(
@@ -67,15 +71,7 @@ func buildPublicServer(
 	if domains != nil && ln != nil {
 		domains.setPublicURL("http://" + ln.Addr().String())
 	}
-
-	peerClassifier := NewNetGuardPeerClassifier(PeerClassifierConfig{
-		Policy: netguard.SourcePolicy{
-			AllowPublic:  opts.AllowPublic,
-			RefusePublic: opts.RefusePublic,
-		},
-		TailscaleClient:       opts.TailscaleClient,
-		RequireTailscaleWhoIs: opts.RequireTailscaleWhoIs,
-	})
+	warnIfNonLoopbackListen(ln, errWriter)
 
 	maxBody := opts.Config.Server.MaxBodyBytes
 	if maxBody <= 0 {
@@ -99,7 +95,6 @@ func buildPublicServer(
 		}),
 		middleware.RequestID(),
 		otelMw,
-		middleware.NetworkBoundary(peerClassifier),
 		loopbackCORSMiddleware(),
 		middleware.BodyLimit(middleware.BodyLimitConfig{
 			DefaultMaxBytes: maxBody,
@@ -109,24 +104,33 @@ func buildPublicServer(
 		}),
 	)
 
-	mountPublicDomainRouters(h, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
+	var runTokens *RunTokenStore
+	if domains != nil {
+		runTokens = domains.runTokens
+	}
+	verifier := newCompositeTokenVerifier(deviceSvc, runTokens)
+
+	mountPublicDomainRouters(h, verifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
 
 	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
-		pack.OK(c, healthzResponse{OK: true, Version: version})
+		desktopOnline := hub != nil && hub.ActiveGUISubscriberCount() > 0
+		pack.OK(c, healthzResponse{OK: true, Version: version, DesktopOnline: desktopOnline})
 	})
 	h.POST(
 		"/v1/events/cancel",
-		middleware.Auth(deviceSvc),
+		middleware.Auth(verifier),
 		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+		middleware.RequireScope(middleware.ScopeAPIWrite),
 		hub.CancelHandler(),
 	)
-	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
+	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(verifier, "events", false)))
 	registerJSONRouteErrorHandlers(h)
 	return h
 }
 
 func mountPublicDomainRouters(
 	h *server.Hertz,
+	verifier middleware.TokenVerifier,
 	deviceSvc *authsvc.DeviceAuthService,
 	settingsSvc *authsvc.SettingsService,
 	eventsSvc *authsvc.EventsService,
@@ -137,68 +141,116 @@ func mountPublicDomainRouters(
 	idemStore middleware.IdempotencyStore,
 	redactor *SecretRedactorAdapter,
 ) {
-	// Mount all 10 public control-plane domains via explicit constructor injection;
-	// NEVER mount /internal/v1/* on the public listener.
-	authHandler := authhandler.NewHandler(deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub)
-	authrouter.RegisterProtected(h, authHandler, authrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
+	// Mount all 10 public control-plane domains via explicit constructor injection
+	// and per-route RBAC + Scope middleware; NEVER mount /internal/v1/* here.
+	authHandler := authhandler.NewHandler(
+		deviceSvc,
+		settingsSvc,
+		eventsSvc,
+		bootstrapSvc,
+		hub,
+		authhandler.WithWhoAmIContext(
+			makeWhoAmIAgentResolver(domains),
+			domains.getPublicURL,
+			resolveBundledSkillPath(domains.dataDir),
+		),
+	)
+	mwCfg := middleware.RouteMiddlewareConfig{
+		Verifier:    verifier,
 		DrainCheck:  drain,
 		Idempotency: idemStore,
-	})
-	cpMW := controlPlaneMiddleware(deviceSvc, drain, idemStore)
-	wsHandler := workspacehandler.NewHandler(domains.dirBrowser, domains.workspaceSvc, domains.prSvc)
-	workspacerouter.RegisterWithMiddleware(h, wsHandler, nil, cpMW...)
+	}
+	authrouter.RegisterProtected(h, authHandler, mwCfg)
+	wsHandler := workspacehandler.NewHandler(
+		domains.dirBrowser,
+		domains.workspaceSvc,
+		domains.prSvc,
+		workspacehandler.WithInternalWorktrees(domains.internalWorktree),
+	)
+	workspacerouter.RegisterProtected(h, wsHandler, mwCfg)
 	wsrtHandler := wsrthandler.NewHandler(
 		domains.codeComments, domains.fileSvc, domains.searchSvc, domains.terminalSvc, domains.portScanner, domains.workbenchSvc,
 	)
-	wsrtrouter.RegisterWithMiddleware(h, wsrtHandler, nil, cpMW...)
+	wsrtrouter.RegisterProtected(h, wsrtHandler, mwCfg)
 	hHandler := harnesshandler.NewHandler(
 		domains.harnessRegistry,
 		harnesshandler.WithSkillService(domains.skillSvc),
 		harnesshandler.WithObservabilityService(domains.observabilitySvc),
 	)
-	harnessrouter.RegisterWithMiddleware(h, hHandler, nil, cpMW...)
-	botHandler := bothandler.NewHandler(domains.botSvc, domains.folderSvc, domains.memorySvc, domains.workItemSvc, domains.inboxSvc, domains.askWaiters)
-	botrouter.RegisterWithMiddleware(h, botHandler, nil, cpMW...)
-	sessionrouter.RegisterProtected(h, domains.sessionHandler, sessionrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	harnessrouter.RegisterProtected(h, hHandler, mwCfg)
+	botHandler := bothandler.NewHandler(
+		domains.botSvc,
+		domains.folderSvc,
+		domains.memorySvc,
+		domains.workItemSvc,
+		domains.inboxSvc,
+		domains.askWaiters,
+		bothandler.WithProjectVisibility(makeAgentProjectVisibilityChecker(domains)),
+		bothandler.WithSecretRedactor(redactor.Redactor()),
+	)
+	botrouter.RegisterProtected(h, botHandler, mwCfg)
+	sessionrouter.RegisterProtected(h, domains.sessionHandler, mwCfg)
 	domains.ptyWSGateway = realtime.NewPTYWSGateway(realtime.PTYWSGatewayConfig{
 		Hub: hub,
 		LookupSession: func(terminalID string) (realtime.PTYSessionHandle, error) {
 			return domains.terminalSvc.GetManagedTerminal(terminalID)
 		},
-		Authenticator: makePTYWSAuthenticator(deviceSvc),
+		Authenticator: makePTYWSAuthenticator(verifier),
 	})
 	h.GET("/v1/terminals/:tid/ws", domains.ptyWSGateway.HertzHandler())
-	mountExtendedPublicRouters(h, deviceSvc, domains, drain, idemStore, redactor)
+	mountExtendedPublicRouters(h, verifier, domains, drain, idemStore, redactor)
 }
 
-func controlPlaneMiddleware(
-	verifier middleware.TokenVerifier,
-	drain middleware.DrainChecker,
-	idemStore middleware.IdempotencyStore,
-) []hertzapp.HandlerFunc {
-	if verifier == nil {
-		if idemStore != nil {
-			return []hertzapp.HandlerFunc{middleware.Idempotency(idemStore)}
+func makeWhoAmIAgentResolver(domains *domainBundle) authhandler.WhoAmIAgentContextResolver {
+	return func(ctx context.Context, scope *middleware.AgentScope) (*authmodel.WhoAmIBotSummary, *authmodel.WhoAmISessionSummary, error) {
+		if domains == nil || scope == nil {
+			return nil, nil, nil
 		}
-		return nil
+		var botView *authmodel.WhoAmIBotSummary
+		if domains.botSvc != nil && strings.TrimSpace(scope.BotID) != "" {
+			b, err := domains.botSvc.GetDetail(ctx, scope.BotID)
+			if err != nil {
+				return nil, nil, err
+			}
+			botView = &authmodel.WhoAmIBotSummary{
+				Id:                    b.ID,
+				Name:                  b.Name,
+				Role:                  b.Role,
+				DefaultHarnessId:      b.DefaultHarnessID,
+				DefaultModel:          b.DefaultModel,
+				DefaultPermissionMode: b.DefaultPermissionMode,
+			}
+		}
+		var sessView *authmodel.WhoAmISessionSummary
+		if domains.sessionSvc != nil && strings.TrimSpace(scope.SessionID) != "" {
+			s, err := domains.sessionSvc.GetSession(ctx, scope.SessionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			sessView = &authmodel.WhoAmISessionSummary{
+				Id:           s.ID,
+				Kind:         string(s.SessionKind),
+				Title:        s.Title,
+				ProjectId:    s.ProjectID,
+				WorktreeId:   s.WorktreeID,
+				WorktreePath: s.WorktreePath,
+				Branch:       s.Branch,
+			}
+		}
+		return botView, sessView, nil
 	}
-	var opts []middleware.AuthOption
-	if drain != nil {
-		opts = append(opts, middleware.WithDrainChecker(drain))
+}
+
+func makeAgentProjectVisibilityChecker(domains *domainBundle) bothandler.ProjectVisibilityChecker {
+	return func(ctx context.Context, botID, boundProjectID, targetProjectID string) (bool, error) {
+		if domains == nil || domains.internalWorktree == nil {
+			return false, nil
+		}
+		return domains.internalWorktree.IsProjectVisible(ctx, workspacert.InternalWorktreeScope{
+			BotID:     strings.TrimSpace(botID),
+			ProjectID: strings.TrimSpace(boundProjectID),
+		}, targetProjectID)
 	}
-	chain := []hertzapp.HandlerFunc{
-		middleware.Auth(verifier, opts...),
-		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
-	}
-	if idemStore != nil {
-		chain = append(chain, middleware.Idempotency(idemStore))
-	}
-	return chain
 }
 
 func makeHubPublisher(
@@ -292,9 +344,9 @@ func resolveGlobalSSEEventName(entity, action string) string {
 	}
 }
 
-func makeWSAuthenticator(deviceSvc *authsvc.DeviceAuthService, channel string, requireHostBridge bool) realtime.WSAuthenticator {
+func makeWSAuthenticator(verifier middleware.TokenVerifier, channel string, requireHostBridge bool) realtime.WSAuthenticator {
 	return func(r *http.Request) (string, int, string) {
-		principal, err := authenticateWSRequest(r, deviceSvc, channel)
+		principal, err := authenticateWSRequest(r, verifier, channel)
 		if err != nil {
 			if errors.Is(err, errno.Forbidden) {
 				return "", wsCloseForbidden, "Forbidden"
@@ -314,9 +366,9 @@ func makeWSAuthenticator(deviceSvc *authsvc.DeviceAuthService, channel string, r
 	}
 }
 
-func makePTYWSAuthenticator(deviceSvc *authsvc.DeviceAuthService) realtime.PTYWSAuthenticator {
+func makePTYWSAuthenticator(verifier middleware.TokenVerifier) realtime.PTYWSAuthenticator {
 	return func(r *http.Request) realtime.PTYWSAuthResult {
-		principal, err := authenticateWSRequest(r, deviceSvc, "terminal")
+		principal, err := authenticateWSRequest(r, verifier, "terminal")
 		if err != nil {
 			if errors.Is(err, errno.Forbidden) {
 				return realtime.PTYWSAuthResult{CloseCode: wsCloseForbidden, Reason: "Forbidden"}
@@ -337,16 +389,16 @@ func makePTYWSAuthenticator(deviceSvc *authsvc.DeviceAuthService) realtime.PTYWS
 	}
 }
 
-func authenticateWSRequest(r *http.Request, deviceSvc *authsvc.DeviceAuthService, channel string) (*middleware.Principal, error) {
+func authenticateWSRequest(r *http.Request, verifier middleware.TokenVerifier, channel string) (*middleware.Principal, error) {
 	if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); rawAuth != "" {
 		parts := strings.SplitN(rawAuth, " ", 2)
 		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
 			return nil, errors.New("invalid authorization header")
 		}
-		return deviceSvc.VerifyBearerToken(r.Context(), strings.TrimSpace(parts[1]), extractHTTPPeerIP(r.RemoteAddr))
+		return verifier.VerifyBearerToken(r.Context(), strings.TrimSpace(parts[1]), extractHTTPPeerIP(r.RemoteAddr))
 	}
 	if ticket := strings.TrimSpace(r.URL.Query().Get("ticket")); ticket != "" {
-		return deviceSvc.VerifyStreamTicket(r.Context(), ticket, channel)
+		return verifier.VerifyStreamTicket(r.Context(), ticket, channel)
 	}
 	return nil, errors.New("missing credentials")
 }
@@ -359,4 +411,74 @@ func extractHTTPPeerIP(remoteAddr string) string {
 		return trimmed
 	}
 	return "127.0.0.1"
+}
+
+// warnIfNonLoopbackListen emits a single structured startup warning when the
+// public HTTP listener binds beyond local loopback (127.0.0.1 / ::1) or Unix
+// domain sockets. It never logs credentials or token values.
+func warnIfNonLoopbackListen(ln net.Listener, errWriter io.Writer) {
+	if ln == nil {
+		return
+	}
+	addr := ln.Addr()
+	if addr == nil || isLoopbackOrUnixListenAddr(addr) {
+		return
+	}
+	const warnMsg = "public HTTP listener is bound to a non-loopback address; ensure a host firewall or TLS reverse proxy is in place; all protected endpoints enforce Bearer token authentication"
+	if errWriter != nil {
+		logger := slog.New(slog.NewTextHandler(errWriter, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		logger.Warn(warnMsg,
+			"event", "non_loopback_listen_warning",
+			"listen_addr", addr.String(),
+			"network", addr.Network(),
+		)
+		return
+	}
+	slog.Warn(warnMsg,
+		"event", "non_loopback_listen_warning",
+		"listen_addr", addr.String(),
+		"network", addr.Network(),
+	)
+}
+
+func isLoopbackOrUnixListenAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	if unixAddr, ok := addr.(*net.UnixAddr); ok {
+		return unixAddr != nil
+	}
+	netName := strings.ToLower(strings.TrimSpace(addr.Network()))
+	if netName == "unix" || netName == "unixpacket" {
+		return true
+	}
+	if tcpAddr, ok := addr.(*net.TCPAddr); ok {
+		if tcpAddr == nil {
+			return false
+		}
+		if parsed, valid := netip.AddrFromSlice(tcpAddr.IP); valid {
+			return parsed.Unmap().IsLoopback()
+		}
+		return false
+	}
+	raw := strings.TrimSpace(addr.String())
+	if raw == "" {
+		return false
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.TrimPrefix(raw, "[")
+	raw = strings.TrimSuffix(raw, "]")
+	if idx := strings.IndexByte(raw, '%'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	if strings.EqualFold(raw, "localhost") {
+		return true
+	}
+	parsed, err := netip.ParseAddr(raw)
+	if err != nil {
+		return false
+	}
+	return parsed.Unmap().IsLoopback()
 }

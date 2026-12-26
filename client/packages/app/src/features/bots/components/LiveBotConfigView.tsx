@@ -11,8 +11,10 @@ import {
 import type {
   BotConfigDocMode,
   BotConfigHeaderTabId,
+  BotConfigMemoryItemKey,
   BotConfigMemoryTab,
   BotConfigSectionId,
+  BotConfigWorkspaceView,
 } from './bot-config-types';
 import { BotConfigView } from './BotConfigView';
 
@@ -44,16 +46,19 @@ const MEMORY_TYPE_OPTIONS: readonly {
 export interface LiveBotConfigViewProps {
   /** 目标 Bot ID。 */
   readonly botId: string;
-  /** 受控/非受控左侧子导航分区（默认 `'general'`）。 */
+  /** 顶层工作区模式：`config`（单栏 4 组配置）或 `memory`（扁平 2 栏人设与记忆）。 */
+  readonly view?: BotConfigWorkspaceView;
+  /** 可选锚点/深链分区标识。 */
   readonly section?: BotConfigSectionId;
   readonly defaultSection?: BotConfigSectionId;
   readonly onSectionChange?: (section: BotConfigSectionId) => void;
-  /** 顶栏 3 Tab 状态（`hideHeader` 为 `false` 时展示）。 */
+  /** 顶栏 4 Tab 状态（`hideHeader` 为 `false` 时展示）。 */
   readonly activeHeaderTab?: BotConfigHeaderTabId;
   readonly onHeaderTabChange?: (tab: BotConfigHeaderTabId) => void;
   /** 当外层路由（如 `BotOverviewPage`）已绘制 Bot 页头时隐藏内置页头。 */
   readonly hideHeader?: boolean;
-  /** 深链直达 `SOUL.md` 或 `记忆库` 的初始子模式。 */
+  /** 深链直达人设与记忆时的初始选中文件与子模式。 */
+  readonly initialMemoryItem?: BotConfigMemoryItemKey;
   readonly initialSoulMode?: BotConfigDocMode;
   readonly initialMemoryTab?: BotConfigMemoryTab;
   /** Bot 删除成功后的外部回调（如路由跳转回工作台首页）。 */
@@ -73,19 +78,18 @@ function LiveBotConfigSkeleton({ className }: { readonly className?: string }) {
         className,
       )}
     >
-      <div className="flex min-h-0 flex-1 overflow-hidden rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]">
-        <div className="hidden w-[192px] flex-none flex-col gap-2 border-r border-border-subtle p-3 md:flex">
-          <Skeleton className="h-4 w-14 rounded-[var(--radius-xs)]" />
-          <Skeleton className="h-7 w-full rounded-[var(--radius-sm)]" />
-          <Skeleton className="h-7 w-full rounded-[var(--radius-sm)]" />
-          <Skeleton className="h-7 w-full rounded-[var(--radius-sm)]" />
-          <Skeleton className="h-7 w-full rounded-[var(--radius-sm)]" />
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper shadow-[var(--paper-lift)]">
+        <div className="flex items-center gap-2 border-b border-border-subtle px-8 py-2.5">
+          <Skeleton className="h-6 w-14 rounded-[var(--radius-sm)]" />
+          <Skeleton className="h-6 w-20 rounded-[var(--radius-sm)]" />
+          <Skeleton className="h-6 w-20 rounded-[var(--radius-sm)]" />
+          <Skeleton className="h-6 w-20 rounded-[var(--radius-sm)]" />
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-4 p-8">
+        <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col gap-4 p-8">
           <Skeleton className="h-6 w-40 rounded-[var(--radius-xs)]" />
-          <Skeleton className="h-12 w-full max-w-[680px] rounded-[var(--radius-md)]" />
-          <Skeleton className="h-12 w-full max-w-[680px] rounded-[var(--radius-md)]" />
-          <Skeleton className="h-12 w-full max-w-[680px] rounded-[var(--radius-md)]" />
+          <Skeleton className="h-12 w-full rounded-[var(--radius-md)]" />
+          <Skeleton className="h-12 w-full rounded-[var(--radius-md)]" />
+          <Skeleton className="h-12 w-full rounded-[var(--radius-md)]" />
         </div>
       </div>
     </div>
@@ -349,18 +353,20 @@ function NewTopicNoteDialog({
 
 /**
  * 生产级 Bot 配置工作区容器：100% 对接真实 Go 控制面 API，零假数据、零占位。
- * 供 `/b/:botId?tab=about` 与独立路由直接嵌入复用。
+ * 供 `/b/:botId?tab=memory` 与 `/b/:botId?tab=about` 直接嵌入复用。
  */
 export function LiveBotConfigView({
   botId,
+  view,
   section,
   defaultSection = 'general',
   onSectionChange,
-  activeHeaderTab = 'config',
+  activeHeaderTab,
   onHeaderTabChange,
   hideHeader = false,
+  initialMemoryItem,
   initialSoulMode = 'preview',
-  initialMemoryTab = 'topics',
+  initialMemoryTab,
   onDeleted,
   onOpenGlobalConnectors,
   className,
@@ -438,12 +444,14 @@ export function LiveBotConfigView({
         topicNotes={live.topicNotes}
         projectMemories={live.projectMemories}
         transferTargets={live.transferTargets}
+        view={view}
         section={section}
         defaultSection={defaultSection}
         onSectionChange={onSectionChange}
         activeHeaderTab={activeHeaderTab}
         onHeaderTabChange={onHeaderTabChange}
         hideHeader={hideHeader}
+        initialMemoryItem={initialMemoryItem}
         initialSoulMode={initialSoulMode}
         initialMemoryTab={initialMemoryTab}
         onUpdateProfile={live.updateProfile}

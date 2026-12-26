@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -359,8 +366,8 @@ describe('BrowserTab', () => {
     ).toBeInTheDocument();
 
     // Enter navigates to HTTPS URL and updates trust icon; Back/Forward works
-    await user.clear(urlInput);
-    await user.type(urlInput, 'example.com/docs{Enter}');
+    fireEvent.change(urlInput, { target: { value: 'example.com/docs' } });
+    fireEvent.keyDown(urlInput, { key: 'Enter' });
     expect(urlInput).toHaveValue('https://example.com/docs');
     expect(screen.getByLabelText('HTTPS 安全连接')).toBeInTheDocument();
 
@@ -370,13 +377,12 @@ describe('BrowserTab', () => {
     expect(urlInput).toHaveValue('https://example.com/docs');
 
     // Form 3-state validation: invalid URL shows alert onBlur, clears immediately once fixed
-    await user.clear(urlInput);
-    await user.type(urlInput, 'not a url');
+    await user.click(urlInput);
+    fireEvent.change(urlInput, { target: { value: 'not a url' } });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     await user.tab();
     expect(screen.getByRole('alert')).toHaveTextContent('请输入有效的网址');
-    await user.clear(urlInput);
-    await user.type(urlInput, 'localhost:5173');
+    fireEvent.change(urlInput, { target: { value: 'localhost:5173' } });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
@@ -415,8 +421,8 @@ describe('BrowserTab', () => {
 
     // Navigate to baidu.com without recreating tab
     const urlInput = screen.getByLabelText('页面地址');
-    await user.clear(urlInput);
-    await user.type(urlInput, 'baidu.com{Enter}');
+    fireEvent.change(urlInput, { target: { value: 'baidu.com' } });
+    fireEvent.keyDown(urlInput, { key: 'Enter' });
     await waitFor(() => {
       expect(bridge.navigateBrowserTab).toHaveBeenCalledWith(
         'btab_test01',

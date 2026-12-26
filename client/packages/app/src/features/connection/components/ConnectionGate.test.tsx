@@ -420,11 +420,13 @@ describe('ConnectionGate multi-host / pairing / 401 flows', () => {
       ).toHaveTextContent('主脑身份校验未通过');
       expect(getPrefsState().hostProfiles).toHaveLength(0);
 
-      // 2) 合法链接：Ed25519 验签通过后入库并进入主工作台
+      // 2) 合法链接：无多余「客户端」角标、自动折叠手动表单，Ed25519 验签通过后入库并进入主工作台
       await user.clear(pairInput);
       await user.type(pairInput, validUri);
-      expect(screen.getByTestId('connect-pair-role-pill')).toHaveTextContent(
-        '客户端',
+      expect(screen.queryByTestId('connect-pair-role-pill')).toBeNull();
+      expect(screen.getByTestId('connect-manual-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'false',
       );
       await user.click(screen.getByTestId('connect-pair-submit'));
       expect(await screen.findByText('主界面')).toBeInTheDocument();

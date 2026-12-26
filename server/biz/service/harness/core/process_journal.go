@@ -581,7 +581,14 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 		}
 		finalText := r.redactor.RedactText(finalRaw)
 
-		if strings.TrimSpace(finalText) != "" {
+		if scheduler.IsNoReplyText(finalText) {
+			// Exact single-turn NO_REPLY marker suppresses persisting a visible
+			// terminal assistant item; preserve assistantPersisted only when
+			// earlier tool commentary was already committed.
+			r.mu.Lock()
+			assistantPersisted = r.commentaryPersisted && !r.commentaryFailed
+			r.mu.Unlock()
+		} else if strings.TrimSpace(finalText) != "" {
 			err := r.executeOpSafe(flushCtx, journalOp{
 				kind:           opFinalAssistant,
 				text:           finalText,

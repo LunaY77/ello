@@ -1,7 +1,7 @@
 # Ello 全仓开发约束
 
 本文件定义 Ello 全仓（`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/` 与 `docs/`）的架构边界、编码准则与提交验证门禁。
-- **专项规范**：[Go 后端与 CLI 工程规范](server/AGENTS.md) · [Client 开发规范](client/AGENTS.md) · [桌面端设计规范 `DESIGN.md`](DESIGN.md)
+- **专项规范**：[Go 后端工程规范](server/AGENTS.md) · [独立 Go CLI 规范](cli/AGENTS.md) · [Client 开发规范](client/AGENTS.md) · [桌面端设计规范 `DESIGN.md`](DESIGN.md)
 - **文档与流程**：[全仓 33 篇文档总导航](docs/README.md) · [研发流程与三层真机验证 SOP](docs/sop/development-and-qa.md)
 
 ---
@@ -16,12 +16,14 @@
 
 ## 2. 架构北极星与模块物理边界
 
-- **长期架构北极星（无头内核 + CLI 100% 能力对等 + 薄 GUI 投影）**：
-  - `ello-server` 是唯一有状态控制面内核（全端统一默认数据目录 `~/.ello`、默认端口 `18421` 与 `~/.ello/run/server.json` 服务发现）；独立 `ello` CLI（零重依赖、默认 `--json`、非 TTY 洁净输出，供人类与外部 Agent 直接调用）与 Electron / Android GUI 作为平等的一等投影，共享 `idl/` 契约与全局 SSE。
-  - 所有新能力严格按 **`IDL -> ello-server -> ello CLI (--json) -> GUI`** 顺序交付，不制造 GUI 专属孤岛；能力权限统一通过 Token Scope 管控，不人为割裂界面公开功能与 Agent 内部功能；前端（React / Zustand）保持薄投影，严禁内置业务状态机、后台重试循环或跨步编排。
+- **长期架构北极星（无头内核 + 不对称双面投影：AX-First CLI + 薄 GUI 投影）**：
+  - `ello-server` 是唯一有状态控制面内核（全端统一默认数据目录 `~/.ello`、默认端口 `18421` 与 `~/.ello/run/server.json` 服务发现），对外提供**不对称双面投影**：
+    - **独立 `ello` CLI（100% AX-First，面向 Agent 与无 GUI 自动化）**：零服务端依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 `--fields` 投影、6 档语义退出码、RFC 7807 `stderr` 错误信封、不可信输入防线 + `--dry-run` + `--idempotency-key`、统一 `/v1/` Fail-Closed 凭据边界（绝不回退读宿主机 `api.token`），**不提供人类向 `--text` 美化表格或交互式 TTY 附着**；
+    - **Electron / Android GUI（薄投影，面向人类观察、审阅与拍板）**：复用 `idl/` 契约与 Global SSE，承接可视化分屏、Diff 批注、内联审批与交互式终端/浏览器，React / Zustand 严禁内置业务状态机、后台重试循环或跨步编排。
+  - 所有新能力严格按 **`IDL -> ello-server -> ello CLI -> GUI`** 顺序交付，不制造 GUI 专属孤岛；能力权限统一通过 Token Scope（`local_admin` / `ui_client` / `agent_run`）在 `/v1/` 管控，具体 CLI 约束见 [cli/AGENTS.md](cli/AGENTS.md)。
 - **依赖严格单向流动**：前端（`@ello/app` + `@ello/desktop-electron`）→ HTTP/SSE/WS → 控制面（`server/biz/app` → `biz/router` → `biz/handler` → `biz/service` → `biz/dal`）→ `server/pkg/`（含领域无关工具箱 `server/pkg/agent/`）。
 - **三二进制物理隔离**：
-  - `cli/`（二进制 `ello`，18 个命令组 / 89 条可执行子命令）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
+  - `cli/`（独立二进制 `ello`）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
 - **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（11 份公开业务域契约）是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（164 条路径 / 214 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto`（4 份内部契约）仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端。

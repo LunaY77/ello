@@ -65,6 +65,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		// Scenario B: CoordBot + BlockedWorker (pending approval summary redaction).
 		coordTurn          int
 		coordSwarmID       string
+		blockedSessionID   string
 		swarmStatusJSONOut string
 		swarmStatusTextOut string
 		mailAskJSONOut     string
@@ -209,7 +210,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 				<-profilesSeeded
 				writeChunk(toolCallSSE("c-br-2", "call_profiles_json", `ello browser profiles --json`))
 			case 3:
-				writeChunk(toolCallSSE("c-br-3", "call_profiles_text", `ello browser profiles --scope-kind global --text`))
+				writeChunk(toolCallSSE("c-br-3", "call_profiles_text", `ello browser profiles --scope-kind global`))
 			case 4:
 				writeChunk(toolCallSSE("c-br-4", "call_open_auto", fmt.Sprintf(`ello browser open %s/preview --json`, targetSite.URL)))
 			default:
@@ -217,7 +218,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 				writeChunk(stopSSE("c-br-5", "browser-bridge-verified"))
 			}
 
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "Approval summary task"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Approval summary task"):
 			mu.Lock()
 			already := blockedTriggered
 			blockedTriggered = true
@@ -235,13 +236,35 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 			mu.Lock()
 			coordTurn++
 			turn := coordTurn
-			if out := extractToolOutput(reqPayload.Messages, "call_spawn_blk"); out != "" && coordSwarmID == "" {
+			if out := extractToolOutput(reqPayload.Messages, "call_spawn_blk"); out != "" && (coordSwarmID == "" || blockedSessionID == "") {
 				var sp struct {
-					SwarmID string `json:"swarm_id"`
+					SwarmID           string `json:"swarm_id"`
+					AssignedSessionID string `json:"assigned_session_id"`
+					Task              *struct {
+						SwarmID           string `json:"swarm_id"`
+						AssignedSessionID string `json:"assigned_session_id"`
+					} `json:"task"`
+					Target *struct {
+						SessionID string `json:"session_id"`
+					} `json:"target"`
 				}
 				if idx := strings.Index(out, "{"); idx >= 0 {
 					_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&sp)
-					coordSwarmID = sp.SwarmID
+					if coordSwarmID == "" {
+						coordSwarmID = sp.SwarmID
+						if coordSwarmID == "" && sp.Task != nil {
+							coordSwarmID = sp.Task.SwarmID
+						}
+					}
+					if blockedSessionID == "" {
+						blockedSessionID = sp.AssignedSessionID
+						if blockedSessionID == "" && sp.Task != nil {
+							blockedSessionID = sp.Task.AssignedSessionID
+						}
+						if blockedSessionID == "" && sp.Target != nil {
+							blockedSessionID = sp.Target.SessionID
+						}
+					}
 				}
 			}
 			if out := extractToolOutput(reqPayload.Messages, "call_swarm_json"); out != "" {
@@ -256,21 +279,28 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 			if out := extractToolOutput(reqPayload.Messages, "call_ask_text"); out != "" {
 				mailAskTextOut = out
 			}
-			swmID := coordSwarmID
+			blkSID := blockedSessionID
+			if blkSID == "" {
+				blkSID = "BlockedWorker316"
+			}
 			mu.Unlock()
 
 			switch turn {
 			case 1:
-				writeChunk(toolCallSSE("c-crd-1", "call_spawn_blk", `ello swarm spawn --to BlockedWorker316 --title "Approval summary task" --json`))
+				writeChunk(toolCallSSE("c-crd-1", "call_spawn_blk", `ello delegate start --to BlockedWorker316 --title "Approval summary task"`))
 			case 2:
-				<-blockedInboxReady
-				writeChunk(toolCallSSE("c-crd-2", "call_swarm_json", fmt.Sprintf(`ello swarm status --swarm-id %s --json`, swmID)))
+				select {
+				case <-blockedInboxReady:
+				case <-r.Context().Done():
+					return
+				}
+				writeChunk(toolCallSSE("c-crd-2", "call_swarm_json", `ello delegate status`))
 			case 3:
-				writeChunk(toolCallSSE("c-crd-3", "call_swarm_text", fmt.Sprintf(`ello swarm status --swarm-id %s --text`, swmID)))
+				writeChunk(toolCallSSE("c-crd-3", "call_swarm_text", `ello delegate status --fields id,title,pending_approvals`))
 			case 4:
-				writeChunk(toolCallSSE("c-crd-4", "call_ask_json", fmt.Sprintf(`ello mail ask --to BlockedWorker316 --swarm-id %s --question "What is blocked?" --wait --timeout 2 --json`, swmID)))
+				writeChunk(toolCallSSE("c-crd-4", "call_ask_json", fmt.Sprintf(`ello mail ask --to %s --question "What is blocked?" --wait --timeout 2`, blkSID)))
 			case 5:
-				writeChunk(toolCallSSE("c-crd-5", "call_ask_text", fmt.Sprintf(`ello mail ask --to BlockedWorker316 --swarm-id %s --question "What is blocked text?" --wait --timeout 2 --text`, swmID)))
+				writeChunk(toolCallSSE("c-crd-5", "call_ask_text", fmt.Sprintf(`ello mail ask --to %s --question "What is blocked text?" --wait --timeout 2 --fields ok,target_state,target_pending_approvals`, blkSID)))
 			default:
 				coordDoneOnce.Do(func() { close(coordDone) })
 				writeChunk(stopSSE("c-crd-6", "approval-summary-verified"))
@@ -280,7 +310,10 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 			writeChunk(stopSSE("c-default", "ok"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")
@@ -430,8 +463,8 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(gotProfilesText, "bprof_global_live") || strings.Contains(gotProfilesText, "bprof_bot_live") || !strings.Contains(gotProfilesText, "SCOPE_KIND") {
-		t.Fatalf("Scenario A2 failed: --scope-kind global --text output unexpected:\n%s", gotProfilesText)
+	if !strings.Contains(gotProfilesText, "bprof_global_live") || strings.Contains(gotProfilesText, "bprof_bot_live") || !strings.Contains(gotProfilesText, `"scope_kind":"global"`) {
+		t.Fatalf("Scenario A2 failed: --scope-kind global output unexpected:\n%s", gotProfilesText)
 	}
 
 	if strings.Contains(gotOpenAuto, "MISSING_AUTH") {
@@ -2006,15 +2039,15 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		case 15:
 			if runtime.GOOS == "windows" {
 				writeChunk(toolCallSSE("i-15", "c_os_run",
-					`ello space terminal run --name oneshot-l1 --cmd "Write-Output 'ONESHOT_L1_OK'" --wait-pattern ONESHOT_L1_OK --lease session --json`))
+					`ello terminal run --name oneshot-l1 --command "Write-Output 'ONESHOT_L1_OK'" --ready-regex ONESHOT_L1_OK --lease session`))
 			} else {
 				writeChunk(toolCallSSE("i-15", "c_os_run",
-					fmt.Sprintf(`ello space terminal run --name oneshot-l1 --cmd %q --wait-pattern ONESHOT_L1_OK --lease session --json`, `printf 'ONESHOT_L1_OK\n'`)))
+					fmt.Sprintf(`ello terminal run --name oneshot-l1 --command %q --ready-regex ONESHOT_L1_OK --lease session`, `printf 'ONESHOT_L1_OK\n'`)))
 			}
 		case 16:
-			sleepThenList := `sleep 0.3 && ello space list --json && printf '\n---ALL---\n' && ello space list --all --json`
+			sleepThenList := `sleep 0.3 && ello terminal list && printf '\n---ALL---\n' && ello terminal list --all`
 			if runtime.GOOS == "windows" {
-				sleepThenList = `Start-Sleep -Milliseconds 400; ello space list --json; Write-Output '---ALL---'; ello space list --all --json`
+				sleepThenList = `Start-Sleep -Milliseconds 400; ello terminal list; Write-Output '---ALL---'; ello terminal list --all`
 			}
 			writeChunk(toolCallSSE("i-16", "c_os_list", sleepThenList))
 		case 17:
@@ -2022,10 +2055,10 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 				// Inner PTY runs PowerShell: invoke compiled helper via '&' call operator.
 				inner := fmt.Sprintf(`& %s`, psQuote(listenerBin))
 				writeChunk(toolCallSSE("i-17", "c_tcp_run",
-					fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd "%s" --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, inner)))
+					fmt.Sprintf(`ello terminal run --name tcp-l1 --command "%s" --ready-regex "LIVE_LISTEN_PORT=[0-9]+" --lease session`, inner)))
 			} else {
 				writeChunk(toolCallSSE("i-17", "c_tcp_run",
-					fmt.Sprintf(`ello space terminal run --name tcp-l1 --cmd %q --wait-pattern "LIVE_LISTEN_PORT=[0-9]+" --lease session --json`, listenerBin)))
+					fmt.Sprintf(`ello terminal run --name tcp-l1 --command %q --ready-regex "LIVE_LISTEN_PORT=[0-9]+" --lease session`, listenerBin)))
 			}
 		case 18:
 			fetchCmd := fmt.Sprintf(`%q -fetch-list`, listenerBin)
@@ -2034,13 +2067,16 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			}
 			writeChunk(toolCallSSE("i-18", "c_tcp_list", fetchCmd))
 		case 19:
-			writeChunk(toolCallSSE("i-19", "c_tcp_clean", fmt.Sprintf(`ello space cleanup --lease-id %s --json`, lid)))
+			writeChunk(toolCallSSE("i-19", "c_tcp_clean", fmt.Sprintf(`ello terminal cleanup --lease-id %s`, lid)))
 		default:
 			doneOnce.Do(func() { close(doneCh) })
 			writeChunk(stopSSE("i-done", "issue-355-l1-complete"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")
@@ -2503,7 +2539,10 @@ ctx.fillRect(40, 40, 240, 120);
 			writeChunk(stopSSE("ask-4", "all-l1-checks-done"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")

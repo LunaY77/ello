@@ -31,6 +31,7 @@ var (
 	ConnectorBotACL       *connectorBotACL
 	ConnectorRoute        *connectorRoute
 	ConnectorWhitelist    *connectorWhitelist
+	EventWait             *eventWait
 	GitHubObjectSnapshot  *gitHubObjectSnapshot
 	IdempotencyKey        *idempotencyKey
 	InboxItem             *inboxItem
@@ -79,6 +80,7 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	ConnectorBotACL = &Q.ConnectorBotACL
 	ConnectorRoute = &Q.ConnectorRoute
 	ConnectorWhitelist = &Q.ConnectorWhitelist
+	EventWait = &Q.EventWait
 	GitHubObjectSnapshot = &Q.GitHubObjectSnapshot
 	IdempotencyKey = &Q.IdempotencyKey
 	InboxItem = &Q.InboxItem
@@ -128,6 +130,7 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		ConnectorBotACL:       newConnectorBotACL(db, opts...),
 		ConnectorRoute:        newConnectorRoute(db, opts...),
 		ConnectorWhitelist:    newConnectorWhitelist(db, opts...),
+		EventWait:             newEventWait(db, opts...),
 		GitHubObjectSnapshot:  newGitHubObjectSnapshot(db, opts...),
 		IdempotencyKey:        newIdempotencyKey(db, opts...),
 		InboxItem:             newInboxItem(db, opts...),
@@ -178,6 +181,7 @@ type Query struct {
 	ConnectorBotACL       connectorBotACL
 	ConnectorRoute        connectorRoute
 	ConnectorWhitelist    connectorWhitelist
+	EventWait             eventWait
 	GitHubObjectSnapshot  gitHubObjectSnapshot
 	IdempotencyKey        idempotencyKey
 	InboxItem             inboxItem
@@ -231,6 +235,7 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		ConnectorBotACL:       q.ConnectorBotACL.clone(db),
 		ConnectorRoute:        q.ConnectorRoute.clone(db),
 		ConnectorWhitelist:    q.ConnectorWhitelist.clone(db),
+		EventWait:             q.EventWait.clone(db),
 		GitHubObjectSnapshot:  q.GitHubObjectSnapshot.clone(db),
 		IdempotencyKey:        q.IdempotencyKey.clone(db),
 		InboxItem:             q.InboxItem.clone(db),
@@ -289,6 +294,7 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		ConnectorBotACL:       q.ConnectorBotACL.replaceDB(db),
 		ConnectorRoute:        q.ConnectorRoute.replaceDB(db),
 		ConnectorWhitelist:    q.ConnectorWhitelist.replaceDB(db),
+		EventWait:             q.EventWait.replaceDB(db),
 		GitHubObjectSnapshot:  q.GitHubObjectSnapshot.replaceDB(db),
 		IdempotencyKey:        q.IdempotencyKey.replaceDB(db),
 		InboxItem:             q.InboxItem.replaceDB(db),
@@ -337,6 +343,7 @@ type queryCtx struct {
 	ConnectorBotACL       IConnectorBotACLDo
 	ConnectorRoute        IConnectorRouteDo
 	ConnectorWhitelist    IConnectorWhitelistDo
+	EventWait             IEventWaitDo
 	GitHubObjectSnapshot  IGitHubObjectSnapshotDo
 	IdempotencyKey        IIdempotencyKeyDo
 	InboxItem             IInboxItemDo
@@ -385,6 +392,7 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		ConnectorBotACL:       q.ConnectorBotACL.WithContext(ctx),
 		ConnectorRoute:        q.ConnectorRoute.WithContext(ctx),
 		ConnectorWhitelist:    q.ConnectorWhitelist.WithContext(ctx),
+		EventWait:             q.EventWait.WithContext(ctx),
 		GitHubObjectSnapshot:  q.GitHubObjectSnapshot.WithContext(ctx),
 		IdempotencyKey:        q.IdempotencyKey.WithContext(ctx),
 		InboxItem:             q.InboxItem.WithContext(ctx),

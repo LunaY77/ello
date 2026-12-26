@@ -130,6 +130,11 @@ func (e *Engine) computeNextSleepDuration(ctx context.Context) time.Duration {
 	if dl, err := e.onceWaits.EarliestDeadline(ctx); err == nil && dl != nil {
 		best = minPositiveDuration(best, dl.Sub(now))
 	}
+	if sw := e.getEventWaitSweeper(); sw != nil {
+		if dl, ok, err := sw.EarliestDeadline(ctx); err == nil && ok {
+			best = minPositiveDuration(best, dl.Sub(now))
+		}
+	}
 	return best
 }
 

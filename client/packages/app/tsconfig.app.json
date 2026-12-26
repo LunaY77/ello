@@ -20,5 +20,14 @@
     "allowJs": false
   },
   "include": ["src"],
-  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/testing/setup-tests.ts"]
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "src/**/*.stories.ts",
+    "src/**/*.stories.tsx",
+    "src/**/*-story-data.ts",
+    "src/features/settings/components/SettingsStoryBoundary.tsx",
+    "src/features/approvals/components/StoryShell.tsx",
+    "src/testing/setup-tests.ts"
+  ]
 }

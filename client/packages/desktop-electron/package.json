@@ -25,7 +25,7 @@
     "lint": "eslint --cache --cache-location .eslintcache src --max-warnings 0",
     "lint:fix": "eslint --cache --cache-location .eslintcache src --fix",
     "format": "prettier --write \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\""
+    "format:check": "prettier --cache --cache-location .prettiercache --cache-strategy content --check \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\""
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

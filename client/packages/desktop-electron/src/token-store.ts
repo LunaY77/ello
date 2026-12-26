@@ -114,14 +114,14 @@ export function resolveElloHomeDir(
   return homeDirectory ? path.join(homeDirectory, '.ello') : null;
 }
 
-/** 计算本机服务 Token 文件路径：优先 `$ELLO_HOME/run/api.token`，否则 `~/.ello/run/api.token`。 */
+/** 计算本机服务 Token 文件路径：优先 `$ELLO_HOME/api.token`，否则 `~/.ello/api.token`（与 `ello-server` 及 `ello` CLI 一致）。 */
 export function resolveLocalTokenPath(
   elloHome?: string,
   homeDirectory: string | undefined = homedir(),
 ): string | null {
   const root = resolveElloHomeDir(elloHome, homeDirectory);
   if (!root) return null;
-  return path.join(root, 'run', 'api.token');
+  return path.join(root, 'api.token');
 }
 
 /** 计算本机服务发现文件路径：优先 `$ELLO_HOME/run/server.json`，否则 `~/.ello/run/server.json`。 */
@@ -452,9 +452,9 @@ export interface DesktopTokenStoreOptions {
 
 /**
  * 桌面端主进程 Token 存储：
- * - 本机连接：只读 `$ELLO_HOME/run/api.token`（不跟随 symlink、上限 4096B）；
+ * - 本机连接：优先读取 `$ELLO_HOME/api.token`，缺失时兼容回退 `$ELLO_HOME/run/api.token`（不跟随 symlink、上限 4096B）；
  * - 远端/配对连接：经 Electron `safeStorage` 加密后按 `profileId` 隔离并以 `0o600` 原子写入
- *   `<userData>/profile-tokens/<profileId>.enc`（同时兼容旧版 `<userData>/remote-token.enc`）。
+ *   `<userData>/profile-tokens/<profileId>.enc`（同时兼容 `remote-token.enc`）。
  */
 export class DesktopTokenStore {
   private readonly userDataDir: string;
@@ -483,14 +483,14 @@ export class DesktopTokenStore {
     return path.join(this.profileTokensDir, `${safeId}.enc`);
   }
 
-  /** 读取本机服务 Token（优先 `$ELLO_HOME/run/api.token`，不存在时回退 `$ELLO_HOME/api.token`）。 */
+  /** 读取本机服务 Token（优先 `$ELLO_HOME/api.token`，不存在时兼容回退 `$ELLO_HOME/run/api.token`）。 */
   readLocalToken(): string {
     const homeDir = this.homeDirectory ?? homedir();
     const tokenPath = resolveLocalTokenPath(this.elloHome, homeDir);
     if (!tokenPath) {
       throw new Error('找不到用户目录');
     }
-    const rootDir = path.dirname(path.dirname(tokenPath));
+    const rootDir = path.dirname(tokenPath);
     try {
       const rootStat = lstatSync(rootDir);
       if (rootStat.isSymbolicLink()) {
@@ -506,14 +506,13 @@ export class DesktopTokenStore {
     } catch (err) {
       const cause = err instanceof Error ? err.cause : undefined;
       if (isErrnoCode(cause, 'ENOENT')) {
-        const directTokenPath = path.join(rootDir, 'api.token');
+        const runTokenPath = path.join(rootDir, 'run', 'api.token');
         try {
-          return readLocalTokenFile(directTokenPath);
-        } catch (directErr) {
-          const directCause =
-            directErr instanceof Error ? directErr.cause : undefined;
-          if (!isErrnoCode(directCause, 'ENOENT')) {
-            throw directErr;
+          return readLocalTokenFile(runTokenPath);
+        } catch (runErr) {
+          const runCause = runErr instanceof Error ? runErr.cause : undefined;
+          if (!isErrnoCode(runCause, 'ENOENT')) {
+            throw runErr;
           }
         }
       }

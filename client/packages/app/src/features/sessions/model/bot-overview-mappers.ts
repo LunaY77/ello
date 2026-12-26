@@ -217,12 +217,13 @@ function mapSessionKind(rawKind: string): SessionThumbnailKind {
   return 'project';
 }
 
-/** 解析路由查询参数 `?tab=chats|items|about` 为合法的 `BotOverviewTab`。 */
+/** 解析路由查询参数 `?tab=chats|items|memory|about` 为合法的 `BotOverviewTab`。 */
 export function parseBotOverviewTab(
   raw: string | null | undefined,
 ): BotOverviewTab {
   const normalized = raw?.trim().toLowerCase();
   if (normalized === 'items') return 'items';
+  if (normalized === 'memory' || normalized === 'soul') return 'memory';
   if (normalized === 'about' || normalized === 'config') return 'about';
   return 'chats';
 }

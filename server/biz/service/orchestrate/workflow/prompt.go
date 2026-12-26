@@ -109,6 +109,30 @@ func RenderWorkflowPrompt(prompt string, precheckOut, eventName *string, eventPa
 	return rendered
 }
 
+// buildExternalEventSummary formats an external_event wakeup outcome summary
+// using the same server-verified trust header, untrusted-field truncation,
+// random-nonce security fence, and secret redaction enforced for event workflows.
+func (e *Engine) buildExternalEventSummary(
+	eventName string,
+	normPayload json.RawMessage,
+	verifiedTrust *EventTrustContext,
+) string {
+	base := fmt.Sprintf("External event %q matched.", eventName)
+	var rendered string
+	if len(normPayload) == 0 || string(normPayload) == "{}" {
+		rendered = base
+		if header := BuildEventTrustHeader(eventName, verifiedTrust); header != "" {
+			rendered = header + "\n" + base
+		}
+	} else {
+		rendered = RenderWorkflowPrompt(base, nil, &eventName, normPayload, verifiedTrust)
+	}
+	if e != nil && e.redactor != nil {
+		return e.redactor.RedactText(rendered)
+	}
+	return rendered
+}
+
 func truncateEventPayloadJSON(raw json.RawMessage, maxChars int) string {
 	norm, err := ports.NormalizeJSONObject(raw, false)
 	if err != nil {

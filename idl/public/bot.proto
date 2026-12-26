@@ -7,6 +7,7 @@ import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
 import "public/base.proto";
 import "public/session.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/bot";
 
@@ -76,7 +77,10 @@ message ReorderBotFoldersInput {
 // UpdateBotFolderRequest updates a Bot folder name or position under optional expected_revision.
 message UpdateBotFolderRequest {
   string folder_id = 1 [(api.path) = "folder_id"];
-  optional int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional int64 expected_revision = 2 [
+    (api.body) = "expected_revision",
+    (api.vd) = "@:$==nil || $>=1; msg:'expected_revision must be >= 1.'"
+  ];
   optional string name = 3 [(api.body) = "name"];
   optional int64 position = 4 [(api.body) = "position"];
 }
@@ -225,7 +229,10 @@ message ListBotsRequest {
   bool include_archived = 1 [(api.query) = "include_archived"];
   optional bool include_paused = 2 [(api.query) = "include_paused"];
   string cursor = 3 [(api.query) = "cursor"];
-  optional int32 limit = 4 [(api.query) = "limit"];
+  optional int32 limit = 4 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
   string folder_id = 5 [(api.query) = "folder_id"];
 }
 
@@ -297,7 +304,10 @@ message DeleteBotRequest {
   string mode = 2 [(api.query) = "mode"];
   string reassign_to_bot_id = 3 [(api.query) = "reassign_to_bot_id"];
   bool allow_orphan_archive = 4 [(api.query) = "allow_orphan_archive"];
-  optional int64 expected_revision = 5 [(api.query) = "expected_revision"];
+  optional int64 expected_revision = 5 [
+    (api.query) = "expected_revision",
+    (api.vd) = "@:$==nil || $>=1; msg:'expected_revision must be an integer >= 1.'"
+  ];
 }
 
 // DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival.
@@ -321,7 +331,10 @@ message DeleteBotResult {
 // BotActionRequest carries an optional expected_revision for pause/resume/mute/unmute.
 message BotActionRequest {
   string bot_id = 1 [(api.path) = "bot_id"];
-  optional int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional int64 expected_revision = 2 [
+    (api.body) = "expected_revision",
+    (api.vd) = "@:$==nil || $>=1; msg:'expected_revision must be >= 1.'"
+  ];
 }
 
 // HomeSessionResetRequest resets a Bot's Home Chat atomically.
@@ -487,7 +500,10 @@ message MemoryStats {
 message ListBotMemoryRequest {
   string bot_id = 1 [(api.path) = "bot_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  optional int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
   optional bool include_manual = 4 [(api.query) = "include_manual"];
 }
 
@@ -517,6 +533,7 @@ message PutBotMemoryTopicRequest {
   string body = 5 [(api.body) = "body"];
   optional string expected_revision = 6 [(api.body) = "expected_revision"];
   optional string maintenance = 7 [(api.body) = "maintenance"];
+  optional string content = 8 [(api.body) = "content"];
 }
 
 // DeleteBotMemoryTopicRequest deletes a single Bot memory topic under expected_revision.
@@ -543,7 +560,10 @@ message MemoryTidyTriggerResponse {
 message ListBotTidyRunsRequest {
   string bot_id = 1 [(api.path) = "bot_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  optional int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
 }
 
 // MemoryTidyRunPage returns a paginated list of MemoryTidyRunView rows.
@@ -590,7 +610,10 @@ message UndoTidyResult {
 message ListProjectMemoryRequest {
   string project_id = 1 [(api.path) = "project_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  optional int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
   optional bool include_manual = 4 [(api.query) = "include_manual"];
 }
 
@@ -618,6 +641,7 @@ message PutProjectMemoryTopicRequest {
   string body = 5 [(api.body) = "body"];
   optional string expected_revision = 6 [(api.body) = "expected_revision"];
   optional string maintenance = 7 [(api.body) = "maintenance"];
+  optional string content = 8 [(api.body) = "content"];
 }
 
 // DeleteProjectMemoryTopicRequest deletes a shared Project memory topic under expected_revision.
@@ -625,6 +649,43 @@ message DeleteProjectMemoryTopicRequest {
   string project_id = 1 [(api.path) = "project_id"];
   string topic = 2 [(api.path) = "topic"];
   string expected_revision = 3 [(api.query) = "expected_revision"];
+}
+
+// PublicMemorySearchRequest searches Bot and/or Project memory topics via POST /v1/memory/search.
+message PublicMemorySearchRequest {
+  string query = 1 [(api.body) = "query"];
+  optional int32 limit = 2 [
+    (api.body) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=50); msg:'limit must be an integer between 1 and 50.'"
+  ];
+  string scope = 3 [(api.body) = "scope"];
+  optional string bot_id = 4 [(api.body) = "bot_id"];
+  optional string project_id = 5 [(api.body) = "project_id"];
+}
+
+// PublicMemorySearchItem describes a matched topic returned by POST /v1/memory/search.
+message PublicMemorySearchItem {
+  string topic = 1 [(api.go_tag) = 'json:"topic"'];
+  string description = 2 [(api.go_tag) = 'json:"description"'];
+  string type = 3 [(api.go_tag) = 'json:"type"'];
+  string revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string uri = 5 [(api.go_tag) = 'json:"uri"'];
+  string scope = 6 [(api.go_tag) = 'json:"scope"'];
+}
+
+// PublicMemorySearchHit represents a single matched snippet for POST /v1/memory/search.
+message PublicMemorySearchHit {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string snippet = 2 [(api.go_tag) = 'json:"snippet"'];
+  double score = 3 [(api.go_tag) = 'json:"score"'];
+}
+
+// PublicMemorySearchResponse returns ranked memory items and snippets.
+message PublicMemorySearchResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  repeated PublicMemorySearchItem items = 3 [(api.go_tag) = 'json:"items"'];
+  repeated PublicMemorySearchHit hits = 4 [(api.go_tag) = 'json:"hits,omitempty"'];
 }
 
 // ============================================================================
@@ -723,6 +784,12 @@ message WorkItemView {
   optional string waiting_since = 30;
 }
 
+// WorkItemProgressPayload carries structured milestone progress on kind="progress" comments.
+message WorkItemProgressPayload {
+  int32 percent = 1 [(api.go_tag) = 'json:"percent"'];
+  string note = 2 [(api.go_tag) = 'json:"note,omitempty"'];
+}
+
 // WorkItemCommentView represents a single work_item_comments entry.
 message WorkItemCommentView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -737,6 +804,7 @@ message WorkItemCommentView {
   optional string reply_to_comment_id = 10;
   optional string reply_to_question = 11;
   optional WorkItemSourceView source = 12;
+  optional WorkItemProgressPayload progress = 13;
 }
 
 // WorkItemLinkView represents a single work_item_links entry.
@@ -761,7 +829,21 @@ message WorkItemDependencyView {
   optional string status = 5;
 }
 
-// WorkItemDetailView extends WorkItemView with children, dependencies, and links.
+// WorkItemArtifactView describes a file stored in items/<item_id>/artifacts/
+// or a backward-compatible attachment in attachments/<item_id>/.
+message WorkItemArtifactView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string rel_path = 2 [(api.go_tag) = 'json:"rel_path"'];
+  string filename = 3 [(api.go_tag) = 'json:"filename"'];
+  string uri = 4 [(api.go_tag) = 'json:"uri"'];
+  string content_type = 5 [(api.go_tag) = 'json:"content_type"'];
+  int64 size_bytes = 6 [(api.go_tag) = 'json:"size_bytes"'];
+  string sha256 = 7 [(api.go_tag) = 'json:"sha256,omitempty"'];
+  string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
+  string source = 9 [(api.go_tag) = 'json:"source"'];
+}
+
+// WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts.
 message WorkItemDetailView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
   optional string parent_item_id = 2;
@@ -799,6 +881,8 @@ message WorkItemDetailView {
   optional string waiting_since = 34;
   repeated WorkItemDependencyView dependents = 35 [(api.go_tag) = 'json:"dependents,omitempty"'];
   optional string swarm_id = 36;
+  repeated WorkItemArtifactView artifacts = 37 [(api.go_tag) = 'json:"artifacts,omitempty"'];
+  optional string artifacts_dir = 38;
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.
@@ -809,9 +893,15 @@ message ListWorkItemsRequest {
   string project_id = 4 [(api.query) = "project_id"];
   string parent_item_id = 5 [(api.query) = "parent_item_id"];
   bool root_only = 6 [(api.query) = "root_only"];
-  string q = 7 [(api.query) = "q"];
+  string q = 7 [
+    (api.query) = "q",
+    (api.vd) = "@:mblen($)<=256; msg:'q must be <= 256 characters.'"
+  ];
   string cursor = 8 [(api.query) = "cursor"];
-  optional int32 limit = 9 [(api.query) = "limit"];
+  optional int32 limit = 9 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
   optional string session_id = 10 [(api.query) = "session_id"];
 }
 
@@ -839,6 +929,7 @@ message CreateWorkItemRequest {
   optional string waiting_note = 13 [(api.body) = "waiting_note"];
   string priority = 14 [(api.body) = "priority"];
   repeated string depends_on_item_ids = 15 [(api.body) = "depends_on_item_ids"];
+  optional string owner = 16 [(api.body) = "owner"];
 }
 
 // GetWorkItemRequest fetches a work item detail by ID.
@@ -864,6 +955,7 @@ message UpdateWorkItemRequest {
   optional string swarm_task_id = 14 [(api.body) = "swarm_task_id"];
   optional bool force = 15 [(api.body) = "force"];
   optional string force_reason = 16 [(api.body) = "force_reason"];
+  optional string owner = 17 [(api.body) = "owner"];
 }
 
 // DeleteWorkItemRequest deletes a work item (with optional force=true).
@@ -876,7 +968,10 @@ message DeleteWorkItemRequest {
 message ListWorkItemCommentsRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  optional int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
 }
 
 // WorkItemCommentListResponse returns keyset-paginated comments.
@@ -886,7 +981,7 @@ message WorkItemCommentListResponse {
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
 }
 
-// AddWorkItemCommentRequest appends a comment or ask answer to a work item.
+// AddWorkItemCommentRequest appends a comment, progress checkpoint, or ask answer to a work item.
 message AddWorkItemCommentRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
@@ -897,12 +992,51 @@ message AddWorkItemCommentRequest {
   optional string reply_to_ask_id = 7 [(api.body) = "reply_to_ask_id"];
   optional string selected_option_id = 8 [(api.body) = "selected_option_id"];
   optional bool plain = 9 [(api.body) = "plain"];
+  optional string kind = 10 [(api.body) = "kind"];
+  optional WorkItemProgressPayload progress = 11 [(api.body) = "progress"];
+}
+
+// ShareWorkItemRequest grants another Bot explicit read or write visibility on a work item.
+message ShareWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string with = 2 [
+    (api.body) = "with",
+    (api.vd) = "@:regexp('\\S'); msg:'with (target bot ID or name) is required.'"
+  ];
+  string access = 3 [(api.body) = "access"];
+}
+
+// WorkItemShareView reports a persisted cross-Bot work item share grant.
+message WorkItemShareView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 3 [(api.go_tag) = 'json:"bot_name"'];
+  string access_level = 4 [(api.go_tag) = 'json:"access_level"'];
+  optional string granted_by_bot_id = 5;
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// UnshareWorkItemRequest revokes another Bot's share grant on a work item.
+message UnshareWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string bot_id = 2 [(api.path) = "bot_id"];
+}
+
+// UnshareWorkItemResponse confirms revocation of a cross-Bot share grant.
+message UnshareWorkItemResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  bool unshared = 4 [(api.go_tag) = 'json:"unshared"'];
 }
 
 // AddWorkItemDependencyRequest adds a directed dependency edge.
 message AddWorkItemDependencyRequest {
   string item_id = 1 [(api.path) = "item_id"];
-  string depends_on_item_id = 2 [(api.body) = "depends_on_item_id"];
+  string depends_on_item_id = 2 [
+    (api.body) = "depends_on_item_id",
+    (api.vd) = "@:regexp('\\S'); msg:'depends_on_item_id is required.'"
+  ];
 }
 
 // RemoveWorkItemDependencyRequest removes a directed dependency edge.
@@ -952,6 +1086,32 @@ message GetWorkItemAttachmentRequest {
   optional string encoding = 4 [(api.query) = "encoding"];
 }
 
+// ListWorkItemArtifactsRequest lists shared artifacts in items/<item_id>/artifacts/.
+message ListWorkItemArtifactsRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// WorkItemArtifactListResponse returns shared artifacts and directory path for a work item.
+message WorkItemArtifactListResponse {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string artifacts_dir = 2 [(api.go_tag) = 'json:"artifacts_dir"'];
+  repeated WorkItemArtifactView items = 3 [(api.go_tag) = 'json:"items"'];
+}
+
+// RegisterWorkItemArtifactRequest writes or registers a shared artifact under items/<item_id>/artifacts/.
+message RegisterWorkItemArtifactRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string rel_path = 2 [(api.body) = "rel_path"];
+  optional string content_type = 3 [(api.body) = "content_type"];
+  optional string data_base64 = 4 [(api.body) = "data_base64"];
+}
+
+// GetWorkItemArtifactMetadataRequest fetches read-only metadata for a single shared artifact.
+message GetWorkItemArtifactMetadataRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string path = 2 [(api.query) = "path"];
+}
+
 // ============================================================================
 // Unified Inbox
 // ============================================================================
@@ -985,7 +1145,10 @@ message ListInboxItemsRequest {
   string bot_id = 3 [(api.query) = "bot_id"];
   string session_id = 4 [(api.query) = "session_id"];
   string cursor = 5 [(api.query) = "cursor"];
-  optional int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
 }
 
 // InboxListResponse returns keyset-paginated Inbox items.
@@ -1011,8 +1174,14 @@ message ResolveInboxItemRequest {
   repeated string selected_option_ids = 7 [(api.body) = "selected_option_ids"];
   optional string edited_body = 8 [(api.body) = "edited_body"];
   optional string expected_args_hash = 9 [(api.body) = "expected_args_hash"];
-  optional int64 expected_revision = 10 [(api.body) = "expected_revision"];
-  optional string decided_via = 11 [(api.body) = "decided_via"];
+  optional int64 expected_revision = 10 [
+    (api.body) = "expected_revision",
+    (api.vd) = "@:$==nil || $>=1; msg:'expected_revision must be >= 1.'"
+  ];
+  optional string decided_via = 11 [
+    (api.body) = "decided_via",
+    (api.vd) = "@:$==nil || in($,'app','desktop','cli','agent_cli','connector','api','system'); msg:'Invalid decided_via.'"
+  ];
   optional string note = 12 [(api.body) = "note"];
   optional bool force = 13 [(api.body) = "force"];
   repeated string attachments = 14 [(api.body) = "attachments"];
@@ -1026,395 +1195,809 @@ message InboxResolveResponse {
   string resumed_via = 4 [(api.go_tag) = 'json:"resumed_via"'];
 }
 
-// ============================================================================
-// Public Bot, Folder, Memory, WorkItem (+Range), and Inbox Control-Plane Service
-// ============================================================================
-
+// BotService manages Bots, Bot folders, memory topics, work items, shared artifacts, and unified Inbox approvals.
 service BotService {
-  // --- Bot Folders ---
+  // List Bot folders
+  // Returns all ordered Bot sidebar folders and their unread counts.
   rpc ListBotFolders(ListBotFoldersRequest) returns (BotFolderListResponse) {
     option (api.get) = "/v1/bot-folders";
     option (google.api.http) = {
       get: "/v1/bot-folders"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Create Bot folder
+  // Creates a new sidebar folder for grouping Bots.
   rpc CreateBotFolder(CreateBotFolderInput) returns (BotFolderItem) {
     option (api.post) = "/v1/bot-folders";
     option (google.api.http) = {
       post: "/v1/bot-folders"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Reorder Bot folders
+  // Updates the display order of all Bot folders atomically.
   rpc ReorderBotFolders(ReorderBotFoldersInput) returns (BotFolderListResponse) {
     option (api.post) = "/v1/bot-folders/reorder";
     option (google.api.http) = {
       post: "/v1/bot-folders/reorder"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Update Bot folder
+  // Renames or edits metadata of a Bot folder.
   rpc UpdateBotFolder(UpdateBotFolderRequest) returns (BotFolderItem) {
     option (api.patch) = "/v1/bot-folders/:folder_id";
     option (google.api.http) = {
       patch: "/v1/bot-folders/{folder_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Delete Bot folder
+  // Deletes a Bot folder and unassigns its member Bots.
   rpc DeleteBotFolder(DeleteBotFolderRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/bot-folders/:folder_id";
     option (google.api.http) = {
       delete: "/v1/bot-folders/{folder_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Mark Bot folder read
+  // Marks all unread sessions inside the folder as read.
   rpc MarkBotFolderRead(MarkBotFolderReadRequest) returns (MarkBotFolderReadResponse) {
     option (api.post) = "/v1/bot-folders/:folder_id/mark-read";
     option (google.api.http) = {
       post: "/v1/bot-folders/{folder_id}/mark-read"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
-  // --- Bots & Lifecycle & Projects ---
+  // List Bots
+  // Returns keyset-paginated Bots; agent_run callers receive a read-only directory projection.
   rpc ListBots(ListBotsRequest) returns (BotPage) {
     option (api.get) = "/v1/bots";
     option (google.api.http) = {
       get: "/v1/bots"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "bots:read"
+    };
   }
 
+  // Create Bot
+  // Creates a new Bot with its Home Session, SOUL.md, and initial permissions.
   rpc CreateBot(CreateBotRequest) returns (BotView) {
     option (api.post) = "/v1/bots";
     option (google.api.http) = {
       post: "/v1/bots"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get Bot detail
+  // Returns full Bot metadata, project grants, and memory summary statistics.
   rpc GetBot(GetBotRequest) returns (BotDetailView) {
     option (api.get) = "/v1/bots/:bot_id";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Update Bot
+  // Applies partial updates to a Bot's identity, harness defaults, or folder assignment.
   rpc UpdateBot(UpdateBotRequest) returns (BotView) {
     option (api.patch) = "/v1/bots/:bot_id";
     option (google.api.http) = {
       patch: "/v1/bots/{bot_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Delete Bot
+  // Soft-deletes a Bot and releases its active leases and scheduled automations.
   rpc DeleteBot(DeleteBotRequest) returns (DeleteBotResult) {
     option (api.delete) = "/v1/bots/:bot_id";
     option (google.api.http) = {
       delete: "/v1/bots/{bot_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Reset Bot home session
+  // Archives the current Home Session and provisions a fresh one for the Bot.
   rpc ResetBotHomeSession(HomeSessionResetRequest) returns (HomeSessionResetResponse) {
     option (api.post) = "/v1/bots/:bot_id/home-session/reset";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/home-session/reset"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Pause Bot
+  // Pauses automatic wakeups and background runs for the Bot.
   rpc PauseBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/pause";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/pause"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Resume Bot
+  // Resumes a paused Bot so queued wakeups and automations can run.
   rpc ResumeBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/resume";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/resume"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Mute Bot
+  // Silences desktop notifications from the Bot while keeping it active.
   rpc MuteBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/mute";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/mute"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Unmute Bot
+  // Restores desktop notifications for the Bot.
   rpc UnmuteBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/unmute";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/unmute"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List Bot project grants
+  // Lists all projects granted to the Bot and their permission levels.
   rpc ListBotProjects(ListBotProjectsRequest) returns (BotProjectListResponse) {
     option (api.get) = "/v1/bots/:bot_id/projects";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/projects"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Grant project access to Bot
+  // Grants or updates a Bot's access to a project.
   rpc GrantBotProject(GrantBotProjectRequest) returns (BotProjectGrant) {
     option (api.put) = "/v1/bots/:bot_id/projects/:project_id";
     option (google.api.http) = {
       put: "/v1/bots/{bot_id}/projects/{project_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Revoke Bot project access
+  // Revokes a Bot's access grant on a project.
   rpc RevokeBotProject(RevokeBotProjectRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/bots/:bot_id/projects/:project_id";
     option (google.api.http) = {
       delete: "/v1/bots/{bot_id}/projects/{project_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
-  // --- SOUL.md & Bot Memory & Tidy ---
+  // Get Bot SOUL.md
+  // Reads a Bot's SOUL.md document and revision; agent_run callers may only read their own Bot.
   rpc GetBotSoul(GetBotSoulRequest) returns (SoulDocument) {
     option (api.get) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/soul"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "bots:soul:read"
+    };
   }
 
+  // Update Bot SOUL.md
+  // Writes a Bot's SOUL.md document under optimistic revision control.
   rpc PutBotSoul(PutBotSoulRequest) returns (SoulDocument) {
     option (api.put) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
       put: "/v1/bots/{bot_id}/soul"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get Bot MEMORY.md index
+  // Reads the generated and curated MEMORY.md index document for a Bot.
   rpc GetBotMemoryIndex(GetBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
     option (api.get) = "/v1/bots/:bot_id/memory-index";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory-index"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Update Bot MEMORY.md index
+  // Replaces the Bot's MEMORY.md index document under optimistic revision control.
   rpc PutBotMemoryIndex(PutBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
     option (api.put) = "/v1/bots/:bot_id/memory-index";
     option (google.api.http) = {
       put: "/v1/bots/{bot_id}/memory-index"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List Bot memory topics
+  // Lists keyset-paginated memory topics owned by the Bot; agent_run callers are restricted to their own Bot.
   rpc ListBotMemory(ListBotMemoryRequest) returns (BotMemoryListView) {
     option (api.get) = "/v1/bots/:bot_id/memory";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
   }
 
+  // Trigger Bot memory tidy
+  // Starts an asynchronous memory tidy job for the Bot.
   rpc TriggerBotMemoryTidy(TriggerBotMemoryTidyRequest) returns (MemoryTidyTriggerResponse) {
     option (api.post) = "/v1/bots/:bot_id/memory/tidy";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/memory/tidy"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List Bot memory tidy runs
+  // Lists historical memory tidy audit records for the Bot.
   rpc ListBotTidyRuns(ListBotTidyRunsRequest) returns (MemoryTidyRunPage) {
     option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory/tidy-runs"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Get Bot memory tidy run
+  // Returns a single memory tidy audit run and its diff summary.
   rpc GetBotTidyRun(GetBotTidyRunRequest) returns (MemoryTidyRunView) {
     option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Undo Bot memory tidy run
+  // Rolls back files modified by a completed memory tidy run.
   rpc UndoBotTidyRun(UndoBotTidyRunRequest) returns (UndoTidyResult) {
     option (api.post) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id/undo";
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}/undo"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get Bot memory topic
+  // Reads a single Bot memory topic by slug; agent_run callers are restricted to their own Bot.
   rpc GetBotMemoryTopic(GetBotMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.get) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory/{topic}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
   }
 
+  // Put Bot memory topic
+  // Creates or updates a Bot memory topic via structured fields or raw Markdown content.
   rpc PutBotMemoryTopic(PutBotMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.put) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
       put: "/v1/bots/{bot_id}/memory/{topic}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
   }
 
+  // Delete Bot memory topic
+  // Deletes a Bot memory topic under optional expected_revision check.
   rpc DeleteBotMemoryTopic(DeleteBotMemoryTopicRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
       delete: "/v1/bots/{bot_id}/memory/{topic}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
   }
 
-  // --- Shared Project Memory ---
+  // List Project memory topics
+  // Lists shared memory topics belonging to a project; agent_run callers require visibility on the project.
   rpc ListProjectMemory(ListProjectMemoryRequest) returns (ProjectMemoryListView) {
     option (api.get) = "/v1/projects/:project_id/memory";
     option (google.api.http) = {
       get: "/v1/projects/{project_id}/memory"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
   }
 
+  // Get Project memory topic
+  // Reads a single shared project memory topic by slug.
   rpc GetProjectMemoryTopic(GetProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.get) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
       get: "/v1/projects/{project_id}/memory/{topic}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
   }
 
+  // Put Project memory topic
+  // Creates or updates a shared project memory topic via structured fields or raw Markdown content.
   rpc PutProjectMemoryTopic(PutProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.put) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
       put: "/v1/projects/{project_id}/memory/{topic}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
   }
 
+  // Delete Project memory topic
+  // Deletes a shared project memory topic under optional expected_revision check.
   rpc DeleteProjectMemoryTopic(DeleteProjectMemoryTopicRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
       delete: "/v1/projects/{project_id}/memory/{topic}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
   }
 
-  // --- Work Items, Comments, Dependencies, Links & Attachments ---
+  // Search memory topics.
+  // Performs full-text search across Bot and/or Project memory topics within caller visibility scope.
+  rpc SearchPublicMemory(PublicMemorySearchRequest) returns (PublicMemorySearchResponse) {
+    option (api.post) = "/v1/memory/search";
+    option (google.api.http) = {
+      post: "/v1/memory/search"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
+  }
+
+  // List work items
+  // Lists keyset-paginated work items filtered by status, owner, project, session, or query.
   rpc ListWorkItems(ListWorkItemsRequest) returns (WorkItemListResponse) {
     option (api.get) = "/v1/items";
     option (google.api.http) = {
       get: "/v1/items"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
   }
 
+  // Create work item
+  // Creates a new work item with optional dependencies, owner, project, and session links.
   rpc CreateWorkItem(CreateWorkItemRequest) returns (WorkItemView) {
     option (api.post) = "/v1/items";
     option (google.api.http) = {
       post: "/v1/items"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Get work item detail
+  // Returns full work item detail including children, dependencies, links, comments, and artifacts.
   rpc GetWorkItem(GetWorkItemRequest) returns (WorkItemDetailView) {
     option (api.get) = "/v1/items/:item_id";
     option (google.api.http) = {
       get: "/v1/items/{item_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
   }
 
+  // Update work item
+  // Applies optimistic-locked partial updates to a work item's status, fields, or owner.
   rpc UpdateWorkItem(UpdateWorkItemRequest) returns (WorkItemView) {
     option (api.patch) = "/v1/items/:item_id";
     option (google.api.http) = {
       patch: "/v1/items/{item_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Delete work item
+  // Deletes a work item; agent_run callers may delete items they own or originated.
   rpc DeleteWorkItem(DeleteWorkItemRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/items/:item_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // List work item comments
+  // Returns keyset-paginated timeline comments, asks, and progress checkpoints for a work item.
   rpc ListWorkItemComments(ListWorkItemCommentsRequest) returns (WorkItemCommentListResponse) {
     option (api.get) = "/v1/items/:item_id/comments";
     option (google.api.http) = {
       get: "/v1/items/{item_id}/comments"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
   }
 
+  // Add work item comment
+  // Appends a comment, structured progress checkpoint (kind="progress"), or ask reply to a work item.
   rpc AddWorkItemComment(AddWorkItemCommentRequest) returns (WorkItemCommentView) {
     option (api.post) = "/v1/items/:item_id/comments";
     option (google.api.http) = {
       post: "/v1/items/{item_id}/comments"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Share work item.
+  // Grants another Bot explicit read or write access to a work item.
+  rpc ShareWorkItem(ShareWorkItemRequest) returns (WorkItemShareView) {
+    option (api.post) = "/v1/items/:item_id/share";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/share"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
+  }
+
+  // Unshare work item.
+  // Revokes a previously granted cross-Bot share on a work item.
+  rpc UnshareWorkItem(UnshareWorkItemRequest) returns (UnshareWorkItemResponse) {
+    option (api.delete) = "/v1/items/:item_id/share/:bot_id";
+    option (google.api.http) = {
+      delete: "/v1/items/{item_id}/share/{bot_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
+  }
+
+  // Add work item dependency
+  // Adds a directed prerequisite dependency edge between two work items.
   rpc AddWorkItemDependency(AddWorkItemDependencyRequest) returns (WorkItemDependencyView) {
     option (api.post) = "/v1/items/:item_id/dependencies";
     option (google.api.http) = {
       post: "/v1/items/{item_id}/dependencies"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Remove work item dependency
+  // Removes a directed prerequisite dependency edge from a work item.
   rpc RemoveWorkItemDependency(RemoveWorkItemDependencyRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/items/:item_id/dependencies/:depends_on_item_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/dependencies/{depends_on_item_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Add work item link
+  // Attaches an external PR/issue URL, session, or inbox card link to a work item.
   rpc AddWorkItemLink(AddWorkItemLinkRequest) returns (WorkItemLinkView) {
     option (api.post) = "/v1/items/:item_id/links";
     option (google.api.http) = {
       post: "/v1/items/{item_id}/links"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Delete work item link
+  // Removes an attached link from a work item.
   rpc DeleteWorkItemLink(DeleteWorkItemLinkRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/items/:item_id/links/:link_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/links/{link_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Upload work item attachment
+  // Uploads a binary or image attachment for use in work item comments.
   rpc UploadWorkItemAttachment(UploadWorkItemAttachmentRequest) returns (WorkItemAttachmentView) {
     option (api.post) = "/v1/items/:item_id/attachments";
     option (google.api.http) = {
       post: "/v1/items/{item_id}/attachments"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
+  // Get work item attachment
+  // Downloads or base64-encodes a work item attachment with HTTP Range support.
   rpc GetWorkItemAttachment(GetWorkItemAttachmentRequest) returns (BotEmptyResponse) {
     option (api.get) = "/v1/items/:item_id/attachments/:filename";
     option (google.api.http) = {
       get: "/v1/items/{item_id}/attachments/{filename}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
   }
 
-  // --- Unified Inbox ---
+  // List work item artifacts
+  // Lists shared artifacts stored under items/<item_id>/artifacts/.
+  rpc ListWorkItemArtifacts(ListWorkItemArtifactsRequest) returns (WorkItemArtifactListResponse) {
+    option (api.get) = "/v1/items/:item_id/artifacts";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}/artifacts"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
+  }
+
+  // Register work item artifact
+  // Writes or registers a shared artifact file inside items/<item_id>/artifacts/.
+  rpc RegisterWorkItemArtifact(RegisterWorkItemArtifactRequest) returns (WorkItemArtifactView) {
+    option (api.post) = "/v1/items/:item_id/artifacts";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/artifacts"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
+  }
+
+  // Get work item artifact metadata
+  // Returns read-only metadata for a single shared work item artifact path.
+  rpc GetWorkItemArtifactMetadata(GetWorkItemArtifactMetadataRequest) returns (WorkItemArtifactView) {
+    option (api.get) = "/v1/items/:item_id/artifacts/metadata";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}/artifacts/metadata"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
+  }
+
+  // List Inbox items
+  // Lists keyset-paginated unified Inbox approval, ask, and offer cards.
   rpc ListInboxItems(ListInboxItemsRequest) returns (InboxListResponse) {
     option (api.get) = "/v1/inbox";
     option (google.api.http) = {
       get: "/v1/inbox"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Get Inbox item
+  // Returns a single unified Inbox card by ID.
   rpc GetInboxItem(GetInboxItemRequest) returns (InboxItemView) {
     option (api.get) = "/v1/inbox/:item_id";
     option (google.api.http) = {
       get: "/v1/inbox/{item_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Resolve Inbox item
+  // Submits a discriminated-union owner resolution for a pending Inbox card.
   rpc ResolveInboxItem(ResolveInboxItemRequest) returns (InboxResolveResponse) {
     option (api.post) = "/v1/inbox/:item_id/resolve";
     option (google.api.http) = {
       post: "/v1/inbox/{item_id}/resolve"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 }

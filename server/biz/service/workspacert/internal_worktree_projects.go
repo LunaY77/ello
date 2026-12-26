@@ -168,3 +168,26 @@ func (s *InternalWorktreeService) ListVisibleProjects(
 		HasMore:    hasMore,
 	}, nil
 }
+
+// IsProjectVisible reports whether projectID is visible to scope under the same
+// three-tier visibility rules as ListVisibleProjects.
+func (s *InternalWorktreeService) IsProjectVisible(
+	ctx context.Context,
+	scope InternalWorktreeScope,
+	projectID string,
+) (bool, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return false, nil
+	}
+	projects, err := s.resolvePsVisibleProjects(ctx, &scope, pid)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range projects {
+		if row != nil && row.ID == pid {
+			return true, nil
+		}
+	}
+	return false, nil
+}

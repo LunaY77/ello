@@ -199,6 +199,7 @@ type Response struct {
 	LatestSeq           int64                     `json:"latest_seq"`
 	LastReadSeq         int64                     `json:"last_read_seq"`
 	UnreadCount         int64                     `json:"unread_count"`
+	MailUnreadCount     int64                     `json:"mail_unread_count"`
 	ActiveRun           *ActiveRunSummary         `json:"active_run"`
 	QueuedCount         int64                     `json:"queued_count"`
 	SideChats           []SideChatSummary         `json:"side_chats"`
@@ -214,6 +215,10 @@ type Response struct {
 	OriginBotName       *string                   `json:"origin_bot_name"`
 	OriginWorkflowID    *string                   `json:"origin_workflow_id"`
 	OriginWorkflowName  *string                   `json:"origin_workflow_name"`
+	WorktreePath        *string                   `json:"worktree_path,omitempty"`
+	PendingInboxCount   int32                     `json:"pending_inbox_count"`
+	PendingAskCount     int32                     `json:"pending_ask_count"`
+	WorkItemCount       int32                     `json:"work_item_count"`
 }
 
 // ListRequest defines filter and pagination parameters for GET /v1/sessions.

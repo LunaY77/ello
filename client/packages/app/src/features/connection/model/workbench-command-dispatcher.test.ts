@@ -276,4 +276,56 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     expect(spaceV3?.layoutsBySessionId.sess_target_1?.type).toBe('split');
     expect(spaceV3?.layoutsBySessionId.sess_other_2?.type).toBe('group');
   });
+
+  it('preserves explicit root_kind/root_id scope prefixes on file tabs and propagates allowed_local_root on browser tabs', () => {
+    getWorkbenchActions().activateBotSpace('bot_alpha', 'Home');
+
+    dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_scope_file_1',
+        action: 'open_tab',
+        bot_id: 'bot_alpha',
+        tab_kind: 'file',
+        pane: 'secondary',
+        file_path: 'reports/plan.md',
+        root_kind: 'bot_workspace',
+        root_id: 'bot_peer',
+        title: 'plan.md',
+        focus: true,
+      },
+      { currentPathname: '/b/bot_alpha' },
+    );
+
+    const fileTab =
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')]?.secondary
+        ?.tabs[0];
+    expect(fileTab?.kind).toBe('file');
+    expect(fileTab?.filePath).toBe('bot_workspace:bot_peer/reports/plan.md');
+    expect(fileTab?.title).toBe('plan.md');
+
+    dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_scope_html_1',
+        action: 'open_tab',
+        bot_id: 'bot_alpha',
+        tab_kind: 'browser',
+        pane: 'secondary',
+        url: 'file:///Users/alice/.ello/bots/bot_alpha/workspace/demo.html',
+        allowed_local_root: '/Users/alice/.ello/bots/bot_alpha/workspace',
+        root_kind: 'bot_workspace',
+        root_id: 'bot_alpha',
+        title: 'demo.html',
+        focus: true,
+      },
+      { currentPathname: '/b/bot_alpha' },
+    );
+
+    const browserTab =
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')]?.secondary
+        ?.tabs[1];
+    expect(browserTab?.kind).toBe('browser');
+    expect(browserTab?.allowedLocalRoot).toBe(
+      '/Users/alice/.ello/bots/bot_alpha/workspace',
+    );
+  });
 });

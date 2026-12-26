@@ -22,6 +22,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
@@ -109,11 +110,15 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	rev := seedActor(t, db, "reviewer", &projID, &wtID)
 
 	exec := &blockingExecutor{}
-	swarmSvc, err := swarm.NewSwarmService(db)
+	eventWaitSvc, err := eventwait.NewService(db)
+	if err != nil {
+		t.Fatalf("eventwait.NewService: %v", err)
+	}
+	swarmSvc, err := swarm.NewSwarmService(db, swarm.WithSwarmEventWaits(eventWaitSvc))
 	if err != nil {
 		t.Fatalf("NewSwarmService: %v", err)
 	}
-	mailSvc, err := mailbox.NewMailboxService(db)
+	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxEventWaits(eventWaitSvc))
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
 	}
@@ -154,16 +159,17 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	engine := route.NewEngine(opt)
 
 	h := NewHandler(Config{
-		Swarm:    swarmSvc,
-		Mailbox:  mailSvc,
-		Workflow: wfEng,
+		Swarm:      swarmSvc,
+		Mailbox:    mailSvc,
+		Workflow:   wfEng,
+		EventWaits: eventWaitSvc,
 	})
-	orchrouter.RegisterProtected(engine, h, orchrouter.MiddlewareConfig{
+	orchrouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{
 		Verifier: verifier,
 	})
 	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
 		if sc, ok := env.scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
-			c.Set(callerScopeReqKey, sc)
+			c.Set(middleware.AgentScopeReqKey, sc)
 		}
 		c.Next(reqCtx)
 	})
@@ -379,27 +385,57 @@ func TestInternalSwarmMailAndPublicSwarmReadRoutes(t *testing.T) {
 		t.Fatalf("stale POST /internal/v1/swarm/complete = %d, want 409: %s", staleRec.Code, staleRec.Body.String())
 	}
 
-	// Active dispatch submit -> 200 verified_completed (no policy configured).
-	subBody := `{"task_id":"` + spResp.Task.ID + `","dispatch_id":"` + reassResp.Dispatch.ID + `","handoff_payload":{"schema_version":"1.0","task_id":"` + spResp.Task.ID + `","dispatch_id":"` + reassResp.Dispatch.ID + `","summary":"Done","changed_files":[],"unresolved_risks":[]}}`
-	subRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/submit", subBody, leadHdr)
-	if subRec.Code != http.StatusOK {
-		t.Fatalf("POST /internal/v1/swarm/submit = %d, want 200: %s", subRec.Code, subRec.Body.String())
+	// Active dispatch completion via /internal/v1/delegate/done -> 200 completed with artifacts.
+	doneBody := `{"task_id":"` + spResp.Task.ID + `","dispatch_id":"` + reassResp.Dispatch.ID + `","status":"completed","summary":"Done","artifacts":[{"kind":"file","ref":"report.md","label":"Summary"}]}`
+	doneRec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/done", doneBody, leadHdr)
+	if doneRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/delegate/done = %d, want 200: %s", doneRec.Code, doneRec.Body.String())
 	}
 
-	// Spawn a second task to exercise /complete (active) and /review (validation path).
-	sp2Rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+	// Start a delegation task via /internal/v1/delegate/start, follow up, and complete via /internal/v1/swarm/complete.
+	delStartRec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/start",
 		`{"swarm_id":"`+swarmID+`","to":"dev","title":"Second task","dispatch_run":false}`, leadHdr)
+	if delStartRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/delegate/start = %d, want 200: %s", delStartRec.Code, delStartRec.Body.String())
+	}
 	var sp2 InternalSwarmSpawnResponse
-	_ = json.Unmarshal(sp2Rec.Body.Bytes(), &sp2)
+	_ = json.Unmarshal(delStartRec.Body.Bytes(), &sp2)
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/followup",
+		`{"task_id":"`+sp2.Task.ID+`","instruction":"Add details","dispatch_run":false}`, leadHdr); rec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/delegate/followup = %d, want 200: %s", rec.Code, rec.Body.String())
+	} else {
+		var fuResp InternalSwarmReassignResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &fuResp)
+		if fuResp.Dispatch.ID != "" {
+			d := fuResp.Dispatch
+			sp2.Dispatch = &d
+		}
+	}
 	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/complete",
 		`{"task_id":"`+sp2.Task.ID+`","dispatch_id":"`+sp2.Dispatch.ID+`","status":"completed","summary":"ok"}`, leadHdr); rec.Code != http.StatusOK {
 		t.Fatalf("active POST /internal/v1/swarm/complete = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
-	// /review on completed task cleanly returns 409 SWARM_INVALID_STATE (verifies route wiring).
-	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/review",
-		`{"task_id":"`+sp2.Task.ID+`","receipt_id":"vrcp_none","verdict":"approved"}`,
-		ut.Header{Key: "X-Test-Run-Token", Value: "rev-run"}); rec.Code != http.StatusConflict {
-		t.Fatalf("POST /internal/v1/swarm/review on completed task = %d, want 409: %s", rec.Code, rec.Body.String())
+
+	// Event waits CRUD: POST /internal/v1/waits, GET /internal/v1/waits, POST /internal/v1/waits/:wait_id/cancel.
+	waitCreateRec := doJSON(env.engine, http.MethodPost, "/internal/v1/waits",
+		`{"wait_kind":"timer","timeout_seconds":120,"prompt_note":"Check build"}`, leadHdr)
+	if waitCreateRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/waits = %d, want 200: %s", waitCreateRec.Code, waitCreateRec.Body.String())
+	}
+	var createdWait struct {
+		OK   bool `json:"ok"`
+		Wait struct {
+			ID string `json:"id"`
+		} `json:"wait"`
+	}
+	if err := json.Unmarshal(waitCreateRec.Body.Bytes(), &createdWait); err != nil || !createdWait.OK || createdWait.Wait.ID == "" {
+		t.Fatalf("decode created wait: err=%v body=%s", err, waitCreateRec.Body.String())
+	}
+	if listWaitRec := doJSON(env.engine, http.MethodGet, "/internal/v1/waits?state=active", "", leadHdr); listWaitRec.Code != http.StatusOK || !strings.Contains(listWaitRec.Body.String(), createdWait.Wait.ID) {
+		t.Fatalf("GET /internal/v1/waits = %d body=%s", listWaitRec.Code, listWaitRec.Body.String())
+	}
+	if cancelWaitRec := doJSON(env.engine, http.MethodPost, "/internal/v1/waits/"+createdWait.Wait.ID+"/cancel", `{}`, leadHdr); cancelWaitRec.Code != http.StatusOK {
+		t.Fatalf("POST /internal/v1/waits/:id/cancel = %d body=%s", cancelWaitRec.Code, cancelWaitRec.Body.String())
 	}
 
 	// 6. All 4 internal Mail routes: send, ask, inbox, reply.
@@ -479,9 +515,6 @@ func TestInternalRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
 		{"swarm/status", "/internal/v1/swarm/status", `{"swarm_id":"` + swarmB + `"}`},
 		{"swarm/reassign", "/internal/v1/swarm/reassign", `{"swarm_id":"` + swarmB + `","task_id":"` + spB.Task.ID + `","to":"dev"}`},
 		{"swarm/complete-body-swarm", "/internal/v1/swarm/complete", `{"swarm_id":"` + swarmB + `","task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","status":"completed"}`},
-		{"swarm/complete-no-body-swarm", "/internal/v1/swarm/complete", `{"task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","status":"completed"}`},
-		{"swarm/submit", "/internal/v1/swarm/submit", `{"task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","handoff_payload":{"schema_version":"1.0","task_id":"` + spB.Task.ID + `","dispatch_id":"sdsp_nonexistent_probe","summary":"x","changed_files":[],"unresolved_risks":[]}}`},
-		{"swarm/review", "/internal/v1/swarm/review", `{"task_id":"` + spB.Task.ID + `","receipt_id":"vrcp_probe","verdict":"approved"}`},
 		{"mail/send", "/internal/v1/mail/send", `{"swarm_id":"` + swarmB + `","to":"` + env.dev.sessID + `","kind":"status","body":"forged"}`},
 		{"mail/ask", "/internal/v1/mail/ask", `{"swarm_id":"` + swarmB + `","to":"` + env.dev.sessID + `","question":"forged?","wait":false}`},
 		{"mail/inbox", "/internal/v1/mail/inbox", `{"swarm_id":"` + swarmB + `","mark_consumed":false}`},
@@ -570,6 +603,8 @@ func (s *recordingWakeScheduler) IsRunActive(string) bool { return false }
 
 func (s *recordingWakeScheduler) ActiveRunID(string) string { return "" }
 
+func (s *recordingWakeScheduler) RunDoneChannel(string) <-chan struct{} { return nil }
+
 func (s *recordingWakeScheduler) ReleaseLLMSlot(context.Context, string, string, string, string) error {
 	return nil
 }
@@ -612,14 +647,14 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	h := NewHandler(Config{Mailbox: mailSvc})
 	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
 		if sc, ok := scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
-			c.Set(callerScopeReqKey, sc)
+			c.Set(middleware.AgentScopeReqKey, sc)
 		}
 		c.Next(reqCtx)
 	})
 
 	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
 
-	// 1. Omitted swarm_id + Bot name routing + wake_target=true auto-creates delegation session and wakes it.
+	// 1. Omitted swarm_id + Bot name routing + wake_target=true delivers to home session with nil swarm_id.
 	sendRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/send",
 		`{"to":"demo-helper","kind":"task","body":"Audit README","wake_target":true}`, leadHdr)
 	if sendRec.Code != http.StatusOK {
@@ -629,28 +664,25 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	if err := json.Unmarshal(sendRec.Body.Bytes(), &sendResp); err != nil {
 		t.Fatalf("unmarshal send response: %v", err)
 	}
-	if !sendResp.OK || sendResp.Message.ID == "" || sendResp.Message.SwarmID == "" || sendResp.Message.ToSessionID == nil {
-		t.Fatalf("unexpected send response: %+v", sendResp)
+	if !sendResp.OK || sendResp.Message == nil || sendResp.Message.ID == "" || sendResp.Message.SwarmID != nil || sendResp.Message.ToSessionID == nil {
+		t.Fatalf("expected P2P mail with nil swarm_id, got %+v", sendResp)
 	}
-	if sendResp.WokeSessionID == nil || *sendResp.WokeSessionID != *sendResp.Message.ToSessionID || sendResp.WokeRunID == nil {
-		t.Fatalf("expected target delegation session to wake, got %+v", sendResp)
+	if *sendResp.Message.ToSessionID != helper.sessID {
+		t.Fatalf("expected default bot route to target home session %s, got %s", helper.sessID, *sendResp.Message.ToSessionID)
+	}
+	if sendResp.WokeSessionID == nil || *sendResp.WokeSessionID != helper.sessID || sendResp.WokeRunID == nil {
+		t.Fatalf("expected target home session to wake, got %+v", sendResp)
 	}
 	if sched.count() != 1 {
 		t.Fatalf("expected 1 scheduler wake, got %d", sched.count())
 	}
 
-	// Verify the auto-created session is a delegation session for demo-helper.
-	delegSess, err := db.ReaderQuery.Session.WithContext(ctx).
-		Where(db.ReaderQuery.Session.ID.Eq(*sendResp.Message.ToSessionID)).
-		First()
-	if err != nil {
-		t.Fatalf("load auto-created delegation session: %v", err)
+	// 2. Status send NEVER wakes target, and --kind status --new-session is rejected (422).
+	badStatusRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/send",
+		`{"to":"`+helper.botID+`","kind":"status","body":"Bad combo","new_session":true}`, leadHdr)
+	if badStatusRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /internal/v1/mail/send status+new_session = %d, want 422: %s", badStatusRec.Code, badStatusRec.Body.String())
 	}
-	if delegSess.SessionKind != "delegation" || delegSess.BotID != helper.botID {
-		t.Fatalf("unexpected delegation session: kind=%q bot_id=%q want delegation/%s", delegSess.SessionKind, delegSess.BotID, helper.botID)
-	}
-
-	// 2. Omitted swarm_id + Bot ID routing reuses the same swarm and delegation session.
 	statusRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/send",
 		`{"to":"`+helper.botID+`","kind":"status","body":"FYI status","wake_target":true}`, leadHdr)
 	if statusRec.Code != http.StatusOK {
@@ -660,16 +692,16 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
 		t.Fatalf("unmarshal status response: %v", err)
 	}
-	if statusResp.Message.SwarmID != sendResp.Message.SwarmID || statusResp.Message.ToSessionID == nil || *statusResp.Message.ToSessionID != delegSess.ID {
-		t.Fatalf("expected bot ID route to reuse swarm=%s sess=%s, got %+v", sendResp.Message.SwarmID, delegSess.ID, statusResp.Message)
+	if statusResp.Delivered {
+		t.Fatalf("status message must not wake peer, got %+v", statusResp)
 	}
 	if sched.count() != 1 {
 		t.Fatalf("status message must stay silent, got wake count %d", sched.count())
 	}
 
-	// 3. Omitted swarm_id + Bot ID mail/ask wakes delegation session, and mail/reply from delegation session succeeds.
+	// 3. Explicit new_session opens a fresh delegation session, and mail/reply from it succeeds.
 	askRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/ask",
-		`{"to":"`+helper.botID+`","question":"Ready?","wait":false}`, leadHdr)
+		`{"to":"`+helper.botID+`","question":"Ready?","new_session":true,"wait":false}`, leadHdr)
 	if askRec.Code != http.StatusOK {
 		t.Fatalf("POST /internal/v1/mail/ask = %d, want 200: %s", askRec.Code, askRec.Body.String())
 	}
@@ -677,16 +709,17 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	if err := json.Unmarshal(askRec.Body.Bytes(), &askResp); err != nil {
 		t.Fatalf("unmarshal ask response: %v", err)
 	}
-	if askResp.Message.ID == "" || askResp.Message.ToSessionID == nil || *askResp.Message.ToSessionID != delegSess.ID {
-		t.Fatalf("unexpected ask response: %+v", askResp)
+	if askResp.Message.ID == "" || askResp.Message.SwarmID != nil || askResp.Message.ToSessionID == nil || *askResp.Message.ToSessionID == helper.sessID {
+		t.Fatalf("expected new_session ask response with nil swarm_id, got %+v", askResp)
 	}
 	if sched.count() != 2 {
 		t.Fatalf("expected mail/ask to wake target session (count=2), got %d", sched.count())
 	}
 
+	delegSID := *askResp.Message.ToSessionID
 	scopes["helper-deleg-run"] = &ports.CallerScope{
 		RunID:     "run_helper_deleg",
-		SessionID: delegSess.ID,
+		SessionID: delegSID,
 		BotID:     helper.botID,
 	}
 	replyRec := doJSON(engine, http.MethodPost, "/internal/v1/mail/reply",
@@ -801,42 +834,33 @@ func TestInternalSwarmCancelAndUnknownFieldDiagnostics(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 	leadHdr := ut.Header{Key: "X-Test-Run-Token", Value: "lead-run"}
-	devHdr := ut.Header{Key: "X-Test-Run-Token", Value: "dev-run"}
 
-	// 1. Unknown VerificationPolicy field returns 422 listing legal fields + usage_hint.
-	badSpawn := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
-		`{"to":"dev","title":"Bad policy","verification_policy":{"cmd":"go test ./..."},"dispatch_run":false}`, leadHdr)
+	// 1. Unknown field on /internal/v1/delegate/start returns 422 VALIDATION_ERROR.
+	badSpawn := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/start",
+		`{"to":"dev","title":"Bad field","unknown_extra_field":true,"dispatch_run":false}`, leadHdr)
 	if badSpawn.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("unknown verification_policy field = %d, want 422: %s", badSpawn.Code, badSpawn.Body.String())
-	}
-	for _, want := range []string{"expected_outputs", "require_independent_review", "usage_hint"} {
-		if !strings.Contains(badSpawn.Body.String(), want) {
-			t.Fatalf("422 verification_policy body missing %q: %s", want, badSpawn.Body.String())
-		}
+		t.Fatalf("unknown field on delegate/start = %d, want 422: %s", badSpawn.Code, badSpawn.Body.String())
 	}
 
-	// 2. Spawn a task, verify worker cancel -> 403, coordinator cancel -> 200, duplicate cancel -> 409, missing task_id -> 422.
-	spawnRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/spawn",
+	// 2. Start a task, verify missing task_id -> 422, cancel -> 200, duplicate cancel -> 409.
+	spawnRec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/start",
 		`{"to":"dev","title":"Cancel via HTTP","dispatch_run":false}`, leadHdr)
 	if spawnRec.Code != http.StatusOK {
-		t.Fatalf("spawn = %d body=%s", spawnRec.Code, spawnRec.Body.String())
+		t.Fatalf("delegate start = %d body=%s", spawnRec.Code, spawnRec.Body.String())
 	}
 	var spResp InternalSwarmSpawnResponse
 	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spResp); err != nil || spResp.Task == nil || spResp.Dispatch == nil {
-		t.Fatalf("decode spawn response: err=%v body=%s", err, spawnRec.Body.String())
+		t.Fatalf("decode delegate start response: err=%v body=%s", err, spawnRec.Body.String())
 	}
 
-	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel", `{"reason":"missing id"}`, leadHdr); rec.Code != http.StatusUnprocessableEntity {
+	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/cancel", `{"reason":"missing id"}`, leadHdr); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("cancel without task_id = %d, want 422: %s", rec.Code, rec.Body.String())
 	}
-	if rec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel", `{"task_id":"`+spResp.Task.ID+`"}`, devHdr); rec.Code != http.StatusForbidden {
-		t.Fatalf("worker cancel = %d, want 403: %s", rec.Code, rec.Body.String())
-	}
 
-	cancelRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel",
+	cancelRec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/cancel",
 		`{"task_id":"`+spResp.Task.ID+`","reason":"No longer needed"}`, leadHdr)
 	if cancelRec.Code != http.StatusOK {
-		t.Fatalf("coordinator cancel = %d, want 200: %s", cancelRec.Code, cancelRec.Body.String())
+		t.Fatalf("delegate cancel = %d, want 200: %s", cancelRec.Code, cancelRec.Body.String())
 	}
 	var cancelResp InternalSwarmCancelResponse
 	if err := json.Unmarshal(cancelRec.Body.Bytes(), &cancelResp); err != nil {
@@ -846,7 +870,7 @@ func TestInternalSwarmCancelAndUnknownFieldDiagnostics(t *testing.T) {
 		t.Fatalf("unexpected cancel response: %+v", cancelResp)
 	}
 
-	if dupRec := doJSON(env.engine, http.MethodPost, "/internal/v1/swarm/cancel", `{"task_id":"`+spResp.Task.ID+`"}`, leadHdr); dupRec.Code != http.StatusConflict {
+	if dupRec := doJSON(env.engine, http.MethodPost, "/internal/v1/delegate/cancel", `{"task_id":"`+spResp.Task.ID+`"}`, leadHdr); dupRec.Code != http.StatusConflict {
 		t.Fatalf("duplicate cancel = %d, want 409: %s", dupRec.Code, dupRec.Body.String())
 	}
 }

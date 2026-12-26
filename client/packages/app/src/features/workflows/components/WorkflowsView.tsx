@@ -17,6 +17,12 @@ import {
 import { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import {
+  formatWorkflowDuration,
+  formatWorkflowSchedule,
+  isOpaqueInternalPeerId,
+} from '../model/workflow-formatters';
+
 import { WorkflowEditorDialog } from './NewWorkflowDialog';
 
 import { Button } from '@/components/ui/button';
@@ -31,8 +37,10 @@ import {
 import { Switch } from '@/components/ui/switch';
 import {
   useBots,
+  useConnectorWhitelist,
   useConnectors,
   useShell,
+  useWorkItems,
   useWorkflowRuns,
   useWorkflows,
 } from '@/features/connection';
@@ -43,6 +51,34 @@ import { navigate } from '@/lib/navigation';
 import { useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 import { formatCompactAge, relativeAgo } from '@/utils/format';
+
+/** 仅展示目标联系人的可读备注名或仓库短引用，彻底隐藏飞书等渠道内部主键（如 `ou_*` / `oc_*`）。 */
+function WorkflowTargetPeerLabel({
+  connectorId,
+  peerId,
+}: {
+  connectorId: string;
+  peerId: string;
+}) {
+  const opaque = isOpaqueInternalPeerId(peerId);
+  const { members } = useConnectorWhitelist(connectorId, opaque);
+
+  if (!opaque) {
+    return (
+      <span className="truncate text-muted-foreground">· {peerId.trim()}</span>
+    );
+  }
+
+  const matched = members.find((m) => m.peer_id === peerId);
+  const displayName = matched?.display_name.trim() ?? '';
+  if (!displayName || isOpaqueInternalPeerId(displayName)) {
+    return null;
+  }
+
+  return (
+    <span className="truncate text-muted-foreground">· {displayName}</span>
+  );
+}
 
 function formatRunStatus(
   status: WorkflowRun['status'],
@@ -174,9 +210,17 @@ function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
                   <ArrowUpRight aria-hidden="true" className="size-3" />
                 </button>
               )}
-              {run.duration_ms !== null && run.duration_ms !== undefined && (
-                <span>{run.duration_ms}ms</span>
-              )}
+              {(() => {
+                const durationLabel = formatWorkflowDuration(
+                  run.duration_ms,
+                  locale,
+                );
+                return durationLabel ? (
+                  <span className="font-sans tabular-nums">
+                    {durationLabel}
+                  </span>
+                ) : null;
+              })()}
               <span>{startedText}</span>
             </div>
           </div>
@@ -186,14 +230,15 @@ function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
   );
 }
 
-/** 工作流页面：支持创建、编辑、删除确认、异步触发与本地化运行历史抽屉。 */
+/** 自动化页面：支持创建、编辑、删除确认、异步触发与人类可读的计划/耗时展示。 */
 export function WorkflowsView() {
-  const { t, pick } = useI18n();
+  const { t, locale, pick } = useI18n();
   const shell = useShell();
   const { workflows, isLoading, refetch } = useWorkflows();
   const { bots } = useBots();
   const { connectors } = useConnectors();
-  const openDialog = useOverlaysActions().openDialog;
+  const overlaysActions = useOverlaysActions();
+  const openDialog = overlaysActions.openDialog;
 
   const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
   const [togglingId, setTogglingId] = useState<string | null>(null);
@@ -218,6 +263,19 @@ export function WorkflowsView() {
     }
     return { recurringWorkflows: recurring, onceWaits: waits };
   }, [workflows]);
+
+  const hasLinkedWorkItems = onceWaits.some((waitWf) =>
+    Boolean(waitWf.work_item_id),
+  );
+  const { items: workItems } = useWorkItems({}, hasLinkedWorkItems);
+
+  const workItemTitleMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const item of workItems) {
+      map.set(item.id, item.title);
+    }
+    return map;
+  }, [workItems]);
 
   const botHandleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -280,8 +338,8 @@ export function WorkflowsView() {
         await invalidateWorkflows();
         toast.error(
           pick({
-            zh: '工作流已被其他端修改，已自动刷新',
-            en: 'Workflow modified concurrently; refreshed',
+            zh: '自动化已被其他端修改，已自动刷新',
+            en: 'Automation modified concurrently; refreshed',
           }),
         );
       } else {
@@ -326,8 +384,8 @@ export function WorkflowsView() {
       await invalidateWorkflows();
       toast.success(
         pick({
-          zh: `已删除工作流 ${deleteTarget.name}`,
-          en: `Deleted workflow ${deleteTarget.name}`,
+          zh: `已删除自动化 ${deleteTarget.name}`,
+          en: `Deleted automation ${deleteTarget.name}`,
         }),
       );
       setDeleteTarget(null);
@@ -340,11 +398,11 @@ export function WorkflowsView() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper">
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-6 py-3">
-        <h1 className="text-sm font-semibold text-foreground">
-          {t('nav.workflows')}
-        </h1>
-        <div className="ml-auto flex shrink-0 items-center">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-5">
+        <div
+          data-testid="workflows-action-bar"
+          className="flex items-center justify-end gap-2"
+        >
           <Button
             type="button"
             size="xs"
@@ -356,11 +414,10 @@ export function WorkflowsView() {
             <span>{t('wf.new')}</span>
           </Button>
         </div>
-      </header>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
+
         {(shell === null || isLoading) && workflows.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
-            {pick({ zh: '正在加载工作流…', en: 'Loading workflows…' })}
+            {pick({ zh: '正在加载自动化…', en: 'Loading automations…' })}
           </div>
         )}
 
@@ -404,9 +461,18 @@ export function WorkflowsView() {
               {onceWaits.map((waitWf) => {
                 const botHandle =
                   botHandleMap.get(waitWf.bot_id) ?? waitWf.bot_id;
-                const conditionSummary = waitWf.schedule_expr
+                const conditionSummary = formatWorkflowSchedule(
+                  waitWf.trigger_kind,
+                  waitWf.schedule_expr,
+                  locale,
+                );
+                const rawConditionTitle = waitWf.schedule_expr
                   ? `${waitWf.trigger_kind}: ${waitWf.schedule_expr}`
                   : waitWf.trigger_kind;
+                const linkedWorkItemTitle = waitWf.work_item_id
+                  ? (workItemTitleMap.get(waitWf.work_item_id) ??
+                    pick({ zh: '关联任务', en: 'Linked task' }))
+                  : null;
                 const cancelling = cancellingWaitIds.has(waitWf.id);
                 const deadlineLabel = waitWf.deadline_at
                   ? pick({
@@ -450,14 +516,28 @@ export function WorkflowsView() {
                                   : pick({ zh: '已结束', en: 'Inactive' })}
                           </span>
                         </span>
-                        {waitWf.work_item_id && (
-                          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
-                            {waitWf.work_item_id}
-                          </span>
+                        {waitWf.work_item_id && linkedWorkItemTitle && (
+                          <button
+                            type="button"
+                            data-testid={`once-wait-work-item-link-${waitWf.id}`}
+                            onClick={() => {
+                              if (!waitWf.work_item_id) return;
+                              overlaysActions.openDeckItem(waitWf.work_item_id);
+                            }}
+                            className="inline-flex max-w-[220px] items-center gap-0.5 truncate rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-foreground transition-colors hover:bg-accent"
+                          >
+                            <span className="truncate">
+                              {linkedWorkItemTitle}
+                            </span>
+                            <ArrowUpRight
+                              aria-hidden="true"
+                              className="size-3 shrink-0 text-muted-foreground"
+                            />
+                          </button>
                         )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="font-mono tabular-nums">
+                        <span title={rawConditionTitle}>
                           {conditionSummary}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -467,7 +547,7 @@ export function WorkflowsView() {
                         {deadlineLabel && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="font-mono text-2xs tabular-nums">
+                            <span className="text-2xs tabular-nums">
                               {deadlineLabel}
                             </span>
                           </>
@@ -521,7 +601,12 @@ export function WorkflowsView() {
                 workflow.last_status === 'running';
               const isDone = !isRunning && workflow.last_status === 'completed';
               const isFailed = !isRunning && workflow.last_status === 'failed';
-              const scheduleSummary = workflow.schedule_expr
+              const scheduleSummary = formatWorkflowSchedule(
+                workflow.trigger_kind,
+                workflow.schedule_expr,
+                locale,
+              );
+              const rawScheduleTitle = workflow.schedule_expr
                 ? `${workflow.trigger_kind}: ${workflow.schedule_expr}`
                 : workflow.trigger_kind;
               const historyOpen = expandedRunsId === workflow.id;
@@ -552,7 +637,7 @@ export function WorkflowsView() {
                         )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span className="font-mono tabular-nums">
+                        <span title={rawScheduleTitle} className="tabular-nums">
                           {scheduleSummary}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -566,9 +651,10 @@ export function WorkflowsView() {
                         <span>{targetLabel}</span>
                         {workflow.target_connector_id &&
                           workflow.target_peer_id && (
-                            <span className="font-mono text-2xs text-muted-foreground">
-                              ({workflow.target_peer_id})
-                            </span>
+                            <WorkflowTargetPeerLabel
+                              connectorId={workflow.target_connector_id}
+                              peerId={workflow.target_peer_id}
+                            />
                           )}
                       </div>
                     </div>
@@ -701,13 +787,13 @@ export function WorkflowsView() {
         >
           <DialogHeader>
             <DialogTitle>
-              {pick({ zh: '删除工作流', en: 'Delete workflow' })}
+              {pick({ zh: '删除自动化', en: 'Delete automation' })}
             </DialogTitle>
             <DialogDescription className="text-xs">
               {deleteTarget
                 ? pick({
-                    zh: `确认永久删除工作流「${deleteTarget.name}」？删除后将停止后续自动触发。`,
-                    en: `Permanently delete workflow "${deleteTarget.name}"? Future scheduled or event triggers will stop.`,
+                    zh: `确认永久删除自动化「${deleteTarget.name}」？删除后将停止后续自动触发。`,
+                    en: `Permanently delete automation "${deleteTarget.name}"? Future scheduled or event triggers will stop.`,
                   })
                 : ''}
             </DialogDescription>

@@ -11,8 +11,8 @@
 ### 1.1 受控资产与本地草稿隔离
 
 - **受 Git 追踪的权威资产**：
-  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（Linux / Windows 双平台运行 `server/` 与 `cli/` 的 `golangci-lint` 2.x、`golangci-lint fmt --diff`、`go test -race` 及 `bash server/script/check_arch.sh`）；
-  - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills/ello/`、`integrations/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（33 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
+  - 双流水线 `.github/workflows/ci.yml`（按变更路径精准触发 OpenAPI 零漂移校验、`client_app`、`client_desktop`、`magpie`、`storybook` 与统一编译版 Go `go_e2e` Playwright 套件）与 `.github/workflows/go-server.yml`（覆盖 `go.work`、`idl/**`、`docs/openapi.json`、`server/**`、`cli/**`、`skills/**`、`skills-src/**`、`resources/skills/**`，在 Linux / Windows 双平台运行 `golangci-lint` 2.x、`golangci-lint fmt --diff`、`go test -race`、L1 真机回归及 `bash server/script/check_arch.sh`）；
+  - `go.work`、`idl/`、`server/`、`cli/`、`client/`、`skills-src/`、`skills/`、`resources/skills/`、`integrations/`、`deploy/`、`scripts/`、`Makefile`、`DESIGN.md`、`*AGENTS.md` 与 `docs/`（34 篇横纵双轨文档 + 自动生成的 `docs/openapi.json`）。
 - **严禁提交的本地工作目录（已列入 `.gitignore`）**：
   - `docs/research/`、`docs/.scratch/`、`docs/implementation/`、`design/mockups/`；仓库不设 `adr/` 目录。任何自动化工具或脚本均不得触碰未入库的本地调研目录。
 
@@ -29,9 +29,10 @@ flowchart LR
 
 **关键流程纪律**：
 1. **物理隔离开发**：所有编码严格在基于 `origin/dev` 创建的独立 Git Worktree（如 `./scripts/wt.sh create <type>/<issue-id>-<slug> dev`）中执行，严禁直接向 `dev` 或 `master` 推送，也不用裸 `git stash` 跨任务暂存。
-2. **契约先行与双目录同步**：
-   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`）与 `pnpm --dir client --filter @ello/app gen:api`；全量 Playwright E2E 统一在隔离临时 `ELLO_HOME` 下对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`，前端组件单测与 Storybook 仅使用轻量内存夹具（零网络、零业务状态机复刻）；
-   - 修改 `skills/ello/**` 时必须与 `server/biz/service/session/prompt/bundled/ello/**` 保持字节级一致（由 `go test ./biz/service/session/prompt/...` 强制守护）。
+2. **契约先行、技能单源生成与 6 条防漂移门禁**：
+   - 修改 `idl/` 后立即执行 `make openapi`（连跑两次必须零 `git diff`，同步更新 `docs/openapi.json` 与 `cli/internal/schemadata/openapi.json.gz`）与 `pnpm --dir client --filter @ello/app gen:api`；全量 Playwright E2E 统一在隔离临时 `ELLO_HOME` 下对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`，前端组件单测与 Storybook 仅使用轻量内存夹具（零网络、零业务状态机复刻）；
+   - 修改 CLI 命令或手册时只编辑唯一真源 `skills-src/**`，随即执行 `cd cli && go run ./tools/skillgen --write` 确定性生成 `skills/{ello,ello-help}/SKILL.md`、`cli/internal/skillsdata/bundle.json.gz`、`server/biz/service/session/prompt/bundled/{ello,ello-help}/SKILL.md` 及只增不减指纹表 `resources/skills/released-digests.json`；
+   - `bash server/script/check_arch.sh` 统一执行 **6 条防漂移机械门禁**（① CI `go-server.yml` 路径覆盖 `skills/**` / `skills-src/**` / `resources/skills/**`；② `skillgen --check` 校验全部生成存根、`skillsdata` 与 `openapi.json.gz` 字节零漂移；③ 存根唯一引用共享安全块 `_shared/cli-resolution.md`；④ BPE Token 预算硬上限；⑤ `cli` 单测校验命令树与 `--reference` 交叉完整且零已删命令残留；⑥ `released-digests.json` 合法且对照 `git HEAD` 只增不减，详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)）。
 3. **提交与 PR 规范**：Commit 标题遵循 Conventional Commits（`feat:` / `fix:` / `refactor:` / `docs:` / `test:` / `chore:`），不写临时施工编号，**严禁添加 `Co-Authored-By` 或任何 AI 署名行**；所有正式 PR 均以正常 Open PR 指向 `dev`（不使用 Draft PR 挂起流程），并在正文如实附上本地静态门禁与 L1/L2/L3 实测输出。
 
 ---
@@ -81,6 +82,6 @@ flowchart LR
 
 | 验证层级 | 运行环境与真实组件 | 必跑触发范围 | 标准执行方式与通过判据 |
 | :--- | :--- | :--- | :--- |
-| **`L1` 无模型编译双二进制回归** | 真实编译的 `ello-server` + `ello` CLI + SQLite WAL + 隔离临时 `ELLO_HOME` + 本地 `MockOpenAIServer`（零外部 LLM 费用） | 所有改动 `idl/`、`server/`、`cli/`、HTTP/SSE/WS 路由、前端交互或跨端契约的 PR（本地与 Linux/Windows 双平台 CI 必跑） | 编译真实二进制，在临时 `--data-dir` 与 `127.0.0.1:0` 下启动 `ello-server serve`，通过真实 HTTP/SSE 请求、`ello` CLI 子命令、`server/tests/live/` 以及 `./scripts/run-smoke.sh` / `make app-go-e2e`（全部 10 份 Playwright E2E 套件）验证完整状态流转、落盘记录与错误码，退出后核验进程零残留 |
+| **`L1` 无模型编译双二进制回归** | 真实编译的 `ello-server` + `ello` CLI + SQLite WAL + 隔离临时 `ELLO_HOME` + 本地 `MockOpenAIServer`（零外部 LLM 费用） | 所有改动 `idl/`、`server/`、`cli/`、HTTP/SSE/WS 路由、前端交互或跨端契约的 PR（本地与 Linux/Windows 双平台 CI 必跑） | 编译真实双二进制（`CGO_ENABLED=0`），在临时 `--data-dir` 与 `127.0.0.1:0` 下启动 `ello-server serve`，通过 `ELLO_BIN_DIR=<dir> go test -tags live_l1 ./tests/live/...` 端到端回归 CLI 6 档语义退出码、RFC 7807 错误信封、Agent Run Fail-Closed（`ello token` / `ello devices list` 返 `3` + `HOST_TOKEN_REQUIRED`）、`ello terminal run --wait-exit` 非零子命令返 `1`、`--dry-run` 零网络、不可信输入返 `2`、空列表保留 `"items":[]`、无 GUI 独立命令（`ello worktree ps`、`ello session new/send/stop`、`ello doctor --ping`）及全部 10 份 Playwright E2E，退出后核验精确 PID 与临时目录零残留 |
 | **`L2` 按需真模型本地回声实测** | 真实编译的 `ello-server` + 真实大模型 API 或本机 `claude` / `codex app-server` / `agy acp` 子进程 | 所有改动 `server/pkg/agent/`、`biz/service/harness/`、流式解析、Prompt 组装、上下文压缩、时光倒流或权限拦截的 PR | 通过 `ELLO_LIVE_LLM=1` 在隔离临时 `ELLO_HOME` 下**只读复用**宿主机凭证（严禁向 `~/.claude`、`~/.codex` 或 `~/.ello` 写入任何测试数据），跑通真实模型推理、工具调用与审批续跑，记录脱敏响应与精确 PID 清场结果 |
 | **`L3` 打包态 Electron 40 冒烟与发版终验** | 真实生产打包产物（`file://.../app/dist/index.html`，零 Vite DevServer）Electron 40（`@ello/desktop-electron` + `@ello/app`）+ 编译版 `ello-server` | ① 所有 UI、Electron 主进程、内置浏览器、原生通知、工作台铺场与跨端 PR；<br>② `dev -> master` 发版合入前终验 | ① 日常跨端 PR：运行 `./scripts/run-electron-smoke.sh`（独立临时 `ELLO_HOME` 与 `user-data-dir`、动态非 `18421` 端口、`DesktopApiProxy` 无 CORS 直连、本地 HTML 围栏、`trap` 精确 PID 清场）并做四象限（`Dark/Light × 中文/English`）真机走查，验证 `~/.ello/run/server.json` 自启连接、`WebContentsView` 遮挡避让及实时 SSE；<br>② 发版前终验：从空白隔离目录冷启动打包桌面端，亲历多 Bot 创建、提案批准、工作项 `Needs you` 拍板、代码批注、每会话二叉树分屏自动铺场、Swarm 派发与飞书/GitHub 联动的开放式全链路内部自测 |

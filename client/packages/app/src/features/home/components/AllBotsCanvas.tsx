@@ -242,6 +242,7 @@ export function AllBotsCanvas({
   groups,
   attentionItems = [],
   totalAttentionCount,
+  hideAttentionStrip = false,
   connectionState = 'connected',
   offlineMessage,
   onReconnect,
@@ -264,7 +265,10 @@ export function AllBotsCanvas({
   now,
   virtualization,
   className,
-}: AllBotsCanvasProps) {
+}: AllBotsCanvasProps & {
+  /** 展开态侧栏已展示「等你处理」时隐藏首页顶部重复快捷条，同时保留泳道与折叠分组上的待办计数。 */
+  readonly hideAttentionStrip?: boolean;
+}) {
   const { pick } = useI18n();
   const idPrefix = useId();
 
@@ -437,14 +441,16 @@ export function AllBotsCanvas({
           </div>
         ) : (
           <>
-            {/* 顶部「等你处理」快捷区（仅存在待处理项时渲染） */}
-            <AttentionShortcutStrip
-              items={attentionItems}
-              totalAttentionCount={totalAttentionCount}
-              onOpenItem={onOpenItem}
-              onOpenAllTasks={onOpenAllTasks}
-              now={now}
-            />
+            {/* 顶部「等你处理」快捷区（仅存在待处理项且侧栏未重复展示时渲染） */}
+            {!hideAttentionStrip ? (
+              <AttentionShortcutStrip
+                items={attentionItems}
+                totalAttentionCount={totalAttentionCount}
+                onOpenItem={onOpenItem}
+                onOpenAllTasks={onOpenAllTasks}
+                now={now}
+              />
+            ) : null}
 
             {/* 原分组区域（未分组 + 各用户文件夹完整保留，支持折叠/展开） */}
             <div

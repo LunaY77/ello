@@ -8,9 +8,9 @@
 // Security and concurrency invariants:
 //   - All HTTP handlers and services are constructed and wired explicitly via
 //     constructor injection with zero global mutable handler singletons.
-//   - The Internal Agent Bridge listener and middleware enforce BindModeLoopback
-//     (loopback TCP or Unix domain socket only) and never mount /internal/v1/*
-//     routes on the public Hertz engine.
+//   - The Internal Agent Bridge listener and middleware enforce loopback TCP
+//     or Unix domain socket peers only and never mount /internal/v1/* routes on
+//     the public Hertz engine.
 //   - Secret files (api.token, connector.key) use pkg/safefs ancestor
 //     reparse/symlink checks, os.OpenRoot confinement, and fail-closed owner-only
 //     permissions (0600 / Windows protected user-SID DACL).
@@ -178,6 +178,15 @@ func (a globalEventBusAdapter) ClearRunActivity(runID string) {
 	}
 }
 
+// ActiveGUISubscriberCount reports the number of live Global SSE subscribers
+// connected with client=gui.
+func (a globalEventBusAdapter) ActiveGUISubscriberCount() int {
+	if a.bus == nil {
+		return 0
+	}
+	return a.bus.ActiveGUISubscriberCount()
+}
+
 // New assembles a real SQLite-backed ello-server App with Hertz
 // standard.NewTransporter, strict JSON binder, security middleware, Ed25519
 // ServerIdentity, all public and internal routes, Global SSE, and Device WS.
@@ -303,6 +312,7 @@ func wireSubsystems(
 		nil,
 		authsvc.WithObservabilityProvider(&BootstrapObservabilityAdapter{Observability: domains.observabilitySvc}),
 		authsvc.WithHarnessProvider(&BootstrapHarnessAdapter{Registry: domains.harnessRegistry}),
+		authsvc.WithGUISubscriberCounter(globalEventBusAdapter{bus: hub.Bus()}),
 	)
 
 	h := buildPublicServer(opts, version, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)

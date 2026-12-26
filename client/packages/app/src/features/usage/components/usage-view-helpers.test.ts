@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  buildDailyBarChartGeometry,
   buildSmoothAreaPath,
   buildSmoothCurvePath,
   buildTrendChartGeometry,
@@ -223,6 +224,64 @@ describe('usage-view-helpers (pure Node logic)', () => {
       );
       expect(new Set(labels).size).toBe(4);
       expect(labels[3]).toBe('0');
+    }
+
+    // Honest daily stacked bar chart geometry never overshoots and stacks strictly within [padTop, baseY]
+    const barGeo = buildDailyBarChartGeometry(
+      [
+        {
+          date: '2026-12-22',
+          label: 'DEC 22',
+          sessions: 2,
+          runs: 4,
+          costUsd: 0.04,
+          cacheSavingsUsd: 0,
+          tokens: 1200,
+          costByHarness: { claude: 0.03, agy: 0.01 },
+          tokensByHarness: { claude: 900, agy: 300 },
+        },
+        {
+          date: '2026-12-23',
+          label: 'DEC 23',
+          sessions: 3,
+          runs: 6,
+          costUsd: 0.12,
+          cacheSavingsUsd: 0,
+          tokens: 3600,
+          costByHarness: { claude: 0.09, agy: 0.03 },
+          tokensByHarness: { claude: 2700, agy: 900 },
+        },
+      ],
+      [
+        {
+          harness: 'claude',
+          sessions: 5,
+          runs: 10,
+          costUsd: 0.12,
+          costShare: 0.75,
+          tokens: 3600,
+          tokenShare: 0.75,
+        },
+        {
+          harness: 'agy',
+          sessions: 5,
+          runs: 10,
+          costUsd: 0.04,
+          costShare: 0.25,
+          tokens: 1200,
+          tokenShare: 0.25,
+        },
+      ],
+      'cost',
+    );
+    expect(barGeo.maxVal).toBe(0.15);
+    expect(barGeo.columns).toHaveLength(2);
+    expect(barGeo.columns[1]?.segments).toHaveLength(2);
+    for (const col of barGeo.columns) {
+      for (const seg of col.segments) {
+        expect(seg.y).toBeGreaterThanOrEqual(barGeo.padTop);
+        expect(seg.y + seg.height).toBeLessThanOrEqual(barGeo.baseY + 1e-6);
+      }
     }
   });
 

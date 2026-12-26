@@ -17,15 +17,16 @@ import (
 	"time"
 )
 
-// TestL1BundledSkillsAndAGYOfferNoWeb boots a real compiled ello-server under
+// TestL1BundledSkillsAndAGYOffer boots a real compiled ello-server under
 // an isolated ELLO_HOME and verifies end-to-end:
-//  1. Server startup automatically materializes `$ELLO_HOME/skills/ello/SKILL.md`
-//     and all `references/*.md` files with readable content matching the repo
-//     source, while keeping `api.token` isolated and unredacted tokens out of
-//     all responses.
+//  1. Server startup automatically materializes only the two minimal official
+//     skill stubs (`$ELLO_HOME/skills/ello/SKILL.md` and
+//     `$ELLO_HOME/skills/ello-help/SKILL.md`, with zero static `references/`
+//     directory), while keeping `api.token` isolated and unredacted tokens out
+//     of all responses.
 //  2. `GET /v1/bots/:id/prompt-preview` and `GET /v1/sessions/:sid/prompt-preview`
-//     for a clean unbound Bot inject the exact canonical `$ELLO_HOME/skills/ello/SKILL.md`
-//     path at the end of `## Tools`, and that exact path is directly readable on disk.
+//     for a clean unbound Bot emit the slim `## Tools` layer directing Bots to
+//     `ello skills get ello` and `ello schema` without leaking raw secrets.
 //  3. Real `POST /internal/v1/bots/offer` invoked via the real `ello` CLI inside
 //     an active Bot run creates an AGY offer cleanly.
 func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
@@ -142,27 +143,27 @@ func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
 		ElloHome: elloHome,
 	})
 
-	// 1. Verify bundled skills materialized on server startup under $ELLO_HOME/skills/ello/.
+	// 1. Verify only the two minimal bundled stubs materialized on startup (zero static references/).
 	realElloHome, err := filepath.EvalSymlinks(srv.ElloHome)
 	if err != nil {
 		t.Fatalf("eval symlinks elloHome: %v", err)
 	}
 	wantSkillPath := filepath.Join(realElloHome, "skills", "ello", "SKILL.md")
 	for _, rel := range []string{
-		"SKILL.md",
-		filepath.Join("references", "bots-and-items.md"),
-		filepath.Join("references", "mail-and-swarm.md"),
-		filepath.Join("references", "memory-and-worktree.md"),
-		filepath.Join("references", "space-and-browser.md"),
+		filepath.Join("ello", "SKILL.md"),
+		filepath.Join("ello-help", "SKILL.md"),
 	} {
-		diskPath := filepath.Join(realElloHome, "skills", "ello", rel)
+		diskPath := filepath.Join(realElloHome, "skills", rel)
 		raw, readErr := os.ReadFile(diskPath)
 		if readErr != nil {
-			t.Fatalf("expected bundled skill file %s on startup: %v", diskPath, readErr)
+			t.Fatalf("expected bundled skill stub %s on startup: %v", diskPath, readErr)
 		}
-		if len(raw) == 0 {
-			t.Fatalf("bundled skill file %s is empty", diskPath)
+		if len(raw) == 0 || len(raw) > 8192 {
+			t.Fatalf("bundled skill stub %s unexpected size %d bytes", diskPath, len(raw))
 		}
+	}
+	if _, refErr := os.Stat(filepath.Join(realElloHome, "skills", "ello", "references")); !os.IsNotExist(refErr) {
+		t.Fatalf("expected zero static references/ directory under $ELLO_HOME/skills/ello/, stat err=%v", refErr)
 	}
 
 	// 2. Create a clean unbound Bot and inspect prompt-preview.
@@ -196,6 +197,7 @@ func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
 		var preview struct {
 			Layers []struct {
 				Category string `json:"category"`
+				Tokens   int64  `json:"tokens"`
 				Content  string `json:"content"`
 			} `json:"layers"`
 		}
@@ -203,18 +205,22 @@ func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
 			t.Fatalf("decode %s: %v (%s)", label, uErr, string(prevBody))
 		}
 		var toolsContent string
+		var toolsTokens int64
 		for _, l := range preview.Layers {
 			if l.Category == "tools" {
 				toolsContent = l.Content
+				toolsTokens = l.Tokens
 				break
 			}
 		}
 		if toolsContent == "" {
 			t.Fatalf("%s missing tools layer: %s", label, string(prevBody))
 		}
-		wantReadLine := "read `" + wantSkillPath + "`"
-		if !strings.Contains(toolsContent, wantReadLine) {
-			t.Fatalf("%s tools layer missing %q:\n%s", label, wantReadLine, toolsContent)
+		if toolsTokens > 400 {
+			t.Fatalf("%s slim tools layer tokens = %d, want <= 400:\n%s", label, toolsTokens, toolsContent)
+		}
+		if !strings.Contains(toolsContent, "ello skills get ello") || !strings.Contains(toolsContent, "ello schema") {
+			t.Fatalf("%s tools layer missing live skills/schema routing:\n%s", label, toolsContent)
 		}
 	}
 
@@ -222,8 +228,8 @@ func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
 	assertPreviewToolsPath("session prompt-preview", srv.BaseURL+"/v1/sessions/"+*botCreated.HomeSessionID+"/prompt-preview")
 
 	skillRaw, err := os.ReadFile(wantSkillPath)
-	if err != nil || !strings.Contains(string(skillRaw), "ello whoami") {
-		t.Fatalf("failed to read aligned SKILL.md at %s: err=%v", wantSkillPath, err)
+	if err != nil || !strings.Contains(string(skillRaw), "ello skills get ello") {
+		t.Fatalf("failed to read aligned SKILL.md stub at %s: err=%v", wantSkillPath, err)
 	}
 
 	// 3. Drive real `ello bot create --offer --engine agy` via live bridge.
@@ -350,8 +356,8 @@ func TestL1BundledSkillsFailClosedOnPoisonedSymlink(t *testing.T) {
 			break
 		}
 	}
-	if !strings.Contains(toolsContent, "read `skills/ello/SKILL.md`") {
-		t.Fatalf("expected fail-closed relative fallback in tools layer, got:\n%s", toolsContent)
+	if !strings.Contains(toolsContent, "ello skills get ello") {
+		t.Fatalf("expected live skills routing in tools layer, got:\n%s", toolsContent)
 	}
 	if strings.Contains(toolsContent, "ello-home") {
 		t.Fatalf("tools layer leaked rejected poisoned ello-home path:\n%s", toolsContent)

@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
@@ -16,13 +18,36 @@ const (
 	extFieldHeader = 50103
 	extFieldBody   = 50105
 	extFieldPath   = 50106
+	extFieldGoTag  = 51001
 
-	extMethodGet    = 50201
-	extMethodPost   = 50202
-	extMethodPut    = 50203
-	extMethodDelete = 50204
-	extMethodPatch  = 50205
+	extMethodGet       = 50201
+	extMethodPost      = 50202
+	extMethodPut       = 50203
+	extMethodDelete    = 50204
+	extMethodPatch     = 50205
+	extMethodRouteAuth = 52001
+
+	authOptionsProtoPackage = "ello.auth"
 )
+
+// protoRouteAuth holds the decoded (ello.auth.route_auth) MethodOption fields.
+type protoRouteAuth struct {
+	Roles         []string
+	Scope         string
+	Idempotent    bool
+	StreamChannel string
+	Public        bool
+	DrainGuard    bool
+	MaxBodyBytes  int64
+	Present       bool
+}
+
+// isOptionOnlyProto reports whether f defines only protobuf custom options
+// (such as idl/public/auth_options.proto) and must never emit OpenAPI schemas
+// or CLI API DTOs.
+func isOptionOnlyProto(f *descriptorpb.FileDescriptorProto) bool {
+	return f != nil && f.GetPackage() == authOptionsProtoPackage
+}
 
 func loadFileDescriptorSet(idlDir, thirdPartyDir string, protos []string) (*descriptorpb.FileDescriptorSet, error) {
 	tmpFile, err := os.CreateTemp("", "ello-fds-*.pb")
@@ -39,6 +64,7 @@ func loadFileDescriptorSet(idlDir, thirdPartyDir string, protos []string) (*desc
 		"-I", idlDir,
 		"-I", thirdPartyDir,
 		"--include_imports",
+		"--include_source_info",
 		"--descriptor_set_out=" + fdsPath,
 	}
 	for _, p := range protos {
@@ -59,7 +85,7 @@ func loadFileDescriptorSet(idlDir, thirdPartyDir string, protos []string) (*desc
 		return nil, err
 	}
 	var fds descriptorpb.FileDescriptorSet
-	if err := proto.Unmarshal(raw, &fds); err != nil {
+	if err := (proto.UnmarshalOptions{Resolver: &protoregistry.Types{}}).Unmarshal(raw, &fds); err != nil {
 		return nil, err
 	}
 	return &fds, nil
@@ -91,6 +117,130 @@ func extractMethodRoute(opts *descriptorpb.MethodOptions) (string, string, bool)
 		}
 	}
 	return "", "", false
+}
+
+// extractMethodRouteAuth decodes the (ello.auth.route_auth) protobuf message
+// extension (field 52001) directly from MethodOptions unknown fields so idlgen
+// stays free of generated biz/model bootstrap cycles.
+func extractMethodRouteAuth(opts *descriptorpb.MethodOptions) (protoRouteAuth, error) {
+	if opts == nil {
+		return protoRouteAuth{}, nil
+	}
+	raw := opts.ProtoReflect().GetUnknown()
+	var out protoRouteAuth
+	for len(raw) > 0 {
+		num, wireType, tagLen := protowire.ConsumeTag(raw)
+		if tagLen < 0 {
+			return protoRouteAuth{}, fmt.Errorf("malformed method option tag: %w", protowire.ParseError(tagLen))
+		}
+		raw = raw[tagLen:]
+		valLen := protowire.ConsumeFieldValue(num, wireType, raw)
+		if valLen < 0 {
+			return protoRouteAuth{}, fmt.Errorf("malformed method option field %d: %w", num, protowire.ParseError(valLen))
+		}
+		fieldBytes := raw[:valLen]
+		raw = raw[valLen:]
+		if num != extMethodRouteAuth {
+			continue
+		}
+		if wireType != protowire.BytesType {
+			return protoRouteAuth{}, fmt.Errorf("option (ello.auth.route_auth) has unexpected wire type %d", wireType)
+		}
+		msgBytes, n := protowire.ConsumeBytes(fieldBytes)
+		if n < 0 {
+			return protoRouteAuth{}, fmt.Errorf("decode (ello.auth.route_auth) bytes: %w", protowire.ParseError(n))
+		}
+		out.Present = true
+		if err := decodeRouteAuthMessage(msgBytes, &out); err != nil {
+			return protoRouteAuth{}, err
+		}
+	}
+	return out, nil
+}
+
+func decodeRouteAuthMessage(raw []byte, dst *protoRouteAuth) error {
+	for len(raw) > 0 {
+		num, wireType, tagLen := protowire.ConsumeTag(raw)
+		if tagLen < 0 {
+			return fmt.Errorf("malformed RouteAuth field tag: %w", protowire.ParseError(tagLen))
+		}
+		raw = raw[tagLen:]
+		switch num {
+		case 1: // repeated string roles
+			if wireType != protowire.BytesType {
+				return fmt.Errorf("RouteAuth.roles has unexpected wire type %d", wireType)
+			}
+			s, n := protowire.ConsumeString(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.roles: %w", protowire.ParseError(n))
+			}
+			dst.Roles = append(dst.Roles, s)
+			raw = raw[n:]
+		case 2: // string scope
+			if wireType != protowire.BytesType {
+				return fmt.Errorf("RouteAuth.scope has unexpected wire type %d", wireType)
+			}
+			s, n := protowire.ConsumeString(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.scope: %w", protowire.ParseError(n))
+			}
+			dst.Scope = s
+			raw = raw[n:]
+		case 3: // bool idempotent
+			if wireType != protowire.VarintType {
+				return fmt.Errorf("RouteAuth.idempotent has unexpected wire type %d", wireType)
+			}
+			v, n := protowire.ConsumeVarint(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.idempotent: %w", protowire.ParseError(n))
+			}
+			dst.Idempotent = v != 0
+			raw = raw[n:]
+		case 4: // string stream_channel
+			if wireType != protowire.BytesType {
+				return fmt.Errorf("RouteAuth.stream_channel has unexpected wire type %d", wireType)
+			}
+			s, n := protowire.ConsumeString(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.stream_channel: %w", protowire.ParseError(n))
+			}
+			dst.StreamChannel = s
+			raw = raw[n:]
+		case 5: // bool public
+			if wireType != protowire.VarintType {
+				return fmt.Errorf("RouteAuth.public has unexpected wire type %d", wireType)
+			}
+			v, n := protowire.ConsumeVarint(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.public: %w", protowire.ParseError(n))
+			}
+			dst.Public = v != 0
+			raw = raw[n:]
+		case 6: // bool drain_guard
+			if wireType != protowire.VarintType {
+				return fmt.Errorf("RouteAuth.drain_guard has unexpected wire type %d", wireType)
+			}
+			v, n := protowire.ConsumeVarint(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.drain_guard: %w", protowire.ParseError(n))
+			}
+			dst.DrainGuard = v != 0
+			raw = raw[n:]
+		case 7: // int64 max_body_bytes
+			if wireType != protowire.VarintType {
+				return fmt.Errorf("RouteAuth.max_body_bytes has unexpected wire type %d", wireType)
+			}
+			v, n := protowire.ConsumeVarint(raw)
+			if n < 0 {
+				return fmt.Errorf("decode RouteAuth.max_body_bytes: %w", protowire.ParseError(n))
+			}
+			dst.MaxBodyBytes = int64(v)
+			raw = raw[n:]
+		default:
+			return fmt.Errorf("unknown RouteAuth field number %d", num)
+		}
+	}
+	return nil
 }
 
 // readStringExt decodes a proto2 length-delimited string extension from unknown

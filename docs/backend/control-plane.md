@@ -58,23 +58,26 @@ stateDiagram-v2
 
 ## 3. Hertz 公开中间件链与网络边界防护
 
-公开控制面与本机 Internal Agent Bridge 两个 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`RESOURCE_NOT_FOUND`）与 `NoMethod`（HTTP `405`，`METHOD_NOT_ALLOWED`）全局 JSON 错误信封处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。公开控制面请求从外向内依次穿过 7 层防线：
+公开控制面与本机 Internal Agent Bridge 两个 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`RESOURCE_NOT_FOUND`）与 `NoMethod`（HTTP `405`，`METHOD_NOT_ALLOWED`）全局 JSON 错误信封处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。公开控制面请求从外向内依次穿过 6 层防线：
 
 ```mermaid
 flowchart LR
     Req["入站 HTTP / SSE / WS 请求"] --> M1["1. RecoveryWithHook\n捕获 Panic + SecretRedactor 脱敏写日志 -> 500"]
     M1 --> M2["2. RequestID\n校验/签发 X-Request-ID (剥离控制字符防头注入)"]
     M2 --> M3["3. NewOTelTracing\n传播 W3C traceparent / tracestate"]
-    M3 --> M4["4. NetworkBoundary\npkg/netguard 校验回环 / Tailscale WhoIs / 公网开关"]
-    M4 --> M5["5. loopbackCORSMiddleware\n受控放行本地与桌面端跨域头"]
-    M5 --> M6["6. BodyLimit\n全局默认 10 MiB (413) · 宿主产物路由覆写 50 MiB"]
-    M6 --> M7["7. 路由级安全链\nAuth -> RequireRole -> DrainCheck -> Idempotency"]
-    M7 --> Handler["DI Handler (pack.StrictBinder)"]
+    M3 --> M4["4. loopbackCORSMiddleware\n受控放行本地与桌面端跨域头"]
+    M4 --> M5["5. BodyLimit\n全局默认 10 MiB (413) · 宿主产物路由覆写 50 MiB"]
+    M5 --> M6["6. 路由级安全链\nAuth -> RequireRole -> RequireScope -> DrainCheck -> Idempotency"]
+    M6 --> Handler["DI Handler (pack.StrictBinder)"]
 ```
 
 关键安全细节：
-- **默认回环封闭（`NetworkBoundary`）**：默认 `--refuse-public=true`，仅放行本机回环（`127.0.0.1` / `::1` / UDS）及受策略允许的私网/Tailscale 节点；未显式传入 `--allow-public` 时尝试绑定 `0.0.0.0` 或公网网卡会在启动期直接被 `ValidateListenAddress` 拦截退出。
-- **角色最小权限隔离（`RequireRole`）**：公开控制面管理接口严格限定 `RoleLocalAdmin`（本机 `api.token`）与 `RoleUIClient`（已配对桌面/移动客户端）；无状态远端执行节点所持有的 `execution_node` 设备凭据仅允许接入 `WS /v1/hosts/bridge` 与产物上传，尝试访问交互终端或控制面管理路由一律拒为 `403 FORBIDDEN`（WS 关闭码 `4403`）。
+- **启动监听边界与非回环告警**：默认 `--refuse-public=true`，未显式传入 `--allow-public` 时尝试直接绑定公网网卡 IP 会在启动期被 `ValidateListenAddress` 拦截退出；当公开监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址（如 `0.0.0.0:18421`、`[::]:18421` 或局域网/公网网卡）时，启动期会输出一条不泄 token 的结构化 `non_loopback_listen_warning` 安全告警，提示确认宿主机防火墙或 TLS/反向代理保护。受保护业务接口统一依赖 Bearer Token 鉴权，不阻断合法反代转发流量；`middleware.ExtractRealClientIP` 严格从真实 socket `c.RemoteAddr()` 提取对端 IP，持续支撑 `RoleAgentRun` 与 Internal Agent Bridge 的物理回环约束。
+- **同 OS 账号下本机 `api.token` 信任边界**：`~/.ello/api.token` 以 `0600` 权限落盘并经 `pkg/safefs` 校验路径祖先链无软链/Junction，代表当前操作系统登录用户的全权限本地控制面凭据（`RoleLocalAdmin`，Scope 为 `*`）。与用户处于同一 OS 账号下的本地 CLI 与客户端可读取该文件；而运行中的 Agent 子进程必须仅接收作用域收敛的单 Run 临时令牌 `ert_`（`RoleAgentRun`），且通过最小权限 Scope 与服务端归属守卫防止越权访问管理接口或他人资源。对于同一 OS 账号下具备任意本地文件读权限的不可信进程，防御隔离属于 OS 账号/容器级边界，而非应用内令牌边界。
+- **四角色与 Scope 强制隔离（`RequireRole` + `RequireScope`）**：
+  - `RoleLocalAdmin`（本机 `api.token`，`*`）与 `RoleUIClient`（配对客户端 `ello_dev_*`，默认 `api:read` + `api:write` 并隐式覆盖全部控制面读写与协作 Scope）拥有完整控制面访问能力；
+  - `RoleExecutionNode`（远端执行节点，`host:bridge` + `host:artifact_upload`）仅允许接入 `WS /v1/hosts/bridge`、流票据与产物上传，访问控制面管理或终端路由一律返回 `403 FORBIDDEN`（WS 关闭码 `4403`）；
+  - `RoleAgentRun`（单 Run 内存签发的 `ert_` 令牌）强制要求物理回环（`127.0.0.1` / `::1`）或 UDS 连接（非回环直接 `403`），并经 `middleware.AssertAgentScopeHeadersMatch` 统一校验 6 个作用域请求头防伪造，仅放行最小权限集合内的 `/v1/*` 路由（详见第 5.2 节权限矩阵）。
 - **写操作幂等缓存（`Idempotency`）**：对携带 `Idempotency-Key` 的写请求在 `idempotency_keys` 表按请求指纹校验并缓存响应；相同键但请求体哈希不一致时立即返回 `409 IDEMPOTENCY_CONFLICT`。
 
 ---
@@ -101,21 +104,21 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 
 ## 5. 11 个强类型生成式 DI 路由域全景
 
-所有路由均由 `server/cmd/idlgen` 从 `idl/{public,internal}/*.proto` 自动生成强类型接口与注册函数（零全局单例）。公开控制面共暴露 **164 条 `/v1/*` 路径 / 214 个操作**（`docs/openapi.json` 严格保持 `0` 条 `/internal/` 路径），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向规范：
+所有路由均由 `server/cmd/idlgen` 从 `idl/{public,internal}/*.proto` 自动生成强类型接口与注册函数（零全局单例）。公开控制面共暴露 **199 条 `/v1/*` 路径 / 251 个操作**（`docs/openapi.json` 严格保持 `0` 条 `/internal/` 路径且操作 `summary` 覆盖率 100%），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向规范：
 
 | # | 路由与 Handler 域 | 挂载监听器 | 基础设施与核心接口范围 | 对应纵向业务规范 |
 | :-: | :--- | :--- | :--- | :--- |
-| 1 | `auth` | 公开 Hertz (`/v1/*`) | `/v1/health`、`/v1/bootstrap`、Ed25519 设备配对与在线吊销、30s `stream-ticket` 签发、Global SSE 与 `changes` 补偿、全局设置 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
-| 2 | `bot` | 公开 Hertz (`/v1/*`) | Bot 生命周期（活跃/`paused`/安全删除转交、`runtime_summary.session_count` 与含 `queued` 的统一活跃 Run 计数、主会话重置直接复用 `SessionView`）、单层 `bot_folders`、两层记忆与整理、`inbox_items` 决议（含 `POST /v1/inbox/:item_id/resolve` 的 `kind=choice` 原子 `attachments[]` 校验与落盘）、3 层 `work_items` 树与 `Needs you` 答复（`GET /v1/items` 支持 `session_id` 筛选、`WorkItemDetailView` 含双向 `dependencies[]`/`dependents[]` 与权威 `swarm_id`、原话锚点 `source`、`waiting_since` 与 `active_ask.created_at`） | [04 Bot 生命周期与检查器](../product/04-bots-offer-and-inspector.md) · [06 工作项与总控台](../product/06-work-items-needs-you-and-mission-control.md) · [11 两层记忆体系](../product/11-layered-memory-and-tidying.md) |
-| 3 | `session` | 公开 Hertz (`/v1/*`) | 四类会话与 `btw` 旁路（`GET /v1/sessions` 支持 `parent_session_id`、`origin_workflow_id`、`origin_bot_id`、统一互斥完备 SQL 口径 `live=true\|false` 与分页前 `total`；`GET /v1/sessions/:sid/delegations` 实时聚合子委派与 Swarm 任务；`SessionView` 携带落库脱敏 `last_message_preview`、来源 `origin_bot_*`/`origin_workflow_*` 及带 `status`/`has_active_run` 的 `side_chats`；`PromoteSession` 校验无活跃 Run；`GET /v1/sessions/:sid/records` 支持纯 `before_seq` 倒序切片与 `around_seq` 跳窗返回 `has_more_before`/`has_more_after`）、多模态消息与队列转向、`PromptContextTab` 预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [05 四类会话与上下文](../product/05-sessions-composer-and-context.md) · [03 未读与桌面通知](../product/03-unread-dnd-and-notifications.md) |
+| 1 | `auth` | 公开 Hertz (`/v1/*`) | `/v1/health`、`/v1/auth/whoami`（及别名 `/v1/whoami`）、`/v1/bootstrap`、Ed25519 设备配对与在线吊销、30s `stream-ticket` 签发、Global SSE 与 `changes` 补偿、全局设置 | [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
+| 2 | `bot` | 公开 Hertz (`/v1/*`) | Bot 生命周期与目录投影、单层 `bot_folders`、两层记忆与全文检索（`POST /v1/memory/search`）、`inbox_items` 决议、3 层 `work_items` 树、结构化进度评论（`kind="progress"`）、跨 Bot 共享（`POST/DELETE /v1/items/:item_id/share`）、共享产物（`/v1/items/:item_id/artifacts*`）与 Range 附件流 | [04 Bot 生命周期与检查器](../product/04-bots-offer-and-inspector.md) · [06 工作项与总控台](../product/06-work-items-needs-you-and-mission-control.md) · [11 两层记忆体系](../product/11-layered-memory-and-tidying.md) |
+| 3 | `session` | 公开 Hertz (`/v1/*`) | 四类会话与 `btw` 旁路（`SessionView` 携带 `worktree_path`、`pending_inbox_count`、`pending_ask_count`、`work_item_count`、`last_message_preview`、来源 `origin_bot_*`/`origin_workflow_*` 及 `side_chats`；`GET /v1/sessions/:sid/delegations` 实时聚合子委派与 Swarm 任务；会话创建与 Run 初始化自动预创建 `chat-scratch` 目录）、多模态消息与队列转向、`PromptContextTab` 预览、`/compact` 压缩、`Rewind/Restore`、用量聚合与单会话 SSE | [05 四类会话与上下文](../product/05-sessions-composer-and-context.md) · [03 未读与桌面通知](../product/03-unread-dnd-and-notifications.md) |
 | 4 | `harness` | 公开 Hertz (`/v1/*`) | 四大执行引擎健康探测、AGY 登录与配额查询、五级 `SKILL.md` 扫描、OTel 可观测状态与运行评分 | [多引擎执行协议](./harness-protocols.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
-| 5 | `orchestrate` | 公开 Hertz (`/v1/*`) | Swarm 任务与派发查询、Bot 邮箱记录、Cron/Interval/Event/Manual 工作流管理（含单条运行详情 `/v1/workflows/:wf_id/runs/:wfr_id` 与约束探测 `/v1/workflows/constraints`）及 `once_waits` 一次性等待列表/取消 | [10 跨 Bot 邮箱与 Swarm](../product/10-mailbox-and-swarm-orchestration.md) · [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
-| 6 | `workspace` | 公开 Hertz (`/v1/*`) | 本地目录浏览、项目注册与克隆、Git Worktree 生命周期与休眠、结构化 Git Diff / Hunk 暂存 / 提交 / PR 摘要 | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
-| 7 | `workspacert` | 公开 Hertz (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与工作台铺场（`POST /v1/workbench/ack`） | [08 分屏工作台、代码与终端](../product/08-bot-spaces-code-and-terminal.md) |
+| 5 | `orchestrate` | 公开 Hertz (`/v1/*`) | Swarm 任务与派发查询、跨 Bot 邮箱（`/v1/mail/{send,ask,inbox,reply}`）、子委派编排（`/v1/delegate/{start,followup,status,wait,done,cancel}`）、持久化事件等待（`/v1/waits`、`/v1/waits/:wait_id/cancel`）以及 Cron/Interval/Event/Manual 工作流管理（含 `/v1/workflows/:wf_id/runs/:wfr_id` 与 `/v1/workflows/constraints`） | [10 跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md) · [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| 6 | `workspace` | 公开 Hertz (`/v1/*`) | 本地目录浏览、项目注册与克隆、纯 SQLite 活跃工作树总览（`GET /v1/worktrees/ps`）、Git Worktree 生命周期（创建/休眠/按 Bot 名称移交 `handover`/租约释放 `release`）、结构化 Git Diff / Hunk 暂存 / 提交 / PR 摘要 | [08 分屏工作台、代码与终端](../product/08-workbench-code-and-terminal.md) |
+| 7 | `workspacert` | 公开 Hertz (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与完整 `/v1/workbench/*` 分屏工作台控制面（`list`、`terminals/{run,read,wait,kill}`、`browser/open`、`file/open`、`stage`、`cleanup`、`ack`） | [08 分屏工作台、代码与终端](../product/08-workbench-code-and-terminal.md) |
 | 8 | `automation` | 公开 Hertz (`/v1/*`) | 受管浏览器配置档（自动初始化 `default`）、标签页控制、语义快照与批处理、`control_epoch` 人工接力 `takeover/resume` | [09 内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md) |
 | 9 | `hostbridge` | 公开 Hertz (`/v1/*`) | 在线执行宿主列表、最大 `50 MiB` 远端产物上传下载与 `WS /v1/hosts/bridge` JSON-RPC 2.0 双向隧道 | [实时流与 WS 协议](./realtime-streaming-protocols.md) · [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) |
-| 10 | `connector` | 公开 Hertz (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、会话路由表、Webhook 接入与 `outbox_items` 重试队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
-| 11 | `agentbridge` | **独立本机内部监听** | **68 条 `/internal/v1/*` 路由**（仅绑 `127.0.0.1:0` 或 `0600` UDS，凭单 Run `ELLO_RUN_TOKEN` 鉴权，零公开暴露） | [本机 Internal Agent Bridge](./internal-agent-bridge.md) |
+| 10 | `connector` | 公开 Hertz (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、GitHub 诊断与 PR 监听（`/v1/github/{status,pr,watch-pr,watch-pr/:wait_id}`）、Webhook 接入、审计日志（`/v1/connectors/audit-logs`）与 `outbox_items` 重试队列 | [12 工作流与连接器](../product/12-workflows-and-connectors.md) |
+| 11 | `agentbridge` | **独立本机内部监听** | 本机 `/internal/v1/*` 内部桥接路由（仅绑 `127.0.0.1:0` 或 `0600` UDS，凭单 Run `ELLO_RUN_TOKEN` 鉴权，零公开暴露） | [本机 Internal Agent Bridge](./internal-agent-bridge.md) |
 
 > 公开监听器在 10 个生成路由域之外额外挂载 4 个基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路公开 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。
 
@@ -134,3 +137,24 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
    - `kind="choice"` 决议支持可选 `attachments[]`（上限 `32` 条、单条 `<= 512` 字节，拒绝显式 `null` 与非字符串数组项，按序去重）；支持仅凭选项、仅凭自由文本 `note` 或仅凭 `attachments[]` 完成答复；
    - `inbox.ValidateAttachmentRefs` 仅允许标准工作项附件 URI（`/v1/items/<item_id>/attachments/<filename>`）或安全裸文件名（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`），结合 `pkg/safefs` 严格拦截控制字符、`\ ? # :`、`..` 目录穿越、Windows 扩展/NT 前缀、驱动器相对路径、NTFS ADS、尾部点号/空格及 Windows 保留设备名；当关联到具体工作项时额外核对 `<item_id>` 与目标工作项一致，阻断跨工作项附件 URI 走私；
    - 经 `workitem.ResolveChoiceInbox` 在单次 `WriteTx` 内原子校验 `expected_revision` 与 `args_hash`、更新 `inbox_items` 与原提问评论状态、写入携带 `attachments_json` 的 `kind="answer"` 评论并提交 `change_events` Outbox，随后触发 `resumed_via="inline"`（唤醒阻塞 `ello ask --wait`）或 `resumed_via="durable_resume"`（携附件唤醒归属 Bot 会话）。
+
+### 5.2 统一 `/v1/` `RoleAgentRun` 权限矩阵与纯 SQLite `GET /v1/worktrees/ps`
+
+公开控制面 `/v1/*` 面向 `local_admin`、`ui_client` 与回环受限的 `agent_run` 共享同一路由契约；针对 `RoleAgentRun` 在路由 Scope 与 Handler 归属层实施双重收敛：
+
+| 领域 | 放行 `/v1/*` 路由 | 所需 Scope | `RoleAgentRun` 归属与隔离守卫 |
+| :--- | :--- | :--- | :--- |
+| 身份与健康 | `GET /v1/health`、`GET /v1/auth/whoami`、`GET /v1/whoami` | `auth:whoami`（`/v1/health` 仅需已认证） | 仅返回当前 Run/Bot/Session 上下文；拒绝 `POST /v1/auth/stream-ticket`、设备管理、配对、设置与全局 SSE/WS |
+| Bot 目录与 SOUL | `GET /v1/bots`、`GET /v1/bots/:bot_id/soul` | `bots:read`、`bots:soul:read` | `ListBots` 返回脱敏只读目录投影；`GetBotSoul` 仅允许读取自身 `bot_id`（他人返回 `403`）；`PUT /v1/bots/:bot_id/soul` 仅限人工管理角色 |
+| 会话与委派 | `GET /v1/sessions/:sid`、`GET /v1/sessions/:sid/delegations` | `sessions:read` | `GetSession` 严格限制自身 `session_id`；`ListSessionDelegations` 允许自身及深度 `<= 8` 的后代委派会话（越权返回 `403`） |
+| 记忆读写与检索 | `/v1/bots/:bot_id/memory[/:topic]`、`/v1/projects/:project_id/memory[/:topic]`、`POST /v1/memory/search` | `memory:read`、`memory:write` | Bot 记忆仅限自身 `bot_id`；Project 记忆校验三层项目可见性（跨 Bot / 未授权项目返回 `403`）；支持 `content` Markdown 简写 |
+| 工作项与产物 | `/v1/items` CRUD、`/comments`（支持 `kind="progress"`）、`/share[/:bot_id]`、`/links`、`/dependencies`、`/attachments[/:filename]`、`/artifacts*` | `items:read`、`items:write` | 读写复用工作项归属/共享 ACL；禁止 `force` 强制覆写；删除仅限自身发起（`origin_bot_id`）的工作项；评论作者锁定为自身 Bot |
+| 工作流 | `/v1/workflows/constraints`、`/v1/workflows[/:wf_id]` CRUD、`/run`、`/runs[/:wfr_id]` | `workflows:read`、`workflows:write` | 仅限自身 `bot_id` 所属工作流与已授权资源；禁止触发 `POST /v1/workflows/events/:event_name` |
+| 项目与工作树 | `GET /v1/projects`、`GET /v1/worktrees/ps`、`GET/POST /v1/projects/:pid/worktrees`、`POST /v1/worktrees/:wid/{handover,release}` | `projects:read`、`worktrees:read`、`worktrees:write` | 严格应用三层项目可见性；创建强制绑定自身 `owner_bot_id`（支持原子 `acquire_lease` 回滚）；`handover`/`release` 校验所有权或活跃租约 |
+| 工作台 | `/v1/workbench/{list,terminal/run,terminal/read,terminal/wait,terminal/kill,browser/open,file/open,stage,cleanup}` | `workbench:read`、`workbench:write` | 强制锁定在当前 `(bot_id, session_id, worktree_id)` 作用域，跨作用域返回 `403 WORKBENCH_SCOPE_FORBIDDEN` |
+| 跨 Bot 协作与等待 | `/v1/mail/{send,ask,inbox,reply}`、`/v1/delegate/{start,followup,status,wait,done,cancel}`、`/v1/waits`、`POST /v1/waits/:wait_id/cancel` | `collab:mail`、`collab:delegate`、`collab:wait` | 锁定发件人/协调者身份为当前 `AgentScope`，任何伪造 `from_bot_id` / `from_session_id` 请求立即返回 `403` |
+| GitHub 与审计 | `GET /v1/github/{status,pr}`、`POST /v1/github/watch-pr`、`DELETE /v1/github/watch-pr/:wait_id`、`GET /v1/connectors/audit-logs` | `github:read`、`github:write` | 校验 Bot 级 GitHub 策略白名单并写入调用审计；`watch-pr` 仅允许操作自身 Bot；审计日志限定 `kind=github` 且为自身 `bot_id` |
+
+- **纯 SQLite 工作树总览（`GET /v1/worktrees/ps`）**：
+  - 仅通过 SQLite 联表批量查询 `worktrees`、`projects`、`worktree_leases`、`sessions`、`runs`、`bots` 并结合端口扫描器的内存缓存 `CachedPorts` 汇总结果，**全程零磁盘扫描、零 `git status` 子进程调用**；
+  - 默认仅返回活跃工作树（满足任意一项：持有未过期租约、存在活跃运行会话、存在缓存监听端口或最近 7 天有活动），默认 `limit=20`（上限 `200`），支持 `?all=true` 返回全量及 `?project=<id|name>` 过滤；对 `RoleAgentRun` 自动复用三层项目可见性收敛。

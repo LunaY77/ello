@@ -1,5 +1,11 @@
+import { ChevronRight } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
+
+import {
+  matchesSettingsQuery,
+  useSettingsSearch,
+} from '../model/settings-search';
 
 import {
   SettingsGroup,
@@ -7,6 +13,7 @@ import {
   SettingsSectionHeader,
 } from './SettingsParts';
 
+import { Kbd } from '@/components/ui/kbd';
 import {
   Select,
   SelectContent,
@@ -29,9 +36,9 @@ import {
 } from '@/lib/desktop';
 import { describeError, isConflict } from '@/lib/errors';
 import { isDesktop, isMac } from '@/lib/platform';
+import { getOverlaysActions } from '@/store/overlays';
 import {
   type SendKeyMode,
-  useNotificationPrefs,
   usePrefsActions,
   useSendKeyMode,
 } from '@/store/prefs';
@@ -69,28 +76,33 @@ export interface GeneralSectionProps {
   desktopOverride?: boolean;
 }
 
-/** C30 · 通用设置：实时读写 `GET / PATCH /v1/settings`（乐观锁）、桌面防休眠/长按退出守卫 + Q4 发送键偏好。 */
+/** 通用设置：实时读写 `GET / PATCH /v1/settings`（乐观锁）、发送键偏好、桌面防休眠/长按退出守卫与快捷键入口。 */
 export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
   const { data: settings, refetch } = useSettings();
+  const { query, sectionMatched } = useSettingsSearch();
   const [saving, setSaving] = useState(false);
+
+  const showShortcutsEntry =
+    query.trim().length === 0 ||
+    sectionMatched ||
+    matchesSettingsQuery(
+      query,
+      '查看全部快捷键 View all shortcuts keyboard keymap kbd 键位 快捷键',
+    );
 
   const mac = isMac();
   const showDesktopGuards =
     desktopOverride ?? (isElectronDesktop() || isDesktop());
   const sendKeyMode = useSendKeyMode();
   const setSendKeyMode = usePrefsActions().setSendKeyMode;
-  const notificationsEnabled = useNotificationPrefs().enabled;
-  const setNotification = usePrefsActions().setNotification;
 
   const defaultPerm: SessionPermissionMode =
     settings?.default_permission_mode ?? 'accept_edits';
   const stripCoauthors = settings?.strip_agent_coauthors ?? true;
   const continueAfterRestart =
     settings?.continue_threads_after_restart ?? false;
-  const suppressFocused =
-    settings?.suppress_notifications_while_focused ?? true;
   const keepAwake = settings?.keep_awake ?? false;
   const quitHold = settings?.quit_hold ?? false;
 
@@ -116,15 +128,15 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
     },
   ];
 
-  const sendKeyHint =
+  const sendKeyTooltip =
     sendKeyMode === 'enter'
       ? pick({
-          zh: `按 Enter 发送、⇧Enter 换行；运行中按 ${mac ? '⌘Enter' : 'Ctrl+Enter'} 反转 Steer ↔ Queue`,
-          en: `Enter sends, ⇧Enter inserts newline; while running, ${mac ? '⌘Enter' : 'Ctrl+Enter'} reverses Steer ↔ Queue`,
+          zh: '按 Enter 发送，⇧Enter 换行',
+          en: 'Enter sends, ⇧Enter inserts a newline',
         })
       : pick({
-          zh: `按 ${mac ? '⌘Enter' : 'Ctrl+Enter'} 发送、Enter 换行；运行中按 ${mac ? '⌥⌘Enter' : 'Ctrl+Alt+Enter'} 反转 Steer ↔ Queue`,
-          en: `${mac ? '⌘Enter' : 'Ctrl+Enter'} sends, Enter inserts newline; while running, ${mac ? '⌥⌘Enter' : 'Ctrl+Alt+Enter'} reverses Steer ↔ Queue`,
+          zh: `按 ${mac ? '⌘Enter' : 'Ctrl+Enter'} 发送，Enter 换行`,
+          en: `${mac ? '⌘Enter' : 'Ctrl+Enter'} sends, Enter inserts a newline`,
         });
 
   const patchSettings = async (
@@ -164,20 +176,14 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
 
   return (
     <div className="flex flex-col gap-5 text-sm">
-      <SettingsSectionHeader
-        title={t('settings.general')}
-        description={pick({
-          zh: '管理输入框发送键、默认执行权限、通知静默与会话恢复行为。',
-          en: 'Configure composer send keys, default permission mode, focus muting, and thread resume.',
-        })}
-      />
+      <SettingsSectionHeader title={t('settings.general')} />
 
       <SettingsGroup title={pick({ zh: '输入框', en: 'Composer' })}>
         <SettingsRow
           data-testid="general-send-key-row"
           title={pick({ zh: '消息发送快捷键', en: 'Send message shortcut' })}
-          description={sendKeyHint}
-          searchText="sendKeyMode enter cmd-enter steer queue 发送 快捷键"
+          tooltip={sendKeyTooltip}
+          searchText="sendKeyMode enter cmd-enter 发送 快捷键"
           control={
             <div
               role="group"
@@ -185,7 +191,7 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
                 zh: '消息发送快捷键',
                 en: 'Send message shortcut',
               })}
-              className="inline-flex rounded-[6px] border border-border bg-muted/50 p-0.5"
+              className="inline-flex rounded-[var(--radius-sm)] border border-border bg-muted/50 p-0.5"
             >
               {sendKeyOptions.map((option) => {
                 const active = sendKeyMode === option.value;
@@ -198,7 +204,7 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
                       setSendKeyMode(option.value);
                     }}
                     className={cn(
-                      'h-6 rounded-[4px] px-2.5 text-[12px] font-medium transition-colors',
+                      'h-6 rounded-[var(--radius-xs)] px-2.5 text-xs font-medium transition-colors',
                       active
                         ? 'bg-background text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground',
@@ -214,11 +220,11 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
       </SettingsGroup>
 
       <SettingsGroup
-        title={pick({ zh: '控制面行为与权限', en: 'Control plane & behavior' })}
+        title={pick({ zh: '执行与会话', en: 'Execution & sessions' })}
       >
         <SettingsRow
           title={t('settings.defPermMode')}
-          description={activePerm ? t(activePerm.descKey) : undefined}
+          tooltip={activePerm ? t(activePerm.descKey) : undefined}
           searchText="permission mode ask accept_edits smart_auto full_access 权限"
           control={
             <Select
@@ -250,55 +256,9 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
         />
 
         <SettingsRow
-          title={t('settings.notifications')}
-          description={t('settings.notifHint')}
-          searchText="notifications 系统通知"
-          control={
-            <Switch
-              checked={notificationsEnabled}
-              aria-label={t('settings.notifications')}
-              onCheckedChange={(checked) => {
-                setNotification('enabled', checked);
-              }}
-            />
-          }
-        />
-
-        <SettingsRow
           title={pick({
-            zh: '窗口聚焦时静默通知',
-            en: 'Suppress notifications while focused',
-          })}
-          description={pick({
-            zh: '控制面设置：应用在前台时不弹出重复系统通知',
-            en: 'Avoid duplicate OS alerts while Ello is active',
-          })}
-          searchText="suppress_notifications_while_focused focus mute 前台 静默"
-          control={
-            <Switch
-              checked={suppressFocused}
-              disabled={saving}
-              aria-label={pick({
-                zh: '窗口聚焦时静默通知',
-                en: 'Suppress notifications while focused',
-              })}
-              onCheckedChange={(checked) => {
-                void patchSettings({
-                  suppress_notifications_while_focused: checked,
-                });
-              }}
-            />
-          }
-        />
-
-        <SettingsRow
-          title={pick({
-            zh: '提交时自动剥离 AI 署名行',
-            en: 'Strip agent Co-Authored-By trailers',
-          })}
-          description={pick({
-            zh: 'Git 提交与合并时自动移除模型 Co-Authored-By 行',
-            en: 'Remove agent co-author trailers during git commit/merge',
+            zh: 'Git 提交时自动移除 AI 署名行',
+            en: 'Strip AI co-author trailers on Git commit',
           })}
           searchText="strip_agent_coauthors git commit trailer 署名"
           control={
@@ -306,8 +266,8 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
               checked={stripCoauthors}
               disabled={saving}
               aria-label={pick({
-                zh: '提交时自动剥离 AI 署名行',
-                en: 'Strip agent Co-Authored-By trailers',
+                zh: 'Git 提交时自动移除 AI 署名行',
+                en: 'Strip AI co-author trailers on Git commit',
               })}
               onCheckedChange={(checked) => {
                 void patchSettings({ strip_agent_coauthors: checked });
@@ -320,10 +280,6 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
           title={pick({
             zh: '重启后自动续跑中断会话',
             en: 'Continue interrupted threads after restart',
-          })}
-          description={pick({
-            zh: '关闭时仅在会话顶部提供手动一键续跑按钮',
-            en: 'When off, interrupted threads show a manual Resume banner',
           })}
           searchText="continue_threads_after_restart resume 重启 续跑"
           control={
@@ -405,6 +361,29 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
               }
             />
           </>
+        )}
+      </SettingsGroup>
+
+      <SettingsGroup title={pick({ zh: '快捷键', en: 'Shortcuts' })}>
+        {showShortcutsEntry && (
+          <div data-testid="general-shortcuts-row">
+            <button
+              type="button"
+              data-testid="general-open-shortcuts-btn"
+              onClick={() => {
+                getOverlaysActions().openDialog('shortcuts');
+              }}
+              className="flex min-h-[44px] w-full items-center justify-between gap-4 px-4 py-2.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <span className="text-sm font-medium text-foreground">
+                {pick({ zh: '查看全部快捷键', en: 'View all shortcuts' })}
+              </span>
+              <span className="inline-flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                <Kbd aria-hidden="true">{mac ? '⌘/' : 'Ctrl+/'}</Kbd>
+                <ChevronRight aria-hidden="true" className="size-3.5" />
+              </span>
+            </button>
+          </div>
         )}
       </SettingsGroup>
     </div>

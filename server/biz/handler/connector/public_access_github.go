@@ -370,50 +370,58 @@ func (h *Handler) UpdateGitHubPolicy(ctx context.Context, c *app.RequestContext)
 }
 
 // ListConnectorAuditLogs handles GET /v1/connectors/audit-logs.
+// RoleAgentRun callers are strictly confined to GitHub audit entries belonging
+// to their own authenticated Bot ID.
 func (h *Handler) ListConnectorAuditLogs(ctx context.Context, c *app.RequestContext) {
-	var req connmodel.ListConnectorAuditLogsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		h.writeError(c, err)
-		return
-	}
-	limit, err := validatePageLimit32(req.Limit)
-	if err != nil {
-		h.writeError(c, err)
-		return
-	}
-	page, err := h.listConnectorAuditLogs(ctx, conncore.AuditLogFilter{
-		Kind:        req.GetKind(),
-		ConnectorID: req.GetCid(),
-		BotID:       req.GetBotId(),
-		Outcome:     req.GetOutcome(),
-		Cursor:      req.GetCursor(),
-		Limit:       limit,
-	})
-	if err != nil {
-		h.writeError(c, err)
-		return
-	}
-	items := make([]*connmodel.ConnectorAuditLogView, 0, len(page.Items))
-	for _, it := range page.Items {
-		items = append(items, &connmodel.ConnectorAuditLogView{
-			Id:            it.ID,
-			ConnectorId:   it.ConnectorID,
-			ConnectorKind: it.ConnectorKind,
-			BotId:         it.BotID,
-			BotName:       it.BotName,
-			SessionId:     it.SessionID,
-			RunId:         it.RunID,
-			Operation:     it.Operation,
-			TargetRef:     it.TargetRef,
-			Outcome:       it.Outcome,
-			Detail:        it.Detail,
-			CreatedAt:     it.CreatedAt,
-		})
-	}
-	pack.OK(c, &connmodel.ConnectorAuditLogListResponse{
-		Items:      items,
-		NextCursor: page.NextCursor,
-		HasMore:    page.HasMore,
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *connmodel.ListConnectorAuditLogsRequest) (*connmodel.ConnectorAuditLogListResponse, error) {
+		filter := conncore.AuditLogFilter{
+			Kind:        strings.TrimSpace(req.GetKind()),
+			ConnectorID: strings.TrimSpace(req.GetCid()),
+			BotID:       strings.TrimSpace(req.GetBotId()),
+			Outcome:     strings.TrimSpace(req.GetOutcome()),
+			Cursor:      req.GetCursor(),
+			Limit:       int32OrDefault(req.Limit, defaultConnectorLimit),
+		}
+		scope, _, err := callerPublicConnectorAgentScope(ctx, c)
+		if err != nil {
+			return nil, h.sanitizeError(err)
+		}
+		if scope != nil {
+			if filter.Kind != "" && !strings.EqualFold(filter.Kind, conngh.KindGitHub) {
+				return nil, errno.Forbidden.WithMessage("Agent run callers may only query github connector audit logs.")
+			}
+			if filter.BotID != "" && filter.BotID != scope.BotID {
+				return nil, errno.Forbidden.WithMessage("Agent run callers may only query audit logs for their own Bot.")
+			}
+			filter.Kind = conngh.KindGitHub
+			filter.BotID = scope.BotID
+		}
+		page, err := h.listConnectorAuditLogs(ctx, filter)
+		if err != nil {
+			return nil, h.sanitizeError(err)
+		}
+		items := make([]*connmodel.ConnectorAuditLogView, 0, len(page.Items))
+		for _, it := range page.Items {
+			items = append(items, &connmodel.ConnectorAuditLogView{
+				Id:            it.ID,
+				ConnectorId:   it.ConnectorID,
+				ConnectorKind: it.ConnectorKind,
+				BotId:         it.BotID,
+				BotName:       it.BotName,
+				SessionId:     it.SessionID,
+				RunId:         it.RunID,
+				Operation:     it.Operation,
+				TargetRef:     it.TargetRef,
+				Outcome:       it.Outcome,
+				Detail:        it.Detail,
+				CreatedAt:     it.CreatedAt,
+			})
+		}
+		return &connmodel.ConnectorAuditLogListResponse{
+			Items:      items,
+			NextCursor: page.NextCursor,
+			HasMore:    page.HasMore,
+		}, nil
 	})
 }
 

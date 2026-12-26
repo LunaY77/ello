@@ -19,27 +19,26 @@ const (
 	RoleLocalAdmin    Role = "local_admin"
 	RoleUIClient      Role = "ui_client"
 	RoleExecutionNode Role = "execution_node"
+	RoleAgentRun      Role = "agent_run"
 	RoleRemoteMobile  Role = "remote_mobile"
 	RoleRemoteNode    Role = "remote_node"
-	RoleAgentRun      Role = "agent_run"
 )
 
 // Principal represents an authenticated caller injected into request context
 // by the Auth middleware.
 type Principal struct {
-	Kind      string   `json:"kind"`
-	DeviceID  string   `json:"device_id,omitempty"`
-	Role      Role     `json:"role"`
-	Scopes    []string `json:"scopes"`
-	HostID    string   `json:"host_id,omitempty"`
-	BotID     string   `json:"bot_id,omitempty"`
-	SessionID string   `json:"session_id,omitempty"`
-	RunID     string   `json:"run_id,omitempty"`
+	Kind       string      `json:"kind"`
+	DeviceID   string      `json:"device_id,omitempty"`
+	Role       Role        `json:"role"`
+	Scopes     []string    `json:"scopes"`
+	HostID     string      `json:"host_id,omitempty"`
+	AgentScope *AgentScope `json:"-"`
 }
 
 // IsAgentRun reports whether p represents an authenticated scoped Agent run
 // principal (ert_ token / RoleAgentRun), which must never obtain host-control
-// privileges on public control-plane endpoints.
+// privileges on public control-plane endpoints. It matches both canonical role
+// and Kind fail-closed even when AgentScope is absent.
 func (p *Principal) IsAgentRun() bool {
 	if p == nil {
 		return false
@@ -85,6 +84,9 @@ func (p *Principal) HasScope(required string) bool {
 			return true
 		}
 		if strings.HasSuffix(s, ":*") && strings.HasPrefix(req, strings.TrimSuffix(s, "*")) {
+			return true
+		}
+		if scopeImpliedByGranted(s, req) {
 			return true
 		}
 	}
@@ -227,7 +229,12 @@ func Auth(verifier TokenVerifier, opts ...AuthOption) app.HandlerFunc {
 		}
 
 		c.Set(principalReqKey, principal)
-		c.Next(WithPrincipal(ctx, principal))
+		nextCtx := WithPrincipal(ctx, principal)
+		if principal.AgentScope != nil {
+			SetAgentScope(c, principal.AgentScope)
+			nextCtx = WithAgentScope(nextCtx, principal.AgentScope)
+		}
+		c.Next(nextCtx)
 	}
 }
 
@@ -248,10 +255,26 @@ func authenticateRequest(
 		if err != nil {
 			return nil, mapAuthError(err)
 		}
-		if principal != nil {
-			return principal, nil
+		if principal == nil {
+			return nil, errno.Unauthorized
 		}
-		return nil, errno.Unauthorized
+		if principal.IsAgentRun() {
+			if !IsLoopbackOrUnixPeer(c) {
+				return nil, errno.Forbidden.
+					WithMessage("Agent run tokens are only accepted over loopback or Unix domain socket connections.").
+					WithDetails(map[string]string{"reason": "agent_run_loopback_required"})
+			}
+			if principal.AgentScope == nil ||
+				strings.TrimSpace(principal.AgentScope.RunID) == "" ||
+				strings.TrimSpace(principal.AgentScope.SessionID) == "" ||
+				strings.TrimSpace(principal.AgentScope.BotID) == "" {
+				return nil, errno.Unauthorized.WithMessage("Invalid agent run token scope.")
+			}
+			if err := AssertAgentScopeHeadersMatch(c, principal.AgentScope); err != nil {
+				return nil, err
+			}
+		}
+		return principal, nil
 	}
 
 	if streamChannel != "" {

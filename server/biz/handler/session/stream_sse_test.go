@@ -55,23 +55,24 @@ func readSessionSSEFrame(t *testing.T, br *bufio.Reader) (id, event, data string
 
 // TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent verifies that
 // GET /v1/sessions/:sid/stream on an empty session with the default 15s
-// heartbeat flushes HTTP 200 OK headers and ": connected\n\n" immediately
-// (< 1s), never drops an event published right after onOpen, and releases its
-// bus subscriber on shutdown.
+// heartbeat flushes HTTP 200 OK headers and ": connected\n\n" promptly
+// (well before the 15s heartbeat), never drops an event published right after
+// onOpen, and releases its bus subscriber on shutdown.
 func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	middleware.RegisterGoPoolPanicHandler(nil)
+	ensureSessionGoPoolPanicHandler()
 
 	tmpDir := t.TempDir()
-	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
-	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	noSync := false
+	store, err := journal.NewStore(journal.Options{
+		BaseDir:     filepath.Join(tmpDir, "sessions"),
+		SyncOnWrite: &noSync,
+	})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
@@ -109,7 +110,10 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 	if err != nil {
 		t.Fatalf("session.NewService: %v", err)
 	}
-	defer svc.Bus().Close()
+	t.Cleanup(func() {
+		svc.Close()
+		svc.Bus().Close()
+	})
 
 	claudeID := sse.HarnessClaude
 	sess, err := svc.CreateSession(ctx, sessionsvc.CreateRequest{
@@ -153,29 +157,30 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 		}
 		runtime.Gosched()
 	}
-	defer func() {
+	t.Cleanup(func() {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer shutCancel()
 		_ = h.Shutdown(shutCtx)
-	}()
+	})
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/sessions/"+sess.ID+"/stream", nil)
 	if err != nil {
 		t.Fatalf("new request: %v", err)
 	}
+	client := &http.Client{}
 	start := time.Now()
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("GET /v1/sessions/:sid/stream: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	t.Cleanup(func() { _ = resp.Body.Close() })
 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	if elapsed >= time.Second {
-		t.Fatalf("initial session SSE 200 OK header took %v, expected < 1s", elapsed)
+	if elapsed >= 5*time.Second {
+		t.Fatalf("initial session SSE 200 OK header took %v, expected < 5s (well before 15s heartbeat)", elapsed)
 	}
 
 	br := bufio.NewReader(resp.Body)

@@ -369,26 +369,12 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 		t.Fatalf("set source_session_id: %v", err)
 	}
 
-	// Wire dependencies: middle depends on upstream; downstream depends on middle.
+	// Blocking item dependencies are rejected on flat work items (422).
 	depResp, depBody := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+middleID+"/dependencies", env.token, nil, map[string]any{
 		"depends_on_item_id": upstreamID,
 	})
-	if depResp.StatusCode != http.StatusCreated {
-		t.Fatalf("add dep middle->upstream = %d (%s)", depResp.StatusCode, string(depBody))
-	}
-	var depCreated struct {
-		DependsOnItemID string  `json:"depends_on_item_id"`
-		Title           *string `json:"title"`
-		Status          *string `json:"status"`
-	}
-	if err := json.Unmarshal(depBody, &depCreated); err != nil || depCreated.Title == nil || *depCreated.Title != "Upstream prerequisite" || depCreated.Status == nil || *depCreated.Status != "in_progress" {
-		t.Fatalf("expected dependency create response to include upstream title/status, got %+v (%s)", depCreated, string(depBody))
-	}
-	dep2Resp, dep2Body := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+downstreamID+"/dependencies", env.token, nil, map[string]any{
-		"depends_on_item_id": middleID,
-	})
-	if dep2Resp.StatusCode != http.StatusCreated {
-		t.Fatalf("add dep downstream->middle = %d (%s)", dep2Resp.StatusCode, string(dep2Body))
+	if depResp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("add dep middle->upstream = %d, want 422 (%s)", depResp.StatusCode, string(depBody))
 	}
 
 	// Link a Swarm task to middleID via swarm_tasks.work_item_id so detail resolves swarm_id.
@@ -401,8 +387,9 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 	).Error; err != nil {
 		t.Fatalf("insert swarm_task: %v", err)
 	}
+	_ = downstreamID
 
-	// Req 6: Verify GET /v1/items/:id returns dependencies with title/status, reverse dependents, and swarm_id.
+	// Verify GET /v1/items/:id resolves swarm_id and returns empty dependencies/dependents.
 	detResp, detBody := doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+middleID, env.token, nil, nil)
 	if detResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/items/%s = %d (%s)", middleID, detResp.StatusCode, string(detBody))
@@ -410,16 +397,10 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 	var detail struct {
 		SwarmID      *string `json:"swarm_id"`
 		Dependencies []struct {
-			ItemID          string  `json:"item_id"`
-			DependsOnItemID string  `json:"depends_on_item_id"`
-			Title           *string `json:"title"`
-			Status          *string `json:"status"`
+			ItemID string `json:"item_id"`
 		} `json:"dependencies"`
 		Dependents []struct {
-			ItemID          string  `json:"item_id"`
-			DependsOnItemID string  `json:"depends_on_item_id"`
-			Title           *string `json:"title"`
-			Status          *string `json:"status"`
+			ItemID string `json:"item_id"`
 		} `json:"dependents"`
 	}
 	if err := json.Unmarshal(detBody, &detail); err != nil {
@@ -428,16 +409,8 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 	if detail.SwarmID == nil || *detail.SwarmID != wantSwarmID {
 		t.Fatalf("detail.swarm_id = %v, want %q", detail.SwarmID, wantSwarmID)
 	}
-	if len(detail.Dependencies) != 1 || detail.Dependencies[0].DependsOnItemID != upstreamID ||
-		detail.Dependencies[0].Title == nil || *detail.Dependencies[0].Title != "Upstream prerequisite" ||
-		detail.Dependencies[0].Status == nil || *detail.Dependencies[0].Status != "in_progress" {
-		t.Fatalf("unexpected dependencies: %+v", detail.Dependencies)
-	}
-	if len(detail.Dependents) != 1 || detail.Dependents[0].ItemID != downstreamID ||
-		detail.Dependents[0].DependsOnItemID != middleID ||
-		detail.Dependents[0].Title == nil || *detail.Dependents[0].Title != "Downstream blocked task" ||
-		detail.Dependents[0].Status == nil || *detail.Dependents[0].Status != "in_progress" {
-		t.Fatalf("unexpected dependents: %+v", detail.Dependents)
+	if len(detail.Dependencies) != 0 || len(detail.Dependents) != 0 {
+		t.Fatalf("expected flat work item detail to have empty dependencies/dependents, got deps=%d dependents=%d", len(detail.Dependencies), len(detail.Dependents))
 	}
 
 	// Req 2: Verify GET /v1/items?session_id=<sessA>&limit=2 paginates across both session_id and source_session_id.

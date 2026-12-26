@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,6 +79,11 @@ func TestNewClientHostSafetyGuard(t *testing.T) {
 			cfg:     Config{BaseURL: "unix:///tmp/ello\x00.sock"},
 			wantErr: true,
 		},
+		{
+			name:    "control character in header rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421", Headers: map[string]string{"X-Test": "bad\r\nval"}},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -93,8 +99,16 @@ func TestNewClientHostSafetyGuard(t *testing.T) {
 	}
 }
 
-func TestClientLoopbackAndStructuredAPIError(t *testing.T) {
+func TestClientLoopbackRetryAfterAndWithHeader(t *testing.T) {
+	var gotIdem string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotIdem = r.Header.Get("Idempotency-Key")
+		if r.URL.Path == "/v1/rate-limited" {
+			w.Header().Set("Retry-After", "42")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"code":"RATE_LIMITED","message":"slow down","retryable":true}}`))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer test-token" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"code":"UNAUTHORIZED","message":"bad token","retryable":false}}`))
@@ -105,35 +119,36 @@ func TestClientLoopbackAndStructuredAPIError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Valid token succeeds.
 	okClient, err := NewClient(Config{BaseURL: srv.URL, Token: "test-token"})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	var res map[string]bool
-	if err := okClient.DoJSON(context.Background(), http.MethodGet, "/v1/ping", nil, nil, &res); err != nil {
+	if err := okClient.WithHeader("Idempotency-Key", "idem-123").DoJSON(context.Background(), http.MethodGet, "/v1/ping", nil, nil, &res); err != nil {
 		t.Fatalf("DoJSON failed: %v", err)
 	}
-	if !res["ok"] {
-		t.Fatalf("unexpected response: %+v", res)
+	if !res["ok"] || gotIdem != "idem-123" {
+		t.Fatalf("unexpected response=%+v idem=%q", res, gotIdem)
 	}
 
-	// Wrong token returns structured *APIError.
+	err = okClient.DoJSON(context.Background(), http.MethodGet, "/v1/rate-limited", nil, nil, &res)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTooManyRequests || apiErr.RetryAfterSeconds == nil || *apiErr.RetryAfterSeconds != 42 {
+		t.Fatalf("expected 429 APIError with RetryAfterSeconds=42, got %#v (err=%v)", apiErr, err)
+	}
+
 	badClient, err := NewClient(Config{BaseURL: srv.URL, Token: "wrong"})
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
 	err = badClient.DoJSON(context.Background(), http.MethodGet, "/v1/ping", nil, nil, &res)
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) {
-		t.Fatalf("expected *APIError, got %T: %v", err, err)
-	}
-	if apiErr.StatusCode != http.StatusUnauthorized || apiErr.Code != "UNAUTHORIZED" {
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized || apiErr.Code != "UNAUTHORIZED" {
 		t.Fatalf("unexpected APIError: %+v", apiErr)
 	}
 }
 
-func TestDoJSONRejectsMaliciousRequestPaths(t *testing.T) {
+func TestDoJSONRejectsMaliciousRequestPathsAndQueryControls(t *testing.T) {
 	hitServer := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hitServer = true
@@ -162,25 +177,34 @@ func TestDoJSONRejectsMaliciousRequestPaths(t *testing.T) {
 		{name: "dotdot traversal segment", reqPath: "/v1/bots/.."},
 		{name: "nested dotdot traversal", reqPath: "/v1/bots/../admin"},
 		{name: "percent-encoded dotdot", reqPath: "/v1/bots/%2e%2e/admin"},
+		{name: "double-encoded dotdot", reqPath: "/v1/bots/%252e%252e/admin"},
 		{name: "percent-encoded slash", reqPath: "/v1/bots/a%2fb"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := client.DoJSON(context.Background(), http.MethodGet, tc.reqPath, nil, nil, nil); err == nil {
-				t.Fatalf("expected DoJSON to reject %q, got nil", tc.reqPath)
+			err := client.DoJSON(context.Background(), http.MethodGet, tc.reqPath, nil, nil, nil)
+			var valErr *InputValidationError
+			if !errors.As(err, &valErr) {
+				t.Fatalf("expected *InputValidationError for %q, got %T: %v", tc.reqPath, err, err)
 			}
 		})
 	}
+
+	// Control characters in query values must also be rejected locally.
+	q := url.Values{"q": []string{"hello\x07world"}}
+	err = client.DoJSON(context.Background(), http.MethodGet, "/v1/items", q, nil, nil)
+	var valErr *InputValidationError
+	if !errors.As(err, &valErr) {
+		t.Fatalf("expected *InputValidationError for control char in query, got %T: %v", err, err)
+	}
 	if hitServer {
-		t.Fatal("malicious request path reached HTTP server")
+		t.Fatal("malicious request reached HTTP server")
 	}
 }
 
 func shortTempSocketPath(t *testing.T, name string) string {
 	t.Helper()
-	// AF_UNIX sockaddr_un.sun_path is limited to 108 bytes on Windows and Linux.
-	// Try a short dir under os.TempDir(), falling back to C:\Windows\Temp or /tmp if needed.
 	for _, base := range []string{os.TempDir(), `C:\Windows\Temp`, "/tmp"} {
 		dir, err := os.MkdirTemp(base, "eu-")
 		if err != nil {
@@ -229,10 +253,10 @@ func TestClientUnixDomainSocket(t *testing.T) {
 		t.Fatalf("NewClient unix: %v", err)
 	}
 	var out map[string]string
-	if err := client.DoJSON(context.Background(), http.MethodGet, "/internal/v1/ping", nil, nil, &out); err != nil {
+	if err := client.DoJSON(context.Background(), http.MethodGet, "/v1/whoami", nil, nil, &out); err != nil {
 		t.Fatalf("UDS DoJSON failed: %v", err)
 	}
-	if out["transport"] != "unix" || out["path"] != "/internal/v1/ping" {
+	if out["transport"] != "unix" || out["path"] != "/v1/whoami" {
 		t.Fatalf("unexpected UDS response: %+v", out)
 	}
 }
@@ -272,7 +296,7 @@ func TestNewClientRequireLocalAndHeadersAndBridgeErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
 	}
-	err = c.DoJSON(context.Background(), http.MethodPost, "/internal/v1/swarm/complete", nil, map[string]string{"task_id": "t1"}, nil)
+	err = c.DoJSON(context.Background(), http.MethodPost, "/v1/delegate/done", nil, map[string]string{"task_id": "t1"}, nil)
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != "STALE_DISPATCH" || apiErr.StatusCode != http.StatusConflict || apiErr.Endpoint != srv.URL {
 		t.Fatalf("expected STALE_DISPATCH APIError with Endpoint=%q, got %v", srv.URL, err)
@@ -283,7 +307,6 @@ func TestNewClientRequireLocalAndHeadersAndBridgeErrors(t *testing.T) {
 }
 
 func TestRequestErrorClassificationAndEndpoint(t *testing.T) {
-	// 1. Closed local port produces RequestError with Kind="connection_refused" and attempted Endpoint.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -301,7 +324,6 @@ func TestRequestErrorClassificationAndEndpoint(t *testing.T) {
 		t.Fatalf("expected connection_refused RequestError for %s, got %#v (err=%v)", closedAddr, trErr, err)
 	}
 
-	// 2. Slow server triggers Kind="timeout".
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():

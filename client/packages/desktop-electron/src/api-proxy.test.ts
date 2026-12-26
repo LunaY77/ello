@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   DesktopApiProxy,
@@ -216,15 +216,8 @@ describe('DesktopApiProxy security validation', () => {
     expect(sseStart.status).toBe(200);
 
     // 等待首个 SSE 分片抵达
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        if (events.some((e) => e.type === 'data')) {
-          resolve();
-        } else {
-          setTimeout(check, 15);
-        }
-      };
-      check();
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.type === 'data')).toBe(true);
     });
 
     const receivedText = events
@@ -239,17 +232,9 @@ describe('DesktopApiProxy security validation', () => {
     proxy.proxySseStop(sseStart.streamId);
 
     // 等待服务端观察到流中断
-    await new Promise<void>((resolve) => {
-      const check = () => {
-        if (sseStreamClosed) {
-          resolve();
-        } else {
-          setTimeout(check, 15);
-        }
-      };
-      check();
+    await vi.waitFor(() => {
+      expect(sseStreamClosed).toBe(true);
     });
-    expect(sseStreamClosed).toBe(true);
     proxy.dispose();
   });
 

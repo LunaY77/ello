@@ -213,8 +213,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 	}
 
 	fullOps := loadSpecOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	if len(fullOps) != 215 {
-		t.Fatalf("expected 215 operations in docs/openapi.json, got %d", len(fullOps))
+	if len(fullOps) != 252 {
+		t.Fatalf("expected 252 operations in docs/openapi.json, got %d", len(fullOps))
 	}
 	for op := range fullOps {
 		if strings.Contains(op, "/internal/") {
@@ -241,8 +241,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 			t.Errorf("OpenAPI route %s missing on assembled public Hertz engine", op)
 		}
 	}
-	if len(intRoutes) != 68 {
-		t.Fatalf("expected 68 internal routes on assembled InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 78 {
+		t.Fatalf("expected 78 internal routes on assembled InternalHertz, got %d", len(intRoutes))
 	}
 }
 
@@ -475,13 +475,14 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 	runCLIRaw := func(args ...string) ([]byte, error) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, cliBin, args...)
-		cmd.Env = append(os.Environ(),
-			"ELLO_URL="+rt.BaseURL,
-			"ELLO_TOKEN="+rt.APIToken,
-			"ELLO_INTERNAL_URL="+rt.InternalURL,
-			"ELLO_RUN_TOKEN="+runTok,
-			"ELLO_DATA_DIR="+tmp,
-		)
+		cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
+			"ELLO_URL":          rt.BaseURL,
+			"ELLO_TOKEN":        "",
+			"ELLO_API_TOKEN":    "",
+			"ELLO_INTERNAL_URL": rt.InternalURL,
+			"ELLO_RUN_TOKEN":    runTok,
+			"ELLO_DATA_DIR":     tmp,
+		})
 		return cmd.CombinedOutput()
 	}
 
@@ -503,19 +504,19 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("unexpected ello doctor output: %s", string(docOut))
 	}
 
-	// 2. Internal Swarm bridge: ello swarm spawn + ello swarm status
-	spawnOut := runCLI("swarm", "spawn", "--to", "bot_cli_e2e", "--title", "CLI E2E Task", "--dispatch-run=false", "--json")
+	// 2. Delegation over unified /v1/: ello delegate start + ello delegate status
+	spawnOut := runCLI("delegate", "start", "--to", "bot_cli_e2e", "--title", "CLI E2E Task", "--dispatch-run=false")
 	var spawned struct {
 		Task struct {
-			SwarmID string `json:"swarm_id"`
+			ID string `json:"id"`
 		} `json:"task"`
 	}
-	if err := json.Unmarshal(spawnOut, &spawned); err != nil || spawned.Task.SwarmID == "" {
-		t.Fatalf("decode swarm spawn output: %v (%s)", err, string(spawnOut))
+	if err := json.Unmarshal(spawnOut, &spawned); err != nil || spawned.Task.ID == "" {
+		t.Fatalf("decode delegate start output: %v (%s)", err, string(spawnOut))
 	}
-	statusOut := runCLI("swarm", "status", "--swarm-id", spawned.Task.SwarmID, "--json")
+	statusOut := runCLI("delegate", "status", spawned.Task.ID)
 	if !strings.Contains(string(statusOut), "CLI E2E Task") {
-		t.Fatalf("expected spawned task in swarm status output: %s", string(statusOut))
+		t.Fatalf("expected delegated task in delegate status output: %s", string(statusOut))
 	}
 
 	// 3. Internal Mail bridge: ello mail inbox
@@ -538,10 +539,12 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("expected non-zero exit for isolated unauthenticated ello github status, got output: %s", string(ghOut))
 	}
 	var ghErrEnv struct {
-		OK        bool   `json:"ok"`
-		ErrorCode string `json:"error_code"`
+		OK    bool `json:"ok"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 	}
-	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghErrEnv); uErr != nil || ghErrEnv.OK || ghErrEnv.ErrorCode != "GITHUB_AUTH_ERROR" {
+	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghErrEnv); uErr != nil || ghErrEnv.OK || ghErrEnv.Error.Code != "GITHUB_AUTH_ERROR" {
 		t.Fatalf("unexpected isolated ello github status error payload: err=%v output=%s", uErr, string(ghOut))
 	}
 }
@@ -611,7 +614,7 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 		t.Fatalf("issue lead run token: %v", err)
 	}
 
-	// 1. Mail send by Bot name omitting swarm_id with wake_target=true -> 200 OK + delegation session + real Run.
+	// 1. Mail send by Bot name omitting swarm_id with wake_target=true -> 200 OK + home session + nil swarm_id + real Run.
 	sendCode, sendRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/send", leadTok,
 		`{"to":"demo-helper","kind":"task","body":"Check repo health","wake_target":true}`)
 	if sendCode != http.StatusOK {
@@ -619,21 +622,22 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	}
 	var sendOut struct {
 		OK                  bool   `json:"ok"`
+		SwarmCreated        bool   `json:"swarm_created"`
 		WokeSessionID       string `json:"woke_session_id"`
 		WokeRunID           string `json:"woke_run_id"`
 		DeliveryDisposition string `json:"delivery_disposition"`
 		Message             struct {
-			ID          string `json:"id"`
-			SwarmID     string `json:"swarm_id"`
-			ToSessionID string `json:"to_session_id"`
-			ToBotID     string `json:"to_bot_id"`
+			ID          string  `json:"id"`
+			SwarmID     *string `json:"swarm_id"`
+			ToSessionID string  `json:"to_session_id"`
+			ToBotID     string  `json:"to_bot_id"`
 		} `json:"message"`
 	}
-	if err := json.Unmarshal(sendRaw, &sendOut); err != nil || !sendOut.OK || sendOut.WokeRunID == "" || sendOut.Message.SwarmID == "" {
+	if err := json.Unmarshal(sendRaw, &sendOut); err != nil || !sendOut.OK || sendOut.WokeRunID == "" || sendOut.Message.SwarmID != nil || sendOut.SwarmCreated {
 		t.Fatalf("unexpected mail/send output: err=%v raw=%s", err, string(sendRaw))
 	}
-	if sendOut.Message.ToBotID != helperID || sendOut.WokeSessionID != sendOut.Message.ToSessionID {
-		t.Fatalf("unexpected mail/send routing: %+v", sendOut)
+	if sendOut.Message.ToBotID != helperID || sendOut.WokeSessionID != helperHome || sendOut.WokeSessionID != sendOut.Message.ToSessionID {
+		t.Fatalf("unexpected mail/send routing: %+v (want helperHome=%s)", sendOut, helperHome)
 	}
 
 	// Mail ask by Bot ID omitting swarm_id -> 200 OK, and mail reply from delegation session -> 200 OK.
@@ -737,7 +741,7 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 // TestCLIAskMultiSelectAndWaitTimeoutLiveProbe builds the real standalone
 // `ello` CLI binary against a live assembled Runtime (public + internal Hertz
 // listeners + real SQLite WAL + real runSlotCoordinator) and exercises:
-//  1. `ello ask list --json` empty response returning explicit `"items": []`;
+//  1. `ello approvals list --kind choice_ask` empty response returning explicit `"items":[]`;
 //  2. `ello ask --multi` creating a multi-select Needs you ask and resolving
 //     multiple options via POST /v1/inbox/:id/resolve;
 //  3. `ello ask --wait --timeout 2` returning HTTP 200 status="timeout" cleanly
@@ -798,13 +802,14 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 	runCLI := func(args ...string) []byte {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, cliBin, args...)
-		cmd.Env = append(os.Environ(),
-			"ELLO_URL="+rt.BaseURL,
-			"ELLO_TOKEN="+rt.APIToken,
-			"ELLO_INTERNAL_URL="+rt.InternalURL,
-			"ELLO_RUN_TOKEN="+runTok,
-			"ELLO_DATA_DIR="+tmp,
-		)
+		cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
+			"ELLO_URL":          rt.BaseURL,
+			"ELLO_TOKEN":        "",
+			"ELLO_API_TOKEN":    "",
+			"ELLO_INTERNAL_URL": rt.InternalURL,
+			"ELLO_RUN_TOKEN":    runTok,
+			"ELLO_DATA_DIR":     tmp,
+		})
 		out, cErr := cmd.CombinedOutput()
 		if cErr != nil {
 			t.Fatalf("ello %v failed: %v\noutput: %s", args, cErr, string(out))
@@ -812,8 +817,8 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		return out
 	}
 
-	// 1. Empty `ello ask list --json` MUST include explicit `"items": []`.
-	emptyList := runCLI("ask", "list", "--json")
+	// 1. Empty `ello approvals list --kind choice_ask` MUST include explicit `"items":[]`.
+	emptyList := runCLI("approvals", "list", "--kind", "choice_ask")
 	var rawEmpty map[string]any
 	if err := json.Unmarshal(emptyList, &rawEmpty); err != nil {
 		t.Fatalf("decode empty ask list: %v (%s)", err, string(emptyList))

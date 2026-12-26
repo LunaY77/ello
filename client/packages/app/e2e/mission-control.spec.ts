@@ -88,21 +88,30 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     (item) => item.kind === 'choice' && item.session_id === aclSessionId,
   );
 
-  // Create delegated 2-level parent-child WorkItems to verify tree expansion & Deck inspection without status mutation.
-  const parentResp = await server.apiJson('POST', '/v1/items', {
+  // Create flat WorkItems and verify hierarchical parent_item_id is rejected with 422.
+  const leadItemResp = await server.apiJson('POST', '/v1/items', {
     title: '交付全局一叠与任务控制面',
     owner_bot_id: seeded.devLead.id,
     project_id: seeded.projectId,
     status: 'in_progress',
     priority: 'p1',
   });
-  expect(parentResp.status).toBe(201);
-  const parentId = (parentResp.data as { id: string }).id;
+  expect(leadItemResp.status).toBe(201);
+  const leadItemId = (leadItemResp.data as { id: string }).id;
 
-  const childResp = await server.apiJson('POST', '/v1/items', {
-    title: '核对多选 Bot 筛选与协作树',
+  const rejectedNestedResp = await server.apiJson('POST', '/v1/items', {
+    title: '拒绝层级子任务',
+    parent_item_id: leadItemId,
+    owner_bot_id: seeded.researcher.id,
+    project_id: seeded.projectId,
+    status: 'in_progress',
+    priority: 'p1',
+  });
+  expect(rejectedNestedResp.status).toBe(422);
+
+  const researcherItemResp = await server.apiJson('POST', '/v1/items', {
+    title: '核对多选 Bot 筛选与扁平任务流',
     done_means: '双端视觉与键盘流全绿',
-    parent_item_id: parentId,
     owner_bot_id: seeded.researcher.id,
     origin_bot_id: seeded.devLead.id,
     project_id: seeded.projectId,
@@ -110,7 +119,7 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     status: 'in_progress',
     priority: 'p1',
   });
-  expect(childResp.status).toBe(201);
+  expect(researcherItemResp.status).toBe(201);
 
   const failures = trackBrowserErrors(page, server.url);
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -180,22 +189,21 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
   await expect(deckDialog).toBeHidden();
   expect(await page.evaluate(() => location.hash)).toBe(hashDuringDeck);
 
-  // 5. Expand 2-level delegation tree & inspect child in global Deck without mutating status
-  const parentRow = page
+  // 5. Inspect flat WorkItems directly in global Deck without mutating status
+  const leadRow = page
     .locator('[data-slot="mc-row"]')
     .filter({ hasText: '交付全局一叠与任务控制面' });
-  await expect(parentRow).toBeVisible();
-  await parentRow.locator('[data-slot="mc-expand-btn"]').click();
+  await expect(leadRow).toBeVisible();
 
-  const childRow = page
-    .locator('[data-row-variant="child"]')
-    .filter({ hasText: '核对多选 Bot 筛选与协作树' });
-  await expect(childRow).toBeVisible();
-  await childRow.click();
+  const researcherRow = page
+    .locator('[data-slot="mc-row"]')
+    .filter({ hasText: '核对多选 Bot 筛选与扁平任务流' });
+  await expect(researcherRow).toBeVisible();
+  await researcherRow.click();
 
   await expect(deckDialog).toBeVisible();
   await expect(deckDialog.getByTestId('deck-item-title')).toHaveText(
-    '核对多选 Bot 筛选与协作树',
+    '核对多选 Bot 筛选与扁平任务流',
   );
   await expect(deckDialog.getByTestId('deck-done-means')).toHaveText(
     '双端视觉与键盘流全绿',

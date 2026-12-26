@@ -35,9 +35,7 @@ import {
   USAGE_SECTION_WINDOWS,
 } from './usage-view-helpers';
 import { UsageBreakdownTable } from './UsageBreakdownTable';
-import { UsageHeatmap } from './UsageHeatmap';
 import { UsageLimitsCard } from './UsageLimitsCard';
-import { UsageProviderMixCard } from './UsageProviderMixCard';
 import { UsageTrendCard } from './UsageTrendCard';
 
 import { BotAvatar, HarnessIcon } from '@/components/bot-avatar';
@@ -64,7 +62,7 @@ import { cn } from '@/utils/cn';
 /**
  * 用量面板局部防融边语义变量：
  * 100% 由全局语义 Token 通过 `color-mix()` 实时派生，零硬编码颜色字面量，
- * 确保暗色 `--paper` 内的 `--paper-inset` 卡片、进度条轨道与热力图空格均清晰可辨。
+ * 确保暗色 `--paper` 内的 `--paper-inset` 卡片与进度条轨道均清晰可辨。
  */
 const USAGE_SURFACE_STYLE = {
   '--usage-inset-border':
@@ -73,10 +71,6 @@ const USAGE_SURFACE_STYLE = {
     'color-mix(in srgb, var(--foreground) 8%, var(--paper-inset))',
   '--usage-seg-bg':
     'color-mix(in srgb, var(--foreground) 6%, var(--paper-inset))',
-  '--usage-hm-empty-bg':
-    'color-mix(in srgb, var(--foreground) 5.5%, var(--paper-inset))',
-  '--usage-hm-empty-ring':
-    'color-mix(in srgb, var(--foreground) 8%, transparent)',
 } as CSSProperties;
 
 /**
@@ -85,8 +79,8 @@ const USAGE_SURFACE_STYLE = {
  * 架构与视觉不变量：
  * 1. 直接铺满 `--paper` 纸面，居中读宽 `max-w-[960px]`；
  * 2. 完整消费 `GET /v1/usage` 真实字段与四档时间窗（`24h | 7d | 30d | 90d`）；
- * 3. 四层宽屏信息层次：4 卡核心 KPI → 每日趋势 & 按引擎分布/Token 构成 → 按模型/按日 & 按 Bot → 44 周热力图 & 并发/订阅限额；
- * 4. 基于 `@container/usage-page` 容器查询在窄屏下平滑折叠为 `2×2` KPI 与单列卡片，中英文零横向溢出；
+ * 3. 三块核心信息：顶部 3 卡核心汇总（费用 / Tokens / 缓存命中率）→ 全宽按日柱状趋势 → 按 Bot / 按模型 / 按日切换清单 & 并发与额度状态；
+ * 4. 基于 `@container/usage-page` 容器查询在窄屏下平滑折叠为单列卡片，中英文零横向溢出；
  * 5. Bot 与引擎筛选下拉受控接入 `useNativeBrowserOcclusion`，确保 Electron 原生浏览器视口下零遮挡。
  */
 export function UsageSection({
@@ -107,7 +101,7 @@ export function UsageSection({
   defaultTrendMetric = 'cost',
   onTrendMetricChange,
   breakdownTab: controlledBreakdownTab,
-  defaultBreakdownTab = 'model',
+  defaultBreakdownTab = 'bot',
   onBreakdownTabChange,
   loading = false,
   refreshing = false,
@@ -255,23 +249,21 @@ export function UsageSection({
   const safeTotalRuns = sanitizeNonNegativeInt(resolvedReport.totalRuns);
 
   const windowSummaryText = formatWindowSummaryLabel(activeWindow, locale);
+  const runsCountLabel =
+    locale === 'en'
+      ? `${safeTotalRuns} ${safeTotalRuns === 1 ? 'run' : 'runs'}`
+      : `${safeTotalRuns} 次运行`;
   const subtitleText = loading
     ? pick({ zh: '正在加载用量数据…', en: 'Loading usage telemetry…' })
     : error
       ? windowSummaryText
-      : `${windowSummaryText} · ${t('usage.sessionsCount', { n: safeTotalSessions })}`;
+      : `${windowSummaryText} · ${t('usage.sessionsCount', { n: safeTotalSessions })} · ${runsCountLabel}`;
 
   const cacheHitRateText = formatCacheHitRate(
     resolvedReport.tokens.input,
     resolvedReport.tokens.cacheRead,
     resolvedReport.tokens.cacheWrite,
   );
-
-  const sessionsUnitLabel = pick({ zh: '次会话', en: 'sessions' });
-  const runsCountLabel =
-    locale === 'en'
-      ? `${safeTotalRuns} ${safeTotalRuns === 1 ? 'run' : 'runs'}`
-      : `${safeTotalRuns} 次运行`;
 
   const inputOutputSubText =
     locale === 'en'
@@ -520,7 +512,7 @@ export function UsageSection({
               </Button>
             </section>
           ) : loading ? (
-            /* 加载骨架态（对齐 4 层高度，避免载入跳动） */
+            /* 加载骨架态（对齐 3 块高度，避免载入跳动） */
             <div
               role="status"
               data-testid="usage-section-loading"
@@ -528,8 +520,8 @@ export function UsageSection({
               aria-label={pick({ zh: '正在加载用量数据', en: 'Loading usage' })}
               className="flex flex-col gap-3.5"
             >
-              <div className="grid grid-cols-2 gap-2.5 @[740px]/usage-page:grid-cols-4">
-                {[0, 1, 2, 3].map((idx) => (
+              <div className="grid grid-cols-1 gap-2.5 @[560px]/usage-page:grid-cols-3">
+                {[0, 1, 2].map((idx) => (
                   <div
                     key={idx}
                     className="flex flex-col gap-2 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
@@ -541,38 +533,17 @@ export function UsageSection({
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.52fr)_minmax(0,1fr)]">
-                <div className="rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
-                  <Skeleton className="mb-3 h-4 w-36 animate-shimmer bg-foreground/[0.08]" />
-                  <Skeleton className="h-[160px] w-full animate-shimmer rounded-[var(--radius-md)] bg-foreground/[0.07]" />
-                </div>
-                <div className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
-                  <Skeleton className="h-4 w-28 animate-shimmer bg-foreground/[0.08]" />
-                  <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
-                  <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
-                  <Skeleton className="mt-2 h-14 w-full animate-shimmer bg-foreground/[0.07]" />
-                </div>
+              <div className="rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
+                <Skeleton className="mb-3 h-4 w-36 animate-shimmer bg-foreground/[0.08]" />
+                <Skeleton className="h-[160px] w-full animate-shimmer rounded-[var(--radius-md)] bg-foreground/[0.07]" />
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
                 <div className="flex flex-col gap-2.5 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="h-4 w-28 animate-shimmer bg-foreground/[0.08]" />
                   <Skeleton className="h-8 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-8 w-full animate-shimmer bg-foreground/[0.07]" />
                   <Skeleton className="h-8 w-full animate-shimmer bg-foreground/[0.07]" />
-                </div>
-                <div className="flex flex-col gap-2.5 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
-                  <Skeleton className="h-4 w-28 animate-shimmer bg-foreground/[0.08]" />
-                  <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
-                  <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
-                  <Skeleton className="h-7 w-full animate-shimmer bg-foreground/[0.07]" />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-                <div className="rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
-                  <Skeleton className="mb-3 h-4 w-36 animate-shimmer bg-foreground/[0.08]" />
-                  <Skeleton className="h-[104px] w-full animate-shimmer rounded-[var(--radius-md)] bg-foreground/[0.07]" />
                 </div>
                 <div className="flex flex-col gap-3 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset p-4">
                   <Skeleton className="h-4 w-32 animate-shimmer bg-foreground/[0.08]" />
@@ -628,33 +599,14 @@ export function UsageSection({
               ) : null}
             </div>
           ) : (
-            /* 完整 4 层宽屏数据分析区 */
+            /* 聚焦 3 块核心信息：核心汇总（费用 / Tokens / 缓存命中率）+ 按日柱状趋势 + 明细清单 & 并发额度 */
             <>
-              {/* 第 1 层：4 卡核心 KPI 行 */}
+              {/* 第 1 块：3 卡核心汇总（参考估算费用 / 总 Tokens / 缓存命中率） */}
               <div
                 data-testid="usage-section-kpi-grid"
-                className="grid grid-cols-2 gap-2.5 @[740px]/usage-page:grid-cols-4"
+                className="grid grid-cols-1 gap-2.5 @[560px]/usage-page:grid-cols-3"
               >
-                {/* KPI 1: 总 Tokens */}
-                <section
-                  aria-label={pick({ zh: '总 Tokens', en: 'Total tokens' })}
-                  className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
-                >
-                  <h2 className="text-2xs font-medium text-muted-foreground">
-                    {pick({ zh: '总 Tokens', en: 'Total tokens' })}
-                  </h2>
-                  <div
-                    data-testid="usage-section-kpi-tokens"
-                    className="font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
-                  >
-                    {formatTokenCount(resolvedReport.tokens.total)}
-                  </div>
-                  <div className="truncate text-2xs text-muted-foreground tabular-nums">
-                    {inputOutputSubText}
-                  </div>
-                </section>
-
-                {/* KPI 2: 参考估算费用 */}
+                {/* KPI 1: 参考估算费用 */}
                 <section
                   aria-label={pick({ zh: '参考估算费用', en: 'Est. cost' })}
                   className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
@@ -693,29 +645,26 @@ export function UsageSection({
                   </div>
                 </section>
 
-                {/* KPI 3: 会话与运行 */}
+                {/* KPI 2: 总 Tokens */}
                 <section
-                  aria-label={pick({ zh: '会话与运行', en: 'Sessions & runs' })}
+                  aria-label={pick({ zh: '总 Tokens', en: 'Total tokens' })}
                   className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
                 >
                   <h2 className="text-2xs font-medium text-muted-foreground">
-                    {pick({ zh: '会话与运行', en: 'Sessions & runs' })}
+                    {pick({ zh: '总 Tokens', en: 'Total tokens' })}
                   </h2>
                   <div
-                    data-testid="usage-section-kpi-sessions"
-                    className="flex items-baseline gap-1 font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
+                    data-testid="usage-section-kpi-tokens"
+                    className="font-mono text-2xl leading-[1.15] font-semibold tracking-[-0.02em] text-foreground tabular-nums"
                   >
-                    <span>{safeTotalSessions}</span>
-                    <span className="font-sans text-xs font-medium text-muted-foreground">
-                      {sessionsUnitLabel}
-                    </span>
+                    {formatTokenCount(resolvedReport.tokens.total)}
                   </div>
                   <div className="truncate text-2xs text-muted-foreground tabular-nums">
-                    {runsCountLabel}
+                    {inputOutputSubText}
                   </div>
                 </section>
 
-                {/* KPI 4: 缓存命中率 */}
+                {/* KPI 3: 缓存命中率 */}
                 <section
                   aria-label={pick({ zh: '缓存命中率', en: 'Cache hit rate' })}
                   className="flex min-w-0 flex-col gap-1 rounded-[var(--radius-lg)] border border-[var(--usage-inset-border)] bg-paper-inset px-[14px] py-[12px]"
@@ -735,36 +684,26 @@ export function UsageSection({
                 </section>
               </div>
 
-              {/* 第 2 层：每日趋势 + 按引擎分布 & Token 构成 */}
-              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.52fr)_minmax(0,1fr)]">
-                <UsageTrendCard
-                  daily={resolvedReport.daily}
-                  providers={resolvedReport.providers}
-                  metric={activeTrendMetric}
-                  onMetricChange={handleTrendMetricChange}
-                />
-                <UsageProviderMixCard
-                  providers={resolvedReport.providers}
-                  tokens={resolvedReport.tokens}
-                  metric={activeTrendMetric}
-                />
-              </div>
-
-              {/* 第 3 层：按模型/按日分解 + 按 Bot 分解 */}
-              <UsageBreakdownTable
-                byModel={resolvedReport.byModel}
-                byBot={resolvedReport.byBot}
+              {/* 第 2 块：全宽诚实按日柱状趋势 */}
+              <UsageTrendCard
                 daily={resolvedReport.daily}
-                netSpendUsd={resolvedReport.netSpendUsd}
-                totalTokens={resolvedReport.tokens.total}
+                providers={resolvedReport.providers}
                 metric={activeTrendMetric}
-                breakdownTab={activeBreakdownTab}
-                onBreakdownTabChange={handleBreakdownTabChange}
+                onMetricChange={handleTrendMetricChange}
               />
 
-              {/* 第 4 层：44 周活跃度热力图 + 并发与订阅限额 */}
-              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-                <UsageHeatmap calendar={resolvedReport.activity} />
+              {/* 第 3 块：按 Bot / 按模型 / 按日切换清单 + 并发与额度状态 */}
+              <div className="grid grid-cols-1 gap-2.5 @[780px]/usage-page:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
+                <UsageBreakdownTable
+                  byModel={resolvedReport.byModel}
+                  byBot={resolvedReport.byBot}
+                  daily={resolvedReport.daily}
+                  netSpendUsd={resolvedReport.netSpendUsd}
+                  totalTokens={resolvedReport.tokens.total}
+                  metric={activeTrendMetric}
+                  breakdownTab={activeBreakdownTab}
+                  onBreakdownTabChange={handleBreakdownTabChange}
+                />
                 <UsageLimitsCard limits={resolvedReport.limits} />
               </div>
             </>

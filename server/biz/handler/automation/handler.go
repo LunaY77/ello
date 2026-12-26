@@ -172,30 +172,32 @@ func (h *Handler) DeleteBrowserProfile(ctx context.Context, c *app.RequestContex
 
 // resolvePublicAgentCaller detects whether the incoming public /v1/browser/*
 // request originates from a scoped Agent run (RoleAgentRun principal, attached
-// InternalCallerScope, or Bearer ert_ run token). Such callers are NEVER
-// granted HostControl privileges or user-tab ownership on public routes.
+// AgentScope / InternalCallerScope, or Bearer ert_ run token). Such callers are
+// NEVER granted HostControl privileges or user-tab ownership on public routes.
 func resolvePublicAgentCaller(
 	ctx context.Context,
 	c *app.RequestContext,
 ) (isAgentRun bool, botID, sessionID, runID string, scope *workitem.InternalCallerScope) {
-	if principal, ok := middleware.PrincipalFromRequest(c); ok && principal != nil {
-		if principal.IsAgentRun() {
-			isAgentRun = true
-			botID = strings.TrimSpace(principal.BotID)
-			sessionID = strings.TrimSpace(principal.SessionID)
-			runID = strings.TrimSpace(principal.RunID)
-		}
-	} else if principal, ok := middleware.PrincipalFromContext(ctx); ok && principal != nil {
-		if principal.IsAgentRun() {
-			isAgentRun = true
-			botID = strings.TrimSpace(principal.BotID)
-			sessionID = strings.TrimSpace(principal.SessionID)
-			runID = strings.TrimSpace(principal.RunID)
+	var principal *middleware.Principal
+	if p, ok := middleware.PrincipalFromRequest(c); ok && p != nil {
+		principal = p
+	} else if p, ok := middleware.PrincipalFromContext(ctx); ok && p != nil {
+		principal = p
+	}
+	if principal != nil && principal.IsAgentRun() {
+		isAgentRun = true
+		if principal.AgentScope != nil {
+			scope = internalScopeFromAgentScope(principal.AgentScope)
+			botID = strings.TrimSpace(principal.AgentScope.BotID)
+			sessionID = strings.TrimSpace(principal.AgentScope.SessionID)
+			runID = strings.TrimSpace(principal.AgentScope.RunID)
 		}
 	}
 	if sc, ok := resolveInternalCallerScope(ctx, c); ok && sc != nil {
 		isAgentRun = true
-		scope = sc
+		if scope == nil {
+			scope = sc
+		}
 		if botID == "" {
 			botID = strings.TrimSpace(sc.BotID)
 		}
@@ -210,11 +212,26 @@ func resolvePublicAgentCaller(
 		rawAuth := strings.TrimSpace(string(c.Request.Header.Peek("Authorization")))
 		if parts := strings.SplitN(rawAuth, " ", 2); len(parts) == 2 &&
 			strings.EqualFold(parts[0], "Bearer") &&
-			strings.HasPrefix(strings.TrimSpace(parts[1]), "ert_") {
+			strings.HasPrefix(strings.TrimSpace(parts[1]), middleware.AgentRunTokenPrefix) {
 			isAgentRun = true
 		}
 	}
 	return isAgentRun, botID, sessionID, runID, scope
+}
+
+func internalScopeFromAgentScope(a *middleware.AgentScope) *workitem.InternalCallerScope {
+	if a == nil {
+		return nil
+	}
+	return &workitem.InternalCallerScope{
+		RunID:      a.RunID,
+		SessionID:  a.SessionID,
+		BotID:      a.BotID,
+		ProjectID:  a.ProjectID,
+		WorktreeID: a.WorktreeID,
+		SwarmID:    a.SwarmID,
+		DispatchID: a.DispatchID,
+	}
 }
 
 func (h *Handler) ensureBrowser(c *app.RequestContext) bool {

@@ -487,6 +487,12 @@ message InternalWorkItemView {
   optional string waiting_since = 29;
 }
 
+// InternalWorkItemProgressPayload carries structured checkpoint telemetry on kind="progress" comments.
+message InternalWorkItemProgressPayload {
+  int32 percent = 1 [(api.go_tag) = 'json:"percent"'];
+  string note = 2 [(api.go_tag) = 'json:"note,omitempty"'];
+}
+
 // InternalWorkItemCommentView mirrors WorkItemCommentView for internal Agent Bridge responses.
 message InternalWorkItemCommentView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -501,6 +507,7 @@ message InternalWorkItemCommentView {
   optional string reply_to_comment_id = 10;
   optional string reply_to_question = 11;
   optional InternalWorkItemSourceView source = 12;
+  optional InternalWorkItemProgressPayload progress = 13;
 }
 
 // InternalWorkItemLinkView mirrors WorkItemLinkView for internal Agent Bridge responses.
@@ -523,7 +530,20 @@ message InternalWorkItemDependencyView {
   optional string status = 5;
 }
 
-// InternalWorkItemDetailView extends InternalWorkItemView with children, dependencies, and links.
+// InternalWorkItemArtifactView mirrors WorkItemArtifactView for internal Agent Bridge responses.
+message InternalWorkItemArtifactView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string rel_path = 2 [(api.go_tag) = 'json:"rel_path"'];
+  string filename = 3 [(api.go_tag) = 'json:"filename"'];
+  string uri = 4 [(api.go_tag) = 'json:"uri"'];
+  string content_type = 5 [(api.go_tag) = 'json:"content_type"'];
+  int64 size_bytes = 6 [(api.go_tag) = 'json:"size_bytes"'];
+  string sha256 = 7 [(api.go_tag) = 'json:"sha256,omitempty"'];
+  string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
+  string source = 9 [(api.go_tag) = 'json:"source"'];
+}
+
+// InternalWorkItemDetailView extends InternalWorkItemView with links, comments, and shared artifacts.
 message InternalWorkItemDetailView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
   optional string parent_item_id = 2;
@@ -560,6 +580,8 @@ message InternalWorkItemDetailView {
   optional string waiting_since = 33;
   repeated InternalWorkItemDependencyView dependents = 34 [(api.go_tag) = 'json:"dependents"'];
   optional string swarm_id = 35;
+  repeated InternalWorkItemArtifactView artifacts = 36 [(api.go_tag) = 'json:"artifacts,omitempty"'];
+  optional string artifacts_dir = 37;
 }
 
 // InternalListWorkItemsRequest lists work items visible inside the caller Run scope.
@@ -623,12 +645,14 @@ message InternalUpdateWorkItemRequest {
   optional string swarm_task_id = 15 [(api.body) = "swarm_task_id"];
 }
 
-// InternalAddWorkItemCommentRequest appends a bot-authored comment to a scoped work item.
+// InternalAddWorkItemCommentRequest appends a bot-authored comment or structured progress checkpoint to a scoped work item.
 message InternalAddWorkItemCommentRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
   string body = 3 [(api.body) = "body"];
   repeated string attachments = 4 [(api.body) = "attachments"];
+  optional string kind = 5 [(api.body) = "kind"];
+  optional InternalWorkItemProgressPayload progress = 6 [(api.body) = "progress"];
 }
 
 // InternalAddWorkItemLinkRequest binds an external resource or inbox link to a scoped work item.
@@ -675,6 +699,33 @@ message InternalWorkItemAttachmentResponse {
   string content_type = 6 [(api.go_tag) = 'json:"content_type"'];
   int64 size_bytes = 7 [(api.go_tag) = 'json:"size_bytes"'];
   optional string data_base64 = 8;
+}
+
+// InternalListWorkItemArtifactsRequest lists shared artifacts in items/<item_id>/artifacts/.
+message InternalListWorkItemArtifactsRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// InternalWorkItemArtifactListResponse returns shared artifacts and directory path in caller scope.
+message InternalWorkItemArtifactListResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string artifacts_dir = 3 [(api.go_tag) = 'json:"artifacts_dir"'];
+  repeated InternalWorkItemArtifactView items = 4 [(api.go_tag) = 'json:"items"'];
+}
+
+// InternalRegisterWorkItemArtifactRequest writes or registers a shared artifact under items/<item_id>/artifacts/.
+message InternalRegisterWorkItemArtifactRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string rel_path = 2 [(api.body) = "rel_path"];
+  optional string content_type = 3 [(api.body) = "content_type"];
+  optional string data_base64 = 4 [(api.body) = "data_base64"];
+}
+
+// InternalGetWorkItemArtifactMetadataRequest fetches read-only metadata for a shared artifact.
+message InternalGetWorkItemArtifactMetadataRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string path = 2 [(api.query) = "path"];
 }
 
 // InternalDeleteWorkItemRequest deletes a work item owned or created by the caller Bot.
@@ -1152,6 +1203,18 @@ service AgentBridgeService {
 
   rpc InternalGetWorkItemAttachment(InternalGetWorkItemAttachmentRequest) returns (InternalWorkItemAttachmentResponse) {
     option (api.get) = "/internal/v1/items/:item_id/attachments/:attachment_id";
+  }
+
+  rpc InternalListWorkItemArtifacts(InternalListWorkItemArtifactsRequest) returns (InternalWorkItemArtifactListResponse) {
+    option (api.get) = "/internal/v1/items/:item_id/artifacts";
+  }
+
+  rpc InternalRegisterWorkItemArtifact(InternalRegisterWorkItemArtifactRequest) returns (InternalWorkItemArtifactView) {
+    option (api.post) = "/internal/v1/items/:item_id/artifacts";
+  }
+
+  rpc InternalGetWorkItemArtifactMetadata(InternalGetWorkItemArtifactMetadataRequest) returns (InternalWorkItemArtifactView) {
+    option (api.get) = "/internal/v1/items/:item_id/artifacts/metadata";
   }
 
   // Scoped Memory Bridge

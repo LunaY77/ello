@@ -25,7 +25,8 @@ import (
 // Option customizes optional dependencies on Service.
 type Option func(*Service)
 
-// WithMailboxScheduler attaches a RunSchedulerPort for waking recipients.
+// WithMailboxScheduler attaches a RunSchedulerPort for waking recipients and
+// observing target run termination.
 func WithMailboxScheduler(sched ports.RunSchedulerPort) Option {
 	return func(s *Service) { s.scheduler = sched }
 }
@@ -44,7 +45,7 @@ func WithMailboxRedactor(r ports.SecretRedactor) Option {
 	}
 }
 
-// WithMailboxRouter shares an existing ScopedBotRouter with SwarmService.
+// WithMailboxRouter shares an existing ScopedBotRouter with Delegate/Swarm.
 func WithMailboxRouter(r *routing.ScopedBotRouter) Option {
 	return func(s *Service) {
 		if r != nil {
@@ -78,8 +79,7 @@ func WithMailboxLogger(l *slog.Logger) Option {
 }
 
 // WithMailboxCoalesceWindow overrides the short per-session batch coalescing
-// window used before waking a target session via RunSchedulerPort. Passing 0
-// disables the wait window while preserving multi-message SQLite batch claims.
+// window used before waking a target session via RunSchedulerPort.
 func WithMailboxCoalesceWindow(d time.Duration) Option {
 	return func(s *Service) {
 		if d >= 0 {
@@ -88,24 +88,40 @@ func WithMailboxCoalesceWindow(d time.Duration) Option {
 	}
 }
 
-// WithMailboxActivityPublisher attaches an optional session.activity publisher
-// so outgoing ask/handoff messages and incoming replies emit live structured
-// activity notices into the sender session's journal and SSE stream.
+// WithMailboxActivityPublisher attaches an optional session.activity publisher.
 func WithMailboxActivityPublisher(pub sessjournal.ActivityPublisher) Option {
 	return func(s *Service) {
 		s.activity = pub
 	}
 }
 
-// Service implements persistent Bot-to-Bot messaging, event-driven
-// race-free blocking Ask/Reply wakeup, hop/dedupe/deadlock guards, and Outbox
-// broadcasting.
+// WithMailboxWorkItemRecorder attaches the work item status recorder used when
+// `--kind status --item <id>` redirects a status update into a WorkItem comment.
+func WithMailboxWorkItemRecorder(rec ports.WorkItemStatusRecorder) Option {
+	return func(s *Service) {
+		s.workItemStatus = rec
+	}
+}
+
+// WithMailboxEventWaits attaches the persistent event_waits resolver so
+// mailbox replies atomically resolve matching `mail_reply` waits in SQLite.
+func WithMailboxEventWaits(ew ports.EventWaitResolver) Option {
+	return func(s *Service) {
+		s.eventWaits = ew
+	}
+}
+
+// Service implements pure point-to-point Bot-to-Bot messaging, physical
+// non-wake status interception, race-free blocking Ask/Reply with early-exit on
+// target run termination, pull-only Inbox preview, and event_waits integration.
 type Service struct {
 	db                *dal.DBPair
 	router            *routing.ScopedBotRouter
 	scheduler         ports.RunSchedulerPort
 	events            ports.EventPublisher
 	redactor          ports.SecretRedactor
+	workItemStatus    ports.WorkItemStatusRecorder
+	eventWaits        ports.EventWaitResolver
 	logger            *slog.Logger
 	hotWaitDefault    time.Duration
 	maxPendingWaiters int
@@ -120,8 +136,7 @@ type Service struct {
 	batchCycles map[string]*deliveryBatchCycle
 }
 
-// SetActivityPublisher attaches or replaces the session.activity publisher
-// used to emit caller-session activity events on ask, handoff, and reply.
+// SetActivityPublisher attaches or replaces the session.activity publisher.
 func (s *Service) SetActivityPublisher(pub sessjournal.ActivityPublisher) {
 	if s == nil {
 		return
@@ -177,8 +192,17 @@ func (s *Service) Close() {
 	s.waitMu.close()
 }
 
-// Send persists a Bot Mailbox message with anti-loop gates (silent status
-// messages, thread hop ceiling, and same-turn SHA-256 deduplication).
+// Send dispatches a point-to-point Bot Mailbox message without minting any
+// virtual swarm_id.
+//
+// Physical non-wake status invariants:
+//   - `--kind status --new-session` is rejected (422 VALIDATION_ERROR).
+//   - If the target Bot has an unanswered question/handoff awaiting a reply
+//     from the sender, `--kind status` is rejected with a usage_hint pointing
+//     to `ello mail reply --to-msg <id>`.
+//   - `--kind status` NEVER wakes the target Bot. When `--item <id>` is
+//     provided, the update is recorded as a WorkItem timeline comment and
+//     returns `{recorded: true, delivered: false}`.
 func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, error) {
 	kind := in.Kind
 	if kind == "" {
@@ -193,23 +217,28 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 			"usage_hint": MailSendUsageHint,
 		})
 	}
+	if kind == BotMessageKindStatus && in.NewSession {
+		return nil, errno.ValidationError.WithMessage(
+			"Cannot combine --kind status with --new-session; status updates never open or wake peer sessions.",
+		).WithDetails(map[string]string{
+			"field":      "new_session",
+			"kind":       string(kind),
+			"usage_hint": "Pass --item <work_item_id> to log progress on a WorkItem, or use --kind handoff/question with --new-session.",
+		})
+	}
+
 	mergedPayload, err := mergeBodyPayload(in.Payload, "body", in.Body, true)
 	if err != nil {
 		return nil, err
 	}
-	boundSwarm, err := routing.FindSwarmIDForSession(ctx, s.db, in.FromSessionID)
-	if err != nil {
-		return nil, err
+
+	if kind == BotMessageKindStatus {
+		return s.handleStatusSend(ctx, in, string(mergedPayload))
 	}
-	explicitSwarm := ports.CleanOptionalText(in.SwarmID)
-	resolvedSwarm, err := routing.ResolveCallerSwarmID(ctx, s.db, in.FromSessionID, explicitSwarm, true)
-	if err != nil {
-		return nil, err
-	}
-	swarmCreated := boundSwarm == "" && explicitSwarm == nil
+
 	threadID := ports.CleanOptionalText(in.ThreadID)
 	hopCount := int64(0)
-	if threadID != nil && kind != BotMessageKindStatus {
+	if threadID != nil {
 		maxHop, hErr := s.maxHopInThread(ctx, *threadID)
 		if hErr != nil {
 			return nil, hErr
@@ -220,82 +249,33 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		}
 	}
 
-	activeRunID := resolveActiveRunID(in.CallerRunID, in.FromSessionID, s.scheduler)
-	// When delegating work via handoff/task without pinning an explicit target
-	// session ID, check same-turn SHA-256 deduplication BEFORE allocating a
-	// dedicated delegation session using the stable logical target ("bot:<id>").
-	// Otherwise every same-turn retry would allocate and leak an orphan
-	// delegation session and compute a fresh dedupe key that never matches.
-	dedicatedSession := (kind == BotMessageKindHandoff || kind == BotMessageKindTask) &&
-		!strings.HasPrefix(strings.TrimSpace(in.To), constants.PrefixSession)
-	var preDedupeKey string
-	if dedicatedSession {
-		targetBot, lErr := s.router.LookupTargetBot(ctx, in.To)
-		if lErr != nil {
-			return nil, lErr
-		}
-		preDedupeKey = computeMailDedupeKey(in.FromSessionID, "bot:"+targetBot.ID, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
-		if dup, found, dErr := s.findByDedupeKey(ctx, preDedupeKey, activeRunID == ""); dErr != nil {
-			return nil, dErr
-		} else if found {
-			disp := "deduplicated"
-			return &MailSendResult{
-				Message:             rowToBotMessageView(dup, s.redactor),
-				DeliveryDisposition: &disp,
-				SwarmCreated:        swarmCreated,
-				CreatedSession:      false,
-				ResolvedToSessionID: dup.ToSessionID,
-			}, nil
-		}
-	}
-
-	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
-		SwarmID:               resolvedSwarm,
-		Target:                in.To,
-		CallerSessionID:       in.FromSessionID,
-		WorktreeID:            ports.CleanOptionalText(in.WorktreeID),
-		DedicatedSession:      dedicatedSession,
-		NoCreateSession:       kind == BotMessageKindStatus,
-		InheritCallerWorktree: true,
+	target, err := s.router.ResolveMailTarget(ctx, routing.ResolveMailTargetOptions{
+		Target:          in.To,
+		SessionID:       in.SessionID,
+		ItemID:          in.ItemID,
+		NewSession:      in.NewSession,
+		FromBotID:       in.FromBotID,
+		CallerSessionID: in.FromSessionID,
+		WorktreeID:      ports.CleanOptionalText(in.WorktreeID),
+		Title:           s.summarizeMailText(in.Body, ""),
 	})
 	if err != nil {
 		return nil, err
 	}
+
 	var resolvedToSIDPtr *string
 	if strings.TrimSpace(target.SessionID) != "" {
 		sid := target.SessionID
 		resolvedToSIDPtr = &sid
 	}
-	routingNote := buildMailSendRoutingNote(in.FromBotID, in.FromSessionID, resolvedSwarm, swarmCreated, target)
-
-	dedupeKey := preDedupeKey
-	if dedupeKey == "" {
-		dedupeTarget := target.SessionID
-		if dedupeTarget == "" {
-			dedupeTarget = "bot:" + target.BotID
-		}
-		dedupeKey = computeMailDedupeKey(in.FromSessionID, dedupeTarget, string(kind), activeRunID, ports.CleanOptionalText(in.DispatchID), threadID, mergedPayload)
-		if dup, found, dErr := s.findByDedupeKey(ctx, dedupeKey, activeRunID == ""); dErr != nil {
-			return nil, dErr
-		} else if found {
-			disp := "deduplicated"
-			return &MailSendResult{
-				Message:             rowToBotMessageView(dup, s.redactor),
-				DeliveryDisposition: &disp,
-				SwarmCreated:        swarmCreated,
-				CreatedSession:      target.CreatedSession,
-				ResolvedToSessionID: resolvedToSIDPtr,
-				RoutingNote:         routingNote,
-			}, nil
-		}
-	}
+	routingNote := buildMailSendRoutingNote(target)
 
 	awaits := int64(0)
 	if kindAwaitsAnswer(kind) {
 		awaits = 1
 	}
 	row, err := s.createMessageRow(ctx, createMessageParams{
-		swarmID:       resolvedSwarm,
+		swarmID:       ports.CleanOptionalText(in.SwarmID),
 		fromSessionID: &in.FromSessionID,
 		fromBotID:     in.FromBotID,
 		toSessionID:   resolvedToSIDPtr,
@@ -307,7 +287,6 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		traceparent:   ports.CleanOptionalText(in.Traceparent),
 		tracestate:    ports.CleanOptionalText(in.Tracestate),
 		hopCount:      hopCount,
-		dedupeKey:     &dedupeKey,
 		awaitsAnswer:  awaits,
 	})
 	if err != nil {
@@ -319,13 +298,10 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		wokeRID *string
 		disp    *string
 	)
-	if kind == BotMessageKindStatus {
-		d := "silent_persisted"
-		disp = &d
-	} else if in.WakeTarget {
+	if in.WakeTarget {
 		wokeSID, wokeRID, disp, row = s.deliverViaScheduler(ctx, row)
 	}
-	if kind == BotMessageKindHandoff {
+	if kind == BotMessageKindHandoff && target.SessionID != "" {
 		state := "sent"
 		if wokeSID != nil {
 			state = "delivered"
@@ -344,65 +320,98 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 	}
 	return &MailSendResult{
 		Message:             rowToBotMessageView(row, s.redactor),
+		Recorded:            true,
+		Delivered:           wokeSID != nil,
 		WokeSessionID:       wokeSID,
 		WokeRunID:           wokeRID,
 		DeliveryDisposition: disp,
-		SwarmCreated:        swarmCreated,
+		SwarmCreated:        false,
 		CreatedSession:      target.CreatedSession,
 		ResolvedToSessionID: resolvedToSIDPtr,
 		RoutingNote:         routingNote,
 	}, nil
 }
 
-func buildMailSendRoutingNote(
-	fromBotID, fromSessionID, swarmID string,
-	swarmCreated bool,
-	target routing.ResolvedPeerTarget,
-) *string {
+func (s *Service) handleStatusSend(ctx context.Context, in MailSendInput, payloadText string) (*MailSendResult, error) {
+	targetRef := strings.TrimSpace(in.To)
+	if targetRef == "" && in.SessionID != nil {
+		targetRef = strings.TrimSpace(*in.SessionID)
+	}
+	if targetRef != "" {
+		targetBot, err := s.router.LookupTargetBot(ctx, targetRef)
+		if err != nil {
+			return nil, err
+		}
+		pendingReq, found, pErr := s.findPendingIncomingRequest(ctx, targetBot.ID, in.FromBotID)
+		if pErr != nil {
+			return nil, pErr
+		}
+		if found && pendingReq != nil {
+			hint := fmt.Sprintf("ello mail reply --to-msg %s --body \"<your answer>\" --json", pendingReq.ID)
+			return nil, errno.Conflict.WithMessage(
+				fmt.Sprintf("Bot %q is waiting for your reply to %s message %q; use 'ello mail reply' instead of '--kind status'.",
+					targetBot.Name, pendingReq.Kind, pendingReq.ID),
+			).WithDetails(map[string]string{
+				"reason":         "STATUS_BLOCKED_BY_PENDING_REQUEST",
+				"pending_msg_id": pendingReq.ID,
+				"usage_hint":     hint,
+			})
+		}
+	}
+
+	itemID := ports.CleanOptionalText(in.ItemID)
+	if itemID != nil {
+		body := strings.TrimSpace(in.Body)
+		if body == "" {
+			body = payloadText
+		}
+		var (
+			cmtID string
+			err   error
+		)
+		if s.workItemStatus != nil {
+			cmtID, err = s.workItemStatus.RecordBotStatusComment(ctx, *itemID, in.FromBotID, in.FromSessionID, body)
+		} else {
+			cmtID, err = s.recordStatusCommentFallback(ctx, *itemID, in.FromBotID, in.FromSessionID, body)
+		}
+		if err != nil {
+			return nil, err
+		}
+		disp := "recorded_on_work_item"
+		return &MailSendResult{
+			Recorded:            true,
+			Delivered:           false,
+			WorkItemID:          itemID,
+			CommentID:           &cmtID,
+			DeliveryDisposition: &disp,
+			SwarmCreated:        false,
+		}, nil
+	}
+
+	disp := "suppressed_no_wake"
+	hint := "Status updates never wake peer Bots. Pass --item <work_item_id> to record progress on a WorkItem timeline."
+	return &MailSendResult{
+		Recorded:            false,
+		Delivered:           false,
+		UsageHint:           &hint,
+		DeliveryDisposition: &disp,
+		SwarmCreated:        false,
+	}, nil
+}
+
+func buildMailSendRoutingNote(target routing.ResolvedPeerTarget) *string {
 	var note string
 	switch target.ResolutionScope {
+	case routing.PeerScopeExplicitSession:
+		note = fmt.Sprintf("Routed to explicit session %s for bot %s.", target.SessionID, target.BotName)
+	case routing.PeerScopeMailCreated:
+		note = fmt.Sprintf("Opened new session %s for bot %s.", target.SessionID, target.BotName)
+	case routing.PeerScopeItemSession:
+		note = fmt.Sprintf("Routed to work item session %s for bot %s.", target.SessionID, target.BotName)
+	case routing.PeerScopeHomeSession:
+		note = fmt.Sprintf("Routed to home session %s for bot %s.", target.SessionID, target.BotName)
 	case routing.PeerScopeBotInboxOnly:
-		note = fmt.Sprintf(
-			"Silent status message persisted to bot %s inbox in swarm %s without creating a delegation session.",
-			target.BotName, swarmID,
-		)
-		return &note
-	case routing.PeerScopeBotExisting:
-		note = fmt.Sprintf(
-			"Silent status message routed to existing session %s for bot %s in swarm %s without creating a delegation session.",
-			target.SessionID, target.BotName, swarmID,
-		)
-		return &note
-	}
-	if target.BotID == fromBotID {
-		switch {
-		case swarmCreated && target.CreatedSession:
-			note = fmt.Sprintf(
-				"Self-targeted message created new swarm %s and isolated delegation session %s (distinct from caller session %s).",
-				swarmID, target.SessionID, fromSessionID,
-			)
-		case target.CreatedSession:
-			note = fmt.Sprintf(
-				"Self-targeted message created isolated delegation session %s in swarm %s (distinct from caller session %s).",
-				target.SessionID, swarmID, fromSessionID,
-			)
-		case target.SessionID != fromSessionID:
-			note = fmt.Sprintf(
-				"Self-targeted message routed to delegation session %s in swarm %s (distinct from caller session %s).",
-				target.SessionID, swarmID, fromSessionID,
-			)
-		default:
-			note = fmt.Sprintf("Message routed directly to caller session %s in swarm %s.", target.SessionID, swarmID)
-		}
-		return &note
-	}
-	switch {
-	case swarmCreated && target.CreatedSession:
-		note = fmt.Sprintf("Created new swarm %s and delegation session %s for bot %s.", swarmID, target.SessionID, target.BotName)
-	case target.CreatedSession:
-		note = fmt.Sprintf("Created delegation session %s for bot %s in swarm %s.", target.SessionID, target.BotName, swarmID)
-	case swarmCreated:
-		note = fmt.Sprintf("Created new swarm %s and routed to session %s (%s).", swarmID, target.SessionID, target.ResolutionScope)
+		note = fmt.Sprintf("Persisted to bot %s inbox without an active session.", target.BotName)
 	}
 	if note == "" {
 		return nil
@@ -410,14 +419,14 @@ func buildMailSendRoutingNote(
 	return &note
 }
 
-// Ask sends a question message to a peer Bot.
+// Ask sends a point-to-point question message to a peer Bot without minting a
+// virtual swarm_id.
 //
 // Concurrency invariant: when in.Wait is true, the hot waiter channel is
-// registered in waitMu BEFORE persisting the question row or waking the target
-// session. That guarantees an ultra-fast concurrent Reply always finds the
-// waiter channel (buffered size 1) and never drops its hot wakeup signal.
-// Mutual wait cycles (A -> B -> ... -> A) are detected under waitMu and broken
-// immediately by downgrading the new Ask to cold_fallback.
+// registered BEFORE persisting or waking the target, and awaitHotReply listens
+// simultaneously on waiter.ch, RunDoneChannel(wokeRunID), and timeout so a
+// peer run that ends without calling `ello mail reply` causes immediate early
+// exit instead of waiting 180s.
 func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, error) {
 	if strings.TrimSpace(in.Question) == "" {
 		return nil, errno.ValidationError.WithMessage("question must not be empty.")
@@ -426,17 +435,15 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	if err != nil {
 		return nil, err
 	}
-	resolvedSwarm, err := routing.ResolveCallerSwarmID(ctx, s.db, in.FromSessionID, in.SwarmID, true)
-	if err != nil {
-		return nil, err
-	}
-	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
-		SwarmID:               resolvedSwarm,
-		Target:                in.To,
-		CallerSessionID:       in.FromSessionID,
-		WorktreeID:            ports.CleanOptionalText(in.WorktreeID),
-		DedicatedSession:      false,
-		InheritCallerWorktree: true,
+	target, err := s.router.ResolveMailTarget(ctx, routing.ResolveMailTargetOptions{
+		Target:          in.To,
+		SessionID:       in.SessionID,
+		ItemID:          in.ItemID,
+		NewSession:      in.NewSession,
+		FromBotID:       in.FromBotID,
+		CallerSessionID: in.FromSessionID,
+		WorktreeID:      ports.CleanOptionalText(in.WorktreeID),
+		Title:           s.summarizeMailText(in.Question, ""),
 	})
 	if err != nil {
 		return nil, err
@@ -456,8 +463,8 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 		deadlockBroken bool
 		waiterClosed   bool
 	)
-	if in.Wait {
-		w, broken, closed, regErr := s.waitMu.register(preMsgID, resolvedSwarm, in.FromSessionID, target.SessionID, ports.CleanOptionalText(in.CallerRunID), s.maxPendingWaiters)
+	if in.Wait && target.SessionID != "" {
+		w, broken, closed, regErr := s.waitMu.register(preMsgID, in.FromSessionID, target.SessionID, ports.CleanOptionalText(in.CallerRunID), s.maxPendingWaiters)
 		if regErr != nil {
 			return nil, regErr
 		}
@@ -469,12 +476,17 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 		}
 	}
 
+	var targetSIDPtr *string
+	if strings.TrimSpace(target.SessionID) != "" {
+		sid := target.SessionID
+		targetSIDPtr = &sid
+	}
 	questionRow, err := s.createMessageRow(ctx, createMessageParams{
 		messageID:     preMsgID,
-		swarmID:       resolvedSwarm,
+		swarmID:       ports.CleanOptionalText(in.SwarmID),
 		fromSessionID: &in.FromSessionID,
 		fromBotID:     in.FromBotID,
-		toSessionID:   &target.SessionID,
+		toSessionID:   targetSIDPtr,
 		toBotID:       target.BotID,
 		threadID:      threadID,
 		kind:          BotMessageKindQuestion,
@@ -489,26 +501,23 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 		return nil, err
 	}
 	_, wokeRID, wakeDisp, questionRow := s.deliverViaScheduler(ctx, questionRow)
-	// Only attribute wokeRID as this Ask's woken run when the scheduler started
-	// a fresh run or live-steered the active run. When wakeDisp is "queued",
-	// wokeRID refers to the pre-existing unrelated busy run; using it for
-	// timeout diagnostics would falsely blame the old run once it completes
-	// while the queued wakeup run is still executing.
 	var attributedWakeRunID *string
 	if wakeDisp != nil && (*wakeDisp == "started" || *wakeDisp == "steered") {
 		attributedWakeRunID = wokeRID
 	}
-	s.emitMailActivity(ctx, in.FromSessionID, ports.CleanOptionalText(in.CallerRunID), sessjournal.SessionActivityEvent{
-		ActivityID:   "mail:" + questionRow.ID,
-		Domain:       sessjournal.ActivityDomainMail,
-		Verb:         sessjournal.ActivityVerbAsked,
-		EntityID:     questionRow.ID,
-		State:        "waiting",
-		SubjectLabel: target.BotName,
-		Summary:      s.summarizeMailText(in.Question, "Asked "+target.BotName),
-		TargetKind:   sessjournal.ActivityTargetSession,
-		TargetID:     target.SessionID,
-	})
+	if target.SessionID != "" {
+		s.emitMailActivity(ctx, in.FromSessionID, ports.CleanOptionalText(in.CallerRunID), sessjournal.SessionActivityEvent{
+			ActivityID:   "mail:" + questionRow.ID,
+			Domain:       sessjournal.ActivityDomainMail,
+			Verb:         sessjournal.ActivityVerbAsked,
+			EntityID:     questionRow.ID,
+			State:        "waiting",
+			SubjectLabel: target.BotName,
+			Summary:      s.summarizeMailText(in.Question, "Asked "+target.BotName),
+			TargetKind:   sessjournal.ActivityTargetSession,
+			TargetID:     target.SessionID,
+		})
+	}
 
 	if waiterClosed {
 		res := &MailAskResult{
@@ -537,12 +546,11 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 		s.attachTargetDiagnostics(ctx, res, target.SessionID, attributedWakeRunID, questionRow.ID)
 		return res, nil
 	}
-	res, err := s.awaitHotReply(ctx, questionRow, waiter, in.Timeout)
+	res, err := s.awaitHotReply(ctx, questionRow, waiter, target.SessionID, attributedWakeRunID, in.Timeout)
 	if err != nil {
 		return nil, err
 	}
 	if res != nil && res.Status != MailAskReplied {
-		// Use WithoutCancel so cancelled Ask calls still collect SQLite target diagnostics.
 		s.attachTargetDiagnostics(context.WithoutCancel(ctx), res, target.SessionID, attributedWakeRunID, questionRow.ID)
 	}
 	return res, nil
@@ -566,14 +574,19 @@ func (s *Service) attachTargetDiagnostics(
 	res.TargetPendingApprovals = diag.PendingApprovals
 	res.TargetLastActivityAt = diag.LastActivityAt
 
-	if res.Status == MailAskTimeout {
-		if hint := s.buildAskTimeoutUsageHint(ctx, targetSessionID, wokeRunID, questionMsgID, diag.State); hint != "" {
+	if res.TargetLastSummary == nil {
+		if sum := s.lookupTargetLastSummary(ctx, targetSessionID); sum != "" {
+			res.TargetLastSummary = &sum
+		}
+	}
+	if res.UsageHint == nil && (res.Status == MailAskTimeout || res.Status == MailAskTargetExitedWithoutReply) {
+		if hint := s.buildAskUsageHint(ctx, targetSessionID, wokeRunID, questionMsgID, diag.State); hint != "" {
 			res.UsageHint = &hint
 		}
 	}
 }
 
-func (s *Service) buildAskTimeoutUsageHint(
+func (s *Service) buildAskUsageHint(
 	ctx context.Context,
 	targetSessionID string,
 	wokeRunID *string,
@@ -583,7 +596,7 @@ func (s *Service) buildAskTimeoutUsageHint(
 	if wokeRunID != nil && strings.TrimSpace(*wokeRunID) != "" {
 		if status, finished := s.lookupTerminalRunStatus(ctx, strings.TrimSpace(*wokeRunID)); finished {
 			return fmt.Sprintf(
-				"Target session %s finished its woken run %s (status=%s) without calling 'ello mail reply --to-msg %s --body \"...\"'. Check its session or send a follow-up asking it to reply with --to-msg %s.",
+				"Target session %s finished its woken run %s (status=%s) without calling 'ello mail reply --to-msg %s --body \"...\"'. Inspect the session or follow up with --to-msg %s.",
 				targetSessionID, strings.TrimSpace(*wokeRunID), status, questionMsgID, questionMsgID,
 			)
 		}
@@ -594,11 +607,15 @@ func (s *Service) buildAskTimeoutUsageHint(
 			targetSessionID, questionMsgID, questionMsgID,
 		)
 	}
-	return ""
+	return fmt.Sprintf(
+		"Peer has not replied to %s yet (target_state=%s). Use 'ello mail inbox' or arm 'ello wait --kind mail_reply --ref %s' instead of polling.",
+		questionMsgID, targetState, questionMsgID,
+	)
 }
 
 // Reply persists a reply to an existing question/handoff/task message, marks
-// the original message consumed atomically, and wakes any waiting Ask caller.
+// the original message consumed, atomically resolves matching `mail_reply`
+// event_waits inside the same WriteTx, and wakes any waiting caller.
 func (s *Service) Reply(ctx context.Context, in MailReplyInput) (*MailSendResult, error) {
 	if strings.TrimSpace(in.Body) == "" {
 		return nil, errno.ValidationError.WithMessage("reply body must not be empty.")
@@ -637,16 +654,21 @@ func (s *Service) Reply(ctx context.Context, in MailReplyInput) (*MailSendResult
 	if err != nil {
 		return nil, err
 	}
-	replyRow, _, err := s.persistReplyAndConsumeOriginal(ctx, original, in, string(mergedPayload), nextHop)
+	replyRow, _, resolvedWaits, err := s.persistReplyAndConsumeOriginal(ctx, original, in, string(mergedPayload), nextHop)
 	if err != nil {
 		return nil, err
 	}
 	s.emitMailReplyActivity(ctx, original, in)
 
 	if wokeRunID, hot := s.waitMu.wake(original.ID, replyRow); hot {
+		// Hot waiter on original.FromSessionID received the reply directly;
+		// wake only any other external sessions waiting via event_waits.
+		s.dispatchOtherEventWaits(ctx, resolvedWaits, original.FromSessionID, in.Body)
 		disp := "hot_woken"
 		return &MailSendResult{
 			Message:             rowToBotMessageView(replyRow, s.redactor),
+			Recorded:            true,
+			Delivered:           true,
 			WokeSessionID:       original.FromSessionID,
 			WokeRunID:           wokeRunID,
 			DeliveryDisposition: &disp,
@@ -655,43 +677,55 @@ func (s *Service) Reply(ctx context.Context, in MailReplyInput) (*MailSendResult
 
 	if original.FromSessionID != nil {
 		wokeSID, wokeRID, disp, updatedReply := s.deliverViaScheduler(ctx, replyRow)
+		s.dispatchOtherEventWaits(ctx, resolvedWaits, original.FromSessionID, in.Body)
 		coldDisp := "cold_persisted"
 		if disp != nil && *disp != "" {
 			coldDisp = "cold_" + *disp
 		}
 		return &MailSendResult{
 			Message:             rowToBotMessageView(updatedReply, s.redactor),
+			Recorded:            true,
+			Delivered:           wokeSID != nil,
 			WokeSessionID:       wokeSID,
 			WokeRunID:           wokeRID,
 			DeliveryDisposition: &coldDisp,
 		}, nil
 	}
 
+	s.dispatchOtherEventWaits(ctx, resolvedWaits, nil, in.Body)
 	disp := "persisted"
 	return &MailSendResult{
 		Message:             rowToBotMessageView(replyRow, s.redactor),
+		Recorded:            true,
+		Delivered:           false,
 		DeliveryDisposition: &disp,
 	}, nil
 }
 
-// Inbox returns unconsumed messages addressed to the caller's session or Bot,
-// optionally marking them consumed atomically.
-func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageView, error) {
-	boundSwarm, err := routing.FindSwarmIDForSession(ctx, s.db, in.SessionID)
-	if err != nil {
-		return nil, err
+func (s *Service) dispatchOtherEventWaits(ctx context.Context, resolved []ports.ResolvedEventWait, alreadyWokenSID *string, body string) {
+	if s.eventWaits == nil || len(resolved) == 0 {
+		return
 	}
-	effSwarm := boundSwarm
-	if in.SwarmID != nil && strings.TrimSpace(*in.SwarmID) != "" {
-		reqSwarm := strings.TrimSpace(*in.SwarmID)
-		if boundSwarm != "" && boundSwarm != reqSwarm {
-			return nil, errno.SwarmScopeForbidden.WithMessage(
-				fmt.Sprintf("Session %q belongs to swarm %q, cannot read inbox for %q.", in.SessionID, boundSwarm, reqSwarm),
-			)
+	skipSID := ""
+	if alreadyWokenSID != nil {
+		skipSID = strings.TrimSpace(*alreadyWokenSID)
+	}
+	remaining := make([]ports.ResolvedEventWait, 0, len(resolved))
+	for _, w := range resolved {
+		if skipSID != "" && strings.TrimSpace(w.TargetSessionID) == skipSID {
+			continue
 		}
-		effSwarm = reqSwarm
+		remaining = append(remaining, w)
 	}
+	if len(remaining) > 0 {
+		s.eventWaits.DispatchResolvedWakes(ctx, remaining, s.summarizeMailText(body, "Mail reply received"))
+	}
+}
 
+// Inbox returns unconsumed messages addressed to the caller's session or Bot.
+// Pull-only by default (MarkConsumed=false); passing MarkConsumed=true
+// consumes messages and cancels superseded queued wakes.
+func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageView, error) {
 	statusStrs := make([]string, len(in.Statuses))
 	if len(in.Statuses) == 0 {
 		statusStrs = []string{string(BotMessageStatusPending), string(BotMessageStatusDelivered)}
@@ -712,8 +746,8 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 	if !includeQueued {
 		db = db.Where("queued_at IS NULL")
 	}
-	if effSwarm != "" {
-		db = db.Where("swarm_id = ?", effSwarm)
+	if in.SwarmID != nil && strings.TrimSpace(*in.SwarmID) != "" {
+		db = db.Where("swarm_id = ?", strings.TrimSpace(*in.SwarmID))
 	}
 	var rows []*model.BotMessage
 	if err := db.Order("created_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
@@ -740,8 +774,6 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 				rows[i] = updated
 			}
 		}
-		// Anti-double-wake invariant: cancel any pending wake run_queue_item whose
-		// linked messages were just consumed inline during the active turn.
 		s.cancelSupersededQueueItemsForConsumedMessages(ctx, in.SessionID, consumedIDs)
 	} else {
 		queueIDsByMsg = s.lookupQueueItemIDsForMessages(ctx, rows)
@@ -753,8 +785,7 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 	return views, nil
 }
 
-// ListMessages returns an offset-paginated, redacted list of messages in a
-// Swarm for GET /v1/swarms/:swarm_id/messages.
+// ListMessages returns an offset-paginated, redacted list of messages matching swarmID.
 func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (*SwarmMessageListResponse, error) {
 	swarmID := strings.TrimSpace(in.SwarmID)
 	if swarmID == "" {
@@ -842,28 +873,13 @@ func hopLimitExceededErr(ref string, hopCount int64, maxHops int) error {
 	})
 }
 
-func resolveActiveRunID(callerRunID *string, sessionID string, sched ports.RunSchedulerPort) string {
-	if callerRunID != nil && strings.TrimSpace(*callerRunID) != "" {
-		return strings.TrimSpace(*callerRunID)
-	}
-	if sched != nil {
-		return sched.ActiveRunID(sessionID)
-	}
-	return ""
-}
-
-// peerWaiter represents an in-flight blocking Ask awaiting a direct Reply.
 type peerWaiter struct {
 	questionMsgID   string
-	swarmID         string
 	callerSessionID string
 	callerRunID     *string
 	ch              chan *model.BotMessage
 }
 
-// mailboxWaitState maintains the in-memory hot-waiter map and directed
-// wait-for graph (fromSessionID -> targetSessionID) used to detect mutual
-// wait cycles before blocking.
 type mailboxWaitState struct {
 	mu           sync.Mutex
 	waiters      map[string]*peerWaiter
@@ -900,7 +916,7 @@ func (w *mailboxWaitState) close() {
 }
 
 func (w *mailboxWaitState) register(
-	questionMsgID, swarmID, fromSID, targetSID string,
+	questionMsgID, fromSID, targetSID string,
 	callerRunID *string,
 	maxPending int,
 ) (pw *peerWaiter, deadlockBroken bool, closed bool, err error) {
@@ -917,7 +933,6 @@ func (w *mailboxWaitState) register(
 	}
 	pw = &peerWaiter{
 		questionMsgID:   questionMsgID,
-		swarmID:         swarmID,
 		callerSessionID: fromSID,
 		callerRunID:     callerRunID,
 		ch:              make(chan *model.BotMessage, 1),
@@ -990,10 +1005,16 @@ func (w *mailboxWaitState) wouldCreateCycleLocked(callerSID, targetSID string) b
 	return false
 }
 
+// awaitHotReply waits for a hot reply while simultaneously monitoring the
+// woken target run's RunDoneChannel so if the target run finishes without
+// calling `ello mail reply`, the caller returns immediately with diagnostics
+// instead of hanging until the 180s timeout expires.
 func (s *Service) awaitHotReply(
 	ctx context.Context,
 	questionRow *model.BotMessage,
 	waiter *peerWaiter,
+	targetSessionID string,
+	wokeRunID *string,
 	timeout time.Duration,
 ) (*MailAskResult, error) {
 	effTimeout := timeout
@@ -1015,14 +1036,28 @@ func (s *Service) awaitHotReply(
 	reacquireCount := 0
 	defer func() {
 		if slotReleased && s.scheduler != nil && waiter.callerRunID != nil {
-			// Always invoke ReacquireLLMSlot even if the caller run already exited or ctx cancelled
-			// so the slot coordinator cleans up its released-slot entry without blocking on cancellation.
 			if err := s.scheduler.ReacquireLLMSlot(ctx, *waiter.callerRunID, questionRow.ID, reacquireCount); err != nil &&
 				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 				s.logger.Warn("mailbox: failed to reacquire LLM slot after hot wait", "run_id", *waiter.callerRunID, "err", err)
 			}
 		}
 	}()
+
+	var targetDoneCh <-chan struct{}
+	wokeRID := ""
+	if wokeRunID != nil {
+		wokeRID = strings.TrimSpace(*wokeRunID)
+	}
+	if s.scheduler != nil && wokeRID != "" {
+		targetDoneCh = s.scheduler.RunDoneChannel(wokeRID)
+		// If the woken run already exited before awaitHotReply obtained its
+		// channel, verify terminal status in SQLite to trigger instant early-exit.
+		if targetDoneCh == nil {
+			if status, finished := s.lookupTerminalRunStatus(ctx, wokeRID); finished {
+				return s.buildEarlyExitOrRepliedResult(ctx, questionRow, waiter, targetSessionID, wokeRID, status)
+			}
+		}
+	}
 
 	timer := time.NewTimer(effTimeout)
 	defer timer.Stop()
@@ -1031,9 +1066,17 @@ func (s *Service) awaitHotReply(
 	case reply := <-waiter.ch:
 		reacquireCount = 1
 		return s.consumeAndReturnHotReply(ctx, questionRow, reply)
+	case <-targetDoneCh:
+		status, _ := s.lookupTerminalRunStatus(context.WithoutCancel(ctx), wokeRID)
+		if status == "" {
+			status = "completed"
+		}
+		res, err := s.buildEarlyExitOrRepliedResult(ctx, questionRow, waiter, targetSessionID, wokeRID, status)
+		if res != nil && res.Status == MailAskReplied {
+			reacquireCount = 1
+		}
+		return res, err
 	case <-timer.C:
-		// The request entered the normal hot-wait path (no mutual deadlock cycle),
-		// so report wake_mode="hot" honestly when waiting times out.
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskTimeout,
@@ -1052,6 +1095,42 @@ func (s *Service) awaitHotReply(
 			WakeMode: MailWakeHot,
 		}, nil
 	}
+}
+
+func (s *Service) buildEarlyExitOrRepliedResult(
+	ctx context.Context,
+	questionRow *model.BotMessage,
+	waiter *peerWaiter,
+	targetSessionID, wokeRunID, runStatus string,
+) (*MailAskResult, error) {
+	// Eliminate the micro-race where the target called `mail reply` immediately
+	// before its Run exited and closed RunDoneChannel.
+	select {
+	case reply := <-waiter.ch:
+		return s.consumeAndReturnHotReply(ctx, questionRow, reply)
+	default:
+	}
+	if persistedReply, found, err := s.findExistingReplyForMessage(context.WithoutCancel(ctx), questionRow.ID); err == nil && found && persistedReply != nil {
+		return s.consumeAndReturnHotReply(ctx, questionRow, persistedReply)
+	}
+	summary := s.lookupTargetLastSummary(context.WithoutCancel(ctx), targetSessionID)
+	var summaryPtr *string
+	if summary != "" {
+		summaryPtr = &summary
+	}
+	statusCopy := runStatus
+	hint := fmt.Sprintf(
+		"Target session %s finished run %s (status=%s) without calling 'ello mail reply --to-msg %s --body \"...\"'. Follow up or inspect the target session.",
+		targetSessionID, wokeRunID, runStatus, questionRow.ID,
+	)
+	return &MailAskResult{
+		Message:           rowToBotMessageView(questionRow, s.redactor),
+		Status:            MailAskTargetExitedWithoutReply,
+		WakeMode:          MailWakeHot,
+		TargetRunStatus:   &statusCopy,
+		TargetLastSummary: summaryPtr,
+		UsageHint:         &hint,
+	}, nil
 }
 
 func (s *Service) consumeAndReturnHotReply(ctx context.Context, questionRow, reply *model.BotMessage) (*MailAskResult, error) {

@@ -51,13 +51,13 @@ export type MissionControlItem = WorkItemView & {
  * - Storybook 与单测省略 `onOpenDeckItem` 时内置驱动真实 `DeckDialog` 完成完整闭环。
  */
 export interface MissionControlPageProps {
-  /** 主列表根项（以及搜索态可能命中的子项）。 */
+  /** 主列表扁平工作项。 */
   items: readonly MissionControlItem[];
-  /** 父项 ID -> 直接委派子项列表（2 层父子协作树数据源）。 */
+  /** 保留兼容属性；扁平任务页不渲染父子树。 */
   childrenByParent?: Readonly<Record<string, readonly MissionControlItem[]>>;
-  /** 额外全深度（depth 2/3）待拍板子项，确保父项未展开或跨页时零漏报置顶投影。 */
+  /** 保留兼容属性；扁平任务页不执行跨层双重投影。 */
   needsYouChildren?: readonly MissionControlItem[];
-  /** 终态根项（`done` / `cancelled`），用于 `全部` 视图下底部默认折叠的「已完成」区。 */
+  /** 终态任务（`done` / `cancelled`），用于 `全部` 视图下底部默认折叠的「已完成」区。 */
   doneRootItems?: readonly MissionControlItem[];
   /** 全部常驻 Bot（可包含已暂停 Bot，组件会自动保留名下仍有活跃任务或已选中的已暂停 Bot）。 */
   bots: readonly MissionControlBot[];

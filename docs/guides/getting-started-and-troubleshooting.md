@@ -76,8 +76,10 @@ pnpm --dir client desktop:dev
 # 终端 2：启动 Web 前端（http://127.0.0.1:5173，连接页填 http://127.0.0.1:18421，末尾不加 /v1）
 pnpm --dir client --filter @ello/app dev
 
-# 使用独立 CLI 自检本机环境与凭据状态
-./dist/bin/<goos>-<goarch>/ello doctor --text
+# 使用独立 CLI 执行只读诊断三连并阅读内嵌离线排障指南
+./dist/bin/<goos>-<goarch>/ello version
+./dist/bin/<goos>-<goarch>/ello doctor --ping
+./dist/bin/<goos>-<goarch>/ello skills get ello-help
 ```
 
 ---
@@ -159,7 +161,8 @@ flowchart TD
 | :--- | :--- | :--- |
 | `database.writer_max_open_conns must be 1` | 配置把 SQLite 写连接池改为了大于 1 | 保持 `writer_max_open_conns: 1`、`reader_max_open_conns: 4` |
 | `invalid internal bridge address` | 将 `--internal-addr` 绑定到了 `0.0.0.0` 等非回环网卡 | Internal Agent Bridge 物理限制仅本机可达，恢复 `127.0.0.1:0` 或本地 `unix://` |
-| `401 UNAUTHORIZED` / 连接页反复吊销 | 连接地址末尾误加 `/v1`，或目标 `ello-server` 使用了另一套 `--data-dir` | 去掉末尾 `/v1`；核对 `ello doctor --json` 中的 `endpoint` 与 `data_dir` |
+| `401 UNAUTHORIZED` / 连接页反复吊销 | 连接地址末尾误加 `/v1`，或目标 `ello-server` 使用了另一套 `--data-dir` | 去掉末尾 `/v1`；核对 `ello doctor --ping` 中的 `base_url` 与 `data_dir` |
+| 需要随时查阅 CLI 命令或排障步骤 | 离线或需要按当前环境裁剪的命令手册 | 执行 `ello skills get ello`（主指南）、`ello skills get ello --reference <topic>` 或 `ello skills get ello-help`（默认原始 Markdown，详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） |
 | `422 VALIDATION_ERROR` | 请求 JSON 含 Proto 未声明字段、尾随字符，或企图在 Body 中覆写 Path/Query 同名字段 | `pack.NewStrictBinder()` 默认开启 `DisallowUnknownFields`，严格按 `docs/openapi.json` 传参 |
 | 日志出现 `slow write tx (>100ms)` 告警 | 在 `DBPair.WriteTx` 事务闭包内执行了网络请求、文件扫描或子进程调用 | 将外部慢 IO 移出 `WriteTx`，写事务内仅执行纯 SQL 读写与组装 `[]dal.OutboxEvent` |
 | `409 STALE_DISPATCH` | Swarm 任务已被改派新 `dispatch_id`，旧 Worker 仍尝试写回状态 | 围栏令牌已失效，旧 Worker 必须立即终止当前派发，禁止重试 |

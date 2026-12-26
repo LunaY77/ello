@@ -156,6 +156,7 @@ func (a *App) waitUntilAccepting(ctx context.Context, runErrCh <-chan error) err
 }
 
 func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <-chan error) error {
+	dialTarget := dialAddrForListenerCheck(network, addr)
 	deadline := time.Now().Add(defaultReadyWaitTime)
 	for time.Now().Before(deadline) {
 		select {
@@ -168,7 +169,7 @@ func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <
 			return ctx.Err()
 		default:
 		}
-		conn, err := net.DialTimeout(network, addr, 100*time.Millisecond)
+		conn, err := net.DialTimeout(network, dialTarget, 100*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
 			return nil
@@ -176,6 +177,27 @@ func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <
 		runtime.Gosched()
 	}
 	return fmt.Errorf("timed out waiting for ello-server listener %s (%s)", addr, network)
+}
+
+// dialAddrForListenerCheck maps wildcard TCP bind addresses (0.0.0.0 / ::) to
+// loopback targets so readiness probing works reliably across macOS, Linux, and
+// Windows (where dialing 0.0.0.0 fails with WSAADDRNOTAVAIL).
+func dialAddrForListenerCheck(network, addr string) string {
+	if network != "tcp" {
+		return addr
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return addr
+	}
+	switch host {
+	case "", "0.0.0.0":
+		return net.JoinHostPort("127.0.0.1", port)
+	case "::":
+		return net.JoinHostPort("::1", port)
+	default:
+		return addr
+	}
 }
 
 func (a *App) emitReady() error {

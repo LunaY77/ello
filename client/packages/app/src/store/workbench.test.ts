@@ -1,5 +1,12 @@
-// @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import {
   botSpaceKey,
@@ -22,14 +29,23 @@ import {
 import { countPanes, listGroups, moveTab } from './workbench-layout';
 import { WORKBENCH_V3_STORAGE_KEY } from './workbench-migration';
 
+import { installMemoryStorage } from '@/testing/memory-storage';
+
+const storageHarness = installMemoryStorage();
+
 beforeEach(() => {
-  localStorage.clear();
+  storageHarness.storage.clear();
   resetWorkbenchState();
   vi.useFakeTimers();
 });
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+afterAll(() => {
+  resetWorkbenchState();
+  storageHarness.restore();
 });
 
 describe('workbench store (Bot Spaces & per-session split)', () => {
@@ -362,38 +378,247 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
         countPanes(afterB.layoutsBySessionId.s_a),
     ).toBe(2);
 
-    // Opening a delegation_peek tab attaches cleanly to s_b without affecting s_a
-    actions.openSessionDelegationPeekTab('bot_mig', 's_b', {
-      delegationId: 'del_1',
-      childSessionId: 's_child_1',
-      title: 'Inspect auth',
-      botName: 'Researcher',
-    });
-    const afterPeek = getWorkbenchState().spacesV3ByKey[botKey];
-    expect(
-      afterPeek?.layoutsBySessionId.s_b &&
-        countPanes(afterPeek.layoutsBySessionId.s_b),
-    ).toBe(2);
-    expect(afterPeek?.tabsById['delegation:s_b']?.kind).toBe('delegation_peek');
-    expect(afterPeek?.tabsById['delegation:s_b']?.delegationSessionId).toBe(
+    // Opening a delegated teammate session via openSessionCompareTab attaches as a first-class session tab
+    actions.openSessionCompareTab(
+      'bot_mig',
+      's_b',
       's_child_1',
+      'Inspect auth',
+      {
+        botId: 'bot_researcher',
+        botName: '@Researcher',
+        botAvatar: 'preset:researcher',
+      },
     );
-
-    // Switching to another teammate replaces the single delegation slot in-place (no tab accumulation)
-    actions.openSessionDelegationPeekTab('bot_mig', 's_b', {
-      delegationId: 'del_2',
-      childSessionId: 's_child_2',
-      title: 'Verify tests',
-      botName: 'Reviewer',
+    const afterCompare = getWorkbenchState().spacesV3ByKey[botKey];
+    expect(
+      afterCompare?.layoutsBySessionId.s_b &&
+        countPanes(afterCompare.layoutsBySessionId.s_b),
+    ).toBe(2);
+    expect(afterCompare?.tabsById['session:s_child_1']).toMatchObject({
+      id: 'session:s_child_1',
+      kind: 'session',
+      sessionId: 's_child_1',
+      botId: 'bot_researcher',
+      botName: 'Researcher',
+      botAvatar: 'preset:researcher',
     });
-    const afterPeerSwitch = getWorkbenchState().spacesV3ByKey[botKey];
-    const peekTabs = Object.values(afterPeerSwitch?.tabsById ?? {}).filter(
-      (tab) => tab.kind === 'delegation_peek',
+
+    // Re-opening the same teammate session focuses it without creating duplicate tabs
+    actions.openSessionCompareTab(
+      'bot_mig',
+      's_b',
+      's_child_1',
+      'Inspect auth',
+      {
+        botId: 'bot_researcher',
+        botName: 'Researcher',
+      },
     );
-    expect(peekTabs).toHaveLength(1);
-    expect(peekTabs[0]?.id).toBe('delegation:s_b');
-    expect(peekTabs[0]?.delegationSessionId).toBe('s_child_2');
-    expect(peekTabs[0]?.delegationId).toBe('del_2');
+    const afterReopen = getWorkbenchState().spacesV3ByKey[botKey];
+    const allTabsInSB = afterReopen?.layoutsBySessionId.s_b
+      ? listGroups(afterReopen.layoutsBySessionId.s_b).flatMap((g) => g.tabs)
+      : [];
+    expect(allTabsInSB.filter((id) => id === 'session:s_child_1')).toHaveLength(
+      1,
+    );
+  });
+
+  it('converts persisted delegation_peek tabs to standard session tabs and drops invalid entries on rehydrate', () => {
+    const botKey = botSpaceKey('bot_compat');
+    const persisted = JSON.stringify({
+      version: 3,
+      activeSpaceKey: botKey,
+      lastBotSpaceKey: botKey,
+      inspectorTab: 'home',
+      spacesByKey: {
+        [botKey]: {
+          activeSessionId: 's_parent',
+          layoutsBySessionId: {
+            s_parent: {
+              type: 'split',
+              id: 's-1',
+              dir: 'row',
+              ratio: 0.5,
+              a: {
+                type: 'group',
+                id: 'g-1',
+                tabs: ['session:s_parent'],
+                active: 'session:s_parent',
+              },
+              b: {
+                type: 'group',
+                id: 'g-2',
+                tabs: ['delegation:s_parent', 'delegation:broken'],
+                active: 'delegation:s_parent',
+              },
+            },
+          },
+          tabsById: {
+            'session:s_parent': {
+              id: 'session:s_parent',
+              kind: 'session',
+              title: 'Parent',
+              botId: 'bot_compat',
+              sessionId: 's_parent',
+            },
+            'delegation:s_parent': {
+              id: 'delegation:s_parent',
+              kind: 'delegation_peek',
+              title: 'Audit API',
+              botId: 'bot_be',
+              sessionId: 's_parent',
+              delegationSessionId: 's_child_ok',
+              botName: '@Backend',
+              botAvatar: 'preset:backend',
+            },
+            'delegation:broken': {
+              id: 'delegation:broken',
+              kind: 'delegation_peek',
+              title: 'Broken',
+              botId: 'bot_be',
+              sessionId: 's_parent',
+            },
+          },
+          focusedGroupIdBySessionId: { s_parent: 'g-2' },
+        },
+      },
+    });
+    localStorage.setItem(WORKBENCH_V3_STORAGE_KEY, persisted);
+
+    resetWorkbenchState();
+    rehydrateWorkbenchSpaces();
+
+    const restored = getWorkbenchState().spacesV3ByKey[botKey];
+    expect(restored?.tabsById['delegation:s_parent']).toBeUndefined();
+    expect(restored?.tabsById['delegation:broken']).toBeUndefined();
+    expect(restored?.tabsById['session:s_child_ok']).toMatchObject({
+      id: 'session:s_child_ok',
+      kind: 'session',
+      sessionId: 's_child_ok',
+      botName: 'Backend',
+      botAvatar: 'preset:backend',
+    });
+    const groups = restored?.layoutsBySessionId.s_parent
+      ? listGroups(restored.layoutsBySessionId.s_parent)
+      : [];
+    expect(groups).toHaveLength(2);
+    expect(groups[1]?.tabs).toEqual(['session:s_child_ok']);
+  });
+
+  it('prevents duplicate browser, file, terminal, and session entities across split panes in the same session workbench', () => {
+    const actions = getWorkbenchActions();
+    const botId = 'bot_dedup';
+    const sessionId = 's_dedup';
+    const botKey = botSpaceKey(botId);
+
+    actions.openSessionTab({ botId, sessionId, title: 'Main' });
+
+    // 1. Open browser entity with URL in right pane
+    const browserA = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Auth',
+        browserTabId: 'btab_auth_1',
+        url: 'https://github.com/login/device',
+        sessionId,
+      },
+      'secondary',
+    );
+    // Re-opening same URL without browserTabId or from launcher MUST NOT create a duplicate tab in another pane
+    const browserB = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Auth',
+        url: 'https://github.com/login/device',
+        sessionId,
+      },
+      'primary',
+    );
+    expect(browserB.id).toBe(browserA.id);
+
+    // Promote launcher in g-1 to same browser URL -> moves/reuses existing tab instead of duplicating across g-1 and g-2
+    const launcher = actions.openSessionLauncherTab(botId, sessionId, {
+      groupId: 'g-1',
+    });
+    const promotedBrowser = actions.promoteSessionLauncherTab(
+      botId,
+      sessionId,
+      launcher.id,
+      {
+        id: 'browser:btab_new_dup',
+        kind: 'browser',
+        browserTabId: 'btab_new_dup',
+        title: 'GitHub Auth',
+        url: 'https://github.com/login/device',
+        botId,
+        sessionId,
+      },
+      { openInRightSplit: false },
+    );
+    expect(promotedBrowser.id).toBe(browserA.id);
+    const layoutAfterBrowser =
+      getWorkbenchState().spacesV3ByKey[botKey]?.layoutsBySessionId[sessionId];
+    const allBrowserTabs = layoutAfterBrowser
+      ? listGroups(layoutAfterBrowser)
+          .flatMap((g) => g.tabs)
+          .filter(
+            (tid) =>
+              getWorkbenchState().spacesV3ByKey[botKey]?.tabsById[tid]?.kind ===
+              'browser',
+          )
+      : [];
+    expect(allBrowserTabs).toEqual([browserA.id]);
+
+    // 2. File entity deduplication even when an explorer tab navigated to the same filePath
+    const fileTab = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        id: 'file:explorer:bot_dedup:s_dedup',
+        title: 'lease.go',
+        filePath: './server/lease.go',
+        sessionId,
+      },
+      'secondary',
+    );
+    const sameFileReopened = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'lease.go',
+        filePath: 'server/lease.go',
+        sessionId,
+      },
+      'secondary',
+    );
+    expect(sameFileReopened.id).toBe(fileTab.id);
+
+    // 3. Terminal entity deduplication by terminalId
+    const termA = actions.openToolTab(
+      botId,
+      {
+        kind: 'terminal',
+        title: 'Agent PTY',
+        terminalId: 'term_shared_1',
+        sessionId,
+      },
+      'secondary',
+    );
+    const termB = actions.openToolTab(
+      botId,
+      {
+        kind: 'terminal',
+        id: 'terminal:custom_alias',
+        title: 'Agent PTY',
+        terminalId: 'term_shared_1',
+        sessionId,
+      },
+      'primary',
+    );
+    expect(termB.id).toBe(termA.id);
   });
 
   it('caps persisted tabs per pane at 25 and prunes deleted bots and sessions on cold start', () => {
@@ -1116,5 +1341,166 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     });
     expect(readSessionScrollSnapshot(Number.NaN)).toBeNull();
     expect(readSessionScrollSnapshot(undefined)).toBeNull();
+  });
+
+  it('isolates entity deduplication and reuseOrigin per session within the same bot space without hijacking or disposing another session tabs', () => {
+    const actions = getWorkbenchActions();
+    const botId = 'bot_cross_session_isolation';
+    const key = botSpaceKey(botId);
+
+    actions.openSessionTab({
+      botId,
+      sessionId: 'sess_a',
+      title: 'Session A',
+    });
+    actions.openSessionTab({
+      botId,
+      sessionId: 'sess_b',
+      title: 'Session B',
+    });
+    actions.openSessionTab({
+      botId,
+      sessionId: 'sess_c',
+      title: 'Session C',
+    });
+
+    // Session A opens a browser tab and a file tab
+    const browserA = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Device',
+        url: 'https://github.com/login/device',
+        sessionId: 'sess_a',
+      },
+      'secondary',
+    );
+    const fileA = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_a',
+      },
+      'secondary',
+    );
+
+    // Session B opens the same URL and same file path: must get distinct tab IDs and browserTabIds
+    const browserB = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Device',
+        url: 'https://github.com/login/device',
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(browserB.id).not.toBe(browserA.id);
+    expect(browserB.browserTabId).not.toBe(browserA.browserTabId);
+
+    // In-session reuseOrigin inside Session B reuses browserB only, leaving browserA intact
+    const browserBReused = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Settings',
+        url: 'https://github.com/settings',
+        reuseOrigin: true,
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(browserBReused.id).toBe(browserB.id);
+    expect(browserBReused.browserTabId).toBe(browserB.browserTabId);
+    expect(
+      getWorkbenchState().spacesV3ByKey[key]?.tabsById[browserA.id]?.url,
+    ).toBe('https://github.com/login/device');
+
+    // Session C opens a same-origin URL with reuseOrigin: true and must NOT hijack browserA or browserB
+    const browserC = actions.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'GitHub Pulls',
+        url: 'https://github.com/pulls',
+        reuseOrigin: true,
+        sessionId: 'sess_c',
+      },
+      'secondary',
+    );
+    expect(browserC.id).not.toBe(browserA.id);
+    expect(browserC.id).not.toBe(browserB.id);
+    expect(browserC.browserTabId).not.toBe(browserA.browserTabId);
+    expect(browserC.browserTabId).not.toBe(browserB.browserTabId);
+
+    // Session B opens the same file path: gets an isolated tab ID and deduplicates inside Session B only
+    const fileB = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(fileB.id).not.toBe(fileA.id);
+
+    const fileBDedup = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_b',
+      },
+      'secondary',
+    );
+    expect(fileBDedup.id).toBe(fileB.id);
+
+    const fileADedup = actions.openToolTab(
+      botId,
+      {
+        kind: 'file',
+        title: 'app.ts',
+        filePath: 'src/app.ts',
+        sessionId: 'sess_a',
+      },
+      'secondary',
+    );
+    expect(fileADedup.id).toBe(fileA.id);
+
+    // Closing Session B's tabs must NEVER remove or dispose Session A's browser or file tabs
+    const disposedIds: string[] = [];
+    const unregister = registerWorkbenchTabDisposer((tabs) => {
+      for (const tab of tabs) {
+        disposedIds.push(tab.id);
+      }
+    });
+    try {
+      actions.closeSpaceTab(key, 'secondary', browserB.id);
+      actions.closeSpaceTab(key, 'secondary', fileB.id);
+    } finally {
+      unregister();
+    }
+
+    expect(disposedIds).toContain(browserB.id);
+    expect(disposedIds).toContain(fileB.id);
+    expect(disposedIds).not.toContain(browserA.id);
+    expect(disposedIds).not.toContain(fileA.id);
+
+    const spaceAfterClose = getWorkbenchState().spacesV3ByKey[key];
+    expect(spaceAfterClose?.tabsById[browserA.id]?.browserTabId).toBe(
+      browserA.browserTabId,
+    );
+    expect(spaceAfterClose?.tabsById[fileA.id]?.filePath).toBe('src/app.ts');
+    const sessALayout = spaceAfterClose?.layoutsBySessionId['sess_a'];
+    const sessATabs = sessALayout
+      ? listGroups(sessALayout).flatMap((g) => g.tabs)
+      : [];
+    expect(sessATabs).toContain(browserA.id);
+    expect(sessATabs).toContain(fileA.id);
   });
 });

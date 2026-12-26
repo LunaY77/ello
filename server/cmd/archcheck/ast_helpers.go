@@ -98,14 +98,15 @@ func countBindCalls(f *ast.File) int {
 		if !ok {
 			return true
 		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
+		sel := extractCallSelector(call.Fun)
+		if sel == nil {
 			return true
 		}
 		switch sel.Sel.Name {
 		case "BindAndValidate":
 			count++
-		case "Bind", "BindPatch", "BindOptional":
+		case "Bind", "BindPatch", "BindOptional",
+			"RunJSON", "RunCreated", "RunJSONPatch", "RunOptional", "RunVoid":
 			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "pack" {
 				count++
 			}
@@ -113,6 +114,23 @@ func countBindCalls(f *ast.File) int {
 		return true
 	})
 	return count
+}
+
+// extractCallSelector unwraps generic type instantiations (f[T] or f[T, U])
+// so AST checks recognize both inferred and explicitly instantiated calls.
+func extractCallSelector(expr ast.Expr) *ast.SelectorExpr {
+	switch fn := expr.(type) {
+	case *ast.SelectorExpr:
+		return fn
+	case *ast.IndexExpr:
+		sel, _ := fn.X.(*ast.SelectorExpr)
+		return sel
+	case *ast.IndexListExpr:
+		sel, _ := fn.X.(*ast.SelectorExpr)
+		return sel
+	default:
+		return nil
+	}
 }
 
 func countPrivateBodyStructs(f *ast.File) int {

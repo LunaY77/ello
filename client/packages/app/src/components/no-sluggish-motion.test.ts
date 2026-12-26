@@ -1,29 +1,44 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { relative, resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
 /**
- * 静态动效工程门禁（Issue #130 · Emil 调校版 + Owner 覆盖裁决）：
+ * 静态动效工程门禁：
  * 1. 全仓零 `transition-all` / `transition: all`；
  * 2. 全仓零 UI `ease-in`（排除 `ease-in-out` 与注释）；
  * 3. 除 `src/index.css` 统一 Token 定义外，业务源码严禁裸写 `cubic-bezier(...)`；
  * 4. 全仓零 `transition-[max-height]` hack；
- * 5. 除 Owner 覆盖裁决 ① 授权的抽屉/侧栏外，严禁超预算慢速过渡（`duration-500/700/1000`）；
+ * 5. 除授权的抽屉/侧栏外，严禁超预算慢速过渡（`duration-500/700/1000`）；
  * 6. 校验 `src/index.css` 动效语义 Token 与 `prefers-reduced-motion: reduce` 原子归零护栏。
  */
-const tsxSources = import.meta.glob<string>(
-  ['/src/**/*.tsx', '!/src/**/*.test.tsx', '!/src/**/*.stories.tsx'],
-  {
-    eager: true,
-    query: '?raw',
-    import: 'default',
-  },
-);
-
 const SRC_ROOT = resolve(__dirname, '..');
 
-/** Vitest 会把直接 glob 的 `.css` 模块替换为占位空串，因此显式用 `readFileSync` 读取全部样式表原文。 */
+/** 直接通过 `node:fs` 收集全部生产 `.tsx` 源码（避免 `import.meta.glob(?raw)` 将源码纳入 Vite 模块图）。 */
+function collectTsxSources(
+  dir: string,
+  out: Record<string, string> = {},
+): Record<string, string> {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = resolve(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectTsxSources(fullPath, out);
+      continue;
+    }
+    if (!entry.isFile() || !entry.name.endsWith('.tsx')) continue;
+    if (
+      entry.name.endsWith('.test.tsx') ||
+      entry.name.endsWith('.stories.tsx')
+    ) {
+      continue;
+    }
+    const relPath = relative(SRC_ROOT, fullPath).replace(/\\/g, '/');
+    out[`/src/${relPath}`] = readFileSync(fullPath, 'utf8');
+  }
+  return out;
+}
+
+/** 显式读取全部生产样式表原文。 */
 const CSS_FILES = [
   '/src/index.css',
   '/src/features/approvals/components/deck/deck.css',
@@ -33,7 +48,7 @@ const CSS_FILES = [
 ] as const;
 
 const sources: Record<string, string> = {
-  ...tsxSources,
+  ...collectTsxSources(SRC_ROOT),
   ...Object.fromEntries(
     CSS_FILES.map((file) => [
       file,
@@ -53,7 +68,7 @@ function stripComments(source: string): string {
     .replace(/(^|\s)\/\/.*$/gm, '$1');
 }
 
-describe('motion hygiene & CSS token gates (Issue #130)', () => {
+describe('motion hygiene & CSS token gates', () => {
   it('enforces zero sluggish or banned motion patterns across all sources', () => {
     const entries = Object.entries(sources);
     expect(entries.length).toBeGreaterThan(0);

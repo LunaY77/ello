@@ -105,13 +105,10 @@ func TestSkillServicePrecedenceProblemsAndValidation(t *testing.T) {
 }
 
 func TestObservabilityServiceStatusTraceResolutionAndScorePersistence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
-	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "obs.db")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 
 	traceHex := "0123456789abcdef0123456789abcdef"
 	now := pair.NowISO()

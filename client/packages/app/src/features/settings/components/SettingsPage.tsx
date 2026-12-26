@@ -2,18 +2,18 @@ import { ArrowLeft, Search, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { matchesSettingsQuery } from '../model/settings-search';
+import {
+  ACTIVE_SETTINGS_TABS,
+  resolveCanonicalSettingsTab,
+  type ActiveSettingsTab,
+} from '../model/settings-tabs';
 
-import { AgentsSection } from './AgentsSection';
 import { AppearanceSection } from './AppearanceSection';
 import { ConnectionSection } from './ConnectionSection';
 import { EnginesSection } from './EnginesSection';
 import { GeneralSection } from './GeneralSection';
-import { ModelsSection } from './ModelsSection';
 import { NotificationsSection } from './NotificationsSection';
-import { SearchSection } from './SearchSection';
 import { SettingsSearchProvider } from './SettingsParts';
-import { ShortcutsSection } from './ShortcutsSection';
-import { StatusSection } from './StatusSection';
 import { TerminalSection } from './TerminalSection';
 import { WorkspacesSection } from './WorkspacesSection';
 
@@ -41,40 +41,39 @@ import { navigateTo } from '@/lib/navigation';
 import {
   getOverlaysActions,
   getOverlaysState,
-  SETTINGS_TABS,
   type SettingsTab,
   useSettingsTab,
 } from '@/store/overlays';
 import { getPrefsState } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
-/** 供跨分区全文搜索匹配的补充关键词表（与 `SETTINGS_NAV_GROUPS` 13 项分区 1:1 对齐）。 */
-const EXTRA_TAB_SEARCH_KEYWORDS: Record<SettingsTab, string> = {
+/** 供跨分区全文搜索匹配的补充关键词表（与 `SETTINGS_NAV_GROUPS` 8 项分区 1:1 对齐）。 */
+const EXTRA_TAB_SEARCH_KEYWORDS: Record<ActiveSettingsTab, string> = {
   general:
-    'sendKeyMode enter cmd-enter steer queue 发送 消息快捷键 permission 权限 ask accept_edits smart_auto full_access notifications 系统通知 suppress focused 前台 静默 co-authored-by strip git 署名 continue restart 重启 续跑 keep_awake quit_hold',
+    'sendKeyMode enter cmd-enter 发送 消息快捷键 shortcuts 快捷键 keyboard keymap kbd permission 权限 ask accept_edits smart_auto full_access co-authored-by strip git 署名 continue restart 重启 续跑 keep_awake quit_hold',
   appearance:
     'appearance 外观 语言 theme 主题 light 浅色 dark 深色 system 跟随系统 language locale 简体中文 English font size zoom 字号 缩放 bot floor tint 底色 微光',
   terminal:
     'terminal 终端 shell zsh custom 自定义 font 字体 size 字号 line height 行高 cursor 光标 bar block underline blink 闪烁 scroll copy select paste 剪贴板 右键 option meta webgl gpu ghostty bold ansi scrollback 回滚 缓冲',
   workspaces:
     'workspaces 工作目录 local repo 本地仓库 project projects git worktree branch 分支',
-  shortcuts:
-    'shortcuts 快捷键 keyboard keymap kbd 键位 composer 输入框 global 全局 send newline esc',
-  search: 'search 联网搜索 web grounding gemini deepseek api key 连通性',
-  engines: 'engines 引擎管理 claude codex antigravity harness probe 探测',
+  engines:
+    'engines 引擎 models 模型 catalog 目录 skills 技能 context 上下文 vision effort reasoning 推理 claude codex antigravity harness probe 探测',
+  notifications:
+    'notifications 通知 suppress focused 前台 静默 dnd 免打扰 mute 静音 permission 权限',
   usage:
-    'usage 用量 quota 额度 token tokens cost 成本 billing 账单 cache 缓存 heatmap 热力图 limits 限额 provider claude codex antigravity',
-  models: 'models 模型配置 catalog 上下文 vision effort',
-  agents: 'agents bot bots skills 技能 角色',
-  notifications: 'notifications 通知 dnd 免打扰 mute 静音 permission 权限',
+    'usage 用量 quota 额度 token tokens cost 成本 billing 账单 cache 缓存 limits 限额 provider claude codex antigravity',
   connections:
-    'connection connections 连接 server url token 地址 令牌 host 主机',
-  status: 'status 服务状态 health 健康 wal db observability 诊断',
+    'connection connections 连接 status 服务状态 health 健康 wal db observability langfuse 诊断 server url token 地址 令牌 host 主机',
 };
 
 function renderSection(
-  tab: SettingsTab,
-  options?: { embeddedInShell?: boolean },
+  tab: ActiveSettingsTab,
+  options?: {
+    embeddedInShell?: boolean;
+    defaultDiagnosticsExpanded?: boolean;
+    defaultSkillsExpanded?: boolean;
+  },
 ) {
   switch (tab) {
     case 'general':
@@ -85,12 +84,14 @@ function renderSection(
       return <TerminalSection />;
     case 'workspaces':
       return <WorkspacesSection />;
-    case 'shortcuts':
-      return <ShortcutsSection />;
-    case 'search':
-      return <SearchSection />;
     case 'engines':
-      return <EnginesSection />;
+      return (
+        <EnginesSection
+          defaultSkillsExpanded={options?.defaultSkillsExpanded}
+        />
+      );
+    case 'notifications':
+      return <NotificationsSection />;
     case 'usage':
       return (
         <LiveUsageSection
@@ -98,16 +99,12 @@ function renderSection(
           className="min-h-0 flex-1"
         />
       );
-    case 'models':
-      return <ModelsSection />;
-    case 'agents':
-      return <AgentsSection />;
-    case 'notifications':
-      return <NotificationsSection />;
     case 'connections':
-      return <ConnectionSection />;
-    case 'status':
-      return <StatusSection />;
+      return (
+        <ConnectionSection
+          defaultDiagnosticsExpanded={options?.defaultDiagnosticsExpanded}
+        />
+      );
   }
 }
 
@@ -152,8 +149,9 @@ function hasOpenOverlayLayer(): boolean {
 
 /**
  * 全页设置外壳：
- * - 宽屏（`>= 960px`）：复用单轨 `272px` `SettingsNav`（12+1 项含「用量」分区）直接立于 `--floor` 底板之上，右侧承接圆角 `--paper` 纸面；
+ * - 宽屏（`>= 960px`）：复用单轨 `272px` `SettingsNav`（8 项分组分区）立于 `--floor` 底板之上，右侧承接圆角 `--paper` 纸面；
  * - 窄屏（`< 960px`）：切换至顶部 `44px` 紧凑返回 + 分区下拉 + 搜索条，避免挤压内容区；
+ * - 设置子路径别名（`search`、`shortcuts`、`models`、`agents`、`status`）自动无感重定向至对应分区；
  * - `/settings/usage` 直接铺满纸面渲染宽屏 `LiveUsageSection`（`max-w-[960px]`），其余分区保持 `max-w-[720px]` 舒适读宽。
  */
 export function SettingsPage({
@@ -167,7 +165,33 @@ export function SettingsPage({
   const { pick } = useI18n();
   const hasMacTrafficLights = useMacTrafficLightInset(simulateMacTrafficLights);
   const storeTab = useSettingsTab();
-  const activeTab = controlledTab ?? storeTab;
+  const rawTab = controlledTab ?? storeTab;
+  const activeTab = resolveCanonicalSettingsTab(rawTab);
+
+  // 记录由子路径别名触发的一次性展开意图（例如 /settings/status 展开诊断、/settings/agents 展开技能目录）
+  const [autoExpandDiagnostics, setAutoExpandDiagnostics] = useState(
+    () => rawTab === 'status',
+  );
+  const [autoExpandSkills, setAutoExpandSkills] = useState(
+    () => rawTab === 'agents',
+  );
+
+  useEffect(() => {
+    if (rawTab === 'status') {
+      setAutoExpandDiagnostics(true);
+    }
+    if (rawTab === 'agents') {
+      setAutoExpandSkills(true);
+    }
+    if (rawTab !== activeTab) {
+      getOverlaysActions().setSettingsTab(activeTab);
+      if (onTabChange) {
+        onTabChange(activeTab);
+      } else {
+        navigateTo(paths.settings.getHref(activeTab), true);
+      }
+    }
+  }, [activeTab, onTabChange, rawTab]);
 
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [narrowSelectOpen, setNarrowSelectOpen] = useState(false);
@@ -188,7 +212,6 @@ export function SettingsPage({
   const isNarrow = effectiveWidth < 960;
   const isCompactPadding = effectiveWidth < 768;
 
-  // 仅在窄屏 Select 实际挂载且展开时计入遮罩，视口拖宽卸载 Select 时同步复位防止计数泄漏
   useNativeBrowserOcclusion(isNarrow && narrowSelectOpen);
 
   useEffect(() => {
@@ -219,14 +242,21 @@ export function SettingsPage({
 
   const handleSelectTab = useCallback(
     (nextTab: SettingsTabId) => {
+      const canonical = resolveCanonicalSettingsTab(nextTab);
       if (searchQuery.trim().length > 0) {
         setSearchQuery('');
       }
-      getOverlaysActions().setSettingsTab(nextTab);
+      if (canonical !== 'connections') {
+        setAutoExpandDiagnostics(false);
+      }
+      if (canonical !== 'engines') {
+        setAutoExpandSkills(false);
+      }
+      getOverlaysActions().setSettingsTab(canonical);
       if (onTabChange) {
-        onTabChange(nextTab);
+        onTabChange(canonical);
       } else {
-        navigateTo(paths.settings.getHref(nextTab), true);
+        navigateTo(paths.settings.getHref(canonical), true);
       }
     },
     [onTabChange, searchQuery],
@@ -248,7 +278,6 @@ export function SettingsPage({
     navigateTo(target);
   }, [onBack]);
 
-  // Esc 安全层级：先放行打开的交互浮层 → 再清空搜索框 → 均静息时返回应用（捕获阶段监听，避免被 Tooltip 吞掉或与 SettingsNav 重复触发）
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
@@ -272,25 +301,26 @@ export function SettingsPage({
 
   const searchHits = useMemo(() => {
     if (!trimmedQuery) return null;
-    const hits: Array<{ tab: SettingsTab; sectionMatched: boolean }> = [];
+    const hits: Array<{ tab: ActiveSettingsTab; sectionMatched: boolean }> = [];
     for (const group of SETTINGS_NAV_GROUPS) {
       for (const item of group.items) {
+        const tab = resolveCanonicalSettingsTab(item.id);
         const label = pick(item.label);
         const sectionMatched = matchesSettingsQuery(
           trimmedQuery,
           label,
           item.label.zh,
           item.label.en,
-          item.id,
+          tab,
         );
         const bodyMatched = matchesSettingsQuery(
           trimmedQuery,
           label,
           item.keywords,
-          EXTRA_TAB_SEARCH_KEYWORDS[item.id],
+          EXTRA_TAB_SEARCH_KEYWORDS[tab],
         );
         if (sectionMatched || bodyMatched) {
-          hits.push({ tab: item.id, sectionMatched });
+          hits.push({ tab, sectionMatched });
         }
       }
     }
@@ -365,7 +395,9 @@ export function SettingsPage({
               onOpenChange={setNarrowSelectOpen}
               value={activeTab}
               onValueChange={(value) => {
-                const matched = SETTINGS_TABS.find((item) => item === value);
+                const matched = ACTIVE_SETTINGS_TABS.find(
+                  (item) => item === value,
+                );
                 if (matched) {
                   handleSelectTab(matched);
                 }
@@ -480,7 +512,10 @@ export function SettingsPage({
                     )
                   ) : (
                     <SettingsSearchProvider query="" sectionMatched={false}>
-                      {renderSection(activeTab)}
+                      {renderSection(activeTab, {
+                        defaultDiagnosticsExpanded: autoExpandDiagnostics,
+                        defaultSkillsExpanded: autoExpandSkills,
+                      })}
                     </SettingsSearchProvider>
                   )}
                 </div>

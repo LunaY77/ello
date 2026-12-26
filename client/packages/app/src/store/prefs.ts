@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { isAllowedBaseUrl, normalizeBaseUrl } from '@/lib/api';
+import { isAllowedBaseUrl, normalizeBaseUrl } from '@/lib/api/transport';
 import { pickText, type Locale } from '@/lib/i18n';
 import { clamp } from '@/utils/clamp';
 

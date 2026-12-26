@@ -47,8 +47,8 @@ function TooltipShortcutKbd({
  * - 侧栏收起态（且非设置目录态）在最左紧贴 `72px` 缝隙右侧呈现空心 `Toggle Sidebar`，展开态隐藏避免双开关；
  * - 当顶栏位于窗口最左边缘且运行在 Electron macOS 非全屏无框窗时，自动预留 `76px` 红绿灯左安全区（浏览器/Windows/全屏不留空）；
  * - `← / →` 应用内前进后退导航永驻主顶栏最左，边界处呈 `opacity-[0.32]` 原生禁用态；
- * - 无框轻盈 `>` 路径面包屑：`所有 Bot` `›` `[18px 头像] <Bot>的会话 N` `›` `会话标题` `· 来自 <来源>` + `⋯` 会话菜单触发钮，
- *   祖先节点悬停 Tooltip 标注全局直达快捷键（`⌘⇧H` / `⌘⇧L`，非 macOS 为 `Ctrl+Shift+H` / `Ctrl+Shift+L`）；
+ * - 无框轻盈 `>` 路径面包屑：`所有 Bot` `›` `[18px 头像] <Bot 纯名>` `›` `会话标题` `· 来自 <来源>` + `⋯` 会话菜单触发钮，
+ *   以及全局页路径 `所有 Bot › 任务 / 自动化 / 连接器`，祖先节点悬停 Tooltip 标注全局直达快捷键（`⌘⇧H` / `⌘⇧L`）；
  * - 右侧承接按需出现的后台进程胶囊、连接异常微提示（仅重连/离线态）与唯一常驻「+」按钮（`⌘T` / `Ctrl+T`）。
  */
 export function TopBar({
@@ -62,6 +62,7 @@ export function TopBar({
   zoomLevel,
   activeBot = null,
   activeSession = null,
+  globalPage = null,
   onSelectAllBots,
   onSelectBotSessions,
   onOpenSessionMenu,
@@ -103,12 +104,7 @@ export function TopBar({
 
   const allBotsLabel = pick({ zh: '所有 Bot', en: 'All Bots' });
   const cleanBotName = activeBot ? formatBotDisplayName(activeBot.name) : '';
-  const botSessionsLabel = activeBot
-    ? pick({
-        zh: `${cleanBotName}的会话`,
-        en: `${cleanBotName}'s chats`,
-      })
-    : '';
+  const globalPageLabel = globalPage ? pick(globalPage.title) : '';
   const sessionTitle = activeSession ? pick(activeSession.title) : '';
   const sessionSource = activeSession?.source ? pick(activeSession.source) : '';
   const sessionMenuLabel = pick({ zh: '会话操作', en: 'Session actions' });
@@ -138,6 +134,8 @@ export function TopBar({
 
   const isAllBotsCurrent = zoomLevel === 'all-bots';
   const isBotSessionsCurrent = zoomLevel === 'bot-sessions';
+  const showGlobalPageSegment =
+    globalPage !== null && zoomLevel === 'global-page';
   const showBotSessionsSegment =
     activeBot !== null &&
     (zoomLevel === 'bot-sessions' || zoomLevel === 'session');
@@ -187,15 +185,7 @@ export function TopBar({
         size="xs"
         className="size-[18px] rounded-[var(--radius-xs)]"
       />
-      <span className="truncate">{botSessionsLabel}</span>
-      <span
-        className={cn(
-          'shrink-0 text-2xs font-normal text-muted-foreground tabular-nums',
-          showSessionSegment && 'hidden @[540px]:inline',
-        )}
-      >
-        {activeBot.sessionCount}
-      </span>
+      <span className="truncate">{cleanBotName}</span>
     </button>
   ) : null;
 
@@ -323,6 +313,23 @@ export function TopBar({
           </Tooltip>
         )}
 
+        {showGlobalPageSegment ? (
+          <>
+            <ChevronRight
+              aria-hidden="true"
+              data-slot={`${testIdPrefix}-breadcrumb-sep`}
+              className="size-3.5 shrink-0 text-muted-foreground/45"
+            />
+            <span
+              data-testid={`${testIdPrefix}-zoom-global-page`}
+              aria-current="page"
+              className="min-w-0 truncate px-2 text-sm font-semibold text-foreground"
+            >
+              {globalPageLabel}
+            </span>
+          </>
+        ) : null}
+
         {showBotSessionsSegment && botSessionsButton ? (
           <>
             <ChevronRight
@@ -339,7 +346,7 @@ export function TopBar({
               <Tooltip>
                 <TooltipTrigger asChild>{botSessionsButton}</TooltipTrigger>
                 <TooltipContent side="bottom">
-                  <span>{botSessionsLabel}</span>
+                  <span>{cleanBotName}</span>
                   <TooltipShortcutKbd
                     shortcut={botSessionsShortcut}
                     testIdPrefix={testIdPrefix}

@@ -88,7 +88,7 @@ func TestMemoryIndexReadWriteAndMirrorSync(t *testing.T) {
 		t.Fatalf("WriteMemoryIndex stale etag err = %v, want errno.EtagConflict", err)
 	}
 
-	// 3. Valid ETag updates BOTH top-level MEMORY.md and memory/MEMORY.md atomically.
+	// 3. Valid ETag updates ONLY top-level bots/<bot_id>/MEMORY.md without writing a duplicate memory/MEMORY.md.
 	newBody := "# Memory\n\n- 2026-12-19 Keep strict Go contracts.\n"
 	updated, err := svc.WriteMemoryIndex(ctx, botID, newBody, doc.ETag)
 	if err != nil {
@@ -102,17 +102,61 @@ func TestMemoryIndexReadWriteAndMirrorSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read top MEMORY.md: %v", err)
 	}
-	mirrorBytes, err := os.ReadFile(filepath.Join(homeDir, "bots", botID, "memory", "MEMORY.md"))
-	if err != nil {
-		t.Fatalf("read mirror memory/MEMORY.md: %v", err)
+	if string(topBytes) != newBody {
+		t.Fatalf("top MEMORY.md mismatch: got %q want %q", string(topBytes), newBody)
 	}
-	if string(topBytes) != newBody || string(mirrorBytes) != newBody {
-		t.Fatalf("mirror sync mismatch: top=%q mirror=%q", string(topBytes), string(mirrorBytes))
+	if _, statErr := os.Stat(filepath.Join(homeDir, "bots", botID, "memory", "MEMORY.md")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected no duplicate bots/<id>/memory/MEMORY.md, stat err = %v", statErr)
+	}
+
+	// 3b. PutBotTopic rebuilds ONLY bots/<bot_id>/MEMORY.md; PutProjectTopic keeps projects/<project_id>/memory/MEMORY.md.
+	if _, err := svc.PutBotTopic(ctx, botID, "go-style", memory.PutTopicInput{
+		Description: "Go engineering conventions",
+		Type:        memory.TypeReference,
+		Body:        "Use Go 1.25 os.OpenRoot.",
+	}); err != nil {
+		t.Fatalf("PutBotTopic: %v", err)
+	}
+	rebuiltBotIdx, err := os.ReadFile(filepath.Join(homeDir, "bots", botID, "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("read rebuilt bots/<id>/MEMORY.md: %v", err)
+	}
+	if !strings.Contains(string(rebuiltBotIdx), "go-style") {
+		t.Fatalf("rebuilt bots/<id>/MEMORY.md missing topic link: %q", string(rebuiltBotIdx))
+	}
+	if _, statErr := os.Stat(filepath.Join(homeDir, "bots", botID, "memory", "MEMORY.md")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("PutBotTopic unexpectedly created duplicate bots/<id>/memory/MEMORY.md: %v", statErr)
+	}
+
+	const projID = "proj_mem_index_test"
+	now := pair.NowISO()
+	if err := pair.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "Proj", RootPath: filepath.Join(homeDir, "proj"), IsGitRepo: 0, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if _, err := svc.PutProjectTopic(ctx, projID, "arch-notes", memory.PutTopicInput{
+		Description: "Project architecture notes",
+		Type:        memory.TypeProject,
+		Body:        "Keep packages cohesive.",
+	}); err != nil {
+		t.Fatalf("PutProjectTopic: %v", err)
+	}
+	projIdxBytes, err := os.ReadFile(filepath.Join(homeDir, "projects", projID, "memory", "MEMORY.md"))
+	if err != nil {
+		t.Fatalf("read projects/<id>/memory/MEMORY.md: %v", err)
+	}
+	if !strings.Contains(string(projIdxBytes), "arch-notes") {
+		t.Fatalf("projects/<id>/memory/MEMORY.md missing topic link: %q", string(projIdxBytes))
 	}
 
 	// 4. Oversized payload (>256 KiB) rejected with 413 PAYLOAD_TOO_LARGE.
+	reReadDoc, err := svc.ReadMemoryIndex(ctx, botID)
+	if err != nil {
+		t.Fatalf("ReadMemoryIndex after topic write: %v", err)
+	}
 	oversized := strings.Repeat("m", memory.MaxMemoryIndexBytes+1)
-	if _, err := svc.WriteMemoryIndex(ctx, botID, oversized, updated.ETag); !errors.Is(err, errno.PayloadTooLarge) {
+	if _, err := svc.WriteMemoryIndex(ctx, botID, oversized, reReadDoc.ETag); !errors.Is(err, errno.PayloadTooLarge) {
 		t.Fatalf("WriteMemoryIndex oversized err = %v, want errno.PayloadTooLarge", err)
 	}
 

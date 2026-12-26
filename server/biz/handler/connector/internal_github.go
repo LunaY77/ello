@@ -253,15 +253,16 @@ func (h *Handler) InternalGitHubWatchPR(ctx context.Context, c *app.RequestConte
 	}
 
 	view, err := h.github.WatchPR(ctx, conngh.WatchPRInput{
-		Subject:        subject,
-		BotID:          targetBotID,
-		SessionID:      sessPtr,
-		WorkItemID:     req.ItemId,
-		TimeoutSeconds: timeoutSec,
-		MaxFix:         maxFix,
-		FixAttempt:     fixAttempt,
-		Host:           host,
-		Prompt:         req.Prompt,
+		Subject:                   subject,
+		BotID:                     targetBotID,
+		SessionID:                 sessPtr,
+		WorkItemID:                req.ItemId,
+		TimeoutSeconds:            timeoutSec,
+		MaxFix:                    maxFix,
+		FixAttempt:                fixAttempt,
+		Host:                      host,
+		Prompt:                    req.Prompt,
+		EnforceWorkItemWriteScope: true,
 	})
 	if err != nil {
 		h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeError, err.Error())

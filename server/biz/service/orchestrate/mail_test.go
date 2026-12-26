@@ -16,7 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
+func TestMailboxSendScopeAndInbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
@@ -40,7 +40,7 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 		}
 	})
 
-	// 1. Silent status message never wakes recipient scheduler, emits exactly 1 Outbox event (zero manual double emit).
+	// 1. Status mail never wakes recipient scheduler and never persists a peer mail row.
 	stRes, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
@@ -52,23 +52,21 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Send status: %v", err)
 	}
-	if stRes.DeliveryDisposition == nil || *stRes.DeliveryDisposition != "silent_persisted" {
-		t.Fatalf("expected silent_persisted, got %v", stRes.DeliveryDisposition)
+	if stRes.Delivered || stRes.DeliveryDisposition == nil || *stRes.DeliveryDisposition != "suppressed_no_wake" {
+		t.Fatalf("expected suppressed_no_wake, got delivered=%v disp=%v", stRes.Delivered, stRes.DeliveryDisposition)
 	}
-	if countOutboxEvents(t, db, "bot_message", stRes.Message.ID) != 1 || len(committedMsgIDs) != 1 {
-		t.Fatalf("expected single SetOnCommittedChange outbox emit for %s, got committed=%d", stRes.Message.ID, len(committedMsgIDs))
-	}
-	if pub.hasEvent("bot.message_created", stRes.Message.ID) {
-		t.Fatalf("expected zero manual PublishNamed double-emit for %s", stRes.Message.ID)
+	if len(sched.submissions) != 0 {
+		t.Fatalf("expected 0 scheduler wakes on status send, got %d", len(sched.submissions))
 	}
 
-	// 2. Same-turn SHA-256 deduplication returns existing message.
+	// 2. Explicit swarm_id handoffs persist distinct messages (no silent SHA-256 deduplication).
+	swarmID := "swm_p2p_scope_1"
 	runID := "run_same_turn_1"
 	first, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
 		To:            bob.SessionID,
-		SwarmID:       &stRes.Message.SwarmID,
+		SwarmID:       &swarmID,
 		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "please review PR",
 		CallerRunID:   &runID,
@@ -77,11 +75,17 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Send handoff 1: %v", err)
 	}
+	if countOutboxEvents(t, db, "bot_message", first.Message.ID) != 1 || len(committedMsgIDs) != 1 {
+		t.Fatalf("expected single SetOnCommittedChange outbox emit for %s, got committed=%d", first.Message.ID, len(committedMsgIDs))
+	}
+	if pub.hasEvent("bot.message_created", first.Message.ID) {
+		t.Fatalf("expected zero manual PublishNamed double-emit for %s", first.Message.ID)
+	}
 	second, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
 		To:            bob.SessionID,
-		SwarmID:       &stRes.Message.SwarmID,
+		SwarmID:       &swarmID,
 		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "please review PR",
 		CallerRunID:   &runID,
@@ -90,8 +94,8 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Send handoff 2: %v", err)
 	}
-	if second.Message.ID != first.Message.ID || second.DeliveryDisposition == nil || *second.DeliveryDisposition != "deduplicated" {
-		t.Fatalf("expected deduplicated %s, got id=%s disp=%v", first.Message.ID, second.Message.ID, second.DeliveryDisposition)
+	if second.Message.ID == first.Message.ID {
+		t.Fatalf("expected distinct message IDs without silent SHA-256 deduplication, got same %s", first.Message.ID)
 	}
 
 	// 3. Unauthorized bot cannot reply to Bob's message -> 403 SWARM_SCOPE_FORBIDDEN.
@@ -100,17 +104,25 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 		FromSessionID:   eve.SessionID,
 		FromBotID:       eve.BotID,
 		Body:            "forged reply",
-		ExpectedSwarmID: &stRes.Message.SwarmID,
+		ExpectedSwarmID: &swarmID,
 	}); !errors.Is(err, errno.SwarmScopeForbidden) {
 		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN on forged reply, got %v", err)
 	}
 
-	// 4. Bob reads Inbox with mark_consumed=true -> commits Outbox update via SetOnCommittedChange without double publish.
+	// 4. Default pull-only Inbox previews unread without consuming; MarkConsumed=true consumes.
+	preview, err := mailSvc.Inbox(ctx, mailbox.MailInboxInput{
+		SessionID:    bob.SessionID,
+		BotID:        bob.BotID,
+		MarkConsumed: false,
+	})
+	if err != nil || len(preview) != 2 {
+		t.Fatalf("expected 2 preview inbox messages, got len=%d err=%v", len(preview), err)
+	}
 	beforeConsumed := len(committedMsgIDs)
 	msgs, err := mailSvc.Inbox(ctx, mailbox.MailInboxInput{
 		SessionID:    bob.SessionID,
 		BotID:        bob.BotID,
-		SwarmID:      &stRes.Message.SwarmID,
+		SwarmID:      &swarmID,
 		MarkConsumed: true,
 	})
 	if err != nil || len(msgs) != 2 {
@@ -122,7 +134,7 @@ func TestMailboxSendDedupeHopScopeAndInbox(t *testing.T) {
 
 	// 5. ListMessages paginates swarm history.
 	page, err := mailSvc.ListMessages(ctx, mailbox.ListSwarmMessagesInput{
-		SwarmID: stRes.Message.SwarmID,
+		SwarmID: swarmID,
 		Limit:   1,
 	})
 	if err != nil || len(page.Items) != 1 || !page.HasMore || page.NextCursor == nil {
@@ -297,7 +309,7 @@ func TestMailboxAskCancelAndMutualDeadlockSynctest(t *testing.T) {
 	})
 }
 
-func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
+func TestMailboxRoutingByBotNameRoutesToHomeWithoutSwarmID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
@@ -312,7 +324,7 @@ func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
 	}
 	defer mailSvc.Close()
 
-	// Send by Bot name omitting swarm_id with wake_target=true -> creates swarm + delegation session + wakes target.
+	// Send by Bot name omitting swarm_id -> delivers to target Bot's home session with nil swarm_id.
 	res1, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: lead.SessionID,
 		FromBotID:     lead.BotID,
@@ -324,15 +336,11 @@ func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Send by bot name: %v", err)
 	}
-	if res1.Message.SwarmID == "" || res1.Message.ToSessionID == nil || res1.WokeSessionID == nil {
-		t.Fatalf("expected swarm, delegation session, and wake, got %+v", res1)
-	}
-	delegID := *res1.Message.ToSessionID
-	if delegID == helper.SessionID {
-		t.Fatalf("expected dedicated delegation session distinct from home session %s", helper.SessionID)
+	if res1.Message.SwarmID != nil || res1.Message.ToSessionID == nil || *res1.Message.ToSessionID != helper.SessionID || res1.WokeSessionID == nil {
+		t.Fatalf("expected nil swarm_id and home session %s, got %+v", helper.SessionID, res1)
 	}
 
-	// Subsequent Ask by Bot ID reuses the same swarm and delegation session.
+	// Subsequent Ask by Bot ID also routes to home session with nil swarm_id.
 	askRes, err := mailSvc.Ask(ctx, mailbox.MailAskInput{
 		FromSessionID: lead.SessionID,
 		FromBotID:     lead.BotID,
@@ -343,27 +351,27 @@ func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Ask by bot ID: %v", err)
 	}
-	if askRes.Message.SwarmID != res1.Message.SwarmID || askRes.Message.ToSessionID == nil || *askRes.Message.ToSessionID != delegID {
-		t.Fatalf("expected Ask by bot ID to reuse swarm=%s sess=%s, got %+v", res1.Message.SwarmID, delegID, askRes.Message)
+	if askRes.Message.SwarmID != nil || askRes.Message.ToSessionID == nil || *askRes.Message.ToSessionID != helper.SessionID {
+		t.Fatalf("expected Ask by bot ID to target home sess=%s with nil swarm_id, got %+v", helper.SessionID, askRes.Message)
 	}
 
-	// Reply from the delegation session marks the question consumed and wakes caller.
+	// Reply marks the question consumed and wakes caller.
 	replyRes, err := mailSvc.Reply(ctx, mailbox.MailReplyInput{
-		FromSessionID: delegID,
+		FromSessionID: helper.SessionID,
 		FromBotID:     helper.BotID,
 		ReplyToMsgID:  askRes.Message.ID,
 		Body:          "Zero errors found",
 	})
 	if err != nil {
-		t.Fatalf("Reply from delegation session: %v", err)
+		t.Fatalf("Reply from home session: %v", err)
 	}
 	if replyRes.Message.ReplyToMsgID == nil || *replyRes.Message.ReplyToMsgID != askRes.Message.ID {
 		t.Fatalf("unexpected reply message: %+v", replyRes.Message)
 	}
 
-	// Verify all three scheduled deliveries (Send, Ask, Reply) carry exact from_session_id headers.
+	// Verify scheduled deliveries carry exact from_session_id headers without fabricated swarm_id.
 	sched.mu.Lock()
-	subs := append([]string(nil), make([]string, len(sched.submissions))...)
+	subs := make([]string, len(sched.submissions))
 	for i, s := range sched.submissions {
 		subs[i] = s.Text
 	}
@@ -376,18 +384,16 @@ func TestMailboxRoutingByBotNameAndIDCreatesDelegationAndWakes(t *testing.T) {
 		kind          string
 		fromBotID     string
 		msgID         string
-		swarmID       string
 		fromSessionID string
 	}{
-		{"send", "task", lead.BotID, res1.Message.ID, res1.Message.SwarmID, lead.SessionID},
-		{"ask", "question", lead.BotID, askRes.Message.ID, askRes.Message.SwarmID, lead.SessionID},
-		{"reply", "reply", helper.BotID, replyRes.Message.ID, replyRes.Message.SwarmID, delegID},
+		{"send", "task", lead.BotID, res1.Message.ID, lead.SessionID},
+		{"ask", "question", lead.BotID, askRes.Message.ID, lead.SessionID},
+		{"reply", "reply", helper.BotID, replyRes.Message.ID, helper.SessionID},
 	}
 	for i, want := range wantHeaders {
 		firstLine := strings.SplitN(subs[i], "\n", 2)[0]
 		expected := "[mail:" + want.kind + "] from=" + want.fromBotID +
 			" msg_id=" + want.msgID +
-			" swarm_id=" + want.swarmID +
 			" from_session_id=" + want.fromSessionID
 		if firstLine != expected {
 			t.Fatalf("%s delivery header = %q, want %q", want.label, firstLine, expected)
@@ -609,7 +615,7 @@ func TestMailboxConcurrentRepliesCoalesceIntoSingleWake(t *testing.T) {
 	}
 }
 
-func TestMailboxSendSelfReportsSwarmCreatedAndRoutingNote(t *testing.T) {
+func TestMailboxSendNewSessionAndExplicitSessionWithoutSwarmID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
@@ -621,71 +627,40 @@ func TestMailboxSendSelfReportsSwarmCreatedAndRoutingNote(t *testing.T) {
 	}
 	defer mailSvc.Close()
 
-	// 1. First self-send handoff without swarm_id creates a new swarm + isolated delegation session.
+	// 1. Explicit --new-session creates an isolated session with zero swarm_id minting.
 	res1, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: self.SessionID,
 		FromBotID:     self.BotID,
 		To:            "self-sender",
+		NewSession:    true,
 		Kind:          mailbox.BotMessageKindHandoff,
 		Body:          "self checkpoint 1",
 		WakeTarget:    false,
 	})
 	if err != nil {
-		t.Fatalf("self Send 1: %v", err)
+		t.Fatalf("self Send --new-session 1: %v", err)
 	}
-	if !res1.SwarmCreated {
-		t.Fatalf("expected swarm_created=true on first self-send, got false")
-	}
-	if !res1.CreatedSession {
-		t.Fatalf("expected created_session=true on first self-send, got false")
+	if res1.SwarmCreated || res1.Message.SwarmID != nil || !res1.CreatedSession {
+		t.Fatalf("expected swarm_created=false, nil swarm_id, created_session=true, got %+v", res1)
 	}
 	if res1.ResolvedToSessionID == nil || *res1.ResolvedToSessionID == "" || *res1.ResolvedToSessionID == self.SessionID {
-		t.Fatalf("expected isolated delegation resolved_to_session_id distinct from %s, got %v", self.SessionID, res1.ResolvedToSessionID)
-	}
-	if res1.RoutingNote == nil || !strings.Contains(*res1.RoutingNote, res1.Message.SwarmID) || !strings.Contains(*res1.RoutingNote, *res1.ResolvedToSessionID) {
-		t.Fatalf("expected informative routing_note referencing swarm and session, got %v", res1.RoutingNote)
+		t.Fatalf("expected isolated session distinct from %s, got %v", self.SessionID, res1.ResolvedToSessionID)
 	}
 
-	// 2. Second self-send handoff allocates a fresh dedicated delegation session
-	//    inside the bound swarm so concurrent handoffs never stall behind busy turns.
+	// 2. Explicit target session ID reuses that exact session without creating a new one.
 	res2, err := mailSvc.Send(ctx, mailbox.MailSendInput{
-		FromSessionID: self.SessionID,
-		FromBotID:     self.BotID,
-		To:            "self-sender",
-		Kind:          mailbox.BotMessageKindHandoff,
-		Body:          "self checkpoint 2",
-		WakeTarget:    false,
-	})
-	if err != nil {
-		t.Fatalf("self Send 2: %v", err)
-	}
-	if res2.SwarmCreated || !res2.CreatedSession {
-		t.Fatalf("expected swarm_created=false, created_session=true on second self-send handoff, got swarm=%v sess=%v", res2.SwarmCreated, res2.CreatedSession)
-	}
-	if res2.ResolvedToSessionID == nil || *res2.ResolvedToSessionID == "" || *res2.ResolvedToSessionID == *res1.ResolvedToSessionID || *res2.ResolvedToSessionID == self.SessionID {
-		t.Fatalf("expected second self-send handoff to use fresh delegation session distinct from %s and %s, got %v", self.SessionID, *res1.ResolvedToSessionID, res2.ResolvedToSessionID)
-	}
-	if res2.RoutingNote == nil || *res2.RoutingNote == "" {
-		t.Fatalf("expected non-empty routing_note on second self-send")
-	}
-
-	// 3. Explicit target session ID reuses that exact session without creating a new one.
-	res3, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: self.SessionID,
 		FromBotID:     self.BotID,
 		To:            *res1.ResolvedToSessionID,
 		Kind:          mailbox.BotMessageKindHandoff,
-		Body:          "self checkpoint 3 pinned session",
+		Body:          "self checkpoint 2 pinned session",
 		WakeTarget:    false,
 	})
 	if err != nil {
-		t.Fatalf("self Send 3 explicit session: %v", err)
+		t.Fatalf("self Send explicit session: %v", err)
 	}
-	if res3.SwarmCreated || res3.CreatedSession {
-		t.Fatalf("expected explicit session handoff to reuse without creation, got swarm=%v sess=%v", res3.SwarmCreated, res3.CreatedSession)
-	}
-	if res3.ResolvedToSessionID == nil || *res3.ResolvedToSessionID != *res1.ResolvedToSessionID {
-		t.Fatalf("expected explicit session handoff to target %s, got %v", *res1.ResolvedToSessionID, res3.ResolvedToSessionID)
+	if res2.CreatedSession || res2.ResolvedToSessionID == nil || *res2.ResolvedToSessionID != *res1.ResolvedToSessionID {
+		t.Fatalf("expected explicit session reuse of %s, got %+v", *res1.ResolvedToSessionID, res2)
 	}
 }
 
@@ -1084,7 +1059,7 @@ func TestMailboxDeliveryFortyStaleClaimedRowsDoNotStarveFreshMessage(t *testing.
 		ts := baseTime.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
 		if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 			ID:            msgID,
-			SwarmID:       swarmID,
+			SwarmID:       &swarmID,
 			FromSessionID: &sender.SessionID,
 			FromBotID:     sender.BotID,
 			ToSessionID:   &receiver.SessionID,

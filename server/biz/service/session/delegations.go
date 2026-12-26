@@ -37,6 +37,57 @@ type delegationHydrateData struct {
 	subWorkerCountMap map[string]int32
 }
 
+// IsSessionOrDescendant reports whether targetSessionID is equal to
+// ancestorSessionID or is reachable as a delegated child session (via
+// sessions.parent_session_id or swarm_tasks.coordinator_session_id) within the
+// bounded delegation hierarchy depth.
+func (s *Service) IsSessionOrDescendant(ctx context.Context, ancestorSessionID, targetSessionID string) (bool, error) {
+	ancestor := strings.TrimSpace(ancestorSessionID)
+	cur := strings.TrimSpace(targetSessionID)
+	if ancestor == "" || cur == "" {
+		return false, nil
+	}
+	if cur == ancestor {
+		return true, nil
+	}
+	visited := map[string]struct{}{cur: {}}
+	for depth := 0; depth < maxDelegationSubWorkerDepth; depth++ {
+		sessRow, err := s.db.ReaderQuery.Session.WithContext(ctx).
+			Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.ParentSessionID).
+			Where(s.db.ReaderQuery.Session.ID.Eq(cur)).
+			First()
+		if err != nil {
+			return false, nil
+		}
+		next := ""
+		if sessRow.ParentSessionID != nil {
+			next = strings.TrimSpace(*sessRow.ParentSessionID)
+		}
+		if next == "" {
+			taskRow, tErr := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
+				Select(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID).
+				Where(s.db.ReaderQuery.SwarmTask.AssignedSessionID.Eq(cur)).
+				Order(s.db.ReaderQuery.SwarmTask.UpdatedAt.Desc()).
+				First()
+			if tErr == nil && taskRow != nil {
+				next = strings.TrimSpace(taskRow.CoordinatorSessionID)
+			}
+		}
+		if next == "" {
+			return false, nil
+		}
+		if next == ancestor {
+			return true, nil
+		}
+		if _, seen := visited[next]; seen {
+			return false, nil
+		}
+		visited[next] = struct{}{}
+		cur = next
+	}
+	return false, nil
+}
+
 // ListSessionDelegations aggregates all child delegation sessions
 // (sessions.parent_session_id = sid) and associated Swarm tasks
 // (swarm_tasks.coordinator_session_id = sid), deduplicating and merging rows

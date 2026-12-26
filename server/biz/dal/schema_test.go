@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
@@ -21,9 +23,9 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
-// expected44Tables lists all 44 canonical Ello control-plane SQLite tables
-// after migration 00005 adds connector_audit_logs.
-var expected44Tables = []string{
+// expectedTables lists all 45 canonical Ello control-plane SQLite tables
+// including event_waits added in migration 00011.
+var expectedTables = []string{
 	"app_settings",
 	"bot_folders",
 	"bot_messages",
@@ -38,6 +40,7 @@ var expected44Tables = []string{
 	"connector_routes",
 	"connector_whitelist",
 	"connectors",
+	"event_waits",
 	"github_object_snapshots",
 	"idempotency_keys",
 	"inbox_items",
@@ -70,12 +73,12 @@ var expected44Tables = []string{
 	"worktrees",
 }
 
-// TestMigration44TablesUpDownRoundTripAndColumnAlignment validates:
-// 1. Exactly the 44 canonical tables exist (including connector_audit_logs).
+// TestMigrationTablesUpDownRoundTripAndColumnAlignment validates:
+// 1. Exactly the 45 canonical tables exist (including event_waits).
 // 2. Every GORM entity in model.AllModels() matches SQLite PRAGMA table_info columns 1:1.
 // 3. PRAGMA foreign_key_check reports 0 violations.
-// 4. goose Down cleanly drops all tables and goose Up cleanly restores the 44 tables.
-func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
+// 4. goose Down cleanly drops all tables and goose Up cleanly restores the 45 tables.
+func TestMigrationTablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -86,17 +89,17 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 	}()
 
 	gotTables := listUserTables(ctx, t, pair.WriterSQL())
-	if len(gotTables) != 44 {
-		t.Fatalf("expected exactly 44 tables, got %d: %v", len(gotTables), gotTables)
+	if len(gotTables) != 45 {
+		t.Fatalf("expected exactly 45 tables, got %d: %v", len(gotTables), gotTables)
 	}
-	if strings.Join(gotTables, ",") != strings.Join(expected44Tables, ",") {
-		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expected44Tables)
+	if strings.Join(gotTables, ",") != strings.Join(expectedTables, ",") {
+		t.Fatalf("table set mismatch:\ngot:  %v\nwant: %v", gotTables, expectedTables)
 	}
 
 	// Verify 1:1 column alignment between model.AllModels() and SQLite PRAGMA table_info.
 	allModels := model.AllModels()
-	if len(allModels) != 44 {
-		t.Fatalf("expected 44 models in model.AllModels(), got %d", len(allModels))
+	if len(allModels) != 45 {
+		t.Fatalf("expected 45 models in model.AllModels(), got %d", len(allModels))
 	}
 	for _, m := range allModels {
 		tabler, ok := m.(schema.Tabler)
@@ -115,10 +118,10 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatalf("PRAGMA foreign_key_check failed after initial Up: %v", err)
 	}
 
-	// Verify all 44 tables enforce NOT NULL on every primary key column
+	// Verify all 45 tables enforce NOT NULL on every primary key column
 	// (preventing SQLite's default nullable TEXT PRIMARY KEY footgun) and
 	// reject inserting NULL into app_settings.key.
-	for _, tbl := range expected44Tables {
+	for _, tbl := range expectedTables {
 		assertPrimaryKeysNotNull(ctx, t, pair.WriterSQL(), tbl)
 	}
 	if _, nullErr := pair.WriterSQL().ExecContext(
@@ -137,12 +140,12 @@ func TestMigration44TablesUpDownRoundTripAndColumnAlignment(t *testing.T) {
 		t.Fatalf("expected 0 user tables after MigrateDown, got %v", afterDown)
 	}
 
-	// Verify goose Up restores all 44 tables cleanly.
+	// Verify goose Up restores all 45 tables cleanly.
 	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("re-MigrateUp failed: %v", err)
 	}
 	afterReUp := listUserTables(ctx, t, pair.WriterSQL())
-	if strings.Join(afterReUp, ",") != strings.Join(expected44Tables, ",") {
+	if strings.Join(afterReUp, ",") != strings.Join(expectedTables, ",") {
 		t.Fatalf("table set mismatch after Down->Up round-trip: %v", afterReUp)
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
@@ -184,13 +187,13 @@ func TestMigration00007BotMessageQueuedAtRoundTrip(t *testing.T) {
 		t.Fatalf("seed bot: %v", err)
 	}
 	if err := pair.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
-		ID: msgID, SwarmID: swarmID, FromBotID: botID, ToBotID: botID,
+		ID: msgID, SwarmID: &swarmID, FromBotID: botID, ToBotID: botID,
 		Kind: "handoff", Status: "pending", QueuedAt: &queuedAt, CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed bot_message with queued_at: %v", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -205,13 +208,13 @@ func TestMigration00007BotMessageQueuedAtRoundTrip(t *testing.T) {
 	}
 
 	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up back to 7: %v", err)
+		t.Fatalf("goose Up back to latest: %v", err)
 	}
 	if !hasQueuedAt() {
-		t.Fatal("expected bot_messages.queued_at to be restored after re-Up to 7")
+		t.Fatal("expected bot_messages.queued_at to be restored after re-Up")
 	}
-	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
-		t.Fatalf("expected 44 tables after re-Up to 7, got %d", got)
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 45 {
+		t.Fatalf("expected 45 tables after re-Up, got %d", got)
 	}
 	row, err := pair.ReaderQuery.BotMessage.WithContext(ctx).Where(pair.ReaderQuery.BotMessage.ID.Eq(msgID)).First()
 	if err != nil {
@@ -278,7 +281,7 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 		t.Fatalf("seed workflow_run: %v", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -295,15 +298,15 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 	}
 
 	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up back to 8: %v", err)
+		t.Fatalf("goose Up back to latest: %v", err)
 	}
 	if !hasCol("workflows", "last_run_at") ||
 		!hasCol("workflow_runs", "delivery_reason") ||
 		!hasCol("workflow_runs", "output_summary") {
-		t.Fatal("expected migration 00008 columns restored after re-Up to 8")
+		t.Fatal("expected migration 00008 columns restored after re-Up")
 	}
-	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
-		t.Fatalf("expected 44 tables after re-Up to 8, got %d", got)
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 45 {
+		t.Fatalf("expected 45 tables after re-Up, got %d", got)
 	}
 	wfRow, err := pair.ReaderQuery.Workflow.WithContext(ctx).Where(pair.ReaderQuery.Workflow.ID.Eq(wfID)).First()
 	if err != nil {
@@ -378,7 +381,7 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 
 	// Roll back to version 8, seed pre-00009 rows, then migrate Up to 9 to test
 	// the one-time SQL backfill against real pre-00009 schema rows.
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
 		t.Fatalf("goose.NewProvider: %v", err)
 	}
@@ -424,12 +427,12 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	execSQL(`INSERT INTO workflow_runs (id, workflow_id, trigger_source, session_id, status, started_at) VALUES (?, ?, 'manual', ?, 'completed', ?)`, wfrID, wfID, sessWorkflow, now)
 	execSQL(`INSERT INTO work_items (id, owner_bot_id, session_id, title, status, priority, revision, created_at, updated_at) VALUES (?, ?, ?, 'Pre-00009 Item', 'in_progress', 'p2', 1, ?, ?)`, wiPre00009, botLead, sessLead, now, now)
 
-	// Re-apply migration 00009 and verify SQL backfill + NULL preservation.
+	// Re-apply migrations and verify SQL backfill + NULL preservation.
 	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up back to 9: %v", err)
+		t.Fatalf("goose Up back to latest: %v", err)
 	}
-	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
-		t.Fatalf("expected 44 tables after Up to 9, got %d", got)
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 45 {
+		t.Fatalf("expected 45 tables after Up, got %d", got)
 	}
 
 	sDel, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessDelegated)).First()
@@ -450,6 +453,77 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("VerifyForeignKeys after 00009 round-trip: %v", err)
+	}
+}
+
+// TestMigration00011MultiBotCollabAndEventWaitsRoundTrip validates migration
+// 00011 Up -> DownTo(9) -> Up(11) reversibility, nullable bot_messages.swarm_id,
+// and event_waits table/index creation.
+func TestMigration00011MultiBotCollabAndEventWaitsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	msgNullSwarm := constants.MustNewPrefixedID(constants.PrefixBotMessage)
+	ewID := constants.MustNewPrefixedID(constants.PrefixEventWait)
+
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "M011", NameKey: "m011", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID: sessID, SessionKind: "home", BotID: botID, HarnessID: "native", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	// Verify bot_messages accepts NULL swarm_id cleanly.
+	if err := pair.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
+		ID: msgNullSwarm, SwarmID: nil, FromSessionID: &sessID, FromBotID: botID,
+		ToSessionID: &sessID, ToBotID: botID, Kind: "question", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot_message with NULL swarm_id: %v", err)
+	}
+	deadline := "2099-01-01T00:00:00.000Z"
+	if err := pair.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
+		ID: ewID, TargetBotID: botID, TargetSessionID: sessID,
+		WaitKind: "delegate_settled", MatchRefID: "sdsp_test",
+		DeadlineAt: &deadline, PromptNote: "wake me", State: "active", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed event_wait: %v", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 9); err != nil {
+		t.Fatalf("goose DownTo(9): %v", err)
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
+		t.Fatalf("expected 44 tables after DownTo(9), got %d", got)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 11: %v", err)
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 45 {
+		t.Fatalf("expected 45 tables after re-Up to 11, got %d", got)
+	}
+	gotMsg, err := pair.ReaderQuery.BotMessage.WithContext(ctx).Where(pair.ReaderQuery.BotMessage.ID.Eq(msgNullSwarm)).First()
+	if err != nil {
+		t.Fatalf("read surviving bot_message after 00011 round-trip: %v", err)
+	}
+	if gotMsg.SwarmID != nil {
+		t.Fatalf("expected NULL swarm_id preserved across 00011 Down->Up, got %q", *gotMsg.SwarmID)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00011 round-trip: %v", err)
 	}
 }
 
@@ -623,11 +697,17 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 		ConfigHash: "cfg1", PlanHash: "plan1", UpdatedAt: now,
 	}))
 	must("bot_messages", q.BotMessage.WithContext(ctx).Create(&model.BotMessage{
-		ID: msgID, SwarmID: swarmID, FromSessionID: &sessID, FromBotID: botID,
+		ID: msgID, SwarmID: &swarmID, FromSessionID: &sessID, FromBotID: botID,
 		ToSessionID: &sessID, ToBotID: bot2ID, Kind: "handoff", DispatchID: &dispID, CreatedAt: now,
 	}))
 	must("mailbox_deliveries", q.MailboxDelivery.WithContext(ctx).Create(&model.MailboxDelivery{
 		SessionID: sessID, MessageID: msgID, OperationID: "op-1", DeliveredAt: now,
+	}))
+	ewDeadline := "2099-01-01T00:00:00.000Z"
+	must("event_waits", q.EventWait.WithContext(ctx).Create(&model.EventWait{
+		ID: constants.MustNewPrefixedID(constants.PrefixEventWait), TargetBotID: botID, TargetSessionID: sessID,
+		WorkItemID: &item1ID, WaitKind: "delegate_settled", MatchRefID: dispID,
+		DeadlineAt: &ewDeadline, PromptNote: "notify on settlement", State: "active", CreatedAt: now,
 	}))
 
 	// 6. connectors & outbox_items
@@ -705,8 +785,8 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 		Key: "theme", ValueJSON: `"dark"`, Revision: 1, UpdatedAt: now,
 	}))
 
-	// Verify every single one of the 44 tables has >= 1 row via ReaderDB and 0 FK violations.
-	for _, tbl := range expected44Tables {
+	// Verify every single one of the 45 tables has >= 1 row via ReaderDB and 0 FK violations.
+	for _, tbl := range expectedTables {
 		var count int64
 		if err := pair.ReaderDB.WithContext(ctx).Raw(fmt.Sprintf("SELECT COUNT(*) FROM %s", tbl)).Scan(&count).Error; err != nil {
 			t.Fatalf("count rows in %s: %v", tbl, err)
@@ -716,7 +796,7 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 		}
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
-		t.Fatalf("PRAGMA foreign_key_check failed with populated 44 tables: %v", err)
+		t.Fatalf("PRAGMA foreign_key_check failed with populated 45 tables: %v", err)
 	}
 
 	// Verify partial unique index uq_sessions_bot_home blocks a second unarchived home session for botID.
@@ -955,7 +1035,7 @@ func listModelColumns(m any) []string {
 	return cols
 }
 
-// Verify that generated query.Query exposes all 44 table accessors via compilation.
+// Verify that generated query.Query exposes all 45 table accessors via compilation.
 var _ = func(q *query.Query) {
 	_ = q.AppSetting
 	_ = q.BotFolder
@@ -971,6 +1051,7 @@ var _ = func(q *query.Query) {
 	_ = q.ConnectorRoute
 	_ = q.ConnectorWhitelist
 	_ = q.Connector
+	_ = q.EventWait
 	_ = q.GitHubObjectSnapshot
 	_ = q.IdempotencyKey
 	_ = q.InboxItem
@@ -1000,4 +1081,126 @@ var _ = func(q *query.Query) {
 	_ = q.Workflow
 	_ = q.WorktreeLease
 	_ = q.Worktree
+}
+
+func TestOutOfOrderMigrationGap00010After00011(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	// Build a filesystem containing all embedded migrations (including 00011)
+	// plus a backfilled 00010 migration to verify goose.WithAllowOutofOrder(true)
+	// applies out-of-order gaps without ErrMissingMigrations.
+	combined := fstest.MapFS{}
+	if err := fs.WalkDir(migrations.FS, ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || !strings.HasSuffix(p, ".sql") {
+			return walkErr
+		}
+		raw, rErr := fs.ReadFile(migrations.FS, p)
+		if rErr != nil {
+			return rErr
+		}
+		combined[p] = &fstest.MapFile{Data: raw}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk migrations.FS: %v", err)
+	}
+	combined["00010_gap_regression_check.sql"] = &fstest.MapFile{
+		Data: []byte("-- +goose Up\nCREATE TABLE IF NOT EXISTS migration_gap_check (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE IF EXISTS migration_gap_check;\n"),
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), combined, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider(WithAllowOutofOrder): %v", err)
+	}
+	results, err := provider.Up(ctx)
+	if err != nil {
+		t.Fatalf("provider.Up with backfilled 00010 failed: %v", err)
+	}
+	if len(results) != 1 || results[0].Source.Version != 10 {
+		t.Fatalf("expected exactly backfilled version 10 applied, got %+v", results)
+	}
+	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("dal.MigrateUp on DB with applied 00010+00011 failed: %v", err)
+	}
+}
+
+// TestMigration00012WorkItemProgressCommentsRoundTrip verifies that migration
+// 00012 adds progress_json and permits kind='progress' in work_item_comments,
+// rolls back cleanly to version 11, and re-applies cleanly with intact FK checks.
+func TestMigration00012WorkItemProgressCommentsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	hasCol := func(colName string) bool {
+		for _, col := range listTableColumns(ctx, t, pair.WriterSQL(), "work_item_comments") {
+			if col == colName {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json after initial Up")
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	commentID := constants.MustNewPrefixedID(constants.PrefixWorkItemComment)
+	progJSON := `{"percent":45,"note":"midway"}`
+
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "ProgBot", NameKey: "progbot", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+		ID: itemID, Depth: 1, OwnerBotID: botID, Title: "Track progress",
+		Status: "in_progress", Priority: "p2", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed work item: %v", err)
+	}
+	if err := pair.WriterQuery.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+		ID: commentID, ItemID: itemID, AuthorKind: "bot", AuthorBotID: &botID,
+		Kind: "progress", Body: "[progress: 45%] midway", AttachmentsJSON: "[]",
+		ProgressJSON: &progJSON, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert kind='progress' comment: %v", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 11); err != nil {
+		t.Fatalf("goose DownTo(11): %v", err)
+	}
+	if hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json dropped after DownTo(11)")
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 12: %v", err)
+	}
+	if !hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json restored after re-Up")
+	}
+	row, err := pair.ReaderQuery.WorkItemComment.WithContext(ctx).
+		Where(pair.ReaderQuery.WorkItemComment.ID.Eq(commentID)).First()
+	if err != nil {
+		t.Fatalf("read surviving comment after 00012 Down->Up: %v", err)
+	}
+	if row.Kind != "comment" {
+		t.Fatalf("expected rolled-back progress comment downgraded to 'comment', got %q", row.Kind)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00012 round-trip: %v", err)
+	}
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -111,7 +112,18 @@ func (h *Handler) GetSession(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.svc.GetSession(ctx, req.GetSid())
+	sid := strings.TrimSpace(req.GetSid())
+	if principal, ok := middleware.PrincipalFromRequest(c); ok && principal != nil && principal.IsAgentRun() {
+		scope := principal.AgentScope
+		if scope == nil {
+			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
+		}
+		if scope == nil || strings.TrimSpace(scope.SessionID) == "" || sid != strings.TrimSpace(scope.SessionID) {
+			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers may only read their own session."))
+			return
+		}
+	}
+	resp, err := h.svc.GetSession(ctx, sid)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -126,7 +138,27 @@ func (h *Handler) ListSessionDelegations(ctx context.Context, c *app.RequestCont
 		pack.Error(c, err)
 		return
 	}
-	resp, err := h.svc.ListSessionDelegations(ctx, req.GetSid())
+	sid := strings.TrimSpace(req.GetSid())
+	if principal, ok := middleware.PrincipalFromRequest(c); ok && principal != nil && principal.IsAgentRun() {
+		scope := principal.AgentScope
+		if scope == nil {
+			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
+		}
+		if scope == nil || strings.TrimSpace(scope.SessionID) == "" {
+			pack.Error(c, errno.Forbidden.WithMessage("Agent run scope is required to list delegations."))
+			return
+		}
+		allowed, err := h.svc.IsSessionOrDescendant(ctx, scope.SessionID, sid)
+		if err != nil {
+			pack.Error(c, err)
+			return
+		}
+		if !allowed {
+			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers may only list delegations for their own session or descendant sessions."))
+			return
+		}
+	}
+	resp, err := h.svc.ListSessionDelegations(ctx, sid)
 	if err != nil {
 		pack.Error(c, err)
 		return

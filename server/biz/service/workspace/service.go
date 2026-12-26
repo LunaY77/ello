@@ -238,20 +238,38 @@ func (s *Service) requireWorktreeRow(ctx context.Context, worktreeID string) (*m
 	return row, nil
 }
 
-func (s *Service) requireActiveBot(ctx context.Context, botID string) (*model.Bot, error) {
+func (s *Service) requireActiveBot(ctx context.Context, botRef string) (*model.Bot, error) {
+	trimmed := strings.TrimSpace(botRef)
 	b := s.db.ReaderQuery.Bot
-	row, err := b.WithContext(ctx).Where(b.ID.Eq(botID)).First()
+	row, err := b.WithContext(ctx).Where(b.ID.Eq(trimmed)).First()
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Bot not found.").
-				WithDetails(map[string]string{"entity": "bot", "entity_id": botID})
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("load bot %q: %w", trimmed, err)
 		}
-		return nil, fmt.Errorf("load bot %q: %w", botID, err)
+		nameKey := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "@")))
+		if nameKey == "" {
+			return nil, errno.ResourceNotFound.WithMessage("Bot not found.").
+				WithDetails(map[string]string{"entity": "bot", "entity_id": trimmed})
+		}
+		row, err = b.WithContext(ctx).Where(b.NameKey.Eq(nameKey), b.ArchivedAt.IsNull()).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				archived, aErr := b.WithContext(ctx).Where(b.NameKey.Eq(nameKey)).First()
+				if aErr == nil && archived != nil && archived.ArchivedAt != nil {
+					return nil, errno.WorkspaceConflict.WithMessage(
+						fmt.Sprintf("Target bot '%s' is archived.", archived.ID),
+					).WithDetails(map[string]string{"bot_id": archived.ID})
+				}
+				return nil, errno.ResourceNotFound.WithMessage("Bot not found.").
+					WithDetails(map[string]string{"entity": "bot", "entity_id": trimmed})
+			}
+			return nil, fmt.Errorf("load bot by name %q: %w", trimmed, err)
+		}
 	}
 	if row.ArchivedAt != nil {
 		return nil, errno.WorkspaceConflict.WithMessage(
-			fmt.Sprintf("Target bot '%s' is archived.", botID),
-		).WithDetails(map[string]string{"bot_id": botID})
+			fmt.Sprintf("Target bot '%s' is archived.", row.ID),
+		).WithDetails(map[string]string{"bot_id": row.ID})
 	}
 	return row, nil
 }

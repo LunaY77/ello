@@ -22,17 +22,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-type fakePeerClassifier struct {
-	allow  bool
-	reason string
-	seen   []netip.Addr
-}
-
-func (f *fakePeerClassifier) IsAllowedPeer(_ context.Context, addr netip.Addr) (bool, string) {
-	f.seen = append(f.seen, addr)
-	return f.allow, f.reason
-}
-
 type fakeVerifier struct {
 	bearer map[string]*middleware.Principal
 	ticket map[string]*middleware.Principal
@@ -122,132 +111,94 @@ func TestRequestIDRecoveryAndOTelTracing(t *testing.T) {
 	}
 }
 
-func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
-	defaultClassifier := middleware.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}
-
-	allowedIPs := []string{
-		"127.0.0.1",
-		"::1",
-		"10.0.0.5",
-		"172.16.4.8",
-		"192.168.1.99",
-		"169.254.10.20",
-		"100.64.0.1",
-		"100.127.255.254",
-		"::ffff:100.84.12.9",
-		"fd7a:115c:a1e0::1",
-		"fe80::1",
-	}
-	for _, raw := range allowedIPs {
-		addr := netip.MustParseAddr(raw)
-		if ok, _ := defaultClassifier.IsAllowedPeer(context.Background(), addr); !ok {
-			t.Fatalf("expected %s to be allowed by DefaultPeerClassifier", raw)
-		}
-	}
-
-	deniedIPs := []string{"8.8.8.8", "1.1.1.1", "100.128.0.1", "2001:4860:4860::8888", "::ffff:8.8.8.8"}
-	for _, raw := range deniedIPs {
-		addr := netip.MustParseAddr(raw)
-		if ok, _ := defaultClassifier.IsAllowedPeer(context.Background(), addr); ok {
-			t.Fatalf("expected public IP %s to be denied by DefaultPeerClassifier", raw)
-		}
-	}
-
-	// RefusePublic overrides AllowPublic.
-	refuseWins := middleware.DefaultPeerClassifier{AllowPublic: true, RefusePublic: true}
-	if ok, _ := refuseWins.IsAllowedPeer(context.Background(), netip.MustParseAddr("8.8.8.8")); ok {
-		t.Fatal("RefusePublic=true must override AllowPublic=true")
-	}
-
-	// End-to-end middleware test: spoofed X-Forwarded-For cannot bypass real TCP peer IP.
-	classifier := &fakePeerClassifier{allow: false, reason: "tailscale_whois_denied"}
+func TestExtractRealClientIPStrictTransportPeer(t *testing.T) {
+	// 1. Real TCP peer IP is extracted directly from c.RemoteAddr(), ignoring
+	//    spoofed X-Forwarded-For / X-Real-IP headers and SetClientIPFunc.
 	rc := app.NewContext(0)
 	rc.Request.SetMethod(consts.MethodGet)
 	rc.Request.SetRequestURI("/v1/health")
 	rc.Request.Header.Set("X-Forwarded-For", "127.0.0.1")
+	rc.Request.Header.Set("X-Real-IP", "127.0.0.1")
 	rc.SetClientIPFunc(func(*app.RequestContext) string { return "127.0.0.1" })
-	// Inject a real public peer via mock RemoteAddr on RequestContext? Hertz's
-	// RequestContext exposes RemoteAddr() backed by conn; verify via fake conn.
 	rc.SetConn(fakeNetConn{remote: &net.TCPAddr{IP: net.ParseIP("8.8.8.8"), Port: 54321}})
 
-	handler := middleware.NetworkBoundary(classifier)
-	handler(context.Background(), rc)
-	if rc.Response.StatusCode() != http.StatusForbidden {
-		t.Fatalf("NetworkBoundary status = %d, want 403", rc.Response.StatusCode())
-	}
-	if len(classifier.seen) != 1 || classifier.seen[0].String() != "8.8.8.8" {
-		t.Fatalf("expected classifier to inspect real peer 8.8.8.8, got %v", classifier.seen)
-	}
-	env := decodeErrEnvelope(t, rc.Response.Body())
-	if env.Error.Key != errno.Forbidden.Key || env.Error.Details["reason"] != "tailscale_whois_denied" {
-		t.Fatalf("unexpected NetworkBoundary error envelope: %+v", env)
+	addr, isUnix, ok := middleware.ExtractRealClientIP(rc)
+	if !ok || isUnix || addr != netip.MustParseAddr("8.8.8.8") {
+		t.Fatalf("ExtractRealClientIP(public TCP) = (%v, %v, %v), want (8.8.8.8, false, true)", addr, isUnix, ok)
 	}
 
-	// Unix socket peer is treated as local IPC and always allowed.
-	unixRC := app.NewContext(0)
-	unixRC.SetConn(fakeNetConn{remote: &net.UnixAddr{Name: "/tmp/ello.sock", Net: "unix"}})
-	called := false
-	unixRC.SetHandlers([]app.HandlerFunc{
-		middleware.NetworkBoundary(classifier),
-		func(_ context.Context, c *app.RequestContext) {
-			called = true
-			c.SetStatusCode(http.StatusOK)
-		},
-	})
-	unixRC.Next(context.Background())
-	if !called || unixRC.Response.StatusCode() != http.StatusOK {
-		t.Fatalf("expected Unix socket peer to pass NetworkBoundary, called=%v status=%d", called, unixRC.Response.StatusCode())
+	// 2. IPv4-mapped IPv6 addresses are unmapped to canonical IPv4, and zone IDs stripped.
+	for _, tc := range []struct {
+		name   string
+		remote net.Addr
+		want   netip.Addr
+	}{
+		{name: "ipv4_loopback", remote: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 41000}, want: netip.MustParseAddr("127.0.0.1")},
+		{name: "ipv6_loopback", remote: &net.TCPAddr{IP: net.ParseIP("::1"), Port: 41000}, want: netip.MustParseAddr("::1")},
+		{name: "ipv4_mapped_ipv6", remote: &net.TCPAddr{IP: net.ParseIP("::ffff:100.84.12.9"), Port: 41000}, want: netip.MustParseAddr("100.84.12.9")},
+		{name: "string_addr_with_zone", remote: fakeAddr{netName: "tcp", value: "[fe80::1%en0]:41000"}, want: netip.MustParseAddr("fe80::1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := app.NewContext(0)
+			c.SetConn(fakeNetConn{remote: tc.remote})
+			got, unix, valid := middleware.ExtractRealClientIP(c)
+			if !valid || unix || got != tc.want {
+				t.Fatalf("ExtractRealClientIP(%s) = (%v, %v, %v), want (%v, false, true)", tc.name, got, unix, valid, tc.want)
+			}
+		})
 	}
 
-	// Custom net.Addr with unix network name is allowed as local IPC.
-	unixCustomRC := app.NewContext(0)
-	unixCustomRC.SetConn(fakeNetConn{remote: fakeAddr{netName: "unix", value: ""}})
-	unixCustomCalled := false
-	unixCustomRC.SetHandlers([]app.HandlerFunc{
-		middleware.NetworkBoundary(classifier),
-		func(_ context.Context, c *app.RequestContext) {
-			unixCustomCalled = true
-			c.SetStatusCode(http.StatusOK)
-		},
-	})
-	unixCustomRC.Next(context.Background())
-	if !unixCustomCalled || unixCustomRC.Response.StatusCode() != http.StatusOK {
-		t.Fatalf("expected custom unix net.Addr to pass NetworkBoundary, called=%v status=%d", unixCustomCalled, unixCustomRC.Response.StatusCode())
-	}
-
-	// Fail-closed regression: remote == nil, typed-nil *net.UnixAddr, and non-Unix
-	// empty/"@" addresses must NEVER panic or fail open (must return 403 FORBIDDEN).
-	var nilUnix *net.UnixAddr
-	failClosedAddrs := []struct {
+	// 3. Unix domain sockets (both *net.UnixAddr and custom unix net.Addr) report isUnix=true.
+	for _, tc := range []struct {
 		name   string
 		remote net.Addr
 	}{
-		{name: "nil remote", remote: nil},
+		{name: "unix_addr", remote: &net.UnixAddr{Name: "/tmp/ello.sock", Net: "unix"}},
+		{name: "custom_unix_addr", remote: fakeAddr{netName: "unix", value: ""}},
+		{name: "custom_unixpacket_addr", remote: fakeAddr{netName: "unixpacket", value: ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := app.NewContext(0)
+			c.SetConn(fakeNetConn{remote: tc.remote})
+			_, unix, valid := middleware.ExtractRealClientIP(c)
+			if !valid || !unix {
+				t.Fatalf("ExtractRealClientIP(%s) = (_, %v, %v), want (_, true, true)", tc.name, unix, valid)
+			}
+		})
+	}
+
+	// 4. Fail-closed regression: nil context, nil remote (Hertz zeroTCPAddr 0.0.0.0:0),
+	//    typed-nil *net.UnixAddr / *net.TCPAddr, and empty/invalid addresses must
+	//    never panic or pass IsLoopbackOrUnixPeer.
+	if _, unix, valid := middleware.ExtractRealClientIP(nil); valid || unix {
+		t.Fatalf("ExtractRealClientIP(nil) = (_, %v, %v), want (_, false, false)", unix, valid)
+	}
+	nilRemoteRC := app.NewContext(0)
+	nilRemoteRC.SetConn(fakeNetConn{remote: nil})
+	if addr, unix, _ := middleware.ExtractRealClientIP(nilRemoteRC); unix || addr.IsLoopback() || middleware.IsLoopbackOrUnixPeer(nilRemoteRC) {
+		t.Fatalf("nil remote unexpectedly treated as loopback/unix: addr=%v unix=%v", addr, unix)
+	}
+
+	var nilUnix *net.UnixAddr
+	var nilTCP *net.TCPAddr
+	invalidAddrs := []struct {
+		name   string
+		remote net.Addr
+	}{
 		{name: "typed nil UnixAddr", remote: nilUnix},
+		{name: "typed nil TCPAddr", remote: nilTCP},
 		{name: "tcp empty addr", remote: fakeAddr{netName: "tcp", value: ""}},
 		{name: "tcp at-sign addr", remote: fakeAddr{netName: "tcp", value: "@"}},
 		{name: "empty network and addr", remote: fakeAddr{netName: "", value: ""}},
 		{name: "unparseable addr", remote: fakeAddr{netName: "tcp", value: "not-an-ip"}},
 	}
-	for _, tc := range failClosedAddrs {
+	for _, tc := range invalidAddrs {
 		t.Run(tc.name, func(t *testing.T) {
-			badRC := app.NewContext(0)
-			badRC.SetConn(fakeNetConn{remote: tc.remote})
-			badCalled := false
-			badRC.SetHandlers([]app.HandlerFunc{
-				middleware.NetworkBoundary(defaultClassifier),
-				func(_ context.Context, c *app.RequestContext) {
-					badCalled = true
-					c.SetStatusCode(http.StatusOK)
-				},
-			})
-			badRC.Next(context.Background())
-			if badCalled || badRC.Response.StatusCode() != http.StatusForbidden {
-				t.Fatalf("%s bypassed NetworkBoundary: called=%v status=%d, want 403", tc.name, badCalled, badRC.Response.StatusCode())
-			}
-			env := decodeErrEnvelope(t, badRC.Response.Body())
-			if env.Error.Key != errno.Forbidden.Key {
-				t.Fatalf("%s error code = %q, want FORBIDDEN", tc.name, env.Error.Key)
+			c := app.NewContext(0)
+			c.SetConn(fakeNetConn{remote: tc.remote})
+			_, unix, valid := middleware.ExtractRealClientIP(c)
+			if valid || unix || middleware.IsLoopbackOrUnixPeer(c) {
+				t.Fatalf("ExtractRealClientIP(%s) = (_, %v, %v), want (_, false, false)", tc.name, unix, valid)
 			}
 		})
 	}

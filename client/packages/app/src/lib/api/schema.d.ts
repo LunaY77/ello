@@ -13,7 +13,31 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Issue one-time SSE or WebSocket stream ticket
+     * @description Issue one-time SSE or WebSocket stream ticket. Issues a 30-second single-use ticket scoped to events, session, terminal, or host_bridge.
+     */
     post: operations['AuthControlPlaneService_IssueStreamTicket'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/auth/whoami': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get authenticated caller identity and scopes
+     * @description Get authenticated caller identity and scopes. Returns role, granted scopes, and active Bot/Session/Worktree context for agent_run tokens.
+     */
+    get: operations['AuthControlPlaneService_GetWhoAmI'];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -27,6 +51,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get lightweight first-screen bootstrap snapshot
+     * @description Get lightweight first-screen bootstrap snapshot. Aggregates Bots, folders, projects, pending inbox count, global settings, and harnesses.
+     */
     get: operations['AuthControlPlaneService_GetBootstrap'];
     put?: never;
     post?: never;
@@ -43,9 +71,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Bot Folders --- */
+    /**
+     * List Bot folders Returns all ordered Bot sidebar folders and their unread counts
+     * @description List Bot folders Returns all ordered Bot sidebar folders and their unread counts.
+     */
     get: operations['BotService_ListBotFolders'];
     put?: never;
+    /**
+     * Create Bot folder Creates a new sidebar folder for grouping Bots
+     * @description Create Bot folder Creates a new sidebar folder for grouping Bots.
+     */
     post: operations['BotService_CreateBotFolder'];
     delete?: never;
     options?: never;
@@ -62,6 +97,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Reorder Bot folders Updates the display order of all Bot folders atomically
+     * @description Reorder Bot folders Updates the display order of all Bot folders atomically.
+     */
     post: operations['BotService_ReorderBotFolders'];
     delete?: never;
     options?: never;
@@ -79,9 +118,17 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Delete Bot folder Deletes a Bot folder and unassigns its member Bots
+     * @description Delete Bot folder Deletes a Bot folder and unassigns its member Bots.
+     */
     delete: operations['BotService_DeleteBotFolder'];
     options?: never;
     head?: never;
+    /**
+     * Update Bot folder Renames or edits metadata of a Bot folder
+     * @description Update Bot folder Renames or edits metadata of a Bot folder.
+     */
     patch: operations['BotService_UpdateBotFolder'];
     trace?: never;
   };
@@ -94,6 +141,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Mark Bot folder read Marks all unread sessions inside the folder as read
+     * @description Mark Bot folder read Marks all unread sessions inside the folder as read.
+     */
     post: operations['BotService_MarkBotFolderRead'];
     delete?: never;
     options?: never;
@@ -108,9 +159,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Bots & Lifecycle & Projects --- */
+    /**
+     * List Bots Returns keyset-paginated Bots; agent_run callers receive a read-only directory projection
+     * @description List Bots Returns keyset-paginated Bots; agent_run callers receive a read-only directory projection.
+     */
     get: operations['BotService_ListBots'];
     put?: never;
+    /**
+     * Create Bot Creates a new Bot with its Home Session, SOUL.md, and initial permissions
+     * @description Create Bot Creates a new Bot with its Home Session, SOUL.md, and initial permissions.
+     */
     post: operations['BotService_CreateBot'];
     delete?: never;
     options?: never;
@@ -125,12 +183,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Bot detail Returns full Bot metadata, project grants, and memory summary statistics
+     * @description Get Bot detail Returns full Bot metadata, project grants, and memory summary statistics.
+     */
     get: operations['BotService_GetBot'];
     put?: never;
     post?: never;
+    /**
+     * Delete Bot Soft-deletes a Bot and releases its active leases and scheduled automations
+     * @description Delete Bot Soft-deletes a Bot and releases its active leases and scheduled automations.
+     */
     delete: operations['BotService_DeleteBot'];
     options?: never;
     head?: never;
+    /**
+     * Update Bot Applies partial updates to a Bot's identity, harness defaults, or folder assignment
+     * @description Update Bot Applies partial updates to a Bot's identity, harness defaults, or folder assignment.
+     */
     patch: operations['BotService_UpdateBot'];
     trace?: never;
   };
@@ -143,6 +213,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Reset Bot home session Archives the current Home Session and provisions a fresh one for the Bot
+     * @description Reset Bot home session Archives the current Home Session and provisions a fresh one for the Bot.
+     */
     post: operations['BotService_ResetBotHomeSession'];
     delete?: never;
     options?: never;
@@ -157,6 +231,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List Bot memory topics Lists keyset-paginated memory topics owned by the Bot; agent_run callers are restricted to their
+     * @description List Bot memory topics Lists keyset-paginated memory topics owned by the Bot; agent_run callers are restricted to their own Bot.
+     */
     get: operations['BotService_ListBotMemory'];
     put?: never;
     post?: never;
@@ -173,7 +251,15 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot
+     * @description Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot.
+     */
     get: operations['BotService_GetBotMemoryIndex'];
+    /**
+     * Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control
+     * @description Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control.
+     */
     put: operations['BotService_PutBotMemoryIndex'];
     post?: never;
     delete?: never;
@@ -191,6 +277,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Trigger Bot memory tidy Starts an asynchronous memory tidy job for the Bot
+     * @description Trigger Bot memory tidy Starts an asynchronous memory tidy job for the Bot.
+     */
     post: operations['BotService_TriggerBotMemoryTidy'];
     delete?: never;
     options?: never;
@@ -205,6 +295,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List Bot memory tidy runs Lists historical memory tidy audit records for the Bot
+     * @description List Bot memory tidy runs Lists historical memory tidy audit records for the Bot.
+     */
     get: operations['BotService_ListBotTidyRuns'];
     put?: never;
     post?: never;
@@ -221,6 +315,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Bot memory tidy run Returns a single memory tidy audit run and its diff summary
+     * @description Get Bot memory tidy run Returns a single memory tidy audit run and its diff summary.
+     */
     get: operations['BotService_GetBotTidyRun'];
     put?: never;
     post?: never;
@@ -239,6 +337,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Undo Bot memory tidy run Rolls back files modified by a completed memory tidy run
+     * @description Undo Bot memory tidy run Rolls back files modified by a completed memory tidy run.
+     */
     post: operations['BotService_UndoBotTidyRun'];
     delete?: never;
     options?: never;
@@ -253,9 +355,21 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Bot memory topic Reads a single Bot memory topic by slug; agent_run callers are restricted to their own Bot
+     * @description Get Bot memory topic Reads a single Bot memory topic by slug; agent_run callers are restricted to their own Bot.
+     */
     get: operations['BotService_GetBotMemoryTopic'];
+    /**
+     * Put Bot memory topic Creates or updates a Bot memory topic via structured fields or raw Markdown content
+     * @description Put Bot memory topic Creates or updates a Bot memory topic via structured fields or raw Markdown content.
+     */
     put: operations['BotService_PutBotMemoryTopic'];
     post?: never;
+    /**
+     * Delete Bot memory topic Deletes a Bot memory topic under optional expected_revision check
+     * @description Delete Bot memory topic Deletes a Bot memory topic under optional expected_revision check.
+     */
     delete: operations['BotService_DeleteBotMemoryTopic'];
     options?: never;
     head?: never;
@@ -271,6 +385,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Mute Bot Silences desktop notifications from the Bot while keeping it active
+     * @description Mute Bot Silences desktop notifications from the Bot while keeping it active.
+     */
     post: operations['BotService_MuteBot'];
     delete?: never;
     options?: never;
@@ -287,6 +405,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Pause Bot Pauses automatic wakeups and background runs for the Bot
+     * @description Pause Bot Pauses automatic wakeups and background runs for the Bot.
+     */
     post: operations['BotService_PauseBot'];
     delete?: never;
     options?: never;
@@ -301,6 +423,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List Bot project grants Lists all projects granted to the Bot and their permission levels
+     * @description List Bot project grants Lists all projects granted to the Bot and their permission levels.
+     */
     get: operations['BotService_ListBotProjects'];
     put?: never;
     post?: never;
@@ -318,8 +444,16 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
+    /**
+     * Grant project access to Bot Grants or updates a Bot's access to a project
+     * @description Grant project access to Bot Grants or updates a Bot's access to a project.
+     */
     put: operations['BotService_GrantBotProject'];
     post?: never;
+    /**
+     * Revoke Bot project access Revokes a Bot's access grant on a project
+     * @description Revoke Bot project access Revokes a Bot's access grant on a project.
+     */
     delete: operations['BotService_RevokeBotProject'];
     options?: never;
     head?: never;
@@ -333,6 +467,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Preview assembled system prompt layers for a Bot
+     * @description Preview assembled system prompt layers for a Bot. Returns ordered prompt layers, token counts, and edit targets for bot_id.
+     */
     get: operations['SessionService_GetBotPromptPreview'];
     put?: never;
     post?: never;
@@ -351,6 +489,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Resume Bot Resumes a paused Bot so queued wakeups and automations can run
+     * @description Resume Bot Resumes a paused Bot so queued wakeups and automations can run.
+     */
     post: operations['BotService_ResumeBot'];
     delete?: never;
     options?: never;
@@ -365,8 +507,15 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- SOUL.md & Bot Memory & Tidy --- */
+    /**
+     * Get Bot SOUL.md Reads a Bot's SOUL.md document and revision; agent_run callers may only read their own Bot
+     * @description Get Bot SOUL.md Reads a Bot's SOUL.md document and revision; agent_run callers may only read their own Bot.
+     */
     get: operations['BotService_GetBotSoul'];
+    /**
+     * Update Bot SOUL.md Writes a Bot's SOUL.md document under optimistic revision control
+     * @description Update Bot SOUL.md Writes a Bot's SOUL.md document under optimistic revision control.
+     */
     put: operations['BotService_PutBotSoul'];
     post?: never;
     delete?: never;
@@ -384,6 +533,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Unmute Bot Restores desktop notifications for the Bot
+     * @description Unmute Bot Restores desktop notifications for the Bot.
+     */
     post: operations['BotService_UnmuteBot'];
     delete?: never;
     options?: never;
@@ -398,8 +551,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List managed browser profiles
+     * @description List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project, session).
+     */
     get: operations['AutomationService_ListBrowserProfiles'];
     put?: never;
+    /**
+     * Create a managed browser profile
+     * @description Create a managed browser profile. Allocates an isolated browser partition for global, bot, project, or session use.
+     */
     post: operations['AutomationService_CreateBrowserProfile'];
     delete?: never;
     options?: never;
@@ -414,9 +575,17 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get browser profile details
+     * @description Get browser profile details. Returns metadata for a single managed browser profile by profile_id.
+     */
     get: operations['AutomationService_GetBrowserProfile'];
     put?: never;
     post?: never;
+    /**
+     * Delete a managed browser profile
+     * @description Delete a managed browser profile. Removes the profile configuration by profile_id.
+     */
     delete: operations['AutomationService_DeleteBrowserProfile'];
     options?: never;
     head?: never;
@@ -430,8 +599,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List controlled browser tabs
+     * @description List controlled browser tabs. Optionally filters open tabs by session_id or project_id.
+     */
     get: operations['AutomationService_ListBrowserTabs'];
     put?: never;
+    /**
+     * Open a new controlled browser tab
+     * @description Open a new controlled browser tab. Launches a tab under the target profile and optional session or project scope.
+     */
     post: operations['AutomationService_CreateBrowserTab'];
     delete?: never;
     options?: never;
@@ -446,12 +623,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get controlled browser tab details
+     * @description Get controlled browser tab details. Returns URL, title, control owner, control epoch, and handoff status.
+     */
     get: operations['AutomationService_GetBrowserTab'];
     put?: never;
     post?: never;
+    /**
+     * Close a controlled browser tab
+     * @description Close a controlled browser tab. Closes the active page and removes its runtime registration.
+     */
     delete: operations['AutomationService_DeleteBrowserTab'];
     options?: never;
     head?: never;
+    /**
+     * Update controlled browser tab metadata
+     * @description Update controlled browser tab metadata. Partially updates URL, title, pin state, host kind, or bindings.
+     */
     patch: operations['AutomationService_PatchBrowserTab'];
     trace?: never;
   };
@@ -464,6 +653,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Execute a single browser tab action
+     * @description Execute a single browser tab action. Runs a guarded DOM or navigation action and returns redacted effects.
+     */
     post: operations['AutomationService_ExecuteBrowserTabAction'];
     delete?: never;
     options?: never;
@@ -480,6 +673,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Execute a batch of browser tab actions
+     * @description Execute a batch of browser tab actions. Runs ordered action steps sequentially with optional bail-on-error semantics.
+     */
     post: operations['AutomationService_ExecuteBrowserTabBatch'];
     delete?: never;
     options?: never;
@@ -496,6 +693,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Resume automated control after human handoff
+     * @description Resume automated control after human handoff. Resolves any pending handoff inbox card and returns tab control to the agent.
+     */
     post: operations['AutomationService_ResumeBrowserTabHandoff'];
     delete?: never;
     options?: never;
@@ -512,6 +713,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Take over browser tab control for a human operator
+     * @description Take over browser tab control for a human operator. Advances control_epoch and pauses automated actions on the tab.
+     */
     post: operations['AutomationService_TakeoverBrowserTabHandoff'];
     delete?: never;
     options?: never;
@@ -526,6 +731,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Capture a semantic browser tab snapshot
+     * @description Capture a semantic browser tab snapshot. Returns full, compact, interactive-only, or delta DOM accessibility text.
+     */
     get: operations['AutomationService_GetBrowserTabSnapshot'];
     put?: never;
     post?: never;
@@ -542,9 +751,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Code Comments --- */
+    /**
+     * List code review comments
+     * @description List code review comments. Filters inline code comments by worktree, file path, or status.
+     */
     get: operations['WorkspaceRuntimeService_ListCodeComments'];
     put?: never;
+    /**
+     * Create a code review comment
+     * @description Create a code review comment. Attaches an inline review comment to a file and line range in a worktree.
+     */
     post: operations['WorkspaceRuntimeService_CreateCodeComment'];
     delete?: never;
     options?: never;
@@ -561,6 +777,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Batch-send pending code comments to a session
+     * @description Batch-send pending code comments to a session. Bundles open review comments and dispatches them as a turn.
+     */
     post: operations['WorkspaceRuntimeService_BatchSendCodeComments'];
     delete?: never;
     options?: never;
@@ -575,12 +795,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get a code review comment
+     * @description Get a code review comment. Returns metadata, anchor line, and body for comment_id.
+     */
     get: operations['WorkspaceRuntimeService_GetCodeComment'];
     put?: never;
     post?: never;
+    /**
+     * Delete a code review comment
+     * @description Delete a code review comment. Permanently removes comment_id.
+     */
     delete: operations['WorkspaceRuntimeService_DeleteCodeComment'];
     options?: never;
     head?: never;
+    /**
+     * Update a code review comment
+     * @description Update a code review comment. Modifies body or resolution status of comment_id.
+     */
     patch: operations['WorkspaceRuntimeService_UpdateCodeComment'];
     trace?: never;
   };
@@ -591,8 +823,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List configured external connectors
+     * @description List configured external connectors. Optionally filters by kind or enabled state with cursor pagination.
+     */
     get: operations['ConnectorService_ListConnectors'];
     put?: never;
+    /**
+     * Create an external connector
+     * @description Create an external connector. Registers a Feishu or GitHub connector with encrypted credential storage.
+     */
     post: operations['ConnectorService_CreateConnector'];
     delete?: never;
     options?: never;
@@ -607,6 +847,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List connector invocation audit logs
+     * @description List connector invocation audit logs. Returns paginated audit entries; agent_run callers are scoped strictly to GitHub entries for their own Bot.
+     */
     get: operations['ConnectorService_ListConnectorAuditLogs'];
     put?: never;
     post?: never;
@@ -623,7 +867,15 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get global GitHub Bot access policy
+     * @description Get global GitHub Bot access policy. Returns the current mode and allowed Bot IDs governing GitHub credential usage.
+     */
     get: operations['ConnectorService_GetGitHubPolicy'];
+    /**
+     * Update global GitHub Bot access policy
+     * @description Update global GitHub Bot access policy. Sets the access mode and allowed Bot IDs for GitHub operations.
+     */
     put: operations['ConnectorService_UpdateGitHubPolicy'];
     post?: never;
     delete?: never;
@@ -639,12 +891,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get external connector details
+     * @description Get external connector details. Returns sanitized configuration, connection state, and Bot ACL for cid.
+     */
     get: operations['ConnectorService_GetConnector'];
     put?: never;
     post?: never;
+    /**
+     * Delete an external connector
+     * @description Delete an external connector. Stops the runtime adapter and removes connector metadata and credentials.
+     */
     delete: operations['ConnectorService_DeleteConnector'];
     options?: never;
     head?: never;
+    /**
+     * Update an external connector
+     * @description Update an external connector. Applies partial settings or credential changes under optimistic expected_revision.
+     */
     patch: operations['ConnectorService_UpdateConnector'];
     trace?: never;
   };
@@ -655,8 +919,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List connector Bot ACL entries
+     * @description List connector Bot ACL entries. Returns Bots authorized to use connector cid.
+     */
     get: operations['ConnectorService_ListConnectorBotACL'];
     put?: never;
+    /**
+     * Grant Bot access to a connector
+     * @description Grant Bot access to a connector. Adds a Bot ACL binding on connector cid using request body bot_id.
+     */
     post: operations['ConnectorService_GrantConnectorBotACLPost'];
     delete?: never;
     options?: never;
@@ -672,8 +944,16 @@ export interface paths {
       cookie?: never;
     };
     get?: never;
+    /**
+     * Idempotently grant Bot access to a connector
+     * @description Idempotently grant Bot access to a connector. Ensures bot_id is authorized to invoke connector cid.
+     */
     put: operations['ConnectorService_GrantConnectorBotACLPut'];
     post?: never;
+    /**
+     * Revoke Bot access from a connector
+     * @description Revoke Bot access from a connector. Removes bot_id from connector cid's Bot ACL.
+     */
     delete: operations['ConnectorService_RevokeConnectorBotACL'];
     options?: never;
     head?: never;
@@ -687,6 +967,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get GitHub diagnostics for a specific connector
+     * @description Get GitHub diagnostics for a specific connector. Reports gh auth accounts, scope checks, repo mappings, and rate limits for cid.
+     */
     get: operations['ConnectorService_GetConnectorGitHubStatus'];
     put?: never;
     post?: never;
@@ -705,6 +989,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Probe connector connectivity
+     * @description Probe connector connectivity. Runs a non-destructive reachability and credential check against the external provider.
+     */
     post: operations['ConnectorService_ProbeConnector'];
     delete?: never;
     options?: never;
@@ -721,6 +1009,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Reconnect a connector runtime adapter
+     * @description Reconnect a connector runtime adapter. Restarts the active adapter connection for connector cid.
+     */
     post: operations['ConnectorService_ReconnectConnector'];
     delete?: never;
     options?: never;
@@ -737,6 +1029,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Start a connector runtime adapter
+     * @description Start a connector runtime adapter. Activates inbound/outbound message handling for connector cid.
+     */
     post: operations['ConnectorService_StartConnector'];
     delete?: never;
     options?: never;
@@ -753,6 +1049,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Stop a connector runtime adapter
+     * @description Stop a connector runtime adapter. Gracefully disconnects the running adapter for connector cid.
+     */
     post: operations['ConnectorService_StopConnector'];
     delete?: never;
     options?: never;
@@ -769,6 +1069,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Receive an HMAC-signed GitHub webhook event
+     * @description Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching workflow events.
+     */
     post: operations['ConnectorService_ReceiveGitHubWebhook'];
     delete?: never;
     options?: never;
@@ -783,8 +1087,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List connector peer whitelist entries
+     * @description List connector peer whitelist entries. Returns external users or chats permitted to interact through connector cid.
+     */
     get: operations['ConnectorService_ListConnectorWhitelist'];
     put?: never;
+    /**
+     * Add or update a connector whitelist peer
+     * @description Add or update a connector whitelist peer. Upserts an external peer authorization record on connector cid.
+     */
     post: operations['ConnectorService_UpsertConnectorWhitelistMember'];
     delete?: never;
     options?: never;
@@ -802,7 +1114,131 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Remove a connector whitelist peer
+     * @description Remove a connector whitelist peer. Revokes external peer_id from connector cid.
+     */
     delete: operations['ConnectorService_RemoveConnectorWhitelistMember'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/delegate/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel a delegated task
+     * @description Cancel a delegated task. Stops the active worker run and transitions the delegation task to cancelled.
+     */
+    post: operations['OrchestrateService_CancelDelegation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/delegate/done': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Report completion or progress on a delegated task
+     * @description Report completion or progress on a delegated task. Records worker result, summary, and artifact handles and wakes the coordinator.
+     */
+    post: operations['OrchestrateService_CompleteDelegation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/delegate/followup': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Send a follow-up or reassignment on a delegated task
+     * @description Send a follow-up or reassignment on a delegated task. Resumes the worker session or starts a fresh attempt with new instructions.
+     */
+    post: operations['OrchestrateService_FollowupDelegation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/delegate/start': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Start one or more delegated tasks
+     * @description Start one or more delegated tasks. Dispatches work to target Bots with optional isolated worktree and persistent wait registration.
+     */
+    post: operations['OrchestrateService_StartDelegation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/delegate/status': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Inspect delegation task status
+     * @description Inspect delegation task status. Returns tasks, dispatches, and aggregate counts for a Swarm, task_id, or coordinator session.
+     */
+    post: operations['OrchestrateService_GetDelegationStatus'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/delegate/wait': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Wait for a delegated task state transition
+     * @description Wait for a delegated task state transition. Blocks briefly until the target task reaches the requested condition or times out.
+     */
+    post: operations['OrchestrateService_WaitDelegation'];
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -815,6 +1251,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List paired devices
+     * @description List paired devices. Returns active paired UI clients and execution nodes, optionally including revoked devices.
+     */
     get: operations['AuthControlPlaneService_ListDevices'];
     put?: never;
     post?: never;
@@ -834,9 +1274,17 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Revoke a paired device
+     * @description Revoke a paired device. Immediately invalidates the device token and disconnects active SSE and WebSocket channels.
+     */
     delete: operations['AuthControlPlaneService_RevokeDevice'];
     options?: never;
     head?: never;
+    /**
+     * Rename a paired device
+     * @description Rename a paired device. Updates the display name of an active paired device.
+     */
     patch: operations['AuthControlPlaneService_RenameDevice'];
     trace?: never;
   };
@@ -847,6 +1295,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Poll incremental control-plane change events
+     * @description Poll incremental control-plane change events. Returns ordered SQLite outbox deltas after the requested sequence number.
+     */
     get: operations['AuthControlPlaneService_ListChanges'];
     put?: never;
     post?: never;
@@ -863,6 +1315,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Subscribe to the global SSE event stream
+     * @description Subscribe to the global SSE event stream. Streams real-time control-plane deltas with 15-second keepalive pings and cursor resume.
+     */
     get: operations['AuthControlPlaneService_StreamEvents'];
     put?: never;
     post?: never;
@@ -879,11 +1335,94 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Filesystem (1 route) --- */
+    /**
+     * List local directories
+     * @description List local directories. Browses allowed host filesystem directories for project registration.
+     */
     get: operations['WorkspaceGitService_ListDirs'];
     put?: never;
     post?: never;
     delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/github/pr': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get a GitHub pull request snapshot
+     * @description Get a GitHub pull request snapshot. Fetches PR state, CI checks, and unresolved reviews using conditional ETag caching and live rate-limit telemetry.
+     */
+    get: operations['ConnectorService_GetGitHubPR'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/github/status': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get local GitHub CLI authentication and quota status
+     * @description Get local GitHub CLI authentication and quota status. Diagnoses active gh CLI accounts, required token scopes, repo mappings, and REST rate limits.
+     */
+    get: operations['ConnectorService_GetGitHubStatus'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/github/watch-pr': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Register a one-shot GitHub pull request watch
+     * @description Register a one-shot GitHub pull request watch. Arms event-driven monitoring for CI, reviews, merges, and closes on the target PR.
+     */
+    post: operations['ConnectorService_WatchGitHubPR'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/github/watch-pr/{wait_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Cancel a GitHub pull request watch
+     * @description Cancel a GitHub pull request watch. Disarms an active watch-pr record by wait_id.
+     */
+    delete: operations['ConnectorService_CancelGitHubWatchPR'];
     options?: never;
     head?: never;
     patch?: never;
@@ -896,6 +1435,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List available execution harnesses
+     * @description List available execution harnesses. Returns cached or refreshed installation, health, model, and capability metadata.
+     */
     get: operations['HarnessService_ListHarnesses'];
     put?: never;
     post?: never;
@@ -914,6 +1457,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Cancel Antigravity OAuth login flow
+     * @description Cancel Antigravity OAuth login flow. Aborts an in-progress Antigravity sign-in flow by flow_id.
+     */
     post: operations['HarnessService_CancelAgyAuthLogin'];
     delete?: never;
     options?: never;
@@ -930,6 +1477,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Complete Antigravity OAuth login flow
+     * @description Complete Antigravity OAuth login flow. Submits the OAuth callback URL or authorization code for a pending flow.
+     */
     post: operations['HarnessService_CompleteAgyAuthLogin'];
     delete?: never;
     options?: never;
@@ -946,6 +1497,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Start Antigravity OAuth login flow
+     * @description Start Antigravity OAuth login flow. Initiates an interactive sign-in flow and returns its tracking flow_id and authorization URL.
+     */
     post: operations['HarnessService_StartAgyAuthLogin'];
     delete?: never;
     options?: never;
@@ -960,6 +1515,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Antigravity authentication status
+     * @description Get Antigravity authentication status. Returns current sign-in state, auth mode, and any active OAuth login flow.
+     */
     get: operations['HarnessService_GetAgyAuthStatus'];
     put?: never;
     post?: never;
@@ -978,6 +1537,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Reset Antigravity circuit breaker
+     * @description Reset Antigravity circuit breaker. Clears a tripped circuit breaker and forces a fresh Antigravity harness probe.
+     */
     post: operations['HarnessService_ResetAgyCircuitBreaker'];
     delete?: never;
     options?: never;
@@ -992,6 +1555,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Antigravity model quota snapshot
+     * @description Get Antigravity model quota snapshot. Returns cached or lazily fetched per-pool quota utilization buckets.
+     */
     get: operations['HarnessService_GetAgyQuota'];
     put?: never;
     post?: never;
@@ -1010,6 +1577,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Refresh Antigravity model quota snapshot
+     * @description Refresh Antigravity model quota snapshot. Triggers a guarded live refresh of Antigravity quota buckets.
+     */
     post: operations['HarnessService_RefreshAgyQuota'];
     delete?: never;
     options?: never;
@@ -1026,6 +1597,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Probe execution harnesses
+     * @description Probe execution harnesses. Forces a fresh live capability and health probe for the specified or all harnesses.
+     */
     post: operations['HarnessService_ProbeHarnesses'];
     delete?: never;
     options?: never;
@@ -1040,6 +1615,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get control-plane health and subsystem status
+     * @description Get control-plane health and subsystem status. Returns database readiness, active run count, connector count, and observability status.
+     */
     get: operations['AuthControlPlaneService_GetHealth'];
     put?: never;
     post?: never;
@@ -1056,6 +1635,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List online execution hosts
+     * @description List online execution hosts. Returns connected desktop and remote execution nodes with capabilities and heartbeat state.
+     */
     get: operations['HostBridgeService_ListHosts'];
     put?: never;
     post?: never;
@@ -1074,6 +1657,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Upload a remote execution host artifact
+     * @description Upload a remote execution host artifact. Streams a binary artifact (up to 50 MiB) from an execution node bound to host_id.
+     */
     post: operations['HostBridgeService_UploadArtifact'];
     delete?: never;
     options?: never;
@@ -1088,7 +1675,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Unified Inbox --- */
+    /**
+     * List Inbox items Lists keyset-paginated unified Inbox approval, ask, and offer cards
+     * @description List Inbox items Lists keyset-paginated unified Inbox approval, ask, and offer cards.
+     */
     get: operations['BotService_ListInboxItems'];
     put?: never;
     post?: never;
@@ -1105,6 +1695,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Inbox item Returns a single unified Inbox card by ID
+     * @description Get Inbox item Returns a single unified Inbox card by ID.
+     */
     get: operations['BotService_GetInboxItem'];
     put?: never;
     post?: never;
@@ -1123,6 +1717,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Resolve Inbox item Submits a discriminated-union owner resolution for a pending Inbox card
+     * @description Resolve Inbox item Submits a discriminated-union owner resolution for a pending Inbox card.
+     */
     post: operations['BotService_ResolveInboxItem'];
     delete?: never;
     options?: never;
@@ -1137,9 +1735,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Work Items, Comments, Dependencies, Links & Attachments --- */
+    /**
+     * List work items Lists keyset-paginated work items filtered by status, owner, project, session, or query
+     * @description List work items Lists keyset-paginated work items filtered by status, owner, project, session, or query.
+     */
     get: operations['BotService_ListWorkItems'];
     put?: never;
+    /**
+     * Create work item Creates a new work item with optional dependencies, owner, project, and session links
+     * @description Create work item Creates a new work item with optional dependencies, owner, project, and session links.
+     */
     post: operations['BotService_CreateWorkItem'];
     delete?: never;
     options?: never;
@@ -1154,13 +1759,69 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts
+     * @description Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts.
+     */
     get: operations['BotService_GetWorkItem'];
     put?: never;
     post?: never;
+    /**
+     * Delete work item Deletes a work item; agent_run callers may delete items they own or originated
+     * @description Delete work item Deletes a work item; agent_run callers may delete items they own or originated.
+     */
     delete: operations['BotService_DeleteWorkItem'];
     options?: never;
     head?: never;
+    /**
+     * Update work item Applies optimistic-locked partial updates to a work item's status, fields, or owner
+     * @description Update work item Applies optimistic-locked partial updates to a work item's status, fields, or owner.
+     */
     patch: operations['BotService_UpdateWorkItem'];
+    trace?: never;
+  };
+  '/v1/items/{item_id}/artifacts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List work item artifacts Lists shared artifacts stored under items/<item_id>/artifacts/
+     * @description List work item artifacts Lists shared artifacts stored under items/<item_id>/artifacts/.
+     */
+    get: operations['BotService_ListWorkItemArtifacts'];
+    put?: never;
+    /**
+     * Register work item artifact Writes or registers a shared artifact file inside items/<item_id>/artifacts/
+     * @description Register work item artifact Writes or registers a shared artifact file inside items/<item_id>/artifacts/.
+     */
+    post: operations['BotService_RegisterWorkItemArtifact'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/artifacts/metadata': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get work item artifact metadata Returns read-only metadata for a single shared work item artifact path
+     * @description Get work item artifact metadata Returns read-only metadata for a single shared work item artifact path.
+     */
+    get: operations['BotService_GetWorkItemArtifactMetadata'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/v1/items/{item_id}/attachments': {
@@ -1172,6 +1833,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Upload work item attachment Uploads a binary or image attachment for use in work item comments
+     * @description Upload work item attachment Uploads a binary or image attachment for use in work item comments.
+     */
     post: operations['BotService_UploadWorkItemAttachment'];
     delete?: never;
     options?: never;
@@ -1186,6 +1851,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get work item attachment Downloads or base64-encodes a work item attachment with HTTP Range support
+     * @description Get work item attachment Downloads or base64-encodes a work item attachment with HTTP Range support.
+     */
     get: operations['BotService_GetWorkItemAttachment'];
     put?: never;
     post?: never;
@@ -1202,8 +1871,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List work item comments Returns keyset-paginated timeline comments, asks, and progress checkpoints for a work item
+     * @description List work item comments Returns keyset-paginated timeline comments, asks, and progress checkpoints for a work item.
+     */
     get: operations['BotService_ListWorkItemComments'];
     put?: never;
+    /**
+     * Add work item comment Appends a comment, structured progress checkpoint (kind="progress"), or ask reply to a work item
+     * @description Add work item comment Appends a comment, structured progress checkpoint (kind="progress"), or ask reply to a work item.
+     */
     post: operations['BotService_AddWorkItemComment'];
     delete?: never;
     options?: never;
@@ -1220,6 +1897,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Add work item dependency Adds a directed prerequisite dependency edge between two work items
+     * @description Add work item dependency Adds a directed prerequisite dependency edge between two work items.
+     */
     post: operations['BotService_AddWorkItemDependency'];
     delete?: never;
     options?: never;
@@ -1237,6 +1918,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Remove work item dependency Removes a directed prerequisite dependency edge from a work item
+     * @description Remove work item dependency Removes a directed prerequisite dependency edge from a work item.
+     */
     delete: operations['BotService_RemoveWorkItemDependency'];
     options?: never;
     head?: never;
@@ -1252,6 +1937,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Add work item link Attaches an external PR/issue URL, session, or inbox card link to a work item
+     * @description Add work item link Attaches an external PR/issue URL, session, or inbox card link to a work item.
+     */
     post: operations['BotService_AddWorkItemLink'];
     delete?: never;
     options?: never;
@@ -1269,7 +1958,151 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Delete work item link Removes an attached link from a work item
+     * @description Delete work item link Removes an attached link from a work item.
+     */
     delete: operations['BotService_DeleteWorkItemLink'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/share': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Share work item
+     * @description Share work item. Grants another Bot explicit read or write access to a work item.
+     */
+    post: operations['BotService_ShareWorkItem'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/share/{bot_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Unshare work item
+     * @description Unshare work item. Revokes a previously granted cross-Bot share on a work item.
+     */
+    delete: operations['BotService_UnshareWorkItem'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/mail/ask': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Ask another Bot a question via peer mail
+     * @description Ask another Bot a question via peer mail. Sends a question and optionally blocks briefly for a hot inline reply.
+     */
+    post: operations['OrchestrateService_AskBotMail'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/mail/inbox': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Read a Bot's peer mail inbox
+     * @description Read a Bot's peer mail inbox. Lists pending messages and unread mail count with optional consumption marking.
+     */
+    post: operations['OrchestrateService_ListBotMailInbox'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/mail/reply': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reply to a peer mail message
+     * @description Reply to a peer mail message. Sends a threaded reply to reply_to_msg_id and wakes any waiting caller run.
+     */
+    post: operations['OrchestrateService_ReplyBotMail'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/mail/send': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Send a peer mail message to another Bot or session
+     * @description Send a peer mail message to another Bot or session. Delivers a durable P2P message or records a work item status note.
+     */
+    post: operations['OrchestrateService_SendBotMail'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/memory/search': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Search memory topics
+     * @description Search memory topics. Performs full-text search across Bot and/or Project memory topics within caller visibility scope.
+     */
+    post: operations['BotService_SearchPublicMemory'];
+    delete?: never;
     options?: never;
     head?: never;
     patch?: never;
@@ -1282,6 +2115,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get OpenTelemetry observability status
+     * @description Get OpenTelemetry observability status. Reports active exporter configuration, content policy, and span export counters.
+     */
     get: operations['HarnessService_GetObservabilityStatus'];
     put?: never;
     post?: never;
@@ -1300,6 +2137,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Create a one-time pairing code
+     * @description Create a one-time pairing code. Generates an expiring pairing URI and secret for onboarding a UI client or execution node.
+     */
     post: operations['AuthControlPlaneService_CreatePairingCode'];
     delete?: never;
     options?: never;
@@ -1317,6 +2158,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Revoke an unused pairing code
+     * @description Revoke an unused pairing code. Invalidates a pending pairing session before expiration.
+     */
     delete: operations['AuthControlPlaneService_RevokePairingCode'];
     options?: never;
     head?: never;
@@ -1332,6 +2177,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Exchange a pairing code for a device token
+     * @description Exchange a pairing code for a device token. Verifies the one-time pairing secret and returns an Ed25519 challenge signature plus device token.
+     */
     post: operations['AuthControlPlaneService_ExchangePairingCode'];
     delete?: never;
     options?: never;
@@ -1346,8 +2195,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List managed projects
+     * @description List managed projects. Returns paginated projects; agent_run callers see only projects permitted by their three-tier visibility scope.
+     */
     get: operations['WorkspaceGitService_ListProjects'];
     put?: never;
+    /**
+     * Register an existing directory as a managed project
+     * @description Register an existing directory as a managed project. Scans Git metadata and creates the primary worktree entry.
+     */
     post: operations['WorkspaceGitService_CreateProject'];
     delete?: never;
     options?: never;
@@ -1364,7 +2221,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description --- Projects (14 routes) --- */
+    /**
+     * Clone a Git repository asynchronously
+     * @description Clone a Git repository asynchronously. Starts a background clone job into parent_dir and returns HTTP 202 Accepted.
+     */
     post: operations['WorkspaceGitService_CloneProject'];
     delete?: never;
     options?: never;
@@ -1379,6 +2239,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get async Git clone job status
+     * @description Get async Git clone job status. Returns progress, target path, or error state for job_id.
+     */
     get: operations['WorkspaceGitService_GetCloneJob'];
     put?: never;
     post?: never;
@@ -1397,6 +2261,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Initialize a new local Git project
+     * @description Initialize a new local Git project. Creates a directory, initializes a Git repository, and registers the project.
+     */
     post: operations['WorkspaceGitService_InitProject'];
     delete?: never;
     options?: never;
@@ -1411,12 +2279,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get managed project details
+     * @description Get managed project details. Returns root path, Git provider, default branch, and revision for pid.
+     */
     get: operations['WorkspaceGitService_GetProject'];
     put?: never;
     post?: never;
+    /**
+     * Delete a managed project
+     * @description Delete a managed project. Unregisters project pid from control-plane management without deleting user files on disk.
+     */
     delete: operations['WorkspaceGitService_DeleteProject'];
     options?: never;
     head?: never;
+    /**
+     * Update a managed project
+     * @description Update a managed project. Applies partial updates to name, default Bot, default branch, or GitHub account under expected_revision.
+     */
     patch: operations['WorkspaceGitService_PatchProject'];
     trace?: never;
   };
@@ -1427,6 +2307,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List nested Git repositories in a project
+     * @description List nested Git repositories in a project. Returns discovered sub-repositories under project pid.
+     */
     get: operations['WorkspaceGitService_ListProjectRepos'];
     put?: never;
     post?: never;
@@ -1445,6 +2329,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Rescan nested Git repositories in a project
+     * @description Rescan nested Git repositories in a project. Walks project pid to refresh discovered nested repositories.
+     */
     post: operations['WorkspaceGitService_RescanProjectRepos'];
     delete?: never;
     options?: never;
@@ -1459,8 +2347,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List worktrees for a project
+     * @description List worktrees for a project. Returns paginated worktrees for pid; agent_run callers require visibility on pid.
+     */
     get: operations['WorkspaceGitService_ListProjectWorktrees'];
     put?: never;
+    /**
+     * Create a project worktree
+     * @description Create a project worktree. Creates single-repo or multi-repo worktrees and optionally acquires leases atomically.
+     */
     post: operations['WorkspaceGitService_CreateProjectWorktree'];
     delete?: never;
     options?: never;
@@ -1475,6 +2371,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List raw Git worktrees on disk
+     * @description List raw Git worktrees on disk. Executes git worktree list --porcelain for project pid.
+     */
     get: operations['WorkspaceGitService_ListGitWorktrees'];
     put?: never;
     post?: never;
@@ -1493,6 +2393,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Prune stale Git worktree references
+     * @description Prune stale Git worktree references. Executes git worktree prune and reconciles stale project worktrees.
+     */
     post: operations['WorkspaceGitService_PruneProjectWorktrees'];
     delete?: never;
     options?: never;
@@ -1507,7 +2411,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Shared Project Memory --- */
+    /**
+     * List Project memory topics Lists shared memory topics belonging to a project; agent_run callers require visibility on
+     * @description List Project memory topics Lists shared memory topics belonging to a project; agent_run callers require visibility on the project.
+     */
     get: operations['BotService_ListProjectMemory'];
     put?: never;
     post?: never;
@@ -1524,9 +2431,21 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Project memory topic Reads a single shared project memory topic by slug
+     * @description Get Project memory topic Reads a single shared project memory topic by slug.
+     */
     get: operations['BotService_GetProjectMemoryTopic'];
+    /**
+     * Put Project memory topic Creates or updates a shared project memory topic via structured fields or raw Markdown content
+     * @description Put Project memory topic Creates or updates a shared project memory topic via structured fields or raw Markdown content.
+     */
     put: operations['BotService_PutProjectMemoryTopic'];
     post?: never;
+    /**
+     * Delete Project memory topic Deletes a shared project memory topic under optional expected_revision check
+     * @description Delete Project memory topic Deletes a shared project memory topic under optional expected_revision check.
+     */
     delete: operations['BotService_DeleteProjectMemoryTopic'];
     options?: never;
     head?: never;
@@ -1542,6 +2461,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Record a score for an execution run
+     * @description Record a score for an execution run. Persists a local evaluation score for run_id and optionally forwards it to Langfuse.
+     */
     post: operations['HarnessService_CreateRunScore'];
     delete?: never;
     options?: never;
@@ -1556,8 +2479,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List sessions with filters and keyset pagination
+     * @description List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_workflow_id, live state, and search query.
+     */
     get: operations['SessionService_ListSessions'];
     put?: never;
+    /**
+     * Create a new session
+     * @description Create a new session. Provisions a home, project, btw, delegation, or workflow session and initializes its JSONL journal and scratch directory.
+     */
     post: operations['SessionService_CreateSession'];
     delete?: never;
     options?: never;
@@ -1572,12 +2503,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get session details
+     * @description Get session details. Returns hydrated session metadata, active run status, zero-preserving counts, and worktree path; agent_run callers may read only their own session.
+     */
     get: operations['SessionService_GetSession'];
     put?: never;
     post?: never;
+    /**
+     * Delete a session
+     * @description Delete a session. Stops any active run and permanently removes session sid and its journal files.
+     */
     delete: operations['SessionService_DeleteSession'];
     options?: never;
     head?: never;
+    /**
+     * Update session metadata and overrides
+     * @description Update session metadata and overrides. Partially patches title, pins, mute, read cursor, or runtime overrides under optimistic expected_revision.
+     */
     patch: operations['SessionService_PatchSession'];
     trace?: never;
   };
@@ -1590,6 +2533,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Resolve an inline Bot creation offer
+     * @description Resolve an inline Bot creation offer. Accepts or dismisses a Bot creation proposal emitted inside session sid.
+     */
     post: operations['SessionService_ResolveBotOffer'];
     delete?: never;
     options?: never;
@@ -1604,6 +2551,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List session DAG branches
+     * @description List session DAG branches. Returns active and historical conversation branches recorded in session sid.
+     */
     get: operations['SessionService_ListSessionBranches'];
     put?: never;
     post?: never;
@@ -1622,6 +2573,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Cancel active run in a session
+     * @description Cancel active run in a session. Signals cancellation to the currently running execution turn on session sid.
+     */
     post: operations['SessionService_CancelSession'];
     delete?: never;
     options?: never;
@@ -1638,6 +2593,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Compact session context
+     * @description Compact session context. Triggers manual context compaction on session sid to reclaim context window budget.
+     */
     post: operations['SessionService_CompactSession'];
     delete?: never;
     options?: never;
@@ -1652,6 +2611,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List delegated child sessions and tasks
+     * @description List delegated child sessions and tasks. Aggregates child delegation sessions and Swarm tasks spawned from session sid; agent_run callers may inspect their own session or descendant child sessions.
+     */
     get: operations['SessionService_ListSessionDelegations'];
     put?: never;
     post?: never;
@@ -1670,6 +2633,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Fork a session
+     * @description Fork a session. Creates a new session branched from the head or a specific node in session sid.
+     */
     post: operations['SessionService_ForkSession'];
     delete?: never;
     options?: never;
@@ -1686,6 +2653,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Hand over a session to another Bot
+     * @description Hand over a session to another Bot. Transfers ownership of session sid with the requested harness continuity policy.
+     */
     post: operations['SessionService_HandoverSession'];
     delete?: never;
     options?: never;
@@ -1702,6 +2673,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Send a message to a session
+     * @description Send a message to a session. Enqueues or live-steers a multimodal user turn onto session sid and returns HTTP 202 Accepted.
+     */
     post: operations['SessionService_SendSessionMessage'];
     delete?: never;
     options?: never;
@@ -1718,6 +2693,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Promote an ephemeral btw side-chat to a standalone session
+     * @description Promote an ephemeral btw side-chat to a standalone session. Converts an ephemeral side-chat into a durable session when idle.
+     */
     post: operations['SessionService_PromoteSession'];
     delete?: never;
     options?: never;
@@ -1732,6 +2711,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Preview assembled system prompt layers for a session
+     * @description Preview assembled system prompt layers for a session. Returns ordered prompt layers, token counts, and edit targets for session sid.
+     */
     get: operations['SessionService_GetSessionPromptPreview'];
     put?: never;
     post?: never;
@@ -1748,6 +2731,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List queued messages for a session
+     * @description List queued messages for a session. Returns pending queued turns waiting to execute on session sid.
+     */
     get: operations['SessionService_ListSessionQueue'];
     put?: never;
     post?: never;
@@ -1767,9 +2754,17 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Delete a queued session message
+     * @description Delete a queued session message. Removes queued turn qid from session sid before execution.
+     */
     delete: operations['SessionService_DeleteSessionQueueItem'];
     options?: never;
     head?: never;
+    /**
+     * Update a queued session message
+     * @description Update a queued session message. Edits the payload or delivery mode of pending queue item qid.
+     */
     patch: operations['SessionService_PatchSessionQueueItem'];
     trace?: never;
   };
@@ -1782,6 +2777,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Promote a queued session message
+     * @description Promote a queued session message. Moves queue item qid to immediate execution with optional active-run interruption.
+     */
     post: operations['SessionService_PromoteSessionQueueItem'];
     delete?: never;
     options?: never;
@@ -1796,6 +2795,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List session timeline records
+     * @description List session timeline records. Supports forward after_seq, reverse before_seq, and centered around_seq windowing over JSONL records.
+     */
     get: operations['SessionService_ListSessionRecords'];
     put?: never;
     post?: never;
@@ -1814,6 +2817,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Restore a session to a prior checkpoint
+     * @description Restore a session to a prior checkpoint. Reverts session conversation and optional Git checkpoint state to the requested node.
+     */
     post: operations['SessionService_RestoreSession'];
     delete?: never;
     options?: never;
@@ -1830,6 +2837,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Resume an interrupted session run
+     * @description Resume an interrupted session run. Continues execution of session sid after interruption or pause.
+     */
     post: operations['SessionService_ResumeSession'];
     delete?: never;
     options?: never;
@@ -1846,6 +2857,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Rewind a session branch
+     * @description Rewind a session branch. Moves the active branch pointer of session sid back to a target ancestor node.
+     */
     post: operations['SessionService_RewindSession'];
     delete?: never;
     options?: never;
@@ -1862,6 +2877,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Merge a btw side-chat back into its parent session
+     * @description Merge a btw side-chat back into its parent session. Injects the selected side-chat summary into parent session sid.
+     */
     post: operations['SessionService_MergeSideChat'];
     delete?: never;
     options?: never;
@@ -1878,6 +2897,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Preview merging a btw side-chat back into its parent session
+     * @description Preview merging a btw side-chat back into its parent session. Generates a non-mutating summary preview before committing the merge.
+     */
     post: operations['SessionService_PreviewSideChatMerge'];
     delete?: never;
     options?: never;
@@ -1894,6 +2917,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Stop the active run in a session
+     * @description Stop the active run in a session. Gracefully interrupts the active execution turn on session sid.
+     */
     post: operations['SessionService_StopSession'];
     delete?: never;
     options?: never;
@@ -1908,6 +2935,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Subscribe to a single-session SSE stream
+     * @description Subscribe to a single-session SSE stream. Streams live run text, reasoning, tool events, and 15-second keepalive pings for session sid.
+     */
     get: operations['SessionService_StreamSession'];
     put?: never;
     post?: never;
@@ -1924,6 +2955,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Read a local image referenced by a session visual artifact
+     * @description Read a local image referenced by a session visual artifact. Streams a magic-byte-verified image confined within session sid's scratch root.
+     */
     get: operations['SessionService_GetSessionVisualImage'];
     put?: never;
     post?: never;
@@ -1940,6 +2975,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Read a session HTML visual artifact
+     * @description Read a session HTML visual artifact. Returns sanitized HTML, revision, and hydrated local image references from session sid's scratch directory.
+     */
     get: operations['SessionService_GetSessionVisual'];
     put?: never;
     post?: never;
@@ -1956,12 +2995,20 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get global control-plane settings
+     * @description Get global control-plane settings. Returns application defaults, concurrency limits, and optimistic lock revision.
+     */
     get: operations['AuthControlPlaneService_GetSettings'];
     put?: never;
     post?: never;
     delete?: never;
     options?: never;
     head?: never;
+    /**
+     * Update global control-plane settings
+     * @description Update global control-plane settings. Applies a partial patch under optimistic expected_revision concurrency control.
+     */
     patch: operations['AuthControlPlaneService_PatchSettings'];
     trace?: never;
   };
@@ -1972,7 +3019,15 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get host-level global rules document
+     * @description Get host-level global rules document. Reads $ELLO_HOME/RULES.md along with its strong ETag.
+     */
     get: operations['AuthControlPlaneService_GetGlobalRules'];
+    /**
+     * Replace host-level global rules document
+     * @description Replace host-level global rules document. Writes $ELLO_HOME/RULES.md guarded by strong expected_etag optimistic locking.
+     */
     put: operations['AuthControlPlaneService_PutGlobalRules'];
     post?: never;
     delete?: never;
@@ -1988,6 +3043,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List discovered skills
+     * @description List discovered skills. Scans configured skill roots and returns descriptors, slash commands, and non-fatal scan diagnostics.
+     */
     get: operations['HarnessService_ListSkills'];
     put?: never;
     post?: never;
@@ -2004,6 +3063,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List mailbox messages in a Swarm
+     * @description List mailbox messages in a Swarm. Returns paginated persistent Bot messages scoped to swarm_id.
+     */
     get: operations['OrchestrateService_ListSwarmMessages'];
     put?: never;
     post?: never;
@@ -2020,6 +3083,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List tasks in a Swarm
+     * @description List tasks in a Swarm. Returns paginated task views for swarm_id with optional status filtering.
+     */
     get: operations['OrchestrateService_ListSwarmTasks'];
     put?: never;
     post?: never;
@@ -2039,6 +3106,10 @@ export interface paths {
     get?: never;
     put?: never;
     post?: never;
+    /**
+     * Terminate and remove a PTY terminal
+     * @description Terminate and remove a PTY terminal. Stops the process group of terminal tid and cleans up its session.
+     */
     delete: operations['WorkspaceRuntimeService_DeleteTerminal'];
     options?: never;
     head?: never;
@@ -2054,6 +3125,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Resize a PTY terminal
+     * @description Resize a PTY terminal. Applies new column and row dimensions to interactive terminal tid.
+     */
     post: operations['WorkspaceRuntimeService_ResizeTerminal'];
     delete?: never;
     options?: never;
@@ -2070,6 +3145,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Send a signal to a PTY terminal
+     * @description Send a signal to a PTY terminal. Delivers a portable POSIX/ConPTY signal (such as SIGINT or SIGTERM) to tid.
+     */
     post: operations['WorkspaceRuntimeService_SignalTerminal'];
     delete?: never;
     options?: never;
@@ -2084,7 +3163,75 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get token usage and FinOps analytics
+     * @description Get token usage and FinOps analytics. Aggregates token counts, estimated cost, heatmap activity, and quota utilization across harnesses and models.
+     */
     get: operations['SessionService_GetUsage'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/waits': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List persistent event waits
+     * @description List persistent event waits. Returns active or historical event waits scoped to the caller Bot or optional filters.
+     */
+    get: operations['OrchestrateService_ListEventWaits'];
+    put?: never;
+    /**
+     * Create a persistent event wait
+     * @description Create a persistent event wait. Registers an asynchronous wake condition for delegation settlement, mail reply, approval, timer, or external event.
+     */
+    post: operations['OrchestrateService_CreateEventWait'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/waits/{wait_id}/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel a persistent event wait
+     * @description Cancel a persistent event wait. Transitions an active wait_id to cancelled so it no longer triggers a wake.
+     */
+    post: operations['OrchestrateService_CancelEventWait'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/whoami': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get authenticated caller identity via short alias
+     * @description Get authenticated caller identity via short alias. Alias of GET /v1/auth/whoami returning caller role, scopes, and active run context.
+     */
+    get: operations['AuthControlPlaneService_GetWhoAmIAlias'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2102,8 +3249,211 @@ export interface paths {
     };
     get?: never;
     put?: never;
-    /** @description --- Workbench Command Ack --- */
+    /**
+     * Acknowledge a workbench command from the desktop UI
+     * @description Acknowledge a workbench command from the desktop UI. Confirms layout application or failure for a command_id.
+     */
     post: operations['WorkspaceRuntimeService_AckWorkbenchCommand'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/browser/open': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Open a preview URL in a Bot Space browser pane
+     * @description Open a preview URL in a Bot Space browser pane. Opens an HTTP(S) or confined local HTML preview with optional split layout.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchBrowserOpen'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/cleanup': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Clean up workbench leases
+     * @description Clean up workbench leases. Releases one or all held workbench leases and terminates their managed service terminals.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchCleanup'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/file/open': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Open a file in a Bot Space editor pane
+     * @description Open a file in a Bot Space editor pane. Opens a sandbox-verified file path and optional line number in the workbench UI.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchFileOpen'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/focus': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Navigate desktop workbench to a target entity, file, URL, or view
+     * @description Navigate desktop workbench to a target entity, file, URL, or view. Broadcasts a transient ui.navigate event to connected GUI clients and waits briefly for acknowledgement.
+     */
+    post: operations['WorkspaceRuntimeService_FocusWorkbench'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/list': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List active workbench leases and managed service terminals
+     * @description List active workbench leases and managed service terminals. Returns active leases and terminals; agent_run callers are locked to their own Bot and Session.
+     */
+    get: operations['WorkspaceRuntimeService_WorkbenchList'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/stage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Stage a live preview environment atomically
+     * @description Stage a live preview environment atomically. Starts a dev server terminal, waits for readiness, and opens the preview URL under a shared lease.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchStage'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/terminals/kill': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Kill a managed workbench terminal
+     * @description Kill a managed workbench terminal. Terminates the terminal process group and reclaims idle leases and ports.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchTerminalKill'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/terminals/read': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Read tail logs from a managed workbench terminal
+     * @description Read tail logs from a managed workbench terminal. Returns redacted terminal output lines, process state, and detected listening ports.
+     */
+    get: operations['WorkspaceRuntimeService_WorkbenchTerminalRead'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/terminals/run': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Launch a managed workbench terminal
+     * @description Launch a managed workbench terminal. Runs a command under a lease with optional port, HTTP, regex, or exit readiness probes.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchTerminalRun'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/terminals/wait': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Wait for a managed workbench terminal condition
+     * @description Wait for a managed workbench terminal condition. Blocks until port, HTTP health check, regex pattern, or exit completes or times out.
+     */
+    post: operations['WorkspaceRuntimeService_WorkbenchTerminalWait'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2117,8 +3467,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List workflows
+     * @description List workflows. Returns paginated workflow definitions; agent_run callers are restricted to workflows owned by their own Bot.
+     */
     get: operations['OrchestrateService_ListWorkflows'];
     put?: never;
+    /**
+     * Create a workflow definition
+     * @description Create a workflow definition. Registers a cron, interval, event, or manual workflow; agent_run callers are scoped to their own Bot and authorized resources.
+     */
     post: operations['OrchestrateService_CreateWorkflow'];
     delete?: never;
     options?: never;
@@ -2133,6 +3491,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get workflow validation constraints and guardrails
+     * @description Get workflow validation constraints and guardrails. Returns legal workflow enums and per-harness cadence guardrails.
+     */
     get: operations['OrchestrateService_GetWorkflowConstraints'];
     put?: never;
     post?: never;
@@ -2151,6 +3513,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Trigger event-driven workflows by event name
+     * @description Trigger event-driven workflows by event name. Dispatches event_name and payload to matching enabled event workflows.
+     */
     post: operations['OrchestrateService_TriggerEventWorkflows'];
     delete?: never;
     options?: never;
@@ -2165,12 +3531,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get a workflow definition
+     * @description Get a workflow definition. Returns workflow metadata and schedule state for wf_id; agent_run callers require ownership.
+     */
     get: operations['OrchestrateService_GetWorkflow'];
     put?: never;
     post?: never;
+    /**
+     * Delete a workflow definition
+     * @description Delete a workflow definition. Permanently removes wf_id; agent_run callers require ownership.
+     */
     delete: operations['OrchestrateService_DeleteWorkflow'];
     options?: never;
     head?: never;
+    /**
+     * Update a workflow definition
+     * @description Update a workflow definition. Partially updates schedule, prompt, or bindings under optimistic expected_revision.
+     */
     patch: operations['OrchestrateService_UpdateWorkflow'];
     trace?: never;
   };
@@ -2183,6 +3561,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Trigger a workflow manually
+     * @description Trigger a workflow manually. Enqueues an asynchronous run of wf_id and returns HTTP 202 Accepted or 409 on overlap skip.
+     */
     post: operations['OrchestrateService_RunWorkflow'];
     delete?: never;
     options?: never;
@@ -2197,6 +3579,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List execution runs for a workflow
+     * @description List execution runs for a workflow. Returns paginated historical and active workflow runs for wf_id.
+     */
     get: operations['OrchestrateService_ListWorkflowRuns'];
     put?: never;
     post?: never;
@@ -2213,7 +3599,31 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get a single workflow run
+     * @description Get a single workflow run. Returns redacted run output summary, delivery status, and timing for wfr_id.
+     */
     get: operations['OrchestrateService_GetWorkflowRun'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/ps': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List active worktrees from SQLite and in-memory port cache
+     * @description List active worktrees from SQLite and in-memory port cache. Queries worktrees, projects, active leases, active sessions, and cached listening ports without disk or git scans.
+     */
+    get: operations['WorkspaceGitService_ListWorktreePs'];
     put?: never;
     post?: never;
     delete?: never;
@@ -2229,13 +3639,24 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Worktrees & Git Operations (21 routes) --- */
+    /**
+     * Get worktree details
+     * @description Get worktree details. Returns branch, path, owner Bot, kanban status, notes, and revision for wid.
+     */
     get: operations['WorkspaceGitService_GetWorktree'];
     put?: never;
     post?: never;
+    /**
+     * Delete a worktree
+     * @description Delete a worktree. Removes a non-primary Git worktree and optionally deletes its local branch.
+     */
     delete: operations['WorkspaceGitService_DeleteWorktree'];
     options?: never;
     head?: never;
+    /**
+     * Update worktree metadata
+     * @description Update worktree metadata. Partially updates display name, emoji, kanban status, notes, PR URL, or linked refs under expected_revision.
+     */
     patch: operations['WorkspaceGitService_PatchWorktree'];
     trace?: never;
   };
@@ -2248,6 +3669,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Create a Git checkpoint snapshot
+     * @description Create a Git checkpoint snapshot. Captures a restorable non-destructive snapshot of wid's working tree.
+     */
     post: operations['WorkspaceGitService_GitCreateCheckpoint'];
     delete?: never;
     options?: never;
@@ -2264,6 +3689,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Commit staged changes in a worktree
+     * @description Commit staged changes in a worktree. Creates a Git commit on wid's branch with optional co-author stripping.
+     */
     post: operations['WorkspaceGitService_GitCommit'];
     delete?: never;
     options?: never;
@@ -2280,6 +3709,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Draft a commit message from staged diff
+     * @description Draft a commit message from staged diff. Summarizes staged changes in wid into a Conventional Commit draft.
+     */
     post: operations['WorkspaceGitService_GitDraftCommitMessage'];
     delete?: never;
     options?: never;
@@ -2294,6 +3727,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get structured Git diff for a worktree
+     * @description Get structured Git diff for a worktree. Computes 5-dimensional diffs (working, staged, branch, commit, range) with parsed hunks.
+     */
     get: operations['WorkspaceGitService_GetGitDiff'];
     put?: never;
     post?: never;
@@ -2312,6 +3749,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Discard working tree changes for files
+     * @description Discard working tree changes for files. Reverts modified or untracked files in wid.
+     */
     post: operations['WorkspaceGitService_GitDiscardFiles'];
     delete?: never;
     options?: never;
@@ -2328,6 +3769,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Discard a single diff hunk
+     * @description Discard a single diff hunk. Reverts a unified diff patch hunk in wid's working tree.
+     */
     post: operations['WorkspaceGitService_GitDiscardHunk'];
     delete?: never;
     options?: never;
@@ -2344,6 +3789,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Stage a single diff hunk
+     * @description Stage a single diff hunk. Applies a unified diff patch hunk to the Git index in wid.
+     */
     post: operations['WorkspaceGitService_GitStageHunk'];
     delete?: never;
     options?: never;
@@ -2360,6 +3809,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Unstage a single diff hunk
+     * @description Unstage a single diff hunk. Reverses a unified diff patch hunk from the Git index in wid.
+     */
     post: operations['WorkspaceGitService_GitUnstageHunk'];
     delete?: never;
     options?: never;
@@ -2376,6 +3829,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Merge a worktree branch
+     * @description Merge a worktree branch. Merges wid's branch into target_branch using merge, squash, or rebase strategy.
+     */
     post: operations['WorkspaceGitService_GitMerge'];
     delete?: never;
     options?: never;
@@ -2392,6 +3849,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Push a worktree branch to remote
+     * @description Push a worktree branch to remote. Pushes commits from wid to the configured Git remote.
+     */
     post: operations['WorkspaceGitService_GitPush'];
     delete?: never;
     options?: never;
@@ -2408,6 +3869,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Restore a Git checkpoint snapshot
+     * @description Restore a Git checkpoint snapshot. Restores wid's working tree to a previously captured checkpoint ref.
+     */
     post: operations['WorkspaceGitService_GitRestoreCheckpoint'];
     delete?: never;
     options?: never;
@@ -2424,6 +3889,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Stage files in a worktree
+     * @description Stage files in a worktree. Stages specified relative paths or all working changes in wid.
+     */
     post: operations['WorkspaceGitService_GitStage'];
     delete?: never;
     options?: never;
@@ -2438,6 +3907,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Get Git status for a worktree
+     * @description Get Git status for a worktree. Returns branch tracking state, staged, unstaged, untracked, and conflicted files.
+     */
     get: operations['WorkspaceGitService_GetGitStatus'];
     put?: never;
     post?: never;
@@ -2456,6 +3929,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Unstage files in a worktree
+     * @description Unstage files in a worktree. Removes specified paths from the Git index in wid.
+     */
     post: operations['WorkspaceGitService_GitUnstage'];
     delete?: never;
     options?: never;
@@ -2472,6 +3949,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Hand over a worktree to another Bot
+     * @description Hand over a worktree to another Bot. Accepts target Bot ID or Bot name and transfers worktree ownership and active sessions cleanly.
+     */
     post: operations['WorkspaceGitService_HandoverWorktree'];
     delete?: never;
     options?: never;
@@ -2486,6 +3967,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List listening TCP ports for a worktree
+     * @description List listening TCP ports for a worktree. Scans active TCP sockets owned by PTY process trees in wid with TTL caching.
+     */
     get: operations['WorkspaceRuntimeService_ListWorktreePorts'];
     put?: never;
     post?: never;
@@ -2502,9 +3987,33 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * List pull requests for a worktree branch
+     * @description List pull requests for a worktree branch. Queries GitHub PRs and CI check status associated with wid's branch.
+     */
     get: operations['WorkspaceGitService_ListWorktreePRs'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/release': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Release a worktree lease
+     * @description Release a worktree lease. Releases active leases held on wid and optionally deletes a clean non-primary worktree.
+     */
+    post: operations['WorkspaceGitService_ReleaseWorktree'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2520,6 +4029,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Put a worktree to sleep
+     * @description Put a worktree to sleep. Stops idle terminals and file watchers on wid and marks its sleep state.
+     */
     post: operations['WorkspaceGitService_SleepWorktree'];
     delete?: never;
     options?: never;
@@ -2534,9 +4047,16 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Terminals & Listening Ports --- */
+    /**
+     * List managed PTY terminals in a worktree
+     * @description List managed PTY terminals in a worktree. Returns running and optionally exited PTY sessions bound to wid.
+     */
     get: operations['WorkspaceRuntimeService_ListTerminals'];
     put?: never;
+    /**
+     * Create a managed PTY terminal in a worktree
+     * @description Create a managed PTY terminal in a worktree. Spawns an interactive shell PTY inside worktree wid.
+     */
     post: operations['WorkspaceRuntimeService_CreateTerminal'];
     delete?: never;
     options?: never;
@@ -2553,6 +4073,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Wake a sleeping worktree
+     * @description Wake a sleeping worktree. Restores worktree wid to active state under optional expected_revision.
+     */
     post: operations['WorkspaceGitService_WakeWorktree'];
     delete?: never;
     options?: never;
@@ -2569,6 +4093,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Create a directory in a worktree
+     * @description Create a directory in a worktree. Creates a new directory safely inside worktree_id.
+     */
     post: operations['WorkspaceRuntimeService_CreateWorktreeDir'];
     delete?: never;
     options?: never;
@@ -2585,7 +4113,15 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Create a new file in a worktree
+     * @description Create a new file in a worktree. Creates a file safely confined within worktree_id.
+     */
     post: operations['WorkspaceRuntimeService_CreateWorktreeFile'];
+    /**
+     * Delete a file or directory in a worktree
+     * @description Delete a file or directory in a worktree. Safely removes a regular file, symlink, or directory within worktree_id.
+     */
     delete: operations['WorkspaceRuntimeService_DeleteWorktreePath'];
     options?: never;
     head?: never;
@@ -2599,7 +4135,15 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Read file content from a worktree
+     * @description Read file content from a worktree. Reads a sandboxed file inside worktree_id with strong ETag metadata.
+     */
     get: operations['WorkspaceRuntimeService_ReadWorktreeFile'];
+    /**
+     * Write file content in a worktree
+     * @description Write file content in a worktree. Atomically updates a sandboxed file inside worktree_id guarded by expected_etag.
+     */
     put: operations['WorkspaceRuntimeService_WriteWorktreeFile'];
     post?: never;
     delete?: never;
@@ -2617,6 +4161,10 @@ export interface paths {
     };
     get?: never;
     put?: never;
+    /**
+     * Rename or move a path in a worktree
+     * @description Rename or move a path in a worktree. Moves src_path to dst_path strictly inside worktree_id's root sandbox.
+     */
     post: operations['WorkspaceRuntimeService_RenameWorktreePath'];
     delete?: never;
     options?: never;
@@ -2631,6 +4179,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
+    /**
+     * Search files and contents in a worktree
+     * @description Search files and contents in a worktree. Runs sandboxed ripgrep filename or text search inside worktree_id.
+     */
     get: operations['WorkspaceRuntimeService_SearchWorktree'];
     put?: never;
     post?: never;
@@ -2647,7 +4199,10 @@ export interface paths {
       path?: never;
       cookie?: never;
     };
-    /** @description --- Worktree Files, Tree & Search --- */
+    /**
+     * Get a worktree file tree
+     * @description Get a worktree file tree. Returns sandboxed directory entries confined inside worktree_id.
+     */
     get: operations['WorkspaceRuntimeService_GetWorktreeTree'];
     put?: never;
     post?: never;
@@ -2668,13 +4223,15 @@ export interface components {
       started_at?: string | null;
       status: components['schemas']['RunStatus'];
     };
-    /** @description AddWorkItemCommentRequest appends a comment or ask answer to a work item. */
+    /** @description AddWorkItemCommentRequest appends a comment, progress checkpoint, or ask answer to a work item. */
     AddWorkItemCommentRequest: {
       attachments?: string[];
       author_bot_id?: string | null;
       author_kind?: components['schemas']['WorkItemCommentAuthorKind'];
       body?: string;
+      kind?: components['schemas']['WorkItemCommentKind'] | null;
       plain?: boolean | null;
+      progress?: components['schemas']['WorkItemProgressPayload'] | null;
       reply_to_ask_id?: string | null;
       selected_option_id?: string | null;
     };
@@ -2826,6 +4383,44 @@ export interface components {
       strip_agent_coauthors: boolean;
       suppress_notifications_while_focused: boolean;
       updated_at?: string | null;
+    };
+    /** @description AskBotMailRequest binds POST /v1/mail/ask. */
+    AskBotMailRequest: {
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      item_id?: string | null;
+      new_session?: boolean;
+      payload?: {
+        [key: string]: unknown;
+      } | null;
+      question?: string;
+      session_id?: string | null;
+      swarm_id?: string | null;
+      thread_id?: string | null;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      to?: string;
+      traceparent?: string | null;
+      tracestate?: string | null;
+      wait?: boolean;
+      worktree_id?: string | null;
+    };
+    /** @description AskBotMailResponse reports peer question delivery and optional inline reply. */
+    AskBotMailResponse: {
+      message: components['schemas']['BotMessageView'];
+      ok: boolean;
+      reply?: components['schemas']['BotMessageView'] | null;
+      status: string;
+      target_active_run_id?: string | null;
+      target_last_activity_at?: string | null;
+      target_last_summary?: string | null;
+      /** Format: int32 */
+      target_pending_approval_count?: number;
+      target_pending_approvals?: components['schemas']['PendingApprovalSummary'][];
+      target_run_status?: string | null;
+      target_state?: string | null;
+      usage_hint?: string | null;
+      wake_mode: string;
     };
     /** @enum {string} */
     AuthMode:
@@ -3058,7 +4653,7 @@ export interface components {
       queued_reason?: string | null;
       reply_to_msg_id?: string | null;
       status: components['schemas']['BotMessageStatus'];
-      swarm_id: string;
+      swarm_id?: string | null;
       thread_id?: string | null;
       to_bot_id: string;
       to_session_id?: string | null;
@@ -3420,6 +5015,25 @@ export interface components {
       title: string;
       url: string;
     };
+    /** @description CancelDelegationRequest binds POST /v1/delegate/cancel. */
+    CancelDelegationRequest: {
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      reason?: string | null;
+      swarm_id?: string | null;
+      task_id?: string;
+    };
+    /** @description CancelDelegationResponse confirms cancellation of a delegation task and any live run. */
+    CancelDelegationResponse: {
+      dispatch?: components['schemas']['SwarmDispatchView'] | null;
+      dispatch_id?: string | null;
+      ok: boolean;
+      reason?: string | null;
+      run_cancelled: boolean;
+      status: string;
+      task?: components['schemas']['SwarmTaskView'] | null;
+      task_id: string;
+    };
     /** @description ChangeEventItem represents one incremental control-plane delta record. */
     ChangeEventItem: {
       action: string;
@@ -3531,6 +5145,26 @@ export interface components {
       tokens_after: number;
       /** Format: int64 */
       tokens_before: number;
+    };
+    /** @description CompleteDelegationRequest binds POST /v1/delegate/done. */
+    CompleteDelegationRequest: {
+      artifacts?: components['schemas']['DelegationArtifactHandle'][];
+      dispatch_id?: string | null;
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      result?: {
+        [key: string]: unknown;
+      } | null;
+      status?: string;
+      summary?: string | null;
+      swarm_id?: string | null;
+      task_id?: string;
+    };
+    /** @description CompleteDelegationResponse returns the updated task and dispatch after worker completion. */
+    CompleteDelegationResponse: {
+      dispatch: components['schemas']['SwarmDispatchView'];
+      ok: boolean;
+      task: components['schemas']['SwarmTaskView'];
     };
     /** @enum {string} */
     ComputerTarget: 'local' | 'cloud';
@@ -3804,6 +5438,18 @@ export interface components {
       secret_ref?: string | null;
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
     };
+    /** @description CreateEventWaitRequest binds POST /v1/waits. */
+    CreateEventWaitRequest: {
+      bot_id?: string | null;
+      deadline_at?: string | null;
+      match_ref_id?: string | null;
+      prompt_note?: string | null;
+      session_id?: string | null;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      wait_kind?: components['schemas']['EventWaitKind'];
+      work_item_id?: string | null;
+    };
     /** @description CreatePairingCodeRequest creates a one-time pairing session via POST /v1/pairing/codes. */
     CreatePairingCodeRequest: {
       label?: string | null;
@@ -3857,6 +5503,7 @@ export interface components {
       description?: string;
       done_means?: string;
       origin_bot_id?: string | null;
+      owner?: string | null;
       owner_bot_id?: string;
       parent_item_id?: string | null;
       priority?: components['schemas']['WorkItemPriority'];
@@ -3906,6 +5553,12 @@ export interface components {
     };
     /** @enum {string} */
     DefaultDeliveryMode: 'steer' | 'queue';
+    /** @description DelegationArtifactHandle describes a verifiable deliverable reported on task completion. */
+    DelegationArtifactHandle: {
+      kind?: string;
+      label?: string | null;
+      ref?: string;
+    };
     /**
      * @description DelegationPendingDecisionView describes the active pending choice or approval
      *      card blocking a delegated worker session so callers can resolve it inline.
@@ -3919,8 +5572,53 @@ export interface components {
       /** Format: int64 */
       revision: number;
     };
+    /** @description DelegationSpawnResult summarizes one started delegation task and dispatch. */
+    DelegationSpawnResult: {
+      delivery_disposition?: string | null;
+      dispatch: components['schemas']['SwarmDispatchView'];
+      event_wait_id?: string | null;
+      session_reuse_mode?: string | null;
+      target: components['schemas']['ResolvedPeerTargetView'];
+      task: components['schemas']['SwarmTaskView'];
+      woke_run_id?: string | null;
+    };
+    /** @description DelegationStartItemRequest defines one task inside a batch delegation request. */
+    DelegationStartItemRequest: {
+      harness_id?: string | null;
+      /** Format: int64 */
+      max_attempts?: number;
+      model?: string | null;
+      spec?: {
+        [key: string]: unknown;
+      } | null;
+      thinking_effort?: string | null;
+      title?: string;
+      to?: string;
+      work_item_id?: string | null;
+      worktree_id?: string | null;
+      worktree_mode?: string;
+    };
     /** @enum {string} */
     DelegationStatus: 'needs_you' | 'running' | 'failed' | 'completed';
+    /** @description DelegationStatusRequest binds POST /v1/delegate/status. */
+    DelegationStatusRequest: {
+      caller_session_id?: string | null;
+      /** Format: int32 */
+      limit?: number | null;
+      status?: string | null;
+      swarm_id?: string | null;
+      task_id?: string | null;
+    };
+    /** @description DelegationStatusResponse returns delegation tasks, dispatches, and counts by status. */
+    DelegationStatusResponse: {
+      counts_by_status: {
+        [key: string]: number;
+      };
+      dispatches: components['schemas']['SwarmDispatchView'][];
+      ok: boolean;
+      swarm_id: string;
+      tasks: components['schemas']['SwarmTaskView'][];
+    };
     /** @description DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival. */
     DeleteBotResult: {
       archived_at?: string | null;
@@ -4061,6 +5759,39 @@ export interface components {
     ErrorResponse: {
       error: components['schemas']['ErrorDetail'];
     };
+    /** @enum {string} */
+    EventWaitKind:
+      | 'delegate_settled'
+      | 'mail_reply'
+      | 'approval_resolved'
+      | 'timer'
+      | 'external_event';
+    /** @description EventWaitListResponse wraps listed persistent event waits. */
+    EventWaitListResponse: {
+      items: components['schemas']['EventWaitView'][];
+      ok: boolean;
+    };
+    /** @description EventWaitResponse wraps a created or cancelled persistent event wait. */
+    EventWaitResponse: {
+      ok: boolean;
+      wait: components['schemas']['EventWaitView'];
+    };
+    /** @enum {string} */
+    EventWaitState: 'active' | 'resolved_by_event' | 'timed_out' | 'cancelled';
+    /** @description EventWaitView is the public projection of a persistent event_waits record. */
+    EventWaitView: {
+      created_at: string;
+      deadline_at?: string | null;
+      id: string;
+      match_ref_id: string;
+      prompt_note: string;
+      resolved_at?: string | null;
+      state: components['schemas']['EventWaitState'];
+      target_bot_id: string;
+      target_session_id: string;
+      wait_kind: components['schemas']['EventWaitKind'];
+      work_item_id?: string | null;
+    };
     /** @description ExecuteBrowserTabActionRequest executes a single controlled browser action. */
     ExecuteBrowserTabActionRequest: {
       action?: components['schemas']['BrowserActionKind'];
@@ -4129,6 +5860,37 @@ export interface components {
       /** Format: int64 */
       size_bytes: number;
       truncated: boolean;
+    };
+    /** @description FollowupDelegationRequest binds POST /v1/delegate/followup. */
+    FollowupDelegationRequest: {
+      dispatch_run?: boolean | null;
+      fresh?: boolean;
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      harness_id?: string | null;
+      instruction?: string | null;
+      model?: string | null;
+      reason?: string | null;
+      swarm_id?: string | null;
+      task_id?: string;
+      thinking_effort?: string | null;
+      to?: string | null;
+      traceparent?: string | null;
+      tracestate?: string | null;
+      wait_note?: string | null;
+      /** Format: double */
+      wait_timeout_seconds?: number | null;
+      worktree_id?: string | null;
+    };
+    /** @description FollowupDelegationResponse reports the updated delegation task and dispatch. */
+    FollowupDelegationResponse: {
+      delivery_disposition?: string | null;
+      dispatch: components['schemas']['SwarmDispatchView'];
+      event_wait_id?: string | null;
+      ok: boolean;
+      session_reuse_mode?: string | null;
+      task: components['schemas']['SwarmTaskView'];
+      woke_run_id?: string | null;
     };
     /** @description ForegroundProcessView describes an active foreground process inside a PTY. */
     ForegroundProcessView: {
@@ -4550,6 +6312,7 @@ export interface components {
       connectors_connected: number;
       db_ok: boolean;
       desktop_host_online: boolean;
+      desktop_online: boolean;
       draining: boolean;
       observability: components['schemas']['BootstrapObservabilitySummary'];
       server_time: string;
@@ -4682,6 +6445,23 @@ export interface components {
       number?: number | null;
       title?: string | null;
       url: string;
+    };
+    /** @description ListBotMailInboxRequest binds POST /v1/mail/inbox. */
+    ListBotMailInboxRequest: {
+      bot_id?: string | null;
+      include_queued?: boolean | null;
+      /** Format: int32 */
+      limit?: number | null;
+      mark_consumed?: boolean;
+      session_id?: string | null;
+      swarm_id?: string | null;
+    };
+    /** @description ListBotMailInboxResponse returns pending mailbox items and unread mail count. */
+    ListBotMailInboxResponse: {
+      items: components['schemas']['BotMessageView'][];
+      /** Format: int64 */
+      mail_unread_count: number;
+      ok: boolean;
     };
     /** @description ListeningPortListResponse returns discovered listening ports for a worktree. */
     ListeningPortListResponse: {
@@ -5014,6 +6794,8 @@ export interface components {
       /** Format: int32 */
       turns_analyzed: number;
     };
+    /** @enum {string} */
+    PrincipalRole: 'local_admin' | 'ui_client' | 'execution_node' | 'agent_run';
     /** @description ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses. */
     ProbeHarnessesRequest: {
       harness_ids?: components['schemas']['HarnessId'][];
@@ -5134,6 +6916,113 @@ export interface components {
     };
     /** @enum {string} */
     PtyStatus: 'running' | 'exited';
+    /** @description PublicGitHubCancelWatchResponse is returned after cancelling a watch-pr record. */
+    PublicGitHubCancelWatchResponse: {
+      consumed_at?: string | null;
+      deadline_at: string;
+      event_filter: {
+        [key: string]: unknown;
+      };
+      event_type: string;
+      id: string;
+      owner_bot_id: string;
+      owner_session_id?: string | null;
+      state: string;
+      work_item_id?: string | null;
+    };
+    /** @description PublicGitHubPRSnapshotView represents a synced GitHub PR or Issue snapshot. */
+    PublicGitHubPRSnapshotView: {
+      base_branch?: string | null;
+      ci_status: string;
+      ci_summary: string;
+      head_sha?: string | null;
+      host: string;
+      kind: string;
+      mergeable: string;
+      /** Format: int64 */
+      number: number;
+      owner: string;
+      repo: string;
+      state: string;
+      synced_at: string;
+      title: string;
+      /** Format: int64 */
+      unresolved_threads: number;
+      url: string;
+    };
+    /** @description PublicGitHubPRViewResponse bundles a PR snapshot alongside conditional-request telemetry. */
+    PublicGitHubPRViewResponse: {
+      not_modified: boolean;
+      rate_limit: components['schemas']['ConnectorRateLimitSnapshot'];
+      snapshot: components['schemas']['PublicGitHubPRSnapshotView'];
+      /** Format: int32 */
+      spend: number;
+    };
+    /** @description PublicGitHubWatchPRRequest registers a one-shot PR watch via POST /v1/github/watch-pr. */
+    PublicGitHubWatchPRRequest: {
+      bot?: string | null;
+      /** Format: int32 */
+      fix_attempt?: number | null;
+      host?: string | null;
+      item_id?: string | null;
+      /** Format: int32 */
+      max_fix?: number | null;
+      prompt?: string | null;
+      subject?: string;
+      /** Format: int32 */
+      timeout_seconds?: number | null;
+    };
+    /** @description PublicGitHubWatchPRView represents an armed watch-pr record. */
+    PublicGitHubWatchPRView: {
+      deadline_at: string;
+      events: string[];
+      /** Format: int32 */
+      fix_attempt: number;
+      host: string;
+      /** Format: int32 */
+      max_fix: number;
+      /** Format: int64 */
+      number: number;
+      owner_bot_id: string;
+      owner_session_id?: string | null;
+      repo: string;
+      state: string;
+      subject: string;
+      wait_id: string;
+      work_item_id?: string | null;
+    };
+    /** @description PublicMemorySearchHit represents a single matched snippet for POST /v1/memory/search. */
+    PublicMemorySearchHit: {
+      path: string;
+      /** Format: double */
+      score: number;
+      snippet: string;
+    };
+    /** @description PublicMemorySearchItem describes a matched topic returned by POST /v1/memory/search. */
+    PublicMemorySearchItem: {
+      description: string;
+      revision: string;
+      scope: string;
+      topic: string;
+      type: string;
+      uri: string;
+    };
+    /** @description PublicMemorySearchRequest searches Bot and/or Project memory topics via POST /v1/memory/search. */
+    PublicMemorySearchRequest: {
+      bot_id?: string | null;
+      /** Format: int32 */
+      limit?: number | null;
+      project_id?: string | null;
+      query?: string;
+      scope?: string;
+    };
+    /** @description PublicMemorySearchResponse returns ranked memory items and snippets. */
+    PublicMemorySearchResponse: {
+      hits?: components['schemas']['PublicMemorySearchHit'][];
+      items: components['schemas']['PublicMemorySearchItem'][];
+      ok: boolean;
+      scope: string;
+    };
     /** @description PutBotMemoryIndexRequest updates a Bot's MEMORY.md under strong ETag optimistic locking. */
     PutBotMemoryIndexRequest: {
       content?: string;
@@ -5142,6 +7031,7 @@ export interface components {
     /** @description PutBotMemoryTopicRequest creates or updates a single Bot memory topic. */
     PutBotMemoryTopicRequest: {
       body?: string;
+      content?: string | null;
       description?: string;
       expected_revision?: string | null;
       maintenance?: string | null;
@@ -5160,6 +7050,7 @@ export interface components {
     /** @description PutProjectMemoryTopicRequest creates or updates a shared Project memory topic. */
     PutProjectMemoryTopicRequest: {
       body?: string;
+      content?: string | null;
       description?: string;
       expected_revision?: string | null;
       maintenance?: components['schemas']['MemoryMaintenance'] | null;
@@ -5233,6 +7124,23 @@ export interface components {
       token_estimate: number;
       uri: string;
     };
+    /** @description RegisterWorkItemArtifactRequest writes or registers a shared artifact under items/<item_id>/artifacts/. */
+    RegisterWorkItemArtifactRequest: {
+      content_type?: string | null;
+      data_base64?: string | null;
+      rel_path?: string;
+    };
+    /** @description ReleaseWorktreeRequest releases caller leases on a worktree and optionally deletes a clean non-primary worktree. */
+    ReleaseWorktreeRequest: {
+      delete_branch?: boolean;
+      delete_worktree?: boolean;
+    };
+    /** @description ReleaseWorktreeResponse reports lease release and optional deletion outcome. */
+    ReleaseWorktreeResponse: {
+      lease_released: boolean;
+      worktree_deleted: boolean;
+      worktree_id: string;
+    };
     /** @description RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id. */
     RenameDeviceRequest: {
       name?: string;
@@ -5252,6 +7160,27 @@ export interface components {
     /** @description ReorderBotFoldersInput reorders Bot folders according to ordered_ids. */
     ReorderBotFoldersInput: {
       ordered_ids?: string[];
+    };
+    /** @description ReplyBotMailRequest binds POST /v1/mail/reply. */
+    ReplyBotMailRequest: {
+      body?: string;
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      payload?: {
+        [key: string]: unknown;
+      } | null;
+      reply_to_msg_id?: string;
+      swarm_id?: string | null;
+      traceparent?: string | null;
+      tracestate?: string | null;
+    };
+    /** @description ReplyBotMailResponse returns the persisted reply message and wake outcome. */
+    ReplyBotMailResponse: {
+      delivery_disposition?: string | null;
+      message: components['schemas']['BotMessageView'];
+      ok: boolean;
+      woke_run_id?: string | null;
+      woke_session_id?: string | null;
     };
     /** @description ResizeTerminalRequest updates the cols/rows of a managed PTY terminal. */
     ResizeTerminalRequest: {
@@ -5342,6 +7271,15 @@ export interface components {
       /** Format: int32 */
       start_line?: number | null;
       uri?: string | null;
+    };
+    /** @description ResolvedPeerTargetView describes a resolved target Bot and scoped session. */
+    ResolvedPeerTargetView: {
+      bot_id: string;
+      bot_name: string;
+      created_session: boolean;
+      resolution_scope: string;
+      session_id: string;
+      swarm_id: string;
     };
     /** @description RestoreSessionRequest atomically restores a previous rewind checkpoint. */
     RestoreSessionRequest: {
@@ -5467,6 +7405,43 @@ export interface components {
     };
     /** @enum {string} */
     SecretSource: 'keyring' | 'env' | 'none';
+    /** @description SendBotMailRequest binds POST /v1/mail/send. */
+    SendBotMailRequest: {
+      body?: string;
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      item_id?: string | null;
+      kind?: string;
+      new_session?: boolean;
+      payload?: {
+        [key: string]: unknown;
+      } | null;
+      session_id?: string | null;
+      swarm_id?: string | null;
+      thread_id?: string | null;
+      to?: string;
+      traceparent?: string | null;
+      tracestate?: string | null;
+      wake_target?: boolean | null;
+      worktree_id?: string | null;
+    };
+    /** @description SendBotMailResponse reports delivery or recording outcome of a Bot mail message. */
+    SendBotMailResponse: {
+      comment_id?: string | null;
+      created_session: boolean;
+      delivered: boolean;
+      delivery_disposition?: string | null;
+      message?: components['schemas']['BotMessageView'] | null;
+      ok: boolean;
+      recorded: boolean;
+      resolved_to_session_id?: string | null;
+      routing_note?: string | null;
+      swarm_created: boolean;
+      usage_hint?: string | null;
+      woke_run_id?: string | null;
+      woke_session_id?: string | null;
+      work_item_id?: string | null;
+    };
     /** @description SendSessionMessageRequest submits a user message to a session. */
     SendSessionMessageRequest: {
       delivery_mode?: components['schemas']['DeliveryMode'] | null;
@@ -5577,6 +7552,10 @@ export interface components {
       overrides: components['schemas']['SessionOverridesView'];
       parent_call_id?: string | null;
       parent_session_id?: string | null;
+      /** Format: int32 */
+      pending_ask_count: number;
+      /** Format: int32 */
+      pending_inbox_count: number;
       pinned: boolean;
       project_id?: string | null;
       /** Format: int64 */
@@ -5589,7 +7568,10 @@ export interface components {
       /** Format: int64 */
       unread_count: number;
       updated_at: string;
+      /** Format: int32 */
+      work_item_count: number;
       worktree_id?: string | null;
+      worktree_path?: string | null;
     };
     /** @description SessionVisualResponse returns hydrated visual HTML and SHA-256 revision. */
     SessionVisualResponse: {
@@ -5600,6 +7582,11 @@ export interface components {
         [key: string]: string;
       };
       revision: string;
+    };
+    /** @description ShareWorkItemRequest grants another Bot explicit read or write visibility on a work item. */
+    ShareWorkItemRequest: {
+      access?: components['schemas']['WorkItemShareAccess'];
+      with?: string;
     };
     /** @enum {string} */
     SideChatMergeMode: 'summary' | 'verbatim_tail';
@@ -5678,6 +7665,42 @@ export interface components {
       sha256?: string | null;
       updated_at: string;
     };
+    /** @description StartDelegationRequest binds POST /v1/delegate/start. */
+    StartDelegationRequest: {
+      dispatch_run?: boolean | null;
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      harness_id?: string | null;
+      items?: components['schemas']['DelegationStartItemRequest'][];
+      /** Format: int64 */
+      max_attempts?: number;
+      model?: string | null;
+      spec?: {
+        [key: string]: unknown;
+      } | null;
+      swarm_id?: string | null;
+      thinking_effort?: string | null;
+      title?: string | null;
+      to?: string | null;
+      traceparent?: string | null;
+      tracestate?: string | null;
+      wait_note?: string | null;
+      /** Format: double */
+      wait_timeout_seconds?: number | null;
+      work_item_id?: string | null;
+      worktree_id?: string | null;
+      worktree_mode?: string;
+    };
+    /** @description StartDelegationResponse returns one or more newly started delegation tasks. */
+    StartDelegationResponse: {
+      dispatch?: components['schemas']['SwarmDispatchView'] | null;
+      event_wait_id?: string | null;
+      items: components['schemas']['DelegationSpawnResult'][];
+      ok: boolean;
+      session_reuse_mode?: string | null;
+      swarm_id: string;
+      task?: components['schemas']['SwarmTaskView'] | null;
+    };
     /** @description StopSessionView reports the outcome of stopping or cancelling a session run. */
     StopSessionView: {
       run_id?: string | null;
@@ -5698,6 +7721,21 @@ export interface components {
     };
     /** @enum {string} */
     SubmissionDisposition: 'started' | 'steered' | 'queued' | 'interrupting';
+    /** @description SwarmDispatchView is the read-only projection of a delegation dispatch attempt. */
+    SwarmDispatchView: {
+      /** Format: int64 */
+      attempt: number;
+      bot_id: string;
+      ended_at?: string | null;
+      id: string;
+      run_id?: string | null;
+      session_id: string;
+      started_at: string;
+      status: string;
+      task_id: string;
+      traceparent?: string | null;
+      tracestate?: string | null;
+    };
     /** @description SwarmMessageListResponse returns paginated Swarm mailbox messages. */
     SwarmMessageListResponse: {
       has_more: boolean;
@@ -5743,6 +7781,7 @@ export interface components {
       title: string;
       updated_at: string;
       waiting_for_user: boolean;
+      work_item_id?: string | null;
       worktree_branch?: string | null;
       worktree_id?: string | null;
     };
@@ -5890,6 +7929,13 @@ export interface components {
       tidy_run_id: string;
       undone_at: string;
     };
+    /** @description UnshareWorkItemResponse confirms revocation of a cross-Bot share grant. */
+    UnshareWorkItemResponse: {
+      bot_id: string;
+      item_id: string;
+      ok: boolean;
+      unshared: boolean;
+    };
     /** @description UpdateBotFolderRequest updates a Bot folder name or position under optional expected_revision. */
     UpdateBotFolderRequest: {
       /** Format: int64 */
@@ -5969,6 +8015,7 @@ export interface components {
       expected_revision?: number;
       force?: boolean | null;
       force_reason?: string | null;
+      owner?: string | null;
       owner_bot_id?: string | null;
       parent_item_id?: string | null;
       priority?: components['schemas']['WorkItemPriority'] | null;
@@ -6180,8 +8227,90 @@ export interface components {
     };
     /** @enum {string} */
     UsageWindow: '24h' | '7d' | '30d' | '90d';
+    /** @description WaitDelegationRequest binds POST /v1/delegate/wait. */
+    WaitDelegationRequest: {
+      from_bot_id?: string | null;
+      from_session_id?: string | null;
+      swarm_id?: string | null;
+      task_id?: string;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      until?: string | null;
+    };
+    /** @description WaitDelegationResponse reports the delegation wait outcome and latest task state. */
+    WaitDelegationResponse: {
+      inline_consumed_message_id?: string | null;
+      matched_until: boolean;
+      ok: boolean;
+      status: string;
+      task: components['schemas']['SwarmTaskView'];
+      task_id: string;
+      timed_out: boolean;
+      until: string;
+      wait_status: string;
+    };
+    /** @description WhoAmIBotSummary describes the Bot bound to an agent_run token. */
+    WhoAmIBotSummary: {
+      default_harness_id: string;
+      default_model?: string | null;
+      default_permission_mode: string;
+      id: string;
+      name: string;
+      role: string;
+    };
+    /**
+     * @description WhoAmIResponse reports the authenticated caller role, scopes, and optional
+     *      single-run agent context returned by GET /v1/auth/whoami and GET /v1/whoami.
+     */
+    WhoAmIResponse: {
+      bot?: components['schemas']['WhoAmIBotSummary'] | null;
+      bundled_skill_path?: string | null;
+      desktop_online: boolean;
+      device_id?: string | null;
+      dispatch_id?: string | null;
+      ello_url?: string | null;
+      host_id?: string | null;
+      kind: string;
+      role: components['schemas']['PrincipalRole'];
+      run_id?: string | null;
+      scopes: string[];
+      session?: components['schemas']['WhoAmISessionSummary'] | null;
+      swarm_id?: string | null;
+    };
+    /** @description WhoAmISessionSummary describes the active Session bound to an agent_run token. */
+    WhoAmISessionSummary: {
+      branch?: string | null;
+      id: string;
+      kind: string;
+      project_id?: string | null;
+      title: string;
+      worktree_id?: string | null;
+      worktree_path?: string | null;
+    };
     /** @enum {string} */
     WhoCanAskMode: 'owner_only' | 'whitelist' | 'any_connector_peer';
+    /** @description WorkItemArtifactListResponse returns shared artifacts and directory path for a work item. */
+    WorkItemArtifactListResponse: {
+      artifacts_dir: string;
+      item_id: string;
+      items: components['schemas']['WorkItemArtifactView'][];
+    };
+    /**
+     * @description WorkItemArtifactView describes a file stored in items/<item_id>/artifacts/
+     *      or a backward-compatible attachment in attachments/<item_id>/.
+     */
+    WorkItemArtifactView: {
+      content_type: string;
+      created_at: string;
+      filename: string;
+      item_id: string;
+      rel_path: string;
+      sha256?: string;
+      /** Format: int64 */
+      size_bytes: number;
+      source: string;
+      uri: string;
+    };
     /** @description WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment. */
     WorkItemAskOptionView: {
       description?: string | null;
@@ -6212,6 +8341,9 @@ export interface components {
     };
     /** @enum {string} */
     WorkItemCommentAuthorKind: 'user' | 'bot' | 'system';
+    /** @enum {string} */
+    WorkItemCommentKind:
+      'comment' | 'ask' | 'answer' | 'status_change' | 'progress';
     /** @description WorkItemCommentListResponse returns keyset-paginated comments. */
     WorkItemCommentListResponse: {
       has_more: boolean;
@@ -6228,7 +8360,8 @@ export interface components {
       created_at: string;
       id: string;
       item_id: string;
-      kind?: string | null;
+      kind?: components['schemas']['WorkItemCommentKind'] | null;
+      progress?: components['schemas']['WorkItemProgressPayload'] | null;
       reply_to_comment_id?: string | null;
       reply_to_question?: string | null;
       source?: components['schemas']['WorkItemSourceView'] | null;
@@ -6244,9 +8377,11 @@ export interface components {
       status?: components['schemas']['WorkItemStatus'] | null;
       title?: string | null;
     };
-    /** @description WorkItemDetailView extends WorkItemView with children, dependencies, and links. */
+    /** @description WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts. */
     WorkItemDetailView: {
       active_ask?: components['schemas']['WorkItemAskView'] | null;
+      artifacts?: components['schemas']['WorkItemArtifactView'][];
+      artifacts_dir?: string | null;
       blocked_by_item_ids: string[];
       children: components['schemas']['WorkItemView'][];
       closed_at?: string | null;
@@ -6316,6 +8451,12 @@ export interface components {
     };
     /** @enum {string} */
     WorkItemPriority: 'p0' | 'p1' | 'p2' | 'p3';
+    /** @description WorkItemProgressPayload carries structured milestone progress on kind="progress" comments. */
+    WorkItemProgressPayload: {
+      note?: string;
+      /** Format: int32 */
+      percent: number;
+    };
     /** @description WorkItemProgressSummary aggregates direct child item counts by status. */
     WorkItemProgressSummary: {
       /** Format: int32 */
@@ -6330,6 +8471,17 @@ export interface components {
       total: number;
       /** Format: int32 */
       waiting: number;
+    };
+    /** @enum {string} */
+    WorkItemShareAccess: 'read' | 'write';
+    /** @description WorkItemShareView reports a persisted cross-Bot work item share grant. */
+    WorkItemShareView: {
+      access_level: components['schemas']['WorkItemShareAccess'];
+      bot_id: string;
+      bot_name: string;
+      created_at: string;
+      granted_by_bot_id?: string | null;
+      item_id: string;
     };
     /** @description WorkItemSourceView anchors a work item or comment to the originating session timeline node. */
     WorkItemSourceView: {
@@ -6397,6 +8549,277 @@ export interface components {
     };
     /** @enum {string} */
     WorkbenchAckStatus: 'layout_applied' | 'ignored' | 'failed';
+    /** @description WorkbenchBrowserOpenRequest opens an HTTP(S) or confined local HTML preview in a Bot Space. */
+    WorkbenchBrowserOpenRequest: {
+      bot_id?: string;
+      focus?: boolean | null;
+      lease_id?: string;
+      no_open?: boolean | null;
+      reuse_origin?: boolean | null;
+      session_id?: string;
+      split?: string;
+      summary?: string;
+      title?: string;
+      url?: string;
+      worktree_id?: string;
+    };
+    /** @description WorkbenchBrowserOpenResponse reports the opened preview tab and UI acknowledgement status. */
+    WorkbenchBrowserOpenResponse: {
+      ack_status: string;
+      browser_tab_id?: string | null;
+      ok: boolean;
+      url: string;
+    };
+    /** @description WorkbenchCleanupRequest releases one or all workbench leases held by the caller scope. */
+    WorkbenchCleanupRequest: {
+      all_owned?: boolean;
+      bot_id?: string;
+      lease_id?: string;
+      session_id?: string;
+    };
+    /** @description WorkbenchCleanupResponse reports released leases, terminated terminals, and freed ports. */
+    WorkbenchCleanupResponse: {
+      killed_terminal_ids: string[];
+      ok: boolean;
+      released_lease_ids: string[];
+      released_ports: number[];
+    };
+    /** @description WorkbenchFileOpenRequest opens a confined file or diff in a Bot Space editor pane. */
+    WorkbenchFileOpenRequest: {
+      bot_id?: string;
+      focus?: boolean | null;
+      /** Format: int32 */
+      line?: number | null;
+      mode?: string;
+      path?: string;
+      session_id?: string;
+      split?: string;
+      title?: string;
+      worktree_id?: string;
+    };
+    /** @description WorkbenchFileOpenResponse reports the resolved file path and UI acknowledgement status. */
+    WorkbenchFileOpenResponse: {
+      ack_status: string;
+      /** Format: int32 */
+      line?: number | null;
+      mode: string;
+      ok: boolean;
+      path: string;
+    };
+    /** @description WorkbenchFocusRequest requests desktop UI navigation to a target resource, file, URL, or view. */
+    WorkbenchFocusRequest: {
+      bot_id?: string | null;
+      file_path?: string | null;
+      focus?: boolean | null;
+      /** Format: int32 */
+      line?: number | null;
+      request_id?: string | null;
+      session_id?: string | null;
+      tab?: string | null;
+      target_id?: string | null;
+      target_type?: string;
+      url?: string | null;
+      worktree_id?: string | null;
+    };
+    /** @description WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status. */
+    WorkbenchFocusResponse: {
+      ack_status: string;
+      delivered_to_gui: boolean;
+      focus: boolean;
+      ok: boolean;
+      request_id: string;
+      target_id?: string | null;
+      target_type: string;
+    };
+    /** @description WorkbenchLeaseView describes one active managed workbench lease. */
+    WorkbenchLeaseView: {
+      browser_tab_ids: string[];
+      created_at: string;
+      item_id?: string | null;
+      lease_id: string;
+      level: string;
+      owner_scope: string;
+      terminal_ids: string[];
+      worktree_id: string;
+    };
+    /** @description WorkbenchListResponse returns active workbench leases and managed terminals. */
+    WorkbenchListResponse: {
+      bot_id: string;
+      leases: components['schemas']['WorkbenchLeaseView'][];
+      ok: boolean;
+      session_id: string;
+      terminals: components['schemas']['WorkbenchTerminalSummaryView'][];
+    };
+    /** @description WorkbenchStageRequest atomically launches a dev server terminal, awaits readiness, and opens a preview tab. */
+    WorkbenchStageRequest: {
+      bot_id?: string;
+      cmd?: string;
+      cwd?: string;
+      focus?: boolean | null;
+      item_id?: string;
+      lease?: string;
+      name?: string;
+      no_open?: boolean | null;
+      reuse?: boolean | null;
+      reuse_origin?: boolean | null;
+      session_id?: string;
+      split?: string;
+      summary?: string;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      title?: string;
+      url?: string;
+      wait_http?: string;
+      wait_pattern?: string;
+      /** Format: int32 */
+      wait_port?: number | null;
+      worktree_id?: string;
+    };
+    /** @description WorkbenchStageResponse summarizes the staged terminal, lease, preview URL, and ack status. */
+    WorkbenchStageResponse: {
+      ack_status: string;
+      browser_tab_id?: string | null;
+      lease_id: string;
+      ok: boolean;
+      ready: boolean;
+      terminal_id: string;
+      url: string;
+    };
+    /** @description WorkbenchTerminalKillRequest terminates a managed terminal process group. */
+    WorkbenchTerminalKillRequest: {
+      bot_id?: string;
+      /** Format: double */
+      grace_seconds?: number | null;
+      session_id?: string;
+      terminal_id?: string;
+      worktree_id?: string;
+    };
+    /** @description WorkbenchTerminalKillResponse confirms process termination and any reclaimed lease or ports. */
+    WorkbenchTerminalKillResponse: {
+      /** Format: int32 */
+      exit_code?: number | null;
+      killed: boolean;
+      lease_id?: string | null;
+      lease_released: boolean;
+      name: string;
+      ok: boolean;
+      /** Format: int32 */
+      pgid: number;
+      released_lease_ids: string[];
+      released_ports: number[];
+      terminal_id: string;
+    };
+    /** @description WorkbenchTerminalReadResponse returns redacted tail output and process metadata. */
+    WorkbenchTerminalReadResponse: {
+      alive: boolean;
+      cmd: string;
+      /** Format: int32 */
+      exit_code?: number | null;
+      lease_id?: string | null;
+      name: string;
+      ok: boolean;
+      output: string;
+      /** Format: int32 */
+      pgid: number;
+      ports: number[];
+      started_at: string;
+      tail_output: string;
+      terminal_id: string;
+      truncated: boolean;
+    };
+    /** @description WorkbenchTerminalRunRequest launches a managed service terminal with readiness probes. */
+    WorkbenchTerminalRunRequest: {
+      bot_id?: string;
+      cmd?: string;
+      cwd?: string;
+      focus?: boolean | null;
+      item_id?: string;
+      lease?: string;
+      lease_id?: string;
+      name?: string;
+      reuse?: boolean | null;
+      session_id?: string;
+      split?: string;
+      /** Format: int32 */
+      tail_lines?: number | null;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      wait_exit?: boolean | null;
+      wait_http?: string;
+      wait_pattern?: string;
+      /** Format: int32 */
+      wait_port?: number | null;
+      worktree_id?: string;
+    };
+    /** @description WorkbenchTerminalRunResponse reports a launched or reused managed workbench terminal. */
+    WorkbenchTerminalRunResponse: {
+      ack_status: string;
+      alive: boolean;
+      cmd: string;
+      command_ok?: boolean | null;
+      /** Format: int32 */
+      exit_code?: number | null;
+      exited: boolean;
+      lease: string;
+      lease_id: string;
+      name: string;
+      ok: boolean;
+      /** Format: int32 */
+      pgid: number;
+      ports: number[];
+      ready: boolean;
+      reused: boolean;
+      tail_output?: string | null;
+      terminal_id: string;
+    };
+    /** @description WorkbenchTerminalSummaryView summarizes one managed service terminal under a workbench lease. */
+    WorkbenchTerminalSummaryView: {
+      alive: boolean;
+      cmd: string;
+      /** Format: int32 */
+      exit_code?: number | null;
+      lease_id?: string | null;
+      name: string;
+      /** Format: int32 */
+      pgid: number;
+      ports: number[];
+      started_at: string;
+      terminal_id: string;
+    };
+    /** @description WorkbenchTerminalWaitRequest waits for a port, HTTP endpoint, log regex, or exit on a managed terminal. */
+    WorkbenchTerminalWaitRequest: {
+      bot_id?: string;
+      /** Format: int32 */
+      lines?: number | null;
+      session_id?: string;
+      /** Format: int32 */
+      tail_lines?: number | null;
+      terminal_id?: string;
+      /** Format: double */
+      timeout_sec?: number | null;
+      /** Format: double */
+      timeout_seconds?: number | null;
+      wait_exit?: boolean | null;
+      wait_http?: string;
+      wait_pattern?: string;
+      /** Format: int32 */
+      wait_port?: number | null;
+      worktree_id?: string;
+    };
+    /** @description WorkbenchTerminalWaitResponse reports readiness or exit probe outcomes for a managed terminal. */
+    WorkbenchTerminalWaitResponse: {
+      alive: boolean;
+      command_ok?: boolean | null;
+      /** Format: int32 */
+      exit_code?: number | null;
+      exited: boolean;
+      matched?: string | null;
+      ok: boolean;
+      ports: number[];
+      ready: boolean;
+      tail_output?: string | null;
+      terminal_id: string;
+    };
     /**
      * @description WorkflowConstraintsResponse reports allowed workflow enums and active
      *      harness safety guardrails for GET /v1/workflows/constraints.
@@ -6524,11 +8947,15 @@ export interface components {
     WorkspaceRuntimeEmptyResponse: Record<string, never>;
     /** @description WorktreeCreateRequest creates single-repo or coordinated multi-repo Worktrees. */
     WorktreeCreateRequest: {
+      /** @description Acquire a worktree lease atomically upon creation (defaults to true for agent_run callers). */
+      acquire_lease?: boolean | null;
       base_branch?: string | null;
       branch?: string;
       create_branch?: boolean | null;
       display_name?: string | null;
       emoji?: string | null;
+      /** @description Lease mode when acquire_lease is true: exclusive or shared_readonly. */
+      lease_mode?: string | null;
       owner_bot_id?: string | null;
       parent_worktree_id?: string | null;
       repo_rel_paths?: string[];
@@ -6578,6 +9005,14 @@ export interface components {
       sleep_state: components['schemas']['SleepState'];
       updated_at: string;
     };
+    /** @description WorktreeLeaseView describes an active non-expired worktree lease entry. */
+    WorktreeLeaseView: {
+      acquired_at: string;
+      expires_at?: string | null;
+      holder_dispatch_id?: string | null;
+      holder_session_id?: string | null;
+      mode: string;
+    };
     /** @description WorktreeListResponse is returned by GET /v1/projects/:pid/worktrees. */
     WorktreeListResponse: {
       has_more: boolean;
@@ -6605,6 +9040,52 @@ export interface components {
     WorktreePruneResponse: {
       project_id: string;
       pruned_repos: string[];
+    };
+    /** @description WorktreePsItemView combines SQLite worktree, project, lease, session, and cached port state. */
+    WorktreePsItemView: {
+      active: boolean;
+      active_leases: components['schemas']['WorktreeLeaseView'][];
+      active_sessions: components['schemas']['WorktreePsSessionView'][];
+      branch: string;
+      display_name?: string | null;
+      is_primary: boolean;
+      listening_ports: components['schemas']['WorktreePsPortView'][];
+      owner_bot_id?: string | null;
+      owner_bot_name?: string | null;
+      path: string;
+      project_id: string;
+      project_name: string;
+      status: string;
+      updated_at: string;
+      worktree_id: string;
+    };
+    /** @description WorktreePsPortView describes one in-memory cached listening TCP port for a worktree. */
+    WorktreePsPortView: {
+      host: string;
+      /** Format: int32 */
+      pid: number;
+      /** Format: int32 */
+      port: number;
+      process_name: string;
+      terminal_id?: string | null;
+      url: string;
+    };
+    /** @description WorktreePsResponse returns active or all managed worktrees from SQLite plus cached listening ports. */
+    WorktreePsResponse: {
+      has_more: boolean;
+      items: components['schemas']['WorktreePsItemView'][];
+      /** Format: int32 */
+      total: number;
+    };
+    /** @description WorktreePsSessionView summarizes one active unarchived session attached to a worktree. */
+    WorktreePsSessionView: {
+      bot_id: string;
+      bot_name: string;
+      has_active_run: boolean;
+      session_id: string;
+      session_kind: string;
+      title: string;
+      updated_at: string;
     };
     /** @description WorktreeRevisionRequest carries an optional optimistic revision for sleep/wake. */
     WorktreeRevisionRequest: {
@@ -6644,6 +9125,26 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['StreamTicketResponse'];
+        };
+      };
+    };
+  };
+  AuthControlPlaneService_GetWhoAmI: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WhoAmIResponse'];
         };
       };
     };
@@ -8414,6 +10915,150 @@ export interface operations {
       };
     };
   };
+  OrchestrateService_CancelDelegation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CancelDelegationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CancelDelegationResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_CompleteDelegation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CompleteDelegationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['CompleteDelegationResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_FollowupDelegation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['FollowupDelegationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['FollowupDelegationResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_StartDelegation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['StartDelegationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['StartDelegationResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_GetDelegationStatus: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['DelegationStatusRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['DelegationStatusResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_WaitDelegation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WaitDelegationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WaitDelegationResponse'];
+        };
+      };
+    };
+  };
   AuthControlPlaneService_ListDevices: {
     parameters: {
       query?: {
@@ -8511,6 +11156,7 @@ export interface operations {
         after?: number | null;
         ticket?: string | null;
         last_event_id?: string | null;
+        client?: string | null;
       };
       header?: never;
       path?: never;
@@ -8549,6 +11195,103 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['DirectoryListing'];
+        };
+      };
+    };
+  };
+  ConnectorService_GetGitHubPR: {
+    parameters: {
+      query?: {
+        /** @description Pull request reference (owner/repo#number or full GitHub PR URL). */
+        ref?: string | null;
+        /** @description Optional GitHub Enterprise host (defaults to github.com). */
+        host?: string | null;
+        /** @description Bypass ETag conditional caching and force a fresh upstream fetch. */
+        refresh?: boolean | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PublicGitHubPRViewResponse'];
+        };
+      };
+    };
+  };
+  ConnectorService_GetGitHubStatus: {
+    parameters: {
+      query?: {
+        /** @description Require the GitHub workflow token scope during scope validation. */
+        require_workflow_scope?: boolean | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['GitHubConnectorStatusView'];
+        };
+      };
+    };
+  };
+  ConnectorService_WatchGitHubPR: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PublicGitHubWatchPRRequest'];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PublicGitHubWatchPRView'];
+        };
+      };
+    };
+  };
+  ConnectorService_CancelGitHubWatchPR: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description Unique watch wait identifier to cancel. */
+        wait_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PublicGitHubCancelWatchResponse'];
         };
       };
     };
@@ -9014,6 +11757,78 @@ export interface operations {
       };
     };
   };
+  BotService_ListWorkItemArtifacts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemArtifactListResponse'];
+        };
+      };
+    };
+  };
+  BotService_RegisterWorkItemArtifact: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RegisterWorkItemArtifactRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemArtifactView'];
+        };
+      };
+    };
+  };
+  BotService_GetWorkItemArtifactMetadata: {
+    parameters: {
+      query?: {
+        path?: string | null;
+      };
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemArtifactView'];
+        };
+      };
+    };
+  };
   BotService_UploadWorkItemAttachment: {
     parameters: {
       query?: never;
@@ -9208,6 +12023,175 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  BotService_ShareWorkItem: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ShareWorkItemRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemShareView'];
+        };
+      };
+    };
+  };
+  BotService_UnshareWorkItem: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['UnshareWorkItemResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_AskBotMail: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AskBotMailRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AskBotMailResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_ListBotMailInbox: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ListBotMailInboxRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ListBotMailInboxResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_ReplyBotMail: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ReplyBotMailRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ReplyBotMailResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_SendBotMail: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['SendBotMailRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['SendBotMailResponse'];
+        };
+      };
+    };
+  };
+  BotService_SearchPublicMemory: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['PublicMemorySearchRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['PublicMemorySearchResponse'];
+        };
       };
     };
   };
@@ -10748,6 +13732,99 @@ export interface operations {
       };
     };
   };
+  OrchestrateService_ListEventWaits: {
+    parameters: {
+      query?: {
+        wait_kind?: string | null;
+        match_ref_id?: string | null;
+        work_item_id?: string | null;
+        state?: string | null;
+        limit?: number | null;
+        bot_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EventWaitListResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_CreateEventWait: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CreateEventWaitRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EventWaitResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_CancelEventWait: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wait_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['EventWaitResponse'];
+        };
+      };
+    };
+  };
+  AuthControlPlaneService_GetWhoAmIAlias: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WhoAmIResponse'];
+        };
+      };
+    };
+  };
   WorkspaceRuntimeService_AckWorkbenchCommand: {
     parameters: {
       query?: never;
@@ -10768,6 +13845,249 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WorkbenchAckResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchBrowserOpen: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchBrowserOpenRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchBrowserOpenResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchCleanup: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchCleanupRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchCleanupResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchFileOpen: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchFileOpenRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchFileOpenResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_FocusWorkbench: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchFocusRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchFocusResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchList: {
+    parameters: {
+      query?: {
+        bot_id?: string | null;
+        session_id?: string | null;
+        include_exited?: boolean | null;
+        all?: boolean | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchListResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchStage: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchStageRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchStageResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchTerminalKill: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchTerminalKillRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchTerminalKillResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchTerminalRead: {
+    parameters: {
+      query?: {
+        terminal_id?: string | null;
+        lines?: number | null;
+        bot_id?: string | null;
+        session_id?: string | null;
+        worktree_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchTerminalReadResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchTerminalRun: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchTerminalRunRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchTerminalRunResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_WorkbenchTerminalWait: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchTerminalWaitRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchTerminalWaitResponse'];
         };
       };
     };
@@ -11009,6 +14329,33 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WorkflowRunView'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_ListWorktreePs: {
+    parameters: {
+      query?: {
+        /** @description Optional project ID or case-insensitive project name filter. */
+        project?: string | null;
+        /** @description Include inactive worktrees older than 7 days without active leases or sessions. */
+        all?: boolean | null;
+        /** @description Maximum entries to return (default 20, maximum 200). */
+        limit?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorktreePsResponse'];
         };
       };
     };
@@ -11520,6 +14867,32 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['PrListResult'];
+        };
+      };
+    };
+  };
+  WorkspaceGitService_ReleaseWorktree: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ReleaseWorktreeRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['ReleaseWorktreeResponse'];
         };
       };
     };

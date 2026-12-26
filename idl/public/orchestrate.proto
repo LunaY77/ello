@@ -5,6 +5,7 @@ package ello.public.orchestrate;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/orchestrate";
 
@@ -55,14 +56,21 @@ message SwarmTaskView {
   optional string active_run_status = 22;
   optional string last_progress_at = 23;
   optional CoordinatorWakeView coordinator_wake = 24;
+  optional string work_item_id = 25;
 }
 
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.
 message ListSwarmTasksRequest {
   string swarm_id = 1 [(api.path) = "swarm_id"];
-  optional string status = 2 [(api.query) = "status"];
+  optional string status = 2 [
+    (api.query) = "status",
+    (api.vd) = "@:$==nil || regexp('^\\s*(pending|running|blocked|completed|failed|cancelled)?\\s*$'); msg:'Invalid swarm task status.'"
+  ];
   string cursor = 3 [(api.query) = "cursor"];
-  optional int32 limit = 4 [(api.query) = "limit"];
+  optional int32 limit = 4 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // SwarmTaskListResponse returns paginated Swarm tasks.
@@ -75,7 +83,7 @@ message SwarmTaskListResponse {
 // BotMessageView is the redacted read-only projection of a persistent Bot mailbox message.
 message BotMessageView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
-  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  optional string swarm_id = 2;
   optional string from_session_id = 3;
   string from_bot_id = 4 [(api.go_tag) = 'json:"from_bot_id"'];
   optional string to_session_id = 5;
@@ -104,7 +112,10 @@ message ListSwarmMessagesRequest {
   optional string kind = 3 [(api.query) = "kind"];
   optional string status = 4 [(api.query) = "status"];
   string cursor = 5 [(api.query) = "cursor"];
-  optional int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // SwarmMessageListResponse returns paginated Swarm mailbox messages.
@@ -202,7 +213,10 @@ message ListWorkflowsRequest {
   bool enabled_only = 2 [(api.query) = "enabled_only"];
   optional string trigger_kind = 3 [(api.query) = "trigger_kind"];
   string cursor = 4 [(api.query) = "cursor"];
-  optional int32 limit = 5 [(api.query) = "limit"];
+  optional int32 limit = 5 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // CreateWorkflowRequest creates a workflow definition via POST /v1/workflows.
@@ -269,7 +283,10 @@ message RunWorkflowRequest {
 message ListWorkflowRunsRequest {
   string wf_id = 1 [(api.path) = "wf_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  optional int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // GetWorkflowRunRequest fetches a single workflow run detail by workflow and run ID.
@@ -314,94 +331,747 @@ message TriggerEventWorkflowsRequest {
   google.protobuf.Struct payload = 2 [(api.body) = "payload"];
 }
 
-// OrchestrateService exposes public Swarm read-only endpoints and Workflow
-// control-plane endpoints under /v1/swarms and /v1/workflows.
+// SwarmDispatchView is the read-only projection of a delegation dispatch attempt.
+message SwarmDispatchView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  optional string run_id = 3;
+  string session_id = 4 [(api.go_tag) = 'json:"session_id"'];
+  string bot_id = 5 [(api.go_tag) = 'json:"bot_id"'];
+  int64 attempt = 6 [(api.go_tag) = 'json:"attempt"'];
+  string status = 7 [(api.go_tag) = 'json:"status"'];
+  optional string traceparent = 8;
+  optional string tracestate = 9;
+  string started_at = 10 [(api.go_tag) = 'json:"started_at"'];
+  optional string ended_at = 11;
+}
+
+// ResolvedPeerTargetView describes a resolved target Bot and scoped session.
+message ResolvedPeerTargetView {
+  string bot_id = 1 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 2 [(api.go_tag) = 'json:"bot_name"'];
+  string session_id = 3 [(api.go_tag) = 'json:"session_id"'];
+  string swarm_id = 4 [(api.go_tag) = 'json:"swarm_id"'];
+  bool created_session = 5 [(api.go_tag) = 'json:"created_session"'];
+  string resolution_scope = 6 [(api.go_tag) = 'json:"resolution_scope"'];
+}
+
+// DelegationArtifactHandle describes a verifiable deliverable reported on task completion.
+message DelegationArtifactHandle {
+  string kind = 1 [(api.body) = "kind", (api.go_tag) = 'json:"kind"'];
+  string ref = 2 [(api.body) = "ref", (api.go_tag) = 'json:"ref"'];
+  optional string label = 3 [(api.body) = "label"];
+}
+
+// DelegationSpawnResult summarizes one started delegation task and dispatch.
+message DelegationSpawnResult {
+  SwarmTaskView task = 1 [(api.go_tag) = 'json:"task"'];
+  SwarmDispatchView dispatch = 2 [(api.go_tag) = 'json:"dispatch"'];
+  ResolvedPeerTargetView target = 3 [(api.go_tag) = 'json:"target"'];
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+  optional string session_reuse_mode = 6;
+  optional string event_wait_id = 7;
+}
+
+// DelegationStartItemRequest defines one task inside a batch delegation request.
+message DelegationStartItemRequest {
+  string to = 1 [(api.body) = "to", (api.go_tag) = 'json:"to"'];
+  string title = 2 [(api.body) = "title", (api.go_tag) = 'json:"title"'];
+  google.protobuf.Struct spec = 3 [(api.body) = "spec"];
+  optional string worktree_id = 4 [(api.body) = "worktree_id"];
+  string worktree_mode = 5 [(api.body) = "worktree_mode"];
+  optional string work_item_id = 6 [(api.body) = "work_item_id"];
+  int64 max_attempts = 7 [(api.body) = "max_attempts"];
+  optional string harness_id = 8 [(api.body) = "harness_id"];
+  optional string model = 9 [(api.body) = "model"];
+  optional string thinking_effort = 10 [(api.body) = "thinking_effort"];
+}
+
+// StartDelegationRequest binds POST /v1/delegate/start.
+message StartDelegationRequest {
+  optional string swarm_id = 1 [(api.body) = "swarm_id"];
+  optional string to = 2 [(api.body) = "to"];
+  optional string title = 3 [(api.body) = "title"];
+  google.protobuf.Struct spec = 4 [(api.body) = "spec"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  string worktree_mode = 6 [(api.body) = "worktree_mode"];
+  optional string work_item_id = 7 [(api.body) = "work_item_id"];
+  int64 max_attempts = 8 [(api.body) = "max_attempts"];
+  repeated DelegationStartItemRequest items = 9 [(api.body) = "items"];
+  optional bool dispatch_run = 10 [(api.body) = "dispatch_run"];
+  optional string traceparent = 11 [(api.body) = "traceparent"];
+  optional string tracestate = 12 [(api.body) = "tracestate"];
+  optional string harness_id = 13 [(api.body) = "harness_id"];
+  optional string model = 14 [(api.body) = "model"];
+  optional string thinking_effort = 15 [(api.body) = "thinking_effort"];
+  optional double wait_timeout_seconds = 16 [
+    (api.body) = "wait_timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=86400); msg:'wait_timeout_seconds must be > 0 and <= 86400.'"
+  ];
+  optional string wait_note = 17 [(api.body) = "wait_note"];
+  optional string from_bot_id = 18 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 19 [(api.body) = "from_session_id"];
+}
+
+// StartDelegationResponse returns one or more newly started delegation tasks.
+message StartDelegationResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  repeated DelegationSpawnResult items = 3 [(api.go_tag) = 'json:"items"'];
+  optional SwarmTaskView task = 4;
+  optional SwarmDispatchView dispatch = 5;
+  optional string session_reuse_mode = 6;
+  optional string event_wait_id = 7;
+}
+
+// FollowupDelegationRequest binds POST /v1/delegate/followup.
+message FollowupDelegationRequest {
+  string task_id = 1 [
+    (api.body) = "task_id",
+    (api.vd) = "@:regexp('\\S'); msg:'task_id is required.'"
+  ];
+  optional string to = 2 [(api.body) = "to"];
+  optional string swarm_id = 3 [(api.body) = "swarm_id"];
+  optional string worktree_id = 4 [(api.body) = "worktree_id"];
+  optional string reason = 5 [(api.body) = "reason"];
+  optional bool dispatch_run = 6 [(api.body) = "dispatch_run"];
+  optional string traceparent = 7 [(api.body) = "traceparent"];
+  optional string tracestate = 8 [(api.body) = "tracestate"];
+  optional string instruction = 9 [(api.body) = "instruction"];
+  bool fresh = 10 [(api.body) = "fresh"];
+  optional string harness_id = 11 [(api.body) = "harness_id"];
+  optional string model = 12 [(api.body) = "model"];
+  optional string thinking_effort = 13 [(api.body) = "thinking_effort"];
+  optional double wait_timeout_seconds = 14 [
+    (api.body) = "wait_timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=86400); msg:'wait_timeout_seconds must be > 0 and <= 86400.'"
+  ];
+  optional string wait_note = 15 [(api.body) = "wait_note"];
+  optional string from_bot_id = 16 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 17 [(api.body) = "from_session_id"];
+}
+
+// FollowupDelegationResponse reports the updated delegation task and dispatch.
+message FollowupDelegationResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  SwarmTaskView task = 2 [(api.go_tag) = 'json:"task"'];
+  SwarmDispatchView dispatch = 3 [(api.go_tag) = 'json:"dispatch"'];
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+  optional string session_reuse_mode = 6;
+  optional string event_wait_id = 7;
+}
+
+// DelegationStatusRequest binds POST /v1/delegate/status.
+message DelegationStatusRequest {
+  optional string swarm_id = 1 [(api.body) = "swarm_id"];
+  optional string status = 2 [
+    (api.body) = "status",
+    (api.vd) = "@:$==nil || regexp('^\\s*(pending|running|blocked|completed|failed|cancelled)?\\s*$'); msg:'Invalid task status.'"
+  ];
+  optional int32 limit = 3 [
+    (api.body) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
+  optional string task_id = 4 [(api.body) = "task_id"];
+  optional string caller_session_id = 5 [(api.body) = "caller_session_id"];
+}
+
+// DelegationStatusResponse returns delegation tasks, dispatches, and counts by status.
+message DelegationStatusResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  repeated SwarmTaskView tasks = 3 [(api.go_tag) = 'json:"tasks"'];
+  repeated SwarmDispatchView dispatches = 4 [(api.go_tag) = 'json:"dispatches"'];
+  map<string, int32> counts_by_status = 5 [(api.go_tag) = 'json:"counts_by_status"'];
+}
+
+// WaitDelegationRequest binds POST /v1/delegate/wait.
+message WaitDelegationRequest {
+  string task_id = 1 [
+    (api.body) = "task_id",
+    (api.vd) = "@:regexp('\\S'); msg:'task_id is required.'"
+  ];
+  optional string until = 2 [(api.body) = "until"];
+  optional double timeout_seconds = 3 [
+    (api.body) = "timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=3600); msg:'timeout_seconds must be > 0 and <= 3600.'"
+  ];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+  optional string from_bot_id = 5 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 6 [(api.body) = "from_session_id"];
+}
+
+// WaitDelegationResponse reports the delegation wait outcome and latest task state.
+message WaitDelegationResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  string wait_status = 4 [(api.go_tag) = 'json:"wait_status"'];
+  string until = 5 [(api.go_tag) = 'json:"until"'];
+  bool matched_until = 6 [(api.go_tag) = 'json:"matched_until"'];
+  bool timed_out = 7 [(api.go_tag) = 'json:"timed_out"'];
+  SwarmTaskView task = 8 [(api.go_tag) = 'json:"task"'];
+  optional string inline_consumed_message_id = 9;
+}
+
+// CompleteDelegationRequest binds POST /v1/delegate/done.
+message CompleteDelegationRequest {
+  string task_id = 1 [(api.body) = "task_id"];
+  optional string dispatch_id = 2 [(api.body) = "dispatch_id"];
+  string status = 3 [
+    (api.body) = "status",
+    (api.vd) = "@:regexp('^\\s*(running|blocked|completed|failed)?\\s*$'); msg:'status must be one of running, blocked, completed, or failed.'"
+  ];
+  google.protobuf.Struct result = 4 [(api.body) = "result"];
+  optional string summary = 5 [(api.body) = "summary"];
+  optional string swarm_id = 6 [(api.body) = "swarm_id"];
+  repeated DelegationArtifactHandle artifacts = 7 [(api.body) = "artifacts"];
+  optional string from_bot_id = 8 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 9 [(api.body) = "from_session_id"];
+}
+
+// CompleteDelegationResponse returns the updated task and dispatch after worker completion.
+message CompleteDelegationResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  SwarmTaskView task = 2 [(api.go_tag) = 'json:"task"'];
+  SwarmDispatchView dispatch = 3 [(api.go_tag) = 'json:"dispatch"'];
+}
+
+// CancelDelegationRequest binds POST /v1/delegate/cancel.
+message CancelDelegationRequest {
+  string task_id = 1 [
+    (api.body) = "task_id",
+    (api.vd) = "@:regexp('\\S'); msg:'task_id is required.'"
+  ];
+  optional string reason = 2 [(api.body) = "reason"];
+  optional string swarm_id = 3 [(api.body) = "swarm_id"];
+  optional string from_bot_id = 4 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 5 [(api.body) = "from_session_id"];
+}
+
+// CancelDelegationResponse confirms cancellation of a delegation task and any live run.
+message CancelDelegationResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string task_id = 2 [(api.go_tag) = 'json:"task_id"'];
+  optional string dispatch_id = 3;
+  string status = 4 [(api.go_tag) = 'json:"status"'];
+  bool run_cancelled = 5 [(api.go_tag) = 'json:"run_cancelled"'];
+  optional string reason = 6;
+  optional SwarmTaskView task = 7;
+  optional SwarmDispatchView dispatch = 8;
+}
+
+// SendBotMailRequest binds POST /v1/mail/send.
+message SendBotMailRequest {
+  string to = 1 [(api.body) = "to"];
+  string body = 2 [(api.body) = "body"];
+  string kind = 3 [(api.body) = "kind"];
+  google.protobuf.Struct payload = 4 [(api.body) = "payload"];
+  optional string swarm_id = 5 [(api.body) = "swarm_id"];
+  optional string thread_id = 6 [(api.body) = "thread_id"];
+  optional string worktree_id = 7 [(api.body) = "worktree_id"];
+  optional bool wake_target = 8 [(api.body) = "wake_target"];
+  optional string traceparent = 9 [(api.body) = "traceparent"];
+  optional string tracestate = 10 [(api.body) = "tracestate"];
+  optional string item_id = 11 [(api.body) = "item_id"];
+  optional string session_id = 12 [(api.body) = "session_id"];
+  bool new_session = 13 [(api.body) = "new_session"];
+  optional string from_bot_id = 14 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 15 [(api.body) = "from_session_id"];
+}
+
+// SendBotMailResponse reports delivery or recording outcome of a Bot mail message.
+message SendBotMailResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  optional BotMessageView message = 2;
+  optional string woke_session_id = 3;
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+  bool swarm_created = 6 [(api.go_tag) = 'json:"swarm_created"'];
+  bool created_session = 7 [(api.go_tag) = 'json:"created_session"'];
+  optional string resolved_to_session_id = 8;
+  optional string routing_note = 9;
+  bool recorded = 10 [(api.go_tag) = 'json:"recorded"'];
+  bool delivered = 11 [(api.go_tag) = 'json:"delivered"'];
+  optional string work_item_id = 12;
+  optional string comment_id = 13;
+  optional string usage_hint = 14;
+}
+
+// AskBotMailRequest binds POST /v1/mail/ask.
+message AskBotMailRequest {
+  string to = 1 [(api.body) = "to"];
+  string question = 2 [
+    (api.body) = "question",
+    (api.vd) = "@:regexp('\\S'); msg:'question is required.'"
+  ];
+  google.protobuf.Struct payload = 3 [(api.body) = "payload"];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+  optional string thread_id = 5 [(api.body) = "thread_id"];
+  optional string worktree_id = 6 [(api.body) = "worktree_id"];
+  bool wait = 7 [(api.body) = "wait"];
+  optional double timeout_seconds = 8 [
+    (api.body) = "timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=3600); msg:'timeout_seconds must be > 0 and <= 3600.'"
+  ];
+  optional string traceparent = 9 [(api.body) = "traceparent"];
+  optional string tracestate = 10 [(api.body) = "tracestate"];
+  optional string item_id = 11 [(api.body) = "item_id"];
+  optional string session_id = 12 [(api.body) = "session_id"];
+  bool new_session = 13 [(api.body) = "new_session"];
+  optional string from_bot_id = 14 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 15 [(api.body) = "from_session_id"];
+}
+
+// AskBotMailResponse reports peer question delivery and optional inline reply.
+message AskBotMailResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string status = 2 [(api.go_tag) = 'json:"status"'];
+  string wake_mode = 3 [(api.go_tag) = 'json:"wake_mode"'];
+  BotMessageView message = 4 [(api.go_tag) = 'json:"message"'];
+  optional BotMessageView reply = 5;
+  optional string target_state = 6;
+  optional string target_active_run_id = 7;
+  int32 target_pending_approval_count = 8 [(api.go_tag) = 'json:"target_pending_approval_count,omitempty"'];
+  repeated PendingApprovalSummary target_pending_approvals = 9 [(api.go_tag) = 'json:"target_pending_approvals,omitempty"'];
+  optional string target_last_activity_at = 10;
+  optional string usage_hint = 11;
+  optional string target_run_status = 12;
+  optional string target_last_summary = 13;
+}
+
+// ListBotMailInboxRequest binds POST /v1/mail/inbox.
+message ListBotMailInboxRequest {
+  optional string swarm_id = 1 [(api.body) = "swarm_id"];
+  bool mark_consumed = 2 [(api.body) = "mark_consumed"];
+  optional int32 limit = 3 [
+    (api.body) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
+  optional bool include_queued = 4 [(api.body) = "include_queued"];
+  optional string bot_id = 5 [(api.body) = "bot_id"];
+  optional string session_id = 6 [(api.body) = "session_id"];
+}
+
+// ListBotMailInboxResponse returns pending mailbox items and unread mail count.
+message ListBotMailInboxResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated BotMessageView items = 2 [(api.go_tag) = 'json:"items"'];
+  int64 mail_unread_count = 3 [(api.go_tag) = 'json:"mail_unread_count"'];
+}
+
+// ReplyBotMailRequest binds POST /v1/mail/reply.
+message ReplyBotMailRequest {
+  string reply_to_msg_id = 1 [
+    (api.body) = "reply_to_msg_id",
+    (api.vd) = "@:regexp('\\S'); msg:'reply_to_msg_id is required.'"
+  ];
+  string body = 2 [
+    (api.body) = "body",
+    (api.vd) = "@:regexp('\\S'); msg:'body is required.'"
+  ];
+  google.protobuf.Struct payload = 3 [(api.body) = "payload"];
+  optional string swarm_id = 4 [(api.body) = "swarm_id"];
+  optional string traceparent = 5 [(api.body) = "traceparent"];
+  optional string tracestate = 6 [(api.body) = "tracestate"];
+  optional string from_bot_id = 7 [(api.body) = "from_bot_id"];
+  optional string from_session_id = 8 [(api.body) = "from_session_id"];
+}
+
+// ReplyBotMailResponse returns the persisted reply message and wake outcome.
+message ReplyBotMailResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  BotMessageView message = 2 [(api.go_tag) = 'json:"message"'];
+  optional string woke_session_id = 3;
+  optional string woke_run_id = 4;
+  optional string delivery_disposition = 5;
+}
+
+// EventWaitView is the public projection of a persistent event_waits record.
+message EventWaitView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string target_bot_id = 2 [(api.go_tag) = 'json:"target_bot_id"'];
+  string target_session_id = 3 [(api.go_tag) = 'json:"target_session_id"'];
+  optional string work_item_id = 4;
+  string wait_kind = 5 [(api.go_tag) = 'json:"wait_kind"'];
+  string match_ref_id = 6 [(api.go_tag) = 'json:"match_ref_id"'];
+  optional string deadline_at = 7;
+  string prompt_note = 8 [(api.go_tag) = 'json:"prompt_note"'];
+  string state = 9 [(api.go_tag) = 'json:"state"'];
+  string created_at = 10 [(api.go_tag) = 'json:"created_at"'];
+  optional string resolved_at = 11;
+}
+
+// CreateEventWaitRequest binds POST /v1/waits.
+message CreateEventWaitRequest {
+  string wait_kind = 1 [(api.body) = "wait_kind"];
+  optional string match_ref_id = 2 [(api.body) = "match_ref_id"];
+  optional string work_item_id = 3 [(api.body) = "work_item_id"];
+  optional double timeout_seconds = 4 [
+    (api.body) = "timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=604800); msg:'timeout_seconds must be > 0 and <= 604800.'"
+  ];
+  optional string deadline_at = 5 [(api.body) = "deadline_at"];
+  optional string prompt_note = 6 [(api.body) = "prompt_note"];
+  optional string bot_id = 7 [(api.body) = "bot_id"];
+  optional string session_id = 8 [(api.body) = "session_id"];
+}
+
+// EventWaitResponse wraps a created or cancelled persistent event wait.
+message EventWaitResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  EventWaitView wait = 2 [(api.go_tag) = 'json:"wait"'];
+}
+
+// ListEventWaitsRequest binds GET /v1/waits.
+message ListEventWaitsRequest {
+  optional string wait_kind = 1 [(api.query) = "wait_kind"];
+  optional string match_ref_id = 2 [(api.query) = "match_ref_id"];
+  optional string work_item_id = 3 [(api.query) = "work_item_id"];
+  optional string state = 4 [(api.query) = "state"];
+  optional int32 limit = 5 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
+  optional string bot_id = 6 [(api.query) = "bot_id"];
+}
+
+// EventWaitListResponse wraps listed persistent event waits.
+message EventWaitListResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated EventWaitView items = 2 [(api.go_tag) = 'json:"items"'];
+}
+
+// CancelEventWaitRequest binds POST /v1/waits/:wait_id/cancel.
+message CancelEventWaitRequest {
+  string wait_id = 1 [(api.path) = "wait_id"];
+}
+
+// OrchestrateService exposes public Swarm read-only endpoints, Workflow
+// control-plane endpoints, peer Mail, Delegation, and persistent Event Wait
+// endpoints under /v1/.
 service OrchestrateService {
+  // List tasks in a Swarm. Returns paginated task views for swarm_id with optional status filtering.
   rpc ListSwarmTasks(ListSwarmTasksRequest) returns (SwarmTaskListResponse) {
     option (api.get) = "/v1/swarms/:swarm_id/tasks";
     option (google.api.http) = {
       get: "/v1/swarms/{swarm_id}/tasks"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // List mailbox messages in a Swarm. Returns paginated persistent Bot messages scoped to swarm_id.
   rpc ListSwarmMessages(ListSwarmMessagesRequest) returns (SwarmMessageListResponse) {
     option (api.get) = "/v1/swarms/:swarm_id/messages";
     option (google.api.http) = {
       get: "/v1/swarms/{swarm_id}/messages"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Trigger event-driven workflows by event name. Dispatches event_name and payload to matching enabled event workflows.
   rpc TriggerEventWorkflows(TriggerEventWorkflowsRequest) returns (TriggerEventResponse) {
     option (api.post) = "/v1/workflows/events/:event_name";
     option (google.api.http) = {
       post: "/v1/workflows/events/{event_name}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // List workflows. Returns paginated workflow definitions; agent_run callers are restricted to workflows owned by their own Bot.
   rpc ListWorkflows(ListWorkflowsRequest) returns (WorkflowPage) {
     option (api.get) = "/v1/workflows";
     option (google.api.http) = {
       get: "/v1/workflows"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
+    };
   }
 
+  // Create a workflow definition. Registers a cron, interval, event, or manual workflow; agent_run callers are scoped to their own Bot and authorized resources.
   rpc CreateWorkflow(CreateWorkflowRequest) returns (WorkflowView) {
     option (api.post) = "/v1/workflows";
     option (google.api.http) = {
       post: "/v1/workflows"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+      idempotent: true
+    };
   }
 
+  // Get a workflow definition. Returns workflow metadata and schedule state for wf_id; agent_run callers require ownership.
   rpc GetWorkflow(GetWorkflowRequest) returns (WorkflowView) {
     option (api.get) = "/v1/workflows/:wf_id";
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
+    };
   }
 
+  // Update a workflow definition. Partially updates schedule, prompt, or bindings under optimistic expected_revision.
   rpc UpdateWorkflow(UpdateWorkflowRequest) returns (WorkflowView) {
     option (api.patch) = "/v1/workflows/:wf_id";
     option (google.api.http) = {
       patch: "/v1/workflows/{wf_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+    };
   }
 
+  // Delete a workflow definition. Permanently removes wf_id; agent_run callers require ownership.
   rpc DeleteWorkflow(DeleteWorkflowRequest) returns (OrchestrateEmptyResponse) {
     option (api.delete) = "/v1/workflows/:wf_id";
     option (google.api.http) = {
       delete: "/v1/workflows/{wf_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+    };
   }
 
+  // Trigger a workflow manually. Enqueues an asynchronous run of wf_id and returns HTTP 202 Accepted or 409 on overlap skip.
   rpc RunWorkflow(RunWorkflowRequest) returns (TriggerWorkflowResponse) {
     option (api.post) = "/v1/workflows/:wf_id/run";
     option (google.api.http) = {
       post: "/v1/workflows/{wf_id}/run"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+      idempotent: true
+    };
   }
 
+  // List execution runs for a workflow. Returns paginated historical and active workflow runs for wf_id.
   rpc ListWorkflowRuns(ListWorkflowRunsRequest) returns (WorkflowRunPage) {
     option (api.get) = "/v1/workflows/:wf_id/runs";
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}/runs"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
+    };
   }
 
+  // Get a single workflow run. Returns redacted run output summary, delivery status, and timing for wfr_id.
   rpc GetWorkflowRun(GetWorkflowRunRequest) returns (WorkflowRunView) {
     option (api.get) = "/v1/workflows/:wf_id/runs/:wfr_id";
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}/runs/{wfr_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
+    };
   }
 
+  // Get workflow validation constraints and guardrails. Returns legal workflow enums and per-harness cadence guardrails.
   rpc GetWorkflowConstraints(GetWorkflowConstraintsRequest) returns (WorkflowConstraintsResponse) {
     option (api.get) = "/v1/workflows/constraints";
     option (google.api.http) = {
       get: "/v1/workflows/constraints"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
+    };
+  }
+
+  // Send a peer mail message to another Bot or session. Delivers a durable P2P message or records a work item status note.
+  rpc SendBotMail(SendBotMailRequest) returns (SendBotMailResponse) {
+    option (api.post) = "/v1/mail/send";
+    option (google.api.http) = {
+      post: "/v1/mail/send"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+      idempotent: true
+    };
+  }
+
+  // Ask another Bot a question via peer mail. Sends a question and optionally blocks briefly for a hot inline reply.
+  rpc AskBotMail(AskBotMailRequest) returns (AskBotMailResponse) {
+    option (api.post) = "/v1/mail/ask";
+    option (google.api.http) = {
+      post: "/v1/mail/ask"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+      idempotent: true
+    };
+  }
+
+  // Read a Bot's peer mail inbox. Lists pending messages and unread mail count with optional consumption marking.
+  rpc ListBotMailInbox(ListBotMailInboxRequest) returns (ListBotMailInboxResponse) {
+    option (api.post) = "/v1/mail/inbox";
+    option (google.api.http) = {
+      post: "/v1/mail/inbox"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+    };
+  }
+
+  // Reply to a peer mail message. Sends a threaded reply to reply_to_msg_id and wakes any waiting caller run.
+  rpc ReplyBotMail(ReplyBotMailRequest) returns (ReplyBotMailResponse) {
+    option (api.post) = "/v1/mail/reply";
+    option (google.api.http) = {
+      post: "/v1/mail/reply"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+      idempotent: true
+    };
+  }
+
+  // Start one or more delegated tasks. Dispatches work to target Bots with optional isolated worktree and persistent wait registration.
+  rpc StartDelegation(StartDelegationRequest) returns (StartDelegationResponse) {
+    option (api.post) = "/v1/delegate/start";
+    option (google.api.http) = {
+      post: "/v1/delegate/start"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+      idempotent: true
+    };
+  }
+
+  // Send a follow-up or reassignment on a delegated task. Resumes the worker session or starts a fresh attempt with new instructions.
+  rpc FollowupDelegation(FollowupDelegationRequest) returns (FollowupDelegationResponse) {
+    option (api.post) = "/v1/delegate/followup";
+    option (google.api.http) = {
+      post: "/v1/delegate/followup"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
+  }
+
+  // Inspect delegation task status. Returns tasks, dispatches, and aggregate counts for a Swarm, task_id, or coordinator session.
+  rpc GetDelegationStatus(DelegationStatusRequest) returns (DelegationStatusResponse) {
+    option (api.post) = "/v1/delegate/status";
+    option (google.api.http) = {
+      post: "/v1/delegate/status"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
+  }
+
+  // Wait for a delegated task state transition. Blocks briefly until the target task reaches the requested condition or times out.
+  rpc WaitDelegation(WaitDelegationRequest) returns (WaitDelegationResponse) {
+    option (api.post) = "/v1/delegate/wait";
+    option (google.api.http) = {
+      post: "/v1/delegate/wait"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
+  }
+
+  // Report completion or progress on a delegated task. Records worker result, summary, and artifact handles and wakes the coordinator.
+  rpc CompleteDelegation(CompleteDelegationRequest) returns (CompleteDelegationResponse) {
+    option (api.post) = "/v1/delegate/done";
+    option (google.api.http) = {
+      post: "/v1/delegate/done"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
+  }
+
+  // Cancel a delegated task. Stops the active worker run and transitions the delegation task to cancelled.
+  rpc CancelDelegation(CancelDelegationRequest) returns (CancelDelegationResponse) {
+    option (api.post) = "/v1/delegate/cancel";
+    option (google.api.http) = {
+      post: "/v1/delegate/cancel"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
+  }
+
+  // Create a persistent event wait. Registers an asynchronous wake condition for delegation settlement, mail reply, approval, timer, or external event.
+  rpc CreateEventWait(CreateEventWaitRequest) returns (EventWaitResponse) {
+    option (api.post) = "/v1/waits";
+    option (google.api.http) = {
+      post: "/v1/waits"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:wait"
+      idempotent: true
+    };
+  }
+
+  // List persistent event waits. Returns active or historical event waits scoped to the caller Bot or optional filters.
+  rpc ListEventWaits(ListEventWaitsRequest) returns (EventWaitListResponse) {
+    option (api.get) = "/v1/waits";
+    option (google.api.http) = {
+      get: "/v1/waits"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:wait"
+    };
+  }
+
+  // Cancel a persistent event wait. Transitions an active wait_id to cancelled so it no longer triggers a wake.
+  rpc CancelEventWait(CancelEventWaitRequest) returns (EventWaitResponse) {
+    option (api.post) = "/v1/waits/:wait_id/cancel";
+    option (google.api.http) = {
+      post: "/v1/waits/{wait_id}/cancel"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:wait"
     };
   }
 }

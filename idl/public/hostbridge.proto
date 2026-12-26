@@ -5,6 +5,7 @@ package ello.public.hostbridge;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/hostbridge";
 
@@ -64,17 +65,27 @@ message HostArtifactUploadResponse {
 // HostBridgeService exposes multi-host discovery and remote execution artifact
 // upload routes under /v1/hosts.
 service HostBridgeService {
+  // List online execution hosts. Returns connected desktop and remote execution nodes with capabilities and heartbeat state.
   rpc ListHosts(ListHostsRequest) returns (HostListResponse) {
     option (api.get) = "/v1/hosts";
     option (google.api.http) = {
       get: "/v1/hosts"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Upload a remote execution host artifact. Streams a binary artifact (up to 50 MiB) from an execution node bound to host_id.
   rpc UploadArtifact(UploadHostArtifactRequest) returns (HostArtifactUploadResponse) {
     option (api.post) = "/v1/hosts/:host_id/artifacts";
     option (google.api.http) = {
       post: "/v1/hosts/{host_id}/artifacts"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "execution_node"]
+      scope: "host:artifact_upload"
     };
   }
 }

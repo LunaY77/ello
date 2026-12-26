@@ -1137,12 +1137,10 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     const browserCard = await screen.findByRole('region', {
       name: `等你批准 #${browserId}`,
     });
-    // 30 字符 ULID 徽标紧凑展示并在 title/aria-label 保留完整 ID
-    const badge = within(browserCard).getByTestId('approval-id-badge');
-    expect(badge).toHaveTextContent('#inb_…ABCDEF');
-    expect(badge).toHaveAttribute('title', `#${browserId}`);
-    expect(badge).toHaveAttribute('aria-label', `#${browserId}`);
-    expect(badge.className).toContain('max-w-[96px]');
+    // 审批卡不再在视觉界面暴露内部主键胶囊或 args_hash 工程文案（仍通过协议载荷校验）
+    expect(within(browserCard).queryByTestId('approval-id-badge')).toBeNull();
+    expect(browserCard.textContent).not.toContain('#inb_');
+    expect(browserCard.textContent).not.toContain('args_hash');
 
     await user.click(
       within(browserCard).getByRole('button', { name: `允许 #${browserId}` }),
@@ -1248,7 +1246,8 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       name: 'Awaiting approval #inb-en-1',
     });
     expect(card.textContent).toContain('Run a command');
-    expect(card.textContent).toContain('Verified with args_hash');
+    expect(card.textContent).not.toContain('args_hash');
+    expect(card.textContent).not.toContain('#inb-en-1');
     expect(card.textContent).not.toMatch(cjk);
 
     // Failed submission renders localized English error alert via describeError(err, locale)

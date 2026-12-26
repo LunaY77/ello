@@ -260,9 +260,9 @@ func (a *Assembler) Assemble(ctx context.Context, in Input) (AssembledPrompt, er
 	if skillDocPath != "" && skillDocPath != FallbackBundledSkillPath {
 		toolsSourcePath = skillDocPath
 	}
-	toolsContent := renderToolsSection(skillDocPath)
+	toolsContent := renderToolsSection()
 	if isBtw {
-		toolsContent = renderBtwToolsSection(skillDocPath)
+		toolsContent = renderBtwToolsSection()
 	}
 	layers = append(layers, makeLayer("tools", CategoryTools, "Tools", false, toolsSourcePath, toolsContent, 0))
 

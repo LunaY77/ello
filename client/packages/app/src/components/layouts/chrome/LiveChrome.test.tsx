@@ -160,6 +160,8 @@ function makeSession(
     overrides: {},
     parent_call_id: null,
     parent_session_id: null,
+    pending_ask_count: 0,
+    pending_inbox_count: 0,
     pinned: false,
     project_id: null,
     queued_count: 0,
@@ -168,6 +170,7 @@ function makeSession(
     side_chats: [],
     unread_count: 0,
     updated_at: now,
+    work_item_count: 0,
     worktree_id: null,
     ...overrides,
   };
@@ -628,7 +631,7 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     );
   });
 
-  it('connects against real FakeBackend ApiClient and creates a new folder via inline popover with balanced native browser occlusion', async () => {
+  it('connects against real FakeBackend ApiClient, opens host switcher with balanced native browser occlusion, and omits duplicate sidebar create-group/theme controls', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const api = new ApiClient(
@@ -642,6 +645,8 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     const botRows = await screen.findAllByTestId(/^chrome-bot-row-/);
     expect(botRows.length).toBeGreaterThan(0);
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(screen.queryByTestId('chrome-create-group')).toBeNull();
+    expect(screen.queryByTestId('chrome-toggle-theme')).toBeNull();
 
     // 1. 打开主机切换器弹层 -> 遮罩计数 +1，Escape 关闭 -> 严格归零
     await user.click(screen.getByTestId('chrome-host-switcher'));
@@ -656,27 +661,8 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     ).not.toBeInTheDocument();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    // 2. 打开新建分组弹层 -> 遮罩计数 +1，提交真实 POST /v1/bot-folders -> 归零且新分组出现在侧栏
-    await user.click(screen.getByTestId('chrome-create-group'));
-    expect(
-      screen.getByTestId('chrome-create-group-popover'),
-    ).toBeInTheDocument();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
-
-    const groupInput = screen.getByTestId('chrome-create-group-input');
-    await user.type(groupInput, '核心平台');
-    await user.click(screen.getByTestId('chrome-create-group-submit'));
-
-    await waitFor(() => {
-      expect(
-        screen.queryByTestId('chrome-create-group-popover'),
-      ).not.toBeInTheDocument();
-    });
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
-    expect(await screen.findByText('核心平台')).toBeInTheDocument();
-
-    // 3. 弹层打开时直接卸载组件也必须归零，绝不泄漏遮罩计数
-    await user.click(screen.getByTestId('chrome-create-group'));
+    // 2. 弹层打开时直接卸载组件也必须归零，绝不泄漏遮罩计数
+    await user.click(screen.getByTestId('chrome-host-switcher'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     unmount();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
@@ -772,16 +758,16 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       { initialEntries: ['/s/sess-42'] },
     );
 
-    // Level 3: 所有 Bot › [Avatar] 主控的会话 4 › 发布前检查清单 · 来自 运维
+    // Level 3: 所有 Bot › [Avatar] 主控 › 发布前检查清单 · 来自 运维
     expect(screen.getByTestId('chrome-zoom-all-bots')).toHaveTextContent(
       '所有 Bot',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
-      '主控的会话',
+      '主控',
     );
-    expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
-      '4',
-    );
+    expect(
+      screen.getByTestId('chrome-zoom-bot-sessions').textContent,
+    ).not.toContain('的会话');
     expect(
       screen.getByTestId('chrome-zoom-bot-sessions').textContent,
     ).not.toContain('@');
@@ -1026,8 +1012,11 @@ describe('LiveAppSidebar & LiveTopBar', () => {
       'All Bots',
     );
     expect(screen.getByTestId('chrome-zoom-bot-sessions')).toHaveTextContent(
-      "Lead's chats",
+      'Lead',
     );
+    expect(
+      screen.getByTestId('chrome-zoom-bot-sessions').textContent,
+    ).not.toContain('chats');
     expect(screen.getByTestId('chrome-zoom-session-source')).toHaveTextContent(
       'from Ops',
     );
@@ -1117,90 +1106,36 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     ).toBeInTheDocument();
   });
 
-  it('locks Create Group popover against concurrent double submit, surfaces !api and API errors, closes via Escape/outside, and omits occlusion when pinned+hoverPeek', async () => {
+  it('renders global-page breadcrumbs for /mission-control, /workflows, /connectors with clickable All Bots return, and omits occlusion when pinned+hoverPeek', async () => {
     const user = userEvent.setup();
 
-    // P2-1: controlled pinned + hoverPeek MUST NOT hold native browser occlusion
+    // Controlled pinned + hoverPeek MUST NOT hold native browser occlusion
     const { unmount: unmountPinned } = renderInChromeProviders(
       <LiveAppSidebar bots={[]} folders={[]} sessions={[]} pinned hoverPeek />,
     );
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
-
-    // P1-3: without api, Create Group shows explicit bilingual error instead of silently closing
-    await user.click(screen.getByTestId('chrome-create-group'));
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
-    await user.type(screen.getByTestId('chrome-create-group-input'), 'TestGrp');
-    await user.click(screen.getByTestId('chrome-create-group-submit'));
-    expect(screen.getByTestId('chrome-create-group-error')).toHaveTextContent(
-      '服务尚未连接，暂时无法创建分组',
-    );
-    expect(
-      screen.getByTestId('chrome-create-group-popover'),
-    ).toBeInTheDocument();
-
-    // Escape closes popover even when focus is on the Submit button (not just inside <input>)
-    screen.getByTestId('chrome-create-group-submit').focus();
-    await user.keyboard('{Escape}');
-    expect(
-      screen.queryByTestId('chrome-create-group-popover'),
-    ).not.toBeInTheDocument();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     unmountPinned();
 
-    // P1-3: synchronous ref lock prevents duplicate POST /v1/bot-folders and disables Cancel during in-flight submit
-    let resolveCreate: ((folder: BotFolderView) => void) | null = null;
-    const baseApi = createMockChromeApi({
-      bots: [],
-      folders: [],
-      sessions: [],
-      workItems: [],
-      inbox: [],
-    });
-    const slowCreateBotFolder = vi.fn(
-      () =>
-        new Promise<BotFolderView>((resolve) => {
-          resolveCreate = resolve;
-        }),
-    );
-    const slowApi: ChromeLiveApi = {
-      ...baseApi,
-      createBotFolder: slowCreateBotFolder,
-    };
-
-    renderInChromeProviders(<LiveAppSidebar api={slowApi} />);
-    await user.click(screen.getByTestId('chrome-create-group'));
-    const input = screen.getByTestId('chrome-create-group-input');
-    const submitBtn = screen.getByTestId('chrome-create-group-submit');
-    await user.type(input, 'Core');
-
-    // Synchronous double submit inside same tick calls createBotFolder strictly once
-    fireEvent.click(submitBtn);
-    fireEvent.click(submitBtn);
-    expect(slowCreateBotFolder).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('chrome-create-group-cancel')).toBeDisabled();
-
-    // Escape while in flight is locked and does not dismiss mid-submit
-    await user.keyboard('{Escape}');
-    expect(
-      screen.getByTestId('chrome-create-group-popover'),
-    ).toBeInTheDocument();
-
-    act(() => {
-      resolveCreate?.({
-        id: 'fld-core',
-        name: 'Core',
-        position: 0,
-        revision: 1,
-        created_at: '2026-12-23T09:30:00.000Z',
-        updated_at: '2026-12-23T09:30:00.000Z',
-      });
-    });
-    await waitFor(() => {
-      expect(
-        screen.queryByTestId('chrome-create-group-popover'),
-      ).not.toBeInTheDocument();
-    });
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    // Global routes: /mission-control, /workflows, /connectors
+    for (const entry of [
+      { path: '/mission-control', label: '任务' },
+      { path: '/workflows', label: '自动化' },
+      { path: '/connectors', label: '连接器' },
+    ]) {
+      const { unmount } = renderInChromeProviders(
+        <LiveTopBar bots={[]} sessions={[]} />,
+        { initialEntries: [entry.path] },
+      );
+      expect(screen.getByTestId('chrome-zoom-global-page')).toHaveTextContent(
+        entry.label,
+      );
+      expect(screen.getByTestId('chrome-zoom-all-bots')).not.toHaveAttribute(
+        'aria-current',
+      );
+      await user.click(screen.getByTestId('chrome-zoom-all-bots'));
+      expect(screen.getByTestId('live-route-probe')).toHaveTextContent('/');
+      unmount();
+    }
   });
 
   it('gates nav-history validSessionIds on allSessionsLoaded, publishes empty Set for allBotsLoaded=[], copies /b/:botId for synthetic home session, and keeps narrow TopBar unclipped', async () => {

@@ -31,6 +31,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/netguard"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -404,7 +405,7 @@ func (c *nativeModelsFileCache) storeMalformed(modTime time.Time, size int64) (*
 }
 
 func readAndParseNativeModelsFile(path string) (*ModelsFile, bool) {
-	f, err := os.Open(path)
+	f, err := safefs.OpenReadShared(path)
 	if err != nil {
 		slog.Warn("native models.json open failed; falling back", "path", path)
 		return nil, false

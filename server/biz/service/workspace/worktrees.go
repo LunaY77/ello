@@ -1092,6 +1092,7 @@ func (s *Service) HandoverWorktree(
 	if err != nil {
 		return nil, err
 	}
+	resolvedBotID := targetBot.ID
 
 	now := s.db.NowISO()
 	transferred := make([]string, 0, 4)
@@ -1117,13 +1118,13 @@ func (s *Service) HandoverWorktree(
 		}
 		nextWTRev := wt.Revision + 1
 		if _, uErr := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).UpdateSimple(
-			w.OwnerBotID.Value(cleanedBotID),
+			w.OwnerBotID.Value(resolvedBotID),
 			w.Revision.Value(nextWTRev),
 			w.UpdatedAt.Value(now),
 		); uErr != nil {
 			return nil, fmt.Errorf("handover worktree %q: %w", worktreeID, uErr)
 		}
-		wt.OwnerBotID = &cleanedBotID
+		wt.OwnerBotID = &resolvedBotID
 		wt.Revision = nextWTRev
 		wt.UpdatedAt = now
 		updatedWT = wt
@@ -1139,10 +1140,10 @@ func (s *Service) HandoverWorktree(
 			Entity:   "worktree",
 			Action:   dal.ChangeActionUpdated,
 			EntityID: worktreeID,
-			Scope:    map[string]string{"project_id": wt.ProjectID, "worktree_id": worktreeID, "bot_id": cleanedBotID},
+			Scope:    map[string]string{"project_id": wt.ProjectID, "worktree_id": worktreeID, "bot_id": resolvedBotID},
 			Revision: &wt.Revision,
 			Patch: worktreeHandoverPatch{
-				OwnerBotID:            cleanedBotID,
+				OwnerBotID:            resolvedBotID,
 				TransferredSessionIDs: transferred,
 			},
 		})
@@ -1154,7 +1155,7 @@ func (s *Service) HandoverWorktree(
 	s.NotifyCommittedEvents(committed)
 	return &wsmodel.WorktreeHandoverResult{
 		Worktree:              WorktreeRowToInfo(updatedWT),
-		TargetBotId:           cleanedBotID,
+		TargetBotId:           resolvedBotID,
 		TransferredSessionIds: transferred,
 		HarnessPolicy:         harnessPolicy,
 		Instruction:           instruction,

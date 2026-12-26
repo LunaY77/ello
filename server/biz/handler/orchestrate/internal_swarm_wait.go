@@ -84,8 +84,11 @@ func (h *Handler) InternalSwarmWait(ctx context.Context, c *app.RequestContext) 
 		MatchedUntil:            res.MatchedUntil,
 		TimedOut:                res.TimedOut,
 		Task:                    res.Task,
-		ActiveReceiptID:         res.ActiveReceiptID,
-		ReviewCommand:           res.ReviewCommand,
 		InlineConsumedMessageID: res.InlineConsumedMessageID,
 	})
+}
+
+// InternalDelegateWait handles POST /internal/v1/delegate/wait.
+func (h *Handler) InternalDelegateWait(ctx context.Context, c *app.RequestContext) {
+	h.InternalSwarmWait(ctx, c)
 }
