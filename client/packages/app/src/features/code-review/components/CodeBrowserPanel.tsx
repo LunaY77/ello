@@ -4,6 +4,7 @@ import {
   Check,
   ChevronRight,
   Code2,
+  Columns2,
   Copy,
   FileCode2,
   FolderGit2,
@@ -12,6 +13,7 @@ import {
   MessageSquare,
   Quote,
   RefreshCw,
+  Rows2,
   Search,
 } from 'lucide-react';
 import {
@@ -40,8 +42,11 @@ import {
 
 import {
   apiHunksToSimpleHunks,
+  computeDiffStats,
+  DiffStats,
   PierreDiffViewer,
   type DiffHunkActions,
+  type DiffViewMode,
 } from '@/components/diff';
 import { Button } from '@/components/ui/button';
 import {
@@ -81,7 +86,9 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-const NARROW_DRAWER_BREAKPOINT_PX = 480;
+const NARROW_DRAWER_BREAKPOINT_PX = 820;
+const SPLIT_DIFF_MIN_WIDTH_PX = 760;
+const DEFAULT_SIDE_DRAWER_WIDTH_PX = 228;
 const VIRTUALIZE_LINE_THRESHOLD = 500;
 const CODE_ROW_HEIGHT_PX = 20;
 const VIRTUAL_OVERSCAN_ROWS = 30;
@@ -122,6 +129,8 @@ export interface CodeBrowserPanelProps {
   worktreeId?: string | null;
   /** 初始视图模式（默认 `'code'`，存在未提交 Diff 时可切至 `'diff'`）。 */
   defaultViewMode?: 'code' | 'diff';
+  /** 仅用于测试/Storybook 覆盖容器实测宽度（px）。 */
+  panelWidthOverride?: number;
   onBindWorktree?: () => void;
   /** 点击左侧文件树或全文搜索命中时的导航回调（默认原地更新当前代码 SpaceTab，按住 ⌘/中键新开标签，.html 直开内置浏览器）。 */
   onNavigateFile?: (
@@ -155,11 +164,11 @@ function toGitBadge(status: string | undefined): FileGitBadge {
 }
 
 /**
- * C22 · 代码浏览器（严格只读 MVP）：
+ * 代码浏览器（只读源码与 Diff 审阅）：
  * - 移除错仓兜底：未绑定工作目录时渲染安静空态并提供单枚「绑定工作目录」入口
- * - 单行 32px 路径面包屑（左抽屉开关 + 过长中段折叠 + 复制路径/全文搜索/刷新）
+ * - 单行 32px 路径面包屑与统一工具栏（Diff 模式下并入 `+N -M` 与 `统一 / 并排`，隐藏重复文件头）
  * - 动态 ch 行号槽 + whitespace-pre 横向可滚 + 自由拖拽/Shift 选行 + 浮动批注/引用条
- * - 窄右栏（< 460px）目录树自动切换为顶部覆盖层
+ * - 面板宽度 `< 820px` 时目录树自动切换为左边缘浮层，代码区 `< 760px` 时自动隐藏并排按钮
  */
 export function CodeBrowserPanel({
   file,
@@ -167,6 +176,7 @@ export function CodeBrowserPanel({
   draftKeyOverride = null,
   worktreeId: worktreeIdProp,
   defaultViewMode = 'code',
+  panelWidthOverride,
   onBindWorktree,
   onNavigateFile,
 }: CodeBrowserPanelProps) {
@@ -238,6 +248,7 @@ export function CodeBrowserPanel({
 
   const [drawerMode, setDrawerMode] = useState<CodeDrawerMode>('files');
   const [viewMode, setViewMode] = useState<'code' | 'diff'>(defaultViewMode);
+  const [diffStyle, setDiffStyle] = useState<DiffViewMode>('unified');
   const [selection, setSelection] = useState<LineSelection | null>(null);
   const [diffSelection, setDiffSelection] = useState<SelectedLineRange | null>(
     null,
@@ -425,6 +436,8 @@ export function CodeBrowserPanel({
     () => apiHunksToSimpleHunks(fileDiffEntry?.hunks),
     [fileDiffEntry?.hunks],
   );
+
+  const diffStats = useMemo(() => computeDiffStats(diffHunks), [diffHunks]);
 
   const hasFileDiff = diffHunks.length > 0 || Boolean(fileDiffEntry?.is_binary);
 
@@ -928,8 +941,21 @@ export function CodeBrowserPanel({
     () => collapseBreadcrumb(displayFilePath),
     [displayFilePath],
   );
+  const effectivePanelWidth = panelWidthOverride ?? panelWidth;
   const isNarrowPanel =
-    panelWidth > 0 && panelWidth < NARROW_DRAWER_BREAKPOINT_PX;
+    effectivePanelWidth > 0 &&
+    effectivePanelWidth < NARROW_DRAWER_BREAKPOINT_PX;
+  const effectiveCodeWidth =
+    effectivePanelWidth === 0
+      ? 0
+      : codeTreeOpen && !isNarrowPanel
+        ? Math.max(0, effectivePanelWidth - DEFAULT_SIDE_DRAWER_WIDTH_PX)
+        : effectivePanelWidth;
+  const canSplitDiff =
+    effectiveCodeWidth === 0 || effectiveCodeWidth >= SPLIT_DIFF_MIN_WIDTH_PX;
+  const effectiveDiffStyle: DiffViewMode = canSplitDiff ? diffStyle : 'unified';
+  const showToolbarDiffControls =
+    viewMode === 'diff' && !fileDiffEntry?.is_binary && diffHunks.length > 0;
   const showFloatingPill =
     !isDragging && selBounds !== null && editing === null;
   const pillAnchorLine = selBounds
@@ -1033,7 +1059,59 @@ export function CodeBrowserPanel({
           })}
         </nav>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {showToolbarDiffControls && (
+            <>
+              <DiffStats added={diffStats.added} removed={diffStats.removed} />
+              <div
+                role="group"
+                data-testid="code-browser-diff-layout-toggle"
+                aria-label={pick({
+                  zh: '差异视图模式',
+                  en: 'Diff layout mode',
+                })}
+                className="inline-flex h-6 shrink-0 items-center rounded-md border border-border bg-muted p-0.5 font-sans text-2xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={effectiveDiffStyle === 'unified'}
+                  data-testid="diff-mode-unified"
+                  onClick={() => {
+                    setDiffStyle('unified');
+                  }}
+                  className={cn(
+                    'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                    effectiveDiffStyle === 'unified'
+                      ? 'bg-background text-foreground'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  <Rows2 aria-hidden className="size-3" />
+                  <span>{pick({ zh: '统一', en: 'Unified' })}</span>
+                </button>
+                {canSplitDiff && (
+                  <button
+                    type="button"
+                    aria-pressed={effectiveDiffStyle === 'split'}
+                    data-testid="diff-mode-split"
+                    onClick={() => {
+                      setDiffStyle('split');
+                    }}
+                    className={cn(
+                      'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1.5 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                      effectiveDiffStyle === 'split'
+                        ? 'bg-background text-foreground'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    <Columns2 aria-hidden className="size-3" />
+                    <span>{pick({ zh: '并排', en: 'Split' })}</span>
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
           {(hasFileDiff || viewMode === 'diff') && (
             <div
               role="tablist"
@@ -1157,7 +1235,7 @@ export function CodeBrowserPanel({
         </div>
       </div>
 
-      {/* Main split: LEFT collapsible resizable file tree (or left-edge overlay when < 480px), RIGHT code viewer */}
+      {/* Main split: LEFT collapsible resizable file tree (or left-edge overlay when < 820px), RIGHT code viewer */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-background">
         {codeTreeOpen && (
           <CodeTreeDrawer
@@ -1242,6 +1320,11 @@ export function CodeBrowserPanel({
               path={displayFilePath}
               prevPath={fileDiffEntry?.old_path}
               hunks={diffHunks}
+              compact
+              diffStyle={effectiveDiffStyle}
+              onDiffStyleChange={setDiffStyle}
+              showViewModeToggle={false}
+              allowSplit={canSplitDiff}
               isBinary={Boolean(fileDiffEntry?.is_binary)}
               maxHeightClassName="min-h-0 flex-1"
               className="min-h-0 flex-1 rounded-none border-0"

@@ -41,10 +41,16 @@ type runEndedRecordData struct {
 	RunID             string    `json:"run_id"`
 	At                string    `json:"at"`
 	Status            string    `json:"status"`
+	Silent            bool      `json:"silent,omitempty"`
 	Usage             *RunUsage `json:"usage,omitempty"`
 	RollbackCommitted bool      `json:"rollback_committed,omitempty"`
 	ErrorCode         *string   `json:"error_code,omitempty"`
 	ErrorMessage      *string   `json:"error_message,omitempty"`
+}
+
+type sessionRunStatePatch struct {
+	RunID  string `json:"run_id"`
+	Status string `json:"status"`
 }
 
 type userTurnMetadata struct {
@@ -131,7 +137,10 @@ func (s *RunScheduler) persistTerminalOutcome(
 			outcome.ContextTokens = total
 		}
 	}
-	if !outcome.AssistantPersisted && outcome.AssistantText != "" && s.journal != nil {
+	if outcome.Status == RunStatusCompleted && (outcome.Silent || IsNoReplyText(outcome.AssistantText)) {
+		outcome.Silent = true
+	}
+	if !outcome.Silent && !outcome.AssistantPersisted && outcome.AssistantText != "" && s.journal != nil {
 		rid := active.runID
 		var usage *sessionjournal.ItemUsage
 		if outcome.Usage != nil {
@@ -183,6 +192,7 @@ func (s *RunScheduler) persistTerminalOutcome(
 			RunID:             active.runID,
 			At:                now,
 			Status:            string(outcome.Status),
+			Silent:            outcome.Silent,
 			Usage:             outcome.Usage,
 			RollbackCommitted: outcome.RollbackCommitted,
 			ErrorCode:         outcome.ErrorCode,
@@ -199,7 +209,7 @@ func (s *RunScheduler) persistTerminalOutcome(
 		s.publishContextUpdated(sessRow, active.harnessID, active.runID, outcome)
 	}
 	s.publishRunState(sessRow.ID, active.harnessID, active.runID, outcome.Status)
-	if outcome.Status == RunStatusCompleted {
+	if outcome.Status == RunStatusCompleted && !outcome.Silent {
 		if fn := s.getOnRunCompleted(); fn != nil {
 			fn(ctx, sessRow, active.runID)
 		}
@@ -224,13 +234,23 @@ func (s *RunScheduler) writeTerminalOutcomeWithRetry(
 			if _, err := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessRow.ID)).UpdateSimple(sessAssigns...); err != nil {
 				return nil, fmt.Errorf("update session after run %q: %w", active.runID, err)
 			}
-			return []dal.OutboxEvent{{
+			events := []dal.OutboxEvent{{
 				Entity:   "run",
 				Action:   dal.ChangeActionStateChanged,
 				EntityID: active.runID,
 				Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID, "run_id": active.runID},
 				Patch:    runStatusPatch{Status: string(outcome.Status)},
-			}}, nil
+			}}
+			if outcome.Status == RunStatusCancelled || outcome.Status == RunStatusFailed || outcome.Status == RunStatusInterrupted {
+				events = append(events, dal.OutboxEvent{
+					Entity:   "session",
+					Action:   dal.ChangeActionStateChanged,
+					EntityID: sessRow.ID,
+					Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID},
+					Patch:    sessionRunStatePatch{RunID: active.runID, Status: string(outcome.Status)},
+				})
+			}
+			return events, nil
 		})
 		if lastErr == nil {
 			return nil

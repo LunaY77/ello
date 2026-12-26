@@ -75,12 +75,12 @@ describe('DesktopTokenStore & local token security', () => {
     );
   });
 
-  it('resolves local token path prioritizing ELLO_HOME then ~/.ello', () => {
+  it('resolves local token path prioritizing <ELLO_HOME>/api.token then ~/.ello/api.token', () => {
     expect(resolveLocalTokenPath('/custom/ello', '/Users/alice')).toBe(
-      path.join('/custom/ello', 'run', 'api.token'),
+      path.join('/custom/ello', 'api.token'),
     );
     expect(resolveLocalTokenPath('   ', '/Users/alice')).toBe(
-      path.join('/Users/alice', '.ello', 'run', 'api.token'),
+      path.join('/Users/alice', '.ello', 'api.token'),
     );
   });
 
@@ -114,17 +114,28 @@ describe('DesktopTokenStore & local token security', () => {
     expect(() => readLocalTokenFile(tokenPath)).toThrow(/不是有效的 token/);
   });
 
-  it('falls back to $ELLO_HOME/api.token when run/api.token is absent', () => {
+  it('prioritizes $ELLO_HOME/api.token over stale run/api.token and falls back to run/api.token only when direct api.token is absent', () => {
     const root = createTempDir('ello-direct-tok-');
+    const runDir = path.join(root, 'run');
+    mkdirSync(runDir, { recursive: true });
     writeFileSync(
-      path.join(root, 'api.token'),
-      'go-server-token-456\n',
+      path.join(runDir, 'api.token'),
+      'stale-run-token-999\n',
       'utf8',
     );
     const store = new DesktopTokenStore({
       userDataDir: createTempDir('ello-ud-'),
       elloHome: root,
     });
+    // Only run/api.token present -> compatible fallback works.
+    expect(store.readLocalToken()).toBe('stale-run-token-999');
+
+    // Both api.token and run/api.token present -> <elloHome>/api.token strictly wins.
+    writeFileSync(
+      path.join(root, 'api.token'),
+      'go-server-token-456\n',
+      'utf8',
+    );
     expect(store.readLocalToken()).toBe('go-server-token-456');
   });
 
@@ -156,17 +167,12 @@ describe('DesktopTokenStore & local token security', () => {
     ).toThrow(/符号链接/);
   });
 
-  it('does not fall back to $ELLO_HOME/api.token when $ELLO_HOME/run is a symlink', () => {
+  it('refuses symlink $ELLO_HOME/run when direct api.token is absent, and never falls back when direct api.token is a symlink', () => {
     const root = createTempDir('ello-run-symlink-');
     const externalRun = createTempDir('ello-ext-run-');
     writeFileSync(
       path.join(externalRun, 'api.token'),
       'external-token\n',
-      'utf8',
-    );
-    writeFileSync(
-      path.join(root, 'api.token'),
-      'fallback-direct-token\n',
       'utf8',
     );
     symlinkSync(
@@ -180,6 +186,27 @@ describe('DesktopTokenStore & local token security', () => {
       elloHome: root,
     });
     expect(() => store.readLocalToken()).toThrow(/符号链接/);
+
+    // Direct api.token symlink must fail even when a valid run/api.token exists.
+    const root2 = createTempDir('ello-direct-link-no-fallback-');
+    mkdirSync(path.join(root2, 'run'), { recursive: true });
+    writeFileSync(
+      path.join(root2, 'run', 'api.token'),
+      'valid-run-token\n',
+      'utf8',
+    );
+    const outsideFile = path.join(
+      createTempDir('ello-ext-tok-'),
+      'secret.token',
+    );
+    writeFileSync(outsideFile, 'outside-secret\n', 'utf8');
+    if (tryCreateFileSymlink(outsideFile, path.join(root2, 'api.token'))) {
+      const store2 = new DesktopTokenStore({
+        userDataDir: createTempDir('ello-ud-'),
+        elloHome: root2,
+      });
+      expect(() => store2.readLocalToken()).toThrow(/符号链接/);
+    }
   });
 
   it('refuses symlink $ELLO_HOME/api.token when run/api.token is absent', () => {

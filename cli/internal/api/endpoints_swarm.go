@@ -3,61 +3,64 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 )
 
-// SwarmStatusRequest queries Swarm tasks and dispatches via POST /internal/v1/swarm/status.
+// ArtifactHandle describes an optional verifiable output pointer reported on completion.
+type ArtifactHandle struct {
+	Kind  string `json:"kind"`
+	Ref   string `json:"ref"`
+	Label string `json:"label,omitempty"`
+}
+
+// SwarmStatusRequest queries delegation tasks and dispatches.
 type SwarmStatusRequest struct {
 	SwarmID string `json:"swarm_id,omitempty"`
+	TaskID  string `json:"task_id,omitempty"`
 	Status  string `json:"status,omitempty"`
 	Limit   int    `json:"limit,omitempty"`
 }
 
-// SwarmReassignRequest reassigns a Swarm task via POST /internal/v1/swarm/reassign.
+// SwarmReassignRequest continues or reassigns a delegation task.
 type SwarmReassignRequest struct {
-	TaskID      string `json:"task_id"`
-	To          string `json:"to"`
-	SwarmID     string `json:"swarm_id,omitempty"`
-	WorktreeID  string `json:"worktree_id,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	DispatchRun bool   `json:"dispatch_run"`
+	TaskID             string   `json:"task_id"`
+	To                 string   `json:"to,omitempty"`
+	SwarmID            string   `json:"swarm_id,omitempty"`
+	WorktreeID         string   `json:"worktree_id,omitempty"`
+	Reason             string   `json:"reason,omitempty"`
+	Instruction        string   `json:"instruction,omitempty"`
+	Fresh              bool     `json:"fresh,omitempty"`
+	HarnessID          string   `json:"harness_id,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	ThinkingEffort     string   `json:"thinking_effort,omitempty"`
+	WaitTimeoutSeconds *float64 `json:"wait_timeout_seconds,omitempty"`
+	WaitNote           string   `json:"wait_note,omitempty"`
+	DispatchRun        bool     `json:"dispatch_run"`
 }
 
-// SwarmSubmitRequest submits a structured HandoffPayload via POST /internal/v1/swarm/submit.
-type SwarmSubmitRequest struct {
-	TaskID         string          `json:"task_id"`
-	DispatchID     string          `json:"dispatch_id"`
-	HandoffPayload json.RawMessage `json:"handoff_payload"`
-	SwarmID        string          `json:"swarm_id,omitempty"`
-}
-
-// SwarmReviewRequest records an independent reviewer verdict via POST /internal/v1/swarm/review.
-type SwarmReviewRequest struct {
-	TaskID    string `json:"task_id"`
-	ReceiptID string `json:"receipt_id"`
-	Verdict   string `json:"verdict"`
-	Notes     string `json:"notes,omitempty"`
-}
-
-// SwarmCompleteRequest reports task progress or terminal state via POST /internal/v1/swarm/complete.
+// SwarmCompleteRequest reports task progress or terminal completion.
 type SwarmCompleteRequest struct {
-	TaskID     string          `json:"task_id"`
-	DispatchID string          `json:"dispatch_id"`
-	Status     string          `json:"status"`
-	Result     json.RawMessage `json:"result,omitempty"`
-	Summary    string          `json:"summary,omitempty"`
-	SwarmID    string          `json:"swarm_id,omitempty"`
+	TaskID     string           `json:"task_id"`
+	DispatchID string           `json:"dispatch_id,omitempty"`
+	Status     string           `json:"status"`
+	Result     json.RawMessage  `json:"result,omitempty"`
+	Summary    string           `json:"summary,omitempty"`
+	Artifacts  []ArtifactHandle `json:"artifacts,omitempty"`
+	SwarmID    string           `json:"swarm_id,omitempty"`
 }
 
-// SwarmCancelRequest cancels a non-terminal Swarm task and stops its active or
-// queued worker run via POST /internal/v1/swarm/cancel.
+// SwarmCancelRequest cancels a delegation task and stops its active or queued run.
 type SwarmCancelRequest struct {
 	TaskID  string `json:"task_id"`
 	Reason  string `json:"reason,omitempty"`
 	SwarmID string `json:"swarm_id,omitempty"`
 }
 
-// SwarmWaitRequest waits synchronously for a Swarm task to reach an actionable,
-// awaiting_verification, or terminal state via POST /internal/v1/swarm/wait.
+// SwarmWaitRequest waits synchronously for a delegation task to settle.
 type SwarmWaitRequest struct {
 	TaskID         string   `json:"task_id"`
 	Until          string   `json:"until,omitempty"`
@@ -65,9 +68,31 @@ type SwarmWaitRequest struct {
 	SwarmID        string   `json:"swarm_id,omitempty"`
 }
 
-// MailSendRequest sends a persistent mailbox message via POST /internal/v1/mail/send.
+// EventWaitCreateRequest registers a persistent SQLite event/deadline wait.
+type EventWaitCreateRequest struct {
+	WaitKind       string   `json:"wait_kind"`
+	MatchRefID     string   `json:"match_ref_id,omitempty"`
+	WorkItemID     string   `json:"work_item_id,omitempty"`
+	TimeoutSeconds *float64 `json:"timeout_seconds,omitempty"`
+	DeadlineAt     string   `json:"deadline_at,omitempty"`
+	PromptNote     string   `json:"prompt_note,omitempty"`
+}
+
+// EventWaitListRequest filters persistent event waits.
+type EventWaitListRequest struct {
+	WaitKind   string
+	MatchRefID string
+	WorkItemID string
+	State      string
+	Limit      int
+}
+
+// MailSendRequest sends a point-to-point mailbox message via POST /internal/v1/mail/send.
 type MailSendRequest struct {
-	To         string          `json:"to"`
+	To         string          `json:"to,omitempty"`
+	ItemID     string          `json:"item_id,omitempty"`
+	SessionID  string          `json:"session_id,omitempty"`
+	NewSession bool            `json:"new_session,omitempty"`
 	Body       string          `json:"body"`
 	Kind       string          `json:"kind"`
 	Payload    json.RawMessage `json:"payload,omitempty"`
@@ -79,7 +104,10 @@ type MailSendRequest struct {
 
 // MailAskRequest asks a peer Bot a question via POST /internal/v1/mail/ask.
 type MailAskRequest struct {
-	To             string          `json:"to"`
+	To             string          `json:"to,omitempty"`
+	ItemID         string          `json:"item_id,omitempty"`
+	SessionID      string          `json:"session_id,omitempty"`
+	NewSession     bool            `json:"new_session,omitempty"`
 	Question       string          `json:"question"`
 	Wait           bool            `json:"wait"`
 	TimeoutSeconds *float64        `json:"timeout_seconds,omitempty"`
@@ -105,6 +133,74 @@ type MailReplyRequest struct {
 	SwarmID      string          `json:"swarm_id,omitempty"`
 }
 
+// DelegateStart calls POST /internal/v1/delegate/start.
+func (c *Client) DelegateStart(ctx context.Context, body any) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateStart", "/internal/v1/delegate/start", body)
+}
+
+// DelegateFollowup calls POST /internal/v1/delegate/followup.
+func (c *Client) DelegateFollowup(ctx context.Context, req *SwarmReassignRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateFollowup", "/internal/v1/delegate/followup", req)
+}
+
+// DelegateStatus calls POST /internal/v1/delegate/status.
+func (c *Client) DelegateStatus(ctx context.Context, req *SwarmStatusRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateStatus", "/internal/v1/delegate/status", req)
+}
+
+// DelegateWait calls POST /internal/v1/delegate/wait.
+func (c *Client) DelegateWait(ctx context.Context, req *SwarmWaitRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateWait", "/internal/v1/delegate/wait", req)
+}
+
+// DelegateDone calls POST /internal/v1/delegate/done.
+func (c *Client) DelegateDone(ctx context.Context, req *SwarmCompleteRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateDone", "/internal/v1/delegate/done", req)
+}
+
+// DelegateCancel calls POST /internal/v1/delegate/cancel.
+func (c *Client) DelegateCancel(ctx context.Context, req *SwarmCancelRequest) (map[string]any, error) {
+	return c.postMap(ctx, "DelegateCancel", "/internal/v1/delegate/cancel", req)
+}
+
+// EventWaitCreate calls POST /internal/v1/waits.
+func (c *Client) EventWaitCreate(ctx context.Context, req *EventWaitCreateRequest) (map[string]any, error) {
+	return c.postMap(ctx, "EventWaitCreate", "/internal/v1/waits", req)
+}
+
+// EventWaitList calls GET /internal/v1/waits.
+func (c *Client) EventWaitList(ctx context.Context, req *EventWaitListRequest) (map[string]any, error) {
+	q := url.Values{}
+	if req != nil {
+		if s := strings.TrimSpace(req.WaitKind); s != "" {
+			q.Set("wait_kind", s)
+		}
+		if s := strings.TrimSpace(req.MatchRefID); s != "" {
+			q.Set("match_ref_id", s)
+		}
+		if s := strings.TrimSpace(req.WorkItemID); s != "" {
+			q.Set("work_item_id", s)
+		}
+		if s := strings.TrimSpace(req.State); s != "" {
+			q.Set("state", s)
+		}
+		if req.Limit > 0 {
+			q.Set("limit", strconv.Itoa(req.Limit))
+		}
+	}
+	var out map[string]any
+	if err := c.tr.DoJSON(ctx, http.MethodGet, "/internal/v1/waits", q, nil, &out); err != nil {
+		return nil, fmt.Errorf("EventWaitList: %w", err)
+	}
+	return out, nil
+}
+
+// EventWaitCancel calls POST /internal/v1/waits/:wait_id/cancel.
+func (c *Client) EventWaitCancel(ctx context.Context, waitID string) (map[string]any, error) {
+	path := "/internal/v1/waits/" + url.PathEscape(strings.TrimSpace(waitID)) + "/cancel"
+	return c.postMap(ctx, "EventWaitCancel", path, map[string]any{})
+}
+
 // SwarmStatus calls POST /internal/v1/swarm/status.
 func (c *Client) SwarmStatus(ctx context.Context, req *SwarmStatusRequest) (map[string]any, error) {
 	return c.postMap(ctx, "SwarmStatus", "/internal/v1/swarm/status", req)
@@ -113,16 +209,6 @@ func (c *Client) SwarmStatus(ctx context.Context, req *SwarmStatusRequest) (map[
 // SwarmReassign calls POST /internal/v1/swarm/reassign.
 func (c *Client) SwarmReassign(ctx context.Context, req *SwarmReassignRequest) (map[string]any, error) {
 	return c.postMap(ctx, "SwarmReassign", "/internal/v1/swarm/reassign", req)
-}
-
-// SwarmSubmit calls POST /internal/v1/swarm/submit.
-func (c *Client) SwarmSubmit(ctx context.Context, req *SwarmSubmitRequest) (map[string]any, error) {
-	return c.postMap(ctx, "SwarmSubmit", "/internal/v1/swarm/submit", req)
-}
-
-// SwarmReview calls POST /internal/v1/swarm/review.
-func (c *Client) SwarmReview(ctx context.Context, req *SwarmReviewRequest) (map[string]any, error) {
-	return c.postMap(ctx, "SwarmReview", "/internal/v1/swarm/review", req)
 }
 
 // SwarmComplete calls POST /internal/v1/swarm/complete.

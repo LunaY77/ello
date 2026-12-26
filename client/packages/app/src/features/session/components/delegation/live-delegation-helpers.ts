@@ -1,12 +1,17 @@
 import type {
   DelegationCounts,
-  DelegationDiffStats,
   DelegationStatus,
   LiveDelegationItem,
+  PartitionedDelegations,
 } from './live-delegation-types';
 
-/** 底部脉搏胶囊上最多叠放的活跃队友微缩头像数量。 */
+import { deriveSettledAt } from '@/store/delegation-visibility';
+
+/** 底部活跃胶囊左侧最多叠放的未收口队友微缩头像数量。 */
 export const MAX_STACKED_AVATARS = 3;
+
+/** 已完成区默认完整展示的最新条数上限（超出后折入底部单行展开按钮）。 */
+export const MAX_VISIBLE_COMPLETED_DEFAULT = 5;
 
 /**
  * 委派状态排序权重（数字越小优先级越高）：
@@ -38,6 +43,17 @@ export function normalizeDelegationStatus(status: unknown): DelegationStatus {
     return status as DelegationStatus;
   }
   return 'running';
+}
+
+/**
+ * 判断某条委派是否允许用户手动从列表收起：
+ * 仅终态（`completed` / `failed`）可收起，`running` 与 `needs_you` 永不允许收起。
+ */
+export function isDismissibleDelegation(
+  item: Pick<LiveDelegationItem, 'status'>,
+): boolean {
+  const status = normalizeDelegationStatus(item.status);
+  return status === 'completed' || status === 'failed';
 }
 
 /**
@@ -112,34 +128,77 @@ export function summarizeDelegations(
 }
 
 /**
- * 按优先级稳定排序委派条目：`needs_you > running > failed > completed`。
+ * 将委派列表拆分为「活跃/异常区」与「已完成区」：
+ * - `activeItems`：严格按 `needs_you > running > failed` 稳定排序（同状态保序防跳秒抖动）；
+ * - `completedItems`：按完结时刻倒序排列（最新完工置顶，无完结时间或时间相同保持输入顺序）。
+ */
+export function partitionDelegations(
+  items: readonly LiveDelegationItem[],
+): PartitionedDelegations {
+  const activeIndexed: Array<{
+    item: LiveDelegationItem;
+    weight: number;
+    index: number;
+  }> = [];
+  const completedIndexed: Array<{
+    item: LiveDelegationItem;
+    settledMs: number;
+    index: number;
+  }> = [];
+
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (!item) continue;
+    const status = normalizeDelegationStatus(item.status);
+    if (status === 'completed') {
+      const settledAt = deriveSettledAt(item);
+      const settledMs = settledAt ? Date.parse(settledAt) : Number.NaN;
+      completedIndexed.push({
+        item,
+        settledMs: Number.isFinite(settledMs)
+          ? settledMs
+          : Number.NEGATIVE_INFINITY,
+        index,
+      });
+    } else {
+      activeIndexed.push({
+        item,
+        weight: DELEGATION_STATUS_WEIGHT.get(status) ?? 1,
+        index,
+      });
+    }
+  }
+
+  activeIndexed.sort((a, b) =>
+    a.weight !== b.weight ? a.weight - b.weight : a.index - b.index,
+  );
+  completedIndexed.sort((a, b) => {
+    if (a.settledMs !== b.settledMs) {
+      return b.settledMs - a.settledMs;
+    }
+    return a.index - b.index;
+  });
+
+  return {
+    activeItems: activeIndexed.map((entry) => entry.item),
+    completedItems: completedIndexed.map((entry) => entry.item),
+  };
+}
+
+/**
+ * 按优先级稳定排序委派条目：`needs_you > running > failed > completed`（已完成按完结倒序）。
  * 相同状态保持输入相对顺序，防止列表在实时跳秒更新时来回抖动。
  */
 export function sortDelegations(
   items: readonly LiveDelegationItem[],
 ): LiveDelegationItem[] {
-  return items
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => {
-      const weightA =
-        DELEGATION_STATUS_WEIGHT.get(
-          normalizeDelegationStatus(a.item.status),
-        ) ?? 1;
-      const weightB =
-        DELEGATION_STATUS_WEIGHT.get(
-          normalizeDelegationStatus(b.item.status),
-        ) ?? 1;
-      if (weightA !== weightB) {
-        return weightA - weightB;
-      }
-      return a.index - b.index;
-    })
-    .map((entry) => entry.item);
+  const { activeItems, completedItems } = partitionDelegations(items);
+  return [...activeItems, ...completedItems];
 }
 
 /**
- * 选取底部胶囊左侧叠放的队友头像列表：
- * 1. 按 `needs_you > running > failed > completed` 优先保留最需要关注的活跃队友；
+ * 选取底部活跃/异常胶囊左侧叠放的队友头像列表：
+ * 1. **严格仅从未收口项（`needs_you > running > failed`）中选取，绝不混入已完成队友**；
  * 2. 基于 `Set<string>` 按 `botId`（空时回退 `id`）去重，避免同一队友头像重复叠放；
  * 3. 严格截断至上限 `maxCount`（默认并封顶为 `3` 枚）。
  */
@@ -154,11 +213,11 @@ export function selectStackedDelegationAvatars(
     return [];
   }
 
-  const ordered = sortDelegations(items);
+  const { activeItems } = partitionDelegations(items);
   const seenBotKeys = new Set<string>();
   const selected: LiveDelegationItem[] = [];
 
-  for (const item of ordered) {
+  for (const item of activeItems) {
     const dedupeKey = item.botId.trim() || item.id;
     if (seenBotKeys.has(dedupeKey)) {
       continue;
@@ -174,7 +233,7 @@ export function selectStackedDelegationAvatars(
 }
 
 /**
- * 判断是否应当渲染底部委派胶囊：当且仅当存在至少 1 条委派记录时显示。
+ * 判断是否应当渲染底部委派胶囊：当且仅当存在至少 1 条可见委派记录时显示。
  */
 export function shouldShowLiveDelegationPill(
   items: readonly LiveDelegationItem[],
@@ -183,8 +242,8 @@ export function shouldShowLiveDelegationPill(
 }
 
 /**
- * 判断所有委派是否已全部收敛为完成态（零运行中、零待确认、零失败），
- * 用于将胶囊收敛为极轻安静绿勾态。
+ * 判断所有可见委派是否已全部收敛为完成态（零运行中、零待确认、零失败），
+ * 用于将胶囊降噪为 `h-7` 极轻分体收口态。
  */
 export function isAllDelegationsCompleted(counts: DelegationCounts): boolean {
   return (
@@ -238,7 +297,7 @@ export function isImeComposingKeyboardEvent(event: {
 
 /**
  * 判断键盘事件是否带有任一修饰键（`Meta` / `Ctrl` / `Alt` / `Shift`），
- * 用于守护 `Esc` / `ArrowUp` / `ArrowDown` / `Enter` 等无修饰键交互。
+ * 用于守护 `Esc` / `ArrowUp` / `ArrowDown` / `Enter` / `Backspace` / `Delete` 等无修饰键交互。
  */
 export function hasAnyKeyboardModifier(event: {
   metaKey?: boolean;
@@ -391,30 +450,12 @@ export function formatSubWorkerCount(
   return whole === 1 ? '1 worker' : `${whole} workers`;
 }
 
-/**
- * 格式化实时终端底部改动统计（自动为数字补齐 `+` / `-` 符号，同时兼容自定义字符串如 `5/6`）。
- */
-export function formatDiffStatBadge(diff: DelegationDiffStats): {
-  addText: string;
-  delText: string | null;
-} {
-  const addText =
-    typeof diff.additions === 'number'
-      ? Number.isFinite(diff.additions)
-        ? `+${Math.max(0, Math.floor(diff.additions))}`
-        : '+0'
-      : diff.additions.trim();
-
-  let delText: string | null = null;
-  if (diff.deletions !== null && diff.deletions !== undefined) {
-    if (typeof diff.deletions === 'number') {
-      if (Number.isFinite(diff.deletions)) {
-        delText = `-${Math.max(0, Math.floor(diff.deletions))}`;
-      }
-    } else if (diff.deletions.trim().length > 0) {
-      delText = diff.deletions.trim();
-    }
-  }
-
-  return { addText, delText };
+/** 将焦点温和归还给当前活跃会话的 `SessionComposer` 输入框。 */
+export function focusSessionComposer(): void {
+  if (typeof document === 'undefined') return;
+  const composers = document.querySelectorAll<HTMLElement>('#composer');
+  const active = Array.from(composers).find(
+    (node) => !isElementInertOrHidden(node),
+  );
+  active?.focus();
 }

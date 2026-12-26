@@ -173,15 +173,16 @@ func DecodeSeqCursor(cursor string) (int64, bool, error) {
 // --- Batch session hydration (zero N+1) ---
 
 type hydrateContext struct {
-	bots            map[string]*model.Bot
-	worktrees       map[string]*model.Worktree
-	workflows       map[string]string
-	activeRuns      map[string]*model.Run
-	queueCounts     map[string]int64
-	sideChats       map[string][]SideChatSummary
-	globalPermMode  string
-	activityForRun  func(runID string) *string
-	activityForSess func(sessionID string) *string
+	bots             map[string]*model.Bot
+	worktrees        map[string]*model.Worktree
+	workflows        map[string]string
+	activeRuns       map[string]*model.Run
+	queueCounts      map[string]int64
+	mailUnreadCounts map[string]int64
+	sideChats        map[string][]SideChatSummary
+	globalPermMode   string
+	activityForRun   func(runID string) *string
+	activityForSess  func(sessionID string) *string
 }
 
 // HydrateSessions batch-loads bots, worktrees, workflows, active runs, queued
@@ -352,13 +353,14 @@ func loadHydrateContext(
 	}
 
 	hctx := &hydrateContext{
-		bots:           make(map[string]*model.Bot, len(botIDSet)),
-		worktrees:      make(map[string]*model.Worktree, len(wtIDSet)),
-		workflows:      make(map[string]string, len(wfIDSet)),
-		activeRuns:     make(map[string]*model.Run),
-		queueCounts:    make(map[string]int64),
-		sideChats:      make(map[string][]SideChatSummary),
-		globalPermMode: scheduler.ReadGlobalDefaultPermissionMode(ctx, db),
+		bots:             make(map[string]*model.Bot, len(botIDSet)),
+		worktrees:        make(map[string]*model.Worktree, len(wtIDSet)),
+		workflows:        make(map[string]string, len(wfIDSet)),
+		activeRuns:       make(map[string]*model.Run),
+		queueCounts:      make(map[string]int64),
+		mailUnreadCounts: make(map[string]int64),
+		sideChats:        make(map[string][]SideChatSummary),
+		globalPermMode:   scheduler.ReadGlobalDefaultPermissionMode(ctx, db),
 	}
 
 	if err := loadBotsWorktreesAndWorkflows(ctx, db, botIDSet, wtIDSet, wfIDSet, hctx); err != nil {
@@ -470,6 +472,22 @@ func loadRunsQueuesAndSideChats(
 	}
 	for _, qi := range qRows {
 		hctx.queueCounts[qi.SessionID]++
+	}
+
+	var mailUnreadRows []struct {
+		ToSessionID string
+		Cnt         int64
+	}
+	if err := db.ReaderDB.WithContext(ctx).
+		Table("bot_messages").
+		Select("to_session_id, COUNT(*) AS cnt").
+		Where("to_session_id IN ? AND status IN ? AND kind != ?", sessionIDs, []string{"pending", "delivered"}, "status").
+		Group("to_session_id").
+		Scan(&mailUnreadRows).Error; err != nil {
+		return fmt.Errorf("batch load bot mail unread counts: %w", err)
+	}
+	for _, mr := range mailUnreadRows {
+		hctx.mailUnreadCounts[mr.ToSessionID] = mr.Cnt
 	}
 
 	var anchorMetaBySide map[string]sessionjournal.ForkAnchorMeta
@@ -594,6 +612,7 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 		LatestSeq:           row.LatestSeq,
 		LastReadSeq:         row.LastReadSeq,
 		UnreadCount:         unread,
+		MailUnreadCount:     hctx.mailUnreadCounts[row.ID],
 		ActiveRun:           activeSummary,
 		QueuedCount:         hctx.queueCounts[row.ID],
 		SideChats:           sides,

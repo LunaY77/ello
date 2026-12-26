@@ -16,8 +16,8 @@ export type UsageSectionWindow = UsageWindow;
 /** 每日趋势与引擎/Bot 分解的指标切换维度。 */
 export type UsageTrendMetric = 'cost' | 'tokens';
 
-/** 明细表的切换页签：按模型（`by_model`）或按日（`daily_series`）。 */
-export type UsageBreakdownTab = 'model' | 'day';
+/** 明细清单的切换页签：按 Bot（`by_bot`）、按模型（`by_model`）或按日（`daily_series`）。 */
+export type UsageBreakdownTab = 'bot' | 'model' | 'day';
 
 /** 下拉筛选器中的 Bot 选项（纯名零 `@` 前缀）。 */
 export interface UsageBotOption {
@@ -199,6 +199,48 @@ export interface UsageChartGeometry {
   readonly xTickIndices: readonly number[];
 }
 
+/** 每日堆叠柱状图的单个引擎柱段。 */
+export interface UsageBarSegment {
+  readonly id: string;
+  readonly harness: HarnessId | null;
+  readonly colorCssVar: string;
+  readonly value: number;
+  readonly y: number;
+  readonly height: number;
+  readonly isTop: boolean;
+}
+
+/** 每日堆叠柱状图的单日柱列几何数据。 */
+export interface UsageBarColumn {
+  readonly index: number;
+  readonly date: string;
+  readonly label: string;
+  readonly totalValue: number;
+  readonly slotX: number;
+  readonly slotWidth: number;
+  readonly barX: number;
+  readonly barWidth: number;
+  readonly centerX: number;
+  readonly segments: readonly UsageBarSegment[];
+}
+
+/** 每日堆叠柱状图完整几何布局输出。 */
+export interface UsageBarChartGeometry {
+  readonly width: number;
+  readonly height: number;
+  readonly padLeft: number;
+  readonly padRight: number;
+  readonly padTop: number;
+  readonly padBottom: number;
+  readonly usableWidth: number;
+  readonly usableHeight: number;
+  readonly baseY: number;
+  readonly maxVal: number;
+  readonly columns: readonly UsageBarColumn[];
+  readonly yTicks: readonly { readonly y: number; readonly value: number }[];
+  readonly xTickIndices: readonly number[];
+}
+
 /** Bot 头像查找表：支持原型安全的 `ReadonlyMap` 与普通只读记录对象。 */
 export type UsageBotAvatarLookup =
   | ReadonlyMap<string, string | null | undefined>
@@ -230,7 +272,7 @@ export interface UsageSectionProps {
   readonly trendMetric?: UsageTrendMetric;
   readonly defaultTrendMetric?: UsageTrendMetric;
   readonly onTrendMetricChange?: (metric: UsageTrendMetric) => void;
-  /** 受控明细表分解模式（`'model' | 'day'`）。 */
+  /** 受控明细清单切换模式（`'bot' | 'model' | 'day'`）。 */
   readonly breakdownTab?: UsageBreakdownTab;
   readonly defaultBreakdownTab?: UsageBreakdownTab;
   readonly onBreakdownTabChange?: (tab: UsageBreakdownTab) => void;

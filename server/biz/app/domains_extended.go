@@ -37,6 +37,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
@@ -234,26 +235,53 @@ func initOrchestrateDomain(
 	wtAdapter := &swarmWorktreeAdapter{db: pair, workspace: b.workspaceSvc}
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
 
+	eventWaitSvc, err := eventwait.NewService(pair, eventwait.WithScheduler(schedAdapter))
+	if err != nil {
+		return fmt.Errorf("init event wait service: %w", err)
+	}
+	modelValidator := &harnessModelPoolValidator{registry: b.harnessRegistry}
+
 	swarmSvc, err := swarm.NewSwarmService(
-		pair, swarm.WithSwarmRouter(botRouter), swarm.WithSwarmScheduler(schedAdapter), swarm.WithSwarmWorktreePort(wtAdapter), swarm.WithSwarmEvents(globalPub), swarm.WithSwarmRedactor(redactor.Redactor()),
+		pair,
+		swarm.WithSwarmRouter(botRouter),
+		swarm.WithSwarmScheduler(schedAdapter),
+		swarm.WithSwarmWorktreePort(wtAdapter),
+		swarm.WithSwarmEvents(globalPub),
+		swarm.WithSwarmRedactor(redactor.Redactor()),
+		swarm.WithSwarmModelValidator(modelValidator),
+		swarm.WithSwarmEventWaits(eventWaitSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init swarm service: %w", err)
 	}
 	swarmSvc.SetActivityPublisher(b.activityPub)
 	mailboxSvc, err := mailbox.NewMailboxService(
-		pair, mailbox.WithMailboxRouter(botRouter), mailbox.WithMailboxScheduler(schedAdapter), mailbox.WithMailboxRedactor(redactor.Redactor()),
+		pair,
+		mailbox.WithMailboxRouter(botRouter),
+		mailbox.WithMailboxScheduler(schedAdapter),
+		mailbox.WithMailboxRedactor(redactor.Redactor()),
+		mailbox.WithMailboxWorkItemRecorder(b.workItemSvc),
+		mailbox.WithMailboxEventWaits(eventWaitSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init mailbox service: %w", err)
 	}
 	mailboxSvc.SetActivityPublisher(b.activityPub)
 	wfEngine, err := workflow.NewWorkflowEngine(
-		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
+		pair,
+		workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}),
+		workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}),
+		workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}),
+		workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}),
+		workflow.WithWorkflowRedactor(redactor.Redactor()),
+		workflow.WithWorkflowDrainChecker(drain),
+		workflow.WithWorkflowWorkspaceRoot(dataDir),
+		workflow.WithEventWaitSweeper(eventWaitSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init workflow engine: %w", err)
 	}
+	eventWaitSvc.SetOnScheduled(wfEngine.WakeScheduler)
 
 	b.inboundBridge = newConnectorInboundWorkflowBridge(
 		pair,
@@ -292,10 +320,15 @@ func mountExtendedPublicRouters(
 		DrainCheck: drain,
 	})
 
+	var ewSvc *eventwait.Service
+	if domains.workflowEngine != nil {
+		ewSvc, _ = domains.workflowEngine.EventWaitSweeper().(*eventwait.Service)
+	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
 		Workflow:     domains.workflowEngine,
+		EventWaits:   ewSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})
@@ -335,10 +368,15 @@ func mountExtendedInternalRouters(
 	redactor *SecretRedactorAdapter,
 	internalAuthMW []hertzapp.HandlerFunc,
 ) {
+	var ewSvc *eventwait.Service
+	if domains.workflowEngine != nil {
+		ewSvc, _ = domains.workflowEngine.EventWaitSweeper().(*eventwait.Service)
+	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
 		Workflow:     domains.workflowEngine,
+		EventWaits:   ewSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})

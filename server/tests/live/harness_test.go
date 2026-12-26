@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -340,6 +341,37 @@ func (s *liveServer) Stop(t *testing.T) {
 
 func (s *liveServer) CombinedLogs() string {
 	return s.stdoutBuf.String() + "\n" + s.stderrBuf.String()
+}
+
+type liveMockServer struct {
+	*httptest.Server
+	Done <-chan struct{}
+}
+
+// newLiveMockServer starts a local httptest.Server whose shutdown is registered
+// via t.Cleanup rather than defer. Callers must invoke newLiveMockServer before
+// startLiveServer so LIFO t.Cleanup stops the live ello-server child process
+// first, then closes Done and force-closes any remaining client connections
+// before httptest.Server.Close blocks.
+func newLiveMockServer(
+	t *testing.T,
+	handler func(w http.ResponseWriter, r *http.Request, done <-chan struct{}),
+) *liveMockServer {
+	t.Helper()
+	done := make(chan struct{})
+	var closeOnce sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r, done)
+	}))
+	t.Cleanup(func() {
+		closeOnce.Do(func() { close(done) })
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return &liveMockServer{
+		Server: srv,
+		Done:   done,
+	}
 }
 
 func waitForReadyFile(readyPath string, waitDone <-chan struct{}, timeout time.Duration) (readyFilePayload, error) {

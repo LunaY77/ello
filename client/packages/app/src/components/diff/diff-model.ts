@@ -537,10 +537,29 @@ export function buildFallbackSplitRows(
 }
 
 /**
+ * 解析 `@pierre/diffs` 渲染中实际存在 `<slot name="hunk-separator-...">` 的有效变更块索引：
+ * - 仅返回 `collapsedBefore > 0` 的真实变更块索引（`collapsedBefore === 0` 的首块由顶部齐平 React 行头承载）；
+ * - 严格截断在 `effectiveHunkCount` 内，跳过文件尾部未改动折叠槽（`hunkIndex >= effectiveHunkCount`）。
+ */
+export function resolveSlottedPierreHunkIndices(
+  pierreHunks: readonly { collapsedBefore?: number }[],
+  effectiveHunkCount: number,
+): number[] {
+  const limit = Math.min(pierreHunks.length, Math.max(0, effectiveHunkCount));
+  const indices: number[] = [];
+  for (let idx = 0; idx < limit; idx += 1) {
+    if ((pierreHunks[idx]?.collapsedBefore ?? 0) > 0) {
+      indices.push(idx);
+    }
+  }
+  return indices;
+}
+
+/**
  * 注入 `@pierre/diffs` Shadow DOM `@layer unsafe` 的纯 Token 样式覆盖：
  * - 100% 绑定 Ello 语义 CSS 自定义属性（零硬编码色值字面量）；
  * - 严格同步 Light / Dark 双主题与 WCAG AA 对比度契约；
- * - 确保行号槽、增删整行底色、词级高亮与分隔条与宿主界面视觉一致。
+ * - 确保行号槽、增删整行底色、词级高亮与自定义 Hunk 行头分隔条与宿主界面视觉一致。
  */
 export const ELLO_PIERRE_UNSAFE_CSS = [
   ':host {',
@@ -595,6 +614,23 @@ export const ELLO_PIERRE_UNSAFE_CSS = [
   '[data-separator="line-info-basic"] [data-separator-content] {',
   '  background-color: var(--muted);',
   '  color: var(--muted-foreground);',
+  '}',
+  '[data-separator="custom"] {',
+  '  position: relative;',
+  '  height: 28px;',
+  '  min-height: 28px;',
+  '  box-sizing: border-box;',
+  '  background-color: var(--muted);',
+  '  color: var(--muted-foreground);',
+  '  border-top: 1px solid var(--border);',
+  '  border-bottom: 1px solid var(--border);',
+  '}',
+  '[data-separator="custom"][data-separator-last] {',
+  '  display: none;',
+  '}',
+  '[data-gutter] [data-separator="custom"] {',
+  '  z-index: 4;',
+  '  overflow: visible;',
   '}',
   '[data-annotation-content] {',
   '  font-family: var(--font-sans);',

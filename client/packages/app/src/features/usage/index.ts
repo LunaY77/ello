@@ -3,6 +3,9 @@ export {
   type LiveUsageSectionProps,
 } from './components/LiveUsageSection';
 export type {
+  UsageBarChartGeometry,
+  UsageBarColumn,
+  UsageBarSegment,
   UsageBotAvatarLookup,
   UsageBotItem,
   UsageBotOption,
@@ -25,6 +28,7 @@ export type {
   UsageTrendMetric,
 } from './components/usage-section-types';
 export {
+  buildDailyBarChartGeometry,
   buildSmoothAreaPath,
   buildSmoothCurvePath,
   buildTrendChartGeometry,
@@ -62,17 +66,9 @@ export {
   type UsageBreakdownTableProps,
 } from './components/UsageBreakdownTable';
 export {
-  UsageHeatmap,
-  type UsageHeatmapProps,
-} from './components/UsageHeatmap';
-export {
   UsageLimitsCard,
   type UsageLimitsCardProps,
 } from './components/UsageLimitsCard';
-export {
-  UsageProviderMixCard,
-  type UsageProviderMixCardProps,
-} from './components/UsageProviderMixCard';
 export { UsageSection } from './components/UsageSection';
 export {
   UsageTrendCard,

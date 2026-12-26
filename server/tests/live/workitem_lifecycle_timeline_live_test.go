@@ -155,7 +155,7 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 
 		isWebhook := strings.Contains(latestUserText, "LunaY77/ello#369") && strings.Contains(latestUserText, "Pull request")
 		isPhase2 := strings.Contains(latestUserText, "LIVE_369_PHASE_DONE")
-		isSettledMail := strings.Contains(latestUserText, "[mail:") && strings.Contains(latestUserText, "settled with status=completed")
+		isSettledMail := strings.Contains(latestUserText, "[delegate:settled]") && strings.Contains(latestUserText, "settled with status=completed")
 
 		mu.Lock()
 		isPhase1Done := phase1Completed
@@ -163,7 +163,7 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 
 		switch {
 		// Worker receives delegated Swarm task and completes it.
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "执行六类动态联调"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "执行六类动态联调"):
 			mu.Lock()
 			workerTurn++
 			turn := workerTurn
@@ -279,7 +279,10 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 			writeChunk(stopSSE("l-369-def", "ok"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")

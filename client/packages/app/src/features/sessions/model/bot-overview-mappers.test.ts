@@ -200,6 +200,8 @@ describe('bot-overview-mappers', () => {
   it('parses URL tab query safely with chats fallback', () => {
     expect(parseBotOverviewTab('chats')).toBe('chats');
     expect(parseBotOverviewTab('items')).toBe('items');
+    expect(parseBotOverviewTab('memory')).toBe('memory');
+    expect(parseBotOverviewTab('soul')).toBe('memory');
     expect(parseBotOverviewTab('about')).toBe('about');
     expect(parseBotOverviewTab('config')).toBe('about');
     expect(parseBotOverviewTab('ITEMS')).toBe('items');

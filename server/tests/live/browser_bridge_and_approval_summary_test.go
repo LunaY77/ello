@@ -65,6 +65,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		// Scenario B: CoordBot + BlockedWorker (pending approval summary redaction).
 		coordTurn          int
 		coordSwarmID       string
+		blockedSessionID   string
 		swarmStatusJSONOut string
 		swarmStatusTextOut string
 		mailAskJSONOut     string
@@ -217,7 +218,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 				writeChunk(stopSSE("c-br-5", "browser-bridge-verified"))
 			}
 
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "Approval summary task"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Approval summary task"):
 			mu.Lock()
 			already := blockedTriggered
 			blockedTriggered = true
@@ -235,13 +236,35 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 			mu.Lock()
 			coordTurn++
 			turn := coordTurn
-			if out := extractToolOutput(reqPayload.Messages, "call_spawn_blk"); out != "" && coordSwarmID == "" {
+			if out := extractToolOutput(reqPayload.Messages, "call_spawn_blk"); out != "" && (coordSwarmID == "" || blockedSessionID == "") {
 				var sp struct {
-					SwarmID string `json:"swarm_id"`
+					SwarmID           string `json:"swarm_id"`
+					AssignedSessionID string `json:"assigned_session_id"`
+					Task              *struct {
+						SwarmID           string `json:"swarm_id"`
+						AssignedSessionID string `json:"assigned_session_id"`
+					} `json:"task"`
+					Target *struct {
+						SessionID string `json:"session_id"`
+					} `json:"target"`
 				}
 				if idx := strings.Index(out, "{"); idx >= 0 {
 					_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&sp)
-					coordSwarmID = sp.SwarmID
+					if coordSwarmID == "" {
+						coordSwarmID = sp.SwarmID
+						if coordSwarmID == "" && sp.Task != nil {
+							coordSwarmID = sp.Task.SwarmID
+						}
+					}
+					if blockedSessionID == "" {
+						blockedSessionID = sp.AssignedSessionID
+						if blockedSessionID == "" && sp.Task != nil {
+							blockedSessionID = sp.Task.AssignedSessionID
+						}
+						if blockedSessionID == "" && sp.Target != nil {
+							blockedSessionID = sp.Target.SessionID
+						}
+					}
 				}
 			}
 			if out := extractToolOutput(reqPayload.Messages, "call_swarm_json"); out != "" {
@@ -257,20 +280,28 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 				mailAskTextOut = out
 			}
 			swmID := coordSwarmID
+			blkSID := blockedSessionID
+			if blkSID == "" {
+				blkSID = "BlockedWorker316"
+			}
 			mu.Unlock()
 
 			switch turn {
 			case 1:
 				writeChunk(toolCallSSE("c-crd-1", "call_spawn_blk", `ello swarm spawn --to BlockedWorker316 --title "Approval summary task" --json`))
 			case 2:
-				<-blockedInboxReady
+				select {
+				case <-blockedInboxReady:
+				case <-r.Context().Done():
+					return
+				}
 				writeChunk(toolCallSSE("c-crd-2", "call_swarm_json", fmt.Sprintf(`ello swarm status --swarm-id %s --json`, swmID)))
 			case 3:
 				writeChunk(toolCallSSE("c-crd-3", "call_swarm_text", fmt.Sprintf(`ello swarm status --swarm-id %s --text`, swmID)))
 			case 4:
-				writeChunk(toolCallSSE("c-crd-4", "call_ask_json", fmt.Sprintf(`ello mail ask --to BlockedWorker316 --swarm-id %s --question "What is blocked?" --wait --timeout 2 --json`, swmID)))
+				writeChunk(toolCallSSE("c-crd-4", "call_ask_json", fmt.Sprintf(`ello mail ask --to %s --swarm-id %s --question "What is blocked?" --wait --timeout 2 --json`, blkSID, swmID)))
 			case 5:
-				writeChunk(toolCallSSE("c-crd-5", "call_ask_text", fmt.Sprintf(`ello mail ask --to BlockedWorker316 --swarm-id %s --question "What is blocked text?" --wait --timeout 2 --text`, swmID)))
+				writeChunk(toolCallSSE("c-crd-5", "call_ask_text", fmt.Sprintf(`ello mail ask --to %s --swarm-id %s --question "What is blocked text?" --wait --timeout 2 --text`, blkSID, swmID)))
 			default:
 				coordDoneOnce.Do(func() { close(coordDone) })
 				writeChunk(stopSSE("c-crd-6", "approval-summary-verified"))
@@ -280,7 +311,10 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 			writeChunk(stopSSE("c-default", "ok"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")
@@ -2040,7 +2074,10 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			writeChunk(stopSSE("i-done", "issue-355-l1-complete"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")
@@ -2503,7 +2540,10 @@ ctx.fillRect(40, 40, 240, 120);
 			writeChunk(stopSSE("ask-4", "all-l1-checks-done"))
 		}
 	}))
-	defer llmServer.Close()
+	defer func() {
+		llmServer.CloseClientConnections()
+		llmServer.Close()
+	}()
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")

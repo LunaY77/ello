@@ -126,17 +126,16 @@ func TestL1PromptPreviewGlobalRulesAndMemoryIndex(t *testing.T) {
 		t.Fatalf("decode updated memory-index: %v", err)
 	}
 
-	// Verify both MEMORY.md and memory/MEMORY.md on disk are synchronized.
+	// Verify only top-level bots/<id>/MEMORY.md is written on disk (no duplicate memory/MEMORY.md).
 	topRaw, err := os.ReadFile(filepath.Join(srv.ElloHome, "bots", botCreated.ID, "MEMORY.md"))
 	if err != nil {
 		t.Fatalf("read top MEMORY.md: %v", err)
 	}
-	mirrorRaw, err := os.ReadFile(filepath.Join(srv.ElloHome, "bots", botCreated.ID, "memory", "MEMORY.md"))
-	if err != nil {
-		t.Fatalf("read mirror memory/MEMORY.md: %v", err)
+	if string(topRaw) != memBody {
+		t.Fatalf("MEMORY.md mismatch: got=%q want=%q", string(topRaw), memBody)
 	}
-	if string(topRaw) != memBody || string(mirrorRaw) != memBody {
-		t.Fatalf("MEMORY.md dual sync failed: top=%q mirror=%q", string(topRaw), string(mirrorRaw))
+	if _, statErr := os.Stat(filepath.Join(srv.ElloHome, "bots", botCreated.ID, "memory", "MEMORY.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no duplicate memory/MEMORY.md, stat err = %v", statErr)
 	}
 
 	// 5. Verify Bot-level and Session-level prompt-preview responses.

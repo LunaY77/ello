@@ -161,12 +161,11 @@ func TestPromptPreviewGlobalRulesAndMemoryIndexEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read top MEMORY.md: %v", err)
 	}
-	mirrorBytes, err := os.ReadFile(filepath.Join(dataDir, "bots", createdBot.ID, "memory", "MEMORY.md"))
-	if err != nil {
-		t.Fatalf("read mirror memory/MEMORY.md: %v", err)
+	if string(topBytes) != newMemory {
+		t.Fatalf("MEMORY.md mismatch: got=%q want=%q", string(topBytes), newMemory)
 	}
-	if string(topBytes) != newMemory || string(mirrorBytes) != newMemory {
-		t.Fatalf("MEMORY.md dual-sync mismatch: top=%q mirror=%q", string(topBytes), string(mirrorBytes))
+	if _, statErr := os.Stat(filepath.Join(dataDir, "bots", createdBot.ID, "memory", "MEMORY.md")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected no duplicate memory/MEMORY.md, stat err = %v", statErr)
 	}
 
 	// Read authoritative SOUL ETag for cross-checking prompt-preview.

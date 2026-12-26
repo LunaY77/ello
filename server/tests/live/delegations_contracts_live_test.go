@@ -147,7 +147,7 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 		}
 
 		switch {
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "Audit live approval"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Audit live approval"):
 			mu.Lock()
 			already := workerTriggered
 			workerTriggered = true
@@ -371,12 +371,13 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 	middleItemID = midID
 	mu.Unlock()
 
+	// Flat WorkItems reject blocking item dependency edges with 422 VALIDATION_ERROR.
 	for _, pair := range [][2]string{{midID, upstreamID}, {downstreamID, midID}} {
 		resp, body := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/items/"+pair[0]+"/dependencies", srv.APIToken, map[string]any{
 			"depends_on_item_id": pair[1],
 		})
-		if resp.StatusCode != http.StatusCreated {
-			t.Fatalf("POST dependency %s -> %s = %d (%s)", pair[0], pair[1], resp.StatusCode, string(body))
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("POST dependency %s -> %s = %d, want 422 (%s)", pair[0], pair[1], resp.StatusCode, string(body))
 		}
 	}
 
@@ -685,13 +686,8 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 	if itemDetail.SwarmID == nil || *itemDetail.SwarmID != wantSwarmID {
 		t.Fatalf("expected swarm_id=%q on item detail, got %v", wantSwarmID, itemDetail.SwarmID)
 	}
-	if len(itemDetail.Dependencies) != 1 || itemDetail.Dependencies[0].DependsOnItemID != upstreamID ||
-		itemDetail.Dependencies[0].Title == nil || *itemDetail.Dependencies[0].Title != "Upstream contract prerequisite" {
-		t.Fatalf("unexpected dependencies on item detail: %+v", itemDetail.Dependencies)
-	}
-	if len(itemDetail.Dependents) != 1 || itemDetail.Dependents[0].ItemID != downstreamID ||
-		itemDetail.Dependents[0].Title == nil || *itemDetail.Dependents[0].Title != "Downstream consumer wiring" {
-		t.Fatalf("unexpected dependents on item detail: %+v", itemDetail.Dependents)
+	if len(itemDetail.Dependencies) != 0 || len(itemDetail.Dependents) != 0 {
+		t.Fatalf("expected flat WorkItem to have zero dependencies/dependents, got deps=%+v dependents=%+v", itemDetail.Dependencies, itemDetail.Dependents)
 	}
 	foundAnswerAtt := false
 	for _, c := range itemDetail.Comments {

@@ -761,7 +761,21 @@ message WorkItemDependencyView {
   optional string status = 5;
 }
 
-// WorkItemDetailView extends WorkItemView with children, dependencies, and links.
+// WorkItemArtifactView describes a file stored in items/<item_id>/artifacts/
+// or a backward-compatible attachment in attachments/<item_id>/.
+message WorkItemArtifactView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string rel_path = 2 [(api.go_tag) = 'json:"rel_path"'];
+  string filename = 3 [(api.go_tag) = 'json:"filename"'];
+  string uri = 4 [(api.go_tag) = 'json:"uri"'];
+  string content_type = 5 [(api.go_tag) = 'json:"content_type"'];
+  int64 size_bytes = 6 [(api.go_tag) = 'json:"size_bytes"'];
+  string sha256 = 7 [(api.go_tag) = 'json:"sha256,omitempty"'];
+  string created_at = 8 [(api.go_tag) = 'json:"created_at"'];
+  string source = 9 [(api.go_tag) = 'json:"source"'];
+}
+
+// WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts.
 message WorkItemDetailView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
   optional string parent_item_id = 2;
@@ -799,6 +813,8 @@ message WorkItemDetailView {
   optional string waiting_since = 34;
   repeated WorkItemDependencyView dependents = 35 [(api.go_tag) = 'json:"dependents,omitempty"'];
   optional string swarm_id = 36;
+  repeated WorkItemArtifactView artifacts = 37 [(api.go_tag) = 'json:"artifacts,omitempty"'];
+  optional string artifacts_dir = 38;
 }
 
 // ListWorkItemsRequest filters and paginates cross-Bot work items.
@@ -950,6 +966,32 @@ message GetWorkItemAttachmentRequest {
   string filename = 2 [(api.path) = "filename"];
   string range = 3 [(api.header) = "Range"];
   optional string encoding = 4 [(api.query) = "encoding"];
+}
+
+// ListWorkItemArtifactsRequest lists shared artifacts in items/<item_id>/artifacts/.
+message ListWorkItemArtifactsRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// WorkItemArtifactListResponse returns shared artifacts and directory path for a work item.
+message WorkItemArtifactListResponse {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string artifacts_dir = 2 [(api.go_tag) = 'json:"artifacts_dir"'];
+  repeated WorkItemArtifactView items = 3 [(api.go_tag) = 'json:"items"'];
+}
+
+// RegisterWorkItemArtifactRequest writes or registers a shared artifact under items/<item_id>/artifacts/.
+message RegisterWorkItemArtifactRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string rel_path = 2 [(api.body) = "rel_path"];
+  optional string content_type = 3 [(api.body) = "content_type"];
+  optional string data_base64 = 4 [(api.body) = "data_base64"];
+}
+
+// GetWorkItemArtifactMetadataRequest fetches read-only metadata for a single shared artifact.
+message GetWorkItemArtifactMetadataRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string path = 2 [(api.query) = "path"];
 }
 
 // ============================================================================
@@ -1392,6 +1434,28 @@ service BotService {
     option (api.get) = "/v1/items/:item_id/attachments/:filename";
     option (google.api.http) = {
       get: "/v1/items/{item_id}/attachments/{filename}"
+    };
+  }
+
+  rpc ListWorkItemArtifacts(ListWorkItemArtifactsRequest) returns (WorkItemArtifactListResponse) {
+    option (api.get) = "/v1/items/:item_id/artifacts";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}/artifacts"
+    };
+  }
+
+  rpc RegisterWorkItemArtifact(RegisterWorkItemArtifactRequest) returns (WorkItemArtifactView) {
+    option (api.post) = "/v1/items/:item_id/artifacts";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/artifacts"
+      body: "*"
+    };
+  }
+
+  rpc GetWorkItemArtifactMetadata(GetWorkItemArtifactMetadataRequest) returns (WorkItemArtifactView) {
+    option (api.get) = "/v1/items/:item_id/artifacts/metadata";
+    option (google.api.http) = {
+      get: "/v1/items/{item_id}/artifacts/metadata"
     };
   }
 

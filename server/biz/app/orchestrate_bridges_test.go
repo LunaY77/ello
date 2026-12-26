@@ -1240,11 +1240,11 @@ func TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan(t *testing.
 	}
 }
 
-// TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession verifies
-// that CancelDispatchRun strictly matches DispatchID and never terminates an
-// unrelated foreground user run (dispatch_id == nil) or another dispatch's run
-// on a delegation session.
-func TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession(t *testing.T) {
+// TestAppDelegateCancelStopsActiveRunWithoutDispatchIDMismatch verifies that
+// CancelDispatchRun stops an active turn on the delegation session even when
+// its dispatch_id is nil (such as a steered, queued, or resumed turn), instead
+// of silently skipping StopSession on strict dispatch_id mismatch.
+func TestAppDelegateCancelStopsActiveRunWithoutDispatchIDMismatch(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -1319,31 +1319,31 @@ func TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession(t *testing
 		t.Fatalf("CreateSession coord: %v", err)
 	}
 
-	// 1. Spawn a non-dispatched task onto workerBot -> creates delegation session.
+	// 1. Spawn a task onto workerBot -> creates delegation session.
 	sp, err := rt.Swarm.Spawn(ctx, swarm.SpawnTaskInput{
 		CoordinatorSessionID: coordSess.ID,
 		CoordinatorBotID:     coordBotID,
 		DispatchRun:          false,
-		Spec:                 swarm.SpawnSpec{To: workerBotID, Title: "Pending task on delegation session"},
+		Spec:                 swarm.SpawnSpec{To: workerBotID, Title: "Active task on delegation session"},
 	})
 	if err != nil {
 		t.Fatalf("Spawn pending task: %v", err)
 	}
 
-	// 2. Launch a live foreground user run (dispatch_id == nil) directly on that delegation session.
+	// 2. Launch a live run with dispatch_id == nil (as happens on LiveSteer/resumed turns).
 	if _, err := rt.Sessions.Scheduler().SubmitMessage(ctx, sp.Target.SessionID, scheduler.RunInputItem{
-		InputID: "user_fg_iso_1",
-		Text:    "Human foreground message on delegation session",
-	}, scheduler.DeliveryAuto, "user", nil); err != nil {
-		t.Fatalf("SubmitMessage foreground user run: %v", err)
+		InputID: "steered_turn_1",
+		Text:    "Steered turn on delegation session",
+	}, scheduler.DeliveryAuto, "mail", nil); err != nil {
+		t.Fatalf("SubmitMessage steered run: %v", err)
 	}
 	select {
 	case <-entered:
 	case <-time.After(10 * time.Second):
-		t.Fatal("timed out waiting for foreground user run to enter LLM stream")
+		t.Fatal("timed out waiting for steered run to enter LLM stream")
 	}
 
-	// 3. Cancel the Swarm task -> MUST NOT kill the unrelated foreground user run!
+	// 3. Cancel the delegation task -> MUST stop the live run on the delegation session!
 	cancelRes, err := rt.Swarm.Cancel(ctx, swarm.CancelTaskInput{
 		TaskID:          sp.Task.ID,
 		CallerSessionID: coordSess.ID,
@@ -1355,23 +1355,17 @@ func TestAppSwarmCancelDoesNotKillUnrelatedUserRunOnDelegationSession(t *testing
 	if cancelRes.Status != swarm.SwarmTaskCancelled {
 		t.Fatalf("Cancel status = %s, want cancelled", cancelRes.Status)
 	}
-	if cancelRes.RunCancelled {
-		t.Fatal("Swarm.Cancel reported run_cancelled=true for an unrelated foreground user run (dispatch_id=nil)")
+	if !cancelRes.RunCancelled {
+		t.Fatal("expected Swarm.Cancel to stop the active run on the delegation session (run_cancelled=true)")
 	}
 	select {
 	case <-canceledByClient:
-		t.Fatal("Swarm.Cancel killed an unrelated foreground user run on the delegation session")
-	default:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected active HTTP request to be cancelled by StopSession")
 	}
-	if activeID := rt.Sessions.Scheduler().ActiveRunID(sp.Target.SessionID); activeID == nil || *activeID == "" {
-		t.Fatal("expected foreground user run to remain active on delegation session")
+	if activeID := rt.Sessions.Scheduler().ActiveRunID(sp.Target.SessionID); activeID != nil && *activeID != "" {
+		t.Fatalf("expected no active run after Cancel, still active: %s", *activeID)
 	}
-
-	// Cleanly stop the foreground user run before cleanup.
-	_, _, _ = rt.Sessions.Scheduler().StopSession(ctx, sp.Target.SessionID)
-	waitCtx, cancelWait := context.WithTimeout(ctx, 5*time.Second)
-	_ = rt.Sessions.Scheduler().WaitActiveRun(waitCtx, sp.Target.SessionID)
-	cancelWait()
 }
 
 // TestRunSlotCoordinatorReacquiresAndRestoresRunningWhenWaitRequestCtxCancelled

@@ -1,10 +1,10 @@
 /**
- * 每会话二叉树分屏工作台的状态同步、清洗、持久化与兼容投影辅助模块。
+ * 每会话二叉树分屏工作台的状态同步、清洗、实体去重、持久化与兼容投影辅助模块。
  *
  * 职责边界：
  * 1. 读写工作台持久化快照（`WORKBENCH_V3_STORAGE_KEY`），首次读取时兼容解析已有本地存储数据并保留原键；
  * 2. 提供每会话布局树（`LayoutNode`）的不可变工具操作：主标签键推导、重命名草稿/Home 占位键、
- *    未引用标签字典回收，以及每会话空间状态到 `BotSpaceLayout` 的只读兼容投影。
+ *    未引用标签字典回收、跨分屏同实体去重，以及每会话空间状态到 `BotSpaceLayout` 的只读兼容投影。
  */
 
 import type {
@@ -35,11 +35,215 @@ const TRANSIENT_PERSIST_KINDS: ReadonlySet<string> = new Set([
   'home',
   'draft',
   'launcher',
-  'delegation_peek',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 归一化文件相对路径，消除前导 `./`、反斜杠与重复斜杠导致的伪差异。 */
+export function normalizeEntityFilePath(rawPath: string): string {
+  return rawPath
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/\/{2,}/g, '/');
+}
+
+/** 归一化浏览器地址用于跨分屏同实体比对（空白或无效输入安全回落为去空白原串）。 */
+export function normalizeEntityUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const origin = parsed.origin.toLowerCase();
+    const pathname =
+      parsed.pathname === '/' && !parsed.search && !parsed.hash
+        ? ''
+        : parsed.pathname;
+    return `${origin}${pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** 提取浏览器 URL 的归一化 origin（用于同源复用 `--reuse-origin`）。 */
+export function extractEntityUrlOrigin(
+  rawUrl: string | undefined,
+): string | null {
+  if (!rawUrl?.trim()) return null;
+  try {
+    return new URL(rawUrl.trim()).origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 提取工作台标签页的业务实体唯一标识键列表，用于确保同一 `session` / `browser` / `file` /
+ * `terminal` / `fork` / `context` 实体在同一会话工作台内绝不跨分屏格重复挂双页签。
+ */
+export function getWorkbenchTabEntityKeys(
+  tab: Pick<
+    SpaceTab,
+    | 'kind'
+    | 'sessionId'
+    | 'browserTabId'
+    | 'url'
+    | 'filePath'
+    | 'terminalId'
+    | 'forkTab'
+  >,
+): string[] {
+  const keys: string[] = [];
+  switch (tab.kind) {
+    case 'session': {
+      const sid = tab.sessionId?.trim();
+      if (sid) keys.push(`session:${sid}`);
+      break;
+    }
+    case 'browser': {
+      const btabId = tab.browserTabId?.trim();
+      if (btabId) keys.push(`browser-id:${btabId}`);
+      const filePath = tab.filePath
+        ? normalizeEntityFilePath(tab.filePath)
+        : '';
+      if (filePath) keys.push(`browser-file:${filePath}`);
+      const url = tab.url ? normalizeEntityUrl(tab.url) : '';
+      if (url) keys.push(`browser-url:${url}`);
+      break;
+    }
+    case 'file': {
+      const filePath = tab.filePath
+        ? normalizeEntityFilePath(tab.filePath)
+        : '';
+      if (filePath) keys.push(`file:${filePath}`);
+      break;
+    }
+    case 'terminal': {
+      const tid = tab.terminalId?.trim();
+      if (tid) keys.push(`terminal:${tid}`);
+      break;
+    }
+    case 'fork': {
+      const sideSid = tab.forkTab?.sideSessionId?.trim();
+      if (sideSid) keys.push(`fork:${sideSid}`);
+      break;
+    }
+    case 'context': {
+      keys.push('context');
+      break;
+    }
+    default:
+      break;
+  }
+  return keys;
+}
+
+/** 判断两个工作台标签是否指向同一业务实体（支持可选浏览器同源复用）。 */
+export function tabsRepresentSameEntity(
+  a: SpaceTab,
+  b: SpaceTab,
+  options?: { reuseOrigin?: boolean },
+): boolean {
+  if (a.id === b.id) return true;
+  if (a.kind !== b.kind) return false;
+  const keysA = getWorkbenchTabEntityKeys(a);
+  if (keysA.length > 0) {
+    const keysB = new Set(getWorkbenchTabEntityKeys(b));
+    for (const key of keysA) {
+      if (keysB.has(key)) return true;
+    }
+  }
+  if (options?.reuseOrigin && a.kind === 'browser') {
+    const originA = extractEntityUrlOrigin(a.url);
+    const originB = extractEntityUrlOrigin(b.url);
+    if (originA && originB && originA === originB) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 在指定会话的完整分屏布局树（跨所有分屏格）中查找与 `candidate` 指向同一业务实体的已有标签。
+ * 优先精确命中同 `id`，其次按实体标识键（及可选 `reuseOrigin`）跨分屏匹配。
+ */
+export function findMatchingEntityTabInLayout(
+  space: BotSpaceV3,
+  layout: LayoutNode,
+  candidate: SpaceTab,
+  options?: { reuseOrigin?: boolean; excludeTabId?: string },
+): SpaceTab | null {
+  const excluded = options?.excludeTabId;
+  const groups = listGroups(layout);
+
+  // 1. 精确 ID 优先
+  if (candidate.id !== excluded) {
+    for (const group of groups) {
+      if (group.tabs.includes(candidate.id)) {
+        const direct = space.tabsById[candidate.id];
+        if (direct) return direct;
+      }
+    }
+  }
+
+  // 2. 跨分屏业务实体键匹配
+  for (const group of groups) {
+    for (const tabId of group.tabs) {
+      if (tabId === excluded) continue;
+      const existing = space.tabsById[tabId];
+      if (existing && tabsRepresentSameEntity(existing, candidate, options)) {
+        return existing;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 清洗单会话布局树中跨分屏重复指向同一业务实体的冗余标签，自动折叠空分组，
+ * 且永远保护主会话标签 `protectedMainTabId` 优先留存。
+ */
+export function deduplicateLayoutEntities(
+  layout: LayoutNode,
+  tabsById: Readonly<Record<string, SpaceTab>>,
+  protectedMainTabId: string,
+): LayoutNode {
+  const seenKeys = new Set<string>();
+  const mainTab = tabsById[protectedMainTabId];
+  if (mainTab) {
+    for (const key of getWorkbenchTabEntityKeys(mainTab)) {
+      seenKeys.add(key);
+    }
+  }
+
+  const duplicateTabIds: string[] = [];
+  for (const group of listGroups(layout)) {
+    for (const tabId of group.tabs) {
+      if (tabId === protectedMainTabId) continue;
+      const tab = tabsById[tabId];
+      if (!tab) continue;
+      const keys = getWorkbenchTabEntityKeys(tab);
+      if (keys.length === 0) continue;
+      if (keys.some((key) => seenKeys.has(key))) {
+        duplicateTabIds.push(tabId);
+        continue;
+      }
+      for (const key of keys) {
+        seenKeys.add(key);
+      }
+    }
+  }
+
+  if (duplicateTabIds.length === 0) return layout;
+
+  let next = layout;
+  for (const dupId of duplicateTabIds) {
+    next = closeTab(next, dupId, protectedMainTabId);
+  }
+  return next;
 }
 
 /** 从 `sessionKey` 推导对应受保护的主标签 ID。 */
@@ -127,7 +331,7 @@ function isValidLayoutNode(raw: unknown, depth = 0): raw is LayoutNode {
   return false;
 }
 
-/** 递归替换布局树中的单个标签 ID（用于将 `home:<bot>` 或 `draft:...` 平滑升级为真实 `session:<sid>`）。 */
+/** 递归替换布局树中的单个标签 ID（用于将占位键平滑升级为真实 `session:<sid>`）。 */
 export function renameTabIdInLayout(
   node: LayoutNode,
   fromTabId: string,
@@ -196,7 +400,7 @@ export function pruneUnreferencedSpaceV3Tabs(space: BotSpaceV3): BotSpaceV3 {
   return { ...space, tabsById: nextTabsById };
 }
 
-/** 在指定会话的二叉树布局中打开或聚焦工具标签。 */
+/** 在指定会话的二叉树布局中打开或聚焦工具标签（自动跨分屏按业务实体去重）。 */
 export function upsertToolTabInSpaceV3(
   space: BotSpaceV3,
   sessionKey: string,
@@ -206,16 +410,24 @@ export function upsertToolTabInSpaceV3(
   const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
   const existingLayout =
     space.layoutsBySessionId[sessionKey] ?? createSinglePaneLayout(mainTabId);
-  const nextLayout = openToolTabInLayout(existingLayout, mainTabId, tab.id);
+  const matched = findMatchingEntityTabInLayout(space, existingLayout, tab);
+  const effectiveTab: SpaceTab =
+    matched && matched.id !== tab.id ? { ...tab, id: matched.id } : tab;
+
+  const nextLayout = openToolTabInLayout(
+    existingLayout,
+    mainTabId,
+    effectiveTab.id,
+  );
   const nextTabsById: Record<string, SpaceTab> = {
     ...space.tabsById,
-    [tab.id]: tab,
+    [effectiveTab.id]: effectiveTab,
   };
   if (mainSessionTab && !nextTabsById[mainTabId]) {
     nextTabsById[mainTabId] = mainSessionTab;
   }
   const focusedGroup =
-    findGroupByTab(nextLayout, tab.id)?.id ??
+    findGroupByTab(nextLayout, effectiveTab.id)?.id ??
     space.focusedGroupIdBySessionId[sessionKey] ??
     'g-1';
   return {
@@ -265,7 +477,11 @@ export function removeTabFromSpaceV3(
   });
 }
 
-/** 将持久化读取的工作台快照清洗为安全的运行时 `PersistedWorkbenchSpacesV3`。 */
+/**
+ * 将持久化读取的工作台快照清洗为安全的运行时 `PersistedWorkbenchSpacesV3`：
+ * - 自动将历史持久化快照中残留的 `delegation_peek` 标签平滑转换为标准 `kind: 'session'`（以目标子会话为 `sessionId`）或安全剔除；
+ * - 同步去重单会话布局树内跨分屏指向同一实体的冗余页签。
+ */
 export function sanitizePersistedWorkbenchV3(
   raw: unknown,
   sanitizeTab: (rawTab: unknown) => SpaceTab | null,
@@ -278,10 +494,16 @@ export function sanitizePersistedWorkbenchV3(
     if (!key.startsWith('bot:') || !isRecord(rawSpace)) continue;
     const rawTabs = isRecord(rawSpace.tabsById) ? rawSpace.tabsById : {};
     const tabsById: Record<string, SpaceTab> = {};
+    const renamedTabIds = new Map<string, string>();
     for (const [tabId, rawTab] of Object.entries(rawTabs)) {
       const clean = sanitizeTab(rawTab);
       if (clean && !TRANSIENT_PERSIST_KINDS.has(clean.kind)) {
-        tabsById[tabId] = clean;
+        if (clean.id !== tabId) {
+          renamedTabIds.set(tabId, clean.id);
+        }
+        if (!(clean.id in tabsById)) {
+          tabsById[clean.id] = clean;
+        }
       }
     }
     const validTabIds = new Set(Object.keys(tabsById));
@@ -305,7 +527,20 @@ export function sanitizePersistedWorkbenchV3(
       }
       const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
       validTabIds.add(mainTabId);
-      const cleanLayout = pruneUnknownTabs(rawLayout, validTabIds, mainTabId);
+      let remappedLayout = rawLayout;
+      for (const [fromId, toId] of renamedTabIds) {
+        remappedLayout = renameTabIdInLayout(remappedLayout, fromId, toId);
+      }
+      const prunedLayout = pruneUnknownTabs(
+        remappedLayout,
+        validTabIds,
+        mainTabId,
+      );
+      const cleanLayout = deduplicateLayoutEntities(
+        prunedLayout,
+        tabsById,
+        mainTabId,
+      );
       layoutsBySessionId[sessionKey] = cleanLayout;
       const rawFocusGroup = rawFocused[sessionKey];
       const groups = listGroups(cleanLayout);
@@ -390,7 +625,11 @@ export function buildPersistedWorkbenchSpacesV3(params: {
       }
       const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
       validIds.add(mainTabId);
-      const sanitized = pruneUnknownTabs(layout, validIds, mainTabId);
+      const sanitized = deduplicateLayoutEntities(
+        pruneUnknownTabs(layout, validIds, mainTabId),
+        cleanTabs,
+        mainTabId,
+      );
       cleanLayouts[sessionKey] = sanitized;
       const groups = listGroups(sanitized);
       const prevFocused = space.focusedGroupIdBySessionId[sessionKey];
@@ -442,7 +681,7 @@ export function projectV3SpaceToCompatLayout(
     ? space.layoutsBySessionId[activeSessionKey]
     : undefined;
 
-  // 先收集所有已打开的 session 标签（确保左栏规则 1 看到已打开会话）
+  // 先收集所有已打开的 session 标签（确保左栏看到已打开会话）
   for (const tab of Object.values(space.tabsById)) {
     if (tab.kind === 'session' && !seenPrimary.has(tab.id)) {
       seenPrimary.add(tab.id);
@@ -583,7 +822,6 @@ export function hydrateWorkbenchSpacesWithV3Fallback(params: {
     const migrated = migrateWorkbenchV2ToV3(rawV2);
     const v2Compat = params.sanitizeV2(rawV2);
     if (migrated.ok) {
-      // 兼容解析成功：落盘当前结构并保留原存储键作为回退兜底
       if (Object.keys(migrated.data.spacesByKey).length > 0) {
         writeWorkbenchSpacesV3Raw(migrated.data);
       }

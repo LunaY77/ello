@@ -17,9 +17,12 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"gorm.io/gen/field"
 
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -144,14 +147,86 @@ type RunSubmissionResult struct {
 	Disposition string
 }
 
-// RunSchedulerPort is the narrow seam used by Swarm and Mailbox services to
-// wake target Bot sessions and release/reacquire LLM concurrency slots.
+// RunSchedulerPort is the narrow seam used by Delegate, Mailbox, and EventWait
+// services to wake target Bot sessions, observe run exit, and manage LLM slots.
 type RunSchedulerPort interface {
 	SubmitMessage(ctx context.Context, req RunSubmissionRequest) (RunSubmissionResult, error)
 	IsRunActive(runID string) bool
 	ActiveRunID(sessionID string) string
+	RunDoneChannel(runID string) <-chan struct{}
 	ReleaseLLMSlot(ctx context.Context, runID, status, eventID, sender string) error
 	ReacquireLLMSlot(ctx context.Context, runID, eventID string, messageCount int) error
+}
+
+// ModelPoolValidator verifies that a requested session-level model override
+// belongs to the owner's configured model pool for the target harness without
+// modifying Bot global defaults.
+type ModelPoolValidator interface {
+	ValidateSessionModel(ctx context.Context, harnessID, model string) error
+}
+
+// WorkItemStatusRecorder appends a Bot-to-Bot status update as a timeline
+// comment on a work item so `--kind status` messages never wake peer Bots.
+type WorkItemStatusRecorder interface {
+	RecordBotStatusComment(ctx context.Context, itemID, authorBotID, body string) (string, error)
+}
+
+// ResolvedEventWait carries a committed event_waits row resolved by an early
+// event match so the caller can wake TargetSessionID after WriteTx commits.
+type ResolvedEventWait struct {
+	ID              string
+	TargetBotID     string
+	TargetSessionID string
+	WorkItemID      *string
+	WaitKind        string
+	MatchRefID      string
+	PromptNote      string
+}
+
+// ArmEventWaitParams describes a persistent event_wait row to create inside an
+// existing SQLite WriteTx (for example, atomically when starting a delegation).
+type ArmEventWaitParams struct {
+	TargetBotID     string
+	TargetSessionID string
+	WorkItemID      *string
+	WaitKind        string
+	MatchRefID      string
+	DeadlineISO     *string
+	PromptNote      string
+}
+
+// EventWaitResolver atomically arms and resolves matching active event_waits
+// inside a caller's WriteTx (voiding deadline alarms with zero double-wake) and
+// dispatches structured wakes after commit.
+type EventWaitResolver interface {
+	ArmInTx(
+		ctx context.Context,
+		tx *query.Query,
+		p ArmEventWaitParams,
+		now string,
+	) (string, []dal.OutboxEvent, error)
+	NotifyDeadlineScheduled()
+	ResolveMatchingInTx(
+		ctx context.Context,
+		tx *query.Query,
+		waitKind string,
+		matchRefIDs []string,
+		now string,
+	) ([]ResolvedEventWait, []dal.OutboxEvent, error)
+	DispatchResolvedWakes(ctx context.Context, resolved []ResolvedEventWait, outcomeSummary string)
+}
+
+// EventWaitTimeoutSweeper is the narrow seam used by workflow.Engine's
+// scheduler loop to drive SQLite-persisted event_waits deadline timeouts.
+type EventWaitTimeoutSweeper interface {
+	SweepDueTimeouts(ctx context.Context, now time.Time) (int, error)
+	EarliestDeadline(ctx context.Context) (time.Time, bool, error)
+}
+
+// EventWaitExternalResolver resolves active external_event waits when a
+// matching event is dispatched through workflow.Engine.TriggerEvent.
+type EventWaitExternalResolver interface {
+	ResolveExternalEvent(ctx context.Context, matchRefIDs []string, outcomeSummary string) ([]ResolvedEventWait, error)
 }
 
 // RunCancelPort is an optional narrow seam implemented by RunSchedulerPort

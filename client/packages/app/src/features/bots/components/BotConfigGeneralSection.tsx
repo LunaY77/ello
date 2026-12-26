@@ -38,9 +38,182 @@ export interface BotConfigGeneralSectionProps {
   readonly transferTargets?: readonly BotConfigTransferOption[];
   readonly initialDeleteConfirmOpen?: boolean;
   readonly savedVisible?: boolean;
+  /** 嵌入单栏纵向配置页时去掉内层独立滚动容器，并以 `<h2>` 保持全页单一 `<h1>` 层次。 */
+  readonly embedded?: boolean;
+  /** 嵌入单栏配置页时隐藏内置危险区，改由外层渲染在整页最底部。 */
+  readonly hideDangerZone?: boolean;
+  readonly sectionId?: string;
   readonly onUpdateProfile: (patch: BotConfigProfilePatch) => void;
   readonly onUploadAvatar?: (file?: File) => void;
   readonly onDeleteBot?: (transferTargetId: string) => void | Promise<void>;
+}
+
+export interface BotConfigDangerZoneProps {
+  readonly profile: BotConfigProfile;
+  readonly transferTargets?: readonly BotConfigTransferOption[];
+  readonly initialDeleteConfirmOpen?: boolean;
+  readonly onDeleteBot?: (transferTargetId: string) => void | Promise<void>;
+  readonly className?: string;
+}
+
+/**
+ * 底部危险区：原位内联二次确认删除 Bot（展开默认聚焦「取消」防误删）。
+ */
+export function BotConfigDangerZone({
+  profile,
+  transferTargets,
+  initialDeleteConfirmOpen = false,
+  onDeleteBot,
+  className,
+}: BotConfigDangerZoneProps) {
+  const { pick } = useChromeI18n();
+  const uid = useId();
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(
+    initialDeleteConfirmOpen,
+  );
+  const [transferTargetId, setTransferTargetId] = useState(
+    transferTargets?.[0]?.id ?? 'developer',
+  );
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+  const prevBotIdRef = useRef(profile.id);
+
+  useEffect(() => {
+    if (profile.id !== prevBotIdRef.current) {
+      prevBotIdRef.current = profile.id;
+      setDeleteConfirmOpen(initialDeleteConfirmOpen);
+    }
+  }, [initialDeleteConfirmOpen, profile.id]);
+
+  useEffect(() => {
+    if (deleteConfirmOpen && !initialDeleteConfirmOpen) {
+      cancelDeleteRef.current?.focus();
+    }
+  }, [deleteConfirmOpen, initialDeleteConfirmOpen]);
+
+  const pureName = formatPureBotName(profile.name, profile.id);
+  const defaultTransferOptions: readonly BotConfigTransferOption[] =
+    transferTargets && transferTargets.length > 0
+      ? transferTargets
+      : [
+          {
+            id: 'developer',
+            label: {
+              zh: '移交进行中任务至：developer',
+              en: 'Transfer open items to: developer',
+            },
+          },
+          {
+            id: 'reviewer',
+            label: {
+              zh: '移交进行中任务至：reviewer',
+              en: 'Transfer open items to: reviewer',
+            },
+          },
+          {
+            id: 'keep_readonly',
+            label: {
+              zh: '不移交，保留历史会话只读',
+              en: 'Do not transfer, keep sessions read-only',
+            },
+          },
+        ];
+
+  const effectiveTransferTargetId = defaultTransferOptions.some(
+    (opt) => opt.id === transferTargetId,
+  )
+    ? transferTargetId
+    : (defaultTransferOptions[0]?.id ?? '');
+  const transferSelectId = `${uid}-transfer`;
+
+  return (
+    <div
+      data-testid="bot-config-danger-zone"
+      className={cn('mt-3 pt-2', className)}
+    >
+      <div className="flex flex-col gap-2.5 py-4 @[840px]:flex-row @[840px]:items-start @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
+        <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none @[840px]:pt-1.5">
+          {pick({ zh: '删除 Bot', en: 'Delete Bot' })}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col items-start @[840px]:items-end">
+          <button
+            type="button"
+            data-testid="open-delete-bot-btn"
+            aria-expanded={deleteConfirmOpen}
+            onClick={() => {
+              setDeleteConfirmOpen((prev) => !prev);
+            }}
+            className="ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-xs font-medium text-destructive transition-[background-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-destructive/10"
+          >
+            <Trash2 aria-hidden="true" className="size-3.5" />
+            <span>{pick({ zh: '删除 Bot…', en: 'Delete Bot…' })}</span>
+          </button>
+
+          {deleteConfirmOpen ? (
+            <div
+              role="region"
+              aria-label={pick({
+                zh: '确认删除 Bot',
+                en: 'Confirm delete Bot',
+              })}
+              data-testid="delete-bot-confirm-box"
+              className="mt-3 flex w-full max-w-[460px] flex-col gap-3 rounded-[var(--radius-lg)] border border-destructive/40 bg-paper-inset px-4 py-3.5"
+            >
+              <div className="text-sm font-semibold text-destructive">
+                {pick({
+                  zh: `彻底删除 ${pureName}？`,
+                  en: `Permanently delete ${pureName}?`,
+                })}
+              </div>
+              <select
+                id={transferSelectId}
+                aria-label={pick({
+                  zh: '未完成任务移交目标',
+                  en: 'Open items transfer target',
+                })}
+                value={effectiveTransferTargetId}
+                onChange={(event) => {
+                  setTransferTargetId(event.target.value);
+                }}
+                className="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {defaultTransferOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {pick(opt.label)}
+                  </option>
+                ))}
+              </select>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  ref={cancelDeleteRef}
+                  type="button"
+                  data-testid="cancel-delete-bot-btn"
+                  onClick={() => {
+                    setDeleteConfirmOpen(false);
+                  }}
+                  className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
+                >
+                  {pick({ zh: '取消', en: 'Cancel' })}
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-delete-bot-btn"
+                  onClick={() => {
+                    void Promise.resolve(
+                      onDeleteBot?.(effectiveTransferTargetId),
+                    ).catch(() => undefined);
+                    setDeleteConfirmOpen(false);
+                  }}
+                  className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] bg-destructive px-3 text-xs font-semibold text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {pick({ zh: '确认删除', en: 'Delete permanently' })}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -54,6 +227,9 @@ export function BotConfigGeneralSection({
   transferTargets,
   initialDeleteConfirmOpen = false,
   savedVisible = false,
+  embedded = false,
+  hideDangerZone = false,
+  sectionId,
   onUpdateProfile,
   onUploadAvatar,
   onDeleteBot,
@@ -63,12 +239,6 @@ export function BotConfigGeneralSection({
 
   const [avatarPopOpen, setAvatarPopOpen] = useState(false);
   const [folderPopOpen, setFolderPopOpen] = useState(false);
-  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(
-    initialDeleteConfirmOpen,
-  );
-  const [transferTargetId, setTransferTargetId] = useState(
-    transferTargets?.[0]?.id ?? 'developer',
-  );
   const [nameDraft, setNameDraft] = useState(() =>
     profile.name.replace(/^@+/, ''),
   );
@@ -78,11 +248,10 @@ export function BotConfigGeneralSection({
   const folderAnchorRef = useRef<HTMLDivElement>(null);
   const folderTriggerRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
   const lastCommittedNameRef = useRef(formatPureBotName(profile.name, ''));
   const prevBotIdRef = useRef(profile.id);
 
-  // 仅当切换 Bot 或外部 profile.name 非本地编辑更新（如切换语言）时同步名称输入框草稿并重置弹层/删除确认态
+  // 仅当切换 Bot 或外部 profile.name 非本地编辑更新（如切换语言）时同步名称输入框草稿并重置弹层态
   useEffect(() => {
     const incomingPure = formatPureBotName(profile.name, '');
     if (profile.id !== prevBotIdRef.current) {
@@ -91,14 +260,13 @@ export function BotConfigGeneralSection({
       setNameDraft(profile.name.replace(/^@+/, ''));
       setAvatarPopOpen(false);
       setFolderPopOpen(false);
-      setDeleteConfirmOpen(initialDeleteConfirmOpen);
       return;
     }
     if (incomingPure !== lastCommittedNameRef.current) {
       lastCommittedNameRef.current = incomingPure;
       setNameDraft(profile.name.replace(/^@+/, ''));
     }
-  }, [initialDeleteConfirmOpen, profile.id, profile.name]);
+  }, [profile.id, profile.name]);
 
   useNativeBrowserOcclusion(avatarPopOpen || folderPopOpen);
 
@@ -135,12 +303,6 @@ export function BotConfigGeneralSection({
     };
   }, [avatarPopOpen, folderPopOpen]);
 
-  useEffect(() => {
-    if (deleteConfirmOpen && !initialDeleteConfirmOpen) {
-      cancelDeleteRef.current?.focus();
-    }
-  }, [deleteConfirmOpen, initialDeleteConfirmOpen]);
-
   const normalizedDraftName = formatPureBotName(nameDraft, '');
   const isNameEmpty = normalizedDraftName.length === 0;
   const pureName = formatPureBotName(profile.name, profile.id);
@@ -165,39 +327,6 @@ export function BotConfigGeneralSection({
     }
   };
 
-  const defaultTransferOptions: readonly BotConfigTransferOption[] =
-    transferTargets && transferTargets.length > 0
-      ? transferTargets
-      : [
-          {
-            id: 'developer',
-            label: {
-              zh: '移交进行中任务至：developer',
-              en: 'Transfer open items to: developer',
-            },
-          },
-          {
-            id: 'reviewer',
-            label: {
-              zh: '移交进行中任务至：reviewer',
-              en: 'Transfer open items to: reviewer',
-            },
-          },
-          {
-            id: 'keep_readonly',
-            label: {
-              zh: '不移交，保留历史会话只读',
-              en: 'Do not transfer, keep sessions read-only',
-            },
-          },
-        ];
-
-  const effectiveTransferTargetId = defaultTransferOptions.some(
-    (opt) => opt.id === transferTargetId,
-  )
-    ? transferTargetId
-    : (defaultTransferOptions[0]?.id ?? '');
-
   const handleToggleNotify = (key: keyof BotConfigNotifyPrefs) => {
     onUpdateProfile({
       muted: false,
@@ -210,28 +339,45 @@ export function BotConfigGeneralSection({
 
   const nameInputId = `${uid}-name`;
   const roleInputId = `${uid}-role`;
-  const transferSelectId = `${uid}-transfer`;
 
   return (
     <div
+      id={sectionId}
       data-testid="bot-config-section-general"
-      className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14"
+      className={
+        embedded
+          ? 'scroll-mt-14 border-b border-border-subtle pb-8'
+          : 'min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14'
+      }
     >
-      <div className="mx-auto w-full max-w-[680px]">
-        <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
-            {pick({ zh: '通用与身份', en: 'General & Identity' })}
-          </h1>
-          <span
-            aria-live="polite"
-            className={cn(
-              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
-              savedVisible ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
-            <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
-          </span>
+      <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[680px]'}>
+        <div
+          className={cn(
+            'flex items-center justify-between gap-3 border-b border-border-subtle',
+            embedded ? 'pb-3' : 'pb-[18px]',
+          )}
+        >
+          {embedded ? (
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-foreground">
+              {pick({ zh: '身份与通用', en: 'Identity & General' })}
+            </h2>
+          ) : (
+            <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
+              {pick({ zh: '通用与身份', en: 'General & Identity' })}
+            </h1>
+          )}
+          {embedded ? null : (
+            <span
+              aria-live="polite"
+              className={cn(
+                'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+                savedVisible ? 'opacity-100' : 'opacity-0',
+              )}
+            >
+              <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
+              <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
+            </span>
+          )}
         </div>
 
         {/* 头像 */}
@@ -676,91 +822,15 @@ export function BotConfigGeneralSection({
           </div>
         </div>
 
-        {/* 危险区：原位内联二次确认删除 Bot */}
-        <div className="mt-3 pt-2">
-          <div className="flex flex-col gap-2.5 py-4 @[840px]:flex-row @[840px]:items-start @[840px]:justify-between @[840px]:gap-6 @[840px]:py-5">
-            <span className="text-sm font-medium whitespace-nowrap text-foreground @[840px]:w-[156px] @[840px]:flex-none @[840px]:pt-1.5">
-              {pick({ zh: '删除 Bot', en: 'Delete Bot' })}
-            </span>
-            <div className="flex min-w-0 flex-1 flex-col items-start @[840px]:items-end">
-              <button
-                type="button"
-                data-testid="open-delete-bot-btn"
-                aria-expanded={deleteConfirmOpen}
-                onClick={() => {
-                  setDeleteConfirmOpen((prev) => !prev);
-                }}
-                className="ello-press inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2.5 text-xs font-medium text-destructive transition-[background-color] duration-[140ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-destructive/10"
-              >
-                <Trash2 aria-hidden="true" className="size-3.5" />
-                <span>{pick({ zh: '删除 Bot…', en: 'Delete Bot…' })}</span>
-              </button>
-
-              {deleteConfirmOpen ? (
-                <div
-                  role="region"
-                  aria-label={pick({
-                    zh: '确认删除 Bot',
-                    en: 'Confirm delete Bot',
-                  })}
-                  data-testid="delete-bot-confirm-box"
-                  className="mt-3 flex w-full max-w-[460px] flex-col gap-3 rounded-[var(--radius-lg)] border border-destructive/40 bg-paper-inset px-4 py-3.5"
-                >
-                  <div className="text-sm font-semibold text-destructive">
-                    {pick({
-                      zh: `彻底删除 ${pureName}？`,
-                      en: `Permanently delete ${pureName}?`,
-                    })}
-                  </div>
-                  <select
-                    id={transferSelectId}
-                    aria-label={pick({
-                      zh: '未完成任务移交目标',
-                      en: 'Open items transfer target',
-                    })}
-                    value={effectiveTransferTargetId}
-                    onChange={(event) => {
-                      setTransferTargetId(event.target.value);
-                    }}
-                    className="h-8 w-full rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {defaultTransferOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {pick(opt.label)}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      ref={cancelDeleteRef}
-                      type="button"
-                      data-testid="cancel-delete-bot-btn"
-                      onClick={() => {
-                        setDeleteConfirmOpen(false);
-                      }}
-                      className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-hover:hover:bg-foreground/[0.05]"
-                    >
-                      {pick({ zh: '取消', en: 'Cancel' })}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="confirm-delete-bot-btn"
-                      onClick={() => {
-                        void Promise.resolve(
-                          onDeleteBot?.(effectiveTransferTargetId),
-                        ).catch(() => undefined);
-                        setDeleteConfirmOpen(false);
-                      }}
-                      className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] bg-destructive px-3 text-xs font-semibold text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {pick({ zh: '确认删除', en: 'Delete permanently' })}
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
+        {/* 独立渲染时保留底部危险区；嵌入单栏配置页时由外层置于整页最底部 */}
+        {!hideDangerZone ? (
+          <BotConfigDangerZone
+            profile={profile}
+            transferTargets={transferTargets}
+            initialDeleteConfirmOpen={initialDeleteConfirmOpen}
+            onDeleteBot={onDeleteBot}
+          />
+        ) : null}
       </div>
     </div>
   );

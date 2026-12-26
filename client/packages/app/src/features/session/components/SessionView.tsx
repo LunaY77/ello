@@ -1,5 +1,10 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRightLeft, Plus } from 'lucide-react';
+import {
+  ArrowRightLeft,
+  ArrowUpRight,
+  CornerDownRight,
+  Plus,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -95,11 +100,19 @@ import {
   getComposerDraftsState,
 } from '@/store/composer-drafts';
 import { useOutgoingMap } from '@/store/connection';
+import {
+  evaluateDelegationVisibility,
+  getDelegationVisibilityActions,
+  useSessionDelegationVisibility,
+} from '@/store/delegation-visibility';
+import { useActiveHostProfileId } from '@/store/prefs';
 import { useStreamBuffers, useStreamRunErrors } from '@/store/stream-buffer';
 import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  useActiveSpaceKey,
+  useLastBotSpaceKey,
   useSpaceV3,
 } from '@/store/workbench';
 import { listGroups } from '@/store/workbench-layout';
@@ -180,8 +193,14 @@ function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
 }
 
 /** 单会话视图：header、连接横幅、对话时间线、会话内决策卡与输入器。 */
-export function SessionView({ sessionId }: { sessionId: string }) {
-  return <SessionPane sessionId={sessionId} />;
+export function SessionView({
+  sessionId,
+  isSplitPane = false,
+}: {
+  sessionId: string;
+  isSplitPane?: boolean;
+}) {
+  return <SessionPane sessionId={sessionId} isSplitPane={isSplitPane} />;
 }
 
 function strategyLabelKey(strategy: HandoffStrategy) {
@@ -290,6 +309,11 @@ function SessionPane({
     }
   }, [shell]);
 
+  const activeHostId = useActiveHostProfileId();
+  const delegationVisibilityRecord = useSessionDelegationVisibility(
+    activeHostId,
+    sessionId,
+  );
   const delegationsQuery = useSessionDelegations(
     sessionId,
     transcript.status === 'ready',
@@ -298,23 +322,70 @@ function SessionPane({
     () => (delegationsQuery.data?.items ?? []).map(mapApiDelegationToLiveItem),
     [delegationsQuery.data?.items],
   );
-  const spaceV3 = useSpaceV3(ctx.bot ? botSpaceKey(ctx.bot.id) : null);
-  const activePeekDelegationId = useMemo(() => {
-    if (!spaceV3) return null;
-    const sessionLayout = spaceV3.layoutsBySessionId[sessionId];
-    if (!sessionLayout) return null;
+  const delegationVisibilityEval = useMemo(
+    () =>
+      evaluateDelegationVisibility(liveDelegations, delegationVisibilityRecord),
+    [delegationVisibilityRecord, liveDelegations],
+  );
+  const visibleDelegations = delegationVisibilityEval.visibleItems;
+
+  useEffect(() => {
+    if (delegationVisibilityEval.staleDismissedIds.length > 0) {
+      getDelegationVisibilityActions().pruneStaleDismissed(
+        activeHostId,
+        sessionId,
+        delegationVisibilityEval.staleDismissedIds,
+      );
+    }
+    if (delegationVisibilityEval.expiredBy24h) {
+      getDelegationVisibilityActions().retireCompletedOnNewTurn(
+        activeHostId,
+        sessionId,
+        { currentItems: liveDelegations },
+      );
+    }
+  }, [
+    activeHostId,
+    delegationVisibilityEval.expiredBy24h,
+    delegationVisibilityEval.staleDismissedIds,
+    liveDelegations,
+    sessionId,
+  ]);
+
+  const activeSpaceKey = useActiveSpaceKey();
+  const lastBotSpaceKey = useLastBotSpaceKey();
+  const ownSpaceKey = ctx.bot
+    ? botSpaceKey(ctx.bot.id)
+    : session?.bot_id
+      ? botSpaceKey(session.bot_id)
+      : null;
+  const foregroundSpaceKey = activeSpaceKey ?? lastBotSpaceKey;
+  const delegationSpaceV3 = useSpaceV3(
+    isSplitPane ? foregroundSpaceKey : ownSpaceKey,
+  );
+  const delegationLayoutSessionKey = isSplitPane
+    ? (delegationSpaceV3?.activeSessionId ?? null)
+    : sessionId;
+  const openDelegationSessionIds = useMemo<ReadonlySet<string>>(() => {
+    const openIds = new Set<string>();
+    if (!delegationSpaceV3 || !delegationLayoutSessionKey) return openIds;
+    const sessionLayout =
+      delegationSpaceV3.layoutsBySessionId[delegationLayoutSessionKey];
+    if (!sessionLayout) return openIds;
     for (const group of listGroups(sessionLayout)) {
-      const activeTab = spaceV3.tabsById[group.active];
-      if (activeTab?.kind === 'delegation_peek') {
-        if (activeTab.delegationId) return activeTab.delegationId;
-        const matched = liveDelegations.find(
-          (item) => item.sessionId === activeTab.delegationSessionId,
-        );
-        if (matched) return matched.id;
+      for (const tabId of group.tabs) {
+        const tab = delegationSpaceV3.tabsById[tabId];
+        if (
+          tab?.kind === 'session' &&
+          tab.sessionId &&
+          tab.sessionId !== sessionId
+        ) {
+          openIds.add(tab.sessionId);
+        }
       }
     }
-    return null;
-  }, [liveDelegations, sessionId, spaceV3]);
+    return openIds;
+  }, [delegationLayoutSessionKey, delegationSpaceV3, sessionId]);
 
   const latestBtwAnchor = useMemo(() => {
     let nodeId: string | undefined;
@@ -465,9 +536,36 @@ function SessionPane({
     return rows;
   }, [mergedSideChats, session?.side_chats, sessionId, sideChatThreads, t]);
 
-  const handlePeekDelegation = useCallback(
+  const handleOpenDelegationTab = useCallback(
     (item: LiveDelegationItem) => {
       const wb = getWorkbenchState();
+      if (isSplitPane) {
+        // 副分屏内打开二级子委派时写入当前前台工作台空间与当前激活会话布局；无法解析前台工作台时回退整页导航
+        const fgSpaceKey = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
+        const fgBotId =
+          fgSpaceKey && fgSpaceKey.startsWith('bot:')
+            ? fgSpaceKey.slice(4)
+            : null;
+        const fgSessionKey = fgSpaceKey
+          ? (wb.spacesV3ByKey[fgSpaceKey]?.activeSessionId ?? null)
+          : null;
+        if (!fgBotId || !fgSessionKey) {
+          navigate(item.sessionId);
+          return;
+        }
+        getWorkbenchActions().openSessionCompareTab(
+          fgBotId,
+          fgSessionKey,
+          item.sessionId,
+          item.title || item.botName,
+          {
+            botId: item.botId,
+            botName: item.botName,
+            botAvatar: item.botAvatar,
+          },
+        );
+        return;
+      }
       const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
       const fallbackBotId =
         activeSpace && activeSpace.startsWith('bot:')
@@ -478,19 +576,19 @@ function SessionPane({
         navigate(item.sessionId);
         return;
       }
-      getWorkbenchActions().openSessionDelegationPeekTab(
+      getWorkbenchActions().openSessionCompareTab(
         targetBotId,
         sessionId,
+        item.sessionId,
+        item.title || item.botName,
         {
-          delegationId: item.id,
-          childSessionId: item.sessionId,
-          title: item.title || item.botName,
+          botId: item.botId,
           botName: item.botName,
           botAvatar: item.botAvatar,
         },
       );
     },
-    [ctx.bot?.id, session?.bot_id, sessionId],
+    [ctx.bot?.id, isSplitPane, session?.bot_id, sessionId],
   );
 
   const handleOpenFullDelegationSession = useCallback(
@@ -499,6 +597,40 @@ function SessionPane({
     },
     [],
   );
+
+  const handleDismissDelegation = useCallback(
+    (item: LiveDelegationItem) => {
+      getDelegationVisibilityActions().dismissDelegation(
+        activeHostId,
+        sessionId,
+        item,
+      );
+    },
+    [activeHostId, sessionId],
+  );
+
+  const handleClearCompletedDelegations = useCallback(() => {
+    const snapshot = getDelegationVisibilityActions().clearCompletedDelegations(
+      activeHostId,
+      sessionId,
+      liveDelegations,
+    );
+    if (snapshot.clearedCount <= 0) return;
+    const toastMessage =
+      snapshot.clearedCount === 1
+        ? t('delegation.clearedToastSingular')
+        : t('delegation.clearedToastPlural', { count: snapshot.clearedCount });
+    toast(toastMessage, {
+      action: {
+        label: t('delegation.undo'),
+        onClick: () => {
+          getDelegationVisibilityActions().undoClearCompletedDelegations(
+            snapshot,
+          );
+        },
+      },
+    });
+  }, [activeHostId, liveDelegations, sessionId, t]);
 
   const jumpHandleRef = useRef<TranscriptJumpHandle | null>(null);
   const [rewindTarget, setRewindTarget] = useState<Extract<
@@ -1271,8 +1403,45 @@ function SessionPane({
     ? rewindTarget.images.length + rewindTarget.input.files.length
     : 0;
 
+  const parentSessionId = session?.parent_session_id ?? null;
+  const delegationOriginBar = parentSessionId ? (
+    <div
+      data-testid="delegation-origin-bar"
+      className="flex h-7.5 shrink-0 items-center justify-between gap-2 border-b border-border-subtle px-4 text-2xs text-muted-foreground"
+    >
+      <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+        <CornerDownRight aria-hidden className="size-3 shrink-0" />
+        <span className="truncate">{t('delegation.fromParentSession')}</span>
+      </span>
+      {isSplitPane ? (
+        <button
+          type="button"
+          data-testid="delegation-origin-open-full"
+          onClick={() => {
+            navigate(sessionId);
+          }}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <span>{t('delegation.openFullView')}</span>
+          <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+        </button>
+      ) : (
+        <button
+          type="button"
+          data-testid="delegation-origin-back-parent"
+          onClick={() => {
+            navigate(parentSessionId);
+          }}
+          className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <span>{t('delegation.backToParent')}</span>
+        </button>
+      )}
+    </div>
+  ) : undefined;
+
   return (
-    <SessionFrame banner={banner}>
+    <SessionFrame header={delegationOriginBar} banner={banner}>
       {rewindReceipt && (
         <RewindRestoreBanner
           receipt={rewindReceipt}
@@ -1355,17 +1524,19 @@ function SessionPane({
         />
       )}
 
-      {liveDelegations.length > 0 ? (
+      {visibleDelegations.length > 0 ? (
         <div
           data-testid="session-live-delegation-pill-slot"
           className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] shrink-0 justify-center px-9 pb-2 @max-[440px]:px-3 @max-[401px]:px-2"
         >
           <LiveDelegationPill
-            delegations={liveDelegations}
-            activePeekId={activePeekDelegationId}
-            onPeekDelegation={handlePeekDelegation}
-            onReviewDecision={handlePeekDelegation}
+            delegations={visibleDelegations}
+            openSessionIds={openDelegationSessionIds}
+            onSelectDelegation={handleOpenDelegationTab}
+            onReviewDecision={handleOpenDelegationTab}
             onOpenFullSession={handleOpenFullDelegationSession}
+            onDismissDelegation={handleDismissDelegation}
+            onClearCompleted={handleClearCompletedDelegations}
             leadingSlot={
               activePendingDecisionVisibility.scrolledAway &&
               activePendingDecisionVisibility.pendingCount > 0 ? (
@@ -1465,6 +1636,14 @@ function SessionPane({
               }
             })();
             return;
+          }
+          // 空闲态向原会话发起新一轮对话时推进已完成委派翻篇水位线（运行中插队 steer 与 edit_fork 分叉均不触发翻篇）
+          if (!running && meta?.deliveryMode !== 'steer') {
+            getDelegationVisibilityActions().retireCompletedOnNewTurn(
+              activeHostId,
+              sessionId,
+              { currentItems: liveDelegations },
+            );
           }
           const activeQuote = getTranscriptState().replyQuotes[sessionId];
           if (activeQuote) {

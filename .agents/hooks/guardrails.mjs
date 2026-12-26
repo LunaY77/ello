@@ -75,7 +75,7 @@ function checkSensitivePath(rawPath) {
     lowerName === '.env.live' ||
     (lowerPosix.endsWith('/.env.live') && !lowerPosix.endsWith('.env.live.example'))
   ) {
-    return '禁止读写 .env.live；运行真实模型测试请直接执行 scripts/run-live.sh。';
+    return '禁止读写 .env.live；运行真模型实测请走 ELLO_LIVE_LLM=1 go test 隔离流程。';
   }
 
   const parts = posixNorm.split('/').filter(Boolean);
@@ -87,7 +87,7 @@ function checkSensitivePath(rawPath) {
   const cmpNorm = normalizeForComparison(norm);
   const cmpSep = IS_WIN ? '\\' : sep;
   if (cmpNorm === homeEllo || cmpNorm.startsWith(`${homeEllo}${cmpSep}`)) {
-    return '禁止读写 ~/.ello（用户真实配置）；live 测试请走 scripts/run-live.sh 的隔离临时目录。';
+    return '禁止读写 ~/.ello（用户真实配置）；实测请使用隔离临时 ELLO_HOME 目录。';
   }
 
   return null;
@@ -99,10 +99,10 @@ function checkCommand(cmd) {
   }
   const text = String(cmd);
 
-  // 1. 禁止读取/打印 .env.live（允许 .env.live.example 与 scripts/run-live.sh）
+  // 1. 禁止读取/打印 .env.live（仅放行 .env.live.example）
   const cmdNoExample = text.replaceAll('.env.live.example', '');
   if (/(^|[\s/"'=\\])\.env\.live(\s|$|["'`])/i.test(cmdNoExample)) {
-    return '禁止在命令中直接读取或引用 .env.live；运行 live 测试请使用 scripts/run-live.sh。';
+    return '禁止在命令中直接读取或引用 .env.live；运行真模型实测请走 ELLO_LIVE_LLM=1 go test 隔离流程。';
   }
 
   // 2. 禁止读取/查看 .secrets/（允许调用 notify-feishu.sh）

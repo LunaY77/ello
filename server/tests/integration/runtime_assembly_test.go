@@ -213,8 +213,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 	}
 
 	fullOps := loadSpecOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	if len(fullOps) != 215 {
-		t.Fatalf("expected 215 operations in docs/openapi.json, got %d", len(fullOps))
+	if len(fullOps) != 218 {
+		t.Fatalf("expected 218 operations in docs/openapi.json, got %d", len(fullOps))
 	}
 	for op := range fullOps {
 		if strings.Contains(op, "/internal/") {
@@ -241,8 +241,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 			t.Errorf("OpenAPI route %s missing on assembled public Hertz engine", op)
 		}
 	}
-	if len(intRoutes) != 68 {
-		t.Fatalf("expected 68 internal routes on assembled InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 78 {
+		t.Fatalf("expected 78 internal routes on assembled InternalHertz, got %d", len(intRoutes))
 	}
 }
 
@@ -611,7 +611,7 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 		t.Fatalf("issue lead run token: %v", err)
 	}
 
-	// 1. Mail send by Bot name omitting swarm_id with wake_target=true -> 200 OK + delegation session + real Run.
+	// 1. Mail send by Bot name omitting swarm_id with wake_target=true -> 200 OK + home session + nil swarm_id + real Run.
 	sendCode, sendRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/send", leadTok,
 		`{"to":"demo-helper","kind":"task","body":"Check repo health","wake_target":true}`)
 	if sendCode != http.StatusOK {
@@ -619,21 +619,22 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	}
 	var sendOut struct {
 		OK                  bool   `json:"ok"`
+		SwarmCreated        bool   `json:"swarm_created"`
 		WokeSessionID       string `json:"woke_session_id"`
 		WokeRunID           string `json:"woke_run_id"`
 		DeliveryDisposition string `json:"delivery_disposition"`
 		Message             struct {
-			ID          string `json:"id"`
-			SwarmID     string `json:"swarm_id"`
-			ToSessionID string `json:"to_session_id"`
-			ToBotID     string `json:"to_bot_id"`
+			ID          string  `json:"id"`
+			SwarmID     *string `json:"swarm_id"`
+			ToSessionID string  `json:"to_session_id"`
+			ToBotID     string  `json:"to_bot_id"`
 		} `json:"message"`
 	}
-	if err := json.Unmarshal(sendRaw, &sendOut); err != nil || !sendOut.OK || sendOut.WokeRunID == "" || sendOut.Message.SwarmID == "" {
+	if err := json.Unmarshal(sendRaw, &sendOut); err != nil || !sendOut.OK || sendOut.WokeRunID == "" || sendOut.Message.SwarmID != nil || sendOut.SwarmCreated {
 		t.Fatalf("unexpected mail/send output: err=%v raw=%s", err, string(sendRaw))
 	}
-	if sendOut.Message.ToBotID != helperID || sendOut.WokeSessionID != sendOut.Message.ToSessionID {
-		t.Fatalf("unexpected mail/send routing: %+v", sendOut)
+	if sendOut.Message.ToBotID != helperID || sendOut.WokeSessionID != helperHome || sendOut.WokeSessionID != sendOut.Message.ToSessionID {
+		t.Fatalf("unexpected mail/send routing: %+v (want helperHome=%s)", sendOut, helperHome)
 	}
 
 	// Mail ask by Bot ID omitting swarm_id -> 200 OK, and mail reply from delegation session -> 200 OK.

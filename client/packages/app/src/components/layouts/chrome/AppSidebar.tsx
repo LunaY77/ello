@@ -7,14 +7,11 @@ import {
   CornerDownRight,
   Folder,
   FolderOpen,
-  FolderPlus,
   ListChecks,
-  Moon,
   Plug,
   Plus,
   Search,
   Settings,
-  Sun,
 } from 'lucide-react';
 import {
   useCallback,
@@ -124,8 +121,6 @@ export function AppSidebar({
   onToggleBotCollapsed,
   onToggleGroup,
   onCreateBot,
-  onCreateGroup,
-  createGroupSlot,
   quotaSlot,
   host,
   onOpenHostSwitcher,
@@ -133,8 +128,6 @@ export function AppSidebar({
   hostSlot,
   dndEnabled = false,
   onToggleDnd,
-  themeMode = 'light',
-  onToggleTheme,
   onOpenSettings,
   simulateMacTrafficLights,
   isMac,
@@ -1025,13 +1018,8 @@ export function AppSidebar({
   const dndLabel = dndEnabled
     ? pick({ zh: '关闭免打扰', en: 'Turn off Do Not Disturb' })
     : pick({ zh: '开启免打扰', en: 'Do Not Disturb' });
-  const themeLabel =
-    themeMode === 'dark'
-      ? pick({ zh: '切换到浅色模式', en: 'Switch to light theme' })
-      : pick({ zh: '切换到深色模式', en: 'Switch to dark theme' });
   const settingsLabel = pick({ zh: '设置', en: 'Settings' });
   const createBotLabel = pick({ zh: '新建 Bot', en: 'New Bot' });
-  const createGroupLabel = pick({ zh: '新建分组', en: 'New group' });
   const needsYouTitle = pick({ zh: '等你处理', en: 'Needs you' });
   const botsTitle = pick({ zh: 'Bots', en: 'Bots' });
   const sidebarAriaLabel =
@@ -1157,21 +1145,16 @@ export function AppSidebar({
           })}
         </nav>
 
-        {/* 2. 等你处理区（0 条时整块不渲染；最多 4 条，等待最久排前，多出显「还有 N 项」） */}
+        {/* 2. 等你处理区（0 条时整块不渲染；收起态仅显顶部暖琥珀数字徽标，展开态最多 4 条 + 「还有 N 项」） */}
         {sortedNeedsYou.length > 0 ? (
           <section
             data-testid={`${testIdPrefix}-needs-you-section`}
             aria-label={needsYouTitle}
             className="flex flex-col gap-[2px]"
           >
-            <div
-              className={cn(
-                'flex h-[24px] items-center gap-[6px] text-2xs font-medium text-muted-foreground',
-                isExpanded ? 'pr-[10px] pl-[13px]' : 'justify-center px-0',
-              )}
-            >
-              {isExpanded ? (
-                <>
+            {isExpanded ? (
+              <>
+                <div className="flex h-[24px] items-center gap-[6px] pr-[10px] pl-[13px] text-2xs font-medium text-muted-foreground">
                   <span className="truncate">{needsYouTitle}</span>
                   <span
                     data-testid={`${testIdPrefix}-needs-you-count`}
@@ -1179,109 +1162,103 @@ export function AppSidebar({
                   >
                     {sortedNeedsYou.length}
                   </span>
-                </>
-              ) : (
-                <span
-                  data-testid={`${testIdPrefix}-needs-you-count`}
-                  className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-warning-surface px-[6px] text-2xs font-semibold text-warning tabular-nums"
-                >
-                  {sortedNeedsYou.length}
-                </span>
-              )}
-            </div>
+                </div>
 
-            {visibleNeedsYou.map((item) => {
-              const titleText = pick(item.title);
-              const durationText = pick(item.waitingDuration);
-              const botName = formatBotDisplayName(item.botName);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-sidebar-focus-item="true"
-                  data-testid={`${testIdPrefix}-needs-you-row-${item.id}`}
-                  aria-label={
-                    !isExpanded
-                      ? `${titleText} ${botName} ${durationText}`
-                      : undefined
-                  }
-                  onClick={() => onSelectNeedsYou?.(item)}
-                  className={cn(
-                    'ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[6px] pr-[10px] pl-[17px] text-left transition-colors duration-[120ms]',
-                    item.active
-                      ? 'bg-foreground/[0.085] text-foreground'
-                      : 'text-foreground hover:bg-foreground/[0.05]',
-                  )}
-                >
-                  <BotAvatar
-                    botId={item.botId}
-                    avatar={item.botAvatar}
-                    name={botName}
-                    size="sm"
-                    className="size-[22px] shrink-0 rounded-[var(--radius-sm)]"
-                  />
-                  <span
-                    aria-hidden={!isExpanded}
-                    className={cn(
-                      'min-w-0 flex-1 overflow-hidden transition-opacity duration-[160ms] ease-[var(--ease-out)]',
-                      isExpanded
-                        ? 'opacity-100'
-                        : 'pointer-events-none opacity-0',
-                    )}
+                {visibleNeedsYou.map((item) => {
+                  const titleText = pick(item.title);
+                  const durationText = pick(item.waitingDuration);
+                  const botName = formatBotDisplayName(item.botName);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-sidebar-focus-item="true"
+                      data-testid={`${testIdPrefix}-needs-you-row-${item.id}`}
+                      onClick={() => onSelectNeedsYou?.(item)}
+                      className={cn(
+                        'ello-press-subtle flex w-full items-center gap-[10px] overflow-hidden rounded-[var(--radius-md)] py-[6px] pr-[10px] pl-[17px] text-left transition-colors duration-[120ms]',
+                        item.active
+                          ? 'bg-foreground/[0.085] text-foreground'
+                          : 'text-foreground hover:bg-foreground/[0.05]',
+                      )}
+                    >
+                      <BotAvatar
+                        botId={item.botId}
+                        avatar={item.botAvatar}
+                        name={botName}
+                        size="sm"
+                        className="size-[22px] shrink-0 rounded-[var(--radius-sm)]"
+                      />
+                      <span className="min-w-0 flex-1 overflow-hidden">
+                        <span className="block truncate text-xs leading-[17px] font-medium text-foreground">
+                          {titleText}
+                        </span>
+                        <span className="flex items-center gap-[6px] text-2xs leading-[16px]">
+                          <span className="truncate text-muted-foreground">
+                            {botName}
+                          </span>
+                          <span className="shrink-0 font-medium text-warning tabular-nums">
+                            {durationText}
+                          </span>
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+
+                {hiddenNeedsYouCount > 0 ? (
+                  <button
+                    type="button"
+                    data-sidebar-focus-item="true"
+                    data-testid={`${testIdPrefix}-needs-you-more`}
+                    onClick={onViewAllNeedsYou}
+                    className="ello-press-subtle flex h-[26px] w-full items-center rounded-[var(--radius-sm)] pr-[10px] pl-[49px] text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
                   >
-                    <span className="block truncate text-xs leading-[17px] font-medium text-foreground">
-                      {titleText}
+                    <span className="truncate">
+                      {pick({
+                        zh: `还有 ${hiddenNeedsYouCount} 项`,
+                        en: `${hiddenNeedsYouCount} more`,
+                      })}
                     </span>
-                    <span className="flex items-center gap-[6px] text-2xs leading-[16px]">
-                      <span className="truncate text-muted-foreground">
-                        {botName}
+                  </button>
+                ) : null}
+              </>
+            ) : (
+              <div className="flex justify-center">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-sidebar-focus-item="true"
+                      data-testid={`${testIdPrefix}-needs-you-collapsed-trigger`}
+                      aria-label={pick({
+                        zh: `等你处理 ${sortedNeedsYou.length} 项`,
+                        en: `${sortedNeedsYou.length} items need you`,
+                      })}
+                      onClick={onViewAllNeedsYou}
+                      className="ello-press-subtle inline-flex h-[28px] w-full items-center justify-center rounded-[var(--radius-md)] transition-colors duration-[120ms] hover:bg-foreground/[0.05]"
+                    >
+                      <span
+                        data-testid={`${testIdPrefix}-needs-you-count`}
+                        className="inline-flex h-[20px] min-w-[20px] items-center justify-center rounded-full bg-warning-surface px-[6px] text-2xs font-semibold text-warning tabular-nums"
+                      >
+                        {sortedNeedsYou.length}
                       </span>
-                      <span className="shrink-0 font-medium text-warning tabular-nums">
-                        {durationText}
-                      </span>
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-
-            {hiddenNeedsYouCount > 0 ? (
-              <button
-                type="button"
-                data-sidebar-focus-item="true"
-                data-testid={`${testIdPrefix}-needs-you-more`}
-                aria-label={
-                  !isExpanded
-                    ? pick({
-                        zh: `还有 ${hiddenNeedsYouCount} 项待处理`,
-                        en: `${hiddenNeedsYouCount} more items need you`,
-                      })
-                    : undefined
-                }
-                onClick={onViewAllNeedsYou}
-                className={cn(
-                  'ello-press-subtle flex h-[26px] w-full items-center rounded-[var(--radius-sm)] text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground',
-                  isExpanded ? 'pr-[10px] pl-[49px]' : 'justify-center px-0',
-                )}
-              >
-                {isExpanded ? (
-                  <span className="truncate">
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="right">
                     {pick({
-                      zh: `还有 ${hiddenNeedsYouCount} 项`,
-                      en: `${hiddenNeedsYouCount} more`,
+                      zh: `等你处理 · ${sortedNeedsYou.length} 项`,
+                      en: `Needs you · ${sortedNeedsYou.length}`,
                     })}
-                  </span>
-                ) : (
-                  <span className="text-2xs text-warning tabular-nums">
-                    +{hiddenNeedsYouCount}
-                  </span>
-                )}
-              </button>
-            ) : null}
+                  </TooltipContent>
+                </Tooltip>
+              </div>
+            )}
           </section>
         ) : null}
 
-        {/* 3. Bots 区（标题右侧新建 Bot / 新建分组；支持未分组 + 可折叠分组） */}
+        {/* 3. Bots 区（标题右侧保留轻量新建 Bot `+`，文件夹管理归位首页右上角；支持未分组 + 可折叠分组） */}
         <section
           data-testid={`${testIdPrefix}-bots-section`}
           aria-label={botsTitle}
@@ -1298,45 +1275,22 @@ export function AppSidebar({
             {isExpanded ? (
               <>
                 <span className="truncate">{botsTitle}</span>
-                <span className="flex items-center gap-[2px]">
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <button
-                        type="button"
-                        data-testid={`${testIdPrefix}-create-bot`}
-                        aria-label={createBotLabel}
-                        onClick={onCreateBot}
-                        className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-                      >
-                        <Plus aria-hidden="true" className="size-[13px]" />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">
-                      {createBotLabel}
-                    </TooltipContent>
-                  </Tooltip>
-                  {createGroupSlot ?? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          data-testid={`${testIdPrefix}-create-group`}
-                          aria-label={createGroupLabel}
-                          onClick={onCreateGroup}
-                          className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
-                        >
-                          <FolderPlus
-                            aria-hidden="true"
-                            className="size-[13px]"
-                          />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">
-                        {createGroupLabel}
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                </span>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-create-bot`}
+                      aria-label={createBotLabel}
+                      onClick={onCreateBot}
+                      className="ello-press inline-flex size-[22px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors hover:bg-foreground/[0.05] hover:text-foreground"
+                    >
+                      <Plus aria-hidden="true" className="size-[13px]" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom">
+                    {createBotLabel}
+                  </TooltipContent>
+                </Tooltip>
               </>
             ) : (
               <span
@@ -1470,7 +1424,7 @@ export function AppSidebar({
         </section>
       </div>
 
-      {/* 底部两行区：通用额度插槽 `quotaSlot` + 主机切换/免打扰/明暗/设置 */}
+      {/* 底部两行区：通用额度插槽 `quotaSlot` + 主机切换/免打扰/设置 */}
       <div
         data-testid={`${testIdPrefix}-sidebar-footer`}
         className="flex shrink-0 flex-col gap-[4px] border-t border-foreground/[0.08] px-[8px] pt-[8px] pb-[10px]"
@@ -1558,25 +1512,6 @@ export function AppSidebar({
                   </button>
                 </TooltipTrigger>
                 <TooltipContent side="top">{dndLabel}</TooltipContent>
-              </Tooltip>
-
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    data-testid={`${testIdPrefix}-toggle-theme`}
-                    aria-label={themeLabel}
-                    onClick={onToggleTheme}
-                    className="ello-press inline-flex size-[28px] items-center justify-center rounded-[var(--radius-sm)] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.05] hover:text-foreground"
-                  >
-                    {themeMode === 'dark' ? (
-                      <Moon aria-hidden="true" className="size-[14px]" />
-                    ) : (
-                      <Sun aria-hidden="true" className="size-[14px]" />
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent side="top">{themeLabel}</TooltipContent>
               </Tooltip>
 
               <Tooltip>

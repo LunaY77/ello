@@ -38,23 +38,43 @@ func TestMain(m *testing.M) {
 func buildElloServerBinary(t *testing.T) string {
 	t.Helper()
 	buildServerOnce.Do(func() {
+		binName := "ello-server"
+		if runtime.GOOS == "windows" {
+			binName += ".exe"
+		}
+		if envDir := strings.TrimSpace(os.Getenv("ELLO_BIN_DIR")); envDir != "" {
+			absDir, err := filepath.Abs(envDir)
+			if err != nil {
+				builtServerErr = fmt.Errorf("resolve ELLO_BIN_DIR %q: %w", envDir, err)
+				return
+			}
+			candidate := filepath.Join(absDir, binName)
+			fi, statErr := os.Stat(candidate)
+			if statErr != nil {
+				builtServerErr = fmt.Errorf("ELLO_BIN_DIR missing %s at %s: %w", binName, candidate, statErr)
+				return
+			}
+			if fi.IsDir() {
+				builtServerErr = fmt.Errorf("ELLO_BIN_DIR %s path %s is a directory", binName, candidate)
+				return
+			}
+			builtServerPath = candidate
+			return
+		}
+
 		tmpDir, err := os.MkdirTemp("", "ello-server-integration-bin-*")
 		if err != nil {
 			builtServerErr = err
 			return
 		}
 		builtServerDir = tmpDir
-		binName := "ello-server"
-		if runtime.GOOS == "windows" {
-			binName += ".exe"
-		}
 		outPath := filepath.Join(tmpDir, binName)
 		serverModuleRoot, err := filepath.Abs(filepath.Join("..", ".."))
 		if err != nil {
 			builtServerErr = err
 			return
 		}
-		cmd := exec.Command("go", "build", "-o", outPath, "./cmd/ello-server")
+		cmd := exec.Command("go", "build", "-trimpath", "-o", outPath, "./cmd/ello-server")
 		cmd.Dir = serverModuleRoot
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		output, err := cmd.CombinedOutput()
@@ -201,6 +221,7 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 		t.Fatalf("start ello-server: %v", err)
 	}
 
+	stdoutDone := make(chan struct{})
 	waitDone := make(chan struct{})
 	readyCh := make(chan struct {
 		ev  readyPayload
@@ -208,7 +229,9 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	}, 1)
 
 	go func() {
+		defer close(stdoutDone)
 		sc := bufio.NewScanner(stdoutPipe)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if !strings.HasPrefix(line, "{") {
@@ -220,7 +243,8 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 					ev  readyPayload
 					err error
 				}{ev: ev}
-				// Drain remaining stdout so child process never blocks on pipe writes.
+				// Drain remaining stdout until EOF so child process never blocks
+				// on pipe writes and stdoutPipe reads finish before cmd.Wait().
 				_, _ = io.Copy(io.Discard, stdoutPipe)
 				return
 			}
@@ -231,7 +255,10 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 		}{err: fmt.Errorf("ello-server exited before emitting server_listening (stderr=%s)", stderrBuf.String())}
 	}()
 
+	// Respect os/exec.Cmd.StdoutPipe contract: never invoke cmd.Wait until all
+	// reads from stdoutPipe have completed.
 	go func() {
+		<-stdoutDone
 		_ = cmd.Wait()
 		close(waitDone)
 	}()

@@ -20,8 +20,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"gorm.io/gorm"
-
 	"github.com/LunaY77/ello/server/biz/dal"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -101,6 +99,7 @@ type SearchResponse struct {
 
 // SearchServiceConfig configures ripgrep and pure-Go fallback search limits.
 type SearchServiceConfig struct {
+	ElloHome                 string
 	DefaultLimit             int
 	MaxLimit                 int
 	MaxCountPerFile          int
@@ -237,36 +236,84 @@ func (s *SearchService) resolveRGBinary() string {
 	return found
 }
 
-func (s *SearchService) resolveWorktreeRoot(ctx context.Context, worktreeID string) (string, error) {
-	if s.db == nil {
-		return "", errno.ResourceNotFound.WithMessage("Worktree not found.").
-			WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
-	}
-	w := s.db.ReaderQuery.Worktree
-	row, err := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", errno.ResourceNotFound.WithMessage("Worktree not found.").
-				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
-		}
-		return "", fmt.Errorf("load worktree %q: %w", worktreeID, err)
-	}
-	return row.Path, nil
-}
-
-// Search executes file-name or full-text search inside worktreeID.
+// Search executes file-name or full-text search inside worktreeID or a managed
+// virtual file scope root (botws_<id>, item_<id>, scratch_<id>, or <kind>:<id>).
 func (s *SearchService) Search(ctx context.Context, worktreeID string, in SearchInput) (*SearchResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
-	if err != nil {
-		return nil, err
-	}
-	res, err := s.SearchAt(ctx, root, in)
+	scope, err := resolveFileScopeDirs(ctx, s.db, s.cfg.ElloHome, worktreeID)
 	if err != nil {
 		return nil, err
 	}
 	wtID := worktreeID
-	res.WorktreeID = &wtID
-	return res, nil
+	if !scope.ReadOnly {
+		res, sErr := s.SearchAt(ctx, scope.Dirs[0], in)
+		if sErr != nil {
+			return nil, sErr
+		}
+		res.WorktreeID = &wtID
+		return res, nil
+	}
+
+	mode, limit, err := s.validateSearchInput(in)
+	if err != nil {
+		return nil, err
+	}
+	var merged *SearchResponse
+	seen := make(map[string]struct{}, 32)
+	for _, dir := range scope.Dirs {
+		if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		res, sErr := s.SearchAt(ctx, dir, in)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if merged == nil {
+			merged = res
+			for _, it := range res.Items {
+				seen[searchItemDedupKey(it)] = struct{}{}
+			}
+			continue
+		}
+		for _, it := range res.Items {
+			if len(merged.Items) >= limit {
+				merged.Truncated = true
+				break
+			}
+			k := searchItemDedupKey(it)
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			seen[k] = struct{}{}
+			merged.Items = append(merged.Items, it)
+		}
+		merged.Truncated = merged.Truncated || res.Truncated
+	}
+	if merged != nil {
+		merged.WorktreeID = &wtID
+		return merged, nil
+	}
+	engine := SearchEngineGo
+	if s.resolveRGBinary() != "" {
+		engine = SearchEngineRG
+	}
+	return &SearchResponse{
+		WorktreeID:    &wtID,
+		Mode:          mode,
+		Query:         in.Query,
+		CaseSensitive: in.CaseSensitive,
+		WholeWord:     in.WholeWord,
+		Limit:         limit,
+		Truncated:     false,
+		Engine:        engine,
+		Items:         []SearchMatchItem{},
+	}, nil
+}
+
+func searchItemDedupKey(item SearchMatchItem) string {
+	if item.LineNumber == nil {
+		return item.Kind + ":" + item.Path
+	}
+	return item.Kind + ":" + item.Path + ":" + strconv.Itoa(*item.LineNumber)
 }
 
 // SearchAt executes file-name or full-text search inside root.
@@ -533,7 +580,7 @@ func (s *SearchService) listFilesRG(ctx context.Context, rootReal, rgBin string)
 	if !capped && waitErr != nil && !isRGNoMatchExit(waitErr) {
 		return nil, false, fmt.Errorf("ripgrep --files failed: %w", waitErr)
 	}
-	return filterContainedRelPaths(rootReal, paths), capped, nil
+	return filterContainedRelPaths(rootReal, paths, s.cfg.ElloHome), capped, nil
 }
 
 // isRGNoMatchExit reports whether err is ripgrep's normal "no matches" status
@@ -628,7 +675,7 @@ func (s *SearchService) searchContentsRG(
 		}
 	}
 	allowed := make(map[string]struct{}, len(uniquePaths))
-	for _, p := range filterContainedRelPaths(rootReal, uniquePaths) {
+	for _, p := range filterContainedRelPaths(rootReal, uniquePaths, s.cfg.ElloHome) {
 		allowed[p] = struct{}{}
 	}
 	items := make([]SearchMatchItem, 0, min(len(rawMatches), limit))
@@ -804,7 +851,7 @@ func (s *SearchService) collectFilesGo(ctx context.Context, rootReal string) ([]
 		}
 		cur := queue[0]
 		queue = queue[1:]
-		children := scanContainedDirEntries(rootReal, cur.dirPath, cur.relDir)
+		children := scanContainedDirEntries(rootReal, cur.dirPath, cur.relDir, CollectSensitiveElloHomes(s.cfg.ElloHome))
 		for _, ch := range children {
 			if ignEval.IsIgnored(ch.relPosix, ch.isDir) {
 				continue
@@ -1067,10 +1114,10 @@ func normalizeSearchRelPath(raw string) (string, bool) {
 	return cleaned, true
 }
 
-func filterContainedRelPaths(rootReal string, relPaths []string) []string {
+func filterContainedRelPaths(rootReal string, relPaths []string, elloHome string) []string {
 	out := make([]string, 0, len(relPaths))
 	for _, rel := range relPaths {
-		contained, err := ResolveWorkspacePath(rootReal, rel, false)
+		contained, err := ResolveWorkspacePathWithElloHome(rootReal, rel, false, elloHome)
 		if err != nil {
 			continue
 		}

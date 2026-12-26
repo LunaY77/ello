@@ -443,10 +443,6 @@ export function WorkspacesSection() {
     <div className="flex flex-col gap-5 text-sm">
       <SettingsSectionHeader
         title={pick({ zh: '工作目录', en: 'Workspaces' })}
-        description={pick({
-          zh: '管理本地 Git 仓库、默认分支与并行 Worktrees（不会删除磁盘文件）。',
-          en: 'Manage local Git repositories, default branches, and parallel worktrees.',
-        })}
         actions={
           <Button
             type="button"

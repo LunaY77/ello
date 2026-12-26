@@ -700,11 +700,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       render(<RouterProvider router={router} />);
 
       await screen.findByTestId('all-bots-canvas');
-      const hint = await screen.findByTestId('live-all-bots-focus-hint');
-      expect(hint.textContent).toContain('↑');
-      expect(hint.textContent).toContain('↓');
-      expect(hint.textContent).not.toContain('⌘');
-      expect(hint.textContent).not.toContain('Alt');
+      expect(screen.queryByTestId('live-all-bots-focus-hint')).toBeNull();
 
       // 1. At top-level /, Cmd/Alt+ArrowUp stays on / and does NOT penetrate into LiveAllBotsCanvas focus roaming
       await act(async () => {

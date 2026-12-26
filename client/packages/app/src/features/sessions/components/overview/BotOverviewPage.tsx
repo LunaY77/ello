@@ -29,7 +29,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useI18n, type LocalizedText } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
-const TAB_ORDER: readonly BotOverviewTab[] = ['chats', 'items', 'about'];
+const TAB_ORDER: readonly BotOverviewTab[] = [
+  'chats',
+  'items',
+  'memory',
+  'about',
+];
 
 export interface BotOverviewPageProps {
   readonly bot: BotOverviewProfile;
@@ -41,9 +46,13 @@ export interface BotOverviewPageProps {
   readonly tab?: BotOverviewTab;
   readonly defaultTab?: BotOverviewTab;
   readonly onTabChange?: (tab: BotOverviewTab) => void;
-  /** 第三页签文案覆盖（默认 `{ zh: '资料', en: 'About' }`；实时容器页传入 `{ zh: '配置', en: 'Config' }`）。 */
+  /** 「人设与记忆」页签文案覆盖（默认 `{ zh: '人设与记忆', en: 'Persona & Memory' }`）。 */
+  readonly memoryTabLabel?: LocalizedText;
+  /** 可选自定义「人设与记忆」页签内容渲染器（用于直接嵌入扁平 2 栏 `LiveBotConfigView`）。 */
+  readonly renderMemoryTab?: () => ReactNode;
+  /** 「配置」页签文案覆盖（默认 `{ zh: '配置', en: 'Config' }`）。 */
   readonly aboutTabLabel?: LocalizedText;
-  /** 可选自定义第三页签内容渲染器（用于直接嵌入 `LiveBotConfigView`）。 */
+  /** 可选自定义「配置」页签内容渲染器（用于直接嵌入单栏 `LiveBotConfigView`）。 */
   readonly renderAboutTab?: () => ReactNode;
   /** 是否在「任务」切页展示状态筛选条。 */
   readonly showItemsStatusFilter?: boolean;
@@ -91,30 +100,21 @@ export interface BotOverviewPageProps {
 
 export type BotOverviewProps = BotOverviewPageProps;
 
-/** 加载骨架态：还原头部 + 1 张主对话卡 + 2 张活跃卡 + 检索框 + 安静会话列表几何占位。 */
+/** 加载骨架态：还原顶部检索工具栏 + 置顶主对话紧凑卡 + 纵向会话列表几何占位。 */
 function BotOverviewSkeleton() {
   return (
     <div
       data-testid="bot-overview-loading"
-      className="flex flex-col gap-5"
+      className="flex flex-col gap-4"
       aria-busy="true"
     >
-      <div className="flex items-end gap-3.5 overflow-hidden pt-1">
-        <div className="flex w-[292px] flex-none flex-col gap-2">
-          <Skeleton className="h-[150px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
-          <Skeleton className="h-4 w-24 rounded-[var(--radius-xs)]" />
-        </div>
-        <div className="flex w-[220px] flex-none flex-col gap-2">
-          <Skeleton className="h-[136px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
-          <Skeleton className="h-4 w-32 rounded-[var(--radius-xs)]" />
-        </div>
-        <div className="flex w-[220px] flex-none flex-col gap-2">
-          <Skeleton className="h-[136px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
-          <Skeleton className="h-4 w-28 rounded-[var(--radius-xs)]" />
-        </div>
+      <div className="flex items-center gap-2">
+        <Skeleton className="h-10 flex-1 rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
+        <Skeleton className="h-10 w-24 rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
+        <Skeleton className="h-10 w-24 rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
       </div>
 
-      <Skeleton className="h-10 w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
+      <Skeleton className="h-[62px] w-full rounded-[var(--radius-xl)] bg-paper shadow-[var(--paper-lift)]" />
 
       <div className="flex flex-col gap-2.5 pt-1">
         <Skeleton className="h-3.5 w-16 rounded-[var(--radius-xs)]" />
@@ -135,7 +135,7 @@ function BotOverviewSkeleton() {
 
 /**
  * 「一个 Bot」概览页（`Sessions/BotOverview`）：
- * - 头部：60px 大号 `BotAvatar` + 纯 Bot 名称（自动剥离 `@`）+ 角色描述 + `会话 N` / `任务 N` / `资料（或配置）` 三切页；
+ * - 头部：60px 大号 `BotAvatar` + 纯 Bot 名称（自动剥离 `@`）+ 角色描述 + `会话 N` / `任务 N` / `人设与记忆` / `配置` 四平级页签；
  * - 承接外层 `[data-bot-floor]` 的 `--floor` 柔和底色，内部纸面卡片采用 `--paper` 与 `--paper-lift`；
  * - 支持受控/非受控切页、键盘方向键切页、加载骨架态、断线恢复态与暂停 Bot 态。
  */
@@ -147,6 +147,8 @@ export function BotOverviewPage({
   tab: controlledTab,
   defaultTab = 'chats',
   onTabChange,
+  memoryTabLabel,
+  renderMemoryTab,
   aboutTabLabel,
   renderAboutTab,
   showItemsStatusFilter = false,
@@ -191,7 +193,9 @@ export function BotOverviewPage({
   const displayName = formatPureBotName(bot.name, bot.id);
   const safeAvatar = sanitizeOverviewAvatarRef(bot.avatar);
   const isPaused = bot.paused ?? about?.controls.paused ?? false;
-  const isCustomAboutPanel = activeTab === 'about' && Boolean(renderAboutTab);
+  const isCustomFullPanel =
+    (activeTab === 'about' && Boolean(renderAboutTab)) ||
+    (activeTab === 'memory' && Boolean(renderMemoryTab));
 
   const nonArchivedSessionCount = sessions.filter((s) => !s.archived).length;
   const chatsCount =
@@ -246,8 +250,14 @@ export function BotOverviewPage({
       count: openItemsCount > 0 ? openItemsCount : undefined,
     },
     {
+      id: 'memory',
+      label: pick(
+        memoryTabLabel ?? { zh: '人设与记忆', en: 'Persona & Memory' },
+      ),
+    },
+    {
       id: 'about',
-      label: pick(aboutTabLabel ?? { zh: '资料', en: 'About' }),
+      label: pick(aboutTabLabel ?? { zh: '配置', en: 'Config' }),
     },
   ];
 
@@ -257,14 +267,14 @@ export function BotOverviewPage({
       data-testid="bot-overview-page"
       className={cn(
         'flex min-h-full w-full flex-col bg-floor px-6 pt-5 pb-12 text-foreground sm:px-8',
-        isCustomAboutPanel && 'pb-5',
+        isCustomFullPanel && 'pb-5',
         className,
       )}
     >
       <div
         className={cn(
           'mx-auto flex w-full max-w-[1000px] flex-1 flex-col gap-5',
-          isCustomAboutPanel && 'max-w-[1160px]',
+          isCustomFullPanel && 'max-w-[1160px]',
         )}
       >
         {/* 头部：60px 大号头像 + 纯 Bot 名称（零 @）+ 角色描述 + 三切页 */}
@@ -428,7 +438,7 @@ export function BotOverviewPage({
             id={`${tabIdPrefix}-panel-${activeTab}`}
             role="tabpanel"
             aria-labelledby={`${tabIdPrefix}-tab-${activeTab}`}
-            className={cn(isCustomAboutPanel && 'flex min-h-0 flex-1 flex-col')}
+            className={cn(isCustomFullPanel && 'flex min-h-0 flex-1 flex-col')}
           >
             {activeTab === 'chats' ? (
               <BotOverviewChatsTab
@@ -459,6 +469,115 @@ export function BotOverviewPage({
                 onStatusFilterChange={onItemsStatusFilterChange}
                 onOpenItem={onOpenItem}
               />
+            ) : activeTab === 'memory' ? (
+              renderMemoryTab ? (
+                renderMemoryTab()
+              ) : about ? (
+                <div
+                  data-testid="bot-overview-memory-static"
+                  className="flex flex-col gap-4 rounded-[var(--radius-paper)] bg-paper p-5 shadow-[var(--paper-lift)]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-3">
+                    <span className="font-mono text-sm font-semibold text-foreground">
+                      SOUL.md · MEMORY.md
+                    </span>
+                    {onTriggerMemoryTidy ? (
+                      <button
+                        type="button"
+                        onClick={onTriggerMemoryTidy}
+                        className="ello-press inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2.5 text-xs font-medium text-foreground hover:bg-foreground/[0.05]"
+                      >
+                        {pick({ zh: '整理记忆', en: 'Tidy memory' })}
+                      </button>
+                    ) : null}
+                  </div>
+                  {about.personalityAndMemory.soulSummary ? (
+                    onOpenSoul ? (
+                      <button
+                        type="button"
+                        onClick={onOpenSoul}
+                        className="flex cursor-pointer flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.06]"
+                      >
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          SOUL.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.soulSummary}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          SOUL.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.soulSummary}
+                        </span>
+                      </div>
+                    )
+                  ) : null}
+                  {about.personalityAndMemory.memoryIndexSummary ? (
+                    onOpenMemoryIndex ? (
+                      <button
+                        type="button"
+                        onClick={onOpenMemoryIndex}
+                        className="flex cursor-pointer flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left transition-colors hover:bg-foreground/[0.06]"
+                      >
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          MEMORY.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.memoryIndexSummary}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-col gap-1 rounded-[var(--radius-md)] bg-paper-inset px-3.5 py-2.5 text-left">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          MEMORY.md
+                        </span>
+                        <span className="text-xs text-muted-foreground">
+                          {about.personalityAndMemory.memoryIndexSummary}
+                        </span>
+                      </div>
+                    )
+                  ) : null}
+                  {about.personalityAndMemory.memoryTopics.length > 0 ? (
+                    <div className="flex flex-col gap-1.5">
+                      {about.personalityAndMemory.memoryTopics.map((topic) =>
+                        onOpenMemoryTopic ? (
+                          <button
+                            key={topic.name}
+                            type="button"
+                            onClick={() => {
+                              onOpenMemoryTopic(topic.name);
+                            }}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-md)] px-3 py-2 text-left text-xs transition-colors hover:bg-foreground/[0.05]"
+                          >
+                            <span className="font-mono font-medium text-foreground">
+                              memory/{topic.name}.md
+                            </span>
+                            <span className="truncate text-muted-foreground">
+                              {topic.description}
+                            </span>
+                          </button>
+                        ) : (
+                          <div
+                            key={topic.name}
+                            className="flex items-center justify-between gap-2 rounded-[var(--radius-md)] px-3 py-2 text-left text-xs"
+                          >
+                            <span className="font-mono font-medium text-foreground">
+                              memory/{topic.name}.md
+                            </span>
+                            <span className="truncate text-muted-foreground">
+                              {topic.description}
+                            </span>
+                          </div>
+                        ),
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null
             ) : renderAboutTab ? (
               renderAboutTab()
             ) : about ? (

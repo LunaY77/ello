@@ -39,8 +39,9 @@ func (s *recordingScheduler) SubmitMessage(_ context.Context, req ports.RunSubmi
 	return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
 }
 
-func (s *recordingScheduler) IsRunActive(_ string) bool   { return false }
-func (s *recordingScheduler) ActiveRunID(_ string) string { return "" }
+func (s *recordingScheduler) IsRunActive(_ string) bool               { return false }
+func (s *recordingScheduler) ActiveRunID(_ string) string             { return "" }
+func (s *recordingScheduler) RunDoneChannel(_ string) <-chan struct{} { return nil }
 func (s *recordingScheduler) ReleaseLLMSlot(_ context.Context, _, _, _, _ string) error {
 	return nil
 }
@@ -126,7 +127,7 @@ func TestMailboxStatusNeverCreatesGhostSession(t *testing.T) {
 	sched := &recordingScheduler{}
 
 	alice := seedMailActor(t, db, "Alice")
-	bob := seedMailActor(t, db, "Bob")
+	_ = seedMailActor(t, db, "Bob")
 	beforeSessions := countAllSessions(t, db)
 
 	svc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxCoalesceWindow(0))
@@ -135,91 +136,26 @@ func TestMailboxStatusNeverCreatesGhostSession(t *testing.T) {
 	}
 	defer svc.Close()
 
-	// 1. Sending kind=status by Bot name resolves to Bob's existing Home session without creating a ghost delegation session.
+	// 1. Sending kind=status without --item physically does not wake Bob or create any session.
 	res1, err := svc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
 		To:            "Bob",
 		Kind:          mailbox.BotMessageKindStatus,
 		Body:          "Step 1 finished cleanly",
-		WakeTarget:    true, // status is always silent
+		WakeTarget:    true,
 	})
 	if err != nil {
 		t.Fatalf("Send status to Bob: %v", err)
 	}
-	if res1.CreatedSession {
-		t.Fatalf("expected created_session=false for status mail, got true")
-	}
-	if res1.ResolvedToSessionID == nil || *res1.ResolvedToSessionID != bob.SessionID {
-		t.Fatalf("expected resolved_to_session_id=%s (Bob existing Home), got %v", bob.SessionID, res1.ResolvedToSessionID)
-	}
-	if res1.DeliveryDisposition == nil || *res1.DeliveryDisposition != "silent_persisted" {
-		t.Fatalf("expected silent_persisted, got %v", res1.DeliveryDisposition)
+	if res1.CreatedSession || res1.Delivered || res1.Recorded {
+		t.Fatalf("expected created_session=false delivered=false recorded=false for bare status, got %+v", res1)
 	}
 	if sched.count() != 0 {
 		t.Fatalf("expected 0 scheduler wakes for status mail, got %d", sched.count())
 	}
 	if after := countAllSessions(t, db); after != beforeSessions {
 		t.Fatalf("status mail must never create ghost sessions: before=%d after=%d", beforeSessions, after)
-	}
-
-	// 2. Sending kind=status to self by Bot name also creates zero ghost delegation sessions.
-	resSelf, err := svc.Send(ctx, mailbox.MailSendInput{
-		FromSessionID: alice.SessionID,
-		FromBotID:     alice.BotID,
-		To:            "Alice",
-		Kind:          mailbox.BotMessageKindStatus,
-		Body:          "Self status checkpoint",
-		WakeTarget:    false,
-	})
-	if err != nil {
-		t.Fatalf("Send status to self: %v", err)
-	}
-	if resSelf.CreatedSession {
-		t.Fatalf("expected created_session=false for self status mail, got true")
-	}
-	if after := countAllSessions(t, db); after != beforeSessions {
-		t.Fatalf("self status mail created ghost session: before=%d after=%d", beforeSessions, after)
-	}
-
-	// 3. When target Bot's Home session is already bound to another swarm, a third caller sending kind=status
-	// in a different swarm falls back to bot-scoped inbox (to_session_id=NULL) without creating any ghost session.
-	charlie := seedMailActor(t, db, "Charlie")
-	beforeCrossSessions := countAllSessions(t, db)
-	otherSwarm := "swm_other_999"
-	resOther, err := svc.Send(ctx, mailbox.MailSendInput{
-		FromSessionID: charlie.SessionID,
-		FromBotID:     charlie.BotID,
-		To:            bob.BotID,
-		SwarmID:       &otherSwarm,
-		Kind:          mailbox.BotMessageKindStatus,
-		Body:          "Cross-swarm status note",
-		WakeTarget:    false,
-	})
-	if err != nil {
-		t.Fatalf("Send cross-swarm status: %v", err)
-	}
-	if resOther.CreatedSession {
-		t.Fatalf("expected created_session=false for cross-swarm status, got true")
-	}
-	if resOther.ResolvedToSessionID != nil {
-		t.Fatalf("expected nil resolved_to_session_id (bot-scoped inbox) when Home belongs to another swarm, got %v", *resOther.ResolvedToSessionID)
-	}
-	if after := countAllSessions(t, db); after != beforeCrossSessions {
-		t.Fatalf("cross-swarm status mail created ghost session: before=%d after=%d", beforeCrossSessions, after)
-	}
-
-	// Verify Bob's inbox sees the original status message in its bound swarm.
-	bobInbox, err := svc.Inbox(ctx, mailbox.MailInboxInput{
-		SessionID:    bob.SessionID,
-		BotID:        bob.BotID,
-		MarkConsumed: false,
-	})
-	if err != nil {
-		t.Fatalf("Bob Inbox: %v", err)
-	}
-	if len(bobInbox) != 1 || bobInbox[0].ID != res1.Message.ID {
-		t.Fatalf("expected Bob inbox to contain silent status %s, got %+v", res1.Message.ID, bobInbox)
 	}
 }
 
@@ -276,7 +212,7 @@ func TestMailboxSchedulerInjectionAutoConsumesAndDeduplicatesInbox(t *testing.T)
 		t.Fatalf("expected scheduler-injected question status=consumed, got %s", askRes.Message.Status)
 	}
 
-	// 3. Async --wake=false handoff AND silent status -> remain pending for inbox retrieval.
+	// 3. Async --wake=false handoff remains pending for pull-only inbox retrieval.
 	asyncHandoff, err := svc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
@@ -289,20 +225,8 @@ func TestMailboxSchedulerInjectionAutoConsumesAndDeduplicatesInbox(t *testing.T)
 	if err != nil {
 		t.Fatalf("Send async handoff: %v", err)
 	}
-	silentStatus, err := svc.Send(ctx, mailbox.MailSendInput{
-		FromSessionID: alice.SessionID,
-		FromBotID:     alice.BotID,
-		To:            bob.SessionID,
-		SwarmID:       &swarmID,
-		Kind:          mailbox.BotMessageKindStatus,
-		Body:          "Silent status update",
-		WakeTarget:    true,
-	})
-	if err != nil {
-		t.Fatalf("Send silent status: %v", err)
-	}
 
-	// Bob's default inbox MUST contain ONLY the 2 unread async messages, zero duplicates of injected messages.
+	// Bob's default inbox MUST contain ONLY the 1 unread async message, zero duplicates of injected messages.
 	inbox, err := svc.Inbox(ctx, mailbox.MailInboxInput{
 		SessionID:    bob.SessionID,
 		BotID:        bob.BotID,
@@ -312,11 +236,8 @@ func TestMailboxSchedulerInjectionAutoConsumesAndDeduplicatesInbox(t *testing.T)
 	if err != nil {
 		t.Fatalf("Bob Inbox: %v", err)
 	}
-	if len(inbox) != 2 {
-		t.Fatalf("expected exactly 2 unread inbox items (async handoff + silent status), got %d: %+v", len(inbox), inbox)
-	}
-	if inbox[0].ID != asyncHandoff.Message.ID || inbox[1].ID != silentStatus.Message.ID {
-		t.Fatalf("unexpected inbox items: got [%s, %s], want [%s, %s]", inbox[0].ID, inbox[1].ID, asyncHandoff.Message.ID, silentStatus.Message.ID)
+	if len(inbox) != 1 || inbox[0].ID != asyncHandoff.Message.ID {
+		t.Fatalf("expected exactly 1 unread inbox item (%s), got %+v", asyncHandoff.Message.ID, inbox)
 	}
 
 	// 4. Cold reply injected into Alice's dialogue is also auto-marked consumed so Alice's inbox stays clean.

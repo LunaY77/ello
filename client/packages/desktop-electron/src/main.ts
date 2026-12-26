@@ -550,6 +550,7 @@ export function createElloDesktopApp(
       onLog: options.onLog,
       execRunner: options.execRunner,
       platform,
+      elloHome: options.elloHome,
     });
 
     runtime.app.on('window-all-closed', handleWindowAllClosed);

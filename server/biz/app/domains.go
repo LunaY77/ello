@@ -216,8 +216,8 @@ func initWorkspaceAndRuntime(
 	b.codeComments = files.NewCodeCommentService(files.CodeCommentServiceConfig{
 		DB: pair,
 	})
-	b.fileSvc = files.NewFileService(pair, files.FileServiceConfig{})
-	b.searchSvc = files.NewSearchService(pair, files.SearchServiceConfig{})
+	b.fileSvc = files.NewFileService(pair, files.FileServiceConfig{ElloHome: dataDir})
+	b.searchSvc = files.NewSearchService(pair, files.SearchServiceConfig{ElloHome: dataDir})
 	b.internalWorktree = wsrt.NewInternalWorktreeService(pair, b.workspaceSvc)
 	return nil
 }
@@ -240,7 +240,7 @@ func initBotAndSessionAndHarness(
 	}
 	journalCoord := sessjournal.NewCoordinator(pair, journalStore)
 	b.permissionEng = permission.NewEngine(nil, nil)
-	b.skillSvc = skills.NewSkillService(skills.SkillServiceOptions{})
+	b.skillSvc = skills.NewSkillService(skills.SkillServiceOptions{DataDir: dataDir})
 	b.observabilitySvc = buildObservabilityService(dataDir, pair, redactor)
 	nativeAdapter := buildNativeAdapter(dataDir, pair, journalStore, journalCoord, redactor, b)
 	b.harnessRegistry = harnesssvc.NewRegistry(harnesssvc.RegistryOptions{

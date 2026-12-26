@@ -254,9 +254,12 @@ describe('NewTabLauncher', () => {
     expect(root.className).toContain('pt-[32px]');
     expect(root.className).toContain('px-[20px]');
 
-    // Compact mode hides row-end split buttons, shortens New Chat meta, and caps files at 3
+    // Compact mode hides row-end split buttons, hides idle recent chats, shortens New Chat meta, and caps files at 3
     expect(
       screen.queryByTestId('launcher-action-split-new-chat'),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId('new-tab-launcher-recents'),
     ).not.toBeInTheDocument();
     expect(
       screen.getByTestId('launcher-action-meta-new-chat'),
@@ -341,13 +344,15 @@ describe('NewTabLauncher', () => {
       openInRightSplit: false,
     });
 
-    // 2. activeIndex is now at last item (src/b/index.ts); shrink list externally -> ArrowDown clamps base to [0, len-1] and wraps to 0
+    // 2. Move activeIndex to the last visible item (recents); shrink list externally -> ArrowDown clamps base to [0, len-1] and wraps to 0
     const input = screen.getByTestId<HTMLInputElement>(
       'new-tab-launcher-input',
     );
-    expect(
-      screen.getByTestId('launcher-row-file-src/b/index.ts'),
-    ).toHaveAttribute('data-selected', 'true');
+    fireEvent.mouseEnter(screen.getByTestId('launcher-row-recent-sess-2'));
+    expect(screen.getByTestId('launcher-row-recent-sess-2')).toHaveAttribute(
+      'data-selected',
+      'true',
+    );
 
     rerender(
       <NewTabLauncher

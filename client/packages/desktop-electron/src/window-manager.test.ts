@@ -760,18 +760,35 @@ describe('WindowManager', () => {
     process.env.ELLO_HOME = customElloHome;
 
     try {
-      // 构造完整的 $ELLO_HOME 控制面敏感文件与受管工作树结构
+      // 构造完整的 $ELLO_HOME 控制面敏感文件与受管工作树 / Bot 工作区 / WorkItem 产物目录
       const managedWt = path.join(
         customElloHome,
         'worktrees',
         'proj_demo',
         'wt_preview',
       );
+      const managedBotWs = path.join(
+        customElloHome,
+        'bots',
+        'bot_1',
+        'workspace',
+      );
+      const managedItemArtifacts = path.join(
+        customElloHome,
+        'items',
+        'wi_demo',
+        'artifacts',
+      );
       mkdirSync(path.join(managedWt, 'assets'), { recursive: true });
-      mkdirSync(path.join(customElloHome, 'run'), { recursive: true });
-      mkdirSync(path.join(customElloHome, 'bots', 'bot_1'), {
+      mkdirSync(managedBotWs, { recursive: true });
+      mkdirSync(managedItemArtifacts, { recursive: true });
+      mkdirSync(path.join(customElloHome, 'attachments', 'wi_demo'), {
         recursive: true,
       });
+      mkdirSync(path.join(customElloHome, 'chat-scratch', 'hash01'), {
+        recursive: true,
+      });
+      mkdirSync(path.join(customElloHome, 'run'), { recursive: true });
       mkdirSync(path.join(customElloHome, 'sessions', 'sess_1'), {
         recursive: true,
       });
@@ -779,7 +796,12 @@ describe('WindowManager', () => {
 
       const indexHtml = path.join(managedWt, 'index.html');
       const styleCss = path.join(managedWt, 'assets', 'style.css');
+      const botWsHtml = path.join(managedBotWs, 'preview.html');
+      const botWsEnv = path.join(managedBotWs, '.env.local');
+      const botWsPem = path.join(managedBotWs, 'tls.pem');
+      const itemArtHtml = path.join(managedItemArtifacts, 'report.html');
       const apiToken = path.join(customElloHome, 'api.token');
+      const connectorKey = path.join(customElloHome, 'connector.key');
       const elloDb = path.join(customElloHome, 'ello.db');
       const elloDbWal = path.join(customElloHome, 'ello.db-wal');
       const serverIdentity = path.join(customElloHome, 'server_identity.json');
@@ -795,7 +817,12 @@ describe('WindowManager', () => {
 
       writeFileSync(indexHtml, '<!doctype html><h1>Managed Worktree</h1>');
       writeFileSync(styleCss, 'body { color: #111; }');
+      writeFileSync(botWsHtml, '<!doctype html><h1>Bot Workspace</h1>');
+      writeFileSync(botWsEnv, 'SECRET=1');
+      writeFileSync(botWsPem, '-----BEGIN KEY-----');
+      writeFileSync(itemArtHtml, '<!doctype html><h1>Item Artifact</h1>');
       writeFileSync(apiToken, 'super-secret-admin-token\n');
+      writeFileSync(connectorKey, 'connector-secret-key\n');
       writeFileSync(elloDb, 'sqlite-bytes');
       writeFileSync(elloDbWal, 'sqlite-wal-bytes');
       writeFileSync(serverIdentity, '{"private_key":"secret"}');
@@ -812,15 +839,17 @@ describe('WindowManager', () => {
         process.platform === 'win32' ? 'junction' : undefined,
       );
       const symlinkToToken = path.join(managedWt, 'stolen-token.html');
+      const symlinkFromBotWsToDb = path.join(managedBotWs, 'stolen-db.html');
       let hasTokenSymlink = false;
       try {
         symlinkSync(apiToken, symlinkToToken);
+        symlinkSync(elloDb, symlinkFromBotWsToDb);
         hasTokenSymlink = true;
       } catch {
         hasTokenSymlink = false;
       }
 
-      // 1. 正向验证：受管工作树根与内部 HTML / 静态资源均被允许
+      // 1. 正向验证：受管工作树、bots/<id>/workspace 与 items/<id>/artifacts 均被精准放行
       const authorizedRoot = normalizeAllowedLocalRoot(managedWt, fakeUserHome);
       const indexUrl = pathToFileURL(indexHtml).toString();
       const cssUrl = pathToFileURL(styleCss).toString();
@@ -833,6 +862,53 @@ describe('WindowManager', () => {
       expect(isLocalFileUrlAllowed(cssUrl, authorizedRoot, fakeUserHome)).toBe(
         true,
       );
+
+      const authorizedBotWsRoot = normalizeAllowedLocalRoot(
+        managedBotWs,
+        fakeUserHome,
+      );
+      const botWsHtmlUrl = pathToFileURL(botWsHtml).toString();
+      expect(
+        validateBrowserNavigationUrl(botWsHtmlUrl, {
+          allowedLocalRoot: authorizedBotWsRoot,
+          homeDirectory: fakeUserHome,
+        }),
+      ).toBe(botWsHtmlUrl);
+      expect(
+        isLocalFileUrlAllowed(
+          pathToFileURL(botWsEnv).toString(),
+          authorizedBotWsRoot,
+          fakeUserHome,
+        ),
+      ).toBe(false);
+      expect(
+        isLocalFileUrlAllowed(
+          pathToFileURL(botWsPem).toString(),
+          authorizedBotWsRoot,
+          fakeUserHome,
+        ),
+      ).toBe(false);
+      if (hasTokenSymlink) {
+        expect(
+          isLocalFileUrlAllowed(
+            pathToFileURL(symlinkFromBotWsToDb).toString(),
+            authorizedBotWsRoot,
+            fakeUserHome,
+          ),
+        ).toBe(false);
+      }
+
+      const authorizedItemRoot = normalizeAllowedLocalRoot(
+        managedItemArtifacts,
+        fakeUserHome,
+      );
+      const itemArtHtmlUrl = pathToFileURL(itemArtHtml).toString();
+      expect(
+        validateBrowserNavigationUrl(itemArtHtmlUrl, {
+          allowedLocalRoot: authorizedItemRoot,
+          homeDirectory: fakeUserHome,
+        }),
+      ).toBe(itemArtHtmlUrl);
 
       // 真实通过 WindowManager.createTab + session.webRequest.onBeforeRequest 验证放行与拦截
       const mock = createMockElectronRuntime();
@@ -847,7 +923,14 @@ describe('WindowManager', () => {
       });
       expect(snap.url).toBe(indexUrl);
 
-      // 2. 反向验证：$ELLO_HOME 根、worktrees 父目录与全部控制面子目录均不可授权为 allowedLocalRoot
+      const botWsSnap = await manager.createTab({
+        browserTabId: 'btab_managed_botws',
+        url: botWsHtmlUrl,
+        allowedLocalRoot: managedBotWs,
+      });
+      expect(botWsSnap.url).toBe(botWsHtmlUrl);
+
+      // 2. 反向验证：$ELLO_HOME 根、父目录、chat-scratch、attachments 与控制面目录均不可授权为 allowedLocalRoot
       for (const forbiddenDir of [
         fakeUserHome,
         customElloHome,
@@ -856,6 +939,10 @@ describe('WindowManager', () => {
         path.join(customElloHome, 'run'),
         path.join(customElloHome, 'bots'),
         path.join(customElloHome, 'bots', 'bot_1'),
+        path.join(customElloHome, 'items'),
+        path.join(customElloHome, 'items', 'wi_demo'),
+        path.join(customElloHome, 'attachments', 'wi_demo'),
+        path.join(customElloHome, 'chat-scratch', 'hash01'),
         path.join(customElloHome, 'sessions'),
         path.join(customElloHome, 'traces'),
         junctionToBots,
@@ -868,6 +955,7 @@ describe('WindowManager', () => {
       // 3. 反向验证：从已授权的受管工作树导航或子资源加载任何控制面敏感文件 / 符号链接逃逸均被严拦
       const forbiddenFiles = [
         apiToken,
+        connectorKey,
         elloDb,
         elloDbWal,
         serverIdentity,

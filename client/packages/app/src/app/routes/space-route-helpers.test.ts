@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   resolveCodeWorktreeId,
   resolveCompanionChatDraftKey,
+  resolveSessionFileScopeRoots,
   resolveSessionRouteOwnership,
   resolveTabContextSessionId,
   resolveWorkspaceContextSessionId,
@@ -95,6 +96,52 @@ describe('space-route-helpers', () => {
         bootstrapWorktrees: worktrees,
       }),
     ).toBe('wt_repo_1');
+
+    // Unbound Home Chat MUST NOT silently fall back to unrelated bot.project_ids[0]
+    expect(
+      resolveCodeWorktreeId({
+        contextSession: {
+          id: 'sess_home_1',
+          session_kind: 'home',
+          worktree_id: null,
+          project_id: null,
+        },
+        botId: 'bot_bound',
+        bots,
+        bootstrapWorktrees: worktrees,
+      }),
+    ).toBeNull();
+
+    // Explicit session file-scope root priority order
+    expect(
+      resolveSessionFileScopeRoots({
+        contextSession: {
+          id: 'sess_home_1',
+          session_kind: 'home',
+          worktree_id: null,
+          project_id: null,
+        },
+        botId: 'bot_bound',
+        bootstrapWorktrees: worktrees,
+      }),
+    ).toEqual(['bot_workspace:bot_bound', 'session_scratch:sess_home_1']);
+
+    expect(
+      resolveSessionFileScopeRoots({
+        contextSession: {
+          id: 'sess_wt_1',
+          session_kind: 'project',
+          worktree_id: 'wt_repo_1',
+          project_id: 'proj_1',
+        },
+        botId: 'bot_bound',
+        bootstrapWorktrees: worktrees,
+      }),
+    ).toEqual([
+      'worktree:wt_repo_1',
+      'bot_workspace:bot_bound',
+      'session_scratch:sess_wt_1',
+    ]);
   });
 
   it('routes split BrowserTab comments to companion draft sub-session draftKey instead of Home', () => {

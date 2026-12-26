@@ -485,7 +485,7 @@ describe('CodeBrowserPanel', () => {
     });
   });
 
-  it('switches to Diff mode with Split/Unified toggle, Hunk stage/unstage/discard, and inline CodeCommentCard review', async () => {
+  it('switches to Diff mode with single merged top toolbar (no duplicate file header), inline hunk header actions, and inline CodeCommentCard review', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
@@ -493,6 +493,7 @@ describe('CodeBrowserPanel', () => {
         file={SAMPLE_FILE}
         sessionId="s-acl"
         worktreeId={SEED_WORKTREE_IDS.elloMain}
+        panelWidthOverride={960}
       />,
       { shell: createTestShell(backend) },
     );
@@ -502,11 +503,17 @@ describe('CodeBrowserPanel', () => {
 
     const diffViewer = await screen.findByTestId('code-browser-pierre-diff');
     expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+    // Embedded PierreDiffViewer hides duplicate file path header and floating HunkActionStrip
+    expect(
+      within(diffViewer).queryByTestId('diff-standalone-header'),
+    ).toBeNull();
+    expect(within(diffViewer).queryByTestId('diff-hunk-actions')).toBeNull();
 
-    // Toggle to Split view and back
-    await user.click(within(diffViewer).getByTestId('diff-mode-split'));
+    // Toggle to Split view and back via the single merged top toolbar
+    const layoutToggle = screen.getByTestId('code-browser-diff-layout-toggle');
+    await user.click(within(layoutToggle).getByTestId('diff-mode-split'));
     expect(diffViewer).toHaveAttribute('data-diff-style', 'split');
-    await user.click(within(diffViewer).getByTestId('diff-mode-unified'));
+    await user.click(within(layoutToggle).getByTestId('diff-mode-unified'));
     expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
 
     // Select an addition line in Diff mode and add an inline CodeCommentCard
@@ -569,6 +576,38 @@ describe('CodeBrowserPanel', () => {
       expect(
         within(diffViewer).getByTestId('diff-empty-placeholder'),
       ).toBeInTheDocument();
+    });
+  });
+
+  it('auto-hides Split diff toggle below 760px and opens CodeTreeDrawer as overlay below 820px (closing on file select)', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        defaultViewMode="diff"
+        panelWidthOverride={720}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const diffViewer = await screen.findByTestId('code-browser-pierre-diff');
+    expect(await screen.findByTestId('diff-mode-unified')).toBeInTheDocument();
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+    expect(screen.queryByTestId('diff-mode-split')).toBeNull();
+
+    // Opening file tree below 820px uses overlay drawer and auto-closes upon selecting a file
+    await user.click(screen.getByRole('button', { name: '目录树' }));
+    const drawer = await screen.findByTestId('code-tree-drawer');
+    expect(drawer).toHaveAttribute('data-drawer-layout', 'overlay');
+
+    await user.click(
+      within(drawer).getByRole('button', { name: /permissions\.py/ }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId('code-tree-drawer')).toBeNull();
     });
   });
 

@@ -373,7 +373,7 @@ export async function startGoServer(
 
     const skills = options.skills ?? DEFAULT_E2E_SKILLS;
     for (const skill of skills) {
-      const skillDir = join(homeDir, '.ello', 'skills', skill.name);
+      const skillDir = join(dataDir, 'skills', skill.name);
       mkdirSync(skillDir, { recursive: true });
       writeFileSync(
         join(skillDir, 'SKILL.md'),

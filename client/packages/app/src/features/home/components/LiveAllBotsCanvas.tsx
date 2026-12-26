@@ -1,7 +1,7 @@
 import {
   AlertCircle,
-  CornerDownLeft,
   FolderPlus,
+  ListFilter,
   Loader2,
   Plus,
   RefreshCw,
@@ -48,6 +48,7 @@ import {
   useDialog,
   useNativeBrowserOccludedCount,
 } from '@/store/overlays';
+import { useSidebarPrefs } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 /** `LiveAllBotsCanvas` 容器 Props。 */
@@ -401,7 +402,7 @@ function isInteractiveOrEditableTarget(target: EventTarget | null): boolean {
  * 「所有 Bot」画布真实后端容器（`LiveAllBotsCanvas`）：
  * - 完整接线 `useBots()`、`useBotFolders()`、`GET /v1/sessions`、`useAttention()`（`GET /v1/items` + `GET /v1/inbox`）与全局 `openDeckItem`；
  * - 完整覆盖加载骨架态、0-Bot 首次引导空态、搜索零命中态、错误重试态、断线缓存可读横幅与中/英双语；
- * - 内置搜索过滤、浏览态 `↑` / `↓`（及 `j` / `k`）焦点 Bot 漫游与 `Enter` 直达提示（全局变焦 `⌘↑`/`⌘↓` 归属顶层快捷键）、
+ * - 内置轻量页内过滤、浏览态 `↑` / `↓`（及 `j` / `k`）焦点 Bot 漫游与 `Enter` 进入、
  *   文件夹新建 / 重命名 / 解散与 Bot 分组归类，所有弹层均受控接入 `useNativeBrowserOcclusion` 并在跨主机切换时自动复位。
  */
 export function LiveAllBotsCanvas({
@@ -412,6 +413,7 @@ export function LiveAllBotsCanvas({
 }: LiveAllBotsCanvasProps = {}) {
   const { pick } = useI18n();
   const shell = useShell();
+  const sidebarPrefs = useSidebarPrefs();
   const activeDialog = useDialog();
   const activeDeck = useDeckOverlay();
   const nativeBrowserOccludedCount = useNativeBrowserOccludedCount();
@@ -579,10 +581,10 @@ export function LiveAllBotsCanvas({
         data-testid="live-all-bots-toolbar"
         className="flex flex-wrap items-center justify-between gap-2.5"
       >
-        <div className="flex min-w-[min(240px,100%)] flex-[1_1_240px] flex-wrap items-center gap-2.5">
-          {/* 搜索框：窄容器下随工具栏自动换行占满首行，避免与右侧按钮碰撞；宽容器下维持紧凑 300px 单行 */}
-          <div className="relative flex w-full min-w-0 items-center @[520px]/all-bots:max-w-[300px]">
-            <Search
+        <div className="flex min-w-[min(220px,100%)] flex-[1_1_220px] flex-wrap items-center gap-2.5">
+          {/* 轻量页内过滤条（与侧栏全局 ⌘K 命令面板区分视觉权重；窄容器下自动换行） */}
+          <div className="relative flex w-full min-w-0 items-center @[520px]/all-bots:max-w-[240px]">
+            <ListFilter
               aria-hidden="true"
               className="pointer-events-none absolute left-2.5 size-3.5 text-muted-foreground"
             />
@@ -590,24 +592,24 @@ export function LiveAllBotsCanvas({
               type="search"
               data-testid="live-all-bots-search"
               aria-label={pick({
-                zh: '搜索 Bot、文件夹或会话',
-                en: 'Filter bots, folders, or sessions',
+                zh: '筛选本页 Bot、文件夹或会话',
+                en: 'Filter bots, folders, or sessions on this page',
               })}
               value={live.searchQuery}
               onChange={(event) => {
                 live.setSearchQuery(event.target.value);
               }}
               placeholder={pick({
-                zh: '搜索 Bot、分组或会话…',
-                en: 'Filter bots, folders, or sessions…',
+                zh: '筛选本页 Bot 或会话…',
+                en: 'Filter bots or sessions…',
               })}
-              className="h-8 w-full rounded-[var(--radius-md)] bg-paper pr-7 pl-8 text-xs text-foreground shadow-[var(--paper-lift)] outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring"
+              className="h-8 w-full rounded-[var(--radius-md)] bg-foreground/[0.045] pr-7 pl-8 text-xs text-foreground transition-[background-color,box-shadow] duration-[120ms] ease-[var(--ease-out)] outline-none placeholder:text-muted-foreground hover:bg-foreground/[0.065] focus:bg-paper focus:shadow-[var(--paper-lift)] focus:ring-2 focus:ring-ring"
             />
             {live.searchQuery ? (
               <button
                 type="button"
                 data-testid="live-all-bots-search-clear"
-                aria-label={pick({ zh: '清空搜索', en: 'Clear search' })}
+                aria-label={pick({ zh: '清空筛选', en: 'Clear filter' })}
                 onClick={() => {
                   live.setSearchQuery('');
                 }}
@@ -616,44 +618,6 @@ export function LiveAllBotsCanvas({
                 <X aria-hidden="true" className="size-3" />
               </button>
             ) : null}
-          </div>
-
-          {/* ↑ / ↓（及 J / K）切换焦点 Bot，Enter 进入当前焦点 Bot；按画布容器宽度门控，窄容器不挤占工具栏 */}
-          <div
-            data-testid="live-all-bots-focus-hint"
-            className="hidden items-center gap-1.5 text-xs text-muted-foreground @[780px]/all-bots:flex"
-          >
-            <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
-              ↑
-            </kbd>
-            <kbd className="inline-flex h-5 items-center rounded-[var(--radius-xs)] bg-paper px-1.5 font-mono text-2xs text-foreground shadow-[var(--paper-lift)]">
-              ↓
-            </kbd>
-            {live.focusedBotId && live.focusedBotName ? (
-              <button
-                type="button"
-                data-testid="live-all-bots-enter-focused-btn"
-                onClick={() => {
-                  live.openFocusedBot();
-                }}
-                className="ello-press inline-flex h-5 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] bg-paper px-2 text-2xs font-medium text-foreground shadow-[var(--paper-lift)] transition-[background-color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <CornerDownLeft aria-hidden="true" className="size-3" />
-                <span className="max-w-[160px] truncate">
-                  {pick({
-                    zh: `Enter 进入 ${live.focusedBotName}`,
-                    en: `Enter open ${live.focusedBotName}`,
-                  })}
-                </span>
-              </button>
-            ) : (
-              <span>
-                {pick({
-                  zh: '切换焦点 Bot · Enter 进入',
-                  en: 'Focus bot · Enter to open',
-                })}
-              </span>
-            )}
           </div>
         </div>
 
@@ -733,6 +697,7 @@ export function LiveAllBotsCanvas({
           groups={live.groups}
           attentionItems={live.attentionItems}
           totalAttentionCount={live.totalAttentionCount}
+          hideAttentionStrip={!sidebarPrefs.collapsed}
           connectionState={live.connectionState}
           onReconnect={live.reconnect}
           onOpenItem={live.openAttentionItem}

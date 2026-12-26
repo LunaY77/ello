@@ -181,7 +181,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 		switch {
 		// --- Scenario 1 & 2: Swarm Coordinator ---
 		case strings.Contains(firstUserText, "LIVE_327_SWARM_DAG"):
-			if strings.Contains(latestUserText, "[mail:") && strings.Contains(latestUserText, "settled with status=completed") {
+			if strings.Contains(latestUserText, "[delegate:settled]") && strings.Contains(latestUserText, "settled with status=completed") {
 				mu.Lock()
 				coordSettledPrompt = latestUserText
 				mu.Unlock()
@@ -213,19 +213,19 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 
 			switch turn {
 			case 1:
-				// Spawn upstream with new_child worktree (dispatch-run=false first so downstream is registered before upstream finishes!).
+				// Spawn upstream with new_child worktree (dispatch-run=false first, then start via reassign).
 				writeChunk(toolCallSSE("c-coord-1", "call_spawn_up", `ello swarm spawn --to WorkerUp327 --title "Child worktree upstream" --worktree-mode new_child --dispatch-run=false --json`))
 			case 2:
-				writeChunk(toolCallSSE("c-coord-2", "call_spawn_down", fmt.Sprintf(`ello swarm spawn --to WorkerDown327 --title "DAG downstream auto" --depends-on %s --json`, curUpID)))
+				writeChunk(toolCallSSE("c-coord-2", "call_spawn_down", `ello delegate start --to WorkerDown327 --title "Parallel peer delegation" --json`))
 			case 3:
 				// Now start upstream via reassign onto WorkerUp327 (also testing reassign with worktree lease!).
-				writeChunk(toolCallSSE("c-coord-3", "call_start_up", fmt.Sprintf(`ello swarm reassign --task %s --to WorkerUp327 --reason "start-dag" --json`, curUpID)))
+				writeChunk(toolCallSSE("c-coord-3", "call_start_up", fmt.Sprintf(`ello swarm reassign --task %s --to WorkerUp327 --reason "start-task" --json`, curUpID)))
 			default:
-				writeChunk(stopSSE("c-coord-4", "dag-dispatched"))
+				writeChunk(stopSSE("c-coord-4", "delegations-dispatched"))
 			}
 
 		// --- Scenario 1 & 2: Upstream Worker (completes using ELLO_DISPATCH_ID env!) ---
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "Child worktree upstream"):
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Child worktree upstream"):
 			mu.Lock()
 			upWorkerTurn++
 			turn := upWorkerTurn
@@ -242,8 +242,8 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 				writeChunk(stopSSE("c-up-2", "upstream-finished"))
 			}
 
-		// --- Scenario 2: Downstream Worker (auto-dispatched when upstream completes!) ---
-		case strings.Contains(firstUserText, "[swarm:task]") && strings.Contains(firstUserText, "DAG downstream auto"):
+		// --- Scenario 2: Parallel Peer Worker ---
+		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Parallel peer delegation"):
 			mu.Lock()
 			downTurn++
 			turn := downTurn
@@ -254,7 +254,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 				if len(m) > 1 {
 					tid = m[1]
 				}
-				writeChunk(toolCallSSE("c-down-1", "call_down_complete", fmt.Sprintf(`ello swarm complete --task %s --summary "downstream-auto-done-327" --json`, tid)))
+				writeChunk(toolCallSSE("c-down-1", "call_down_complete", fmt.Sprintf(`ello delegate done --task %s --summary "peer-done-327" --json`, tid)))
 			} else {
 				downDoneOnce.Do(func() { close(downDoneCh) })
 				writeChunk(stopSSE("c-down-2", "downstream-finished"))
@@ -518,8 +518,8 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 	if !strings.Contains(gotUpSpawn, `"worktree_id"`) || strings.Contains(gotUpSpawn, primaryWTID) {
 		t.Fatalf("Scenario 1 failed: expected child worktree distinct from primary %s:\n%s", primaryWTID, gotUpSpawn)
 	}
-	if !strings.Contains(gotDownSpawn, `"status": "pending"`) {
-		t.Fatalf("Scenario 2 failed: expected downstream initial status=pending:\n%s", gotDownSpawn)
+	if !strings.Contains(gotDownSpawn, `"status": "running"`) {
+		t.Fatalf("Scenario 2 failed: expected parallel delegation status=running:\n%s", gotDownSpawn)
 	}
 	if !strings.Contains(gotSettled, "settled with status=completed") {
 		t.Fatalf("Scenario 2 failed: coordinator settled wakeup missing summary:\n%s", gotSettled)

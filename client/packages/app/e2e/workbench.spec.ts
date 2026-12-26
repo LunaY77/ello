@@ -217,19 +217,25 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   await page.getByTestId('pane-add-tab-g-2').click();
   await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
   await page.getByTestId('launcher-action-terminal').click();
-  const xtermCanvas = page.locator('.xterm').first();
+  const terminalPane = page.locator('[data-pty-pane]').first();
+  const xtermCanvas = terminalPane.locator('.xterm');
   await expect(xtermCanvas).toBeVisible();
+  // Wait for PTY WebSocket connection and initial shell prompt before typing commands
+  await expect(terminalPane.getByText(/连接中|Connecting/)).toHaveCount(0);
+  await expect(terminalPane.getByRole('log')).toHaveText(/\S/, {
+    timeout: 15_000,
+  });
   await xtermCanvas.click();
   await page.keyboard.type('echo "ELLO_PTY_42_PASSED"');
   await page.keyboard.press('Enter');
   await expect(page.getByText(/ELLO_PTY_42_PASSED/).last()).toBeVisible();
 
-  // Zoom up to Bot overview -> Config tab -> SOUL.md preview & source editor
+  // Zoom up to Bot overview -> Persona & Memory tab -> SOUL.md preview & source editor
   await page.getByTestId('chrome-zoom-bot-sessions').click();
   await expect(page.getByTestId('bot-overview-page')).toBeVisible();
-  await page.getByTestId('bot-overview-tab-about').click();
-  await expect(page.getByTestId('bot-config-view')).toBeVisible();
-  await page.getByTestId('subnav-item-soul').click();
+  await page.getByTestId('bot-overview-tab-memory').click();
+  await expect(page.getByTestId('bot-config-section-memory')).toBeVisible();
+  await page.getByTestId('memory-file-soul').click();
   await page.getByTestId('soul-mode-source').click();
   await expect(page.getByTestId('soul-source-textarea')).toBeVisible();
 
@@ -238,13 +244,15 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   const nonBotsMain = page.getByRole('main');
   await expect(
     nonBotsMain
-      .getByRole('list', { name: '工作流' })
+      .getByRole('list', { name: '自动化' })
       .getByText('每日技术早报', { exact: true }),
   ).toBeVisible();
   await page.getByTestId('chrome-nav-connectors').click();
   await expect(nonBotsMain.getByText(/长连接/)).toBeVisible();
   await switchLocaleViaSettings(page, 'en');
-  await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
+  await expect(
+    nonBotsMain.getByRole('button', { name: 'Add connector' }),
+  ).toBeVisible();
 
   expect(failures).toEqual([]);
 });

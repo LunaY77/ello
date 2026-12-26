@@ -71,8 +71,8 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 			}
 		}
 	}
-	if opCount != 215 {
-		t.Fatalf("expected 215 public operations in docs/openapi.json, got %d", opCount)
+	if opCount != 218 {
+		t.Fatalf("expected 218 public operations in docs/openapi.json, got %d", opCount)
 	}
 
 	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json

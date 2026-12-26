@@ -63,6 +63,37 @@ describe('resolveSessionContext (P1-2 non-first bot draft sub-session)', () => {
     expect(ctx.effort).toBe('low');
     expect(ctx.isHome).toBe(false);
   });
+
+  it('prefers model catalog context_window over stale session.context.window so ContextPopover and PromptContextTab agree', () => {
+    const backend = new FakeBackend();
+    const codexHarness = backend.harnesses.find(
+      (h) => h.harness_id === 'codex',
+    );
+    const seedModel = codexHarness?.models[0];
+    if (codexHarness && seedModel) {
+      codexHarness.models.push({
+        ...seedModel,
+        model_id: 'gpt-5.4',
+        context_window: 400_000,
+      });
+    }
+    const session = backend.addSession({
+      title: '窗口统一',
+      harness_id: 'codex',
+      context: { tokens: 46_200, prev_tokens: 46_200, window: 200_000 },
+    });
+    session.effective_config.model = 'gpt-5.4';
+
+    const ctx = resolveSessionContext({
+      session,
+      sessionId: session.id,
+      bots: backend.bots,
+      projects: backend.projects,
+      harnesses: backend.harnesses,
+    });
+
+    expect(ctx.ctxWindow).toBe(400_000);
+  });
 });
 
 describe('resolveDefaultSessionWorkspace', () => {

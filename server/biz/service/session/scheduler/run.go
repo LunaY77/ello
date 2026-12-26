@@ -48,6 +48,26 @@ var ErrRunnerUnavailable = errno.New(
 	"No harness runner is configured for this session scheduler.",
 )
 
+// ErrStopUnknown is returned (HTTP 503 STOP_UNKNOWN) when StopSession cannot
+// confirm that an active run or underlying harness process has exited after
+// graceful cancellation and ForceKill escalation.
+var ErrStopUnknown = errno.New(
+	50312,
+	"STOP_UNKNOWN",
+	http.StatusServiceUnavailable,
+	true,
+	"Could not confirm that the underlying run process exited after force kill.",
+)
+
+// ErrCodeServerRestarted is persisted on runs interrupted by an ello-server restart.
+const ErrCodeServerRestarted = "SERVER_RESTARTED"
+
+// IsNoReplyText reports whether an assistant response consists solely of the
+// single-turn silence marker NO_REPLY (ignoring surrounding whitespace).
+func IsNoReplyText(text string) bool {
+	return strings.TrimSpace(text) == "NO_REPLY"
+}
+
 // RunStatus represents the persisted lifecycle state of a run.
 type RunStatus string
 
@@ -270,6 +290,7 @@ type RunSubmissionResult struct {
 type StartupRecoveryReport struct {
 	InterruptedRunIDs           []string `json:"interrupted_run_ids"`
 	InterruptedSessionIDs       []string `json:"interrupted_session_ids"`
+	InterruptedDispatchIDs      []string `json:"interrupted_dispatch_ids"`
 	AutoResumedSessionIDs       []string `json:"auto_resumed_session_ids"`
 	ContinueThreadsAfterRestart bool     `json:"continue_threads_after_restart"`
 	RecoveredDispatchIDs        []string `json:"recovered_dispatch_ids"`
@@ -326,6 +347,7 @@ type RunOutcome struct {
 	Status             RunStatus
 	AssistantText      string
 	AssistantPersisted bool
+	Silent             bool
 	ContextEmitted     bool
 	HarnessRef         *string
 	Usage              *RunUsage
@@ -725,6 +747,14 @@ func (s *RunScheduler) buildRunExecRequest(
 	}
 	var scratchDir string
 	if elloHome != "" {
+		if botWS := ensureUnboundBotWorkspace(elloHome, sessRow.BotID); botWS != "" {
+			boundaryRoots = appendUniqueRoot(boundaryRoots, botWS)
+		}
+		for _, itemID := range s.collectLinkedWorkItemIDs(ctx, sessRow.ID) {
+			if artDir := ensureLinkedItemArtifactsDir(elloHome, itemID); artDir != "" {
+				boundaryRoots = appendUniqueRoot(boundaryRoots, artDir)
+			}
+		}
 		if scratch := safefs.ScratchDirFor(elloHome, sessRow.ID); scratch != "" {
 			scratchDir = scratch
 			boundaryRoots = appendUniqueRoot(boundaryRoots, scratch)
@@ -1221,6 +1251,63 @@ func ensureUnboundBotWorkspace(elloHome, botID string) string {
 		return ""
 	}
 	return filepath.Join(filepath.Clean(trimmedHome), "bots", safeID, "workspace")
+}
+
+func ensureLinkedItemArtifactsDir(elloHome, itemID string) string {
+	trimmedHome := strings.TrimSpace(elloHome)
+	if trimmedHome == "" {
+		return ""
+	}
+	safeID, err := memory.ValidateSafeSegment(strings.TrimSpace(itemID), "item_id")
+	if err != nil {
+		return ""
+	}
+	sb, err := memory.NewRootSandbox(trimmedHome)
+	if err != nil {
+		return ""
+	}
+	if err := sb.EnsureDir("items/" + safeID + "/artifacts"); err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Clean(trimmedHome), "items", safeID, "artifacts")
+}
+
+func (s *RunScheduler) collectLinkedWorkItemIDs(ctx context.Context, sessionID string) []string {
+	if strings.TrimSpace(sessionID) == "" || s.db == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0)
+	add := func(id string) {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	wi := s.db.ReaderQuery.WorkItem
+	if rows, err := wi.WithContext(ctx).Select(wi.ID).Where(wi.SessionID.Eq(sessionID)).Find(); err == nil {
+		for _, r := range rows {
+			add(r.ID)
+		}
+	}
+	st := s.db.ReaderQuery.SwarmTask
+	if tasks, err := st.WithContext(ctx).
+		Select(st.WorkItemID).
+		Where(st.WorkItemID.IsNotNull()).
+		Where(st.WithContext(ctx).Where(st.AssignedSessionID.Eq(sessionID)).Or(st.CoordinatorSessionID.Eq(sessionID))).
+		Find(); err == nil {
+		for _, t := range tasks {
+			if t.WorkItemID != nil {
+				add(*t.WorkItemID)
+			}
+		}
+	}
+	return out
 }
 
 func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunState) {

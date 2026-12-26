@@ -17,8 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"gorm.io/gorm"
-
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
@@ -91,6 +89,8 @@ type FileContentResponse struct {
 	IsBinary  bool    `json:"is_binary"`
 	Truncated bool    `json:"truncated"`
 	Content   *string `json:"content"`
+	RootKind  string  `json:"root_kind,omitempty"`
+	RootID    string  `json:"root_id,omitempty"`
 }
 
 // DirectoryCreateResponse is the response DTO for POST /v1/worktrees/{id}/dirs.
@@ -155,8 +155,9 @@ type DeletePathInput struct {
 	MaxDeleteNodes int
 }
 
-// FileServiceConfig configures limits for FileService.
+// FileServiceConfig configures limits and managed ELLO_HOME resolution for FileService.
 type FileServiceConfig struct {
+	ElloHome            string
 	MaxFileBytes        int64
 	PreviewBytes        int64
 	DefaultTreeDepth    int
@@ -238,36 +239,99 @@ func canonicalLockKey(root, rawRel string) string {
 	return rootReal + "::" + strings.Join(parts, "/")
 }
 
-func (s *FileService) resolveWorktreeRoot(ctx context.Context, worktreeID string) (string, error) {
-	if s.db == nil {
-		return "", errno.ResourceNotFound.WithMessage("Worktree not found.").
-			WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
-	}
-	w := s.db.ReaderQuery.Worktree
-	row, err := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", errno.ResourceNotFound.WithMessage("Worktree not found.").
-				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
-		}
-		return "", fmt.Errorf("load worktree %q: %w", worktreeID, err)
-	}
-	return row.Path, nil
+func (s *FileService) resolveScope(ctx context.Context, worktreeID string) (resolvedFileScope, error) {
+	return resolveFileScopeDirs(ctx, s.db, s.cfg.ElloHome, worktreeID)
 }
 
-// GetTree loads a lazy directory tree for worktreeID.
-func (s *FileService) GetTree(ctx context.Context, worktreeID string, in GetTreeInput) (*TreeResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+func (s *FileService) resolveWritableWorktreeRoot(ctx context.Context, worktreeID string) (string, error) {
+	scope, err := s.resolveScope(ctx, worktreeID)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	res, err := s.GetTreeAt(ctx, root, in)
+	if scope.ReadOnly || len(scope.Dirs) == 0 {
+		return "", errno.Forbidden.WithMessage("Virtual file scope roots are read-only.")
+	}
+	return scope.Dirs[0], nil
+}
+
+func (s *FileService) sensitiveElloHomes() []string {
+	return CollectSensitiveElloHomes(s.cfg.ElloHome)
+}
+
+// GetTree loads a lazy directory tree for worktreeID or a virtual file scope root
+// (worktree:<id>, bot_workspace:<id>/botws_<id>, item_artifacts:<id>/item_<id>,
+// or session_scratch:<id>/scratch_<id>).
+func (s *FileService) GetTree(ctx context.Context, worktreeID string, in GetTreeInput) (*TreeResponse, error) {
+	scope, err := s.resolveScope(ctx, worktreeID)
 	if err != nil {
 		return nil, err
 	}
 	wtID := worktreeID
-	res.WorktreeID = &wtID
-	return res, nil
+	if !scope.ReadOnly {
+		res, gErr := s.GetTreeAt(ctx, scope.Dirs[0], in)
+		if gErr != nil {
+			return nil, gErr
+		}
+		res.WorktreeID = &wtID
+		return res, nil
+	}
+
+	var (
+		merged    *TreeResponse
+		seenPaths = make(map[string]struct{}, 32)
+		lastErr   error
+	)
+	for _, dir := range scope.Dirs {
+		if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+			continue
+		}
+		res, gErr := s.GetTreeAt(ctx, dir, in)
+		if gErr != nil {
+			if !errors.Is(gErr, errno.ResourceNotFound) {
+				return nil, gErr
+			}
+			lastErr = gErr
+			continue
+		}
+		if merged == nil {
+			merged = res
+			for _, node := range res.Entries {
+				seenPaths[node.Path] = struct{}{}
+			}
+			continue
+		}
+		for _, node := range res.Entries {
+			if _, exists := seenPaths[node.Path]; exists {
+				continue
+			}
+			seenPaths[node.Path] = struct{}{}
+			merged.Entries = append(merged.Entries, node)
+		}
+		merged.Truncated = merged.Truncated || res.Truncated
+	}
+	if merged != nil {
+		merged.WorktreeID = &wtID
+		return merged, nil
+	}
+	if lastErr != nil {
+		return nil, lastErr
+	}
+	if strings.TrimSpace(in.Path) != "" && strings.TrimSpace(in.Path) != "." {
+		return nil, errno.ResourceNotFound.WithMessage("Directory not found.").
+			WithDetails(map[string]string{"entity": "directory", "entity_id": in.Path})
+	}
+	depth := in.Depth
+	if depth == 0 {
+		depth = s.cfg.DefaultTreeDepth
+	}
+	return &TreeResponse{
+		WorktreeID:     &wtID,
+		Path:           "",
+		Depth:          depth,
+		IncludeIgnored: in.IncludeIgnored,
+		Truncated:      false,
+		Entries:        []*TreeNode{},
+	}, nil
 }
 
 // GetTreeAt loads a lazy directory tree rooted at root using a single cached
@@ -292,9 +356,13 @@ func (s *FileService) GetTreeAt(ctx context.Context, root string, in GetTreeInpu
 		).WithDetails(map[string]string{"path": in.Path})
 	}
 
-	contained, err := ResolveWorkspacePath(root, in.Path, true)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, true, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
+	}
+	if IsSensitivePath(contained.Resolved, s.sensitiveElloHomes()) {
+		return nil, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+			WithDetails(map[string]string{"path": in.Path})
 	}
 	if err := assertDirExistsInRoot(contained); err != nil {
 		return nil, err
@@ -366,14 +434,14 @@ type rawDirEntry struct {
 	sizeBytes    int64
 }
 
-func scanContainedDirEntries(rootReal, targetDir, baseRel string) []rawDirEntry {
+func scanContainedDirEntries(rootReal, targetDir, baseRel string, elloHomes []string) []rawDirEntry {
 	dirEntries, err := os.ReadDir(targetDir)
 	if err != nil {
 		return nil
 	}
 	out := make([]rawDirEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
-		if entry, ok := buildRawDirEntry(rootReal, targetDir, baseRel, de); ok {
+		if entry, ok := buildRawDirEntry(rootReal, targetDir, baseRel, de, elloHomes); ok {
 			out = append(out, entry)
 		}
 	}
@@ -390,7 +458,7 @@ func scanContainedDirEntries(rootReal, targetDir, baseRel string) []rawDirEntry 
 	return out
 }
 
-func buildRawDirEntry(rootReal, targetDir, baseRel string, de os.DirEntry) (rawDirEntry, bool) {
+func buildRawDirEntry(rootReal, targetDir, baseRel string, de os.DirEntry, elloHomes []string) (rawDirEntry, bool) {
 	name := de.Name()
 	if IsVCSDirName(name) {
 		return rawDirEntry{}, false
@@ -420,6 +488,9 @@ func buildRawDirEntry(rootReal, targetDir, baseRel string, de os.DirEntry) (rawD
 	if baseRel != "" {
 		relPosix = baseRel + "/" + name
 	}
+	if IsSensitivePath(relPosix, nil) || IsSensitivePath(resolved, elloHomes) {
+		return rawDirEntry{}, false
+	}
 	return rawDirEntry{
 		name:         name,
 		relPosix:     relPosix,
@@ -441,7 +512,7 @@ func (s *FileService) buildTreeLevel(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rawEntries := scanContainedDirEntries(rootReal, dirPath, baseRel)
+	rawEntries := scanContainedDirEntries(rootReal, dirPath, baseRel, s.sensitiveElloHomes())
 	if len(rawEntries) == 0 {
 		return []*TreeNode{}, nil
 	}
@@ -520,7 +591,7 @@ func (s *FileService) buildTreeNode(
 			Children:    kids,
 		}, nil
 	}
-	hasKids := dirHasVisibleChildren(rootReal, entry, includeIgnored, ignEval)
+	hasKids := dirHasVisibleChildren(rootReal, entry, includeIgnored, ignEval, s.sensitiveElloHomes())
 	return &TreeNode{
 		Name:        entry.name,
 		Path:        entry.relPosix,
@@ -531,8 +602,8 @@ func (s *FileService) buildTreeNode(
 	}, nil
 }
 
-func dirHasVisibleChildren(rootReal string, entry rawDirEntry, includeIgnored bool, ignEval *ignoreEvaluator) bool {
-	kids := scanContainedDirEntries(rootReal, entry.resolvedPath, entry.relPosix)
+func dirHasVisibleChildren(rootReal string, entry rawDirEntry, includeIgnored bool, ignEval *ignoreEvaluator, elloHomes []string) bool {
+	kids := scanContainedDirEntries(rootReal, entry.resolvedPath, entry.relPosix, elloHomes)
 	if len(kids) == 0 {
 		return false
 	}
@@ -551,13 +622,52 @@ func dirHasVisibleChildren(rootReal string, entry rawDirEntry, includeIgnored bo
 // File Read / Write / Create
 // ---------------------------------------------------------------------------
 
-// ReadFile safely reads a single file inside worktreeID via os.Root.
+// ReadFile safely reads a single file inside worktreeID or an explicit managed
+// file scope root (worktree:<id>, bot_workspace:<id>/botws_<id>,
+// item_artifacts:<id>/item_<id>, or session_scratch:<id>/scratch_<id>).
 func (s *FileService) ReadFile(ctx context.Context, worktreeID string, in ReadFileInput) (*FileContentResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+	effectiveScopeID := worktreeID
+	effectivePath := in.Path
+	if explicitRoot, explicitRel, hasExplicit, parseErr := ParseExplicitScopedFilePath(in.Path); hasExplicit {
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		effectiveScopeID = explicitRoot.CanonicalPrefix()
+		effectivePath = explicitRel
+	}
+	scope, err := s.resolveScope(ctx, effectiveScopeID)
 	if err != nil {
 		return nil, err
 	}
-	return s.ReadFileAt(ctx, root, in)
+	readIn := ReadFileInput{
+		Path:           effectivePath,
+		AllowTruncated: in.AllowTruncated,
+	}
+	var lastNotFound error
+	for _, dir := range scope.Dirs {
+		if scope.ReadOnly {
+			if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
+				lastNotFound = errno.ResourceNotFound.WithMessage("File not found.").
+					WithDetails(map[string]string{"entity": "file", "entity_id": effectivePath})
+				continue
+			}
+		}
+		res, rErr := s.ReadFileAt(ctx, dir, readIn)
+		if rErr == nil {
+			res.RootKind = string(scope.Root.Kind)
+			res.RootID = scope.Root.ID
+			return res, nil
+		}
+		if !errors.Is(rErr, errno.ResourceNotFound) {
+			return nil, rErr
+		}
+		lastNotFound = rErr
+	}
+	if lastNotFound != nil {
+		return nil, lastNotFound
+	}
+	return nil, errno.ResourceNotFound.WithMessage("File not found.").
+		WithDetails(map[string]string{"entity": "file", "entity_id": effectivePath})
 }
 
 // ReadFileAt reads a single file inside root via Go 1.25 os.Root with binary
@@ -566,9 +676,13 @@ func (s *FileService) ReadFileAt(ctx context.Context, root string, in ReadFileIn
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
+	}
+	if IsSensitivePath(in.Path, nil) || IsSensitivePath(contained.Resolved, s.sensitiveElloHomes()) {
+		return nil, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+			WithDetails(map[string]string{"path": in.Path})
 	}
 	osRoot, err := OpenSafeRoot(contained.RootReal)
 	if err != nil {
@@ -703,7 +817,7 @@ func (s *FileService) readBoundedFile(osRoot *os.Root, rel, relPosix string) (*F
 
 // WriteFile verifies expected_etag and atomically writes content via os.Root.
 func (s *FileService) WriteFile(ctx context.Context, worktreeID string, in WriteFileInput) (*FileContentResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+	root, err := s.resolveWritableWorktreeRoot(ctx, worktreeID)
 	if err != nil {
 		return nil, err
 	}
@@ -718,7 +832,7 @@ func (s *FileService) WriteFileAt(ctx context.Context, root string, in WriteFile
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -820,7 +934,7 @@ func parentPosixOf(relPosix string) string {
 
 // CreateFile safely creates a new file inside worktreeID via os.Root.
 func (s *FileService) CreateFile(ctx context.Context, worktreeID string, in CreateFileInput) (*FileContentResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+	root, err := s.resolveWritableWorktreeRoot(ctx, worktreeID)
 	if err != nil {
 		return nil, err
 	}
@@ -836,7 +950,7 @@ func (s *FileService) CreateFileAt(ctx context.Context, root string, in CreateFi
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -915,7 +1029,7 @@ func prepareCreateParentInRoot(osRoot *os.Root, rel, relPosix string, createPare
 
 // CreateDir safely creates a directory inside worktreeID via os.Root.
 func (s *FileService) CreateDir(ctx context.Context, worktreeID string, in CreateDirInput) (*DirectoryCreateResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+	root, err := s.resolveWritableWorktreeRoot(ctx, worktreeID)
 	if err != nil {
 		return nil, err
 	}
@@ -930,7 +1044,7 @@ func (s *FileService) CreateDirAt(ctx context.Context, root string, in CreateDir
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	contained, err := ResolveWorkspacePath(root, in.Path, false)
+	contained, err := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -968,7 +1082,7 @@ func (s *FileService) CreateDirAt(ctx context.Context, root string, in CreateDir
 
 // RenamePath renames or moves a file/directory inside worktreeID.
 func (s *FileService) RenamePath(ctx context.Context, worktreeID string, in RenamePathInput) (*RenamePathResponse, error) {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+	root, err := s.resolveWritableWorktreeRoot(ctx, worktreeID)
 	if err != nil {
 		return nil, err
 	}
@@ -983,11 +1097,11 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 	unlock := s.lockTwoPaths(canonicalLockKey(root, in.SrcPath), canonicalLockKey(root, in.DstPath))
 	defer unlock()
 
-	srcTarget, err := ResolveLogicalTargetNoFollowLeaf(root, in.SrcPath)
+	srcTarget, err := ResolveLogicalTargetNoFollowLeafWithElloHome(root, in.SrcPath, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
-	dstTarget, err := ResolveLogicalTargetNoFollowLeaf(root, in.DstPath)
+	dstTarget, err := ResolveLogicalTargetNoFollowLeafWithElloHome(root, in.DstPath, s.cfg.ElloHome)
 	if err != nil {
 		return nil, err
 	}
@@ -1014,7 +1128,7 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 	if err != nil {
 		return nil, err
 	}
-	kind, err := validateRenameEndpoints(osRoot, root, in.SrcPath, srcTarget, dstTarget, srcRel, dstRel, in.Overwrite)
+	kind, err := validateRenameEndpoints(osRoot, root, in.SrcPath, s.cfg.ElloHome, srcTarget, dstTarget, srcRel, dstRel, in.Overwrite)
 	if err != nil {
 		return nil, err
 	}
@@ -1030,7 +1144,7 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 
 func validateRenameEndpoints(
 	osRoot *os.Root,
-	root, rawSrc string,
+	root, rawSrc, elloHome string,
 	srcTarget, dstTarget LogicalNoFollowTarget,
 	srcRel, dstRel string,
 	overwrite bool,
@@ -1052,7 +1166,7 @@ func validateRenameEndpoints(
 		return "", errno.HardBlockedL3.WithMessage("Renaming symlinks or NTFS junctions is forbidden.").
 			WithDetails(map[string]string{"path": srcTarget.RelPosix})
 	}
-	if _, cErr := ResolveWorkspacePath(root, rawSrc, false); cErr != nil {
+	if _, cErr := ResolveWorkspacePathWithElloHome(root, rawSrc, false, elloHome); cErr != nil {
 		return "", cErr
 	}
 	if err := ensureParentDirExistsInRoot(osRoot, dstRel, dstTarget.RelPosix); err != nil {
@@ -1104,7 +1218,7 @@ func validateRenameDestination(
 
 // DeletePath safely deletes a file, symlink/junction, or directory inside worktreeID.
 func (s *FileService) DeletePath(ctx context.Context, worktreeID string, in DeletePathInput) error {
-	root, err := s.resolveWorktreeRoot(ctx, worktreeID)
+	root, err := s.resolveWritableWorktreeRoot(ctx, worktreeID)
 	if err != nil {
 		return err
 	}
@@ -1121,7 +1235,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 	unlock := s.locks.Lock(canonicalLockKey(root, in.Path))
 	defer unlock()
 
-	target, err := ResolveLogicalTargetNoFollowLeaf(root, in.Path)
+	target, err := ResolveLogicalTargetNoFollowLeafWithElloHome(root, in.Path, s.cfg.ElloHome)
 	if err != nil {
 		return err
 	}
@@ -1155,7 +1269,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 		return osRoot.Remove(rel)
 	}
 
-	if _, cErr := ResolveWorkspacePath(root, in.Path, false); cErr != nil {
+	if _, cErr := ResolveWorkspacePathWithElloHome(root, in.Path, false, s.cfg.ElloHome); cErr != nil {
 		return cErr
 	}
 	if lst.Mode().IsRegular() {

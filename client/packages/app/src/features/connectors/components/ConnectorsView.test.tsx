@@ -16,7 +16,7 @@ describe('ConnectorsView', () => {
     getPrefsActions().setLocale('zh-CN');
   });
 
-  it('removes ghost QQ/Slack/Webhook presets and cards, exposing only registered GitHub and Feishu adapters', async () => {
+  it('removes duplicate h1 and Feishu footer, exposing only registered GitHub and Feishu adapters', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<ConnectorsView />, {
@@ -25,11 +25,13 @@ describe('ConnectorsView', () => {
 
     const feishuCard = await screen.findByRole('article', { name: '飞书' });
     expect(feishuCard).toHaveTextContent('长连接');
-    // Legacy/ghost QQ card must never be rendered
-    expect(screen.queryByRole('article', { name: 'QQ' })).toBeNull();
+    // No duplicate page-level h1 header bar and no page-bottom Feishu prose
+    expect(document.querySelectorAll('h1')).toHaveLength(0);
     expect(
-      screen.getByText(/引用某条消息或 @Bot 时会自动交给对应 Bot/),
-    ).toBeInTheDocument();
+      screen.queryByText(/引用某条消息或 @Bot 时会自动交给对应 Bot/),
+    ).toBeNull();
+    // Unregistered QQ card must never be rendered
+    expect(screen.queryByRole('article', { name: 'QQ' })).toBeNull();
 
     // Add Connector menu offers ONLY GitHub and Feishu
     await user.click(screen.getByRole('button', { name: '添加连接器' }));
@@ -44,7 +46,7 @@ describe('ConnectorsView', () => {
     expect(screen.queryByRole('menuitem', { name: 'Webhook' })).toBeNull();
   });
 
-  it('supports DM and Group whitelist entries, toggles allowed bot chips, and updates default reply bot on Feishu', async () => {
+  it('supports DM and Group whitelist entries, compact Bot switch list, and default reply bot on Feishu only', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<ConnectorsView />, {
@@ -53,12 +55,15 @@ describe('ConnectorsView', () => {
 
     const feishuCard = await screen.findByRole('article', { name: '飞书' });
 
-    // Toggle QA Watch chip on Feishu
-    const qaChip = within(feishuCard).getByRole('button', { name: 'QA Watch' });
-    const wasPressed = qaChip.getAttribute('aria-pressed') === 'true';
-    await user.click(qaChip);
+    // Toggle QA Watch switch in Feishu compact Bot switch list
+    const qaBotId = backend.botIdByHandle('QA Watch') ?? 'bot_4';
+    const qaSwitch = within(feishuCard).getByTestId(
+      `connector-bot-acl-switch-${qaBotId}`,
+    );
+    const wasChecked = qaSwitch.getAttribute('aria-checked') === 'true';
+    await user.click(qaSwitch);
     await waitFor(() => {
-      expect(qaChip).toHaveAttribute('aria-pressed', String(!wasPressed));
+      expect(qaSwitch).toHaveAttribute('aria-checked', String(!wasChecked));
     });
 
     // Change default reply bot via dropdown
@@ -176,6 +181,12 @@ describe('ConnectorsView', () => {
 
     const ghCard = await screen.findByRole('article', { name: 'GitHub' });
     expect(ghCard).toHaveTextContent('已连接');
+    // GitHub card must NOT render Feishu "默认回复的 Bot" row or ETag 304 jargon
+    expect(
+      within(ghCard).queryByTestId('connector-default-bot-row'),
+    ).toBeNull();
+    expect(within(ghCard).queryByText('默认回复的 Bot')).toBeNull();
+    expect(ghCard.textContent).not.toContain('ETag 304');
     await waitFor(() => {
       expect(within(ghCard).getByText(/gh CLI · @LunaY77/)).toBeInTheDocument();
     });
@@ -282,10 +293,18 @@ describe('ConnectorsView', () => {
     });
     expect(within(ghCard).queryByTestId('github-bot-allowlist')).toBeNull();
 
-    // Audit table renders seeded rows and filters by outcome ('denied')
+    // Audit table is collapsed by default; expand on demand and filter by outcome ('denied')
     const auditSection = within(ghCard).getByTestId(
       'github-audit-logs-section',
     );
+    const auditToggle = within(auditSection).getByTestId('github-audit-toggle');
+    expect(auditToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(auditSection).queryByTestId('github-audit-table')).toBeNull();
+    await waitFor(() => {
+      expect(auditToggle).toHaveTextContent('调用审计记录 (3)');
+    });
+    await user.click(auditToggle);
+    expect(auditToggle).toHaveAttribute('aria-expanded', 'true');
     await waitFor(() => {
       expect(
         within(auditSection).getAllByTestId('github-audit-row'),
@@ -412,10 +431,13 @@ describe('ConnectorsView', () => {
       expect(rolePill.className).not.toContain('inline-flex');
     }
 
-    // 4. Five-column audit table operation column is widened with whitespace-nowrap for github.unwatch_pr.
+    // 4. Audit logs start collapsed; expanding reveals five-column audit table with widened operation column.
     const auditSection = within(ghCard).getByTestId(
       'github-audit-logs-section',
     );
+    const auditToggle = within(auditSection).getByTestId('github-audit-toggle');
+    expect(auditToggle).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.setup().click(auditToggle);
     await waitFor(() => {
       const ops = within(auditSection).getAllByTestId('github-audit-operation');
       const unwatchBadge = ops.find(

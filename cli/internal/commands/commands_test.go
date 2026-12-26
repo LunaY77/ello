@@ -397,7 +397,7 @@ func TestItemsAndSpaceSubcommands(t *testing.T) {
 
 func TestSwarmMailAndWorktreeSubcommands(t *testing.T) {
 	mb := newMockBackend(t)
-	tmp := setupBridgeEnv(t, mb.server.URL)
+	_ = setupBridgeEnv(t, mb.server.URL)
 
 	// 33. swarm spawn (single + stdin-jsonl + stdin-lines)
 	if _, _, err := runCLI([]string{"swarm", "spawn", "--to", "developer", "--title", "Build CLI", "--spec-json", `{"scope":"cli"}`}, nil); err != nil {
@@ -418,28 +418,42 @@ func TestSwarmMailAndWorktreeSubcommands(t *testing.T) {
 		t.Fatalf("unexpected stdin-lines payload: %s", req.Body)
 	}
 
-	// 34-38. swarm status, reassign, submit, review, complete
+	// 34-38. swarm status, reassign, complete, plus delegate start/followup/done/cancel & wait create/list/cancel
 	if _, _, err := runCLI([]string{"swarm", "status", "--swarm-id", "sw_1", "--status", "running"}, nil); err != nil {
 		t.Fatalf("swarm status: %v", err)
 	}
 	if _, _, err := runCLI([]string{"swarm", "reassign", "--task", "stask_1", "--to", "dev2", "--reason", "rebalance"}, nil); err != nil {
 		t.Fatalf("swarm reassign: %v", err)
 	}
-	handoffPath := filepath.Join(tmp, "handoff.json")
-	if err := os.WriteFile(handoffPath, []byte(`{"summary":"ready","head_sha":"abc123"}`), 0o600); err != nil {
-		t.Fatalf("write handoff.json: %v", err)
-	}
-	if _, _, err := runCLI([]string{"swarm", "submit", "--task", "stask_1", "--handoff-file", handoffPath}, nil); err != nil {
-		t.Fatalf("swarm submit: %v", err)
-	}
-	if req := mb.lastRequest(t); req.Path != "/internal/v1/swarm/submit" || !strings.Contains(req.Body, `"dispatch_id":"sdsp_100"`) {
-		t.Fatalf("unexpected swarm submit req: %+v", req)
-	}
-	if _, _, err := runCLI([]string{"swarm", "review", "--task", "stask_1", "--receipt", "vrc_1", "--verdict", "approved", "--notes", "lgtm"}, nil); err != nil {
-		t.Fatalf("swarm review: %v", err)
-	}
 	if _, _, err := runCLI([]string{"swarm", "complete", "--task", "stask_1", "--status", "completed", "--result-json", `{"ok":true}`}, nil); err != nil {
 		t.Fatalf("swarm complete: %v", err)
+	}
+	if _, _, err := runCLI([]string{"delegate", "start", "--to", "bot:developer", "--title", "Non-Git task", "--model", "gpt-5-mini", "--wait-timeout", "300"}, nil); err != nil {
+		t.Fatalf("delegate start: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/internal/v1/delegate/start" || !strings.Contains(req.Body, `"model":"gpt-5-mini"`) {
+		t.Fatalf("unexpected delegate start req: %+v", req)
+	}
+	if _, _, err := runCLI([]string{"delegate", "followup", "--task", "stask_1", "--instruction", "add tests", "--fresh"}, nil); err != nil {
+		t.Fatalf("delegate followup: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/internal/v1/delegate/followup" || !strings.Contains(req.Body, `"fresh":true`) {
+		t.Fatalf("unexpected delegate followup req: %+v", req)
+	}
+	if _, _, err := runCLI([]string{"delegate", "done", "--task", "stask_1", "--summary", "all green", "--artifact", "file:items/wi_1/artifacts/report.md:Report"}, nil); err != nil {
+		t.Fatalf("delegate done: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Path != "/internal/v1/delegate/done" || !strings.Contains(req.Body, `"dispatch_id":"sdsp_100"`) {
+		t.Fatalf("unexpected delegate done req: %+v", req)
+	}
+	if _, _, err := runCLI([]string{"wait", "create", "--kind", "delegate_settled", "--ref", "sdsp_100", "--timeout", "600"}, nil); err != nil {
+		t.Fatalf("wait create: %v", err)
+	}
+	if _, _, err := runCLI([]string{"wait", "list", "--state", "active"}, nil); err != nil {
+		t.Fatalf("wait list: %v", err)
+	}
+	if _, _, err := runCLI([]string{"wait", "cancel", "ewait_1"}, nil); err != nil {
+		t.Fatalf("wait cancel: %v", err)
 	}
 
 	// 39-42. mail send, ask, inbox, reply
@@ -555,9 +569,6 @@ func TestPathGuardBlocksUNCMixedSlashDotDotAndConfigCheckHardening(t *testing.T)
 	for _, bad := range badPaths {
 		if err := validateLocalFilePath(bad); err == nil {
 			t.Fatalf("expected validateLocalFilePath(%q) to fail", bad)
-		}
-		if _, errOut, err := runCLI([]string{"swarm", "submit", "--task", "stask_1", "--handoff-file", bad}, nil); err == nil || !strings.Contains(errOut, "INVALID_HANDOFF_FILE") {
-			t.Fatalf("expected swarm submit --handoff-file %q to fail with INVALID_HANDOFF_FILE, got err=%v stderr=%q", bad, err, errOut)
 		}
 		if _, _, err := runCLI([]string{"token", "--data-dir", bad}, nil); err == nil {
 			t.Fatalf("expected token --data-dir %q to fail", bad)
@@ -1312,12 +1323,12 @@ func TestMailAndSwarmVisibilityFormattingAndDefaultTimeout(t *testing.T) {
 		t.Fatalf("mail ask --json output missing approval summary:\n%s", askJSON)
 	}
 
-	// 2. mail send --text displays swarm_created, created_session, resolved_to_session_id, and routing_note.
+	// 2. mail send --text displays created_session, resolved_to_session_id, and routing_note.
 	sendOut, _, err := runCLI([]string{"mail", "send", "--to", "SelfBot", "--body", "ping", "--text"})
 	if err != nil {
 		t.Fatalf("mail send --text failed: %v", err)
 	}
-	for _, want := range []string{"SWARM_CREATED", "true", "CREATED_SESSION", "RESOLVED_TO_SESSION_ID", "sess_self_deleg_1", "ROUTING_NOTE", "isolated delegation session"} {
+	for _, want := range []string{"CREATED_SESSION", "true", "RESOLVED_TO_SESSION_ID", "sess_self_deleg_1", "ROUTING_NOTE", "isolated delegation session"} {
 		if !strings.Contains(sendOut, want) {
 			t.Fatalf("mail send --text output missing %q:\n%s", want, sendOut)
 		}

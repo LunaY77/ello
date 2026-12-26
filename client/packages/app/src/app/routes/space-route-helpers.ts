@@ -221,13 +221,58 @@ export function resolveSessionRouteOwnership(params: {
 }
 
 /**
+ * 解析会话的文件作用域根优先级清单：
+ * - 已绑定工作树的会话：`[worktree:<id>, bot_workspace:<bot_id>, session_scratch:<session_id>]`（保留自身 bot_workspace）；
+ * - 未绑定工作树的 Home Chat：`[bot_workspace:<bot_id>, session_scratch:<session_id>]`（严禁静默回退无关的 `bot.project_ids[0]`）。
+ */
+export function resolveSessionFileScopeRoots(params: {
+  contextSession:
+    | (Pick<Session, 'worktree_id' | 'project_id'> &
+        Partial<Pick<Session, 'id' | 'session_kind'>>)
+    | null
+    | undefined;
+  botId: string | null;
+  bootstrapWorktrees: readonly Pick<
+    Worktree,
+    'id' | 'project_id' | 'is_primary'
+  >[];
+}): string[] {
+  const { contextSession, botId, bootstrapWorktrees } = params;
+  const roots: string[] = [];
+
+  if (contextSession?.worktree_id) {
+    roots.push(`worktree:${contextSession.worktree_id}`);
+  } else if (contextSession?.project_id) {
+    const projectWts = bootstrapWorktrees.filter(
+      (wt) => wt.project_id === contextSession.project_id,
+    );
+    const primary = projectWts.find((wt) => wt.is_primary) ?? projectWts[0];
+    if (primary?.id) {
+      roots.push(`worktree:${primary.id}`);
+    }
+  }
+
+  if (botId) {
+    roots.push(`bot_workspace:${botId}`);
+  }
+  if (contextSession?.id) {
+    roots.push(`session_scratch:${contextSession.id}`);
+  }
+  return roots;
+}
+
+/**
  * 解析 Bot 文件标签（`CodeBrowserPanel`）的有效 worktreeId。
- * 严格遵循 F2 优先级：`session.worktree_id` → `session.project_id` 主 worktree → `bot.project_ids[0]` 主 worktree → `null`。
- * 严禁回退 `bootstrapWorktrees[0]`，确保未绑定工作目录的 Bot 展示「绑定工作目录」空态引导按钮。
+ * - 已绑定工作树或项目的会话：`session.worktree_id` → `session.project_id` 主 worktree；
+ * - 未绑定工作树的 Home Chat（`session_kind === 'home'`）：严格返回 `null`，绝不静默回退到无关的 `bot.project_ids[0]`；
+ * - 其余非 Home 上下文：回退 `bot.project_ids[0]` 主 worktree → `null`（绝不回退 `bootstrapWorktrees[0]`）。
  */
 export function resolveCodeWorktreeId(params: {
   contextSession:
-    Pick<Session, 'worktree_id' | 'project_id'> | null | undefined;
+    | (Pick<Session, 'worktree_id' | 'project_id'> &
+        Partial<Pick<Session, 'id' | 'session_kind'>>)
+    | null
+    | undefined;
   botId: string | null;
   bots: readonly Pick<Bot, 'id' | 'project_ids'>[];
   bootstrapWorktrees: readonly Pick<
@@ -249,6 +294,11 @@ export function resolveCodeWorktreeId(params: {
 
   const fromSessionProject = findPrimaryForProject(contextSession?.project_id);
   if (fromSessionProject) return fromSessionProject;
+
+  // 未绑定工作树的 Home Chat 严禁静默回退到无关的 bot.project_ids[0] Git Worktree。
+  if (contextSession?.session_kind === 'home') {
+    return null;
+  }
 
   const targetBot = botId ? bots.find((b) => b.id === botId) : undefined;
   return findPrimaryForProject(targetBot?.project_ids[0]) ?? null;

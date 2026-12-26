@@ -51,18 +51,18 @@ function positiveFiniteInt(value: number | undefined | null): number | null {
 }
 
 /**
- * 解析有效的上下文窗口上限（正整数）：
- * 1. 优先使用后端在会话统计中返回的正数 `sessionWindow`（`> 0`）；
- * 2. 首轮发送前后端常返回 `window === 0` 或缺失，此时依次回退到当前选中模型在 Harness 目录中的真实 `context_window`（`> 0`）；
- * 3. 若模型目录尚未就绪或未命中，兜底回退至 `DEFAULT_CONTEXT_MAX_TOKENS`，绝不被钳成 `1`。
+ * 解析有效的上下文窗口上限（正整数），与 `session-meta.ts` 共享同一口径：
+ * 1. 优先取当前模型在 Harness 目录中的真实 `context_window`（`> 0`），避免会话侧陈旧默认值导致不同入口口径冲突；
+ * 2. 若模型目录尚未就绪或未提供正数上限，回退至会话统计中的正数 `sessionWindow`（`> 0`）；
+ * 3. 若均未提供，兜底回退至 `DEFAULT_CONTEXT_MAX_TOKENS`，绝不被钳成 `1`。
  */
 export function resolveEffectiveContextWindow(input: {
   sessionWindow?: number | null;
   modelContextWindow?: number | null;
 }): number {
   return (
-    positiveFiniteInt(input.sessionWindow) ??
     positiveFiniteInt(input.modelContextWindow) ??
+    positiveFiniteInt(input.sessionWindow) ??
     DEFAULT_CONTEXT_MAX_TOKENS
   );
 }
@@ -241,6 +241,10 @@ export function computePromptContextOverview(input: {
     sessionWindow: sessionContext?.window,
     modelContextWindow,
   });
+  const sessionWin = positiveFiniteInt(sessionContext?.window);
+  const catalogWin = positiveFiniteInt(modelContextWindow);
+  const windowOverriddenByCatalog =
+    catalogWin !== null && (sessionWin === null || sessionWin !== maxTokens);
   const previewPromptTokens = clampNonNegInt(
     promptPreview?.total_prompt_tokens,
   );
@@ -311,7 +315,9 @@ export function computePromptContextOverview(input: {
         runningTotal,
         promptTokens + toolsTokens + messagesTokens,
       );
-      const freeTokens = clampNonNegInt(bd.free_space);
+      const freeTokens = windowOverriddenByCatalog
+        ? Math.max(0, maxTokens - totalUsed)
+        : clampNonNegInt(bd.free_space);
       const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
       return {
         totalUsed,
@@ -373,7 +379,9 @@ export function computePromptContextOverview(input: {
     const messagesTokens = clampNonNegInt(bd.messages);
     const breakdownSum = promptTokens + toolsTokens + messagesTokens;
     const totalUsed = rawTokens > 0 ? rawTokens : breakdownSum;
-    const freeTokens = clampNonNegInt(bd.free_space);
+    const freeTokens = windowOverriddenByCatalog
+      ? Math.max(0, maxTokens - totalUsed)
+      : clampNonNegInt(bd.free_space);
     const usedPct = Math.min(100, (totalUsed / maxTokens) * 100);
     return {
       totalUsed,

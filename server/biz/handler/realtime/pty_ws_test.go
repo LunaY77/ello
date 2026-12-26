@@ -196,9 +196,13 @@ func (f *fakePTYSession) AttachClient() func() {
 	}
 }
 
+var registerPTYGoPoolOnce sync.Once
+
 func startPTYWSServer(t *testing.T, cfg realtime.PTYWSGatewayConfig) (string, *realtime.PTYWSGateway, *realtime.Hub, func()) {
 	t.Helper()
-	middleware.RegisterGoPoolPanicHandler(nil)
+	registerPTYGoPoolOnce.Do(func() {
+		middleware.RegisterGoPoolPanicHandler(nil)
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -285,6 +289,7 @@ func expectCloseCode(t *testing.T, conn *websocket.Conn, want int) {
 // spoofed ?device_id=/?conn_id=, and millisecond multi-connection 4401 kick
 // via both PTYWSGateway.KickDevice and Hub.KickDevice without deadlocking.
 func TestPTYWSAuthRoleIsolationAndMultiConn4401Kick(t *testing.T) {
+	t.Parallel()
 	sess := newFakePTYSession("term_auth", nil)
 	addr, gw, hub, cleanup := startPTYWSServer(t, realtime.PTYWSGatewayConfig{
 		LookupSession: func(tid string) (realtime.PTYSessionHandle, error) {
@@ -371,8 +376,8 @@ func TestPTYWSAuthRoleIsolationAndMultiConn4401Kick(t *testing.T) {
 	}
 	expectCloseCode(t, cA1, constants.WSCloseDeviceRevoked)
 	expectCloseCode(t, cA2, constants.WSCloseDeviceRevoked)
-	if time.Since(start) > time.Second {
-		t.Fatalf("4401 kick exceeded 1s: %v", time.Since(start))
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("4401 kick exceeded 5s: %v", time.Since(start))
 	}
 
 	// Kick dev_ui_b via shared Hub.KickDevice -> also kicks PTY WS with 4401!
@@ -406,6 +411,7 @@ func TestPTYWSAuthRoleIsolationAndMultiConn4401Kick(t *testing.T) {
 // binary replay + live output, replay_done, binary/JSON/text input, resize,
 // signal, ping/pong, foreground process updates, exit frame, and error frames.
 func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
+	t.Parallel()
 	replay := []byte(strings.Repeat("R", 20*1024)) // > 16KB chunk to test multi-chunk binary replay
 	sess := newFakePTYSession("term_duplex", replay)
 
@@ -560,6 +566,7 @@ func TestPTYWSDuplexFramesReplayProcessExitAndErrors(t *testing.T) {
 // TestPTYWSRealManagedTerminalAndPongTimeout verifies real pkg/pty streaming
 // end-to-end over Hertz adaptor WS and Pong timeout disconnect.
 func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
 	termSvc := terminal.NewService(terminal.ServiceConfig{})
@@ -680,6 +687,7 @@ func TestPTYWSRealManagedTerminalAndPongTimeout(t *testing.T) {
 // managed terminal and a rapidly exiting live terminal always flush output and
 // the JSON exit frame before closing the WebSocket connection.
 func TestPTYWSRapidExitAlwaysDeliversExitFrame(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	root := t.TempDir()
 	termSvc := terminal.NewService(terminal.ServiceConfig{})

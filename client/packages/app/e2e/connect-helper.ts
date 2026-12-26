@@ -96,9 +96,7 @@ export async function openBotHomeSession(
   if ((await chatsTab.getAttribute('aria-selected')) !== 'true') {
     await chatsTab.click();
   }
-  const homeCard = overview
-    .locator('[data-slot="session-thumbnail-card"][data-size="home"]')
-    .first();
+  const homeCard = overview.getByTestId('bot-overview-home-card').first();
   await expect(homeCard).toBeVisible();
   await homeCard.click();
   await expect(page.getByTestId('session-workbench')).toBeVisible();
@@ -121,7 +119,7 @@ export async function openBotHistoryChat(
 
   const targetSession = overview
     .locator(
-      '[data-testid^="session-thumbnail-card-"], [data-testid^="bot-overview-session-row-"]',
+      '[data-testid="bot-overview-home-card"], [data-testid^="bot-overview-session-row-"]',
     )
     .filter({ hasText: sessionTitle })
     .first();

@@ -10,13 +10,7 @@ import {
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
 import type { ContextBreakdown } from '@/lib/api';
-import {
-  computeExactContextStats,
-  formatCompactTokens,
-  formatExactContextPct,
-  formatExactTokens,
-  formatMaxTokensLabel,
-} from '@/lib/composer';
+import { DEFAULT_CONTEXT_MAX_TOKENS } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
 const RING_RADIUS = 6;
@@ -24,38 +18,64 @@ const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 const HOVER_OPEN_DELAY_MS = 150;
 const HOVER_CLOSE_DELAY_MS = 180;
 
+function clampNonNegInt(value: number | undefined | null): number {
+  if (value === undefined || value === null || !Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.round(value));
+}
+
+/** 与 `PromptContextTab` 保持完全一致的紧凑 Token 格式化（`46.2K` / `400.0K` / `1M` / `620`）。 */
+function formatContextTokens(tokens: number): string {
+  const safe = clampNonNegInt(tokens);
+  if (safe >= 1_000_000) {
+    const millions = safe / 1_000_000;
+    return `${Number.isInteger(millions) ? String(millions) : millions.toFixed(1)}M`;
+  }
+  if (safe >= 1_000) {
+    return `${(safe / 1_000).toFixed(1)}K`;
+  }
+  return String(safe);
+}
+
+function formatContextPct(pct: number): string {
+  const safe = Math.max(0, Number.isFinite(pct) ? pct : 0);
+  if (safe > 0 && safe < 0.05) return '<0.1%';
+  return `${safe.toFixed(1)}%`;
+}
+
 export interface ContextPopoverProps {
   /** 当前已用上下文（精确整型 Token 数）。 */
   ctxTokens: number;
   /** 上一条回复后的快照值（精确整型 Token 数），运行中展示且绝不归零。 */
   ctxPrevTokens: number;
-  /** 上下文窗口大小（精确整型 Token 数）。 */
+  /** 上下文窗口大小（精确整型 Token 数，与 `PromptContextTab` 共享模型目录优先口径）。 */
   ctxWindow?: number;
   /** 是否正在运行/流式输出。 */
   running: boolean;
-  /** 可选精确整型 7 行明细（直连后端 `session.context.breakdown`）。 */
+  /** 保留兼容入参：详细提示词与对话分层统一在 `PromptContextTab` 展示。 */
   breakdown?: ContextBreakdown | null;
   compacting?: boolean;
   onCompact?: () => void;
-  /** 点击「查看提示词与上下文」时打开/聚焦右侧工作台原生 Tab。 */
+  /** 点击「查看提示词分层」时打开/聚焦右侧工作台原生 `PromptContextTab`。 */
   onOpenInspector?: () => void;
   /** 仅用于 Storybook/测试默认展开浮层。 */
   defaultOpen?: boolean;
 }
 
 /**
- * C16 双态精确整型 Context 进度环与 7 行明细弹层：
+ * 精简版 Context 进度环与 4 要素悬停浮层（已用 / 总量 + 进度条 + 压缩上下文 + 查看提示词分层）：
  * - `<90%` 中性灰、`90%–94%` `--warning-dot` 环 + `--warning` 字、`>=95%` `--destructive`；
  * - 仅 Hover 预览态不抢编辑器焦点；点击/键盘固定态正常移焦，`Esc` 归还触发钮；
  * - 透明鼠标过渡桥随 Radix `data-side`（`top` / `bottom`）动态贴合；
- * - `usePaneActive() === false` 自动收起。
+ * - `usePaneActive() === false` 自动收起；详细分层交由 `PromptContextTab` 展示。
  */
 export function ContextPopover({
   ctxTokens,
   ctxPrevTokens,
   ctxWindow,
   running,
-  breakdown,
+  breakdown: _breakdown,
   compacting = false,
   onCompact,
   onOpenInspector,
@@ -122,10 +142,10 @@ export function ContextPopover({
     }, HOVER_CLOSE_DELAY_MS);
   };
 
-  const candidateNonZero = Math.max(
-    Math.round(Math.max(0, ctxTokens)),
-    Math.round(Math.max(0, ctxPrevTokens)),
-  );
+  const exactTotal = clampNonNegInt(ctxTokens);
+  const exactPrev = clampNonNegInt(ctxPrevTokens);
+  const candidateNonZero = Math.max(exactTotal, exactPrev);
+
   useEffect(() => {
     if (candidateNonZero > 0) {
       setLastNonZeroTokens(candidateNonZero);
@@ -135,17 +155,22 @@ export function ContextPopover({
   const effectiveLastNonZero =
     candidateNonZero > 0 ? candidateNonZero : lastNonZeroTokens;
 
-  const stats = computeExactContextStats({
-    tokens: ctxTokens,
-    prevTokens: ctxPrevTokens,
-    window: ctxWindow,
-    running,
-    breakdown,
-    lastNonZeroTokens: effectiveLastNonZero,
-  });
+  const totalTokens = running
+    ? exactPrev > 0
+      ? exactPrev
+      : exactTotal > 0
+        ? exactTotal
+        : effectiveLastNonZero
+    : exactTotal;
 
-  const isCritical = stats.usedPct >= 95;
-  const isWarning = stats.usedPct >= 90 && stats.usedPct < 95;
+  const maxTokens =
+    ctxWindow !== undefined && Number.isFinite(ctxWindow) && ctxWindow > 0
+      ? Math.round(ctxWindow)
+      : DEFAULT_CONTEXT_MAX_TOKENS;
+
+  const usedPct = Math.min(100, (totalTokens / maxTokens) * 100);
+  const isCritical = usedPct >= 95;
+  const isWarning = usedPct >= 90 && usedPct < 95;
 
   const ringStrokeClass = isCritical
     ? 'stroke-[var(--destructive)]'
@@ -161,14 +186,14 @@ export function ContextPopover({
     ? 'text-[var(--destructive)]'
     : isWarning
       ? 'text-[var(--warning)]'
-      : 'text-muted-foreground';
+      : 'text-foreground';
 
-  const dashOffset = RING_CIRCUMFERENCE * (1 - stats.usedPct / 100);
-  const compactTotal = formatCompactTokens(stats.totalTokens);
-  const maxLabel = formatMaxTokensLabel(stats.maxTokens);
-  const summaryLabel = `${t('ctx.title')} ${compactTotal}/${maxLabel}`;
-  const showCompactAction =
-    !running && Boolean(onCompact) && stats.totalTokens > 0;
+  const dashOffset = RING_CIRCUMFERENCE * (1 - usedPct / 100);
+  const usedLabel = formatContextTokens(totalTokens);
+  const maxLabel = formatContextTokens(maxTokens);
+  const pctLabel = formatContextPct(usedPct);
+  const summaryLabel = `${t('ctx.title')} ${usedLabel} / ${maxLabel}`;
+  const showCompactAction = !running && Boolean(onCompact) && totalTokens > 0;
   const showActionsSection = Boolean(onOpenInspector) || showCompactAction;
 
   return (
@@ -242,7 +267,7 @@ export function ContextPopover({
             event.preventDefault();
           }
         }}
-        className="group relative w-[288px] max-w-[calc(100vw-16px)] rounded-[8px] border border-border bg-popover p-3 text-popover-foreground shadow-none"
+        className="group relative w-[256px] max-w-[calc(100vw-16px)] rounded-[var(--radius-md)] border border-border bg-popover p-3 text-popover-foreground shadow-none"
       >
         {/* 动态透明 Hover 过渡桥：随 Radix data-side 贴合触发钮与弹层间隙 */}
         <span
@@ -251,21 +276,26 @@ export function ContextPopover({
         />
 
         <div className="flex items-baseline justify-between gap-2 text-xs">
-          <span className="font-medium text-foreground">{t('ctx.title')}</span>
+          <span className="font-medium text-foreground">
+            {t('ctx.usageTitle')}
+          </span>
           <span
             data-testid="context-total-summary"
-            className={cn('font-mono text-xs tabular-nums', summaryToneClass)}
+            className={cn(
+              'font-mono text-2xs whitespace-nowrap tabular-nums',
+              summaryToneClass,
+            )}
           >
-            {compactTotal}/{maxLabel}
+            {usedLabel} / {maxLabel} · {pctLabel}
           </span>
         </div>
 
         <div
           role="progressbar"
-          aria-label={t('ctx.title')}
+          aria-label={t('ctx.usageTitle')}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={Number(stats.usedPct.toFixed(1))}
+          aria-valuenow={Number(usedPct.toFixed(1))}
           className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted"
         >
           <div
@@ -274,47 +304,27 @@ export function ContextPopover({
               barFillClass,
             )}
             style={{
-              transform: `scaleX(${(Math.min(100, Math.max(1, stats.usedPct)) / 100).toFixed(4)})`,
+              transform: `scaleX(${(totalTokens > 0 ? Math.min(100, Math.max(1, usedPct)) / 100 : 0).toFixed(4)})`,
             }}
           />
         </div>
 
-        {running ? (
-          <div className="mt-2.5 flex flex-col gap-1">
-            <p className="text-xs text-muted-foreground">
-              {t('ctx.estimated')}
-            </p>
-            <p
-              data-testid="context-streaming-exact"
-              className="font-mono text-2xs text-foreground tabular-nums"
-            >
-              {formatExactTokens(stats.totalTokens)} /{' '}
-              {formatExactTokens(stats.maxTokens)}
-            </p>
-          </div>
-        ) : (
-          <dl className="mt-2.5 flex flex-col gap-1 text-xs">
-            {stats.rows.map((row) => (
-              <div
-                key={row.key}
-                className="flex items-center justify-between gap-2"
-              >
-                <dt className="truncate text-muted-foreground">{t(row.key)}</dt>
-                <dd className="flex shrink-0 items-center gap-2 font-mono text-2xs tabular-nums">
-                  <span className="text-foreground">
-                    {formatExactTokens(row.tokens)}
-                  </span>
-                  <span className="w-10 text-right text-muted-foreground">
-                    {formatExactContextPct(row.pct)}
-                  </span>
-                </dd>
-              </div>
-            ))}
-          </dl>
-        )}
-
         {showActionsSection ? (
           <div className="mt-3 flex flex-col gap-1.5 border-t border-border pt-2.5">
+            {showCompactAction && onCompact ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="context-compact-btn"
+                disabled={compacting}
+                onClick={onCompact}
+                className="ello-press h-7 w-full gap-1.5 text-xs"
+              >
+                <Minimize2 aria-hidden className="size-3.5" />
+                <span>{t('ctx.compactContext')}</span>
+              </Button>
+            ) : null}
             {onOpenInspector ? (
               <Button
                 type="button"
@@ -331,19 +341,6 @@ export function ContextPopover({
               >
                 <Layers aria-hidden className="size-3.5" />
                 <span>{t('ctx.inspectPrompt')}</span>
-              </Button>
-            ) : null}
-            {showCompactAction && onCompact ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={compacting}
-                onClick={onCompact}
-                className="ello-press h-7 w-full gap-1.5 text-xs"
-              >
-                <Minimize2 aria-hidden className="size-3.5" />
-                <span>{t('ctx.compact')}</span>
               </Button>
             ) : null}
           </div>

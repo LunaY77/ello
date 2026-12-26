@@ -13,6 +13,10 @@ const APP_DIR = fileURLToPath(new URL('..', import.meta.url));
 const STATIC_DIR = resolve(APP_DIR, 'storybook-static');
 const AXE_PATH = require.resolve('axe-core');
 
+/** 每个 Worker 复页巡检该数量后重建页面，平衡复页提速与长时内存占用。 */
+const RECYCLE_AFTER_STORIES = 50;
+const STORY_RENDER_TIMEOUT_MS = 10_000;
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -26,8 +30,8 @@ const MIME_TYPES = {
 };
 
 /**
- * 解析 Storybook 巡检并发度：默认 `Math.min(os.availableParallelism(), 4)`，
- * 避免在 2-vCPU CI Runner 上启动过多 Chromium 实例互相抢核；支持经环境变量覆盖。
+ * 解析 Storybook 巡检并发度：默认 `Math.min(os.availableParallelism(), 6)`，
+ * 避免在低核 CI Runner 上启动过多 Chromium 实例互相抢核；支持经环境变量覆盖。
  */
 function resolveConcurrency(totalStories) {
   const raw = process.env.VERIFY_STORYBOOK_CONCURRENCY;
@@ -44,7 +48,7 @@ function resolveConcurrency(totalStories) {
     typeof os.availableParallelism === 'function'
       ? os.availableParallelism()
       : os.cpus().length;
-  return Math.min(Math.max(1, available), 4, totalStories);
+  return Math.min(Math.max(1, available), 6, totalStories);
 }
 
 /**
@@ -161,6 +165,113 @@ async function waitForAnimationsSettled(page, maxWaitMs = 1_500) {
   }, maxWaitMs);
 }
 
+/**
+ * 通过 Storybook preview channel 同页切换至下一个 story 并复位为 light 主题，避免重复导航与重复注入 axe-core。
+ */
+async function switchStoryInPlace(page, storyId) {
+  const switched = await page.evaluate(
+    async ({ id, timeoutMs }) => {
+      const preview = window.__STORYBOOK_PREVIEW__;
+      if (
+        !preview?.channel ||
+        typeof preview.storyStoreValue?.userGlobals?.update !== 'function' ||
+        !window.axe
+      ) {
+        return false;
+      }
+
+      // 切 story 前静默复位 userGlobals 至 light，不触发旧 story 二次重绘；
+      // 若目标 story 自身通过 `globals: { theme: 'dark' }` 固定暗色，ThemeRoot 会在渲染时恢复暗色。
+      const snapStyle = document.createElement('style');
+      snapStyle.id = '__verify-theme-snap';
+      snapStyle.textContent =
+        '*, *::before, *::after { transition: none !important; }';
+      document.head.appendChild(snapStyle);
+
+      try {
+        preview.storyStoreValue.userGlobals.update({
+          theme: 'light',
+          a11y: { manual: true },
+        });
+        document.documentElement.classList.remove('dark');
+        document.documentElement.style.colorScheme = 'light';
+
+        await new Promise((resolveStory, rejectStory) => {
+          let settled = false;
+          const cleanup = () => {
+            clearTimeout(timer);
+            preview.channel.off('storyRendered', onRendered);
+            preview.channel.off('storyErrored', onErrored);
+            preview.channel.off('storyThrewException', onException);
+            preview.channel.off('storyMissing', onMissing);
+          };
+          const done = (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (err) {
+              rejectStory(err);
+            } else {
+              resolveStory();
+            }
+          };
+          const onRendered = (renderedId) => {
+            if (renderedId === id) {
+              done(null);
+            }
+          };
+          const onErrored = (payload) => {
+            const detail =
+              payload && typeof payload === 'object'
+                ? `${payload.title || 'storyErrored'}: ${payload.description || ''}`
+                : String(payload);
+            done(new Error(detail));
+          };
+          const onException = (err) => {
+            const msg =
+              err && typeof err === 'object' && 'message' in err
+                ? String(err.message)
+                : String(err);
+            done(new Error(`storyThrewException: ${msg}`));
+          };
+          const onMissing = (missingId) => {
+            done(new Error(`storyMissing: ${String(missingId || id)}`));
+          };
+          const timer = setTimeout(() => {
+            done(new Error(`storyRendered 超时（${timeoutMs}ms）：${id}`));
+          }, timeoutMs);
+
+          preview.channel.on('storyRendered', onRendered);
+          preview.channel.on('storyErrored', onErrored);
+          preview.channel.on('storyThrewException', onException);
+          preview.channel.on('storyMissing', onMissing);
+
+          preview.channel.emit('setCurrentStory', {
+            storyId: id,
+            viewMode: 'story',
+          });
+        });
+
+        void document.documentElement.offsetHeight;
+        await new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r)),
+        );
+      } finally {
+        snapStyle.remove();
+      }
+      return true;
+    },
+    { id: storyId, timeoutMs: STORY_RENDER_TIMEOUT_MS },
+  );
+
+  if (switched) {
+    await page.waitForSelector('#storybook-root > *', {
+      timeout: STORY_RENDER_TIMEOUT_MS,
+    });
+  }
+  return switched;
+}
+
 function collectAxeViolations(axeResults, errors) {
   for (const violation of axeResults.violations) {
     const nodes = violation.nodes
@@ -202,39 +313,74 @@ async function main() {
       viewport: { width: 1280, height: 820 },
       reducedMotion: 'reduce',
     });
-    const page = await context.newPage();
+
+    /** @type {import('@playwright/test').Page | null} */
+    let page = null;
+    let pageReady = false;
+    let storiesOnPage = 0;
+    /** @type {string[]} */
+    let activeErrors = [];
+
+    const onPageError = (err) => activeErrors.push(`pageerror: ${err.message}`);
+    const onConsole = (msg) => {
+      if (msg.type() === 'error') {
+        activeErrors.push(`console.error: ${msg.text()}`);
+      }
+    };
+
+    async function resetPage() {
+      if (page) {
+        page.off('pageerror', onPageError);
+        page.off('console', onConsole);
+        await page.close();
+      }
+      page = await context.newPage();
+      page.on('pageerror', onPageError);
+      page.on('console', onConsole);
+      pageReady = false;
+      storiesOnPage = 0;
+    }
+
+    async function coldLoadStory(storyId) {
+      if (!page) {
+        await resetPage();
+      }
+      // 通过 `verify=1` 与 `a11y.manual:!true` 关闭 addon-a11y 自动扫描，仅由本脚本独家执行一次确定性 axe.run()。
+      const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(storyId)}&viewMode=story&verify=1&globals=theme:light;a11y.manual:!true`;
+      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#storybook-root > *', {
+        timeout: STORY_RENDER_TIMEOUT_MS,
+      });
+      await page.addScriptTag({ content: axeSource });
+      pageReady = true;
+    }
 
     try {
+      await resetPage();
+
       while (cursor < stories.length) {
         const story = stories[cursor];
         cursor += 1;
 
-        let activeErrors = [];
-        const onPageError = (err) =>
-          activeErrors.push(`pageerror: ${err.message}`);
-        const onConsole = (msg) => {
-          if (msg.type() === 'error') {
-            activeErrors.push(`console.error: ${msg.text()}`);
-          }
-        };
-        page.on('pageerror', onPageError);
-        page.on('console', onConsole);
+        if (storiesOnPage >= RECYCLE_AFTER_STORIES) {
+          await resetPage();
+        }
 
         const lightErrors = [];
         const darkErrors = [];
         activeErrors = lightErrors;
-
-        // 通过 `verify=1` 与 `a11y.manual:!true` 关闭 addon-a11y 自动扫描，仅由本脚本独家执行一次确定性 axe.run()。
-        const targetUrl = `${server.url}/iframe.html?id=${encodeURIComponent(story.id)}&viewMode=story&verify=1&globals=theme:light;a11y.manual:!true`;
-        let pageLoaded = false;
+        let storyLoaded = false;
 
         try {
-          await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
-          await page.waitForSelector('#storybook-root > *', {
-            timeout: 10_000,
-          });
-          await page.addScriptTag({ content: axeSource });
-          pageLoaded = true;
+          if (!pageReady) {
+            await coldLoadStory(story.id);
+          } else {
+            const reused = await switchStoryInPlace(page, story.id);
+            if (!reused) {
+              await coldLoadStory(story.id);
+            }
+          }
+          storyLoaded = true;
           await waitForAnimationsSettled(page);
 
           // 1. Light 主题断言 + axe（注意：部分 story 自身通过 `globals: { theme: 'dark' }` 固定暗色，保留其原始渲染态）
@@ -256,7 +402,7 @@ async function main() {
         // 2. 同页切换至 Dark 主题（经 Storybook preview channel 更新 globals，触发 ThemeRoot 同步 html.dark 与 colorScheme）
         activeErrors = darkErrors;
         try {
-          if (!pageLoaded) {
+          if (!storyLoaded) {
             throw new Error('前置页面加载失败，跳过 dark 主题校验');
           }
           await page.evaluate(async () => {
@@ -313,17 +459,24 @@ async function main() {
           darkErrors.push(
             `render: ${err instanceof Error ? err.message : String(err)}`,
           );
-        } finally {
-          page.off('pageerror', onPageError);
-          page.off('console', onConsole);
         }
 
         checked += 1;
         if (darkErrors.length > 0) {
           failures.push({ id: story.id, theme: 'dark', errors: darkErrors });
         }
+
+        storiesOnPage += 1;
+        // 遇错立即销毁并重建页面，防止单个损坏 story 污染后续巡检
+        if (lightErrors.length > 0 || darkErrors.length > 0) {
+          await resetPage();
+        }
       }
     } finally {
+      if (page) {
+        page.off('pageerror', onPageError);
+        page.off('console', onConsole);
+      }
       await context.close();
     }
   }
