@@ -3,6 +3,7 @@ package safefs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -154,7 +155,8 @@ func NormalizePathUnderRoot(rootReal, rawPath string, allowRoot bool) (relSlash 
 	return relSlash, canonical, nil
 }
 
-// ReadFile reads a regular file strictly inside the sandbox via os.Root.
+// ReadFile reads a regular file strictly inside the sandbox via os.Root from
+// the single opened descriptor (avoiding a second openat TOCTOU window).
 func (s *Sandbox) ReadFile(relSlash string) ([]byte, fs.FileInfo, error) {
 	if _, _, err := s.Resolve(relSlash, false); err != nil {
 		return nil, nil, err
@@ -171,7 +173,7 @@ func (s *Sandbox) ReadFile(relSlash string) ([]byte, fs.FileInfo, error) {
 	if info.IsDir() {
 		return nil, info, fmt.Errorf("%w: %s is a directory", ErrUnsafePath, relSlash)
 	}
-	data, err := s.osRoot.ReadFile(relSlash)
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, info, err
 	}

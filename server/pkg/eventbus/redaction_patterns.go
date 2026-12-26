@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Default secret redaction constants.
@@ -154,13 +155,22 @@ type SecretRegistry interface {
 	GetSecrets() []string
 }
 
-// InMemorySecretRegistry is a thread-safe, bounded LRU secret registry.
+type compiledSecretCache struct {
+	minLen   int
+	variants []secretVariant
+}
+
+// InMemorySecretRegistry is a thread-safe, bounded LRU secret registry that
+// caches compiled dynamic-secret regex variants across mutations so hot-path
+// RedactText calls avoid per-call regexp compilation.
 type InMemorySecretRegistry struct {
 	mu         sync.Mutex
 	maxSecrets int
 	minLength  int
 	order      *list.List
 	index      map[string]*list.Element
+	version    uint64
+	cache      atomic.Pointer[compiledSecretCache]
 }
 
 // NewInMemorySecretRegistry constructs a bounded LRU secret registry.
@@ -207,6 +217,8 @@ func (r *InMemorySecretRegistry) Register(secret string) bool {
 		}
 		r.order.Remove(oldest)
 	}
+	r.version++
+	r.cache.Store(nil)
 	return true
 }
 
@@ -220,6 +232,8 @@ func (r *InMemorySecretRegistry) Unregister(secret string) bool {
 	}
 	delete(r.index, secret)
 	r.order.Remove(elem)
+	r.version++
+	r.cache.Store(nil)
 	return true
 }
 
@@ -227,8 +241,38 @@ func (r *InMemorySecretRegistry) Unregister(secret string) bool {
 func (r *InMemorySecretRegistry) Clear() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.order.Len() == 0 {
+		return
+	}
 	r.order.Init()
 	clear(r.index)
+	r.version++
+	r.cache.Store(nil)
+}
+
+// compiledVariants returns the precompiled secretVariant slice for minLen,
+// serving lock-free from the atomic cache when the registry version is unchanged.
+func (r *InMemorySecretRegistry) compiledVariants(minLen int) []secretVariant {
+	if snap := r.cache.Load(); snap != nil && snap.minLen == minLen {
+		return snap.variants
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if snap := r.cache.Load(); snap != nil && snap.minLen == minLen {
+		return snap.variants
+	}
+	secrets := make([]string, 0, r.order.Len())
+	for elem := r.order.Front(); elem != nil; elem = elem.Next() {
+		if val, ok := elem.Value.(string); ok {
+			secrets = append(secrets, val)
+		}
+	}
+	variants := expandSecretVariants(secrets, minLen)
+	r.cache.Store(&compiledSecretCache{
+		minLen:   minLen,
+		variants: variants,
+	})
+	return variants
 }
 
 // GetSecrets returns a snapshot of all active registered secrets.
@@ -257,7 +301,19 @@ type secretVariant struct {
 }
 
 func normalizeKey(key string) string {
-	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
+	trimmed := strings.TrimSpace(key)
+	needsNorm := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c == '-' || (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			needsNorm = true
+			break
+		}
+	}
+	if !needsNorm {
+		return trimmed
+	}
+	return strings.ReplaceAll(strings.ToLower(trimmed), "-", "_")
 }
 
 func isSensitiveAttrKey(key string) bool {

@@ -83,6 +83,7 @@ var sensitiveSuffixes = []string{
 	"_API_KEY",
 	"_SECRET_KEY",
 	"_ACCESS_KEY",
+	"_ENCRYPT_KEY",
 	"_TOKEN",
 	"_SECRET",
 	"_PASSWORD",
@@ -113,7 +114,7 @@ func IsSensitiveKey(key string) bool {
 			return true
 		}
 	}
-	return false
+	return strings.HasPrefix(upper, "ELLO_") && strings.HasSuffix(upper, "_APP_ID")
 }
 
 // SanitizeEnv builds a non-nil subprocess environment slice by stripping all
@@ -195,7 +196,7 @@ func SanitizeEnvWithExtraPass(
 	indexByKey := make(map[string]int, len(base)+len(extraEnv)+8)
 
 	setEntry := func(key, entry string) {
-		norm := normalizeEnvKey(key)
+		norm := strings.ToUpper(key)
 		if idx, exists := indexByKey[norm]; exists {
 			out[idx] = entry
 			return
@@ -204,18 +205,40 @@ func SanitizeEnvWithExtraPass(
 		out = append(out, entry)
 	}
 
+	type baseEntry struct {
+		key   string
+		val   string
+		entry string
+	}
+	keptBase := make([]baseEntry, 0, len(base))
 	for _, entry := range base {
 		key, val, ok := strings.Cut(entry, "=")
 		if !ok || key == "" {
 			continue
 		}
-		if IsNeverPassKey(key) || IsSensitiveKey(key) {
+		if IsNeverPassKey(key) {
 			if len(val) >= minBlockedSecretValueLen {
 				blockedValues[val] = struct{}{}
 			}
 			continue
 		}
-		setEntry(key, entry)
+		if IsSensitiveKey(key) {
+			if _, allowed := passSet[strings.ToUpper(strings.TrimSpace(key))]; !allowed {
+				if len(val) >= minBlockedSecretValueLen {
+					blockedValues[val] = struct{}{}
+				}
+				continue
+			}
+		}
+		keptBase = append(keptBase, baseEntry{key: key, val: val, entry: entry})
+	}
+	for _, be := range keptBase {
+		if len(be.val) >= minBlockedSecretValueLen {
+			if _, leaked := blockedValues[be.val]; leaked {
+				continue
+			}
+		}
+		setEntry(be.key, be.entry)
 	}
 
 	for _, group := range defaults {

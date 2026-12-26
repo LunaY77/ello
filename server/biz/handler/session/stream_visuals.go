@@ -12,6 +12,7 @@ import (
 
 	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	"github.com/LunaY77/ello/server/biz/pack"
+	sessionsse "github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -73,35 +74,15 @@ func (h *Handler) StreamSession(ctx context.Context, c *app.RequestContext) {
 		defer close(workerDone)
 		defer cancel()
 		defer h.unregisterStream(streamID)
-		_ = h.svc.StreamSession(streamCtx, sid, cursor, func(rawFrame string) error {
-			return writeSessionSSEFrame(writer, rawFrame)
+		_ = h.svc.StreamSessionFrames(streamCtx, sid, cursor, func(frame sessionsse.WireFrame) error {
+			if frame.Comment != "" {
+				return writer.WriteComment(frame.Comment)
+			}
+			return writer.WriteEvent(frame.ID, frame.Event, frame.Data)
 		})
 	})
 	<-workerDone
 	c.SetConnectionClose()
-}
-
-func writeSessionSSEFrame(writer *sse.Writer, rawFrame string) error {
-	if strings.HasPrefix(rawFrame, ":") {
-		comment := strings.TrimSpace(strings.TrimPrefix(rawFrame, ":"))
-		if comment == "" {
-			comment = "ping"
-		}
-		return writer.WriteComment(comment)
-	}
-	var id, eventType string
-	var dataLines []string
-	for _, line := range strings.Split(strings.TrimRight(rawFrame, "\n"), "\n") {
-		switch {
-		case strings.HasPrefix(line, "id:"):
-			id = strings.TrimSpace(strings.TrimPrefix(line, "id:"))
-		case strings.HasPrefix(line, "event:"):
-			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
-		case strings.HasPrefix(line, "data:"):
-			dataLines = append(dataLines, strings.TrimPrefix(line, "data: "))
-		}
-	}
-	return writer.WriteEvent(id, eventType, []byte(strings.Join(dataLines, "\n")))
 }
 
 // GetSessionVisual handles GET /v1/sessions/:sid/visuals/:filename.

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
+
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -100,11 +102,12 @@ type claudeHandle struct {
 	recorder  *core.ProcessJournalRecorder
 	stopGrace time.Duration
 
-	mu        sync.Mutex
-	cancelled bool
-	outcome   scheduler.RunOutcome
-	waitErr   error
-	done      chan struct{}
+	mu          sync.Mutex
+	cancelled   bool
+	approvalErr error
+	outcome     scheduler.RunOutcome
+	waitErr     error
+	done        chan struct{}
 }
 
 // RunID returns the active run identifier.
@@ -164,13 +167,28 @@ func (h *claudeHandle) Wait(ctx context.Context) (scheduler.RunOutcome, error) {
 func (h *claudeHandle) runLoop(ctx context.Context) {
 	defer close(h.done)
 	defer h.recorder.Discard()
+
+	// Dispatch inbound control_request approvals onto gopool workers so a
+	// multi-minute HITL approval wait never blocks stdout draining and
+	// backpressure-deadlocks the Claude CLI subprocess pipe.
+	approvalCtx, cancelApprovals := context.WithCancel(ctx)
+	var approvalWG sync.WaitGroup
+
 	readErr := core.ReadNDJSONLines(h.mp.Stdout(), func(line []byte) error {
 		raw := json.RawMessage(line)
 		if !core.IsJSONObject(raw) {
 			return nil
 		}
 		if ctrl := ExtractControlRequest(raw); ctrl != nil {
-			return h.handleApproval(ctx, ctrl)
+			reqCtrl := ctrl
+			approvalWG.Add(1)
+			gopool.CtxGo(approvalCtx, func() {
+				defer approvalWG.Done()
+				if err := h.handleApproval(approvalCtx, reqCtrl); err != nil {
+					h.recordApprovalError(err)
+				}
+			})
+			return nil
 		}
 		h.state.TranslateFrame(raw, h.req, h.redactor)
 		if h.state.turnCompleted {
@@ -178,8 +196,22 @@ func (h *claudeHandle) runLoop(ctx context.Context) {
 		}
 		return nil
 	})
+	cancelApprovals()
+	approvalWG.Wait()
+
 	exitCode, waitErr := h.mp.Wait()
 	h.outcome, h.waitErr = h.buildFinalOutcome(ctx, exitCode, readErr, waitErr)
+}
+
+func (h *claudeHandle) recordApprovalError(err error) {
+	if err == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.approvalErr == nil {
+		h.approvalErr = err
+	}
+	h.mu.Unlock()
 }
 
 // handleApproval evaluates an inbound Claude `control_request` via the shared
@@ -224,9 +256,9 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 			"request_id", ctrl.RequestID,
 			"error", err,
 		)
-		h.state.terminalErr = errno.HarnessExecutionError.WithMessage("failed to encode Claude approval response").WithCause(err)
+		appErr := errno.HarnessExecutionError.WithMessage("failed to encode Claude approval response").WithCause(err)
 		_ = h.mp.ForceKill()
-		return h.state.terminalErr
+		return appErr
 	}
 	if err := h.mp.WriteLine(raw); err != nil {
 		slog.ErrorContext(ctx, "failed to write Claude approval response to stdin",
@@ -234,9 +266,9 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 			"request_id", ctrl.RequestID,
 			"error", err,
 		)
-		h.state.terminalErr = errno.HarnessExecutionError.WithMessage("failed to deliver Claude approval response").WithCause(err)
+		appErr := errno.HarnessExecutionError.WithMessage("failed to deliver Claude approval response").WithCause(err)
 		_ = h.mp.ForceKill()
-		return h.state.terminalErr
+		return appErr
 	}
 	return nil
 }
@@ -244,6 +276,7 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, readErr, waitErr error) (scheduler.RunOutcome, error) {
 	h.mu.Lock()
 	cancelled := h.cancelled
+	approvalErr := h.approvalErr
 	h.mu.Unlock()
 
 	usage := &scheduler.RunUsage{
@@ -274,10 +307,14 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 		outcome.Status = scheduler.RunStatusCancelled
 		return outcome, nil
 	}
-	if h.state.terminalErr != nil {
+	terminalErr := h.state.terminalErr
+	if terminalErr == nil {
+		terminalErr = approvalErr
+	}
+	if terminalErr != nil {
 		outcome.Status = scheduler.RunStatusFailed
-		code := core.ExtractErrKey(h.state.terminalErr)
-		msg := core.SafeErrorDetail(h.redactor, h.state.terminalErr, errno.HarnessExecutionError)
+		code := core.ExtractErrKey(terminalErr)
+		msg := core.SafeErrorDetail(h.redactor, terminalErr, errno.HarnessExecutionError)
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &msg
 		return outcome, nil

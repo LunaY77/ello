@@ -69,7 +69,7 @@ type Adapter struct {
 	catalog                 ModelCatalog
 	elloHome                string
 	staticCatalogOnly       bool
-	modelsCache             *nativeModelsFileCache
+	modelsCache             *ModelsFileCache
 	lastProbeFileGen        uint64
 	gatewayDiscoveryClient  *http.Client
 	gatewayRuntimeClient    *http.Client
@@ -113,9 +113,9 @@ func NewAdapter(opts Options) *Adapter {
 	if elloHome == "" && !staticCatalogOnly {
 		elloHome = strings.TrimSpace(envLookup("ELLO_HOME"))
 	}
-	var modelsCache *nativeModelsFileCache
+	var modelsCache *ModelsFileCache
 	if !staticCatalogOnly {
-		modelsCache = newNativeModelsFileCache(elloHome)
+		modelsCache = NewModelsFileCache(elloHome)
 	}
 	discoveryClient := buildGatewayDiscoveryClient(opts.GatewayHTTPClient)
 	runtimeClient := buildGatewayRuntimeClient(opts.GatewayHTTPClient)
@@ -267,7 +267,7 @@ func (a *Adapter) IsProbeCacheStale() bool {
 	a.mu.RLock()
 	lastGen := a.lastProbeFileGen
 	a.mu.RUnlock()
-	return a.modelsCache.hasChangedSince(lastGen)
+	return a.modelsCache.HasChangedSince(lastGen)
 }
 
 // Start validates execution boundaries and model availability, then launches an
@@ -348,7 +348,7 @@ func (a *Adapter) syncModelsFileOnDisk() {
 	if a.modelsCache == nil {
 		return
 	}
-	mf, changed, _ := a.modelsCache.loadWithGen()
+	mf, changed, _ := a.modelsCache.LoadWithGen()
 	if mf != nil && mf.APIKey != "" {
 		a.recordDynamicSecret(mf.APIKey)
 	}
@@ -381,7 +381,7 @@ func (a *Adapter) refreshDynamicDiscovery(ctx context.Context, recordProbeGen bo
 	var mf *ModelsFile
 	var fileGen uint64
 	if a.modelsCache != nil {
-		mf, _, fileGen = a.modelsCache.loadWithGen()
+		mf, _, fileGen = a.modelsCache.LoadWithGen()
 	}
 	if mf != nil && mf.APIKey != "" {
 		a.recordDynamicSecret(mf.APIKey)

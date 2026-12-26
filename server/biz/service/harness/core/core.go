@@ -215,8 +215,10 @@ type SessionBusSink struct {
 	Redactor *eventbus.SecretRedactor
 }
 
-// Emit normalizes payload into canonical JSON, applies JSON-safe secret
-// redaction, and publishes the event to Bus.
+// Emit publishes payload to Bus. When Bus already has a SecretRedactor
+// configured, payload is forwarded directly so EventBus.Publish serves as the
+// single normalization, redaction, and canonical JSON encoding point. Only
+// when Bus lacks a redactor does SessionBusSink apply s.Redactor as a fallback.
 func (s *SessionBusSink) Emit(
 	sessionID string,
 	eventType sse.EventType,
@@ -227,14 +229,15 @@ func (s *SessionBusSink) Emit(
 	if s == nil || s.Bus == nil || s.Bus.IsClosed() {
 		return
 	}
-	raw, err := sse.NormalizeEventPayload(payload)
-	if err != nil {
+	if s.Redactor != nil && !s.Bus.HasRedactor() {
+		raw, err := sse.NormalizeEventPayload(payload)
+		if err != nil {
+			return
+		}
+		_, _ = s.Bus.Publish(sessionID, eventType, harnessID, runID, sse.RedactEventPayload(s.Redactor, raw))
 		return
 	}
-	if s.Redactor != nil {
-		raw = sse.RedactEventPayload(s.Redactor, raw)
-	}
-	_, _ = s.Bus.Publish(sessionID, eventType, harnessID, runID, raw)
+	_, _ = s.Bus.Publish(sessionID, eventType, harnessID, runID, payload)
 }
 
 // RunRequest carries all inputs and collaborators for executing a harness run.

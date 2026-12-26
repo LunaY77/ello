@@ -258,6 +258,21 @@ func TestSSEBusSlowConsumerEvictionNoDeadlock(t *testing.T) {
 	if !slowSub.Evicted() {
 		t.Fatalf("expected slowSub.Evicted() == true")
 	}
+	// Draining slowSub after eviction delivers the buffered events followed by a
+	// resync_required (slow_consumer) notice before returning false.
+	var sawSlowResync bool
+	for range 10 {
+		item, ok := slowSub.Next(ctx)
+		if !ok {
+			break
+		}
+		if item.Resync != nil && item.Resync.Reason == sse.ResyncSlowConsumer {
+			sawSlowResync = true
+		}
+	}
+	if !sawSlowResync {
+		t.Fatal("expected slow_consumer resync_required notice on evicted subscription")
+	}
 	slowSub.Close()
 
 	if got := <-fastDone; got != 20 {

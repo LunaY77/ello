@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,16 +68,11 @@ func TestAgyUnitProbeHelperProcess(t *testing.T) {
 				})
 				os.Exit(0)
 			case "ok-with-delay":
-				if marker := os.Getenv("ELLO_UNIT_PROBE_STARTED_FILE"); marker != "" {
-					_ = os.WriteFile(marker, []byte("started"), 0o600)
-				}
-				if gate := os.Getenv("ELLO_UNIT_PROBE_RELEASE_FILE"); gate != "" {
-					deadline := time.Now().Add(5 * time.Second)
-					for time.Now().Before(deadline) {
-						if _, err := os.Stat(gate); err == nil {
-							break
-						}
-						time.Sleep(10 * time.Millisecond)
+				if gateAddr := os.Getenv("ELLO_UNIT_PROBE_GATE_ADDR"); gateAddr != "" {
+					if conn, dErr := net.DialTimeout("tcp", gateAddr, 5*time.Second); dErr == nil {
+						var b [1]byte
+						_, _ = conn.Read(b[:])
+						_ = conn.Close()
 					}
 				}
 				emit(map[string]any{
@@ -428,8 +424,11 @@ func TestAgyProbeTransientErrorNotCachedAndConcurrentColdStartCoalesced(t *testi
 	mode.Store("transient-32000")
 	var spawns atomic.Int32
 
-	startedFile := filepath.Join(t.TempDir(), "started")
-	releaseFile := filepath.Join(t.TempDir(), "release")
+	gateLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen probe rendezvous gate: %v", err)
+	}
+	defer func() { _ = gateLn.Close() }()
 
 	adapter := NewAdapter(Options{
 		Binary:  "agy",
@@ -442,8 +441,7 @@ func TestAgyProbeTransientErrorNotCachedAndConcurrentColdStartCoalesced(t *testi
 			m, _ := mode.Load().(string)
 			return agyUnitProbeCmdFactory(
 				m,
-				"ELLO_UNIT_PROBE_STARTED_FILE="+startedFile,
-				"ELLO_UNIT_PROBE_RELEASE_FILE="+releaseFile,
+				"ELLO_UNIT_PROBE_GATE_ADDR="+gateLn.Addr().String(),
 			)(c, name, args...)
 		},
 	})
@@ -474,17 +472,13 @@ func TestAgyProbeTransientErrorNotCachedAndConcurrentColdStartCoalesced(t *testi
 		}(i)
 	}
 
-	// Wait until the single coalesced helper subprocess reaches session/new, then release it.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, statErr := os.Stat(startedFile); statErr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Accept the single coalesced helper subprocess at session/new and release it immediately.
+	_ = gateLn.(*net.TCPListener).SetDeadline(time.Now().Add(5 * time.Second))
+	conn, aErr := gateLn.Accept()
+	if aErr != nil {
+		t.Fatalf("accept coalesced probe subprocess: %v", aErr)
 	}
-	if err := os.WriteFile(releaseFile, []byte("go"), 0o600); err != nil {
-		t.Fatalf("write releaseFile: %v", err)
-	}
+	_ = conn.Close()
 	wg.Wait()
 
 	for i := range 2 {

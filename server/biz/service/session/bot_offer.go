@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -1342,19 +1341,7 @@ func formatBotOfferAcceptedWakePrompt(offerID string, created *AtomicBotOfferCre
 }
 
 func (s *Service) lockOffer(sessionID, offerID string) func() {
-	key := sessionID + "::" + offerID
-	s.offerLocksMu.Lock()
-	if s.offerLocks == nil {
-		s.offerLocks = make(map[string]*sync.Mutex)
-	}
-	mu, ok := s.offerLocks[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		s.offerLocks[key] = mu
-	}
-	s.offerLocksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	return s.offerLocks.Lock(offerLockKey{sessionID: sessionID, offerID: offerID})
 }
 
 func (s *Service) invokeBotOfferResolvedHook(ctx context.Context, ev BotOfferResolvedEvent) {

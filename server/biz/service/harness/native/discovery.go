@@ -290,7 +290,10 @@ type ModelsFile struct {
 	Models  []ModelsFileEntry `json:"models"`
 }
 
-type nativeModelsFileCache struct {
+// ModelsFileCache caches `$ELLO_HOME/models.json` safely using os.Lstat +
+// opened-FD f.Stat() (rejecting symlinks, non-regular files, and files > 2 MiB)
+// and reloads automatically whenever mtime or size changes.
+type ModelsFileCache struct {
 	path    string
 	mu      sync.Mutex
 	loaded  bool
@@ -300,17 +303,28 @@ type nativeModelsFileCache struct {
 	file    *ModelsFile
 }
 
-func newNativeModelsFileCache(elloHome string) *nativeModelsFileCache {
+// NewModelsFileCache constructs a ModelsFileCache for `$elloHome/models.json`.
+// Returns nil when elloHome is blank.
+func NewModelsFileCache(elloHome string) *ModelsFileCache {
 	trimmed := strings.TrimSpace(elloHome)
 	if trimmed == "" {
 		return nil
 	}
-	return &nativeModelsFileCache{
+	return &ModelsFileCache{
 		path: filepath.Join(trimmed, nativeModelsJSONFileName),
 	}
 }
 
-func (c *nativeModelsFileCache) loadWithGen() (*ModelsFile, bool, uint64) {
+// Load returns a defensive copy of the current ModelsFile along with whether
+// the cached configuration changed since the previous load.
+func (c *ModelsFileCache) Load() (*ModelsFile, bool) {
+	mf, changed, _ := c.LoadWithGen()
+	return mf, changed
+}
+
+// LoadWithGen returns a defensive copy of the current ModelsFile, whether it
+// changed on disk since the previous load, and its monotonic generation counter.
+func (c *ModelsFileCache) LoadWithGen() (*ModelsFile, bool, uint64) {
 	if c == nil || c.path == "" {
 		return nil, false, 0
 	}
@@ -356,7 +370,9 @@ func (c *nativeModelsFileCache) loadWithGen() (*ModelsFile, bool, uint64) {
 	return snap, true, gen
 }
 
-func (c *nativeModelsFileCache) hasChangedSince(lastGen uint64) bool {
+// HasChangedSince reports whether models.json has changed on disk or been
+// reloaded since lastGen.
+func (c *ModelsFileCache) HasChangedSince(lastGen uint64) bool {
 	if c == nil || c.path == "" {
 		return false
 	}
@@ -376,7 +392,7 @@ func (c *nativeModelsFileCache) hasChangedSince(lastGen uint64) bool {
 	return !c.loaded || !c.modTime.Equal(fi.ModTime()) || c.size != fi.Size()
 }
 
-func (c *nativeModelsFileCache) clearIfNeeded() (*ModelsFile, bool, uint64) {
+func (c *ModelsFileCache) clearIfNeeded() (*ModelsFile, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	changed := c.loaded && c.file != nil
@@ -390,7 +406,7 @@ func (c *nativeModelsFileCache) clearIfNeeded() (*ModelsFile, bool, uint64) {
 	return nil, changed, c.gen
 }
 
-func (c *nativeModelsFileCache) storeMalformed(modTime time.Time, size int64) (*ModelsFile, bool, uint64) {
+func (c *ModelsFileCache) storeMalformed(modTime time.Time, size int64) (*ModelsFile, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	changed := c.file != nil
@@ -724,29 +740,36 @@ func collectGatewayTargets(mf *ModelsFile, lookupEnv func(string) string) []nati
 	return targets
 }
 
+var gatewayDialPolicy = netguard.DialPolicy{AllowLoopback: true}
+
 func buildGatewayDiscoveryClient(base *http.Client) *http.Client {
-	client := &http.Client{
-		Timeout: nativeGatewayTimeout,
+	var baseRT http.RoundTripper
+	timeout := nativeGatewayTimeout
+	if base != nil {
+		baseRT = base.Transport
+		if base.Timeout > 0 && base.Timeout < nativeGatewayTimeout {
+			timeout = base.Timeout
+		}
+	}
+	return &http.Client{
+		Transport: netguard.WrapRoundTripperWithPolicy(baseRT, nil, gatewayDialPolicy),
+		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errGatewayRedirectDisallowed
 		},
 	}
-	if base != nil {
-		client.Transport = base.Transport
-		if base.Timeout > 0 && base.Timeout < nativeGatewayTimeout {
-			client.Timeout = base.Timeout
-		}
-	}
-	return client
 }
 
 func buildGatewayRuntimeClient(base *http.Client) *http.Client {
-	if base == nil {
-		return nil
+	var baseRT http.RoundTripper
+	var timeout time.Duration
+	if base != nil {
+		baseRT = base.Transport
+		timeout = base.Timeout
 	}
 	return &http.Client{
-		Transport: base.Transport,
-		Timeout:   base.Timeout,
+		Transport: netguard.WrapRoundTripperWithPolicy(baseRT, nil, gatewayDialPolicy),
+		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errGatewayRedirectDisallowed
 		},

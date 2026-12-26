@@ -277,7 +277,24 @@ func TestRegisterAllAndCallbackToolsIncludingSSRFGuard(t *testing.T) {
 		t.Fatalf("RegisterAll failed: %v", err)
 	}
 	if len(reg.Names()) != 17 {
-		t.Fatalf("expected 17 registered builtin tools, got %d: %v", len(reg.Names()), reg.Names())
+		t.Fatalf("expected 17 registered builtin tools when all deps set, got %d: %v", len(reg.Names()), reg.Names())
+	}
+
+	// Verify nil optional capabilities (SubagentRunner, Tasks, WebSearcher) are omitted.
+	minimalReg, err := tool.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterAll(minimalReg, Dependencies{WorkDir: dir}); err != nil {
+		t.Fatalf("RegisterAll minimal failed: %v", err)
+	}
+	if len(minimalReg.Names()) != 12 {
+		t.Fatalf("expected 12 core builtin tools without optional deps, got %d: %v", len(minimalReg.Names()), minimalReg.Names())
+	}
+	for _, omitted := range []string{"spawn_subagent", "task_status", "task_wait", "task_cancel", "web_search"} {
+		if _, ok := minimalReg.Get(omitted); ok {
+			t.Fatalf("unconfigured optional tool %q should not be registered", omitted)
+		}
 	}
 
 	// Memory round-trip.

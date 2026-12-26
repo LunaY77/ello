@@ -903,7 +903,7 @@ func (s *RunScheduler) buildRunExecRequest(
 		if botWS := ensureUnboundBotWorkspace(elloHome, sessRow.BotID); botWS != "" {
 			boundaryRoots = appendUniqueRoot(boundaryRoots, botWS)
 		}
-		for _, itemID := range s.collectLinkedWorkItemIDs(ctx, sessRow.ID) {
+		for _, itemID := range CollectLinkedWorkItemIDs(ctx, s.db, sessRow.ID) {
 			if artDir := ensureLinkedItemArtifactsDir(elloHome, itemID); artDir != "" {
 				boundaryRoots = appendUniqueRoot(boundaryRoots, artDir)
 			}
@@ -1436,8 +1436,10 @@ func ensureLinkedItemArtifactsDir(elloHome, itemID string) string {
 	return filepath.Join(filepath.Clean(trimmedHome), "items", safeID, "artifacts")
 }
 
-func (s *RunScheduler) collectLinkedWorkItemIDs(ctx context.Context, sessionID string) []string {
-	if strings.TrimSpace(sessionID) == "" || s.db == nil {
+// CollectLinkedWorkItemIDs returns deduplicated work item IDs bound to
+// sessionID directly (work_items.session_id) or via delegation tasks.
+func CollectLinkedWorkItemIDs(ctx context.Context, db *dal.DBPair, sessionID string) []string {
+	if strings.TrimSpace(sessionID) == "" || db == nil {
 		return nil
 	}
 	seen := make(map[string]struct{})
@@ -1453,13 +1455,13 @@ func (s *RunScheduler) collectLinkedWorkItemIDs(ctx context.Context, sessionID s
 		seen[trimmed] = struct{}{}
 		out = append(out, trimmed)
 	}
-	wi := s.db.ReaderQuery.WorkItem
+	wi := db.ReaderQuery.WorkItem
 	if rows, err := wi.WithContext(ctx).Select(wi.ID).Where(wi.SessionID.Eq(sessionID)).Find(); err == nil {
 		for _, r := range rows {
 			add(r.ID)
 		}
 	}
-	st := s.db.ReaderQuery.DelegationTask
+	st := db.ReaderQuery.DelegationTask
 	if tasks, err := st.WithContext(ctx).
 		Select(st.WorkItemID).
 		Where(st.WorkItemID.IsNotNull()).

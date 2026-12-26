@@ -55,9 +55,11 @@ type TreeGuard interface {
 	AssignedPIDs() []int
 	// IsOpen reports whether the underlying guard handle is still active.
 	IsOpen() bool
-	// Terminate performs staged shutdown (SIGTERM -> grace -> SIGKILL on
-	// POSIX; Job Object termination on Windows) without holding caller write
-	// locks, and releases OS handles idempotently.
+	// Terminate performs staged shutdown on POSIX (SIGTERM -> grace -> SIGKILL)
+	// and immediately hard-terminates the Job Object on Windows via
+	// TerminateJobObject (0ms graceful window; grace only bounds the brief
+	// post-kill exit poll up to 500ms). Releases OS handles idempotently
+	// without holding caller write locks.
 	Terminate(ctx context.Context, grace time.Duration) (StopSignal, error)
 	// CloseWithoutKill releases the guard handle without terminating live
 	// processes attached to it. On Windows it clears LimitFlags before

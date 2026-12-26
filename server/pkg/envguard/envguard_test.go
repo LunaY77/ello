@@ -61,9 +61,11 @@ func TestSanitizeEnvWithExtraPassAndSecretGuards(t *testing.T) {
 	t.Parallel()
 
 	base := []string{
-		"PATH=/usr/bin:/bin",
+		"Path=/usr/bin:/bin",
 		"ELLO_API_TOKEN=master_secret_value_123456",
 		"OPENAI_API_KEY=sk-host-secret-999999",
+		"DATABASE_URL=postgres://user:pass@localhost/db",
+		"BASE_ALIAS_LEAK=master_secret_value_123456",
 		"KEEP_ME=base_val",
 	}
 	extraEnv := map[string]string{
@@ -83,15 +85,19 @@ func TestSanitizeEnvWithExtraPassAndSecretGuards(t *testing.T) {
 
 	out := envguard.SanitizeEnvWithExtraPass(base, extraEnv, extraPass, defaults)
 	got := make(map[string]string, len(out))
+	pathCount := 0
 	for _, kv := range out {
 		k, v, ok := strings.Cut(kv, "=")
 		if ok {
+			if strings.EqualFold(k, "PATH") {
+				pathCount++
+			}
 			got[k] = v
 		}
 	}
 
-	if got["PATH"] != "/opt/ello/bin:/usr/bin:/bin" {
-		t.Fatalf("PATH = %q, want prepended PATH", got["PATH"])
+	if pathCount != 1 || got["PATH"] != "/opt/ello/bin:/usr/bin:/bin" {
+		t.Fatalf("PATH = %q (count=%d), want 1 case-folded PATH entry", got["PATH"], pathCount)
 	}
 	if got["ELLO_CLI_COMMAND"] != "/opt/ello/bin/ello" {
 		t.Fatalf("ELLO_CLI_COMMAND = %q, want /opt/ello/bin/ello", got["ELLO_CLI_COMMAND"])
@@ -102,7 +108,7 @@ func TestSanitizeEnvWithExtraPassAndSecretGuards(t *testing.T) {
 	if got["PAGER"] != "cat" || got["CI"] != "true" || got["KEEP_ME"] != "base_val" || got["SAFE_EXTRA"] != "extra_val" {
 		t.Fatalf("unexpected non-sensitive env values: %+v", got)
 	}
-	for _, forbidden := range []string{"ELLO_API_TOKEN", "OPENAI_API_KEY", "UNLISTED_TOKEN", "ALIAS_LEAK_VAR", "GITHUB_TOKEN"} {
+	for _, forbidden := range []string{"ELLO_API_TOKEN", "OPENAI_API_KEY", "DATABASE_URL", "BASE_ALIAS_LEAK", "UNLISTED_TOKEN", "ALIAS_LEAK_VAR", "GITHUB_TOKEN"} {
 		if v, leaked := got[forbidden]; leaked {
 			t.Fatalf("forbidden env key %s leaked with value %q", forbidden, v)
 		}

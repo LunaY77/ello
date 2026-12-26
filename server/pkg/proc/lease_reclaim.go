@@ -26,7 +26,6 @@ func (m *LeaseManager) ReclaimLease(ctx context.Context, leaseID, ownerScope, re
 	rec.released = true
 	rec.releasedAt = time.Now()
 	jobs := extractStopJobsLocked([]*leaseRecord{rec})
-	m.cleanupBindLocksLocked([]*leaseRecord{rec})
 	m.pruneReleasedLocked(rec.releasedAt)
 	m.mu.Unlock()
 
@@ -106,7 +105,6 @@ func (m *LeaseManager) reclaimMatching(
 		leaseIDs = append(leaseIDs, rec.leaseID)
 	}
 	jobs := extractStopJobsLocked(targets)
-	m.cleanupBindLocksLocked(targets)
 	m.pruneReleasedLocked(now)
 	m.mu.Unlock()
 
@@ -205,21 +203,6 @@ func (m *LeaseManager) stopTerminalJob(ctx context.Context, job terminalStopJob)
 		SignalUsed:    sigUsed,
 		ReleasedPorts: releasedPorts,
 		Err:           err,
-	}
-}
-
-func (m *LeaseManager) cleanupBindLocksLocked(records []*leaseRecord) {
-	if len(records) == 0 {
-		return
-	}
-	released := make(map[string]struct{}, len(records))
-	for _, rec := range records {
-		released[rec.leaseID] = struct{}{}
-	}
-	for k := range m.bindLocks {
-		if _, ok := released[k.leaseID]; ok {
-			delete(m.bindLocks, k)
-		}
 	}
 }
 

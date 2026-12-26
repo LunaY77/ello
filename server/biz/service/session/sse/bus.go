@@ -140,10 +140,18 @@ func (b *EventBus) SubscriberCount(sessionID string) int {
 	return 0
 }
 
-// Publish validates and publishes a typed StreamEvent to sessionID, encoding
-// payload once into canonical JSON, appending to the bounded 512-frame ring
-// buffer, and fanning out to subscribers. Any saturated slow consumers are
-// removed under lock and closed after releasing b.mu to guarantee zero deadlock.
+// HasRedactor reports whether the bus is configured with a SecretRedactor so
+// upstream sinks can rely on EventBus.Publish as the single redaction point.
+func (b *EventBus) HasRedactor() bool {
+	return b != nil && b.redactor != nil
+}
+
+// Publish is the single redaction and canonical JSON encoding point for
+// session SSE events. It validates the event, scrubs Payload once when a
+// redactor is configured, pre-encodes the immutable wire JSON envelope once,
+// appends to the bounded 512-frame ring buffer, and fans out to subscribers.
+// Saturated slow consumers are removed under lock and closed after releasing
+// b.mu with a best-effort resync_required notice so clients know to resync.
 func (b *EventBus) Publish(
 	sessionID string,
 	eventType EventType,
@@ -169,6 +177,12 @@ func (b *EventBus) Publish(
 	}
 	if b.redactor != nil {
 		probe.Payload = RedactEventPayload(b.redactor, probe.Payload)
+		probe.redacted = true
+	}
+
+	type evictedSub struct {
+		sub    *Subscription
+		resync *ResyncEvent
 	}
 
 	b.mu.Lock()
@@ -179,19 +193,25 @@ func (b *EventBus) Publish(
 	ch := b.getOrCreateChannelLocked(sessionID)
 	ch.latestSeq++
 	probe.Seq = ch.latestSeq
+	if wireData, mErr := MarshalCanonicalJSONBytes(&probe); mErr == nil {
+		probe.wireData = wireData
+	}
 	ch.appendRing(probe)
 
-	var evicted []*Subscription
+	var evicted []evictedSub
 	for id, sub := range ch.subs {
 		if !sub.tryEnqueue(probe) {
 			delete(ch.subs, id)
-			evicted = append(evicted, sub)
+			evicted = append(evicted, evictedSub{
+				sub:    sub,
+				resync: b.buildResyncEvent(sessionID, ch, ResyncSlowConsumer, nil),
+			})
 		}
 	}
 	b.mu.Unlock()
 
-	for _, sub := range evicted {
-		sub.markClosed("slow_consumer", true)
+	for _, ev := range evicted {
+		ev.sub.markClosedWithResync("slow_consumer", true, ev.resync)
 	}
 	if fn := b.getOnPublish(); fn != nil {
 		fn(probe)
@@ -240,6 +260,20 @@ func (b *EventBus) StreamSSE(
 	lastEventID string,
 	writeFrame func(frame string) error,
 ) error {
+	return b.StreamSSEFrames(ctx, sessionID, lastEventID, func(frame WireFrame) error {
+		return writeFrame(frame.FormatWire())
+	})
+}
+
+// StreamSSEFrames streams structured WireFrames directly to writeFrame without
+// intermediate SSE string assembly or line splitting, emitting a best-effort
+// resync_required frame when a slow consumer is evicted.
+func (b *EventBus) StreamSSEFrames(
+	ctx context.Context,
+	sessionID string,
+	lastEventID string,
+	writeFrame func(frame WireFrame) error,
+) error {
 	sub, err := b.Subscribe(sessionID, lastEventID)
 	if err != nil {
 		return err
@@ -248,7 +282,7 @@ func (b *EventBus) StreamSSE(
 
 	// Emit the connected comment strictly after Subscribe so clients receive
 	// HTTP 200 headers immediately without missing events published after onOpen.
-	if err := writeFrame(SSEConnectedFrame); err != nil {
+	if err := writeFrame(WireFrame{Comment: "connected"}); err != nil {
 		return err
 	}
 
@@ -261,7 +295,7 @@ func (b *EventBus) StreamSSE(
 func (b *EventBus) drainBacklogSSE(
 	ctx context.Context,
 	sub *Subscription,
-	writeFrame func(frame string) error,
+	writeFrame func(frame WireFrame) error,
 ) error {
 	for len(sub.backlog) > 0 {
 		if err := ctx.Err(); err != nil {
@@ -272,11 +306,11 @@ func (b *EventBus) drainBacklogSSE(
 		if item.Event != nil && item.Event.Seq > sub.lastSeq {
 			sub.lastSeq = item.Event.Seq
 		}
-		wire, err := item.FormatSSE(b.redactor)
+		frame, err := item.EncodeWireFrame(b.redactor)
 		if err != nil {
 			return err
 		}
-		if err := writeFrame(wire); err != nil {
+		if err := writeFrame(frame); err != nil {
 			return err
 		}
 	}
@@ -286,7 +320,7 @@ func (b *EventBus) drainBacklogSSE(
 func (b *EventBus) streamLiveSSE(
 	ctx context.Context,
 	sub *Subscription,
-	writeFrame func(frame string) error,
+	writeFrame func(frame WireFrame) error,
 ) error {
 	ticker := time.NewTicker(b.heartbeatInterval)
 	defer ticker.Stop()
@@ -296,9 +330,14 @@ func (b *EventBus) streamLiveSSE(
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-sub.done:
+			if resync := sub.takeEvictResync(); resync != nil {
+				if frame, err := (StreamItem{Resync: resync}).EncodeWireFrame(b.redactor); err == nil {
+					_ = writeFrame(frame)
+				}
+			}
 			return nil
 		case <-ticker.C:
-			if err := writeFrame(SSEHeartbeatFrame); err != nil {
+			if err := writeFrame(WireFrame{Comment: "ping"}); err != nil {
 				return err
 			}
 		case ev := <-sub.ch:
@@ -307,11 +346,11 @@ func (b *EventBus) streamLiveSSE(
 			}
 			sub.lastSeq = ev.Seq
 			evCopy := ev
-			wire, err := (StreamItem{Event: &evCopy}).FormatSSE(b.redactor)
+			frame, err := (StreamItem{Event: &evCopy}).EncodeWireFrame(b.redactor)
 			if err != nil {
 				return err
 			}
-			if err := writeFrame(wire); err != nil {
+			if err := writeFrame(frame); err != nil {
 				return err
 			}
 		}
@@ -544,6 +583,7 @@ type Subscription struct {
 	closed      bool
 	evicted     bool
 	closeReason string
+	evictResync *ResyncEvent
 	done        chan struct{}
 }
 
@@ -597,6 +637,9 @@ func (s *Subscription) Next(ctx context.Context) (StreamItem, bool) {
 				evCopy := ev
 				return StreamItem{Event: &evCopy}, true
 			default:
+				if resync := s.takeEvictResync(); resync != nil {
+					return StreamItem{Resync: resync}, true
+				}
 				return StreamItem{}, false
 			}
 		case ev := <-s.ch:
@@ -617,6 +660,10 @@ func (s *Subscription) Close() {
 }
 
 func (s *Subscription) markClosed(reason string, evicted bool) {
+	s.markClosedWithResync(reason, evicted, nil)
+}
+
+func (s *Subscription) markClosedWithResync(reason string, evicted bool, resync *ResyncEvent) {
 	s.closeMu.Lock()
 	if s.closed {
 		s.closeMu.Unlock()
@@ -625,8 +672,17 @@ func (s *Subscription) markClosed(reason string, evicted bool) {
 	s.closed = true
 	s.evicted = evicted
 	s.closeReason = reason
+	s.evictResync = resync
 	close(s.done)
 	s.closeMu.Unlock()
+}
+
+func (s *Subscription) takeEvictResync() *ResyncEvent {
+	s.closeMu.Lock()
+	resync := s.evictResync
+	s.evictResync = nil
+	s.closeMu.Unlock()
+	return resync
 }
 
 func (s *Subscription) tryEnqueue(ev StreamEvent) bool {

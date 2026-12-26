@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -415,7 +414,7 @@ func (s *RunScheduler) appendUserTurnNode(
 	}
 	hasImages := false
 	for _, p := range item.Parts {
-		if partTypeOfRaw(p) == "input_image" {
+		if sse.PartTypeOfRaw(p) == "input_image" {
 			hasImages = true
 			break
 		}
@@ -439,21 +438,6 @@ func (s *RunScheduler) appendUserTurnNode(
 		GitCheckpointRef:  checkpointRef,
 		HasImages:         hasImages,
 	})
-}
-
-func partTypeOfRaw(raw json.RawMessage) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return ""
-	}
-	var hdr struct {
-		Type json.RawMessage `json:"type"`
-	}
-	if err := json.Unmarshal(trimmed, &hdr); err != nil {
-		return ""
-	}
-	t, _ := sse.ExtractStrictJSONString(hdr.Type)
-	return t
 }
 
 func (s *RunScheduler) updateRunStatus(

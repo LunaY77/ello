@@ -1,9 +1,15 @@
+// Package eventbus provides SecretRedactor, InMemorySecretRegistry, and
+// SpanAttributeRedactor for full-pipeline credential scrubbing across plain
+// text, structured JSON payloads, tool outputs, and OpenTelemetry span
+// attributes.
 package eventbus
 
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 )
 
 // RedactorOption customizes a SecretRedactor instance.
@@ -65,6 +71,10 @@ type SecretRedactor struct {
 	replacement  string
 	minSecretLen int
 	maxDepth     int
+
+	customCacheMu       sync.RWMutex
+	customCacheSecrets  []string
+	customCacheVariants []secretVariant
 }
 
 // NewSecretRedactor constructs a SecretRedactor with full secret-scrubbing rules.
@@ -87,6 +97,17 @@ func (r *SecretRedactor) Replacement() string {
 	return r.replacement
 }
 
+// IsSensitiveKey reports whether key names a sensitive credential field
+// (case- and hyphen/underscore-insensitive) using O(1) map lookup without
+// regex evaluation or reflection.
+func (r *SecretRedactor) IsSensitiveKey(key string) bool {
+	if r == nil {
+		return false
+	}
+	_, ok := sensitiveMappingKeys[normalizeKey(key)]
+	return ok
+}
+
 // Redact replaces matched secret tokens in input with the configured placeholder.
 func (r *SecretRedactor) Redact(input string) string {
 	return r.RedactText(input)
@@ -103,7 +124,7 @@ func (r *SecretRedactor) RedactText(text string, extraSecrets ...string) string 
 	// replacements like "$MASK" or "$1" are never expanded as backreferences.
 	escapedRep := strings.ReplaceAll(rep, "$", "$$")
 	out := pemPrivateKeyRe.ReplaceAllLiteralString(text, rep)
-	out = r.applyDynamicSecrets(out, r.collectSecrets(extraSecrets))
+	out = r.applyDynamicSecretVariants(out, r.resolveDynamicVariants(extraSecrets))
 	out = urlUserinfoRe.ReplaceAllString(out, "${1}://${2}:"+escapedRep+"@")
 	out = urlQuerySecretRe.ReplaceAllString(out, "${1}${2}="+escapedRep)
 	out = doubleQuotedHeaderRe.ReplaceAllString(out, "${1}${2}"+escapedRep+"${4}")
@@ -230,12 +251,46 @@ func (r *SecretRedactor) collectSecrets(extra []string) []string {
 	return out
 }
 
-func (r *SecretRedactor) applyDynamicSecrets(text string, secrets []string) string {
-	if text == "" || len(secrets) == 0 {
+func (r *SecretRedactor) resolveDynamicVariants(extra []string) []secretVariant {
+	if len(extra) == 0 {
+		if r.registry == nil {
+			return nil
+		}
+		if memReg, ok := r.registry.(*InMemorySecretRegistry); ok {
+			return memReg.compiledVariants(r.minSecretLen)
+		}
+		secrets := r.registry.GetSecrets()
+		if len(secrets) == 0 {
+			return nil
+		}
+		r.customCacheMu.RLock()
+		if slices.Equal(r.customCacheSecrets, secrets) {
+			variants := r.customCacheVariants
+			r.customCacheMu.RUnlock()
+			return variants
+		}
+		r.customCacheMu.RUnlock()
+
+		variants := expandSecretVariants(secrets, r.minSecretLen)
+		r.customCacheMu.Lock()
+		r.customCacheSecrets = slices.Clone(secrets)
+		r.customCacheVariants = variants
+		r.customCacheMu.Unlock()
+		return variants
+	}
+	secrets := r.collectSecrets(extra)
+	if len(secrets) == 0 {
+		return nil
+	}
+	return expandSecretVariants(secrets, r.minSecretLen)
+}
+
+func (r *SecretRedactor) applyDynamicSecretVariants(text string, variants []secretVariant) string {
+	if text == "" || len(variants) == 0 {
 		return text
 	}
 	out := text
-	for _, v := range expandSecretVariants(secrets, r.minSecretLen) {
+	for _, v := range variants {
 		if v.re == nil {
 			out = strings.ReplaceAll(out, v.literal, r.replacement)
 		} else {
@@ -264,9 +319,9 @@ func (r *SecretRedactor) redactMap(
 	depth int,
 ) map[string]any {
 	cleaned := make(map[string]any, len(m))
-	secretsSnapshot := r.collectSecrets(extraSecrets)
+	variants := r.resolveDynamicVariants(extraSecrets)
 	for k, v := range m {
-		safeKey := r.applyDynamicSecrets(k, secretsSnapshot)
+		safeKey := r.applyDynamicSecretVariants(k, variants)
 		if r.isSensitiveKey(k, extraKeys) {
 			cleaned[safeKey] = r.redactSensitiveFieldValue(v, extraSecrets, extraKeys, depth)
 			continue

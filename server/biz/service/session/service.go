@@ -32,6 +32,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
@@ -80,6 +81,11 @@ type Options struct {
 	Logger                         *slog.Logger
 }
 
+type offerLockKey struct {
+	sessionID string
+	offerID   string
+}
+
 // Service is the unified Session control-plane facade:
 // session CRUD, DAG records, message compilation, fork/branch/rewind/handover/
 // side-chat flows, inline bot offers, and Usage FinOps aggregation.
@@ -96,8 +102,7 @@ type Service struct {
 	elloHome            string
 	logger              *slog.Logger
 	promptMu            sync.RWMutex
-	offerLocksMu        sync.Mutex
-	offerLocks          map[string]*sync.Mutex
+	offerLocks          keylock.Map[offerLockKey]
 	agyFallbackProvider func(ctx context.Context) bool
 	botOfferCreator     BotOfferCreatorPort
 	onBotOfferResolved  func(ctx context.Context, ev BotOfferResolvedEvent)
@@ -122,9 +127,13 @@ func NewService(opts Options) (*Service, error) {
 	if opts.JournalStore == nil {
 		return nil, errors.New("session service requires non-nil journal.Store")
 	}
+	redactor := opts.Redactor
+	if redactor == nil {
+		redactor = eventbus.NewSecretRedactor()
+	}
 	bus := opts.Bus
 	if bus == nil {
-		bus = sse.NewEventBus(sse.BusOptions{})
+		bus = sse.NewEventBus(sse.BusOptions{Redactor: redactor})
 	}
 	gate := opts.Gate
 	if gate == nil {
@@ -137,10 +146,6 @@ func NewService(opts Options) (*Service, error) {
 	jCoord := opts.Journal
 	if jCoord == nil {
 		jCoord = sessionjournal.NewCoordinator(opts.DB, opts.JournalStore)
-	}
-	redactor := opts.Redactor
-	if redactor == nil {
-		redactor = eventbus.NewSecretRedactor()
 	}
 	jCoord.SetRedactor(redactor)
 	sched := scheduler.NewRunScheduler(scheduler.RunSchedulerOptions{
@@ -176,7 +181,6 @@ func NewService(opts Options) (*Service, error) {
 		redactor:            redactor,
 		elloHome:            opts.ElloHome,
 		logger:              logger,
-		offerLocks:          make(map[string]*sync.Mutex),
 		agyFallbackProvider: opts.AGYFallbackHostContextProvider,
 		botOfferCreator:     opts.BotOfferCreator,
 		onBotOfferResolved:  opts.OnBotOfferResolved,
@@ -663,6 +667,22 @@ func (s *Service) StreamSession(
 		return errno.ServiceUnavailable.WithMessage("Session event bus is not configured.")
 	}
 	return s.bus.StreamSSE(ctx, sessionID, lastEventID, writeFrame)
+}
+
+// StreamSessionFrames verifies session existence and streams structured SSE
+// WireFrames directly to writeFrame without intermediate string assembly.
+func (s *Service) StreamSessionFrames(
+	ctx context.Context,
+	sessionID, lastEventID string,
+	writeFrame func(frame sse.WireFrame) error,
+) error {
+	if _, err := s.requireSession(ctx, sessionID); err != nil {
+		return err
+	}
+	if s.bus == nil {
+		return errno.ServiceUnavailable.WithMessage("Session event bus is not configured.")
+	}
+	return s.bus.StreamSSEFrames(ctx, sessionID, lastEventID, writeFrame)
 }
 
 // GetSessionVisual reads an os.Root-confined visual HTML file for sessionID
@@ -1229,51 +1249,13 @@ func (s *Service) resolveSessionWorkspaceRoots(ctx context.Context, sessRow *mod
 		if safeBotID, err := memory.ValidateSafeSegment(strings.TrimSpace(sessRow.BotID), "bot_id"); err == nil {
 			appendRoot(filepath.Join(elloHome, "bots", safeBotID, "workspace"))
 		}
-		for _, itemID := range s.collectLinkedWorkItemIDs(ctx, sessRow.ID) {
+		for _, itemID := range scheduler.CollectLinkedWorkItemIDs(ctx, s.db, sessRow.ID) {
 			if safeItemID, err := memory.ValidateSafeSegment(itemID, "item_id"); err == nil {
 				appendRoot(filepath.Join(elloHome, "items", safeItemID, "artifacts"))
 			}
 		}
 	}
 	return roots
-}
-
-func (s *Service) collectLinkedWorkItemIDs(ctx context.Context, sessionID string) []string {
-	if strings.TrimSpace(sessionID) == "" || s.db == nil {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	out := make([]string, 0)
-	add := func(id string) {
-		trimmed := strings.TrimSpace(id)
-		if trimmed == "" {
-			return
-		}
-		if _, dup := seen[trimmed]; dup {
-			return
-		}
-		seen[trimmed] = struct{}{}
-		out = append(out, trimmed)
-	}
-	wi := s.db.ReaderQuery.WorkItem
-	if rows, err := wi.WithContext(ctx).Select(wi.ID).Where(wi.SessionID.Eq(sessionID)).Find(); err == nil {
-		for _, r := range rows {
-			add(r.ID)
-		}
-	}
-	st := s.db.ReaderQuery.DelegationTask
-	if tasks, err := st.WithContext(ctx).
-		Select(st.WorkItemID).
-		Where(st.WorkItemID.IsNotNull()).
-		Where(st.WithContext(ctx).Where(st.AssignedSessionID.Eq(sessionID)).Or(st.CoordinatorSessionID.Eq(sessionID))).
-		Find(); err == nil {
-		for _, t := range tasks {
-			if t.WorkItemID != nil {
-				add(*t.WorkItemID)
-			}
-		}
-	}
-	return out
 }
 
 func applySessionListFilters(db *gorm.DB, req ListRequest) *gorm.DB {

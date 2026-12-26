@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
@@ -369,14 +370,38 @@ func (a *Adapter) unregisterActiveHandle(h *agyHandle) {
 	if a == nil || h == nil {
 		return
 	}
+	sid := strings.TrimSpace(h.req.SessionID)
+	bid := strings.TrimSpace(h.req.BotID)
 	a.activeMu.Lock()
 	delete(a.activeHandles, h)
+	// Reclaim sessionRevGen / botRevGen entries once no active handles remain
+	// for that session or bot so deleted/ephemeral sessions never accumulate
+	// unbounded map entries in long-lived server processes.
+	sidInUse := false
+	bidInUse := false
+	for other := range a.activeHandles {
+		if sid != "" && strings.TrimSpace(other.req.SessionID) == sid {
+			sidInUse = true
+		}
+		if bid != "" && strings.TrimSpace(other.req.BotID) == bid {
+			bidInUse = true
+		}
+	}
+	if sid != "" && !sidInUse {
+		delete(a.sessionRevGen, sid)
+	}
+	if bid != "" && !bidInUse {
+		delete(a.botRevGen, bid)
+	}
 	a.activeMu.Unlock()
 }
 
 func (a *Adapter) isHandleRevoked(h *agyHandle) bool {
 	if a == nil || h == nil {
 		return false
+	}
+	if h.revokedByAdapter.Load() {
+		return true
 	}
 	a.activeMu.Lock()
 	defer a.activeMu.Unlock()
@@ -401,12 +426,15 @@ func (a *Adapter) RevokeSession(elloSessionID string, cancelACP bool) {
 		return
 	}
 	a.activeMu.Lock()
-	a.sessionRevGen[sid]++
 	targets := make([]*agyHandle, 0)
 	for h := range a.activeHandles {
 		if strings.TrimSpace(h.req.SessionID) == sid {
+			h.revokedByAdapter.Store(true)
 			targets = append(targets, h)
 		}
+	}
+	if len(targets) > 0 {
+		a.sessionRevGen[sid]++
 	}
 	a.activeMu.Unlock()
 
@@ -429,12 +457,15 @@ func (a *Adapter) RevokeBot(botID string, cancelACP bool) {
 		return
 	}
 	a.activeMu.Lock()
-	a.botRevGen[bid]++
 	targets := make([]*agyHandle, 0)
 	for h := range a.activeHandles {
 		if strings.TrimSpace(h.req.BotID) == bid {
+			h.revokedByAdapter.Store(true)
 			targets = append(targets, h)
 		}
+	}
+	if len(targets) > 0 {
+		a.botRevGen[bid]++
 	}
 	a.activeMu.Unlock()
 
@@ -451,6 +482,7 @@ func (a *Adapter) Close() error {
 	a.activeMu.Lock()
 	targets := make([]*agyHandle, 0, len(a.activeHandles))
 	for h := range a.activeHandles {
+		h.revokedByAdapter.Store(true)
 		if sid := strings.TrimSpace(h.req.SessionID); sid != "" {
 			a.sessionRevGen[sid]++
 		}
@@ -592,18 +624,19 @@ type agyDenialRecord struct {
 }
 
 type agyHandle struct {
-	runID          string
-	adapter        *Adapter
-	poolKey        ACPPoolKey
-	client         *ACPClient
-	req            core.RunRequest
-	redactor       *eventbus.SecretRedactor
-	recorder       *core.ProcessJournalRecorder
-	contextWindow  int64
-	authPayload    ACPSessionAuthPayload
-	hasSessionAuth bool
-	sessionRevGen  uint64
-	botRevGen      uint64
+	runID            string
+	adapter          *Adapter
+	poolKey          ACPPoolKey
+	client           *ACPClient
+	req              core.RunRequest
+	redactor         *eventbus.SecretRedactor
+	recorder         *core.ProcessJournalRecorder
+	contextWindow    int64
+	authPayload      ACPSessionAuthPayload
+	hasSessionAuth   bool
+	sessionRevGen    uint64
+	botRevGen        uint64
+	revokedByAdapter atomic.Bool
 
 	// authMu serializes per-handle session auth publication, Steer token
 	// rotation, and revocation/cancellation so a racing Steer or initial
@@ -1111,44 +1144,40 @@ func isRPCMethodNotFound(err error) bool {
 }
 
 func (h *agyHandle) handleNotification(n ACPNotification) {
-	upd := ParseACPUpdate(n.Params)
-	switch upd.Kind {
-	case "agent_message_chunk", "text_delta":
-		if upd.Text != "" {
+	projectACPUpdate(ParseACPUpdate(n.Params), acpProjectionTarget{
+		redactor: h.redactor,
+		emit: func(evType sse.EventType, payload any) {
+			core.EmitEvent(h.req, evType, payload)
+		},
+		onDelta: func(isThinking bool, text string) (int, bool) {
 			h.mu.Lock()
-			h.textChunks = append(h.textChunks, upd.Text)
-			if strings.TrimSpace(upd.Text) != "" {
-				h.streamedTextInCall = true
-				h.textAfterDenial = true
+			if isThinking {
+				h.thinkingText = append(h.thinkingText, text)
+			} else {
+				h.textChunks = append(h.textChunks, text)
+				if strings.TrimSpace(text) != "" {
+					h.streamedTextInCall = true
+					h.textAfterDenial = true
+				}
 			}
 			itemIdx := h.deltaPhase.CurrentItemIndex()
 			h.mu.Unlock()
-			core.EmitEvent(h.req, sse.EventTextDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
-			h.recorder.RecordText(upd.Text)
-		}
-	case "agent_thought_chunk", "thinking_delta":
-		if upd.Text != "" {
+			if isThinking {
+				h.recorder.RecordThinking(text)
+			} else {
+				h.recorder.RecordText(text)
+			}
+			return itemIdx, true
+		},
+		onToolStart: func(upd ACPUpdate) bool {
 			h.mu.Lock()
-			h.thinkingText = append(h.thinkingText, upd.Text)
-			itemIdx := h.deltaPhase.CurrentItemIndex()
+			h.deltaPhase.MarkToolPhase()
+			h.toolMetaByID[upd.ToolID] = agyToolMeta{name: upd.ToolName, kind: upd.ToolKind}
 			h.mu.Unlock()
-			core.EmitEvent(h.req, sse.EventThinkingDelta, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
-			h.recorder.RecordThinking(upd.Text)
-		}
-	case "tool_call":
-		h.mu.Lock()
-		h.deltaPhase.MarkToolPhase()
-		h.toolMetaByID[upd.ToolID] = agyToolMeta{name: upd.ToolName, kind: upd.ToolKind}
-		h.mu.Unlock()
-		core.EmitEvent(h.req, sse.EventToolStarted, core.ToolStartedEventPayload{
-			CallID:       upd.ToolID,
-			Name:         upd.ToolName,
-			DisplayTitle: upd.ToolName,
-			Arguments:    core.RedactRawJSON(h.redactor, upd.RawInput),
-		})
-		h.recorder.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
-	case "tool_call_update":
-		if upd.Status == "completed" || upd.Status == "failed" || upd.Status == "error" {
+			h.recorder.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
+			return true
+		},
+		onToolFinish: func(upd ACPUpdate, outcome string) (string, bool) {
 			h.mu.Lock()
 			h.deltaPhase.MarkToolPhase()
 			meta := h.toolMetaByID[upd.ToolID]
@@ -1158,42 +1187,17 @@ func (h *agyHandle) handleNotification(n ACPNotification) {
 				toolName = meta.name
 			}
 			toolKind := core.FirstNonEmpty(upd.ToolKind, meta.kind)
-			outStatus := "ok"
-			if upd.Status != "completed" {
-				outStatus = "failed"
-			}
-			core.EmitEvent(h.req, sse.EventToolFinished, core.ToolFinishedEventPayload{
-				CallID:  upd.ToolID,
-				Name:    toolName,
-				Outcome: outStatus,
-				Output:  core.RedactRawJSON(h.redactor, upd.RawOutput),
-			})
-			h.recorder.RecordToolFinishedWithMeta(upd.ToolID, toolName, outStatus, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
-		}
-	}
+			h.recorder.RecordToolFinishedWithMeta(upd.ToolID, toolName, outcome, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
+			return toolName, true
+		},
+	})
 }
 
 func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawParams json.RawMessage) (any, *core.JSONRPCError) {
 	if method != "session/request_permission" {
 		return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
 	}
-	var params acpPermissionRequestParams
-	if core.IsJSONObject(rawParams) {
-		_ = json.Unmarshal(rawParams, &params)
-	}
-	var toolCall acpPermissionToolCall
-	if core.IsJSONObject(params.ToolCall) {
-		_ = json.Unmarshal(params.ToolCall, &toolCall)
-	}
-	tcID, _ := core.ExtractStrictJSONString(toolCall.ToolCallID)
-	reqIDRaw, _ := core.ExtractStrictJSONString(params.RequestID)
-	reqID := core.FirstNonEmpty(tcID, reqIDRaw, "acp_perm")
-
-	name, _ := core.ExtractStrictJSONString(toolCall.Name)
-	title, _ := core.ExtractStrictJSONString(toolCall.Title)
-	kind, _ := core.ExtractStrictJSONString(toolCall.Kind)
-	toolName := core.FirstNonEmpty(name, title, kind, "tool")
-	rawArgs := core.NormalizeJSONObjectRaw(toolCall.RawInput)
+	reqID, toolName, rawArgs, options := parseACPPermissionCall(rawParams, "acp_perm")
 
 	decision := core.DecideApprovalWithEvents(
 		ctx,
@@ -1207,7 +1211,7 @@ func (h *agyHandle) handleACPApproval(ctx context.Context, method string, rawPar
 		h.recordApprovalDenial(toolName, decision.ReasonCode, decision.Reason)
 	}
 	return acpPermissionResponse{
-		Outcome: selectACPPermissionOutcome(decision, params.Options),
+		Outcome: selectACPPermissionOutcome(decision, options),
 	}, nil
 }
 
