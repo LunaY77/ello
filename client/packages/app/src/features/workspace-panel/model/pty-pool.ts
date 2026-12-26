@@ -5,11 +5,15 @@ import { usePtyStore } from './pty-store';
 import { resolveXtermTheme } from './pty-theme';
 import {
   createPtyTransport,
+  createTerminalLogMirror,
+  createTerminalWriteBackpressure,
   type OfflineMockShellFactory,
   type PtyConnectionMode,
   type PtyExitInfo,
   type PtyLogEntry,
   type PtyTransport,
+  type TerminalLogMirror,
+  type TerminalWriteBackpressure,
 } from './pty-transport';
 import type { XtermWebglAddonLike } from './pty-webgl';
 import {
@@ -32,6 +36,8 @@ export interface PtyConnectResult {
 
 export interface PtyPoolListener {
   onLogsChange?: (logs: PtyLogEntry[]) => void;
+  /** xterm/WebGL 挂载态下的命令式纯文本日志镜像回调（直接写 DOM ref，严禁触发 React setState）。 */
+  onLogMirrorText?: (text: string) => void;
   onModeChange?: (mode: PtyConnectionMode) => void;
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   onExit?: (info: PtyExitInfo | null) => void;
@@ -73,6 +79,9 @@ export interface PtyPoolSnapshot {
   poolKey: string;
   backendTerminalId: string | null;
   logs: PtyLogEntry[];
+  /** 当前有界无障碍纯文本日志镜像（供 xterm/WebGL 挂载态首次渲染或切回附着时命令式回填）。 */
+  logMirrorText: string;
+  hasOutput: boolean;
   mode: PtyConnectionMode;
   runningProcess: string | null;
   exitState: PtyExitInfo | null;
@@ -88,12 +97,15 @@ interface InternalPtyPoolEntry {
   backendTerminalId: string | null;
   onDisconnectPty?: (terminalId: string) => void;
   logs: PtyLogEntry[];
+  hasOutput: boolean;
   mode: PtyConnectionMode;
   runningProcess: string | null;
   exitState: PtyExitInfo | null;
   xtermMounted: boolean;
   containerEl: HTMLDivElement | null;
   adapter: TerminalRendererAdapter | null;
+  writeBackpressure: TerminalWriteBackpressure;
+  logMirror: TerminalLogMirror;
   requestedBackend: TerminalRendererBackend;
   supportsXterm: boolean;
   terminalPrefs: TerminalPrefs;
@@ -191,6 +203,8 @@ function toSnapshot(entry: InternalPtyPoolEntry): PtyPoolSnapshot {
     poolKey: entry.poolKey,
     backendTerminalId: entry.backendTerminalId,
     logs: [...entry.logs],
+    logMirrorText: entry.logMirror.getText(),
+    hasOutput: entry.hasOutput,
     mode: entry.mode,
     runningProcess: entry.runningProcess,
     exitState: entry.exitState,
@@ -299,12 +313,15 @@ function flushBufferedOutputsToAdapter(entry: InternalPtyPoolEntry): void {
     entry.pendingInitialLogs.length > 0
   ) {
     entry.initialLogsSeeded = true;
-    adapter.write(`\r\n${formatInitialLogs(entry.pendingInitialLogs)}\r\n`);
+    entry.hasOutput = true;
+    const formatted = `\r\n${formatInitialLogs(entry.pendingInitialLogs)}\r\n`;
+    entry.writeBackpressure.write(formatted);
+    entry.logMirror.append(formatted);
   }
   if (entry.pendingOutputs.length > 0) {
     const queued = entry.pendingOutputs.splice(0, entry.pendingOutputs.length);
     for (const chunk of queued) {
-      adapter.write(chunk);
+      entry.writeBackpressure.write(chunk);
     }
   }
 }
@@ -362,6 +379,7 @@ function initRendererForEntry(
   entry.rendererBootSeq += 1;
   const bootSeq = entry.rendererBootSeq;
 
+  entry.writeBackpressure.reset();
   if (entry.adapter) {
     entry.adapter.dispose();
     entry.adapter = null;
@@ -446,9 +464,14 @@ function bootTransport(
     wsUrl,
     offlineMock: entry.offlineMock,
     createOfflineMockSession: entry.createOfflineMockSession,
+    shouldEmitLog: () => !entry.xtermMounted,
     onOutput: (chunk) => {
+      if (chunk) {
+        entry.hasOutput = true;
+        entry.logMirror.append(chunk);
+      }
       if (entry.adapter && entry.xtermMounted) {
-        entry.adapter.write(chunk);
+        entry.writeBackpressure.write(chunk);
       } else if (entry.supportsXterm) {
         entry.pendingOutputs.push(chunk);
         if (entry.pendingOutputs.length > 512) {
@@ -457,14 +480,24 @@ function bootTransport(
       }
     },
     onLog: (logEntry) => {
-      entry.logs = [...entry.logs.slice(-199), logEntry];
+      // xterm/WebGL 画布已挂载时，严禁克隆 200 条日志并触发 React setLogs 重渲染
+      if (entry.xtermMounted) return;
+      if (entry.logs.length >= 200) {
+        entry.logs.shift();
+      }
+      entry.logs.push(logEntry);
       entry.listener?.onLogsChange?.([...entry.logs]);
     },
     onClear: () => {
       entry.logs = [];
+      entry.hasOutput = false;
       entry.pendingOutputs = [];
+      entry.writeBackpressure.reset();
+      entry.logMirror.clear();
       entry.adapter?.clear();
-      entry.listener?.onLogsChange?.([]);
+      if (!entry.xtermMounted) {
+        entry.listener?.onLogsChange?.([]);
+      }
     },
     onModeChange: (nextMode) => {
       entry.mode = nextMode;
@@ -573,12 +606,15 @@ export function acquirePtyEntry(
     backendTerminalId: null,
     onDisconnectPty: options.onDisconnectPty,
     logs: options.initialLogs ? [...options.initialLogs] : [],
+    hasOutput: Boolean(options.initialLogs && options.initialLogs.length > 0),
     mode: initialMode,
     runningProcess: null,
     exitState: null,
     xtermMounted: false,
     containerEl: null,
     adapter: null,
+    writeBackpressure: null as unknown as TerminalWriteBackpressure,
+    logMirror: null as unknown as TerminalLogMirror,
     requestedBackend: options.terminalPrefs.terminalRenderer,
     supportsXterm: canMount,
     terminalPrefs: options.terminalPrefs,
@@ -602,6 +638,18 @@ export function acquirePtyEntry(
     pendingResize: null,
     destroyed: false,
   };
+  entry.writeBackpressure = createTerminalWriteBackpressure({
+    write: (chunk, onAck) => {
+      entry.adapter?.write(chunk, onAck);
+    },
+  });
+  entry.logMirror = createTerminalLogMirror({
+    onFlush: (text) => {
+      if (entry.xtermMounted) {
+        entry.listener?.onLogMirrorText?.(text);
+      }
+    },
+  });
   pool.set(poolKey, entry);
   initRendererForEntry(entry, false);
 
@@ -688,6 +736,7 @@ export function detachPtyEntry(
   );
   if (ownsListener) {
     entry.listener = null;
+    entry.logMirror.cancelPending();
   }
   // 仅当调用方仍拥有当前 DOM 宿主（或拥有当前监听且已无宿主挂载）时才释放 WebGL，
   // 避免分屏移动/重组时旧面板延迟 cleanup 误杀新面板正在使用的活 WebGL 渲染器。
@@ -770,6 +819,8 @@ export function getPtyEntryRuntime(poolKey: string): {
   term: XTerm | null;
   searchAddon: SearchAddon | null;
   transport: PtyTransport | null;
+  hasOutput: boolean;
+  logMirrorText: string;
 } | null {
   const entry = pool.get(poolKey);
   if (!entry || entry.destroyed) return null;
@@ -778,6 +829,8 @@ export function getPtyEntryRuntime(poolKey: string): {
     term: entry.adapter?.rawXterm ?? null,
     searchAddon: entry.adapter?.rawSearchAddon ?? null,
     transport: entry.transport,
+    hasOutput: entry.hasOutput,
+    logMirrorText: entry.logMirror.getText(),
   };
 }
 
@@ -858,6 +911,8 @@ export function destroyPtyEntry(
   entry.pendingInputs = [];
   entry.pendingOutputs = [];
   entry.pendingResize = null;
+  entry.writeBackpressure.reset();
+  entry.logMirror.cancelPending();
   if (entry.resizeTimer !== null) {
     clearTimeout(entry.resizeTimer);
     entry.resizeTimer = null;

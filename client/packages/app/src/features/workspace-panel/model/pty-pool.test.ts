@@ -132,6 +132,17 @@ class FakeWebSocket {
       cb({ code });
     }
   }
+
+  emitBinaryMessage(text: string): void {
+    const encoded = new TextEncoder().encode(text);
+    const data = encoded.buffer.slice(
+      encoded.byteOffset,
+      encoded.byteOffset + encoded.byteLength,
+    );
+    for (const cb of this.listeners.get('message') ?? []) {
+      cb({ data });
+    }
+  }
 }
 
 beforeEach(() => {
@@ -150,7 +161,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
+describe('pty-pool persistent terminal pool', () => {
   it('keeps backend terminal alive on detach and only calls deleteTerminal on explicit destroy', async () => {
     const connectPty = vi.fn().mockResolvedValue({
       wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_backend_1/ws?ticket=abc',
@@ -1040,5 +1051,65 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
       await Promise.resolve();
     }
     expect(onDisconnectPty).not.toHaveBeenCalled();
+  });
+
+  it('skips cloning logs and onLogsChange when xterm canvas is mounted while mirroring stripped text via throttled imperative callback', () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+
+    const onLogsChange = vi.fn();
+    const mirroredTexts: string[] = [];
+
+    acquirePtyEntry('terminal:mounted-no-logs:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_mounted/ws?ticket=ok',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon: () => createFakeWebglAddon(),
+    });
+
+    const host = createFakeDomNode() as unknown as HTMLElement;
+    const snap = attachPtyEntry('terminal:mounted-no-logs:pane-1', host, {
+      onLogsChange,
+      onLogMirrorText: (text) => {
+        mirroredTexts.push(text);
+      },
+    });
+    expect(snap?.xtermMounted).toBe(true);
+
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    ws?.emitOpen();
+    ws?.emitBinaryMessage('\x1b[32mchunk-1\x1b[0m\r\n');
+    ws?.emitBinaryMessage('chunk-2\r\n');
+    ws?.emitBinaryMessage('ELLO_PTY_42_PASSED\r\n');
+
+    // WebGL/xterm 已挂载时，严禁每帧克隆日志数组触发 React setLogs 重渲染
+    expect(onLogsChange).not.toHaveBeenCalled();
+
+    // 节流刷盘后命令式回调收到去 ANSI 后的完整可读输出
+    vi.advanceTimersByTime(100);
+    expect(mirroredTexts.length).toBeGreaterThanOrEqual(1);
+    expect(mirroredTexts.at(-1)).toContain('chunk-1');
+    expect(mirroredTexts.at(-1)).toContain('ELLO_PTY_42_PASSED');
+    expect(mirroredTexts.at(-1)).not.toContain('\x1b[');
+
+    // 切走再切回时 snapshot 仍保留最新纯文本镜像，且 logs 数组未发生任何无效克隆
+    detachPtyEntry('terminal:mounted-no-logs:pane-1', host, {});
+    const reSnap = attachPtyEntry('terminal:mounted-no-logs:pane-1', host, {
+      onLogsChange,
+    });
+    expect(reSnap?.logs).toEqual([]);
+    expect(reSnap?.hasOutput).toBe(true);
+    expect(reSnap?.logMirrorText).toContain('ELLO_PTY_42_PASSED');
   });
 });

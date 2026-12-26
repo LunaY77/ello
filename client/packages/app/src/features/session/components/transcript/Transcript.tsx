@@ -5,6 +5,7 @@ import {
 } from '@tanstack/react-virtual';
 import { ArrowDown, ArrowUpRight, GitFork } from 'lucide-react';
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -14,7 +15,11 @@ import {
 } from 'react';
 import { Streamdown } from 'streamdown';
 
-import { placeDrafts, visibleDrafts } from '../../model/drafts';
+import {
+  indexPersistedRecordsForDrafts,
+  placeDrafts,
+  visibleDraftsWithIndex,
+} from '../../model/drafts';
 import {
   collectRenderedApprovalIds,
   placeSessionApprovals,
@@ -94,6 +99,7 @@ import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
 import {
   EMPTY_STREAM_RUN_ERRORS,
+  useStreamBuffers,
   type StreamBuffer as Draft,
   type StreamRunError,
 } from '@/store/stream-buffer';
@@ -114,13 +120,36 @@ export interface AnchoredSideQuestionFoldRowData extends SideQuestionFoldRowData
   originSnippet?: string;
 }
 
-const NO_DRAFTS: readonly Draft[] = [];
 const NO_RUN_ERRORS: readonly StreamRunError[] = EMPTY_STREAM_RUN_ERRORS;
 const NO_OUTBOX: readonly OutboxRow[] = [];
 const NO_MERGED: readonly MergedSideChatReceipt[] = [];
 const NO_SIDE_QUESTIONS: readonly AnchoredSideQuestionFoldRowData[] = [];
 const NO_PROMOTED: readonly SideChatTurn[] = [];
+const EMPTY_CHANGED_FILES: readonly ChangedFileItem[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_STRING_MAP: ReadonlyMap<string, string> = new Map();
 const INITIAL_RECT = { width: 800, height: 600 };
+
+function setsEqual(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function mapsEqual(
+  a: ReadonlyMap<string, string>,
+  b: ReadonlyMap<string, string>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [key, val] of a) {
+    if (b.get(key) !== val) return false;
+  }
+  return true;
+}
 
 export interface TranscriptJumpHandle {
   jumpToStep: (stepKey: string) => void;
@@ -491,7 +520,7 @@ export function Transcript({
   stepsResult,
   outgoing,
   runningRunId,
-  drafts = NO_DRAFTS,
+  drafts: draftsProp,
   runErrors = NO_RUN_ERRORS,
   outbox = NO_OUTBOX,
   noiseLevel = 'show_all',
@@ -520,6 +549,11 @@ export function Transcript({
   const { t, pick, locale } = useI18n();
   const lang = locale.startsWith('en') ? 'en' : 'zh';
   const queryClient = useQueryClient();
+  // 未由调用方显式传入 drafts 时，仅在 Transcript 内部订阅流式缓冲，避免每个 Token 驱动外层 SessionPane 整树重渲染。
+  const subscribedDrafts = useStreamBuffers(
+    draftsProp === undefined ? sessionId : '',
+  );
+  const drafts = draftsProp ?? subscribedDrafts;
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
     [stepsResult, transcript.records],
@@ -539,43 +573,80 @@ export function Transcript({
     return runErrors.filter((err) => !persistedFailedRunIds.has(err.runId));
   }, [runErrors, steps]);
   const approvals = useWatchApprovals();
-  const pendingApprovalIds = useMemo(
-    () => new Set(approvals.pending.items.map((item) => item.id)),
-    [approvals.pending.items],
-  );
+  // `useWatchApprovals()` 每次渲染都会构造新的数组引用；按内容等值复用集合/映射引用，
+  // 防止流式吐字期间击穿 `MemoTurnView` 的浅比较缓存。
+  const prevPendingApprovalIdsRef =
+    useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
+  const pendingApprovalIds = useMemo(() => {
+    if (approvals.pending.items.length === 0) {
+      prevPendingApprovalIdsRef.current = EMPTY_STRING_SET;
+      return EMPTY_STRING_SET;
+    }
+    const next = new Set(approvals.pending.items.map((item) => item.id));
+    if (setsEqual(prevPendingApprovalIdsRef.current, next)) {
+      return prevPendingApprovalIdsRef.current;
+    }
+    prevPendingApprovalIdsRef.current = next;
+    return next;
+  }, [approvals.pending.items]);
+
+  const prevPendingChoiceApprovalIdsRef =
+    useRef<ReadonlySet<string>>(EMPTY_STRING_SET);
   const pendingChoiceApprovalIds = useMemo(() => {
-    const ids = new Set<string>();
+    const next = new Set<string>();
     for (const item of approvals.pending.items) {
       if (
         item.session_id === sessionId &&
         item.kind === 'choice' &&
         resolveChoiceSemanticState(item) === 'pending'
       ) {
-        ids.add(item.id);
+        next.add(item.id);
       }
     }
-    return ids;
+    if (next.size === 0) {
+      prevPendingChoiceApprovalIdsRef.current = EMPTY_STRING_SET;
+      return EMPTY_STRING_SET;
+    }
+    if (setsEqual(prevPendingChoiceApprovalIdsRef.current, next)) {
+      return prevPendingChoiceApprovalIdsRef.current;
+    }
+    prevPendingChoiceApprovalIdsRef.current = next;
+    return next;
   }, [approvals.pending.items, sessionId]);
+
+  const prevWorkItemTitlesRef =
+    useRef<ReadonlyMap<string, string>>(EMPTY_STRING_MAP);
   const workItemTitleByApprovalId = useMemo(() => {
-    const map = new Map<string, string>();
-    if (!workItemsById || workItemsById.size === 0) return map;
+    if (!workItemsById || workItemsById.size === 0) {
+      prevWorkItemTitlesRef.current = EMPTY_STRING_MAP;
+      return EMPTY_STRING_MAP;
+    }
+    const next = new Map<string, string>();
     for (const wi of workItemsById.values()) {
       for (const inboxId of wi.pending_inbox_ids) {
-        if (!map.has(inboxId)) map.set(inboxId, wi.title);
+        if (!next.has(inboxId)) next.set(inboxId, wi.title);
       }
     }
     const inspectItem = (item: InboxItem) => {
       if (item.session_id !== sessionId || item.kind !== 'choice') return;
-      if (map.has(item.id)) return;
+      if (next.has(item.id)) return;
       const linkedId = extractLinkedWorkItemId(item.payload);
       if (linkedId) {
         const wi = workItemsById.get(linkedId);
-        if (wi?.title) map.set(item.id, wi.title);
+        if (wi?.title) next.set(item.id, wi.title);
       }
     };
     for (const item of approvals.pending.items) inspectItem(item);
     for (const item of approvals.history.items) inspectItem(item);
-    return map;
+    if (next.size === 0) {
+      prevWorkItemTitlesRef.current = EMPTY_STRING_MAP;
+      return EMPTY_STRING_MAP;
+    }
+    if (mapsEqual(prevWorkItemTitlesRef.current, next)) {
+      return prevWorkItemTitlesRef.current;
+    }
+    prevWorkItemTitlesRef.current = next;
+    return next;
   }, [
     approvals.history.items,
     approvals.pending.items,
@@ -735,9 +806,13 @@ export function Transcript({
       (row) => !mergedIds.has(row.id) && !mergedIds.has(row.tabId),
     );
   }, [persistedMergedSideChatIds, sideQuestions, unpersistedMergedSideChats]);
+  const persistedDraftIndex = useMemo(
+    () => indexPersistedRecordsForDrafts(transcript.records),
+    [transcript.records],
+  );
   const shownDrafts = useMemo(
-    () => visibleDrafts(drafts, transcript.records),
-    [drafts, transcript.records],
+    () => visibleDraftsWithIndex(drafts, persistedDraftIndex),
+    [drafts, persistedDraftIndex],
   );
   const placement = useMemo(() => placeOutbox(steps, outbox), [steps, outbox]);
   const clockNow = useNow(outbox.length > 0, 30_000);
@@ -1255,17 +1330,22 @@ export function Transcript({
     [detachFollow, turnRailItems, virtualizer],
   );
 
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
+  const virtualizerRef = useRef(virtualizer);
+  virtualizerRef.current = virtualizer;
+
   const jumpToStep = useCallback(
     (stepKey: string) => {
       detachFollow();
-      const entryIndex = entries.findIndex(
+      const entryIndex = entriesRef.current.findIndex(
         (entry) =>
           entry.kind === 'turn' &&
           entry.turn.steps.some((step) => step.key === stepKey),
       );
       if (entryIndex >= 0) {
         try {
-          virtualizer.scrollToIndex(entryIndex, {
+          virtualizerRef.current.scrollToIndex(entryIndex, {
             align: 'center',
             behavior: prefersReducedMotion() ? 'auto' : 'smooth',
           });
@@ -1298,13 +1378,13 @@ export function Transcript({
         setHighlightedStepKey(null);
       }, 1800);
     },
-    [detachFollow, entries, virtualizer],
+    [detachFollow],
   );
 
   const jumpToApproval = useCallback(
     (approvalId: string) => {
       detachFollow();
-      const entryIndex = entries.findIndex((entry) => {
+      const entryIndex = entriesRef.current.findIndex((entry) => {
         if (entry.kind === 'live-approval') {
           return entry.approval.id === approvalId;
         }
@@ -1321,7 +1401,7 @@ export function Transcript({
       });
       if (entryIndex >= 0) {
         try {
-          virtualizer.scrollToIndex(entryIndex, {
+          virtualizerRef.current.scrollToIndex(entryIndex, {
             align: 'center',
             behavior: prefersReducedMotion() ? 'auto' : 'smooth',
           });
@@ -1360,7 +1440,7 @@ export function Transcript({
         setHighlightedApprovalId(null);
       }, 1800);
     },
-    [detachFollow, entries, virtualizer],
+    [detachFollow],
   );
 
   useEffect(() => {
@@ -1768,6 +1848,23 @@ export function Transcript({
     [pick, queryClient, sessionId, worktreeId],
   );
 
+  const handleOwnerCommentsOpenChange = useCallback(
+    (step: Extract<Step, { kind: 'owner' }>, nextOpen: boolean) => {
+      setOpenCommentsTarget((prev) => {
+        if (nextOpen) {
+          return {
+            stepKey: step.key,
+            inputId: step.inputId ?? undefined,
+          };
+        }
+        return matchesOwnerCommentsTarget(prev, step, deliveredClientByInputId)
+          ? null
+          : prev;
+      });
+    },
+    [deliveredClientByInputId],
+  );
+
   const empty = entries.length === 0;
   const showTurnRail = !empty && turnRailItems.length >= 2;
   // 流式单状态行不变量：仅当活态 ProcessTimeline 确实可见（show_all，或 hide_successful 下存在可见失败/待审批）
@@ -1938,7 +2035,7 @@ export function Transcript({
                         </div>
                       )}
                       {entry.kind === 'turn' && (
-                        <TurnView
+                        <MemoTurnView
                           sessionId={sessionId}
                           turn={entry.turn}
                           hasPrevTurn={entry.hasPrevTurn}
@@ -1971,30 +2068,17 @@ export function Transcript({
                           openCommentsTarget={openCommentsTarget}
                           deliveredClientByInputId={deliveredClientByInputId}
                           turnChangedFiles={
-                            turnChangedFilesByKey.get(entry.turn.key) ?? []
+                            turnChangedFilesByKey.get(entry.turn.key) ??
+                            EMPTY_CHANGED_FILES
                           }
                           isLatestChangedTurn={
                             latestChangedTurnKey === entry.turn.key
                           }
                           worktrees={bootstrapWorktrees}
                           worktreeId={worktreeId}
-                          onOwnerCommentsOpenChange={(step, nextOpen) => {
-                            setOpenCommentsTarget((prev) => {
-                              if (nextOpen) {
-                                return {
-                                  stepKey: step.key,
-                                  inputId: step.inputId ?? undefined,
-                                };
-                              }
-                              return matchesOwnerCommentsTarget(
-                                prev,
-                                step,
-                                deliveredClientByInputId,
-                              )
-                                ? null
-                                : prev;
-                            });
-                          }}
+                          onOwnerCommentsOpenChange={
+                            handleOwnerCommentsOpenChange
+                          }
                         />
                       )}
                       {entry.kind === 'tail-outbox' && (
@@ -2339,6 +2423,9 @@ export function Transcript({
     </div>
   );
 }
+
+/** 单个对话轮次视图（包以 React.memo，配合稳定 props 确保历史已完成轮次在流式吐字期间零重渲染）。 */
+const MemoTurnView = memo(TurnView);
 
 function TurnView({
   sessionId,

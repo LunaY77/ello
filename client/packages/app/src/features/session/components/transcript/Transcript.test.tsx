@@ -9,6 +9,24 @@ import userEvent from '@testing-library/user-event';
 import { useEffect, useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+const stepViewRenderCounts = new Map<string, number>();
+
+vi.mock('./StepView', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./StepView')>();
+  const OriginalStepView = actual.StepView;
+  const WrappedStepView = (
+    props: React.ComponentProps<typeof OriginalStepView>,
+  ) => {
+    const key = props.step.key;
+    stepViewRenderCounts.set(key, (stepViewRenderCounts.get(key) ?? 0) + 1);
+    return <OriginalStepView {...props} />;
+  };
+  return {
+    ...actual,
+    StepView: WrappedStepView,
+  };
+});
+
 import { parseUnifiedDiffPatch } from '../../model/diff';
 import {
   buildDraftTimelineSegments,
@@ -43,10 +61,12 @@ import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
 import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
-import type {
-  StreamBuffer,
-  StreamRunError,
-  StreamToolItem,
+import {
+  flushStreamBufferQueue,
+  getStreamBufferActions,
+  type StreamBuffer,
+  type StreamRunError,
+  type StreamToolItem,
 } from '@/store/stream-buffer';
 import {
   botSpaceKey,
@@ -2314,5 +2334,78 @@ describe('Transcript', () => {
         );
       }
     }
+  });
+
+  it('skips re-rendering historical completed turns while the active turn streams token deltas', () => {
+    stepViewRenderCounts.clear();
+    const sessionId = 's-memo-history-turns';
+    const records = new RecordBuilder(sessionId)
+      .owner('第一轮历史问题', 1)
+      .runStarted()
+      .text('第一轮历史完整回答')
+      .runEnded('completed')
+      .owner('第二轮正在流式输出', 2)
+      .runStarted()
+      .build();
+
+    const { steps } = buildSteps(records);
+    const historicalOwnerKey = steps[0]?.key ?? '';
+    const historicalTextKey = steps.find((s) => s.kind === 'text')?.key ?? '';
+    expect(historicalOwnerKey).not.toBe('');
+    expect(historicalTextKey).not.toBe('');
+
+    const activeRunStep = [...steps]
+      .reverse()
+      .find((s) => s.kind === 'run.started');
+    const activeRunId = activeRunStep?.runId ?? '';
+    expect(activeRunId).not.toBe('');
+    const transcriptData = loaded(records);
+
+    renderWithProviders(
+      <Transcript
+        sessionId={sessionId}
+        transcript={transcriptData}
+        outgoing={[]}
+        runningRunId={activeRunId}
+        noiseLevel="show_all"
+      />,
+    );
+
+    const initialOwnerRenders =
+      stepViewRenderCounts.get(historicalOwnerKey) ?? 0;
+    const initialTextRenders = stepViewRenderCounts.get(historicalTextKey) ?? 0;
+    expect(initialOwnerRenders).toBeGreaterThanOrEqual(1);
+    expect(initialTextRenders).toBeGreaterThanOrEqual(1);
+
+    const actions = getStreamBufferActions();
+    for (let i = 1; i <= 5; i += 1) {
+      act(() => {
+        actions.applyStreamEvent(
+          sessionId,
+          {
+            seq: 100 + i,
+            event: 'text.delta',
+            session_id: sessionId,
+            harness: 'claude',
+            run_id: activeRunId,
+            payload: { delta: `片段${i} ` },
+            at: '2026-12-26T00:00:00Z',
+          },
+          records.at(-1)?.seq ?? 0,
+        );
+        flushStreamBufferQueue();
+      });
+    }
+
+    expect(screen.getByRole('log')).toHaveTextContent(
+      '片段1 片段2 片段3 片段4 片段5',
+    );
+    // 历史已完成轮次在 5 轮流式增量更新期间严格保持 0 次陪跑重渲染
+    expect(stepViewRenderCounts.get(historicalOwnerKey)).toBe(
+      initialOwnerRenders,
+    );
+    expect(stepViewRenderCounts.get(historicalTextKey)).toBe(
+      initialTextRenders,
+    );
   });
 });

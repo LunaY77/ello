@@ -275,7 +275,7 @@ function resolveValidatedProxyTarget(
 }
 
 /**
- * 校验并拼接受控代理目标 URL（完整保留 `proxy.rs` 安全红线）：
+ * 校验并拼接受控代理目标 URL：
  * - `local` 仅允许回环地址且禁止附加子路径；
  * - `manual` / `paired` 仅允许 `https:` 或私网/Tailscale/回环 `http:`，拒绝内嵌凭据、`?`、`#` 与路径穿越；
  * - 路径强制限定 `/v1` 前缀且禁止 `#`、`..`、`.`、反斜杠、`@` 与控制字符。
@@ -412,14 +412,14 @@ export class DesktopApiProxy {
         signal: controller.signal,
       });
       const respHeaders = collectResponseHeaders(response.headers);
-      const buf = Buffer.from(await response.arrayBuffer());
-      if (buf.byteLength > MAX_RESPONSE_BYTES) {
+      const rawBuffer = await response.arrayBuffer();
+      if (rawBuffer.byteLength > MAX_RESPONSE_BYTES) {
         throw new Error('响应体超过 32MB 上限');
       }
       return {
         status: response.status,
         headers: respHeaders,
-        bodyBase64: buf.toString('base64'),
+        bodyBytes: new Uint8Array(rawBuffer),
       };
     } catch (err) {
       if (err instanceof Error && err.message === '响应体超过 32MB 上限') {
@@ -470,12 +470,15 @@ export class DesktopApiProxy {
     const streamId = randomUUID();
     const respHeaders = collectResponseHeaders(response.headers);
     if (!response.ok || !response.body) {
-      const buf = Buffer.from(await response.arrayBuffer());
+      const rawBuffer = await response.arrayBuffer();
+      if (rawBuffer.byteLength > MAX_RESPONSE_BYTES) {
+        throw new Error('响应体超过 32MB 上限');
+      }
       return {
         streamId,
         status: response.status,
         headers: respHeaders,
-        bodyBase64: buf.toString('base64'),
+        bodyBytes: new Uint8Array(rawBuffer),
       };
     }
 
@@ -505,10 +508,19 @@ export class DesktopApiProxy {
             }
             const chunk = readResult.value;
             if (chunk && chunk.byteLength > 0 && !isAborted()) {
+              // 统一转为零拷贝纯 Uint8Array 视图，经 Electron IPC Structured Clone 直传渲染器
+              const chunkBytes =
+                chunk.constructor === Uint8Array
+                  ? chunk
+                  : new Uint8Array(
+                      chunk.buffer,
+                      chunk.byteOffset,
+                      chunk.byteLength,
+                    );
               emit({
                 streamId,
                 type: 'data',
-                chunkBase64: Buffer.from(chunk).toString('base64'),
+                chunkBytes,
               });
             }
           }
@@ -535,7 +547,7 @@ export class DesktopApiProxy {
       streamId,
       status: response.status,
       headers: respHeaders,
-      bodyBase64: null,
+      bodyBytes: null,
     };
   }
 

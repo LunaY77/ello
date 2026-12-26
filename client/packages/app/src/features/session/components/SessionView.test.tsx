@@ -1,8 +1,31 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useEffect } from 'react';
 import { Route, Routes, useNavigate, useParams } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+let composerRenderCount = 0;
+
+vi.mock('./composer/Composer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./composer/Composer')>();
+  const OriginalComposer = actual.Composer;
+  const WrappedComposer = (
+    props: React.ComponentProps<typeof OriginalComposer>,
+  ) => {
+    composerRenderCount += 1;
+    return <OriginalComposer {...props} />;
+  };
+  return {
+    ...actual,
+    Composer: WrappedComposer,
+  };
+});
 
 import { NewSessionView } from './NewSessionView';
 import { SessionView } from './SessionView';
@@ -22,6 +45,7 @@ import {
   resetDelegationVisibilityState,
 } from '@/store/delegation-visibility';
 import { getPrefsActions } from '@/store/prefs';
+import { flushStreamBufferQueue } from '@/store/stream-buffer';
 import {
   botSpaceKey,
   getWorkbenchActions,
@@ -1129,5 +1153,36 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     for (const hostRecords of Object.values(byHost)) {
       expect(hostRecords[parentSession.id]?.retiredBeforeAt ?? null).toBeNull();
     }
+  });
+
+  it('keeps outer SessionPane and Composer idle while streaming token deltas update Transcript', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ id: 'sess_narrow_stream_sub' });
+    backend.startRun(session.id, 'run-narrow-stream');
+    open(backend, `/s/${session.id}`);
+    const log = await screen.findByRole('log', { name: '对话' });
+    await waitFor(() => {
+      expect(backend.streamConnections(session.id)).toBe(1);
+    });
+
+    const rendersBeforeStreaming = composerRenderCount;
+
+    for (let i = 1; i <= 4; i += 1) {
+      act(() => {
+        backend.emitSessionEvent(session.id, 'text.delta', {
+          text: `delta-${i} `,
+        });
+      });
+    }
+    act(() => {
+      flushStreamBufferQueue();
+    });
+
+    const draft = await within(log).findByRole('group', {
+      name: '正在输出的回答',
+    });
+    expect(draft).toHaveTextContent('delta-1 delta-2 delta-3 delta-4');
+    // 流式 Token 增量仅驱动 Transcript 内部刷新，绝不触发外层 SessionPane / Composer 陪跑重渲染
+    expect(composerRenderCount).toBe(rendersBeforeStreaming);
   });
 });

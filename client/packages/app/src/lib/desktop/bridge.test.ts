@@ -606,4 +606,93 @@ describe('lib/desktop bridge', () => {
     emitQuitHoldPrompt(900);
     expect(quitHoldPayloads).toEqual([1200]);
   });
+
+  it('consumes native Uint8Array HTTP/SSE payloads without calling atob and multiplexes concurrent SSE streams over one isolated IPC listener', async () => {
+    const { bridge, emitProxySse } = makeMockBridge();
+    window.elloDesktop = bridge;
+
+    const encoder = new TextEncoder();
+    vi.mocked(bridge.proxyHttp).mockResolvedValueOnce({
+      status: 200,
+      headers: [['content-type', 'application/json']],
+      bodyBytes: encoder.encode('{"binary":true,"text":"中文零拷贝"}'),
+    });
+
+    let nextStreamNum = 0;
+    vi.mocked(bridge.proxySseStart).mockImplementation(() => {
+      nextStreamNum += 1;
+      return Promise.resolve({
+        streamId: `stream-bin-${nextStreamNum}`,
+        status: 200,
+        headers: [['content-type', 'text/event-stream']],
+        bodyBytes: null,
+      });
+    });
+
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    const proxyFetch = createProxyFetch({
+      source: 'local',
+      baseUrl: 'http://127.0.0.1:18421',
+    });
+
+    // 1. HTTP 响应直传 Uint8Array，全程 0 次 atob 调用
+    const httpRes = await proxyFetch('http://127.0.0.1:18421/v1/health');
+    await expect(httpRes.json()).resolves.toEqual({
+      binary: true,
+      text: '中文零拷贝',
+    });
+    expect(atobSpy).not.toHaveBeenCalled();
+
+    // 2. 两条并发 SSE 流共用 1 条 IPC 订阅，严格按 streamId 隔离分发与退订
+    const sse1 = await proxyFetch('http://127.0.0.1:18421/v1/events/stream', {
+      headers: { Accept: 'text/event-stream' },
+    });
+    const sse2 = await proxyFetch(
+      'http://127.0.0.1:18421/v1/sessions/s2/stream',
+      { headers: { Accept: 'text/event-stream' } },
+    );
+    expect(bridge.onProxySseEvent).toHaveBeenCalledTimes(1);
+
+    const reader1 = sse1.body?.getReader();
+    const reader2 = sse2.body?.getReader();
+    if (!reader1 || !reader2) throw new Error('expected SSE stream readers');
+
+    emitProxySse({
+      streamId: 'stream-bin-1',
+      type: 'data',
+      chunkBytes: encoder.encode('data: from-stream-1\n\n'),
+    });
+    emitProxySse({
+      streamId: 'stream-bin-2',
+      type: 'data',
+      chunkBytes: encoder.encode('data: from-stream-2\n\n'),
+    });
+
+    const chunk1 = await reader1.read();
+    const chunk2 = await reader2.read();
+    expect(new TextDecoder().decode(chunk1.value)).toBe(
+      'data: from-stream-1\n\n',
+    );
+    expect(new TextDecoder().decode(chunk2.value)).toBe(
+      'data: from-stream-2\n\n',
+    );
+    expect(atobSpy).not.toHaveBeenCalled();
+
+    // 3. 关闭流 1 与取消流 2 均触发精准 proxySseStop，且全部关闭后自动释放 IPC 订阅（新流会重新订阅）
+    emitProxySse({ streamId: 'stream-bin-1', type: 'end' });
+    expect((await reader1.read()).done).toBe(true);
+    expect(bridge.proxySseStop).toHaveBeenCalledWith('stream-bin-1');
+
+    await reader2.cancel();
+    expect(bridge.proxySseStop).toHaveBeenCalledWith('stream-bin-2');
+
+    // 重新打开第 3 条流时确认旧订阅已清理并重新建立 1 条新订阅
+    const sse3 = await proxyFetch(
+      'http://127.0.0.1:18421/v1/sessions/s3/stream',
+      { headers: { Accept: 'text/event-stream' } },
+    );
+    expect(bridge.onProxySseEvent).toHaveBeenCalledTimes(2);
+    await sse3.body?.cancel();
+  });
 });

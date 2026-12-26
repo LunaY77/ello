@@ -13,39 +13,110 @@ interface Output {
   runId: string;
   kind: 'text' | 'reasoning';
   text: string;
+  normalizedText: string;
+}
+
+interface PersistedToolCall {
+  seq: number;
+  runId: string;
+  callId: string;
 }
 
 /**
- * 要显示的草稿，按段替换。草稿去掉之前，`/v1/changes` 可能先让 App 读到了这次输出的记录；
- * 这时记录和草稿会显示同一段内容，所以已在记录里的那几段不再显示：草稿开始之后（`seq > baseline`）
- * 出现了同一个 `run_id`、同一种（回答或推理）的记录，并且记录的文字以这一段开头。只比 `run_id`
- * 不够：同一次运行的上一次模型请求的记录可能晚于这份草稿才读到。
- *
- * 一条记录只算给一份草稿：草稿按开始顺序认领记录，先认领的是更早的那一份。同一次运行里相邻两次
- * 请求的输出开头相同时，上一次请求的记录迟到，只会让上一份草稿（还没去掉）隐藏，新的草稿保留。
- * 上一份草稿已经因为一次成功的重读去掉、这次重读又读到了更晚才开始的草稿之后的记录，这种交错
- * 无法从记录判断归属，仍按开头匹配处理。不知道 `baseline` 时照常显示。
- * 全部段都已在记录里的草稿整份不显示；没有段被替换时返回原来的数组。
+ * 持久化记录的预计算草稿对账索引（仅在 `transcript.records` 变更时构建一次）：
+ * - 按 `runId` 哈希分桶索引已落盘正文/推理与工具调用，避免每个流式 Token 重扫全量历史记录；
+ * - 预先归一化输出文本，消除流式热路径上对历史长文本的重复空白折叠；
+ * - 记录所有已落盘 `run.ended` 的 `runId`，用于终态草稿 O(1) 退场判定。
  */
-export function visibleDrafts(
-  drafts: readonly Draft[],
+export interface PersistedDraftIndex {
+  readonly outputsByRunId: ReadonlyMap<string, readonly Output[]>;
+  readonly toolCallsByRunId: ReadonlyMap<string, readonly PersistedToolCall[]>;
+  readonly endedRuns: ReadonlySet<string>;
+}
+
+const EMPTY_OUTPUTS: readonly Output[] = [];
+const EMPTY_TOOL_CALLS: readonly PersistedToolCall[] = [];
+
+/**
+ * 单遍 O(N) 扫描持久化记录并构建 `PersistedDraftIndex`，供 `visibleDraftsWithIndex` 在流式渲染期间 O(1) 查询。
+ */
+export function indexPersistedRecordsForDrafts(
   records: readonly RecordLine[],
+): PersistedDraftIndex {
+  const outputsByRunId = new Map<string, Output[]>();
+  const toolCallsByRunId = new Map<string, PersistedToolCall[]>();
+  const endedRuns = new Set<string>();
+
+  for (const line of records) {
+    if (line.kind === 'run.ended') {
+      endedRuns.add(line.data.run_id);
+      continue;
+    }
+    if (line.kind !== 'item') continue;
+    const { item, meta } = line.data;
+    const runId = meta.run_id;
+    if (item.type === 'function_call') {
+      const bucket = toolCallsByRunId.get(runId);
+      const entry: PersistedToolCall = {
+        seq: line.seq,
+        runId,
+        callId: item.call_id,
+      };
+      if (bucket) bucket.push(entry);
+      else toolCallsByRunId.set(runId, [entry]);
+    } else if (item.type === 'message' && item.role === 'assistant') {
+      const text = item.content
+        .map((part) => (part.type === 'output_text' ? part.text : ''))
+        .join('');
+      const bucket = outputsByRunId.get(runId);
+      const entry: Output = {
+        seq: line.seq,
+        runId,
+        kind: 'text',
+        text,
+        normalizedText: normalize(text),
+      };
+      if (bucket) bucket.push(entry);
+      else outputsByRunId.set(runId, [entry]);
+    } else if (item.type === 'reasoning') {
+      const text = item.summary.map((part) => part.text).join('\n\n');
+      const bucket = outputsByRunId.get(runId);
+      const entry: Output = {
+        seq: line.seq,
+        runId,
+        kind: 'reasoning',
+        text,
+        normalizedText: normalize(text),
+      };
+      if (bucket) bucket.push(entry);
+      else outputsByRunId.set(runId, [entry]);
+    }
+  }
+
+  return { outputsByRunId, toolCallsByRunId, endedRuns };
+}
+
+/**
+ * 结合预构建的 `PersistedDraftIndex` 计算仍需展示的流式草稿，按段去重以避免与已落盘记录重复显示：
+ * - 当持久化记录中已存在同 `runId` 的 `run.ended` 时，整份草稿立即退场；
+ * - 已知 `baseline` 时，仅与 `seq > baseline` 且同 `runId` 的落盘输出按前缀与 `callId` 去重，
+ *   且每条落盘记录仅允许被按序认领一次；
+ * - 当 `baseline === null`（草稿开始前尚未加载基线记录）时：
+ *   - 仍在流式输出中且携带已落盘 `tool` 锚点时，以最后一个已落盘工具 `call_id` 序号为界分段去重，
+ *     无工具锚点时完整保留草稿；
+ *   - 已封口（`ended === true`）且同 `runId` 已有落盘输出或工具记录时整份退场。
+ * - 若没有任何草稿分段被剥离，直接返回原 `drafts` 引用以保持下游引用稳定。
+ */
+export function visibleDraftsWithIndex(
+  drafts: readonly Draft[],
+  index: PersistedDraftIndex,
 ): readonly Draft[] {
   if (!drafts.length) return drafts;
-  const outputs = outputsOf(records);
-  const persistedToolCalls = toolCallsOf(records);
-  const endedRuns = endedRunsOf(records);
   const claimed = new Set<number>();
   let changed = false;
   const shown: Draft[] = [];
   for (const draft of drafts) {
-    const items = remaining(
-      draft,
-      outputs,
-      persistedToolCalls,
-      endedRuns,
-      claimed,
-    );
+    const items = remaining(draft, index, claimed);
     if (items === draft.items) shown.push(draft);
     else {
       changed = true;
@@ -55,55 +126,19 @@ export function visibleDrafts(
   return changed ? shown : drafts;
 }
 
-interface PersistedToolCall {
-  seq: number;
-  runId: string;
-  callId: string;
-}
-
-function toolCallsOf(records: readonly RecordLine[]): PersistedToolCall[] {
-  const calls: PersistedToolCall[] = [];
-  for (const line of records) {
-    if (line.kind !== 'item') continue;
-    const { item, meta } = line.data;
-    if (item.type === 'function_call') {
-      calls.push({ seq: line.seq, runId: meta.run_id, callId: item.call_id });
-    }
-  }
-  return calls;
-}
-
-function endedRunsOf(records: readonly RecordLine[]): Set<string> {
-  const ended = new Set<string>();
-  for (const line of records) {
-    if (line.kind === 'run.ended') ended.add(line.data.run_id);
-  }
-  return ended;
-}
-
-function outputsOf(records: readonly RecordLine[]): Output[] {
-  const outputs: Output[] = [];
-  for (const line of records) {
-    if (line.kind !== 'item') continue;
-    const { item, meta } = line.data;
-    if (item.type === 'message' && item.role === 'assistant')
-      outputs.push({
-        seq: line.seq,
-        runId: meta.run_id,
-        kind: 'text',
-        text: item.content
-          .map((part) => (part.type === 'output_text' ? part.text : ''))
-          .join(''),
-      });
-    else if (item.type === 'reasoning')
-      outputs.push({
-        seq: line.seq,
-        runId: meta.run_id,
-        kind: 'reasoning',
-        text: item.summary.map((part) => part.text).join('\n\n'),
-      });
-  }
-  return outputs;
+/**
+ * 便捷入口：直接基于 `records` 过滤仍需展示的流式草稿。
+ * 高频渲染路径应先按 `[records]` 缓存 `indexPersistedRecordsForDrafts(records)` 再调用 `visibleDraftsWithIndex`。
+ */
+export function visibleDrafts(
+  drafts: readonly Draft[],
+  records: readonly RecordLine[],
+): readonly Draft[] {
+  if (!drafts.length) return drafts;
+  return visibleDraftsWithIndex(
+    drafts,
+    indexPersistedRecordsForDrafts(records),
+  );
 }
 
 /**
@@ -114,19 +149,18 @@ function outputsOf(records: readonly RecordLine[]): Output[] {
  */
 function remaining(
   draft: Draft,
-  outputs: readonly Output[],
-  persistedToolCalls: readonly PersistedToolCall[],
-  endedRuns: ReadonlySet<string>,
+  index: PersistedDraftIndex,
   claimed: Set<number>,
 ): Draft['items'] {
-  if (endedRuns.has(draft.runId)) {
+  if (index.endedRuns.has(draft.runId)) {
     return [];
   }
 
+  const sameRunOutputs = index.outputsByRunId.get(draft.runId) ?? EMPTY_OUTPUTS;
+  const sameRunTools =
+    index.toolCallsByRunId.get(draft.runId) ?? EMPTY_TOOL_CALLS;
+
   if (draft.baseline === null) {
-    const sameRunTools = persistedToolCalls.filter(
-      (tc) => tc.runId === draft.runId,
-    );
     if (!draft.ended) {
       if (sameRunTools.length === 0) return draft.items;
       const sameRunToolSeqById = new Map<string, number>();
@@ -151,9 +185,6 @@ function remaining(
       }
       if (lastMatchedToolIdx < 0) return draft.items;
 
-      const sameRunOutputs = outputs.filter(
-        (output) => output.runId === draft.runId,
-      );
       const kept: Draft['items'][number][] = [];
       for (let idx = 0; idx < draft.items.length; idx += 1) {
         const item = draft.items[idx];
@@ -175,7 +206,7 @@ function remaining(
             (idx < lastMatchedToolIdx
               ? output.seq < maxMatchedToolSeq
               : output.seq > maxMatchedToolSeq) &&
-            normalize(output.text).startsWith(normItem),
+            output.normalizedText.startsWith(normItem),
         );
         if (match) {
           claimed.add(match.seq);
@@ -185,38 +216,40 @@ function remaining(
       }
       return kept.length === draft.items.length ? draft.items : kept;
     }
-    const sameRun = outputs.filter((output) => output.runId === draft.runId);
-    if (!sameRun.length && !sameRunTools.length) return draft.items;
+    if (!sameRunOutputs.length && !sameRunTools.length) return draft.items;
     let matchedAny = sameRunTools.length > 0;
     for (const item of draft.items) {
       if (item.kind === 'tool') continue;
       if (!item.text.trim()) continue;
-      const match = sameRun.find(
+      const normItem = normalize(item.text);
+      const match = sameRunOutputs.find(
         (output) =>
           !claimed.has(output.seq) &&
           output.kind === item.kind &&
-          normalize(output.text).startsWith(normalize(item.text)),
+          output.normalizedText.startsWith(normItem),
       );
       if (match) {
         claimed.add(match.seq);
         matchedAny = true;
       }
     }
-    if (matchedAny || sameRun.some((output) => !claimed.has(output.seq))) {
+    if (
+      matchedAny ||
+      sameRunOutputs.some((output) => !claimed.has(output.seq))
+    ) {
       return [];
     }
     return draft.items;
   }
 
   const baseline = draft.baseline;
-  const newer = outputs.filter(
-    (output) => output.seq > baseline && output.runId === draft.runId,
-  );
-  const newerToolIds = new Set(
-    persistedToolCalls
-      .filter((tc) => tc.seq > baseline && tc.runId === draft.runId)
-      .map((tc) => tc.callId),
-  );
+  const newer = sameRunOutputs.filter((output) => output.seq > baseline);
+  const newerToolIds = new Set<string>();
+  for (const tc of sameRunTools) {
+    if (tc.seq > baseline) {
+      newerToolIds.add(tc.callId);
+    }
+  }
   if (!newer.length && newerToolIds.size === 0) return draft.items;
 
   let matchedAny = false;
@@ -232,11 +265,12 @@ function remaining(
       continue;
     }
     if (!item.text.trim()) continue;
+    const normItem = normalize(item.text);
     const match = newer.find(
       (output) =>
         !claimed.has(output.seq) &&
         output.kind === item.kind &&
-        normalize(output.text).startsWith(normalize(item.text)),
+        output.normalizedText.startsWith(normItem),
     );
     if (!match) {
       kept.push(item);

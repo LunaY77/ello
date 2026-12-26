@@ -527,4 +527,65 @@ describe('DesktopTokenStore & local token security', () => {
       }
     }
   });
+
+  it('caches readLocalToken by (dev, ino, mtimeMs, size) and invalidates fail-closed on modification, chmod, deletion, symlink replacement, or primary token promotion', () => {
+    const root = createTempDir('ello-tok-cache-');
+    const runDir = path.join(root, 'run');
+    mkdirSync(runDir, { recursive: true });
+    const primaryPath = path.join(root, 'api.token');
+    const fallbackPath = path.join(runDir, 'api.token');
+
+    const diskReads: string[] = [];
+    const store = new DesktopTokenStore({
+      userDataDir: createTempDir('ello-ud-'),
+      elloHome: root,
+      onLocalTokenDiskRead: (readPath) => {
+        diskReads.push(readPath);
+      },
+    });
+
+    // 1. 回退读取 run/api.token 后重复调用命中缓存，零重复磁盘打开读取
+    writeFileSync(fallbackPath, 'fallback-token-01\n', 'utf8');
+    expect(store.readLocalToken()).toBe('fallback-token-01');
+    expect(store.readLocalToken()).toBe('fallback-token-01');
+    expect(store.readLocalToken()).toBe('fallback-token-01');
+    expect(diskReads).toEqual([fallbackPath]);
+
+    // 2. 创建高优 $ELLO_HOME/api.token 后立即失效回退缓存并读取主 token
+    writeFileSync(primaryPath, 'primary-token-alpha\n', 'utf8');
+    expect(store.readLocalToken()).toBe('primary-token-alpha');
+    expect(store.readLocalToken()).toBe('primary-token-alpha');
+    expect(diskReads).toEqual([fallbackPath, primaryPath]);
+
+    // 3. 文件大小/内容变化时立即重读
+    writeFileSync(primaryPath, 'primary-token-beta-rotated\n', 'utf8');
+    expect(store.readLocalToken()).toBe('primary-token-beta-rotated');
+    expect(diskReads).toHaveLength(3);
+
+    // 4. POSIX 权限变化（mode/ctimeMs 变化）立即失效并复核重读
+    if (process.platform !== 'win32') {
+      chmodSync(primaryPath, 0o600);
+      expect(store.readLocalToken()).toBe('primary-token-beta-rotated');
+      expect(diskReads).toHaveLength(4);
+      // 权限未再变动时继续命中缓存
+      expect(store.readLocalToken()).toBe('primary-token-beta-rotated');
+      expect(diskReads).toHaveLength(4);
+    }
+
+    // 5. 替换为符号链接后 fail-closed 立即拒绝，绝不返回旧缓存
+    const outsideToken = path.join(
+      createTempDir('ello-outside-tok-'),
+      'secret.token',
+    );
+    writeFileSync(outsideToken, 'outside-secret\n', 'utf8');
+    rmSync(primaryPath);
+    if (tryCreateFileSymlink(outsideToken, primaryPath)) {
+      expect(() => store.readLocalToken()).toThrow(/符号链接/);
+      rmSync(primaryPath);
+    }
+
+    // 6. 两个 token 文件均被删除后 fail-closed 立即报错，绝不继续吐出旧缓存
+    rmSync(fallbackPath);
+    expect(() => store.readLocalToken()).toThrow(/读不到/);
+  });
 });

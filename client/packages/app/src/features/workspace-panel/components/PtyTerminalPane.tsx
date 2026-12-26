@@ -14,6 +14,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -36,10 +37,13 @@ import {
 import { resolveXtermTheme } from '../model/pty-theme';
 import {
   createPtyTransport,
+  createTerminalLogMirror,
+  createTerminalWriteBackpressure,
   type PtyConnectionMode,
   type PtyExitInfo,
   type PtyLogEntry,
   type PtyTransport,
+  type TerminalLogMirror,
 } from '../model/pty-transport';
 import {
   createXtermRendererAdapter,
@@ -313,8 +317,8 @@ type NonPooledWsState =
   | { status: 'error'; message?: string; seq: number };
 
 /**
- * 极简实时 @xterm/xterm PTY 窗格（C24 重构终版）：
- * - 单 Pane 28px 超静音微条（cwd (branch) + Columns2/Rows2）；分屏态 24px 焦点条（zsh · cwd (branch) + ×）
+ * 极简实时 `@xterm/xterm` PTY 窗格：
+ * - 单 Pane 28px 超静音微条（cwd · branch + 左右/上下分屏 2 钮）；分屏态 24px 焦点条（zsh · cwd · branch + ×）
  * - 无头部放大镜钮、无底部命令输入框、无常驻连接状态灰胶囊；点击画布即聚焦 xterm
  * - 实时联动 `prefs.terminal`（字体/字号/行高/光标/闪烁/剪贴板/scrollback）
  */
@@ -358,6 +362,9 @@ export function PtyTerminalPane({
   useNativeBrowserOcclusion(contextMenuOpen);
 
   const [logs, setLogs] = useState<PtyLogEntry[]>(() => initialLogs ?? []);
+  const [hasOutput, setHasOutput] = useState<boolean>(() =>
+    Boolean(initialLogs && initialLogs.length > 0),
+  );
   const [mode, setMode] = useState<PtyConnectionMode>(() =>
     offlineMock ? 'mock' : 'connecting',
   );
@@ -387,73 +394,52 @@ export function PtyTerminalPane({
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const logMirrorRef = useRef<HTMLDivElement>(null);
+  const logMirrorControllerRef = useRef<TerminalLogMirror | null>(null);
+  const hasOutputRef = useRef<boolean>(
+    Boolean(initialLogs && initialLogs.length > 0),
+  );
   const adapterRef = useRef<TerminalRendererAdapter | null>(null);
   const transportRef = useRef<PtyTransport | null>(null);
   const terminalIdRef = useRef<string | null>(null);
-  const paneActiveRef = useRef(paneActive);
-  const searchOpenRef = useRef(searchOpen);
-  const terminalPrefsRef = useRef(terminalPrefs);
-  const prefersReducedMotionRef = useRef(prefersReducedMotion);
 
-  const connectPtyRef = useRef(connectPty);
   const hasConnectPty = Boolean(connectPty);
-  const disconnectPtyRef = useRef(onDisconnectPty);
-  const activeProcessCbRef = useRef(onActiveProcessChange);
-  const onOpenFileRef = useRef(onOpenFile);
-  const onOpenUrlRef = useRef(onOpenUrl);
-  const initialLogsRef = useRef(initialLogs);
-  const exitStateRef = useRef<PtyExitInfo | null>(exitState);
+  const hasDisconnectPty = Boolean(onDisconnectPty);
   const preserveBackendOnRestartRef = useRef(false);
-  const reconnectSeqRef = useRef(reconnectSeq);
   const handledPoolRestartSeqRef = useRef(0);
 
-  useEffect(() => {
-    reconnectSeqRef.current = reconnectSeq;
-  }, [reconnectSeq]);
+  // 通过 React 19 `useEffectEvent` 直接读取最新 props/state，避免为保活 Effect 维护一排手工 Ref 同步 Effect。
+  const readRuntimeState = useEffectEvent(() => ({
+    paneActive,
+    searchOpen,
+    terminalPrefs,
+    prefersReducedMotion,
+    initialLogs,
+    exitState,
+    hasDisconnectPty,
+  }));
 
-  useEffect(() => {
-    exitStateRef.current = exitState;
-  }, [exitState]);
+  const invokeConnectPty = useEffectEvent(() =>
+    connectPty ? connectPty() : Promise.resolve(null),
+  );
 
-  useEffect(() => {
-    paneActiveRef.current = paneActive;
-  }, [paneActive]);
+  const invokeDisconnectPty = useEffectEvent((terminalId: string) => {
+    onDisconnectPty?.(terminalId);
+  });
 
-  useEffect(() => {
-    searchOpenRef.current = searchOpen;
-  }, [searchOpen]);
+  const notifyActiveProcess = useEffectEvent(
+    (isActive: boolean, label?: string) => {
+      onActiveProcessChange?.(isActive, label);
+    },
+  );
 
-  useEffect(() => {
-    terminalPrefsRef.current = terminalPrefs;
-  }, [terminalPrefs]);
+  const notifyOpenFile = useEffectEvent((filePath: string, line?: number) => {
+    onOpenFile?.(filePath, line);
+  });
 
-  useEffect(() => {
-    prefersReducedMotionRef.current = prefersReducedMotion;
-  }, [prefersReducedMotion]);
-
-  useEffect(() => {
-    connectPtyRef.current = connectPty;
-  }, [connectPty]);
-
-  useEffect(() => {
-    disconnectPtyRef.current = onDisconnectPty;
-  }, [onDisconnectPty]);
-
-  useEffect(() => {
-    activeProcessCbRef.current = onActiveProcessChange;
-  }, [onActiveProcessChange]);
-
-  useEffect(() => {
-    onOpenFileRef.current = onOpenFile;
-  }, [onOpenFile]);
-
-  useEffect(() => {
-    onOpenUrlRef.current = onOpenUrl;
-  }, [onOpenUrl]);
-
-  useEffect(() => {
-    initialLogsRef.current = initialLogs;
-  }, [initialLogs]);
+  const notifyOpenUrl = useEffectEvent((url: string) => {
+    onOpenUrl?.(url);
+  });
 
   const focusTerminalSurface = useCallback(() => {
     if (adapterRef.current) {
@@ -474,8 +460,8 @@ export function PtyTerminalPane({
     focusTerminalSurface();
   }, [focusTerminalSurface]);
 
-  const syncTerminalSize = useCallback(() => {
-    if (!paneActiveRef.current) return;
+  const syncTerminalSize = useEffectEvent(() => {
+    if (!paneActive) return;
     if (poolKey) {
       syncPtyEntrySizeNow(poolKey);
       return;
@@ -485,7 +471,7 @@ export function PtyTerminalPane({
     if (!host || !adapter) return;
     if (host.clientWidth === 0 || host.clientHeight === 0) return;
     fitAndResizeAdapter(adapter, transportRef.current);
-  }, [poolKey]);
+  });
 
   // Re-sync terminal dimensions via rAF when pane returns to active from w-0 inert keep-alive
   useEffect(() => {
@@ -496,7 +482,7 @@ export function PtyTerminalPane({
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [paneActive, syncTerminalSize]);
+  }, [paneActive]);
 
   // Live-sync `prefs.terminal` changes to active terminal renderer in milliseconds
   useEffect(() => {
@@ -513,7 +499,7 @@ export function PtyTerminalPane({
     if (geometryChanged) {
       syncTerminalSize();
     }
-  }, [poolKey, prefersReducedMotion, syncTerminalSize, terminalPrefs]);
+  }, [poolKey, prefersReducedMotion, terminalPrefs]);
 
   useEffect(() => {
     if (poolKey) return;
@@ -530,8 +516,7 @@ export function PtyTerminalPane({
       setWsState({ status: 'ready', wsUrl, seq: reconnectSeq });
       return;
     }
-    const connector = connectPtyRef.current;
-    if (!connector) {
+    if (!hasConnectPty) {
       setMode('error');
       setExitState({ code: null, reason: 'disconnect' });
       setWsState({ status: 'error', seq: reconnectSeq });
@@ -540,11 +525,11 @@ export function PtyTerminalPane({
     setMode('connecting');
     setExitState(null);
     setWsState({ status: 'resolving', seq: reconnectSeq });
-    void connector()
+    void invokeConnectPty()
       .then((res) => {
         if (cancelled) {
           if (res?.terminalId) {
-            disconnectPtyRef.current?.(res.terminalId);
+            invokeDisconnectPty(res.terminalId);
           }
           return;
         }
@@ -586,41 +571,63 @@ export function PtyTerminalPane({
       cancelled = true;
       const tid = terminalIdRef.current;
       terminalIdRef.current = null;
-      if (tid && exitStateRef.current?.reason !== 'not_found') {
-        disconnectPtyRef.current?.(tid);
+      if (tid && readRuntimeState().exitState?.reason !== 'not_found') {
+        invokeDisconnectPty(tid);
       }
     };
   }, [hasConnectPty, offlineMock, paneId, poolKey, wsUrl, reconnectSeq]);
 
-  // Bot Spaces v2 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
+  // 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
   useEffect(() => {
     if (!poolKey) return;
     const host = xtermHostRef.current;
+    const runtimeSnapshot = readRuntimeState();
     const acquireOptions = {
       cwd,
       branch,
       wsUrl,
       offlineMock,
-      connectPty: connectPtyRef.current,
-      onDisconnectPty: disconnectPtyRef.current,
-      terminalPrefs: terminalPrefsRef.current,
-      prefersReducedMotion: prefersReducedMotionRef.current,
+      connectPty: hasConnectPty ? () => invokeConnectPty() : undefined,
+      onDisconnectPty: runtimeSnapshot.hasDisconnectPty
+        ? (tid: string) => {
+            invokeDisconnectPty(tid);
+          }
+        : undefined,
+      terminalPrefs: runtimeSnapshot.terminalPrefs,
+      prefersReducedMotion: runtimeSnapshot.prefersReducedMotion,
       supportsXterm: supportsXtermRuntime(),
-      initialLogs: initialLogsRef.current,
+      initialLogs: runtimeSnapshot.initialLogs,
     };
 
     const listener: PtyPoolListener = {
       onLogsChange: (nextLogs) => {
         setLogs(nextLogs);
       },
+      onLogMirrorText: (text) => {
+        if (logMirrorRef.current && logMirrorRef.current.textContent !== text) {
+          logMirrorRef.current.textContent = text;
+        }
+      },
       onModeChange: (nextMode) => {
+        if (nextMode === 'error') {
+          const runtimeNow = getPtyEntryRuntime(poolKey);
+          if (runtimeNow?.hasOutput) {
+            hasOutputRef.current = true;
+            setHasOutput(true);
+          }
+        }
         setMode(nextMode);
       },
       onActiveProcessChange: (isActive, label) => {
         setRunningProcess(isActive ? (label ?? 'process') : null);
-        activeProcessCbRef.current?.(isActive, label);
+        notifyActiveProcess(isActive, label);
       },
       onExit: (info) => {
+        const runtimeNow = getPtyEntryRuntime(poolKey);
+        if (runtimeNow?.hasOutput) {
+          hasOutputRef.current = true;
+          setHasOutput(true);
+        }
         setExitState(info);
       },
       onSearchResults: (idx, count) => {
@@ -628,10 +635,10 @@ export function PtyTerminalPane({
         setSearchResultCount(count);
       },
       onOpenFile: (filePath, line) => {
-        onOpenFileRef.current?.(filePath, line);
+        notifyOpenFile(filePath, line);
       },
       onOpenUrl: (url) => {
-        onOpenUrlRef.current?.(url);
+        notifyOpenUrl(url);
       },
       onOpenSearch: () => {
         setSearchOpen(true);
@@ -647,16 +654,17 @@ export function PtyTerminalPane({
         setActiveBackend(backend);
         setXtermMounted(mounted);
       },
-      isSearchOpen: () => searchOpenRef.current,
-      isPaneActive: () => paneActiveRef.current,
-      getTerminalPrefs: () => terminalPrefsRef.current,
+      isSearchOpen: () => readRuntimeState().searchOpen,
+      isPaneActive: () => readRuntimeState().paneActive,
+      getTerminalPrefs: () => readRuntimeState().terminalPrefs,
     };
 
     // 仅当 reconnectSeq 实际递增时触发重启，避免 branch/cwd 等依赖更新误重启存活连接。
     if (reconnectSeq > handledPoolRestartSeqRef.current) {
       handledPoolRestartSeqRef.current = reconnectSeq;
       const preserveBackend =
-        preserveBackendOnRestartRef.current || !disconnectPtyRef.current;
+        preserveBackendOnRestartRef.current ||
+        !runtimeSnapshot.hasDisconnectPty;
       preserveBackendOnRestartRef.current = false;
       restartPtyEntry(poolKey, acquireOptions, { preserveBackend });
     } else {
@@ -667,7 +675,7 @@ export function PtyTerminalPane({
       poolKey,
       host,
       listener,
-      initialLogsRef.current,
+      runtimeSnapshot.initialLogs,
     );
     const runtime = getPtyEntryRuntime(poolKey);
     adapterRef.current = runtime?.adapter ?? null;
@@ -675,12 +683,17 @@ export function PtyTerminalPane({
 
     if (snap) {
       setLogs(snap.logs);
+      hasOutputRef.current = snap.hasOutput;
+      setHasOutput(snap.hasOutput);
       setMode(snap.mode);
       setRunningProcess(snap.runningProcess);
       setExitState(snap.exitState);
       setXtermMounted(snap.xtermMounted);
       setActiveBackend(snap.activeBackend);
-      activeProcessCbRef.current?.(
+      if (logMirrorRef.current) {
+        logMirrorRef.current.textContent = snap.logMirrorText;
+      }
+      notifyActiveProcess(
         Boolean(snap.runningProcess),
         snap.runningProcess ?? undefined,
       );
@@ -697,7 +710,7 @@ export function PtyTerminalPane({
         if (!entry) return;
         const rect = entry.contentRect;
         if (rect.width === 0 || rect.height === 0) return;
-        if (!paneActiveRef.current) return;
+        if (!readRuntimeState().paneActive) return;
         resizePtyEntryThrottled(poolKey);
       });
       resizeObserver.observe(host);
@@ -713,11 +726,23 @@ export function PtyTerminalPane({
   }, [branch, cwd, hasConnectPty, offlineMock, poolKey, reconnectSeq, wsUrl]);
 
   useEffect(() => {
+    if (xtermMounted) return;
     const el = logRef.current;
     if (el) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [logs]);
+  }, [logs, xtermMounted]);
+
+  // xterm/WebGL 首次挂载（或切回常驻池标签）后，将既有纯文本镜像一次性命令式回填至 [role="log"] 节点
+  useEffect(() => {
+    if (!xtermMounted || !logMirrorRef.current) return;
+    const initialMirrorText = poolKey
+      ? (getPtyEntryRuntime(poolKey)?.logMirrorText ?? '')
+      : (logMirrorControllerRef.current?.getText() ?? '');
+    if (logMirrorRef.current.textContent !== initialMirrorText) {
+      logMirrorRef.current.textContent = initialMirrorText;
+    }
+  }, [poolKey, xtermMounted]);
 
   useEffect(() => {
     if (poolKey) return;
@@ -738,6 +763,23 @@ export function PtyTerminalPane({
     let themeObserver: MutationObserver | null = null;
     let initialFitRaf: number | null = null;
     const pendingOutputs: string[] = [];
+    const writeBackpressure = createTerminalWriteBackpressure({
+      write: (chunk, onAck) => {
+        adapter?.write(chunk, onAck);
+      },
+    });
+    const logMirror = createTerminalLogMirror({
+      onFlush: (text) => {
+        if (
+          adapter &&
+          logMirrorRef.current &&
+          logMirrorRef.current.textContent !== text
+        ) {
+          logMirrorRef.current.textContent = text;
+        }
+      },
+    });
+    logMirrorControllerRef.current = logMirror;
 
     setExitState(null);
 
@@ -746,9 +788,14 @@ export function PtyTerminalPane({
       branch,
       wsUrl: wsState.status === 'ready' ? wsState.wsUrl : null,
       offlineMock: wsState.status === 'mock',
+      shouldEmitLog: () => adapter === null,
       onOutput: (chunk) => {
+        if (chunk) {
+          hasOutputRef.current = true;
+          logMirror.append(chunk);
+        }
         if (adapter) {
-          adapter.write(chunk);
+          writeBackpressure.write(chunk);
         } else {
           pendingOutputs.push(chunk);
           if (pendingOutputs.length > 512) {
@@ -757,21 +804,34 @@ export function PtyTerminalPane({
         }
       },
       onLog: (entry) => {
+        if (adapter) return;
         setLogs((prev) => [...prev.slice(-199), entry]);
       },
       onClear: () => {
-        setLogs([]);
+        hasOutputRef.current = false;
+        setHasOutput(false);
+        if (!adapter) {
+          setLogs([]);
+        }
         pendingOutputs.length = 0;
+        writeBackpressure.reset();
+        logMirror.clear();
         adapter?.clear();
       },
       onModeChange: (nextMode) => {
+        if (nextMode === 'error' && hasOutputRef.current) {
+          setHasOutput(true);
+        }
         setMode(nextMode);
       },
       onActiveProcessChange: (isActive, label) => {
         setRunningProcess(isActive ? (label ?? 'process') : null);
-        activeProcessCbRef.current?.(isActive, label);
+        notifyActiveProcess(isActive, label);
       },
       onExit: (info) => {
+        if (hasOutputRef.current) {
+          setHasOutput(true);
+        }
         setExitState(info);
       },
     });
@@ -780,56 +840,60 @@ export function PtyTerminalPane({
     const host = xtermHostRef.current;
     const canMount = supportsXtermRuntime() && host !== null;
 
-    const buildAdapterOptions = (): TerminalAdapterOptions => ({
-      prefs: terminalPrefsRef.current,
-      prefersReducedMotion: prefersReducedMotionRef.current,
-      theme: resolveXtermTheme(),
-      onData: (chunk) => {
-        transport.sendInput(chunk);
-      },
-      onSelectionChange: (selected) => {
-        if (!terminalPrefsRef.current.copyOnSelect) return;
-        if (selected && typeof navigator !== 'undefined') {
-          void navigator.clipboard.writeText(selected).catch(() => {
-            // Ignore clipboard permission denials in non-secure contexts
-          });
-        }
-      },
-      onOpenFile: (filePath, line) => {
-        onOpenFileRef.current?.(filePath, line);
-      },
-      onOpenUrl: (url) => {
-        onOpenUrlRef.current?.(url);
-      },
-      onSearchResults: (resultIndex, resultCount) => {
-        setSearchResultIndex(resultIndex);
-        setSearchResultCount(resultCount);
-      },
-      customKeyEventHandler: (event) => {
-        if (event.type !== 'keydown') return true;
-        if (!paneActiveRef.current) return true;
-        const mod = isMac()
-          ? event.metaKey && !event.ctrlKey
-          : event.ctrlKey && !event.metaKey;
-        if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
-          event.preventDefault();
-          setSearchOpen(true);
-          setSearchFocusSeq((seq) => seq + 1);
-          return false;
-        }
-        if (event.key === 'Escape' && searchOpenRef.current) {
-          event.preventDefault();
-          setSearchOpen(false);
-          adapterRef.current?.clearSearchDecorations();
-          return false;
-        }
-        // Pause canvas key capture while floating search bar is open
-        if (searchOpenRef.current) {
-          return false;
-        }
-        return true;
-      },
-    });
+    const buildAdapterOptions = (): TerminalAdapterOptions => {
+      const current = readRuntimeState();
+      return {
+        prefs: current.terminalPrefs,
+        prefersReducedMotion: current.prefersReducedMotion,
+        theme: resolveXtermTheme(),
+        onData: (chunk) => {
+          transport.sendInput(chunk);
+        },
+        onSelectionChange: (selected) => {
+          if (!readRuntimeState().terminalPrefs.copyOnSelect) return;
+          if (selected && typeof navigator !== 'undefined') {
+            void navigator.clipboard.writeText(selected).catch(() => {
+              // Ignore clipboard permission denials in non-secure contexts
+            });
+          }
+        },
+        onOpenFile: (filePath, line) => {
+          notifyOpenFile(filePath, line);
+        },
+        onOpenUrl: (url) => {
+          notifyOpenUrl(url);
+        },
+        onSearchResults: (resultIndex, resultCount) => {
+          setSearchResultIndex(resultIndex);
+          setSearchResultCount(resultCount);
+        },
+        customKeyEventHandler: (event) => {
+          if (event.type !== 'keydown') return true;
+          const runtimeNow = readRuntimeState();
+          if (!runtimeNow.paneActive) return true;
+          const mod = isMac()
+            ? event.metaKey && !event.ctrlKey
+            : event.ctrlKey && !event.metaKey;
+          if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
+            event.preventDefault();
+            setSearchOpen(true);
+            setSearchFocusSeq((seq) => seq + 1);
+            return false;
+          }
+          if (event.key === 'Escape' && runtimeNow.searchOpen) {
+            event.preventDefault();
+            setSearchOpen(false);
+            adapterRef.current?.clearSearchDecorations();
+            return false;
+          }
+          // Pause canvas key capture while floating search bar is open
+          if (runtimeNow.searchOpen) {
+            return false;
+          }
+          return true;
+        },
+      };
+    };
 
     const mountAdapter = (candidate: TerminalRendererAdapter): void => {
       if (cancelled || !host) {
@@ -863,7 +927,7 @@ export function PtyTerminalPane({
         if (!entry) return;
         const rect = entry.contentRect;
         if (rect.width === 0 || rect.height === 0) return;
-        if (!paneActiveRef.current) return;
+        if (!readRuntimeState().paneActive) return;
         fitAndResizeAdapter(activeAdapter, transportRef.current);
       });
       resizeObserver.observe(host);
@@ -876,17 +940,19 @@ export function PtyTerminalPane({
         attributeFilter: ['class'],
       });
 
-      const seeded = initialLogsRef.current;
+      const seeded = readRuntimeState().initialLogs;
       if (seeded && seeded.length > 0) {
         const payload = `\r\n${formatInitialLogsForXterm(seeded)}\r\n`;
-        activeAdapter.write(payload, () => {
+        hasOutputRef.current = true;
+        logMirror.append(payload);
+        writeBackpressure.write(payload, () => {
           setXtermContentSeq((seq) => seq + 1);
         });
       }
       if (pendingOutputs.length > 0) {
         const queued = pendingOutputs.splice(0, pendingOutputs.length);
         for (const chunk of queued) {
-          activeAdapter.write(chunk);
+          writeBackpressure.write(chunk);
         }
       }
     };
@@ -928,6 +994,11 @@ export function PtyTerminalPane({
       }
       resizeObserver?.disconnect();
       themeObserver?.disconnect();
+      writeBackpressure.reset();
+      logMirror.cancelPending();
+      if (logMirrorControllerRef.current === logMirror) {
+        logMirrorControllerRef.current = null;
+      }
       transport.dispose();
       transportRef.current = null;
       adapterRef.current = null;
@@ -943,7 +1014,6 @@ export function PtyTerminalPane({
     branch,
     wsState,
     reconnectSeq,
-    syncTerminalSize,
     terminalPrefs.terminalRenderer,
   ]);
 
@@ -1038,7 +1108,7 @@ export function PtyTerminalPane({
   }, [caseSensitive, fallbackMatchCount, regex, searchQuery, xtermMounted]);
 
   const handleRestart = useCallback(() => {
-    const activeExit = exitStateOverride ?? exitStateRef.current;
+    const activeExit = exitStateOverride ?? exitState;
     if (activeExit?.reason === 'not_found') {
       if (!canFallbackToNewTerminal) {
         return;
@@ -1046,16 +1116,20 @@ export function PtyTerminalPane({
       preserveBackendOnRestartRef.current = true;
       onRestartFromNotFound?.();
     }
-    const nextSeq = reconnectSeqRef.current + 1;
-    reconnectSeqRef.current = nextSeq;
+    const nextSeq = reconnectSeq + 1;
     setExitState(null);
+    hasOutputRef.current = false;
+    setHasOutput(false);
+    if (logMirrorRef.current) {
+      logMirrorRef.current.textContent = '';
+    }
     setMode(offlineMock ? 'mock' : 'connecting');
     if (!poolKey) {
       if (offlineMock) {
         setWsState({ status: 'mock', seq: nextSeq });
       } else if (wsUrl) {
         setWsState({ status: 'ready', wsUrl, seq: nextSeq });
-      } else if (connectPtyRef.current) {
+      } else if (hasConnectPty) {
         setWsState({ status: 'resolving', seq: nextSeq });
       } else {
         setWsState({ status: 'error', seq: nextSeq });
@@ -1065,11 +1139,14 @@ export function PtyTerminalPane({
     focusTerminalSurface();
   }, [
     canFallbackToNewTerminal,
+    exitState,
     exitStateOverride,
     focusTerminalSurface,
+    hasConnectPty,
     offlineMock,
     onRestartFromNotFound,
     poolKey,
+    reconnectSeq,
     wsUrl,
   ]);
 
@@ -1145,6 +1222,7 @@ export function PtyTerminalPane({
     (effectiveMode === 'error' &&
       effectiveExitState?.reason !== 'not_found' &&
       !exitStateOverride &&
+      !hasOutput &&
       logs.length === 0);
   const fullSurfaceErrorMessage =
     errorOverride ??
@@ -1160,7 +1238,7 @@ export function PtyTerminalPane({
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [showFullSurfaceError, syncTerminalSize]);
+  }, [showFullSurfaceError]);
 
   const handleFallbackKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (
@@ -1458,24 +1536,28 @@ export function PtyTerminalPane({
                     : 'grid h-full content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 text-term-fg',
               )}
             >
-              {logs.map((line) => (
-                <div
-                  key={line.id}
-                  className={cn(
-                    'break-words whitespace-pre-wrap',
-                    line.kind === 'cmd' && 'text-foreground',
-                    line.kind === 'ok' && 'text-success',
-                    line.kind === 'err' && 'text-destructive',
-                  )}
-                >
-                  {line.kind === 'cmd' ? (
-                    <span aria-hidden className="mr-1.5 text-link">
-                      %
-                    </span>
-                  ) : null}
-                  {renderLogLineWithLinks(line.text, onOpenFile)}
-                </div>
-              ))}
+              {xtermMounted ? (
+                <div ref={logMirrorRef} className="whitespace-pre-wrap" />
+              ) : (
+                logs.map((line) => (
+                  <div
+                    key={line.id}
+                    className={cn(
+                      'break-words whitespace-pre-wrap',
+                      line.kind === 'cmd' && 'text-foreground',
+                      line.kind === 'ok' && 'text-success',
+                      line.kind === 'err' && 'text-destructive',
+                    )}
+                  >
+                    {line.kind === 'cmd' ? (
+                      <span aria-hidden className="mr-1.5 text-link">
+                        %
+                      </span>
+                    ) : null}
+                    {renderLogLineWithLinks(line.text, onOpenFile)}
+                  </div>
+                ))
+              )}
             </div>
             {showFullSurfaceError ? (
               <div

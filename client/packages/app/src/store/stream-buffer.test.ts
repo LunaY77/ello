@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  flushStreamBufferQueue,
   getStreamBufferActions,
   getStreamBufferState,
   resetStreamBufferState,
@@ -29,6 +30,11 @@ function makeEvent(
 describe('stream-buffer', () => {
   beforeEach(() => {
     resetStreamBufferState();
+  });
+
+  afterEach(() => {
+    resetStreamBufferState();
+    vi.unstubAllGlobals();
   });
 
   it('records live tool.started / tool.delta / tool.finished events across engines', () => {
@@ -286,5 +292,133 @@ describe('stream-buffer', () => {
     expect(getStreamBufferState().runErrors['s-1']?.[0]?.runId).toBe(
       'run-stale',
     );
+  });
+
+  it('batches high-frequency delta events into a single requestAnimationFrame commit and flushes urgently on terminal/control events', () => {
+    const scheduled = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      scheduled.set(id, cb);
+      return id;
+    });
+    const cafSpy = vi.fn((id: number) => {
+      scheduled.delete(id);
+    });
+    vi.stubGlobal('requestAnimationFrame', rafSpy);
+    vi.stubGlobal('cancelAnimationFrame', cafSpy);
+
+    const actions = getStreamBufferActions();
+
+    // Multiple high-frequency deltas in one frame schedule only one rAF callback
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(1, 'thinking.delta', { delta: '思' }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(2, 'thinking.delta', { delta: '考' }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(3, 'text.delta', { delta: 'Hel' }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(4, 'text.delta', { delta: 'lo' }),
+      0,
+    );
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(getStreamBufferState().buffers['s-raf']).toBeUndefined();
+
+    // Firing the single animation frame commits all queued deltas together
+    const firstFrame = scheduled.get(1);
+    expect(firstFrame).toBeDefined();
+    scheduled.delete(1);
+    firstFrame?.(16);
+
+    expect(getStreamBufferState().buffers['s-raf']?.[0]?.items).toEqual([
+      { kind: 'reasoning', itemIndex: 0, text: '思考' },
+      { kind: 'text', itemIndex: 0, text: 'Hello' },
+    ]);
+
+    // Urgent run.state / error / approval.requested immediately cancels rAF and flushes FIFO
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(5, 'text.delta', { delta: '!' }),
+      0,
+    );
+    expect(rafSpy).toHaveBeenCalledTimes(2);
+    expect(getStreamBufferState().buffers['s-raf']?.[0]?.items[1]).toEqual({
+      kind: 'text',
+      itemIndex: 0,
+      text: 'Hello',
+    });
+
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(6, 'approval.requested', { approval_id: 'apr-1' }),
+      0,
+    );
+    expect(cafSpy).toHaveBeenCalledWith(2);
+    expect(getStreamBufferState().buffers['s-raf']?.[0]?.items[1]).toEqual({
+      kind: 'text',
+      itemIndex: 0,
+      text: 'Hello!',
+    });
+
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(7, 'text.delta', { delta: ' done' }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-raf',
+      makeEvent(8, 'run.state', { status: 'completed' }),
+      0,
+    );
+    expect(getStreamBufferState().buffers['s-raf']?.[0]).toMatchObject({
+      ended: true,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '思考' },
+        { kind: 'text', itemIndex: 0, text: 'Hello! done' },
+      ],
+    });
+  });
+
+  it('drops queued deltas for cleared sessions without affecting other sessions and supports explicit flushStreamBufferQueue', () => {
+    const scheduled = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      scheduled.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      scheduled.delete(id);
+    });
+
+    const actions = getStreamBufferActions();
+    actions.applyStreamEvent(
+      's-drop',
+      makeEvent(1, 'text.delta', { delta: 'should drop' }),
+      0,
+    );
+    actions.applyStreamEvent(
+      's-keep',
+      makeEvent(2, 'text.delta', { delta: 'should keep' }),
+      0,
+    );
+
+    actions.clearBuffers('s-drop');
+    flushStreamBufferQueue();
+
+    expect(getStreamBufferState().buffers['s-drop']).toBeUndefined();
+    expect(getStreamBufferState().buffers['s-keep']?.[0]?.items).toEqual([
+      { kind: 'text', itemIndex: 0, text: 'should keep' },
+    ]);
   });
 });

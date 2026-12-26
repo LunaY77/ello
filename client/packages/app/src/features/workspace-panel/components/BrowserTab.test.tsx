@@ -2033,4 +2033,102 @@ describe('BrowserTab', () => {
       }
     }
   });
+
+  it('observes document.body without subtree:true so deep chat streaming mutations never trigger full-document overlay rescans while Radix portals still toggle visibility', async () => {
+    const { bridge } = installMockElectronBridge();
+    const observeCalls: Array<{
+      target: Node;
+      options: MutationObserverInit | undefined;
+    }> = [];
+    const OriginalMutationObserver = globalThis.MutationObserver;
+    class TrackingMutationObserver extends OriginalMutationObserver {
+      override observe(target: Node, options?: MutationObserverInit): void {
+        observeCalls.push({ target, options });
+        super.observe(target, options);
+      }
+    }
+    vi.stubGlobal('MutationObserver', TrackingMutationObserver);
+
+    const appRoot = document.createElement('div');
+    appRoot.id = 'root';
+    document.body.appendChild(appRoot);
+
+    try {
+      const rendered = renderWithProviders(
+        <ControlledBrowserTab
+          sessionId="s1"
+          browserTabId="btab_narrow_mo"
+          initialUrl="http://localhost:5173"
+        />,
+      );
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_narrow_mo',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+
+      // document.body 绝不得开启 subtree: true 监听
+      const bodyObserve = observeCalls.find(
+        (call) => call.target === document.body,
+      );
+      expect(bodyObserve).toBeDefined();
+      expect(bodyObserve?.options?.childList).toBe(true);
+      expect(bodyObserve?.options?.subtree).not.toBe(true);
+
+      const queryAllSpy = vi.spyOn(document.body, 'querySelectorAll');
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+      // 模拟左栏 AI 流式输出高频向 #root 与组件容器内插入大量文本节点，绝不触发全站扫描或反复重算 bounds
+      const chatPane = document.createElement('div');
+      appRoot.appendChild(chatPane);
+      for (let i = 0; i < 50; i += 1) {
+        const span = document.createElement('span');
+        span.textContent = `token-${i}`;
+        chatPane.appendChild(span);
+        const insideContainer = document.createElement('span');
+        insideContainer.textContent = `local-${i}`;
+        rendered.container.appendChild(insideContainer);
+      }
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          resolve(undefined);
+        });
+      });
+
+      expect(queryAllSpy).not.toHaveBeenCalled();
+      expect(bridge.setBrowserTabBounds).not.toHaveBeenCalled();
+
+      // 直接挂载于 document.body 的 Radix Portal 弹窗打开与 data-state 切换仍精准隐藏/恢复原生视图
+      const portal = document.createElement('div');
+      portal.setAttribute('data-radix-portal', '');
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('data-state', 'open');
+      portal.appendChild(dialog);
+      document.body.appendChild(portal);
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_narrow_mo',
+          expect.objectContaining({ visible: false }),
+        );
+      });
+
+      dialog.setAttribute('data-state', 'closed');
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_narrow_mo',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+
+      portal.remove();
+      queryAllSpy.mockRestore();
+    } finally {
+      appRoot.remove();
+      vi.stubGlobal('MutationObserver', OriginalMutationObserver);
+    }
+  });
 });

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
-import { placeDrafts, segmentDraftItems, visibleDrafts } from './drafts';
+import {
+  indexPersistedRecordsForDrafts,
+  placeDrafts,
+  segmentDraftItems,
+  visibleDrafts,
+  visibleDraftsWithIndex,
+} from './drafts';
 import { buildSteps } from './steps';
 
 import type { StreamBuffer as Draft } from '@/store/stream-buffer';
@@ -228,6 +234,51 @@ describe('visibleDrafts', () => {
     });
     const shownOther = visibleDrafts([otherRunDraft], records);
     expect(shownOther).toEqual([otherRunDraft]);
+  });
+
+  it('reuses a precomputed PersistedDraftIndex across repeated streaming deltas with identical deduplication semantics', () => {
+    const records = new RecordBuilder()
+      .owner('长对话测试', 1)
+      .runStarted()
+      .reasoning('已落盘推理')
+      .text('已落盘回答')
+      .runEnded('completed')
+      .owner('下一轮', 2)
+      .runStarted()
+      .reasoning('新轮推理')
+      .build();
+
+    const index = indexPersistedRecordsForDrafts(records);
+    const endedRunId = '1'.padStart(32, '0');
+    const activeRunId = '2'.padStart(32, '0');
+    expect(index.endedRuns.has(endedRunId)).toBe(true);
+    expect(index.endedRuns.has(activeRunId)).toBe(false);
+
+    // 同一份索引连续服务多帧流式更新，无需反复重扫 records
+    const token1Draft = draft({
+      id: 41,
+      runId: activeRunId,
+      baseline: 5,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '新轮推理' },
+        { kind: 'text', itemIndex: 0, text: '正在' },
+      ],
+    });
+    const token2Draft = draft({
+      id: 41,
+      runId: activeRunId,
+      baseline: 5,
+      items: [{ kind: 'text', itemIndex: 0, text: '正在流式输出' }],
+    });
+
+    const shown1 = visibleDraftsWithIndex([token1Draft], index);
+    expect(shown1).toHaveLength(1);
+    expect(shown1[0]?.items).toEqual([
+      { kind: 'text', itemIndex: 0, text: '正在' },
+    ]);
+
+    const input2 = [token2Draft];
+    expect(visibleDraftsWithIndex(input2, index)).toBe(input2);
   });
 });
 
