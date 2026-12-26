@@ -127,9 +127,9 @@ func TestDelegateSwarmRemovalPositionalIDsAndMailWait(t *testing.T) {
 		t.Fatalf("delegate wait = (%q, %v)", out, err)
 	}
 	if _, errOut, err := runCLI([]string{"delegate", "wait", "stask_327", "--until", "bogus"}, nil); err == nil {
-		t.Fatal("expected VALIDATION_ERROR for invalid --until")
-	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatal("expected common.validation_error for invalid --until")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 	if out, _, err := runCLI([]string{"delegate", "done", "stask_327", "--summary", "done"}, nil); err != nil || !strings.Contains(out, `"completed"`) {
 		t.Fatalf("delegate done = (%q, %v)", out, err)
@@ -152,9 +152,9 @@ func TestDelegateSwarmRemovalPositionalIDsAndMailWait(t *testing.T) {
 		t.Fatalf("mail reply: %v", err)
 	}
 	if _, errOut, err := runCLI([]string{"mail", "send", "--to", "bot:dev", "--kind", "status", "--new-session", "--body", "hi"}, nil); err == nil {
-		t.Fatal("expected VALIDATION_ERROR for --kind status --new-session")
-	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatal("expected common.validation_error for --kind status --new-session")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 
 	// 6. Empty `ello items list` ALWAYS preserves `"items":[]`.
@@ -165,9 +165,9 @@ func TestDelegateSwarmRemovalPositionalIDsAndMailWait(t *testing.T) {
 
 	// 7. wait create rejects approval_resolved.
 	if _, errOut, err := runCLI([]string{"wait", "create", "--kind", "approval_resolved", "--ref", "inb_1"}, nil); err == nil {
-		t.Fatal("expected VALIDATION_ERROR for wait create --kind approval_resolved")
-	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatal("expected common.validation_error for wait create --kind approval_resolved")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 }
 

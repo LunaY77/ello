@@ -110,19 +110,19 @@ func TestL1CLIAXCoreAndCommands(t *testing.T) {
 		}
 	}
 
-	// 2. `ello token` and `ello devices list` in Agent Run context MUST fail with exit code 3 + HOST_TOKEN_REQUIRED.
+	// 2. `ello token` and `ello devices list` in Agent Run context MUST fail with exit code 3 + auth.host_token_required.
 	agentEnv := isolatedEnvMap(srv.HomeDir, srv.ElloHome)
 	agentEnv["ELLO_URL"] = srv.BaseURL
 	agentEnv["ELLO_SESSION_ID"] = "sess_agent_guard"
 	agentEnv["ELLO_BOT_ID"] = "bot_agent_guard"
 	agentEnv["ELLO_RUN_TOKEN"] = "ert_dummy_guard_token"
-	for _, cmdArgs := range [][]string{{"token"}, {"devices", "list"}} {
+	for _, cmdArgs := range [][]string{{"token"}, {"devices", "list"}, {"logs"}} {
 		out, errOut, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, agentEnv, cmdArgs...)
 		if c != 3 {
 			t.Fatalf("Agent Run %v: exit=%d want 3 (stdout=%s stderr=%s)", cmdArgs, c, out, errOut)
 		}
-		if !strings.Contains(errOut, `"HOST_TOKEN_REQUIRED"`) {
-			t.Fatalf("Agent Run %v: expected HOST_TOKEN_REQUIRED in RFC 7807 stderr, got: %s", cmdArgs, errOut)
+		if !strings.Contains(errOut, `"auth.host_token_required"`) {
+			t.Fatalf("Agent Run %v: expected auth.host_token_required in RFC 9457 stderr, got: %s", cmdArgs, errOut)
 		}
 	}
 

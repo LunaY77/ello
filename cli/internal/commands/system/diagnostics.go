@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -22,7 +23,9 @@ import (
 type DiagnosticCheck struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
+	Status string `json:"status,omitempty"`
 	Detail string `json:"detail"`
+	Hint   string `json:"hint,omitempty"`
 }
 
 // DoctorCredentialsReport summarizes credential discovery and trust boundary state.
@@ -51,6 +54,7 @@ type DoctorReport struct {
 	Discovery     clictx.DiscoveryInfo    `json:"discovery"`
 	Credentials   DoctorCredentialsReport `json:"credentials"`
 	Server        DoctorServerReport      `json:"server"`
+	LogHealth     DoctorLogHealthReport   `json:"log_health"`
 	Checks        []DiagnosticCheck       `json:"checks"`
 }
 
@@ -105,10 +109,10 @@ func newTokenCmd(rt *clictx.Runtime) *cobra.Command {
 			tok, tokPath, err := rt.ReadLocalToken()
 			if err != nil {
 				return clictx.AuthErr(
-					"TOKEN_UNAVAILABLE",
+					output.CodeAuthUnauthenticated,
 					err.Error(),
 					fmt.Sprintf("Start ello-server first to generate api.token, or pass --data-dir. Usage: %s", hint),
-					map[string]any{"token_path": tokPath},
+					map[string]any{"reason": "token_unavailable", "token_path": tokPath},
 				)
 			}
 			return rt.WriteResult(cmd, map[string]any{
@@ -152,7 +156,7 @@ func collectDoctorReport(ctx context.Context, cmd *cobra.Command, rt *clictx.Run
 		mode = "agent_run"
 	}
 
-	checks := make([]DiagnosticCheck, 0, 6)
+	checks := make([]DiagnosticCheck, 0, 7)
 	checks = append(checks, checkDataDirStatus(dataDir))
 
 	endpointCheck := DiagnosticCheck{Name: "endpoint", OK: true, Detail: baseURL}
@@ -167,6 +171,9 @@ func collectDoctorReport(ctx context.Context, cmd *cobra.Command, rt *clictx.Run
 
 	credsReport, credCheck := evaluateDoctorCredentials(cmd, rt, baseURL, explicitToken, inAgentRun)
 	checks = append(checks, credCheck)
+
+	logHealthReport, logHealthCheck := evaluateDoctorLogHealth(dataDir, rt.IsHostRestricted(cmd), time.Now().UTC())
+	checks = append(checks, logHealthCheck)
 
 	srvReport := DoctorServerReport{Checked: false}
 	if ping {
@@ -197,6 +204,7 @@ func collectDoctorReport(ctx context.Context, cmd *cobra.Command, rt *clictx.Run
 		Discovery:     disc,
 		Credentials:   credsReport,
 		Server:        srvReport,
+		LogHealth:     logHealthReport,
 		Checks:        checks,
 	}
 }

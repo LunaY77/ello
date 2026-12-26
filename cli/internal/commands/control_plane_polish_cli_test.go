@@ -81,8 +81,8 @@ func TestMemoryWriteInvalidTopicSurfacesServerUsageHint(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected MEMORY_INVALID error")
 	}
-	env := decodeErrorEnvelope(t, errOut)
-	if env.Error.Code != "MEMORY_INVALID" || !strings.Contains(env.Error.Hint, "[a-z0-9_-]") || !strings.Contains(env.Error.Hint, ".md") {
-		t.Fatalf("expected server usage_hint surfaced for invalid memory topic, got %+v", env)
+	prob := decodeProblemDetail(t, errOut)
+	if prob.Code != "MEMORY_INVALID" || !strings.Contains(prob.Hint, "[a-z0-9_-]") || !strings.Contains(prob.Hint, ".md") {
+		t.Fatalf("expected server usage_hint surfaced for invalid memory topic, got %+v", prob)
 	}
 }

@@ -50,15 +50,15 @@ func TestSchemaCommandOfflineQueriesAndErrors(t *testing.T) {
 		t.Fatalf("ello schema TreeNodeView failed: err=%v stderr=%q out=%s", err, treeErr, treeOut)
 	}
 
-	// 3. Unknown query -> exit 4 + RFC 7807 stderr with suggestions.
+	// 3. Unknown query -> exit 4 + flat RFC 9457 stderr with suggestions.
 	_, nfErr, err := runCLI([]string{"schema", "definitely_unknown_schema_xyz"}, nil)
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitNotFound {
 		t.Fatalf("expected exit 4 for unknown schema query, got err=%v stderr=%q", err, nfErr)
 	}
-	env := decodeErrorEnvelope(t, nfErr)
-	if env.Error.Code != "SCHEMA_NOT_FOUND" || env.Error.Hint == "" {
-		t.Fatalf("unexpected SCHEMA_NOT_FOUND envelope: %+v", env)
+	prob := decodeProblemDetail(t, nfErr)
+	if prob.Code != output.CodeNotFound || prob.Details["entity"] != "schema" || prob.Hint == "" {
+		t.Fatalf("unexpected common.not_found schema problem: %+v", prob)
 	}
 }
 
@@ -149,15 +149,15 @@ func TestAPICommandValidationJQDryRunAndAuthBoundary(t *testing.T) {
 		t.Fatalf("api --jq multi-value = (%q, stderr=%q, err=%v)", namesOut, stderr, err)
 	}
 
-	// 3b. Non-finite gojq results (NaN / ±Inf) map cleanly to exit code 2 + RFC 7807 stderr.
+	// 3b. Non-finite gojq results (NaN / ±Inf) map cleanly to exit code 2 + flat RFC 9457 stderr.
 	for _, expr := range []string{"nan", "infinite", "{v: (-infinite)}"} {
 		_, nfErr, err := runCLI([]string{"api", "GET", "/v1/bots", "--jq", expr}, nil)
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("api --jq %q: expected exit 2, got err=%v stderr=%q", expr, err, nfErr)
 		}
-		if env := decodeErrorEnvelope(t, nfErr); env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("api --jq %q: expected VALIDATION_ERROR envelope, got %+v", expr, env)
+		if prob := decodeProblemDetail(t, nfErr); prob.Code != output.CodeValidationError {
+			t.Fatalf("api --jq %q: expected common.validation_error problem, got %+v", expr, prob)
 		}
 	}
 
@@ -290,8 +290,8 @@ func TestEventsWatchAndSessionStreamAndSendStream(t *testing.T) {
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 			t.Fatalf("Agent Run %v: expected exit 3, got err=%v stderr=%q", argv, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "HOST_TOKEN_REQUIRED" {
-			t.Fatalf("Agent Run %v: expected HOST_TOKEN_REQUIRED, got %+v", argv, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthHostTokenRequired {
+			t.Fatalf("Agent Run %v: expected auth.host_token_required, got %+v", argv, prob)
 		}
 	}
 
@@ -316,17 +316,17 @@ func TestEventsWatchAndSessionStreamAndSendStream(t *testing.T) {
 		t.Fatalf("events watch resync_required = (%q, stderr=%q, err=%v)", rsOut, rsErr, err)
 	}
 
-	// 4. `session stream` passes ?last_event_id= and Last-Event-ID (never ?after) and reports unexpected EOF with resume hint.
+	// 4. `session stream` passes ?last_event_id= and Last-Event-ID (never ?after) and reports unexpected EOF with exit 6 + resume hint.
 	stOut, stErr, err := runCLI([]string{"session", "stream", "sess_eof", "--after", "5", "--timeout", "5"}, nil)
 	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime {
-		t.Fatalf("session stream EOF: expected exit 1, got err=%v out=%s stderr=%s", err, stOut, stErr)
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRetryable {
+		t.Fatalf("session stream EOF: expected exit 6, got err=%v out=%s stderr=%s", err, stOut, stErr)
 	}
 	if !strings.Contains(stOut, `"text.delta"`) {
 		t.Fatalf("expected received frame before EOF on stdout, got %s", stOut)
 	}
-	if env := decodeErrorEnvelope(t, stErr); env.Error.Code != "STREAM_CLOSED" || !strings.Contains(env.Error.Hint, "--after 7") {
-		t.Fatalf("expected STREAM_CLOSED with --after 7 resume hint, got %+v", env)
+	if prob := decodeProblemDetail(t, stErr); prob.Code != output.CodeServiceUnavailable || !prob.Retryable || prob.Details["reason"] != "stream_closed" || !strings.Contains(prob.Hint, "--after 7") {
+		t.Fatalf("expected common.service_unavailable (stream_closed) with --after 7 resume hint, got %+v", prob)
 	}
 	mu.Lock()
 	if sessionQuery != "last_event_id=5" || sessionLastID != "5" {

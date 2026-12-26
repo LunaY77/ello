@@ -509,15 +509,15 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 	}
 
 	// Verify Fail-Closed boundary: setting ELLO_SESSION_ID without ELLO_RUN_TOKEN
-	// MUST reject with MISSING_AUTH (never falling back to host credentials).
+	// MUST reject with auth.unauthenticated (never falling back to host credentials).
 	cliEnvWithSID := isolatedEnvMap(srv.HomeDir, srv.ElloHome)
 	cliEnvWithSID["ELLO_SESSION_ID"] = coordSID
 	cliDelEnvOut, cliDelEnvErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, cliEnvWithSID,
 		"session", "delegations",
 		"--base-url", srv.BaseURL, "--token", srv.APIToken, "--data-dir", srv.ElloHome, "--json",
 	)
-	if err == nil || !strings.Contains(cliDelEnvErr, `"MISSING_AUTH"`) {
-		t.Fatalf("expected fail-closed MISSING_AUTH for ELLO_SESSION_ID without ELLO_RUN_TOKEN, got err=%v stdout=%s stderr=%s", err, cliDelEnvOut, cliDelEnvErr)
+	if err == nil || !strings.Contains(cliDelEnvErr, `"auth.unauthenticated"`) {
+		t.Fatalf("expected fail-closed auth.unauthenticated for ELLO_SESSION_ID without ELLO_RUN_TOKEN, got err=%v stdout=%s stderr=%s", err, cliDelEnvOut, cliDelEnvErr)
 	}
 
 	// Verify GET /v1/sessions?parent_session_id= and `ello session list --parent-session`.

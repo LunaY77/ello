@@ -126,7 +126,14 @@ func (c *Client) StreamSSE(
 
 	if resp.StatusCode >= 400 {
 		rawResp, _ := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-		apiErr := decodeAPIError(resp.StatusCode, rawResp, resp.Header.Get("Retry-After"))
+		apiErr := decodeAPIError(
+			resp.StatusCode,
+			rawResp,
+			resp.Header.Get("Retry-After"),
+			resp.Header.Get("X-Request-ID"),
+			resp.Header.Get("X-Trace-ID"),
+			reqPath,
+		)
 		apiErr.Endpoint = c.endpoint
 		return apiErr
 	}

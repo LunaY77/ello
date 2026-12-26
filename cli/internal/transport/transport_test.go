@@ -419,7 +419,52 @@ func TestDecodeAPIErrorFlatRFC9457AndHeaderFallbacks(t *testing.T) {
 		!apiErr.Retryable ||
 		apiErr.RequestID != "req_body_2" ||
 		apiErr.TraceID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
+		apiErr.Instance != "/v1/ratelimit" ||
 		apiErr.RetryAfterSeconds == nil || *apiErr.RetryAfterSeconds != 30 {
 		t.Fatalf("unexpected 429 flat RFC 9457 APIError: %#v", apiErr)
+	}
+}
+
+func TestDecodeAPIErrorNonJSONMapsCanonicalCodesAndHeaderPrecedence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/method-not-allowed":
+			w.Header().Set("X-Request-ID", "req_405")
+			w.Header().Set("X-Trace-ID", "11112222333344445555666677778888")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = w.Write([]byte("Method Not Allowed"))
+		case "/v1/retry-header-wins":
+			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+			w.Header().Set("Retry-After", "45")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"code":"common.rate_limited","detail":"busy","origin":"client","retryable":true,"retry_after_seconds":10}`))
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte("bad gateway"))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	err = c.DoJSON(context.Background(), http.MethodPost, "/v1/method-not-allowed", nil, nil, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Code != "common.method_not_allowed" || apiErr.RequestID != "req_405" || apiErr.TraceID != "11112222333344445555666677778888" || apiErr.Instance != "/v1/method-not-allowed" {
+		t.Fatalf("unexpected 405 non-JSON APIError: %#v (err=%v)", apiErr, err)
+	}
+
+	err = c.DoJSON(context.Background(), http.MethodGet, "/v1/retry-header-wins", nil, nil, nil)
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.RetryAfterSeconds == nil || *apiErr.RetryAfterSeconds != 45 {
+		t.Fatalf("expected Retry-After header (45) to take precedence over body (10), got %#v", apiErr)
+	}
+
+	err = c.DoJSON(context.Background(), http.MethodGet, "/v1/upstream-plain", nil, nil, nil)
+	apiErr = nil
+	if !errors.As(err, &apiErr) || apiErr.Code != "common.upstream_error" || !apiErr.Retryable || apiErr.Origin != "upstream" {
+		t.Fatalf("unexpected 502 plain APIError: %#v", apiErr)
 	}
 }

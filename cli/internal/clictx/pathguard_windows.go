@@ -28,3 +28,13 @@ func AssertNotReparseOrSymlink(path string, fi os.FileInfo) error {
 func CheckTokenPermissions(_ os.FileInfo) (bool, string) {
 	return true, "present (Windows ACL)"
 }
+
+// CheckLogDirPermissions reports log directory permission status on Windows ACL filesystems.
+func CheckLogDirPermissions(_ os.FileInfo) (bool, string) {
+	return true, "present (Windows ACL)"
+}
+
+// CheckLogFilePermissions reports log file permission status on Windows ACL filesystems.
+func CheckLogFilePermissions(_ os.FileInfo) (bool, string) {
+	return true, "present (Windows ACL)"
+}

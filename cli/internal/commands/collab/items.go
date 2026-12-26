@@ -13,6 +13,7 @@ import (
 
 	"github.com/LunaY77/ello/cli/internal/api"
 	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
@@ -180,11 +181,10 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
 			if status == "needs_you" {
-				return clictx.ValidationCodeErr(
-					"INVALID_ARGS",
+				return clictx.InvalidRequestErr(
 					"Cannot create a work item directly with --status needs_you; orphan needs_you items without a decision card are not allowed.",
 					"Create the work item with --status planned or --status in_progress first, then send an interactive decision card via 'ello ask --question \"...\"'.",
-					nil,
+					map[string]any{"reason": "invalid_args"},
 				)
 			}
 			normalizedDeps := clictx.NormalizeCSVFlags(dependsOn)
@@ -278,7 +278,7 @@ func updateWorkItem(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime,
 	}
 	if rt.IsAgentRunEnv(cmd) && spec.force {
 		return clictx.AuthErr(
-			"HOST_TOKEN_REQUIRED",
+			output.CodeAuthHostTokenRequired,
 			"--force is restricted to host operators and cannot be used in an Agent Run.",
 			hint,
 			nil,
@@ -339,7 +339,12 @@ func updateWorkItem(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime,
 				return nil, err
 			}
 			if detail.Revision < 1 {
-				return nil, clictx.RuntimeErr("INVALID_ITEM_RESPONSE", "Cannot determine current item revision.", hint, nil)
+				return nil, clictx.RetryableErr(
+					output.CodeUpstreamError,
+					"Cannot determine current item revision.",
+					hint,
+					map[string]any{"reason": "invalid_item_response"},
+				)
 			}
 			req.ExpectedRevision = detail.Revision
 		}
@@ -389,11 +394,10 @@ func newItemsUpdateCmd(rt *clictx.Runtime) *cobra.Command {
 		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
 			itemID := strings.TrimSpace(args[0])
 			if status == "needs_you" {
-				return clictx.ValidationCodeErr(
-					"INVALID_ARGS",
+				return clictx.InvalidRequestErr(
 					"Cannot transition a work item directly to --status needs_you; orphan needs_you items without a linked decision card are not allowed.",
 					"Use 'ello ask --question \"...\"' to attach a pending decision card and transition the item to needs_you.",
-					nil,
+					map[string]any{"reason": "invalid_args"},
 				)
 			}
 			if err := clictx.Check(
@@ -523,7 +527,7 @@ func newItemsShareCmd(rt *clictx.Runtime) *cobra.Command {
 
 func isRevisionConflictAPIError(err error) bool {
 	var apiErr *transport.APIError
-	return errors.As(err, &apiErr) && (apiErr.Code == "REVISION_CONFLICT" || apiErr.StatusCode == http.StatusConflict)
+	return errors.As(err, &apiErr) && (apiErr.Code == output.CodeRevisionConflict || apiErr.StatusCode == http.StatusConflict)
 }
 
 func newItemsCommentCmd(rt *clictx.Runtime) *cobra.Command {
@@ -719,7 +723,12 @@ func newItemsAttachmentCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			rawBytes, decErr := base64.StdEncoding.DecodeString(clictx.MapString(resp, "data_base64"))
 			if decErr != nil {
-				return clictx.RuntimeErr("INVALID_ATTACHMENT_PAYLOAD", fmt.Sprintf("Failed to decode base64 attachment: %v", decErr), hint, nil)
+				return clictx.RetryableErr(
+					output.CodeUpstreamError,
+					fmt.Sprintf("Failed to decode base64 attachment: %v", decErr),
+					hint,
+					map[string]any{"reason": "invalid_attachment_payload"},
+				)
 			}
 			writtenPath, wErr := clictx.WriteSafeLocalFile(outPath, rawBytes)
 			if wErr != nil {
@@ -836,7 +845,7 @@ func newItemsDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			if rt.IsAgentRunEnv(cmd) && force {
 				return clictx.AuthErr(
-					"HOST_TOKEN_REQUIRED",
+					output.CodeAuthHostTokenRequired,
 					"--force is restricted to host operators and cannot be used in an Agent Run.",
 					hint,
 					nil,

@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
 	"github.com/LunaY77/ello/cli/internal/skillsdata"
 )
 
@@ -102,7 +103,12 @@ func runSkillSync(cmd *cobra.Command, rt *clictx.Runtime, operation string, opts
 
 	bundle, err := skillsdata.Load()
 	if err != nil {
-		return clictx.RuntimeErr("SKILLS_LOAD_FAILED", err.Error(), "Rebuild the ello binary via 'make build'.", nil)
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			err.Error(),
+			"Rebuild the ello binary via 'make build'.",
+			map[string]any{"reason": "skills_load_failed"},
+		)
 	}
 
 	selectedTopics, err := selectSkillTopics(bundle, opts)
@@ -167,10 +173,10 @@ func selectSkillTopics(bundle skillsdata.Bundle, opts *skillInstallFlags) ([]ski
 			if !ok {
 				avail := bundle.TopicNames()
 				return nil, clictx.NotFoundErr(
-					"SKILL_NOT_FOUND",
+					output.CodeNotFound,
 					fmt.Sprintf("Unknown built-in skill %q.", name),
 					fmt.Sprintf("Available skills: %s.", strings.Join(avail, ", ")),
-					map[string]any{"skill": name, "available_skills": avail},
+					map[string]any{"entity": "skill", "skill": name, "available_skills": avail},
 				)
 			}
 			selected = append(selected, topic)
@@ -395,18 +401,33 @@ func applySkillPlans(
 				var err error
 				backupRoot, err = prepareSkillBackupDir(rt)
 				if err != nil {
-					return clictx.RuntimeErr("SKILL_BACKUP_FAILED", err.Error(), "Ensure ~/.ello/skill-backups is a safe writable directory.", nil)
+					return clictx.RuntimeErr(
+						output.CodeInternalError,
+						err.Error(),
+						"Ensure ~/.ello/skill-backups is a safe writable directory.",
+						map[string]any{"reason": "skill_backup_failed"},
+					)
 				}
 			}
 			skillDir := filepath.Dir(p.TargetPath)
 			backupDest := filepath.Join(backupRoot, p.Skill)
 			if err := moveDirSafely(skillDir, backupDest); err != nil {
-				return clictx.RuntimeErr("SKILL_BACKUP_FAILED", err.Error(), "Check file permissions on target and backup directories.", nil)
+				return clictx.RuntimeErr(
+					output.CodeInternalError,
+					err.Error(),
+					"Check file permissions on target and backup directories.",
+					map[string]any{"reason": "skill_backup_failed"},
+				)
 			}
 			p.BackupPath = backupDest
 			summary.BackedUp++
 			if _, err := clictx.WriteSafeLocalFile(p.TargetPath, []byte(topic.Stub)); err != nil {
-				return clictx.RuntimeErr("SKILL_WRITE_FAILED", err.Error(), "Check directory permissions.", nil)
+				return clictx.RuntimeErr(
+					output.CodeInternalError,
+					err.Error(),
+					"Check directory permissions.",
+					map[string]any{"reason": "skill_write_failed"},
+				)
 			}
 			manifest.Files[p.RelPath] = managedSkillEntry{
 				Skill:     p.Skill,
@@ -418,7 +439,12 @@ func applySkillPlans(
 			manifestNeed = true
 		case "install", "update":
 			if _, err := clictx.WriteSafeLocalFile(p.TargetPath, []byte(topic.Stub)); err != nil {
-				return clictx.RuntimeErr("SKILL_WRITE_FAILED", err.Error(), "Check directory permissions.", nil)
+				return clictx.RuntimeErr(
+					output.CodeInternalError,
+					err.Error(),
+					"Check directory permissions.",
+					map[string]any{"reason": "skill_write_failed"},
+				)
 			}
 			manifest.Files[p.RelPath] = managedSkillEntry{
 				Skill:     p.Skill,
@@ -440,11 +466,21 @@ func applySkillPlans(
 		manifest.CLIVersion = rt.Version()
 		rawManifest, err := json.MarshalIndent(manifest, "", "  ")
 		if err != nil {
-			return clictx.RuntimeErr("SKILL_MANIFEST_FAILED", err.Error(), "Retry skill sync.", nil)
+			return clictx.RuntimeErr(
+				output.CodeInternalError,
+				err.Error(),
+				"Retry skill sync.",
+				map[string]any{"reason": "skill_manifest_failed"},
+			)
 		}
 		rawManifest = append(rawManifest, '\n')
 		if _, err := clictx.WriteSafeLocalFile(manifestPath, rawManifest); err != nil {
-			return clictx.RuntimeErr("SKILL_MANIFEST_FAILED", err.Error(), "Check directory permissions on target dir.", nil)
+			return clictx.RuntimeErr(
+				output.CodeInternalError,
+				err.Error(),
+				"Check directory permissions on target dir.",
+				map[string]any{"reason": "skill_manifest_failed"},
+			)
 		}
 	}
 

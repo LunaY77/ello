@@ -16,24 +16,37 @@ import (
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
-func TestAXSemanticExitCodesAndRFC7807RetryAfter(t *testing.T) {
+func TestAXSemanticExitCodesAndRFC9457RetryAfter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
 		switch r.URL.Path {
 		case "/v1/items/item_404":
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":{"code":"RESOURCE_NOT_FOUND","message":"work item not found"}}`))
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.not_found","title":"Not Found","status":404,"detail":"work item not found","code":"common.not_found","origin":"client","retryable":false}`))
+		case "/v1/items/item_405":
+			w.Header().Set("X-Trace-ID", "4bf92f3577b34da6a3ce929d0e0e4736")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.method_not_allowed","title":"Method Not Allowed","status":405,"detail":"method not allowed","code":"common.method_not_allowed","origin":"client","retryable":false}`))
 		case "/v1/items/item_409":
 			w.WriteHeader(http.StatusConflict)
-			_, _ = w.Write([]byte(`{"error":{"code":"REVISION_CONFLICT","message":"stale revision"}}`))
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.revision_conflict","title":"Revision Conflict","status":409,"detail":"stale revision","code":"common.revision_conflict","origin":"client","retryable":true}`))
 		case "/v1/items/item_403":
 			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"error":{"code":"FORBIDDEN","message":"scope denied"}}`))
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:auth.forbidden","title":"Forbidden","status":403,"detail":"scope denied","code":"auth.forbidden","origin":"client","retryable":false}`))
 		case "/v1/items/item_429":
 			w.Header().Set("Retry-After", "12")
+			w.Header().Set("X-Request-ID", "req_429")
+			w.Header().Set("X-Trace-ID", "abcdef0123456789abcdef0123456789")
 			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = w.Write([]byte(`{"error":{"code":"RATE_LIMITED","message":"slow down","retryable":true}}`))
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.rate_limited","title":"Rate Limited","status":429,"detail":"slow down","code":"common.rate_limited","origin":"client","retryable":true,"retry_after_seconds":5}`))
+		case "/v1/items/item_502_auth":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:harness.auth_required","title":"Harness Auth Required","status":502,"detail":"sign in required","code":"harness.auth_required","origin":"upstream","retryable":false}`))
+		case "/v1/items/item_503":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.service_unavailable","title":"Service Unavailable","status":503,"detail":"server draining","code":"common.service_unavailable","origin":"system","retryable":true}`))
 		case "/v1/items/item_ok":
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"item_ok","title":"Ready","status":"planned","revision":1}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -51,21 +64,37 @@ func TestAXSemanticExitCodesAndRFC7807RetryAfter(t *testing.T) {
 		t.Fatalf("expected compact single-line JSON, got multiline:\n%s", out)
 	}
 
-	// Exit 2: removed --text flag rejected.
+	// Exit 2: removed --text flag rejected AND HTTP 405 Method Not Allowed.
 	_, errOut, err := runCLI([]string{"items", "show", "item_ok", "--text"}, nil)
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
 		t.Fatalf("expected exit 2 for removed --text flag, got err=%v stderr=%q", err, errOut)
 	}
+	_, errOut, err = runCLI([]string{"items", "show", "item_405"}, nil)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
+		t.Fatalf("expected exit 2 for HTTP 405, got err=%v stderr=%q", err, errOut)
+	}
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeMethodNotAllowed || prob.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("expected common.method_not_allowed with X-Trace-ID fallback, got %+v", prob)
+	}
 
-	// Exit 3: 403 forbidden.
+	// Exit 3: 403 forbidden AND 502 harness.auth_required.
 	_, errOut, err = runCLI([]string{"items", "show", "item_403"}, nil)
 	exitErr = nil
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 		t.Fatalf("expected exit 3 for 403, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "FORBIDDEN" {
-		t.Fatalf("expected FORBIDDEN, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthForbidden {
+		t.Fatalf("expected auth.forbidden, got %+v", prob)
+	}
+	_, errOut, err = runCLI([]string{"items", "show", "item_502_auth"}, nil)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+		t.Fatalf("expected exit 3 for 502 harness.auth_required, got err=%v stderr=%q", err, errOut)
+	}
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeHarnessAuthRequired || prob.Origin != output.OriginUpstream {
+		t.Fatalf("expected harness.auth_required upstream problem, got %+v", prob)
 	}
 
 	// Exit 4: 404 not found.
@@ -74,11 +103,11 @@ func TestAXSemanticExitCodesAndRFC7807RetryAfter(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitNotFound {
 		t.Fatalf("expected exit 4 for 404, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "RESOURCE_NOT_FOUND" {
-		t.Fatalf("expected RESOURCE_NOT_FOUND, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeNotFound {
+		t.Fatalf("expected common.not_found, got %+v", prob)
 	}
 
-	// Exit 5: 409 conflict AND missing --yes on bot delete.
+	// Exit 5: 409 revision_conflict (even though retryable:true) AND missing --yes on bot delete.
 	_, errOut, err = runCLI([]string{"items", "update", "item_409", "--expected-revision", "1", "--title", "Race"}, nil)
 	exitErr = nil
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitConflict {
@@ -89,19 +118,24 @@ func TestAXSemanticExitCodesAndRFC7807RetryAfter(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitConflict {
 		t.Fatalf("expected exit 5 for bot delete missing --yes, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "CONFIRMATION_REQUIRED" {
-		t.Fatalf("expected CONFIRMATION_REQUIRED, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeConflict || prob.Details["reason"] != "confirmation_required" {
+		t.Fatalf("expected common.conflict (confirmation_required), got %+v", prob)
 	}
 
-	// Exit 1 + Retry-After surfaced in RFC 7807 error envelope.
+	// Exit 6: 429 rate limited + Retry-After header precedence + X-Request-ID/X-Trace-ID fallback, and 503 unavailable.
 	_, errOut, err = runCLI([]string{"items", "show", "item_429"}, nil)
 	exitErr = nil
-	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime {
-		t.Fatalf("expected exit 1 for 429, got err=%v stderr=%q", err, errOut)
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRetryable {
+		t.Fatalf("expected exit 6 for 429, got err=%v stderr=%q", err, errOut)
 	}
-	env := decodeErrorEnvelope(t, errOut)
-	if !env.Error.Retryable || env.Error.RetryAfterSeconds == nil || *env.Error.RetryAfterSeconds != 12 {
-		t.Fatalf("expected retryable=true and retry_after_seconds=12, got %+v", env)
+	prob := decodeProblemDetail(t, errOut)
+	if !prob.Retryable || prob.RetryAfterSeconds == nil || *prob.RetryAfterSeconds != 12 || prob.RequestID != "req_429" || prob.TraceID != "abcdef0123456789abcdef0123456789" {
+		t.Fatalf("expected retryable=true, retry_after_seconds=12, request_id, trace_id, got %+v", prob)
+	}
+	_, errOut, err = runCLI([]string{"items", "show", "item_503"}, nil)
+	exitErr = nil
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRetryable {
+		t.Fatalf("expected exit 6 for 503, got err=%v stderr=%q", err, errOut)
 	}
 }
 
@@ -138,9 +172,9 @@ func TestAXFailClosedAgentRunEnvNeverReadsHostAPIToken(t *testing.T) {
 			if hits != 0 {
 				t.Fatalf("SECURITY VIOLATION: marker %s=%s contacted server using host api.token (%d hits)", m[0], m[1], hits)
 			}
-			env := decodeErrorEnvelope(t, errOut)
-			if env.Error.Code != "MISSING_AUTH" {
-				t.Fatalf("expected MISSING_AUTH, got %+v", env)
+			prob := decodeProblemDetail(t, errOut)
+			if prob.Code != output.CodeAuthUnauthenticated || prob.Details["reason"] != "missing_auth" {
+				t.Fatalf("expected auth.unauthenticated (missing_auth), got %+v", prob)
 			}
 		})
 	}
@@ -161,8 +195,8 @@ func TestAXFailClosedAgentRunEnvNeverReadsHostAPIToken(t *testing.T) {
 			if hits != 0 {
 				t.Fatalf("SECURITY VIOLATION: %s reached server on host-only devices list (%d hits)", tokEnv, hits)
 			}
-			if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "HOST_TOKEN_REQUIRED" {
-				t.Fatalf("%s: expected HOST_TOKEN_REQUIRED, got %+v", tokEnv, env)
+			if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthHostTokenRequired {
+				t.Fatalf("%s: expected auth.host_token_required, got %+v", tokEnv, prob)
 			}
 		})
 	}
@@ -203,26 +237,27 @@ func TestAXHostOnlyCommandsBlockedInAgentRunEvenWithTokenOrDryRun(t *testing.T) 
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 			t.Fatalf("Agent Run bypass %v: expected exit 3, got err=%v stderr=%q", argv, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "HOST_TOKEN_REQUIRED" {
-			t.Fatalf("Agent Run bypass %v: expected HOST_TOKEN_REQUIRED, got %+v", argv, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthHostTokenRequired {
+			t.Fatalf("Agent Run bypass %v: expected auth.host_token_required, got %+v", argv, prob)
 		}
 	}
 
-	// bot create without --offer inside Agent Run MUST still reject with OFFER_REQUIRED (exit 5),
+	// bot create without --offer inside Agent Run MUST still reject with common.conflict (exit 5),
 	// even if --token wrong and --dry-run are supplied.
 	_, errOut, err := runCLI([]string{"bot", "create", "--name", "BypassBot", "--token", "wrong", "--dry-run"}, nil)
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitConflict {
-		t.Fatalf("bot create bypass: expected exit 5 OFFER_REQUIRED, got err=%v stderr=%q", err, errOut)
+		t.Fatalf("bot create bypass: expected exit 5 common.conflict, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "OFFER_REQUIRED" {
-		t.Fatalf("bot create bypass: expected OFFER_REQUIRED, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeConflict || prob.Details["reason"] != "offer_required" {
+		t.Fatalf("bot create bypass: expected common.conflict (offer_required), got %+v", prob)
 	}
 
 	// 2. Standalone host shell explicitly forbids passing ert_* tokens as host credentials.
 	setupHostEnv(t, srv.URL)
 	ertHostRejects := [][]string{
 		{"token", "--token", "ert_forged_host"},
+		{"logs", "--token", "ert_forged_host"},
 		{"devices", "list", "--token", "ert_forged_host"},
 		{"devices", "revoke", "dev_1", "--token", "ert_forged_host", "--dry-run"},
 		{"bot", "delete", "bot_1", "--yes", "--token", "ert_forged_host", "--dry-run"},
@@ -235,8 +270,8 @@ func TestAXHostOnlyCommandsBlockedInAgentRunEvenWithTokenOrDryRun(t *testing.T) 
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 			t.Fatalf("host ert_* %v: expected exit 3, got err=%v stderr=%q", argv, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "HOST_TOKEN_REQUIRED" {
-			t.Fatalf("host ert_* %v: expected HOST_TOKEN_REQUIRED, got %+v", argv, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthHostTokenRequired {
+			t.Fatalf("host ert_* %v: expected auth.host_token_required, got %+v", argv, prob)
 		}
 	}
 
@@ -436,8 +471,8 @@ func TestWorktreeThreeTierProjectResolutionAndApprovalsHostMode(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
 		t.Fatalf("expected exit 2 AMBIGUOUS_PROJECT, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "AMBIGUOUS_PROJECT" || !strings.Contains(env.Error.Message, "Alpha") || !strings.Contains(env.Error.Message, "Beta") {
-		t.Fatalf("expected AMBIGUOUS_PROJECT listing Alpha & Beta, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError || prob.Details["reason"] != "ambiguous_project" || !strings.Contains(prob.Detail, "Alpha") || !strings.Contains(prob.Detail, "Beta") {
+		t.Fatalf("expected common.validation_error (ambiguous_project) listing Alpha & Beta, got %+v", prob)
 	}
 
 	// 3. worktree show on host.

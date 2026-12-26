@@ -21,3 +21,23 @@ func CheckTokenPermissions(fi os.FileInfo) (bool, string) {
 	ok := (mode & 0o077) == 0
 	return ok, fmt.Sprintf("mode=%04o", mode)
 }
+
+// CheckLogDirPermissions verifies that the local log directory uses strict
+// owner-only 0700 permissions on Unix platforms.
+func CheckLogDirPermissions(fi os.FileInfo) (bool, string) {
+	mode := fi.Mode().Perm()
+	if mode == 0o700 {
+		return true, fmt.Sprintf("mode=%04o", mode)
+	}
+	return false, fmt.Sprintf("mode=%04o (expected 0700)", mode)
+}
+
+// CheckLogFilePermissions verifies that local JSONL log files use strict
+// owner-only 0600 permissions on Unix platforms.
+func CheckLogFilePermissions(fi os.FileInfo) (bool, string) {
+	mode := fi.Mode().Perm()
+	if mode == 0o600 {
+		return true, fmt.Sprintf("mode=%04o", mode)
+	}
+	return false, fmt.Sprintf("mode=%04o (expected 0600)", mode)
+}

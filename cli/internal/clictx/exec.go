@@ -360,10 +360,10 @@ func ResolveBotRef(ctx context.Context, client *api.Client, rawRef, flagName str
 		cursor = nextCur
 	}
 	return "", NotFoundErr(
-		"RESOURCE_NOT_FOUND",
+		output.CodeNotFound,
 		fmt.Sprintf("Bot %q specified by %s was not found.", rawRef, flagName),
 		"",
-		map[string]any{"flag": flagName, "bot": rawRef},
+		map[string]any{"entity": "bot", "flag": flagName, "bot": rawRef},
 	)
 }
 
@@ -372,7 +372,7 @@ func ResolveBotRef(ctx context.Context, client *api.Client, rawRef, flagName str
 func ResolveBotExact(ctx context.Context, client *api.Client, idOrName string) (string, error) {
 	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(idOrName), "@"))
 	if cleaned == "" {
-		return "", NotFoundErr("RESOURCE_NOT_FOUND", fmt.Sprintf("bot %q was not found", idOrName), "", map[string]any{"target": idOrName})
+		return "", NotFoundErr(output.CodeNotFound, fmt.Sprintf("bot %q was not found", idOrName), "", map[string]any{"entity": "bot", "target": idOrName})
 	}
 	const maxPages = 50
 	var (
@@ -405,7 +405,7 @@ func ResolveBotExact(ctx context.Context, client *api.Client, idOrName string) (
 	if nameMatch != "" {
 		return nameMatch, nil
 	}
-	return "", NotFoundErr("RESOURCE_NOT_FOUND", fmt.Sprintf("bot %q was not found", idOrName), "", map[string]any{"target": idOrName})
+	return "", NotFoundErr(output.CodeNotFound, fmt.Sprintf("bot %q was not found", idOrName), "", map[string]any{"entity": "bot", "target": idOrName})
 }
 
 // ResolveProjectID3Tier resolves a project ID from an explicit `--project`
@@ -416,7 +416,8 @@ func ResolveBotExact(ctx context.Context, client *api.Client, idOrName string) (
 //  3. Sole visible/authorized project
 //
 // When multiple candidate projects exist without an unambiguous match, it
-// returns AMBIGUOUS_PROJECT (exit code 2) listing all project names.
+// returns common.validation_error (exit code 2) with details.reason="ambiguous_project"
+// listing all project names.
 func ResolveProjectID3Tier(
 	cmd *cobra.Command,
 	rt *Runtime,
@@ -449,7 +450,7 @@ func ResolveProjectID3Tier(
 		if len(matches) > 1 {
 			return "", ambiguousProjectsErr(cmdPrefix, matches)
 		}
-		return "", NotFoundErr("RESOURCE_NOT_FOUND", fmt.Sprintf("Project %q was not found.", explicitRef), "", map[string]any{"project": explicitRef})
+		return "", NotFoundErr(output.CodeNotFound, fmt.Sprintf("Project %q was not found.", explicitRef), "", map[string]any{"entity": "project", "project": explicitRef})
 	}
 
 	if caller != nil && caller.IsAgentRun {
@@ -466,7 +467,7 @@ func ResolveProjectID3Tier(
 		return "", APIErr(err)
 	}
 	if len(projects) == 0 {
-		return "", NotFoundErr("NO_PROJECTS", "No projects are registered or authorized in the current scope.", "", nil)
+		return "", NotFoundErr(output.CodeNotFound, "No projects are registered or authorized in the current scope.", "", map[string]any{"entity": "project", "reason": "no_projects"})
 	}
 	if matched, ok := matchProjectByCWD(projects); ok {
 		return matched.Id, nil
@@ -581,10 +582,10 @@ func ambiguousProjectsErr(cmdPrefix string, projects []api.ProjectInfo) error {
 		exampleRef = projects[0].Id
 	}
 	return ValidationCodeErr(
-		"AMBIGUOUS_PROJECT",
+		output.CodeValidationError,
 		fmt.Sprintf("Multiple projects match; specify --project explicitly. Available projects: %s", strings.Join(names, ", ")),
 		fmt.Sprintf("Pass --project <name|id>, e.g. '%s --project %s' (available: %s).", cmdPrefix, exampleRef, strings.Join(names, ", ")),
-		map[string]any{"available_projects": details},
+		map[string]any{"reason": "ambiguous_project", "available_projects": details},
 	)
 }
 

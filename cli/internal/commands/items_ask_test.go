@@ -204,7 +204,7 @@ func TestCLIAskMultiWaitTimeoutEmptyApprovalsAndMemoryReadHint(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected validation error when memory read omits topic")
 	}
-	if env := decodeErrorEnvelope(t, memErr); !strings.Contains(env.Error.Hint, "ello memory read <topic>") {
-		t.Fatalf("expected positional <topic> in memory read hint, got %+v", env)
+	if prob := decodeProblemDetail(t, memErr); !strings.Contains(prob.Hint, "ello memory read <topic>") {
+		t.Fatalf("expected positional <topic> in memory read hint, got %+v", prob)
 	}
 }

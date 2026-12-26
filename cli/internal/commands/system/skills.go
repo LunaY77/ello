@@ -12,6 +12,7 @@ import (
 
 	"github.com/LunaY77/ello/cli/internal/api"
 	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
 	"github.com/LunaY77/ello/cli/internal/skillsdata"
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
@@ -66,7 +67,12 @@ func newSkillsListCmd(rt *clictx.Runtime) *cobra.Command {
 		RunE: rt.Run("ello skills list [--fields <cols>]", func(cmd *cobra.Command, _ []string) error {
 			bundle, err := skillsdata.Load()
 			if err != nil {
-				return clictx.RuntimeErr("SKILLS_LOAD_FAILED", err.Error(), "Rebuild the ello binary via 'make build'.", nil)
+				return clictx.RuntimeErr(
+					output.CodeInternalError,
+					err.Error(),
+					"Rebuild the ello binary via 'make build'.",
+					map[string]any{"reason": "skills_load_failed"},
+				)
 			}
 			items := make([]map[string]any, 0, len(bundle.Topics))
 			for _, t := range bundle.Topics {
@@ -128,16 +134,21 @@ func newSkillsGetCmd(rt *clictx.Runtime) *cobra.Command {
 
 			bundle, err := skillsdata.Load()
 			if err != nil {
-				return clictx.RuntimeErr("SKILLS_LOAD_FAILED", err.Error(), "Rebuild the ello binary via 'make build'.", nil)
+				return clictx.RuntimeErr(
+					output.CodeInternalError,
+					err.Error(),
+					"Rebuild the ello binary via 'make build'.",
+					map[string]any{"reason": "skills_load_failed"},
+				)
 			}
 			topic, ok := bundle.TopicByName(topicName)
 			if !ok {
 				avail := bundle.TopicNames()
 				return clictx.NotFoundErr(
-					"SKILL_NOT_FOUND",
+					output.CodeNotFound,
 					fmt.Sprintf("Unknown skill topic %q.", topicName),
 					fmt.Sprintf("Available topics: %s. Run 'ello skills list' to inspect all topics.", strings.Join(avail, ", ")),
-					map[string]any{"topic": topicName, "available_topics": avail},
+					map[string]any{"entity": "skill", "topic": topicName, "available_topics": avail},
 				)
 			}
 
@@ -180,20 +191,20 @@ func renderSkillTopic(
 			caps := resolveSkillCapabilities(cmd, rt, topicNeedsDesktopProbe(topic, false))
 			avail := visibleReferenceNames(topic, caps)
 			return clictx.NotFoundErr(
-				"REFERENCE_NOT_FOUND",
+				output.CodeNotFound,
 				fmt.Sprintf("Unknown reference %q for topic %q.", reference, topic.Name),
 				fmt.Sprintf("Available references for %s: %s. Run 'ello skills get %s --references'.", topic.Name, strings.Join(avail, ", "), topic.Name),
-				map[string]any{"topic": topic.Name, "reference": reference, "available_references": avail},
+				map[string]any{"entity": "skill_reference", "topic": topic.Name, "reference": reference, "available_references": avail},
 			)
 		}
 		caps := resolveSkillCapabilities(cmd, rt, hasCapabilityMarker(ref.Content, "desktop-ui"))
 		filtered := filterCapabilities(ref.Content, caps)
 		if strings.TrimSpace(filtered) == "" {
 			return clictx.NotFoundErr(
-				"REFERENCE_UNAVAILABLE",
+				output.CodeNotFound,
 				fmt.Sprintf("Reference %q is not available under current runtime capabilities.", ref.Name),
 				fmt.Sprintf("Run 'ello skills get %s --references' to list references active in this environment. Usage: %s", topic.Name, hint),
-				map[string]any{"topic": topic.Name, "reference": ref.Name, "capabilities": caps},
+				map[string]any{"entity": "skill_reference", "reason": "reference_unavailable", "topic": topic.Name, "reference": ref.Name, "capabilities": caps},
 			)
 		}
 		return writeSkillOutput(cmd, rt, topic.Name, ref.Name, caps, filtered, explicitJSON)
