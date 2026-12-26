@@ -1,15 +1,15 @@
-# 跨 Bot 邮箱、实时委派感知与 Swarm 任务编排规范
+# 跨 Bot 邮箱、实时委派感知与委派任务编排规范
 
 ## 1. 业务背景与概念边界
 
-当多个专业化 Bot（如总控 `lead`、研发 `developer`、审查 `reviewer`）协同交付复杂工程需求时，既需要轻量灵活的点对点问答与交接，又需要带防覆盖保护、工作树互斥锁和客观测试门禁的主从并行编排。Ello 提供两套协同原语：**跨 Bot 邮箱（`ello mail`）** 与 **Swarm 任务编排（`ello swarm`）**，并在界面层保持极度克制——不堆砌重型拓扑连线画布，统一通过主会话底部的实时委派感知三件套（`LiveDelegationPill` / `LiveDelegationPopover` / `DelegatedSessionPeekPane`）、无框对话流委派行（`DelegationStreamRow`）、左侧栏来源会话标记，以及居中宽列表总控台（`MissionControlPage`）配全局唯一一叠浮层（`LiveDeckOverlay` / `DeckDialog`）呈现完整协作脉络。
+当多个专业化 Bot（如总控 `lead`、研发 `developer`、审查 `reviewer`）协同交付复杂工程需求时，既需要轻量灵活的点对点问答与交接，又需要带防覆盖保护、工作树互斥锁和客观测试门禁的主从并行编排。Ello 提供两套协同原语：**跨 Bot 邮箱（`ello mail`）** 与 **委派任务编排（`ello delegate`）**（辅以持久化条件等待 `ello wait`），并在界面层保持极度克制——不堆砌重型拓扑连线画布，统一通过主会话底部的实时委派感知三件套（`LiveDelegationPill` / `LiveDelegationPopover` / `DelegatedSessionPeekPane`）、无框对话流委派行（`DelegationStreamRow`）、左侧栏来源会话标记，以及居中宽列表总控台（`MissionControlPage`）配全局唯一一叠浮层（`LiveDeckOverlay` / `DeckDialog`）呈现完整协作脉络。
 
 两套原语按控制粒度清晰分工：
 - **跨 Bot 邮箱（`ello mail`）**：面向对等通信、一次性事实询问（`ask --wait`）、会话级工作移交（`handoff`）与静默进展记录（`status`），以消息投递和 `80ms` 合批唤醒为核心。
-- **Swarm 任务编排（`ello swarm`）**：面向总控拆解并行子任务（`spawn` / DAG 依赖）、独占工作树租约（`worktree_leases`）、超时改派防旧结果覆盖（`active_dispatch_id` Fencing）、机器命令验收（`VerificationReceipt`）与独立第三方复审（`review`）。
+- **委派任务编排（`ello delegate`）**：面向总控拆解并行子任务（`start` / `followup` / `status` / `wait` / `done` / `cancel`）、独占工作树租约（`worktree_leases`）、超时改派防旧结果覆盖（`active_dispatch_id` Fencing）与可验证产物回报。
 
 **功能范围**：
-- **当前覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、三阶段投递状态机 `pending -> queued -> consumed` 并在 `ello mail inbox` / `ello swarm status` 完整透出 `delivery_state`、`queued_at`、`queued_reason`、`queue_item_id` 与 `coordinator_wake`）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、后端聚合接口 `GET /v1/sessions/:sid/delegations` 与前端实时委派感知三件套（`LiveDelegationPill` 脉搏胶囊 + `LiveDelegationPopover` 协作者清单 + `DelegatedSessionPeekPane` 分屏实时围观与直接插话）、`ello mail ask --wait` 与 `ello swarm wait` 同步让槽等待原语（`ReleaseLLMSlot` / 同 turn 毫秒级唤醒）、`PrioritySwarmCritical` 关键唤醒高优调度与 `LiveSteer` 安全步边界实时转向（含 AGY 长驻 ACP 跨轮保活与空闲期响应式路由）、超过 `30s` 的 `wake_delivery_delayed` 结构化告警、Swarm 任务/派发双层状态机、服务重启孤儿 `running` 任务自动恢复与 `active_run_status` 对齐、`awaiting_verification` 独立评审态立即唤醒协调者与 `active_receipt_id`/`verification_policy` 透出、`ello swarm cancel` 真实终止运行/排队 Run、`VerificationPolicy` 工作区前置校验与 `expected_outputs` 产物门禁、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及居中宽列表 `MissionControlPage`（2 层父子协作树 + `B`/`/`/`j`/`k`/`Enter`/`⌘⇧U` 键盘分诊）与全局唯一一叠 `LiveDeckOverlay` 内的关联会话/PR 跳转与验收时间线。
+- **当前覆盖**：6 类邮箱消息与防回声循环机制（`status` 与 `--wake=false` 静默落库零幽灵委派会话、三阶段投递状态机 `pending -> queued -> consumed` 并在 `ello mail inbox` / `ello delegate status` 完整透出 `delivery_state`、`queued_at`、`queued_reason`、`queue_item_id` 与 `coordinator_wake`）、隔离委派会话路由与左侧栏 `← <sourceBot>` 展示、同会话 `80ms` 合批 `[mail:batch count=N]` 唤醒与前端多封拆条解包、对话流 `N updates` 统一活动流（`session.activity` `mail`/`swarm` 域）、后端聚合接口 `GET /v1/sessions/:sid/delegations` 与前端实时委派感知三件套（`LiveDelegationPill` 脉搏胶囊 + `LiveDelegationPopover` 协作者清单 + `DelegatedSessionPeekPane` 分屏实时围观与直接插话）、`ello mail ask --wait` 与 `ello delegate wait` 同步让槽等待原语（`ReleaseLLMSlot` / 同 turn 毫秒级唤醒）、`PrioritySwarmCritical` 关键唤醒高优调度与 `LiveSteer` 安全步边界实时转向（含 AGY 长驻 ACP 跨轮保活与空闲期响应式路由）、超过 `30s` 的 `wake_delivery_delayed` 结构化告警、Swarm 任务/派发双层状态机、服务重启孤儿 `running` 任务自动恢复与 `active_run_status` 对齐、`awaiting_verification` 独立评审态立即唤醒协调者与 `active_receipt_id`/`verification_policy` 透出、`ello delegate cancel` 真实终止运行/排队 Run、`VerificationPolicy` 工作区前置校验与 `expected_outputs` 产物门禁、统一前缀的 `worktree_leases` 互斥锁、DAG 下游就绪自动派发与 Coordinator 完工自动唤醒、结构化验收回执与独立复审、以及居中宽列表 `MissionControlPage`（2 层父子协作树 + `B`/`/`/`j`/`k`/`Enter`/`⌘⇧U` 键盘分诊）与全局唯一一叠 `LiveDeckOverlay` 内的关联会话/PR 跳转与验收时间线。
 - **明确边界**：不提供独立的节点连线拓扑大画布或右侧推挤工作项抽屉，不做多 Bot 自由群聊室，禁止状态汇报自动唤醒对方造成客套死循环，禁止执行者绕过验收门禁或自行审核本人产出。
 
 ---
@@ -195,8 +195,8 @@ erDiagram
 1. **单调派发令牌防覆盖（Dispatch Fencing）**：`swarm_tasks.active_dispatch_id` 是该任务当前唯一有效的写入凭证。任何 `submit`、`review`、`complete` 请求携带的 `dispatch_id` 若不等于当前 `active_dispatch_id` 或派发状态已非 `running`（例如已被 `reassign` 置为 `stale`），服务端必须立即拒绝，杜绝超时旧 Worker 醒来冲掉新 Worker 成果。
 2. **工作树独占租约一致性**：`persistSpawnedTask` 事务内与 `WorktreeBridge.AcquireLease` 统一采用 `dispatch:<dispatch_id>` 作为 `holder_key`（会话级直持采用 `session:<session_id>`），部分唯一索引 `WHERE mode = 'exclusive'` 从数据库层保证同一工作树同一时刻最多只有 1 个独占写者；自动新建子工作树强制启用 `CreateBranch: true`，任务进入任意终态或发生 `reassign` 时原子释放旧租约。
 3. **自动只读共享与反向关单保护**：`swarm spawn --work-item <id>` 对非该工作项负责人的目标 Worker 自动授予 `work_item_shares(access_level='read')`（若已有 `write` 权限则保留不降级）；当工作项名下仍存在未完成或未通过 `verification_policy` 的关联 Swarm 任务时，拒绝将该工作项流转为 `done`。
-4. **干净环境校验、`expected_outputs` 与禁止自审**：带确定性校验/产物要求的 `--verification-policy` 在未绑定有效工作区时于 `Spawn` 阶段立即返回 `422`；验收命令不经 Shell 解释器直接执行（拒绝 `&&`/`|` 等 Shell 操作符），强制剥离宿主凭据环境变量，支持 `expected_outputs` 相对路径产物存在性与非空校验（严格防路径穿越），回执记录执行 `cwd` 与分离的 `stdout_tail`/`stderr_tail` 并限制 `failure_summary` 长度（`<= 1000` 字符）；未知 JSON 字段返回 `422` 并列出全部合法字段名；启用独立复审策略时，确定性门禁通过进入 `awaiting_verification` 立即向协调者发送含 `vrc_*`、上一轮 `changes_requested` 意见与可执行 `ello swarm review` 命令的唤醒邮件，且 `reviewer_bot_id` 严禁等于该任务的执行者 `assigned_bot_id`（允许协调者或指定第三方 Bot 执行独立评审）。
-5. **孤儿运行自动恢复与真实取消不变量**：服务重启（`RunScheduler.RecoverOnStartup` 之后）与状态检查时，若 `running` 任务既无活跃 Run 也无排队中 `run_queue_items`，自动标记为 `failed` 并附 `ello swarm reassign` 恢复指引；任务处于终态或 `awaiting_verification` 时清空 `active_run_status`（排队中准确返回 `"queued"`）；`ello swarm cancel` 仅限协调者/同 Swarm 祖先协调者调用，经 `RunCancelPort` 真实终止运行中或排队中 Run 并原子置任务与派发为 `cancelled`。
+4. **干净环境校验、`expected_outputs` 与禁止自审**：带确定性校验/产物要求的 `--verification-policy` 在未绑定有效工作区时于 `Spawn` 阶段立即返回 `422`；验收命令不经 Shell 解释器直接执行（拒绝 `&&`/`|` 等 Shell 操作符），强制剥离宿主凭据环境变量，支持 `expected_outputs` 相对路径产物存在性与非空校验（严格防路径穿越），回执记录执行 `cwd` 与分离的 `stdout_tail`/`stderr_tail` 并限制 `failure_summary` 长度（`<= 1000` 字符）；未知 JSON 字段返回 `422` 并列出全部合法字段名；启用独立复审策略时，确定性门禁通过进入 `awaiting_verification` 立即向协调者发送含 `vrc_*`、上一轮 `changes_requested` 意见与复审指引的唤醒邮件，且 `reviewer_bot_id` 严禁等于该任务的执行者 `assigned_bot_id`（允许协调者或指定第三方 Bot 执行独立评审）。
+5. **孤儿运行自动恢复与真实取消不变量**：服务重启（`RunScheduler.RecoverOnStartup` 之后）与状态检查时，若 `running` 任务既无活跃 Run 也无排队中 `run_queue_items`，自动标记为 `failed` 并附恢复指引；任务处于终态或 `awaiting_verification` 时清空 `active_run_status`（排队中准确返回 `"queued"`）；`ello delegate cancel` 仅限协调者/同协作组祖先协调者调用，经 `RunCancelPort` 真实终止运行中或排队中 Run 并原子置任务与派发为 `cancelled`。
 6. **阻塞透视凭据脱敏**：`mail ask` 与 `swarm status` 返回的 `pending_approvals` 摘要（单目标上限 `20` 条、单条上限 `240` 字符）必须先经过 `SecretRedactor` 清洗并折叠多行空白，严禁跨 Bot 泄露命令行中的密钥或令牌原文。
 
 ---
@@ -236,41 +236,43 @@ erDiagram
 
 ### 5.4 `ello` CLI 契约
 
+邮箱、委派与事件等待命令全部走统一 `/v1/` 控制面（`/v1/mail/*`、`/v1/delegate/*`、`/v1/waits*`），默认输出单行紧凑确定性 JSON，委派操作统一使用位置参数 `<delegation_id>`：
+
 ```bash
 # 1. 跨 Bot 同步提问（180s 热等待期间自动释放并发槽，超时返回对方阻塞诊断）
 ello mail ask \
   --to researcher \
   --question 'worktree_leases 的独占索引约束在何处校验？' \
   --wait \
-  --timeout 180 \
-  --json
+  --timeout 180
 
 # 2. 发送交接邮件或静默状态备忘（status --wake=false 不建幽灵子会话；已注入会话邮件自动标 consumed）
-ello mail send --to reviewer --kind handoff --body 'PR #42 本地校验已通过，请接手审查。' --json
-ello mail send --to lead --kind status --wake=false --body '本地单测已通过，准备提 PR。' --json
-ello mail reply --to-msg bmsg_01JFD... --body '由部分唯一索引 idx_worktree_leases_exclusive 保证。' --json
-ello mail inbox [--include-queued] [--consume|--mark-consumed] [--limit 50] [--json|--text]
+ello mail send --to reviewer --kind handoff --body 'PR #42 本地校验已通过，请接手审查。' [--idempotency-key <key>] [--dry-run]
+ello mail send --to lead --kind status --wake=false --body '本地单测已通过，准备提 PR。'
+ello mail reply --to-msg bmsg_01JFD... --body '由部分唯一索引 idx_worktree_leases_exclusive 保证。' [--dry-run]
+ello mail inbox [--include-queued] [--consume|--mark-consumed] [--limit 50] [--fields <cols>]
 
-# 3. 派发带工作项绑定、新建隔离工作树、DAG 前置依赖与机器验收门禁的 Swarm 任务
-# （command 为直接 argv 无 Shell 操作符；带校验/产物策略必须绑定有效工作区否则返 422）
-ello swarm spawn \
+# 3. 发起委派任务（支持工作项绑定、隔离工作树模式、引擎/模型/思考深度覆盖、超时等待与批量 stdin 扇出）
+ello delegate start \
   --to developer \
   --title '实现 StageReadyBanner 全局 SSE 广播' \
-  --work-item witem_01JFD... \
+  --item witem_01JFD... \
+  --instruction '完成实现并附 L1 验证结果' \
   --worktree-mode new_child \
-  --depends-on stask_01JFC... \
-  --verification-policy '{"command":"go test -race ./biz/service/workspacert/...","expected_outputs":["report.md"],"require_clean_git":true,"require_independent_review":true}' \
-  --max-attempts 3 \
-  --json
+  [--harness claude|codex|agy|native] [--model '<id>'] [--thinking low|medium|high] \
+  [--wait-timeout 600] [--max-attempts 3] [--idempotency-key <key>] [--dry-run]
 
-# 4. 巡检任务进展与阻塞点、同步让槽等待、改派、提交结构化交接单、独立复审、完结与取消
-ello swarm status [--swarm-id swarm_...] [--status running|awaiting_verification] [--json|--text]
-ello swarm wait --task stask_01JFD... --until actionable --timeout 300 --json
-ello swarm reassign --task stask_01JFD... --to developer --reason '原会话长时间等待外部响应' --json
-ello swarm submit --task stask_01JFD... --handoff-file ./handoff.json --json
-ello swarm review --task stask_01JFD... --receipt vrc_01JFD... --verdict approved --notes '单测与竞态检查通过' --json
-ello swarm complete --task stask_01JFD... --status completed --summary '已完成交付' --json
-ello swarm cancel --task stask_01JFD... --reason '需求变更取消当前任务' --json
+# 4. 按位置参数 <delegation_id> 巡检进展、追问续跑、同步让槽等待、回报完成与取消
+ello delegate status [delegation_id] [--status pending|running|blocked|completed|failed|cancelled] [--limit 100] [--fields <cols>]
+ello delegate followup <delegation_id> --instruction '补充边界单测' [--to <bot>] [--fresh] [--harness <id>] [--model <id>] [--thinking <lvl>] [--wait-timeout 600] [--dry-run]
+ello delegate wait <delegation_id> [--until terminal|actionable] [--timeout 300]
+ello delegate done <delegation_id> [--status completed|failed|blocked|running] [--summary '已完成交付'] [--artifact kind:ref:label]... [--dry-run]
+ello delegate cancel <delegation_id> [--reason '需求变更取消当前任务'] [--dry-run]
+
+# 5. 持久化条件/超时等待（SQLite 落盘，崩溃重启不丢失）
+ello wait create --kind delegate_settled|mail_reply|timer|external_event [--ref <id>] [--item <wi_id>] [--timeout 600 | --deadline '<RFC3339>'] [--note '<note>'] [--dry-run]
+ello wait list [--kind <k>] [--state active|resolved_by_event|timed_out|cancelled] [--limit 50] [--fields <cols>]
+ello wait cancel <wait_id> [--dry-run]
 ```
 
 ---

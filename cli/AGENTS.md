@@ -1,0 +1,49 @@
+# Ello 独立 Go CLI 开发规范（`cli/`）
+
+本文件定义独立二进制 `ello`（`cli/go.mod`）的模块隔离边界、AX-First 7 项核心契约、安全与输入防御红线以及本地验证要求。全仓通用规则见 [根目录 `AGENTS.md`](../AGENTS.md)，控制面后端规范见 [server/AGENTS.md](../server/AGENTS.md)。
+
+---
+
+## 1. 模块物理隔离与编译红线
+
+- **独立模块与零服务端依赖**：`cli/go.mod` 独立维护，仅依赖 `github.com/spf13/cobra` 与 Go 标准库，**严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何模型 SDK 或未批准的第三方库**（由 `bash server/script/check_arch.sh` 机械守卫）。
+- **纯 Go 零 CGO 交叉编译**：`CGO_ENABLED=0` 在 macOS、Linux 与 Windows (`GOOS=windows GOARCH=amd64`) 上必须均可零报错编译，不嵌入任何数据库迁移或服务端维护命令（严禁暴露 `serve` 或 `db`）。
+- **契约自动生成**：`cli/internal/api/client_gen.go` 由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成代码；手写端点封装统一放入 `cli/internal/api/endpoints*.go`。
+
+---
+
+## 2. AX-First 7 项硬契约
+
+`ello` 是 100% 面向 Agent 与自动化脚本的控制面命令行工具，严格执行不对称双面投影定位：所有视觉呈现与交互式审批归 Electron GUI，CLI 保持极薄、确定、无阻塞、可自愈。
+
+1. **紧凑单行确定性 JSON 默认输出**：
+   - 所有命令默认向 `stdout` 输出单行紧凑确定性 JSON，顶层携带 `"ok":true`，保留空数组（`"items":[]`）与零值/布尔假键（`0` / `false`），绝不因 `omitempty` 静默吞键。
+   - **禁止人类向 `--text` 美化表格、彩色 ANSI 装饰与任何交互式 `stdin` 确认提示**（危险操作统一采用显式 `--yes` / `--force` / `--offer` 标志，缺失时直接返回语义退出码 `5`）。
+2. **16 KiB 硬截断分页与 `--fields` 字段投影**：
+   - 列表、读取与日志查询类命令统一经 `cli/internal/output/` 裁剪输出，全局支持 `--fields <a,b.c>` 字段投影、以及按命令支持 `--limit` 与 `--cursor`。
+   - 单次响应超过 **16 KiB** 时按条目边界或 UTF-8 行边界安全截断，并附 `"truncated":true`、续读游标（`next_cursor`）与下一步命令提示（`next_command`），避免撑爆调用方上下文。
+3. **全局 6 档语义退出码 + RFC 7807 `stderr` 错误信封**：
+   - `0` 成功；`1` 服务端异常、网络故障或托管子命令非零退出；`2` 参数校验失败、未知子命令/标志或不可信输入拦截；`3` 鉴权失败、作用域越权或宿主专用命令在 Agent Run 内被拦截（`HOST_TOKEN_REQUIRED` / `MISSING_AUTH` / `401` / `403`）；`4` 目标资源或路由不存在（`404`）；`5` 乐观锁冲突（`409`）或缺少显式安全确认标志（`--yes` / `--force` / `--offer`）。
+   - 所有错误统一向 `stderr` 输出单行 RFC 7807 结构化信封：`{"ok":false,"error":{"type":"urn:ello:error:...","code":"...","message":"...","hint":"...","retryable":false}}`（服务端返回 `Retry-After` 时附 `retry_after_seconds`），并按调用方真实身份在关键成功与失败响应中内联 `guidance` / `next_actions`。
+4. **不可信输入纵深校验 + `--dry-run` + `--idempotency-key` + 无锁只读**：
+   - 请求发出前统一拦截路径穿越 `..`、ASCII 控制字符（`< 0x20` 或 `0x7f`）、资源 ID 夹带 `?`/`#`/`%` 双重编码及 UNC / NTFS ADS / Windows 保留设备名，直接以退出码 `2` 零网络拒绝。
+   - 所有副作用写/删命令统一支持全局 `--dry-run`（本地校验并打印计划请求的 `method`/`path`/`query`/`headers`/`body` JSON，零网络发送）；核心写/发消息命令（`session send`、`items create`、`mail send`、`delegate start` 等）支持 `--idempotency-key <key>` 透传 HTTP `Idempotency-Key` 头。
+   - 只读查询命令严格无锁无副作用。
+5. **统一 `/v1/` 客户端与 Fail-Closed 凭据边界**：
+   - 控制面命令统一调用 `/v1/` 接口：Agent Run 环境使用受限 `ELLO_RUN_TOKEN`（`ert_*`）访问本机回环/UDS `/v1/`；宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并读取本机 `api.token`（或使用显式 `--token` / `ELLO_API_TOKEN`）。
+   - **Fail-Closed 硬铁律**：只要环境中检测到任意 Agent Run 标记（`ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话文件），**严禁静默回退读取宿主机 `api.token`**；凭据不完整时立即以退出码 `3` 报错。
+   - `ello token`、`ello devices list|revoke`、`ello github policy`、`ello bot delete`、`ello session list|new|send|stop` 等宿主专用命令在 Agent Run 上下文中本地预检直接返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
+6. **子命令退出码忠实传递**：
+   - `ello terminal run --wait-exit` 与 `ello terminal wait --wait-exit` 在托管子命令返回 `command_ok:false` 或 `exit_code != 0` 时，必须完整输出含 `command_ok` 与 `exit_code` 的 JSON 并返回进程退出码 **`1`**，绝不假成功返回 `0`；`ello browser action|batch` 执行失败同理返回退出码 `1`。
+   - 顶层 `ello --help` 保持极薄清晰（`< 500 tokens`），任何未注册的命令或子命令直接返回退出码 `2`。
+7. **无 GUI 独立完整可用**：
+   - 宿主机独立终端无需打开桌面 GUI 即可完成建 Bot（`ello bot create`）、建/发/停会话（`ello session new|send|stop`）、总览与管理工作树（`ello worktree ps|list|show|create|handover|release`）、受管终端与铺场（`ello terminal run|read|wait|kill|list|cleanup|stage`）、审批查撤（`ello approvals list|show|cancel`）、跨 Bot 委派与邮箱（`ello delegate *` / `ello mail *` / `ello wait *`）及健康体检（`ello doctor [--ping]`）。
+   - 严禁引入人类向交互式 TTY 附着命令（如 `terminal attach`）。
+
+---
+
+## 3. 编码规范与本地验证门禁
+
+- **格式与静态检查**：遵循 3 段导入分组（`standard` → 第三方 → `github.com/LunaY77/ello`）与 `gofumpt`，并在 macOS 与 `GOOS=windows GOARCH=amd64` 下通过 `cd cli && golangci-lint run ./...`（0 issues）。
+- **测试卫生**：单测集中在 `cli/internal/{output,transport,commands}/` 按业务域组织，使用 `httptest.NewServer`（`127.0.0.1:0`）与 `go test -race -count=1 ./...`，严禁在测试中引入固定 `time.Sleep` 或污染宿主机 `~/.ello`。
+- **L1 双二进制无 Mock 回归**：改动 CLI 路由、认证边界或命令行为时，必须编译真实 `ello-server` 与 `ello` 并在隔离临时 `ELLO_HOME` 下执行 `server/tests/live/` 的 L1 实测，核验退出码、输出契约与精确 PID 清场。

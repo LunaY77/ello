@@ -217,29 +217,36 @@ erDiagram
 
 ### 5.3 `ello` CLI 契约
 
+工作项全部子命令统一经 `/v1/items*` 执行，默认输出单行紧凑确定性 JSON（空列表保留 `"items":[]` 与 `"has_more":false`，支持 `--fields` 投影、16 KiB 截断分页与 `--dry-run` 预演）：
+
 ```bash
 # 1. 工作项查询、建单、更新、评论、进度汇报、附件下载、共享撤销、安全删除与人类强关
-ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--parent <item_id>] [--session <sid>] [--root-only] [--q '<keyword>'] [--cursor <cur>] [--limit 1..200] [--json|--text]
-ello items show <item_id> [--json|--text]
-ello items create --title '...' [--description '...'] [--done-means '...'] [--owner <bot>] [--parent <item_id>] [--project <proj>] [--worktree <wt>] [--swarm-task <tid>] [--priority p0|p1|p2|p3] [--status planned|in_progress|waiting] [--depends-on <upstream_id>]... [--json|--text]
-ello items update <item_id> [--expected-revision <n>] [--status planned|in_progress|waiting|done|cancelled] [--owner <bot>] [--title '...'] [--description '...'] [--done-means '...'] [--waiting-note '...'] [--priority p0..p3] [--json|--text]
-ello items comment <item_id> (--body '...' | --body-file <path>) [--attachment <uri>]... [--json|--text]
-ello items progress <item_id> --percent <0-100> [--note '...'] [--json|--text]
-ello items attachment get <item_id_or_url> [attachment_id] --out <file> [--json|--text]
-ello items share <item_id> --with <bot_id_or_name> [--access read|write] [--json|--text]
-ello items unshare <item_id> --with <bot_id_or_name> [--json|--text]
-ello items delete <item_id> [--force] [--json|--text]   # Agent 仅可删 origin_bot_id == self，--force 仅限宿主机人类操作
-ello items done <item_id> [--expected-revision <n>] [--force --reason '线上紧急止血已人工核验通过'] [--json|--text]
+ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--bot <id|name>] [--parent <item_id>] [--session <sid>] [--root-only] [--q '<keyword>'] [--cursor <cur>] [--limit 1..200] [--fields <cols>]
+ello items show <item_id> [--fields <cols>]
+ello items create --title '...' [--description '...'] [--done-means '...'] [--owner <bot>] [--parent <item_id>] [--project <proj>] [--worktree <wt>] [--delegation <did>] [--priority p0|p1|p2|p3] [--status planned|in_progress|waiting] [--depends-on <upstream_id>]... [--idempotency-key <key>] [--dry-run]
+ello items update <item_id> [--expected-revision <n>] [--status planned|in_progress|waiting|done|cancelled] [--owner <bot>] [--title '...'] [--description '...'] [--done-means '...'] [--waiting-note '...'] [--priority p0..p3] [--dry-run]
+ello items comment <item_id> (--body '...' | --body-file <path>) [--attachment <uri>]... [--idempotency-key <key>] [--dry-run]
+ello items progress <item_id> --percent <0-100> [--note '...'] [--dry-run]
+ello items attachment get <item_id_or_url> [attachment_id] --out <file>
+ello items artifacts list <item_id> [--fields <cols>]
+ello items artifacts register <item_id> --path '<rel_path>' [--file '<local_file>'] [--content-type '<mime>'] [--dry-run]
+ello items artifacts info <item_id> --path '<rel_path>' [--fields <cols>]
+ello items share <item_id> --with <bot_id_or_name> [--access read|write] [--idempotency-key <key>] [--dry-run]
+ello items unshare <item_id> --with <bot_id_or_name> [--dry-run]
+ello items delete <item_id> [--force] [--yes] [--dry-run]   # Agent 仅可删 origin_bot_id == self，--force 仅限宿主机操作
+ello items done <item_id> [--expected-revision <n>] [--force --reason '线上紧急止血已人工核验通过'] [--dry-run]
 
-# 2. 发起、列表查询与取消 Needs you 拍板提问（传 --option 时至少 2 个去重非空选项；支持 --multi 多选；省略 --option 为开放式提问）
+# 2. 发起 Needs you 拍板提问（传 --option 时至少 2 个去重非空选项；支持 --multi 多选；省略 --option 为开放式提问）
 ello ask [--item <item_id>] --question '本次发版合并到哪条目标分支？' \
   --note '预发回归门禁与双平台实测已全绿，准备推送合并。' \
   --option 'dev | 合入日常集成主线' \
   --option 'release/main | 合入冻结候选发布分支' \
-  --recommended 1 [--multi] [--wait] [--timeout 300] [--cancel-on-timeout] [--json|--text]
+  --recommended 1 [--multi] [--wait] [--timeout 300] [--cancel-on-timeout] [--dry-run]
 
-ello ask list [--state pending|resolved|ignored|superseded|all] [--cursor <cur>] [--limit 1..200] [--json|--text]
-ello ask cancel <inbox_item_id> [--reason '阻塞已自动解除'] [--json|--text]
+# 3. 统一审批与决策卡查询及撤回（覆盖 choice_ask / bot_offer / soul_edit / tool_approval）
+ello approvals list [--kind bot_offer|choice_ask|soul_edit|tool_approval] [--state pending|all] [--cursor <cur>] [--limit 1..200] [--fields <cols>]
+ello approvals show <approval_id> [--fields <cols>]
+ello approvals cancel <approval_id> [--reason '阻塞已自动解除'] [--dry-run]
 ```
 
 ---

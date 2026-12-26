@@ -1,6 +1,6 @@
 # 实时流与 WebSocket 通信协议（Global/Session SSE + 3 路 WS）
 
-本篇完整定义 Ello 控制面的实时传输协议栈：30 秒一次性流票据鉴权、Global Delta SSE 增量同步帧、Per-Session SSE 全部 20 种流式事件契约、3 条双向 WebSocket（`/v1/ws`、`/v1/terminals/:tid/ws`、`/v1/hosts/bridge` JSON-RPC 2.0）帧格式与关闭码，以及递归 JSON 安全的 `SecretRedactor` 实时脱敏管线。源码位于 `server/biz/handler/realtime/`、`server/biz/service/session/sse/`、`server/biz/service/auth/`、`server/biz/service/hostbridge/{hub,protocol}/` 与 `server/pkg/eventbus/`。关联阅读：[控制面架构](./control-plane.md) · [前端数据流与实时同步](../frontend/data-flow-and-realtime-sync.md) · [分屏工作台与真终端](../product/08-bot-spaces-code-and-terminal.md) · [内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md)。
+本篇完整定义 Ello 控制面的实时传输协议栈：30 秒一次性流票据鉴权、Global Delta SSE 增量同步帧、Per-Session SSE 全部 20 种流式事件契约、3 条双向 WebSocket（`/v1/ws`、`/v1/terminals/:tid/ws`、`/v1/hosts/bridge` JSON-RPC 2.0）帧格式与关闭码，以及递归 JSON 安全的 `SecretRedactor` 实时脱敏管线。源码位于 `server/biz/handler/realtime/`、`server/biz/service/session/sse/`、`server/biz/service/auth/`、`server/biz/service/hostbridge/{hub,protocol}/` 与 `server/pkg/eventbus/`。关联阅读：[控制面架构](./control-plane.md) · [前端数据流与实时同步](../frontend/data-flow-and-realtime-sync.md) · [分屏工作台与真终端](../product/08-workbench-code-and-terminal.md) · [内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md)。
 
 ---
 

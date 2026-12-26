@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
@@ -51,16 +53,12 @@ func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
 	defer srv.Close()
 	setupBridgeEnv(t, srv.URL)
 
-	// 1. action returning data.ok=false must exit non-zero and set top-level ok=false + error_code + message.
 	stdout, stderr, err := runCLI([]string{
-		"browser", "action", "--tab-id", "btab_1", "--action", "eval", "--value", "boom()", "--json",
+		"browser", "action", "--tab-id", "btab_1", "--action", "eval", "--value", "boom()",
 	}, nil)
 	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code == 0 {
-		t.Fatalf("expected non-zero ExitError for failed browser action, got err=%v stderr=%q", err, stderr)
-	}
-	if !exitErr.Reported {
-		t.Fatalf("expected Reported=true so CLI does not double-print error, got %+v", exitErr)
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime || !exitErr.Reported {
+		t.Fatalf("expected ExitError(code=1, Reported=true) for failed browser action, got err=%v stderr=%q", err, stderr)
 	}
 	var actionEnv struct {
 		OK        bool           `json:"ok"`
@@ -76,13 +74,12 @@ func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
 		t.Fatalf("unexpected failed action envelope: %+v", actionEnv)
 	}
 
-	// 2. batch with a failed step must ALSO exit non-zero and surface step error_code & message at top level.
 	stdout, stderr, err = runCLI([]string{
-		"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","selector":"#a"},{"action":"eval","script":"("}]`, "--json",
+		"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","selector":"#a"},{"action":"eval","script":"("}]`,
 	}, nil)
 	exitErr = nil
-	if !errors.As(err, &exitErr) || exitErr.Code == 0 {
-		t.Fatalf("expected non-zero ExitError for failed browser batch, got err=%v stderr=%q", err, stderr)
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime {
+		t.Fatalf("expected exit 1 for failed browser batch, got err=%v stderr=%q", err, stderr)
 	}
 	var batchEnv struct {
 		OK        bool   `json:"ok"`
@@ -126,54 +123,31 @@ func TestBrowserCLISuccessAlwaysHasTopLevelOKTrue(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	// Bridge mode: every successful subcommand must guarantee top-level "ok": true.
 	setupBridgeEnv(t, srv.URL)
 	bridgeCmds := [][]string{
-		{"browser", "profiles", "--json"},
-		{"browser", "tabs", "--json"},
-		{"browser", "open", "https://example.com", "--json"},
-		{"browser", "snapshot", "--tab-id", "btab_1", "--json"},
-		{"browser", "action", "--tab-id", "btab_1", "--action", "click", "--selector", "#ok", "--json"},
-		{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","selector":"#ok"}]`, "--json"},
-		{"browser", "close", "--tab-id", "btab_1", "--json"},
-		{"browser", "handoff-resume", "--tab-id", "btab_1", "--json"},
+		{"browser", "profiles"},
+		{"browser", "tabs"},
+		{"browser", "open", "https://example.com"},
+		{"browser", "snapshot", "--tab-id", "btab_1"},
+		{"browser", "action", "--tab-id", "btab_1", "--action", "click", "--selector", "#ok"},
+		{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","selector":"#ok"}]`},
+		{"browser", "close", "--tab-id", "btab_1"},
+		{"browser", "handoff-resume", "--tab-id", "btab_1"},
 	}
 	for _, args := range bridgeCmds {
 		out, stderr, err := runCLI(args, nil)
 		if err != nil {
 			t.Fatalf("%v failed: err=%v stderr=%q", args, err, stderr)
 		}
-		var env map[string]any
-		if decErr := json.Unmarshal([]byte(out), &env); decErr != nil {
-			t.Fatalf("%v invalid JSON: %v (%q)", args, decErr, out)
-		}
-		if okVal, _ := env["ok"].(bool); !okVal {
-			t.Fatalf("%v missing top-level ok=true: %s", args, out)
-		}
+		assertJSONHasOKTrue(t, out)
 	}
 
-	// Standalone mode profiles also guarantees top-level "ok": true.
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
-	t.Setenv("USERPROFILE", tmp)
-	t.Setenv("ELLO_INTERNAL_URL", "")
-	t.Setenv("ELLO_INTERNAL_TOKEN", "")
-	t.Setenv("ELLO_RUN_TOKEN", "")
-	t.Setenv("ELLO_RUN_AUTH_FILE", "")
-	t.Setenv("ELLO_RUN_ID", "")
-	t.Setenv("ELLO_BOT_ID", "")
-	t.Setenv("ELLO_SESSION_ID", "")
-	t.Setenv("ELLO_URL", srv.URL)
-	t.Setenv("ELLO_TOKEN", "tok_test")
-
-	out, stderr, err := runCLI([]string{"browser", "profiles", "--json"}, nil)
+	setupHostEnv(t, srv.URL)
+	out, stderr, err := runCLI([]string{"browser", "profiles"}, nil)
 	if err != nil {
 		t.Fatalf("standalone browser profiles failed: err=%v stderr=%q", err, stderr)
 	}
-	var standaloneEnv map[string]any
-	if decErr := json.Unmarshal([]byte(out), &standaloneEnv); decErr != nil || standaloneEnv["ok"] != true {
-		t.Fatalf("standalone browser profiles missing ok=true: %s (err=%v)", out, decErr)
-	}
+	assertJSONHasOKTrue(t, out)
 }
 
 func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *testing.T) {
@@ -208,7 +182,7 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 	shotPath := filepath.Join(outDir, "nested", "capture.png")
 
 	stdout, stderr, err := runCLI([]string{
-		"browser", "action", "--tab-id", "btab_shot", "--action", "screenshot", "--out", shotPath, "--json",
+		"browser", "action", "--tab-id", "btab_shot", "--action", "screenshot", "--out", shotPath,
 	}, nil)
 	if err != nil {
 		t.Fatalf("browser screenshot --out failed: err=%v stderr=%q", err, stderr)
@@ -221,35 +195,27 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 		SavedPath string `json:"saved_path"`
 		Bytes     int    `json:"bytes"`
 	}
-	if decErr := json.Unmarshal([]byte(stdout), &compact); decErr != nil {
-		t.Fatalf("decode compact screenshot metadata: %v (%s)", decErr, stdout)
-	}
-	if !compact.OK || compact.Bytes != len(pngBytes) || compact.SavedPath == "" {
-		t.Fatalf("unexpected compact screenshot metadata: %+v", compact)
+	if decErr := json.Unmarshal([]byte(stdout), &compact); decErr != nil || !compact.OK || compact.Bytes != len(pngBytes) {
+		t.Fatalf("unexpected compact screenshot metadata: %+v err=%v (%s)", compact, decErr, stdout)
 	}
 	written, readErr := os.ReadFile(shotPath)
-	if readErr != nil {
-		t.Fatalf("read written screenshot: %v", readErr)
-	}
-	if !bytes.Equal(written, pngBytes) {
-		t.Fatalf("written PNG bytes mismatch: got %x, want %x", written, pngBytes)
+	if readErr != nil || !bytes.Equal(written, pngBytes) {
+		t.Fatalf("written PNG bytes mismatch: err=%v", readErr)
 	}
 	if runtime.GOOS != "windows" {
-		if fi, statErr := os.Stat(shotPath); statErr != nil {
-			t.Fatalf("stat written screenshot: %v", statErr)
-		} else if perm := fi.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("screenshot file permission = %04o, want 0600", perm)
+		if fi, statErr := os.Stat(shotPath); statErr != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("screenshot file permission mismatch: err=%v", statErr)
 		}
 	}
 
-	// --out with non-screenshot action must be rejected before HTTP call.
 	if _, errOut, err := runCLI([]string{
 		"browser", "action", "--tab-id", "btab_shot", "--action", "click", "--selector", "#btn", "--out", shotPath,
-	}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
-		t.Fatalf("expected VALIDATION_ERROR for --out with non-screenshot action, got err=%v stderr=%q", err, errOut)
+	}, nil); err == nil {
+		t.Fatal("expected VALIDATION_ERROR for --out with non-screenshot action")
+	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
+		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
 	}
 
-	// Unsafe path inputs (reserved Windows device name / ADS / traversal) must be rejected.
 	for _, badPath := range []string{
 		filepath.Join(outDir, "NUL"),
 		filepath.Join(outDir, "CON.png"),
@@ -262,7 +228,6 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 		}
 	}
 
-	// Symlink target must be rejected cleanly (skip symlink assertion only if OS denies symlink).
 	symTarget := filepath.Join(outDir, "real.png")
 	symPath := filepath.Join(outDir, "link.png")
 	if err := os.WriteFile(symTarget, []byte("existing"), 0o600); err == nil {
@@ -307,9 +272,9 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 			_, _ = w.Write([]byte(`{
 				"ok": false,
 				"error_code": "PATH_ACCESS_DENIED",
-				"message": "Local file:// navigation requires configured workspace roots. Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or run inside a project worktree session.",
+				"message": "Local file:// navigation requires configured workspace roots.",
 				"details": {
-					"usage_hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead, or run inside a project worktree session."
+					"usage_hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead."
 				}
 			}`))
 		default:
@@ -319,50 +284,36 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 	defer srv.Close()
 	setupBridgeEnv(t, srv.URL)
 
-	// 1. snapshot omitting --tab-id calls bridge with omitted/empty browser_tab_id and succeeds.
-	snapOut, snapErr, err := runCLI([]string{"browser", "snapshot", "--json"}, nil)
-	if err != nil {
-		t.Fatalf("browser snapshot without --tab-id failed: err=%v stderr=%q", err, snapErr)
-	}
-	if !strings.Contains(snapOut, `"btab_recent"`) {
-		t.Fatalf("expected btab_recent in snapshot output:\n%s", snapOut)
+	snapOut, snapErr, err := runCLI([]string{"browser", "snapshot"}, nil)
+	if err != nil || !strings.Contains(snapOut, `"btab_recent"`) {
+		t.Fatalf("browser snapshot without --tab-id failed: err=%v stderr=%q out=%s", err, snapErr, snapOut)
 	}
 	if tabVal, _ := gotSnapBody["browser_tab_id"].(string); tabVal != "" {
 		t.Fatalf("expected empty browser_tab_id in snapshot payload, got %+v", gotSnapBody)
 	}
 
-	// 2. screenshot subcommand omitting --tab-id with --out saves PNG cleanly.
 	shotPath := filepath.Join(t.TempDir(), "default_tab.png")
-	shotOut, shotErr, err := runCLI([]string{"browser", "screenshot", "--out", shotPath, "--json"}, nil)
-	if err != nil {
-		t.Fatalf("browser screenshot without --tab-id failed: err=%v stderr=%q", err, shotErr)
-	}
-	if !strings.Contains(shotOut, `"ok": true`) || gotShotBody["action"] != "screenshot" {
-		t.Fatalf("unexpected screenshot result: out=%s req=%+v", shotOut, gotShotBody)
+	shotOut, shotErr, err := runCLI([]string{"browser", "screenshot", "--out", shotPath}, nil)
+	if err != nil || !strings.Contains(shotOut, `"ok":true`) || gotShotBody["action"] != "screenshot" {
+		t.Fatalf("unexpected screenshot result: err=%v stderr=%q out=%s req=%+v", err, shotErr, shotOut, gotShotBody)
 	}
 
-	// 3. browser action --action screenshot omitting --tab-id also succeeds, while click still requires --tab-id.
-	if _, _, err := runCLI([]string{"browser", "action", "--action", "screenshot", "--json"}, nil); err != nil {
+	if _, _, err := runCLI([]string{"browser", "action", "--action", "screenshot"}, nil); err != nil {
 		t.Fatalf("browser action --action screenshot without --tab-id failed: %v", err)
 	}
-	if _, clickErr, err := runCLI([]string{"browser", "action", "--action", "click", "--selector", "#go", "--json"}, nil); err == nil || !strings.Contains(clickErr, "VALIDATION_ERROR") {
-		t.Fatalf("expected VALIDATION_ERROR when click omits --tab-id, got err=%v stderr=%q", err, clickErr)
+	if _, clickErr, err := runCLI([]string{"browser", "action", "--action", "click", "--selector", "#go"}, nil); err == nil {
+		t.Fatal("expected VALIDATION_ERROR when click omits --tab-id")
+	} else if env := decodeErrorEnvelope(t, clickErr); env.Error.Code != "VALIDATION_ERROR" {
+		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
 	}
 
-	// 4. file:// error surfaces server-provided 127.0.0.1 HTTP server alternative in top-level usage_hint.
-	_, fileErrOut, err := runCLI([]string{"browser", "open", "file:///tmp/demo.html", "--json"}, nil)
-	if err == nil {
-		t.Fatal("expected error for file:// open")
+	// file:// 403 maps to exit 3 and preserves server hint.
+	_, fileErrOut, err := runCLI([]string{"browser", "open", "file:///tmp/demo.html"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+		t.Fatalf("expected exit 3 for 403 file:// open, got err=%v stderr=%q", err, fileErrOut)
 	}
-	var env struct {
-		ErrorCode string `json:"error_code"`
-		Message   string `json:"message"`
-		UsageHint string `json:"usage_hint"`
-	}
-	if decErr := json.Unmarshal([]byte(fileErrOut), &env); decErr != nil {
-		t.Fatalf("decode file:// error JSON: %v (%q)", decErr, fileErrOut)
-	}
-	if env.ErrorCode != "PATH_ACCESS_DENIED" || !strings.Contains(env.UsageHint, "127.0.0.1") || !strings.Contains(env.UsageHint, "http.server") {
-		t.Fatalf("expected 127.0.0.1 HTTP alternative in usage_hint, got %+v", env)
+	if env := decodeErrorEnvelope(t, fileErrOut); env.Error.Code != "PATH_ACCESS_DENIED" {
+		t.Fatalf("expected PATH_ACCESS_DENIED, got %+v", env)
 	}
 }

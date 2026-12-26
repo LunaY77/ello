@@ -44,6 +44,7 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 		middleItemID    string
 		spawnedSwarmID  string
 		spawnedWorkerID string
+		coordDelOut     string
 		askOut          string
 		workerTriggered bool
 		workerDoneCh    = make(chan struct{})
@@ -204,6 +205,9 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 					spawnReadyOnce.Do(func() { close(spawnReadyCh) })
 				}
 			}
+			if out := extractToolOutput(reqPayload.Messages, "call_coord_delegations"); out != "" {
+				coordDelOut = out
+			}
 			if out := extractToolOutput(reqPayload.Messages, "call_coord_ask"); out != "" {
 				askOut = out
 			}
@@ -213,25 +217,28 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 			switch turn {
 			case 1:
 				cmd := fmt.Sprintf(
-					`ello swarm spawn --to ApprovalWorkerBot --title "Audit live approval" --work-item %s --spec-json '{"brief":"Verify post-commit approval and live activity"}' --json`,
+					`ello delegate start --to ApprovalWorkerBot --title "Audit live approval" --item %s --spec-json '{"brief":"Verify post-commit approval and live activity"}'`,
 					midID,
 				)
 				writeChunk(toolCallSSE("c-crd-1", "call_coord_spawn", cmd))
 			case 2:
-				// Wait for the worker approval cycle to complete before raising the multi-select ask.
+				// Wait for the worker approval cycle to complete, then verify
+				// `ello session delegations` resolves ELLO_SESSION_ID automatically inside an Agent Run.
 				select {
 				case <-workerDoneCh:
 				case <-r.Context().Done():
 					return
 				}
+				writeChunk(toolCallSSE("c-crd-2", "call_coord_delegations", `ello session delegations`))
+			case 3:
 				cmd := fmt.Sprintf(
 					`ello ask --item %s --multi --question "Select deployment targets" --option "Mac | macOS build" --option "Win | Windows build" --recommended 1 --wait --timeout 30 --json`,
 					midID,
 				)
-				writeChunk(toolCallSSE("c-crd-2", "call_coord_ask", cmd))
+				writeChunk(toolCallSSE("c-crd-3", "call_coord_ask", cmd))
 			default:
 				coordDoneOnce.Do(func() { close(coordDoneCh) })
-				writeChunk(stopSSE("c-crd-3", "coord-all-done"))
+				writeChunk(stopSSE("c-crd-4", "coord-all-done"))
 			}
 
 		default:
@@ -501,15 +508,16 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 		t.Fatalf("ello session delegations --json failed: err=%v stdout=%s stderr=%s", err, cliDelOut, cliDelErr)
 	}
 
-	// Verify ELLO_SESSION_ID default fallback on `ello session delegations --json`.
+	// Verify Fail-Closed boundary: setting ELLO_SESSION_ID without ELLO_RUN_TOKEN
+	// MUST reject with MISSING_AUTH (never falling back to host credentials).
 	cliEnvWithSID := isolatedEnvMap(srv.HomeDir, srv.ElloHome)
 	cliEnvWithSID["ELLO_SESSION_ID"] = coordSID
 	cliDelEnvOut, cliDelEnvErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, cliEnvWithSID,
 		"session", "delegations",
 		"--base-url", srv.BaseURL, "--token", srv.APIToken, "--data-dir", srv.ElloHome, "--json",
 	)
-	if err != nil || !strings.Contains(cliDelEnvOut, workerSID) {
-		t.Fatalf("ello session delegations (ELLO_SESSION_ID) failed: err=%v stdout=%s stderr=%s", err, cliDelEnvOut, cliDelEnvErr)
+	if err == nil || !strings.Contains(cliDelEnvErr, `"MISSING_AUTH"`) {
+		t.Fatalf("expected fail-closed MISSING_AUTH for ELLO_SESSION_ID without ELLO_RUN_TOKEN, got err=%v stdout=%s stderr=%s", err, cliDelEnvOut, cliDelEnvErr)
 	}
 
 	// Verify GET /v1/sessions?parent_session_id= and `ello session list --parent-session`.
@@ -641,8 +649,12 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 	}
 
 	mu.Lock()
+	gotCoordDelOut := coordDelOut
 	gotAskOut := askOut
 	mu.Unlock()
+	if !strings.Contains(gotCoordDelOut, workerSID) {
+		t.Fatalf("expected live Agent Run `ello session delegations` (auto ELLO_SESSION_ID) to contain %q, got:\n%s", workerSID, gotCoordDelOut)
+	}
 	if !strings.Contains(gotAskOut, "opt_1") || !strings.Contains(gotAskOut, "opt_2") || !strings.Contains(gotAskOut, upOut.URI) {
 		t.Fatalf("expected live `ello ask` output to contain opt_1, opt_2, and %q, got:\n%s", upOut.URI, gotAskOut)
 	}

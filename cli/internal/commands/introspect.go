@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -11,72 +12,27 @@ import (
 	"github.com/LunaY77/ello/cli/internal/api"
 )
 
+var validSessionSendBehaviors = []string{"auto", "steer", "queue", "interrupt"}
+
 func newWhoAmICmd(rt *cliRuntime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "whoami",
-		Short: "Inspect authenticated Bot identity, active session/worktree, and runtime endpoints",
+		Short: "Inspect caller identity, scopes, and active session",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello whoami [--json|--text]"
-			client, _, err := rt.bridgeClient(cmd, hint)
+			const hint = "ello whoami [--fields <cols>]"
+			client, _, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalWhoAmI(cmd.Context(), &api.InternalWhoAmIRequest{})
+			resp, err := client.GetWhoAmIAlias(cmd.Context(), &api.GetWhoAmIRequest{})
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
+			if resp.Scopes == nil {
+				resp.Scopes = []string{}
 			}
-			pairs := make([][2]string, 0, 14)
-			if resp.Bot != nil {
-				pairs = append(pairs,
-					[2]string{"BOT_ID", resp.Bot.Id},
-					[2]string{"BOT_NAME", resp.Bot.Name},
-					[2]string{"BOT_ROLE", resp.Bot.Role},
-					[2]string{"DEFAULT_HARNESS", resp.Bot.DefaultHarnessId},
-				)
-				if resp.Bot.DefaultModel != "" {
-					pairs = append(pairs, [2]string{"DEFAULT_MODEL", resp.Bot.DefaultModel})
-				}
-				if resp.Bot.DefaultPermissionMode != "" {
-					pairs = append(pairs, [2]string{"PERMISSION_MODE", resp.Bot.DefaultPermissionMode})
-				}
-			}
-			if resp.Session != nil {
-				pairs = append(pairs,
-					[2]string{"SESSION_ID", resp.Session.Id},
-					[2]string{"SESSION_KIND", resp.Session.Kind},
-					[2]string{"SESSION_TITLE", resp.Session.Title},
-				)
-				if resp.Session.ProjectId != "" {
-					pairs = append(pairs, [2]string{"PROJECT_ID", resp.Session.ProjectId})
-				}
-				if resp.Session.WorktreeId != "" {
-					pairs = append(pairs, [2]string{"WORKTREE_ID", resp.Session.WorktreeId})
-				}
-				if resp.Session.WorktreePath != "" {
-					pairs = append(pairs, [2]string{"WORKTREE_PATH", resp.Session.WorktreePath})
-				}
-				if resp.Session.Branch != "" {
-					pairs = append(pairs, [2]string{"BRANCH", resp.Session.Branch})
-				}
-			}
-			pairs = append(pairs, [2]string{"RUN_ID", resp.RunId})
-			if resp.SwarmId != "" {
-				pairs = append(pairs, [2]string{"SWARM_ID", resp.SwarmId})
-			}
-			if resp.DispatchId != "" {
-				pairs = append(pairs, [2]string{"DISPATCH_ID", resp.DispatchId})
-			}
-			if resp.ElloUrl != "" {
-				pairs = append(pairs, [2]string{"ELLO_URL", resp.ElloUrl})
-			}
-			if resp.BundledSkillPath != "" {
-				pairs = append(pairs, [2]string{"BUNDLED_SKILL_PATH", resp.BundledSkillPath})
-			}
-			return rt.printer().WriteKV(pairs)
+			return rt.writeResult(cmd, resp)
 		},
 	}
 }
@@ -85,88 +41,323 @@ func newSessionCmd(rt *cliRuntime) *cobra.Command {
 	sessCmd := &cobra.Command{
 		Use:     "session",
 		Aliases: []string{"sessions"},
-		Short:   "Inspect the active Ello session or list control-plane sessions",
+		Short:   "Create, inspect, message, stop, and list sessions",
 	}
-	showCmd := &cobra.Command{
-		Use:   "show",
-		Short: "Show current session workspace, branch, run state, pending asks, and work item counts",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello session show [--json|--text]"
-			client, _, err := rt.bridgeClient(cmd, hint)
+	sessCmd.AddCommand(
+		newSessionShowCmd(rt),
+		newSessionListCmd(rt),
+		newSessionNewCmd(rt),
+		newSessionSendCmd(rt),
+		newSessionStopCmd(rt),
+		newSessionDelegationsCmd(rt),
+	)
+	return sessCmd
+}
+
+func newSessionShowCmd(rt *cliRuntime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "show [session_id]",
+		Short: "Show session workspace, run state, pending approvals, and item counts",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello session show [session_id] [--fields <cols>]"
+			var sessionID string
+			if len(args) == 1 {
+				sessionID = strings.TrimSpace(args[0])
+				if err := validateResourceID(sessionID, "session_id"); err != nil {
+					return rt.failValidation(err.Error(), hint)
+				}
+			}
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalGetSession(cmd.Context(), &api.InternalGetSessionRequest{})
+			if sessionID == "" {
+				if caller.IsAgentRun {
+					if err := rt.resolveCallerIdentity(cmd.Context(), client, &caller); err != nil {
+						return rt.failAPI(err, hint)
+					}
+					sessionID = caller.SessionID
+				}
+				if sessionID == "" {
+					sessionID = strings.TrimSpace(os.Getenv("ELLO_SESSION_ID"))
+					if sessionID != "" {
+						if err := validateResourceID(sessionID, "ELLO_SESSION_ID"); err != nil {
+							return rt.failValidation(err.Error(), hint)
+						}
+					}
+				}
+			}
+			if sessionID == "" {
+				return rt.failValidation("session_id is required outside an active Agent Run session.", hint)
+			}
+			resp, err := client.GetSession(cmd.Context(), &api.GetSessionRequest{Sid: sessionID})
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			pairs := [][2]string{
-				{"SESSION_ID", resp.Id},
-				{"KIND", resp.SessionKind},
-				{"TITLE", resp.Title},
-				{"BOT", fmt.Sprintf("%s (%s)", firstNonEmpty(resp.BotName, resp.BotId), resp.BotId)},
-				{"HARNESS", resp.HarnessId},
-			}
-			if resp.ProjectId != "" {
-				pairs = append(pairs, [2]string{"PROJECT_ID", resp.ProjectId})
-			}
-			if resp.WorktreeId != "" {
-				pairs = append(pairs, [2]string{"WORKTREE_ID", resp.WorktreeId})
-			}
-			if resp.WorktreePath != "" {
-				pairs = append(pairs, [2]string{"WORKTREE_PATH", resp.WorktreePath})
-			}
-			if resp.Branch != "" {
-				pairs = append(pairs, [2]string{"BRANCH", resp.Branch})
-			}
-			if resp.ActiveRun != nil {
-				pairs = append(pairs, [2]string{"ACTIVE_RUN", fmt.Sprintf("%s (%s)", resp.ActiveRun.Id, resp.ActiveRun.Status)})
-			} else {
-				pairs = append(pairs, [2]string{"ACTIVE_RUN", "none"})
-			}
-			pairs = append(pairs,
-				[2]string{"QUEUED_COUNT", fmt.Sprintf("%d", resp.QueuedCount)},
-				[2]string{"PENDING_INBOX", fmt.Sprintf("%d", resp.PendingInboxCount)},
-				[2]string{"PENDING_ASKS", fmt.Sprintf("%d", resp.PendingAskCount)},
-				[2]string{"WORK_ITEMS", fmt.Sprintf("%d", resp.WorkItemCount)},
-				[2]string{"LATEST_SEQ", fmt.Sprintf("%d", resp.LatestSeq)},
-			)
-			return rt.printer().WriteKV(pairs)
+			return rt.writeResult(cmd, resp)
 		},
 	}
-	sessCmd.AddCommand(showCmd, newSessionListCmd(rt), newSessionDelegationsCmd(rt))
-	return sessCmd
+}
+
+func newSessionNewCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		botRef         string
+		title          string
+		worktreeID     string
+		projectID      string
+		harnessID      string
+		model          string
+		idempotencyKey string
+	)
+	cmd := &cobra.Command{
+		Use:   "new",
+		Short: "Open a new session for a Bot (host-only)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			const hint = "ello session new --bot <name|id> [--title '...'] [--worktree <wid>] [--project <pid>] [--idempotency-key <k>] [--dry-run]"
+			if rt.isHostRestricted(cmd) {
+				return rt.failHostOnly("ello session new", hint)
+			}
+			cleanBot := strings.TrimSpace(botRef)
+			if cleanBot == "" {
+				return rt.failValidation("--bot is required.", hint)
+			}
+			if err := validateResourceID(cleanBot, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(title, "--title"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(worktreeID, "--worktree"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectID, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateIdempotencyKey(idempotencyKey); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			cleanHarness := strings.TrimSpace(harnessID)
+			if cleanHarness != "" && !slices.Contains(validBotEngines, cleanHarness) {
+				return rt.failValidation(fmt.Sprintf("Invalid --harness %q (allowed: native, claude, codex, agy).", harnessID), hint)
+			}
+			if rt.isDryRun() {
+				body := map[string]any{"bot_id": cleanBot}
+				if strings.TrimSpace(title) != "" {
+					body["title"] = strings.TrimSpace(title)
+				}
+				if strings.TrimSpace(worktreeID) != "" {
+					body["worktree_id"] = strings.TrimSpace(worktreeID)
+				}
+				if strings.TrimSpace(projectID) != "" {
+					body["project_id"] = strings.TrimSpace(projectID)
+				}
+				if cleanHarness != "" {
+					body["harness_id"] = cleanHarness
+				}
+				if strings.TrimSpace(model) != "" {
+					body["model_override"] = strings.TrimSpace(model)
+				}
+				var hdrs map[string]string
+				if strings.TrimSpace(idempotencyKey) != "" {
+					hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+				}
+				return rt.emitDryRun(cmd, "POST", "/v1/sessions", nil, hdrs, body)
+			}
+
+			client, err := rt.requireHostV1Client(cmd, "ello session new", hint)
+			if err != nil {
+				return err
+			}
+			botID, err := resolveSessionFilterBotID(cmd.Context(), client, rt, cleanBot, "--bot", hint)
+			if err != nil {
+				return err
+			}
+			resolvedProjectID := strings.TrimSpace(projectID)
+			cleanWT := strings.TrimSpace(worktreeID)
+			if cleanWT != "" && resolvedProjectID == "" {
+				if wt, gErr := client.GetWorktree(cmd.Context(), &api.GetWorktreeRequest{Wid: cleanWT}); gErr == nil && wt != nil {
+					resolvedProjectID = wt.ProjectId
+				}
+			}
+			sessKind := "project"
+			if resolvedProjectID == "" && cleanWT == "" {
+				sessKind = ""
+			}
+			resp, err := client.WithIdempotencyKey(idempotencyKey).CreateSession(cmd.Context(), &api.CreateSessionRequest{
+				BotId:         botID,
+				SessionKind:   sessKind,
+				ProjectId:     resolvedProjectID,
+				WorktreeId:    cleanWT,
+				HarnessId:     cleanHarness,
+				Title:         strings.TrimSpace(title),
+				ModelOverride: strings.TrimSpace(model),
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			return rt.writeResult(cmd, resp)
+		},
+	}
+	cmd.Flags().StringVar(&botRef, "bot", "", "Target Bot name or ID (required)")
+	cmd.Flags().StringVar(&title, "title", "", "Optional session title")
+	cmd.Flags().StringVar(&worktreeID, "worktree", "", "Optional worktree ID to bind")
+	cmd.Flags().StringVar(&projectID, "project", "", "Optional project ID to bind")
+	cmd.Flags().StringVar(&harnessID, "harness", "", "Optional execution harness: native|claude|codex|agy")
+	cmd.Flags().StringVar(&model, "model", "", "Optional model override")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
+	return cmd
+}
+
+func newSessionSendCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		body           string
+		bodyFile       string
+		behavior       string
+		idempotencyKey string
+	)
+	cmd := &cobra.Command{
+		Use:   "send <session_id>",
+		Short: "Send a message to a session (host-only)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello session send <session_id> (--body '...' | --body-file <path>) [--behavior steer|queue|interrupt] [--idempotency-key <k>] [--dry-run]"
+			if rt.isHostRestricted(cmd) {
+				return rt.failHostOnly("ello session send", hint)
+			}
+			sid := strings.TrimSpace(args[0])
+			if err := validateResourceID(sid, "session_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			hasBody := cmd.Flags().Changed("body")
+			hasFile := strings.TrimSpace(bodyFile) != ""
+			if hasBody && hasFile {
+				return rt.failValidation("Provide either --body or --body-file, not both.", hint)
+			}
+			resolvedBody := body
+			if hasFile {
+				raw, err := readSafeRegularFile(bodyFile, maxLocalFileBytes)
+				if err != nil {
+					return rt.failValidation(fmt.Sprintf("Failed to read --body-file: %v", err), hint)
+				}
+				resolvedBody = string(raw)
+			}
+			if strings.TrimSpace(resolvedBody) == "" {
+				return rt.failValidation("Either --body or --body-file is required and must not be empty.", hint)
+			}
+			if err := validateTextInput(resolvedBody, "--body"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			cleanBehavior := strings.ToLower(strings.TrimSpace(behavior))
+			if cleanBehavior != "" && !slices.Contains(validSessionSendBehaviors, cleanBehavior) {
+				return rt.failValidation(fmt.Sprintf("Invalid --behavior %q (allowed: steer, queue, interrupt).", behavior), hint)
+			}
+			if err := validateIdempotencyKey(idempotencyKey); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+
+			parts := []map[string]any{{"type": "text", "text": resolvedBody}}
+			if rt.isDryRun() {
+				reqBody := map[string]any{"parts": parts}
+				if cleanBehavior != "" {
+					reqBody["delivery_mode"] = cleanBehavior
+				}
+				var hdrs map[string]string
+				if strings.TrimSpace(idempotencyKey) != "" {
+					hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+				}
+				return rt.emitDryRun(cmd, "POST", "/v1/sessions/"+sid+"/messages", nil, hdrs, reqBody)
+			}
+
+			client, err := rt.requireHostV1Client(cmd, "ello session send", hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.WithIdempotencyKey(idempotencyKey).SendSessionMessage(cmd.Context(), &api.SendSessionMessageRequest{
+				Sid:          sid,
+				Parts:        parts,
+				DeliveryMode: cleanBehavior,
+			})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			return rt.writeResult(cmd, resp)
+		},
+	}
+	cmd.Flags().StringVar(&body, "body", "", "Message text body")
+	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Path to a local file containing the message text")
+	cmd.Flags().StringVar(&behavior, "behavior", "", "Delivery behavior when session is busy: steer|queue|interrupt")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
+	return cmd
+}
+
+func newSessionStopCmd(rt *cliRuntime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop <session_id>",
+		Short: "Stop the active run on a session (host-only)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello session stop <session_id> [--dry-run]"
+			if rt.isHostRestricted(cmd) {
+				return rt.failHostOnly("ello session stop", hint)
+			}
+			sid := strings.TrimSpace(args[0])
+			if err := validateResourceID(sid, "session_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/v1/sessions/"+sid+"/stop", nil, nil, nil)
+			}
+			client, err := rt.requireHostV1Client(cmd, "ello session stop", hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.StopSession(cmd.Context(), &api.StopSessionRequest{Sid: sid})
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			return rt.writeResult(cmd, resp)
+		},
+	}
 }
 
 func newSessionDelegationsCmd(rt *cliRuntime) *cobra.Command {
 	return &cobra.Command{
 		Use:   "delegations [session_id]",
-		Short: "List live and recent delegated worker sessions and Swarm tasks for a session",
+		Short: "List live and recent delegated worker sessions for a session",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello session delegations [session_id] [--json|--text]"
+			const hint = "ello session delegations [session_id] [--fields <cols>]"
 			var sessionID string
 			if len(args) == 1 {
 				sessionID = strings.TrimSpace(args[0])
+				if err := validateResourceID(sessionID, "session_id"); err != nil {
+					return rt.failValidation(err.Error(), hint)
+				}
+			}
+			client, caller, err := rt.v1Client(cmd, hint)
+			if err != nil {
+				return err
 			}
 			if sessionID == "" {
-				sessionID = strings.TrimSpace(os.Getenv("ELLO_SESSION_ID"))
-			}
-			if sessionID == "" {
-				if auth, err := loadFallbackRunAuthFile(); err == nil && auth != nil {
-					sessionID = strings.TrimSpace(auth.SessionID)
+				if caller.IsAgentRun {
+					if err := rt.resolveCallerIdentity(cmd.Context(), client, &caller); err != nil {
+						return rt.failAPI(err, hint)
+					}
+					sessionID = caller.SessionID
+				}
+				if sessionID == "" {
+					sessionID = strings.TrimSpace(os.Getenv("ELLO_SESSION_ID"))
+					if sessionID != "" {
+						if err := validateResourceID(sessionID, "ELLO_SESSION_ID"); err != nil {
+							return rt.failValidation(err.Error(), hint)
+						}
+					}
 				}
 			}
 			if sessionID == "" {
-				return rt.failValidation("session_id is required (pass <session_id> or run inside an active session with ELLO_SESSION_ID set).", hint)
-			}
-			client, err := rt.publicClient(cmd, hint)
-			if err != nil {
-				return err
+				return rt.failValidation("session_id is required outside an active Agent Run session.", hint)
 			}
 			resp, err := client.ListSessionDelegations(cmd.Context(), &api.ListSessionDelegationsRequest{
 				Sid: sessionID,
@@ -174,26 +365,10 @@ func newSessionDelegationsCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
+			if resp.Items == nil {
+				resp.Items = []api.SessionDelegationView{}
 			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, item := range resp.Items {
-				activity := firstNonEmpty(item.CurrentActivity, "-")
-				branch := firstNonEmpty(item.Branch, "-")
-				rows = append(rows, []string{
-					item.Id,
-					firstNonEmpty(item.SessionId, "-"),
-					firstNonEmpty(item.BotName, item.BotId),
-					item.Status,
-					fmt.Sprintf("%ds", item.ElapsedSeconds),
-					fmt.Sprintf("%d", item.SubWorkerCount),
-					branch,
-					activity,
-					item.Title,
-				})
-			}
-			return rt.printer().WriteTable([]string{"ID", "SESSION", "BOT", "STATUS", "ELAPSED", "SUB", "BRANCH", "ACTIVITY", "TITLE"}, rows)
+			return rt.writeResult(cmd, resp)
 		},
 	}
 }
@@ -212,14 +387,35 @@ func newSessionListCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List sessions from the public control-plane with bot, origin, parent, workflow, and live filters",
+		Short: "List control-plane sessions with filters (host-only)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello session list [--bot <id|name>] [--from <bot id|name>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q <query>] [--include-archived] [--limit 50] [--cursor <cursor>] [--json|--text]"
+			const hint = "ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live] [--q <query>] [--limit 50] [--cursor <c>] [--fields <cols>]"
+			if rt.isHostRestricted(cmd) {
+				return rt.failHostOnly("ello session list", hint)
+			}
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
-			client, err := rt.publicClient(cmd, hint)
+			if err := validateNoControlChars(botRef, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(fromRef, "--from"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(parentSessionID, "--parent-session"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(originWorkflowID, "--workflow"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(q, "--q"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(cursor, "--cursor"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			client, err := rt.requireHostV1Client(cmd, "ello session list", hint)
 			if err != nil {
 				return err
 			}
@@ -250,37 +446,24 @@ func newSessionListCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
+			if resp.Items == nil {
+				resp.Items = []api.SessionView{}
 			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, item := range resp.Items {
-				origin := firstNonEmpty(item.OriginBotName, item.OriginBotId, item.OriginWorkflowName, item.OriginWorkflowId)
-				if origin == "" {
-					origin = "-"
-				}
-				preview := item.LastMessagePreview
-				if preview == "" {
-					preview = "-"
-				}
-				rows = append(rows, []string{
-					item.Id,
-					item.SessionKind,
-					firstNonEmpty(item.BotName, item.BotId),
-					origin,
-					fmt.Sprintf("%d", item.UnreadCount),
-					item.Title,
-					preview,
-				})
+			nextCmd := ""
+			if resp.NextCursor != "" {
+				nextCmd = fmt.Sprintf("ello session list --limit %d --cursor %s", limit, resp.NextCursor)
 			}
-			return rt.printer().WriteTable([]string{"ID", "KIND", "BOT", "ORIGIN", "UNREAD", "TITLE", "PREVIEW"}, rows)
+			return rt.writeResult(cmd, resp, resultOptions{
+				NextCursor:  resp.NextCursor,
+				NextCommand: nextCmd,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&botRef, "bot", "", "Filter by owner Bot ID or name")
-	cmd.Flags().StringVar(&fromRef, "from", "", "Filter by originating Bot ID or name (origin_bot_id)")
-	cmd.Flags().StringVar(&parentSessionID, "parent-session", "", "Filter by parent session ID (parent_session_id)")
-	cmd.Flags().StringVar(&originWorkflowID, "workflow", "", "Filter by originating workflow ID (origin_workflow_id)")
-	cmd.Flags().BoolVar(&live, "live", false, "Filter live sessions (--live for true, --live=false for non-live)")
+	cmd.Flags().StringVar(&fromRef, "from", "", "Filter by originating Bot ID or name")
+	cmd.Flags().StringVar(&parentSessionID, "parent-session", "", "Filter by parent session ID")
+	cmd.Flags().StringVar(&originWorkflowID, "workflow", "", "Filter by originating workflow ID")
+	cmd.Flags().BoolVar(&live, "live", false, "Filter live sessions")
 	cmd.Flags().StringVar(&q, "q", "", "Filter sessions by title substring")
 	cmd.Flags().BoolVar(&includeArchived, "include-archived", false, "Include archived sessions")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum sessions to return (1-200)")
@@ -321,11 +504,10 @@ func resolveSessionFilterBotID(
 		}
 		cursor = resp.NextCursor
 	}
-	return "", rt.fail(
+	return "", rt.failNotFound(
 		"RESOURCE_NOT_FOUND",
 		fmt.Sprintf("Bot %q specified by %s was not found.", rawRef, flagName),
 		hint,
-		1,
 		map[string]any{"flag": flagName, "bot": rawRef},
 	)
 }

@@ -10,14 +10,15 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
-var validMemoryScopes = []string{"bot", "project", "personal"}
+var validMemoryScopes = []string{"bot", "project"}
 
 func newMemoryCmd(rt *cliRuntime) *cobra.Command {
 	memCmd := &cobra.Command{
 		Use:   "memory",
-		Short: "List, search, read, write, and delete scoped Ello memory topics",
+		Short: "List, search, read, write, and delete bot or project memory topics",
 	}
 	memCmd.AddCommand(
 		newMemoryListCmd(rt),
@@ -29,117 +30,139 @@ func newMemoryCmd(rt *cliRuntime) *cobra.Command {
 	return memCmd
 }
 
+func resolveMemoryScopeTarget(
+	cmd *cobra.Command,
+	rt *cliRuntime,
+	client *api.Client,
+	caller *callerContext,
+	scope, botRef, projectRef, cmdPrefix, hint string,
+) (botID, projectID string, err error) {
+	if scope == "bot" {
+		target := strings.TrimSpace(botRef)
+		if target == "" && caller != nil && caller.IsAgentRun {
+			if err := rt.resolveCallerIdentity(cmd.Context(), client, caller); err != nil {
+				return "", "", rt.failAPI(err, hint)
+			}
+			target = caller.BotID
+		}
+		if target == "" {
+			return "", "", rt.failValidation("--bot <name|id> is required for --scope bot outside an active Agent Run.", hint)
+		}
+		resolved, err := resolveSessionFilterBotID(cmd.Context(), client, rt, target, "--bot", hint)
+		if err != nil {
+			return "", "", err
+		}
+		return resolved, "", nil
+	}
+	resolvedPID, err := resolveProjectID3Tier(cmd, rt, client, caller, projectRef, cmdPrefix, hint)
+	if err != nil {
+		return "", "", err
+	}
+	return "", resolvedPID, nil
+}
+
 func newMemoryListCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		scope  string
-		cursor string
-		limit  int32
+		scope      string
+		botRef     string
+		projectRef string
+		cursor     string
+		limit      int32
 	)
 	cmd := &cobra.Command{
 		Use:   "list",
-		Short: "List memory topics within a scope",
+		Short: "List memory topics within bot or project scope",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello memory list [--scope bot|project] [--limit 50] [--cursor <cursor>] --json"
+			const hint = "ello memory list [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--limit 50] [--cursor <c>] [--fields <cols>]"
 			if !slices.Contains(validMemoryScopes, scope) {
-				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project, personal).", scope), hint)
+				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project).", scope), hint)
+			}
+			if err := validateOptionalResourceID(botRef, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectRef, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			if err := validateNoControlChars(cursor, "--cursor"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.ListMemory(cmd.Context(), &api.InternalMemoryListRequest{
-				Scope:  scope,
-				Cursor: cursor,
-				Limit:  limit,
-			})
+			botID, projectID, err := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory list", hint)
 			if err != nil {
-				return rt.failAPI(err, hint)
+				return err
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
+			var (
+				payload    any
+				nextCursor string
+			)
+			if scope == "bot" {
+				resp, lErr := client.ListBotMemory(cmd.Context(), &api.ListBotMemoryRequest{
+					BotId:  botID,
+					Cursor: strings.TrimSpace(cursor),
+					Limit:  limit,
+				})
+				if lErr != nil {
+					return rt.failAPI(lErr, hint)
+				}
+				if resp.Items == nil {
+					resp.Items = []api.MemoryTopicItem{}
+				}
+				payload = resp
+				nextCursor = resp.NextCursor
+			} else {
+				resp, lErr := client.ListProjectMemory(cmd.Context(), &api.ListProjectMemoryRequest{
+					ProjectId: projectID,
+					Cursor:    strings.TrimSpace(cursor),
+					Limit:     limit,
+				})
+				if lErr != nil {
+					return rt.failAPI(lErr, hint)
+				}
+				if resp.Items == nil {
+					resp.Items = []api.MemoryTopicItem{}
+				}
+				payload = resp
+				nextCursor = resp.NextCursor
 			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, it := range resp.Items {
-				rows = append(rows, []string{it.Topic, it.Scope, it.Revision, firstNonEmpty(it.Description, "-")})
+			nextCmd := ""
+			if nextCursor != "" {
+				nextCmd = fmt.Sprintf("ello memory list --scope %s --limit %d --cursor %s", scope, limit, nextCursor)
 			}
-			return rt.printer().WriteTable([]string{"TOPIC", "SCOPE", "REVISION", "DESCRIPTION"}, rows)
+			return rt.writeResult(cmd, payload, resultOptions{
+				NextCursor:  nextCursor,
+				NextCommand: nextCmd,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
 	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum topics to return (1-200)")
 	return cmd
 }
 
-func newMemoryDeleteCmd(rt *cliRuntime) *cobra.Command {
-	var (
-		topic            string
-		expectedRevision string
-		scope            string
-	)
-	cmd := &cobra.Command{
-		Use:   "delete [topic]",
-		Short: "Delete a memory topic within a scope",
-		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello memory delete <topic> [--scope bot|project] [--expected-revision <rev>] --json"
-			if len(args) == 1 && cmd.Flags().Changed("topic") {
-				return rt.failValidation("Provide either positional topic or --topic, not both.", hint)
-			}
-			resolvedTopic := strings.TrimSpace(topic)
-			if len(args) == 1 {
-				resolvedTopic = strings.TrimSpace(args[0])
-			}
-			if resolvedTopic == "" {
-				return rt.failValidation("Topic must not be empty.", hint)
-			}
-			if !slices.Contains(validMemoryScopes, scope) {
-				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project, personal).", scope), hint)
-			}
-			client, _, err := rt.bridgeClient(cmd, hint)
-			if err != nil {
-				return err
-			}
-			resp, err := client.DeleteMemory(cmd.Context(), &api.InternalMemoryDeleteRequest{
-				Topic:            resolvedTopic,
-				ExpectedRevision: strings.TrimSpace(expectedRevision),
-				Scope:            scope,
-			})
-			if err != nil {
-				return rt.failAPI(err, hint)
-			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"TOPIC", resp.Topic},
-				{"SCOPE", resp.Scope},
-				{"DELETED", fmt.Sprintf("%t", resp.Deleted)},
-			})
-		},
-	}
-	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Memory topic name")
-	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Optional expected revision for optimistic locking")
-	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
-	return cmd
-}
-
 func newMemorySearchCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		query string
-		scope string
-		limit int32
+		query      string
+		scope      string
+		botRef     string
+		projectRef string
+		limit      int32
 	)
 	cmd := &cobra.Command{
 		Use:   "search [query]",
-		Short: "Search memory entries within a scope",
+		Short: "Search memory entries within bot or project scope",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello memory search --query '<keywords>' [--scope bot|project|personal] [--limit 10] --json"
+			const hint = "ello memory search <query> [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--limit 10] [--fields <cols>]"
 			if len(args) == 1 && cmd.Flags().Changed("query") {
 				return rt.failValidation("Provide either positional query or --query, not both.", hint)
 			}
@@ -150,97 +173,72 @@ func newMemorySearchCmd(rt *cliRuntime) *cobra.Command {
 			if resolvedQuery == "" {
 				return rt.failValidation("Search query must not be empty.", hint)
 			}
+			if err := validateNoControlChars(resolvedQuery, "query"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			if !slices.Contains(validMemoryScopes, scope) {
-				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project, personal).", scope), hint)
+				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project).", scope), hint)
+			}
+			if err := validateOptionalResourceID(botRef, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectRef, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if limit < 1 || limit > 50 {
 				return rt.failValidation("--limit must be between 1 and 50.", hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.SearchMemoryRaw(cmd.Context(), &api.MemorySearchRequest{
+			req := &api.PublicMemorySearchRequest{
 				Query: resolvedQuery,
 				Scope: scope,
 				Limit: limit,
-			})
+			}
+			if !caller.IsAgentRun {
+				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory search", hint)
+				if rErr != nil {
+					return rErr
+				}
+				req.BotId = botID
+				req.ProjectId = projectID
+			} else if scope == "project" && strings.TrimSpace(projectRef) != "" {
+				_, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, "project", "", projectRef, "ello memory search", hint)
+				if rErr != nil {
+					return rErr
+				}
+				req.ProjectId = projectID
+			}
+			resp, err := client.SearchPublicMemoryRaw(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			return renderMemorySearchTable(rt, resp)
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVarP(&query, "query", "q", "", "Search keywords")
-	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project|personal")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
 	cmd.Flags().Int32Var(&limit, "limit", 10, "Maximum results to return (1-50)")
 	return cmd
 }
 
-func renderMemorySearchTable(rt *cliRuntime, resp map[string]any) error {
-	rawItems, _ := resp["items"].([]any)
-	rows := make([][]string, 0, len(rawItems))
-	for _, entry := range rawItems {
-		item, ok := entry.(map[string]any)
-		if !ok {
-			continue
-		}
-		topic := mapStringField(item, "topic")
-		itemScope := mapStringField(item, "scope")
-		rev := mapStringField(item, "revision")
-		summary := formatMemorySearchSummary(item)
-		rows = append(rows, []string{topic, itemScope, rev, summary})
-	}
-	return rt.printer().WriteTable([]string{"TOPIC", "SCOPE", "REVISION", "SNIPPET"}, rows)
-}
-
-func formatMemorySearchSummary(item map[string]any) string {
-	snippet := firstNonEmpty(
-		mapStringField(item, "snippet"),
-		mapStringField(item, "excerpt"),
-		mapStringField(item, "match_snippet"),
-		mapStringField(item, "content"),
-		mapStringField(item, "body"),
-	)
-	desc := mapStringField(item, "description")
-	summary := snippet
-	if desc != "" && snippet != "" && !strings.EqualFold(desc, snippet) {
-		summary = desc + " | " + snippet
-	} else if summary == "" {
-		summary = desc
-	}
-	if summary == "" {
-		return "-"
-	}
-	return strings.Join(strings.Fields(summary), " ")
-}
-
-func mapStringField(m map[string]any, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		return strings.TrimSpace(fmt.Sprint(v))
-	}
-	return strings.TrimSpace(s)
-}
-
 func newMemoryReadCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		topic string
-		scope string
+		topic      string
+		scope      string
+		botRef     string
+		projectRef string
 	)
 	cmd := &cobra.Command{
 		Use:   "read [topic]",
 		Short: "Read a memory topic and its revision",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello memory read <topic> [--scope bot|project|personal] --json (or --topic '<topic>')"
+			const hint = "ello memory read <topic> [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--fields <cols>]"
 			if len(args) == 1 && cmd.Flags().Changed("topic") {
 				return rt.failValidation("Provide either positional topic or --topic, not both.", hint)
 			}
@@ -248,36 +246,48 @@ func newMemoryReadCmd(rt *cliRuntime) *cobra.Command {
 			if len(args) == 1 {
 				resolvedTopic = strings.TrimSpace(args[0])
 			}
-			if resolvedTopic == "" {
-				return rt.failValidation("Topic must not be empty.", hint)
+			if err := validateResourceID(resolvedTopic, "topic"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if !slices.Contains(validMemoryScopes, scope) {
-				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project, personal).", scope), hint)
+				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project).", scope), hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			if err := validateOptionalResourceID(botRef, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectRef, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.ReadMemory(cmd.Context(), &api.InternalMemoryReadRequest{
-				Topic: resolvedTopic,
-				Scope: scope,
-			})
+			botID, projectID, err := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory read", hint)
+			if err != nil {
+				return err
+			}
+			var resp *api.MemoryTopicDetail
+			if scope == "bot" {
+				resp, err = client.GetBotMemoryTopic(cmd.Context(), &api.GetBotMemoryTopicRequest{
+					BotId: botID,
+					Topic: resolvedTopic,
+				})
+			} else {
+				resp, err = client.GetProjectMemoryTopic(cmd.Context(), &api.GetProjectMemoryTopicRequest{
+					ProjectId: projectID,
+					Topic:     resolvedTopic,
+				})
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"TOPIC", resp.Topic},
-				{"SCOPE", resp.Scope},
-				{"REVISION", resp.Data["revision"]},
-				{"CONTENT", firstNonEmpty(resp.Data["body"], resp.Data["content"])},
-			})
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Memory topic name")
-	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project|personal")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
 	return cmd
 }
 
@@ -289,13 +299,15 @@ func newMemoryWriteCmd(rt *cliRuntime) *cobra.Command {
 		fromStdin        bool
 		expectedRevision string
 		scope            string
+		botRef           string
+		projectRef       string
 	)
 	cmd := &cobra.Command{
 		Use:   "write [topic]",
-		Short: "Write or update a memory topic (auto-retrying revision when --expected-revision is omitted)",
+		Short: "Write or update a memory topic in bot or project scope",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello memory write --topic '<topic>' (--content '<md>' | --content-file <path> | --stdin) [--expected-revision '<rev>'] [--scope bot|project] --json"
+			const hint = "ello memory write <topic> (--content '<md>' | --content-file <path> | --stdin) [--expected-revision '<rev>'] [--scope bot|project] [--dry-run]"
 			if len(args) == 1 && cmd.Flags().Changed("topic") {
 				return rt.failValidation("Provide either positional topic or --topic, not both.", hint)
 			}
@@ -303,8 +315,20 @@ func newMemoryWriteCmd(rt *cliRuntime) *cobra.Command {
 			if len(args) == 1 {
 				resolvedTopic = strings.TrimSpace(args[0])
 			}
-			if resolvedTopic == "" {
-				return rt.failValidation("--topic is required.", hint)
+			if err := validateResourceID(resolvedTopic, "topic"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if !slices.Contains(validMemoryScopes, scope) {
+				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project).", scope), hint)
+			}
+			if err := validateOptionalResourceID(botRef, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectRef, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(expectedRevision, "--expected-revision"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			sources := 0
 			if cmd.Flags().Changed("content") {
@@ -340,30 +364,52 @@ func newMemoryWriteCmd(rt *cliRuntime) *cobra.Command {
 			if resolvedContent == "" {
 				return rt.failValidation("--content (or --content-file / --stdin) is required.", hint)
 			}
-			if !slices.Contains(validMemoryScopes, scope) {
-				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project, personal).", scope), hint)
+			if err := validateTextInput(resolvedContent, "--content"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			cleanRev := strings.TrimSpace(expectedRevision)
+			if rt.isDryRun() {
+				body := map[string]any{"content": resolvedContent}
+				if cleanRev != "" {
+					body["expected_revision"] = cleanRev
+				}
+				var path string
+				if scope == "bot" {
+					path = fmt.Sprintf("/v1/bots/%s/memory/%s", firstNonEmpty(strings.TrimSpace(botRef), "<bot_id>"), resolvedTopic)
+				} else {
+					path = fmt.Sprintf("/v1/projects/%s/memory/%s", firstNonEmpty(strings.TrimSpace(projectRef), "<project_id>"), resolvedTopic)
+				}
+				return rt.emitDryRun(cmd, "PUT", path, nil, nil, body)
+			}
+
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.WriteMemory(cmd.Context(), &api.InternalMemoryWriteRequest{
-				Topic:            resolvedTopic,
-				Content:          resolvedContent,
-				ExpectedRevision: strings.TrimSpace(expectedRevision),
-				Scope:            scope,
-			})
+			botID, projectID, err := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory write", hint)
+			if err != nil {
+				return err
+			}
+			var resp *api.MemoryTopicDetail
+			if scope == "bot" {
+				resp, err = client.PutBotMemoryTopic(cmd.Context(), &api.PutBotMemoryTopicRequest{
+					BotId:            botID,
+					Topic:            resolvedTopic,
+					Content:          resolvedContent,
+					ExpectedRevision: cleanRev,
+				})
+			} else {
+				resp, err = client.PutProjectMemoryTopic(cmd.Context(), &api.PutProjectMemoryTopicRequest{
+					ProjectId:        projectID,
+					Topic:            resolvedTopic,
+					Content:          resolvedContent,
+					ExpectedRevision: cleanRev,
+				})
+			}
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"TOPIC", resp.Topic},
-				{"SCOPE", resp.Scope},
-				{"REVISION", resp.Data["revision"]},
-			})
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Target memory topic name")
@@ -371,7 +417,109 @@ func newMemoryWriteCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&contentFile, "content-file", "", "Path to a local file containing Markdown content")
 	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "Read Markdown content from standard input")
 	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected revision for optimistic locking")
-	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project|personal")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
+	return cmd
+}
+
+func newMemoryDeleteCmd(rt *cliRuntime) *cobra.Command {
+	var (
+		topic            string
+		expectedRevision string
+		scope            string
+		botRef           string
+		projectRef       string
+	)
+	cmd := &cobra.Command{
+		Use:   "delete [topic]",
+		Short: "Delete a memory topic within bot or project scope",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			const hint = "ello memory delete <topic> [--scope bot|project] [--expected-revision <rev>] [--dry-run]"
+			if len(args) == 1 && cmd.Flags().Changed("topic") {
+				return rt.failValidation("Provide either positional topic or --topic, not both.", hint)
+			}
+			resolvedTopic := strings.TrimSpace(topic)
+			if len(args) == 1 {
+				resolvedTopic = strings.TrimSpace(args[0])
+			}
+			if err := validateResourceID(resolvedTopic, "topic"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if !slices.Contains(validMemoryScopes, scope) {
+				return rt.failValidation(fmt.Sprintf("Invalid --scope %q (allowed: bot, project).", scope), hint)
+			}
+			if err := validateOptionalResourceID(botRef, "--bot"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectRef, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(expectedRevision, "--expected-revision"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			cleanRev := strings.TrimSpace(expectedRevision)
+			if rt.isDryRun() {
+				var path string
+				if scope == "bot" {
+					path = fmt.Sprintf("/v1/bots/%s/memory/%s", firstNonEmpty(strings.TrimSpace(botRef), "<bot_id>"), resolvedTopic)
+				} else {
+					path = fmt.Sprintf("/v1/projects/%s/memory/%s", firstNonEmpty(strings.TrimSpace(projectRef), "<project_id>"), resolvedTopic)
+				}
+				return rt.emitDryRun(cmd, "DELETE", path, nil, nil, nil)
+			}
+
+			client, caller, err := rt.v1Client(cmd, hint)
+			if err != nil {
+				return err
+			}
+			botID, projectID, err := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory delete", hint)
+			if err != nil {
+				return err
+			}
+			// Standalone host operators require expected_revision on DELETE; auto-fetch if omitted.
+			if !caller.IsAgentRun && cleanRev == "" {
+				var detail *api.MemoryTopicDetail
+				if scope == "bot" {
+					detail, err = client.GetBotMemoryTopic(cmd.Context(), &api.GetBotMemoryTopicRequest{BotId: botID, Topic: resolvedTopic})
+				} else {
+					detail, err = client.GetProjectMemoryTopic(cmd.Context(), &api.GetProjectMemoryTopicRequest{ProjectId: projectID, Topic: resolvedTopic})
+				}
+				if err != nil {
+					return rt.failAPI(err, hint)
+				}
+				cleanRev = strings.TrimSpace(detail.Revision)
+			}
+			if scope == "bot" {
+				_, err = client.DeleteBotMemoryTopic(cmd.Context(), &api.DeleteBotMemoryTopicRequest{
+					BotId:            botID,
+					Topic:            resolvedTopic,
+					ExpectedRevision: cleanRev,
+				})
+			} else {
+				_, err = client.DeleteProjectMemoryTopic(cmd.Context(), &api.DeleteProjectMemoryTopicRequest{
+					ProjectId:        projectID,
+					Topic:            resolvedTopic,
+					ExpectedRevision: cleanRev,
+				})
+			}
+			if err != nil {
+				return rt.failAPI(err, hint)
+			}
+			return rt.writeResult(cmd, map[string]any{
+				"ok":      true,
+				"topic":   resolvedTopic,
+				"scope":   scope,
+				"deleted": true,
+			})
+		},
+	}
+	cmd.Flags().StringVarP(&topic, "topic", "t", "", "Memory topic name")
+	cmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Optional expected revision for optimistic locking")
+	cmd.Flags().StringVar(&scope, "scope", "bot", "Memory scope: bot|project")
+	cmd.Flags().StringVar(&botRef, "bot", "", "Bot name or ID (for --scope bot outside Agent runs)")
+	cmd.Flags().StringVar(&projectRef, "project", "", "Project name or ID (for --scope project)")
 	return cmd
 }
 
@@ -391,14 +539,8 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 	opts := &askCmdOpts{timeoutSeconds: 300}
 	cmd := &cobra.Command{
 		Use:   "ask",
-		Short: "Send a structured Needs you question bound to a work item or list existing asks",
-		Long: "Send a structured Needs you decision question on an existing work item (--item) or auto-create one.\n\n" +
-			"By default the command returns immediately with status=\"pending\", work_item_id, comment_id, and inbox_item_id.\n" +
-			"Pass --multi with at least 2 --option flags to allow multiple selections.\n" +
-			"Pass --wait to block until the owner answers the question with real-time inline wakeup (default timeout: 300s).\n" +
-			"Omit --option to ask an open-ended free-text/attachment question.\n" +
-			"Note: --timeout and --cancel-on-timeout ONLY take effect when combined with --wait.",
-		Args: cobra.NoArgs,
+		Short: "Send a Needs You decision card bound to a work item (Agent Run)",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAskCmd(cmd, rt, opts)
 		},
@@ -411,142 +553,26 @@ func newAskCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().BoolVar(&opts.multi, "multi", false, "Allow selecting multiple options (requires at least 2 --option values)")
 	cmd.Flags().BoolVar(&opts.wait, "wait", false, "Wait for user resolution with real-time inline wakeup")
 	cmd.Flags().Float64Var(&opts.timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only takes effect when --wait is set")
-	cmd.Flags().BoolVar(&opts.cancelOnTimeout, "cancel-on-timeout", false, "Automatically cancel the pending ask card if --wait times out (only takes effect when --wait is set)")
-	cmd.AddCommand(newAskListCmd(rt), newAskCancelCmd(rt))
+	cmd.Flags().BoolVar(&opts.cancelOnTimeout, "cancel-on-timeout", false, "Automatically cancel the pending ask card if --wait times out")
 	return cmd
 }
 
-func newAskCancelCmd(rt *cliRuntime) *cobra.Command {
-	var reason string
-	cmd := &cobra.Command{
-		Use:   "cancel <inbox_item_id>",
-		Short: "Cancel a pending Needs you ask card created by the caller Bot",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello ask cancel <inbox_item_id> [--reason '...'] [--json|--text]"
-			inboxID := strings.TrimSpace(args[0])
-			if inboxID == "" {
-				return rt.failValidation("inbox_item_id must not be empty.", hint)
-			}
-			client, _, err := rt.bridgeClient(cmd, hint)
-			if err != nil {
-				return err
-			}
-			resp, err := client.InternalCancelAsk(cmd.Context(), &api.InternalCancelAskRequest{
-				InboxItemId: inboxID,
-				Reason:      strings.TrimSpace(reason),
-			})
-			if err != nil {
-				return rt.failAPI(err, hint)
-			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			pairs := [][2]string{
-				{"INBOX_ITEM_ID", resp.InboxItemId},
-				{"STATE", resp.State},
-			}
-			if resp.WorkItemId != "" {
-				pairs = append(pairs, [2]string{"WORK_ITEM_ID", resp.WorkItemId})
-			}
-			if resp.Reason != "" {
-				pairs = append(pairs, [2]string{"REASON", resp.Reason})
-			}
-			return rt.printer().WriteKV(pairs)
-		},
-	}
-	cmd.Flags().StringVar(&reason, "reason", "", "Optional cancellation reason")
-	return cmd
-}
-
-func newAskListCmd(rt *cliRuntime) *cobra.Command {
-	var (
-		state  string
-		limit  int32
-		cursor string
-	)
-	cmd := &cobra.Command{
-		Use:   "list",
-		Short: "List pending, resolved, ignored, superseded, or all choice ask cards in scope",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello ask list [--state pending|resolved|ignored|superseded|all] [--cursor <cursor>] [--limit 50] [--json|--text]"
-			normState := strings.ToLower(strings.TrimSpace(state))
-			if normState == "" {
-				normState = "pending"
-			}
-			if normState != "pending" && normState != "resolved" && normState != "ignored" && normState != "superseded" && normState != "all" {
-				return rt.failValidation(fmt.Sprintf("Invalid --state %q (allowed: pending, resolved, ignored, superseded, all).", state), hint)
-			}
-			if limit < 1 || limit > 200 {
-				return rt.failValidation("--limit must be between 1 and 200.", hint)
-			}
-			client, _, err := rt.bridgeClient(cmd, hint)
-			if err != nil {
-				return err
-			}
-			resp, err := client.InternalListAsks(cmd.Context(), &api.InternalListAsksRequest{
-				State:  normState,
-				Limit:  limit,
-				Cursor: cursor,
-			})
-			if err != nil {
-				return rt.failAPI(err, hint)
-			}
-			if rt.isJSON() {
-				items := resp.Items
-				if items == nil {
-					items = []api.InternalAskItemView{}
-				}
-				return rt.writeJSONOK(struct {
-					Items      []api.InternalAskItemView `json:"items"`
-					NextCursor string                    `json:"next_cursor,omitempty"`
-					HasMore    bool                      `json:"has_more"`
-				}{
-					Items:      items,
-					NextCursor: resp.NextCursor,
-					HasMore:    resp.HasMore,
-				})
-			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, it := range resp.Items {
-				wiID := it.WorkItemId
-				if wiID == "" {
-					wiID = "-"
-				}
-				choice := it.Choice
-				if choice == "" {
-					choice = firstNonEmpty(it.ReplyText, "-")
-				}
-				rec := it.Recommended
-				if rec == "" {
-					rec = "-"
-				}
-				rows = append(rows, []string{it.InboxItemId, wiID, it.State, rec, choice, it.Question})
-			}
-			return rt.printer().WriteTable([]string{"INBOX_ITEM_ID", "WORK_ITEM_ID", "STATE", "RECOMMENDED", "CHOICE", "QUESTION"}, rows)
-		},
-	}
-	cmd.Flags().StringVar(&state, "state", "pending", "Filter by ask state: pending|resolved|ignored|superseded|all")
-	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum ask items to return (1-200)")
-	cmd.Flags().StringVar(&cursor, "cursor", "", "Pagination cursor")
-	return cmd
-}
-
-// askWaitTimeoutBuffer provides generous headroom above the server-side ask
-// wait deadline so ReacquireSlot can wait for a concurrency slot to free up
-// and still return HTTP 200 status="timeout" without client transport timeout.
 const askWaitTimeoutBuffer = 120 * time.Second
 
 func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
-	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--multi] [--recommended '<A|1>'] [--wait] [--timeout 300] [--cancel-on-timeout] --json"
+	const hint = "ello ask [--item <item_id>] --question '<question>' [--option '<A>' --option '<B>'] [--multi] [--recommended '<A|1>'] [--wait] [--timeout 300] [--cancel-on-timeout] [--dry-run]"
 	timeoutChanged := cmd.Flags().Changed("timeout")
-	if err := validateAskOpts(opts, timeoutChanged); err != nil {
+	if err := validateOptionalResourceID(opts.itemID, "--item"); err != nil {
 		return rt.failValidation(err.Error(), hint)
 	}
-	client, _, err := rt.bridgeClient(cmd, hint)
-	if err != nil {
-		return err
+	if err := validateTextInput(opts.question, "--question"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateTextInput(opts.note, "--note"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateAskOpts(opts, timeoutChanged); err != nil {
+		return rt.failValidation(err.Error(), hint)
 	}
 	req := &api.AskUserRequest{
 		ItemId:          strings.TrimSpace(opts.itemID),
@@ -559,41 +585,40 @@ func runAskCmd(cmd *cobra.Command, rt *cliRuntime, opts *askCmdOpts) error {
 		CancelOnTimeout: opts.cancelOnTimeout,
 	}
 	if opts.wait {
-		// Always transmit an explicit positive timeout_seconds whenever --wait
-		// is enabled so the server enforces the same deadline as waitCap
-		// instead of waiting indefinitely until the client transport times out.
 		waitCap := 300.0
 		if timeoutChanged {
 			waitCap = opts.timeoutSeconds
 		}
 		req.TimeoutSeconds = waitCap
-		client = client.WithTimeout(time.Duration(waitCap*float64(time.Second)) + askWaitTimeoutBuffer)
 	} else if timeoutChanged {
 		req.TimeoutSeconds = opts.timeoutSeconds
+	}
+	if rt.isDryRun() {
+		return rt.emitDryRun(cmd, "POST", "/internal/v1/ask", nil, nil, req)
+	}
+	client, _, err := rt.bridgeClient(cmd, hint)
+	if err != nil {
+		return err
+	}
+	if opts.wait {
+		client = client.WithTimeout(time.Duration(req.TimeoutSeconds*float64(time.Second)) + askWaitTimeoutBuffer)
 	}
 	resp, err := client.AskUserRaw(cmd.Context(), req)
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
-	if rt.isJSON() {
-		return rt.writeJSONOK(resp)
+	resOpts := resultOptions{}
+	if mapString(resp, "status") == "pending" {
+		id := mapString(resp, "inbox_item_id")
+		resOpts.Guidance = "Decision card submitted for human approval. Present the approval item clearly to the owner and end this turn to wait for wakeup."
+		if id != "" {
+			resOpts.NextActions = []output.NextAction{
+				{Command: "ello approvals show " + id, Description: "Inspect decision card status"},
+				{Command: "ello approvals cancel " + id, Description: "Cancel pending decision card"},
+			}
+		}
 	}
-	pairs := [][2]string{
-		{"WORK_ITEM_ID", mapString(resp, "work_item_id")},
-		{"COMMENT_ID", mapString(resp, "comment_id")},
-		{"INBOX_ITEM_ID", mapString(resp, "inbox_item_id")},
-		{"STATUS", mapString(resp, "status")},
-	}
-	if cancelled, ok := resp["cancelled"].(bool); ok && cancelled {
-		pairs = append(pairs, [2]string{"CANCELLED", "true"})
-	}
-	if choice := mapString(resp, "choice"); choice != "" {
-		pairs = append(pairs, [2]string{"CHOICE", choice})
-	}
-	if reply := mapString(resp, "reply_text"); reply != "" {
-		pairs = append(pairs, [2]string{"REPLY_TEXT", reply})
-	}
-	return rt.printer().WriteKV(pairs)
+	return rt.writeResult(cmd, resp, resOpts)
 }
 
 func matchesAskRecommended(rec string, options []string) bool {

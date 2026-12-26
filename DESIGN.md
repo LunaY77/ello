@@ -225,9 +225,9 @@
 | 四类会话、多模态 `SessionComposer`、右分屏 `/btw`、`PromptContextTab` 与 `Rewind` | [05 · 会话生命周期、多模态输入、上下文透视与时光倒流](docs/product/05-sessions-composer-and-context.md) |
 | 3 层工作项树、会话内决策卡、全局唯一「一叠（`LiveDeckOverlay`）」与总控台 `MissionControlPage` | [06 · 工作项树、待你处理与全局总控台](docs/product/06-work-items-needs-you-and-mission-control.md) |
 | 三层权限继承与对话流 `.security-surface` 内联审批卡（`ApprovalCallCard`） | [07 · 三层权限体系与对话流内联审批](docs/product/07-permissions-and-inline-approvals.md) |
-| 每会话 `1–4` 格二叉树分屏工作台（`SplitWorkbenchCanvas`）、`StageReadyBanner`、代码审阅、Markdown 预览与真 PTY 终端 | [08 · 分屏工作台、自动铺场、代码审阅与真终端](docs/product/08-bot-spaces-code-and-terminal.md) |
+| 每会话 `1–4` 格二叉树分屏工作台（`SplitWorkbenchCanvas`）、`StageReadyBanner`、代码审阅、Markdown 预览与真 PTY 终端 | [08 · 分屏工作台、自动铺场、代码审阅与真终端](docs/product/08-workbench-code-and-terminal.md) |
 | 内置浏览器 6-LRU 原生视口、冻结帧遮挡过渡、圈选批注与人工接力 | [09 · 内置浏览器、同屏自动化与人工接力](docs/product/09-builtin-browser-and-handoff.md) |
-| 跨 Bot 邮箱、底部活态委派胶囊 `LiveDelegationPill`、右侧单流围观 `LiveDelegationPeekPane` 与 Swarm 编排 | [10 · 跨 Bot 邮箱与 Swarm 任务编排](docs/product/10-mailbox-and-swarm-orchestration.md) |
+| 跨 Bot 邮箱、底部活态委派胶囊 `LiveDelegationPill`、右侧单流围观 `LiveDelegationPeekPane` 与委派编排 | [10 · 跨 Bot 邮箱与委派任务编排](docs/product/10-mailbox-and-delegation.md) |
 | 两层记忆体系、`SOUL.md` 乐观锁与记忆整理撤回 | [11 · 两层记忆体系、人设乐观锁与记忆整理](docs/product/11-layered-memory-and-tidying.md) |
 | 常驻工作流、一次性条件等待与外部连接器 | [12 · 常驻工作流、一次性条件等待与外部连接器](docs/product/12-workflows-and-connectors.md) |
 | 全页设置 `12+1` 分区目录、内嵌用量页（`LiveUsageSection`）与左下角多供应商额度（`LiveProviderQuota`） | [13 · 全局设置与用量统计中心](docs/product/13-settings-and-usage.md) |

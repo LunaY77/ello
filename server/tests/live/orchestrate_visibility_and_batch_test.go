@@ -309,7 +309,6 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 				mailAskOut = out
 			}
 			wiID := coordWorkItemID
-			swmID := coordSwarmID
 			blkSID := blockedSessionID
 			if blkSID == "" {
 				blkSID = "BlockedWorker312"
@@ -320,9 +319,9 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 			case 1:
 				writeChunk(toolCallSSE("c-crd-1", "call_coord_wi", `ello items create --title "Shared Review Item 312" --json`))
 			case 2:
-				writeChunk(toolCallSSE("c-crd-2", "call_coord_spawn_rev", fmt.Sprintf(`ello swarm spawn --to ReviewWorker312 --title "Read-only review" --work-item %s --json`, wiID)))
+				writeChunk(toolCallSSE("c-crd-2", "call_coord_spawn_rev", fmt.Sprintf(`ello delegate start --to ReviewWorker312 --title "Read-only review" --item %s`, wiID)))
 			case 3:
-				writeChunk(toolCallSSE("c-crd-3", "call_coord_spawn_blk", fmt.Sprintf(`ello swarm spawn --to BlockedWorker312 --title "Blocked approval task" --swarm-id %s --json`, swmID)))
+				writeChunk(toolCallSSE("c-crd-3", "call_coord_spawn_blk", `ello delegate start --to BlockedWorker312 --title "Blocked approval task"`))
 			case 4:
 				// Wait until BlockedWorker312 has created its pending cmd Inbox item.
 				select {
@@ -330,11 +329,11 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-				writeChunk(toolCallSSE("c-crd-4", "call_coord_status_json", fmt.Sprintf(`ello swarm status --swarm-id %s --json`, swmID)))
+				writeChunk(toolCallSSE("c-crd-4", "call_coord_status_json", `ello delegate status`))
 			case 5:
-				writeChunk(toolCallSSE("c-crd-5", "call_coord_status_text", fmt.Sprintf(`ello swarm status --swarm-id %s --text`, swmID)))
+				writeChunk(toolCallSSE("c-crd-5", "call_coord_status_text", `ello delegate status --fields id,title,waiting_for_user,last_progress_at`))
 			case 6:
-				writeChunk(toolCallSSE("c-crd-6", "call_coord_mail_ask", fmt.Sprintf(`ello mail ask --to %s --swarm-id %s --question "Are you blocked?" --wait --timeout 2 --json`, blkSID, swmID)))
+				writeChunk(toolCallSSE("c-crd-6", "call_coord_mail_ask", fmt.Sprintf(`ello mail ask --to %s --question "Are you blocked?" --wait --timeout 2`, blkSID)))
 			default:
 				coordDoneOnce.Do(func() { close(coordDoneCh) })
 				writeChunk(stopSSE("c-crd-7", "coord-done"))
@@ -634,8 +633,8 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 	if !foundBlockedTask {
 		t.Fatalf("Scenario 4 failed: Blocked approval task not found in swarm status:\n%s", gotSwarmJSON)
 	}
-	if !strings.Contains(gotSwarmText, "WAITING_FOR_USER") || !strings.Contains(gotSwarmText, "LAST_PROGRESS_AT") {
-		t.Fatalf("Scenario 4 failed: swarm status --text missing WAITING_FOR_USER / LAST_PROGRESS_AT:\n%s", gotSwarmText)
+	if !strings.Contains(gotSwarmText, "waiting_for_user") || !strings.Contains(gotSwarmText, "last_progress_at") {
+		t.Fatalf("Scenario 4 failed: delegate status --fields missing waiting_for_user / last_progress_at:\n%s", gotSwarmText)
 	}
 
 	var mailAskParsed struct {

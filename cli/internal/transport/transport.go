@@ -1,5 +1,5 @@
 // Package transport provides a stdlib HTTP/UDS client with strict host safety
-// guards to prevent credential leakage.
+// and untrusted-input guards to prevent credential leakage and request smuggling.
 package transport
 
 import (
@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -32,15 +33,31 @@ type Config struct {
 	RequireLocal bool
 }
 
+// InputValidationError marks request-boundary validation failures (such as
+// path traversal, control characters, or double-encoded path parameters) so
+// CLI callers map them cleanly to semantic exit code 2.
+type InputValidationError struct {
+	Message string
+}
+
+// Error implements the error interface.
+func (e *InputValidationError) Error() string {
+	if e == nil {
+		return "invalid request input"
+	}
+	return e.Message
+}
+
 // APIError represents a structured control-plane or internal bridge error
 // envelope returned by ello-server.
 type APIError struct {
-	StatusCode int            `json:"status_code"`
-	Code       string         `json:"code"`
-	Message    string         `json:"message"`
-	Retryable  bool           `json:"retryable"`
-	Endpoint   string         `json:"endpoint,omitempty"`
-	Details    map[string]any `json:"details,omitempty"`
+	StatusCode        int            `json:"status_code"`
+	Code              string         `json:"code"`
+	Message           string         `json:"message"`
+	Retryable         bool           `json:"retryable"`
+	RetryAfterSeconds *int           `json:"retry_after_seconds,omitempty"`
+	Endpoint          string         `json:"endpoint,omitempty"`
+	Details           map[string]any `json:"details,omitempty"`
 }
 
 // Error implements the error interface.
@@ -100,10 +117,11 @@ func classifyTransportError(err error) string {
 
 type apiErrorEnvelope struct {
 	Error *struct {
-		Code      string         `json:"code"`
-		Message   string         `json:"message"`
-		Retryable bool           `json:"retryable"`
-		Details   map[string]any `json:"details"`
+		Code              string         `json:"code"`
+		Message           string         `json:"message"`
+		Retryable         bool           `json:"retryable"`
+		RetryAfterSeconds *int           `json:"retry_after_seconds"`
+		Details           map[string]any `json:"details"`
 	} `json:"error"`
 	OK        *bool          `json:"ok"`
 	ErrorCode string         `json:"error_code"`
@@ -136,7 +154,12 @@ func NewClient(cfg Config) (*Client, error) {
 	var headers map[string]string
 	if len(cfg.Headers) > 0 {
 		headers = make(map[string]string, len(cfg.Headers))
-		maps.Copy(headers, cfg.Headers)
+		for k, v := range cfg.Headers {
+			if hasControlChar(k) || hasControlChar(v) {
+				return nil, &InputValidationError{Message: fmt.Sprintf("header %q must not contain control characters", k)}
+			}
+			headers[k] = v
+		}
 	}
 
 	if strings.HasPrefix(strings.ToLower(raw), "unix://") {
@@ -195,6 +218,29 @@ func (c *Client) WithTimeout(timeout time.Duration) *Client {
 		token:      c.token,
 		headers:    c.headers,
 		httpClient: &cloneHTTP,
+	}
+}
+
+// WithHeader returns a shallow clone of Client with an additional HTTP header
+// attached (used for per-request headers such as Idempotency-Key).
+func (c *Client) WithHeader(key, value string) *Client {
+	if c == nil {
+		return nil
+	}
+	k := strings.TrimSpace(key)
+	v := strings.TrimSpace(value)
+	if k == "" || v == "" {
+		return c
+	}
+	hdrs := make(map[string]string, len(c.headers)+1)
+	maps.Copy(hdrs, c.headers)
+	hdrs[k] = v
+	return &Client{
+		baseURL:    c.baseURL,
+		endpoint:   c.endpoint,
+		token:      c.token,
+		headers:    hdrs,
+		httpClient: c.httpClient,
 	}
 }
 
@@ -267,7 +313,7 @@ func isASCIIAlpha(b byte) bool {
 }
 
 func hasControlChar(s string) bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < 0x20 || s[i] == 0x7f {
 			return true
 		}
@@ -304,7 +350,7 @@ func validateHTTPBaseURL(raw string, hasToken, requireLocal bool) (*url.URL, err
 	}
 	if requireLocal {
 		if scheme != "http" || !isLoopbackHost(u.Hostname()) {
-			return nil, fmt.Errorf("refusing non-loopback local bridge endpoint %q", raw)
+			return nil, fmt.Errorf("refusing non-loopback local endpoint %q", raw)
 		}
 		return u, nil
 	}
@@ -316,13 +362,13 @@ func validateHTTPBaseURL(raw string, hasToken, requireLocal bool) (*url.URL, err
 
 func validateRequestPath(reqPath string) error {
 	if !strings.HasPrefix(reqPath, "/") {
-		return fmt.Errorf("request path %q must start with '/'", reqPath)
+		return &InputValidationError{Message: fmt.Sprintf("request path %q must start with '/'", reqPath)}
 	}
 	if strings.ContainsAny(reqPath, "?#\\") {
-		return errors.New("request path must not contain query, fragment, or backslash characters")
+		return &InputValidationError{Message: "request path must not contain query, fragment, or backslash characters"}
 	}
 	if hasControlChar(reqPath) {
-		return errors.New("request path must not contain control characters")
+		return &InputValidationError{Message: "request path must not contain control characters"}
 	}
 	if reqPath == "/" {
 		return nil
@@ -336,15 +382,34 @@ func validateRequestPath(reqPath string) error {
 }
 
 func validatePathSegment(seg string) error {
-	if seg == "." || seg == ".." {
-		return errors.New("request path must not contain dot traversal segments")
+	if seg == "." || seg == ".." || strings.Contains(seg, "..") {
+		return &InputValidationError{Message: "request path must not contain dot traversal segments"}
 	}
 	decoded, err := url.PathUnescape(seg)
 	if err != nil {
-		return fmt.Errorf("invalid percent-encoding in request path: %w", err)
+		return &InputValidationError{Message: fmt.Sprintf("invalid percent-encoding in request path: %v", err)}
 	}
-	if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#") || hasControlChar(decoded) {
-		return errors.New("request path contains forbidden encoded traversal or separator characters")
+	// Reject double-encoded segments (e.g. %252e%252e) as well as encoded
+	// traversal, query, fragment, path separator, or control characters.
+	if strings.ContainsRune(decoded, '%') {
+		return &InputValidationError{Message: "request path must not contain double-encoded percent sequences"}
+	}
+	if decoded == "." || decoded == ".." || strings.Contains(decoded, "..") || strings.ContainsAny(decoded, "/\\?#") || hasControlChar(decoded) {
+		return &InputValidationError{Message: "request path contains forbidden encoded traversal or separator characters"}
+	}
+	return nil
+}
+
+func validateQueryValues(query url.Values) error {
+	for k, vals := range query {
+		if hasControlChar(k) {
+			return &InputValidationError{Message: fmt.Sprintf("query key %q must not contain control characters", k)}
+		}
+		for _, v := range vals {
+			if hasControlChar(v) {
+				return &InputValidationError{Message: fmt.Sprintf("query parameter %q must not contain control characters", k)}
+			}
+		}
 	}
 	return nil
 }
@@ -365,6 +430,9 @@ func isLoopbackHost(host string) bool {
 // response payload into dst or returns a structured *APIError.
 func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.Values, body any, dst any) error {
 	if err := validateRequestPath(reqPath); err != nil {
+		return err
+	}
+	if err := validateQueryValues(query); err != nil {
 		return err
 	}
 	fullURL := c.baseURL + reqPath
@@ -391,6 +459,9 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 	}
 	for k, v := range c.headers {
 		if strings.TrimSpace(k) != "" && v != "" {
+			if hasControlChar(k) || hasControlChar(v) {
+				return &InputValidationError{Message: fmt.Sprintf("header %q must not contain control characters", k)}
+			}
 			req.Header.Set(k, v)
 		}
 	}
@@ -418,7 +489,7 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 	}
 
 	if resp.StatusCode >= 400 {
-		apiErr := decodeAPIError(resp.StatusCode, rawResp)
+		apiErr := decodeAPIError(resp.StatusCode, rawResp, resp.Header.Get("Retry-After"))
 		apiErr.Endpoint = c.endpoint
 		return apiErr
 	}
@@ -431,16 +502,39 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 	return nil
 }
 
-func decodeAPIError(status int, raw []byte) *APIError {
+func parseRetryAfterHeader(raw string) *int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	if secs, err := strconv.Atoi(trimmed); err == nil && secs > 0 {
+		return &secs
+	}
+	if t, err := http.ParseTime(trimmed); err == nil {
+		delta := int(time.Until(t).Seconds())
+		if delta > 0 {
+			return &delta
+		}
+	}
+	return nil
+}
+
+func decodeAPIError(status int, raw []byte, retryAfterHeader string) *APIError {
+	retryAfter := parseRetryAfterHeader(retryAfterHeader)
 	var env apiErrorEnvelope
 	if err := json.Unmarshal(raw, &env); err == nil {
 		if env.Error != nil && env.Error.Code != "" {
+			if retryAfter == nil && env.Error.RetryAfterSeconds != nil && *env.Error.RetryAfterSeconds > 0 {
+				v := *env.Error.RetryAfterSeconds
+				retryAfter = &v
+			}
 			return &APIError{
-				StatusCode: status,
-				Code:       env.Error.Code,
-				Message:    env.Error.Message,
-				Retryable:  env.Error.Retryable,
-				Details:    env.Error.Details,
+				StatusCode:        status,
+				Code:              env.Error.Code,
+				Message:           env.Error.Message,
+				Retryable:         env.Error.Retryable,
+				RetryAfterSeconds: retryAfter,
+				Details:           env.Error.Details,
 			}
 		}
 		if env.ErrorCode != "" {
@@ -449,10 +543,11 @@ func decodeAPIError(status int, raw []byte) *APIError {
 				msg = http.StatusText(status)
 			}
 			return &APIError{
-				StatusCode: status,
-				Code:       env.ErrorCode,
-				Message:    msg,
-				Details:    env.Details,
+				StatusCode:        status,
+				Code:              env.ErrorCode,
+				Message:           msg,
+				RetryAfterSeconds: retryAfter,
+				Details:           env.Details,
 			}
 		}
 	}
@@ -461,8 +556,9 @@ func decodeAPIError(status int, raw []byte) *APIError {
 		msg = http.StatusText(status)
 	}
 	return &APIError{
-		StatusCode: status,
-		Code:       "HTTP_ERROR",
-		Message:    msg,
+		StatusCode:        status,
+		Code:              "HTTP_ERROR",
+		Message:           msg,
+		RetryAfterSeconds: retryAfter,
 	}
 }

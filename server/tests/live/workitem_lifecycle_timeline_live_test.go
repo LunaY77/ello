@@ -174,7 +174,7 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 				if len(m) > 1 {
 					tid = m[1]
 				}
-				writeChunk(toolCallSSE("w-369-1", "call_369_complete", fmt.Sprintf(`ello swarm complete --task %s --summary "all-six-ok" --json`, tid)))
+				writeChunk(toolCallSSE("w-369-1", "call_369_complete", fmt.Sprintf(`ello delegate done %s --summary "all-six-ok"`, tid)))
 			} else {
 				swarmTaskOnce.Do(func() { close(swarmTaskDoneCh) })
 				writeChunk(stopSSE("w-369-2", "worker-done-369"))
@@ -244,7 +244,7 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 			case extractToolOut(reqPayload.Messages, "call_369_unshare") == "":
 				writeChunk(toolCallSSE("l-369-8", "call_369_unshare", fmt.Sprintf(`ello items unshare %s --with ReviewerTimeline369 --json`, curItem)))
 			case extractToolOut(reqPayload.Messages, "call_369_spawn") == "":
-				writeChunk(toolCallSSE("l-369-9", "call_369_spawn", fmt.Sprintf(`ello swarm spawn --to WorkerTimeline369 --title "执行六类动态联调" --work-item %s --json`, curItem)))
+				writeChunk(toolCallSSE("l-369-9", "call_369_spawn", fmt.Sprintf(`ello delegate start --to WorkerTimeline369 --title "执行六类动态联调" --item %s`, curItem)))
 			case extractToolOut(reqPayload.Messages, "call_369_watch_cancel") == "":
 				// Explicit --item watch-pr followed by unwatch.
 				writeChunk(toolCallSSE("l-369-10", "call_369_watch_cancel", fmt.Sprintf(`ello github watch-pr LunaY77/ello#368 --item %s --json`, curItem)))

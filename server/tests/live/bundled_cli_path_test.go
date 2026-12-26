@@ -284,7 +284,7 @@ completed:
 		t.Fatalf("bare `ello` command failed inside Native bash tool:\n%s", gotToolOut)
 	}
 	for _, want := range []string{
-		`"binary": "ello"`,
+		`"binary":"ello"`,
 		"ITEMS_EXIT=0",
 		"CLI=" + srv.Bins.CLI,
 		"TOK=[REDACTED]",
