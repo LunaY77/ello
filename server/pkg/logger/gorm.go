@@ -169,14 +169,14 @@ func (g *gormAdapter) Trace(ctx context.Context, begin time.Time, fc func() (sql
 	case err != nil && g.logLevel >= glogger.Error && (!errors.Is(err, glogger.ErrRecordNotFound) || !g.ignoreRecordNotFound):
 		sql, rows := fc()
 		g.write(ctx, zapcore.ErrorLevel, "sql query error", err,
-			zap.String("sql", sql),
+			zap.String("sql", g.sanitizeSQL(sql)),
 			zap.Int64("rows", rows),
 			zap.Float64("elapsed_ms", elapsedMS),
 		)
 	case g.slowThreshold > 0 && elapsed > g.slowThreshold && g.logLevel >= glogger.Warn:
 		sql, rows := fc()
 		g.write(ctx, zapcore.WarnLevel, "slow sql query", nil,
-			zap.String("sql", sql),
+			zap.String("sql", g.sanitizeSQL(sql)),
 			zap.Int64("rows", rows),
 			zap.Float64("elapsed_ms", elapsedMS),
 			zap.Float64("slow_threshold_ms", float64(g.slowThreshold.Microseconds())/1000.0),
@@ -184,11 +184,148 @@ func (g *gormAdapter) Trace(ctx context.Context, begin time.Time, fc func() (sql
 	case g.logLevel >= glogger.Info:
 		sql, rows := fc()
 		g.write(ctx, zapcore.InfoLevel, "sql query", nil,
-			zap.String("sql", sql),
+			zap.String("sql", g.sanitizeSQL(sql)),
 			zap.Int64("rows", rows),
 			zap.Float64("elapsed_ms", elapsedMS),
 		)
 	}
+}
+
+func (g *gormAdapter) sanitizeSQL(sql string) string {
+	if !g.parameterizedQueries {
+		return sql
+	}
+	return scrubSQLStringLiterals(sql)
+}
+
+// scrubSQLStringLiterals runs a lightweight SQL lexical pass that replaces only
+// single-quoted string literals ('...') and hex blob literals (X'...' / x'...')
+// with '?' while preserving comments (-- ...\n, /* ... */) and quoted SQL
+// identifiers ("...", `...`, [...]) verbatim. Skipping comments and identifiers
+// prevents embedded apostrophes (such as "-- user's note" or `user's_col`) from
+// flipping single-quote state and leaking subsequent string literals. Unclosed
+// trailing single-quoted literals fail closed by emitting '?' through EOF.
+func scrubSQLStringLiterals(sql string) string {
+	if !strings.ContainsRune(sql, '\'') {
+		return sql
+	}
+	n := len(sql)
+	var b strings.Builder
+	b.Grow(n)
+
+	for i := 0; i < n; {
+		ch := sql[i]
+
+		// Line comment: -- ... until newline or EOF.
+		if ch == '-' && i+1 < n && sql[i+1] == '-' {
+			end := i + 2
+			for end < n && sql[end] != '\n' {
+				end++
+			}
+			if end < n {
+				end++ // include '\n'
+			}
+			b.WriteString(sql[i:end])
+			i = end
+			continue
+		}
+
+		// Block comment: /* ... */ until closing delimiter or EOF.
+		if ch == '/' && i+1 < n && sql[i+1] == '*' {
+			end := i + 2
+			for end+1 < n && (sql[end] != '*' || sql[end+1] != '/') {
+				end++
+			}
+			if end+1 < n {
+				end += 2
+			} else {
+				end = n
+			}
+			b.WriteString(sql[i:end])
+			i = end
+			continue
+		}
+
+		// ANSI double-quoted ("...") or backtick-quoted (`...`) identifiers with
+		// doubled-delimiter escapes preserved verbatim.
+		if ch == '"' || ch == '`' {
+			end := scanQuotedIdentifier(sql, i, ch)
+			b.WriteString(sql[i:end])
+			i = end
+			continue
+		}
+
+		// SQLite / T-SQL square-bracket identifier ([...]) preserved verbatim.
+		if ch == '[' {
+			end := i + 1
+			for end < n && sql[end] != ']' {
+				end++
+			}
+			if end < n {
+				end++
+			}
+			b.WriteString(sql[i:end])
+			i = end
+			continue
+		}
+
+		// SQL hex blob literal (X'...' or x'...') when not part of an identifier.
+		if (ch == 'X' || ch == 'x') && i+1 < n && sql[i+1] == '\'' && (i == 0 || !isSQLIdentChar(sql[i-1])) {
+			b.WriteString("'?'")
+			i = scanSingleQuotedLiteralEnd(sql, i+1)
+			continue
+		}
+
+		// Single-quoted SQL string literal ('...'): scrub to '?'.
+		if ch == '\'' {
+			b.WriteString("'?'")
+			i = scanSingleQuotedLiteralEnd(sql, i)
+			continue
+		}
+
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
+}
+
+func scanQuotedIdentifier(sql string, start int, delim byte) int {
+	n := len(sql)
+	for i := start + 1; i < n; i++ {
+		if sql[i] == delim {
+			if i+1 < n && sql[i+1] == delim {
+				i++ // doubled escape inside identifier
+				continue
+			}
+			return i + 1
+		}
+	}
+	// Unclosed identifier: copy conservatively through EOF without flipping
+	// single-quote state.
+	return n
+}
+
+func scanSingleQuotedLiteralEnd(sql string, quotePos int) int {
+	n := len(sql)
+	for i := quotePos + 1; i < n; i++ {
+		if sql[i] == '\'' {
+			if i+1 < n && sql[i+1] == '\'' {
+				i++
+				continue
+			}
+			return i + 1
+		}
+	}
+	// Unclosed single-quoted literal: fail closed through EOF so trailing
+	// plaintext is never emitted.
+	return n
+}
+
+func isSQLIdentChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '_' || b == '$'
 }
 
 func (g *gormAdapter) write(ctx context.Context, lvl zapcore.Level, msg string, err error, extra ...zap.Field) {

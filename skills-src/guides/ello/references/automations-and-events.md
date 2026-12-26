@@ -85,14 +85,17 @@ ello events watch --after 120 --filter bot --filter session
 - `ello events watch` never sends `client=gui` (it does not affect `desktop_online`).
 - If the server emits `resync_required`, re-fetch state via list endpoints and resume from the new `latest_seq`.
 
-### Paired Devices & Host Token (`ello devices`, `ello token`)
+### Paired Devices, Offline Logs & Host Token (`ello devices`, `ello logs`, `ello token`)
 
 ```sh
 ello devices list
 ello devices list --all
 ello devices revoke dev_01ABC --dry-run
+ello logs --errors --since 15m
+ello logs --trace-id <32-hex-trace-id>
 ello token --data-dir ~/.ello
 ```
 
+- `ello logs` reads `$ELLO_DATA_DIR/logs/` (or `ELLO_LOG_DIR`) offline, supports `--errors`, `--trace-id`, `--request`, `--run`, `--session`, `--level`, `--event`, `--since`, `--tail`, and `--cursor`, and works even when `ello-server` is stopped.
 - **Never** echo, log, commit, or paste `ello token` output into replies, PRs, issues, or memory.
 <!-- /capability -->

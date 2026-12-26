@@ -662,9 +662,9 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	if out, errOut, err := runCLI(envA, "bot", "list"); err != nil || !strings.Contains(out, "L1Alpha") || !strings.Contains(out, "L1Beta") {
 		t.Fatalf("ello bot list failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	// 3. Zero ELLO_API_TOKEN leak: ello devices list (host-only route) MUST fail HOST_TOKEN_REQUIRED without loading disk api.token!
-	if out, errOut, err := runCLI(envA, "devices", "list"); err == nil || !strings.Contains(errOut, "HOST_TOKEN_REQUIRED") {
-		t.Fatalf("SECURITY VIOLATION: expected HOST_TOKEN_REQUIRED on host-only route in agent run, got err=%v stdout=%s stderr=%s", err, out, errOut)
+	// 3. Zero ELLO_API_TOKEN leak: ello devices list (host-only route) MUST fail auth.host_token_required without loading disk api.token!
+	if out, errOut, err := runCLI(envA, "devices", "list"); err == nil || !strings.Contains(errOut, "auth.host_token_required") {
+		t.Fatalf("SECURITY VIOLATION: expected auth.host_token_required on host-only route in agent run, got err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
 	// 4. ello whoami + ello session show + ello ask + ello approvals list --kind choice_ask.
 	if out, errOut, err := runCLI(envA, "whoami"); err != nil || !strings.Contains(out, `"name":"L1Alpha"`) || !strings.Contains(out, rt.BaseURL) {
@@ -726,8 +726,8 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	if _, errOut, err := runCLI(envB, "items", "update", itemObj.ID, "--title", "Hijack"); err == nil || !strings.Contains(errOut, "auth.forbidden") {
 		t.Fatalf("expected Beta write on read share to fail 403, got err=%v stderr=%s", err, errOut)
 	}
-	if _, errOut, err := runCLI(envA, "items", "update", itemObj.ID, "--status", "needs_you"); err == nil || !strings.Contains(errOut, "INVALID_ARGS") {
-		t.Fatalf("expected CLI items update --status needs_you guard, got err=%v stderr=%s", err, errOut)
+	if _, errOut, err := runCLI(envA, "items", "update", itemObj.ID, "--status", "needs_you"); err == nil || !strings.Contains(errOut, "common.invalid_request") {
+		t.Fatalf("expected CLI items update --status needs_you guard (common.invalid_request), got err=%v stderr=%s", err, errOut)
 	}
 	// Also verify server-side HTTP 422 directly on PATCH /v1/items/:id.
 	patchReq, _ := http.NewRequestWithContext(ctx, http.MethodPatch, rt.BaseURL+"/v1/items/"+itemObj.ID, strings.NewReader(`{"expected_revision":2,"status":"needs_you"}`))

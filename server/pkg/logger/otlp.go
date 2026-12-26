@@ -28,7 +28,7 @@ type otlpComponent struct {
 	secrets    []string
 }
 
-func buildOTLPComponent(cfg OTLPConfig, defaultEnabler zapcore.LevelEnabler) (otlpComponent, error) {
+func buildOTLPComponent(ctx context.Context, cfg OTLPConfig, defaultEnabler zapcore.LevelEnabler) (otlpComponent, error) {
 	rawEndpoint := strings.TrimSpace(cfg.Endpoint)
 	if rawEndpoint == "" {
 		return otlpComponent{}, nil
@@ -73,7 +73,7 @@ func buildOTLPComponent(cfg OTLPConfig, defaultEnabler zapcore.LevelEnabler) (ot
 		otlploghttp.WithRetry(otlploghttp.RetryConfig{Enabled: false}),
 	}
 
-	exporter, err := otlploghttp.New(context.Background(), expOpts...)
+	exporter, err := otlploghttp.New(ctx, expOpts...)
 	if err != nil {
 		return otlpComponent{}, fmt.Errorf("create otlp log exporter: %w", err)
 	}
@@ -219,6 +219,25 @@ func prepareOTLPHeaders(input map[string]string, bearerToken string) (map[string
 		secrets = append(secrets, tok)
 	}
 	return headers, secrets
+}
+
+// ExtractSensitiveHeaderSecrets inspects headers using the logger's canonical
+// sensitive-key rules and returns every secret value (including bare tokens
+// stripped from Authorization Bearer/Basic prefixes) that should be registered
+// with a SecretRegistry.
+func ExtractSensitiveHeaderSecrets(headers map[string]string) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	var secrets []string
+	for k, v := range headers {
+		trimmedKey := strings.TrimSpace(k)
+		if trimmedKey == "" {
+			continue
+		}
+		secrets = append(secrets, extractHeaderSecrets(trimmedKey, v)...)
+	}
+	return secrets
 }
 
 func extractHeaderSecrets(key, value string) []string {

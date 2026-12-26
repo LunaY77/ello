@@ -21,11 +21,12 @@ import (
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/LunaY77/ello/server/biz/dal/migrations"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	applogger "github.com/LunaY77/ello/server/pkg/logger"
 )
 
 const (
@@ -43,7 +44,11 @@ type Options struct {
 	SlowTxWarn         time.Duration
 	OnSlowTx           func(elapsed time.Duration)
 	Logger             *slog.Logger
-	Clock              func() time.Time
+	// GormLogger optionally overrides the GORM SQL logger adapter. When nil,
+	// Open mounts pkg/logger.NewGormLogger over the installed process default
+	// logger if present, or stays silent in isolated unit tests and offline tools.
+	GormLogger gormlogger.Interface
+	Clock      func() time.Time
 }
 
 // DBPair holds physically separated WriterDB and ReaderDB pools alongside
@@ -90,7 +95,7 @@ func Open(ctx context.Context, opts Options) (*DBPair, error) {
 
 	gormCfg := &gorm.Config{
 		TranslateError: true,
-		Logger:         logger.Default.LogMode(logger.Silent),
+		Logger:         resolveGormLogger(opts),
 	}
 
 	writerDB, writerSQL, err := openPool(buildWriterDSN(targetPath, opts.BusyTimeoutMS, isMemory), 1, gormCfg)
@@ -286,6 +291,23 @@ func normalizeOptions(opts Options) Options {
 	return opts
 }
 
+// resolveGormLogger chooses the GORM logger attached to both WriterDB and
+// ReaderDB. An explicit opts.GormLogger wins first; otherwise, if the host
+// process installed a default structured logger via logger.SetDefault (such as
+// ello-server serve), GORM is wired through logger.NewGormLogger with
+// source="sqlite", SlowThreshold=200ms, IgnoreRecordNotFoundError=true, and
+// ParameterizedQueries=true. Isolated unit tests and offline CLI tools that do
+// not install a global logger remain silent with zero stderr side effects.
+func resolveGormLogger(opts Options) gormlogger.Interface {
+	if opts.GormLogger != nil {
+		return opts.GormLogger
+	}
+	if installed, ok := applogger.InstalledDefault(); ok {
+		return applogger.NewGormLogger(installed)
+	}
+	return gormlogger.Default.LogMode(gormlogger.Silent)
+}
+
 func prepareTargetPath(rawPath string, isMemory bool) (string, string, error) {
 	if isMemory {
 		// Assign a unique named memdb VFS path (leading "/" required by
@@ -300,8 +322,55 @@ func prepareTargetPath(rawPath string, isMemory bool) (string, string, error) {
 	return rawPath, "", nil
 }
 
+// sqliteDialector wraps gormlite's Dialector so Explain formats bound string
+// values with standard SQL single quotes (') instead of double quotes (").
+// Keeping string literals strictly single-quoted lets pkg/logger's SQL lexer
+// scrub bound string parameters while preserving ANSI double-quoted table and
+// column identifiers in slow-query and error logs. Optional GORM dialector
+// interfaces are forwarded explicitly so TranslateError and nested-transaction
+// SavePoints remain intact.
+type sqliteDialector struct {
+	gorm.Dialector
+}
+
+var (
+	_ gorm.Dialector                     = (*sqliteDialector)(nil)
+	_ gorm.ErrorTranslator               = (*sqliteDialector)(nil)
+	_ gorm.SavePointerDialectorInterface = (*sqliteDialector)(nil)
+)
+
+// Explain delegates to gorm/logger.ExplainSQL using standard SQL single-quote
+// string escaping.
+func (*sqliteDialector) Explain(sql string, vars ...any) string {
+	return gormlogger.ExplainSQL(sql, nil, "'", vars...)
+}
+
+// Translate forwards SQLite error translation to the wrapped gormlite dialector.
+func (d *sqliteDialector) Translate(err error) error {
+	if tr, ok := d.Dialector.(gorm.ErrorTranslator); ok {
+		return tr.Translate(err)
+	}
+	return err
+}
+
+// SavePoint forwards nested-transaction savepoint creation to the wrapped dialector.
+func (d *sqliteDialector) SavePoint(tx *gorm.DB, name string) error {
+	if sp, ok := d.Dialector.(gorm.SavePointerDialectorInterface); ok {
+		return sp.SavePoint(tx, name)
+	}
+	return tx.Exec("SAVEPOINT " + name).Error
+}
+
+// RollbackTo forwards nested-transaction savepoint rollback to the wrapped dialector.
+func (d *sqliteDialector) RollbackTo(tx *gorm.DB, name string) error {
+	if sp, ok := d.Dialector.(gorm.SavePointerDialectorInterface); ok {
+		return sp.RollbackTo(tx, name)
+	}
+	return tx.Exec("ROLLBACK TO SAVEPOINT " + name).Error
+}
+
 func openPool(dsn string, maxOpen int, cfg *gorm.Config) (*gorm.DB, *sql.DB, error) {
-	db, err := gorm.Open(gormlite.Open(dsn), cfg)
+	db, err := gorm.Open(&sqliteDialector{Dialector: gormlite.Open(dsn)}, cfg)
 	if err != nil {
 		return nil, nil, err
 	}

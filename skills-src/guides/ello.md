@@ -7,7 +7,7 @@
 - **Endpoint resolution**: `--base-url` > `ELLO_URL` / `ELLO_BASE_URL` > live `$ELLO_DATA_DIR/run/server.json` > `http://127.0.0.1:18421` (data dir defaults to `~/.ello` or `ELLO_DATA_DIR` / `ELLO_HOME`).
 - **Host operator mode**: Standalone shells auto-read `$ELLO_DATA_DIR/api.token` on loopback/UDS endpoints (or use `--token` / `ELLO_API_TOKEN` for remote hosts).
 - **Agent Run mode (Fail-Closed)**: Whenever any Agent Run marker (`ELLO_RUN_TOKEN`, `ELLO_SESSION_ID`, `ELLO_BOT_ID`, `ELLO_RUN_ID`, `ELLO_RUN_AUTH_FILE`, or ACP session env) is present, `ello` authenticates strictly with the scoped `ert_*` token over loopback/UDS `/v1/` and **never** falls back to disk `api.token`. Missing credentials exit `3`.
-- **Host-only guard**: `ello token`, `ello devices`, `ello events watch`, `ello bot delete`, `ello github policy`, and `ello session list|new|send|stream|stop` reject Agent Run callers immediately with `auth.host_token_required` (exit `3`).
+- **Host-only guard**: `ello token`, `ello devices`, `ello logs`, `ello events watch`, `ello bot delete`, `ello github policy`, and `ello session list|new|send|stream|stop` reject Agent Run callers immediately with `auth.host_token_required` (exit `3`).
 - **Token hygiene**: Never echo `ELLO_API_TOKEN`, `ELLO_RUN_TOKEN`, or `ello token` into outputs, logs, PRs, or memory.
 
 ## 2. Quick-Reference High-Frequency Commands
@@ -15,7 +15,8 @@
 | Intent | Command & Defaults | Guardrails |
 | :--- | :--- | :--- |
 | Check identity & scopes | `ello whoami` | Shows role, scopes, active Bot/Session/Worktree, and `desktop_online` |
-| Diagnose setup & server | `ello doctor --ping` | Read-only check of data dir, `server.json`, token boundary, and `/healthz` |
+| Diagnose setup & server | `ello doctor --ping` | Read-only check of data dir, `server.json`, `log_health`, token boundary, and `/healthz` |
+| Query offline server logs | `ello logs [--errors] [--trace-id <id>] [--since 15m]` | Host-only read of local JSONL logs (`ello-server.jsonl` / `ello-error.jsonl`) without contacting the daemon |
 | List visible Bots | `ello bot list --limit 50` | Always check before delegating or claiming a Bot does not exist |
 | Track work items | `ello items list` · `ello items create --title '...'` | Defaults: `--priority p2`, `--status planned`; omit `needs_you` (use `ello ask`) |
 | Ask owner for decision | `ello ask --question '...' --option '...'` | Plain words only; never put raw IDs or hashes in the question |

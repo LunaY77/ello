@@ -82,10 +82,19 @@ var (
 	fallbackDefault *Logger
 )
 
-// New constructs a Logger configured according to cfg. Callers must invoke
+// New constructs a Logger configured according to cfg using context.Background().
+// Callers with a lifecycle context should prefer NewWithContext. Callers must
+// invoke Shutdown(ctx) during graceful teardown to flush OTLP batches and
+// release rotating log file handles.
+func New(cfg Config) (*Logger, error) {
+	return NewWithContext(context.Background(), cfg)
+}
+
+// NewWithContext constructs a Logger configured according to cfg, propagating
+// ctx into optional OTLP exporter initialization. Callers must invoke
 // Shutdown(ctx) during graceful teardown to flush OTLP batches and release
 // rotating log file handles.
-func New(cfg Config) (*Logger, error) {
+func NewWithContext(ctx context.Context, cfg Config) (*Logger, error) {
 	minLevel, err := ParseLevel(cfg.Level)
 	if err != nil {
 		return nil, err
@@ -97,7 +106,7 @@ func New(cfg Config) (*Logger, error) {
 		return nil, err
 	}
 
-	otlpComp, err := buildOTLPComponent(cfg.OTLP, atomicLvl)
+	otlpComp, err := buildOTLPComponent(ctx, cfg.OTLP, atomicLvl)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +122,7 @@ func New(cfg Config) (*Logger, error) {
 			_ = c.Close()
 		}
 		if life.otlp != nil {
-			_ = life.otlp.Shutdown(context.Background())
+			_ = life.otlp.Shutdown(context.WithoutCancel(ctx))
 		}
 		if life.otlpClient != nil {
 			life.otlpClient.CloseIdleConnections()
@@ -243,6 +252,16 @@ func Default() *Logger {
 // restores the built-in stderr fallback logger.
 func SetDefault(l *Logger) {
 	defaultLogger.Store(l)
+}
+
+// InstalledDefault returns the process-wide Logger installed via SetDefault,
+// or (nil, false) when no explicit default logger is currently installed.
+// Infrastructure packages such as DAL initialization use this check to mount
+// structured logging only when the host process has initialized logging,
+// keeping isolated unit tests silent with zero stderr side effects.
+func InstalledDefault() (*Logger, bool) {
+	l := defaultLogger.Load()
+	return l, l != nil
 }
 
 // Zap returns the underlying redacted *zap.Logger for advanced integrations.

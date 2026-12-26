@@ -212,6 +212,72 @@ func TestGormLoggerAdapterRealSQLiteAndBehavior(t *testing.T) {
 	if len(strictRecs) != 1 || strictRecs[0]["level"] != "error" {
 		t.Fatalf("expected ErrRecordNotFound error when IgnoreRecordNotFound=false, got %v", strictRecs)
 	}
+
+	// Verify SQL lexical scrubbing preserves ANSI double-quoted, backtick, and
+	// bracket identifiers as well as line/block comments containing apostrophes,
+	// while replacing all single-quoted and hex literals (including unclosed
+	// trailing literals) with '?'.
+	sqlCases := []struct {
+		name      string
+		in        string
+		want      string
+		forbidAll []string
+	}{
+		{
+			name: "preserve ANSI double-quoted identifiers verbatim",
+			in:   `SELECT "sessions"."id", "sessions"."title" FROM "sessions" WHERE "sessions"."bot_id" = ?`,
+			want: `SELECT "sessions"."id", "sessions"."title" FROM "sessions" WHERE "sessions"."bot_id" = ?`,
+		},
+		{
+			name:      "line comment apostrophe does not flip quote state",
+			in:        "-- check user's active session\nSELECT \"id\" FROM \"sessions\" WHERE token = 'TOP_SECRET'",
+			want:      "-- check user's active session\nSELECT \"id\" FROM \"sessions\" WHERE token = '?'",
+			forbidAll: []string{"TOP_SECRET"},
+		},
+		{
+			name:      "block comment and quoted identifiers with apostrophes",
+			in:        "/* owner's note */ SELECT \"a\"\"b'c\", `user's_col`, [user's_col] FROM \"sessions\" WHERE secret = 'TOP_SECRET' AND raw = X'deadbeef' AND raw2 = x'01ff'",
+			want:      "/* owner's note */ SELECT \"a\"\"b'c\", `user's_col`, [user's_col] FROM \"sessions\" WHERE secret = '?' AND raw = '?' AND raw2 = '?'",
+			forbidAll: []string{"TOP_SECRET", "deadbeef", "01ff"},
+		},
+		{
+			name:      "SQLite doubled single quotes and Windows trailing backslash path",
+			in:        `SELECT "id" FROM "sessions" WHERE a = 'it''s hidden' AND path = 'C:\Users\alice\' AND tok = 'NEXT_SECRET'`,
+			want:      `SELECT "id" FROM "sessions" WHERE a = '?' AND path = '?' AND tok = '?'`,
+			forbidAll: []string{"hidden", "alice", "NEXT_SECRET"},
+		},
+		{
+			name:      "unclosed trailing single quote fails closed",
+			in:        `SELECT "id" FROM "sessions" WHERE token = 'HALF_SECRET`,
+			want:      `SELECT "id" FROM "sessions" WHERE token = '?'`,
+			forbidAll: []string{"HALF_SECRET"},
+		},
+		{
+			name:      "unclosed trailing hex literal fails closed",
+			in:        `SELECT "id" FROM "sessions" WHERE blob = X'DEADBEEF`,
+			want:      `SELECT "id" FROM "sessions" WHERE blob = '?'`,
+			forbidAll: []string{"DEADBEEF"},
+		},
+	}
+	for _, tc := range sqlCases {
+		buf.Reset()
+		gl.Trace(ctx, nowTime.Add(-250*time.Millisecond), func() (string, int64) {
+			return tc.in, 1
+		}, nil)
+		recs := parseJSONLines(t, buf.Bytes())
+		if len(recs) != 1 {
+			t.Fatalf("%s: got %d records, want 1", tc.name, len(recs))
+		}
+		gotSQL, _ := recs[0]["sql"].(string)
+		if gotSQL != tc.want {
+			t.Fatalf("%s:\n got: %s\nwant: %s", tc.name, gotSQL, tc.want)
+		}
+		for _, forbidden := range tc.forbidAll {
+			if strings.Contains(gotSQL, forbidden) {
+				t.Fatalf("%s: leaked %q in %q", tc.name, forbidden, gotSQL)
+			}
+		}
+	}
 }
 
 type sampleLogValuer struct {

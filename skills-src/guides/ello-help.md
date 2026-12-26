@@ -21,7 +21,7 @@ ello whoami
 ```
 
 - `ello version`: confirms which binary on `PATH` / `$ELLO_CLI_COMMAND` answered and its version.
-- `ello doctor --ping`: inspects `data_dir`, `endpoint`, `run/server.json` discovery (live PID vs stale), credential source/boundary, `/healthz` reachability, and advisory `git` availability.
+- `ello doctor --ping`: inspects `data_dir`, `endpoint`, `run/server.json` discovery (live PID vs stale), `log_health` (log directory size, `0700`/`0600` permissions, OTLP log export readiness, and 10-minute error/panic totals), credential source/boundary, `/healthz` reachability, and advisory `git` availability.
 - `ello whoami`: confirms authenticated role (`local_admin`, `ui_client`, `agent_run`), granted scopes, active Bot/Session/Worktree, and `desktop_online`.
 
 ## 3. Data Directory Layout & Log Sanitization
@@ -31,8 +31,26 @@ Default data directory is `~/.ello` (overridden by `--data-dir`, `ELLO_DATA_DIR`
 - `run/server.json`: active daemon discovery (`{url, pid, started_at}`, `0600`).
 - `api.token` / `connector.key` / `server_identity.json`: owner-only secrets (`0600`) — **never read, print, paste, or share their contents**.
 - `ello.db`: SQLite WAL control-plane store (`ello-server` only; never open directly with ad-hoc tools while running).
+- `logs/ello-server.jsonl` & `logs/ello-error.jsonl`: rotating operational (`INFO+`) and dedicated error (`ERROR+`) JSONL logs inside a `0700` directory with `0600` files (overridden via `ELLO_LOG_DIR`; rotated `.gz` archives are read transparently by `ello logs`).
 - `skills/ello/SKILL.md` & `skills/ello-help/SKILL.md`: minimal managed skill stubs materialized on server startup.
 - `bots/<bot_id>/{SOUL.md,MEMORY.md,memory/}` and `sessions/<sid>.v4.jsonl`: per-Bot files and append-only transcripts.
+
+### Offline Log Inspection (`ello logs`, Host-Only)
+
+When investigating failures on the host (including when `ello-server` is stopped), inspect local JSONL logs directly without connecting to the daemon:
+
+```sh
+# Tail newest operational entries or filter to the dedicated ERROR+ stream
+ello logs --tail 50
+ello logs --errors --since 15m
+
+# Correlate all log lines for a failing request using X-Trace-ID / trace_id
+ello logs --trace-id <32-hex-trace-id>
+ello logs --errors --trace-id <32-hex-trace-id> --since 1h
+```
+
+- Supports `--request`, `--run`, `--session`, `--level debug|info|warn|error`, `--event`, `--since <duration|RFC3339>`, `--tail 1..1000`, `--cursor`, and `--fields`.
+- Rejects symlinks, junctions, and traversal paths fail-closed, and returns `auth.host_token_required` (exit `3`) inside Agent Runs.
 
 When sharing diagnostic output in issues or chat, include the `trace_id` and `request_id` from the flat RFC 9457 `stderr` envelope (or `X-Trace-ID` / `X-Request-ID` HTTP response headers), and redact bearer tokens, `ert_*` run tokens, `ello_dev_*` device tokens, API keys, and absolute user paths containing sensitive names.
 
@@ -57,7 +75,7 @@ All control-plane errors use 35 canonical `domain.reason` codes serialized as fl
 | `422 common.validation_error` / `common.invalid_request` / `workspace.invalid_path` / `harness.context_overflow` (exit `2`) | Invalid fields, path traversal `..`, control chars, unknown subcommand/flag, or context window full | Fix command syntax (`ello <command> --help` or `ello schema`); run `/compact` on `harness.context_overflow` |
 | `429 common.rate_limited` / `common.upstream_rate_limited` / `503 harness.model_unavailable` / `504 common.timeout` (exit `6`) | Rate limit, quota exhaustion, overloaded model, or transient timeout (`retryable: true`) | Honor `retry_after_seconds`, retry with backoff, or switch to a fallback model |
 | `502 harness.auth_required` / `connector.auth_error` (exit `3`) | Upstream harness or external connector rejected credentials (does not invalidate Ello session auth) | Sign in to the harness provider or reconnect the external connector in settings |
-| `500 common.internal_error` (exit `1`) | Unexpected control-plane internal error (`origin: system`, `retryable: false`) | Capture `trace_id` and `request_id` from `stderr`, inspect server diagnostics, and report without blind retry |
+| `500 common.internal_error` (exit `1`) | Unexpected control-plane internal error (`origin: system`, `retryable: false`) | Capture `trace_id` and `request_id` from `stderr`, run `ello logs --errors --trace-id <trace_id>` on the host (and `ello doctor`), and report without blind retry |
 | `ello skills install` skipped file | Existing `SKILL.md` is unmanaged or locally edited | Inspect diff; pass `--dry-run` first, or `--force` to back up into `~/.ello/skill-backups/` before replacing |
 
 ## 6. Safe `PATH` & Binary Verification
