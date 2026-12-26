@@ -341,6 +341,113 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       '/Users/alice/.ello/bots/bot_alpha/workspace',
     );
   });
+
+  it('releases terminal PTY pool/store and Electron native browser view on close_tab without touching pinned tabs', async () => {
+    const closeBrowserTabSpy = vi.fn().mockResolvedValue({ closed: true });
+    vi.stubGlobal('window', {
+      location: { pathname: '/', hash: '#/b/bot_close' },
+      elloDesktop: {
+        isElectron: true,
+        platform: 'darwin',
+        closeBrowserTab: closeBrowserTabSpy,
+      },
+    });
+
+    const actions = getWorkbenchActions();
+    actions.activateBotSpace('bot_close', 'Home');
+    const termTab = actions.openToolTab(
+      'bot_close',
+      {
+        kind: 'terminal',
+        title: 'Closeable PTY',
+        terminalId: 'term_close_cmd_1',
+      },
+      'secondary',
+    );
+    const browserTab = actions.openToolTab(
+      'bot_close',
+      {
+        kind: 'browser',
+        title: 'Closeable Browser',
+        browserTabId: 'btab_close_cmd_1',
+        url: 'https://example.com/close-test',
+      },
+      'secondary',
+    );
+
+    const onDisconnectPty = vi.fn();
+    usePtyStore.getState().ensureSession('term_close_cmd_1', 'Closeable PTY');
+    acquirePtyEntry('term_close_cmd_1:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      connectPty: () =>
+        Promise.resolve({
+          wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_close_cmd_1/ws',
+          terminalId: 'term_close_cmd_1',
+        }),
+      onDisconnectPty,
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: false,
+    });
+    await Promise.resolve();
+    expect(hasPtyPoolEntry('term_close_cmd_1:pane-1')).toBe(true);
+
+    const closedHooks: string[] = [];
+    dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_close_term_1',
+        action: 'close_tab',
+        bot_id: 'bot_close',
+        tab_id: termTab.id,
+      },
+      {
+        currentPathname: '/b/bot_close',
+        onBeforeCloseLeaseTab: (tab) => {
+          closedHooks.push(tab.id);
+        },
+      },
+    );
+    expect(hasPtyPoolEntry('term_close_cmd_1:pane-1')).toBe(false);
+    expect(
+      usePtyStore.getState().sessions.some((s) => s.id === 'term_close_cmd_1'),
+    ).toBe(false);
+    expect(onDisconnectPty).not.toHaveBeenCalled();
+    expect(closedHooks).toContain(termTab.id);
+
+    dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_close_browser_1',
+        action: 'close_tab',
+        bot_id: 'bot_close',
+        tab_id: browserTab.id,
+      },
+      {
+        currentPathname: '/b/bot_close',
+        onBeforeCloseLeaseTab: (tab) => {
+          closedHooks.push(tab.id);
+        },
+      },
+    );
+    expect(closeBrowserTabSpy).toHaveBeenCalledWith('btab_close_cmd_1');
+    expect(closedHooks).toContain(browserTab.id);
+
+    // Attempting close_tab on pinned Home must neither close it nor invoke cleanup hook
+    dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_close_pinned_home',
+        action: 'close_tab',
+        bot_id: 'bot_close',
+        tab_id: 'home:bot_close',
+      },
+      {
+        currentPathname: '/b/bot_close',
+        onBeforeCloseLeaseTab: (tab) => {
+          closedHooks.push(tab.id);
+        },
+      },
+    );
+    expect(closedHooks).not.toContain('home:bot_close');
+  });
 });
 
 describe('dispatchUINavigate (ello open gentle desktop navigation)', () => {

@@ -1417,4 +1417,162 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(sessATabs).toContain(browserA.id);
     expect(sessATabs).toContain(fileA.id);
   });
+
+  it('disposes terminal/browser resources with reason=prune on removeSession and strips dangling compare session tabs across spaces', () => {
+    const actions = getWorkbenchActions();
+    const disposedEvents: Array<{ reason: string; ids: string[] }> = [];
+    const unsubscribe = registerWorkbenchTabDisposer((tabs, reason) => {
+      disposedEvents.push({ reason, ids: tabs.map((t) => t.id) });
+    });
+
+    try {
+      // Bot A has surviving parent session comparing against Bot B's session + same-bot deleted session
+      actions.openSessionTab({
+        botId: 'bot_a',
+        sessionId: 'sess_parent_a',
+        title: 'Parent A',
+      });
+      actions.openSessionTab({
+        botId: 'bot_a',
+        sessionId: 'sess_same_deleted',
+        title: 'Same Bot Deleted',
+      });
+      actions.openSessionTab({
+        botId: 'bot_b',
+        sessionId: 'sess_peer_deleted',
+        title: 'Peer Deleted',
+      });
+      const peerTerm = actions.openToolTab(
+        'bot_b',
+        {
+          kind: 'terminal',
+          title: 'Peer Term',
+          terminalId: 'term_peer_del',
+          sessionId: 'sess_peer_deleted',
+        },
+        'secondary',
+      );
+      const peerBrowser = actions.openToolTab(
+        'bot_b',
+        {
+          kind: 'browser',
+          title: 'Peer Browser',
+          browserTabId: 'btab_peer_del',
+          url: 'https://example.com/peer',
+          sessionId: 'sess_peer_deleted',
+        },
+        'secondary',
+      );
+      actions.openSessionCompareTab(
+        'bot_a',
+        'sess_parent_a',
+        'sess_peer_deleted',
+        'Peer Deleted',
+        { botId: 'bot_b', botName: 'Worker B' },
+      );
+      actions.openSessionCompareTab(
+        'bot_a',
+        'sess_parent_a',
+        'sess_same_deleted',
+        'Same Bot Deleted',
+        { botId: 'bot_a', botName: 'Lead A' },
+      );
+
+      // 1. removeSession on Bot B's session must emit reason='prune' (not 'close') for owned tool tabs
+      //    AND remove the cross-bot compare tab from Bot A's surviving parent session
+      const removed = actions.removeSession('bot_b', 'sess_peer_deleted');
+      expect(removed.map((t) => t.id)).toEqual(
+        expect.arrayContaining([
+          'session:sess_peer_deleted',
+          peerTerm.id,
+          peerBrowser.id,
+        ]),
+      );
+      expect(disposedEvents).toHaveLength(1);
+      expect(disposedEvents[0]?.reason).toBe('prune');
+      expect(disposedEvents[0]?.ids).toEqual(
+        expect.arrayContaining([peerTerm.id, peerBrowser.id]),
+      );
+
+      const botAAfterRemove =
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+      expect(
+        botAAfterRemove?.tabsById['session:sess_peer_deleted'],
+      ).toBeUndefined();
+      const parentTabsAfterRemove = botAAfterRemove?.layoutsBySessionId
+        .sess_parent_a
+        ? listGroups(botAAfterRemove.layoutsBySessionId.sess_parent_a).flatMap(
+            (g) => g.tabs,
+          )
+        : [];
+      expect(parentTabsAfterRemove).not.toContain('session:sess_peer_deleted');
+      expect(parentTabsAfterRemove).toContain('session:sess_same_deleted');
+
+      // 2. pruneDeletedEntities removes dangling compare tabs inside surviving sessions and collapses split pane
+      actions.pruneDeletedEntities({
+        validBotIds: new Set(['bot_a', 'bot_b']),
+        validSessionIds: new Set(['sess_parent_a']),
+      });
+
+      const botAAfterPrune =
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+      expect(
+        botAAfterPrune?.tabsById['session:sess_same_deleted'],
+      ).toBeUndefined();
+      const finalParentLayout =
+        botAAfterPrune?.layoutsBySessionId.sess_parent_a;
+      expect(finalParentLayout && countPanes(finalParentLayout)).toBe(1);
+      expect(
+        finalParentLayout
+          ? listGroups(finalParentLayout).flatMap((g) => g.tabs)
+          : [],
+      ).toEqual(['session:sess_parent_a']);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('falls back activeSessionId cleanly when persisted activeSessionId is absent from sanitized layouts', () => {
+    const keyWithFallback = botSpaceKey('bot_fallback');
+    const keyEmpty = botSpaceKey('bot_empty_layouts');
+    const snapshot = sanitizeWorkbenchSpacesSnapshot({
+      version: 3,
+      activeSpaceKey: keyWithFallback,
+      lastBotSpaceKey: keyWithFallback,
+      spacesByKey: {
+        [keyWithFallback]: {
+          activeSessionId: 'sess_missing_layout',
+          layoutsBySessionId: {
+            sess_surviving: {
+              type: 'group',
+              id: 'g-1',
+              tabs: ['session:sess_surviving'],
+              active: 'session:sess_surviving',
+            },
+          },
+          tabsById: {
+            'session:sess_surviving': {
+              id: 'session:sess_surviving',
+              kind: 'session',
+              title: 'Surviving',
+              botId: 'bot_fallback',
+              sessionId: 'sess_surviving',
+            },
+          },
+          focusedGroupIdBySessionId: { sess_surviving: 'g-1' },
+        },
+        [keyEmpty]: {
+          activeSessionId: 'sess_gone_all',
+          layoutsBySessionId: {},
+          tabsById: {},
+          focusedGroupIdBySessionId: {},
+        },
+      },
+    });
+
+    expect(snapshot.spacesByKey[keyWithFallback]?.activeSessionId).toBe(
+      'sess_surviving',
+    );
+    expect(snapshot.spacesByKey[keyEmpty]?.activeSessionId).toBeNull();
+  });
 });

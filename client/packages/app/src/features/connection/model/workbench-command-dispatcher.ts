@@ -16,6 +16,7 @@ import {
   type SpaceFileViewMode,
   type SpaceKey,
   type SpacePaneKey,
+  type SpaceTab,
 } from '@/store/workbench';
 
 const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
@@ -29,6 +30,19 @@ function cleanupLeasedTerminalResources(tid: string): void {
   );
   if (typeof handler === 'function') {
     (handler as (terminalId: string) => void)(tid);
+  }
+}
+
+/** 释放服务端指令关闭的工具标签底层资源（PTY 池/Store 与桌面原生浏览器视图），不误杀后端受管终端进程。 */
+function cleanupClosedToolTabResources(
+  tab: Pick<SpaceTab, 'kind' | 'id' | 'terminalId' | 'browserTabId'>,
+): void {
+  if (tab.kind === 'terminal') {
+    const tid = tab.terminalId ?? tab.id;
+    cleanupLeasedTerminalResources(tid);
+  } else if (tab.kind === 'browser' && isElectronDesktop()) {
+    const btabId = tab.browserTabId ?? tab.id;
+    void closeDesktopBrowserTab(btabId).catch(() => undefined);
   }
 }
 
@@ -287,13 +301,7 @@ export function dispatchWorkbenchCommand(
       for (const tab of selectSpaceAllTabs(space)) {
         if (tab.leaseId === leaseId) {
           closedAny = true;
-          if (tab.kind === 'terminal') {
-            const tid = tab.terminalId ?? tab.id;
-            cleanupLeasedTerminalResources(tid);
-          } else if (tab.kind === 'browser' && isElectronDesktop()) {
-            const btabId = tab.browserTabId ?? tab.id;
-            void closeDesktopBrowserTab(btabId).catch(() => undefined);
-          }
+          cleanupClosedToolTabResources(tab);
           context.onBeforeCloseLeaseTab?.(tab);
         }
       }
@@ -333,7 +341,11 @@ export function dispatchWorkbenchCommand(
     if (!tabId) {
       return { applied: false, backgroundStaged: false, tabId: null };
     }
-    actions.closeSpaceTab(targetSpaceKey, tabId);
+    const closedTab = actions.closeSpaceTab(targetSpaceKey, tabId);
+    if (closedTab) {
+      cleanupClosedToolTabResources(closedTab);
+      context.onBeforeCloseLeaseTab?.(closedTab);
+    }
     return rememberCommandResult(commandId, {
       applied: true,
       backgroundStaged: !userInTargetSpace,

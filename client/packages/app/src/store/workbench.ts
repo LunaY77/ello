@@ -2393,20 +2393,54 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   space.focusedGroupIdBySessionId[sessionKey];
               }
             }
-            if (spaceChanged) {
-              mutated = true;
-              nextSpaces[sk] = pruneUnreferencedSpaceTabs({
+            const activeSessionStale = Boolean(
+              space.activeSessionId &&
+              !space.activeSessionId.startsWith('home:') &&
+              !space.activeSessionId.startsWith('draft:') &&
+              !validSessionIds.has(space.activeSessionId),
+            );
+            const deletedCompareTabIds = Object.values(space.tabsById)
+              .filter(
+                (tab) =>
+                  tab.kind === 'session' &&
+                  typeof tab.sessionId === 'string' &&
+                  tab.sessionId.length > 0 &&
+                  !validSessionIds.has(tab.sessionId),
+              )
+              .map((tab) => tab.id);
+
+            if (
+              spaceChanged ||
+              activeSessionStale ||
+              deletedCompareTabIds.length > 0
+            ) {
+              let cleanedSpace: BotSpace = {
                 ...space,
-                activeSessionId:
-                  space.activeSessionId &&
-                  !space.activeSessionId.startsWith('home:') &&
-                  !space.activeSessionId.startsWith('draft:') &&
-                  !validSessionIds.has(space.activeSessionId)
-                    ? null
-                    : space.activeSessionId,
+                activeSessionId: activeSessionStale
+                  ? null
+                  : space.activeSessionId,
                 layoutsBySessionId: nextLayouts,
                 focusedGroupIdBySessionId: nextFocused,
-              });
+              };
+              for (const deadTabId of deletedCompareTabIds) {
+                cleanedSpace = removeTabFromSpace(cleanedSpace, deadTabId);
+              }
+              const prunedSpace = pruneUnreferencedSpaceTabs(cleanedSpace);
+              if (
+                spaceChanged ||
+                activeSessionStale ||
+                prunedSpace !== cleanedSpace ||
+                Object.keys(prunedSpace.tabsById).length !==
+                  Object.keys(space.tabsById).length ||
+                Object.entries(prunedSpace.layoutsBySessionId).some(
+                  ([sid, node]) => space.layoutsBySessionId[sid] !== node,
+                )
+              ) {
+                mutated = true;
+                nextSpaces[sk] = prunedSpace;
+              } else {
+                nextSpaces[sk] = space;
+              }
             } else {
               nextSpaces[sk] = space;
             }
@@ -2475,56 +2509,75 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       removeSession: (botId, sessionId) => {
         const cleanSid = sessionId.trim();
         if (!botId || !cleanSid) return [];
-        const key = botSpaceKey(botId);
-        let removedTabs: SpaceTab[] = [];
+        const targetKey = botSpaceKey(botId);
+        const canonicalCompareTabId = `session:${cleanSid}`;
+        const removedTabs: SpaceTab[] = [];
         commitSpaces((state) => {
-          const prevSpace = state.spacesByKey[key];
-          if (!prevSpace) return null;
-          const prevTabIds = Object.keys(prevSpace.tabsById);
-          const compareTabId = `session:${cleanSid}`;
-          const nextLayouts = omitRecordKey(
-            prevSpace.layoutsBySessionId,
-            cleanSid,
-          );
-          const nextFocused = omitRecordKey(
-            prevSpace.focusedGroupIdBySessionId,
-            cleanSid,
-          );
-          const withoutSession = removeTabFromSpace(
-            {
-              ...prevSpace,
-              activeSessionId:
-                prevSpace.activeSessionId === cleanSid
-                  ? null
-                  : prevSpace.activeSessionId,
-              layoutsBySessionId: nextLayouts,
-              focusedGroupIdBySessionId: nextFocused,
-            },
-            compareTabId,
-          );
-          const nextSpace = pruneUnreferencedSpaceTabs(withoutSession);
-          const surviving = new Set(Object.keys(nextSpace.tabsById));
-          removedTabs = prevTabIds
-            .filter((id) => !surviving.has(id))
-            .map((id) => prevSpace.tabsById[id])
-            .filter((tab): tab is SpaceTab => tab !== undefined);
-          if (
-            removedTabs.length === 0 &&
-            nextSpace.activeSessionId === prevSpace.activeSessionId &&
-            Object.keys(nextSpace.layoutsBySessionId).length ===
-              Object.keys(prevSpace.layoutsBySessionId).length
-          ) {
-            return null;
-          }
-          return {
-            spacesByKey: {
-              ...state.spacesByKey,
-              [key]: nextSpace,
-            },
+          let mutated = false;
+          const nextSpaces: Record<SpaceKey, BotSpace> = {
+            ...state.spacesByKey,
           };
+
+          for (const [k, prevSpace] of Object.entries(state.spacesByKey)) {
+            const sk = k as SpaceKey;
+            const prevTabIds = Object.keys(prevSpace.tabsById);
+            const matchingTabIds = new Set<string>([canonicalCompareTabId]);
+            for (const tab of Object.values(prevSpace.tabsById)) {
+              if (tab.kind === 'session' && tab.sessionId === cleanSid) {
+                matchingTabIds.add(tab.id);
+              }
+            }
+
+            let workingSpace: BotSpace = prevSpace;
+            let spaceMutated = false;
+
+            if (sk === targetKey) {
+              const hasOwnLayout = cleanSid in prevSpace.layoutsBySessionId;
+              const hadActive = prevSpace.activeSessionId === cleanSid;
+              if (hasOwnLayout || hadActive) {
+                spaceMutated = true;
+                workingSpace = {
+                  ...prevSpace,
+                  activeSessionId: hadActive ? null : prevSpace.activeSessionId,
+                  layoutsBySessionId: omitRecordKey(
+                    prevSpace.layoutsBySessionId,
+                    cleanSid,
+                  ),
+                  focusedGroupIdBySessionId: omitRecordKey(
+                    prevSpace.focusedGroupIdBySessionId,
+                    cleanSid,
+                  ),
+                };
+              }
+            }
+
+            for (const tabId of matchingTabIds) {
+              const afterRemove = removeTabFromSpace(workingSpace, tabId);
+              if (afterRemove !== workingSpace) {
+                spaceMutated = true;
+                workingSpace = afterRemove;
+              }
+            }
+
+            if (!spaceMutated) continue;
+            mutated = true;
+            const nextSpace = pruneUnreferencedSpaceTabs(workingSpace);
+            nextSpaces[sk] = nextSpace;
+
+            const surviving = new Set(Object.keys(nextSpace.tabsById));
+            for (const id of prevTabIds) {
+              if (!surviving.has(id)) {
+                const tab = prevSpace.tabsById[id];
+                if (tab) removedTabs.push(tab);
+              }
+            }
+          }
+
+          if (!mutated) return null;
+          return { spacesByKey: nextSpaces };
         });
         if (removedTabs.length > 0) {
-          notifyWorkbenchTabDisposers(removedTabs, 'close');
+          notifyWorkbenchTabDisposers(removedTabs, 'prune');
         }
         return removedTabs;
       },

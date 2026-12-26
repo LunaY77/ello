@@ -864,11 +864,12 @@ export function sanitizePersistedWorkbenchSpaces(
           : (groups[0]?.id ?? 'g-1');
     }
 
+    const fallbackSessionId = Object.keys(layoutsBySessionId)[0] ?? null;
     spacesByKey[key as SpaceKey] = pruneUnreferencedSpaceTabs({
       activeSessionId:
         activeSessionId && activeSessionId in layoutsBySessionId
           ? activeSessionId
-          : activeSessionId,
+          : fallbackSessionId,
       layoutsBySessionId,
       tabsById,
       focusedGroupIdBySessionId,
@@ -966,8 +967,12 @@ export function buildPersistedWorkbenchSpaces(
           : (groups[0]?.id ?? 'g-1');
     }
 
+    const fallbackPersistedSession = Object.keys(cleanLayouts)[0] ?? null;
     cleanSpaces[key as SpaceKey] = pruneUnreferencedSpaceTabs({
-      activeSessionId: persistedActiveSession,
+      activeSessionId:
+        persistedActiveSession && persistedActiveSession in cleanLayouts
+          ? persistedActiveSession
+          : fallbackPersistedSession,
       layoutsBySessionId: cleanLayouts,
       tabsById: cleanTabs,
       focusedGroupIdBySessionId: cleanFocused,
