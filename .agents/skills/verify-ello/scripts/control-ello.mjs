@@ -1992,7 +1992,7 @@ async function cmdInspect(flags) {
     ),
     workItems: querySqliteReadOnly(
       dbPath,
-      'SELECT id, parent_item_id, owner_bot_id, origin_bot_id, session_id, title, status, priority, waiting_note, created_at, updated_at, closed_at FROM work_items ORDER BY created_at ASC;',
+      'SELECT id, owner_bot_id, origin_bot_id, session_id, title, status, priority, waiting_note, created_at, updated_at, closed_at FROM work_items ORDER BY created_at ASC;',
     ),
   };
 

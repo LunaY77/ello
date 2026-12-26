@@ -1120,7 +1120,7 @@ export interface BuildLiveDeckItemParams {
 function isDetailView(
   item: WorkItemDetailView | WorkItemView,
 ): item is WorkItemDetailView {
-  return 'children' in item && Array.isArray(item.children);
+  return 'links' in item && Array.isArray(item.links);
 }
 
 /**

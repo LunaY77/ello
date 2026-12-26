@@ -57,7 +57,6 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
 
     const workItem: WorkItemView = {
       id: 'witem_avatar_1',
-      depth: 1,
       owner_bot_id: bot.id,
       owner_bot_name: bot.name,
       origin_bot_id: bot.id,
@@ -75,7 +74,6 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
       priority: 'p2',
       pending_inbox_count: 0,
       pending_inbox_ids: [],
-      blocked_by_item_ids: [],
       progress: {
         total: 0,
         done: 0,

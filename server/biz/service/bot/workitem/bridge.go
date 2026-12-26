@@ -122,16 +122,11 @@ func (s *Service) InternalGetItem(ctx context.Context, caller InternalCallerScop
 	if err != nil {
 		return nil, err
 	}
-	viewPtrs := make([]*View, 0, 1+len(detail.Children))
-	viewPtrs = append(viewPtrs, &detail.View)
-	for i := range detail.Children {
-		viewPtrs = append(viewPtrs, &detail.Children[i])
-	}
 	cmtPtrs := make([]*CommentView, len(detail.Comments))
 	for i := range detail.Comments {
 		cmtPtrs[i] = &detail.Comments[i]
 	}
-	s.filterInternalSources(ctx, caller, "", viewPtrs, cmtPtrs)
+	s.filterInternalSources(ctx, caller, "", []*View{&detail.View}, cmtPtrs)
 	return detail, nil
 }
 

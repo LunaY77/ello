@@ -202,7 +202,6 @@ var openAPIFieldEnumBindings = map[string]string{
 	"EventWaitView.state":                                      "EventWaitState",
 	"CreateEventWaitRequest.wait_kind":                         "EventWaitKind",
 	"WhoAmIResponse.role":                                      "PrincipalRole",
-	"WorkItemDependencyView.status":                            "WorkItemStatus",
 	"WorkItemDetailView.priority":                              "WorkItemPriority",
 	"WorkItemDetailView.status":                                "WorkItemStatus",
 	"WorkItemLinkView.link_kind":                               "WorkItemLinkKind",

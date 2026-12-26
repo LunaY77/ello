@@ -127,11 +127,9 @@ erDiagram
     sessions ||--o{ inbox_items : "内联审批与提问"
 
     bots ||--o{ work_items : "负责工作项"
-    work_items ||--o{ work_items : "3 层树(RESTRICT)"
     work_items ||--o{ work_item_comments : "评论与结构化提问"
     work_items ||--o{ work_item_links : "资源链接"
     work_items ||--o{ work_item_shares : "跨 Bot 共享协办"
-    work_items ||--o{ item_dependencies : "DAG 前置依赖"
 
     swarm_tasks ||--o{ swarm_dispatches : "active_dispatch_id Fencing"
     swarm_tasks ||--o{ worktree_leases : "独占工作树租约"

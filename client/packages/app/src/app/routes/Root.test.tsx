@@ -1477,7 +1477,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
         id: 'wi_elec_flat',
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
-        depth: 0,
         title: 'Electron 扁平任务',
         description: '',
         done_means: '',
@@ -1489,7 +1488,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
         swarm_task_id: null,
         pending_inbox_count: 0,
         pending_inbox_ids: [],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,

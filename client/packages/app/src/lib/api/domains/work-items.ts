@@ -1,14 +1,12 @@
 import { createIdempotencyKey, type ApiTransport } from '../transport';
 import type {
   CreateWorkItemCommentInput,
-  CreateWorkItemDependencyInput,
   CreateWorkItemInput,
   CreateWorkItemLinkInput,
   UpdateWorkItemInput,
   WorkItemCommentListResponse,
   WorkItemCommentQuery,
   WorkItemCommentView,
-  WorkItemDependencyView,
   WorkItemDetailView,
   WorkItemLinkView,
   WorkItemListResponse,
@@ -37,7 +35,7 @@ function resolveSignalAndIdempotencyKey(
 }
 
 /**
- * Work Items 控制面接口（任务 CRUD、评论、关联链接与前置依赖管理）。
+ * Work Items 控制面接口（任务 CRUD、评论与关联链接管理）。
  */
 export function createWorkItemsApi(transport: ApiTransport) {
   const updateWorkItem = (
@@ -191,38 +189,6 @@ export function createWorkItemsApi(transport: ApiTransport) {
           params: { path: { item_id: itemId, link_id: linkId } },
           signal,
         }),
-      );
-    },
-
-    createWorkItemDependency: (
-      itemId: string,
-      body: CreateWorkItemDependencyInput,
-      signal?: AbortSignal,
-    ): Promise<WorkItemDependencyView> => {
-      return transport.unwrap(
-        transport.client.POST('/v1/items/{item_id}/dependencies', {
-          params: { path: { item_id: itemId } },
-          body,
-          signal,
-        }),
-      );
-    },
-
-    deleteWorkItemDependency: (
-      itemId: string,
-      dependsOnItemId: string,
-      signal?: AbortSignal,
-    ): Promise<void> => {
-      return transport.unwrapVoid(
-        transport.client.DELETE(
-          '/v1/items/{item_id}/dependencies/{depends_on_item_id}',
-          {
-            params: {
-              path: { item_id: itemId, depends_on_item_id: dependsOnItemId },
-            },
-            signal,
-          },
-        ),
       );
     },
   };

@@ -209,8 +209,6 @@ export class ApiClient {
   readonly createWorkItemComment: WorkItemsApi['createWorkItemComment'];
   readonly createWorkItemLink: WorkItemsApi['createWorkItemLink'];
   readonly deleteWorkItemLink: WorkItemsApi['deleteWorkItemLink'];
-  readonly createWorkItemDependency: WorkItemsApi['createWorkItemDependency'];
-  readonly deleteWorkItemDependency: WorkItemsApi['deleteWorkItemDependency'];
   readonly listConnectors: ConnectorsApi['listConnectors'];
   readonly createConnector: ConnectorsApi['createConnector'];
   readonly getConnector: ConnectorsApi['getConnector'];
@@ -405,8 +403,6 @@ export class ApiClient {
     this.createWorkItemComment = workItems.createWorkItemComment;
     this.createWorkItemLink = workItems.createWorkItemLink;
     this.deleteWorkItemLink = workItems.deleteWorkItemLink;
-    this.createWorkItemDependency = workItems.createWorkItemDependency;
-    this.deleteWorkItemDependency = workItems.deleteWorkItemDependency;
 
     this.listConnectors = connectors.listConnectors;
     this.createConnector = connectors.createConnector;

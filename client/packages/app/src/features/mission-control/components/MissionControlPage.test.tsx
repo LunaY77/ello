@@ -40,9 +40,7 @@ function makeItem(
   },
 ): MissionControlItem {
   return {
-    blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
-    depth: 0,
     description: '',
     done_means: '',
     pending_inbox_count: overrides.status === 'needs_you' ? 1 : 0,
@@ -157,7 +155,6 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     title: isEn ? 'Wait for TestFlight review' : '等待 TestFlight 审核',
     status: 'waiting',
     waiting_note: isEn ? 'Review queue' : '苹果审核队列',
-    blocked_by_item_ids: ['wi-104'],
     owner_bot_id: 'bot-frontend',
     owner_bot_name: isEn ? 'Frontend' : '前端',
   });

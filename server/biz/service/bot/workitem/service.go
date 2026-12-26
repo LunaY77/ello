@@ -367,8 +367,7 @@ func (s *Service) ReadAttachmentBase64(ctx context.Context, itemID, filename str
 // MaxCommentBodyRunes caps work item comment bodies across both HTTP and CLI validation.
 const MaxCommentBodyRunes = 16000
 
-// CreateItem creates a flat work item inside BEGIN IMMEDIATE, rejecting
-// hierarchy (parent_item_id) and dependency edges (depends_on_item_ids).
+// CreateItem creates a flat work item inside BEGIN IMMEDIATE.
 // Non-"bot_"-prefixed OwnerBotID values are resolved by active Bot name so
 // both public and internal callers can pass either a Bot ID or Bot name.
 func (s *Service) CreateItem(ctx context.Context, in CreateInput) (*View, error) {
@@ -526,9 +525,6 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 	}
 	return &DetailView{
 		View:         baseViews[0],
-		Children:     []View{},
-		Dependencies: []DependencyView{},
-		Dependents:   []DependencyView{},
 		Links:        links,
 		Comments:     comments,
 		Artifacts:    artResp.Artifacts,
@@ -686,11 +682,10 @@ func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*ListRespons
 }
 
 // UpdateItem applies optimistic-locked updates, state transition validation,
-// and done closing gates (rejecting non-empty parent_item_id on flat work
-// items). When in.AutoRevision is true, the service loads the latest revision
-// and retries concurrent CAS conflicts up to 5 times. No-op updates (zero
-// effective field changes, including marking an already-done item as done)
-// return the current view without incrementing revision.
+// and done closing gates. When in.AutoRevision is true, the service loads the
+// latest revision and retries concurrent CAS conflicts up to 5 times. No-op
+// updates (zero effective field changes, including marking an already-done item
+// as done) return the current view without incrementing revision.
 func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateInput) (*View, error) {
 	return s.updateItem(ctx, itemID, in, "", "")
 }
@@ -866,11 +861,6 @@ func (s *Service) updateWorkItemInTx(
 	); err != nil {
 		return nil, "", "", nil, nil, false, err
 	}
-	if in.ParentItemID.Set && !in.ParentItemID.Null && strings.TrimSpace(in.ParentItemID.Value) != "" {
-		return nil, "", "", nil, nil, false, errno.ValidationError.WithMessage(
-			"Work items are flat; parent_item_id hierarchy is not supported.",
-		)
-	}
 	prevRevision := row.Revision
 	applyMutFields(row, in, now)
 	row.Revision++
@@ -962,9 +952,6 @@ func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
 		return true
 	}
 	if in.SetWaitingNote && !equalStrPtr(in.WaitingNote, row.WaitingNote) {
-		return true
-	}
-	if in.ParentItemID.Set && !in.ParentItemID.Null && strings.TrimSpace(in.ParentItemID.Value) != "" {
 		return true
 	}
 	if in.ProjectID.Set && !equalStrPtr(in.ProjectID.Ptr(), row.ProjectID) {
@@ -1788,20 +1775,6 @@ func (s *Service) UnshareWorkItem(
 	return targetID, unshared, nil
 }
 
-// AddDependency rejects blocking dependency edges because work items are flat.
-func (s *Service) AddDependency(_ context.Context, _, _ string) (*DependencyView, error) {
-	return nil, errno.ValidationError.WithMessage("Work items are flat; blocking item dependencies are not supported.")
-}
-
-// RemoveDependency returns not found because flat work items do not store
-// blocking dependency edges.
-func (s *Service) RemoveDependency(ctx context.Context, itemID, dependsOnID string) error {
-	if _, err := loadWorkItemOr404InTx(ctx, s.db.ReaderQuery, itemID); err != nil {
-		return err
-	}
-	return errno.NotFound.WithMessage(fmt.Sprintf("Dependency %s->%s was not found.", itemID, dependsOnID))
-}
-
 // ---- Hydration, Validation & Transaction Helpers ----
 
 func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) ([]View, error) {
@@ -1887,8 +1860,6 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		waitingSince := resolveWaitingSince(activeAsk, earliestPendingAt[r.ID])
 		out[i] = View{
 			ID:                r.ID,
-			ParentItemID:      nil,
-			Depth:             1,
 			OwnerBotID:        r.OwnerBotID,
 			OwnerBotName:      ownerName,
 			OriginBotID:       r.OriginBotID,
@@ -1906,7 +1877,6 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 			Priority:          Priority(r.Priority),
 			PendingInboxCount: len(pendIDs),
 			PendingInboxIDs:   pendIDs,
-			BlockedByItemIDs:  []string{},
 			Progress:          ProgressSummary{},
 			Revision:          r.Revision,
 			CreatedAt:         r.CreatedAt,
@@ -1992,12 +1962,6 @@ func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {
 	}
 	if strings.TrimSpace(in.OwnerBotID) == "" {
 		return "", "", "", errno.ValidationError.WithMessage("owner_bot_id is required.")
-	}
-	if in.ParentItemID != nil && strings.TrimSpace(*in.ParentItemID) != "" {
-		return "", "", "", errno.ValidationError.WithMessage("Work items are flat; parent_item_id hierarchy is not supported.")
-	}
-	if len(in.DependsOnItemIDs) > 0 {
-		return "", "", "", errno.ValidationError.WithMessage("Work items are flat; blocking item dependencies are not supported.")
 	}
 	status := in.Status
 	if status == "" {
@@ -2104,9 +2068,6 @@ func applyListFilters(db *gorm.DB, opts ListOptions, curUpdated, curID string, h
 	}
 	if opts.ProjectID != nil {
 		db = db.Where("project_id = ?", *opts.ProjectID)
-	}
-	if opts.ParentItemID != nil {
-		db = db.Where("1 = 0")
 	}
 	if opts.SessionID != nil {
 		if sid := strings.TrimSpace(*opts.SessionID); sid != "" {

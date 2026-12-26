@@ -48,9 +48,9 @@ func TestSessionStandaloneLifecycleAndDelegations(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions/sess_parent_1/delegations":
 			_, _ = w.Write([]byte(`{"items":[{"id":"stask_1","session_id":"sess_child_1","task_id":"stask_1","bot_id":"bot_dev","bot_name":"developer","origin_bot_name":"lead","title":"Implement delegations","status":"running","current_activity":"Running go test","started_at":"2026-12-23T00:00:00Z","elapsed_seconds":42,"branch":"feat/cli","sub_worker_count":1,"brief":"Wire API"}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items":
-			_, _ = w.Write([]byte(`{"items":[{"id":"witem_src_1","owner_bot_id":"bot_dev","owner_bot_name":"developer","title":"Session item","status":"in_progress","priority":"p1","revision":1,"blocked_by_item_ids":[]}],"has_more":false}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"witem_src_1","owner_bot_id":"bot_dev","owner_bot_name":"developer","title":"Session item","status":"in_progress","priority":"p1","revision":1}],"has_more":false}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/witem_src_1":
-			_, _ = w.Write([]byte(`{"id":"witem_src_1","owner_bot_id":"bot_dev","owner_bot_name":"developer","title":"Desktop contracts","status":"needs_you","priority":"p1","revision":2,"waiting_since":"2026-12-22T01:00:00Z","source":{"session_id":"sess_01","node_id":"node_42","seq":12,"run_id":"run_7","reachable":true},"comments":[],"links":[],"dependencies":[],"dependents":[{"item_id":"witem_down_1","depends_on_item_id":"witem_src_1","title":"Downstream task","status":"planned","created_at":"2026-12-22T01:00:00Z"}],"blocked_by_item_ids":[],"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T01:05:00Z"}`))
+			_, _ = w.Write([]byte(`{"id":"witem_src_1","owner_bot_id":"bot_dev","owner_bot_name":"developer","title":"Desktop contracts","status":"needs_you","priority":"p1","revision":2,"waiting_since":"2026-12-22T01:00:00Z","source":{"session_id":"sess_01","node_id":"node_42","seq":12,"run_id":"run_7","reachable":true},"comments":[],"links":[],"created_at":"2026-12-22T00:00:00Z","updated_at":"2026-12-22T01:05:00Z"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"code":"NOT_FOUND","message":"unhandled path"}}`))

@@ -46,9 +46,7 @@ function makeItem(
   },
 ): MissionControlItem {
   return {
-    blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
-    depth: 0,
     description: '',
     done_means: '',
     pending_inbox_count: overrides.status === 'needs_you' ? 1 : 0,

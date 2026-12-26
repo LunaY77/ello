@@ -501,7 +501,6 @@ describe('LiveBotOverviewPage', () => {
     backend.workItems = [
       {
         id: 'witem_oldest_ask',
-        depth: 1,
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
         origin_bot_id: null,
@@ -520,7 +519,6 @@ describe('LiveBotOverviewPage', () => {
         priority: 'p1',
         pending_inbox_count: 1,
         pending_inbox_ids: [],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,
@@ -545,7 +543,6 @@ describe('LiveBotOverviewPage', () => {
       },
       {
         id: 'witem_participated_ask',
-        depth: 1,
         owner_bot_id: otherBotId,
         owner_bot_name: 'QA Watch',
         origin_bot_id: botId,
@@ -564,7 +561,6 @@ describe('LiveBotOverviewPage', () => {
         priority: 'p2',
         pending_inbox_count: 0,
         pending_inbox_ids: [],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,
@@ -580,7 +576,6 @@ describe('LiveBotOverviewPage', () => {
       },
       {
         id: 'witem_done_owned',
-        depth: 1,
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
         origin_bot_id: null,
@@ -598,7 +593,6 @@ describe('LiveBotOverviewPage', () => {
         priority: 'p2',
         pending_inbox_count: 0,
         pending_inbox_ids: [],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,
@@ -751,7 +745,6 @@ describe('LiveBotOverviewPage', () => {
     backend.workItems = [
       {
         id: 'witem_en_1',
-        depth: 1,
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
         origin_bot_id: null,
@@ -770,7 +763,6 @@ describe('LiveBotOverviewPage', () => {
         priority: 'p2',
         pending_inbox_count: 0,
         pending_inbox_ids: [],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,

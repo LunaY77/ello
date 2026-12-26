@@ -181,10 +181,8 @@ function makeWorkItem(
   const now = '2026-12-23T08:20:00.000Z';
   return {
     active_ask: null,
-    blocked_by_item_ids: [],
     closed_at: null,
     created_at: now,
-    depth: 0,
     description: '',
     done_means: '',
     github_pr_snapshot: null,

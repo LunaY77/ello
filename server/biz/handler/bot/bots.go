@@ -94,7 +94,6 @@ func (h *Handler) CreateBot(ctx context.Context, c *app.RequestContext) {
 			ComputerTarget:        req.GetComputerTarget(),
 			WhoCanAsk:             req.GetWhoCanAsk(),
 			AllowedSkills:         req.GetAllowedSkills(),
-			PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
 			MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
 			NotifyPrefs:           toBotNotifyPrefs(req.NotifyPrefs),
 			ProjectIDs:            req.GetProjectIds(),
@@ -134,7 +133,6 @@ func (h *Handler) UpdateBot(ctx context.Context, c *app.RequestContext) {
 			ComputerTarget:        req.ComputerTarget,
 			WhoCanAsk:             req.WhoCanAsk,
 			AllowedSkills:         pack.PatchSlice(fields, "allowed_skills", req.GetAllowedSkills()),
-			PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
 			MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
 			NotifyPrefs:           toBotNotifyPrefs(req.NotifyPrefs),
 			ProjectIDs:            pack.PatchSlice(fields, "project_ids", req.GetProjectIds()),
@@ -225,17 +223,6 @@ func (h *Handler) RevokeBotProject(ctx context.Context, c *app.RequestContext) {
 		_, err := h.bots.RevokeProject(ctx, req.GetBotId(), req.GetProjectId())
 		return err
 	})
-}
-
-func toBotPatrolConfig(cfg *botmodel.BotPatrolConfig) *botsvc.PatrolConfig {
-	if cfg == nil {
-		return nil
-	}
-	return &botsvc.PatrolConfig{
-		Enabled:     cfg.GetEnabled(),
-		EverySec:    cfg.GetEverySec(),
-		PrecheckCmd: cfg.PrecheckCmd,
-	}
 }
 
 func toBotMemTidyConfig(cfg *botmodel.BotMemoryTidyConfig) *botsvc.MemoryTidyConfig {

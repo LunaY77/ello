@@ -565,7 +565,6 @@ var itemCreateSchema = json.RawMessage(`{
     "description": {"type": "string"},
     "done_means": {"type": "string"},
     "owner_bot_id": {"type": "string"},
-    "parent_item_id": {"type": "string"},
     "status": {"type": "string", "enum": ["planned", "in_progress"]},
     "priority": {"type": "string", "enum": ["p0", "p1", "p2", "p3"]}
   },
@@ -580,13 +579,12 @@ func newWorkItemCreateTool(svc *workitem.Service, req core.RunRequest) tool.Tool
 		schema:      itemCreateSchema,
 		execFn: func(ctx context.Context, rawArgs json.RawMessage) (tool.Result, error) {
 			var args struct {
-				Title        string  `json:"title"`
-				Description  string  `json:"description"`
-				DoneMeans    string  `json:"done_means"`
-				OwnerBotID   string  `json:"owner_bot_id"`
-				ParentItemID *string `json:"parent_item_id"`
-				Status       string  `json:"status"`
-				Priority     string  `json:"priority"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				DoneMeans   string `json:"done_means"`
+				OwnerBotID  string `json:"owner_bot_id"`
+				Status      string `json:"status"`
+				Priority    string `json:"priority"`
 			}
 			if err := json.Unmarshal(rawArgs, &args); err != nil {
 				return tool.Result{}, agent.WrapError(agent.ErrKindTool, "invalid item_create arguments", err)
@@ -597,14 +595,13 @@ func newWorkItemCreateTool(svc *workitem.Service, req core.RunRequest) tool.Tool
 			}
 			sessID := req.SessionID
 			created, err := svc.CreateItem(ctx, workitem.CreateInput{
-				Title:        args.Title,
-				Description:  args.Description,
-				DoneMeans:    args.DoneMeans,
-				OwnerBotID:   ownerID,
-				ParentItemID: args.ParentItemID,
-				SessionID:    &sessID,
-				Status:       workitem.Status(args.Status),
-				Priority:     workitem.Priority(args.Priority),
+				Title:       args.Title,
+				Description: args.Description,
+				DoneMeans:   args.DoneMeans,
+				OwnerBotID:  ownerID,
+				SessionID:   &sessID,
+				Status:      workitem.Status(args.Status),
+				Priority:    workitem.Priority(args.Priority),
 			})
 			if err != nil {
 				return tool.Result{}, err

@@ -105,13 +105,6 @@ message MarkBotFolderReadResponse {
 // Bots, Lifecycle, Home Session Reset & Project Grants
 // ============================================================================
 
-// BotPatrolConfig defines scheduled patrol settings for a Bot.
-message BotPatrolConfig {
-  bool enabled = 1 [(api.go_tag) = 'json:"enabled"'];
-  int32 every_sec = 2 [(api.go_tag) = 'json:"every_sec"'];
-  optional string precheck_cmd = 3;
-}
-
 // BotMemoryTidyConfig defines automated memory tidy scheduling settings.
 message BotMemoryTidyConfig {
   bool enabled = 1 [(api.go_tag) = 'json:"enabled"'];
@@ -165,7 +158,6 @@ message BotView {
   string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
   string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
   repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
-  BotPatrolConfig patrol_config = 21 [(api.go_tag) = 'json:"patrol_config"'];
   BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
   BotNotifyPrefs notify_prefs = 23 [(api.go_tag) = 'json:"notify_prefs"'];
   repeated string project_ids = 24 [(api.go_tag) = 'json:"project_ids"'];
@@ -201,7 +193,6 @@ message BotDetailView {
   string computer_target = 17 [(api.go_tag) = 'json:"computer_target"'];
   string who_can_ask = 18 [(api.go_tag) = 'json:"who_can_ask"'];
   repeated string allowed_skills = 20 [(api.go_tag) = 'json:"allowed_skills"'];
-  BotPatrolConfig patrol_config = 21 [(api.go_tag) = 'json:"patrol_config"'];
   BotMemoryTidyConfig mem_tidy_config = 22 [(api.go_tag) = 'json:"mem_tidy_config"'];
   BotNotifyPrefs notify_prefs = 23 [(api.go_tag) = 'json:"notify_prefs"'];
   repeated string project_ids = 24 [(api.go_tag) = 'json:"project_ids"'];
@@ -255,7 +246,6 @@ message CreateBotRequest {
   string computer_target = 15 [(api.body) = "computer_target"];
   string who_can_ask = 16 [(api.body) = "who_can_ask"];
   repeated string allowed_skills = 18 [(api.body) = "allowed_skills"];
-  optional BotPatrolConfig patrol_config = 19 [(api.body) = "patrol_config"];
   optional BotMemoryTidyConfig mem_tidy_config = 20 [(api.body) = "mem_tidy_config"];
   optional BotNotifyPrefs notify_prefs = 21 [(api.body) = "notify_prefs"];
   repeated string project_ids = 22 [(api.body) = "project_ids"];
@@ -290,7 +280,6 @@ message UpdateBotRequest {
   optional string computer_target = 17 [(api.body) = "computer_target"];
   optional string who_can_ask = 18 [(api.body) = "who_can_ask"];
   repeated string allowed_skills = 20 [(api.body) = "allowed_skills"];
-  optional BotPatrolConfig patrol_config = 21 [(api.body) = "patrol_config"];
   optional BotMemoryTidyConfig mem_tidy_config = 22 [(api.body) = "mem_tidy_config"];
   optional BotNotifyPrefs notify_prefs = 23 [(api.body) = "notify_prefs"];
   repeated string project_ids = 24 [(api.body) = "project_ids"];
@@ -753,8 +742,6 @@ message WorkItemAskView {
 // WorkItemView is the canonical read-only projection of a work_items record.
 message WorkItemView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
-  optional string parent_item_id = 2;
-  int64 depth = 3 [(api.go_tag) = 'json:"depth"'];
   string owner_bot_id = 4 [(api.go_tag) = 'json:"owner_bot_id"'];
   string owner_bot_name = 5 [(api.go_tag) = 'json:"owner_bot_name"'];
   optional string origin_bot_id = 6;
@@ -772,7 +759,6 @@ message WorkItemView {
   string priority = 18 [(api.go_tag) = 'json:"priority"'];
   int32 pending_inbox_count = 19 [(api.go_tag) = 'json:"pending_inbox_count"'];
   repeated string pending_inbox_ids = 20 [(api.go_tag) = 'json:"pending_inbox_ids"'];
-  repeated string blocked_by_item_ids = 21 [(api.go_tag) = 'json:"blocked_by_item_ids"'];
   WorkItemProgressSummary progress = 22 [(api.go_tag) = 'json:"progress"'];
   int64 revision = 23 [(api.go_tag) = 'json:"revision"'];
   string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
@@ -819,16 +805,6 @@ message WorkItemLinkView {
   optional GitHubLinkSnapshotView github_snapshot = 8;
 }
 
-// WorkItemDependencyView represents a single directed dependency edge with
-// peer work item title and status metadata.
-message WorkItemDependencyView {
-  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
-  string depends_on_item_id = 2 [(api.go_tag) = 'json:"depends_on_item_id"'];
-  string created_at = 3 [(api.go_tag) = 'json:"created_at"'];
-  optional string title = 4;
-  optional string status = 5;
-}
-
 // WorkItemArtifactView describes a file stored in items/<item_id>/artifacts/
 // or a backward-compatible attachment in attachments/<item_id>/.
 message WorkItemArtifactView {
@@ -846,8 +822,6 @@ message WorkItemArtifactView {
 // WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts.
 message WorkItemDetailView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
-  optional string parent_item_id = 2;
-  int64 depth = 3 [(api.go_tag) = 'json:"depth"'];
   string owner_bot_id = 4 [(api.go_tag) = 'json:"owner_bot_id"'];
   string owner_bot_name = 5 [(api.go_tag) = 'json:"owner_bot_name"'];
   optional string origin_bot_id = 6;
@@ -865,21 +839,17 @@ message WorkItemDetailView {
   string priority = 18 [(api.go_tag) = 'json:"priority"'];
   int32 pending_inbox_count = 19 [(api.go_tag) = 'json:"pending_inbox_count"'];
   repeated string pending_inbox_ids = 20 [(api.go_tag) = 'json:"pending_inbox_ids"'];
-  repeated string blocked_by_item_ids = 21 [(api.go_tag) = 'json:"blocked_by_item_ids"'];
   WorkItemProgressSummary progress = 22 [(api.go_tag) = 'json:"progress"'];
   int64 revision = 23 [(api.go_tag) = 'json:"revision"'];
   string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
   string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
   optional string closed_at = 26;
-  repeated WorkItemView children = 27 [(api.go_tag) = 'json:"children"'];
-  repeated WorkItemDependencyView dependencies = 28 [(api.go_tag) = 'json:"dependencies"'];
   repeated WorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
   optional GitHubLinkSnapshotView github_pr_snapshot = 30;
   optional WorkItemAskView active_ask = 31;
   repeated WorkItemCommentView comments = 32 [(api.go_tag) = 'json:"comments,omitempty"'];
   optional WorkItemSourceView source = 33;
   optional string waiting_since = 34;
-  repeated WorkItemDependencyView dependents = 35 [(api.go_tag) = 'json:"dependents,omitempty"'];
   optional string swarm_id = 36;
   repeated WorkItemArtifactView artifacts = 37 [(api.go_tag) = 'json:"artifacts,omitempty"'];
   optional string artifacts_dir = 38;
@@ -891,8 +861,6 @@ message ListWorkItemsRequest {
   string owner_bot_id = 2 [(api.query) = "owner_bot_id"];
   string origin_bot_id = 3 [(api.query) = "origin_bot_id"];
   string project_id = 4 [(api.query) = "project_id"];
-  string parent_item_id = 5 [(api.query) = "parent_item_id"];
-  bool root_only = 6 [(api.query) = "root_only"];
   string q = 7 [
     (api.query) = "q",
     (api.vd) = "@:mblen($)<=256; msg:'q must be <= 256 characters.'"
@@ -917,7 +885,6 @@ message CreateWorkItemRequest {
   string idempotency_key = 1 [(api.header) = "Idempotency-Key"];
   string owner_bot_id = 2 [(api.body) = "owner_bot_id"];
   optional string origin_bot_id = 3 [(api.body) = "origin_bot_id"];
-  optional string parent_item_id = 4 [(api.body) = "parent_item_id"];
   optional string project_id = 5 [(api.body) = "project_id"];
   optional string worktree_id = 6 [(api.body) = "worktree_id"];
   optional string session_id = 7 [(api.body) = "session_id"];
@@ -928,7 +895,6 @@ message CreateWorkItemRequest {
   string status = 12 [(api.body) = "status"];
   optional string waiting_note = 13 [(api.body) = "waiting_note"];
   string priority = 14 [(api.body) = "priority"];
-  repeated string depends_on_item_ids = 15 [(api.body) = "depends_on_item_ids"];
   optional string owner = 16 [(api.body) = "owner"];
 }
 
@@ -948,7 +914,6 @@ message UpdateWorkItemRequest {
   optional string waiting_note = 7 [(api.body) = "waiting_note"];
   optional string priority = 8 [(api.body) = "priority"];
   optional string owner_bot_id = 9 [(api.body) = "owner_bot_id"];
-  optional string parent_item_id = 10 [(api.body) = "parent_item_id"];
   optional string project_id = 11 [(api.body) = "project_id"];
   optional string worktree_id = 12 [(api.body) = "worktree_id"];
   optional string session_id = 13 [(api.body) = "session_id"];
@@ -1028,21 +993,6 @@ message UnshareWorkItemResponse {
   string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
   string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
   bool unshared = 4 [(api.go_tag) = 'json:"unshared"'];
-}
-
-// AddWorkItemDependencyRequest adds a directed dependency edge.
-message AddWorkItemDependencyRequest {
-  string item_id = 1 [(api.path) = "item_id"];
-  string depends_on_item_id = 2 [
-    (api.body) = "depends_on_item_id",
-    (api.vd) = "@:regexp('\\S'); msg:'depends_on_item_id is required.'"
-  ];
-}
-
-// RemoveWorkItemDependencyRequest removes a directed dependency edge.
-message RemoveWorkItemDependencyRequest {
-  string item_id = 1 [(api.path) = "item_id"];
-  string depends_on_item_id = 2 [(api.path) = "depends_on_item_id"];
 }
 
 // AddWorkItemLinkRequest binds an external resource, session, or inbox card to a work item.
@@ -1937,7 +1887,7 @@ service BotService {
   }
 
   // Create work item
-  // Creates a new work item with optional dependencies, owner, project, and session links.
+  // Creates a new flat work item with optional owner, project, and session links.
   rpc CreateWorkItem(CreateWorkItemRequest) returns (WorkItemView) {
     option (api.post) = "/v1/items";
     option (google.api.http) = {
@@ -1952,7 +1902,7 @@ service BotService {
   }
 
   // Get work item detail
-  // Returns full work item detail including children, dependencies, links, comments, and artifacts.
+  // Returns full work item detail including links, comments, and shared artifacts.
   rpc GetWorkItem(GetWorkItemRequest) returns (WorkItemDetailView) {
     option (api.get) = "/v1/items/:item_id";
     option (google.api.http) = {
@@ -2042,35 +1992,6 @@ service BotService {
     option (api.delete) = "/v1/items/:item_id/share/:bot_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/share/{bot_id}"
-    };
-    option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client", "agent_run"]
-      scope: "items:write"
-      idempotent: true
-    };
-  }
-
-  // Add work item dependency
-  // Adds a directed prerequisite dependency edge between two work items.
-  rpc AddWorkItemDependency(AddWorkItemDependencyRequest) returns (WorkItemDependencyView) {
-    option (api.post) = "/v1/items/:item_id/dependencies";
-    option (google.api.http) = {
-      post: "/v1/items/{item_id}/dependencies"
-      body: "*"
-    };
-    option (ello.auth.route_auth) = {
-      roles: ["local_admin", "ui_client", "agent_run"]
-      scope: "items:write"
-      idempotent: true
-    };
-  }
-
-  // Remove work item dependency
-  // Removes a directed prerequisite dependency edge from a work item.
-  rpc RemoveWorkItemDependency(RemoveWorkItemDependencyRequest) returns (BotEmptyResponse) {
-    option (api.delete) = "/v1/items/:item_id/dependencies/:depends_on_item_id";
-    option (google.api.http) = {
-      delete: "/v1/items/{item_id}/dependencies/{depends_on_item_id}"
     };
     option (ello.auth.route_auth) = {
       roles: ["local_admin", "ui_client", "agent_run"]

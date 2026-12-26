@@ -136,10 +136,8 @@ function makeWorkItem(
 ): WorkItemView {
   return {
     active_ask: null,
-    blocked_by_item_ids: [],
     closed_at: null,
     created_at: BASE_TIME,
-    depth: 1,
     description: '',
     done_means: '',
     github_pr_snapshot: null,
