@@ -4,13 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -29,66 +27,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
-
-func normHertzRoute(p string) string {
-	parts := strings.Split(p, "/")
-	for i, seg := range parts {
-		if strings.HasPrefix(seg, ":") {
-			parts[i] = "{param}"
-		}
-	}
-	return strings.Join(parts, "/")
-}
-
-func normOpenAPIRoute(p string) string {
-	parts := strings.Split(p, "/")
-	for i, seg := range parts {
-		if strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") {
-			parts[i] = "{param}"
-		}
-	}
-	return strings.Join(parts, "/")
-}
-
-func captureHostGoCacheEnv(t *testing.T) map[string]string {
-	t.Helper()
-	out, err := exec.Command("go", "env", "-json", "GOPATH", "GOMODCACHE", "GOCACHE").CombinedOutput()
-	if err != nil {
-		t.Fatalf("capture host go env: %v\n%s", err, string(out))
-	}
-	var parsed map[string]string
-	if uErr := json.Unmarshal(out, &parsed); uErr != nil {
-		t.Fatalf("decode host go env json: %v (%s)", uErr, string(out))
-	}
-	return parsed
-}
-
-func withEnvOverrides(base []string, overrides map[string]string) []string {
-	norm := func(k string) string {
-		if runtime.GOOS == "windows" {
-			return strings.ToUpper(k)
-		}
-		return k
-	}
-	overrideKeys := make(map[string]struct{}, len(overrides))
-	for k := range overrides {
-		overrideKeys[norm(k)] = struct{}{}
-	}
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, kv := range base {
-		eq := strings.IndexByte(kv, '=')
-		if eq > 0 {
-			if _, replaced := overrideKeys[norm(kv[:eq])]; replaced {
-				continue
-			}
-		}
-		out = append(out, kv)
-	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-	return out
-}
 
 func installOfflineGHStub(t *testing.T, root string) {
 	t.Helper()
@@ -176,67 +114,6 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 		})
 	}
 	return rt, tmp, cleanup
-}
-
-// TestAssembledServerUnifiedOpenAPIContract verifies that the assembled
-// single-listener ello-server mounts every unified public OpenAPI route on
-// /v1/* with zero /internal/ leakage into OpenAPI specs or Hertz routes.
-func TestAssembledServerUnifiedOpenAPIContract(t *testing.T) {
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-	rt, _, cleanup := startAssembledTestServer(t)
-	defer cleanup()
-
-	loadSpecOps := func(path string) map[string]struct{} {
-		raw, rErr := os.ReadFile(path)
-		if rErr != nil {
-			t.Fatalf("read %s: %v", path, rErr)
-		}
-		var doc struct {
-			Paths map[string]map[string]json.RawMessage `json:"paths"`
-		}
-		if uErr := json.Unmarshal(raw, &doc); uErr != nil {
-			t.Fatalf("parse %s: %v", path, uErr)
-		}
-		ops := make(map[string]struct{}, 300)
-		for p, methods := range doc.Paths {
-			for m := range methods {
-				up := strings.ToUpper(m)
-				if up == http.MethodGet || up == http.MethodPost || up == http.MethodPut || up == http.MethodPatch || up == http.MethodDelete {
-					ops[up+" "+p] = struct{}{}
-				}
-			}
-		}
-		return ops
-	}
-
-	fullOps := loadSpecOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	if len(fullOps) != 269 {
-		t.Fatalf("expected 269 operations in docs/openapi.json, got %d", len(fullOps))
-	}
-	for op := range fullOps {
-		if strings.Contains(op, "/internal/") {
-			t.Fatalf("non-v1 internal route leaked into docs/openapi.json: %s", op)
-		}
-	}
-
-	pubRoutes := make(map[string]struct{})
-	for _, r := range rt.Hertz.Routes() {
-		if strings.Contains(r.Path, "/internal/") {
-			t.Fatalf("non-v1 internal route %s %s leaked onto Hertz engine", r.Method, r.Path)
-		}
-		pubRoutes[r.Method+" "+normHertzRoute(r.Path)] = struct{}{}
-	}
-
-	for op := range fullOps {
-		parts := strings.SplitN(op, " ", 2)
-		normKey := parts[0] + " " + normOpenAPIRoute(parts[1])
-		if _, ok := pubRoutes[normKey]; !ok {
-			t.Errorf("OpenAPI route %s missing on assembled Hertz engine", op)
-		}
-	}
 }
 
 // TestAssembledServerWithLiveElloNodeEndToEnd exercises the full execution-node
@@ -405,151 +282,6 @@ func TestAssembledServerWithLiveElloNodeEndToEnd(t *testing.T) {
 	}
 	if !agent.IsRevoked() {
 		t.Fatal("expected NodeAgent.IsRevoked() == true after 4401 revocation")
-	}
-}
-
-// TestAssembledServerWithRealElloCLIBinary builds the standalone ello CLI binary
-// and runs doctor, swarm, mail, browser, and github subcommands end-to-end
-// against a live assembled ello-server instance.
-func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
-	ctx := context.Background()
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-
-	// Capture host Go caches before startAssembledTestServer redirects HOME/USERPROFILE
-	// to t.TempDir(), preventing read-only module cache downloads inside the temp dir.
-	goCacheEnv := captureHostGoCacheEnv(t)
-
-	rt, tmp, cleanup := startAssembledTestServer(t)
-	defer cleanup()
-
-	// Build real standalone cli/cmd/ello binary.
-	binName := "ello"
-	if runtime.GOOS == "windows" {
-		binName = "ello.exe"
-	}
-	cliBin := filepath.Join(tmp, binName)
-	buildOverrides := map[string]string{"CGO_ENABLED": "0"}
-	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE"} {
-		if val := strings.TrimSpace(goCacheEnv[key]); val != "" {
-			buildOverrides[key] = val
-		}
-	}
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", cliBin, "./cmd/ello")
-	buildCmd.Dir = filepath.Join(repoRoot, "cli")
-	buildCmd.Env = withEnvOverrides(os.Environ(), buildOverrides)
-	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
-		t.Fatalf("build standalone ello CLI: %v\n%s", bErr, string(out))
-	}
-
-	// Seed a Bot, Session, and scoped ELLO_RUN_TOKEN for internal bridge CLI subcommands.
-	now := rt.DB.NowISO()
-	if err := rt.DB.WriterDB.Create(&model.Bot{
-		ID: "bot_cli_e2e", Name: "cli-e2e-bot", NameKey: "cli-e2e-bot", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
-	}).Error; err != nil {
-		t.Fatalf("seed bot: %v", err)
-	}
-	if err := rt.DB.WriterDB.Create(&model.Session{
-		ID: "sess_cli_e2e", SessionKind: "home", BotID: "bot_cli_e2e", HarnessID: "native", Title: "CLI E2E", Revision: 1, CreatedAt: now, UpdatedAt: now,
-	}).Error; err != nil {
-		t.Fatalf("seed session: %v", err)
-	}
-	runTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
-		RunID:     "run_cli_e2e",
-		SessionID: "sess_cli_e2e",
-		BotID:     "bot_cli_e2e",
-	}, app.DefaultRunTokenTTL)
-	if err != nil {
-		t.Fatalf("issue run token: %v", err)
-	}
-
-	runCLIRaw := func(args ...string) ([]byte, error) {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, cliBin, args...)
-		cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
-			"ELLO_URL":       rt.BaseURL,
-			"ELLO_TOKEN":     "",
-			"ELLO_API_TOKEN": "",
-			"ELLO_RUN_TOKEN": runTok,
-			"ELLO_DATA_DIR":  tmp,
-		})
-		return cmd.CombinedOutput()
-	}
-
-	runCLI := func(args ...string) []byte {
-		t.Helper()
-		out, cErr := runCLIRaw(args...)
-		if cErr != nil {
-			t.Fatalf("ello %v failed: %v\noutput: %s", args, cErr, string(out))
-		}
-		if !json.Valid(bytes.TrimSpace(out)) {
-			t.Fatalf("ello %v produced non-JSON output: %s", args, string(out))
-		}
-		return out
-	}
-
-	// 1. Control-plane diagnostics: ello doctor --json
-	docOut := runCLI("doctor", "--json")
-	if !strings.Contains(string(docOut), `"checks"`) {
-		t.Fatalf("unexpected ello doctor output: %s", string(docOut))
-	}
-
-	// 2. Delegation over unified /v1/: ello delegate start + ello delegate status
-	spawnOut := runCLI("delegate", "start", "--to", "bot_cli_e2e", "--title", "CLI E2E Task", "--dispatch-run=false")
-	var spawned struct {
-		Task struct {
-			ID string `json:"id"`
-		} `json:"task"`
-	}
-	if err := json.Unmarshal(spawnOut, &spawned); err != nil || spawned.Task.ID == "" {
-		t.Fatalf("decode delegate start output: %v (%s)", err, string(spawnOut))
-	}
-	statusOut := runCLI("delegate", "status", spawned.Task.ID)
-	if !strings.Contains(string(statusOut), "CLI E2E Task") {
-		t.Fatalf("expected delegated task in delegate status output: %s", string(statusOut))
-	}
-
-	// 3. Mail over unified /v1/: ello mail inbox
-	mailOut := runCLI("mail", "inbox", "--json")
-	if !strings.Contains(string(mailOut), `"messages"`) && !strings.Contains(string(mailOut), `"items"`) {
-		t.Fatalf("unexpected mail inbox output: %s", string(mailOut))
-	}
-
-	// 4. Browser over unified /v1/: ello browser tabs
-	browserOut := runCLI("browser", "tabs", "--json")
-	if !strings.Contains(string(browserOut), `"items"`) && !strings.Contains(string(browserOut), `"data"`) {
-		t.Fatalf("unexpected browser tabs output: %s", string(browserOut))
-	}
-
-	// 5. GitHub over unified /v1/: ello github status under isolated offline gh config
-	// must route end-to-end through /v1/github/status and deterministically return
-	// flat RFC 9457 ProblemDetail connector.auth_error (exit 3) without host gh login or network.
-	ghOut, ghErr := runCLIRaw("github", "status", "--json")
-	if ghErr == nil {
-		t.Fatalf("expected non-zero exit for isolated unauthenticated ello github status, got output: %s", string(ghOut))
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(ghErr, &exitErr) || exitErr.ExitCode() != 3 {
-		t.Fatalf("expected exit code 3 for connector.auth_error, got err=%v output=%s", ghErr, string(ghOut))
-	}
-	var ghProblem struct {
-		Type      string `json:"type"`
-		Title     string `json:"title"`
-		Status    int    `json:"status"`
-		Detail    string `json:"detail"`
-		Code      string `json:"code"`
-		Origin    string `json:"origin"`
-		Retryable bool   `json:"retryable"`
-	}
-	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghProblem); uErr != nil ||
-		ghProblem.Code != "connector.auth_error" ||
-		ghProblem.Status != http.StatusBadGateway ||
-		ghProblem.Origin != "upstream" ||
-		ghProblem.Retryable ||
-		strings.TrimSpace(ghProblem.Detail) == "" {
-		t.Fatalf("unexpected isolated ello github status RFC 9457 payload: err=%v parsed=%+v output=%s", uErr, ghProblem, string(ghOut))
 	}
 }
 
@@ -745,46 +477,18 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	}
 }
 
-// TestCLIAskMultiSelectAndWaitTimeoutLiveProbe builds the real standalone
-// `ello` CLI binary against a live assembled Runtime (unified single Hertz
-// listener + real SQLite WAL + real runSlotCoordinator) and exercises:
-//  1. `ello approvals list --kind choice_ask` empty response returning explicit `"items":[]`;
-//  2. `ello ask --multi` creating a multi-select Needs you ask and resolving
-//     multiple options via POST /v1/inbox/:id/resolve;
-//  3. `ello ask --wait --timeout 2` returning HTTP 200 status="timeout" cleanly
-//     (keeping the ask card pending);
-//  4. `ello ask --wait --timeout 2 --cancel-on-timeout` returning status="timeout"
-//     with cancelled=true and closing the ask card.
-func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+// TestAssembledServerAskMultiSelectAndWaitTimeout exercises the assembled
+// single-listener Runtime directly in process (zero `go build` subprocesses) for:
+//  1. Empty GET /v1/inbox?kind=choice returning explicit `"items":[]`;
+//  2. Multi-select POST /v1/ask + POST /v1/inbox/:id/resolve normalizing duplicate options;
+//  3. POST /v1/ask wait=true timeout returning HTTP 200 status="timeout" (keeping card pending);
+//  4. POST /v1/ask wait=true cancel_on_timeout=true returning status="timeout" with cancelled=true.
+func TestAssembledServerAskMultiSelectAndWaitTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
-	}
-	goCacheEnv := captureHostGoCacheEnv(t)
-
-	rt, tmp, cleanup := startAssembledTestServer(t)
+	rt, _, cleanup := startAssembledTestServer(t)
 	defer cleanup()
-
-	binName := "ello"
-	if runtime.GOOS == "windows" {
-		binName = "ello.exe"
-	}
-	cliBin := filepath.Join(tmp, binName)
-	buildOverrides := map[string]string{"CGO_ENABLED": "0"}
-	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE"} {
-		if val := strings.TrimSpace(goCacheEnv[key]); val != "" {
-			buildOverrides[key] = val
-		}
-	}
-	buildCmd := exec.CommandContext(ctx, "go", "build", "-o", cliBin, "./cmd/ello")
-	buildCmd.Dir = filepath.Join(repoRoot, "cli")
-	buildCmd.Env = withEnvOverrides(os.Environ(), buildOverrides)
-	if out, bErr := buildCmd.CombinedOutput(); bErr != nil {
-		t.Fatalf("build standalone ello CLI: %v\n%s", bErr, string(out))
-	}
 
 	now := rt.DB.NowISO()
 	if err := rt.DB.WriterDB.Create(&model.Bot{
@@ -793,7 +497,7 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		t.Fatalf("seed bot: %v", err)
 	}
 	if err := rt.DB.WriterDB.Create(&model.Session{
-		ID: "sess_ask_live", SessionKind: "home", BotID: "bot_ask_live", HarnessID: "native", Title: "Ask Live Probe", Revision: 1, CreatedAt: now, UpdatedAt: now,
+		ID: "sess_ask_live", SessionKind: "home", BotID: "bot_ask_live", HarnessID: "native", Title: "Ask Probe", Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}).Error; err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
@@ -806,43 +510,28 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		t.Fatalf("issue run token: %v", err)
 	}
 
-	runCLI := func(args ...string) []byte {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, cliBin, args...)
-		cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
-			"ELLO_URL":       rt.BaseURL,
-			"ELLO_TOKEN":     "",
-			"ELLO_API_TOKEN": "",
-			"ELLO_RUN_TOKEN": runTok,
-			"ELLO_DATA_DIR":  tmp,
-		})
-		out, cErr := cmd.CombinedOutput()
-		if cErr != nil {
-			t.Fatalf("ello %v failed: %v\noutput: %s", args, cErr, string(out))
-		}
-		return out
+	// 1. Empty inbox list for kind=choice MUST include explicit `"items":[]`.
+	emptyResp, emptyBody := doHTTPJSON(t, http.MethodGet, rt.BaseURL+"/v1/inbox?kind=choice", rt.APIToken, nil, nil)
+	if emptyResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/inbox?kind=choice = %d (%s)", emptyResp.StatusCode, string(emptyBody))
 	}
-
-	// 1. Empty `ello approvals list --kind choice_ask` MUST include explicit `"items":[]`.
-	emptyList := runCLI("approvals", "list", "--kind", "choice_ask")
 	var rawEmpty map[string]any
-	if err := json.Unmarshal(emptyList, &rawEmpty); err != nil {
-		t.Fatalf("decode empty ask list: %v (%s)", err, string(emptyList))
+	if err := json.Unmarshal(emptyBody, &rawEmpty); err != nil {
+		t.Fatalf("decode empty inbox list: %v (%s)", err, string(emptyBody))
 	}
 	if arr, ok := rawEmpty["items"].([]any); !ok || len(arr) != 0 {
-		t.Fatalf("expected explicit empty items array, got %s", string(emptyList))
+		t.Fatalf("expected explicit empty items array, got %s", string(emptyBody))
 	}
 
-	// 2. `ello ask --multi` creates a multi-select ask and resolves multiple options cleanly.
-	multiOut := runCLI(
-		"ask",
-		"--question", "Select release targets",
-		"--option", "macOS",
-		"--option", "Windows",
-		"--option", "Linux",
-		"--multi",
-		"--json",
-	)
+	// 2. Multi-select POST /v1/ask creates a choice ask and resolves multiple options cleanly.
+	askResp, multiOut := doHTTPJSON(t, http.MethodPost, rt.BaseURL+"/v1/ask", runTok, nil, map[string]any{
+		"question":     "Select release targets",
+		"options":      []string{"macOS", "Windows", "Linux"},
+		"multi_select": true,
+	})
+	if askResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/ask (multi) = %d (%s)", askResp.StatusCode, string(multiOut))
+	}
 	var multiRes struct {
 		OK          bool   `json:"ok"`
 		Status      string `json:"status"`
@@ -853,33 +542,26 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		t.Fatalf("unexpected multi ask output: %+v err=%v (%s)", multiRes, err, string(multiOut))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rt.BaseURL+"/v1/inbox/"+multiRes.InboxItemID+"/resolve",
-		strings.NewReader(`{"kind":"choice","decision":"selected","selected_option_ids":["opt_3","opt_1","opt_3"],"decided_via":"app"}`))
-	if err != nil {
-		t.Fatalf("new resolve request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+rt.APIToken)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("resolve multi ask: %v", err)
-	}
-	resolveBody, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(resolveBody), `["opt_1","opt_3"]`) {
-		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s), want normalized [opt_1,opt_3]", multiRes.InboxItemID, resp.StatusCode, string(resolveBody))
+	resolveResp, resolveBody := doHTTPJSON(t, http.MethodPost, rt.BaseURL+"/v1/inbox/"+multiRes.InboxItemID+"/resolve", rt.APIToken, nil, map[string]any{
+		"kind":                "choice",
+		"decision":            "selected",
+		"selected_option_ids": []string{"opt_3", "opt_1", "opt_3"},
+		"decided_via":         "app",
+	})
+	if resolveResp.StatusCode != http.StatusOK || !strings.Contains(string(resolveBody), `["opt_1","opt_3"]`) {
+		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s), want normalized [opt_1,opt_3]", multiRes.InboxItemID, resolveResp.StatusCode, string(resolveBody))
 	}
 
-	// 3. `ello ask --wait --timeout 2` returns HTTP 200 status="timeout" without common.timeout, keeping card open.
-	waitOut := runCLI(
-		"ask",
-		"--question", "Keep open on wait timeout?",
-		"--option", "Keep",
-		"--option", "Drop",
-		"--wait",
-		"--timeout", "2",
-		"--json",
-	)
+	// 3. wait=true with short timeout returns HTTP 200 status="timeout", keeping card open.
+	waitHTTPResp, waitOut := doHTTPJSON(t, http.MethodPost, rt.BaseURL+"/v1/ask", runTok, nil, map[string]any{
+		"question":        "Keep open on wait timeout?",
+		"options":         []string{"Keep", "Drop"},
+		"wait":            true,
+		"timeout_seconds": 0.15,
+	})
+	if waitHTTPResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/ask (wait timeout) = %d (%s)", waitHTTPResp.StatusCode, string(waitOut))
+	}
 	var waitRes struct {
 		OK          bool   `json:"ok"`
 		Status      string `json:"status"`
@@ -889,20 +571,20 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		CommentID   string `json:"comment_id"`
 	}
 	if err := json.Unmarshal(waitOut, &waitRes); err != nil || !waitRes.OK || waitRes.Status != "timeout" || waitRes.Cancelled || waitRes.InboxItemID == "" || waitRes.WorkItemID == "" || waitRes.CommentID == "" {
-		t.Fatalf("unexpected --wait --timeout 2 output: %+v err=%v (%s)", waitRes, err, string(waitOut))
+		t.Fatalf("unexpected wait timeout output: %+v err=%v (%s)", waitRes, err, string(waitOut))
 	}
 
-	// 4. `ello ask --wait --timeout 2 --cancel-on-timeout` auto-cancels the ask and reports cancelled=true.
-	cancelOut := runCLI(
-		"ask",
-		"--question", "Auto-cancel on wait timeout?",
-		"--option", "Yes",
-		"--option", "No",
-		"--wait",
-		"--timeout", "2",
-		"--cancel-on-timeout",
-		"--json",
-	)
+	// 4. wait=true + cancel_on_timeout=true auto-cancels the ask and reports cancelled=true.
+	cancelHTTPResp, cancelOut := doHTTPJSON(t, http.MethodPost, rt.BaseURL+"/v1/ask", runTok, nil, map[string]any{
+		"question":          "Auto-cancel on wait timeout?",
+		"options":           []string{"Yes", "No"},
+		"wait":              true,
+		"timeout_seconds":   0.15,
+		"cancel_on_timeout": true,
+	})
+	if cancelHTTPResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/ask (cancel_on_timeout) = %d (%s)", cancelHTTPResp.StatusCode, string(cancelOut))
+	}
 	var cancelRes struct {
 		OK          bool   `json:"ok"`
 		Status      string `json:"status"`
@@ -911,8 +593,9 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		WorkItemID  string `json:"work_item_id"`
 	}
 	if err := json.Unmarshal(cancelOut, &cancelRes); err != nil || !cancelRes.OK || cancelRes.Status != "timeout" || !cancelRes.Cancelled {
-		t.Fatalf("unexpected --cancel-on-timeout output: %+v err=%v (%s)", cancelRes, err, string(cancelOut))
+		t.Fatalf("unexpected cancel_on_timeout output: %+v err=%v (%s)", cancelRes, err, string(cancelOut))
 	}
+	_ = ctx
 }
 
 // TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation exercises the real

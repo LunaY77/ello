@@ -20,20 +20,20 @@ import (
 	"time"
 )
 
-// TestL1FourDomainActivityOfferSilenceAndSpaceCLI boots real compiled
+// TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI boots real compiled
 // ello-server and ello CLI binaries under an isolated ELLO_HOME and verifies:
 //  1. Four-domain session.activity persistence in the originating session
-//     journal across items (create/in_progress/done), mail ask, swarm spawn,
+//     journal across items (create/in_progress/done), mail ask, delegate start,
 //     and automation watch-pr (watch_armed, watch_cancelled, and webhook-triggered
 //     once_waits watch_over).
 //  2. Accepting and dismissing bot offers delivers the session notice and
 //     [System Receipt: Bot Offer Accepted] wake-up with zero self-sent status
-//     pollution in `ello mail inbox` and zero empty swarms.
-//  3. `ello space terminal run --wait-exit`, `read`, `wait`, `kill`,
-//     `stage --no-open`, `stage` + `browser open` (real `browser_tab_id` +
+//     pollution in `ello mail inbox` and zero empty delegations.
+//  3. `ello terminal run --wait-exit`, `read`, `wait`, `kill`,
+//     `stage --no-open`, `stage` + `stage --reuse` (real `browser_tab_id` +
 //     `reused` same-origin semantics), and automatic lease reconciliation on
-//     `ello space list` after a short-lived background process exits.
-func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
+//     `ello terminal list` after a short-lived background process exits.
+func TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI(t *testing.T) {
 	ctx := t.Context()
 
 	var (
@@ -69,128 +69,42 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		offerDismissDoneCh    = make(chan struct{})
 		offerDismissDoneOnce  sync.Once
 
-		// Scenario C (SpaceBot): space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile
-		spaceTurn        int
-		spaceRunExitOut  string
-		spaceReadOut     string
-		spaceShortTid    string
-		spaceShortWait   string
-		spaceListAfterEx string
-		spaceLongTid     string
-		spaceLongLeaseID string
-		spaceWaitOut     string
-		spaceKillOut     string
-		spaceStageNoOpen string
-		spaceStageOpen   string
-		spaceBrowserOpen string
-		spaceDoneCh      = make(chan struct{})
-		spaceDoneOnce    sync.Once
+		// Scenario C (WorkbenchBot): terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile
+		wbTurn        int
+		wbRunExitOut  string
+		wbReadOut     string
+		wbShortTid    string
+		wbShortWait   string
+		wbListAfterEx string
+		wbLongTid     string
+		wbLongLeaseID string
+		wbWaitOut     string
+		wbKillOut     string
+		wbStageNoOpen string
+		wbStageOpen   string
+		wbBrowserOpen string
+		wbDoneCh      = make(chan struct{})
+		wbDoneOnce    sync.Once
 	)
 
+	const liveModelID = "local/live-activity-workbench-check"
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-362-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0,
-						"id":    callID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "bash",
-							"arguments": string(args),
-						},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE(liveModelID, id, callID, cmd, 45)
 	}
-
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-362-check",
-			"choices": []map[string]any{{
-				"index":         0,
-				"delta":         map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
-			}},
-		})
-		return b
-	}
-
-	extractToolOut := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
-	}
-
-	decodeFirstJSON := func(raw string, dst any) {
-		if idx := strings.Index(raw, "{"); idx >= 0 {
-			_ = json.NewDecoder(strings.NewReader(raw[idx:])).Decode(dst)
-		}
+		return mockStopSSE(liveModelID, id, text)
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"tool_call_id"`
-				Content    any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		var firstUser, latestUser string
-		for _, m := range reqPayload.Messages {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					if firstUser == "" {
-						firstUser = s
-					}
-					latestUser = s
-				}
-			}
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		firstUser := req.FirstUser
+		latestUser := req.LatestUser
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
 
 		switch {
 		// --- Scenario A: LeadAct (4-domain session.activity) ---
-		case strings.Contains(firstUser, "SCENARIO_ACTIVITY_362"):
-			if strings.Contains(latestUser, "LunaY77/ello#363") && strings.Contains(latestUser, "wake-up") {
+		case strings.Contains(firstUser, "SCENARIO_ACTIVITY_LIVE"):
+			if strings.Contains(latestUser, "LunaY77/ello#102") && strings.Contains(latestUser, "wake-up") {
 				writeChunk(stopSSE("c-act-wake", "watch-over-handled"))
 				actWebhookOnce.Do(func() { close(actWebhookDone) })
 				return
@@ -198,25 +112,25 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			mu.Lock()
 			actTurn++
 			turn := actTurn
-			if out := extractToolOut(reqPayload.Messages, "call_act_item_create"); out != "" && actItemID == "" {
+			if out := req.ToolOutput("call_act_item_create"); out != "" && actItemID == "" {
 				var item struct {
 					ID string `json:"id"`
 				}
-				decodeFirstJSON(out, &item)
+				decodeFirstJSONObject(out, &item)
 				actItemID = item.ID
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_act_watch_cancel"); out != "" && actCancelWaitID == "" {
+			if out := req.ToolOutput("call_act_watch_cancel"); out != "" && actCancelWaitID == "" {
 				var wv struct {
 					WaitID string `json:"wait_id"`
 				}
-				decodeFirstJSON(out, &wv)
+				decodeFirstJSONObject(out, &wv)
 				actCancelWaitID = wv.WaitID
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_act_watch_fire"); out != "" && actFireWaitID == "" {
+			if out := req.ToolOutput("call_act_watch_fire"); out != "" && actFireWaitID == "" {
 				var wv struct {
 					WaitID string `json:"wait_id"`
 				}
-				decodeFirstJSON(out, &wv)
+				decodeFirstJSONObject(out, &wv)
 				actFireWaitID = wv.WaitID
 			}
 			wiID := actItemID
@@ -225,21 +139,21 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 
 			switch turn {
 			case 1:
-				writeChunk(toolCallSSE("c-act-1", "call_act_item_create", `ello items create --title "Ship 362 Activity" --status planned --json`))
+				writeChunk(toolCallSSE("c-act-1", "call_act_item_create", `ello items create --title "Ship Activity Timeline" --status planned --json`))
 			case 2:
 				writeChunk(toolCallSSE("c-act-2", "call_act_item_prog", fmt.Sprintf(`ello items update %s --status in_progress --json`, wiID)))
 			case 3:
 				writeChunk(toolCallSSE("c-act-3", "call_act_item_done", fmt.Sprintf(`ello items done %s --json`, wiID)))
 			case 4:
-				writeChunk(toolCallSSE("c-act-4", "call_act_mail_ask", `ello mail ask --to WorkerAct362 --question "Ready for review?" --json`))
+				writeChunk(toolCallSSE("c-act-4", "call_act_mail_ask", `ello mail ask --to WorkerActLive --question "Ready for review?" --json`))
 			case 5:
-				writeChunk(toolCallSSE("c-act-5", "call_act_swarm_spawn", `ello delegate start --to WorkerAct362 --title "Check PR 362"`))
+				writeChunk(toolCallSSE("c-act-5", "call_act_delegate_start", `ello delegate start --to WorkerActLive --title "Check PR 101"`))
 			case 6:
-				writeChunk(toolCallSSE("c-act-6", "call_act_watch_cancel", `ello automation watch-pr LunaY77/ello#362 --json`))
+				writeChunk(toolCallSSE("c-act-6", "call_act_watch_cancel", `ello automation watch-pr LunaY77/ello#101 --json`))
 			case 7:
 				writeChunk(toolCallSSE("c-act-7", "call_act_unwatch", fmt.Sprintf(`ello automation unwatch %s --json`, cancelWID)))
 			case 8:
-				writeChunk(toolCallSSE("c-act-8", "call_act_watch_fire", `ello automation watch-pr LunaY77/ello#363 --json`))
+				writeChunk(toolCallSSE("c-act-8", "call_act_watch_fire", `ello automation watch-pr LunaY77/ello#102 --json`))
 			default:
 				writeChunk(stopSSE("c-act-done", "activity-steps-complete"))
 				actWatchOnce.Do(func() { close(actWatchReady) })
@@ -247,11 +161,11 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			}
 
 		// --- Scenario B: OfferCleanBot (bot offer accept + dismiss zero inbox pollution) ---
-		case strings.Contains(firstUser, "SCENARIO_OFFER_CLEAN_362"):
+		case strings.Contains(firstUser, "SCENARIO_OFFER_CLEAN_LIVE"):
 			switch {
-			case strings.Contains(latestUser, "SCENARIO_OFFER_DISMISS_CHECK_362"):
-				inboxOut := extractToolOut(reqPayload.Messages, "call_offer_dismiss_inbox")
-				whoamiOut := extractToolOut(reqPayload.Messages, "call_offer_dismiss_whoami")
+			case strings.Contains(latestUser, "SCENARIO_OFFER_DISMISS_CHECK_LIVE"):
+				inboxOut := req.ToolOutput("call_offer_dismiss_inbox")
+				whoamiOut := req.ToolOutput("call_offer_dismiss_whoami")
 				mu.Lock()
 				if inboxOut != "" {
 					offerDismissInboxOut = inboxOut
@@ -272,15 +186,15 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 				offerDismissDoneOnce.Do(func() { close(offerDismissDoneCh) })
 				return
 
-			case strings.Contains(latestUser, "SCENARIO_OFFER_DISMISS_362"):
-				createOut := extractToolOut(reqPayload.Messages, "call_offer_dismiss_create")
+			case strings.Contains(latestUser, "SCENARIO_OFFER_DISMISS_LIVE"):
+				createOut := req.ToolOutput("call_offer_dismiss_create")
 				mu.Lock()
 				if createOut != "" {
 					offerDismissCreateOut = createOut
 				}
 				mu.Unlock()
 				if createOut == "" {
-					writeChunk(toolCallSSE("c-off-dismiss-1", "call_offer_dismiss_create", `ello bot create --offer --name "OfferDismissHelper362" --role "Dismissed Helper" --json`))
+					writeChunk(toolCallSSE("c-off-dismiss-1", "call_offer_dismiss_create", `ello bot create --offer --name "OfferDismissHelperLive" --role "Dismissed Helper" --json`))
 					return
 				}
 				writeChunk(stopSSE("c-off-dismiss-2", "offer-dismiss-submitted"))
@@ -288,8 +202,8 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 				return
 
 			case strings.Contains(latestUser, "[System Receipt: Bot Offer Accepted]"):
-				inboxOut := extractToolOut(reqPayload.Messages, "call_offer_inbox")
-				whoamiOut := extractToolOut(reqPayload.Messages, "call_offer_whoami")
+				inboxOut := req.ToolOutput("call_offer_inbox")
+				whoamiOut := req.ToolOutput("call_offer_whoami")
 				mu.Lock()
 				if offerWakeText == "" {
 					offerWakeText = latestUser
@@ -317,114 +231,114 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 				mu.Lock()
 				offerTurn++
 				turn := offerTurn
-				if out := extractToolOut(reqPayload.Messages, "call_offer_create"); out != "" {
+				if out := req.ToolOutput("call_offer_create"); out != "" {
 					offerCreateOut = out
 				}
 				mu.Unlock()
 				if turn == 1 {
-					writeChunk(toolCallSSE("c-off-1", "call_offer_create", `ello bot create --offer --name "OfferCleanHelper362" --role "Clean Helper" --json`))
+					writeChunk(toolCallSSE("c-off-1", "call_offer_create", `ello bot create --offer --name "OfferCleanHelperLive" --role "Clean Helper" --json`))
 				} else {
 					writeChunk(stopSSE("c-off-2", "offer-submitted"))
 					offerReadyOnce.Do(func() { close(offerReadyCh) })
 				}
 			}
 
-		// --- Scenario C: SpaceBot (space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile) ---
-		case strings.Contains(firstUser, "SCENARIO_SPACE_362"):
+		// --- Scenario C: WorkbenchBot (terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile) ---
+		case strings.Contains(firstUser, "SCENARIO_WORKBENCH_LIVE"):
 			mu.Lock()
-			spaceTurn++
-			turn := spaceTurn
-			if out := extractToolOut(reqPayload.Messages, "call_sp_run_exit"); out != "" {
-				spaceRunExitOut = out
+			wbTurn++
+			turn := wbTurn
+			if out := req.ToolOutput("call_wb_run_exit"); out != "" {
+				wbRunExitOut = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_read"); out != "" {
-				spaceReadOut = out
+			if out := req.ToolOutput("call_wb_read"); out != "" {
+				wbReadOut = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_short"); out != "" && spaceShortTid == "" {
+			if out := req.ToolOutput("call_wb_short"); out != "" && wbShortTid == "" {
 				var r struct {
 					TerminalID string `json:"terminal_id"`
 				}
-				decodeFirstJSON(out, &r)
-				spaceShortTid = r.TerminalID
+				decodeFirstJSONObject(out, &r)
+				wbShortTid = r.TerminalID
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_short_wait"); out != "" {
-				spaceShortWait = out
+			if out := req.ToolOutput("call_wb_short_wait"); out != "" {
+				wbShortWait = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_list_after_exit"); out != "" {
-				spaceListAfterEx = out
+			if out := req.ToolOutput("call_wb_list_after_exit"); out != "" {
+				wbListAfterEx = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_long"); out != "" && spaceLongTid == "" {
+			if out := req.ToolOutput("call_wb_long"); out != "" && wbLongTid == "" {
 				var r struct {
 					TerminalID string `json:"terminal_id"`
 					LeaseID    string `json:"lease_id"`
 				}
-				decodeFirstJSON(out, &r)
-				spaceLongTid = r.TerminalID
-				spaceLongLeaseID = r.LeaseID
+				decodeFirstJSONObject(out, &r)
+				wbLongTid = r.TerminalID
+				wbLongLeaseID = r.LeaseID
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_wait"); out != "" {
-				spaceWaitOut = out
+			if out := req.ToolOutput("call_wb_wait"); out != "" {
+				wbWaitOut = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_kill"); out != "" {
-				spaceKillOut = out
+			if out := req.ToolOutput("call_wb_kill"); out != "" {
+				wbKillOut = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_stage_noopen"); out != "" {
-				spaceStageNoOpen = out
+			if out := req.ToolOutput("call_wb_stage_noopen"); out != "" {
+				wbStageNoOpen = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_stage_open"); out != "" {
-				spaceStageOpen = out
+			if out := req.ToolOutput("call_wb_stage_open"); out != "" {
+				wbStageOpen = out
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_sp_browser_open"); out != "" {
-				spaceBrowserOpen = out
+			if out := req.ToolOutput("call_wb_browser_open"); out != "" {
+				wbBrowserOpen = out
 			}
-			runExitRaw := spaceRunExitOut
-			shortTid := spaceShortTid
-			longTid := spaceLongTid
+			runExitRaw := wbRunExitOut
+			shortTid := wbShortTid
+			longTid := wbLongTid
 			mu.Unlock()
 
 			oneShotCmd := `printf 'L1\nL2\nL3\n'`
-			shortCmd := `echo SHORT_EXITED_362`
-			longCmd := `echo READY_362 && sleep 60`
-			stageCmd := `echo STAGE_READY_362 && sleep 60`
+			shortCmd := `echo SHORT_EXITED_LIVE`
+			longCmd := `echo READY_LIVE && sleep 60`
+			stageCmd := `echo STAGE_READY_LIVE && sleep 60`
 			if runtime.GOOS == "windows" {
 				oneShotCmd = `Write-Output 'L1'; Write-Output 'L2'; Write-Output 'L3'`
-				shortCmd = `Write-Output 'SHORT_EXITED_362'`
-				longCmd = `Write-Output 'READY_362'; Start-Sleep -Seconds 60`
-				stageCmd = `Write-Output 'STAGE_READY_362'; Start-Sleep -Seconds 60`
+				shortCmd = `Write-Output 'SHORT_EXITED_LIVE'`
+				longCmd = `Write-Output 'READY_LIVE'; Start-Sleep -Seconds 60`
+				stageCmd = `Write-Output 'STAGE_READY_LIVE'; Start-Sleep -Seconds 60`
 			}
 
 			switch turn {
 			case 1:
-				writeChunk(toolCallSSE("c-sp-1", "call_sp_run_exit", fmt.Sprintf(`ello terminal run --command %q --wait-exit --lines 10`, oneShotCmd)))
+				writeChunk(toolCallSSE("c-wb-1", "call_wb_run_exit", fmt.Sprintf(`ello terminal run --command %q --wait-exit --lines 10`, oneShotCmd)))
 			case 2:
 				var r struct {
 					TerminalID string `json:"terminal_id"`
 				}
-				decodeFirstJSON(runExitRaw, &r)
-				writeChunk(toolCallSSE("c-sp-2", "call_sp_read", fmt.Sprintf(`ello terminal read %s --lines 2`, r.TerminalID)))
+				decodeFirstJSONObject(runExitRaw, &r)
+				writeChunk(toolCallSSE("c-wb-2", "call_wb_read", fmt.Sprintf(`ello terminal read %s --lines 2`, r.TerminalID)))
 			case 3:
-				writeChunk(toolCallSSE("c-sp-3", "call_sp_short", fmt.Sprintf(`ello terminal run --command %q --lease session`, shortCmd)))
+				writeChunk(toolCallSSE("c-wb-3", "call_wb_short", fmt.Sprintf(`ello terminal run --command %q --lease session`, shortCmd)))
 			case 4:
-				writeChunk(toolCallSSE("c-sp-4", "call_sp_short_wait", fmt.Sprintf(`ello terminal wait %s --wait-exit --timeout 10 --lines 10`, shortTid)))
+				writeChunk(toolCallSSE("c-wb-4", "call_wb_short_wait", fmt.Sprintf(`ello terminal wait %s --wait-exit --timeout 10 --lines 10`, shortTid)))
 			case 5:
-				writeChunk(toolCallSSE("c-sp-5", "call_sp_list_after_exit", `ello terminal list`))
+				writeChunk(toolCallSSE("c-wb-5", "call_wb_list_after_exit", `ello terminal list`))
 			case 6:
-				writeChunk(toolCallSSE("c-sp-6", "call_sp_long", fmt.Sprintf(`ello terminal run --command %q --lease session`, longCmd)))
+				writeChunk(toolCallSSE("c-wb-6", "call_wb_long", fmt.Sprintf(`ello terminal run --command %q --lease session`, longCmd)))
 			case 7:
-				writeChunk(toolCallSSE("c-sp-7", "call_sp_wait", fmt.Sprintf(`ello terminal wait %s --ready-regex 'READY_362' --timeout 10 --lines 10`, longTid)))
+				writeChunk(toolCallSSE("c-wb-7", "call_wb_wait", fmt.Sprintf(`ello terminal wait %s --ready-regex 'READY_LIVE' --timeout 10 --lines 10`, longTid)))
 			case 8:
-				writeChunk(toolCallSSE("c-sp-8", "call_sp_kill", fmt.Sprintf(`ello terminal kill %s`, longTid)))
+				writeChunk(toolCallSSE("c-wb-8", "call_wb_kill", fmt.Sprintf(`ello terminal kill %s`, longTid)))
 			case 9:
-				writeChunk(toolCallSSE("c-sp-9", "call_sp_stage_noopen", fmt.Sprintf(`ello terminal stage --command %q --url 'http://127.0.0.1:18362/app' --no-open`, stageCmd)))
+				writeChunk(toolCallSSE("c-wb-9", "call_wb_stage_noopen", fmt.Sprintf(`ello terminal stage --command %q --url 'http://127.0.0.1:18362/app' --no-open`, stageCmd)))
 			case 10:
-				writeChunk(toolCallSSE("c-sp-10", "call_sp_stage_open", fmt.Sprintf(`ello terminal stage --name stage-reuse-362 --command %q --url 'http://127.0.0.1:18363/home'`, stageCmd)))
+				writeChunk(toolCallSSE("c-wb-10", "call_wb_stage_open", fmt.Sprintf(`ello terminal stage --name stage-reuse-live --command %q --url 'http://127.0.0.1:18363/home'`, stageCmd)))
 			case 11:
-				writeChunk(toolCallSSE("c-sp-11", "call_sp_browser_open", fmt.Sprintf(`ello terminal stage --name stage-reuse-362 --reuse --command %q --url 'http://127.0.0.1:18363/detail'`, stageCmd)))
+				writeChunk(toolCallSSE("c-wb-11", "call_wb_browser_open", fmt.Sprintf(`ello terminal stage --name stage-reuse-live --reuse --command %q --url 'http://127.0.0.1:18363/detail'`, stageCmd)))
 			case 12:
-				writeChunk(toolCallSSE("c-sp-12", "call_sp_cleanup", `ello terminal cleanup --all-owned`))
+				writeChunk(toolCallSSE("c-wb-12", "call_wb_cleanup", `ello terminal cleanup --all-owned`))
 			default:
-				writeChunk(stopSSE("c-sp-done", "space-steps-complete"))
-				spaceDoneOnce.Do(func() { close(spaceDoneCh) })
+				writeChunk(stopSSE("c-wb-done", "workbench-steps-complete"))
+				wbDoneOnce.Do(func() { close(wbDoneCh) })
 			}
 
 		default:
@@ -439,13 +353,13 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Fatalf("mkdir elloHome: %v", err)
 	}
 	modelsJSON := fmt.Sprintf(`{
-  "default": "local/live-362-check",
+  "default": %q,
   "base_url": %q,
-  "api_key": "sk-local-live-362-test-key-123456",
+  "api_key": "sk-local-live-activity-test-key-123456",
   "models": [
-    {"id": "local/live-362-check", "name": "Local Live 362 Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
+    {"id": %q, "name": "Local Live Activity Workbench Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
   ]
-}`, llmServer.URL+"/v1")
+}`, liveModelID, llmServer.URL+"/v1", liveModelID)
 	if err := os.WriteFile(filepath.Join(elloHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
 		t.Fatalf("write models.json: %v", err)
 	}
@@ -459,9 +373,9 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Helper()
 		resp, body := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
 			"name":                    name,
-			"role":                    "Live 362 Verifier",
+			"role":                    "Live Activity Workbench Verifier",
 			"default_harness_id":      "native",
-			"default_model":           "local/live-362-check",
+			"default_model":           liveModelID,
 			"default_permission_mode": "full_access",
 		})
 		if resp.StatusCode != http.StatusCreated {
@@ -550,10 +464,10 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	}
 
 	// Create a GitHub connector with a webhook secret so we can fire once_waits via real HTTP webhook.
-	whSecret := "whsec_live_362_watch_over_secret"
+	whSecret := "whsec_live_activity_watch_over_secret"
 	connResp, connBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/connectors", srv.APIToken, map[string]any{
 		"kind":       "github",
-		"name":       "Live362GitHub",
+		"name":       "LiveActivityGitHub",
 		"enabled":    true,
 		"app_secret": whSecret,
 		"config":     map[string]any{"auth_mode": "gh_cli", "host": "github.com"},
@@ -568,14 +482,14 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Fatalf("decode github connector: %v (%s)", err, string(connBody))
 	}
 
-	_, leadHomeSID := createBot("LeadAct362")
-	_, _ = createBot("WorkerAct362")
-	_, offerHomeSID := createBot("OfferClean362")
-	_, spaceHomeSID := createBot("SpaceBot362")
+	_, leadHomeSID := createBot("LeadActLive")
+	_, _ = createBot("WorkerActLive")
+	_, offerHomeSID := createBot("OfferCleanLive")
+	_, wbHomeSID := createBot("WorkbenchBotLive")
 
-	// ---- Scenario B FIRST (while zero swarms exist globally!) ----
-	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_CLEAN_362")
-	waitCh(offerReadyCh, "OfferClean362 offer creation")
+	// ---- Scenario B FIRST (while zero delegations exist globally!) ----
+	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_CLEAN_LIVE")
+	waitCh(offerReadyCh, "OfferCleanLive offer creation")
 	waitIdle(offerHomeSID, 1)
 
 	mu.Lock()
@@ -584,7 +498,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	var offerResp struct {
 		OfferID string `json:"offer_id"`
 	}
-	decodeFirstJSON(rawOffer, &offerResp)
+	decodeFirstJSONObject(rawOffer, &offerResp)
 	if offerResp.OfferID == "" {
 		t.Fatalf("Scenario B failed: missing offer_id in output:\n%s", rawOffer)
 	}
@@ -611,7 +525,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	if accResult.SessionWoken == nil || !*accResult.SessionWoken || accResult.WakeRunID == nil || *accResult.WakeRunID == "" {
 		t.Fatalf("Scenario B failed: expected session_woken=true and wake_run_id set, got %+v (%s)", accResult, string(accBody))
 	}
-	waitCh(offerDoneCh, "OfferClean362 wake and inbox verification")
+	waitCh(offerDoneCh, "OfferCleanLive wake and inbox verification")
 	waitIdle(offerHomeSID, 2)
 
 	mu.Lock()
@@ -628,7 +542,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			OK    bool              `json:"ok"`
 			Items []json.RawMessage `json:"items"`
 		}
-		decodeFirstJSON(rawInbox, &inbox)
+		decodeFirstJSONObject(rawInbox, &inbox)
 		if !inbox.OK || len(inbox.Items) != 0 {
 			t.Fatalf("Scenario B (%s) failed: expected empty ello mail inbox, got %+v\nraw:\n%s", stage, inbox, rawInbox)
 		}
@@ -643,7 +557,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		var whoAmI struct {
 			SwarmID *string `json:"swarm_id"`
 		}
-		decodeFirstJSON(rawWhoAmI, &whoAmI)
+		decodeFirstJSONObject(rawWhoAmI, &whoAmI)
 		if whoAmI.SwarmID != nil && *whoAmI.SwarmID != "" {
 			t.Fatalf("Scenario B (%s) failed: expected no swarm_id after bot offer resolution, got %q (%s)", stage, *whoAmI.SwarmID, rawWhoAmI)
 		}
@@ -658,9 +572,9 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	}
 
 	// Scenario B2: dismissing a bot offer persists bot.create_offer.resolved with
-	// status="dismissed" and likewise creates ZERO mail inbox pollution or swarms.
-	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_DISMISS_362")
-	waitCh(offerDismissReadyCh, "OfferClean362 dismiss offer creation")
+	// status="dismissed" and likewise creates ZERO mail inbox pollution or delegations.
+	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_DISMISS_LIVE")
+	waitCh(offerDismissReadyCh, "OfferCleanLive dismiss offer creation")
 	waitIdle(offerHomeSID, 3)
 
 	mu.Lock()
@@ -669,7 +583,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	var dismissOfferResp struct {
 		OfferID string `json:"offer_id"`
 	}
-	decodeFirstJSON(rawDismissOffer, &dismissOfferResp)
+	decodeFirstJSONObject(rawDismissOffer, &dismissOfferResp)
 	if dismissOfferResp.OfferID == "" || dismissOfferResp.OfferID == offerResp.OfferID {
 		t.Fatalf("Scenario B2 failed: missing distinct dismiss offer_id in output:\n%s", rawDismissOffer)
 	}
@@ -699,8 +613,8 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		t.Fatalf("Scenario B2 failed: missing dismissed bot.create_offer.resolved notice in session records:\n%s", disRecStr)
 	}
 
-	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_DISMISS_CHECK_362")
-	waitCh(offerDismissDoneCh, "OfferClean362 dismiss inbox verification")
+	sendUserMsg(offerHomeSID, "SCENARIO_OFFER_DISMISS_CHECK_LIVE")
+	waitCh(offerDismissDoneCh, "OfferCleanLive dismiss inbox verification")
 	waitIdle(offerHomeSID, 4)
 
 	mu.Lock()
@@ -710,13 +624,13 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	assertCleanOfferInbox("dismiss", gotDismissInbox, gotDismissWhoAmI, offerResp.OfferID, dismissOfferResp.OfferID)
 
 	// ---- Scenario A: Four-domain session.activity + webhook watch_over ----
-	sendUserMsg(leadHomeSID, "SCENARIO_ACTIVITY_362")
-	waitCh(actDoneCh, "LeadAct362 4-domain commands")
-	waitCh(actWatchReady, "LeadAct362 watch-pr registration")
+	sendUserMsg(leadHomeSID, "SCENARIO_ACTIVITY_LIVE")
+	waitCh(actDoneCh, "LeadActLive 4-domain commands")
+	waitCh(actWatchReady, "LeadActLive watch-pr registration")
 	waitIdle(leadHomeSID, 1)
 
-	// Fire a real HMAC-SHA256 signed pull_request merged webhook for LunaY77/ello#363 to trigger once_waits watch_over.
-	whBody := []byte(`{"action":"closed","repository":{"full_name":"LunaY77/ello","html_url":"https://github.com/LunaY77/ello"},"pull_request":{"number":363,"title":"Live 362 Watch","html_url":"https://github.com/LunaY77/ello/pull/363","state":"closed","merged":true,"merged_at":"2026-12-21T00:00:00Z","head":{"sha":"abc363"},"base":{"ref":"dev"}},"sender":{"id":1,"login":"LunaY77"}}`)
+	// Fire a real HMAC-SHA256 signed pull_request merged webhook for LunaY77/ello#102 to trigger once_waits watch_over.
+	whBody := []byte(`{"action":"closed","repository":{"full_name":"LunaY77/ello","html_url":"https://github.com/LunaY77/ello"},"pull_request":{"number":102,"title":"Live Watch","html_url":"https://github.com/LunaY77/ello/pull/102","state":"closed","merged":true,"merged_at":"2026-12-21T00:00:00Z","head":{"sha":"abc102"},"base":{"ref":"dev"}},"sender":{"id":1,"login":"LunaY77"}}`)
 	mac := hmac.New(sha256.New, []byte(whSecret))
 	_, _ = mac.Write(whBody)
 	sig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
@@ -726,7 +640,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	}
 	whReq.Header.Set("Content-Type", "application/json")
 	whReq.Header.Set("X-GitHub-Event", "pull_request")
-	whReq.Header.Set("X-GitHub-Delivery", "live-362-pr-merged-363")
+	whReq.Header.Set("X-GitHub-Delivery", "live-activity-pr-merged-102")
 	whReq.Header.Set("X-Hub-Signature-256", sig)
 	whResp, err := http.DefaultClient.Do(whReq)
 	if err != nil {
@@ -737,7 +651,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 	if whResp.StatusCode != http.StatusOK {
 		t.Fatalf("POST github webhook = %d (%s)", whResp.StatusCode, string(whRespBody))
 	}
-	waitCh(actWebhookDone, "LeadAct362 once_waits watch_over wake")
+	waitCh(actWebhookDone, "LeadActLive once_waits watch_over wake")
 	waitIdle(leadHomeSID, 2)
 
 	recResp, recBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+leadHomeSID+"/records?limit=200", srv.APIToken, nil)
@@ -758,33 +672,33 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		`"verb":"spawned"`,
 		`"domain":"watch"`,
 		`"verb":"watch_armed"`,
-		`"subject_label":"PR LunaY77/ello#362"`,
+		`"subject_label":"PR LunaY77/ello#101"`,
 		`"verb":"watch_cancelled"`,
 		`"verb":"watch_over"`,
-		`"subject_label":"PR LunaY77/ello#363"`,
+		`"subject_label":"PR LunaY77/ello#102"`,
 		`"summary":"github.pr_merged"`,
 	} {
 		if !strings.Contains(recStr, want) {
-			t.Fatalf("Scenario A failed: LeadAct362 records missing %s:\n%s", want, recStr)
+			t.Fatalf("Scenario A failed: LeadActLive records missing %s:\n%s", want, recStr)
 		}
 	}
 
-	// ---- Scenario C: space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile ----
-	sendUserMsg(spaceHomeSID, "SCENARIO_SPACE_362")
-	waitCh(spaceDoneCh, "SpaceBot362 full workbench CLI flow")
-	waitIdle(spaceHomeSID, 1)
+	// ---- Scenario C: workbench terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile ----
+	sendUserMsg(wbHomeSID, "SCENARIO_WORKBENCH_LIVE")
+	waitCh(wbDoneCh, "WorkbenchBotLive full workbench CLI flow")
+	waitIdle(wbHomeSID, 1)
 
 	mu.Lock()
-	gotRunExit := spaceRunExitOut
-	gotRead := spaceReadOut
-	gotShortWait := spaceShortWait
-	gotListAfterEx := spaceListAfterEx
-	gotLongLeaseID := spaceLongLeaseID
-	gotWait := spaceWaitOut
-	gotKill := spaceKillOut
-	gotStageNoOpen := spaceStageNoOpen
-	gotStageOpen := spaceStageOpen
-	gotBrowserOpen := spaceBrowserOpen
+	gotRunExit := wbRunExitOut
+	gotRead := wbReadOut
+	gotShortWait := wbShortWait
+	gotListAfterEx := wbListAfterEx
+	gotLongLeaseID := wbLongLeaseID
+	gotWait := wbWaitOut
+	gotKill := wbKillOut
+	gotStageNoOpen := wbStageNoOpen
+	gotStageOpen := wbStageOpen
+	gotBrowserOpen := wbBrowserOpen
 	mu.Unlock()
 
 	var runExit struct {
@@ -794,7 +708,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		TailOutput    string `json:"tail_output"`
 		LeaseReleased bool   `json:"lease_released"`
 	}
-	decodeFirstJSON(gotRunExit, &runExit)
+	decodeFirstJSONObject(gotRunExit, &runExit)
 	if !runExit.OK || !runExit.Exited || runExit.ExitCode == nil || *runExit.ExitCode != 0 || !strings.Contains(runExit.TailOutput, "L3") || !runExit.LeaseReleased {
 		t.Fatalf("Scenario C1 (terminal run --wait-exit) failed: %+v\nraw:\n%s", runExit, gotRunExit)
 	}
@@ -806,7 +720,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		Output    string `json:"output"`
 		Truncated bool   `json:"truncated"`
 	}
-	decodeFirstJSON(gotRead, &readRes)
+	decodeFirstJSONObject(gotRead, &readRes)
 	if !readRes.OK || readRes.Alive || readRes.ExitCode == nil || *readRes.ExitCode != 0 || !readRes.Truncated || !strings.Contains(readRes.Output, "L3") {
 		t.Fatalf("Scenario C2 (terminal read) failed: %+v\nraw:\n%s", readRes, gotRead)
 	}
@@ -816,7 +730,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		Exited        bool `json:"exited"`
 		LeaseReleased bool `json:"lease_released"`
 	}
-	decodeFirstJSON(gotShortWait, &shortWait)
+	decodeFirstJSONObject(gotShortWait, &shortWait)
 	if !shortWait.OK || !shortWait.Exited || !shortWait.LeaseReleased {
 		t.Fatalf("Scenario C3 (terminal wait --wait-exit) failed: %+v\nraw:\n%s", shortWait, gotShortWait)
 	}
@@ -825,9 +739,9 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		OK     bool              `json:"ok"`
 		Leases []json.RawMessage `json:"leases"`
 	}
-	decodeFirstJSON(gotListAfterEx, &listAfterEx)
+	decodeFirstJSONObject(gotListAfterEx, &listAfterEx)
 	if !listAfterEx.OK || len(listAfterEx.Leases) != 0 {
-		t.Fatalf("Scenario C3 (space list auto-reconcile exited leases) failed: expected 0 active leases, got %d\nraw:\n%s", len(listAfterEx.Leases), gotListAfterEx)
+		t.Fatalf("Scenario C3 (terminal list auto-reconcile exited leases) failed: expected 0 active leases, got %d\nraw:\n%s", len(listAfterEx.Leases), gotListAfterEx)
 	}
 
 	var waitRes struct {
@@ -836,9 +750,9 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		Alive   bool   `json:"alive"`
 		Output  string `json:"output"`
 	}
-	decodeFirstJSON(gotWait, &waitRes)
-	if !waitRes.OK || !waitRes.Matched || !waitRes.Alive || !strings.Contains(waitRes.Output, "READY_362") {
-		t.Fatalf("Scenario C4 (terminal wait --wait-pattern) failed: %+v\nraw:\n%s", waitRes, gotWait)
+	decodeFirstJSONObject(gotWait, &waitRes)
+	if !waitRes.OK || !waitRes.Matched || !waitRes.Alive || !strings.Contains(waitRes.Output, "READY_LIVE") {
+		t.Fatalf("Scenario C4 (terminal wait --ready-regex) failed: %+v\nraw:\n%s", waitRes, gotWait)
 	}
 
 	var killRes struct {
@@ -846,7 +760,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		Killed           bool     `json:"killed"`
 		ReleasedLeaseIDs []string `json:"released_lease_ids"`
 	}
-	decodeFirstJSON(gotKill, &killRes)
+	decodeFirstJSONObject(gotKill, &killRes)
 	if !killRes.OK || !killRes.Killed || len(killRes.ReleasedLeaseIDs) != 1 || killRes.ReleasedLeaseIDs[0] != gotLongLeaseID {
 		t.Fatalf("Scenario C4 (terminal kill) failed: %+v (want lease %s)\nraw:\n%s", killRes, gotLongLeaseID, gotKill)
 	}
@@ -857,7 +771,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		BrowserTabID *string `json:"browser_tab_id"`
 		Reused       bool    `json:"reused"`
 	}
-	decodeFirstJSON(gotStageNoOpen, &stageNoOpenRes)
+	decodeFirstJSONObject(gotStageNoOpen, &stageNoOpenRes)
 	if !stageNoOpenRes.OK || !stageNoOpenRes.NoOpen || stageNoOpenRes.BrowserTabID != nil || stageNoOpenRes.Reused {
 		t.Fatalf("Scenario C5 (stage --no-open) failed: %+v\nraw:\n%s", stageNoOpenRes, gotStageNoOpen)
 	}
@@ -867,7 +781,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		BrowserTabID *string `json:"browser_tab_id"`
 		Reused       bool    `json:"reused"`
 	}
-	decodeFirstJSON(gotStageOpen, &stageOpenRes)
+	decodeFirstJSONObject(gotStageOpen, &stageOpenRes)
 	if !stageOpenRes.OK || stageOpenRes.BrowserTabID == nil || !strings.HasPrefix(*stageOpenRes.BrowserTabID, "btab_") || stageOpenRes.Reused {
 		t.Fatalf("Scenario C6 (stage managed browser tab) failed: %+v\nraw:\n%s", stageOpenRes, gotStageOpen)
 	}
@@ -877,12 +791,12 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 		BrowserTabID *string `json:"browser_tab_id"`
 		Reused       bool    `json:"reused"`
 	}
-	decodeFirstJSON(gotBrowserOpen, &browserOpenRes)
+	decodeFirstJSONObject(gotBrowserOpen, &browserOpenRes)
 	if !browserOpenRes.OK || browserOpenRes.BrowserTabID == nil || *browserOpenRes.BrowserTabID != *stageOpenRes.BrowserTabID || !browserOpenRes.Reused {
-		t.Fatalf("Scenario C6 (browser open same-origin reuse) failed: %+v (want %s)\nraw:\n%s", browserOpenRes, *stageOpenRes.BrowserTabID, gotBrowserOpen)
+		t.Fatalf("Scenario C6 (stage --reuse same-origin reuse) failed: %+v (want %s)\nraw:\n%s", browserOpenRes, *stageOpenRes.BrowserTabID, gotBrowserOpen)
 	}
 
-	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified: 4-domain session.activity (work_item/mail/swarm/watch incl. watch_over), bot offer zero inbox/swarm spam + [System Receipt], and space terminal run --wait-exit / read / wait / kill / stage --no-open / stage+browser open browser_tab_id=%s reused=true / exited-lease auto-reconcile",
+	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified: 4-domain session.activity (work_item/mail/swarm/watch incl. watch_over), bot offer zero inbox/delegation spam + [System Receipt], and workbench terminal run --wait-exit / read / wait / kill / stage --no-open / stage --reuse browser_tab_id=%s reused=true / exited-lease auto-reconcile",
 		srv.PID, *stageOpenRes.BrowserTabID)
 	srv.Stop(t)
 }

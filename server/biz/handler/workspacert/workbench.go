@@ -623,7 +623,7 @@ func resolveWorkbenchWaitTimeout(timeoutSec, timeoutSeconds *float64) (*float64,
 		chosen = timeoutSeconds
 	}
 	if chosen != nil && (*chosen <= 0 || *chosen > 300) {
-		return nil, errno.ValidationError.WithMessage("timeout_sec must be between 0.5 and 300 seconds.")
+		return nil, errno.ValidationError.WithMessage("timeout_sec must be > 0 and <= 300 seconds.")
 	}
 	return chosen, nil
 }

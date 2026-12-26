@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,6 +25,7 @@ import (
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/proc"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 // Default search limits and concurrency guardrails.
@@ -461,6 +463,35 @@ func (s *SearchService) searchNames(
 		}
 		return ranked[i].lower < ranked[j].lower
 	})
+
+	// For ripgrep candidates, run sandbox verification lazily AFTER in-memory
+	// matching and ranking so only top-limit candidates pay Lstat syscalls,
+	// with parent directories memoized across verified hits.
+	if engine == SearchEngineRG {
+		verifier, vErr := newRootPathVerifier(rootReal, s.cfg.ElloHome)
+		if vErr != nil {
+			return nil, false, SearchEngineRG, vErr
+		}
+		items := make([]SearchMatchItem, 0, min(len(ranked), limit))
+		hasMoreValid := false
+		for _, r := range ranked {
+			if !verifier.containsRel(r.rel) {
+				continue
+			}
+			if len(items) >= limit {
+				hasMoreValid = true
+				break
+			}
+			items = append(items, SearchMatchItem{
+				Path:       r.rel,
+				Kind:       "name",
+				Language:   DetectLanguage(r.rel, false),
+				Submatches: []SearchSubmatch{},
+			})
+		}
+		return items, scanCapped || hasMoreValid, SearchEngineRG, nil
+	}
+
 	truncated := scanCapped || len(ranked) > limit
 	if len(ranked) > limit {
 		ranked = ranked[:limit]
@@ -580,7 +611,7 @@ func (s *SearchService) listFilesRG(ctx context.Context, rootReal, rgBin string)
 	if !capped && waitErr != nil && !isRGNoMatchExit(waitErr) {
 		return nil, false, fmt.Errorf("ripgrep --files failed: %w", waitErr)
 	}
-	return filterContainedRelPaths(rootReal, paths, s.cfg.ElloHome), capped, nil
+	return paths, capped, nil
 }
 
 // isRGNoMatchExit reports whether err is ripgrep's normal "no matches" status
@@ -666,22 +697,24 @@ func (s *SearchService) searchContentsRG(
 		return nil, false, fmt.Errorf("ripgrep content search failed: %w", waitErr)
 	}
 
-	uniquePaths := make([]string, 0, len(rawMatches))
-	seen := make(map[string]struct{}, len(rawMatches))
-	for _, m := range rawMatches {
-		if _, ok := seen[m.relPath]; !ok {
-			seen[m.relPath] = struct{}{}
-			uniquePaths = append(uniquePaths, m.relPath)
-		}
+	verifier, vErr := newRootPathVerifier(rootReal, s.cfg.ElloHome)
+	if vErr != nil {
+		return nil, false, vErr
 	}
-	allowed := make(map[string]struct{}, len(uniquePaths))
-	for _, p := range filterContainedRelPaths(rootReal, uniquePaths, s.cfg.ElloHome) {
-		allowed[p] = struct{}{}
-	}
+	checked := make(map[string]bool, min(len(rawMatches), limit))
 	items := make([]SearchMatchItem, 0, min(len(rawMatches), limit))
 	for _, m := range rawMatches {
-		if _, ok := allowed[m.relPath]; !ok {
+		ok, seen := checked[m.relPath]
+		if !seen {
+			ok = verifier.containsRel(m.relPath)
+			checked[m.relPath] = ok
+		}
+		if !ok {
 			continue
+		}
+		if len(items) >= limit {
+			truncated = true
+			break
 		}
 		ln := m.lineNumber
 		lt := m.lineText
@@ -693,11 +726,6 @@ func (s *SearchService) searchContentsRG(
 			LineText:   &lt,
 			Submatches: m.submatches,
 		})
-		if len(items) > limit {
-			truncated = true
-			items = items[:limit]
-			break
-		}
 	}
 	return items, truncated, nil
 }
@@ -1114,17 +1142,131 @@ func normalizeSearchRelPath(raw string) (string, bool) {
 	return cleaned, true
 }
 
-func filterContainedRelPaths(rootReal string, relPaths []string, elloHome string) []string {
-	out := make([]string, 0, len(relPaths))
-	for _, rel := range relPaths {
-		contained, err := ResolveWorkspacePathWithElloHome(rootReal, rel, false, elloHome)
-		if err != nil {
-			continue
-		}
-		if !wsgit.IsWithinRoot(rootReal, contained.Resolved) || ContainsVCSSegment(rootReal, contained.Resolved) {
-			continue
-		}
-		out = append(out, rel)
+// rootPathVerifier enforces the full workspace sandbox containment rules
+// (syntax, VCS metadata segments, symlinks/NTFS junctions, sensitive paths,
+// and custom ELLO_HOME subtrees) across many candidate paths while resolving
+// the canonical root and sensitive homes once and memoizing verified parent
+// directories so repeated files under the same directory tree never repeat
+// ancestor Lstat calls.
+type rootPathVerifier struct {
+	canonRoot          string
+	sensitiveHomes     []string
+	safeDirs           map[string]string
+	unsafeDirs         map[string]struct{}
+	isSymlinkOrReparse func(string) (bool, error)
+}
+
+func newRootPathVerifier(rootReal, elloHome string) (*rootPathVerifier, error) {
+	canonRoot, err := ResolveRootReal(rootReal)
+	if err != nil {
+		return nil, err
 	}
-	return out
+	return &rootPathVerifier{
+		canonRoot:          canonRoot,
+		sensitiveHomes:     CollectSensitiveElloHomes(elloHome),
+		safeDirs:           map[string]string{"": canonRoot},
+		unsafeDirs:         make(map[string]struct{}),
+		isSymlinkOrReparse: safefs.IsSymlinkOrReparsePoint,
+	}, nil
+}
+
+// containsRel verifies that relPath stays strictly inside v.canonRoot and
+// does not traverse VCS directories, sensitive files, or escaping links.
+func (v *rootPathVerifier) containsRel(relPath string) bool {
+	segments, err := ValidateWorkspaceRelSegments(relPath, false)
+	if err != nil || len(segments) == 0 {
+		return false
+	}
+	if IsSensitivePath(strings.Join(segments, "/"), nil) {
+		return false
+	}
+
+	resolvedCur := v.canonRoot
+	prefix := ""
+	for i := 0; i < len(segments)-1; i++ {
+		seg := segments[i]
+		if prefix == "" {
+			prefix = seg
+		} else {
+			prefix += "/" + seg
+		}
+		if _, bad := v.unsafeDirs[prefix]; bad {
+			return false
+		}
+		if cached, ok := v.safeDirs[prefix]; ok {
+			resolvedCur = cached
+			continue
+		}
+		next, ok, done := v.verifyStep(resolvedCur, segments, i, true, prefix)
+		if !ok {
+			return false
+		}
+		if done {
+			return true
+		}
+		resolvedCur = next
+	}
+
+	resolvedLeaf, ok, done := v.verifyStep(resolvedCur, segments, len(segments)-1, false, "")
+	if !ok {
+		return false
+	}
+	if done {
+		return true
+	}
+	return !IsSensitivePath(resolvedLeaf, v.sensitiveHomes) &&
+		wsgit.IsWithinRoot(v.canonRoot, resolvedLeaf) &&
+		!ContainsVCSSegment(v.canonRoot, resolvedLeaf)
+}
+
+func (v *rootPathVerifier) verifyStep(
+	resolvedCur string,
+	segments []string,
+	idx int,
+	isParent bool,
+	dirKey string,
+) (resolvedNext string, ok bool, finished bool) {
+	stepPath := filepath.Join(resolvedCur, segments[idx])
+	isLink, lErr := v.isSymlinkOrReparse(stepPath)
+	if lErr != nil {
+		if errors.Is(lErr, os.ErrNotExist) {
+			rem := make([]string, 0, len(segments)-idx+1)
+			rem = append(rem, resolvedCur)
+			rem = append(rem, segments[idx:]...)
+			resolvedMissing := filepath.Clean(filepath.Join(rem...))
+			if IsSensitivePath(resolvedMissing, v.sensitiveHomes) ||
+				!wsgit.IsWithinRoot(v.canonRoot, resolvedMissing) ||
+				ContainsVCSSegment(v.canonRoot, resolvedMissing) {
+				return "", false, false
+			}
+			return resolvedMissing, true, true
+		}
+		return "", false, false
+	}
+	if isLink {
+		targetReal, rErr := wsgit.ResolveLinkOrJunctionTarget(stepPath)
+		if rErr != nil ||
+			!wsgit.IsWithinRoot(v.canonRoot, targetReal) ||
+			ContainsVCSSegment(v.canonRoot, targetReal) ||
+			IsSensitivePath(targetReal, v.sensitiveHomes) {
+			if isParent {
+				v.unsafeDirs[dirKey] = struct{}{}
+			}
+			return "", false, false
+		}
+		if isParent {
+			v.safeDirs[dirKey] = targetReal
+		}
+		return targetReal, true, false
+	}
+	if !wsgit.IsWithinRoot(v.canonRoot, stepPath) || IsSensitivePath(stepPath, v.sensitiveHomes) {
+		if isParent {
+			v.unsafeDirs[dirKey] = struct{}{}
+		}
+		return "", false, false
+	}
+	if isParent {
+		v.safeDirs[dirKey] = stepPath
+	}
+	return stepPath, true, false
 }

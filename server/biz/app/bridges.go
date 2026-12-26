@@ -222,7 +222,7 @@ func (a *workItemCommentWakeAdapter) WakeSession(ctx context.Context, req workit
 }
 
 // workbenchBrowserOpenerAdapter bridges workbench.ManagedBrowserOpener to
-// browser.Service so `ello space stage` and `ello space browser open` open or
+// browser.Service so `ello workbench stage` and `ello browser open` open or
 // reuse real managed browser_tabs rows controllable via `ello browser`.
 type workbenchBrowserOpenerAdapter struct {
 	db      *dal.DBPair

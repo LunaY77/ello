@@ -28,6 +28,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/skills"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/biz/service/permission"
@@ -75,6 +76,7 @@ type domainBundle struct {
 	hostBridge       *hbhub.Bridge
 	swarmSvc         *swarm.Service
 	mailboxSvc       *mailbox.Service
+	eventWaitSvc     *eventwait.Service
 	automationEngine *automation.Engine
 	headlessPool     *browser.HeadlessBrowserPool
 	browserSvc       *browser.Service
@@ -86,10 +88,24 @@ type domainBundle struct {
 	slotCoord        *runSlotCoordinator
 	ptyWSGateway     *realtime.PTYWSGateway
 	runTokens        *RunTokenStore
+	reclaimWG        sync.WaitGroup
 	dataDir          string
 	publicURLMu      sync.RWMutex
 	publicURL        string
 	recoveryReport   scheduler.StartupRecoveryReport
+}
+
+// isAgentProjectVisible checks three-tier project visibility for scoped
+// RoleAgentRun requests; shared by both bot handlers and workbench file scope
+// validation so the visibility wiring lives in one place.
+func (b *domainBundle) isAgentProjectVisible(ctx context.Context, botID, boundProjectID, targetProjectID string) (bool, error) {
+	if b == nil || b.internalWorktree == nil {
+		return false, nil
+	}
+	return b.internalWorktree.IsProjectVisible(ctx, wsrt.InternalWorktreeScope{
+		BotID:     strings.TrimSpace(botID),
+		ProjectID: strings.TrimSpace(boundProjectID),
+	}, targetProjectID)
 }
 
 func (b *domainBundle) setPublicURL(raw string) {
@@ -184,9 +200,8 @@ func initWorkspaceAndRuntime(
 		},
 	})
 	b.prSvc = prs.NewService(prs.Config{Workspace: b.workspaceSvc})
-	// Leave OnChangeEvent and GlobalBus nil: all code_comment mutations write
-	// change_events via WriteTxWithEvents and publish once through DBPair's
-	// committed-change hook with the exact SQLite seq.
+	// CodeCommentService writes change_events atomically inside WriteTx so
+	// DBPair's single post-commit hook broadcasts every mutation with exact seq.
 	b.codeComments = files.NewCodeCommentService(files.CodeCommentServiceConfig{
 		DB: pair,
 	})
@@ -279,16 +294,8 @@ func initBotAndSessionAndHarness(
 			}, itemID)
 			return err
 		},
-		ProjectVisible: func(checkCtx context.Context, botID, boundProjectID, targetProjectID string) (bool, error) {
-			if b.internalWorktree == nil {
-				return false, nil
-			}
-			return b.internalWorktree.IsProjectVisible(checkCtx, wsrt.InternalWorktreeScope{
-				BotID:     strings.TrimSpace(botID),
-				ProjectID: strings.TrimSpace(boundProjectID),
-			}, targetProjectID)
-		},
-		Redactor: redactor.Redactor(),
+		ProjectVisible: b.isAgentProjectVisible,
+		Redactor:       redactor.Redactor(),
 	})
 
 	var globalActivity scheduler.GlobalRunActivityPublisher

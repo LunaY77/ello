@@ -530,16 +530,14 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 
 	db := openTestDB(t)
 	projID, wtID, _, sessID := seedWorktreeAndSession(t, db, root)
-	bus := &fakeGlobalBus{}
 	var outboxCount int
+	db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev.Entity == "code_comment" {
+			outboxCount++
+		}
+	})
 	svc := files.NewCodeCommentService(files.CodeCommentServiceConfig{
-		DB:        db,
-		GlobalBus: bus,
-		OnChangeEvent: func(ev *model.ChangeEvent) {
-			if ev.Entity == "code_comment" {
-				outboxCount++
-			}
-		},
+		DB: db,
 	})
 
 	// Reject traversal & invalid line range.

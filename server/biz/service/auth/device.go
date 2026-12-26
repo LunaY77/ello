@@ -13,7 +13,6 @@
 package auth
 
 import (
-	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"github.com/bytedance/sonic"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -67,11 +67,11 @@ type DeviceAuthConfig struct {
 // verification with anti-resurrection cache protection, stream tickets, and
 // instant 4401 revocation kicks.
 //
-// Concurrency invariant: all in-memory caches (activeCache/activeOrder,
-// revokedDevices/revokedOrder, revocationGen, lastSeenAt, activeSSECount) are
-// guarded by cacheMu. Every RevokeDevice call increments revocationGen and
-// inserts a bounded tombstone before evicting activeCache so a concurrent cold
-// DB read captured before revocation can never resurrect a revoked device.
+// Concurrency invariant: all in-memory caches (activeCache, revokedDevices,
+// revocationGen, lastSeenAt, activeSSECount) are guarded by cacheMu. Every
+// RevokeDevice call increments revocationGen and inserts a bounded LRU
+// tombstone before evicting activeCache so a concurrent cold DB read captured
+// before revocation can never resurrect a revoked device.
 type DeviceAuthService struct {
 	apiTokenBytes    []byte
 	db               *dal.DBPair
@@ -92,14 +92,11 @@ type DeviceAuthService struct {
 
 	cacheMu         sync.Mutex
 	maxCacheEntries int
-	activeCache     map[string]*cachedDevice
-	activeOrder     *list.List
-	activeElems     map[string]*list.Element
+	activeCache     *simplelru.LRU[string, *cachedDevice]
 	lastSeenAt      map[string]time.Time
 	activeSSECount  map[string]int
 	revocationGen   uint64
-	revokedDevices  map[string]*list.Element
-	revokedOrder    *list.List
+	revokedDevices  *simplelru.LRU[string, struct{}]
 }
 
 // NewDeviceAuthService constructs a DeviceAuthService backed by cfg.DB.
@@ -135,6 +132,8 @@ func NewDeviceAuthService(cfg DeviceAuthConfig) *DeviceAuthService {
 		devRepo = cfg.DB.Devices()
 		pairRepo = cfg.DB.PairingSessions()
 	}
+	activeLRU, _ := simplelru.NewLRU[string, *cachedDevice](maxCache, nil)
+	revokedLRU, _ := simplelru.NewLRU[string, struct{}](maxCache, nil)
 	return &DeviceAuthService{
 		apiTokenBytes:    []byte(cfg.APIToken),
 		db:               cfg.DB,
@@ -149,13 +148,10 @@ func NewDeviceAuthService(cfg DeviceAuthConfig) *DeviceAuthService {
 		endpointProvider: ep,
 		nowFunc:          nowFn,
 		maxCacheEntries:  maxCache,
-		activeCache:      make(map[string]*cachedDevice),
-		activeOrder:      list.New(),
-		activeElems:      make(map[string]*list.Element),
+		activeCache:      activeLRU,
 		lastSeenAt:       make(map[string]time.Time),
 		activeSSECount:   make(map[string]int),
-		revokedDevices:   make(map[string]*list.Element),
-		revokedOrder:     list.New(),
+		revokedDevices:   revokedLRU,
 	}
 }
 

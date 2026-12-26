@@ -285,6 +285,7 @@ func initOrchestrateDomain(
 	}
 	b.swarmSvc = swarmSvc
 	b.mailboxSvc = mailboxSvc
+	b.eventWaitSvc = eventWaitSvc
 	b.automationEngine = autoEngine
 	return nil
 }
@@ -305,15 +306,11 @@ func mountExtendedPublicRouters(
 	})
 	hbrouter.RegisterBridgeProtected(h, hbHandler, mwCfg)
 
-	var ewSvc *eventwait.Service
-	if domains.automationEngine != nil {
-		ewSvc, _ = domains.automationEngine.EventWaitSweeper().(*eventwait.Service)
-	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
 		Automation:   domains.automationEngine,
-		EventWaits:   ewSvc,
+		EventWaits:   domains.eventWaitSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})

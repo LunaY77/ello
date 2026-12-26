@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,5 +319,122 @@ func TestRevokeDefaultBotACLClearsDefaultBotIDAndStartEnabled(t *testing.T) {
 	// StartEnabled must start enabled healthy connectors while isolating failing ones.
 	if started := mgr.StartEnabled(ctx); started != 1 {
 		t.Fatalf("StartEnabled = %d, want 1", started)
+	}
+}
+
+type blockingSendAdapter struct {
+	failingConnectAdapter
+	inSend  chan struct{}
+	release chan struct{}
+}
+
+func (a *blockingSendAdapter) Send(_ context.Context, _ string, _ core.OutboundPayload) (core.DeliveryReceipt, error) {
+	a.sendCalls.Add(1)
+	select {
+	case a.inSend <- struct{}{}:
+	default:
+	}
+	<-a.release
+	extID := "ext_msg_1"
+	return core.DeliveryReceipt{
+		ExternalMessageID: &extID,
+		DeliveredAt:       dal.FormatISO(time.Now().UTC()),
+	}, nil
+}
+
+func TestOutboxConcurrentDeliverSingleFlightAndNoTerminalResurrection(t *testing.T) {
+	ctx := context.Background()
+	db := openCoreTestDB(t)
+	adapter := &blockingSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		inSend:                make(chan struct{}, 1),
+		release:               make(chan struct{}),
+	}
+	outbox := core.NewOutbox(db, lookupAdapterFunc(func(string) core.Adapter { return adapter }), core.OutboxConfig{}, nil)
+
+	now := db.NowISO()
+	cid := constants.MustNewPrefixedID(constants.PrefixConnector)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Connector.WithContext(ctx).Create(&model.Connector{
+			ID: cid, Kind: "feishu", Name: "RaceConn", Enabled: 1,
+			ConfigJSON: "{}", ConnectionState: "connected", Revision: 1,
+			CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+
+	row, err := outbox.Enqueue(ctx, core.OutboxEnqueueInput{
+		ConnectorID: cid, PeerID: "ou_race", Text: "single delivery", IdemKey: "idem-race-1", Kind: core.OutboxKindReply,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	statuses := make(chan core.OutboxStatus, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, dErr := outbox.DeliverItem(ctx, row.ID)
+			errs <- dErr
+			statuses <- res.Status
+		}()
+	}
+
+	// Wait until the winning worker enters adapter.Send, then release it.
+	<-adapter.inSend
+	close(adapter.release)
+	wg.Wait()
+	close(errs)
+	close(statuses)
+
+	for dErr := range errs {
+		if dErr != nil {
+			t.Fatalf("concurrent DeliverItem returned error: %v", dErr)
+		}
+	}
+	for st := range statuses {
+		if st != core.OutboxStatusSent {
+			t.Fatalf("concurrent DeliverItem status = %q, want sent", st)
+		}
+	}
+	if calls := adapter.sendCalls.Load(); calls != 1 {
+		t.Fatalf("adapter.Send called %d times under %d concurrent workers, want 1", calls, workers)
+	}
+
+	// Non-pending items (sending, dead, uncertain, cancelled, sent) MUST return
+	// idempotently with zero outbound sends and zero status resurrection.
+	adapter.sendCalls.Store(0)
+	for _, st := range []core.OutboxStatus{
+		core.OutboxStatusSending,
+		core.OutboxStatusDead,
+		core.OutboxStatusUncertain,
+		core.OutboxStatusCancelled,
+		core.OutboxStatusSent,
+	} {
+		id := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
+		if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			return nil, tx.OutboxItem.WithContext(ctx).Create(&model.OutboxItem{
+				ID: id, ConnectorID: cid, PeerID: "ou_term", Kind: "reply",
+				IdemKey: "idem-term-" + string(st), PayloadJSON: `{"text":"hello","chunks":["hello"]}`,
+				Status: string(st), CreatedAt: now, UpdatedAt: now,
+			})
+		}); err != nil {
+			t.Fatalf("seed %s row: %v", st, err)
+		}
+		res, dErr := outbox.DeliverItem(ctx, id)
+		if dErr != nil {
+			t.Fatalf("DeliverItem(%s) returned error: %v", st, dErr)
+		}
+		if res.Status != st {
+			t.Fatalf("DeliverItem(%s) mutated status to %q", st, res.Status)
+		}
+	}
+	if calls := adapter.sendCalls.Load(); calls != 0 {
+		t.Fatalf("adapter.Send called %d times for non-pending rows, want 0", calls)
 	}
 }

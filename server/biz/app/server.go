@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
 	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
+	hertzconfig "github.com/cloudwego/hertz/pkg/common/config"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -36,7 +39,6 @@ import (
 	workspacerouter "github.com/LunaY77/ello/server/biz/router/workspace"
 	wsrtrouter "github.com/LunaY77/ello/server/biz/router/workspacert"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
-	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -80,15 +82,23 @@ func buildPublicServer(
 	}
 
 	otelOpt, otelMw := middleware.NewOTelTracing()
-	h := server.New(
+	hertzOpts := []hertzconfig.Option{
 		server.WithListener(ln),
 		server.WithTransport(standard.NewTransporter),
 		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithHandleMethodNotAllowed(true),
 		server.WithStreamBody(true),
-		server.WithExitWaitTime(2*time.Second),
+		server.WithExitWaitTime(2 * time.Second),
 		otelOpt,
-	)
+	}
+	// Wire ServerConfig.ReadTimeoutMS to bound slow request headers/bodies
+	// without interfering with SSE response streaming or hijacked WebSockets
+	// (Hertz resets conn read timeout to 0 on hijack and only applies
+	// ReadTimeout while reading incoming HTTP requests).
+	if opts.Config.Server.ReadTimeoutMS > 0 {
+		hertzOpts = append(hertzOpts, server.WithReadTimeout(time.Duration(opts.Config.Server.ReadTimeoutMS)*time.Millisecond))
+	}
+	h := server.New(hertzOpts...)
 	h.Use(
 		middleware.RequestID(),
 		otelMw,
@@ -187,7 +197,7 @@ func mountPublicDomainRouters(
 		domains.askWaiters,
 		bothandler.WithBotOfferResolver(domains.sessionSvc),
 		bothandler.WithSlotReleaser(domains.slotCoord),
-		bothandler.WithProjectVisibility(makeAgentProjectVisibilityChecker(domains)),
+		bothandler.WithProjectVisibility(domains.isAgentProjectVisible),
 		bothandler.WithSecretRedactor(redactor.Redactor()),
 	)
 	botrouter.RegisterProtected(h, botHandler, mwCfg)
@@ -243,18 +253,6 @@ func makeWhoAmIAgentResolver(domains *domainBundle) authhandler.WhoAmIAgentConte
 	}
 }
 
-func makeAgentProjectVisibilityChecker(domains *domainBundle) bothandler.ProjectVisibilityChecker {
-	return func(ctx context.Context, botID, boundProjectID, targetProjectID string) (bool, error) {
-		if domains == nil || domains.internalWorktree == nil {
-			return false, nil
-		}
-		return domains.internalWorktree.IsProjectVisible(ctx, workspacert.InternalWorktreeScope{
-			BotID:     strings.TrimSpace(botID),
-			ProjectID: strings.TrimSpace(boundProjectID),
-		}, targetProjectID)
-	}
-}
-
 func makeHubPublisher(
 	hub *realtime.Hub,
 	revNotifier *multiRevocationNotifier,
@@ -298,27 +296,63 @@ func decodeScopeStringMap(raw string) map[string]string {
 	return out
 }
 
+// decodePatchPayload parses a ChangeEvent PatchJSON object while preserving
+// native JSON types (strings, booleans, int64/uint64/float64 numbers, arrays,
+// and nested objects) and dropping explicit null keys so Global SSE payloads
+// keep exact structured types across downstream secret redaction.
 func decodePatchPayload(raw *string) map[string]any {
 	out := make(map[string]any)
-	if raw == nil || strings.TrimSpace(*raw) == "" {
+	if raw == nil {
 		return out
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(*raw), &fields); err != nil {
+	trimmed := strings.TrimSpace(*raw)
+	if trimmed == "" || trimmed == "{}" {
 		return out
 	}
-	for k, v := range fields {
-		if string(v) == "null" {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(v, &s); err == nil {
-			out[k] = s
-			continue
-		}
-		out[k] = string(v)
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&out); err != nil || out == nil {
+		return make(map[string]any)
+	}
+	maps.DeleteFunc(out, func(_ string, v any) bool { return v == nil })
+	for k, v := range out {
+		out[k] = normalizeJSONValue(v)
 	}
 	return out
+}
+
+// normalizeJSONValue converts json.Number tokens into native int64/uint64/float64
+// primitives recursively so SecretRedactor treats numbers as native scalars
+// instead of stringifying custom string-backed types.
+func normalizeJSONValue(v any) any {
+	switch tv := v.(type) {
+	case json.Number:
+		raw := string(tv)
+		if !strings.ContainsAny(raw, ".eE") {
+			if i, err := tv.Int64(); err == nil {
+				return i
+			}
+			if u, err := strconv.ParseUint(raw, 10, 64); err == nil {
+				return u
+			}
+		}
+		if f, err := tv.Float64(); err == nil {
+			return f
+		}
+		return raw
+	case map[string]any:
+		for k, elem := range tv {
+			tv[k] = normalizeJSONValue(elem)
+		}
+		return tv
+	case []any:
+		for i, elem := range tv {
+			tv[i] = normalizeJSONValue(elem)
+		}
+		return tv
+	default:
+		return v
+	}
 }
 
 func resolveGlobalSSEEventName(entity, action string) string {

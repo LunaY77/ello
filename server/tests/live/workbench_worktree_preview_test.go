@@ -296,7 +296,7 @@ func TestL1ManagedWorktreeHTMLPreview(t *testing.T) {
 	}
 	defer stream.Close()
 
-	// 5. Trigger a live run executing `ello space browser open`.
+	// 5. Trigger a live run executing `ello workbench browser open`.
 	sendResp, sendBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+sess.ID+"/messages", srv.APIToken, map[string]any{
 		"parts": []map[string]any{
 			{"type": "text", "text": "Open preview.html and verify security boundaries"},

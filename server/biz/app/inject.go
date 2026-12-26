@@ -422,8 +422,14 @@ func initPublicListenerAndHub(
 // terminal status, a session is archived or deleted, or a work item closes.
 // On session archive/delete, it also releases any SQLite worktree_leases rows
 // still held by that session so zombie leases never linger.
+//
+// Concurrency and shutdown invariants:
+//   - Only matching lifecycle entities inspect Workbench.ActiveLeaseCount()
+//     (O(1) with zero slice allocation) before scheduling asynchronous work.
+//   - Every spawned gopool task is tracked by b.reclaimWG and drained during
+//     domainBundle.closeAll BEFORE a.DB.Close(), preventing post-close DB races.
 func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *domainBundle, row *model.ChangeEvent) {
-	if row == nil {
+	if row == nil || b == nil {
 		return
 	}
 	entityID := strings.TrimSpace(row.EntityID)
@@ -434,11 +440,20 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *dom
 	if row.PatchJSON != nil {
 		patchRaw = strings.TrimSpace(*row.PatchJSON)
 	}
-	hasWBLeases := b != nil && b.workbenchSvc != nil && b.workbenchSvc.LeaseManager() != nil && len(b.workbenchSvc.LeaseManager().List("", false)) > 0
+	hasActiveLeases := func() bool {
+		return b.workbenchSvc != nil && b.workbenchSvc.ActiveLeaseCount() > 0
+	}
+	spawnTracked := func(fn func()) {
+		b.reclaimWG.Add(1)
+		gopool.CtxGo(ctx, func() {
+			defer b.reclaimWG.Done()
+			fn()
+		})
+	}
 
 	switch row.Entity {
 	case "run":
-		if !hasWBLeases || patchRaw == "" {
+		if patchRaw == "" || !hasActiveLeases() {
 			return
 		}
 		var patch struct {
@@ -453,7 +468,7 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *dom
 			string(scheduler.RunStatusCancelled),
 			string(scheduler.RunStatusInterrupted):
 			wb := b.workbenchSvc
-			gopool.CtxGo(ctx, func() {
+			spawnTracked(func() {
 				wb.ReclaimRun(ctx, entityID)
 				wb.ReconcileExitedLeases(ctx, "")
 			})
@@ -469,21 +484,21 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *dom
 			}
 		}
 		if reclaim {
-			if hasWBLeases {
+			if hasActiveLeases() {
 				wb := b.workbenchSvc
-				gopool.CtxGo(ctx, func() {
+				spawnTracked(func() {
 					wb.ReclaimSession(ctx, entityID, "session_closed")
 					wb.ReconcileExitedLeases(ctx, "")
 				})
 			}
 			if pair != nil {
-				gopool.CtxGo(ctx, func() {
+				spawnTracked(func() {
 					releaseSessionWorktreeLeases(ctx, pair, entityID)
 				})
 			}
 		}
 	case "work_item":
-		if !hasWBLeases {
+		if !hasActiveLeases() {
 			return
 		}
 		reclaim := row.Action == dal.ChangeActionDeleted
@@ -497,7 +512,7 @@ func dispatchLifecycleLeaseReclaim(ctx context.Context, pair *dal.DBPair, b *dom
 		}
 		if reclaim {
 			wb := b.workbenchSvc
-			gopool.CtxGo(ctx, func() {
+			spawnTracked(func() {
 				wb.ReclaimItem(ctx, entityID, "item_closed")
 			})
 		}

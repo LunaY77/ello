@@ -5,7 +5,6 @@ package live_test
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,25 +19,25 @@ import (
 	"time"
 )
 
-// TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
+// TestL1DelegationWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 // boots a real compiled `ello-server` daemon and invokes the real compiled
 // `ello` CLI binary inside an isolated ELLO_HOME to verify all six live
 // dual-binary acceptance scenarios:
-//  1. `ello swarm spawn --worktree-mode new_child` creates a child Git worktree
-//     & branch and completes with zero 409 lease self-conflict.
+//  1. `ello delegate start --worktree-mode new_child` creates a child Git
+//     worktree & branch and completes with zero 409 lease self-conflict.
 //  2. DAG downstream task (`--depends-on <upstream_task_id>`) automatically
-//     advances and executes on the scheduler once upstream runs `ello swarm complete`,
-//     and the idle Coordinator receives a settled `[mail:reply]` wakeup.
+//     advances and executes on the scheduler once upstream runs `ello delegate done`,
+//     and the idle Coordinator receives a settled `[delegate:settled]` wakeup.
 //  3. `ello mail ask --wait` releases its concurrency slot while waiting for a
 //     peer Bot's `ello mail reply` and resumes cleanly on the hot path.
-//  4. `ello space stage --cmd ... --wait-port <port>` succeeds WITHOUT `--url`,
+//  4. `ello workbench stage --cmd ... --wait-port <port>` succeeds WITHOUT `--url`,
 //     defaults lease level to `acceptance`, and closing the linked WorkItem (`done`)
-//     or calling `ello space cleanup` terminates the staged process PID cleanly.
+//     or calling `ello workbench cleanup` terminates the staged process PID cleanly.
 //  5. Triggering a real Automation waits for actual session Run completion before
 //     marking `automation_runs.status = "completed"` with the real assistant output.
 //  6. A clean ELLO_HOME automatically exposes the default `"default"` Browser
 //     Profile (`ello browser profiles --json`, zero `NO_BROWSER_PROFILE`).
-func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser(t *testing.T) {
+func TestL1DelegationWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser(t *testing.T) {
 	ctx := t.Context()
 
 	freeLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -84,103 +83,25 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		stageDoneOnce  sync.Once
 	)
 
+	const modelID = "local/live-orchestrate-check"
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-327-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0,
-						"id":    callID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "bash",
-							"arguments": string(args),
-						},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE(modelID, id, callID, cmd, 45)
 	}
-
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-327-check",
-			"choices": []map[string]any{{
-				"index":         0,
-				"delta":         map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
-			}},
-		})
-		return b
-	}
-
-	extractToolOut := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, mErr := json.Marshal(m.Content); mErr == nil {
-				return string(raw)
-			}
-		}
-		return ""
+		return mockStopSSE(modelID, id, text)
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"tool_call_id"`
-				Content    any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		var firstUserText, latestUserText string
-		for _, m := range reqPayload.Messages {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					if firstUserText == "" {
-						firstUserText = s
-					}
-					latestUserText = s
-				}
-			}
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		firstUserText := req.FirstUser
+		latestUserText := req.LatestUser
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
+		extractToolOut := func(_ []mockOpenAIMessage, callID string) string { return req.ToolOutput(callID) }
+		reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
 
 		switch {
-		// --- Scenario 1 & 2: Swarm Coordinator ---
-		case strings.Contains(firstUserText, "LIVE_327_SWARM_DAG"):
+		// --- Scenario 1 & 2: Delegation Coordinator ---
+		case strings.Contains(firstUserText, "LIVE_DELEGATION_DAG"):
 			if strings.Contains(latestUserText, "[delegate:settled]") && strings.Contains(latestUserText, "settled with status=completed") {
 				mu.Lock()
 				coordSettledPrompt = latestUserText
@@ -261,7 +182,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 			}
 
 		// --- Scenario 3: Mail Ask --wait Caller & Peer ---
-		case strings.Contains(firstUserText, "LIVE_327_MAIL_ASK_WAIT"):
+		case strings.Contains(firstUserText, "LIVE_MAIL_ASK_WAIT"):
 			mu.Lock()
 			askCallerTurn++
 			turn := askCallerTurn
@@ -292,8 +213,8 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 				writeChunk(stopSSE("c-peer-2", "peer-replied"))
 			}
 
-		// --- Scenario 4: Space Stage without --url + Lease Reclamation ---
-		case strings.Contains(firstUserText, "LIVE_327_SPACE_STAGE"):
+		// --- Scenario 4: Workbench Stage without --url + Lease Reclamation ---
+		case strings.Contains(firstUserText, "LIVE_WORKBENCH_STAGE"):
 			mu.Lock()
 			stageBotTurn++
 			turn := stageBotTurn
@@ -338,7 +259,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 			}
 
 		// --- Scenario 5: True Automation Completion ---
-		case strings.Contains(firstUserText, "LIVE_327_AUTOMATION_PROMPT"):
+		case strings.Contains(firstUserText, "LIVE_AUTOMATION_PROMPT"):
 			time.Sleep(150 * time.Millisecond)
 			writeChunk(stopSSE("c-auto-1", "AUTOMATION_TRUE_SUMMARY_327"))
 
@@ -354,13 +275,13 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		t.Fatalf("mkdir elloHome: %v", err)
 	}
 	modelsJSON := fmt.Sprintf(`{
-  "default": "local/live-327-check",
+  "default": %q,
   "base_url": %q,
-  "api_key": "sk-local-live-327-test-key-123456",
+  "api_key": "sk-local-live-orchestrate-test-key-123456",
   "models": [
-    {"id": "local/live-327-check", "name": "Local Live 327 Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
+    {"id": %q, "name": "Local Live Orchestrate Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
   ]
-}`, llmServer.URL+"/v1")
+}`, modelID, llmServer.URL+"/v1", modelID)
 	if err := os.WriteFile(filepath.Join(elloHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
 		t.Fatalf("write models.json: %v", err)
 	}
@@ -444,9 +365,9 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		t.Helper()
 		resp, body := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
 			"name":                    name,
-			"role":                    "Live 327 Verifier",
+			"role":                    "Orchestrate Verifier",
 			"default_harness_id":      "native",
-			"default_model":           "local/live-327-check",
+			"default_model":           modelID,
 			"default_permission_mode": "full_access",
 		})
 		if resp.StatusCode != http.StatusCreated {
@@ -504,8 +425,8 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		}
 	}
 
-	// ---- Scenario 1 & 2: Child Worktree Swarm Spawn (zero 409) + DAG Auto-Advance + Settled Wake ----
-	sendMsg(coordSess.ID, "LIVE_327_SWARM_DAG")
+	// ---- Scenario 1 & 2: Child Worktree Delegation Start (zero 409) + DAG Auto-Advance + Settled Wake ----
+	sendMsg(coordSess.ID, "LIVE_DELEGATION_DAG")
 	waitCh(downDoneCh, "DAG downstream auto-advance completion")
 	waitCh(coordSettledCh, "Coordinator settled [mail:reply] wakeup")
 
@@ -526,7 +447,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 	}
 
 	// ---- Scenario 3: Mail Ask --wait Slot Release + Hot Reply ----
-	sendMsg(askCallerHomeSID, "LIVE_327_MAIL_ASK_WAIT")
+	sendMsg(askCallerHomeSID, "LIVE_MAIL_ASK_WAIT")
 	waitCh(askDoneCh, "MailCaller327 hot ask --wait reply")
 
 	mu.Lock()
@@ -536,9 +457,9 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		t.Fatalf("Scenario 3 failed: expected hot replied PONG_FROM_PEER_327, got:\n%s", gotAskOut)
 	}
 
-	// ---- Scenario 4: Space Stage without --url + Default acceptance Lease + PID Reclamation ----
-	sendMsg(stageHomeSID, "LIVE_327_SPACE_STAGE")
-	waitCh(stageReadyCh, "StageBot327 ello space stage readiness")
+	// ---- Scenario 4: Workbench Stage without --url + Default acceptance Lease + PID Reclamation ----
+	sendMsg(stageHomeSID, "LIVE_WORKBENCH_STAGE")
+	waitCh(stageReadyCh, "StageBot ello workbench stage readiness")
 
 	mu.Lock()
 	gotStageOut := stageOut
@@ -590,7 +511,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		"name":            "Live327 Manual Automation",
 		"bot_id":          autoBotID,
 		"trigger_kind":    "manual",
-		"prompt":          "LIVE_327_AUTOMATION_PROMPT",
+		"prompt":          "LIVE_AUTOMATION_PROMPT",
 		"delivery_policy": "never",
 	})
 	if autoCreateResp.StatusCode != http.StatusCreated {
@@ -640,5 +561,5 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 		t.Fatalf("Scenario 5 failed: automation session records missing assistant output AUTOMATION_TRUE_SUMMARY_327:\n%s", string(recBody))
 	}
 
-	t.Logf("L1 live dual-binary test passed: server_pid=%d staged_pgid=%d (reclaimed, alive=false) verified child-worktree swarm spawn, DAG auto-advance + settled wake, mail ask --wait slot release, space stage optional --url + acceptance lease cleanup, true automation completion (>=100ms), and default browser profile", srv.PID, stageJSON.PGID)
+	t.Logf("L1 live dual-binary test passed: server_pid=%d staged_pgid=%d (reclaimed, alive=false) verified child-worktree delegation start, DAG auto-advance + settled wake, mail ask --wait slot release, workbench stage optional --url + acceptance lease cleanup, true automation completion (>=100ms), and default browser profile", srv.PID, stageJSON.PGID)
 }

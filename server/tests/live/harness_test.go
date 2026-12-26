@@ -731,3 +731,123 @@ func (s *sseStream) Close() {
 		_ = s.resp.Body.Close()
 	}
 }
+
+// mockOpenAIMessage mirrors the subset of OpenAI chat completion messages
+// inspected by L1 scripted mock LLM servers.
+type mockOpenAIMessage struct {
+	Role       string `json:"role"`
+	ToolCallID string `json:"tool_call_id"`
+	Content    any    `json:"content"`
+}
+
+// mockOpenAIRequest holds the decoded messages and first/latest user prompts
+// from an incoming mock OpenAI chat completion request.
+type mockOpenAIRequest struct {
+	Messages   []mockOpenAIMessage
+	FirstUser  string
+	LatestUser string
+}
+
+// parseMockOpenAIRequest decodes a chat completion request body and extracts
+// the first and latest user message texts.
+func parseMockOpenAIRequest(r *http.Request) mockOpenAIRequest {
+	body, _ := io.ReadAll(r.Body)
+	var payload struct {
+		Messages []mockOpenAIMessage `json:"messages"`
+	}
+	_ = json.Unmarshal(body, &payload)
+	req := mockOpenAIRequest{Messages: payload.Messages}
+	for _, m := range payload.Messages {
+		if m.Role == "user" {
+			if s, ok := m.Content.(string); ok {
+				if req.FirstUser == "" {
+					req.FirstUser = s
+				}
+				req.LatestUser = s
+			}
+		}
+	}
+	return req
+}
+
+// ToolOutput returns the serialized tool message content matching callID.
+func (r mockOpenAIRequest) ToolOutput(callID string) string {
+	for _, m := range r.Messages {
+		if m.Role != "tool" || m.ToolCallID != callID {
+			continue
+		}
+		if s, ok := m.Content.(string); ok {
+			return s
+		}
+		if raw, err := json.Marshal(m.Content); err == nil {
+			return string(raw)
+		}
+	}
+	return ""
+}
+
+// writeMockOpenAISSE writes a single OpenAI chat-completion SSE chunk followed
+// by the terminal [DONE] marker and flushes immediately.
+func writeMockOpenAISSE(w http.ResponseWriter, chunk []byte) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	flusher, _ := w.(http.Flusher)
+	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+// mockBashToolCallSSE encodes an OpenAI streaming chunk invoking the bash tool.
+func mockBashToolCallSSE(modelID, id, callID, cmd string, timeoutSec int) []byte {
+	argsMap := map[string]any{"command": cmd}
+	if timeoutSec > 0 {
+		argsMap["timeout"] = timeoutSec
+	}
+	args, _ := json.Marshal(argsMap)
+	b, _ := json.Marshal(map[string]any{
+		"id":      id,
+		"object":  "chat.completion.chunk",
+		"created": 1,
+		"model":   modelID,
+		"choices": []map[string]any{{
+			"index": 0,
+			"delta": map[string]any{
+				"role": "assistant",
+				"tool_calls": []map[string]any{{
+					"index": 0,
+					"id":    callID,
+					"type":  "function",
+					"function": map[string]any{
+						"name":      "bash",
+						"arguments": string(args),
+					},
+				}},
+			},
+			"finish_reason": "tool_calls",
+		}},
+	})
+	return b
+}
+
+// mockStopSSE encodes a terminal OpenAI streaming assistant text chunk.
+func mockStopSSE(modelID, id, text string) []byte {
+	b, _ := json.Marshal(map[string]any{
+		"id":      id,
+		"object":  "chat.completion.chunk",
+		"created": 1,
+		"model":   modelID,
+		"choices": []map[string]any{{
+			"index":         0,
+			"delta":         map[string]any{"role": "assistant", "content": text},
+			"finish_reason": "stop",
+		}},
+	})
+	return b
+}
+
+// decodeFirstJSONObject decodes the first JSON object found in raw into dst.
+func decodeFirstJSONObject(raw string, dst any) {
+	if idx := strings.Index(raw, "{"); idx >= 0 {
+		_ = json.NewDecoder(strings.NewReader(raw[idx:])).Decode(dst)
+	}
+}

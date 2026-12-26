@@ -653,3 +653,138 @@ func TestBridge_HeartbeatWatchdogRecoversPanicAndJoinsCleanly(t *testing.T) {
 		}
 	})
 }
+
+func TestBridge_ExecOutputBuffersAreBoundedAndMarkedTruncated(t *testing.T) {
+	t.Parallel()
+
+	const capBytes = 64
+	bridge := NewBridge(protocol.Config{
+		HeartbeatTimeout: 10 * time.Second,
+		RPCTimeout:       5 * time.Second,
+	}, WithMaxExecOutputBytes(capBytes))
+	peer := newFakePeerConn("conn-bounded", "dev_bounded", "execution_node", "host-bounded")
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- bridge.ServeConnection(context.Background(), peer, peer)
+	}()
+	defer func() {
+		_ = peer.Close(1000, "test_done")
+		if err := <-serveDone; err != nil {
+			t.Errorf("ServeConnection returned error: %v", err)
+		}
+	}()
+
+	regParams, _ := json.Marshal(protocol.RegisterParams{
+		HostID:       "host-bounded",
+		Capabilities: []protocol.Capability{protocol.CapabilityLinuxShell},
+	})
+	peer.pushFrame(t, protocol.RPCFrame{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`"reg-bounded"`),
+		Method:  "host.register",
+		Params:  regParams,
+	})
+	if resp := peer.readSentFrame(t); resp.Error != nil {
+		t.Fatalf("register failed: %v", resp.Error)
+	}
+
+	type execRes struct {
+		outcome *protocol.ExecOutcome
+		err     error
+	}
+	resCh := make(chan execRes, 1)
+	go func() {
+		out, err := bridge.ExecOnHost(context.Background(), ExecRequest{
+			HostID:     "host-bounded",
+			CallID:     "call-bounded-1",
+			Capability: protocol.CapabilityLinuxShell,
+			Action:     "run",
+			Args:       protocol.ExecArgs{Command: "yes"},
+			Timeout:    5 * time.Second,
+		})
+		resCh <- execRes{outcome: out, err: err}
+	}()
+
+	startFrame := peer.readSentFrame(t)
+	startOK, _ := json.Marshal(protocol.ExecStartResult{Accepted: true})
+	peer.pushFrame(t, protocol.RPCFrame{
+		JSONRPC: "2.0",
+		ID:      startFrame.ID,
+		Result:  startOK,
+	})
+
+	// Stream 20 chunks of 40 bytes each on stdout (800B total >> 64B cap) and
+	// 10 chunks of 30 bytes each on stderr (300B total >> 64B cap).
+	seq := 1
+	for range 20 {
+		chunkParams, _ := json.Marshal(protocol.ExecChunkParams{
+			CallID:     "call-bounded-1",
+			LeaseEpoch: 1,
+			Seq:        seq,
+			Stream:     protocol.ExecStreamStdout,
+			Data:       strings.Repeat("o", 40),
+		})
+		peer.pushFrame(t, protocol.RPCFrame{
+			JSONRPC: "2.0",
+			Method:  "host.exec.chunk",
+			Params:  chunkParams,
+		})
+		seq++
+	}
+	for range 10 {
+		chunkParams, _ := json.Marshal(protocol.ExecChunkParams{
+			CallID:     "call-bounded-1",
+			LeaseEpoch: 1,
+			Seq:        seq,
+			Stream:     protocol.ExecStreamStderr,
+			Data:       strings.Repeat("e", 30),
+		})
+		peer.pushFrame(t, protocol.RPCFrame{
+			JSONRPC: "2.0",
+			Method:  "host.exec.chunk",
+			Params:  chunkParams,
+		})
+		seq++
+	}
+
+	exitZero := 0
+	finishParams, _ := json.Marshal(protocol.ExecFinishParams{
+		CallID:     "call-bounded-1",
+		LeaseEpoch: 1,
+		Status:     protocol.ExecStatusOK,
+		ExitCode:   &exitZero,
+		DurationMs: 12,
+	})
+	peer.pushFrame(t, protocol.RPCFrame{
+		JSONRPC: "2.0",
+		Method:  "host.exec.finish",
+		Params:  finishParams,
+	})
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("ExecOnHost failed: %v", res.err)
+	}
+	out := res.outcome
+	if !out.OutputTruncated {
+		t.Fatalf("expected OutputTruncated=true, got %+v", out)
+	}
+	wantDropped := int64((800 - capBytes) + (300 - capBytes))
+	if out.TruncatedBytes != wantDropped {
+		t.Fatalf("TruncatedBytes = %d, want %d", out.TruncatedBytes, wantDropped)
+	}
+	if wantStdout := strings.Repeat("o", capBytes) + execOutputTruncatedMarker; out.Stdout != wantStdout {
+		t.Fatalf("Stdout = %q (len=%d), want len=%d", out.Stdout, len(out.Stdout), len(wantStdout))
+	}
+	if wantStderr := strings.Repeat("e", capBytes) + execOutputTruncatedMarker; out.Stderr != wantStderr {
+		t.Fatalf("Stderr = %q (len=%d), want len=%d", out.Stderr, len(out.Stderr), len(wantStderr))
+	}
+	totalChunkBytes := 0
+	for _, ch := range out.Chunks {
+		totalChunkBytes += len(ch.Data)
+	}
+	if totalChunkBytes > capBytes*2 {
+		t.Fatalf("total retained chunk bytes = %d, exceeds bound %d", totalChunkBytes, capBytes*2)
+	}
+}

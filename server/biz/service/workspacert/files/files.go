@@ -1,7 +1,7 @@
 // Package files implements Ello's os.Root-sandboxed workspace file runtime:
 // lazy directory tree loading with go-gitignore evaluation, strong-ETag atomic
 // file read/write/create/rename/delete, ripgrep + pure-Go fallback search,
-// line-level code review comments, and debounced FSWatcher SSE bridging.
+// and line-level code review comments.
 package files
 
 import (
@@ -18,7 +18,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/LunaY77/ello/server/biz/dal"
-	"github.com/LunaY77/ello/server/biz/dal/model"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/keylock"
@@ -39,24 +38,6 @@ const (
 
 	binaryControlRatioThreshold = 0.30
 )
-
-// ChangeEventHook receives committed SQLite change_events rows for fan-out.
-type ChangeEventHook func(ev *model.ChangeEvent)
-
-// GlobalEventPublisher publishes control-plane delta events (e.g. fs.changed,
-// git.status_dirty, code_comment updates) to GlobalEventBus.
-type GlobalEventPublisher interface {
-	PublishNamed(
-		eventName string,
-		entity string,
-		entityID string,
-		op string,
-		revision *int64,
-		payload any,
-		scope map[string]string,
-		explicitSeq int64,
-	)
-}
 
 // TreeNode represents a single lazy-loaded directory tree node.
 type TreeNode struct {

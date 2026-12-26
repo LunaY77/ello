@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"container/list"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
@@ -196,12 +196,9 @@ func (s *DeviceAuthService) IsDeviceActive(ctx context.Context, deviceID string)
 func (s *DeviceAuthService) ClearCache() {
 	s.cacheMu.Lock()
 	s.revocationGen++
-	clear(s.activeCache)
-	clear(s.activeElems)
-	s.activeOrder.Init()
+	s.activeCache.Purge()
 	clear(s.lastSeenAt)
-	clear(s.revokedDevices)
-	s.revokedOrder.Init()
+	s.revokedDevices.Purge()
 	s.cacheMu.Unlock()
 }
 
@@ -240,7 +237,7 @@ func (s *DeviceAuthService) loadActiveDevice(ctx context.Context, deviceID strin
 	}
 	if !s.cachePut(entry, &loadGen) {
 		s.cacheMu.Lock()
-		_, tombstoned := s.revokedDevices[deviceID]
+		tombstoned := s.revokedDevices.Contains(deviceID)
 		s.cacheMu.Unlock()
 		if tombstoned {
 			return nil, false, nil
@@ -263,63 +260,31 @@ func (s *DeviceAuthService) loadActiveDevice(ctx context.Context, deviceID strin
 func (s *DeviceAuthService) cacheGetWithGeneration(deviceID string) (*cachedDevice, uint64, bool) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	if _, revoked := s.revokedDevices[deviceID]; revoked {
+	if s.revokedDevices.Contains(deviceID) {
 		return nil, s.revocationGen, true
 	}
-	return s.activeCache[deviceID], s.revocationGen, false
+	cached, _ := s.activeCache.Get(deviceID)
+	return cached, s.revocationGen, false
 }
 
 func (s *DeviceAuthService) cachePut(entry *cachedDevice, expectedGen *uint64) bool {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	if _, revoked := s.revokedDevices[entry.deviceID]; revoked {
+	if s.revokedDevices.Contains(entry.deviceID) {
 		return false
 	}
 	if expectedGen != nil && s.revocationGen != *expectedGen {
 		return false
 	}
-	if elem, exists := s.activeElems[entry.deviceID]; exists {
-		s.activeCache[entry.deviceID] = entry
-		s.activeOrder.MoveToBack(elem)
-		return true
-	}
-	for len(s.activeCache) >= s.maxCacheEntries {
-		front := s.activeOrder.Front()
-		if front == nil {
-			break
-		}
-		evictedID := front.Value.(string)
-		s.activeOrder.Remove(front)
-		delete(s.activeElems, evictedID)
-		delete(s.activeCache, evictedID)
-	}
-	s.activeCache[entry.deviceID] = entry
-	s.activeElems[entry.deviceID] = s.activeOrder.PushBack(entry.deviceID)
+	s.activeCache.Add(entry.deviceID, entry)
 	return true
 }
 
 func (s *DeviceAuthService) cacheEvictRevoked(deviceID string) {
 	s.cacheMu.Lock()
 	s.revocationGen++
-	if elem, exists := s.revokedDevices[deviceID]; exists {
-		s.revokedOrder.MoveToBack(elem)
-	} else {
-		for len(s.revokedDevices) >= s.maxCacheEntries {
-			front := s.revokedOrder.Front()
-			if front == nil {
-				break
-			}
-			oldID := front.Value.(string)
-			s.revokedOrder.Remove(front)
-			delete(s.revokedDevices, oldID)
-		}
-		s.revokedDevices[deviceID] = s.revokedOrder.PushBack(deviceID)
-	}
-	if elem, ok := s.activeElems[deviceID]; ok {
-		s.activeOrder.Remove(elem)
-		delete(s.activeElems, deviceID)
-	}
-	delete(s.activeCache, deviceID)
+	s.revokedDevices.Add(deviceID, struct{}{})
+	s.activeCache.Remove(deviceID)
 	delete(s.lastSeenAt, deviceID)
 	s.cacheMu.Unlock()
 }
@@ -405,15 +370,13 @@ func (r *StreamTicketRecord) AllowsChannel(channel string) bool {
 }
 
 // StreamTicketStore manages short-lived, single-use SSE/WebSocket authentication
-// tickets with bounded FIFO capacity and instant device revocation cleanup.
+// tickets with bounded LRU/FIFO capacity and instant device revocation cleanup.
 type StreamTicketStore struct {
-	ttl        time.Duration
-	maxTickets int
-	nowFunc    func() time.Time
+	ttl     time.Duration
+	nowFunc func() time.Time
 
 	mu      sync.Mutex
-	order   *list.List
-	tickets map[string]*list.Element
+	tickets *simplelru.LRU[string, *StreamTicketRecord]
 }
 
 // NewStreamTicketStore constructs a StreamTicketStore with default TTL and
@@ -428,12 +391,11 @@ func NewStreamTicketStore(ttl time.Duration, maxTickets int, nowFunc func() time
 	if nowFunc == nil {
 		nowFunc = func() time.Time { return time.Now().UTC() }
 	}
+	lruCache, _ := simplelru.NewLRU[string, *StreamTicketRecord](maxTickets, nil)
 	return &StreamTicketStore{
-		ttl:        ttl,
-		maxTickets: maxTickets,
-		nowFunc:    nowFunc,
-		order:      list.New(),
-		tickets:    make(map[string]*list.Element),
+		ttl:     ttl,
+		nowFunc: nowFunc,
+		tickets: lruCache,
 	}
 }
 
@@ -472,17 +434,7 @@ func (s *StreamTicketStore) Issue(allowedChannels []string, deviceID, role strin
 
 	s.mu.Lock()
 	s.evictExpiredLocked(now)
-	for len(s.tickets) >= s.maxTickets {
-		front := s.order.Front()
-		if front == nil {
-			break
-		}
-		old := front.Value.(*StreamTicketRecord)
-		delete(s.tickets, old.Ticket)
-		s.order.Remove(front)
-	}
-	elem := s.order.PushBack(rec)
-	s.tickets[ticket] = elem
+	s.tickets.Add(ticket, rec)
 	s.mu.Unlock()
 
 	return ticket, FormatUTCISO(expiresAt), nil
@@ -502,21 +454,18 @@ func (s *StreamTicketStore) ConsumeRecord(ticket, channel string) (*StreamTicket
 	defer s.mu.Unlock()
 
 	s.evictExpiredLocked(now)
-	elem, ok := s.tickets[ticket]
+	rec, ok := s.tickets.Peek(ticket)
 	if !ok {
 		return nil, false
 	}
-	rec := elem.Value.(*StreamTicketRecord)
 	if !rec.ExpiresAt.After(now) {
-		delete(s.tickets, ticket)
-		s.order.Remove(elem)
+		s.tickets.Remove(ticket)
 		return nil, false
 	}
 	if !rec.AllowsChannel(channel) {
 		return rec, false
 	}
-	delete(s.tickets, ticket)
-	s.order.Remove(elem)
+	s.tickets.Remove(ticket)
 	return rec, true
 }
 
@@ -530,28 +479,22 @@ func (s *StreamTicketStore) RevokeDevice(deviceID string) int {
 	defer s.mu.Unlock()
 
 	removed := 0
-	for elem := s.order.Front(); elem != nil; {
-		next := elem.Next()
-		rec := elem.Value.(*StreamTicketRecord)
-		if rec.DeviceID == deviceID {
-			delete(s.tickets, rec.Ticket)
-			s.order.Remove(elem)
+	for _, key := range s.tickets.Keys() {
+		if rec, ok := s.tickets.Peek(key); ok && rec.DeviceID == deviceID {
+			s.tickets.Remove(key)
 			removed++
 		}
-		elem = next
 	}
 	return removed
 }
 
 func (s *StreamTicketStore) evictExpiredLocked(now time.Time) {
-	for elem := s.order.Front(); elem != nil; {
-		next := elem.Next()
-		rec := elem.Value.(*StreamTicketRecord)
-		if !rec.ExpiresAt.After(now) {
-			delete(s.tickets, rec.Ticket)
-			s.order.Remove(elem)
+	for {
+		key, rec, ok := s.tickets.GetOldest()
+		if !ok || rec.ExpiresAt.After(now) {
+			return
 		}
-		elem = next
+		s.tickets.Remove(key)
 	}
 }
 
@@ -565,12 +508,10 @@ type rateLimitEntry struct {
 type PairingExchangeRateLimiter struct {
 	maxRequests int
 	window      time.Duration
-	maxClients  int
 	nowFunc     func() time.Time
 
 	mu      sync.Mutex
-	order   *list.List
-	buckets map[string]*list.Element
+	buckets *simplelru.LRU[string, *rateLimitEntry]
 }
 
 // NewPairingExchangeRateLimiter creates a rate limiter with sensible defaults
@@ -588,13 +529,12 @@ func NewPairingExchangeRateLimiter(maxRequests int, window time.Duration, maxCli
 	if nowFunc == nil {
 		nowFunc = time.Now
 	}
+	lruCache, _ := simplelru.NewLRU[string, *rateLimitEntry](maxClients, nil)
 	return &PairingExchangeRateLimiter{
 		maxRequests: maxRequests,
 		window:      window,
-		maxClients:  maxClients,
 		nowFunc:     nowFunc,
-		order:       list.New(),
-		buckets:     make(map[string]*list.Element),
+		buckets:     lruCache,
 	}
 }
 
@@ -611,24 +551,11 @@ func (l *PairingExchangeRateLimiter) CheckAndRecord(clientIP string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	elem, exists := l.buckets[key]
-	var entry *rateLimitEntry
+	entry, exists := l.buckets.Get(key)
 	if !exists {
-		for len(l.buckets) >= l.maxClients {
-			oldest := l.order.Front()
-			if oldest == nil {
-				break
-			}
-			oldEntry := oldest.Value.(*rateLimitEntry)
-			delete(l.buckets, oldEntry.key)
-			l.order.Remove(oldest)
-		}
 		entry = &rateLimitEntry{key: key}
-		elem = l.order.PushBack(entry)
-		l.buckets[key] = elem
+		l.buckets.Add(key, entry)
 	} else {
-		l.order.MoveToBack(elem)
-		entry = elem.Value.(*rateLimitEntry)
 		entry.timestamps = pruneTimestamps(entry.timestamps, cutoff)
 	}
 
@@ -652,8 +579,7 @@ func (l *PairingExchangeRateLimiter) CheckAndRecord(clientIP string) error {
 func (l *PairingExchangeRateLimiter) Clear() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.order.Init()
-	clear(l.buckets)
+	l.buckets.Purge()
 }
 
 func pruneTimestamps(ts []time.Time, cutoff time.Time) []time.Time {

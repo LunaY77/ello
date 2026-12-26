@@ -40,129 +40,46 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 	var (
 		mu sync.Mutex
 
-		itemID                string
-		cancelWatchID         string
-		phase1Completed       bool
-		sawMidPhase1LiveSteer bool
-		slowStepWaitOnce      sync.Once
-		swarmTaskDoneCh       = make(chan struct{})
-		swarmTaskOnce         sync.Once
-		leadPhase1Ch          = make(chan struct{})
-		leadPhase1Once        sync.Once
-		leadWebhookCh         = make(chan struct{})
-		leadWebhookOnce       sync.Once
-		leadFinishCh          = make(chan struct{})
-		leadFinishOnce        sync.Once
-		workerTurn            int
+		itemID             string
+		cancelWatchID      string
+		lifecycleCompleted bool
+		sawMidRunLiveSteer bool
+		slowStepWaitOnce   sync.Once
+		swarmTaskDoneCh    = make(chan struct{})
+		swarmTaskOnce      sync.Once
+		leadLifecycleCh    = make(chan struct{})
+		leadLifecycleOnce  sync.Once
+		leadWebhookCh      = make(chan struct{})
+		leadWebhookOnce    sync.Once
+		leadFinishCh       = make(chan struct{})
+		leadFinishOnce     sync.Once
+		workerTurn         int
 	)
 
+	const modelID = "local/live-workitem-timeline-check"
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-369-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0,
-						"id":    callID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "bash",
-							"arguments": string(args),
-						},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE(modelID, id, callID, cmd, 45)
 	}
-
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-369-check",
-			"choices": []map[string]any{{
-				"index":         0,
-				"delta":         map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
-			}},
-		})
-		return b
-	}
-
-	type reqMsg struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}
-
-	extractToolOut := func(msgs []reqMsg, callID string) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
-	}
-
-	decodeFirstJSON := func(raw string, dst any) {
-		if idx := strings.Index(raw, "{"); idx >= 0 {
-			_ = json.NewDecoder(strings.NewReader(raw[idx:])).Decode(dst)
-		}
+		return mockStopSSE(modelID, id, text)
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []reqMsg `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		var firstUserText, latestUserText string
-		for _, m := range reqPayload.Messages {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					if firstUserText == "" {
-						firstUserText = s
-					}
-					latestUserText = s
-				}
-			}
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		firstUserText := req.FirstUser
+		latestUserText := req.LatestUser
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
 
 		isWebhook := strings.Contains(latestUserText, "LunaY77/ello#369") && strings.Contains(latestUserText, "Pull request")
-		isPhase2 := strings.Contains(latestUserText, "LIVE_369_PHASE_DONE")
+		isCloseStep := strings.Contains(latestUserText, "LIVE_WORKITEM_LIFECYCLE_DONE")
 		isSettledMail := strings.Contains(latestUserText, "[delegate:settled]") && strings.Contains(latestUserText, "settled with status=completed")
 
 		mu.Lock()
-		isPhase1Done := phase1Completed
+		isLifecycleDone := lifecycleCompleted
 		mu.Unlock()
 
 		switch {
-		// Worker receives delegated Swarm task and completes it.
+		// Worker receives delegated task and completes it.
 		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "执行六类动态联调"):
 			mu.Lock()
 			workerTurn++
@@ -174,51 +91,51 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 				if len(m) > 1 {
 					tid = m[1]
 				}
-				writeChunk(toolCallSSE("w-369-1", "call_369_complete", fmt.Sprintf(`ello delegate done %s --summary "all-six-ok"`, tid)))
+				writeChunk(toolCallSSE("w-tl-1", "call_tl_complete", fmt.Sprintf(`ello delegate done %s --summary "all-six-ok"`, tid)))
 			} else {
 				swarmTaskOnce.Do(func() { close(swarmTaskDoneCh) })
-				writeChunk(stopSSE("w-369-2", "worker-done-369"))
+				writeChunk(stopSSE("w-tl-2", "worker-done"))
 			}
 
 		// Lead receives webhook-triggered once_wait wakeup -> acknowledge.
 		case isWebhook:
 			leadWebhookOnce.Do(func() { close(leadWebhookCh) })
-			writeChunk(stopSSE("l-369-watch-ack", "watch-triggered-ack"))
+			writeChunk(stopSSE("l-tl-watch-ack", "watch-triggered-ack"))
 
-		// Lead phase 2: close work item via `ello items done`.
-		case isPhase2:
+		// Close work item via `ello items done`.
+		case isCloseStep:
 			mu.Lock()
 			curItem := itemID
-			hasDoneOut := extractToolOut(reqPayload.Messages, "call_369_done") != ""
+			hasDoneOut := req.ToolOutput("call_tl_done") != ""
 			mu.Unlock()
 			if !hasDoneOut {
-				writeChunk(toolCallSSE("l-369-done", "call_369_done", fmt.Sprintf(`ello items done %s --json`, curItem)))
+				writeChunk(toolCallSSE("l-tl-done", "call_tl_done", fmt.Sprintf(`ello items done %s --json`, curItem)))
 			} else {
 				leadFinishOnce.Do(func() { close(leadFinishCh) })
-				writeChunk(stopSSE("l-369-done-ok", "done-369"))
+				writeChunk(stopSSE("l-tl-done-ok", "done"))
 			}
 
-		// Lead phase 1: exercise create, status transitions, owner reassignment, share/unshare,
-		// swarm spawn, and watch-pr/unwatch. Checked BEFORE settled-mail ack so mid-Phase-1
-		// LiveSteer injection of `[mail:...] settled with status=completed` never aborts Phase 1;
-		// steps advance idempotently based on observed tool outputs.
-		case strings.Contains(firstUserText, "LIVE_369_PHASE_LIFECYCLE") && !isPhase1Done:
+		// Primary lifecycle run: exercise create, status transitions, owner reassignment,
+		// share/unshare, delegation start, and watch-pr/unwatch. Checked BEFORE settled-mail
+		// ack so mid-run LiveSteer injection of `[delegate:settled] ... settled with status=completed`
+		// never aborts the active command sequence; steps advance idempotently based on observed tool outputs.
+		case strings.Contains(firstUserText, "LIVE_WORKITEM_LIFECYCLE_RUN") && !isLifecycleDone:
 			mu.Lock()
 			if isSettledMail {
-				sawMidPhase1LiveSteer = true
+				sawMidRunLiveSteer = true
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_369_create"); out != "" && itemID == "" {
+			if out := req.ToolOutput("call_tl_create"); out != "" && itemID == "" {
 				var created struct {
 					ID string `json:"id"`
 				}
-				decodeFirstJSON(out, &created)
+				decodeFirstJSONObject(out, &created)
 				itemID = created.ID
 			}
-			if out := extractToolOut(reqPayload.Messages, "call_369_watch_cancel"); out != "" && cancelWatchID == "" {
+			if out := req.ToolOutput("call_tl_watch_cancel"); out != "" && cancelWatchID == "" {
 				var wres struct {
 					WaitID string `json:"wait_id"`
 				}
-				decodeFirstJSON(out, &wres)
+				decodeFirstJSONObject(out, &wres)
 				cancelWatchID = wres.WaitID
 			}
 			curItem := itemID
@@ -226,32 +143,32 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 			mu.Unlock()
 
 			switch {
-			case extractToolOut(reqPayload.Messages, "call_369_create") == "":
-				writeChunk(toolCallSSE("l-369-1", "call_369_create", `ello items create --title "工作项六类自动动态实机验证" --json`))
-			case extractToolOut(reqPayload.Messages, "call_369_inprog") == "":
-				writeChunk(toolCallSSE("l-369-2", "call_369_inprog", fmt.Sprintf(`ello items update %s --status in_progress --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_waiting") == "":
-				writeChunk(toolCallSSE("l-369-3", "call_369_waiting", fmt.Sprintf(`ello items update %s --status waiting --waiting-note "等待 CI 与独立审查" --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_owner") == "":
-				writeChunk(toolCallSSE("l-369-4", "call_369_owner", fmt.Sprintf(`ello items update %s --owner WorkerTimeline369 --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_share1") == "":
-				writeChunk(toolCallSSE("l-369-5", "call_369_share1", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access read --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_share_dup") == "":
+			case req.ToolOutput("call_tl_create") == "":
+				writeChunk(toolCallSSE("l-tl-1", "call_tl_create", `ello items create --title "工作项六类自动动态实机验证" --json`))
+			case req.ToolOutput("call_tl_inprog") == "":
+				writeChunk(toolCallSSE("l-tl-2", "call_tl_inprog", fmt.Sprintf(`ello items update %s --status in_progress --json`, curItem)))
+			case req.ToolOutput("call_tl_waiting") == "":
+				writeChunk(toolCallSSE("l-tl-3", "call_tl_waiting", fmt.Sprintf(`ello items update %s --status waiting --waiting-note "等待 CI 与独立审查" --json`, curItem)))
+			case req.ToolOutput("call_tl_owner") == "":
+				writeChunk(toolCallSSE("l-tl-4", "call_tl_owner", fmt.Sprintf(`ello items update %s --owner WorkerTimeline369 --json`, curItem)))
+			case req.ToolOutput("call_tl_share1") == "":
+				writeChunk(toolCallSSE("l-tl-5", "call_tl_share1", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access read --json`, curItem)))
+			case req.ToolOutput("call_tl_share_dup") == "":
 				// Idempotent re-share with same level must produce zero duplicate entry.
-				writeChunk(toolCallSSE("l-369-6", "call_369_share_dup", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access read --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_share_write") == "":
-				writeChunk(toolCallSSE("l-369-7", "call_369_share_write", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access write --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_unshare") == "":
-				writeChunk(toolCallSSE("l-369-8", "call_369_unshare", fmt.Sprintf(`ello items unshare %s --with ReviewerTimeline369 --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_spawn") == "":
-				writeChunk(toolCallSSE("l-369-9", "call_369_spawn", fmt.Sprintf(`ello delegate start --to WorkerTimeline369 --title "执行六类动态联调" --item %s`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_watch_cancel") == "":
+				writeChunk(toolCallSSE("l-tl-6", "call_tl_share_dup", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access read --json`, curItem)))
+			case req.ToolOutput("call_tl_share_write") == "":
+				writeChunk(toolCallSSE("l-tl-7", "call_tl_share_write", fmt.Sprintf(`ello items share %s --with ReviewerTimeline369 --access write --json`, curItem)))
+			case req.ToolOutput("call_tl_unshare") == "":
+				writeChunk(toolCallSSE("l-tl-8", "call_tl_unshare", fmt.Sprintf(`ello items unshare %s --with ReviewerTimeline369 --json`, curItem)))
+			case req.ToolOutput("call_tl_spawn") == "":
+				writeChunk(toolCallSSE("l-tl-9", "call_tl_spawn", fmt.Sprintf(`ello delegate start --to WorkerTimeline369 --title "执行六类动态联调" --item %s`, curItem)))
+			case req.ToolOutput("call_tl_watch_cancel") == "":
 				// Explicit --item watch-pr followed by unwatch.
-				writeChunk(toolCallSSE("l-369-10", "call_369_watch_cancel", fmt.Sprintf(`ello automation watch-pr LunaY77/ello#368 --item %s --json`, curItem)))
-			case extractToolOut(reqPayload.Messages, "call_369_unwatch") == "":
-				// Simulate a slow step after swarm spawn so WorkerTimeline369's
-				// `swarm complete` deterministically injects `settled with status=completed`
-				// via LiveSteer mid-Phase-1 across both fast and slow CI runners.
+				writeChunk(toolCallSSE("l-tl-10", "call_tl_watch_cancel", fmt.Sprintf(`ello automation watch-pr LunaY77/ello#368 --item %s --json`, curItem)))
+			case req.ToolOutput("call_tl_unwatch") == "":
+				// Simulate a slow step after delegation start so WorkerTimeline369's
+				// `delegate done` deterministically injects `settled with status=completed`
+				// via LiveSteer mid-run across both fast and slow CI runners.
 				slowStepWaitOnce.Do(func() {
 					select {
 					case <-swarmTaskDoneCh:
@@ -259,24 +176,24 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 					case <-time.After(15 * time.Second):
 					}
 				})
-				writeChunk(toolCallSSE("l-369-11", "call_369_unwatch", fmt.Sprintf(`ello automation unwatch %s --json`, curCancelWID)))
-			case extractToolOut(reqPayload.Messages, "call_369_watch_fire") == "":
+				writeChunk(toolCallSSE("l-tl-11", "call_tl_unwatch", fmt.Sprintf(`ello automation unwatch %s --json`, curCancelWID)))
+			case req.ToolOutput("call_tl_watch_fire") == "":
 				// Omit --item so server auto-resolves the unique active work item bound to this session!
-				writeChunk(toolCallSSE("l-369-12", "call_369_watch_fire", `ello automation watch-pr LunaY77/ello#369 --json`))
+				writeChunk(toolCallSSE("l-tl-12", "call_tl_watch_fire", `ello automation watch-pr LunaY77/ello#369 --json`))
 			default:
 				mu.Lock()
-				phase1Completed = true
+				lifecycleCompleted = true
 				mu.Unlock()
-				leadPhase1Once.Do(func() { close(leadPhase1Ch) })
-				writeChunk(stopSSE("l-369-13", "phase1-complete"))
+				leadLifecycleOnce.Do(func() { close(leadLifecycleCh) })
+				writeChunk(stopSSE("l-tl-13", "lifecycle-complete"))
 			}
 
-		// Lead receives settled swarm reply wakeup after Phase 1 -> quietly acknowledge.
+		// Lead receives settled delegation reply wakeup after lifecycle run -> quietly acknowledge.
 		case isSettledMail:
-			writeChunk(stopSSE("l-369-swarm-ack", "swarm-settled-ack"))
+			writeChunk(stopSSE("l-tl-swarm-ack", "swarm-settled-ack"))
 
 		default:
-			writeChunk(stopSSE("l-369-def", "ok"))
+			writeChunk(stopSSE("l-tl-def", "ok"))
 		}
 	}))
 	defer func() {
@@ -290,13 +207,13 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 		t.Fatalf("mkdir elloHome: %v", err)
 	}
 	modelsJSON := fmt.Sprintf(`{
-  "default": "local/live-369-check",
+  "default": %q,
   "base_url": %q,
-  "api_key": "sk-local-live-369-test-key-123456",
+  "api_key": "sk-local-live-timeline-test-key-123456",
   "models": [
-    {"id": "local/live-369-check", "name": "Local Live 369 Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
+    {"id": %q, "name": "Local Live WorkItem Timeline Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
   ]
-}`, llmServer.URL+"/v1")
+}`, modelID, llmServer.URL+"/v1", modelID)
 	if err := os.WriteFile(filepath.Join(elloHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
 		t.Fatalf("write models.json: %v", err)
 	}
@@ -310,9 +227,9 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 		t.Helper()
 		resp, body := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
 			"name":                    name,
-			"role":                    "Live 369 Verifier",
+			"role":                    "WorkItem Timeline Verifier",
 			"default_harness_id":      "native",
-			"default_model":           "local/live-369-check",
+			"default_model":           modelID,
 			"default_permission_mode": "full_access",
 		})
 		if resp.StatusCode != http.StatusCreated {
@@ -370,20 +287,20 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 		}
 	}
 
-	// Phase 1: run status transitions, owner reassignment, share/unshare, swarm spawn/complete, watch-pr/unwatch, and auto-resolved watch-pr.
-	sendUserMsg(leadHomeSID, "LIVE_369_PHASE_LIFECYCLE")
-	waitCh(leadPhase1Ch, "lead phase 1 lifecycle commands")
-	waitCh(swarmTaskDoneCh, "worker swarm task completion")
+	// Step 1: run status transitions, owner reassignment, share/unshare, delegation start/done, watch-pr/unwatch, and auto-resolved watch-pr.
+	sendUserMsg(leadHomeSID, "LIVE_WORKITEM_LIFECYCLE_RUN")
+	waitCh(leadLifecycleCh, "lead lifecycle commands")
+	waitCh(swarmTaskDoneCh, "worker delegation task completion")
 
 	mu.Lock()
 	createdItemID := itemID
-	gotMidPhase1Steer := sawMidPhase1LiveSteer
+	gotMidRunSteer := sawMidRunLiveSteer
 	mu.Unlock()
 	if createdItemID == "" {
-		t.Fatalf("expected created work item ID from phase 1")
+		t.Fatalf("expected created work item ID from lifecycle run")
 	}
-	if !gotMidPhase1Steer {
-		t.Fatalf("expected worker swarm settlement LiveSteer message to inject during lead phase 1")
+	if !gotMidRunSteer {
+		t.Fatalf("expected worker delegation settlement LiveSteer message to inject during lead run")
 	}
 
 	// Category 4: add an external PR link (twice to confirm idempotent dedup) and a URL link, then remove URL link.
@@ -438,9 +355,9 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 	}
 	waitCh(leadWebhookCh, "once_wait webhook wakeup for PR #369")
 
-	// Phase 2: mark the work item done via `ello items done`.
-	sendUserMsg(leadHomeSID, "LIVE_369_PHASE_DONE")
-	waitCh(leadFinishCh, "lead phase 2 items done")
+	// Final step: mark the work item done via `ello items done`.
+	sendUserMsg(leadHomeSID, "LIVE_WORKITEM_LIFECYCLE_DONE")
+	waitCh(leadFinishCh, "lead items done")
 
 	// Verify via compiled `ello items show <id> --json` binary output!
 	cliEnv := isolatedEnvMap(srv.HomeDir, srv.ElloHome)

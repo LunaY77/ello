@@ -239,8 +239,8 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 	if b.headlessPool != nil {
 		_ = b.headlessPool.Close(ctx)
 	}
-	if b.workbenchSvc != nil && b.workbenchSvc.LeaseManager() != nil {
-		_ = b.workbenchSvc.LeaseManager().ReclaimAll(ctx, "server_shutdown")
+	if b.workbenchSvc != nil {
+		_ = b.workbenchSvc.ReclaimAll(ctx, "server_shutdown")
 	}
 	if b.terminalSvc != nil {
 		_ = b.terminalSvc.Close()
@@ -251,4 +251,7 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 	if b.runTokens != nil {
 		b.runTokens.Clear()
 	}
+	// Drain any in-flight asynchronous lifecycle lease reclaim tasks before
+	// cleanupResources closes SQLite pools.
+	b.reclaimWG.Wait()
 }

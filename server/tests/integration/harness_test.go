@@ -5,99 +5,27 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/LunaY77/ello/server/biz/app"
 )
 
-var (
-	buildServerOnce sync.Once
-	builtServerDir  string
-	builtServerPath string
-	builtServerErr  error
-)
-
-func TestMain(m *testing.M) {
-	code := m.Run()
-	if builtServerDir != "" {
-		_ = os.RemoveAll(builtServerDir)
-	}
-	os.Exit(code)
-}
-
-func buildElloServerBinary(t *testing.T) string {
-	t.Helper()
-	buildServerOnce.Do(func() {
-		binName := "ello-server"
-		if runtime.GOOS == "windows" {
-			binName += ".exe"
-		}
-		if envDir := strings.TrimSpace(os.Getenv("ELLO_BIN_DIR")); envDir != "" {
-			absDir, err := filepath.Abs(envDir)
-			if err != nil {
-				builtServerErr = fmt.Errorf("resolve ELLO_BIN_DIR %q: %w", envDir, err)
-				return
-			}
-			candidate := filepath.Join(absDir, binName)
-			fi, statErr := os.Stat(candidate)
-			if statErr != nil {
-				builtServerErr = fmt.Errorf("ELLO_BIN_DIR missing %s at %s: %w", binName, candidate, statErr)
-				return
-			}
-			if fi.IsDir() {
-				builtServerErr = fmt.Errorf("ELLO_BIN_DIR %s path %s is a directory", binName, candidate)
-				return
-			}
-			builtServerPath = candidate
-			return
-		}
-
-		tmpDir, err := os.MkdirTemp("", "ello-server-integration-bin-*")
-		if err != nil {
-			builtServerErr = err
-			return
-		}
-		builtServerDir = tmpDir
-		outPath := filepath.Join(tmpDir, binName)
-		serverModuleRoot, err := filepath.Abs(filepath.Join("..", ".."))
-		if err != nil {
-			builtServerErr = err
-			return
-		}
-		cmd := exec.Command("go", "build", "-trimpath", "-o", outPath, "./cmd/ello-server")
-		cmd.Dir = serverModuleRoot
-		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			builtServerErr = fmt.Errorf("go build ./cmd/ello-server: %w\n%s", err, string(output))
-			return
-		}
-		builtServerPath = outPath
-	})
-	if builtServerErr != nil {
-		t.Fatalf("build ello-server binary: %v", builtServerErr)
-	}
-	return builtServerPath
-}
-
-type liveServerOpts struct {
+type inProcessServerOpts struct {
 	DataDir        string
 	DBPath         string
 	HomeDir        string
+	Addr           string
 	MaxBodyBytes   int64
 	SSEHeartbeatMS int
-	ExtraArgs      []string
-	ExtraEnv       map[string]string
+	AllowPublic    bool
 }
 
 type lockedBuffer struct {
@@ -117,59 +45,55 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-type liveServer struct {
+type inProcessServer struct {
+	App       *app.App
 	BaseURL   string
 	Addr      string
 	APIToken  string
 	TokenPath string
 	DataDir   string
 	DBPath    string
-	cmd       *exec.Cmd
 	stderrBuf *lockedBuffer
-	waitDone  chan struct{}
+	cancel    context.CancelFunc
+	serveDone chan error
 	stopOnce  sync.Once
 }
 
-func (s *liveServer) Stop(t *testing.T) {
+func (s *inProcessServer) Stop(t *testing.T) {
 	t.Helper()
 	s.stopOnce.Do(func() {
-		if s.cmd != nil && s.cmd.Process != nil {
-			_ = s.cmd.Process.Kill()
+		if s.cancel != nil {
+			s.cancel()
 		}
-		if s.waitDone != nil {
+		if s.serveDone != nil {
 			select {
-			case <-s.waitDone:
+			case err := <-s.serveDone:
+				if err != nil {
+					t.Errorf("in-process ello-server Serve error: %v", err)
+				}
 			case <-time.After(5 * time.Second):
-				t.Logf("warning: ello-server process did not exit within 5s")
+				t.Errorf("in-process ello-server did not stop within 5s")
 			}
+		}
+		if s.App != nil {
+			_ = s.App.Shutdown(context.Background())
 		}
 	})
 }
 
-func replaceEnvVars(base []string, overrides map[string]string) []string {
-	upperOverrides := make(map[string]struct{}, len(overrides))
-	for k := range overrides {
-		upperOverrides[strings.ToUpper(k)] = struct{}{}
-	}
-	out := make([]string, 0, len(base)+len(overrides))
-	for _, entry := range base {
-		k, _, ok := strings.Cut(entry, "=")
-		if ok {
-			if _, drop := upperOverrides[strings.ToUpper(k)]; drop {
-				continue
-			}
-		}
-		out = append(out, entry)
-	}
-	for k, v := range overrides {
-		out = append(out, k+"="+v)
-	}
-	return out
-}
-
-func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
+// startInProcessServer boots a real SQLite-backed Hertz app.App directly in
+// process on 127.0.0.1:0 (or opts.Addr) with zero `go build` subprocess
+// cold-starts; black-box compiled-binary tests live under server/tests/live.
+func startInProcessServer(t *testing.T, opts inProcessServerOpts) *inProcessServer {
 	t.Helper()
-	binPath := buildElloServerBinary(t)
+	t.Setenv("ELLO_DISABLE_LIVE_HARNESS_PROBE", "1")
+	homeDir := opts.HomeDir
+	if homeDir == "" {
+		homeDir = t.TempDir()
+	}
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	installOfflineGHStub(t, homeDir)
 
 	dataDir := opts.DataDir
 	if dataDir == "" {
@@ -179,147 +103,78 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	if dbPath == "" {
 		dbPath = filepath.Join(dataDir, "ello.db")
 	}
-	heartbeatMS := opts.SSEHeartbeatMS
-	if heartbeatMS <= 0 {
-		heartbeatMS = 50
-	}
 
-	args := []string{
-		"--db", dbPath,
-		"--data-dir", dataDir,
-		"serve",
-		"--addr", "127.0.0.1:0",
-		"--sse-heartbeat-ms", fmt.Sprintf("%d", heartbeatMS),
+	cfg := app.DefaultConfig()
+	cfg.Server.Addr = opts.Addr
+	if cfg.Server.Addr == "" {
+		cfg.Server.Addr = "127.0.0.1:0"
+	}
+	cfg.Database.Path = dbPath
+	if opts.SSEHeartbeatMS > 0 {
+		cfg.Server.SSEHeartbeatIntervalMS = opts.SSEHeartbeatMS
+	} else {
+		cfg.Server.SSEHeartbeatIntervalMS = 50
 	}
 	if opts.MaxBodyBytes > 0 {
-		args = append(args, "--max-body-bytes", fmt.Sprintf("%d", opts.MaxBodyBytes))
+		cfg.Server.MaxBodyBytes = opts.MaxBodyBytes
 	}
-	args = append(args, opts.ExtraArgs...)
 
-	cmd := exec.Command(binPath, args...)
-	envOverrides := map[string]string{
-		"ELLO_DISABLE_LIVE_HARNESS_PROBE": "1",
-	}
-	if opts.HomeDir != "" {
-		envOverrides["HOME"] = opts.HomeDir
-		envOverrides["USERPROFILE"] = opts.HomeDir
-	}
-	for k, v := range opts.ExtraEnv {
-		envOverrides[k] = v
-	}
-	cmd.Env = replaceEnvVars(os.Environ(), envOverrides)
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("StdoutPipe: %v", err)
-	}
 	stderrBuf := &lockedBuffer{}
-	cmd.Stderr = stderrBuf
-
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start ello-server: %v", err)
-	}
-
-	stdoutDone := make(chan struct{})
-	waitDone := make(chan struct{})
-	readyCh := make(chan struct {
-		ev  readyPayload
-		err error
-	}, 1)
-
-	go func() {
-		defer close(stdoutDone)
-		sc := bufio.NewScanner(stdoutPipe)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if !strings.HasPrefix(line, "{") {
-				continue
-			}
-			var ev readyPayload
-			if jErr := json.Unmarshal([]byte(line), &ev); jErr == nil && ev.Event == "server_listening" {
-				readyCh <- struct {
-					ev  readyPayload
-					err error
-				}{ev: ev}
-				// Drain remaining stdout until EOF so child process never blocks
-				// on pipe writes and stdoutPipe reads finish before cmd.Wait().
-				_, _ = io.Copy(io.Discard, stdoutPipe)
-				return
-			}
-		}
-		readyCh <- struct {
-			ev  readyPayload
-			err error
-		}{err: fmt.Errorf("ello-server exited before emitting server_listening (stderr=%s)", stderrBuf.String())}
-	}()
-
-	// Respect os/exec.Cmd.StdoutPipe contract: never invoke cmd.Wait until all
-	// reads from stdoutPipe have completed.
-	go func() {
-		<-stdoutDone
-		_ = cmd.Wait()
-		close(waitDone)
-	}()
-
-	var ready readyPayload
-	select {
-	case res := <-readyCh:
-		if res.err != nil {
-			_ = cmd.Process.Kill()
-			<-waitDone
-			t.Fatalf("wait ello-server ready: %v", res.err)
-		}
-		ready = res.ev
-	case <-time.After(15 * time.Second):
-		_ = cmd.Process.Kill()
-		<-waitDone
-		t.Fatalf("timed out waiting for ello-server ready (stderr=%s)", stderrBuf.String())
-	}
-
-	tokenRaw, err := os.ReadFile(ready.APITokenPath)
+	readyBuf := &lockedBuffer{}
+	rt, err := app.New(context.Background(), app.Options{
+		Config:      cfg,
+		DataDir:     dataDir,
+		AllowPublic: opts.AllowPublic,
+		ReadyWriter: readyBuf,
+		ErrorWriter: stderrBuf,
+	})
 	if err != nil {
-		_ = cmd.Process.Kill()
-		<-waitDone
-		t.Fatalf("read generated api.token %q: %v", ready.APITokenPath, err)
+		t.Fatalf("app.New: %v (stderr=%s)", err, stderrBuf.String())
 	}
 
-	srv := &liveServer{
-		BaseURL:   ready.URL,
-		Addr:      ready.Addr,
-		APIToken:  strings.TrimSpace(string(tokenRaw)),
-		TokenPath: ready.APITokenPath,
+	runCtx, cancel := context.WithCancel(context.Background())
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- rt.Serve(runCtx)
+	}()
+
+	// Wait for Serve's ready event instead of spinning HTTP dials.
+	deadline := time.Now().Add(5 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		if strings.Contains(readyBuf.String(), `"server_listening"`) {
+			ready = true
+			break
+		}
+		select {
+		case sErr := <-serveDone:
+			t.Fatalf("in-process ello-server exited before ready: %v (stderr=%s)", sErr, stderrBuf.String())
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	if !ready {
+		cancel()
+		sErr := <-serveDone
+		_ = rt.Shutdown(context.Background())
+		t.Fatalf("timed out waiting for in-process ello-server ready (serveErr=%v stderr=%s)", sErr, stderrBuf.String())
+	}
+
+	srv := &inProcessServer{
+		App:       rt,
+		BaseURL:   rt.BaseURL,
+		Addr:      rt.Addr,
+		APIToken:  rt.APIToken,
+		TokenPath: rt.TokenPath,
 		DataDir:   dataDir,
 		DBPath:    dbPath,
-		cmd:       cmd,
 		stderrBuf: stderrBuf,
-		waitDone:  waitDone,
+		cancel:    cancel,
+		serveDone: serveDone,
 	}
 	t.Cleanup(func() {
 		srv.Stop(t)
 	})
 	return srv
-}
-
-type readyPayload struct {
-	Event        string `json:"event"`
-	Addr         string `json:"addr"`
-	URL          string `json:"url"`
-	APITokenPath string `json:"api_token_path"`
-	DatabasePath string `json:"database_path"`
-	Version      string `json:"version"`
-}
-
-func runElloServerCLI(t *testing.T, args ...string) (stdout string, stderr string, err error) {
-	t.Helper()
-	binPath := buildElloServerBinary(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binPath, args...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	err = cmd.Run()
-	return outBuf.String(), errBuf.String(), err
 }
 
 func doHTTPJSON(t *testing.T, method, rawURL, token string, headers map[string]string, body any) (*http.Response, []byte) {

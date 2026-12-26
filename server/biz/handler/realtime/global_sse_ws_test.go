@@ -493,7 +493,7 @@ func TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked(t *testing
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(middleware.Recovery(), middleware.RequestID())
-	h.GET("/v1/ws-echo", hub.EchoWSHandler())
+	h.GET("/v1/ws-echo", hub.DeviceWSHandler(nil))
 	h.GET("/v1/ws-auth", hub.DeviceWSHandler(func(r *http.Request) (string, int, string) {
 		switch r.Header.Get("Authorization") {
 		case "Bearer tok-dev":
@@ -668,12 +668,12 @@ func TestGlobalSSEEmptyStreamImmediateConnectedHeaderAndLiveEvent(t *testing.T) 
 		t.Fatalf("unexpected live SSE frame: %+v", frame)
 	}
 
-	// Cancel stream and verify zero goroutine / stream-table leak.
-	if err := hub.CancelStream("empty_fast"); err != nil {
-		t.Fatalf("CancelStream: %v", err)
+	// Cancel stream scoped to dev_fast and verify zero goroutine / stream-table leak.
+	if err := hub.CancelDeviceStream("dev_fast", "empty_fast"); err != nil {
+		t.Fatalf("CancelDeviceStream: %v", err)
 	}
-	if err := hub.WaitStreamExited(ctx, "empty_fast"); err != nil {
-		t.Fatalf("WaitStreamExited: %v", err)
+	if err := hub.WaitDeviceStreamExited(ctx, "dev_fast", "empty_fast"); err != nil {
+		t.Fatalf("WaitDeviceStreamExited: %v", err)
 	}
 	if got := hub.ActiveStreamCount(); got != 0 {
 		t.Fatalf("ActiveStreamCount = %d after cancel, want 0", got)
@@ -1078,5 +1078,141 @@ func TestGlobalEventBusRingWrapAroundConcurrentRace(t *testing.T) {
 	wantEarliest := int64(totalExpected - 1024 + 1)
 	if earliest, ok := bus.EarliestSeq(); !ok || earliest != wantEarliest {
 		t.Fatalf("EarliestSeq = (%d, %v), want (%d, true)", earliest, ok, wantEarliest)
+	}
+}
+
+type stubStreamVerifier struct{}
+
+func (stubStreamVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
+	switch rawToken {
+	case "tok-dev-a":
+		return &middleware.Principal{Kind: "device", DeviceID: "dev_A", Role: middleware.RoleUIClient, Scopes: []string{middleware.ScopeAPIWrite}}, nil
+	case "tok-dev-b":
+		return &middleware.Principal{Kind: "device", DeviceID: "dev_B", Role: middleware.RoleUIClient, Scopes: []string{middleware.ScopeAPIWrite}}, nil
+	default:
+		return nil, errors.New("unauthorized")
+	}
+}
+
+func (stubStreamVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
+	return nil, errors.New("unused")
+}
+
+// TestGlobalSSEStreamIDIsolatedByDevice verifies that activeStreams keys by
+// (deviceID, streamID) so a second paired device sharing the same ?stream_id=
+// cannot hijack or force-close another device's Global SSE stream via either
+// duplicate connection or POST /v1/events/cancel.
+func TestGlobalSSEStreamIDIsolatedByDevice(t *testing.T) {
+	middleware.RegisterGoPoolPanicHandler(nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	addr := ln.Addr().String()
+
+	hub := realtime.NewHub(50 * time.Millisecond)
+	h := server.New(
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithStreamBody(true),
+		server.WithExitWaitTime(500*time.Millisecond),
+	)
+	verifier := stubStreamVerifier{}
+	h.GET("/v1/events/stream", middleware.Auth(verifier), func(ctx context.Context, c *app.RequestContext) {
+		p, _ := middleware.PrincipalFromContext(ctx)
+		hub.ServeGlobalSSE(ctx, c, "", p.DeviceID, nil)
+	})
+	h.POST("/v1/events/cancel", middleware.Auth(verifier), hub.CancelHandler())
+	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) { hub.CancelAllStreams() })
+
+	go func() { _ = h.Run() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if c, dErr := net.DialTimeout("tcp", addr, 100*time.Millisecond); dErr == nil {
+			_ = c.Close()
+			break
+		}
+		runtime.Gosched()
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+	}()
+
+	openForToken := func(token, streamID string) (*http.Response, *bufio.Reader) {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet,
+			"http://"+addr+"/v1/events/stream?stream_id="+streamID, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("open SSE (%s): resp=%v err=%v", token, resp, dErr)
+		}
+		br := bufio.NewReader(resp.Body)
+		line, rErr := br.ReadString('\n')
+		if rErr != nil || !strings.Contains(line, "connected") {
+			_ = resp.Body.Close()
+			t.Fatalf("read initial connected comment (%s): %q err=%v", token, line, rErr)
+		}
+		return resp, br
+	}
+
+	respA, brA := openForToken("tok-dev-a", "shared-id")
+	defer func() { _ = respA.Body.Close() }()
+
+	// dev_B opens the same stream_id="shared-id": MUST NOT displace dev_A.
+	respB, _ := openForToken("tok-dev-b", "shared-id")
+	defer func() { _ = respB.Body.Close() }()
+
+	if got := hub.ActiveStreamCount(); got != 2 {
+		t.Fatalf("ActiveStreamCount = %d, want 2 (isolated per device)", got)
+	}
+
+	// dev_B cancels stream_id="shared-id": cancels ONLY dev_B, NOT dev_A.
+	cancelB, _ := http.NewRequestWithContext(context.Background(), http.MethodPost,
+		"http://"+addr+"/v1/events/cancel?stream_id=shared-id", nil)
+	cancelB.Header.Set("Authorization", "Bearer tok-dev-b")
+	cancelBResp, err := http.DefaultClient.Do(cancelB)
+	if err != nil || cancelBResp.StatusCode != http.StatusOK {
+		t.Fatalf("dev_B cancel own stream: resp=%v err=%v", cancelBResp, err)
+	}
+	_ = cancelBResp.Body.Close()
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer waitCancel()
+	if err := hub.WaitDeviceStreamExited(waitCtx, "dev_B", "shared-id"); err != nil {
+		t.Fatalf("WaitDeviceStreamExited(dev_B): %v", err)
+	}
+
+	// Second cancel by dev_B MUST return 404 and leave dev_A alive.
+	cancelB2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost,
+		"http://"+addr+"/v1/events/cancel?stream_id=shared-id", nil)
+	cancelB2.Header.Set("Authorization", "Bearer tok-dev-b")
+	cancelB2Resp, err := http.DefaultClient.Do(cancelB2)
+	if err != nil {
+		t.Fatalf("dev_B second cancel: %v", err)
+	}
+	_ = cancelB2Resp.Body.Close()
+	if cancelB2Resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("dev_B cross-device cancel status = %d, want 404", cancelB2Resp.StatusCode)
+	}
+	if got := hub.ActiveStreamCount(); got != 1 {
+		t.Fatalf("ActiveStreamCount = %d, want 1 (dev_A still active)", got)
+	}
+
+	// Publish an event and prove dev_A still receives live frames.
+	hub.Bus().Publish("settings", "global", "updated", nil, map[string]any{"theme": "light"}, nil)
+	frame := readSSEFrame(t, brA)
+	if frame.event != "entity.changed" || !strings.Contains(frame.data, `"entity":"settings"`) {
+		t.Fatalf("dev_A did not receive live frame after dev_B cancel: %+v", frame)
+	}
+
+	// dev_A cancels its own stream cleanly.
+	if err := hub.CancelDeviceStream("dev_A", "shared-id"); err != nil {
+		t.Fatalf("CancelDeviceStream(dev_A): %v", err)
+	}
+	if err := hub.WaitDeviceStreamExited(waitCtx, "dev_A", "shared-id"); err != nil {
+		t.Fatalf("WaitDeviceStreamExited(dev_A): %v", err)
 	}
 }

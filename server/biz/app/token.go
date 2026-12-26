@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/LunaY77/ello/server/pkg/safefs"
@@ -66,19 +67,38 @@ func EnsureAPIToken(tokenPath, override string) (string, error) {
 }
 
 func readConcurrentTokenWinner(tokenPath string) (string, error) {
-	var lastErr error
-	for range 8 {
-		existing, found, readErr := readExistingTokenFile(tokenPath)
+	return retryReadSecretWinner("api.token", tokenPath, readExistingTokenFile)
+}
+
+// retryReadSecretWinner waits with bounded exponential backoff for a concurrent
+// cold-start process that won exclusive secret-file creation to finish writing
+// and renaming the target file.
+func retryReadSecretWinner[T any](label, path string, readFn func(string) (T, bool, error)) (T, error) {
+	var (
+		zero    T
+		lastErr error
+	)
+	backoff := 2 * time.Millisecond
+	const (
+		maxAttempts = 8
+		maxBackoff  = 128 * time.Millisecond
+	)
+	for attempt := range maxAttempts {
+		existing, found, readErr := readFn(path)
 		if readErr == nil && found {
 			return existing, nil
 		}
 		lastErr = readErr
-		runtime.Gosched()
+		if attempt+1 < maxAttempts {
+			timer := time.NewTimer(backoff)
+			<-timer.C
+			backoff = min(backoff*2, maxBackoff)
+		}
 	}
 	if lastErr != nil {
-		return "", fmt.Errorf("read concurrent api.token winner: %w", lastErr)
+		return zero, fmt.Errorf("read concurrent %s winner: %w", label, lastErr)
 	}
-	return "", fmt.Errorf("concurrent api.token disappeared after publish: %s", tokenPath)
+	return zero, fmt.Errorf("concurrent %s disappeared after publish: %s", label, path)
 }
 
 func validateAPIToken(token string) error {

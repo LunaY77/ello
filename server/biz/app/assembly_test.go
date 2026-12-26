@@ -409,13 +409,14 @@ func installOfflineGHStub(t *testing.T, root string) {
 	t.Setenv("PATH", stubDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// TestFullRuntimeAssemblyPublicAndInternalRoutes verifies that app.New
-// mounts all 215 public OpenAPI routes + WebSocket gateways (with zero
-// /internal/ leakage) and all 68 internal Agent Bridge routes, enforces static
-// route priority, route-level 50 MiB artifact body limits without relaxing the
-// global limit, webhook HMAC + 1 MiB body limit without Bearer auth, internal
-// run-token scope anti-forgery, and clean zero-leak graceful shutdown.
-func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
+// TestFullRuntimeAssemblyUnifiedOpenAPIContract verifies that app.New mounts
+// the exact set of public OpenAPI routes from docs/openapi.json plus the
+// runtime WebSocket and control endpoints (with zero /internal/ leakage,
+// non-empty operation summaries, and exact stream query params), enforces
+// static route priority, route-level 50 MiB artifact body limits without
+// relaxing the global limit, webhook HMAC + 1 MiB body limit without Bearer
+// auth, run-token scope anti-forgery, and clean zero-leak graceful shutdown.
+func TestFullRuntimeAssemblyUnifiedOpenAPIContract(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -457,47 +458,95 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	defer func() { _ = stopRuntime() }()
 
-	// 1. Verify all 215 public OpenAPI routes and 69 internal routes mounted cleanly.
+	// 1. Verify exact bidirectional set equality between docs/openapi.json
+	//    operations and mounted Hertz routes (excluding non-OpenAPI runtime
+	//    endpoints: /healthz, /v1/events/cancel, and WebSocket upgrades), with
+	//    zero /internal/ route leakage and 100% operation summary coverage.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
 	}
 	var openapiDoc struct {
-		Paths map[string]map[string]json.RawMessage `json:"paths"`
+		OpenAPI string `json:"openapi"`
+		Paths   map[string]map[string]struct {
+			Summary    string `json:"summary"`
+			Parameters []struct {
+				In   string `json:"in"`
+				Name string `json:"name"`
+			} `json:"parameters"`
+		} `json:"paths"`
 	}
 	if err := json.Unmarshal(openapiRaw, &openapiDoc); err != nil {
 		t.Fatalf("parse docs/openapi.json: %v", err)
 	}
+	if !strings.HasPrefix(openapiDoc.OpenAPI, "3.") {
+		t.Fatalf("expected OpenAPI 3.x, got %q", openapiDoc.OpenAPI)
+	}
 
-	pubRoutes := make(map[string]struct{})
+	mountedRoutes := make(map[string]struct{})
 	for _, r := range rt.Hertz.Routes() {
 		if strings.Contains(r.Path, "/internal/") {
 			t.Fatalf("unexpected /internal/ route %s %s on unified Hertz engine", r.Method, r.Path)
 		}
-		pubRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
+		mountedRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
 
-	expectedPublic := 0
+	specRoutes := make(map[string]struct{})
 	for p, methods := range openapiDoc.Paths {
-		for m := range methods {
+		if strings.Contains(p, "/internal/") {
+			t.Fatalf("internal route leaked into docs/openapi.json: %s", p)
+		}
+		for m, op := range methods {
 			up := strings.ToUpper(m)
 			if up != http.MethodGet && up != http.MethodPost && up != http.MethodPut && up != http.MethodPatch && up != http.MethodDelete {
 				continue
 			}
-			expectedPublic++
+			if strings.TrimSpace(op.Summary) == "" {
+				t.Errorf("missing OpenAPI summary on %s %s", up, p)
+			}
 			key := up + " " + normalizeOpenAPIRoute(p)
-			if _, ok := pubRoutes[key]; !ok {
+			specRoutes[key] = struct{}{}
+			if _, ok := mountedRoutes[key]; !ok {
 				t.Errorf("public OpenAPI route %s %s missing on unified Hertz engine", up, p)
 			}
 		}
 	}
-	if expectedPublic != 269 {
-		t.Fatalf("expected 269 unified routes in docs/openapi.json, got %d", expectedPublic)
+	if len(specRoutes) == 0 {
+		t.Fatal("docs/openapi.json declared zero HTTP operations")
 	}
-	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
-		if _, ok := pubRoutes[wsRoute]; !ok {
-			t.Errorf("missing WebSocket route %s on unified Hertz engine", wsRoute)
+
+	runtimeOnlyRoutes := map[string]struct{}{
+		"GET /healthz":                 {},
+		"POST /v1/events/cancel":       {},
+		"GET /v1/ws":                   {},
+		"GET /v1/hosts/bridge":         {},
+		"GET /v1/terminals/{param}/ws": {},
+	}
+	for rtRoute := range runtimeOnlyRoutes {
+		if _, ok := mountedRoutes[rtRoute]; !ok {
+			t.Errorf("missing runtime route %s on unified Hertz engine", rtRoute)
 		}
+	}
+	for mounted := range mountedRoutes {
+		if _, inSpec := specRoutes[mounted]; inSpec {
+			continue
+		}
+		if _, isRuntimeOnly := runtimeOnlyRoutes[mounted]; isRuntimeOnly {
+			continue
+		}
+		t.Errorf("mounted Hertz route %s is undocumented in docs/openapi.json", mounted)
+	}
+
+	// Verify GET /v1/sessions/{sid}/stream query parameters are exact ['last_event_id', 'ticket'].
+	streamGet := openapiDoc.Paths["/v1/sessions/{sid}/stream"]["get"]
+	gotQuery := make(map[string]bool)
+	for _, p := range streamGet.Parameters {
+		if p.In == "query" {
+			gotQuery[p.Name] = true
+		}
+	}
+	if len(gotQuery) != 2 || !gotQuery["last_event_id"] || !gotQuery["ticket"] {
+		t.Fatalf("GET /v1/sessions/{sid}/stream query params = %v, want exact ['last_event_id', 'ticket']", gotQuery)
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)

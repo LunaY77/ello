@@ -464,7 +464,7 @@ func (s *Service) ViewPRWithOptions(ctx context.Context, opts ViewPROptions) (PR
 		baseBranchPtr = &b
 	}
 
-	snapView, err := s.UpsertSnapshot(ctx, SnapshotUpsertInput{
+	upsertIn := SnapshotUpsertInput{
 		Host:              parsed.Host,
 		Owner:             parsed.Owner,
 		Repo:              parsed.Repo,
@@ -480,18 +480,91 @@ func (s *Service) ViewPRWithOptions(ctx context.Context, opts ViewPROptions) (PR
 		HeadSHA:           headSHAPtr,
 		BaseBranch:        baseBranchPtr,
 		ETag:              prResp.ETag,
-	})
-	if err != nil {
-		return PRViewResult{}, err
 	}
 	totalSpend := prResp.Spend + checksSpend + reviewsSpend
 	allNotModified := prResp.NotModified && checksNotMod && reviewsNotMod
+
+	if allNotModified {
+		existing, gErr := s.loadSnapshotRow(ctx, parsed.Host, parsed.Owner, parsed.Repo, "pr", parsed.Number)
+		if gErr == nil && snapshotMatchesInput(existing, upsertIn) {
+			return PRViewResult{
+				Snapshot:    snapshotRowToView(existing),
+				NotModified: true,
+				Spend:       totalSpend,
+				RateLimit:   s.client.RateLimits().Snapshot(parsed.Host, account),
+			}, nil
+		}
+	}
+
+	snapView, err := s.UpsertSnapshot(ctx, upsertIn)
+	if err != nil {
+		return PRViewResult{}, err
+	}
 	return PRViewResult{
 		Snapshot:    snapView,
 		NotModified: allNotModified,
 		Spend:       totalSpend,
 		RateLimit:   s.client.RateLimits().Snapshot(parsed.Host, account),
 	}, nil
+}
+
+func (s *Service) loadSnapshotRow(
+	ctx context.Context,
+	host, owner, repo, kind string,
+	number int64,
+) (*model.GitHubObjectSnapshot, error) {
+	normHost := strings.ToLower(strings.TrimSpace(host))
+	if normHost == "" {
+		normHost = "github.com"
+	}
+	if kind == "" {
+		kind = "pr"
+	}
+	g := s.db.ReaderQuery.GitHubObjectSnapshot
+	row, err := g.WithContext(ctx).
+		Where(g.Host.Eq(normHost), g.Owner.Eq(owner), g.Repo.Eq(repo), g.Kind.Eq(kind), g.Number.Eq(number)).
+		First()
+	if err != nil {
+		return nil, err
+	}
+	return row, nil
+}
+
+func snapshotMatchesInput(existing *model.GitHubObjectSnapshot, in SnapshotUpsertInput) bool {
+	if existing == nil {
+		return false
+	}
+	if in.Title != "" && existing.Title != in.Title {
+		return false
+	}
+	if in.URL != "" && existing.URL != in.URL {
+		return false
+	}
+	if in.State != nil && existing.State != *in.State {
+		return false
+	}
+	if in.Mergeable != nil && existing.Mergeable != *in.Mergeable {
+		return false
+	}
+	if in.CIStatus != nil && existing.CIStatus != *in.CIStatus {
+		return false
+	}
+	if in.CISummary != nil && existing.CISummary != *in.CISummary {
+		return false
+	}
+	if in.UnresolvedThreads != nil && existing.UnresolvedThreads != *in.UnresolvedThreads {
+		return false
+	}
+	if in.HeadSHA != nil && core.DerefString(existing.HeadSHA) != *in.HeadSHA {
+		return false
+	}
+	if in.BaseBranch != nil && core.DerefString(existing.BaseBranch) != *in.BaseBranch {
+		return false
+	}
+	if in.ETag != nil && core.DerefString(existing.ETag) != *in.ETag {
+		return false
+	}
+	return true
 }
 
 func (s *Service) fetchPRCheckSummary(
