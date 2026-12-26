@@ -128,8 +128,10 @@ func BindOptional(c *app.RequestContext, req any) (FieldSet, error) {
 		if hasHeaderTag(req) {
 			bindErrs = append(bindErrs, c.BindHeader(req))
 		}
-		bindErrs = append(bindErrs, c.Validate(req))
 		if err := errors.Join(bindErrs...); err != nil {
+			return nil, normalizeBindErr(err)
+		}
+		if err := c.Validate(req); err != nil {
 			return nil, normalizeBindErr(err)
 		}
 		return FieldSet{}, nil

@@ -652,6 +652,71 @@ func ResolveInternalScope(rawScope string, projectID *string) (scope, resolvedPr
 	}
 }
 
+// PublicSearchInput carries parameters for POST /v1/memory/search. When
+// IsAgentCaller is true, searches are confined to CallerBotID and authorized
+// projects validated via CheckProjectOK.
+type PublicSearchInput struct {
+	Query          string
+	Limit          int
+	Scope          string
+	BotID          string
+	ProjectID      string
+	IsAgentCaller  bool
+	CallerBotID    string
+	CallerProject  *string
+	CheckProjectOK func(ctx context.Context, projectID string) error
+}
+
+// PublicSearch resolves caller scope boundaries and defaults for public memory
+// search before delegating to InternalSearch.
+func (s *Service) PublicSearch(ctx context.Context, in PublicSearchInput) (*InternalSearchResult, error) {
+	rawScope := strings.TrimSpace(in.Scope)
+	reqBotID := strings.TrimSpace(in.BotID)
+	reqProjectID := strings.TrimSpace(in.ProjectID)
+
+	var (
+		botID     string
+		projectID *string
+	)
+	if in.IsAgentCaller {
+		callerBotID := strings.TrimSpace(in.CallerBotID)
+		if callerBotID == "" {
+			return nil, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+		}
+		if reqBotID != "" && reqBotID != callerBotID {
+			return nil, errno.Forbidden.WithMessage("Agent run callers may not search another Bot's memory.")
+		}
+		botID = callerBotID
+		projectID = in.CallerProject
+		if reqProjectID != "" {
+			if in.CheckProjectOK == nil {
+				return nil, errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
+			}
+			if err := in.CheckProjectOK(ctx, reqProjectID); err != nil {
+				return nil, err
+			}
+			projectID = &reqProjectID
+		}
+	} else {
+		botID = reqBotID
+		if reqProjectID != "" {
+			projectID = &reqProjectID
+		}
+		if rawScope == "" {
+			if projectID != nil && botID == "" {
+				rawScope = "project"
+			} else {
+				rawScope = "bot"
+			}
+		}
+		if rawScope == "bot" && botID == "" {
+			return nil, errno.ValidationError.WithMessage("bot_id is required when searching bot memory scope.")
+		}
+	}
+
+	return s.InternalSearch(ctx, botID, projectID, in.Query, in.Limit, rawScope)
+}
+
 // InternalSearch searches topics visible to the calling Run in the requested
 // scope across topic names, descriptions, types, and Markdown bodies, returning
 // both structured topic metadata (Items) and matching excerpt snippets (Hits).

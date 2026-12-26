@@ -5,7 +5,6 @@ package workspace
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -19,10 +18,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-const (
-	defaultListLimit = 50
-	maxListLimit     = 200
-)
+const defaultListLimit = 50
 
 // Option configures optional dependencies on workspace.Handler.
 type Option func(*Handler)
@@ -65,20 +61,20 @@ func NewHandler(
 	return h
 }
 
-// resolveAgentWorktreeScope inspects the Hertz request Principal and returns
-// (scope, true) when authenticated as RoleAgentRun, or (nil, false) for
-// control-plane operators (local_admin / ui_client).
-func resolveAgentWorktreeScope(ctx context.Context, c *app.RequestContext) (*workspacert.InternalWorktreeScope, bool) {
+// callerAgentWorktreeScope returns (scope, true, nil) when authenticated as
+// RoleAgentRun, (nil, false, nil) for operator callers, or (nil, true, 403)
+// if a RoleAgentRun principal lacks a bound scope.
+func callerAgentWorktreeScope(ctx context.Context, c *app.RequestContext, missingMsg string) (*workspacert.InternalWorktreeScope, bool, error) {
 	principal, ok := middleware.PrincipalFromRequest(c)
 	if !ok || principal == nil || !principal.IsAgentRun() {
-		return nil, false
+		return nil, false, nil
 	}
 	scope := principal.AgentScope
 	if scope == nil {
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || strings.TrimSpace(scope.BotID) == "" {
-		return nil, true
+		return nil, true, errno.Forbidden.WithMessage(missingMsg)
 	}
 	var projID string
 	if scope.ProjectID != nil {
@@ -95,40 +91,41 @@ func resolveAgentWorktreeScope(ctx context.Context, c *app.RequestContext) (*wor
 		BotID:      strings.TrimSpace(scope.BotID),
 		ProjectID:  projID,
 		DispatchID: dispPtr,
-	}, true
+	}, true, nil
+}
+
+// requireAgentProjectVisible resolves an optional RoleAgentRun scope and
+// verifies that pid is authorized under Ello's 3-tier project visibility rules.
+func (h *Handler) requireAgentProjectVisible(ctx context.Context, c *app.RequestContext, pid string) (*workspacert.InternalWorktreeScope, bool, error) {
+	wtScope, isAgent, err := callerAgentWorktreeScope(ctx, c, "Authenticated agent run project scope is unavailable.")
+	if err != nil || !isAgent {
+		return nil, isAgent, err
+	}
+	if h.internalWorktrees == nil {
+		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run project scope is unavailable.")
+	}
+	visible, err := h.internalWorktrees.IsProjectVisible(ctx, *wtScope, pid)
+	if err != nil {
+		return nil, true, err
+	}
+	if !visible {
+		return nil, true, errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
+	}
+	return wtScope, true, nil
 }
 
 // ListDirs handles GET /v1/fs/dirs.
 func (h *Handler) ListDirs(ctx context.Context, c *app.RequestContext) {
-	var req wsmodel.ListDirsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	limit, err := boundedLimit("limit", req.Limit, wssvc.DefaultMaxListEntries, 1, wssvc.DefaultMaxListEntries)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resp, err := h.browser.ListDirs(ctx, req.GetPath(), req.GetIncludeHidden(), limit)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+	pack.RunJSON(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *wsmodel.ListDirsRequest) (*wsmodel.DirectoryListing, error) {
+		return h.browser.ListDirs(ctx, req.GetPath(), req.GetIncludeHidden(), intOrDefault(req.Limit, wssvc.DefaultMaxListEntries))
+	})
 }
 
-func boundedLimit(name string, raw *int32, defaultVal, minVal, maxVal int) (int, error) {
+func intOrDefault(raw *int32, defaultVal int) int {
 	if raw == nil {
-		return defaultVal, nil
+		return defaultVal
 	}
-	v := int(*raw)
-	if v < minVal || v > maxVal {
-		return 0, errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must be an integer between %d and %d.", name, minVal, maxVal),
-		)
-	}
-	return v, nil
+	return int(*raw)
 }
 
 func nonEmptyPtr(val string) *string {

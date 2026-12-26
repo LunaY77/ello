@@ -2,7 +2,6 @@ package bot
 
 import (
 	"context"
-	"encoding/base64"
 	"io"
 	"strings"
 
@@ -16,261 +15,147 @@ import (
 
 // ShareWorkItem handles POST /v1/items/:item_id/share.
 func (h *Handler) ShareWorkItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.ShareWorkItemRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if strings.TrimSpace(req.GetWith()) == "" {
-		pack.Error(c, errno.ValidationError.WithMessage("with (target bot ID or name) is required."))
-		return
-	}
-	access := workitem.ShareAccessLevel(strings.TrimSpace(req.GetAccess()))
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		resp, err := h.items.InternalShareItem(ctx, *scope, req.GetItemId(), req.GetWith(), access)
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ShareWorkItemRequest) (*workitem.ShareView, error) {
+		access := workitem.ShareAccessLevel(trimmed(req.GetAccess()))
+		scope, _, err := callerAgentScope(ctx, c)
 		if err != nil {
-			pack.Error(c, err)
-			return
+			return nil, err
 		}
-		pack.OK(c, resp)
-		return
-	}
-	resp, err := h.items.ShareWorkItem(ctx, req.GetItemId(), req.GetWith(), access, nil)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+		if scope != nil {
+			return h.items.InternalShareItem(ctx, *scope, req.GetItemId(), req.GetWith(), access)
+		}
+		return h.items.ShareWorkItem(ctx, req.GetItemId(), req.GetWith(), access, nil)
+	})
 }
 
 // UnshareWorkItem handles DELETE /v1/items/:item_id/share/:bot_id.
 func (h *Handler) UnshareWorkItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.UnshareWorkItemRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	var (
-		botID    string
-		unshared bool
-		err      error
-	)
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.UnshareWorkItemRequest) (*botmodel.UnshareWorkItemResponse, error) {
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
 		}
-		botID, unshared, err = h.items.InternalUnshareItem(ctx, *scope, req.GetItemId(), req.GetBotId())
-	} else {
-		botID, unshared, err = h.items.UnshareWorkItem(ctx, req.GetItemId(), req.GetBotId())
-	}
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, &botmodel.UnshareWorkItemResponse{
-		Ok:       true,
-		ItemId:   req.GetItemId(),
-		BotId:    botID,
-		Unshared: unshared,
+		var (
+			botID    string
+			unshared bool
+		)
+		if scope != nil {
+			botID, unshared, err = h.items.InternalUnshareItem(ctx, *scope, req.GetItemId(), req.GetBotId())
+		} else {
+			botID, unshared, err = h.items.UnshareWorkItem(ctx, req.GetItemId(), req.GetBotId())
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &botmodel.UnshareWorkItemResponse{
+			Ok:       true,
+			ItemId:   req.GetItemId(),
+			BotId:    botID,
+			Unshared: unshared,
+		}, nil
 	})
 }
 
 // UploadWorkItemAttachment handles POST /v1/items/:item_id/attachments,
 // accepting either standard multipart/form-data ("file") or JSON base64 payloads.
 func (h *Handler) UploadWorkItemAttachment(ctx context.Context, c *app.RequestContext) {
-	ct := strings.ToLower(strings.TrimSpace(string(c.Request.Header.ContentType())))
+	ct := strings.ToLower(trimmed(string(c.Request.Header.ContentType())))
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		itemID := strings.TrimSpace(c.Param("item_id"))
-		if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-			if scope == nil {
-				pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-				return
-			}
-			if err := h.items.InternalCheckWriteScope(ctx, *scope, itemID); err != nil {
-				pack.Error(c, err)
-				return
-			}
-		}
-		fh, err := c.FormFile("file")
-		if err != nil || fh == nil {
-			pack.Error(c, errno.ValidationError.WithMessage("multipart form field 'file' is required."))
-			return
-		}
-		f, err := fh.Open()
-		if err != nil {
-			pack.Error(c, errno.ValidationError.WithMessage("failed to open uploaded attachment."))
-			return
-		}
-		defer func() { _ = f.Close() }()
-		data, err := io.ReadAll(io.LimitReader(f, workitem.MaxAttachmentSizeBytes+1))
-		if err != nil {
-			pack.Error(c, errno.ValidationError.WithMessage("failed to read uploaded attachment."))
-			return
-		}
-		partCT := fh.Header.Get("Content-Type")
-		view, err := h.items.SaveAttachment(ctx, itemID, fh.Filename, partCT, data)
-		if err != nil {
-			pack.Error(c, err)
-			return
-		}
-		pack.OK(c, view)
+		pack.RunNoBody(ctx, c, func(ctx context.Context, c *app.RequestContext) (*workitem.AttachmentView, error) {
+			return h.uploadMultipartAttachment(ctx, c)
+		})
 		return
 	}
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.UploadWorkItemAttachmentRequest) (*workitem.AttachmentView, error) {
+		if _, _, err := h.requireItemWriteScope(ctx, c, req.GetItemId()); err != nil {
+			return nil, err
+		}
+		if trimmed(req.GetDataBase64()) == "" {
+			return nil, errno.ValidationError.WithMessage("data_base64 is required when uploading JSON attachment.")
+		}
+		data, err := decodeBase64Payload(req.GetDataBase64())
+		if err != nil {
+			return nil, err
+		}
+		return h.items.SaveAttachment(ctx, req.GetItemId(), req.GetFilename(), req.GetContentType(), data)
+	})
+}
 
-	var req botmodel.UploadWorkItemAttachmentRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
+func (h *Handler) uploadMultipartAttachment(ctx context.Context, c *app.RequestContext) (*workitem.AttachmentView, error) {
+	itemID := trimmed(c.Param("item_id"))
+	if _, _, err := h.requireItemWriteScope(ctx, c, itemID); err != nil {
+		return nil, err
 	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		if err := h.items.InternalCheckWriteScope(ctx, *scope, req.GetItemId()); err != nil {
-			pack.Error(c, err)
-			return
-		}
+	fh, err := c.FormFile("file")
+	if err != nil || fh == nil {
+		return nil, errno.ValidationError.WithMessage("multipart form field 'file' is required.")
 	}
-	rawB64 := strings.TrimSpace(req.GetDataBase64())
-	if rawB64 == "" {
-		pack.Error(c, errno.ValidationError.WithMessage("data_base64 is required when uploading JSON attachment."))
-		return
-	}
-	if idx := strings.Index(rawB64, ";base64,"); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
-		rawB64 = rawB64[idx+len(";base64,"):]
-	}
-	data, err := base64.StdEncoding.DecodeString(rawB64)
+	f, err := fh.Open()
 	if err != nil {
-		pack.Error(c, errno.ValidationError.WithMessage("data_base64 is not valid base64."))
-		return
+		return nil, errno.ValidationError.WithMessage("failed to open uploaded attachment.")
 	}
-	view, err := h.items.SaveAttachment(ctx, req.GetItemId(), req.GetFilename(), req.GetContentType(), data)
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, workitem.MaxAttachmentSizeBytes+1))
 	if err != nil {
-		pack.Error(c, err)
-		return
+		return nil, errno.ValidationError.WithMessage("failed to read uploaded attachment.")
 	}
-	pack.OK(c, view)
+	return h.items.SaveAttachment(ctx, itemID, fh.Filename, fh.Header.Get("Content-Type"), data)
 }
 
 // AddWorkItemDependency handles POST /v1/items/:item_id/dependencies (HTTP 201 Created).
 func (h *Handler) AddWorkItemDependency(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.AddWorkItemDependencyRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if strings.TrimSpace(req.GetDependsOnItemId()) == "" {
-		pack.Error(c, errno.ValidationError.WithMessage("depends_on_item_id is required."))
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.AddWorkItemDependencyRequest) (*workitem.DependencyView, error) {
+		scope, _, err := h.requireItemWriteScope(ctx, c, req.GetItemId())
+		if err != nil {
+			return nil, err
 		}
-		if err := h.items.InternalCheckWriteScope(ctx, *scope, req.GetItemId()); err != nil {
-			pack.Error(c, err)
-			return
+		if scope != nil {
+			if err := h.items.InternalCheckReadScope(ctx, *scope, req.GetDependsOnItemId()); err != nil {
+				return nil, err
+			}
 		}
-		if err := h.items.InternalCheckReadScope(ctx, *scope, req.GetDependsOnItemId()); err != nil {
-			pack.Error(c, err)
-			return
-		}
-	}
-	resp, err := h.items.AddDependency(ctx, req.GetItemId(), req.GetDependsOnItemId())
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.Created(c, resp)
+		return h.items.AddDependency(ctx, req.GetItemId(), req.GetDependsOnItemId())
+	})
 }
 
 // RemoveWorkItemDependency handles DELETE /v1/items/:item_id/dependencies/:depends_on_item_id (HTTP 204).
 func (h *Handler) RemoveWorkItemDependency(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.RemoveWorkItemDependencyRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunVoid(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.RemoveWorkItemDependencyRequest) error {
+		if _, _, err := h.requireItemWriteScope(ctx, c, req.GetItemId()); err != nil {
+			return err
 		}
-		if err := h.items.InternalCheckWriteScope(ctx, *scope, req.GetItemId()); err != nil {
-			pack.Error(c, err)
-			return
-		}
-	}
-	if err := h.items.RemoveDependency(ctx, req.GetItemId(), req.GetDependsOnItemId()); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.NoContent(c)
+		return h.items.RemoveDependency(ctx, req.GetItemId(), req.GetDependsOnItemId())
+	})
 }
 
 // AddWorkItemLink handles POST /v1/items/:item_id/links (HTTP 201 Created).
 func (h *Handler) AddWorkItemLink(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.AddWorkItemLinkRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	in := workitem.CreateLinkInput{
-		LinkKind:    workitem.LinkKind(req.GetLinkKind()),
-		TargetRef:   req.GetTargetRef(),
-		InboxItemID: req.InboxItemId,
-		Label:       req.GetLabel(),
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.AddWorkItemLinkRequest) (*workitem.LinkView, error) {
+		in := workitem.CreateLinkInput{
+			LinkKind:    workitem.LinkKind(req.GetLinkKind()),
+			TargetRef:   req.GetTargetRef(),
+			InboxItemID: req.InboxItemId,
+			Label:       req.GetLabel(),
 		}
-		resp, err := h.items.InternalAddLink(ctx, *scope, req.GetItemId(), in)
+		scope, _, err := callerAgentScope(ctx, c)
 		if err != nil {
-			pack.Error(c, err)
-			return
+			return nil, err
 		}
-		pack.Created(c, resp)
-		return
-	}
-	resp, err := h.items.AddLink(ctx, req.GetItemId(), in)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.Created(c, resp)
+		if scope != nil {
+			return h.items.InternalAddLink(ctx, *scope, req.GetItemId(), in)
+		}
+		return h.items.AddLink(ctx, req.GetItemId(), in)
+	})
 }
 
 // DeleteWorkItemLink handles DELETE /v1/items/:item_id/links/:link_id (HTTP 204).
 func (h *Handler) DeleteWorkItemLink(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.DeleteWorkItemLinkRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunVoid(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.DeleteWorkItemLinkRequest) error {
+		if _, _, err := h.requireItemWriteScope(ctx, c, req.GetItemId()); err != nil {
+			return err
 		}
-		if err := h.items.InternalCheckWriteScope(ctx, *scope, req.GetItemId()); err != nil {
-			pack.Error(c, err)
-			return
-		}
-	}
-	if err := h.items.DeleteLink(ctx, req.GetItemId(), req.GetLinkId()); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.NoContent(c)
+		return h.items.DeleteLink(ctx, req.GetItemId(), req.GetLinkId())
+	})
 }
 
 func toPublicArtifactView(v workitem.ArtifactView) *botmodel.WorkItemArtifactView {
@@ -289,107 +174,82 @@ func toPublicArtifactView(v workitem.ArtifactView) *botmodel.WorkItemArtifactVie
 
 // ListWorkItemArtifacts handles GET /v1/items/:item_id/artifacts.
 func (h *Handler) ListWorkItemArtifacts(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.ListWorkItemArtifactsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	var (
-		resp *workitem.ArtifactListResponse
-		err  error
-	)
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ListWorkItemArtifactsRequest) (*botmodel.WorkItemArtifactListResponse, error) {
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
 		}
-		resp, err = h.items.InternalListArtifacts(ctx, *scope, req.GetItemId())
-	} else {
-		resp, err = h.items.ListArtifacts(ctx, req.GetItemId())
-	}
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	items := make([]*botmodel.WorkItemArtifactView, 0, len(resp.Artifacts))
-	for _, a := range resp.Artifacts {
-		items = append(items, toPublicArtifactView(a))
-	}
-	pack.OK(c, &botmodel.WorkItemArtifactListResponse{
-		ItemId:       resp.ItemID,
-		ArtifactsDir: resp.ArtifactsDir,
-		Items:        items,
+		var resp *workitem.ArtifactListResponse
+		if scope != nil {
+			resp, err = h.items.InternalListArtifacts(ctx, *scope, req.GetItemId())
+		} else {
+			resp, err = h.items.ListArtifacts(ctx, req.GetItemId())
+		}
+		if err != nil {
+			return nil, err
+		}
+		items := make([]*botmodel.WorkItemArtifactView, 0, len(resp.Artifacts))
+		for _, a := range resp.Artifacts {
+			items = append(items, toPublicArtifactView(a))
+		}
+		return &botmodel.WorkItemArtifactListResponse{
+			ItemId:       resp.ItemID,
+			ArtifactsDir: resp.ArtifactsDir,
+			Items:        items,
+		}, nil
 	})
 }
 
 // RegisterWorkItemArtifact handles POST /v1/items/:item_id/artifacts.
 func (h *Handler) RegisterWorkItemArtifact(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.RegisterWorkItemArtifactRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	var data []byte
-	if rawB64 := strings.TrimSpace(req.GetDataBase64()); rawB64 != "" {
-		if idx := strings.Index(rawB64, ";base64,"); idx >= 0 && strings.HasPrefix(rawB64, "data:") {
-			rawB64 = rawB64[idx+len(";base64,"):]
+	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.RegisterWorkItemArtifactRequest) (*botmodel.WorkItemArtifactView, error) {
+		var data []byte
+		if trimmed(req.GetDataBase64()) != "" {
+			decoded, err := decodeBase64Payload(req.GetDataBase64())
+			if err != nil {
+				return nil, err
+			}
+			data = decoded
 		}
-		decoded, err := base64.StdEncoding.DecodeString(rawB64)
+		in := workitem.RegisterArtifactInput{
+			Path:        req.GetRelPath(),
+			ContentType: req.GetContentType(),
+			Data:        data,
+		}
+		scope, _, err := callerAgentScope(ctx, c)
 		if err != nil {
-			pack.Error(c, errno.ValidationError.WithMessage("data_base64 is not valid base64."))
-			return
+			return nil, err
 		}
-		data = decoded
-	}
-	in := workitem.RegisterArtifactInput{
-		Path:        req.GetRelPath(),
-		ContentType: req.GetContentType(),
-		Data:        data,
-	}
-	var (
-		view *workitem.ArtifactView
-		err  error
-	)
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+		var view *workitem.ArtifactView
+		if scope != nil {
+			in.ProducerBotID = &scope.BotID
+			view, err = h.items.InternalRegisterArtifact(ctx, *scope, req.GetItemId(), in)
+		} else {
+			view, err = h.items.RegisterArtifact(ctx, req.GetItemId(), in)
 		}
-		in.ProducerBotID = &scope.BotID
-		view, err = h.items.InternalRegisterArtifact(ctx, *scope, req.GetItemId(), in)
-	} else {
-		view, err = h.items.RegisterArtifact(ctx, req.GetItemId(), in)
-	}
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.Created(c, toPublicArtifactView(*view))
+		if err != nil {
+			return nil, err
+		}
+		return toPublicArtifactView(*view), nil
+	})
 }
 
 // GetWorkItemArtifactMetadata handles GET /v1/items/:item_id/artifacts/metadata.
 func (h *Handler) GetWorkItemArtifactMetadata(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.GetWorkItemArtifactMetadataRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	var (
-		view *workitem.ArtifactView
-		err  error
-	)
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.GetWorkItemArtifactMetadataRequest) (*botmodel.WorkItemArtifactView, error) {
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
 		}
-		view, err = h.items.InternalGetArtifactMetadata(ctx, *scope, req.GetItemId(), req.GetPath())
-	} else {
-		view, err = h.items.GetArtifactMetadata(ctx, req.GetItemId(), req.GetPath())
-	}
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, toPublicArtifactView(*view))
+		var view *workitem.ArtifactView
+		if scope != nil {
+			view, err = h.items.InternalGetArtifactMetadata(ctx, *scope, req.GetItemId(), req.GetPath())
+		} else {
+			view, err = h.items.GetArtifactMetadata(ctx, req.GetItemId(), req.GetPath())
+		}
+		if err != nil {
+			return nil, err
+		}
+		return toPublicArtifactView(*view), nil
+	})
 }

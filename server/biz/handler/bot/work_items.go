@@ -2,8 +2,6 @@ package bot
 
 import (
 	"context"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -15,92 +13,45 @@ import (
 
 // ListWorkItems handles GET /v1/items.
 func (h *Handler) ListWorkItems(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.ListWorkItemsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	limit, err := boundedInt("limit", req.Limit, workitem.DefaultItemsPageLimit, 1, workitem.MaxItemsPageLimit)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if utf8.RuneCountInString(req.GetQ()) > 256 {
-		pack.Error(c, errno.ValidationError.WithMessage("q must be <= 256 characters."))
-		return
-	}
-	var statusPtr *workitem.Status
-	if rawStatus := nonEmptyPtr(req.GetStatus()); rawStatus != nil {
-		st := workitem.Status(*rawStatus)
-		statusPtr = &st
-	}
-	opts := workitem.ListOptions{
-		Status:       statusPtr,
-		OwnerBotID:   nonEmptyPtr(req.GetOwnerBotId()),
-		OriginBotID:  nonEmptyPtr(req.GetOriginBotId()),
-		ProjectID:    nonEmptyPtr(req.GetProjectId()),
-		ParentItemID: nonEmptyPtr(req.GetParentItemId()),
-		SessionID:    nonEmptyPtr(req.GetSessionId()),
-		RootOnly:     req.GetRootOnly(),
-		Query:        req.GetQ(),
-		Cursor:       req.GetCursor(),
-		Limit:        limit,
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ListWorkItemsRequest) (*workitem.ListResponse, error) {
+		var statusPtr *workitem.Status
+		if rawStatus := nonEmptyPtr(req.GetStatus()); rawStatus != nil {
+			st := workitem.Status(*rawStatus)
+			statusPtr = &st
 		}
-		resp, lErr := h.items.InternalListItems(ctx, *scope, opts)
-		if lErr != nil {
-			pack.Error(c, lErr)
-			return
+		opts := workitem.ListOptions{
+			Status:       statusPtr,
+			OwnerBotID:   nonEmptyPtr(req.GetOwnerBotId()),
+			OriginBotID:  nonEmptyPtr(req.GetOriginBotId()),
+			ProjectID:    nonEmptyPtr(req.GetProjectId()),
+			ParentItemID: nonEmptyPtr(req.GetParentItemId()),
+			SessionID:    nonEmptyPtr(req.GetSessionId()),
+			RootOnly:     req.GetRootOnly(),
+			Query:        req.GetQ(),
+			Cursor:       req.GetCursor(),
+			Limit:        intOrDefault(req.Limit, workitem.DefaultItemsPageLimit),
 		}
-		pack.OK(c, resp)
-		return
-	}
-	resp, err := h.items.ListItems(ctx, opts)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if scope != nil {
+			return h.items.InternalListItems(ctx, *scope, opts)
+		}
+		return h.items.ListItems(ctx, opts)
+	})
 }
 
 // CreateWorkItem handles POST /v1/items (HTTP 201 Created).
 func (h *Handler) CreateWorkItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.CreateWorkItemRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		ownerID := scope.BotID
-		if rawOwner := firstNonEmptyString(req.Owner, nonEmptyPtr(req.GetOwnerBotId())); rawOwner != nil {
-			resolved, rErr := h.items.ResolveOwnerBotID(ctx, *rawOwner)
-			if rErr != nil {
-				pack.Error(c, rErr)
-				return
-			}
-			ownerID = resolved
-		}
-		originID := scope.BotID
-		sessionID := req.SessionId
-		if sessionID == nil && scope.SessionID != "" {
-			s := scope.SessionID
-			sessionID = &s
-		}
-		resp, cErr := h.items.InternalCreateItem(ctx, *scope, workitem.CreateInput{
-			OwnerBotID:       ownerID,
-			OriginBotID:      &originID,
+	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.CreateWorkItemRequest) (*workitem.View, error) {
+		in := workitem.CreateInput{
+			OwnerBotID:       trimmed(req.GetOwnerBotId()),
+			OriginBotID:      req.OriginBotId,
 			ParentItemID:     req.ParentItemId,
 			ProjectID:        req.ProjectId,
 			WorktreeID:       req.WorktreeId,
-			SessionID:        sessionID,
+			SessionID:        req.SessionId,
 			SwarmTaskID:      req.SwarmTaskId,
 			Title:            req.GetTitle(),
 			Description:      req.GetDescription(),
@@ -109,78 +60,76 @@ func (h *Handler) CreateWorkItem(ctx context.Context, c *app.RequestContext) {
 			WaitingNote:      req.WaitingNote,
 			Priority:         workitem.Priority(req.GetPriority()),
 			DependsOnItemIDs: req.GetDependsOnItemIds(),
-		})
-		if cErr != nil {
-			pack.Error(c, cErr)
-			return
 		}
-		pack.Created(c, resp)
-		return
-	}
-
-	ownerBotID := strings.TrimSpace(req.GetOwnerBotId())
-	if ownerBotID == "" && req.Owner != nil {
-		ownerBotID = strings.TrimSpace(*req.Owner)
-	}
-	resp, err := h.items.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:       ownerBotID,
-		OriginBotID:      req.OriginBotId,
-		ParentItemID:     req.ParentItemId,
-		ProjectID:        req.ProjectId,
-		WorktreeID:       req.WorktreeId,
-		SessionID:        req.SessionId,
-		SwarmTaskID:      req.SwarmTaskId,
-		Title:            req.GetTitle(),
-		Description:      req.GetDescription(),
-		DoneMeans:        req.GetDoneMeans(),
-		Status:           workitem.Status(req.GetStatus()),
-		WaitingNote:      req.WaitingNote,
-		Priority:         workitem.Priority(req.GetPriority()),
-		DependsOnItemIDs: req.GetDependsOnItemIds(),
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if scope != nil {
+			ownerID := scope.BotID
+			if rawOwner := firstNonEmptyString(req.Owner, nonEmptyPtr(req.GetOwnerBotId())); rawOwner != nil {
+				resolved, rErr := h.items.ResolveOwnerBotID(ctx, *rawOwner)
+				if rErr != nil {
+					return nil, rErr
+				}
+				ownerID = resolved
+			}
+			originID := scope.BotID
+			in.OwnerBotID = ownerID
+			in.OriginBotID = &originID
+			if in.SessionID == nil && scope.SessionID != "" {
+				s := scope.SessionID
+				in.SessionID = &s
+			}
+			return h.items.InternalCreateItem(ctx, *scope, in)
+		}
+		if in.OwnerBotID == "" {
+			in.OwnerBotID = trimmed(req.GetOwner())
+		}
+		return h.items.CreateItem(ctx, in)
 	})
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.Created(c, resp)
 }
 
 // GetWorkItem handles GET /v1/items/:item_id.
 func (h *Handler) GetWorkItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.GetWorkItemRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.GetWorkItemRequest) (*workitem.DetailView, error) {
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
 		}
-		resp, gErr := h.items.InternalGetItem(ctx, *scope, req.GetItemId())
-		if gErr != nil {
-			pack.Error(c, gErr)
-			return
+		if scope != nil {
+			return h.items.InternalGetItem(ctx, *scope, req.GetItemId())
 		}
-		pack.OK(c, resp)
-		return
-	}
-	resp, err := h.items.GetItem(ctx, req.GetItemId())
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+		return h.items.GetItem(ctx, req.GetItemId())
+	})
 }
 
 // UpdateWorkItem handles PATCH /v1/items/:item_id.
 func (h *Handler) UpdateWorkItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.UpdateWorkItemRequest
-	fields, err := pack.BindPatch(c, &req)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.UpdateWorkItemRequest, fields pack.FieldSet) (*workitem.View, error) {
+		in := h.buildWorkItemUpdateInput(req, fields)
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if scope != nil {
+			if err := h.applyAgentWorkItemUpdateBounds(ctx, req, fields, &in); err != nil {
+				return nil, err
+			}
+			return h.items.InternalUpdateItem(ctx, *scope, req.GetItemId(), in)
+		}
+		in.OwnerBotID = req.OwnerBotId
+		if in.OwnerBotID == nil {
+			in.OwnerBotID = req.Owner
+		}
+		in.Force = boolOrDefault(req.Force, false)
+		in.ForceReason = req.ForceReason
+		in.AllowReopen = true
+		return h.items.UpdateItem(ctx, req.GetItemId(), in)
+	})
+}
+
+func (h *Handler) buildWorkItemUpdateInput(req *botmodel.UpdateWorkItemRequest, fields pack.FieldSet) workitem.UpdateInput {
 	var statusPtr *workitem.Status
 	if req.Status != nil {
 		st := workitem.Status(*req.Status)
@@ -191,70 +140,7 @@ func (h *Handler) UpdateWorkItem(ctx context.Context, c *app.RequestContext) {
 		pr := workitem.Priority(*req.Priority)
 		prioPtr = &pr
 	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		if boolOrDefault(req.Force, false) {
-			pack.Error(c, errno.Forbidden.WithMessage("force override is restricted to human operators."))
-			return
-		}
-		if fields.Has("title") && (fields.IsNull("title") || req.Title == nil || strings.TrimSpace(*req.Title) == "") {
-			pack.Error(c, errno.ValidationError.WithMessage("Work item title must not be empty."))
-			return
-		}
-		autoRevision := !fields.Has("expected_revision")
-		expectedRev := req.GetExpectedRevision()
-		if !autoRevision && expectedRev < 1 {
-			pack.Error(c, errno.ValidationError.WithMessage("expected_revision must be >= 1 when provided."))
-			return
-		}
-		var ownerBotID *string
-		if rawOwner := firstNonEmptyString(req.Owner, req.OwnerBotId); rawOwner != nil {
-			resolved, rErr := h.items.ResolveOwnerBotID(ctx, *rawOwner)
-			if rErr != nil {
-				pack.Error(c, rErr)
-				return
-			}
-			ownerBotID = &resolved
-		}
-		resp, uErr := h.items.InternalUpdateItem(ctx, *scope, req.GetItemId(), workitem.UpdateInput{
-			ExpectedRevision: expectedRev,
-			AutoRevision:     autoRevision,
-			Title:            req.Title,
-			Description:      req.Description,
-			DoneMeans:        req.DoneMeans,
-			Status:           statusPtr,
-			SetWaitingNote:   fields.Has("waiting_note"),
-			WaitingNote:      req.WaitingNote,
-			Priority:         prioPtr,
-			OwnerBotID:       ownerBotID,
-			SetParentItemID:  fields.Has("parent_item_id"),
-			ParentItemID:     req.ParentItemId,
-			SetProjectID:     fields.Has("project_id"),
-			ProjectID:        req.ProjectId,
-			SetWorktreeID:    fields.Has("worktree_id"),
-			WorktreeID:       req.WorktreeId,
-			SetSessionID:     fields.Has("session_id"),
-			SessionID:        req.SessionId,
-			SetSwarmTaskID:   fields.Has("swarm_task_id"),
-			SwarmTaskID:      req.SwarmTaskId,
-			Waiters:          h.waiters,
-		})
-		if uErr != nil {
-			pack.Error(c, uErr)
-			return
-		}
-		pack.OK(c, resp)
-		return
-	}
-
-	ownerBotID := req.OwnerBotId
-	if ownerBotID == nil && req.Owner != nil {
-		ownerBotID = req.Owner
-	}
-	resp, err := h.items.UpdateItem(ctx, req.GetItemId(), workitem.UpdateInput{
+	return workitem.UpdateInput{
 		ExpectedRevision: req.GetExpectedRevision(),
 		Title:            req.Title,
 		Description:      req.Description,
@@ -263,7 +149,6 @@ func (h *Handler) UpdateWorkItem(ctx context.Context, c *app.RequestContext) {
 		SetWaitingNote:   fields.Has("waiting_note"),
 		WaitingNote:      req.WaitingNote,
 		Priority:         prioPtr,
-		OwnerBotID:       ownerBotID,
 		SetParentItemID:  fields.Has("parent_item_id"),
 		ParentItemID:     req.ParentItemId,
 		SetProjectID:     fields.Has("project_id"),
@@ -274,133 +159,97 @@ func (h *Handler) UpdateWorkItem(ctx context.Context, c *app.RequestContext) {
 		SessionID:        req.SessionId,
 		SetSwarmTaskID:   fields.Has("swarm_task_id"),
 		SwarmTaskID:      req.SwarmTaskId,
-		Force:            boolOrDefault(req.Force, false),
-		ForceReason:      req.ForceReason,
-		AllowReopen:      true,
 		Waiters:          h.waiters,
-	})
-	if err != nil {
-		pack.Error(c, err)
-		return
 	}
-	pack.OK(c, resp)
+}
+
+func (h *Handler) applyAgentWorkItemUpdateBounds(
+	ctx context.Context,
+	req *botmodel.UpdateWorkItemRequest,
+	fields pack.FieldSet,
+	in *workitem.UpdateInput,
+) error {
+	if boolOrDefault(req.Force, false) {
+		return errno.Forbidden.WithMessage("force override is restricted to human operators.")
+	}
+	if fields.Has("title") && (fields.IsNull("title") || trimmed(req.GetTitle()) == "") {
+		return errno.ValidationError.WithMessage("Work item title must not be empty.")
+	}
+	in.AutoRevision = !fields.Has("expected_revision")
+	if !in.AutoRevision && in.ExpectedRevision < 1 {
+		return errno.ValidationError.WithMessage("expected_revision must be >= 1 when provided.")
+	}
+	if rawOwner := firstNonEmptyString(req.Owner, req.OwnerBotId); rawOwner != nil {
+		resolved, err := h.items.ResolveOwnerBotID(ctx, *rawOwner)
+		if err != nil {
+			return err
+		}
+		in.OwnerBotID = &resolved
+	}
+	return nil
 }
 
 // DeleteWorkItem handles DELETE /v1/items/:item_id (HTTP 204).
 func (h *Handler) DeleteWorkItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.DeleteWorkItemRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunVoid(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.DeleteWorkItemRequest) error {
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return err
 		}
-		if err := h.items.InternalDeleteItem(ctx, *scope, req.GetItemId()); err != nil {
-			pack.Error(c, err)
-			return
+		if scope != nil {
+			return h.items.InternalDeleteItem(ctx, *scope, req.GetItemId())
 		}
-		pack.NoContent(c)
-		return
-	}
-	if err := h.items.DeleteItem(ctx, req.GetItemId(), req.GetForce()); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.NoContent(c)
+		return h.items.DeleteItem(ctx, req.GetItemId(), req.GetForce())
+	})
 }
 
 // ListWorkItemComments handles GET /v1/items/:item_id/comments.
 func (h *Handler) ListWorkItemComments(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.ListWorkItemCommentsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ListWorkItemCommentsRequest) (*workitem.CommentListResponse, error) {
+		if _, _, err := h.requireItemReadScope(ctx, c, req.GetItemId()); err != nil {
+			return nil, err
 		}
-		if err := h.items.InternalCheckReadScope(ctx, *scope, req.GetItemId()); err != nil {
-			pack.Error(c, err)
-			return
-		}
-	}
-	limit, err := boundedInt("limit", req.Limit, workitem.DefaultItemsPageLimit, 1, workitem.MaxItemsPageLimit)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resp, err := h.items.ListComments(ctx, req.GetItemId(), req.GetCursor(), limit)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+		return h.items.ListComments(ctx, req.GetItemId(), req.GetCursor(), intOrDefault(req.Limit, workitem.DefaultItemsPageLimit))
+	})
 }
 
 // AddWorkItemComment handles POST /v1/items/:item_id/comments (HTTP 201 Created).
 func (h *Handler) AddWorkItemComment(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.AddWorkItemCommentRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	kind := workitem.CommentKind(strings.TrimSpace(req.GetKind()))
-	var progress *workitem.ProgressPayload
-	if req.Progress != nil {
-		pct := int(req.Progress.GetPercent())
-		progress = &workitem.ProgressPayload{
-			Percent: &pct,
-			Note:    req.Progress.GetNote(),
+	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.AddWorkItemCommentRequest) (*workitem.CommentView, error) {
+		var progress *workitem.ProgressPayload
+		if req.Progress != nil {
+			pct := int(req.Progress.GetPercent())
+			progress = &workitem.ProgressPayload{Percent: &pct, Note: req.Progress.GetNote()}
 		}
-	}
-	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		resp, aErr := h.items.InternalAddCommentWithOptions(ctx, *scope, req.GetItemId(), workitem.CreateCommentInput{
-			Kind:        kind,
+		in := workitem.CreateCommentInput{
+			Kind:        workitem.CommentKind(trimmed(req.GetKind())),
 			Body:        req.GetBody(),
 			Attachments: req.GetAttachments(),
 			Progress:    progress,
-		})
-		if aErr != nil {
-			pack.Error(c, aErr)
-			return
 		}
-		pack.Created(c, resp)
-		return
-	}
-	resp, err := h.items.AddComment(ctx, req.GetItemId(), workitem.CreateCommentInput{
-		AuthorKind:       workitem.CommentAuthorKind(req.GetAuthorKind()),
-		AuthorBotID:      req.AuthorBotId,
-		Kind:             kind,
-		Body:             req.GetBody(),
-		Attachments:      req.GetAttachments(),
-		Progress:         progress,
-		ReplyToAskID:     req.ReplyToAskId,
-		SelectedOptionID: req.SelectedOptionId,
-		Plain:            boolOrDefault(req.Plain, false),
-		DecidedVia:       "app",
-		Waiters:          h.waiters,
+		scope, _, err := callerAgentScope(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if scope != nil {
+			return h.items.InternalAddCommentWithOptions(ctx, *scope, req.GetItemId(), in)
+		}
+		in.AuthorKind = workitem.CommentAuthorKind(req.GetAuthorKind())
+		in.AuthorBotID = req.AuthorBotId
+		in.ReplyToAskID = req.ReplyToAskId
+		in.SelectedOptionID = req.SelectedOptionId
+		in.Plain = boolOrDefault(req.Plain, false)
+		in.DecidedVia = "app"
+		in.Waiters = h.waiters
+		return h.items.AddComment(ctx, req.GetItemId(), in)
 	})
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.Created(c, resp)
 }
 
 func firstNonEmptyString(a, b *string) *string {
-	if a != nil && strings.TrimSpace(*a) != "" {
+	if a != nil && trimmed(*a) != "" {
 		return a
 	}
-	if b != nil && strings.TrimSpace(*b) != "" {
+	if b != nil && trimmed(*b) != "" {
 		return b
 	}
 	return nil

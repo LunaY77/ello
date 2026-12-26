@@ -15,131 +15,89 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-func resolvePublicConnectorAgentScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool) {
+// callerPublicConnectorAgentScope returns (scope, true, nil) when authenticated
+// as RoleAgentRun, (nil, false, nil) for operator callers, or (nil, true, 403)
+// if a RoleAgentRun principal lacks a bound Bot ID.
+func callerPublicConnectorAgentScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool, error) {
 	principal, ok := middleware.PrincipalFromRequest(c)
 	if !ok || principal == nil || !principal.IsAgentRun() {
-		return nil, false
+		return nil, false, nil
 	}
 	scope := principal.AgentScope
 	if scope == nil {
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || strings.TrimSpace(scope.BotID) == "" {
-		return nil, true
+		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
 	}
-	return &conncore.CallerScope{
-		RunID:      scope.RunID,
-		SessionID:  scope.SessionID,
-		BotID:      scope.BotID,
-		ProjectID:  scope.ProjectID,
-		SwarmID:    scope.SwarmID,
-		DispatchID: scope.DispatchID,
-	}, true
+	return connScopeFromAgentScope(scope), true, nil
 }
 
 // GetGitHubStatus handles GET /v1/github/status.
 // RoleAgentRun callers are validated against the per-Bot GitHub access policy
 // and recorded in the connector audit log.
 func (h *Handler) GetGitHubStatus(ctx context.Context, c *app.RequestContext) {
-	if h.github == nil {
-		h.writeError(c, errno.ServiceUnavailable.WithMessage("GitHub service is not configured."))
-		return
-	}
-	var req connmodel.PublicGitHubStatusRequest
-	if err := pack.Bind(c, &req); err != nil {
+	if err := h.requireGitHub(false); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	scope, isAgent := resolvePublicConnectorAgentScope(ctx, c)
-	var check conncore.GitHubAccessCheckResult
-	if isAgent {
-		if scope == nil {
-			h.writeError(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *connmodel.PublicGitHubStatusRequest) (conngh.ConnectorStatusView, error) {
+		scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.status", "")
+		if err != nil {
+			return conngh.ConnectorStatusView{}, err
 		}
-		var allowed bool
-		check, allowed = h.enforcePublicGitHubBotAccess(ctx, c, scope, "github.status", "")
-		if !allowed {
-			return
+		view, err := h.github.BuildStatus(ctx, conngh.StatusOptions{
+			RequireWorkflowScope: req.GetRequireWorkflowScope(),
+			FailOnAuthError:      true,
+		})
+		if err := h.finishPublicGitHubCall(ctx, scope, check, "github.status", view.Host, "ok", err); err != nil {
+			return conngh.ConnectorStatusView{}, err
 		}
-	}
-	view, err := h.github.BuildStatus(ctx, conngh.StatusOptions{
-		RequireWorkflowScope: req.GetRequireWorkflowScope(),
-		FailOnAuthError:      true,
+		if view.Error != nil && *view.Error != "" {
+			safe := h.redactText(*view.Error)
+			view.Error = &safe
+		}
+		return view, nil
 	})
-	if err != nil {
-		if isAgent {
-			h.recordGitHubAudit(ctx, check, scope, "github.status", "", conncore.AuditOutcomeError, err.Error())
-		}
-		h.writeError(c, err)
-		return
-	}
-	if view.Error != nil && *view.Error != "" {
-		safe := h.redactText(*view.Error)
-		view.Error = &safe
-	}
-	if isAgent {
-		h.recordGitHubAudit(ctx, check, scope, "github.status", view.Host, conncore.AuditOutcomeAllowed, "ok")
-	}
-	pack.OK(c, view)
 }
 
 // GetGitHubPR handles GET /v1/github/pr.
 func (h *Handler) GetGitHubPR(ctx context.Context, c *app.RequestContext) {
-	if h.github == nil {
-		h.writeError(c, errno.ServiceUnavailable.WithMessage("GitHub service is not configured."))
-		return
-	}
-	var req connmodel.PublicGitHubPRRequest
-	if err := pack.Bind(c, &req); err != nil {
+	if err := h.requireGitHub(false); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	ref := strings.TrimSpace(req.GetRef())
-	if ref == "" {
-		h.writeError(c, errno.GitHubValidationError.WithMessage("Query parameter 'ref' is required."))
-		return
-	}
-	scope, isAgent := resolvePublicConnectorAgentScope(ctx, c)
-	var check conncore.GitHubAccessCheckResult
-	if isAgent {
-		if scope == nil {
-			h.writeError(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *connmodel.PublicGitHubPRRequest) (conngh.PRViewResult, error) {
+		ref := strings.TrimSpace(req.GetRef())
+		if ref == "" {
+			return conngh.PRViewResult{}, errno.GitHubValidationError.WithMessage("Query parameter 'ref' is required.")
 		}
-		var allowed bool
-		check, allowed = h.enforcePublicGitHubBotAccess(ctx, c, scope, "github.pr_view", ref)
-		if !allowed {
-			return
+		scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.pr_view", ref)
+		if err != nil {
+			return conngh.PRViewResult{}, err
 		}
-	}
-	host := strings.TrimSpace(req.GetHost())
-	if host == "" {
-		host = "github.com"
-	}
-	res, err := h.github.ViewPR(ctx, ref, host, req.GetRefresh())
-	if err != nil {
-		if isAgent {
-			h.recordGitHubAudit(ctx, check, scope, "github.pr_view", ref, conncore.AuditOutcomeError, err.Error())
+		host := strings.TrimSpace(req.GetHost())
+		if host == "" {
+			host = "github.com"
 		}
-		h.writeError(c, err)
-		return
-	}
-	if isAgent {
-		canonicalRef := fmt.Sprintf("%s/%s#%d", res.Snapshot.Owner, res.Snapshot.Repo, res.Snapshot.Number)
-		h.recordGitHubAudit(ctx, check, scope, "github.pr_view", canonicalRef, conncore.AuditOutcomeAllowed, res.Snapshot.State)
-	}
-	pack.OK(c, res)
+		res, err := h.github.ViewPR(ctx, ref, host, req.GetRefresh())
+		targetRef := ref
+		detail := ""
+		if err == nil {
+			targetRef = fmt.Sprintf("%s/%s#%d", res.Snapshot.Owner, res.Snapshot.Repo, res.Snapshot.Number)
+			detail = res.Snapshot.State
+		}
+		if err := h.finishPublicGitHubCall(ctx, scope, check, "github.pr_view", targetRef, detail, err); err != nil {
+			return conngh.PRViewResult{}, err
+		}
+		return res, nil
+	})
 }
 
 // WatchGitHubPR handles POST /v1/github/watch-pr (HTTP 201 Created).
 func (h *Handler) WatchGitHubPR(ctx context.Context, c *app.RequestContext) {
-	if h.github == nil {
-		h.writeError(c, errno.ServiceUnavailable.WithMessage("GitHub service is not configured."))
-		return
-	}
-	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+	if err := h.requireGitHub(true); err != nil {
+		h.writeError(c, err)
 		return
 	}
 	var req connmodel.PublicGitHubWatchPRRequest
@@ -148,173 +106,178 @@ func (h *Handler) WatchGitHubPR(ctx context.Context, c *app.RequestContext) {
 		h.writeError(c, err)
 		return
 	}
-	if err := rejectNullFields(fields, errno.ValidationError, "subject", "timeout_seconds", "max_fix", "fix_attempt", "host"); err != nil {
+	view, err := h.execWatchGitHubPR(ctx, c, &req, fields)
+	if err != nil {
 		h.writeError(c, err)
 		return
 	}
+	pack.Created(c, view)
+}
+
+func (h *Handler) execWatchGitHubPR(
+	ctx context.Context,
+	c *app.RequestContext,
+	req *connmodel.PublicGitHubWatchPRRequest,
+	fields pack.FieldSet,
+) (conngh.WatchPRView, error) {
+	if err := rejectNullFields(fields, errno.ValidationError, "subject", "timeout_seconds", "max_fix", "fix_attempt", "host"); err != nil {
+		return conngh.WatchPRView{}, err
+	}
 	subject := strings.TrimSpace(req.GetSubject())
 	if subject == "" {
-		h.writeError(c, errno.GitHubValidationError.WithMessage("subject is required."))
-		return
+		return conngh.WatchPRView{}, errno.GitHubValidationError.WithMessage("subject is required.")
 	}
-
-	scope, isAgent := resolvePublicConnectorAgentScope(ctx, c)
-	var (
-		check       conncore.GitHubAccessCheckResult
-		targetBotID string
-		sessPtr     *string
-	)
-	if isAgent {
-		if scope == nil {
-			h.writeError(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		var allowed bool
-		check, allowed = h.enforcePublicGitHubBotAccess(ctx, c, scope, "github.watch_pr", subject)
-		if !allowed {
-			return
-		}
-		targetBotID = scope.BotID
-		if req.Bot != nil && strings.TrimSpace(*req.Bot) != "" {
-			rawBot := strings.TrimSpace(*req.Bot)
-			if rawBot != scope.BotID {
-				resolvedID, rErr := h.github.ResolveBotIdentifier(ctx, rawBot)
-				if rErr != nil {
-					h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeError, rErr.Error())
-					h.writeError(c, rErr)
-					return
-				}
-				if resolvedID != scope.BotID {
-					errForbidden := errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope.")
-					h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeDenied, errForbidden.Message)
-					h.writeError(c, errForbidden)
-					return
-				}
-			}
-		}
-		if s := strings.TrimSpace(scope.SessionID); s != "" {
-			sessPtr = &s
-		}
-	} else {
-		rawBot := ""
-		if req.Bot != nil {
-			rawBot = strings.TrimSpace(*req.Bot)
-		}
-		if rawBot == "" {
-			h.writeError(c, errno.GitHubValidationError.WithMessage("bot is required when registering watch-pr as an operator."))
-			return
-		}
-		resolvedID, rErr := h.github.ResolveBotIdentifier(ctx, rawBot)
-		if rErr != nil {
-			h.writeError(c, rErr)
-			return
-		}
-		targetBotID = resolvedID
+	scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.watch_pr", subject)
+	if err != nil {
+		return conngh.WatchPRView{}, err
 	}
-
-	timeoutSec := conngh.DefaultWatchPRTimeoutSeconds
-	if req.TimeoutSeconds != nil {
-		timeoutSec = int(*req.TimeoutSeconds)
+	targetBotID, sessPtr, err := h.resolveWatchPRTarget(ctx, scope, check, subject, strings.TrimSpace(req.GetBot()))
+	if err != nil {
+		return conngh.WatchPRView{}, err
 	}
-	maxFix := 2
-	if req.MaxFix != nil {
-		maxFix = int(*req.MaxFix)
+	host := strings.TrimSpace(req.GetHost())
+	if host == "" {
+		host = "github.com"
 	}
-	fixAttempt := 1
-	if req.FixAttempt != nil {
-		fixAttempt = int(*req.FixAttempt)
-	}
-	host := "github.com"
-	if req.Host != nil && strings.TrimSpace(*req.Host) != "" {
-		host = strings.TrimSpace(*req.Host)
-	}
-
 	view, err := h.github.WatchPR(ctx, conngh.WatchPRInput{
 		Subject:                   subject,
 		BotID:                     targetBotID,
 		SessionID:                 sessPtr,
 		WorkItemID:                req.ItemId,
-		TimeoutSeconds:            timeoutSec,
-		MaxFix:                    maxFix,
-		FixAttempt:                fixAttempt,
+		TimeoutSeconds:            int32OrDefault(req.TimeoutSeconds, conngh.DefaultWatchPRTimeoutSeconds),
+		MaxFix:                    int32OrDefault(req.MaxFix, 2),
+		FixAttempt:                int32OrDefault(req.FixAttempt, 1),
 		Host:                      host,
 		Prompt:                    req.Prompt,
-		EnforceWorkItemWriteScope: isAgent,
+		EnforceWorkItemWriteScope: scope != nil,
 	})
-	if err != nil {
-		if isAgent {
-			h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeError, err.Error())
+	targetRef := subject
+	if err == nil {
+		targetRef = view.Subject
+	}
+	if err := h.finishPublicGitHubCall(ctx, scope, check, "github.watch_pr", targetRef, view.WaitID, err); err != nil {
+		return conngh.WatchPRView{}, err
+	}
+	return view, nil
+}
+
+func (h *Handler) resolveWatchPRTarget(
+	ctx context.Context,
+	scope *conncore.CallerScope,
+	check conncore.GitHubAccessCheckResult,
+	subject, rawBot string,
+) (botID string, sessionID *string, err error) {
+	if scope == nil {
+		if rawBot == "" {
+			return "", nil, errno.GitHubValidationError.WithMessage("bot is required when registering watch-pr as an operator.")
 		}
-		h.writeError(c, err)
-		return
+		resolvedID, rErr := h.github.ResolveBotIdentifier(ctx, rawBot)
+		if rErr != nil {
+			return "", nil, rErr
+		}
+		return resolvedID, nil, nil
 	}
-	if isAgent {
-		h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", view.Subject, conncore.AuditOutcomeAllowed, view.WaitID)
+	if rawBot != "" && rawBot != scope.BotID {
+		resolvedID, rErr := h.github.ResolveBotIdentifier(ctx, rawBot)
+		if rErr != nil {
+			h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeError, rErr.Error())
+			return "", nil, rErr
+		}
+		if resolvedID != scope.BotID {
+			denied := errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope.")
+			h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeDenied, denied.Message)
+			return "", nil, denied
+		}
 	}
-	pack.Created(c, view)
+	if s := strings.TrimSpace(scope.SessionID); s != "" {
+		sessionID = &s
+	}
+	return scope.BotID, sessionID, nil
 }
 
 // CancelGitHubWatchPR handles DELETE /v1/github/watch-pr/:wait_id.
 func (h *Handler) CancelGitHubWatchPR(ctx context.Context, c *app.RequestContext) {
-	if h.github == nil {
-		h.writeError(c, errno.ServiceUnavailable.WithMessage("GitHub service is not configured."))
-		return
-	}
-	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
-		return
-	}
-	var req connmodel.PublicGitHubCancelWatchPRRequest
-	if err := pack.Bind(c, &req); err != nil {
+	if err := h.requireGitHub(true); err != nil {
 		h.writeError(c, err)
 		return
 	}
-	if scope, isAgent := resolvePublicConnectorAgentScope(ctx, c); isAgent {
-		if scope == nil {
-			h.writeError(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
-		}
-		check, allowed := h.enforcePublicGitHubBotAccess(ctx, c, scope, "github.unwatch_pr", req.GetWaitId())
-		if !allowed {
-			return
-		}
-		cancelled, err := h.github.CancelWatchPR(ctx, req.GetWaitId(), scope.BotID)
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *connmodel.PublicGitHubCancelWatchPRRequest) (conngh.CancelWatchResult, error) {
+		scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.unwatch_pr", req.GetWaitId())
 		if err != nil {
-			h.recordGitHubAudit(ctx, check, scope, "github.unwatch_pr", req.GetWaitId(), conncore.AuditOutcomeError, err.Error())
-			h.writeError(c, err)
-			return
+			return conngh.CancelWatchResult{}, err
 		}
-		h.recordGitHubAudit(ctx, check, scope, "github.unwatch_pr", cancelled.ID, conncore.AuditOutcomeAllowed, cancelled.State)
-		pack.OK(c, cancelled)
-		return
-	}
-	cancelled, err := h.github.CancelWatchPRAdmin(ctx, req.GetWaitId())
-	if err != nil {
-		h.writeError(c, err)
-		return
-	}
-	pack.OK(c, cancelled)
+		var cancelled conngh.CancelWatchResult
+		if scope != nil {
+			cancelled, err = h.github.CancelWatchPR(ctx, req.GetWaitId(), scope.BotID)
+		} else {
+			cancelled, err = h.github.CancelWatchPRAdmin(ctx, req.GetWaitId())
+		}
+		targetRef := req.GetWaitId()
+		if err == nil {
+			targetRef = cancelled.ID
+		}
+		if err := h.finishPublicGitHubCall(ctx, scope, check, "github.unwatch_pr", targetRef, cancelled.State, err); err != nil {
+			return conngh.CancelWatchResult{}, err
+		}
+		return cancelled, nil
+	})
 }
 
-func (h *Handler) enforcePublicGitHubBotAccess(
+func (h *Handler) requireGitHub(checkDraining bool) error {
+	if h.github == nil {
+		return errno.ServiceUnavailable.WithMessage("GitHub service is not configured.")
+	}
+	if checkDraining && h.checkDraining() {
+		return errno.ServerDraining
+	}
+	return nil
+}
+
+func (h *Handler) authorizePublicGitHubAgent(
 	ctx context.Context,
 	c *app.RequestContext,
-	scope *conncore.CallerScope,
-	operation string,
-	targetRef string,
-) (conncore.GitHubAccessCheckResult, bool) {
+	operation, targetRef string,
+) (*conncore.CallerScope, conncore.GitHubAccessCheckResult, error) {
+	scope, isAgent, err := callerPublicConnectorAgentScope(ctx, c)
+	if err != nil || !isAgent {
+		return nil, conncore.GitHubAccessCheckResult{}, err
+	}
 	check, err := h.checkGitHubBotAccess(ctx, scope.BotID)
 	if err != nil {
-		h.writeError(c, err)
-		return conncore.GitHubAccessCheckResult{}, false
+		return nil, conncore.GitHubAccessCheckResult{}, h.sanitizeError(err)
 	}
 	if !check.Allowed {
 		h.recordGitHubAudit(ctx, check, scope, operation, targetRef, conncore.AuditOutcomeDenied, "blocked by github allowlist policy")
-		h.writeError(c, conncore.ErrGitHubBotForbidden.WithDetails(map[string]string{
+		return nil, check, h.sanitizeError(conncore.ErrGitHubBotForbidden.WithDetails(map[string]string{
 			"bot_id": scope.BotID,
 			"mode":   check.Mode,
 		}))
-		return check, false
 	}
-	return check, true
+	return scope, check, nil
+}
+
+func (h *Handler) finishPublicGitHubCall(
+	ctx context.Context,
+	scope *conncore.CallerScope,
+	check conncore.GitHubAccessCheckResult,
+	operation, targetRef, okDetail string,
+	err error,
+) error {
+	if err != nil {
+		if scope != nil {
+			h.recordGitHubAudit(ctx, check, scope, operation, targetRef, conncore.AuditOutcomeError, err.Error())
+		}
+		return h.sanitizeError(err)
+	}
+	if scope != nil {
+		h.recordGitHubAudit(ctx, check, scope, operation, targetRef, conncore.AuditOutcomeAllowed, okDetail)
+	}
+	return nil
+}
+
+func int32OrDefault(raw *int32, defaultVal int) int {
+	if raw == nil {
+		return defaultVal
+	}
+	return int(*raw)
 }
