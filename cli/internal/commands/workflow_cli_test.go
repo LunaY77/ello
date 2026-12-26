@@ -317,3 +317,63 @@ func TestWorkflowCLIUnifiedV1WithAGYACPSessionAuth(t *testing.T) {
 		t.Fatalf("expected local exit 2 validation error for missing --bot-id on host, got err=%v stderr=%s", err, errOut)
 	}
 }
+
+func TestWorkflowRunZeroValuesAndEmptyEventPayload(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		lastRunBody string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/workflows/wf_1/run":
+			mu.Lock()
+			lastRunBody = string(raw)
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"workflow_id":"wf_1","workflow_run_id":"wfr_zero","status":"queued","accepted":true,"disposition":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workflows/wf_1/runs":
+			_, _ = w.Write([]byte(`{"items":[{"id":"wfr_zero","workflow_id":"wf_1","trigger_source":"manual","status":"completed","precheck_exit":0,"duration_ms":0,"started_at":"2026-12-22T00:00:00Z"}],"has_more":false}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workflows/wf_empty/runs":
+			_, _ = w.Write([]byte(`{"has_more":false}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/workflows/wf_1/runs/wfr_zero":
+			_, _ = w.Write([]byte(`{"id":"wfr_zero","workflow_id":"wf_1","trigger_source":"manual","status":"completed","precheck_exit":0,"duration_ms":0,"started_at":"2026-12-22T00:00:00Z"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	setupHostEnv(t, srv.URL)
+	t.Setenv("ELLO_API_TOKEN", "test_api_tok")
+
+	// 1. workflow run --event-payload-json '{}' preserves empty object in --dry-run and live request.
+	dryOut, dryErr, err := runCLI([]string{"workflow", "run", "wf_1", "--event-payload-json", `{}`, "--dry-run"}, nil)
+	if err != nil || !strings.Contains(dryOut, `"event_payload":{}`) {
+		t.Fatalf("workflow run --dry-run dropped empty event_payload: err=%v stderr=%s out=%s", err, dryErr, dryOut)
+	}
+	if _, runErr, err := runCLI([]string{"workflow", "run", "wf_1", "--event-payload-json", `{}`}, nil); err != nil {
+		t.Fatalf("workflow run failed: err=%v stderr=%s", err, runErr)
+	}
+	mu.Lock()
+	gotRunBody := lastRunBody
+	mu.Unlock()
+	if !strings.Contains(gotRunBody, `"event_payload":{}`) {
+		t.Fatalf("workflow run wire body dropped empty event_payload: %s", gotRunBody)
+	}
+
+	// 2. workflow runs and run-show preserve explicit precheck_exit: 0 and duration_ms: 0.
+	runsOut, runsErr, err := runCLI([]string{"workflow", "runs", "wf_1"}, nil)
+	if err != nil || !strings.Contains(runsOut, `"precheck_exit":0`) || !strings.Contains(runsOut, `"duration_ms":0`) {
+		t.Fatalf("workflow runs dropped zero fields: err=%v stderr=%s out=%s", err, runsErr, runsOut)
+	}
+	emptyRunsOut, emptyRunsErr, err := runCLI([]string{"workflow", "runs", "wf_empty"}, nil)
+	if err != nil || !strings.Contains(emptyRunsOut, `"items":[]`) {
+		t.Fatalf("workflow runs missing non-nil items slice: err=%v stderr=%s out=%s", err, emptyRunsErr, emptyRunsOut)
+	}
+	showOut, showErr, err := runCLI([]string{"workflow", "run-show", "wf_1", "wfr_zero"}, nil)
+	if err != nil || !strings.Contains(showOut, `"precheck_exit":0`) || !strings.Contains(showOut, `"duration_ms":0`) {
+		t.Fatalf("workflow run-show dropped zero fields: err=%v stderr=%s out=%s", err, showErr, showOut)
+	}
+}

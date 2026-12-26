@@ -249,3 +249,107 @@ func TestCLIDiscoversACPSessionAuthFallbackAndSecurityValidation(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestDelegateAndMailWirePreservation(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRequest
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		requests = append(requests, recordedRequest{
+			Method: r.Method,
+			Path:   r.URL.Path,
+			Body:   string(raw),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/delegate/status":
+			if strings.Contains(string(raw), `"status":"failed"`) {
+				_, _ = w.Write([]byte(`{"ok":true}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"tasks":[{"id":"stask_1","status":"running","progress_summary":"Halfway","result":{}}],"dispatches":[{"id":"sdsp_1","progress_note":"Compiling"}]}`))
+		case "/v1/delegate/followup":
+			_, _ = w.Write([]byte(`{"ok":true,"task":{"id":"stask_1","progress_summary":"Resumed","result":{}},"dispatch":{"id":"sdsp_2","progress_note":"Second attempt"}}`))
+		case "/v1/delegate/wait":
+			_, _ = w.Write([]byte(`{"ok":true,"task":{"id":"stask_1","progress_summary":"Settled","result":{}},"dispatch":{"id":"sdsp_2","progress_note":"Finished"}}`))
+		case "/v1/delegate/done":
+			_, _ = w.Write([]byte(`{"ok":true,"task":{"id":"stask_1","status":"completed","progress_summary":"Delivered","result":{}},"dispatch":{"id":"sdsp_1","progress_note":"Verified"}}`))
+		case "/v1/delegate/cancel":
+			_, _ = w.Write([]byte(`{"ok":true,"task":{"id":"stask_1","status":"cancelled","progress_summary":"Stopped","result":{}},"dispatch":{"id":"sdsp_1","progress_note":"Aborted"}}`))
+		case "/v1/mail/ask":
+			_, _ = w.Write([]byte(`{"ok":true,"status":"sent","wake_mode":"async","message":{"id":"bmsg_a1","payload":{}}}`))
+		case "/v1/mail/reply":
+			_, _ = w.Write([]byte(`{"ok":true,"message":{"id":"bmsg_r1","reply_to_msg_id":"bmsg_a1","payload":{}}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	_ = setupBridgeEnv(t, srv.URL)
+
+	// 1. delegate status/followup/wait/done/cancel preserve progress_summary, progress_note, and result: {}.
+	for _, tc := range []struct {
+		name string
+		argv []string
+		want []string
+	}{
+		{"status", []string{"delegate", "status", "stask_1"}, []string{`"progress_summary":"Halfway"`, `"progress_note":"Compiling"`, `"result":{}`}},
+		{"status-empty-slices", []string{"delegate", "status", "--status", "failed"}, []string{`"tasks":[]`, `"dispatches":[]`}},
+		{"followup", []string{"delegate", "followup", "stask_1", "--instruction", "keep going"}, []string{`"progress_summary":"Resumed"`, `"progress_note":"Second attempt"`, `"result":{}`}},
+		{"wait", []string{"delegate", "wait", "stask_1", "--timeout", "10"}, []string{`"progress_summary":"Settled"`, `"progress_note":"Finished"`, `"result":{}`}},
+		{"done", []string{"delegate", "done", "stask_1", "--result-json", `{}`}, []string{`"progress_summary":"Delivered"`, `"progress_note":"Verified"`, `"result":{}`}},
+		{"cancel", []string{"delegate", "cancel", "stask_1", "--reason", "stop"}, []string{`"progress_summary":"Stopped"`, `"progress_note":"Aborted"`, `"result":{}`}},
+	} {
+		out, errOut, err := runCLI(tc.argv, nil)
+		if err != nil {
+			t.Fatalf("delegate %s failed: err=%v stderr=%s", tc.name, err, errOut)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(out, w) {
+				t.Fatalf("delegate %s output missing %q: %s", tc.name, w, out)
+			}
+		}
+	}
+
+	// Verify `delegate done --result-json '{}'` transmitted `"result":{}` on the wire.
+	mu.Lock()
+	var doneBody string
+	for _, req := range requests {
+		if req.Path == "/v1/delegate/done" {
+			doneBody = req.Body
+		}
+	}
+	mu.Unlock()
+	if !strings.Contains(doneBody, `"result":{}`) {
+		t.Fatalf("delegate done wire body dropped empty result object: %s", doneBody)
+	}
+
+	// 2. mail ask & mail reply preserve `--payload-json '{}'` in both --dry-run and live wire bodies.
+	for _, tc := range []struct {
+		path string
+		argv []string
+	}{
+		{"/v1/mail/ask", []string{"mail", "ask", "--to", "PeerBot", "--question", "Ready?", "--payload-json", `{}`}},
+		{"/v1/mail/reply", []string{"mail", "reply", "bmsg_a1", "--body", "Yes", "--payload-json", `{}`}},
+	} {
+		dryOut, dryErr, err := runCLI(append(append([]string{}, tc.argv...), "--dry-run"), nil)
+		if err != nil || !strings.Contains(dryOut, `"payload":{}`) {
+			t.Fatalf("%s --dry-run missing empty payload object: err=%v stderr=%s out=%s", tc.path, err, dryErr, dryOut)
+		}
+		liveOut, liveErr, err := runCLI(tc.argv, nil)
+		if err != nil || !strings.Contains(liveOut, `"payload":{}`) {
+			t.Fatalf("%s live call failed or lost payload: err=%v stderr=%s out=%s", tc.path, err, liveErr, liveOut)
+		}
+		mu.Lock()
+		last := requests[len(requests)-1]
+		mu.Unlock()
+		if last.Path != tc.path || !strings.Contains(last.Body, `"payload":{}`) {
+			t.Fatalf("%s wire body dropped empty payload object: %+v", tc.path, last)
+		}
+	}
+}

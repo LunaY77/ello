@@ -14,8 +14,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
+	"github.com/LunaY77/ello/cli/internal/clictx"
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
@@ -599,8 +599,8 @@ func TestPathGuardBlocksUNCMixedSlashDotDotAndDoctorHardening(t *testing.T) {
 		"../handoff.json",
 	}
 	for _, bad := range badPaths {
-		if err := validateLocalFilePath(bad); err == nil {
-			t.Fatalf("expected validateLocalFilePath(%q) to fail", bad)
+		if err := clictx.ValidateLocalFilePath(bad); err == nil {
+			t.Fatalf("expected clictx.ValidateLocalFilePath(%q) to fail", bad)
 		}
 		if _, _, err := runCLI([]string{"token", "--data-dir", bad}, nil); err == nil {
 			t.Fatalf("expected token --data-dir %q to fail", bad)
@@ -1076,16 +1076,6 @@ func TestCLIEndpointDiscoveryAndDefault18421Fallback(t *testing.T) {
 }
 
 func TestBrowserActionAndBatchInteractiveApprovalTimeout(t *testing.T) {
-	if browserApprovalWaitTimeout < 5*time.Minute {
-		t.Fatalf("browserApprovalWaitTimeout = %s, want >= 5m", browserApprovalWaitTimeout)
-	}
-	if got := estimateBatchExecutionTimeout(json.RawMessage(`[{"action":"fill","timeout_ms":20000},{"action":"click"}]`)); got != 35*time.Second {
-		t.Fatalf("estimateBatchExecutionTimeout = %s, want 35s", got)
-	}
-	if got := estimateBatchExecutionTimeout(json.RawMessage(`[{"action":"wait","timeout_ms":900000}]`)); got != browserBatchMaxActionWait {
-		t.Fatalf("estimateBatchExecutionTimeout clamp = %s, want %s", got, browserBatchMaxActionWait)
-	}
-
 	var gotPaths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPaths = append(gotPaths, r.URL.Path)

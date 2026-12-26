@@ -36,8 +36,9 @@ ello/
 │   └── tests/                      # 跨模块集成测试（integration/）与真机实测套件（live/）
 ├── cli/                            # 独立命令行模块（github.com/LunaY77/ello/cli，零 server/ 依赖）
 │   ├── .golangci.yml               # CLI 模块独立 golangci-lint 2.x 配置
-│   ├── cmd/{ello,skillgen}/        # ello 二进制薄入口与纯标准库技能生成/防漂移校验器 skillgen
-│   └── internal/                   # api（生成客户端）、commands（24 命令组 / 108 条子命令）、output、schemadata（openapi.json.gz）、skillsdata（bundle.json.gz）、transport（HTTP/SSE/UDS）
+│   ├── cmd/ello/                   # 独立 ello 二进制薄入口（唯一可发布二进制）
+│   ├── tools/skillgen/             # 纯标准库开发期技能生成与防漂移校验器
+│   └── internal/                   # api（client_gen.go + 单文件 endpoints.go）、clictx（共享运行时/错误包装/组合校验/路径沙箱）、commands（root.go + collab/workbench/automation/system 四域子包）、output、schemadata（openapi.json.gz）、skillsdata（bundle.json.gz）、transport（HTTP/SSE/UDS）
 ├── client/                         # 前端 pnpm 10 工作区（Node >= 22.18.0，推荐 Node 24 LTS）
 │   └── packages/
 │       ├── app/                    # @ello/app：React 19 + Compiler 1.0（三层变焦壳层 LiveAppSidebar/LiveTopBar/LiveProviderQuota、LiveAllBotsCanvas/LiveBotOverviewPage/SessionWorkbench、全局一叠 LiveDeckOverlay、/settings/usage LiveUsageSection、14 个 Feature 与 7 个扁平 Store）
@@ -131,7 +132,7 @@ flowchart LR
 | `no-duplicate-handler-helper` / `no-fake-model-anchor` / `no-dal-adapters` | `cmd/archcheck` | 禁止在 `biz/pack` 外重复手写 JSON 解码/响应辅助函数、禁止伪造空引用锚点、禁止 `biz/dal/adapters/` 二次包装 | 统一错误处理信封，消除冗余胶水层 |
 | `no-stubs` / `no-internal-code-ids` | `cmd/archcheck` | `server/` 与 `cli/` 非生成生产源码严禁残留未实现占位标记（如待办注释、`not implemented`、`ErrNotImplemented`）及内部跟踪编号 | 杜绝半截空壳接口合入主干 |
 | `max-main-lines` | `cmd/archcheck` | 仅限制 `server/cmd/ello-server/main.go <= 120` 行 | 保持二进制入口极薄，防止业务逻辑倒灌进 `main` |
-| `ci-skills-paths` / `skills-generated-sync` / `skills-shared-stub-include` / `skills-token-budget` / `skills-released-digests` + `skillgen --check` | `cmd/archcheck` + `cli/cmd/skillgen` + `cli` 单测 | 6 条技能与契约防漂移门禁：校验 CI 触发路径覆盖 `skills/**` / `skills-src/**` / `resources/skills/**`、`skills-src` 产物与 `openapi.json.gz` 字节零漂移、存根唯一共享块引用、Token 预算硬上限（存根 `<= 1,000` / `<= 800`、主指南 `<= 2,800`、参考册 `<= 3,200`）、命令树与引用交叉完整性，以及 `released-digests.json` 只增不减单调性（详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） | 彻底消灭手写手册、内嵌 OpenAPI 与真实 CLI 命令树之间的漂移 |
+| `ci-skills-paths` / `skills-generated-sync` / `skills-shared-stub-include` / `skills-token-budget` / `skills-released-digests` + `skillgen --check` | `cmd/archcheck` + `cli/tools/skillgen` + `cli` 单测 | 6 条技能与契约防漂移门禁：校验 CI 触发路径覆盖 `skills/**` / `skills-src/**` / `resources/skills/**`、`skills-src` 产物与 `openapi.json.gz` 字节零漂移、存根唯一共享块引用、Token 预算硬上限（存根 `<= 1,000` / `<= 800`、主指南 `<= 2,800`、参考册 `<= 3,200`）、命令树与引用交叉完整性，以及 `released-digests.json` 只增不减单调性（详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） | 彻底消灭手写手册、内嵌 OpenAPI 与真实 CLI 命令树之间的漂移 |
 | `golangci-lint fmt --diff` | `check_arch.sh` | 双 Go 模块（`server/` 与 `cli/`）格式与导入分组（标准库 / 第三方 / 本模块三段式）必须零差异 | 保证全仓代码排版统一 |
 
 ---
@@ -145,7 +146,7 @@ flowchart LR
 | `make check` | 串行执行 `go-check` + `client-check` + `magpie-check` | 全栈或跨模块改动提交前离线总门禁 |
 | `make go-check` | `bash server/script/check_arch.sh` + 双模块 `golangci-lint run ./...` + `CGO_ENABLED=0 go test -count=1 ./...` | 纯 Go 后端与 CLI 架构、静态分析与全量单测门禁 |
 | `make openapi` | `bash server/script/gen_idl.sh` | 修改 `idl/{public,internal}/*.proto` 后幂等重生成 Go 路由/DTO、`docs/openapi.json`、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/` |
-| `cd cli && go run ./cmd/skillgen --write` / `--check` | `cli/cmd/skillgen` | 修改 `skills-src/**` 后确定性重生成 `skills/` 存根、`cli/internal/skillsdata/bundle.json.gz`、`server/.../bundled/` 存根与 `resources/skills/released-digests.json`，并校验零漂移 |
+| `cd cli && go run ./tools/skillgen --write` / `--check` | `cli/tools/skillgen` | 修改 `skills-src/**` 后确定性重生成 `skills/` 存根、`cli/internal/skillsdata/bundle.json.gz`、`server/.../bundled/` 存根与 `resources/skills/released-digests.json`，并校验零漂移 |
 | `bash server/script/gen_dal.sh` | 运行 `server/cmd/gen` | 手工更新 `server/biz/dal/model/*.go` 并注册至 `model.AllModels()` 后，重新生成 `server/biz/dal/query/` 强类型查询代码 |
 | `pnpm --dir client --filter @ello/app gen:api` | `openapi-typescript` + Prettier | `docs/openapi.json` 更新后同步生成前端 `src/lib/api/schema.d.ts` |
 | `make build` | `bash server/script/build.sh`（支持 `--stage-electron`） | `CGO_ENABLED=0` 编译 `ello-server`、`ello`、`ello-node`；传 `--stage-electron` 同步内置二进制到 Electron 资源目录 |

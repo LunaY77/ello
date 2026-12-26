@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/LunaY77/ello/cli/internal/commands/system"
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
@@ -141,7 +142,7 @@ func TestWindowsNTFSJunctionRejectedByDoctorTokenAndFileReads(t *testing.T) {
 		if strings.Contains(out, "secret-outside-token") || strings.Contains(errOut, "secret-outside-token") {
 			t.Fatalf("doctor leaked secret-outside-token through %s: stdout=%q stderr=%q", tc.name, out, errOut)
 		}
-		var doc doctorReport
+		var doc system.DoctorReport
 		if uErr := json.Unmarshal([]byte(out), &doc); uErr != nil {
 			t.Fatalf("unmarshal doctor output (%s): %v (out=%q)", tc.name, uErr, out)
 		}

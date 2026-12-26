@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/LunaY77/ello/cli/internal/commands/system"
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
@@ -483,7 +484,7 @@ func TestDoctorRemoteEndpointRequiresExplicitTokenAndApprovalsAgentGuidance(t *t
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime {
 		t.Fatalf("remote doctor without token: expected exit 1, got err=%v out=%s", err, out)
 	}
-	var doc doctorReport
+	var doc system.DoctorReport
 	if decErr := json.Unmarshal([]byte(out), &doc); decErr != nil {
 		t.Fatalf("decode doctor report: %v (%s)", decErr, out)
 	}
@@ -505,7 +506,7 @@ func TestDoctorRemoteEndpointRequiresExplicitTokenAndApprovalsAgentGuidance(t *t
 	if err != nil {
 		t.Fatalf("remote doctor with explicit token failed: err=%v out=%s", err, outOK)
 	}
-	var docOK doctorReport
+	var docOK system.DoctorReport
 	if decErr := json.Unmarshal([]byte(outOK), &docOK); decErr != nil || !docOK.OK || docOK.Credentials.Source != "explicit_token" {
 		t.Fatalf("unexpected remote doctor report with token: %+v err=%v", docOK, decErr)
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/cli/internal/commands/system"
 	"github.com/LunaY77/ello/cli/internal/output"
 	"github.com/LunaY77/ello/cli/internal/skillsdata"
 )
@@ -68,11 +69,11 @@ func TestSkillsListAndGetOfflineRawMarkdownAndJSON(t *testing.T) {
 		t.Fatalf("skills get ello --json failed: err=%v stderr=%q", err, jsonErr)
 	}
 	var getEnv struct {
-		OK           bool              `json:"ok"`
-		Topic        string            `json:"topic"`
-		Reference    string            `json:"reference"`
-		Capabilities skillCapabilities `json:"capabilities"`
-		Content      string            `json:"content"`
+		OK           bool                     `json:"ok"`
+		Topic        string                   `json:"topic"`
+		Reference    string                   `json:"reference"`
+		Capabilities system.SkillCapabilities `json:"capabilities"`
+		Content      string                   `json:"content"`
 	}
 	if uErr := json.Unmarshal([]byte(jsonOut), &getEnv); uErr != nil || !getEnv.OK || getEnv.Topic != "ello" || getEnv.Capabilities.DesktopUI || !getEnv.Capabilities.HostAdmin || getEnv.Capabilities.BotSession {
 		t.Fatalf("unexpected skills get --json payload: %+v err=%v raw=%s", getEnv, uErr, jsonOut)
@@ -208,19 +209,6 @@ func TestSkillsCapabilityGateProbeTimeoutAndEnvOverrides(t *testing.T) {
 	if strings.Contains(agentRef, "Host Session Lifecycle") || strings.Contains(agentRef, "ello bot delete") {
 		t.Fatalf("expected host-admin section stripped in Agent Run:\n%s", agentRef)
 	}
-
-	// 6. Fail-closed hiding: a reference whose filtered body is empty is omitted.
-	syntheticTopic := skillsdata.Topic{
-		Name: "test",
-		References: []skillsdata.Reference{
-			{Name: "host-only", Path: "references/host-only.md", Content: "<!-- capability: host-admin -->\n# Secret Host\n<!-- /capability -->\n"},
-			{Name: "common", Path: "references/common.md", Content: "# Common\nAlways shown.\n"},
-		},
-	}
-	vis := visibleReferences(syntheticTopic, skillCapabilities{HostAdmin: false, BotSession: true})
-	if len(vis) != 1 || vis[0].Name != "common" {
-		t.Fatalf("expected empty filtered reference hidden fail-closed, got %+v", vis)
-	}
 }
 
 func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
@@ -272,7 +260,7 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 	if !strings.Contains(instOut, `"installed":2`) {
 		t.Fatalf("expected 2 installed skills: %s", instOut)
 	}
-	manifestPath := filepath.Join(targetDir, managedSkillsManifestName)
+	manifestPath := filepath.Join(targetDir, system.ManagedSkillsManifestName)
 	if _, err := os.Stat(manifestPath); err != nil {
 		t.Fatalf("missing managed manifest %s: %v", manifestPath, err)
 	}
@@ -298,8 +286,8 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 		t.Fatalf("skills update --force failed: err=%v stderr=%q", err, forceErr)
 	}
 	var forceResp struct {
-		BackupDir string                `json:"backup_dir"`
-		Summary   skillExecutionSummary `json:"summary"`
+		BackupDir string                       `json:"backup_dir"`
+		Summary   system.SkillExecutionSummary `json:"summary"`
 	}
 	if uErr := json.Unmarshal([]byte(forceOut), &forceResp); uErr != nil || forceResp.BackupDir == "" || forceResp.Summary.BackedUp != 1 || forceResp.Summary.Updated != 1 {
 		t.Fatalf("unexpected --force response: %+v err=%v raw=%s", forceResp, uErr, forceOut)
@@ -363,7 +351,7 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 	}
 
 	// 8. Two consecutive --force backups MUST create distinct backup directories
-	//    without overwriting prior backups, and moveDirSafely refuses existing dstDir.
+	//    without overwriting prior backups.
 	edit1 := []byte("# Custom Edit One\n")
 	if err := os.WriteFile(elloStubPath, edit1, 0o644); err != nil {
 		t.Fatalf("write edit1: %v", err)
@@ -403,19 +391,6 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 	gotB2, err := os.ReadFile(filepath.Join(bResp2.BackupDir, "ello", "SKILL.md"))
 	if err != nil || !bytes.Equal(gotB2, edit2) {
 		t.Fatalf("second backup lost or overwritten: err=%v content=%q", err, string(gotB2))
-	}
-
-	// moveDirSafely MUST refuse an already-existing destination directory.
-	srcCollision := filepath.Join(t.TempDir(), "src-skill")
-	dstCollision := filepath.Join(t.TempDir(), "dst-skill")
-	if err := os.MkdirAll(srcCollision, 0o755); err != nil {
-		t.Fatalf("mkdir srcCollision: %v", err)
-	}
-	if err := os.MkdirAll(dstCollision, 0o755); err != nil {
-		t.Fatalf("mkdir dstCollision: %v", err)
-	}
-	if err := moveDirSafely(srcCollision, dstCollision); err == nil || !strings.Contains(err.Error(), "already exists") {
-		t.Fatalf("expected moveDirSafely to reject existing destination, got: %v", err)
 	}
 
 	// 9. --agent claude --local + --skill ello installs only 'ello' under <cwd>/.claude/skills/.

@@ -7,7 +7,7 @@ Track flat cross-Bot deliverables, share work items and artifacts, ask the owner
 Keep one work item per concrete deliverable or decision. Write titles and comments in plain human-readable words (never raw hashes or internal IDs in titles).
 
 ```sh
-# List items (defaults: --limit 50; filters: --status, --bot, --project, --parent, --session, --root-only, --q)
+# List items (defaults: --limit 50; filters: --status, --bot, --project, --session, --q)
 ello items list --status in_progress --fields id,title,status,priority,revision
 
 # Inspect one item (returns current revision, comments, shares, and links)
