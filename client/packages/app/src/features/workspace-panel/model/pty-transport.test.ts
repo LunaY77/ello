@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createPtyTransport,
+  createTerminalWriteBackpressure,
   registerOfflineMockShellFactory,
+  utf8ByteLength,
   type PtyConnectionMode,
   type PtyExitInfo,
 } from './pty-transport';
@@ -210,5 +212,105 @@ describe('createPtyTransport production disconnect & explicit offlineMock handli
     await transport.sendCommand('pwd');
     expect(logs).toContain('~/code/ello');
     transport.dispose();
+  });
+
+  it('skips DOM log entry allocation when shouldEmitLog returns false', () => {
+    vi.stubGlobal('WebSocket', FakeWebSocket);
+    const outputs: string[] = [];
+    const logs: string[] = [];
+
+    const transport = createPtyTransport({
+      cwd: '~/code/ello',
+      branch: 'dev',
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_nolog/ws?ticket=t',
+      shouldEmitLog: () => false,
+      onOutput: (chunk) => {
+        outputs.push(chunk);
+      },
+      onLog: (entry) => {
+        logs.push(entry.text);
+      },
+      onClear: vi.fn(),
+      onModeChange: vi.fn(),
+      onActiveProcessChange: vi.fn(),
+    });
+
+    const socket = FakeWebSocket.instances[0];
+    socket?.emit('open');
+    const bytes = new TextEncoder().encode('streamed frame\n');
+    socket?.emit('message', {
+      data: bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ),
+    });
+
+    expect(outputs).toEqual(['streamed frame\n']);
+    expect(logs).toEqual([]);
+    transport.dispose();
+  });
+});
+
+describe('createTerminalWriteBackpressure', () => {
+  it('pauses writes at high-water mark, resumes at low-water mark on xterm ack, and bounds overflow memory', () => {
+    const written: Array<{ chunk: string; ack: () => void }> = [];
+    const pauseEvents: boolean[] = [];
+
+    const pump = createTerminalWriteBackpressure({
+      highWaterBytes: 16,
+      lowWaterBytes: 4,
+      maxBufferedBytes: 20,
+      drainSliceBytes: 16,
+      onPausedChange: (paused) => {
+        pauseEvents.push(paused);
+      },
+      write: (chunk, cb) => {
+        written.push({ chunk, ack: cb ?? (() => undefined) });
+      },
+    });
+
+    expect(utf8ByteLength('hello')).toBe(5);
+    expect(utf8ByteLength('中文')).toBe(6);
+
+    // 10B + 10B >= 16B high watermark -> enters paused state
+    pump.write('0123456789');
+    expect(pump.paused).toBe(false);
+    expect(pump.inFlightBytes).toBe(10);
+
+    pump.write('abcdefghij');
+    expect(pump.paused).toBe(true);
+    expect(pump.inFlightBytes).toBe(20);
+    expect(written).toHaveLength(2);
+
+    // Overflow chunks while paused are queued and bounded to 20B (oldest dropped)
+    pump.write('1111111111'); // 10B
+    pump.write('2222222222'); // 20B
+    pump.write('3333333333'); // 30B -> evicts '1111111111' -> 20B queued, 10B dropped
+    expect(written).toHaveLength(2);
+    expect(pump.queuedBytes).toBe(20);
+    expect(pump.droppedBytes).toBe(10);
+
+    // Acking first 10B leaves 10B inFlight (> 4B lowWater) -> still paused
+    written[0]?.ack();
+    expect(pump.inFlightBytes).toBe(10);
+    expect(pump.paused).toBe(true);
+    expect(written).toHaveLength(2);
+
+    // Acking second 10B drops inFlight to 0B (<= 4B lowWater) -> resumes and drains queued chunks
+    written[1]?.ack();
+    expect(written.length).toBeGreaterThanOrEqual(3);
+    expect(written[2]?.chunk).toBe('2222222222');
+    expect(written[3]?.chunk).toBe('3333333333');
+    expect(pauseEvents[0]).toBe(true);
+    expect(pauseEvents[1]).toBe(false);
+
+    // Reset invalidates stale ack callbacks from earlier generation
+    const staleAck = written[2]?.ack;
+    pump.reset();
+    expect(pump.inFlightBytes).toBe(0);
+    expect(pump.queuedBytes).toBe(0);
+    expect(pump.paused).toBe(false);
+    staleAck?.();
+    expect(pump.inFlightBytes).toBe(0);
   });
 });

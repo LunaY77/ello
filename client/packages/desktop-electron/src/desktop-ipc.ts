@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { promises as fsPromises } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -154,23 +154,19 @@ const SENSITIVE_BASENAME_PATTERNS = [
   /^(?:shadow|passwd|sudoers)$/i,
 ];
 
-function safeRealpathLocal(rawPath: string): string | null {
+async function safeRealpathLocal(rawPath: string): Promise<string | null> {
   try {
-    const resolveReal =
-      typeof realpathSync.native === 'function'
-        ? realpathSync.native
-        : realpathSync;
-    return resolveReal(rawPath);
+    return await fsPromises.realpath(rawPath);
   } catch {
     return null;
   }
 }
 
-function isUnderElloRunSubtree(
+async function isUnderElloRunSubtree(
   normalizedSlashPath: string,
   homeDirectory: string,
   elloHome?: string,
-): boolean {
+): Promise<boolean> {
   const candidates: string[] = [];
   if (elloHome?.trim()) {
     candidates.push(elloHome.trim());
@@ -188,7 +184,7 @@ function isUnderElloRunSubtree(
   const targetLower = normalizedSlashPath.toLowerCase();
   for (const rawHome of candidates) {
     const variants = [rawHome];
-    const realHome = safeRealpathLocal(rawHome);
+    const realHome = await safeRealpathLocal(rawHome);
     if (realHome && realHome !== rawHome) {
       variants.push(realHome);
     }
@@ -230,13 +226,13 @@ function hasUnsafeLocalSegment(targetPath: string): boolean {
   );
 }
 
-function isSensitiveLocalPath(
+async function isSensitiveLocalPath(
   targetPath: string,
   homeDirectory: string = homedir(),
   elloHome?: string,
-): boolean {
+): Promise<boolean> {
   const normalized = targetPath.replaceAll('\\', '/').replace(/\/+$/, '');
-  if (isUnderElloRunSubtree(normalized, homeDirectory, elloHome)) {
+  if (await isUnderElloRunSubtree(normalized, homeDirectory, elloHome)) {
     return true;
   }
   const segments = normalized.split('/').filter(Boolean);
@@ -248,42 +244,41 @@ function isSensitiveLocalPath(
 }
 
 /**
- * 安全只读读取本机绝对路径文本文件（如内置 `SKILL.md` 或跨仓源码）：
+ * 异步安全只读读取本机绝对路径文本文件（如内置 `SKILL.md` 或跨仓源码）：
  * - 拒绝非绝对路径、`..` 穿越、NTFS ADS、保留设备名与控制字符；
- * - 对入参与 `realpathSync` 真实路径双向阻断敏感凭据与控制面路径（`.env*`/`.ssh`/`*.pem`/`*.key`/`ello.db*`/`api.token`/`connector.key`/`server_identity.json`/`$ELLO_HOME/run/`/`Keychain` 等）；
- * - 限制为普通文件、大小 `<= 2 MiB` 且非二进制（前 8KB 无 NUL 字节）。
+ * - 对入参与 `fs.promises.realpath` 真实路径双向阻断敏感凭据与控制面路径（`.env*`/`.ssh`/`*.pem`/`*.key`/`ello.db*`/`api.token`/`connector.key`/`server_identity.json`/`$ELLO_HOME/run/`/`Keychain` 等）；
+ * - 限制为普通文件、大小 `<= 2 MiB`（`lstat` 与读取结果双重复核）且非二进制（前 8KB 无 NUL 字节），全程异步不阻塞主进程事件循环。
  */
-export function readSafeLocalTextFile(
+export async function readSafeLocalTextFile(
   rawFilePath: string,
   homeDirectory: string = homedir(),
   elloHome?: string,
-): DesktopReadLocalTextFileResult {
+): Promise<DesktopReadLocalTextFileResult> {
   if (hasUnsafeLocalSegment(rawFilePath.trim())) {
     throw new Error('Refused to read path with unsafe local syntax');
   }
   const normalized = validateOpenInPath(rawFilePath, homeDirectory);
   if (
     hasUnsafeLocalSegment(normalized) ||
-    isSensitiveLocalPath(normalized, homeDirectory, elloHome)
+    (await isSensitiveLocalPath(normalized, homeDirectory, elloHome))
   ) {
     throw new Error('Refused to read sensitive credential or key file');
   }
-  const resolveReal =
-    typeof realpathSync.native === 'function'
-      ? realpathSync.native
-      : realpathSync;
-  const realPath = resolveReal(normalized);
-  if (isSensitiveLocalPath(realPath, homeDirectory, elloHome)) {
+  const realPath = await fsPromises.realpath(normalized);
+  if (await isSensitiveLocalPath(realPath, homeDirectory, elloHome)) {
     throw new Error('Refused to read sensitive credential or key file');
   }
-  const stat = lstatSync(realPath);
+  const stat = await fsPromises.lstat(realPath);
   if (!stat.isFile()) {
     throw new Error('Target path must be a regular file');
   }
   if (stat.size > MAX_LOCAL_TEXT_FILE_BYTES) {
     throw new Error('Target file exceeds 2 MiB read-only preview limit');
   }
-  const buf = readFileSync(realPath);
+  const buf = await fsPromises.readFile(realPath);
+  if (buf.byteLength > MAX_LOCAL_TEXT_FILE_BYTES) {
+    throw new Error('Target file exceeds 2 MiB read-only preview limit');
+  }
   const sampleLen = Math.min(buf.length, 8192);
   for (let i = 0; i < sampleLen; i += 1) {
     if (buf[i] === 0) {
@@ -293,7 +288,7 @@ export function readSafeLocalTextFile(
   return {
     path: realPath,
     content: buf.toString('utf8'),
-    sizeBytes: stat.size,
+    sizeBytes: buf.byteLength,
   };
 }
 
@@ -573,7 +568,56 @@ export function formatUnreadWindowTitle(
   return cleanBase;
 }
 
-/** 注册全部受控主进程 IPC 处理器，返回清理函数。 */
+/** IPC 调用方 WebContents 最小结构子集（用于校验主框架归属）。 */
+export interface DesktopIpcSenderWebContentsLike {
+  readonly mainFrame?: unknown;
+}
+
+/** Electron `IpcMainInvokeEvent` 发送方校验最小结构子集。 */
+export interface DesktopIpcInvokeEventLike {
+  readonly sender?: unknown;
+  readonly senderFrame?: unknown;
+}
+
+/**
+ * 强制校验全部受控 `ipcMain.handle` 通道的调用来源：
+ * - 主窗口必须存在且未销毁；
+ * - `event.sender` 必须严格等于 `mainWindow.webContents`；
+ * - `event.senderFrame` 必须存在且严格等于 `event.sender.mainFrame`（拒绝任何子 frame、内嵌浏览器视图或伪造事件）。
+ */
+export function assertTrustedMainRendererSender(
+  event: unknown,
+  windowManager: WindowManager,
+): void {
+  const mainWindow = windowManager.getMainWindow();
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    throw new Error(
+      'Blocked IPC invocation: main window is unavailable or destroyed',
+    );
+  }
+  if (!event || typeof event !== 'object') {
+    throw new Error('Blocked IPC invocation: missing IPC sender event');
+  }
+  const invokeEvent = event as DesktopIpcInvokeEventLike;
+  const mainWebContents = mainWindow.webContents as unknown;
+  if (invokeEvent.sender !== mainWebContents) {
+    throw new Error('Blocked IPC invocation from untrusted WebContents sender');
+  }
+  const senderMainFrame = (
+    invokeEvent.sender as DesktopIpcSenderWebContentsLike
+  ).mainFrame;
+  if (
+    senderMainFrame === undefined ||
+    senderMainFrame === null ||
+    invokeEvent.senderFrame !== senderMainFrame
+  ) {
+    throw new Error(
+      'Blocked IPC invocation from untrusted or non-main senderFrame',
+    );
+  }
+}
+
+/** 注册全部受控主进程 IPC 处理器（统一在入口强制校验主窗口主框架发送方），返回清理函数。 */
 export function registerDesktopIpcHandlers(
   deps: DesktopIpcDependencies,
 ): () => void {
@@ -606,7 +650,10 @@ export function registerDesktopIpcHandlers(
     channel: string,
     handler: (event: unknown, ...args: unknown[]) => unknown,
   ) => {
-    ipcMain.handle(channel, handler);
+    ipcMain.handle(channel, (event: unknown, ...args: unknown[]) => {
+      assertTrustedMainRendererSender(event, windowManager);
+      return handler(event, ...args);
+    });
     registeredChannels.push(channel);
   };
 
@@ -1094,10 +1141,13 @@ export function registerDesktopIpcHandlers(
     },
   );
 
-  // 受控只读读取本机绝对路径文本文件（用于工作区外 SKILL.md / 跨仓源码跳转）
+  // 受控只读异步读取本机绝对路径文本文件（用于工作区外 SKILL.md / 跨仓源码跳转）
   register(
     DESKTOP_IPC_CHANNELS.readLocalTextFile,
-    (_event, rawRequest: unknown): DesktopReadLocalTextFileResult => {
+    async (
+      _event,
+      rawRequest: unknown,
+    ): Promise<DesktopReadLocalTextFileResult> => {
       if (!rawRequest || typeof rawRequest !== 'object') {
         throw new Error('readLocalTextFile requires a request object');
       }
@@ -1105,7 +1155,7 @@ export function registerDesktopIpcHandlers(
       if (typeof req.filePath !== 'string' || !req.filePath.trim()) {
         throw new Error('readLocalTextFile requires a non-empty filePath');
       }
-      return readSafeLocalTextFile(req.filePath, homeDirectory, elloHome);
+      return await readSafeLocalTextFile(req.filePath, homeDirectory, elloHome);
     },
   );
 

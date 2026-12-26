@@ -132,6 +132,17 @@ class FakeWebSocket {
       cb({ code });
     }
   }
+
+  emitBinaryMessage(text: string): void {
+    const encoded = new TextEncoder().encode(text);
+    const data = encoded.buffer.slice(
+      encoded.byteOffset,
+      encoded.byteOffset + encoded.byteLength,
+    );
+    for (const cb of this.listeners.get('message') ?? []) {
+      cb({ data });
+    }
+  }
 }
 
 beforeEach(() => {
@@ -150,7 +161,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('pty-pool (Bot Spaces v2 persistent terminal pool)', () => {
+describe('pty-pool persistent terminal pool', () => {
   it('keeps backend terminal alive on detach and only calls deleteTerminal on explicit destroy', async () => {
     const connectPty = vi.fn().mockResolvedValue({
       wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_backend_1/ws?ticket=abc',
@@ -1040,5 +1051,57 @@ describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
       await Promise.resolve();
     }
     expect(onDisconnectPty).not.toHaveBeenCalled();
+  });
+
+  it('skips cloning logs and onLogsChange when xterm canvas is mounted while routing writes through backpressure callbacks', () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0' });
+
+    const onLogsChange = vi.fn();
+    const onHasOutputChange = vi.fn();
+
+    acquirePtyEntry('terminal:mounted-no-logs:pane-1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      wsUrl: 'ws://127.0.0.1:8765/v1/terminals/term_mounted/ws?ticket=ok',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon: () => createFakeWebglAddon(),
+    });
+
+    const host = createFakeDomNode() as unknown as HTMLElement;
+    const snap = attachPtyEntry('terminal:mounted-no-logs:pane-1', host, {
+      onLogsChange,
+      onHasOutputChange,
+    });
+    expect(snap?.xtermMounted).toBe(true);
+
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    ws?.emitOpen();
+    ws?.emitBinaryMessage('chunk-1\n');
+    ws?.emitBinaryMessage('chunk-2\n');
+    ws?.emitBinaryMessage('chunk-3\n');
+
+    // WebGL/xterm 已挂载时，严禁每帧克隆日志数组触发 React setLogs 重渲染
+    expect(onLogsChange).not.toHaveBeenCalled();
+    // 仅在首次收到输出时通知一次 hasOutput=true
+    expect(onHasOutputChange).toHaveBeenCalledTimes(1);
+    expect(onHasOutputChange).toHaveBeenCalledWith(true);
+
+    const reSnap = attachPtyEntry('terminal:mounted-no-logs:pane-1', host, {
+      onLogsChange,
+      onHasOutputChange,
+    });
+    expect(reSnap?.logs).toEqual([]);
+    expect(reSnap?.hasOutput).toBe(true);
   });
 });

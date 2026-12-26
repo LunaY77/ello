@@ -8,6 +8,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  type Stats,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,7 +17,7 @@ import path from 'node:path';
 
 import type { ElectronSafeStorage } from './electron-types.js';
 
-/** 与旧 Tauri 壳保持一致的 Token 最大字节数上限（4096B）。 */
+/** Token 最大字节数上限（4096B）。 */
 export const MAX_TOKEN_BYTES = 4096;
 
 /** 本机 Ello API 服务默认监听端口（全端统一 18421）。 */
@@ -340,15 +341,19 @@ export function readLocalApiPort(options?: {
   return readLocalServerDiscovery(options)?.port ?? DEFAULT_LOCAL_API_PORT;
 }
 
+interface LocalTokenReadResult {
+  token: string;
+  parentStat: Stats;
+  fileStat: Stats;
+}
+
 /**
- * 安全读取本机服务 Token 文件（完整保留原 `token.rs` 安全红线）：
- * 1. `lstat` 校验直接父目录与目标文件均非符号链接；
- * 2. POSIX 下以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 打开并对比 `dev`/`ino` 防 TOCTOU；
- * 3. 限制最大 4096 字节，严格 UTF-8 解码，拒绝空值与换行符。
+ * 内部安全读取本机 Token 文件并同步返回父目录与打开文件描述符的 `Stats` 元数据，
+ * 供 `DesktopTokenStore` 基于 `(dev, ino, mtimeMs, size)` 缓存并保留全部权限/归属/符号链接校验。
  */
-export function readLocalTokenFile(tokenPath: string): string {
+function readLocalTokenFileWithMeta(tokenPath: string): LocalTokenReadResult {
   const parentDir = path.dirname(tokenPath);
-  let parentStat;
+  let parentStat: Stats;
   try {
     parentStat = lstatSync(parentDir);
   } catch (err) {
@@ -361,7 +366,7 @@ export function readLocalTokenFile(tokenPath: string): string {
     throw new Error(`${tokenPath} 不是 token 文件`);
   }
 
-  let beforeStat;
+  let beforeStat: Stats;
   try {
     beforeStat = lstatSync(tokenPath);
   } catch (err) {
@@ -437,10 +442,24 @@ export function readLocalTokenFile(tokenPath: string): string {
     ) {
       throw new Error(`${tokenPath} 不是有效的 token`);
     }
-    return trimmed;
+    return {
+      token: trimmed,
+      parentStat,
+      fileStat: openedStat,
+    };
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * 安全读取本机服务 Token 文件：
+ * 1. `lstat` 校验直接父目录与目标文件均非符号链接；
+ * 2. POSIX 下以 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` 打开并对比 `dev`/`ino` 防 TOCTOU；
+ * 3. 限制最大 4096 字节，严格 UTF-8 解码，拒绝空值与换行符。
+ */
+export function readLocalTokenFile(tokenPath: string): string {
+  return readLocalTokenFileWithMeta(tokenPath).token;
 }
 
 export interface DesktopTokenStoreOptions {
@@ -448,25 +467,54 @@ export interface DesktopTokenStoreOptions {
   safeStorage?: ElectronSafeStorage;
   elloHome?: string;
   homeDirectory?: string;
+  /** 可选钩子：当 `readLocalToken()` 触发实际磁盘读取（缓存未命中或失效重读）时回调，便于诊断与单测观测。 */
+  onLocalTokenDiskRead?: (tokenPath: string) => void;
+}
+
+interface LocalTokenCacheEntry {
+  tokenPath: string;
+  isFallback: boolean;
+  rootDev: number;
+  rootIno: number;
+  parentDev: number;
+  parentIno: number;
+  dev: number;
+  ino: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  mode: number;
+  uid: number;
+  gid: number;
+  token: string;
 }
 
 /**
  * 桌面端主进程 Token 存储：
- * - 本机连接：优先读取 `$ELLO_HOME/api.token`，缺失时兼容回退 `$ELLO_HOME/run/api.token`（不跟随 symlink、上限 4096B）；
+ * - 本机连接：优先读取 `$ELLO_HOME/api.token`，缺失时回退 `$ELLO_HOME/run/api.token`（不跟随 symlink、上限 4096B），
+ *   并在内存维护基于 `(dev, ino, mtimeMs, size)` 与权限/归属校验的轻量缓存，文件删除或变更时 fail-closed 立即失效；
  * - 远端/配对连接：经 Electron `safeStorage` 加密后按 `profileId` 隔离并以 `0o600` 原子写入
- *   `<userData>/profile-tokens/<profileId>.enc`（同时兼容 `remote-token.enc`）。
+ *   `<userData>/profile-tokens/<profileId>.enc`。
  */
 export class DesktopTokenStore {
   private readonly userDataDir: string;
   private readonly safeStorage?: ElectronSafeStorage;
   private readonly elloHome?: string;
   private readonly homeDirectory?: string;
+  private readonly onLocalTokenDiskRead?: (tokenPath: string) => void;
+  private localTokenCache: LocalTokenCacheEntry | null = null;
 
   constructor(options: DesktopTokenStoreOptions) {
     this.userDataDir = options.userDataDir;
     this.safeStorage = options.safeStorage;
     this.elloHome = options.elloHome;
     this.homeDirectory = options.homeDirectory;
+    this.onLocalTokenDiskRead = options.onLocalTokenDiskRead;
+  }
+
+  /** 主动清空本机 Token 内存缓存。 */
+  invalidateLocalTokenCache(): void {
+    this.localTokenCache = null;
   }
 
   get remoteTokenPath(): string {
@@ -483,41 +531,169 @@ export class DesktopTokenStore {
     return path.join(this.profileTokensDir, `${safeId}.enc`);
   }
 
-  /** 读取本机服务 Token（优先 `$ELLO_HOME/api.token`，不存在时兼容回退 `$ELLO_HOME/run/api.token`）。 */
+  /**
+   * 读取本机服务 Token（优先 `$ELLO_HOME/api.token`，不存在时回退 `$ELLO_HOME/run/api.token`）。
+   * 命中 `(dev, ino, mtimeMs, ctimeMs, size, mode, uid, gid)` 且父目录与文件均非符号链接时直接复用缓存，
+   * 避免每条代理请求重复触发 `open`/`fstat`/`read`/`close`；任意元数据变动或文件删除立即 fail-closed 失效。
+   */
   readLocalToken(): string {
     const homeDir = this.homeDirectory ?? homedir();
     const tokenPath = resolveLocalTokenPath(this.elloHome, homeDir);
     if (!tokenPath) {
+      this.localTokenCache = null;
       throw new Error('找不到用户目录');
     }
     const rootDir = path.dirname(tokenPath);
+    let rootStat: Stats | null = null;
     try {
-      const rootStat = lstatSync(rootDir);
+      rootStat = lstatSync(rootDir);
       if (rootStat.isSymbolicLink()) {
+        this.localTokenCache = null;
         throw new Error(`${tokenPath} 是符号链接，不读取`);
       }
+      if (!rootStat.isDirectory()) {
+        this.localTokenCache = null;
+        throw new Error(`${tokenPath} 不是 token 文件`);
+      }
     } catch (err) {
+      this.localTokenCache = null;
       if (!isErrnoCode(err, 'ENOENT')) {
         throw err;
       }
     }
+
+    const cached = this.localTokenCache;
+    if (cached && rootStat) {
+      const hit = this.tryReadCachedLocalToken(cached, tokenPath, rootStat);
+      if (hit !== null) {
+        return hit;
+      }
+      this.localTokenCache = null;
+    }
+
     try {
-      return readLocalTokenFile(tokenPath);
+      const result = readLocalTokenFileWithMeta(tokenPath);
+      this.onLocalTokenDiskRead?.(tokenPath);
+      if (rootStat) {
+        this.storeLocalTokenCache(tokenPath, false, rootStat, result);
+      }
+      return result.token;
     } catch (err) {
       const cause = err instanceof Error ? err.cause : undefined;
       if (isErrnoCode(cause, 'ENOENT')) {
         const runTokenPath = path.join(rootDir, 'run', 'api.token');
         try {
-          return readLocalTokenFile(runTokenPath);
+          const fallbackResult = readLocalTokenFileWithMeta(runTokenPath);
+          this.onLocalTokenDiskRead?.(runTokenPath);
+          if (rootStat) {
+            this.storeLocalTokenCache(
+              runTokenPath,
+              true,
+              rootStat,
+              fallbackResult,
+            );
+          }
+          return fallbackResult.token;
         } catch (runErr) {
+          this.localTokenCache = null;
           const runCause = runErr instanceof Error ? runErr.cause : undefined;
           if (!isErrnoCode(runCause, 'ENOENT')) {
             throw runErr;
           }
         }
       }
+      this.localTokenCache = null;
       throw err;
     }
+  }
+
+  private storeLocalTokenCache(
+    tokenPath: string,
+    isFallback: boolean,
+    rootStat: Stats,
+    result: LocalTokenReadResult,
+  ): void {
+    this.localTokenCache = {
+      tokenPath,
+      isFallback,
+      rootDev: rootStat.dev,
+      rootIno: rootStat.ino,
+      parentDev: result.parentStat.dev,
+      parentIno: result.parentStat.ino,
+      dev: result.fileStat.dev,
+      ino: result.fileStat.ino,
+      mtimeMs: result.fileStat.mtimeMs,
+      ctimeMs: result.fileStat.ctimeMs,
+      size: result.fileStat.size,
+      mode: result.fileStat.mode,
+      uid: result.fileStat.uid,
+      gid: result.fileStat.gid,
+      token: result.token,
+    };
+  }
+
+  private tryReadCachedLocalToken(
+    cached: LocalTokenCacheEntry,
+    primaryPath: string,
+    rootStat: Stats,
+  ): string | null {
+    const expectedPath = cached.isFallback
+      ? path.join(path.dirname(primaryPath), 'run', 'api.token')
+      : primaryPath;
+    if (
+      cached.tokenPath !== expectedPath ||
+      rootStat.dev !== cached.rootDev ||
+      rootStat.ino !== cached.rootIno
+    ) {
+      return null;
+    }
+
+    if (cached.isFallback) {
+      // 若高优 `$ELLO_HOME/api.token` 现已出现（或出现非 ENOENT 错误如符号链接），立即失效并重走完整读取
+      try {
+        lstatSync(primaryPath);
+        return null;
+      } catch (err) {
+        if (!isErrnoCode(err, 'ENOENT')) {
+          return null;
+        }
+      }
+      try {
+        const runDirStat = lstatSync(path.dirname(expectedPath));
+        if (
+          runDirStat.isSymbolicLink() ||
+          !runDirStat.isDirectory() ||
+          runDirStat.dev !== cached.parentDev ||
+          runDirStat.ino !== cached.parentIno
+        ) {
+          return null;
+        }
+      } catch {
+        return null;
+      }
+    }
+
+    let currentStat: Stats;
+    try {
+      currentStat = lstatSync(cached.tokenPath);
+    } catch {
+      return null;
+    }
+    if (
+      currentStat.isSymbolicLink() ||
+      !currentStat.isFile() ||
+      currentStat.dev !== cached.dev ||
+      currentStat.ino !== cached.ino ||
+      currentStat.mtimeMs !== cached.mtimeMs ||
+      currentStat.ctimeMs !== cached.ctimeMs ||
+      currentStat.size !== cached.size ||
+      currentStat.mode !== cached.mode ||
+      currentStat.uid !== cached.uid ||
+      currentStat.gid !== cached.gid
+    ) {
+      return null;
+    }
+    return cached.token;
   }
 
   /** 读取 `$ELLO_HOME/run/server.json` 中存活的本机服务发现记录；不存在或已退出时返回 `null`。 */

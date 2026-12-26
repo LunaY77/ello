@@ -106,7 +106,7 @@ import {
   useSessionDelegationVisibility,
 } from '@/store/delegation-visibility';
 import { useActiveHostProfileId } from '@/store/prefs';
-import { useStreamBuffers, useStreamRunErrors } from '@/store/stream-buffer';
+import { useStreamRunErrors } from '@/store/stream-buffer';
 import {
   botSpaceKey,
   getWorkbenchActions,
@@ -230,7 +230,6 @@ function SessionPane({
   const { projects } = useProjects();
   const { harnesses } = useHarnesses();
   const transcript = useTranscript(sessionId);
-  const drafts = useStreamBuffers(sessionId);
   const runErrors = useStreamRunErrors(sessionId);
   const outgoingMap = useOutgoingMap();
   const outgoing = useMemo(
@@ -1467,7 +1466,6 @@ function SessionPane({
         stepsResult={stepsResult}
         outgoing={outgoing}
         runningRunId={activeRunId}
-        drafts={drafts}
         runErrors={runErrors}
         outbox={NO_OUTBOX}
         noiseLevel={noiseLevel}

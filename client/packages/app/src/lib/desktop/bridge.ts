@@ -196,6 +196,141 @@ function decodeBase64(base64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+/**
+ * 优先直接消费 Electron IPC Structured Clone 传入的 `Uint8Array`（零 Base64 编解码），
+ * 通过跨 Realm 安全的 `ArrayBuffer.isView` 识别（兼容 `contextIsolation` 与 jsdom），
+ * 仅在未提供 `Uint8Array` 时回退解码 Base64。
+ */
+function resolveProxyBinaryBytes(
+  bytes: Uint8Array | null | undefined,
+  base64: string | null | undefined,
+): Uint8Array<ArrayBuffer> {
+  if (bytes !== undefined && bytes !== null && ArrayBuffer.isView(bytes)) {
+    if (bytes instanceof Uint8Array && bytes.buffer instanceof ArrayBuffer) {
+      return bytes as Uint8Array<ArrayBuffer>;
+    }
+    const view = new Uint8Array(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    );
+    if (view.buffer instanceof ArrayBuffer) {
+      return view as Uint8Array<ArrayBuffer>;
+    }
+    const copy = new Uint8Array(new ArrayBuffer(view.byteLength));
+    copy.set(view);
+    return copy;
+  }
+  if (typeof base64 === 'string' && base64.length > 0) {
+    return decodeBase64(base64);
+  }
+  return new Uint8Array(new ArrayBuffer(0));
+}
+
+function hasProxyStartErrorBody(started: {
+  bodyBytes?: Uint8Array | null;
+  bodyBase64?: string | null;
+}): boolean {
+  return (
+    (started.bodyBytes !== undefined && started.bodyBytes !== null) ||
+    (started.bodyBase64 !== undefined && started.bodyBase64 !== null)
+  );
+}
+
+const MAX_EARLY_SSE_EVENTS_PER_STREAM = 256;
+
+interface ProxySseDemuxer {
+  beginStart: () => void;
+  endStart: () => void;
+  attachStream: (
+    streamId: string,
+    handler: (payload: ProxySseEventPayload) => void,
+  ) => void;
+  detachStream: (streamId: string) => void;
+}
+
+const sseDemuxerByBridge = new WeakMap<ElloDesktopBridge, ProxySseDemuxer>();
+
+/**
+ * 为每个桌面桥接实例维护唯一一条 `onProxySseEvent` 订阅并按 `streamId` O(1) 路由分发：
+ * - 多条并发 SSE 流共享单个 IPC 监听，避免每个分片唤醒全部流过滤闭包；
+ * - 仅在存在在途 `proxySseStart` 握手时按 `streamId` 有界缓存抢跑帧，握手完成后即刻排空清理；
+ * - 当最后一条活跃流关闭/取消时自动退订底层 IPC 监听，零监听器泄漏。
+ */
+function getProxySseDemuxer(bridge: ElloDesktopBridge): ProxySseDemuxer {
+  const existing = sseDemuxerByBridge.get(bridge);
+  if (existing) return existing;
+
+  const listeners = new Map<string, (payload: ProxySseEventPayload) => void>();
+  const earlyEventsByStreamId = new Map<string, ProxySseEventPayload[]>();
+  let pendingStarts = 0;
+  let unlisten: (() => void) | null = null;
+
+  const maybeUnsubscribe = () => {
+    if (pendingStarts === 0) {
+      earlyEventsByStreamId.clear();
+    }
+    if (pendingStarts === 0 && listeners.size === 0 && unlisten) {
+      const stop = unlisten;
+      unlisten = null;
+      stop();
+    }
+  };
+
+  const ensureSubscribed = () => {
+    if (unlisten !== null) return;
+    unlisten = bridge.onProxySseEvent((payload) => {
+      const target = listeners.get(payload.streamId);
+      if (target) {
+        target(payload);
+        return;
+      }
+      if (pendingStarts > 0) {
+        const queue = earlyEventsByStreamId.get(payload.streamId);
+        if (queue) {
+          if (queue.length < MAX_EARLY_SSE_EVENTS_PER_STREAM) {
+            queue.push(payload);
+          }
+        } else {
+          earlyEventsByStreamId.set(payload.streamId, [payload]);
+        }
+      }
+    });
+  };
+
+  const demuxer: ProxySseDemuxer = {
+    beginStart: () => {
+      pendingStarts += 1;
+      ensureSubscribed();
+    },
+    endStart: () => {
+      pendingStarts = Math.max(0, pendingStarts - 1);
+      maybeUnsubscribe();
+    },
+    attachStream: (streamId, handler) => {
+      listeners.set(streamId, handler);
+      pendingStarts = Math.max(0, pendingStarts - 1);
+      const early = earlyEventsByStreamId.get(streamId);
+      if (early) {
+        earlyEventsByStreamId.delete(streamId);
+        for (const event of early) {
+          if (!listeners.has(streamId)) break;
+          handler(event);
+        }
+      }
+      maybeUnsubscribe();
+    },
+    detachStream: (streamId) => {
+      listeners.delete(streamId);
+      earlyEventsByStreamId.delete(streamId);
+      maybeUnsubscribe();
+    },
+  };
+
+  sseDemuxerByBridge.set(bridge, demuxer);
+  return demuxer;
+}
+
 function createAbortError(reason?: unknown): DOMException {
   if (reason instanceof DOMException && reason.name === 'AbortError') {
     return reason;
@@ -323,32 +458,8 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
       (accept?.includes('text/event-stream') || reqPath.includes('/stream'));
 
     if (isSse) {
-      const pendingEvents: ProxySseEventPayload[] = [];
-      let resolvedStreamId: string | null = null;
-      let dispatchEvent: ((payload: ProxySseEventPayload) => void) | null =
-        null;
-      let closed = false;
-      let unlisten: (() => void) | null = bridge.onProxySseEvent((payload) => {
-        if (closed) return;
-        if (resolvedStreamId === null) {
-          pendingEvents.push(payload);
-          return;
-        }
-        if (payload.streamId !== resolvedStreamId) return;
-        if (dispatchEvent) {
-          dispatchEvent(payload);
-        } else {
-          pendingEvents.push(payload);
-        }
-      });
-
-      const cleanupBeforeStream = () => {
-        if (closed) return;
-        closed = true;
-        unlisten?.();
-        unlisten = null;
-        pendingEvents.length = 0;
-      };
+      const demuxer = getProxySseDemuxer(bridge);
+      demuxer.beginStart();
 
       let abortedBeforeStart = false;
       const startPromise = bridge
@@ -363,7 +474,7 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           ephemeralToken: options.ephemeralToken,
         })
         .then((res) => {
-          if (abortedBeforeStart && res.bodyBase64 === null) {
+          if (abortedBeforeStart && !hasProxyStartErrorBody(res)) {
             void bridge.proxySseStop(res.streamId).catch(() => undefined);
           }
           return res;
@@ -377,29 +488,26 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
         started = await raceAbort(startPromise, signal);
       } catch (error) {
         abortedBeforeStart = true;
-        cleanupBeforeStream();
+        demuxer.endStart();
         throw error;
       }
 
-      if (started.bodyBase64 !== null) {
-        cleanupBeforeStream();
+      if (hasProxyStartErrorBody(started)) {
+        demuxer.endStart();
         return buildResponse(
           started.status,
           started.headers,
-          decodeBase64(started.bodyBase64),
+          resolveProxyBinaryBytes(started.bodyBytes, started.bodyBase64),
         );
       }
 
       const streamId = started.streamId;
-      resolvedStreamId = streamId;
+      let closed = false;
 
       const cleanup = () => {
         if (closed) return;
         closed = true;
-        unlisten?.();
-        unlisten = null;
-        dispatchEvent = null;
-        pendingEvents.length = 0;
+        demuxer.detachStream(streamId);
         void bridge.proxySseStop(streamId).catch(() => undefined);
       };
 
@@ -415,6 +523,7 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           };
 
           if (signal?.aborted) {
+            demuxer.endStart();
             onAbort();
             return;
           }
@@ -423,7 +532,12 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           const handlePayload = (payload: ProxySseEventPayload) => {
             if (closed || payload.streamId !== streamId) return;
             if (payload.type === 'data') {
-              controller.enqueue(decodeBase64(payload.chunkBase64));
+              controller.enqueue(
+                resolveProxyBinaryBytes(
+                  payload.chunkBytes,
+                  payload.chunkBase64,
+                ),
+              );
             } else if (payload.type === 'end') {
               signal?.removeEventListener('abort', onAbort);
               cleanup();
@@ -435,16 +549,7 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
             }
           };
 
-          dispatchEvent = handlePayload;
-          if (pendingEvents.length > 0) {
-            const queued = pendingEvents.splice(0, pendingEvents.length);
-            for (const event of queued) {
-              if (closed) break;
-              if (event.streamId === streamId) {
-                handlePayload(event);
-              }
-            }
-          }
+          demuxer.attachStream(streamId, handlePayload);
         },
         cancel() {
           cleanup();
@@ -480,7 +585,7 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
     return buildResponse(
       response.status,
       response.headers,
-      decodeBase64(response.bodyBase64),
+      resolveProxyBinaryBytes(response.bodyBytes, response.bodyBase64),
     );
   };
 }

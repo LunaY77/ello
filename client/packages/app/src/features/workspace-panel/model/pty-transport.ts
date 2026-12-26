@@ -1,5 +1,219 @@
 export type PtyConnectionMode = 'connecting' | 'ws' | 'mock' | 'error';
 
+/** 终端渲染器写入背压高水位线（字节）：在途未确认写入达到该阈值后暂停直写，转入有界队列缓冲。 */
+export const PTY_WRITE_HIGH_WATER_BYTES = 128 * 1024;
+
+/** 终端渲染器写入背压低水位线（字节）：`xterm.write` 回调扣减至该阈值以下后恢复排空缓冲队列。 */
+export const PTY_WRITE_LOW_WATER_BYTES = 32 * 1024;
+
+/** 终端写入背压溢出队列硬上限（字节）：大日志持续洪峰时丢弃最旧未渲染数据，防止主线程堆内存无限增长。 */
+export const PTY_WRITE_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
+
+/** 背压解除恢复排空时的单次合并写入切片上限（字节）。 */
+export const PTY_WRITE_DRAIN_SLICE_BYTES = 32 * 1024;
+
+/** 无分配估算字符串的 UTF-8 字节长度（用于背压水位线记账）。 */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      // UTF-16 代理对对应 4 字节 UTF-8，跳过低位代理
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+export interface TerminalWriteBackpressureOptions {
+  /** 底层终端写入函数（须在渲染器消化完分片后触发 `callback`）。 */
+  write: (chunk: string, callback?: () => void) => void;
+  highWaterBytes?: number;
+  lowWaterBytes?: number;
+  maxBufferedBytes?: number;
+  drainSliceBytes?: number;
+  onPausedChange?: (paused: boolean) => void;
+}
+
+export interface TerminalWriteBackpressure {
+  /** 向终端提交输出分片；在途字节数触及高水位时自动缓冲并受最大内存上限保护。 */
+  write: (chunk: string, onCommitted?: () => void) => void;
+  /** 重置队列与代次计数（清屏、切换渲染器或销毁终端时调用，忽略过期回调）。 */
+  reset: () => void;
+  readonly inFlightBytes: number;
+  readonly queuedBytes: number;
+  readonly paused: boolean;
+  readonly droppedBytes: number;
+}
+
+/**
+ * 创建带高/低水位线与有界溢出保护的终端写入背压控制器：
+ * - 通过 `write(chunk, cb)` 的完成回调扣减在途字节数；
+ * - 在途字节数 `>= highWaterBytes` 时暂停继续向 xterm 塞入同步解析队列；
+ * - 扣减至 `<= lowWaterBytes` 时按 `drainSliceBytes` 合并排空缓冲队列，避免高吞吐输出拖死渲染线程或堆内存膨胀。
+ */
+export function createTerminalWriteBackpressure(
+  options: TerminalWriteBackpressureOptions,
+): TerminalWriteBackpressure {
+  const highWaterBytes = Math.max(
+    1,
+    options.highWaterBytes ?? PTY_WRITE_HIGH_WATER_BYTES,
+  );
+  const lowWaterBytes = Math.min(
+    highWaterBytes,
+    Math.max(0, options.lowWaterBytes ?? PTY_WRITE_LOW_WATER_BYTES),
+  );
+  const maxBufferedBytes = Math.max(
+    highWaterBytes,
+    options.maxBufferedBytes ?? PTY_WRITE_MAX_BUFFERED_BYTES,
+  );
+  const drainSliceBytes = Math.max(
+    1,
+    options.drainSliceBytes ?? PTY_WRITE_DRAIN_SLICE_BYTES,
+  );
+
+  interface QueuedWrite {
+    chunk: string;
+    bytes: number;
+    onCommitted?: () => void;
+  }
+
+  let generation = 0;
+  let inFlightBytes = 0;
+  let queuedBytes = 0;
+  let droppedBytes = 0;
+  let paused = false;
+  let draining = false;
+  const queue: QueuedWrite[] = [];
+
+  const setPaused = (next: boolean) => {
+    if (paused === next) return;
+    paused = next;
+    options.onPausedChange?.(next);
+  };
+
+  const dispatchNow = (
+    chunk: string,
+    bytes: number,
+    onCommitted?: () => void,
+  ) => {
+    const token = generation;
+    inFlightBytes += bytes;
+    if (inFlightBytes >= highWaterBytes) {
+      setPaused(true);
+    }
+    options.write(chunk, () => {
+      if (token !== generation) return;
+      inFlightBytes = Math.max(0, inFlightBytes - bytes);
+      onCommitted?.();
+      if (paused && inFlightBytes <= lowWaterBytes) {
+        setPaused(false);
+        drainQueue();
+      } else if (
+        !paused &&
+        queue.length > 0 &&
+        inFlightBytes < highWaterBytes
+      ) {
+        drainQueue();
+      }
+    });
+  };
+
+  const drainQueue = () => {
+    if (draining) return;
+    draining = true;
+    try {
+      while (!paused && queue.length > 0 && inFlightBytes < highWaterBytes) {
+        const head = queue.shift();
+        if (!head) break;
+        queuedBytes = Math.max(0, queuedBytes - head.bytes);
+
+        if (head.onCommitted) {
+          dispatchNow(head.chunk, head.bytes, head.onCommitted);
+          continue;
+        }
+
+        let mergedChunk = head.chunk;
+        let mergedBytes = head.bytes;
+        while (
+          queue.length > 0 &&
+          mergedBytes < drainSliceBytes &&
+          inFlightBytes + mergedBytes < highWaterBytes
+        ) {
+          const next = queue[0];
+          if (!next || next.onCommitted) break;
+          if (mergedBytes + next.bytes > drainSliceBytes) break;
+          queue.shift();
+          queuedBytes = Math.max(0, queuedBytes - next.bytes);
+          mergedChunk += next.chunk;
+          mergedBytes += next.bytes;
+        }
+        dispatchNow(mergedChunk, mergedBytes);
+      }
+    } finally {
+      draining = false;
+    }
+  };
+
+  const enqueueChunk = (
+    chunk: string,
+    bytes: number,
+    onCommitted?: () => void,
+  ) => {
+    queue.push({ chunk, bytes, onCommitted });
+    queuedBytes += bytes;
+    // 超出硬内存上限时从队头淘汰最旧积压块，确保单块超大输出也不会突破有界内存假设
+    while (queuedBytes > maxBufferedBytes && queue.length > 1) {
+      const evicted = queue.shift();
+      if (!evicted) break;
+      queuedBytes = Math.max(0, queuedBytes - evicted.bytes);
+      droppedBytes += evicted.bytes;
+    }
+  };
+
+  return {
+    write: (chunk, onCommitted) => {
+      if (!chunk) {
+        onCommitted?.();
+        return;
+      }
+      const bytes = utf8ByteLength(chunk);
+      if (paused || queue.length > 0 || inFlightBytes >= highWaterBytes) {
+        setPaused(true);
+        enqueueChunk(chunk, bytes, onCommitted);
+        return;
+      }
+      dispatchNow(chunk, bytes, onCommitted);
+    },
+    reset: () => {
+      generation += 1;
+      inFlightBytes = 0;
+      queuedBytes = 0;
+      queue.length = 0;
+      setPaused(false);
+    },
+    get inFlightBytes() {
+      return inFlightBytes;
+    },
+    get queuedBytes() {
+      return queuedBytes;
+    },
+    get paused() {
+      return paused;
+    },
+    get droppedBytes() {
+      return droppedBytes;
+    },
+  };
+}
+
 export interface PtyLogEntry {
   id: string;
   kind: 'cmd' | 'out' | 'ok' | 'err';
@@ -67,6 +281,8 @@ export interface PtyTransportOptions {
   createOfflineMockSession?: OfflineMockShellFactory;
   onOutput: (chunk: string) => void;
   onLog: (entry: PtyLogEntry) => void;
+  /** 可选判定当前是否需要生成 DOM 降级日志条目（xterm/WebGL 画布已挂载时返回 `false` 跳过无用对象分配）。 */
+  shouldEmitLog?: () => boolean;
   onClear: () => void;
   onModeChange: (mode: PtyConnectionMode) => void;
   onActiveProcessChange: (active: boolean, processLabel?: string) => void;
@@ -131,6 +347,11 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
   const pendingOps: PendingTransportOp[] = [];
   let pendingResize: { cols: number; rows: number } | null = null;
   const decoder = new TextDecoder('utf-8');
+
+  const emitLog = (kind: PtyLogEntry['kind'], text: string) => {
+    if (options.shouldEmitLog && !options.shouldEmitLog()) return;
+    options.onLog({ id: nextLogId(), kind, text });
+  };
 
   const setMode = (next: PtyConnectionMode) => {
     if (isDisposed() || mode === next) return;
@@ -203,7 +424,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         },
         onLog: (entry) => {
           if (!isDisposed()) {
-            options.onLog({ id: nextLogId(), ...entry });
+            emitLog(entry.kind, entry.text);
           }
         },
         onClear: () => {
@@ -247,7 +468,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
           });
           if (text) {
             options.onOutput(text);
-            options.onLog({ id: nextLogId(), kind: 'out', text });
+            emitLog('out', text);
           }
           return;
         }
@@ -276,27 +497,26 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
             const exitMsg = `\r\n[process exited with code ${String(parsedCode)}]`;
             options.onActiveProcessChange(false);
             options.onOutput(exitMsg);
-            options.onLog({
-              id: nextLogId(),
-              kind: parsedCode === 0 ? 'ok' : 'err',
-              text: `[process exited with code ${String(parsedCode)}]`,
-            });
+            emitLog(
+              parsedCode === 0 ? 'ok' : 'err',
+              `[process exited with code ${String(parsedCode)}]`,
+            );
             reportExit({ code: parsedCode, reason: 'exit' });
             return;
           }
           if (ctrl?.type === 'error') {
             const errMsg = ctrl.message ?? 'PTY error';
             options.onOutput(`\r\n\x1b[31m${errMsg}\x1b[0m`);
-            options.onLog({ id: nextLogId(), kind: 'err', text: errMsg });
+            emitLog('err', errMsg);
             return;
           }
           if (ctrl?.type === 'output' && typeof ctrl.data === 'string') {
             options.onOutput(ctrl.data);
-            options.onLog({ id: nextLogId(), kind: 'out', text: ctrl.data });
+            emitLog('out', ctrl.data);
             return;
           }
           options.onOutput(event.data);
-          options.onLog({ id: nextLogId(), kind: 'out', text: event.data });
+          emitLog('out', event.data);
         }
       });
       ws.addEventListener('error', () => {

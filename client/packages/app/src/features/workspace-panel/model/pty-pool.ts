@@ -5,11 +5,13 @@ import { usePtyStore } from './pty-store';
 import { resolveXtermTheme } from './pty-theme';
 import {
   createPtyTransport,
+  createTerminalWriteBackpressure,
   type OfflineMockShellFactory,
   type PtyConnectionMode,
   type PtyExitInfo,
   type PtyLogEntry,
   type PtyTransport,
+  type TerminalWriteBackpressure,
 } from './pty-transport';
 import type { XtermWebglAddonLike } from './pty-webgl';
 import {
@@ -32,6 +34,7 @@ export interface PtyConnectResult {
 
 export interface PtyPoolListener {
   onLogsChange?: (logs: PtyLogEntry[]) => void;
+  onHasOutputChange?: (hasOutput: boolean) => void;
   onModeChange?: (mode: PtyConnectionMode) => void;
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   onExit?: (info: PtyExitInfo | null) => void;
@@ -73,6 +76,7 @@ export interface PtyPoolSnapshot {
   poolKey: string;
   backendTerminalId: string | null;
   logs: PtyLogEntry[];
+  hasOutput: boolean;
   mode: PtyConnectionMode;
   runningProcess: string | null;
   exitState: PtyExitInfo | null;
@@ -88,12 +92,14 @@ interface InternalPtyPoolEntry {
   backendTerminalId: string | null;
   onDisconnectPty?: (terminalId: string) => void;
   logs: PtyLogEntry[];
+  hasOutput: boolean;
   mode: PtyConnectionMode;
   runningProcess: string | null;
   exitState: PtyExitInfo | null;
   xtermMounted: boolean;
   containerEl: HTMLDivElement | null;
   adapter: TerminalRendererAdapter | null;
+  writeBackpressure: TerminalWriteBackpressure;
   requestedBackend: TerminalRendererBackend;
   supportsXterm: boolean;
   terminalPrefs: TerminalPrefs;
@@ -191,6 +197,7 @@ function toSnapshot(entry: InternalPtyPoolEntry): PtyPoolSnapshot {
     poolKey: entry.poolKey,
     backendTerminalId: entry.backendTerminalId,
     logs: [...entry.logs],
+    hasOutput: entry.hasOutput,
     mode: entry.mode,
     runningProcess: entry.runningProcess,
     exitState: entry.exitState,
@@ -299,12 +306,15 @@ function flushBufferedOutputsToAdapter(entry: InternalPtyPoolEntry): void {
     entry.pendingInitialLogs.length > 0
   ) {
     entry.initialLogsSeeded = true;
-    adapter.write(`\r\n${formatInitialLogs(entry.pendingInitialLogs)}\r\n`);
+    entry.hasOutput = true;
+    entry.writeBackpressure.write(
+      `\r\n${formatInitialLogs(entry.pendingInitialLogs)}\r\n`,
+    );
   }
   if (entry.pendingOutputs.length > 0) {
     const queued = entry.pendingOutputs.splice(0, entry.pendingOutputs.length);
     for (const chunk of queued) {
-      adapter.write(chunk);
+      entry.writeBackpressure.write(chunk);
     }
   }
 }
@@ -362,6 +372,7 @@ function initRendererForEntry(
   entry.rendererBootSeq += 1;
   const bootSeq = entry.rendererBootSeq;
 
+  entry.writeBackpressure.reset();
   if (entry.adapter) {
     entry.adapter.dispose();
     entry.adapter = null;
@@ -446,9 +457,14 @@ function bootTransport(
     wsUrl,
     offlineMock: entry.offlineMock,
     createOfflineMockSession: entry.createOfflineMockSession,
+    shouldEmitLog: () => !entry.xtermMounted,
     onOutput: (chunk) => {
+      if (chunk && !entry.hasOutput) {
+        entry.hasOutput = true;
+        entry.listener?.onHasOutputChange?.(true);
+      }
       if (entry.adapter && entry.xtermMounted) {
-        entry.adapter.write(chunk);
+        entry.writeBackpressure.write(chunk);
       } else if (entry.supportsXterm) {
         entry.pendingOutputs.push(chunk);
         if (entry.pendingOutputs.length > 512) {
@@ -457,14 +473,24 @@ function bootTransport(
       }
     },
     onLog: (logEntry) => {
-      entry.logs = [...entry.logs.slice(-199), logEntry];
+      // xterm/WebGL 画布已挂载时，严禁克隆 200 条日志并触发 React setLogs 重渲染
+      if (entry.xtermMounted) return;
+      if (entry.logs.length >= 200) {
+        entry.logs.shift();
+      }
+      entry.logs.push(logEntry);
       entry.listener?.onLogsChange?.([...entry.logs]);
     },
     onClear: () => {
       entry.logs = [];
+      entry.hasOutput = false;
       entry.pendingOutputs = [];
+      entry.writeBackpressure.reset();
       entry.adapter?.clear();
-      entry.listener?.onLogsChange?.([]);
+      entry.listener?.onHasOutputChange?.(false);
+      if (!entry.xtermMounted) {
+        entry.listener?.onLogsChange?.([]);
+      }
     },
     onModeChange: (nextMode) => {
       entry.mode = nextMode;
@@ -573,12 +599,14 @@ export function acquirePtyEntry(
     backendTerminalId: null,
     onDisconnectPty: options.onDisconnectPty,
     logs: options.initialLogs ? [...options.initialLogs] : [],
+    hasOutput: Boolean(options.initialLogs && options.initialLogs.length > 0),
     mode: initialMode,
     runningProcess: null,
     exitState: null,
     xtermMounted: false,
     containerEl: null,
     adapter: null,
+    writeBackpressure: null as unknown as TerminalWriteBackpressure,
     requestedBackend: options.terminalPrefs.terminalRenderer,
     supportsXterm: canMount,
     terminalPrefs: options.terminalPrefs,
@@ -602,6 +630,11 @@ export function acquirePtyEntry(
     pendingResize: null,
     destroyed: false,
   };
+  entry.writeBackpressure = createTerminalWriteBackpressure({
+    write: (chunk, onAck) => {
+      entry.adapter?.write(chunk, onAck);
+    },
+  });
   pool.set(poolKey, entry);
   initRendererForEntry(entry, false);
 
@@ -858,6 +891,7 @@ export function destroyPtyEntry(
   entry.pendingInputs = [];
   entry.pendingOutputs = [];
   entry.pendingResize = null;
+  entry.writeBackpressure.reset();
   if (entry.resizeTimer !== null) {
     clearTimeout(entry.resizeTimer);
     entry.resizeTimer = null;

@@ -26,7 +26,10 @@ export interface ProxyHttpRequest {
 export interface ProxyHttpResponse {
   status: number;
   headers: [string, string][];
-  bodyBase64: string;
+  /** 原生二进制响应体（Electron IPC Structured Clone 直传，优先使用）。 */
+  bodyBytes?: Uint8Array;
+  /** 可选 Base64 响应体（仅在未提供 `bodyBytes` 时回退解码）。 */
+  bodyBase64?: string;
 }
 
 export interface ProxySseRequest {
@@ -43,11 +46,21 @@ export interface ProxySseStartResponse {
   streamId: string;
   status: number;
   headers: [string, string][];
-  bodyBase64: string | null;
+  /** 非 2xx 或无流响应体的原生二进制载荷；正常开启流时为 `null`。 */
+  bodyBytes?: Uint8Array | null;
+  /** 可选 Base64 错误载荷；正常开启流时为 `null` 或省略。 */
+  bodyBase64?: string | null;
 }
 
 export type ProxySseEventPayload =
-  | { streamId: string; type: 'data'; chunkBase64: string }
+  | {
+      streamId: string;
+      type: 'data';
+      /** 原生二进制 SSE 分片（Electron IPC Structured Clone 直传，优先使用）。 */
+      chunkBytes?: Uint8Array;
+      /** 可选 Base64 SSE 分片（仅在未提供 `chunkBytes` 时回退解码）。 */
+      chunkBase64?: string;
+    }
   | { streamId: string; type: 'error'; message: string }
   | { streamId: string; type: 'end' };
 

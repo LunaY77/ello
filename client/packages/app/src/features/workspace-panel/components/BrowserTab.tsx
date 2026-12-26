@@ -115,34 +115,68 @@ function normalizeComparableUrl(raw: string): string {
   }
 }
 
-/**
- * 检测页面上是否打开了会遮挡原生浏览器的 Radix 浮层（下拉菜单 / 弹窗 / 选择框 / Popover）。
- * 显式排除纯悬停 Tooltip 及显式标注 `data-ello-allow-native-browser="true"` 的左侧批注详情浮窗，
- * 避免悬停图标或查看左侧批注 Popover 时误隐藏右侧 `WebContentsView`。
- */
-function hasActiveDomOverlay(): boolean {
-  if (typeof document === 'undefined') return false;
-  const roleMatches = document.body.querySelectorAll(
-    '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-  );
-  for (const el of roleMatches) {
-    if (el.getAttribute('aria-hidden') === 'true') continue;
-    if (el.getAttribute('data-state') === 'closed') continue;
-    if (el.closest('[data-ello-allow-native-browser="true"]')) continue;
-    return true;
+const OVERLAY_ROLE_SET = new Set(['dialog', 'alertdialog', 'menu', 'listbox']);
+const PORTAL_OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]';
+const NON_PORTAL_BODY_TAGS = new Set([
+  'SCRIPT',
+  'STYLE',
+  'LINK',
+  'NOSCRIPT',
+  'TEMPLATE',
+]);
+
+function resolveBodyRootAncestor(node: Node | null): Element | null {
+  if (typeof document === 'undefined' || !node) return null;
+  let current: Node | null = node;
+  while (current && current.parentNode !== document.body) {
+    current = current.parentNode;
   }
-  const poppers = document.body.querySelectorAll(
-    '[data-radix-popper-content-wrapper]',
-  );
-  for (const wrapper of poppers) {
-    if (wrapper.querySelector('[data-slot="tooltip-content"]')) continue;
-    if (wrapper.querySelector('[data-ello-allow-native-browser="true"]')) {
-      continue;
+  return current instanceof Element ? current : null;
+}
+
+function isIgnoredBodyRootChild(
+  el: Element,
+  hostRootChild: Element | null,
+): boolean {
+  if (el === hostRootChild || el.id === 'root') return true;
+  return NON_PORTAL_BODY_TAGS.has(el.tagName);
+}
+
+function isActiveOverlayNode(el: Element): boolean {
+  if (el.hasAttribute('data-radix-popper-content-wrapper')) {
+    if (el.querySelector('[data-slot="tooltip-content"]')) return false;
+    if (el.querySelector('[data-ello-allow-native-browser="true"]')) {
+      return false;
     }
-    const closed = wrapper.querySelector('[data-state="closed"]');
-    const open = wrapper.querySelector('[data-state="open"]');
-    if (open || !closed) {
-      return true;
+    const closed = el.querySelector('[data-state="closed"]');
+    const open = el.querySelector('[data-state="open"]');
+    return Boolean(open || !closed);
+  }
+  const role = el.getAttribute('role');
+  if (!role || !OVERLAY_ROLE_SET.has(role)) return false;
+  if (el.getAttribute('aria-hidden') === 'true') return false;
+  if (el.getAttribute('data-state') === 'closed') return false;
+  if (el.closest('[data-ello-allow-native-browser="true"]')) return false;
+  return true;
+}
+
+/**
+ * 精准检测 `document.body` 直接子级 Portal/浮层节点中是否存在会遮挡原生浏览器的活跃 Radix 弹层
+ * （下拉菜单 / 弹窗 / 选择框 / Popover）：
+ * - 显式跳过主应用根容器（`#root` 及当前 `BrowserTab` 所属根容器），绝不对主对话树做全文档扫描；
+ * - 显式排除纯悬停 Tooltip 及标注 `data-ello-allow-native-browser="true"` 的左侧批注详情浮窗，
+ *   避免悬停图标或查看左侧批注 Popover 时误隐藏右侧 `WebContentsView`。
+ */
+function hasActiveDomOverlay(ignoredSubtreeNode: Node | null = null): boolean {
+  if (typeof document === 'undefined') return false;
+  const hostRootChild = resolveBodyRootAncestor(ignoredSubtreeNode);
+  for (const child of document.body.children) {
+    if (isIgnoredBodyRootChild(child, hostRootChild)) continue;
+    if (isActiveOverlayNode(child)) return true;
+    const nested = child.querySelectorAll(PORTAL_OVERLAY_SELECTOR);
+    for (const el of nested) {
+      if (isActiveOverlayNode(el)) return true;
     }
   }
   return false;
@@ -156,7 +190,7 @@ export interface BrowserTabProps {
   onUrlChange: (url: string) => void;
   /** 可选：页面标题变更时回调给外层 SpaceTabBar 显示友好标签标题。 */
   onTitleChange?: (title: string) => void;
-  /** 统一标签页 ID（`btab_...`，遵循 A2 裁决）。 */
+  /** 统一标签页 ID（`btab_...`）。 */
   browserTabId?: string;
   /** 可选本地工作区根路径（打开工作区内 `file://` HTML 时传入主进程做安全围栏校验）。 */
   allowedLocalRoot?: string | null;
@@ -705,7 +739,7 @@ export function BrowserTab({
     visualViewport?.addEventListener('resize', onViewportLayoutShift);
     visualViewport?.addEventListener('scroll', onViewportLayoutShift);
 
-    // 捕获布局类 CSS 过渡（如侧栏 500ms width / 分屏 220ms flex-basis），逐帧跟随坐标直到过渡完成
+    // 捕获布局类 CSS 过渡（如侧栏 240ms width / 分屏 220ms flex-basis），逐帧跟随坐标直到过渡完成
     const onTransitionRun = (event: TransitionEvent) => {
       if (!mountedRef.current) return;
       if (!isLayoutTransitionProperty(event.propertyName)) return;
@@ -720,21 +754,85 @@ export function BrowserTab({
     document.addEventListener('transitionend', onTransitionEnd, true);
     document.addEventListener('transitioncancel', onTransitionEnd, true);
 
-    // 监听 DOM 浮层开关，确保下拉菜单/弹窗打开时原生 WebContentsView 立即退让，关闭后立即恢复
-    let mutationObserver: MutationObserver | null = null;
+    // 仅监听 `document.body` 直接子节点增删（绝不开 `subtree: true` 扫射主对话树），
+    // 并仅为活跃 Portal 兄弟节点挂轻量局部属性监听，配合 rAF 合帧彻底消除左栏流式吐字引起的无效全站扫描。
+    let bodyObserver: MutationObserver | null = null;
+    const portalObservers = new Map<Element, MutationObserver>();
+    let overlayCheckRafId: number | null = null;
     if (typeof MutationObserver !== 'undefined') {
-      const syncOverlayState = () => {
-        const nextOverlay = hasActiveDomOverlay();
+      const hostRootChild = resolveBodyRootAncestor(hostEl);
+      const runOverlaySync = () => {
+        if (!mountedRef.current) return;
+        const nextOverlay = hasActiveDomOverlay(hostRef.current);
         setOverlayOpen((prev) => (prev === nextOverlay ? prev : nextOverlay));
       };
-      syncOverlayState();
-      mutationObserver = new MutationObserver(syncOverlayState);
-      mutationObserver.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['data-state', 'role', 'hidden', 'aria-hidden'],
+      const scheduleOverlaySync = () => {
+        if (typeof requestAnimationFrame !== 'function') {
+          runOverlaySync();
+          return;
+        }
+        if (overlayCheckRafId !== null) return;
+        overlayCheckRafId = requestAnimationFrame(() => {
+          overlayCheckRafId = null;
+          runOverlaySync();
+        });
+      };
+      const watchPortalSibling = (el: Element) => {
+        if (
+          portalObservers.has(el) ||
+          isIgnoredBodyRootChild(el, hostRootChild)
+        ) {
+          return;
+        }
+        const childObserver = new MutationObserver(scheduleOverlaySync);
+        childObserver.observe(el, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-state', 'role', 'hidden', 'aria-hidden'],
+        });
+        portalObservers.set(el, childObserver);
+      };
+      const unwatchPortalSibling = (el: Element) => {
+        const existing = portalObservers.get(el);
+        if (!existing) return;
+        existing.disconnect();
+        portalObservers.delete(el);
+      };
+
+      for (const child of document.body.children) {
+        watchPortalSibling(child);
+      }
+      runOverlaySync();
+
+      bodyObserver = new MutationObserver((records) => {
+        let relevantMutation = false;
+        for (const rec of records) {
+          for (const node of rec.addedNodes) {
+            if (
+              node instanceof Element &&
+              !isIgnoredBodyRootChild(node, hostRootChild)
+            ) {
+              watchPortalSibling(node);
+              relevantMutation = true;
+            }
+          }
+          for (const node of rec.removedNodes) {
+            if (node instanceof Element) {
+              if (portalObservers.has(node)) {
+                unwatchPortalSibling(node);
+                relevantMutation = true;
+              } else if (!isIgnoredBodyRootChild(node, hostRootChild)) {
+                relevantMutation = true;
+              }
+            }
+          }
+        }
+        if (relevantMutation) {
+          scheduleOverlaySync();
+        }
       });
+      bodyObserver.observe(document.body, { childList: true });
     }
 
     return () => {
@@ -746,7 +844,18 @@ export function BrowserTab({
       document.removeEventListener('transitionend', onTransitionEnd, true);
       document.removeEventListener('transitioncancel', onTransitionEnd, true);
       resizeObserver?.disconnect();
-      mutationObserver?.disconnect();
+      bodyObserver?.disconnect();
+      for (const observer of portalObservers.values()) {
+        observer.disconnect();
+      }
+      portalObservers.clear();
+      if (
+        overlayCheckRafId !== null &&
+        typeof cancelAnimationFrame === 'function'
+      ) {
+        cancelAnimationFrame(overlayCheckRafId);
+        overlayCheckRafId = null;
+      }
       scheduler.dispose();
       if (boundsSchedulerRef.current === scheduler) {
         boundsSchedulerRef.current = null;
@@ -773,7 +882,7 @@ export function BrowserTab({
           const rect = hostRef.current?.getBoundingClientRect();
           const initialVisible =
             nativeViewVisibleRef.current &&
-            !hasActiveDomOverlay() &&
+            !hasActiveDomOverlay(hostRef.current) &&
             !occludedRef.current;
           return createDesktopBrowserTab({
             browserTabId,

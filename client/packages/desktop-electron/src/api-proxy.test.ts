@@ -193,9 +193,9 @@ describe('DesktopApiProxy security validation', () => {
     });
     expect(httpResp.status).toBe(200);
     expect(lastAuthHeader).toBe('Bearer local-injected-secret');
-    const decodedBody = Buffer.from(httpResp.bodyBase64, 'base64').toString(
-      'utf8',
-    );
+    expect(httpResp.bodyBytes).toBeInstanceOf(Uint8Array);
+    expect(httpResp.bodyBase64).toBeUndefined();
+    const decodedBody = new TextDecoder('utf-8').decode(httpResp.bodyBytes);
     expect(JSON.parse(decodedBody)).toEqual({
       ok: true,
       auth: 'Bearer local-injected-secret',
@@ -214,20 +214,42 @@ describe('DesktopApiProxy security validation', () => {
       },
     );
     expect(sseStart.status).toBe(200);
+    expect(sseStart.bodyBytes).toBeNull();
+    expect(sseStart.bodyBase64).toBeUndefined();
 
     // 等待首个 SSE 分片抵达
     await vi.waitFor(() => {
       expect(events.some((e) => e.type === 'data')).toBe(true);
     });
 
-    const receivedText = events
-      .filter(
-        (e): e is Extract<ProxySseEventPayload, { type: 'data' }> =>
-          e.type === 'data',
-      )
-      .map((e) => Buffer.from(e.chunkBase64, 'base64').toString('utf8'))
+    const dataEvents = events.filter(
+      (e): e is Extract<ProxySseEventPayload, { type: 'data' }> =>
+        e.type === 'data',
+    );
+    for (const evt of dataEvents) {
+      expect(evt.chunkBytes).toBeInstanceOf(Uint8Array);
+      expect(evt.chunkBase64).toBeUndefined();
+    }
+    const receivedText = dataEvents
+      .map((e) => new TextDecoder('utf-8').decode(e.chunkBytes))
       .join('');
     expect(receivedText).toContain('{"n":1}');
+
+    // 非 2xx SSE 响应也直接返回 Uint8Array 错误载荷
+    const notFoundSse = await proxy.proxySseStart(
+      {
+        source: 'local',
+        baseUrl,
+        path: '/v1/missing-stream',
+        headers: {},
+      },
+      () => undefined,
+    );
+    expect(notFoundSse.status).toBe(404);
+    expect(notFoundSse.bodyBytes).toBeInstanceOf(Uint8Array);
+    expect(
+      new TextDecoder('utf-8').decode(notFoundSse.bodyBytes ?? undefined),
+    ).toBe('not found');
 
     proxy.proxySseStop(sseStart.streamId);
 

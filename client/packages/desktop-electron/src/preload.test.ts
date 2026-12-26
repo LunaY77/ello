@@ -347,11 +347,20 @@ describe('preload & main bootstrap', () => {
       expect(mock.trayLocale).toBe('zh-CN');
       expect(mock.applicationMenuConfiguredCount).toBe(1);
 
+      const mainWc = mock.getMainWebContents() as unknown as {
+        mainFrame?: { frameId: number };
+      } | null;
+      const mainFrame = { frameId: 1 };
+      if (mainWc) {
+        mainWc.mainFrame = mainFrame;
+      }
+      const mainEvent = { sender: mainWc, senderFrame: mainFrame };
+
       // 切换语言 IPC 同步更新 WindowManager 与托盘菜单语言
       const setLocaleHandler = mock.ipcHandlers.get(
         DESKTOP_IPC_CHANNELS.setLocale,
       );
-      expect(setLocaleHandler?.({}, 'en')).toEqual({ locale: 'en' });
+      expect(setLocaleHandler?.(mainEvent, 'en')).toEqual({ locale: 'en' });
       expect(appHandle.windowManager.getLocale()).toBe('en');
       expect(mock.trayLocale).toBe('en');
 
@@ -359,7 +368,7 @@ describe('preload & main bootstrap', () => {
       const notifyHandler = mock.ipcHandlers.get(
         DESKTOP_IPC_CHANNELS.notificationShow,
       );
-      notifyHandler?.({}, 42, '测试通知', '正文');
+      notifyHandler?.(mainEvent, 42, '测试通知', '正文');
       expect(mock.shownNotifications).toHaveLength(1);
       mock.shownNotifications[0]?.triggerClick();
       expect(
