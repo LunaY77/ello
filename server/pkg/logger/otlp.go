@@ -195,8 +195,9 @@ func newHardenedOTLPHTTPClient(base *http.Client, policy netguard.DialPolicy, ti
 }
 
 // prepareOTLPHeaders clones caller headers without mutating the input map,
-// injects Authorization when BearerToken is set, and returns every secret value
-// that must be registered with the redactor.
+// removes case-insensitive Authorization collisions when BearerToken is set,
+// and returns every secret value (including bare credentials stripped from
+// Authorization Bearer/Basic prefixes) that must be registered with the redactor.
 func prepareOTLPHeaders(input map[string]string, bearerToken string) (map[string]string, []string) {
 	headers := make(map[string]string, len(input)+1)
 	var secrets []string
@@ -206,15 +207,39 @@ func prepareOTLPHeaders(input map[string]string, bearerToken string) (map[string
 			continue
 		}
 		headers[trimmedKey] = v
-		if isSensitiveFieldKey(trimmedKey) && strings.TrimSpace(v) != "" {
-			secrets = append(secrets, v)
-		}
+		secrets = append(secrets, extractHeaderSecrets(trimmedKey, v)...)
 	}
 	if tok := strings.TrimSpace(bearerToken); tok != "" {
+		for k := range headers {
+			if strings.EqualFold(k, "Authorization") {
+				delete(headers, k)
+			}
+		}
 		headers["Authorization"] = "Bearer " + tok
 		secrets = append(secrets, tok)
 	}
 	return headers, secrets
+}
+
+func extractHeaderSecrets(key, value string) []string {
+	if !isSensitiveFieldKey(key) {
+		return nil
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return nil
+	}
+	out := []string{trimmed}
+	if strings.EqualFold(key, "Authorization") || strings.EqualFold(key, "Proxy-Authorization") {
+		if scheme, bare, ok := strings.Cut(trimmed, " "); ok {
+			if strings.EqualFold(scheme, "Bearer") || strings.EqualFold(scheme, "Basic") {
+				if bare = strings.TrimSpace(bare); bare != "" && bare != trimmed {
+					out = append(out, bare)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // levelFilterCore enforces a zapcore.LevelEnabler ahead of cores (such as

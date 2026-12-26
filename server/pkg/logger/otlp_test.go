@@ -336,3 +336,98 @@ func TestOTLPEndpointSecurityValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestPrepareOTLPHeadersCaseCollisionAndBareSecretRedaction(t *testing.T) {
+	t.Parallel()
+
+	const (
+		lowerOldToken = "old-header-token-111111"
+		upperOldToken = "older-header-token-222222"
+		winnerToken   = "winner-bearer-token-333333"
+		bareHeaderTok = "header-only-bare-token-444444"
+		basicCreds    = "dXNlcjpzdXBlcnNlY3JldA=="
+	)
+
+	// 1. BearerToken must remove all case-variants of Authorization deterministically.
+	caller := map[string]string{
+		"authorization": "Bearer " + lowerOldToken,
+		"AUTHORIZATION": "Bearer " + upperOldToken,
+		"X-Env":         "dev",
+	}
+	headers, secrets := prepareOTLPHeaders(caller, winnerToken)
+	authKeys := 0
+	for k, v := range headers {
+		if strings.EqualFold(k, "Authorization") {
+			authKeys++
+			if k != "Authorization" || v != "Bearer "+winnerToken {
+				t.Fatalf("unexpected Authorization header %q=%q, want Authorization=Bearer %s", k, v, winnerToken)
+			}
+		}
+	}
+	if authKeys != 1 {
+		t.Fatalf("expected exactly 1 Authorization header, got %d (%v)", authKeys, headers)
+	}
+	if caller["authorization"] != "Bearer "+lowerOldToken {
+		t.Fatalf("caller headers map was mutated")
+	}
+
+	// Verify bare tokens stripped from Authorization headers are registered in secrets.
+	secretSet := make(map[string]struct{}, len(secrets))
+	for _, s := range secrets {
+		secretSet[s] = struct{}{}
+	}
+	for _, want := range []string{lowerOldToken, upperOldToken, winnerToken} {
+		if _, ok := secretSet[want]; !ok {
+			t.Fatalf("expected secret %q to be registered, got %v", want, secrets)
+		}
+	}
+
+	// 2. End-to-end: lowercase authorization header bare token and Basic token are redacted even without prefix.
+	srv, captured, mu := startMockOTLPServer(t, false)
+	defer srv.Close()
+
+	var logBuf strings.Builder
+	l, err := New(Config{
+		Console:       true,
+		ConsoleFormat: ConsoleFormatJSON,
+		ConsoleWriter: &logBuf,
+		OTLP: OTLPConfig{
+			Endpoint: srv.URL,
+			Headers: map[string]string{
+				"authorization":       "Bearer " + bareHeaderTok,
+				"proxy-authorization": "Basic " + basicCreds,
+			},
+			ExportInterval: 20 * time.Millisecond,
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	l.Info(context.Background(), "bare secret leak test: "+bareHeaderTok+" and "+basicCreds)
+	if err := l.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+
+	if strings.Contains(logBuf.String(), bareHeaderTok) || strings.Contains(logBuf.String(), basicCreds) {
+		t.Fatalf("bare Authorization header secret leaked in local log: %s", logBuf.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*captured) != 1 {
+		t.Fatalf("expected 1 OTLP request, got %d", len(*captured))
+	}
+	if (*captured)[0].AuthHeader != "Bearer "+bareHeaderTok {
+		t.Fatalf("wire Authorization = %q, want Bearer %s", (*captured)[0].AuthHeader, bareHeaderTok)
+	}
+	for _, rl := range (*captured)[0].Payload.GetResourceLogs() {
+		for _, sl := range rl.GetScopeLogs() {
+			for _, rec := range sl.GetLogRecords() {
+				body := rec.GetBody().GetStringValue()
+				if strings.Contains(body, bareHeaderTok) || strings.Contains(body, basicCreds) {
+					t.Fatalf("bare Authorization header secret leaked in OTLP body: %q", body)
+				}
+			}
+		}
+	}
+}

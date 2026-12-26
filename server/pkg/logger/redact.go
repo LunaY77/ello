@@ -2,7 +2,11 @@ package logger
 
 import (
 	"context"
+	"encoding"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/url"
 	"reflect"
 	"strings"
 	"time"
@@ -216,14 +220,14 @@ func (r *fieldRedactor) redactField(f zapcore.Field) zapcore.Field {
 		return f
 	case zapcore.ErrorType:
 		err, ok := f.Interface.(error)
-		if !ok || err == nil {
-			return f
+		if !ok {
+			return zap.Skip()
 		}
-		orig := err.Error()
-		cleaned := r.redactText(orig)
-		if cleaned != orig {
-			f.Interface = redactedError{msg: cleaned}
+		safeErr := r.redactError(err, 0)
+		if safeErr == nil {
+			return zap.Skip()
 		}
+		f.Interface = safeErr
 		return f
 	case zapcore.StringerType:
 		if f.Interface == nil {
@@ -272,9 +276,18 @@ func (r *fieldRedactor) redactSensitiveField(f zapcore.Field) zapcore.Field {
 			return f
 		}
 		return zap.String(f.Key, r.replacement)
+	case zapcore.ErrorType:
+		err, ok := f.Interface.(error)
+		if !ok {
+			return zap.Skip()
+		}
+		if _, isNil := safeErrorString(err); isNil {
+			return zap.Skip()
+		}
+		return zap.String(f.Key, r.replacement)
 	case zapcore.ReflectType:
-		if f.Interface == nil {
-			return f
+		if isTypedNil(f.Interface) {
+			return zap.Any(f.Key, nil)
 		}
 		return zap.Any(f.Key, r.redactSensitiveValue(f.Interface, 0))
 	default:
@@ -285,6 +298,9 @@ func (r *fieldRedactor) redactSensitiveField(f zapcore.Field) zapcore.Field {
 func (r *fieldRedactor) redactSensitiveValue(v any, depth int) any {
 	if depth > maxRedactDepth {
 		return r.replacement
+	}
+	if isTypedNil(v) {
+		return nil
 	}
 	switch tv := v.(type) {
 	case nil:
@@ -324,6 +340,9 @@ func (r *fieldRedactor) redactValue(value any, depth int) any {
 	if depth > maxRedactDepth {
 		return r.replacement
 	}
+	if isTypedNil(value) {
+		return nil
+	}
 	switch v := value.(type) {
 	case nil, bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64:
 		return v
@@ -331,11 +350,16 @@ func (r *fieldRedactor) redactValue(value any, depth int) any {
 		return r.redactText(v)
 	case []byte:
 		return r.redactText(string(v))
+	case *url.URL:
+		return r.redactText(v.String())
+	case url.URL:
+		return r.redactText(v.String())
 	case error:
-		if v == nil {
+		orig, isNil := safeErrorString(v)
+		if isNil {
 			return nil
 		}
-		return r.redactText(v.Error())
+		return r.redactText(orig)
 	case time.Time, time.Duration:
 		return v
 	case map[string]any:
@@ -367,12 +391,27 @@ func (r *fieldRedactor) redactValue(value any, depth int) any {
 			out[i] = r.redactValue(item, depth+1)
 		}
 		return out
-	default:
-		if cloned, ok := r.redactReflect(v, depth); ok {
-			return cloned
-		}
-		return r.redactText(fmt.Sprint(v))
 	}
+
+	if jm, ok := value.(json.Marshaler); ok {
+		if raw, err := safeMarshalJSON(jm); err == nil {
+			var decoded any
+			if uErr := json.Unmarshal(raw, &decoded); uErr == nil {
+				return r.redactValue(decoded, depth+1)
+			}
+			return r.redactText(string(raw))
+		}
+	}
+	if tm, ok := value.(encoding.TextMarshaler); ok {
+		if text, err := safeMarshalText(tm); err == nil {
+			return r.redactText(string(text))
+		}
+	}
+
+	if cloned, ok := r.redactReflect(value, depth); ok {
+		return cloned
+	}
+	return r.redactText(fmt.Sprint(value))
 }
 
 func (r *fieldRedactor) redactMapAny(m map[string]any, depth int) map[string]any {
@@ -418,6 +457,16 @@ func (r *fieldRedactor) redactReflect(value any, depth int) (any, bool) {
 	case reflect.Slice, reflect.Array:
 		if rv.Kind() == reflect.Slice && rv.IsNil() {
 			return nil, true
+		}
+		if rv.Type().Elem().Kind() == reflect.Uint8 {
+			raw := extractBytes(rv)
+			if _, isJSON := value.(json.Marshaler); isJSON {
+				var decoded any
+				if err := json.Unmarshal(raw, &decoded); err == nil {
+					return r.redactValue(decoded, depth+1), true
+				}
+			}
+			return r.redactText(string(raw)), true
 		}
 		n := rv.Len()
 		out := make([]any, n)
@@ -525,7 +574,36 @@ func normalizeSensitiveKey(raw string) string {
 	return strings.Trim(b.String(), "_")
 }
 
+func isTypedNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+func extractBytes(rv reflect.Value) []byte {
+	n := rv.Len()
+	out := make([]byte, n)
+	if rv.Kind() == reflect.Slice {
+		copy(out, rv.Bytes())
+		return out
+	}
+	for i := range n {
+		out[i] = byte(rv.Index(i).Uint())
+	}
+	return out
+}
+
 func safeStringer(s fmt.Stringer) (out string) {
+	if isTypedNil(s) {
+		return "<nil>"
+	}
 	defer func() {
 		if recover() != nil {
 			out = "<nil>"
@@ -534,12 +612,154 @@ func safeStringer(s fmt.Stringer) (out string) {
 	return s.String()
 }
 
+// safeErrorString evaluates err.Error() safely, detecting nil interfaces,
+// typed-nil pointer/interface receivers, and panicking Error() methods.
+func safeErrorString(err error) (msg string, isNil bool) {
+	if isTypedNil(err) {
+		return "", true
+	}
+	defer func() {
+		if recover() != nil {
+			msg = "<nil>"
+			isNil = false
+		}
+	}()
+	return err.Error(), false
+}
+
+func safeFormatVerbose(f fmt.Formatter) (out string) {
+	if isTypedNil(f) {
+		return ""
+	}
+	defer func() {
+		if recover() != nil {
+			out = ""
+		}
+	}()
+	return fmt.Sprintf("%+v", f)
+}
+
+func safeErrorGroupCauses(eg errorGroup) (causes []error) {
+	if isTypedNil(eg) {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			causes = nil
+		}
+	}()
+	return eg.Errors()
+}
+
+func safeMarshalJSON(jm json.Marshaler) (raw []byte, err error) {
+	if isTypedNil(jm) {
+		return nil, fmt.Errorf("nil json marshaler")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			raw = nil
+			err = fmt.Errorf("panic in MarshalJSON: %v", r)
+		}
+	}()
+	return jm.MarshalJSON()
+}
+
+func safeMarshalText(tm encoding.TextMarshaler) (raw []byte, err error) {
+	if isTypedNil(tm) {
+		return nil, fmt.Errorf("nil text marshaler")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			raw = nil
+			err = fmt.Errorf("panic in MarshalText: %v", r)
+		}
+	}()
+	return tm.MarshalText()
+}
+
+type errorGroup interface {
+	Errors() []error
+}
+
 type redactedError struct {
 	msg string
 }
 
 func (e redactedError) Error() string {
 	return e.msg
+}
+
+type redactedVerboseError struct {
+	msg     string
+	verbose string
+}
+
+func (e redactedVerboseError) Error() string {
+	return e.msg
+}
+
+// Format implements fmt.Formatter so zapcore emits the already-redacted
+// verbose representation under ${key}Verbose without exposing the raw error.
+func (e redactedVerboseError) Format(s fmt.State, verb rune) {
+	if verb == 'v' && s.Flag('+') {
+		_, _ = io.WriteString(s, e.verbose)
+		return
+	}
+	_, _ = io.WriteString(s, e.msg)
+}
+
+type redactedErrorGroup struct {
+	msg    string
+	causes []error
+}
+
+func (e redactedErrorGroup) Error() string {
+	return e.msg
+}
+
+// Errors implements zapcore's errorGroup contract with recursively redacted
+// sub-errors so ${key}Causes cannot leak unredacted child messages.
+func (e redactedErrorGroup) Errors() []error {
+	return e.causes
+}
+
+// redactError wraps every non-nil error into a safe redacted wrapper so rich
+// error interfaces (fmt.Formatter, multierr errorGroup) can never bypass text
+// scrubbing through errorVerbose or errorCauses.
+func (r *fieldRedactor) redactError(err error, depth int) error {
+	orig, isNil := safeErrorString(err)
+	if isNil {
+		return nil
+	}
+	basic := r.redactText(orig)
+	if depth > maxRedactDepth {
+		return redactedError{msg: basic}
+	}
+	if eg, ok := err.(errorGroup); ok {
+		rawCauses := safeErrorGroupCauses(eg)
+		if len(rawCauses) > 0 {
+			causes := make([]error, 0, len(rawCauses))
+			for _, cause := range rawCauses {
+				if safeCause := r.redactError(cause, depth+1); safeCause != nil {
+					causes = append(causes, safeCause)
+				}
+			}
+			if len(causes) > 0 {
+				return redactedErrorGroup{msg: basic, causes: causes}
+			}
+		}
+		return redactedError{msg: basic}
+	}
+	if formatter, ok := err.(fmt.Formatter); ok {
+		verbose := safeFormatVerbose(formatter)
+		if verbose != "" {
+			redactedVerbose := r.redactText(verbose)
+			if redactedVerbose != "" && redactedVerbose != basic {
+				return redactedVerboseError{msg: basic, verbose: redactedVerbose}
+			}
+		}
+	}
+	return redactedError{msg: basic}
 }
 
 // redactingCore wraps a single zapcore.Core and redacts Entry messages, stack

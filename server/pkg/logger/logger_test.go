@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"go.uber.org/zap/zapcore"
 )
@@ -182,6 +183,44 @@ func TestRotationPreserves0600PermissionsAndCompression(t *testing.T) {
 		t.Fatalf("second Shutdown: %v", err)
 	}
 
+	// Wait with a bounded condition poll for lumberjack's background millRun()
+	// goroutine to finish compressing the rotated backup into .jsonl.gz and
+	// removing the uncompressed backup so t.TempDir() cleanup never races.
+	var compressedBackups []string
+	deadline := time.Now().Add(5 * time.Second)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		entries, err := os.ReadDir(logDir)
+		if err != nil {
+			t.Fatalf("ReadDir: %v", err)
+		}
+		compressedBackups = compressedBackups[:0]
+		hasUncompressedBackup := false
+		for _, e := range entries {
+			name := e.Name()
+			if name == DefaultServerLogFile || name == DefaultErrorLogFile {
+				continue
+			}
+			if !strings.HasPrefix(name, "ello-server-") {
+				continue
+			}
+			if strings.HasSuffix(name, ".jsonl.gz") {
+				compressedBackups = append(compressedBackups, name)
+			} else if strings.HasSuffix(name, ".jsonl") {
+				hasUncompressedBackup = true
+			}
+		}
+		if len(compressedBackups) > 0 && !hasUncompressedBackup {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for compressed backup in %s (compressed=%v, uncompressedStillPresent=%v)", logDir, compressedBackups, hasUncompressedBackup)
+		}
+		<-ticker.C
+	}
+
 	if runtime.GOOS != "windows" {
 		activePath := filepath.Join(logDir, DefaultServerLogFile)
 		fi, err := os.Stat(activePath)
@@ -191,30 +230,15 @@ func TestRotationPreserves0600PermissionsAndCompression(t *testing.T) {
 		if got := fi.Mode().Perm(); got != 0o600 {
 			t.Fatalf("active file mode after rotation = %#o, want 0600", got)
 		}
-	}
-
-	entries, err := os.ReadDir(logDir)
-	if err != nil {
-		t.Fatalf("ReadDir: %v", err)
-	}
-	foundRotated := false
-	for _, e := range entries {
-		name := e.Name()
-		if name != DefaultServerLogFile && name != DefaultErrorLogFile && strings.HasPrefix(name, "ello-server-") {
-			foundRotated = true
-			if runtime.GOOS != "windows" {
-				fi, err := os.Stat(filepath.Join(logDir, name))
-				if err != nil {
-					t.Fatalf("stat rotated backup %s: %v", name, err)
-				}
-				if got := fi.Mode().Perm(); got != 0o600 {
-					t.Fatalf("rotated backup %s mode = %#o, want 0600", name, got)
-				}
+		for _, name := range compressedBackups {
+			fi, err := os.Stat(filepath.Join(logDir, name))
+			if err != nil {
+				t.Fatalf("stat rotated archive %s: %v", name, err)
+			}
+			if got := fi.Mode().Perm(); got != 0o600 {
+				t.Fatalf("rotated archive %s mode = %#o, want 0600", name, got)
 			}
 		}
-	}
-	if !foundRotated {
-		t.Fatalf("expected rotated backup file in %s, entries=%v", logDir, entries)
 	}
 }
 
