@@ -308,10 +308,6 @@ func scanQuotedIdentifier(sql string, start int, delim byte) int {
 func scanSingleQuotedLiteralEnd(sql string, quotePos int) int {
 	n := len(sql)
 	for i := quotePos + 1; i < n; i++ {
-		if sql[i] == '\\' && i+1 < n && (sql[i+1] == '\\' || sql[i+1] == '\'') {
-			i++
-			continue
-		}
 		if sql[i] == '\'' {
 			if i+1 < n && sql[i+1] == '\'' {
 				i++

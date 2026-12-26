@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -195,24 +196,58 @@ func registerTokenFileIntoRegistry(reg *eventbus.InMemorySecretRegistry, tokenPa
 	if err := safefs.ValidateSecretFilePath(trimmedPath); err != nil {
 		return
 	}
-	fi, err := os.Lstat(trimmedPath)
+	parent := filepath.Dir(trimmedPath)
+	if err := safefs.AssertSafeParentDirChain(parent); err != nil {
+		return
+	}
+	root, err := os.OpenRoot(parent)
 	if err != nil {
 		return
 	}
-	if err := safefs.AssertSafeRegularFile(trimmedPath, fi); err != nil {
+	defer func() { _ = root.Close() }()
+
+	base := filepath.Base(trimmedPath)
+	lstatInfo, err := root.Lstat(base)
+	if err != nil {
 		return
 	}
-	f, err := os.Open(trimmedPath)
+	if err := safefs.AssertSafeRegularFile(trimmedPath, lstatInfo); err != nil {
+		return
+	}
+	if lstatInfo.Size() <= 0 || lstatInfo.Size() > maxAPITokenFileBytes {
+		return
+	}
+
+	f, err := root.Open(base)
 	if err != nil {
 		return
 	}
 	defer func() { _ = f.Close() }()
 
-	raw, err := io.ReadAll(io.LimitReader(f, maxAPITokenFileBytes))
-	if err != nil {
+	openInfo, err := f.Stat()
+	if err != nil || !openInfo.Mode().IsRegular() || openInfo.Size() <= 0 || openInfo.Size() > maxAPITokenFileBytes {
 		return
 	}
-	if tok := strings.TrimSpace(string(raw)); tok != "" {
-		reg.Register(tok)
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxAPITokenFileBytes+1))
+	if err != nil || int64(len(raw)) > maxAPITokenFileBytes {
+		return
 	}
+	tok := strings.TrimSpace(string(raw))
+	if !isPrintableNonWhitespaceASCII(tok) {
+		return
+	}
+	reg.Register(tok)
+}
+
+func isPrintableNonWhitespaceASCII(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

@@ -714,4 +714,71 @@ func TestServeLoggerRedactsColdStartDiskAPITokenAndEndpointlessOTLPSecrets(t *te
 	if strings.Contains(string(warmLogBytes), preseededToken) || !strings.Contains(string(warmLogBytes), applogger.RedactedPlaceholder) {
 		t.Fatalf("expected pre-existing disk api.token to be redacted immediately, got:\n%s", string(warmLogBytes))
 	}
+
+	// 3. Confined token-file guards: oversized (>4096 bytes), whitespace/control
+	//    invalid contents, and symlinks must be rejected without registering.
+	guardDir := filepath.Join(home, "token-guards")
+	if err := os.MkdirAll(guardDir, 0o700); err != nil {
+		t.Fatalf("mkdir guardDir: %v", err)
+	}
+	oversizedPrefix := strings.Repeat("A", maxAPITokenFileBytes)
+	oversizedPath := filepath.Join(guardDir, "oversized.token")
+	if err := os.WriteFile(oversizedPath, []byte(oversizedPrefix+"EXTRA"), 0o600); err != nil {
+		t.Fatalf("write oversized.token: %v", err)
+	}
+	whitespaceToken := "invalid token\twith spaces-123456"
+	whitespacePath := filepath.Join(guardDir, "whitespace.token")
+	if err := os.WriteFile(whitespacePath, []byte(whitespaceToken+"\n"), 0o600); err != nil {
+		t.Fatalf("write whitespace.token: %v", err)
+	}
+	controlToken := "invalid\x00control-token-123456"
+	controlPath := filepath.Join(guardDir, "control.token")
+	if err := os.WriteFile(controlPath, []byte(controlToken), 0o600); err != nil {
+		t.Fatalf("write control.token: %v", err)
+	}
+
+	guardHandle, err := initServeLogger(ctx, cfg, "0.9.9-test", guardDir, oversizedPath, "", &stderrBuf)
+	if err != nil {
+		t.Fatalf("initServeLogger (guards): %v", err)
+	}
+	guardHandle.RegisterTokenFile(whitespacePath)
+	guardHandle.RegisterTokenFile(controlPath)
+
+	symSecret := "symlinked-token-should-not-register-999999"
+	symParentSecret := "symlink-parent-token-should-not-register-888888"
+	if runtime.GOOS != "windows" {
+		symTarget := filepath.Join(guardDir, "real.token")
+		symLink := filepath.Join(guardDir, "link.token")
+		if err := os.WriteFile(symTarget, []byte(symSecret+"\n"), 0o600); err != nil {
+			t.Fatalf("write real.token: %v", err)
+		}
+		if err := os.Symlink(symTarget, symLink); err != nil {
+			t.Fatalf("symlink link.token: %v", err)
+		}
+		guardHandle.RegisterTokenFile(symLink)
+
+		realParent := filepath.Join(guardDir, "real-parent")
+		if err := os.MkdirAll(realParent, 0o700); err != nil {
+			t.Fatalf("mkdir real-parent: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(realParent, "api.token"), []byte(symParentSecret+"\n"), 0o600); err != nil {
+			t.Fatalf("write real-parent/api.token: %v", err)
+		}
+		symParent := filepath.Join(guardDir, "sym-parent")
+		if err := os.Symlink(realParent, symParent); err != nil {
+			t.Fatalf("symlink sym-parent: %v", err)
+		}
+		guardHandle.RegisterTokenFile(filepath.Join(symParent, "api.token"))
+	}
+
+	gotSecrets := guardHandle.secrets.GetSecrets()
+	for _, s := range gotSecrets {
+		if s == oversizedPrefix || s == whitespaceToken || s == controlToken || s == symSecret || s == symParentSecret {
+			_ = guardHandle.Shutdown(ctx)
+			t.Fatalf("invalid/confined token file should not have been registered: %q", s)
+		}
+	}
+	if err := guardHandle.Shutdown(ctx); err != nil {
+		t.Fatalf("guardHandle.Shutdown: %v", err)
+	}
 }

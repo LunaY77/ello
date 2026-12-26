@@ -116,6 +116,27 @@ SELECT "nonexistent_table_for_test"."id", "nonexistent_table_for_test"."title" F
 		}
 	}
 
+	// Verify Windows trailing-backslash bind parameter before a subsequent secret
+	// parameter in DB.Scan never flips SQLite single-quote state.
+	buf.Reset()
+	const winDesyncSecret = "TOP_SECRET_WIN_PATH_DESYNC_998877"
+	var winDummy int
+	_ = wiredPair.WriterDB.WithContext(ctx).Raw(
+		`SELECT "app_settings"."key" FROM "missing_win_path_tbl" WHERE "path" = ? AND "secret" = ?`,
+		`C:\Users\alice\`,
+		winDesyncSecret,
+	).Scan(&winDummy).Error
+	if strings.Contains(buf.String(), winDesyncSecret) || strings.Contains(buf.String(), `C:\Users\alice\`) {
+		t.Fatalf("Windows trailing backslash flipped quote state and leaked secret: %s", buf.String())
+	}
+	var winRec map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &winRec); err != nil {
+		t.Fatalf("unmarshal win path sql error log %q: %v", buf.String(), err)
+	}
+	if winSQL, _ := winRec["sql"].(string); winSQL != `SELECT "app_settings"."key" FROM "missing_win_path_tbl" WHERE "path" = '?' AND "secret" = '?'` {
+		t.Fatalf("unexpected win path scrubbed SQL: %q", winSQL)
+	}
+
 	// Verify sqliteDialector preserves GORM ErrorTranslator (ErrDuplicatedKey)
 	// and SavePointerDialectorInterface (nested Transaction savepoints).
 	buf.Reset()

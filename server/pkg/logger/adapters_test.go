@@ -241,10 +241,10 @@ func TestGormLoggerAdapterRealSQLiteAndBehavior(t *testing.T) {
 			forbidAll: []string{"TOP_SECRET", "deadbeef", "01ff"},
 		},
 		{
-			name:      "doubled and backslash escaped single quotes",
-			in:        `SELECT "id" FROM "sessions" WHERE a = 'it''s secret' AND b = 'it\'s secret' AND c = 'slash\\' AND d = 'NEXT_SECRET'`,
-			want:      `SELECT "id" FROM "sessions" WHERE a = '?' AND b = '?' AND c = '?' AND d = '?'`,
-			forbidAll: []string{"secret", "slash", "NEXT_SECRET"},
+			name:      "SQLite doubled single quotes and Windows trailing backslash path",
+			in:        `SELECT "id" FROM "sessions" WHERE a = 'it''s hidden' AND path = 'C:\Users\alice\' AND tok = 'NEXT_SECRET'`,
+			want:      `SELECT "id" FROM "sessions" WHERE a = '?' AND path = '?' AND tok = '?'`,
+			forbidAll: []string{"hidden", "alice", "NEXT_SECRET"},
 		},
 		{
 			name:      "unclosed trailing single quote fails closed",
