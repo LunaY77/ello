@@ -255,7 +255,7 @@ sequenceDiagram
    - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
    - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 68 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
-   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)）。
+   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：
    - 按 `(session_id, harness_id)` 记录各外部引擎原生引用 `native_ref` 与已同步节点锚点 `synced_up_to_node_id`。用户在同会话内来回切换引擎时，复用已有外部线程并仅同步 `synced_up_to_node_id` 之后的新增对话节点（自动剥离厂商私有加密推理块），兼顾上游缓存命中率与上下文连续性（详见 [多引擎执行协议](../backend/harness-protocols.md)）。
 

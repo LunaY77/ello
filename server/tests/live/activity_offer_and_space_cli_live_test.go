@@ -233,7 +233,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			case 4:
 				writeChunk(toolCallSSE("c-act-4", "call_act_mail_ask", `ello mail ask --to WorkerAct362 --question "Ready for review?" --json`))
 			case 5:
-				writeChunk(toolCallSSE("c-act-5", "call_act_swarm_spawn", `ello swarm spawn --to WorkerAct362 --title "Check PR 362" --json`))
+				writeChunk(toolCallSSE("c-act-5", "call_act_swarm_spawn", `ello delegate start --to WorkerAct362 --title "Check PR 362"`))
 			case 6:
 				writeChunk(toolCallSSE("c-act-6", "call_act_watch_cancel", `ello github watch-pr LunaY77/ello#362 --json`))
 			case 7:
@@ -395,33 +395,33 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 
 			switch turn {
 			case 1:
-				writeChunk(toolCallSSE("c-sp-1", "call_sp_run_exit", fmt.Sprintf(`ello space terminal run --command %q --wait-exit --lines 10 --json`, oneShotCmd)))
+				writeChunk(toolCallSSE("c-sp-1", "call_sp_run_exit", fmt.Sprintf(`ello terminal run --command %q --wait-exit --lines 10`, oneShotCmd)))
 			case 2:
 				var r struct {
 					TerminalID string `json:"terminal_id"`
 				}
 				decodeFirstJSON(runExitRaw, &r)
-				writeChunk(toolCallSSE("c-sp-2", "call_sp_read", fmt.Sprintf(`ello space terminal read --terminal-id %s --lines 2 --json`, r.TerminalID)))
+				writeChunk(toolCallSSE("c-sp-2", "call_sp_read", fmt.Sprintf(`ello terminal read %s --lines 2`, r.TerminalID)))
 			case 3:
-				writeChunk(toolCallSSE("c-sp-3", "call_sp_short", fmt.Sprintf(`ello space terminal run --command %q --lease session --json`, shortCmd)))
+				writeChunk(toolCallSSE("c-sp-3", "call_sp_short", fmt.Sprintf(`ello terminal run --command %q --lease session`, shortCmd)))
 			case 4:
-				writeChunk(toolCallSSE("c-sp-4", "call_sp_short_wait", fmt.Sprintf(`ello space terminal wait --terminal-id %s --wait-exit --timeout 10 --lines 10 --json`, shortTid)))
+				writeChunk(toolCallSSE("c-sp-4", "call_sp_short_wait", fmt.Sprintf(`ello terminal wait %s --wait-exit --timeout 10 --lines 10`, shortTid)))
 			case 5:
-				writeChunk(toolCallSSE("c-sp-5", "call_sp_list_after_exit", `ello space list --json`))
+				writeChunk(toolCallSSE("c-sp-5", "call_sp_list_after_exit", `ello terminal list`))
 			case 6:
-				writeChunk(toolCallSSE("c-sp-6", "call_sp_long", fmt.Sprintf(`ello space terminal run --command %q --lease session --json`, longCmd)))
+				writeChunk(toolCallSSE("c-sp-6", "call_sp_long", fmt.Sprintf(`ello terminal run --command %q --lease session`, longCmd)))
 			case 7:
-				writeChunk(toolCallSSE("c-sp-7", "call_sp_wait", fmt.Sprintf(`ello space terminal wait --terminal-id %s --wait-pattern 'READY_362' --timeout 10 --lines 10 --json`, longTid)))
+				writeChunk(toolCallSSE("c-sp-7", "call_sp_wait", fmt.Sprintf(`ello terminal wait %s --ready-regex 'READY_362' --timeout 10 --lines 10`, longTid)))
 			case 8:
-				writeChunk(toolCallSSE("c-sp-8", "call_sp_kill", fmt.Sprintf(`ello space terminal kill --terminal-id %s --json`, longTid)))
+				writeChunk(toolCallSSE("c-sp-8", "call_sp_kill", fmt.Sprintf(`ello terminal kill %s`, longTid)))
 			case 9:
-				writeChunk(toolCallSSE("c-sp-9", "call_sp_stage_noopen", fmt.Sprintf(`ello space stage --command %q --url 'http://127.0.0.1:18362/app' --no-open --json`, stageCmd)))
+				writeChunk(toolCallSSE("c-sp-9", "call_sp_stage_noopen", fmt.Sprintf(`ello terminal stage --command %q --url 'http://127.0.0.1:18362/app' --no-open`, stageCmd)))
 			case 10:
-				writeChunk(toolCallSSE("c-sp-10", "call_sp_stage_open", fmt.Sprintf(`ello space stage --command %q --url 'http://127.0.0.1:18363/home' --json`, stageCmd)))
+				writeChunk(toolCallSSE("c-sp-10", "call_sp_stage_open", fmt.Sprintf(`ello terminal stage --name stage-reuse-362 --command %q --url 'http://127.0.0.1:18363/home'`, stageCmd)))
 			case 11:
-				writeChunk(toolCallSSE("c-sp-11", "call_sp_browser_open", `ello space browser open 'http://127.0.0.1:18363/detail' --json`))
+				writeChunk(toolCallSSE("c-sp-11", "call_sp_browser_open", fmt.Sprintf(`ello terminal stage --name stage-reuse-362 --reuse --command %q --url 'http://127.0.0.1:18363/detail'`, stageCmd)))
 			case 12:
-				writeChunk(toolCallSSE("c-sp-12", "call_sp_cleanup", `ello space cleanup --all-owned --json`))
+				writeChunk(toolCallSSE("c-sp-12", "call_sp_cleanup", `ello terminal cleanup --all-owned`))
 			default:
 				writeChunk(stopSSE("c-sp-done", "space-steps-complete"))
 				spaceDoneOnce.Do(func() { close(spaceDoneCh) })

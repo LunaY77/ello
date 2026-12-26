@@ -80,23 +80,26 @@ func TestL1AuthBootstrapAndCLIBinaries(t *testing.T) {
 	}
 
 	cfgOut, cfgErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, cliEnv,
-		"config", "check", "--ping",
+		"doctor", "--ping",
 		"--base-url", srv.BaseURL,
 		"--token", srv.APIToken,
 		"--data-dir", srv.ElloHome,
-		"--json",
 	)
 	if err != nil {
-		t.Fatalf("ello config check --ping failed: %v (stdout=%s stderr=%s)", err, cfgOut, cfgErr)
+		t.Fatalf("ello doctor --ping failed: %v (stdout=%s stderr=%s)", err, cfgOut, cfgErr)
 	}
 	var cfgCheck struct {
-		OK              bool   `json:"ok"`
-		ServerReachable bool   `json:"server_reachable"`
-		TokenPresent    bool   `json:"token_present"`
-		ServerVersion   string `json:"server_version"`
+		OK          bool `json:"ok"`
+		Credentials struct {
+			Present bool `json:"present"`
+		} `json:"credentials"`
+		Server struct {
+			Reachable bool   `json:"reachable"`
+			Version   string `json:"version"`
+		} `json:"server"`
 	}
-	if err := json.Unmarshal([]byte(cfgOut), &cfgCheck); err != nil || !cfgCheck.OK || !cfgCheck.ServerReachable || !cfgCheck.TokenPresent {
-		t.Fatalf("unexpected ello config check JSON: %s (err=%v)", cfgOut, err)
+	if err := json.Unmarshal([]byte(cfgOut), &cfgCheck); err != nil || !cfgCheck.OK || !cfgCheck.Server.Reachable || !cfgCheck.Credentials.Present {
+		t.Fatalf("unexpected ello doctor --ping JSON: %s (err=%v)", cfgOut, err)
 	}
 
 	devOut, devErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, cliEnv,
@@ -136,7 +139,7 @@ func TestL1AuthBootstrapAndCLIBinaries(t *testing.T) {
 	// 5. Verify Bearer token never leaked in HTTP responses, CLI diagnostics, or server logs.
 	assertNoSecretLeak(t, "/v1/health response", string(healthBody), srv.APIToken)
 	assertNoSecretLeak(t, "/v1/bootstrap response", string(bootBody), srv.APIToken)
-	assertNoSecretLeak(t, "ello config check output", cfgOut+cfgErr, srv.APIToken)
+	assertNoSecretLeak(t, "ello doctor --ping output", cfgOut+cfgErr, srv.APIToken)
 	assertNoSecretLeak(t, "ello doctor output", docOut+docErr, srv.APIToken)
 	assertNoSecretLeak(t, "ello-server stdout/stderr logs", srv.CombinedLogs(), srv.APIToken)
 }

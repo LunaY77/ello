@@ -192,22 +192,22 @@ erDiagram
 
 ### 5.4 `ello` CLI 契约
 
+记忆全部 5 个子命令与 `bot soul show` 统一走 `/v1/` 控制面（严格仅接受 `bot` | `project` 作用域，默认输出单行紧凑确定性 JSON，脱离 Bot Run 时支持 `--bot` / `--project` 独立调用）：
+
 ```bash
-# 1. 列举、检索、读取与删除两层主题记忆（仅支持 bot | project，默认 bot）
-ello memory list [--scope bot|project] [--limit 50] [--cursor <cur>] [--json|--text]
-ello memory search --scope bot --query '租约回收' --limit 10 [--json|--text]
-ello memory search --scope project --query 'OpenAPI 契约' [--json|--text]
-ello memory read --scope bot --topic lease-reclaim-rules [--json|--text]
-ello memory read --scope project --topic cli-contract [--json|--text]
-ello memory delete --scope bot --topic obsolete-notes [--expected-revision 9f3c1a2b4d8e] --json
+# 1. 列举、检索、读取与删除两层主题记忆（仅支持 bot | project，默认 bot；传非法作用域直接返退出码 2）
+ello memory list [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--limit 50] [--cursor <cur>] [--fields <cols>]
+ello memory search '租约回收' [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--limit 10] [--fields <cols>]
+ello memory read lease-reclaim-rules [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--fields <cols>]
+ello memory delete obsolete-notes [--scope bot|project] [--bot <name|id>] [--project <name|id>] [--expected-revision 9f3c1a2b4d8e] [--dry-run]
 
 # 2. 写入或更新主题记忆（支持 --content、--content-file 或 --stdin 免转义写入多行 Markdown，自动重建只读 MEMORY.md）
-ello memory write --scope project --topic cli-contract --content-file ./cli-contract.md [--expected-revision 9f3c1a2b4d8e] --json
-cat ./cli-contract.md | ello memory write --scope project --topic cli-contract --stdin --json
+ello memory write cli-contract --scope project [--project <name|id>] --content-file ./cli-contract.md [--expected-revision 9f3c1a2b4d8e] [--dry-run]
+cat ./cli-contract.md | ello memory write cli-contract --scope project --stdin
 
-# 3. 读取与提议修改 SOUL.md（严禁直接写磁盘 SOUL.md，必须走 Diff 审批卡）
-ello bot soul show [--json|--text]
-ello bot soul propose-edit --content-file ./proposed-soul.md --reason '补充 PR 校验清单' [--wait] [--timeout 300] [--json|--text]
+# 3. 读取与提议修改 SOUL.md（bot soul show 支持 --bot <name|id> 脱离 Run 可用；严禁直写磁盘，必须走 Diff 审批卡）
+ello bot soul show [--bot <name|id>] [--fields <cols>]
+ello bot soul propose-edit --content-file ./proposed-soul.md --reason '补充 PR 校验清单' [--wait] [--timeout 300] [--dry-run]
 ```
 
 ---

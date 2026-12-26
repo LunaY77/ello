@@ -6,17 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
-	"github.com/LunaY77/ello/cli/internal/transport"
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 // browserApprovalWaitTimeout reserves a 5-minute interactive approval window
@@ -47,22 +45,6 @@ func newBrowserCmd(rt *cliRuntime) *cobra.Command {
 	return browserCmd
 }
 
-type internalBrowserProfileView struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	ScopeKind    string `json:"scope_kind"`
-	OwnerID      string `json:"owner_id,omitempty"`
-	PartitionKey string `json:"partition_key"`
-}
-
-type internalBrowserProfilesEnvelope struct {
-	OK     bool   `json:"ok"`
-	Action string `json:"action"`
-	Data   struct {
-		Items []internalBrowserProfileView `json:"items"`
-	} `json:"data"`
-}
-
 func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 	var scopeKind string
 	cmd := &cobra.Command{
@@ -70,13 +52,16 @@ func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 		Short: "List available managed browser profiles",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser profiles [--scope-kind global|bot|project] [--json|--text]"
+			const hint = "ello browser profiles [--scope-kind global|bot|project] [--fields <cols>]"
 			trimmedScope := strings.TrimSpace(scopeKind)
-			if rt.hasBridgeConfig(cmd) {
+			if err := validateNoControlChars(trimmedScope, "--scope-kind"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if rt.isAgentRunEnv(cmd) {
 				return runBridgeBrowserProfiles(cmd, rt, trimmedScope, hint)
 			}
 
-			client, err := rt.publicClient(cmd, hint)
+			client, err := rt.requireHostV1Client(cmd, "ello browser profiles", hint)
 			if err != nil {
 				return err
 			}
@@ -86,61 +71,41 @@ func newBrowserProfilesCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				items := resp.Items
-				if items == nil {
-					items = []api.BrowserProfileView{}
-				}
-				return rt.printer().WriteJSON(map[string]any{
-					"ok":    true,
-					"items": items,
-				})
+			items := resp.Items
+			if items == nil {
+				items = []api.BrowserProfileView{}
 			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, p := range resp.Items {
-				rows = append(rows, []string{p.Id, p.Name, p.ScopeKind, p.OwnerId, p.PartitionKey})
-			}
-			return rt.printer().WriteTable([]string{"ID", "NAME", "SCOPE_KIND", "OWNER_ID", "PARTITION_KEY"}, rows)
+			return rt.writeResult(cmd, map[string]any{
+				"ok":    true,
+				"items": items,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&scopeKind, "scope-kind", "", "Optional profile scope filter: global|bot|project")
 	return cmd
 }
 
-// runBridgeBrowserProfiles queries the read-only POST /internal/v1/browser/profiles
-// bridge action so scoped Agent runs can discover safe profile metadata without
-// requiring local_admin public control-plane credentials.
 func runBridgeBrowserProfiles(cmd *cobra.Command, rt *cliRuntime, scopeKind, hint string) error {
-	_, creds, err := rt.bridgeClient(cmd, hint)
+	client, _, err := rt.bridgeClient(cmd, hint)
 	if err != nil {
 		return err
 	}
-	tr, err := transport.NewClient(transport.Config{
-		BaseURL:      creds.URL,
-		Token:        creds.Token,
-		Headers:      creds.Headers,
-		RequireLocal: true,
-	})
+	resp, err := client.BrowserProfilesBridge(cmd.Context(), scopeKind)
 	if err != nil {
-		return rt.fail("INVALID_BRIDGE_URL", err.Error(), hint, 1, nil)
-	}
-	var envelope internalBrowserProfilesEnvelope
-	payload := &api.InternalBrowserProfilesPayload{ScopeKind: scopeKind}
-	if err := tr.DoJSON(cmd.Context(), http.MethodPost, "/internal/v1/browser/profiles", nil, payload, &envelope); err != nil {
 		return rt.failAPI(err, hint)
 	}
-	if envelope.Data.Items == nil {
-		envelope.Data.Items = []internalBrowserProfileView{}
+	if resp == nil {
+		resp = map[string]any{}
 	}
-	envelope.OK = true
-	if rt.isJSON() {
-		return rt.printer().WriteJSON(envelope)
+	if data, ok := resp["data"].(map[string]any); ok {
+		if data["items"] == nil {
+			data["items"] = []any{}
+		}
+	} else {
+		resp["data"] = map[string]any{"items": []any{}}
 	}
-	rows := make([][]string, 0, len(envelope.Data.Items))
-	for _, p := range envelope.Data.Items {
-		rows = append(rows, []string{p.ID, p.Name, p.ScopeKind, p.OwnerID, p.PartitionKey})
-	}
-	return rt.printer().WriteTable([]string{"ID", "NAME", "SCOPE_KIND", "OWNER_ID", "PARTITION_KEY"}, rows)
+	resp["ok"] = true
+	return rt.writeResult(cmd, resp)
 }
 
 func newBrowserTabsCmd(rt *cliRuntime) *cobra.Command {
@@ -153,7 +118,13 @@ func newBrowserTabsCmd(rt *cliRuntime) *cobra.Command {
 		Short: "List browser tabs bound to the current session or project",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser tabs [--session-id '<sid>'] [--project-id '<pid>'] --json"
+			const hint = "ello browser tabs [--session-id '<sid>'] [--project-id '<pid>'] [--fields <cols>]"
+			if err := validateOptionalResourceID(sessionID, "--session-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectID, "--project-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
@@ -169,7 +140,7 @@ func newBrowserTabsCmd(rt *cliRuntime) *cobra.Command {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "count")
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&sessionID, "session-id", "", "Filter tabs by session ID")
@@ -190,7 +161,7 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Open a new controlled browser tab (auto-selecting profile if omitted)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello browser open [url] [--url 'https://...'] [--profile-id '<pid>'] [--title '<title>'] --json"
+			const hint = "ello browser open [url] [--url 'https://...'] [--profile-id '<pid>'] [--title '<title>'] [--dry-run]"
 			if len(args) == 1 && cmd.Flags().Changed("url") {
 				return rt.failValidation("Provide either positional <url> or --url, not both.", hint)
 			}
@@ -201,29 +172,48 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 			if resolvedURL == "" {
 				return rt.failValidation("Target URL must not be empty.", hint)
 			}
+			if err := validateNoControlChars(resolvedURL, "url"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(profileID, "--profile-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(title, "--title"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+
 			resolvedProfileID := strings.TrimSpace(profileID)
-			if resolvedProfileID == "" && !rt.hasBridgeConfig(cmd) {
-				autoID, err := resolveDefaultBrowserProfileID(cmd, rt, hint)
-				if err != nil {
-					return err
-				}
-				resolvedProfileID = autoID
-			}
-			client, _, err := rt.bridgeClient(cmd, hint)
-			if err != nil {
-				return err
-			}
-			resp, err := client.BrowserOpen(cmd.Context(), &api.BrowserOpenRequest{
+			req := &api.BrowserOpenRequest{
 				ProfileID:      resolvedProfileID,
 				URL:            resolvedURL,
 				Title:          title,
 				IsPinned:       pinned,
 				ComputerTarget: strings.TrimSpace(computerTarget),
-			})
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/internal/v1/browser/open", nil, nil, req)
+			}
+			if resolvedProfileID == "" && !rt.isAgentRunEnv(cmd) {
+				autoID, err := resolveDefaultBrowserProfileID(cmd, rt, hint)
+				if err != nil {
+					return err
+				}
+				req.ProfileID = autoID
+			}
+
+			client, _, err := rt.bridgeClient(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.BrowserOpen(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderBrowserOpenResult(rt, resp)
+			if resp == nil {
+				resp = map[string]any{}
+			}
+			resp["ok"] = true
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&profileID, "profile-id", "", "Browser profile ID (auto-selected when a single or unique global/default profile exists)")
@@ -234,57 +224,21 @@ func newBrowserOpenCmd(rt *cliRuntime) *cobra.Command {
 	return cmd
 }
 
-func renderBrowserOpenResult(rt *cliRuntime, resp map[string]any) error {
-	if resp == nil {
-		resp = map[string]any{}
-	}
-	resp["ok"] = true
-	if rt.isJSON() {
-		return rt.printer().WriteJSON(resp)
-	}
-	pairs := make([][2]string, 0, 5)
-	appendKVIfPresent(&pairs, "OK", resp["ok"])
-	if tabID := firstNonEmpty(mapString(resp, "browser_tab_id"), nestedMapString(resp, "data", "browser_tab_id")); tabID != "" {
-		pairs = append(pairs, [2]string{"BROWSER_TAB_ID", tabID})
-	}
-	if pid := firstNonEmpty(mapString(resp, "profile_id"), nestedMapString(resp, "data", "profile_id")); pid != "" {
-		pairs = append(pairs, [2]string{"PROFILE_ID", pid})
-	}
-	if u := firstNonEmpty(mapString(resp, "url"), nestedMapString(resp, "data", "url")); u != "" {
-		pairs = append(pairs, [2]string{"URL", u})
-	}
-	if t := firstNonEmpty(mapString(resp, "title"), nestedMapString(resp, "data", "title")); t != "" {
-		pairs = append(pairs, [2]string{"TITLE", t})
-	}
-	if len(pairs) == 0 {
-		return rt.printer().WriteJSON(resp)
-	}
-	return rt.printer().WriteKV(pairs)
-}
-
-// resolveDefaultBrowserProfileID queries GET /v1/browser/profiles to pick an
-// unambiguous browser profile when --profile-id is omitted. It selects the
-// sole profile, or the unique global profile, or the unique "default"-named
-// profile; otherwise it fails with a structured listing of available IDs.
 func resolveDefaultBrowserProfileID(cmd *cobra.Command, rt *cliRuntime, hint string) (string, error) {
-	pubClient, err := rt.publicClient(cmd, hint)
+	pubClient, err := rt.requireHostV1Client(cmd, "ello browser open", hint)
 	if err != nil {
 		return "", err
 	}
 	resp, err := pubClient.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{})
 	if err != nil {
-		profileHint := "Pass --profile-id '<pid>' explicitly or check control-plane connectivity with 'ello doctor'."
-		if rt.hasBridgeConfig(cmd) && rt.resolvePublicToken(cmd) == "" {
-			profileHint = "Pass --profile-id '<pid>' explicitly (scoped Agent runs do not hold local_admin credentials for automatic profile lookup), or use 'ello space browser open <url> --json'."
-		}
-		return "", rt.failAPI(err, profileHint)
+		return "", rt.failAPI(err, "Pass --profile-id '<pid>' explicitly or check server connectivity with 'ello doctor --ping'.")
 	}
 	if len(resp.Items) == 0 {
 		return "", rt.fail(
 			"NO_BROWSER_PROFILE",
 			"No managed browser profiles exist; create one first or pass --profile-id.",
-			"Run 'ello browser profiles --json' after creating a profile, or pass --profile-id '<pid>'.",
-			1,
+			"Run 'ello browser profiles' after creating a profile, or pass --profile-id '<pid>'.",
+			output.ExitRuntime,
 			nil,
 		)
 	}
@@ -325,8 +279,8 @@ func resolveDefaultBrowserProfileID(cmd *cobra.Command, rt *cliRuntime, hint str
 	return "", rt.fail(
 		"AMBIGUOUS_BROWSER_PROFILE",
 		fmt.Sprintf("Multiple browser profiles exist and no unique default/global profile could be selected; specify --profile-id explicitly. Available profiles: %s", strings.Join(labels, ", ")),
-		fmt.Sprintf("Pass --profile-id <id> (available: %s) or inspect with 'ello browser profiles --json'.", strings.Join(ids, ", ")),
-		2,
+		fmt.Sprintf("Pass --profile-id <id> (available: %s) or inspect with 'ello browser profiles'.", strings.Join(ids, ", ")),
+		output.ExitValidation,
 		map[string]any{"available_profile_ids": ids},
 	)
 }
@@ -341,10 +295,13 @@ func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "snapshot",
-		Short: "Capture a DOM/accessibility snapshot of a browser tab (defaults to the current session's latest active tab)",
+		Short: "Capture a DOM/accessibility snapshot of a browser tab",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser snapshot [--tab-id 'btab_...'] [--delta=true|false] [--selector '<css>'] --json"
+			const hint = "ello browser snapshot [--tab-id 'btab_...'] [--delta=true|false] [--selector '<css>'] [--fields <cols>]"
+			if err := validateOptionalResourceID(tabID, "--tab-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
@@ -363,10 +320,10 @@ func newBrowserSnapshotCmd(rt *cliRuntime) *cobra.Command {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "url", "title")
+			return rt.writeResult(cmd, resp)
 		},
 	}
-	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...); defaults to the current session's most recently active open tab")
+	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...); defaults to current session's latest active open tab")
 	cmd.Flags().BoolVar(&delta, "delta", true, "Emit incremental delta snapshot")
 	cmd.Flags().BoolVar(&interactiveOnly, "interactive-only", true, "Include interactive element references only")
 	cmd.Flags().BoolVar(&compact, "compact", true, "Collapse empty container nodes")
@@ -384,10 +341,13 @@ func newBrowserScreenshotCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "screenshot",
-		Short: "Capture a screenshot of a browser tab (defaults to the current session's latest active tab)",
+		Short: "Capture a screenshot of a browser tab",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser screenshot [--tab-id 'btab_...'] [--out '<file.png>'] [--selector '<css>'] --json"
+			const hint = "ello browser screenshot [--tab-id 'btab_...'] [--out '<file.png>'] [--selector '<css>']"
+			if err := validateOptionalResourceID(tabID, "--tab-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			trimmedOut := strings.TrimSpace(outPath)
 			if trimmedOut != "" {
 				if err := validateLocalFilePath(trimmedOut); err != nil {
@@ -414,19 +374,19 @@ func newBrowserScreenshotCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if failed, errCode, errMsg := inspectBrowserActionFailure(resp); failed {
-				return renderBrowserFailureResult(rt, resp, errCode, errMsg)
+				return renderBrowserFailureResult(cmd, rt, resp, errCode, errMsg)
 			}
 			if trimmedOut != "" {
-				return writeBrowserScreenshotOut(rt, resp, trimmedOut, hint)
+				return writeBrowserScreenshotOut(cmd, rt, resp, trimmedOut, hint)
 			}
 			if resp == nil {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "action", "status", "url")
+			return rt.writeResult(cmd, resp)
 		},
 	}
-	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...); defaults to the current session's most recently active open tab")
+	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...); defaults to current session's latest active open tab")
 	cmd.Flags().StringVar(&selector, "selector", "", "Optional CSS selector scope")
 	cmd.Flags().StringVar(&expectURL, "expect-url", "", "Expected current URL guard")
 	cmd.Flags().StringVar(&outPath, "out", "", "Write decoded screenshot bytes directly to file and print compact metadata")
@@ -453,10 +413,16 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Execute a single controlled browser action",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser action [--tab-id 'btab_...'] --action click|fill|goto|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--out '<file>'] --json"
+			const hint = "ello browser action [--tab-id 'btab_...'] --action click|fill|goto|screenshot|... [--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--out '<file>'] [--dry-run]"
 			trimmedAction := strings.TrimSpace(action)
 			if trimmedAction == "" {
 				return rt.failValidation("--action is required.", hint)
+			}
+			if err := validateNoControlChars(trimmedAction, "--action"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(tabID, "--tab-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			allowDefaultTab := strings.EqualFold(trimmedAction, "screenshot") || strings.EqualFold(trimmedAction, "snapshot")
 			if strings.TrimSpace(tabID) == "" && !allowDefaultTab {
@@ -491,6 +457,10 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 			if strings.TrimSpace(secretRef) != "" {
 				req.SecretRef = &api.BrowserSecretRef{SecretRef: strings.TrimSpace(secretRef)}
 			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/internal/v1/browser/action", nil, nil, req)
+			}
+
 			actionTimeout := time.Duration(timeoutMS) * time.Millisecond
 			client, _, err := rt.bridgeClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+waitTimeoutBuffer)
 			if err != nil {
@@ -501,16 +471,16 @@ func newBrowserActionCmd(rt *cliRuntime) *cobra.Command {
 				return rt.failAPI(err, hint)
 			}
 			if failed, errCode, errMsg := inspectBrowserActionFailure(resp); failed {
-				return renderBrowserFailureResult(rt, resp, errCode, errMsg)
+				return renderBrowserFailureResult(cmd, rt, resp, errCode, errMsg)
 			}
 			if trimmedOut != "" {
-				return writeBrowserScreenshotOut(rt, resp, trimmedOut, hint)
+				return writeBrowserScreenshotOut(cmd, rt, resp, trimmedOut, hint)
 			}
 			if resp == nil {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "action", "status", "url")
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
@@ -539,36 +509,41 @@ func newBrowserBatchCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Execute a batch of sequential browser actions",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = `ello browser batch --tab-id 'btab_...' --steps-json '[{"action":"click","ref":"@e1"}]' [--bail=true|false] --json`
-			if strings.TrimSpace(tabID) == "" {
-				return rt.failValidation("--tab-id is required.", hint)
+			const hint = `ello browser batch --tab-id 'btab_...' --steps-json '[{"action":"click","ref":"@e1"}]' [--bail=true|false] [--dry-run]`
+			if err := validateResourceID(tabID, "--tab-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			stepsRaw, err := parseBrowserStepsJSON(stepsJSON)
 			if err != nil {
 				return rt.failValidation(err.Error(), hint)
 			}
+			req := &api.BrowserBatchRequest{
+				BrowserTabID: strings.TrimSpace(tabID),
+				Steps:        stepsRaw,
+				Bail:         bail,
+				ExpectURL:    strings.TrimSpace(expectURL),
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/internal/v1/browser/batch", nil, nil, req)
+			}
+
 			batchTimeout := browserApprovalWaitTimeout + estimateBatchExecutionTimeout(stepsRaw) + waitTimeoutBuffer
 			client, _, err := rt.bridgeClientWithTimeout(cmd, hint, batchTimeout)
 			if err != nil {
 				return err
 			}
-			resp, err := client.BrowserBatch(cmd.Context(), &api.BrowserBatchRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
-				Steps:        stepsRaw,
-				Bail:         bail,
-				ExpectURL:    strings.TrimSpace(expectURL),
-			})
+			resp, err := client.BrowserBatch(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
 			if failed, errCode, errMsg := inspectBrowserBatchFailure(resp); failed {
-				return renderBrowserFailureResult(rt, resp, errCode, errMsg)
+				return renderBrowserFailureResult(cmd, rt, resp, errCode, errMsg)
 			}
 			if resp == nil {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "completed_steps")
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
@@ -668,7 +643,7 @@ func inspectBrowserBatchFailure(resp map[string]any) (bool, string, string) {
 	return true, errCode, errMsg
 }
 
-func renderBrowserFailureResult(rt *cliRuntime, resp map[string]any, errCode, errMsg string) error {
+func renderBrowserFailureResult(cmd *cobra.Command, rt *cliRuntime, resp map[string]any, errCode, errMsg string) error {
 	out := make(map[string]any, len(resp)+3)
 	for k, v := range resp {
 		out[k] = v
@@ -676,54 +651,33 @@ func renderBrowserFailureResult(rt *cliRuntime, resp map[string]any, errCode, er
 	out["ok"] = false
 	out["error_code"] = errCode
 	out["message"] = errMsg
-	if rt.isJSON() {
-		if err := rt.printer().WriteJSON(out); err != nil {
-			return err
-		}
-	} else {
-		pairs := [][2]string{
-			{"OK", "false"},
-			{"ERROR_CODE", errCode},
-			{"MESSAGE", errMsg},
-		}
-		if tabID := firstNonEmpty(mapString(out, "browser_tab_id"), nestedMapString(out, "data", "browser_tab_id")); tabID != "" {
-			pairs = append(pairs, [2]string{"BROWSER_TAB_ID", tabID})
-		}
-		if err := rt.printer().WriteKV(pairs); err != nil {
-			return err
-		}
+	if err := rt.writeResult(cmd, out); err != nil {
+		return err
 	}
 	return &ExitError{
-		Code:     1,
+		Code:     output.ExitRuntime,
 		Err:      fmt.Errorf("%s: %s", errCode, errMsg),
 		Reported: true,
 	}
 }
 
-func writeBrowserScreenshotOut(rt *cliRuntime, resp map[string]any, outPath, hint string) error {
+func writeBrowserScreenshotOut(cmd *cobra.Command, rt *cliRuntime, resp map[string]any, outPath, hint string) error {
 	rawOutput := firstNonEmpty(
 		nestedMapString(resp, "data", "output"),
 		mapString(resp, "output"),
 	)
 	decoded, err := decodeScreenshotBase64(rawOutput)
 	if err != nil {
-		return rt.fail("INVALID_SCREENSHOT_DATA", err.Error(), hint, 1, nil)
+		return rt.fail("INVALID_SCREENSHOT_DATA", err.Error(), hint, output.ExitRuntime, nil)
 	}
 	savedPath, err := writeSafeScreenshotFile(outPath, decoded)
 	if err != nil {
-		return rt.fail("SCREENSHOT_WRITE_FAILED", err.Error(), hint, 1, nil)
+		return rt.fail("SCREENSHOT_WRITE_FAILED", err.Error(), hint, output.ExitRuntime, nil)
 	}
-	if rt.isJSON() {
-		return rt.printer().WriteJSON(map[string]any{
-			"ok":         true,
-			"saved_path": savedPath,
-			"bytes":      len(decoded),
-		})
-	}
-	return rt.printer().WriteKV([][2]string{
-		{"OK", "true"},
-		{"SAVED_PATH", savedPath},
-		{"BYTES", strconv.Itoa(len(decoded))},
+	return rt.writeResult(cmd, map[string]any{
+		"ok":         true,
+		"saved_path": savedPath,
+		"bytes":      len(decoded),
 	})
 }
 
@@ -861,18 +815,22 @@ func newBrowserCloseCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Close a managed browser tab",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser close --tab-id 'btab_...' [--force] --json"
-			if strings.TrimSpace(tabID) == "" {
-				return rt.failValidation("--tab-id is required.", hint)
+			const hint = "ello browser close --tab-id 'btab_...' [--force] [--dry-run]"
+			if err := validateResourceID(tabID, "--tab-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			req := &api.BrowserCloseRequest{
+				BrowserTabID: strings.TrimSpace(tabID),
+				Force:        force,
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/internal/v1/browser/close", nil, nil, req)
 			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.BrowserClose(cmd.Context(), &api.BrowserCloseRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
-				Force:        force,
-			})
+			resp, err := client.BrowserClose(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -880,7 +838,7 @@ func newBrowserCloseCmd(rt *cliRuntime) *cobra.Command {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "closed")
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")
@@ -899,22 +857,29 @@ func newBrowserHandoffResumeCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Resume a browser tab after human intervention completes or cancels",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello browser handoff-resume --tab-id 'btab_...' [--action completed|cancel] [--note '<note>'] --json"
-			if strings.TrimSpace(tabID) == "" {
-				return rt.failValidation("--tab-id is required.", hint)
+			const hint = "ello browser handoff-resume --tab-id 'btab_...' [--action completed|cancel] [--note '<note>'] [--dry-run]"
+			if err := validateResourceID(tabID, "--tab-id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if action != "completed" && action != "cancel" {
 				return rt.failValidation(fmt.Sprintf("Invalid --action %q (allowed: completed, cancel).", action), hint)
+			}
+			if err := validateTextInput(note, "--note"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			req := &api.BrowserHandoffResumeRequest{
+				BrowserTabID: strings.TrimSpace(tabID),
+				Action:       action,
+				Note:         note,
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/internal/v1/browser/handoff_resume", nil, nil, req)
 			}
 			client, _, err := rt.bridgeClient(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.BrowserHandoffResume(cmd.Context(), &api.BrowserHandoffResumeRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
-				Action:       action,
-				Note:         note,
-			})
+			resp, err := client.BrowserHandoffResume(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
@@ -922,7 +887,7 @@ func newBrowserHandoffResumeCmd(rt *cliRuntime) *cobra.Command {
 				resp = map[string]any{}
 			}
 			resp["ok"] = true
-			return renderMapOrJSON(rt, resp, "ok", "browser_tab_id", "status", "action")
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&tabID, "tab-id", "", "Unified browser tab ID (btab_...)")

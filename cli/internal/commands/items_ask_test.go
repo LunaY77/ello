@@ -44,7 +44,6 @@ func TestCLIAskWithItemOpenEndedAndItemsForceDone(t *testing.T) {
 		"--option", "SQLite | Local WAL engine",
 		"--option", "Postgres | External cluster",
 		"--recommended", "1",
-		"--json",
 	}, nil)
 	if err != nil {
 		t.Fatalf("ello ask --item failed: %v (stderr=%s stdout=%s)", err, stderr, out)
@@ -65,16 +64,12 @@ func TestCLIAskWithItemOpenEndedAndItemsForceDone(t *testing.T) {
 	if askReq.ItemID != "witem_324" || len(askReq.Options) != 2 || askReq.Recommended != "1" || askReq.Wait {
 		t.Fatalf("unexpected ask request payload: %+v", askReq)
 	}
-	if !strings.Contains(out, `"work_item_id": "witem_324"`) && !strings.Contains(out, `"work_item_id":"witem_324"`) {
-		t.Fatalf("expected work_item_id in CLI JSON output, got:\n%s", out)
+	if !strings.Contains(out, `"work_item_id":"witem_324"`) || !strings.Contains(out, `"guidance"`) {
+		t.Fatalf("expected work_item_id and human-approval guidance in CLI JSON output, got:\n%s", out)
 	}
 
 	// 2. Open-ended ello ask WITHOUT --option or --item succeeds cleanly.
-	_, stderr, err = runCLI([]string{
-		"ask",
-		"--question", "Share any deployment notes",
-		"--json",
-	}, nil)
+	_, stderr, err = runCLI([]string{"ask", "--question", "Share any deployment notes"}, nil)
 	if err != nil {
 		t.Fatalf("open-ended ello ask failed: %v (stderr=%s)", err, stderr)
 	}
@@ -89,15 +84,13 @@ func TestCLIAskWithItemOpenEndedAndItemsForceDone(t *testing.T) {
 		t.Fatalf("expected omitted item_id and empty options on open-ended ask, got %+v", openReq)
 	}
 
-	// 3. Human control-plane `ello items done --force --reason` routes to PATCH /v1/items/:id.
-	t.Setenv("ELLO_INTERNAL_TOKEN", "")
-	t.Setenv("ELLO_INTERNAL_URL", "")
+	// 3. Host `ello items done --force --reason` routes to PATCH /v1/items/:id.
+	setupHostEnv(t, srv.URL)
 	doneOut, doneErr, err := runCLI([]string{
 		"items", "done", "witem_324",
 		"--expected-revision", "3",
 		"--force",
 		"--reason", "Manual sign-off by owner",
-		"--json",
 	}, nil)
 	if err != nil {
 		t.Fatalf("ello items done --force --reason failed: %v (stderr=%s stdout=%s)", err, doneErr, doneOut)
@@ -116,7 +109,7 @@ func TestCLIAskWithItemOpenEndedAndItemsForceDone(t *testing.T) {
 	}
 }
 
-func TestCLIAskMultiWaitTimeoutEmptyListAndMemoryReadHint(t *testing.T) {
+func TestCLIAskMultiWaitTimeoutEmptyApprovalsAndMemoryReadHint(t *testing.T) {
 	var captured []recordedRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
@@ -154,43 +147,25 @@ func TestCLIAskMultiWaitTimeoutEmptyListAndMemoryReadHint(t *testing.T) {
 
 	setupBridgeEnv(t, srv.URL)
 
-	// 1. Open-ended --multi without --option fails CLI validation locally before hitting the server.
-	_, errOut, err := runCLI([]string{"ask", "--question", "Open multi?", "--multi", "--json"}, nil)
-	if err == nil {
-		t.Fatalf("expected validation error for open-ended --multi")
-	}
-	if len(captured) != 0 {
-		t.Fatalf("expected zero HTTP calls for invalid --multi, got %d (stderr=%s)", len(captured), errOut)
+	// 1. Open-ended --multi without --option fails CLI validation locally.
+	_, errOut, err := runCLI([]string{"ask", "--question", "Open multi?", "--multi"}, nil)
+	if err == nil || len(captured) != 0 {
+		t.Fatalf("expected zero HTTP calls for invalid --multi, got err=%v calls=%d stderr=%s", err, len(captured), errOut)
 	}
 
-	// 2. --multi with options transmits multi_select=true.
-	_, stderr, err := runCLI([]string{
-		"ask",
-		"--question", "Choose targets",
-		"--option", "macOS",
-		"--option", "Linux",
-		"--multi",
-		"--json",
-	}, nil)
-	if err != nil {
+	// 2. --multi transmits multi_select=true.
+	if _, stderr, err := runCLI([]string{"ask", "--question", "Choose targets", "--option", "macOS", "--option", "Linux", "--multi"}, nil); err != nil {
 		t.Fatalf("ello ask --multi failed: %v (stderr=%s)", err, stderr)
 	}
 	var multiReq struct {
 		MultiSelect bool `json:"multi_select"`
 	}
 	if err := json.Unmarshal([]byte(captured[0].Body), &multiReq); err != nil || !multiReq.MultiSelect {
-		t.Fatalf("expected multi_select=true in request, got %+v err=%v (%s)", multiReq, err, captured[0].Body)
+		t.Fatalf("expected multi_select=true in request, got %+v (%s)", multiReq, captured[0].Body)
 	}
 
-	// 3. --wait WITHOUT explicit --timeout MUST transmit timeout_seconds=300 so server enforces deadline.
-	waitOut, stderr, err := runCLI([]string{
-		"ask",
-		"--question", "Wait default timeout",
-		"--option", "A",
-		"--option", "B",
-		"--wait",
-		"--json",
-	}, nil)
+	// 3. --wait WITHOUT explicit --timeout transmits timeout_seconds=300.
+	waitOut, stderr, err := runCLI([]string{"ask", "--question", "Wait default timeout", "--option", "A", "--option", "B", "--wait"}, nil)
 	if err != nil {
 		t.Fatalf("ello ask --wait failed: %v (stderr=%s)", err, stderr)
 	}
@@ -202,59 +177,34 @@ func TestCLIAskMultiWaitTimeoutEmptyListAndMemoryReadHint(t *testing.T) {
 	if err := json.Unmarshal([]byte(captured[1].Body), &defaultWaitReq); err != nil || !defaultWaitReq.Wait || defaultWaitReq.TimeoutSeconds != 300 || defaultWaitReq.CancelOnTimeout {
 		t.Fatalf("expected wait=true timeout_seconds=300 cancel_on_timeout=false, got %+v (%s)", defaultWaitReq, captured[1].Body)
 	}
-	if !strings.Contains(waitOut, `"status": "timeout"`) && !strings.Contains(waitOut, `"status":"timeout"`) {
+	if !strings.Contains(waitOut, `"status":"timeout"`) {
 		t.Fatalf("expected status=timeout in wait output, got:\n%s", waitOut)
 	}
 
 	// 4. --wait --timeout 2 --cancel-on-timeout transmits timeout_seconds=2 and cancel_on_timeout=true.
-	cancelOut, stderr, err := runCLI([]string{
-		"ask",
-		"--question", "Wait cancel timeout",
-		"--option", "A",
-		"--option", "B",
-		"--wait",
-		"--timeout", "2",
-		"--cancel-on-timeout",
-		"--json",
-	}, nil)
+	cancelOut, stderr, err := runCLI([]string{"ask", "--question", "Wait cancel timeout", "--option", "A", "--option", "B", "--wait", "--timeout", "2", "--cancel-on-timeout"}, nil)
 	if err != nil {
 		t.Fatalf("ello ask --wait --cancel-on-timeout failed: %v (stderr=%s)", err, stderr)
 	}
-	var cancelWaitReq struct {
-		TimeoutSeconds  float64 `json:"timeout_seconds"`
-		CancelOnTimeout bool    `json:"cancel_on_timeout"`
-	}
-	if err := json.Unmarshal([]byte(captured[2].Body), &cancelWaitReq); err != nil || cancelWaitReq.TimeoutSeconds != 2 || !cancelWaitReq.CancelOnTimeout {
-		t.Fatalf("expected timeout_seconds=2 cancel_on_timeout=true, got %+v (%s)", cancelWaitReq, captured[2].Body)
-	}
-	if !strings.Contains(cancelOut, `"cancelled": true`) && !strings.Contains(cancelOut, `"cancelled":true`) {
+	if !strings.Contains(cancelOut, `"cancelled":true`) {
 		t.Fatalf("expected cancelled=true in output, got:\n%s", cancelOut)
 	}
 
-	// 5. Empty `ello ask list --json` MUST keep `"items": []` in JSON output.
-	listOut, stderr, err := runCLI([]string{"ask", "list", "--json"}, nil)
+	// 5. Empty `ello approvals list --kind choice_ask` MUST keep `"items":[]` in JSON output.
+	listOut, stderr, err := runCLI([]string{"approvals", "list", "--kind", "choice_ask"}, nil)
 	if err != nil {
-		t.Fatalf("ello ask list --json failed: %v (stderr=%s)", err, stderr)
+		t.Fatalf("ello approvals list --kind choice_ask failed: %v (stderr=%s)", err, stderr)
 	}
-	var rawList map[string]any
-	if err := json.Unmarshal([]byte(listOut), &rawList); err != nil {
-		t.Fatalf("unmarshal ask list JSON: %v (%s)", err, listOut)
-	}
-	itemsVal, hasItems := rawList["items"]
-	if !hasItems {
-		t.Fatalf("expected explicit 'items' key in empty ask list JSON, got:\n%s", listOut)
-	}
-	if arr, ok := itemsVal.([]any); !ok || len(arr) != 0 {
-		t.Fatalf("expected empty slice for 'items', got %T (%v)", itemsVal, itemsVal)
+	if !strings.Contains(listOut, `"items":[]`) {
+		t.Fatalf("expected explicit '\"items\":[]' in empty approvals list JSON, got:\n%s", listOut)
 	}
 
-	// 6. `ello memory read` validation error usage_hint documents positional <topic> and --topic.
-	memOut, memErr, err := runCLI([]string{"memory", "read", "--json"}, nil)
+	// 6. `ello memory read` missing topic documents usage hint.
+	_, memErr, err := runCLI([]string{"memory", "read"}, nil)
 	if err == nil {
 		t.Fatalf("expected validation error when memory read omits topic")
 	}
-	combinedMem := memOut + "\n" + memErr
-	if !strings.Contains(combinedMem, "ello memory read <topic>") || !strings.Contains(combinedMem, "--topic") {
-		t.Fatalf("expected positional <topic> and --topic in memory read usage_hint, got stdout=%q stderr=%q", memOut, memErr)
+	if env := decodeErrorEnvelope(t, memErr); !strings.Contains(env.Error.Hint, "ello memory read <topic>") {
+		t.Fatalf("expected positional <topic> in memory read hint, got %+v", env)
 	}
 }

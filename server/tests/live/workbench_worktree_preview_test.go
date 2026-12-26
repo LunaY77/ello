@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -20,7 +21,7 @@ import (
 // TestL1ManagedWorktreeHTMLPreview compiles real ello-server and ello binaries
 // and verifies end-to-end against a live daemon that:
 //  1. A managed child worktree created under $ELLO_HOME/worktrees/<project_id>/<branch>
-//     can preview its local preview.html via `ello space browser open preview.html --json`
+//     can preview its local preview.html via POST /internal/v1/workbench/browser/open
 //     and emits a live `workbench.command` SSE event with a file:// URI.
 //  2. Sensitive $ELLO_HOME paths (bots/<id>/evil.html), ELLO_CHAT_SCRATCH_DIR
 //     (scratch.html), and symlink escapes inside the managed worktree remain
@@ -270,11 +271,12 @@ func TestL1ManagedWorktreeHTMLPreview(t *testing.T) {
 	escapePath := filepath.Join(wt.Path, "escape.html")
 	symOK := os.Symlink(botEvilPath, escapePath) == nil
 
+	probeBin := buildWorkbenchBrowserProbe(t)
 	buildCheckCmd := func(target, label string) string {
 		if runtime.GOOS == "windows" {
-			return fmt.Sprintf(`ello space browser open %q --json; [Console]::WriteLine("%s_EXIT=$LASTEXITCODE")`, target, label)
+			return fmt.Sprintf(`& %q %q; [Console]::WriteLine("%s_EXIT=$LASTEXITCODE")`, probeBin, target, label)
 		}
-		return fmt.Sprintf(`ello space browser open %q --json; printf '\n%s_EXIT=%%d\n' "$?"`, target, label)
+		return fmt.Sprintf(`%q %q; printf '\n%s_EXIT=%%d\n' "$?"`, probeBin, target, label)
 	}
 
 	mu.Lock()
@@ -356,4 +358,59 @@ func TestL1ManagedWorktreeHTMLPreview(t *testing.T) {
 
 	t.Logf("L1 verified: server PID=%d, managed worktree=%s, allowed output=%s", srv.PID, realWTPath, strings.TrimSpace(gotAllowed))
 	srv.Stop(t)
+}
+
+func buildWorkbenchBrowserProbe(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	src := `package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		os.Exit(2)
+	}
+	payload, _ := json.Marshal(map[string]any{"url": os.Args[1]})
+	req, err := http.NewRequest(http.MethodPost, os.Getenv("ELLO_INTERNAL_URL")+"/internal/v1/workbench/browser/open", bytes.NewReader(payload))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+os.Getenv("ELLO_RUN_TOKEN"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	fmt.Println(string(body))
+	if resp.StatusCode >= 400 {
+		os.Exit(1)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o600); err != nil {
+		t.Fatalf("write probe main.go: %v", err)
+	}
+	binName := "wb-browser-probe"
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	outPath := filepath.Join(dir, binName)
+	cmd := exec.Command("go", "build", "-o", outPath, filepath.Join(dir, "main.go"))
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build workbench browser probe: %v\n%s", err, string(out))
+	}
+	return outPath
 }

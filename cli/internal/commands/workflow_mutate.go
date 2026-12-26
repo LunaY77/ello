@@ -5,8 +5,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-
-	"github.com/LunaY77/ello/cli/internal/api"
 )
 
 type workflowCreateFlags struct {
@@ -31,6 +29,7 @@ type workflowCreateFlags struct {
 	deadlineAt        string
 	workItemID        string
 	eventFilterJSON   string
+	idempotencyKey    string
 }
 
 func newWorkflowCreateCmd(rt *cliRuntime) *cobra.Command {
@@ -50,7 +49,7 @@ func newWorkflowCreateCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&f.name, "name", "", "Workflow name (1-120 chars, required)")
-	cmd.Flags().StringVar(&f.botID, "bot-id", "", "Owning Bot ID (optional in Agent Run bridge mode; required on standalone host terminals)")
+	cmd.Flags().StringVar(&f.botID, "bot-id", "", "Owning Bot ID (optional in Agent Run; required on standalone host)")
 	cmd.Flags().StringVar(&f.projectID, "project-id", "", "Optional Project ID")
 	cmd.Flags().StringVar(&f.worktreeID, "worktree-id", "", "Optional Worktree ID")
 	cmd.Flags().StringVar(&f.triggerKind, "trigger-kind", "", "Trigger kind: cron|interval|event|manual (required)")
@@ -70,17 +69,36 @@ func newWorkflowCreateCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&f.deadlineAt, "deadline-at", "", "Optional RFC3339 deadline timestamp for once workflows")
 	cmd.Flags().StringVar(&f.workItemID, "work-item-id", "", "Optional associated Work Item ID")
 	cmd.Flags().StringVar(&f.eventFilterJSON, "event-filter-json", "", "Optional JSON object filter for event workflows")
+	cmd.Flags().StringVar(&f.idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
 	return cmd
 }
 
 func runWorkflowCreate(cmd *cobra.Command, rt *cliRuntime, f *workflowCreateFlags) error {
-	const hint = "ello workflow create --name '<name>' [--bot-id <bot_id>] --trigger-kind cron|interval|event|manual [--schedule-expr '<expr>'] --prompt '<text>' [--json|--text]"
-	useBridge := shouldUseWorkflowBridge(cmd, rt)
+	const hint = "ello workflow create --name '<name>' [--bot-id <bot_id>] --trigger-kind cron|interval|event|manual [--schedule-expr '<expr>'] --prompt '<text>' [--dry-run]"
+	isAgentRun := rt.isAgentRunEnv(cmd)
 	if strings.TrimSpace(f.name) == "" {
 		return rt.failValidation("Option '--name' is required and must not be empty.", hint)
 	}
-	if !useBridge && strings.TrimSpace(f.botID) == "" {
+	if err := validateNoControlChars(f.name, "--name"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if !isAgentRun && strings.TrimSpace(f.botID) == "" {
 		return rt.failValidation("Option '--bot-id' is required and must not be empty.", hint)
+	}
+	if err := validateOptionalResourceID(f.botID, "--bot-id"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateOptionalResourceID(f.projectID, "--project-id"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateOptionalResourceID(f.worktreeID, "--worktree-id"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateOptionalResourceID(f.workItemID, "--work-item-id"); err != nil {
+		return rt.failValidation(err.Error(), hint)
+	}
+	if err := validateIdempotencyKey(f.idempotencyKey); err != nil {
+		return rt.failValidation(err.Error(), hint)
 	}
 	if strings.TrimSpace(f.triggerKind) == "" {
 		return rt.failValidation("Option '--trigger-kind' is required (allowed: cron|interval|event|manual).", hint)
@@ -91,6 +109,9 @@ func runWorkflowCreate(cmd *cobra.Command, rt *cliRuntime, f *workflowCreateFlag
 	}
 	if !hasPrompt || strings.TrimSpace(promptText) == "" {
 		return rt.failValidation("Either --prompt or --prompt-file is required and must not be empty.", hint)
+	}
+	if err := validateTextInput(promptText, "--prompt"); err != nil {
+		return rt.failValidation(err.Error(), hint)
 	}
 	schedExpr, hasSched, err := resolveScheduleFlagPair(cmd, f.scheduleExpr, f.scheduleAlias)
 	if err != nil {
@@ -147,23 +168,23 @@ func runWorkflowCreate(cmd *cobra.Command, rt *cliRuntime, f *workflowCreateFlag
 		body["event_filter"] = obj
 	}
 
-	client, bridgeMode, err := resolveWorkflowClient(cmd, rt, hint)
+	if rt.isDryRun() {
+		var hdrs map[string]string
+		if strings.TrimSpace(f.idempotencyKey) != "" {
+			hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(f.idempotencyKey)}
+		}
+		return rt.emitDryRun(cmd, "POST", "/v1/workflows", nil, hdrs, body)
+	}
+
+	client, _, err := rt.v1Client(cmd, hint)
 	if err != nil {
 		return err
 	}
-	var wf *api.WorkflowExactView
-	if bridgeMode {
-		wf, err = client.InternalCreateWorkflowExact(cmd.Context(), body)
-	} else {
-		wf, err = client.CreateWorkflowExact(cmd.Context(), body)
-	}
+	wf, err := client.WithIdempotencyKey(f.idempotencyKey).CreateWorkflowExact(cmd.Context(), body)
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
-	if rt.isJSON() {
-		return rt.writeJSONOK(wf)
-	}
-	return renderWorkflowDetailText(rt, wf)
+	return rt.writeResult(cmd, wf)
 }
 
 type workflowUpdateFlags struct {
@@ -229,9 +250,9 @@ func newWorkflowUpdateCmd(rt *cliRuntime) *cobra.Command {
 }
 
 func runWorkflowUpdate(cmd *cobra.Command, rt *cliRuntime, wfID string, f *workflowUpdateFlags) error {
-	const hint = "ello workflow update <wf_id> [--name '...'] [--trigger-kind ...] [--schedule-expr '...'] [--prompt '...'] [--enabled=true|false] [--json|--text]"
-	if wfID == "" {
-		return rt.failValidation("wf_id must not be empty.", hint)
+	const hint = "ello workflow update <wf_id> [--name '...'] [--trigger-kind ...] [--schedule-expr '...'] [--prompt '...'] [--enabled=true|false] [--dry-run]"
+	if err := validateResourceID(wfID, "wf_id"); err != nil {
+		return rt.failValidation(err.Error(), hint)
 	}
 	if cmd.Flags().Changed("expected-revision") && f.expectedRevision < 1 {
 		return rt.failValidation("--expected-revision must be >= 1.", hint)
@@ -243,28 +264,27 @@ func runWorkflowUpdate(cmd *cobra.Command, rt *cliRuntime, wfID string, f *workf
 	if len(patch) == 0 {
 		return rt.failValidation("Provide at least one workflow field to update.", hint)
 	}
-	client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
+	if rt.isDryRun() {
+		if f.expectedRevision >= 1 {
+			patch["expected_revision"] = f.expectedRevision
+		}
+		return rt.emitDryRun(cmd, "PATCH", "/v1/workflows/"+wfID, nil, nil, patch)
+	}
+
+	client, _, err := rt.v1Client(cmd, hint)
 	if err != nil {
 		return err
 	}
-	rev, err := resolveWorkflowRevision(cmd, client, useBridge, wfID, f.expectedRevision)
+	rev, err := resolveWorkflowRevision(cmd, client, wfID, f.expectedRevision)
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
 	patch["expected_revision"] = rev
-	var wf *api.WorkflowExactView
-	if useBridge {
-		wf, err = client.InternalUpdateWorkflowExact(cmd.Context(), wfID, patch)
-	} else {
-		wf, err = client.UpdateWorkflowExact(cmd.Context(), wfID, patch)
-	}
+	wf, err := client.UpdateWorkflowExact(cmd.Context(), wfID, patch)
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
-	if rt.isJSON() {
-		return rt.writeJSONOK(wf)
-	}
-	return renderWorkflowDetailText(rt, wf)
+	return rt.writeResult(cmd, wf)
 }
 
 func newWorkflowEnableCmd(rt *cliRuntime) *cobra.Command {
@@ -288,39 +308,38 @@ func newWorkflowToggleCmd(rt *cliRuntime, enable bool) *cobra.Command {
 		Short: desc,
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			hint := fmt.Sprintf("ello workflow %s <wf_id> [--expected-revision <rev>] [--json|--text]", verb)
+			hint := fmt.Sprintf("ello workflow %s <wf_id> [--expected-revision <rev>] [--dry-run]", verb)
 			wfID := strings.TrimSpace(args[0])
-			if wfID == "" {
-				return rt.failValidation("wf_id must not be empty.", hint)
+			if err := validateResourceID(wfID, "wf_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if cmd.Flags().Changed("expected-revision") && expectedRevision < 1 {
 				return rt.failValidation("--expected-revision must be >= 1.", hint)
 			}
-			client, useBridge, err := resolveWorkflowClient(cmd, rt, hint)
+			body := map[string]any{
+				"enabled": enable,
+			}
+			if rt.isDryRun() {
+				if expectedRevision >= 1 {
+					body["expected_revision"] = expectedRevision
+				}
+				return rt.emitDryRun(cmd, "PATCH", "/v1/workflows/"+wfID, nil, nil, body)
+			}
+
+			client, _, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			rev, err := resolveWorkflowRevision(cmd, client, useBridge, wfID, expectedRevision)
+			rev, err := resolveWorkflowRevision(cmd, client, wfID, expectedRevision)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			body := map[string]any{
-				"expected_revision": rev,
-				"enabled":           enable,
-			}
-			var wf *api.WorkflowExactView
-			if useBridge {
-				wf, err = client.InternalUpdateWorkflowExact(cmd.Context(), wfID, body)
-			} else {
-				wf, err = client.UpdateWorkflowExact(cmd.Context(), wfID, body)
-			}
+			body["expected_revision"] = rev
+			wf, err := client.UpdateWorkflowExact(cmd.Context(), wfID, body)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(wf)
-			}
-			return renderWorkflowDetailText(rt, wf)
+			return rt.writeResult(cmd, wf)
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRevision, "expected-revision", 0, "Optimistic lock revision (auto-fetched if omitted)")

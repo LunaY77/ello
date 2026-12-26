@@ -5,6 +5,7 @@ package commands
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"unicode/utf16"
 	"unsafe"
+
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 func createCLITestNTFSJunction(t *testing.T, linkDir, targetDir string) {
@@ -94,9 +97,9 @@ func createCLITestNTFSJunction(t *testing.T, linkDir, targetDir string) {
 	}
 }
 
-func TestWindowsNTFSJunctionRejectedByDoctorConfigCheckTokenAndSubmit(t *testing.T) {
+func TestWindowsNTFSJunctionRejectedByDoctorTokenAndFileReads(t *testing.T) {
 	mb := newMockBackend(t)
-	tmp := setupBridgeEnv(t, mb.server.URL)
+	tmp := setupHostEnv(t, mb.server.URL)
 
 	outside := filepath.Join(tmp, "outside_secret_dir")
 	if err := os.MkdirAll(outside, 0o700); err != nil {
@@ -122,7 +125,8 @@ func TestWindowsNTFSJunctionRejectedByDoctorConfigCheckTokenAndSubmit(t *testing
 		t.Fatalf("remove danglingTarget: %v", err)
 	}
 
-	// 1. doctor --data-dir <activeJunc> and <danglingJunc> must both fail data_dir AND token checks.
+	// 1. Host-mode `doctor --data-dir` on active and dangling NTFS junctions must
+	//    fail both `data_dir` and `credentials` checks and never leak outside token.
 	for _, tc := range []struct {
 		name string
 		dir  string
@@ -130,49 +134,62 @@ func TestWindowsNTFSJunctionRejectedByDoctorConfigCheckTokenAndSubmit(t *testing
 		{"active junction", activeJunc},
 		{"dangling junction", danglingJunc},
 	} {
-		out, _, err := runCLI([]string{"doctor", "--data-dir", tc.dir}, nil)
+		out, errOut, err := runCLI([]string{"doctor", "--data-dir", tc.dir}, nil)
 		if err == nil {
 			t.Fatalf("expected doctor --data-dir %s (%s) to exit non-zero, out=%s", tc.name, tc.dir, out)
 		}
-		var doc struct {
-			OK     bool              `json:"ok"`
-			Checks []diagnosticCheck `json:"checks"`
+		if strings.Contains(out, "secret-outside-token") || strings.Contains(errOut, "secret-outside-token") {
+			t.Fatalf("doctor leaked secret-outside-token through %s: stdout=%q stderr=%q", tc.name, out, errOut)
 		}
+		var doc doctorReport
 		if uErr := json.Unmarshal([]byte(out), &doc); uErr != nil {
 			t.Fatalf("unmarshal doctor output (%s): %v (out=%q)", tc.name, uErr, out)
 		}
-		if doc.OK {
-			t.Fatalf("expected doctor ok=false for %s", tc.name)
+		if doc.OK || doc.Mode != "host" || doc.Credentials.Present {
+			t.Fatalf("expected doctor ok=false mode=host credentials.present=false for %s, got %+v", tc.name, doc)
 		}
 		seen := map[string]bool{}
 		for _, c := range doc.Checks {
-			if c.Name == "data_dir" || c.Name == "token" {
+			if c.Name == "data_dir" || c.Name == "credentials" {
 				seen[c.Name] = true
 				if c.OK {
 					t.Fatalf("expected doctor check %q to be false for %s, got detail=%q", c.Name, tc.name, c.Detail)
 				}
 			}
 		}
-		if !seen["data_dir"] || !seen["token"] {
+		if !seen["data_dir"] || !seen["credentials"] {
 			t.Fatalf("missing expected doctor checks for %s: %+v", tc.name, doc.Checks)
 		}
 	}
 
-	// 2. config check --data-dir <activeJunc> and <danglingJunc> must fail with INVALID_CONFIG.
+	// 2. Host-mode `token --data-dir` through active or dangling NTFS junction must
+	//    be rejected with exit code 3 (TOKEN_UNAVAILABLE) and never leak outside token.
 	for _, junc := range []string{activeJunc, danglingJunc} {
-		if _, errOut, err := runCLI([]string{"config", "check", "--data-dir", junc}, nil); err == nil || !strings.Contains(errOut, "INVALID_CONFIG") {
-			t.Fatalf("expected config check --data-dir %q to fail with INVALID_CONFIG, got err=%v stderr=%q", junc, err, errOut)
+		tokOut, tokErr, err := runCLI([]string{"token", "--data-dir", junc}, nil)
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+			t.Fatalf("expected token --data-dir %q to exit 3, got err=%v stdout=%q stderr=%q", junc, err, tokOut, tokErr)
+		}
+		if strings.Contains(tokOut, "secret-outside-token") || strings.Contains(tokErr, "secret-outside-token") {
+			t.Fatalf("token leaked secret-outside-token through junction %q", junc)
+		}
+		if env := decodeErrorEnvelope(t, tokErr); env.Error.Code != "TOKEN_UNAVAILABLE" {
+			t.Fatalf("expected TOKEN_UNAVAILABLE for junction %q, got %+v", junc, env)
 		}
 	}
 
-	// 3. token and file-reading CLI flags through active junction must be blocked.
-	if _, _, err := runCLI([]string{"token", "--data-dir", activeJunc}, nil); err == nil {
-		t.Fatal("expected token --data-dir <activeJunc> to fail")
-	}
-	if _, errOut, err := runCLI([]string{"items", "artifacts", "register", "witem_1", "--path", "reports/escape.md", "--file", filepath.Join(activeJunc, "handoff.json")}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
-		t.Fatalf("expected items artifacts register --file through junction to fail with VALIDATION_ERROR, got err=%v stderr=%q", err, errOut)
-	}
-	if _, errOut, err := runCLI([]string{"items", "comment", "witem_1", "--body-file", filepath.Join(activeJunc, "handoff.json")}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
-		t.Fatalf("expected items comment --body-file through junction to fail with VALIDATION_ERROR, got err=%v stderr=%q", err, errOut)
+	// 3. File-reading CLI flags traversing active NTFS junction must fail with exit 2 (VALIDATION_ERROR).
+	for _, argv := range [][]string{
+		{"items", "artifacts", "register", "witem_1", "--path", "reports/escape.md", "--file", filepath.Join(activeJunc, "handoff.json")},
+		{"items", "comment", "witem_1", "--body-file", filepath.Join(activeJunc, "handoff.json")},
+	} {
+		_, errOut, err := runCLI(argv, nil)
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
+			t.Fatalf("%v: expected exit 2 VALIDATION_ERROR through junction, got err=%v stderr=%q", argv, err, errOut)
+		}
+		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
+			t.Fatalf("%v: expected VALIDATION_ERROR, got %+v", argv, env)
+		}
 	}
 }

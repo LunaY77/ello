@@ -13,6 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/api"
+	"github.com/LunaY77/ello/cli/internal/output"
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
@@ -22,22 +23,19 @@ var (
 	validItemShareAccess = []string{"read", "write"}
 )
 
-type internalWorkItemUpdateOutput struct {
-	*api.InternalWorkItemView
-	ChangedFields []string `json:"changed_fields"`
-}
+const maxItemCommentBodyRunes = 16000
 
-type publicWorkItemUpdateOutput struct {
+type workItemUpdateOutput struct {
 	*api.WorkItemView
 	ChangedFields []string `json:"changed_fields"`
 }
 
-// workItemListJSONOutput guarantees `"items": []` is always serialized on empty
-// work item list responses (never omitted by generated omitempty struct tags).
-type workItemListJSONOutput[T any] struct {
-	Items      []T    `json:"items"`
-	NextCursor string `json:"next_cursor,omitempty"`
-	HasMore    bool   `json:"has_more"`
+// workItemListJSONOutput guarantees `"items": []` and `"has_more": false` are
+// always serialized on empty work item list responses.
+type workItemListJSONOutput struct {
+	Items      []api.WorkItemView `json:"items"`
+	NextCursor string             `json:"next_cursor,omitempty"`
+	HasMore    bool               `json:"has_more"`
 }
 
 func newItemsCmd(rt *cliRuntime) *cobra.Command {
@@ -77,120 +75,11 @@ func normalizeCSVFlags(raw []string) []string {
 	return out
 }
 
-func formatBlockedBy(ids []string) string {
-	if len(ids) == 0 {
-		return "-"
-	}
-	return strings.Join(ids, ",")
-}
-
-func renderWorkItemMutation(rt *cliRuntime, jsonPayload any, id, status, title string, revision int64, blockedBy []string) error {
-	if rt.isJSON() {
-		return rt.writeJSONOK(jsonPayload)
-	}
-	pairs := [][2]string{
-		{"ID", id},
-		{"STATUS", status},
-	}
-	if title != "" {
-		pairs = append(pairs, [2]string{"TITLE", title})
-	}
-	if len(blockedBy) > 0 {
-		pairs = append(pairs, [2]string{"BLOCKED_BY", strings.Join(blockedBy, ", ")})
-	}
-	pairs = append(pairs, [2]string{"REVISION", fmt.Sprintf("%d", revision)})
-	return rt.printer().WriteKV(pairs)
-}
-
-func renderWorkItemUpdate(
-	rt *cliRuntime,
-	jsonPayload any,
-	id, status, priority, owner, title, waitingNote string,
-	revision int64,
-	changedFields []string,
-) error {
-	if rt.isJSON() {
-		return rt.writeJSONOK(jsonPayload)
-	}
-	pairs := [][2]string{
-		{"ID", id},
-		{"STATUS", status},
-		{"PRIORITY", priority},
-		{"OWNER", owner},
-		{"TITLE", title},
-	}
-	if strings.TrimSpace(waitingNote) != "" {
-		pairs = append(pairs, [2]string{"WAITING_NOTE", waitingNote})
-	}
-	pairs = append(pairs, [2]string{"REVISION", fmt.Sprintf("%d", revision)})
-	changed := "none"
-	if len(changedFields) > 0 {
-		changed = strings.Join(changedFields, ",")
-	}
-	pairs = append(pairs, [2]string{"CHANGED_FIELDS", changed})
-	return rt.printer().WriteKV(pairs)
-}
-
-type workItemSourceText struct {
-	sessionID string
-	nodeID    string
-	seq       int64
-	runID     string
-	reachable bool
-}
-
-func formatWorkItemSourceText(src *workItemSourceText) string {
-	if src == nil || strings.TrimSpace(src.sessionID) == "" || strings.TrimSpace(src.nodeID) == "" {
-		return ""
-	}
-	base := fmt.Sprintf("%s#%s (seq=%d, reachable=%t", src.sessionID, src.nodeID, src.seq, src.reachable)
-	if strings.TrimSpace(src.runID) != "" {
-		base += ", run=" + strings.TrimSpace(src.runID)
-	}
-	return base + ")"
-}
-
-func renderWorkItemDetailText(
-	rt *cliRuntime,
-	id, title, status, priority, owner string,
-	revision int64,
-	blockedBy []string,
-	blocks []string,
-	swarmID, waitingNote, waitingSince string,
-	source *workItemSourceText,
-) error {
-	pairs := [][2]string{
-		{"ID", id},
-		{"TITLE", title},
-		{"STATUS", status},
-		{"PRIORITY", priority},
-		{"OWNER", owner},
-		{"REVISION", fmt.Sprintf("%d", revision)},
-	}
-	if len(blockedBy) > 0 {
-		pairs = append(pairs, [2]string{"BLOCKED_BY", strings.Join(blockedBy, ", ")})
-	}
-	if len(blocks) > 0 {
-		pairs = append(pairs, [2]string{"BLOCKS", strings.Join(blocks, ", ")})
-	}
-	if strings.TrimSpace(swarmID) != "" {
-		pairs = append(pairs, [2]string{"SWARM_ID", strings.TrimSpace(swarmID)})
-	}
-	if strings.TrimSpace(waitingNote) != "" {
-		pairs = append(pairs, [2]string{"WAITING_NOTE", waitingNote})
-	}
-	if strings.TrimSpace(waitingSince) != "" {
-		pairs = append(pairs, [2]string{"WAITING_SINCE", waitingSince})
-	}
-	if srcText := formatWorkItemSourceText(source); srcText != "" {
-		pairs = append(pairs, [2]string{"SOURCE", srcText})
-	}
-	return rt.printer().WriteKV(pairs)
-}
-
 func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 	var (
 		status       string
+		ownerBot     string
+		projectID    string
 		parentItemID string
 		sessionID    string
 		rootOnly     bool
@@ -203,54 +92,45 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 		Short: "List work items visible within the active caller scope",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello items list [--status in_progress] [--parent <id>] [--session <sid>] [--root-only] [--limit 50] --json"
+			const hint = "ello items list [--status in_progress] [--bot <id_or_name>] [--parent <id>] [--session <sid>] [--root-only] [--limit 50] [--cursor <c>] [--fields <cols>]"
 			if status != "" && !slices.Contains(validItemStatuses, status) {
 				return rt.failValidation(fmt.Sprintf("Invalid --status %q.", status), hint)
 			}
 			if limit < 1 || limit > 200 {
 				return rt.failValidation("--limit must be between 1 and 200.", hint)
 			}
-			if rt.hasBridgeConfig(cmd) {
-				client, _, err := rt.bridgeClient(cmd, hint)
-				if err != nil {
-					return err
-				}
-				resp, err := client.InternalListWorkItems(cmd.Context(), &api.InternalListWorkItemsRequest{
-					Status:       status,
-					ParentItemId: strings.TrimSpace(parentItemID),
-					SessionId:    strings.TrimSpace(sessionID),
-					RootOnly:     rootOnly,
-					Q:            q,
-					Cursor:       cursor,
-					Limit:        limit,
-				})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				if rt.isJSON() {
-					items := resp.Items
-					if items == nil {
-						items = []api.InternalWorkItemView{}
-					}
-					return rt.writeJSONOK(workItemListJSONOutput[api.InternalWorkItemView]{
-						Items:      items,
-						NextCursor: resp.NextCursor,
-						HasMore:    resp.HasMore,
-					})
-				}
-				rows := make([][]string, 0, len(resp.Items))
-				for _, it := range resp.Items {
-					rows = append(rows, []string{it.Id, it.Status, it.Priority, it.OwnerBotName, formatBlockedBy(it.BlockedByItemIds), it.Title})
-				}
-				return rt.printer().WriteTable([]string{"ID", "STATUS", "PRIORITY", "OWNER", "BLOCKED_BY", "TITLE"}, rows)
+			if err := validateOptionalResourceID(projectID, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(parentItemID, "--parent"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(sessionID, "--session"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(q, "--q"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateNoControlChars(cursor, "--cursor"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 
-			client, err := rt.publicClient(cmd, hint)
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
+			resolvedOwner := strings.TrimSpace(ownerBot)
+			if !caller.IsAgentRun && resolvedOwner != "" && !strings.HasPrefix(resolvedOwner, "bot_") {
+				resolvedOwner, err = resolveSessionFilterBotID(cmd.Context(), client, rt, resolvedOwner, "--bot", hint)
+				if err != nil {
+					return err
+				}
+			}
+
 			resp, err := client.ListWorkItems(cmd.Context(), &api.ListWorkItemsRequest{
 				Status:       status,
+				OwnerBotId:   resolvedOwner,
+				ProjectId:    strings.TrimSpace(projectID),
 				ParentItemId: strings.TrimSpace(parentItemID),
 				SessionId:    strings.TrimSpace(sessionID),
 				RootOnly:     rootOnly,
@@ -261,25 +141,27 @@ func newItemsListCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				items := resp.Items
-				if items == nil {
-					items = []api.WorkItemView{}
-				}
-				return rt.writeJSONOK(workItemListJSONOutput[api.WorkItemView]{
-					Items:      items,
-					NextCursor: resp.NextCursor,
-					HasMore:    resp.HasMore,
-				})
+			items := resp.Items
+			if items == nil {
+				items = []api.WorkItemView{}
 			}
-			rows := make([][]string, 0, len(resp.Items))
-			for _, it := range resp.Items {
-				rows = append(rows, []string{it.Id, it.Status, it.Priority, it.OwnerBotName, formatBlockedBy(it.BlockedByItemIds), it.Title})
+			nextCmd := ""
+			if resp.NextCursor != "" {
+				nextCmd = fmt.Sprintf("ello items list --limit %d --cursor %s", limit, resp.NextCursor)
 			}
-			return rt.printer().WriteTable([]string{"ID", "STATUS", "PRIORITY", "OWNER", "BLOCKED_BY", "TITLE"}, rows)
+			return rt.writeResult(cmd, workItemListJSONOutput{
+				Items:      items,
+				NextCursor: resp.NextCursor,
+				HasMore:    resp.HasMore,
+			}, resultOptions{
+				NextCursor:  resp.NextCursor,
+				NextCommand: nextCmd,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&status, "status", "", "Filter by work item status")
+	cmd.Flags().StringVar(&ownerBot, "bot", "", "Filter by owner Bot ID or name")
+	cmd.Flags().StringVar(&projectID, "project", "", "Filter by project ID")
 	cmd.Flags().StringVar(&parentItemID, "parent", "", "Filter by parent work item ID")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Filter by bound or originating session ID")
 	cmd.Flags().BoolVar(&rootOnly, "root-only", false, "List top-level work items only")
@@ -295,41 +177,12 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Show detailed metadata, links, and dependencies for a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items show <item_id> --json"
+			const hint = "ello items show <item_id> [--fields <cols>]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			if rt.hasBridgeConfig(cmd) {
-				client, _, err := rt.bridgeClient(cmd, hint)
-				if err != nil {
-					return err
-				}
-				resp, err := client.InternalGetWorkItem(cmd.Context(), &api.InternalGetWorkItemRequest{ItemId: itemID})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				if rt.isJSON() {
-					return rt.writeJSONOK(resp)
-				}
-				var src *workItemSourceText
-				if resp.Source != nil {
-					src = &workItemSourceText{
-						sessionID: resp.Source.SessionId,
-						nodeID:    resp.Source.NodeId,
-						seq:       resp.Source.Seq,
-						runID:     resp.Source.RunId,
-						reachable: resp.Source.Reachable,
-					}
-				}
-				blocks := make([]string, 0, len(resp.Dependents))
-				for _, dep := range resp.Dependents {
-					blocks = append(blocks, dep.ItemId)
-				}
-				return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, blocks, resp.SwarmId, resp.WaitingNote, resp.WaitingSince, src)
-			}
-
-			client, err := rt.publicClient(cmd, hint)
+			client, _, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
@@ -337,50 +190,43 @@ func newItemsShowCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			var src *workItemSourceText
-			if resp.Source != nil {
-				src = &workItemSourceText{
-					sessionID: resp.Source.SessionId,
-					nodeID:    resp.Source.NodeId,
-					seq:       resp.Source.Seq,
-					runID:     resp.Source.RunId,
-					reachable: resp.Source.Reachable,
-				}
-			}
-			blocks := make([]string, 0, len(resp.Dependents))
-			for _, dep := range resp.Dependents {
-				blocks = append(blocks, dep.ItemId)
-			}
-			return renderWorkItemDetailText(rt, resp.Id, resp.Title, resp.Status, resp.Priority, resp.OwnerBotName, resp.Revision, resp.BlockedByItemIds, blocks, resp.SwarmId, resp.WaitingNote, resp.WaitingSince, src)
+			return rt.writeResult(cmd, resp)
 		},
 	}
 }
 
 func newItemsCreateCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		title        string
-		description  string
-		doneMeans    string
-		owner        string
-		parentItemID string
-		projectID    string
-		worktreeID   string
-		swarmTaskID  string
-		priority     string
-		status       string
-		dependsOn    []string
+		title          string
+		description    string
+		doneMeans      string
+		owner          string
+		parentItemID   string
+		projectID      string
+		worktreeID     string
+		delegationID   string
+		priority       string
+		status         string
+		dependsOn      []string
+		idempotencyKey string
 	)
 	cmd := &cobra.Command{
 		Use:   "create",
 		Short: "Create a work item and optionally assign an owner Bot",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello items create --title '<title>' [--owner '<Bot Name>'] [--priority p2] --json"
+			const hint = "ello items create --title '<title>' [--owner '<Bot Name>'] [--priority p2] [--idempotency-key <k>] [--dry-run]"
 			if strings.TrimSpace(title) == "" {
 				return rt.failValidation("--title is required.", hint)
+			}
+			if err := validateNoControlChars(title, "--title"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateTextInput(description, "--description"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateTextInput(doneMeans, "--done-means"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if !slices.Contains(validItemPriorities, priority) {
 				return rt.failValidation(fmt.Sprintf("Invalid --priority %q (allowed: p0, p1, p2, p3).", priority), hint)
@@ -390,59 +236,77 @@ func newItemsCreateCmd(rt *cliRuntime) *cobra.Command {
 					"INVALID_ARGS",
 					"Cannot create a work item directly with --status needs_you; orphan needs_you items without a decision card are not allowed.",
 					"Create the work item with --status planned or --status in_progress first, then send an interactive decision card via 'ello ask --question \"...\"'.",
-					2,
+					output.ExitValidation,
 					nil,
 				)
 			}
 			if !slices.Contains(validItemStatuses, status) {
 				return rt.failValidation(fmt.Sprintf("Invalid --status %q.", status), hint)
 			}
+			if err := validateOptionalResourceID(parentItemID, "--parent"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(projectID, "--project"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(worktreeID, "--worktree"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateOptionalResourceID(delegationID, "--delegation"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateIdempotencyKey(idempotencyKey); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			normalizedDeps := normalizeCSVFlags(dependsOn)
-			if rt.hasBridgeConfig(cmd) {
-				client, _, err := rt.bridgeClient(cmd, hint)
-				if err != nil {
-					return err
+			for _, dep := range normalizedDeps {
+				if err := validateResourceID(dep, "--depends-on"); err != nil {
+					return rt.failValidation(err.Error(), hint)
 				}
-				resp, err := client.InternalCreateWorkItem(cmd.Context(), &api.InternalCreateWorkItemRequest{
-					Title:            strings.TrimSpace(title),
-					Description:      description,
-					DoneMeans:        doneMeans,
-					Owner:            strings.TrimSpace(owner),
-					ParentItemId:     strings.TrimSpace(parentItemID),
-					ProjectId:        strings.TrimSpace(projectID),
-					WorktreeId:       strings.TrimSpace(worktreeID),
-					SwarmTaskId:      strings.TrimSpace(swarmTaskID),
-					Priority:         priority,
-					Status:           status,
-					DependsOnItemIds: normalizedDeps,
-				})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, resp.Title, resp.Revision, resp.BlockedByItemIds)
 			}
 
-			client, err := rt.publicClient(cmd, hint)
-			if err != nil {
-				return err
-			}
-			resp, err := client.CreateWorkItem(cmd.Context(), &api.CreateWorkItemRequest{
+			cleanOwner := strings.TrimSpace(owner)
+			req := &api.CreateWorkItemRequest{
 				Title:            strings.TrimSpace(title),
 				Description:      description,
 				DoneMeans:        doneMeans,
-				OwnerBotId:       strings.TrimSpace(owner),
+				OwnerBotId:       cleanOwner,
+				Owner:            cleanOwner,
 				ParentItemId:     strings.TrimSpace(parentItemID),
 				ProjectId:        strings.TrimSpace(projectID),
 				WorktreeId:       strings.TrimSpace(worktreeID),
-				SwarmTaskId:      strings.TrimSpace(swarmTaskID),
+				SwarmTaskId:      strings.TrimSpace(delegationID),
 				Priority:         priority,
 				Status:           status,
 				DependsOnItemIds: normalizedDeps,
-			})
+			}
+
+			if rt.isDryRun() {
+				var hdrs map[string]string
+				if strings.TrimSpace(idempotencyKey) != "" {
+					hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+				}
+				return rt.emitDryRun(cmd, "POST", "/v1/items", nil, hdrs, req)
+			}
+
+			client, caller, err := rt.v1Client(cmd, hint)
+			if err != nil {
+				return err
+			}
+			if !caller.IsAgentRun && cleanOwner != "" && !strings.HasPrefix(cleanOwner, "bot_") {
+				resolvedOwner, rErr := resolveSessionFilterBotID(cmd.Context(), client, rt, cleanOwner, "--owner", hint)
+				if rErr != nil {
+					return rErr
+				}
+				req.OwnerBotId = resolvedOwner
+				req.Owner = resolvedOwner
+			}
+
+			resp, err := client.WithIdempotencyKey(idempotencyKey).CreateWorkItem(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			return renderWorkItemMutation(rt, resp, resp.Id, resp.Status, resp.Title, resp.Revision, resp.BlockedByItemIds)
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&title, "title", "", "Work item title")
@@ -452,16 +316,14 @@ func newItemsCreateCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&parentItemID, "parent", "", "Parent work item ID")
 	cmd.Flags().StringVar(&projectID, "project", "", "Associated project ID")
 	cmd.Flags().StringVar(&worktreeID, "worktree", "", "Associated worktree ID")
-	cmd.Flags().StringVar(&swarmTaskID, "swarm-task", "", "Associated Swarm task ID")
+	cmd.Flags().StringVar(&delegationID, "delegation", "", "Associated delegation ID")
 	cmd.Flags().StringVar(&priority, "priority", "p2", "Priority: p0|p1|p2|p3")
-	cmd.Flags().StringVar(&status, "status", "planned", "Initial status: planned|in_progress|waiting|done|cancelled (use 'ello ask' instead of creating in needs_you)")
+	cmd.Flags().StringVar(&status, "status", "planned", "Initial status: planned|in_progress|waiting|done|cancelled")
 	cmd.Flags().StringArrayVar(&dependsOn, "depends-on", nil, "Prerequisite work item ID (repeatable)")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
 	return cmd
 }
 
-// resolveItemRevision returns expectedRev when >= 1, or fetches the item's
-// current revision via fetchRev so callers can omit --expected-revision while
-// still preserving strict optimistic locking when explicitly supplied.
 func resolveItemRevision(rt *cliRuntime, expectedRev int64, fetchRev func() (int64, error), hint string) (int64, error) {
 	if expectedRev >= 1 {
 		return expectedRev, nil
@@ -471,7 +333,7 @@ func resolveItemRevision(rt *cliRuntime, expectedRev int64, fetchRev func() (int
 		return 0, rt.failAPI(err, hint)
 	}
 	if rev < 1 {
-		return 0, rt.fail("INVALID_ITEM_RESPONSE", "Cannot determine current item revision.", hint, 1, nil)
+		return 0, rt.fail("INVALID_ITEM_RESPONSE", "Cannot determine current item revision.", hint, output.ExitRuntime, nil)
 	}
 	return rev, nil
 }
@@ -491,55 +353,51 @@ func updateWorkItem(
 	if changedFields == nil {
 		changedFields = []string{}
 	}
-	if rt.hasBridgeConfig(cmd) {
-		if force {
-			return rt.failValidation("--force is restricted to human operators on the public control plane.", hint)
-		}
-		client, _, err := rt.bridgeClient(cmd, hint)
-		if err != nil {
-			return err
-		}
-		rev, err := resolveItemRevision(rt, expectedRev, func() (int64, error) {
-			detail, getErr := client.InternalGetWorkItem(ctx, &api.InternalGetWorkItemRequest{ItemId: itemID})
-			if getErr != nil {
-				return 0, getErr
-			}
-			return detail.Revision, nil
-		}, hint)
-		if err != nil {
-			return err
-		}
-		resp, err := client.InternalUpdateWorkItem(ctx, &api.InternalUpdateWorkItemRequest{
-			ItemId:           itemID,
-			ExpectedRevision: rev,
-			Status:           status,
-			Owner:            strings.TrimSpace(owner),
-			Title:            title,
-			Description:      description,
-			DoneMeans:        doneMeans,
-			WaitingNote:      waitingNote,
-			Priority:         priority,
-		})
-		if err != nil && expectedRev < 1 && isRevisionConflictAPIError(err) {
-			// When --expected-revision was omitted and a concurrent edit raced our
-			// pre-fetch, delegate atomic CAS retry directly to the server.
-			autoBody := buildInternalUpdateBodyMap(status, owner, title, description, doneMeans, waitingNote, priority)
-			resp, err = client.InternalUpdateWorkItemAuto(ctx, itemID, autoBody)
-		}
-		if err != nil {
-			return rt.failAPI(err, hint)
-		}
-		outPayload := internalWorkItemUpdateOutput{
-			InternalWorkItemView: resp,
-			ChangedFields:        changedFields,
-		}
-		return renderWorkItemUpdate(rt, outPayload, resp.Id, resp.Status, resp.Priority, firstNonEmpty(resp.OwnerBotName, resp.OwnerBotId), resp.Title, resp.WaitingNote, resp.Revision, changedFields)
+	if rt.isAgentRunEnv(cmd) && force {
+		return rt.failAuth(
+			"HOST_TOKEN_REQUIRED",
+			"--force is restricted to host operators and cannot be used in an Agent Run.",
+			hint,
+			nil,
+		)
 	}
 
-	client, err := rt.publicClient(cmd, hint)
+	bodyMap := buildWorkItemUpdateBodyMap(expectedRev, status, owner, title, description, doneMeans, waitingNote, priority, force, forceReason)
+	if rt.isDryRun() {
+		return rt.emitDryRun(cmd, "PATCH", "/v1/items/"+itemID, nil, nil, bodyMap)
+	}
+
+	client, caller, err := rt.v1Client(cmd, hint)
 	if err != nil {
 		return err
 	}
+	cleanOwner := strings.TrimSpace(owner)
+	if !caller.IsAgentRun && cleanOwner != "" && !strings.HasPrefix(cleanOwner, "bot_") {
+		resolvedOwner, rErr := resolveSessionFilterBotID(ctx, client, rt, cleanOwner, "--owner", hint)
+		if rErr != nil {
+			return rErr
+		}
+		cleanOwner = resolvedOwner
+		bodyMap["owner_bot_id"] = cleanOwner
+		bodyMap["owner"] = cleanOwner
+	}
+
+	if caller.IsAgentRun {
+		// When --expected-revision is omitted in Agent Run mode, send PATCH without
+		// expected_revision so the server performs atomic auto-revision CAS.
+		resp, uErr := client.UpdateWorkItemPatch(ctx, itemID, bodyMap)
+		if uErr != nil && expectedRev < 1 && isRevisionConflictAPIError(uErr) {
+			resp, uErr = client.UpdateWorkItemPatch(ctx, itemID, bodyMap)
+		}
+		if uErr != nil {
+			return rt.failAPI(uErr, hint)
+		}
+		return rt.writeResult(cmd, workItemUpdateOutput{
+			WorkItemView:  resp,
+			ChangedFields: changedFields,
+		})
+	}
+
 	rev, err := resolveItemRevision(rt, expectedRev, func() (int64, error) {
 		detail, getErr := client.GetWorkItem(ctx, &api.GetWorkItemRequest{ItemId: itemID})
 		if getErr != nil {
@@ -554,7 +412,8 @@ func updateWorkItem(
 		ItemId:           itemID,
 		ExpectedRevision: rev,
 		Status:           status,
-		OwnerBotId:       strings.TrimSpace(owner),
+		OwnerBotId:       cleanOwner,
+		Owner:            cleanOwner,
 		Title:            title,
 		Description:      description,
 		DoneMeans:        doneMeans,
@@ -566,11 +425,51 @@ func updateWorkItem(
 	if err != nil {
 		return rt.failAPI(err, hint)
 	}
-	outPayload := publicWorkItemUpdateOutput{
+	return rt.writeResult(cmd, workItemUpdateOutput{
 		WorkItemView:  resp,
 		ChangedFields: changedFields,
+	})
+}
+
+func buildWorkItemUpdateBodyMap(
+	expectedRev int64,
+	status, owner, title, description, doneMeans, waitingNote, priority string,
+	force bool,
+	forceReason string,
+) map[string]any {
+	body := make(map[string]any)
+	if expectedRev >= 1 {
+		body["expected_revision"] = expectedRev
 	}
-	return renderWorkItemUpdate(rt, outPayload, resp.Id, resp.Status, resp.Priority, firstNonEmpty(resp.OwnerBotName, resp.OwnerBotId), resp.Title, resp.WaitingNote, resp.Revision, changedFields)
+	if status != "" {
+		body["status"] = status
+	}
+	if cleanOwner := strings.TrimSpace(owner); cleanOwner != "" {
+		body["owner"] = cleanOwner
+		body["owner_bot_id"] = cleanOwner
+	}
+	if title != "" {
+		body["title"] = title
+	}
+	if description != "" {
+		body["description"] = description
+	}
+	if doneMeans != "" {
+		body["done_means"] = doneMeans
+	}
+	if waitingNote != "" {
+		body["waiting_note"] = waitingNote
+	}
+	if priority != "" {
+		body["priority"] = priority
+	}
+	if force {
+		body["force"] = true
+		if strings.TrimSpace(forceReason) != "" {
+			body["force_reason"] = strings.TrimSpace(forceReason)
+		}
+	}
+	return body
 }
 
 func collectUpdatedItemFields(cmd *cobra.Command) []string {
@@ -608,20 +507,32 @@ func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Update a work item (auto-resolving current revision if --expected-revision is omitted)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items update <item_id> [--expected-revision <n>] [--status in_progress] [--owner '<Bot Name>'] --json"
+			const hint = "ello items update <item_id> [--expected-revision <n>] [--status in_progress] [--owner '<Bot Name>'] [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if cmd.Flags().Changed("title") && strings.TrimSpace(title) == "" {
 				return rt.failValidation("--title must not be empty.", hint)
+			}
+			if err := validateNoControlChars(title, "--title"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateTextInput(description, "--description"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateTextInput(doneMeans, "--done-means"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateTextInput(waitingNote, "--waiting-note"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if status == "needs_you" {
 				return rt.fail(
 					"INVALID_ARGS",
 					"Cannot transition a work item directly to --status needs_you; orphan needs_you items without a linked decision card are not allowed.",
-					"Use 'ello ask --question \"...\"' (or AskOnItem) to attach a pending decision card and transition the item to needs_you.",
-					2,
+					"Use 'ello ask --question \"...\"' to attach a pending decision card and transition the item to needs_you.",
+					output.ExitValidation,
 					nil,
 				)
 			}
@@ -636,7 +547,7 @@ func newItemsUpdateCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRev, "expected-revision", 0, "Optional expected revision for optimistic lock (auto-fetched if omitted or <= 0)")
-	cmd.Flags().StringVar(&status, "status", "", "Target work item status (planned|in_progress|waiting|done|cancelled; use 'ello ask' for needs_you)")
+	cmd.Flags().StringVar(&status, "status", "", "Target work item status (planned|in_progress|waiting|done|cancelled)")
 	cmd.Flags().StringVar(&owner, "owner", "", "New owner Bot ID or name")
 	cmd.Flags().StringVar(&title, "title", "", "New work item title")
 	cmd.Flags().StringVar(&description, "description", "", "New work item description")
@@ -654,13 +565,13 @@ func newItemsDoneCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "done <item_id>",
-		Short: "Mark a work item as done (auto-resolving revision if omitted; human --force --reason overrides closing gates)",
+		Short: "Mark a work item as done (auto-resolving revision if omitted)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items done <item_id> [--expected-revision <n>] [--force --reason '<why>'] --json"
+			const hint = "ello items done <item_id> [--expected-revision <n>] [--force --reason '<why>'] [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if cmd.Flags().Changed("expected-revision") && expectedRev < 1 {
 				return rt.failValidation("--expected-revision must be >= 1.", hint)
@@ -671,6 +582,9 @@ func newItemsDoneCmd(rt *cliRuntime) *cobra.Command {
 			if !force && strings.TrimSpace(reason) != "" {
 				return rt.failValidation("--reason can only be used together with --force.", hint)
 			}
+			if err := validateTextInput(reason, "--reason"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			changed := []string{"status"}
 			if force {
 				changed = append(changed, "force", "force_reason")
@@ -679,29 +593,37 @@ func newItemsDoneCmd(rt *cliRuntime) *cobra.Command {
 		},
 	}
 	cmd.Flags().Int64Var(&expectedRev, "expected-revision", 0, "Expected revision (auto-fetched if omitted)")
-	cmd.Flags().BoolVar(&force, "force", false, "Human operator override for done closing gates (requires --reason)")
+	cmd.Flags().BoolVar(&force, "force", false, "Host operator override for done closing gates (requires --reason)")
 	cmd.Flags().StringVar(&reason, "reason", "", "Audit reason recorded when --force is set")
 	return cmd
 }
 
 func newItemsShareCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		withBot string
-		access  string
+		withBot        string
+		toBot          string
+		access         string
+		idempotencyKey string
 	)
 	cmd := &cobra.Command{
 		Use:   "share <item_id>",
 		Short: "Share a work item with another Bot (read-only by default, or write)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items share <item_id> --with <bot_id_or_name> [--access read|write] [--json|--text]"
+			const hint = "ello items share <item_id> --with <bot_id_or_name> [--access read|write] [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			target := strings.TrimSpace(withBot)
+			target, err := resolveStringAlias(withBot, toBot, "--with", "--to")
+			if err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			if target == "" {
 				return rt.failValidation("--with is required (target Bot ID or name).", hint)
+			}
+			if err := validateNoControlChars(target, "--with"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			normAccess := strings.ToLower(strings.TrimSpace(access))
 			if normAccess == "" {
@@ -710,35 +632,38 @@ func newItemsShareCmd(rt *cliRuntime) *cobra.Command {
 			if !slices.Contains(validItemShareAccess, normAccess) {
 				return rt.failValidation(fmt.Sprintf("Invalid --access %q (allowed: read, write).", access), hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
-			if err != nil {
-				return err
+			if err := validateIdempotencyKey(idempotencyKey); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			resp, err := client.InternalShareWorkItem(cmd.Context(), &api.InternalShareWorkItemRequest{
+
+			req := &api.ShareWorkItemRequest{
 				ItemId: itemID,
 				With:   target,
 				Access: normAccess,
-			})
+			}
+			if rt.isDryRun() {
+				var hdrs map[string]string
+				if strings.TrimSpace(idempotencyKey) != "" {
+					hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
+				}
+				return rt.emitDryRun(cmd, "POST", "/v1/items/"+itemID+"/share", nil, hdrs, req)
+			}
+
+			client, _, err := rt.v1Client(cmd, hint)
+			if err != nil {
+				return err
+			}
+			resp, err := client.WithIdempotencyKey(idempotencyKey).ShareWorkItem(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			pairs := [][2]string{
-				{"ITEM_ID", resp.ItemId},
-				{"BOT_ID", resp.BotId},
-				{"BOT_NAME", resp.BotName},
-				{"ACCESS_LEVEL", resp.AccessLevel},
-			}
-			if resp.GrantedByBotId != "" {
-				pairs = append(pairs, [2]string{"GRANTED_BY", resp.GrantedByBotId})
-			}
-			return rt.printer().WriteKV(pairs)
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&withBot, "with", "", "Target Bot ID or name to share with")
+	cmd.Flags().StringVar(&toBot, "to", "", "Alias for --with")
 	cmd.Flags().StringVar(&access, "access", "read", "Access level: read|write")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
 	return cmd
 }
 
@@ -747,58 +672,48 @@ func isRevisionConflictAPIError(err error) bool {
 	return errors.As(err, &apiErr) && (apiErr.Code == "REVISION_CONFLICT" || apiErr.StatusCode == 409)
 }
 
-func buildInternalUpdateBodyMap(status, owner, title, description, doneMeans, waitingNote, priority string) map[string]any {
-	body := make(map[string]any)
-	if status != "" {
-		body["status"] = status
-	}
-	if strings.TrimSpace(owner) != "" {
-		body["owner"] = strings.TrimSpace(owner)
-	}
-	if title != "" {
-		body["title"] = title
-	}
-	if description != "" {
-		body["description"] = description
-	}
-	if doneMeans != "" {
-		body["done_means"] = doneMeans
-	}
-	if waitingNote != "" {
-		body["waiting_note"] = waitingNote
-	}
-	if priority != "" {
-		body["priority"] = priority
-	}
-	return body
-}
-
-const maxItemCommentBodyRunes = 16000
-
 func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		body        string
-		bodyFile    string
-		attachments []string
+		body           string
+		textAlias      string
+		bodyFile       string
+		textFileAlias  string
+		attachments    []string
+		idempotencyKey string
 	)
 	cmd := &cobra.Command{
 		Use:   "comment <item_id>",
-		Short: "Append a comment (up to 16000 characters) to a work item without incrementing work_items.revision",
+		Short: "Append a comment (up to 16000 characters) to a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items comment <item_id> (--body '...' | --body-file <path>) [--json|--text]"
+			const hint = "ello items comment <item_id> (--body '...' | --body-file <path>) [--idempotency-key <k>] [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			hasBody := cmd.Flags().Changed("body")
-			hasFile := strings.TrimSpace(bodyFile) != ""
+			if err := validateIdempotencyKey(idempotencyKey); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+
+			hasBody := cmd.Flags().Changed("body") || cmd.Flags().Changed("text")
+			if cmd.Flags().Changed("body") && cmd.Flags().Changed("text") {
+				return rt.failValidation("Provide either --body or --text, not both.", hint)
+			}
+			resolvedFile, fErr := resolveStringAlias(bodyFile, textFileAlias, "--body-file", "--text-file")
+			if fErr != nil {
+				return rt.failValidation(fErr.Error(), hint)
+			}
+			hasFile := resolvedFile != ""
 			if hasBody && hasFile {
 				return rt.failValidation("Provide either --body or --body-file, not both.", hint)
 			}
+
 			resolvedBody := body
+			if cmd.Flags().Changed("text") {
+				resolvedBody = textAlias
+			}
 			if hasFile {
-				raw, err := readSafeRegularFile(bodyFile, maxLocalFileBytes)
+				raw, err := readSafeRegularFile(resolvedFile, maxLocalFileBytes)
 				if err != nil {
 					return rt.failValidation(fmt.Sprintf("Failed to read --body-file: %v", err), hint)
 				}
@@ -808,6 +723,9 @@ func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
 			if strings.TrimSpace(resolvedBody) == "" && len(cleanAtts) == 0 {
 				return rt.failValidation("Either --body, --body-file, or --attachment is required.", hint)
 			}
+			if err := validateTextInput(resolvedBody, "--body"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			if gotRunes := utf8.RuneCountInString(resolvedBody); gotRunes > maxItemCommentBodyRunes {
 				return rt.failValidation(
 					fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", maxItemCommentBodyRunes, gotRunes),
@@ -815,163 +733,129 @@ func newItemsCommentCmd(rt *cliRuntime) *cobra.Command {
 				)
 			}
 
-			if rt.hasBridgeConfig(cmd) {
-				client, _, err := rt.bridgeClient(cmd, hint)
-				if err != nil {
-					return err
+			req := &api.AddWorkItemCommentRequest{
+				ItemId:      itemID,
+				Body:        resolvedBody,
+				Attachments: cleanAtts,
+			}
+			if !rt.isAgentRunEnv(cmd) {
+				req.AuthorKind = "user"
+			}
+			if rt.isDryRun() {
+				var hdrs map[string]string
+				if strings.TrimSpace(idempotencyKey) != "" {
+					hdrs = map[string]string{"Idempotency-Key": strings.TrimSpace(idempotencyKey)}
 				}
-				resp, err := client.InternalAddWorkItemComment(cmd.Context(), &api.InternalAddWorkItemCommentRequest{
-					ItemId:      itemID,
-					Body:        resolvedBody,
-					Attachments: cleanAtts,
-				})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				if rt.isJSON() {
-					return rt.writeJSONOK(resp)
-				}
-				return rt.printer().WriteKV([][2]string{
-					{"COMMENT_ID", resp.Id},
-					{"ITEM_ID", resp.ItemId},
-					{"AUTHOR_KIND", resp.AuthorKind},
-					{"CREATED_AT", resp.CreatedAt},
-				})
+				return rt.emitDryRun(cmd, "POST", "/v1/items/"+itemID+"/comments", nil, hdrs, req)
 			}
 
-			client, err := rt.publicClient(cmd, hint)
+			client, caller, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.AddWorkItemComment(cmd.Context(), &api.AddWorkItemCommentRequest{
-				ItemId:      itemID,
-				AuthorKind:  "user",
-				Body:        resolvedBody,
-				Attachments: cleanAtts,
-			})
+			if caller.IsAgentRun {
+				req.AuthorKind = ""
+			} else {
+				req.AuthorKind = "user"
+			}
+			resp, err := client.WithIdempotencyKey(idempotencyKey).AddWorkItemComment(cmd.Context(), req)
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"COMMENT_ID", resp.Id},
-				{"ITEM_ID", resp.ItemId},
-				{"AUTHOR_KIND", resp.AuthorKind},
-				{"CREATED_AT", resp.CreatedAt},
-			})
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&body, "body", "", "Comment text body")
+	cmd.Flags().StringVar(&textAlias, "text", "", "Alias for --body")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Path to a local file containing the comment text")
+	cmd.Flags().StringVar(&textFileAlias, "text-file", "", "Alias for --body-file")
 	cmd.Flags().StringArrayVar(&attachments, "attachment", nil, "Attachment URI reference (repeatable)")
+	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
 	return cmd
 }
 
 func newItemsProgressCmd(rt *cliRuntime) *cobra.Command {
 	var (
-		percent int
-		note    string
+		percent   int
+		note      string
+		textAlias string
 	)
 	cmd := &cobra.Command{
 		Use:   "progress <item_id>",
 		Short: "Record a structured progress checkpoint (0-100%) on a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items progress <item_id> --percent <0-100> [--note '...'] [--json|--text]"
+			const hint = "ello items progress <item_id> --percent <0-100> [--note '...'] [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 			if !cmd.Flags().Changed("percent") || percent < 0 || percent > 100 {
 				return rt.failValidation("--percent is required and must be an integer between 0 and 100.", hint)
 			}
-			cleanNote := strings.TrimSpace(note)
-			body := fmt.Sprintf("[progress: %d%%]", percent)
-			if cleanNote != "" {
-				body = fmt.Sprintf("[progress: %d%%] %s", percent, cleanNote)
+			resolvedNote, nErr := resolveStringAlias(note, textAlias, "--note", "--text")
+			if nErr != nil {
+				return rt.failValidation(nErr.Error(), hint)
+			}
+			if err := validateTextInput(resolvedNote, "--note"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
 
-			var (
-				commentID string
-				createdAt string
-				kind      = "progress"
-			)
-			if rt.hasBridgeConfig(cmd) {
-				client, _, err := rt.bridgeClient(cmd, hint)
-				if err != nil {
-					return err
-				}
-				resp, err := client.InternalAddWorkItemComment(cmd.Context(), &api.InternalAddWorkItemCommentRequest{
-					ItemId: itemID,
-					Kind:   "progress",
-					Body:   body,
-					Progress: &api.InternalWorkItemProgressPayload{
-						Percent: int32(percent),
-						Note:    cleanNote,
-					},
-				})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				commentID = resp.Id
-				createdAt = resp.CreatedAt
-				if strings.TrimSpace(resp.Kind) != "" {
-					kind = resp.Kind
-				}
+			body := fmt.Sprintf("[progress: %d%%]", percent)
+			if resolvedNote != "" {
+				body = fmt.Sprintf("[progress: %d%%] %s", percent, resolvedNote)
+			}
+			req := &api.AddWorkItemCommentRequest{
+				ItemId: itemID,
+				Kind:   "progress",
+				Body:   body,
+				Progress: &api.WorkItemProgressPayload{
+					Percent: int32(percent),
+					Note:    resolvedNote,
+				},
+			}
+			if !rt.isAgentRunEnv(cmd) {
+				req.AuthorKind = "user"
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "POST", "/v1/items/"+itemID+"/comments", nil, nil, req)
+			}
+
+			client, caller, err := rt.v1Client(cmd, hint)
+			if err != nil {
+				return err
+			}
+			if caller.IsAgentRun {
+				req.AuthorKind = ""
 			} else {
-				client, err := rt.publicClient(cmd, hint)
-				if err != nil {
-					return err
-				}
-				resp, err := client.AddWorkItemComment(cmd.Context(), &api.AddWorkItemCommentRequest{
-					ItemId:     itemID,
-					AuthorKind: "user",
-					Kind:       "progress",
-					Body:       body,
-					Progress: &api.WorkItemProgressPayload{
-						Percent: int32(percent),
-						Note:    cleanNote,
-					},
-				})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				commentID = resp.Id
-				createdAt = resp.CreatedAt
-				if strings.TrimSpace(resp.Kind) != "" {
-					kind = resp.Kind
-				}
+				req.AuthorKind = "user"
 			}
-			if rt.isJSON() {
-				out := map[string]any{
-					"ok":         true,
-					"item_id":    itemID,
-					"comment_id": commentID,
-					"kind":       kind,
-					"percent":    percent,
-					"body":       body,
-					"created_at": createdAt,
-				}
-				if cleanNote != "" {
-					out["note"] = cleanNote
-				}
-				return rt.printer().WriteJSON(out)
+			resp, err := client.AddWorkItemComment(cmd.Context(), req)
+			if err != nil {
+				return rt.failAPI(err, hint)
 			}
-			pairs := [][2]string{
-				{"ITEM_ID", itemID},
-				{"COMMENT_ID", commentID},
-				{"PROGRESS", fmt.Sprintf("%d%%", percent)},
+			kind := "progress"
+			if strings.TrimSpace(resp.Kind) != "" {
+				kind = resp.Kind
 			}
-			if cleanNote != "" {
-				pairs = append(pairs, [2]string{"NOTE", cleanNote})
+			out := map[string]any{
+				"ok":         true,
+				"item_id":    itemID,
+				"comment_id": resp.Id,
+				"kind":       kind,
+				"percent":    percent,
+				"body":       body,
+				"created_at": resp.CreatedAt,
 			}
-			return rt.printer().WriteKV(pairs)
+			if resolvedNote != "" {
+				out["note"] = resolvedNote
+			}
+			return rt.writeResult(cmd, out)
 		},
 	}
 	cmd.Flags().IntVar(&percent, "percent", -1, "Progress percentage (0-100)")
 	cmd.Flags().StringVar(&note, "note", "", "Optional progress note")
+	cmd.Flags().StringVar(&textAlias, "text", "", "Alias for --note")
 	return cmd
 }
 
@@ -986,9 +870,15 @@ func newItemsAttachmentCmd(rt *cliRuntime) *cobra.Command {
 		Short: "Download a work item attachment to a local file with strict path guards",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items attachment get <item_id_or_url> [attachment_id] --out <file> [--json|--text]"
+			const hint = "ello items attachment get <item_id_or_url> [attachment_id] --out <file>"
 			itemID, attID, err := parseAttachmentTargetArgs(args)
 			if err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if err := validateResourceID(attID, "attachment_id"); err != nil {
 				return rt.failValidation(err.Error(), hint)
 			}
 			if strings.TrimSpace(outPath) == "" {
@@ -997,36 +887,25 @@ func newItemsAttachmentCmd(rt *cliRuntime) *cobra.Command {
 			if err := validateLocalFilePath(outPath); err != nil {
 				return rt.failValidation(fmt.Sprintf("Invalid --out path: %v", err), hint)
 			}
-			var (
-				resp map[string]any
-				cErr error
-			)
-			if rt.hasBridgeConfig(cmd) {
-				client, _, bErr := rt.bridgeClient(cmd, hint)
-				if bErr != nil {
-					return bErr
-				}
-				resp, cErr = client.GetWorkItemAttachmentBase64(cmd.Context(), true, itemID, attID)
-			} else {
-				client, pErr := rt.publicClient(cmd, hint)
-				if pErr != nil {
-					return pErr
-				}
-				resp, cErr = client.GetWorkItemAttachmentBase64(cmd.Context(), false, itemID, attID)
+
+			client, _, err := rt.v1Client(cmd, hint)
+			if err != nil {
+				return err
 			}
-			if cErr != nil {
-				return rt.failAPI(cErr, hint)
+			resp, err := client.GetWorkItemAttachmentBase64(cmd.Context(), itemID, attID)
+			if err != nil {
+				return rt.failAPI(err, hint)
 			}
 			b64 := mapString(resp, "data_base64")
 			rawBytes, decErr := base64.StdEncoding.DecodeString(b64)
 			if decErr != nil {
-				return rt.fail("INVALID_ATTACHMENT_PAYLOAD", fmt.Sprintf("Failed to decode base64 attachment: %v", decErr), hint, 1, nil)
+				return rt.fail("INVALID_ATTACHMENT_PAYLOAD", fmt.Sprintf("Failed to decode base64 attachment: %v", decErr), hint, output.ExitRuntime, nil)
 			}
 			writtenPath, wErr := writeSafeLocalFile(outPath, rawBytes)
 			if wErr != nil {
 				return rt.failValidation(fmt.Sprintf("Failed to write --out file: %v", wErr), hint)
 			}
-			out := map[string]any{
+			return rt.writeResult(cmd, map[string]any{
 				"ok":            true,
 				"item_id":       firstNonEmpty(mapString(resp, "item_id"), itemID),
 				"attachment_id": firstNonEmpty(mapString(resp, "attachment_id"), mapString(resp, "filename"), attID),
@@ -1034,16 +913,6 @@ func newItemsAttachmentCmd(rt *cliRuntime) *cobra.Command {
 				"content_type":  mapString(resp, "content_type"),
 				"size_bytes":    len(rawBytes),
 				"output_path":   writtenPath,
-			}
-			if rt.isJSON() {
-				return rt.printer().WriteJSON(out)
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"ITEM_ID", fmt.Sprint(out["item_id"])},
-				{"ATTACHMENT_ID", fmt.Sprint(out["attachment_id"])},
-				{"CONTENT_TYPE", fmt.Sprint(out["content_type"])},
-				{"SIZE_BYTES", fmt.Sprintf("%d", len(rawBytes))},
-				{"OUTPUT_PATH", writtenPath},
 			})
 		},
 	}
@@ -1068,11 +937,6 @@ func parseAttachmentTargetArgs(args []string) (itemID, attachmentID string, err 
 		}
 		pathStr = strings.TrimPrefix(pathStr, "/")
 		parts := strings.Split(pathStr, "/")
-		// Accept:
-		//   v1/items/<item_id>/attachments/<attachment_id>
-		//   internal/v1/items/<item_id>/attachments/<attachment_id>
-		//   items/<item_id>/attachments/<attachment_id>
-		//   <item_id>/<attachment_id>
 		for i := 0; i < len(parts); i++ {
 			if parts[i] == "items" && i+3 < len(parts) && parts[i+2] == "attachments" && i+3 == len(parts)-1 {
 				itemID = strings.TrimSpace(parts[i+1])
@@ -1098,82 +962,85 @@ func parseAttachmentTargetArgs(args []string) (itemID, attachmentID string, err 
 }
 
 func newItemsUnshareCmd(rt *cliRuntime) *cobra.Command {
-	var withBot string
+	var (
+		withBot string
+		toBot   string
+	)
 	cmd := &cobra.Command{
 		Use:   "unshare <item_id>",
 		Short: "Revoke another Bot's share grant on a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items unshare <item_id> --with <bot_id_or_name> [--json|--text]"
+			const hint = "ello items unshare <item_id> --with <bot_id_or_name> [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			target := strings.TrimSpace(withBot)
+			target, err := resolveStringAlias(withBot, toBot, "--with", "--to")
+			if err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
 			if target == "" {
 				return rt.failValidation("--with is required (target Bot ID or name).", hint)
 			}
-			client, _, err := rt.bridgeClient(cmd, hint)
+			if err := validateResourceID(target, "--with"); err != nil {
+				return rt.failValidation(err.Error(), hint)
+			}
+			if rt.isDryRun() {
+				return rt.emitDryRun(cmd, "DELETE", "/v1/items/"+itemID+"/share/"+target, nil, nil, nil)
+			}
+
+			client, _, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalUnshareWorkItem(cmd.Context(), &api.InternalUnshareWorkItemRequest{
+			resp, err := client.UnshareWorkItem(cmd.Context(), &api.UnshareWorkItemRequest{
 				ItemId: itemID,
 				BotId:  target,
 			})
 			if err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.writeJSONOK(resp)
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"ITEM_ID", resp.ItemId},
-				{"BOT_ID", resp.BotId},
-				{"UNSHARED", fmt.Sprintf("%t", resp.Unshared)},
-			})
+			return rt.writeResult(cmd, resp)
 		},
 	}
 	cmd.Flags().StringVar(&withBot, "with", "", "Target Bot ID or name to unshare from")
+	cmd.Flags().StringVar(&toBot, "to", "", "Alias for --with")
 	return cmd
 }
 
 func newItemsDeleteCmd(rt *cliRuntime) *cobra.Command {
-	var force bool
+	var (
+		force bool
+		yes   bool
+	)
 	cmd := &cobra.Command{
 		Use:   "delete <item_id>",
-		Short: "Delete a work item (internal Agent runs may only delete items they own or created)",
+		Short: "Delete a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello items delete <item_id> [--json|--text]"
+			const hint = "ello items delete <item_id> [--force] [--yes] [--dry-run]"
 			itemID := strings.TrimSpace(args[0])
-			if itemID == "" {
-				return rt.failValidation("item_id must not be empty.", hint)
+			if err := validateResourceID(itemID, "item_id"); err != nil {
+				return rt.failValidation(err.Error(), hint)
 			}
-			if rt.hasBridgeConfig(cmd) {
+			if rt.isAgentRunEnv(cmd) && force {
+				return rt.failAuth(
+					"HOST_TOKEN_REQUIRED",
+					"--force is restricted to host operators and cannot be used in an Agent Run.",
+					hint,
+					nil,
+				)
+			}
+			if rt.isDryRun() {
+				var q url.Values
 				if force {
-					return rt.failValidation("--force is restricted to human operators on the public control plane.", hint)
+					q = url.Values{"force": []string{"true"}}
 				}
-				client, _, err := rt.bridgeClient(cmd, hint)
-				if err != nil {
-					return err
-				}
-				resp, err := client.InternalDeleteWorkItem(cmd.Context(), &api.InternalDeleteWorkItemRequest{
-					ItemId: itemID,
-				})
-				if err != nil {
-					return rt.failAPI(err, hint)
-				}
-				if rt.isJSON() {
-					return rt.writeJSONOK(resp)
-				}
-				return rt.printer().WriteKV([][2]string{
-					{"ITEM_ID", resp.ItemId},
-					{"DELETED", fmt.Sprintf("%t", resp.Deleted)},
-				})
+				return rt.emitDryRun(cmd, "DELETE", "/v1/items/"+itemID, q, nil, nil)
 			}
 
-			client, err := rt.publicClient(cmd, hint)
+			client, _, err := rt.v1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
@@ -1183,19 +1050,14 @@ func newItemsDeleteCmd(rt *cliRuntime) *cobra.Command {
 			}); err != nil {
 				return rt.failAPI(err, hint)
 			}
-			if rt.isJSON() {
-				return rt.printer().WriteJSON(map[string]any{
-					"ok":      true,
-					"item_id": itemID,
-					"deleted": true,
-				})
-			}
-			return rt.printer().WriteKV([][2]string{
-				{"ITEM_ID", itemID},
-				{"DELETED", "true"},
+			return rt.writeResult(cmd, map[string]any{
+				"ok":      true,
+				"item_id": itemID,
+				"deleted": true,
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&force, "force", false, "Force delete even with open children/dependents (host public credentials only)")
+	cmd.Flags().BoolVar(&force, "force", false, "Force delete even with open children/dependents (host operators only)")
+	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm non-interactive deletion")
 	return cmd
 }
