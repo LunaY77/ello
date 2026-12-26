@@ -1,9 +1,7 @@
 package automation
 
 import (
-	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,13 +18,11 @@ var (
 func newGitHubCmd(rt *clictx.Runtime) *cobra.Command {
 	ghCmd := &cobra.Command{
 		Use:   "github",
-		Short: "Inspect GitHub status, PR snapshots, watches, audit logs, and policy",
+		Short: "Inspect GitHub status, PR snapshots, audit logs, and policy",
 	}
 	ghCmd.AddCommand(
 		newGitHubStatusCmd(rt),
 		newGitHubPRViewCmd(rt),
-		newGitHubWatchPRCmd(rt),
-		newGitHubUnwatchCmd(rt),
 		newGitHubAuditCmd(rt),
 		newGitHubPolicyCmd(rt),
 	)
@@ -97,89 +93,6 @@ func newGitHubPRViewCmd(rt *clictx.Runtime) *cobra.Command {
 	return cmd
 }
 
-func newGitHubWatchPRCmd(rt *clictx.Runtime) *cobra.Command {
-	var (
-		bot        string
-		itemID     string
-		duration   string
-		maxFix     int
-		fixAttempt int
-		host       string
-		prompt     string
-	)
-	const hint = "ello github watch-pr <owner/repo#n> [--bot <bot>] [--item <id>] [--for 2h] [--max-fix 2] [--dry-run]"
-	cmd := &cobra.Command{
-		Use:   "watch-pr <subject>",
-		Short: "Register a one-shot PR watch with bounded auto-fix attempts",
-		Args:  cobra.ExactArgs(1),
-		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
-			subject := strings.TrimSpace(args[0])
-			if err := clictx.Check(
-				clictx.Required("PR subject", subject),
-				clictx.NoControl("subject", subject),
-				clictx.NoControl("--bot", bot),
-				clictx.OptionalResourceID("--item", itemID),
-				clictx.NoControl("--host", host),
-				clictx.TextInput("--prompt", prompt),
-				clictx.IntRange("--max-fix", maxFix, 0, 10),
-				clictx.IntRange("--attempt", fixAttempt, 1, 10),
-			); err != nil {
-				return err
-			}
-			timeoutSec, err := parseWatchDurationSeconds(duration)
-			if err != nil {
-				return clictx.ValidationErr(err.Error())
-			}
-			req := &api.GitHubWatchPRRequest{
-				Subject:        subject,
-				Bot:            strings.TrimSpace(bot),
-				ItemID:         strings.TrimSpace(itemID),
-				TimeoutSeconds: timeoutSec,
-				MaxFix:         maxFix,
-				FixAttempt:     fixAttempt,
-				Host:           strings.TrimSpace(host),
-				Prompt:         prompt,
-			}
-			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   "/v1/github/watch-pr",
-				Body:   req,
-			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.GitHubWatchPR(cmd.Context(), req)
-			})
-		}),
-	}
-	cmd.Flags().StringVar(&bot, "bot", "", "Target Bot ID or name to wake")
-	cmd.Flags().StringVar(&itemID, "item", "", "Associated WorkItem ID")
-	cmd.Flags().StringVar(&duration, "for", "2h", "Fallback watch duration (e.g. 30m, 2h, 1d)")
-	cmd.Flags().IntVar(&maxFix, "max-fix", 2, "Maximum automatic fix attempts (0-10)")
-	cmd.Flags().IntVar(&fixAttempt, "attempt", 1, "Current fix attempt index (1-10)")
-	cmd.Flags().StringVar(&host, "host", "github.com", "GitHub hostname")
-	cmd.Flags().StringVar(&prompt, "prompt", "", "Custom wake prompt")
-	return cmd
-}
-
-func newGitHubUnwatchCmd(rt *clictx.Runtime) *cobra.Command {
-	const hint = "ello github unwatch <wait_id> [--dry-run]"
-	return &cobra.Command{
-		Use:   "unwatch <wait_id>",
-		Short: "Cancel an armed PR watch",
-		Args:  cobra.ExactArgs(1),
-		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
-			waitID := strings.TrimSpace(args[0])
-			if err := clictx.Check(clictx.ResourceID("wait_id", waitID)); err != nil {
-				return err
-			}
-			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-				Method: http.MethodDelete,
-				Path:   "/v1/github/watch-pr/" + waitID,
-			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.CancelGitHubWatchPR(cmd.Context(), &api.PublicGitHubCancelWatchPRRequest{WaitId: waitID})
-			})
-		}),
-	}
-}
-
 func newGitHubAuditCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
 		outcome string
@@ -219,12 +132,12 @@ func newGitHubAuditCmd(rt *clictx.Runtime) *cobra.Command {
 				BotId:   cleanBot,
 				Outcome: normOutcome,
 				Cursor:  pag.Cursor,
-				Limit:   pag.Limit,
+				Limit:   api.PositiveInt32Ptr(pag.Limit),
 			})
 			if err != nil {
 				return clictx.APIErr(err)
 			}
-			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello github audit", resp.NextCursor, pag.Limit))
+			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello github audit", api.DerefStr(resp.NextCursor), pag.Limit))
 		}),
 	}
 	cmd.Flags().StringVar(&outcome, "outcome", "", "Filter by outcome: allowed|denied|error")
@@ -281,9 +194,9 @@ func newGitHubPolicyCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(rules...); err != nil {
 				return err
 			}
-			payload := &api.GitHubPolicyUpdateRequest{
+			payload := &api.UpdateGitHubPolicyRequest{
 				Mode:          cleanMode,
-				AllowedBotIDs: bots,
+				AllowedBotIds: bots,
 			}
 			return rt.ExecSimpleMutation(cmd, setHint, clictx.MutationSpec{
 				Method:      http.MethodPut,
@@ -291,7 +204,7 @@ func newGitHubPolicyCmd(rt *clictx.Runtime) *cobra.Command {
 				HostOnlyCmd: "ello github policy set",
 				Body:        payload,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.UpdateGitHubPolicyExact(cmd.Context(), payload)
+				return client.UpdateGitHubPolicy(cmd.Context(), payload)
 			})
 		}),
 	}
@@ -300,33 +213,4 @@ func newGitHubPolicyCmd(rt *clictx.Runtime) *cobra.Command {
 
 	policyCmd.AddCommand(showCmd, setCmd)
 	return policyCmd
-}
-
-func parseWatchDurationSeconds(raw string) (int, error) {
-	s := strings.TrimSpace(strings.ToLower(raw))
-	if len(s) < 2 {
-		return 0, fmt.Errorf("invalid duration %q (expected e.g. 30s, 30m, 2h, 1d)", raw)
-	}
-	unit := s[len(s)-1]
-	val, err := strconv.Atoi(s[:len(s)-1])
-	if err != nil || val <= 0 {
-		return 0, fmt.Errorf("invalid duration %q (expected positive integer with s/m/h/d unit)", raw)
-	}
-	var sec int
-	switch unit {
-	case 's':
-		sec = val
-	case 'm':
-		sec = val * 60
-	case 'h':
-		sec = val * 3600
-	case 'd':
-		sec = val * 86400
-	default:
-		return 0, fmt.Errorf("unsupported duration unit %q in %q (allowed: s, m, h, d)", string(unit), raw)
-	}
-	if sec < 1 || sec > 7*86400 {
-		return 0, fmt.Errorf("duration %q out of bounds (1s to 7d)", raw)
-	}
-	return sec, nil
 }

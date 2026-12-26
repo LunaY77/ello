@@ -324,7 +324,7 @@ message DeleteBotResult {
   int64 reassigned_worktree_count = 10 [(api.go_tag) = 'json:"reassigned_worktree_count"'];
   int64 reassigned_session_count = 11 [(api.go_tag) = 'json:"reassigned_session_count"'];
   int64 reassigned_run_count = 12 [(api.go_tag) = 'json:"reassigned_run_count"'];
-  int64 reassigned_workflow_count = 13 [(api.go_tag) = 'json:"reassigned_workflow_count"'];
+  int64 reassigned_automation_count = 13 [(api.go_tag) = 'json:"reassigned_automation_count"'];
   int64 archived_session_count = 14 [(api.go_tag) = 'json:"archived_session_count"'];
 }
 

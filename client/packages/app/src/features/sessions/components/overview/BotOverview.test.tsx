@@ -67,12 +67,12 @@ function buildSampleSessions(): SessionThumbnailItem[] {
     base.push({
       id: `q-${i}`,
       title: i === 1 ? '权限按模式过滤' : `安静会话 ${i}`,
-      kind: i === 2 ? 'workflow' : 'delegation',
+      kind: i === 2 ? 'automation' : 'delegation',
       originBotId: i === 2 ? null : i % 2 === 1 ? 'bot-lead' : 'bot-frontend',
       originBotName: i === 2 ? null : i % 2 === 1 ? '主控' : '前端',
       originBotAvatar:
         i === 2 ? null : i % 2 === 1 ? 'preset:lead' : 'preset:frontend',
-      originWorkflowName: i === 2 ? '每日巡检' : null,
+      originAutomationName: i === 2 ? '每日巡检' : null,
       lastMessagePreview: `已完成第 ${i} 项改动并合入。`,
       state: 'quiet',
       updatedAt: daysAgo(Math.ceil(i / 3)),
@@ -424,7 +424,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       screen.getByTestId('bot-overview-origin-option-all'),
     ).toHaveAttribute('aria-checked', 'true');
     expect(
-      screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
+      screen.getByTestId('bot-overview-origin-option-automation:每日巡检'),
     ).toHaveAttribute('aria-checked', 'false');
 
     await user.click(screen.getByTestId('bot-overview-archived-toggle'));
@@ -433,7 +433,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
 
     await user.click(originTrigger);
     await user.click(
-      screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
+      screen.getByTestId('bot-overview-origin-option-automation:每日巡检'),
     );
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     expect(originTrigger).toHaveTextContent('来源：每日巡检 · 含归档');
@@ -455,7 +455,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     await user.click(originTrigger);
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     expect(
-      screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
+      screen.getByTestId('bot-overview-origin-option-automation:每日巡检'),
     ).toHaveAttribute('aria-checked', 'true');
     expect(
       screen.getByTestId('bot-overview-origin-option-all'),

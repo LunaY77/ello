@@ -49,7 +49,7 @@
    - **端口自动探测胶囊（`TerminalPortPill`）**：后端 `PortScanner` 围绕终端进程树（同时覆盖绑定真实 `worktree_id` 与未绑工作树 Bot 的 `botws_<bot_id>` 合成工作区）探测本机回环 TCP 监听端口，终端顶栏浮现 `localhost:<port>` 胶囊（超出 3 个收纳为 `+N` 下拉），点击即在分屏打开或同源复用内置浏览器预览。
 3. **跨工作台非打断自动铺场（`StageReadyBanner`）**：
    - 调用 `ello terminal stage` 完成服务启动与就绪探活后，服务端通过 **Global Delta SSE（`/v1/events/stream`）** 与关联会话流同步广播 `workbench.command`。
-   - 前端基于当前活跃路由判定焦点礼仪：若用户当前正停留在该目标会话工作台，直接在分屏中铺出预览页与后台终端；若用户正在其他 Bot 概览、其他会话、全局总控台、工作流或设置页，后台静默挂载好目标分屏标签并在顶栏浮出 `8 秒` 自动收起（悬停暂停）的 `StageReadyBanner`（文案格式：`<Bot 纯名> 已准备好「<标题或地址>」 [切过去查看]`，零 `@` 前缀）。
+   - 前端基于当前活跃路由判定焦点礼仪：若用户当前正停留在该目标会话工作台，直接在分屏中铺出预览页与后台终端；若用户正在其他 Bot 概览、其他会话、全局总控台、自动化或设置页，后台静默挂载好目标分屏标签并在顶栏浮出 `8 秒` 自动收起（悬停暂停）的 `StageReadyBanner`（文案格式：`<Bot 纯名> 已准备好「<标题或地址>」 [切过去查看]`，零 `@` 前缀）。
    - 当租约到期回收或执行 `ello terminal cleanup` 时，服务端广播 `workbench.command(action="cleanup_lease", lease_id)`，前端 `closeTabsByLease` 自动关闭关联的临时终端与预览标签。
 
 ---

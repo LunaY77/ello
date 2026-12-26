@@ -8,12 +8,12 @@ export const SESSIONS_COPY = {
   deleteReassignDesc: (name: string, worktrees: number): LocalizedText => ({
     zh:
       worktrees > 0
-        ? `彻底删除 ${name}。名下会话、工作流与 ${String(worktrees)} 个工作树将移交给所选 Bot。`
-        : `彻底删除 ${name}。名下会话与工作流将移交给所选 Bot。`,
+        ? `彻底删除 ${name}。名下会话、自动化与 ${String(worktrees)} 个工作树将移交给所选 Bot。`
+        : `彻底删除 ${name}。名下会话与自动化将移交给所选 Bot。`,
     en:
       worktrees > 0
-        ? `Permanently delete ${name}. Sessions, workflows, and ${String(worktrees)} worktrees will transfer to the selected bot.`
-        : `Permanently delete ${name}. Sessions and workflows will transfer to the selected bot.`,
+        ? `Permanently delete ${name}. Sessions, automations, and ${String(worktrees)} worktrees will transfer to the selected bot.`
+        : `Permanently delete ${name}. Sessions and automations will transfer to the selected bot.`,
   }),
   deleteOrphanDesc: (name: string): LocalizedText => ({
     zh: `彻底删除 ${name}，不移交资产，历史会话记录将归档保留。`,

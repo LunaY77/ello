@@ -472,3 +472,61 @@ func TestBrowserActionExtraArgsHandoffEpochAndScreenshotOutFormatIntegrity(t *te
 		t.Fatalf("expected INVALID_SCREENSHOT_DATA for non-image bytes to .png, got err=%v stderr=%q", err, errOut)
 	}
 }
+
+func TestBrowserOpenFailClosedAndValidationBoundaries(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	// 1. Standalone host `browser open` without bridge credentials fails closed (exit 3)
+	//    with zero HTTP calls (never probing /v1/browser/profiles).
+	setupHostEnv(t, srv.URL)
+	_, errOut, err := runCLI([]string{"browser", "open", "https://example.com"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+		t.Fatalf("standalone browser open: expected exit 3, got err=%v stderr=%q", err, errOut)
+	}
+	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "MISSING_BRIDGE_CREDENTIALS" {
+		t.Fatalf("expected MISSING_BRIDGE_CREDENTIALS, got %+v", env)
+	}
+
+	// 2. `browser open --dry-run` emits exact payload targeting /internal/v1/browser/open
+	//    with empty profile_id preserved for bridge-side default selection and zero HTTP calls.
+	dryOut, dryErr, err := runCLI([]string{"browser", "open", "https://example.com", "--dry-run"}, nil)
+	if err != nil {
+		t.Fatalf("browser open --dry-run failed: err=%v stderr=%q", err, dryErr)
+	}
+	if !strings.Contains(dryOut, `"/internal/v1/browser/open"`) || !strings.Contains(dryOut, `"profile_id":""`) || !strings.Contains(dryOut, `"is_pinned":false`) {
+		t.Fatalf("unexpected browser open --dry-run output: %s", dryOut)
+	}
+
+	// 3. Validation boundary guards fail with exit 2 and zero HTTP calls.
+	invalidCmds := [][]string{
+		{"browser", "open", "https://a.test", "--url", "https://b.test"},
+		{"browser", "open", "--url", ""},
+		{"browser", "batch", "--tab-id", "btab_1", "--steps-json", ""},
+		{"browser", "batch", "--tab-id", "btab_1", "--steps-json", "[]"},
+		{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `{"action":"click"}`},
+		{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `["not-an-object"]`},
+		{"browser", "handoff-resume", "--tab-id", "btab_1", "--expected-control-epoch", "-1"},
+		{"browser", "handoff-resume", "--tab-id", "btab_1", "--action", "invalid"},
+		{"browser", "action", "--tab-id", "btab_1", "--action", "scroll", "--amount", "0"},
+		{"browser", "action", "--tab-id", "btab_1", "--action", "wait", "--ms", "0"},
+	}
+	for _, argv := range invalidCmds {
+		_, vErrOut, vErr := runCLI(argv, nil)
+		exitErr = nil
+		if !errors.As(vErr, &exitErr) || exitErr.Code != output.ExitValidation {
+			t.Fatalf("%v: expected exit 2, got err=%v stderr=%q", argv, vErr, vErrOut)
+		}
+		if env := decodeErrorEnvelope(t, vErrOut); env.Error.Code != "VALIDATION_ERROR" {
+			t.Fatalf("%v: expected VALIDATION_ERROR, got %+v", argv, env)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("expected ZERO HTTP calls across fail-closed, dry-run, and validation tests, got %d", hits)
+	}
+}

@@ -58,10 +58,10 @@ func newOpenFileCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "file",
-				FilePath:   filePath,
-				WorktreeId: strings.TrimSpace(worktreeID),
-				Line:       resolvedLine,
-				Focus:      focus,
+				FilePath:   api.NonEmptyPtr(filePath),
+				WorktreeId: api.NonEmptyPtr(worktreeID),
+				Line:       api.PositiveInt32Ptr(resolvedLine),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}
@@ -91,9 +91,9 @@ func newOpenURLCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "url",
-				Url:        target,
-				WorktreeId: strings.TrimSpace(worktreeID),
-				Focus:      focus,
+				Url:        api.NonEmptyPtr(target),
+				WorktreeId: api.NonEmptyPtr(worktreeID),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}
@@ -116,9 +116,9 @@ func newOpenSessionCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "session",
-				TargetId:   sid,
-				SessionId:  sid,
-				Focus:      focus,
+				TargetId:   api.Ptr(sid),
+				SessionId:  api.Ptr(sid),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}
@@ -140,8 +140,8 @@ func newOpenItemCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "work_item",
-				TargetId:   itemID,
-				Focus:      focus,
+				TargetId:   api.Ptr(itemID),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}
@@ -185,10 +185,10 @@ func newOpenDiffCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "diff",
-				FilePath:   filePath,
-				WorktreeId: strings.TrimSpace(worktreeID),
-				Line:       resolvedLine,
-				Focus:      focus,
+				FilePath:   api.NonEmptyPtr(filePath),
+				WorktreeId: api.NonEmptyPtr(worktreeID),
+				Line:       api.PositiveInt32Ptr(resolvedLine),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}
@@ -219,10 +219,10 @@ func newOpenBotCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "bot",
-				TargetId:   botRef,
-				BotId:      botRef,
-				Tab:        cleanTab,
-				Focus:      focus,
+				TargetId:   api.Ptr(botRef),
+				BotId:      api.Ptr(botRef),
+				Tab:        api.NonEmptyPtr(cleanTab),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}
@@ -245,8 +245,8 @@ func newOpenTerminalCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return executeOpenFocus(cmd, rt, &api.WorkbenchFocusRequest{
 				TargetType: "terminal",
-				TargetId:   tid,
-				Focus:      focus,
+				TargetId:   api.Ptr(tid),
+				Focus:      api.Ptr(focus),
 			}, focus, hint)
 		}),
 	}

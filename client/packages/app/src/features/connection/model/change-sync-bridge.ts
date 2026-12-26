@@ -9,6 +9,7 @@ import {
   isAbort,
   watchChanges,
   type ApiClient,
+  type Automation,
   type Bootstrap,
   type Bot,
   type Connector,
@@ -19,7 +20,6 @@ import {
   type Sleep,
   type Visibility,
   type Watcher,
-  type Workflow,
 } from '@/lib/api';
 import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
@@ -168,12 +168,12 @@ function patchBotRecord(
   return next;
 }
 
-function patchWorkflowRecord(
-  wf: Workflow,
+function patchAutomationRecord(
+  automation: Automation,
   patch: Record<string, unknown>,
   revision: number | null | undefined,
-): Workflow {
-  const next: Workflow = { ...wf };
+): Automation {
+  const next: Automation = { ...automation };
   if (typeof patch.name === 'string') next.name = patch.name;
   if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (
@@ -787,29 +787,29 @@ export class ChangeSyncBridge {
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
           break;
         }
-        case 'workflow':
+        case 'automation':
         case 'once_wait': {
           if (
-            entity === 'workflow' &&
+            entity === 'automation' &&
             isUpdateOp &&
             Object.keys(payload).length > 0
           ) {
-            this.#patchPagedLists<Workflow>(['workflows'], (w) =>
-              w.id === id ? patchWorkflowRecord(w, payload, revision) : w,
+            this.#patchPagedLists<Automation>(['automations'], (a) =>
+              a.id === id ? patchAutomationRecord(a, payload, revision) : a,
             );
           } else {
-            void qc.invalidateQueries({ queryKey: ['workflows'] });
+            void qc.invalidateQueries({ queryKey: ['automations'] });
           }
           break;
         }
-        case 'workflow_run': {
-          const wfId = scope.workflow_id;
-          if (wfId) {
+        case 'automation_run': {
+          const automationId = scope.automation_id;
+          if (automationId) {
             void qc.invalidateQueries({
-              queryKey: queryKeys.workflowRuns(wfId),
+              queryKey: queryKeys.automationRuns(automationId),
             });
           }
-          void qc.invalidateQueries({ queryKey: ['workflows'] });
+          void qc.invalidateQueries({ queryKey: ['automations'] });
           break;
         }
         case 'connector': {

@@ -22,7 +22,7 @@
 
 1. **极简工具栏与视口几何同步（`BrowserTab`）**：
    - 从会话顶栏 `SessionTopBarActions` 或 `ello space browser open` 打开内置浏览器标签页。顶栏采用单行布局：左侧为后退、前进、刷新/停止，中间为带协议安全锁标识与失焦校验的地址栏（输入 `localhost:5173` 自动补全 `http://`，公网域名默认补全 `https://`），右侧固定 3 个高频动作：`元素批注拾取（Inspect）`、`截取当前视口入输入框` 与 `更多菜单`（外部浏览器打开、独立打开 DevTools）。
-   - **视口跟随与冻结帧无闪烁避让**：视口区域由 `ResizeObserver` 联合布局过渡事件将 CSS 像素矩形按帧同步至 Electron 主进程 `WebContentsView`。当左侧栏执行 `240ms` 推开/收起动画，或检测到顶层弹窗、下拉菜单、命令面板、全局一叠（`LiveDeckOverlay`）、图片全屏灯箱、分屏拖拽态及切往全页路由（总控台/工作流/连接器/设置）时，先调用 `captureBrowserFreezeFrame` 抓取静态画面贴在占位层，再将原生视图置为 `visible: false`，杜绝原生窗口穿透浮层或动画过程白闪，避让结束立即无缝恢复（展开左侧 `BrowserCommentsPopover` 批注详情浮层时豁免隐藏，便于边看批注边核对右侧页面）。
+   - **视口跟随与冻结帧无闪烁避让**：视口区域由 `ResizeObserver` 联合布局过渡事件将 CSS 像素矩形按帧同步至 Electron 主进程 `WebContentsView`。当左侧栏执行 `240ms` 推开/收起动画，或检测到顶层弹窗、下拉菜单、命令面板、全局一叠（`LiveDeckOverlay`）、图片全屏灯箱、分屏拖拽态及切往全页路由（总控台/自动化/连接器/设置）时，先调用 `captureBrowserFreezeFrame` 抓取静态画面贴在占位层，再将原生视图置为 `visible: false`，杜绝原生窗口穿透浮层或动画过程白闪，避让结束立即无缝恢复（展开左侧 `BrowserCommentsPopover` 批注详情浮层时豁免隐藏，便于边看批注边核对右侧页面）。
    - **受管工作树本地 HTML 预览**：直接点击工作树中的 `.html`/`.htm` 文件或调用 `ello space browser open` 时，主进程与服务端 `AllowedFileRoots` 统一放行已绑定项目根目录及 `~/.ello/worktrees/<project>/<wt>/` 受管工作树下的本地文件预览。
 2. **元素圈选拾取与随消息多模态直发**：
    - 点击工具栏拾取按钮进入 `inspect_mode`：鼠标悬停网页元素时高亮边框与标签选择器，点击目标元素弹出轻量批注框；提交评语后，主进程先撤除高亮框再按元素包围盒截取高清局部图，在页面右侧边缘挂上蓝色定位图钉，并将草稿写入配对会话的前端内存状态。

@@ -198,7 +198,7 @@ export class ApiClient {
   readonly resolveBotOffer: SessionActionsApi['resolveBotOffer'];
   readonly image: SessionsApi['image'];
 
-  // ---- F. Work Items、Connectors 与协同控制面（Inbox/Workflows/Swarms/Bot Folders） ----
+  // ---- F. Work Items、Connectors 与协同控制面（Inbox/Automations/Swarms/Bot Folders） ----
   readonly listWorkItems: WorkItemsApi['listWorkItems'];
   readonly createWorkItem: WorkItemsApi['createWorkItem'];
   readonly getWorkItem: WorkItemsApi['getWorkItem'];
@@ -233,13 +233,13 @@ export class ApiClient {
   readonly listInbox: CoordinationApi['listInbox'];
   readonly getInboxItem: CoordinationApi['getInboxItem'];
   readonly resolveInboxItem: CoordinationApi['resolveInboxItem'];
-  readonly listWorkflows: CoordinationApi['listWorkflows'];
-  readonly createWorkflow: CoordinationApi['createWorkflow'];
-  readonly getWorkflow: CoordinationApi['getWorkflow'];
-  readonly updateWorkflow: CoordinationApi['updateWorkflow'];
-  readonly deleteWorkflow: CoordinationApi['deleteWorkflow'];
-  readonly triggerWorkflow: CoordinationApi['triggerWorkflow'];
-  readonly listWorkflowRuns: CoordinationApi['listWorkflowRuns'];
+  readonly listAutomations: CoordinationApi['listAutomations'];
+  readonly createAutomation: CoordinationApi['createAutomation'];
+  readonly getAutomation: CoordinationApi['getAutomation'];
+  readonly updateAutomation: CoordinationApi['updateAutomation'];
+  readonly deleteAutomation: CoordinationApi['deleteAutomation'];
+  readonly triggerAutomation: CoordinationApi['triggerAutomation'];
+  readonly listAutomationRuns: CoordinationApi['listAutomationRuns'];
   readonly listSwarmTasks: CoordinationApi['listSwarmTasks'];
   readonly listSwarmMessages: CoordinationApi['listSwarmMessages'];
   readonly listBotFolders: CoordinationApi['listBotFolders'];
@@ -431,13 +431,13 @@ export class ApiClient {
     this.listInbox = coordination.listInbox;
     this.getInboxItem = coordination.getInboxItem;
     this.resolveInboxItem = coordination.resolveInboxItem;
-    this.listWorkflows = coordination.listWorkflows;
-    this.createWorkflow = coordination.createWorkflow;
-    this.getWorkflow = coordination.getWorkflow;
-    this.updateWorkflow = coordination.updateWorkflow;
-    this.deleteWorkflow = coordination.deleteWorkflow;
-    this.triggerWorkflow = coordination.triggerWorkflow;
-    this.listWorkflowRuns = coordination.listWorkflowRuns;
+    this.listAutomations = coordination.listAutomations;
+    this.createAutomation = coordination.createAutomation;
+    this.getAutomation = coordination.getAutomation;
+    this.updateAutomation = coordination.updateAutomation;
+    this.deleteAutomation = coordination.deleteAutomation;
+    this.triggerAutomation = coordination.triggerAutomation;
+    this.listAutomationRuns = coordination.listAutomationRuns;
     this.listSwarmTasks = coordination.listSwarmTasks;
     this.listSwarmMessages = coordination.listSwarmMessages;
     this.listBotFolders = coordination.listBotFolders;

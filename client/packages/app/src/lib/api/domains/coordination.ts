@@ -1,9 +1,12 @@
 import { createIdempotencyKey, type ApiTransport } from '../transport';
 import type {
+  Automation,
+  AutomationPage,
+  AutomationRunPage,
   BotFolderListResponse,
   BotFolderView,
+  CreateAutomationInput,
   CreateBotFolderInput,
-  CreateWorkflowInput,
   InboxItem,
   InboxListResponse,
   InboxQuery,
@@ -13,17 +16,14 @@ import type {
   ReorderBotFoldersInput,
   SwarmMessageListResponse,
   SwarmTaskListResponse,
-  TriggerWorkflowRequest,
-  TriggerWorkflowResponse,
+  TriggerAutomationRequest,
+  TriggerAutomationResponse,
+  UpdateAutomationInput,
   UpdateBotFolderInput,
-  UpdateWorkflowInput,
-  Workflow,
-  WorkflowPage,
-  WorkflowRunPage,
 } from '../types';
 
 /**
- * 协同控制面接口：统一审批收件箱（Inbox）、定时/触发工作流（Workflows）、
+ * 协同控制面接口：统一审批收件箱（Inbox）、定时/触发自动化（Automations）、
  * 多 Agent Swarm 与左侧栏 Bot 文件夹分类（Bot Folders）。
  */
 export function createCoordinationApi(transport: ApiTransport) {
@@ -67,9 +67,9 @@ export function createCoordinationApi(transport: ApiTransport) {
       );
     },
 
-    // ---- Workflows ----
+    // ---- Automations ----
 
-    listWorkflows: (
+    listAutomations: (
       query: {
         bot_id?: string;
         project_id?: string;
@@ -78,9 +78,9 @@ export function createCoordinationApi(transport: ApiTransport) {
         limit?: number;
       } = {},
       signal?: AbortSignal,
-    ): Promise<WorkflowPage> => {
+    ): Promise<AutomationPage> => {
       return transport.unwrap(
-        transport.client.GET('/v1/workflows', {
+        transport.client.GET('/v1/automations', {
           params: {
             query: {
               bot_id: query.bot_id,
@@ -94,56 +94,62 @@ export function createCoordinationApi(transport: ApiTransport) {
       );
     },
 
-    createWorkflow: (
-      body: CreateWorkflowInput,
+    createAutomation: (
+      body: CreateAutomationInput,
       signal?: AbortSignal,
-    ): Promise<Workflow> => {
+    ): Promise<Automation> => {
       return transport.unwrap(
-        transport.client.POST('/v1/workflows', { body, signal }),
+        transport.client.POST('/v1/automations', { body, signal }),
       );
     },
 
-    getWorkflow: (wfId: string, signal?: AbortSignal): Promise<Workflow> => {
+    getAutomation: (
+      automationId: string,
+      signal?: AbortSignal,
+    ): Promise<Automation> => {
       return transport.unwrap(
-        transport.client.GET('/v1/workflows/{wf_id}', {
-          params: { path: { wf_id: wfId } },
+        transport.client.GET('/v1/automations/{automation_id}', {
+          params: { path: { automation_id: automationId } },
           signal,
         }),
       );
     },
 
-    updateWorkflow: (
-      wfId: string,
-      body: UpdateWorkflowInput,
+    updateAutomation: (
+      automationId: string,
+      body: UpdateAutomationInput,
       signal?: AbortSignal,
-    ): Promise<Workflow> => {
+    ): Promise<Automation> => {
       return transport.unwrap(
-        transport.client.PATCH('/v1/workflows/{wf_id}', {
-          params: { path: { wf_id: wfId } },
+        transport.client.PATCH('/v1/automations/{automation_id}', {
+          params: { path: { automation_id: automationId } },
           body,
           signal,
         }),
       );
     },
 
-    deleteWorkflow: (wfId: string, signal?: AbortSignal): Promise<void> => {
+    deleteAutomation: (
+      automationId: string,
+      signal?: AbortSignal,
+    ): Promise<void> => {
       return transport.unwrapVoid(
-        transport.client.DELETE('/v1/workflows/{wf_id}', {
-          params: { path: { wf_id: wfId } },
+        transport.client.DELETE('/v1/automations/{automation_id}', {
+          params: { path: { automation_id: automationId } },
           signal,
         }),
       );
     },
 
-    triggerWorkflow: (
-      wfId: string,
-      body: TriggerWorkflowRequest = {},
+    triggerAutomation: (
+      automationId: string,
+      body: TriggerAutomationRequest = {},
       signal?: AbortSignal,
       idempotencyKey = createIdempotencyKey(),
-    ): Promise<TriggerWorkflowResponse> => {
+    ): Promise<TriggerAutomationResponse> => {
       return transport.unwrap(
-        transport.client.POST('/v1/workflows/{wf_id}/run', {
-          params: { path: { wf_id: wfId } },
+        transport.client.POST('/v1/automations/{automation_id}/run', {
+          params: { path: { automation_id: automationId } },
           body,
           headers: { 'Idempotency-Key': idempotencyKey },
           signal,
@@ -151,14 +157,14 @@ export function createCoordinationApi(transport: ApiTransport) {
       );
     },
 
-    listWorkflowRuns: (
-      wfId: string,
+    listAutomationRuns: (
+      automationId: string,
       query: { cursor?: string | null; limit?: number } = {},
       signal?: AbortSignal,
-    ): Promise<WorkflowRunPage> => {
+    ): Promise<AutomationRunPage> => {
       return transport.unwrap(
-        transport.client.GET('/v1/workflows/{wf_id}/runs', {
-          params: { path: { wf_id: wfId }, query },
+        transport.client.GET('/v1/automations/{automation_id}/runs', {
+          params: { path: { automation_id: automationId }, query },
           signal,
         }),
       );

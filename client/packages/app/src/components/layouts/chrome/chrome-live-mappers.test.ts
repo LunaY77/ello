@@ -97,8 +97,8 @@ function buildSession(
     muted: false,
     origin_bot_id: null,
     origin_bot_name: null,
-    origin_workflow_id: null,
-    origin_workflow_name: null,
+    origin_automation_id: null,
+    origin_automation_name: null,
     overrides: {},
     parent_call_id: null,
     parent_session_id: null,
@@ -345,7 +345,7 @@ describe('chrome-live-mappers (Node pure logic)', () => {
       bot_id: 'b1',
       bot_name: '@Lead',
       title: 'Release Sync',
-      origin_workflow_name: 'Nightly Check',
+      origin_automation_name: 'Nightly Check',
     });
 
     expect(
@@ -370,7 +370,7 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     });
 
     const automationsPage = projectTopBarRoute({
-      route: { kind: 'workflows', botId: null, sessionId: null },
+      route: { kind: 'automations', botId: null, sessionId: null },
       bots: [bot],
       sessions: [session],
       locale: 'zh-CN',

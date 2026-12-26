@@ -44,6 +44,198 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/automations': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List automations
+     * @description List automations. Returns paginated automation definitions; agent_run callers are restricted to automations owned by their own Bot.
+     */
+    get: operations['OrchestrateService_ListAutomations'];
+    put?: never;
+    /**
+     * Create an automation definition
+     * @description Create an automation definition. Registers a cron, interval, event, or manual automation; agent_run callers are scoped to their own Bot and authorized resources.
+     */
+    post: operations['OrchestrateService_CreateAutomation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/constraints': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get automation validation constraints and guardrails
+     * @description Get automation validation constraints and guardrails. Returns legal automation enums and per-harness cadence guardrails.
+     */
+    get: operations['OrchestrateService_GetAutomationConstraints'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/events/{event_name}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trigger event-driven automations by event name
+     * @description Trigger event-driven automations by event name. Dispatches event_name and payload to matching enabled event automations.
+     */
+    post: operations['OrchestrateService_TriggerEventAutomations'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/{automation_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get an automation definition
+     * @description Get an automation definition. Returns automation metadata and schedule state for automation_id; agent_run callers require ownership.
+     */
+    get: operations['OrchestrateService_GetAutomation'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete an automation definition
+     * @description Delete an automation definition. Permanently removes automation_id; agent_run callers require ownership.
+     */
+    delete: operations['OrchestrateService_DeleteAutomation'];
+    options?: never;
+    head?: never;
+    /**
+     * Update an automation definition
+     * @description Update an automation definition. Partially updates schedule, prompt, or bindings under optimistic expected_revision.
+     */
+    patch: operations['OrchestrateService_UpdateAutomation'];
+    trace?: never;
+  };
+  '/v1/automations/{automation_id}/disable': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Disable an automation definition
+     * @description Disable an automation definition. Pauses scheduled and event triggers for automation_id.
+     */
+    post: operations['OrchestrateService_DisableAutomation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/{automation_id}/enable': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Enable an automation definition
+     * @description Enable an automation definition. Resumes scheduled or event triggers for automation_id.
+     */
+    post: operations['OrchestrateService_EnableAutomation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/{automation_id}/run': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Trigger an automation manually
+     * @description Trigger an automation manually. Enqueues an asynchronous run of automation_id and returns HTTP 202 Accepted or 409 on overlap skip.
+     */
+    post: operations['OrchestrateService_RunAutomation'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/{automation_id}/runs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List execution runs for an automation
+     * @description List execution runs for an automation. Returns paginated historical and active automation runs for automation_id.
+     */
+    get: operations['OrchestrateService_ListAutomationRuns'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/automations/{automation_id}/runs/{run_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get a single automation run
+     * @description Get a single automation run. Returns redacted run output summary, delivery status, and timing for run_id.
+     */
+    get: operations['OrchestrateService_GetAutomationRun'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/bootstrap': {
     parameters: {
       query?: never;
@@ -1071,7 +1263,7 @@ export interface paths {
     put?: never;
     /**
      * Receive an HMAC-signed GitHub webhook event
-     * @description Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching workflow events.
+     * @description Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching automation events.
      */
     post: operations['ConnectorService_ReceiveGitHubWebhook'];
     delete?: never;
@@ -2481,13 +2673,13 @@ export interface paths {
     };
     /**
      * List sessions with filters and keyset pagination
-     * @description List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_workflow_id, live state, and search query.
+     * @description List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_automation_id, live state, and search query.
      */
     get: operations['SessionService_ListSessions'];
     put?: never;
     /**
      * Create a new session
-     * @description Create a new session. Provisions a home, project, btw, delegation, or workflow session and initializes its JSONL journal and scratch directory.
+     * @description Create a new session. Provisions a home, project, btw, delegation, or automation session and initializes its JSONL journal and scratch directory.
      */
     post: operations['SessionService_CreateSession'];
     delete?: never;
@@ -3460,158 +3652,6 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/workflows': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List workflows
-     * @description List workflows. Returns paginated workflow definitions; agent_run callers are restricted to workflows owned by their own Bot.
-     */
-    get: operations['OrchestrateService_ListWorkflows'];
-    put?: never;
-    /**
-     * Create a workflow definition
-     * @description Create a workflow definition. Registers a cron, interval, event, or manual workflow; agent_run callers are scoped to their own Bot and authorized resources.
-     */
-    post: operations['OrchestrateService_CreateWorkflow'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/workflows/constraints': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get workflow validation constraints and guardrails
-     * @description Get workflow validation constraints and guardrails. Returns legal workflow enums and per-harness cadence guardrails.
-     */
-    get: operations['OrchestrateService_GetWorkflowConstraints'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/workflows/events/{event_name}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Trigger event-driven workflows by event name
-     * @description Trigger event-driven workflows by event name. Dispatches event_name and payload to matching enabled event workflows.
-     */
-    post: operations['OrchestrateService_TriggerEventWorkflows'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/workflows/{wf_id}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get a workflow definition
-     * @description Get a workflow definition. Returns workflow metadata and schedule state for wf_id; agent_run callers require ownership.
-     */
-    get: operations['OrchestrateService_GetWorkflow'];
-    put?: never;
-    post?: never;
-    /**
-     * Delete a workflow definition
-     * @description Delete a workflow definition. Permanently removes wf_id; agent_run callers require ownership.
-     */
-    delete: operations['OrchestrateService_DeleteWorkflow'];
-    options?: never;
-    head?: never;
-    /**
-     * Update a workflow definition
-     * @description Update a workflow definition. Partially updates schedule, prompt, or bindings under optimistic expected_revision.
-     */
-    patch: operations['OrchestrateService_UpdateWorkflow'];
-    trace?: never;
-  };
-  '/v1/workflows/{wf_id}/run': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Trigger a workflow manually
-     * @description Trigger a workflow manually. Enqueues an asynchronous run of wf_id and returns HTTP 202 Accepted or 409 on overlap skip.
-     */
-    post: operations['OrchestrateService_RunWorkflow'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/workflows/{wf_id}/runs': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List execution runs for a workflow
-     * @description List execution runs for a workflow. Returns paginated historical and active workflow runs for wf_id.
-     */
-    get: operations['OrchestrateService_ListWorkflowRuns'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/workflows/{wf_id}/runs/{wfr_id}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get a single workflow run
-     * @description Get a single workflow run. Returns redacted run output summary, delivery status, and timing for wfr_id.
-     */
-    get: operations['OrchestrateService_GetWorkflowRun'];
-    put?: never;
-    post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
   '/v1/worktrees/ps': {
     parameters: {
       query?: never;
@@ -4425,8 +4465,131 @@ export interface components {
     /** @enum {string} */
     AuthMode:
       'personal_subscription' | 'api_key' | 'enterprise_adc' | 'unknown';
+    /**
+     * @description AutomationConstraintsResponse reports allowed automation enums and active
+     *      harness safety guardrails for GET /v1/automations/constraints.
+     */
+    AutomationConstraintsResponse: {
+      allowed_delivery_policies: components['schemas']['AutomationDeliveryPolicy'][];
+      allowed_overlap_policies: components['schemas']['AutomationOverlapPolicy'][];
+      allowed_trigger_kinds: components['schemas']['AutomationTriggerKind'][];
+      bot_id?: string | null;
+      /** Format: int64 */
+      cli_min_cadence_seconds: number;
+      harnesses: components['schemas']['AutomationHarnessConstraintView'][];
+      resolved_harness_id?: string | null;
+    };
+    /** @enum {string} */
+    AutomationDeliveryPolicy: 'always' | 'on_non_empty' | 'on_alert' | 'never';
+    /** @enum {string} */
+    AutomationDeliveryReason:
+      | 'no_target'
+      | 'policy_never'
+      | 'empty_output'
+      | 'not_alert'
+      | 'precheck_skipped'
+      | 'run_failed'
+      | 'delivery_error';
+    /** @enum {string} */
+    AutomationDeliveryStatus: 'pending' | 'sent' | 'failed' | 'skipped';
     /** @description AutomationEmptyResponse represents an empty HTTP 204 No Content response. */
     AutomationEmptyResponse: Record<string, never>;
+    /**
+     * @description AutomationHarnessConstraintView describes the resolved auth mode and active
+     *      Ello automation safety guardrails for a single execution harness.
+     */
+    AutomationHarnessConstraintView: {
+      allowed_overlap_policies: components['schemas']['AutomationOverlapPolicy'][];
+      auth_mode: components['schemas']['AuthMode'];
+      guardrail_note?: string | null;
+      harness_id: components['schemas']['HarnessId'];
+      /** Format: int64 */
+      min_interval_seconds: number;
+      subscription_guardrail_active: boolean;
+    };
+    /** @enum {string} */
+    AutomationLastStatus:
+      'idle' | 'running' | 'completed' | 'failed' | 'skipped_precheck';
+    /** @enum {string} */
+    AutomationOverlapPolicy: 'skip' | 'queue' | 'parallel';
+    /** @description AutomationPage returns cursor-paginated automations. */
+    AutomationPage: {
+      has_more: boolean;
+      items: components['schemas']['AutomationView'][];
+      next_cursor?: string | null;
+    };
+    /** @description AutomationRunPage returns cursor-paginated automation runs. */
+    AutomationRunPage: {
+      has_more: boolean;
+      items: components['schemas']['AutomationRunView'][];
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    AutomationRunSource: 'schedule' | 'manual' | 'event';
+    /** @enum {string} */
+    AutomationRunStatus:
+      | 'queued'
+      | 'prechecking'
+      | 'skipped_precheck'
+      | 'running'
+      | 'completed'
+      | 'failed';
+    /** @description AutomationRunView is the immutable read-only projection of an automation run. */
+    AutomationRunView: {
+      automation_id: string;
+      delivery_reason?:
+        components['schemas']['AutomationDeliveryReason'] | null;
+      delivery_status?:
+        components['schemas']['AutomationDeliveryStatus'] | null;
+      /** Format: int64 */
+      duration_ms?: number | null;
+      ended_at?: string | null;
+      error_message?: string | null;
+      id: string;
+      output_preview?: string | null;
+      output_summary?: string | null;
+      /** Format: int64 */
+      precheck_exit?: number | null;
+      precheck_output?: string | null;
+      run_id?: string | null;
+      session_id?: string | null;
+      started_at: string;
+      status: components['schemas']['AutomationRunStatus'];
+      trigger_source: components['schemas']['AutomationRunSource'];
+    };
+    /** @enum {string} */
+    AutomationTriggerKind: 'cron' | 'interval' | 'event' | 'manual';
+    /** @description AutomationView is the immutable read-only projection of an automation definition. */
+    AutomationView: {
+      bot_id: string;
+      created_at: string;
+      deadline_at?: string | null;
+      delivery_policy: components['schemas']['AutomationDeliveryPolicy'];
+      enabled: boolean;
+      id: string;
+      last_run_at?: string | null;
+      last_run_id?: string | null;
+      last_status: components['schemas']['AutomationLastStatus'];
+      name: string;
+      next_fire_at?: string | null;
+      once?: boolean;
+      overlap_policy: components['schemas']['AutomationOverlapPolicy'];
+      precheck_cmd?: string | null;
+      /** Format: int64 */
+      precheck_timeout_s: number;
+      project_id?: string | null;
+      prompt: string;
+      /** Format: int64 */
+      revision: number;
+      schedule_expr?: string | null;
+      target_connector_id?: string | null;
+      target_peer_id?: string | null;
+      timezone: string;
+      trigger_kind: components['schemas']['AutomationTriggerKind'];
+      updated_at: string;
+      work_item_id?: string | null;
+      worktree_id?: string | null;
+    };
     /** @description BatchSendCodeCommentsRequest transitions open code comments to sent atomically. */
     BatchSendCodeCommentsRequest: {
       comment_ids?: string[];
@@ -5358,6 +5521,31 @@ export interface components {
       queued_at?: string | null;
       state: string;
     };
+    /** @description CreateAutomationRequest creates an automation definition via POST /v1/automations. */
+    CreateAutomationRequest: {
+      bot_id?: string;
+      deadline_at?: string | null;
+      delivery_policy?: components['schemas']['AutomationDeliveryPolicy'];
+      enabled?: boolean | null;
+      event_filter?: {
+        [key: string]: unknown;
+      } | null;
+      name?: string;
+      once?: boolean;
+      overlap_policy?: components['schemas']['AutomationOverlapPolicy'];
+      precheck_cmd?: string | null;
+      /** Format: int64 */
+      precheck_timeout_s?: number;
+      project_id?: string | null;
+      prompt?: string;
+      schedule_expr?: string | null;
+      target_connector_id?: string | null;
+      target_peer_id?: string | null;
+      timezone?: string;
+      trigger_kind?: components['schemas']['AutomationTriggerKind'];
+      work_item_id?: string | null;
+      worktree_id?: string | null;
+    };
     /** @description CreateBotFolderInput creates a Bot folder with optional position and member bots. */
     CreateBotFolderInput: {
       bot_ids?: string[];
@@ -5404,7 +5592,7 @@ export interface components {
     /** @description CreateBrowserTabRequest opens a new controlled browser tab. */
     CreateBrowserTabRequest: {
       computer_target?: string | null;
-      is_background_workflow?: boolean;
+      is_background_automation?: boolean;
       is_pinned?: boolean;
       opened_by?: string;
       preferred_host_id?: string | null;
@@ -5524,31 +5712,6 @@ export interface components {
       waiting_note?: string | null;
       worktree_id?: string | null;
     };
-    /** @description CreateWorkflowRequest creates a workflow definition via POST /v1/workflows. */
-    CreateWorkflowRequest: {
-      bot_id?: string;
-      deadline_at?: string | null;
-      delivery_policy?: components['schemas']['WorkflowDeliveryPolicy'];
-      enabled?: boolean | null;
-      event_filter?: {
-        [key: string]: unknown;
-      } | null;
-      name?: string;
-      once?: boolean;
-      overlap_policy?: components['schemas']['WorkflowOverlapPolicy'];
-      precheck_cmd?: string | null;
-      /** Format: int64 */
-      precheck_timeout_s?: number;
-      project_id?: string | null;
-      prompt?: string;
-      schedule_expr?: string | null;
-      target_connector_id?: string | null;
-      target_peer_id?: string | null;
-      timezone?: string;
-      trigger_kind?: components['schemas']['WorkflowTriggerKind'];
-      work_item_id?: string | null;
-      worktree_id?: string | null;
-    };
     /** @description CreateWorktreeDirRequest creates a new directory inside a worktree sandbox. */
     CreateWorktreeDirRequest: {
       parents?: boolean | null;
@@ -5589,6 +5752,7 @@ export interface components {
       session_reuse_mode?: string | null;
       target: components['schemas']['ResolvedPeerTargetView'];
       task: components['schemas']['SwarmTaskView'];
+      task_id?: string | null;
       woke_run_id?: string | null;
     };
     /** @description DelegationStartItemRequest defines one task inside a batch delegation request. */
@@ -5640,6 +5804,8 @@ export interface components {
       orphan_archived: boolean;
       reassign_to_bot_id?: string | null;
       /** Format: int64 */
+      reassigned_automation_count: number;
+      /** Format: int64 */
       reassigned_connector_count: number;
       /** Format: int64 */
       reassigned_project_count: number;
@@ -5647,8 +5813,6 @@ export interface components {
       reassigned_run_count: number;
       /** Format: int64 */
       reassigned_session_count: number;
-      /** Format: int64 */
-      reassigned_workflow_count: number;
       /** Format: int64 */
       reassigned_worktree_count: number;
     };
@@ -5816,7 +5980,7 @@ export interface components {
       extra_args?: components['schemas']['BrowserActionExtraArgs'] | null;
       harness?: components['schemas']['HarnessId'];
       interactive_only?: boolean | null;
-      is_background_workflow?: boolean;
+      is_background_automation?: boolean;
       key?: string | null;
       preferred_host_id?: string | null;
       ref?: string | null;
@@ -5840,7 +6004,7 @@ export interface components {
       computer_target?: string | null;
       expect_url?: string | null;
       harness?: components['schemas']['HarnessId'];
-      is_background_workflow?: boolean;
+      is_background_automation?: boolean;
       preferred_host_id?: string | null;
       run_id?: string | null;
       session_id?: string | null;
@@ -5899,6 +6063,7 @@ export interface components {
       ok: boolean;
       session_reuse_mode?: string | null;
       task: components['schemas']['SwarmTaskView'];
+      task_id?: string | null;
       woke_run_id?: string | null;
     };
     /** @description ForegroundProcessView describes an active foreground process inside a PTY. */
@@ -7363,6 +7528,13 @@ export interface components {
       prefill_text: string;
       rewind_id: string;
     };
+    /** @description RunAutomationRequest manually triggers an automation run with optional payload/prompt overrides. */
+    RunAutomationRequest: {
+      event_payload?: {
+        [key: string]: unknown;
+      } | null;
+      override_prompt?: string | null;
+    };
     /** @description RunScoreResponse reports local persistence and Langfuse forwarding results. */
     RunScoreResponse: {
       data_type: components['schemas']['ScoreDataType'];
@@ -7384,13 +7556,6 @@ export interface components {
       | 'failed'
       | 'cancelled'
       | 'interrupted';
-    /** @description RunWorkflowRequest manually triggers a workflow run with optional payload/prompt overrides. */
-    RunWorkflowRequest: {
-      event_payload?: {
-        [key: string]: unknown;
-      } | null;
-      override_prompt?: string | null;
-    };
     /** @enum {string} */
     ScoreDataType: 'NUMERIC' | 'BOOLEAN' | 'CATEGORICAL';
     /** @enum {string} */
@@ -7514,7 +7679,7 @@ export interface components {
     /** @description SessionEmptyResponse represents an empty HTTP 204 No Content or binary/SSE response. */
     SessionEmptyResponse: Record<string, never>;
     /** @enum {string} */
-    SessionKind: 'home' | 'project' | 'btw' | 'delegation' | 'workflow';
+    SessionKind: 'home' | 'project' | 'btw' | 'delegation' | 'automation';
     /** @description SessionListResponse returns keyset-paginated sessions. */
     SessionListResponse: {
       has_more: boolean;
@@ -7570,10 +7735,10 @@ export interface components {
       /** Format: int64 */
       latest_seq: number;
       muted: boolean;
+      origin_automation_id?: string | null;
+      origin_automation_name?: string | null;
       origin_bot_id?: string | null;
       origin_bot_name?: string | null;
-      origin_workflow_id?: string | null;
-      origin_workflow_name?: string | null;
       overrides: components['schemas']['SessionOverridesView'];
       parent_call_id?: string | null;
       parent_session_id?: string | null;
@@ -7725,6 +7890,7 @@ export interface components {
       session_reuse_mode?: string | null;
       swarm_id: string;
       task?: components['schemas']['SwarmTaskView'] | null;
+      task_id?: string | null;
     };
     /** @description StopSessionView reports the outcome of stopping or cancelling a session run. */
     StopSessionView: {
@@ -7753,6 +7919,7 @@ export interface components {
       bot_id: string;
       ended_at?: string | null;
       id: string;
+      progress_note?: string | null;
       run_id?: string | null;
       session_id: string;
       started_at: string;
@@ -7793,6 +7960,7 @@ export interface components {
       /** Format: int32 */
       pending_approval_count: number;
       pending_approvals?: components['schemas']['PendingApprovalSummary'][];
+      progress_summary?: string | null;
       result?: {
         [key: string]: unknown;
       } | null;
@@ -7885,6 +8053,11 @@ export interface components {
       before_rev: string;
       uri: string;
     };
+    /** @description ToggleAutomationRequest enables or disables an automation with optional optimistic revision. */
+    ToggleAutomationRequest: {
+      /** Format: int64 */
+      expected_revision?: number | null;
+    };
     /** @description TreeNodeView represents one lazy-loaded directory tree node. */
     TreeNodeView: {
       children: components['schemas']['TreeNodeView'][];
@@ -7907,34 +8080,34 @@ export interface components {
       truncated: boolean;
       worktree_id?: string | null;
     };
+    /** @description TriggerAutomationResponse reports an asynchronous automation trigger outcome. */
+    TriggerAutomationResponse: {
+      accepted: boolean;
+      active_automation_run_id?: string | null;
+      automation_id: string;
+      automation_run_id?: string | null;
+      disposition: components['schemas']['TriggerDisposition'];
+      session_id?: string | null;
+      status?: components['schemas']['AutomationRunStatus'] | null;
+    };
     /** @description TriggerBotMemoryTidyRequest triggers an asynchronous memory tidy run. */
     TriggerBotMemoryTidyRequest: {
       session_id?: string | null;
     };
     /** @enum {string} */
     TriggerDisposition: 'queued' | 'skipped_overlap';
-    /** @description TriggerEventResponse summarizes all event workflows matched by an event name. */
-    TriggerEventResponse: {
-      event_name: string;
-      /** Format: int32 */
-      matched_count: number;
-      triggered: components['schemas']['TriggerWorkflowResponse'][];
-    };
-    /** @description TriggerEventWorkflowsRequest dispatches a named event to matching event workflows. */
-    TriggerEventWorkflowsRequest: {
+    /** @description TriggerEventAutomationsRequest dispatches a named event to matching event automations. */
+    TriggerEventAutomationsRequest: {
       payload?: {
         [key: string]: unknown;
       } | null;
     };
-    /** @description TriggerWorkflowResponse reports an asynchronous workflow trigger outcome. */
-    TriggerWorkflowResponse: {
-      accepted: boolean;
-      active_workflow_run_id?: string | null;
-      disposition: components['schemas']['TriggerDisposition'];
-      session_id?: string | null;
-      status?: components['schemas']['WorkflowRunStatus'] | null;
-      workflow_id: string;
-      workflow_run_id?: string | null;
+    /** @description TriggerEventResponse summarizes all event automations matched by an event name. */
+    TriggerEventResponse: {
+      event_name: string;
+      /** Format: int32 */
+      matched_count: number;
+      triggered: components['schemas']['TriggerAutomationResponse'][];
     };
     /** @description UndoBotTidyRunRequest rolls back a completed tidy run. */
     UndoBotTidyRunRequest: {
@@ -7960,6 +8133,27 @@ export interface components {
       item_id: string;
       ok: boolean;
       unshared: boolean;
+    };
+    /** @description UpdateAutomationRequest updates an automation under optimistic expected_revision. */
+    UpdateAutomationRequest: {
+      delivery_policy?:
+        components['schemas']['AutomationDeliveryPolicy'] | null;
+      enabled?: boolean | null;
+      /** Format: int64 */
+      expected_revision?: number;
+      name?: string | null;
+      overlap_policy?: components['schemas']['AutomationOverlapPolicy'] | null;
+      precheck_cmd?: string | null;
+      /** Format: int64 */
+      precheck_timeout_s?: number | null;
+      project_id?: string | null;
+      prompt?: string | null;
+      schedule_expr?: string | null;
+      target_connector_id?: string | null;
+      target_peer_id?: string | null;
+      timezone?: string | null;
+      trigger_kind?: components['schemas']['AutomationTriggerKind'] | null;
+      worktree_id?: string | null;
     };
     /** @description UpdateBotFolderRequest updates a Bot folder name or position under optional expected_revision. */
     UpdateBotFolderRequest: {
@@ -8050,26 +8244,6 @@ export interface components {
       swarm_task_id?: string | null;
       title?: string | null;
       waiting_note?: string | null;
-      worktree_id?: string | null;
-    };
-    /** @description UpdateWorkflowRequest updates a workflow under optimistic expected_revision. */
-    UpdateWorkflowRequest: {
-      delivery_policy?: components['schemas']['WorkflowDeliveryPolicy'] | null;
-      enabled?: boolean | null;
-      /** Format: int64 */
-      expected_revision?: number;
-      name?: string | null;
-      overlap_policy?: components['schemas']['WorkflowOverlapPolicy'] | null;
-      precheck_cmd?: string | null;
-      /** Format: int64 */
-      precheck_timeout_s?: number | null;
-      project_id?: string | null;
-      prompt?: string | null;
-      schedule_expr?: string | null;
-      target_connector_id?: string | null;
-      target_peer_id?: string | null;
-      timezone?: string | null;
-      trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
       worktree_id?: string | null;
     };
     /** @description UploadWorkItemAttachmentRequest uploads a comment image or file attachment to a work item. */
@@ -8264,6 +8438,7 @@ export interface components {
     };
     /** @description WaitDelegationResponse reports the delegation wait outcome and latest task state. */
     WaitDelegationResponse: {
+      dispatch?: components['schemas']['SwarmDispatchView'] | null;
       inline_consumed_message_id?: string | null;
       matched_until: boolean;
       ok: boolean;
@@ -8845,127 +9020,6 @@ export interface components {
       tail_output?: string | null;
       terminal_id: string;
     };
-    /**
-     * @description WorkflowConstraintsResponse reports allowed workflow enums and active
-     *      harness safety guardrails for GET /v1/workflows/constraints.
-     */
-    WorkflowConstraintsResponse: {
-      allowed_delivery_policies: components['schemas']['WorkflowDeliveryPolicy'][];
-      allowed_overlap_policies: components['schemas']['WorkflowOverlapPolicy'][];
-      allowed_trigger_kinds: components['schemas']['WorkflowTriggerKind'][];
-      bot_id?: string | null;
-      /** Format: int64 */
-      cli_min_cadence_seconds: number;
-      harnesses: components['schemas']['WorkflowHarnessConstraintView'][];
-      resolved_harness_id?: string | null;
-    };
-    /** @enum {string} */
-    WorkflowDeliveryPolicy: 'always' | 'on_non_empty' | 'on_alert' | 'never';
-    /** @enum {string} */
-    WorkflowDeliveryReason:
-      | 'no_target'
-      | 'policy_never'
-      | 'empty_output'
-      | 'not_alert'
-      | 'precheck_skipped'
-      | 'run_failed'
-      | 'delivery_error';
-    /** @enum {string} */
-    WorkflowDeliveryStatus: 'pending' | 'sent' | 'failed' | 'skipped';
-    /**
-     * @description WorkflowHarnessConstraintView describes the resolved auth mode and active
-     *      Ello workflow safety guardrails for a single execution harness.
-     */
-    WorkflowHarnessConstraintView: {
-      allowed_overlap_policies: components['schemas']['WorkflowOverlapPolicy'][];
-      auth_mode: components['schemas']['AuthMode'];
-      guardrail_note?: string | null;
-      harness_id: components['schemas']['HarnessId'];
-      /** Format: int64 */
-      min_interval_seconds: number;
-      subscription_guardrail_active: boolean;
-    };
-    /** @enum {string} */
-    WorkflowLastStatus:
-      'idle' | 'running' | 'completed' | 'failed' | 'skipped_precheck';
-    /** @enum {string} */
-    WorkflowOverlapPolicy: 'skip' | 'queue' | 'parallel';
-    /** @description WorkflowPage returns cursor-paginated workflows. */
-    WorkflowPage: {
-      has_more: boolean;
-      items: components['schemas']['WorkflowView'][];
-      next_cursor?: string | null;
-    };
-    /** @description WorkflowRunPage returns cursor-paginated workflow runs. */
-    WorkflowRunPage: {
-      has_more: boolean;
-      items: components['schemas']['WorkflowRunView'][];
-      next_cursor?: string | null;
-    };
-    /** @enum {string} */
-    WorkflowRunSource: 'schedule' | 'manual' | 'event';
-    /** @enum {string} */
-    WorkflowRunStatus:
-      | 'queued'
-      | 'prechecking'
-      | 'skipped_precheck'
-      | 'running'
-      | 'completed'
-      | 'failed';
-    /** @description WorkflowRunView is the immutable read-only projection of a workflow run. */
-    WorkflowRunView: {
-      delivery_reason?: components['schemas']['WorkflowDeliveryReason'] | null;
-      delivery_status?: components['schemas']['WorkflowDeliveryStatus'] | null;
-      /** Format: int64 */
-      duration_ms?: number | null;
-      ended_at?: string | null;
-      error_message?: string | null;
-      id: string;
-      output_preview?: string | null;
-      output_summary?: string | null;
-      /** Format: int64 */
-      precheck_exit?: number | null;
-      precheck_output?: string | null;
-      run_id?: string | null;
-      session_id?: string | null;
-      started_at: string;
-      status: components['schemas']['WorkflowRunStatus'];
-      trigger_source: components['schemas']['WorkflowRunSource'];
-      workflow_id: string;
-    };
-    /** @enum {string} */
-    WorkflowTriggerKind: 'cron' | 'interval' | 'event' | 'manual';
-    /** @description WorkflowView is the immutable read-only projection of a workflow definition. */
-    WorkflowView: {
-      bot_id: string;
-      created_at: string;
-      deadline_at?: string | null;
-      delivery_policy: components['schemas']['WorkflowDeliveryPolicy'];
-      enabled: boolean;
-      id: string;
-      last_run_at?: string | null;
-      last_run_id?: string | null;
-      last_status: components['schemas']['WorkflowLastStatus'];
-      name: string;
-      next_fire_at?: string | null;
-      once?: boolean;
-      overlap_policy: components['schemas']['WorkflowOverlapPolicy'];
-      precheck_cmd?: string | null;
-      /** Format: int64 */
-      precheck_timeout_s: number;
-      project_id?: string | null;
-      prompt: string;
-      /** Format: int64 */
-      revision: number;
-      schedule_expr?: string | null;
-      target_connector_id?: string | null;
-      target_peer_id?: string | null;
-      timezone: string;
-      trigger_kind: components['schemas']['WorkflowTriggerKind'];
-      updated_at: string;
-      work_item_id?: string | null;
-      worktree_id?: string | null;
-    };
     /** @description WorkspaceEmptyResponse represents an empty HTTP 204 No Content response. */
     WorkspaceEmptyResponse: Record<string, never>;
     /** @description WorkspaceRuntimeEmptyResponse represents an empty HTTP 204 No Content response. */
@@ -9170,6 +9224,299 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WhoAmIResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_ListAutomations: {
+    parameters: {
+      query?: {
+        bot_id?: string | null;
+        enabled_only?: boolean | null;
+        trigger_kind?: components['schemas']['AutomationTriggerKind'] | null;
+        cursor?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationPage'];
+        };
+      };
+    };
+  };
+  OrchestrateService_CreateAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['CreateAutomationRequest'];
+      };
+    };
+    responses: {
+      /** @description Created */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationView'];
+        };
+      };
+    };
+  };
+  OrchestrateService_GetAutomationConstraints: {
+    parameters: {
+      query?: {
+        harness_id?: components['schemas']['HarnessId'] | null;
+        bot_id?: string | null;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationConstraintsResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_TriggerEventAutomations: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        event_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['TriggerEventAutomationsRequest'];
+      };
+    };
+    responses: {
+      /** @description Accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TriggerEventResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_GetAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationView'];
+        };
+      };
+    };
+  };
+  OrchestrateService_DeleteAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No Content */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  OrchestrateService_UpdateAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['UpdateAutomationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationView'];
+        };
+      };
+    };
+  };
+  OrchestrateService_DisableAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ToggleAutomationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationView'];
+        };
+      };
+    };
+  };
+  OrchestrateService_EnableAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['ToggleAutomationRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationView'];
+        };
+      };
+    };
+  };
+  OrchestrateService_RunAutomation: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RunAutomationRequest'];
+      };
+    };
+    responses: {
+      /** @description Accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['TriggerAutomationResponse'];
+        };
+      };
+    };
+  };
+  OrchestrateService_ListAutomationRuns: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number | null;
+      };
+      header?: never;
+      path: {
+        automation_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationRunPage'];
+        };
+      };
+    };
+  };
+  OrchestrateService_GetAutomationRun: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        automation_id: string;
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['AutomationRunView'];
         };
       };
     };
@@ -12782,7 +13129,7 @@ export interface operations {
         origin_bot_id?: string | null;
         live?: boolean | null;
         parent_session_id?: string | null;
-        origin_workflow_id?: string | null;
+        origin_automation_id?: string | null;
       };
       header?: never;
       path?: never;
@@ -14113,247 +14460,6 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WorkbenchTerminalWaitResponse'];
-        };
-      };
-    };
-  };
-  OrchestrateService_ListWorkflows: {
-    parameters: {
-      query?: {
-        bot_id?: string | null;
-        enabled_only?: boolean | null;
-        trigger_kind?: components['schemas']['WorkflowTriggerKind'] | null;
-        cursor?: string | null;
-        limit?: number | null;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowPage'];
-        };
-      };
-    };
-  };
-  OrchestrateService_CreateWorkflow: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['CreateWorkflowRequest'];
-      };
-    };
-    responses: {
-      /** @description Created */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowView'];
-        };
-      };
-    };
-  };
-  OrchestrateService_GetWorkflowConstraints: {
-    parameters: {
-      query?: {
-        harness_id?: components['schemas']['HarnessId'] | null;
-        bot_id?: string | null;
-      };
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowConstraintsResponse'];
-        };
-      };
-    };
-  };
-  OrchestrateService_TriggerEventWorkflows: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        event_name: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['TriggerEventWorkflowsRequest'];
-      };
-    };
-    responses: {
-      /** @description Accepted */
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['TriggerEventResponse'];
-        };
-      };
-    };
-  };
-  OrchestrateService_GetWorkflow: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        wf_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowView'];
-        };
-      };
-    };
-  };
-  OrchestrateService_DeleteWorkflow: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        wf_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description No Content */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
-    };
-  };
-  OrchestrateService_UpdateWorkflow: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        wf_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['UpdateWorkflowRequest'];
-      };
-    };
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowView'];
-        };
-      };
-    };
-  };
-  OrchestrateService_RunWorkflow: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        wf_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['RunWorkflowRequest'];
-      };
-    };
-    responses: {
-      /** @description Accepted */
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['TriggerWorkflowResponse'];
-        };
-      };
-    };
-  };
-  OrchestrateService_ListWorkflowRuns: {
-    parameters: {
-      query?: {
-        cursor?: string | null;
-        limit?: number | null;
-      };
-      header?: never;
-      path: {
-        wf_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowRunPage'];
-        };
-      };
-    };
-  };
-  OrchestrateService_GetWorkflowRun: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        wf_id: string;
-        wfr_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description OK */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkflowRunView'];
         };
       };
     };

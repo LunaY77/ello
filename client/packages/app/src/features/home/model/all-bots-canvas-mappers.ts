@@ -126,8 +126,8 @@ function mapSessionKindToThumbnailKind(
       return 'project';
     case 'delegation':
       return 'delegation';
-    case 'workflow':
-      return 'workflow';
+    case 'automation':
+      return 'automation';
     case 'btw':
       return null;
   }
@@ -299,7 +299,7 @@ export function mapSessionToThumbnailItem(
       ? formatPureBotName(session.origin_bot_name, session.origin_bot_id)
       : null,
     originBotAvatar: null,
-    originWorkflowName: session.origin_workflow_name?.trim() || null,
+    originAutomationName: session.origin_automation_name?.trim() || null,
     modelLabel: session.effective_config.model?.trim() || null,
     state,
     pendingQuestionTitle,
@@ -513,7 +513,7 @@ function laneMatchesQuery(
       session.pendingQuestionTitle ?? '',
       session.runningActivityLabel ?? '',
       session.originBotName ?? '',
-      session.originWorkflowName ?? '',
+      session.originAutomationName ?? '',
       session.modelLabel ?? '',
     ]
       .join(' ')

@@ -31,10 +31,10 @@ export const paths = {
     path: '/mission-control',
     getHref: () => '/mission-control',
   },
-  /** 工作流（定时任务）页。 */
-  workflows: {
-    path: '/workflows',
-    getHref: () => '/workflows',
+  /** 自动化（定时、事件与一次性等待）页。 */
+  automations: {
+    path: '/automations',
+    getHref: () => '/automations',
   },
   /** 连接器（QQ / 飞书）页。 */
   connectors: {
@@ -55,7 +55,7 @@ export type RouteKind =
   | 'bot'
   | 'session'
   | 'mission-control'
-  | 'workflows'
+  | 'automations'
   | 'connectors'
   | 'settings';
 

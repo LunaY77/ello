@@ -406,8 +406,8 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 		t.Fatalf("Agent Run opening other bot: got %v, want WorkbenchScopeForbidden", err)
 	}
 
-	// 2. Host global views (mission_control/workflows/settings): allowed for host, 403 for Agent Run.
-	for _, view := range []string{"mission_control", "workflows", "settings"} {
+	// 2. Host global views (mission_control/automations/settings): allowed for host, 403 for Agent Run.
+	for _, view := range []string{"mission_control", "automations", "settings"} {
 		if _, err := svc.Focus(ctx, hostCaller, FocusRequest{TargetType: view}); err != nil {
 			t.Fatalf("host opening %s failed: %v", view, err)
 		}

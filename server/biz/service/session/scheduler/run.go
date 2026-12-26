@@ -147,7 +147,7 @@ func DefaultPriorityForTrigger(triggerKind string) int64 {
 
 // IsBackgroundTrigger reports whether triggerKind counts against background quota.
 func IsBackgroundTrigger(triggerKind string) bool {
-	return triggerKind == "workflow" || triggerKind == "memory_tidy"
+	return triggerKind == "automation" || triggerKind == "memory_tidy"
 }
 
 // EffectiveConfig captures resolved runtime configuration for a session.

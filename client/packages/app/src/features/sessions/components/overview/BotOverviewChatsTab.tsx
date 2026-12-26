@@ -293,7 +293,7 @@ function SessionListRow({
 }) {
   const { pick } = useI18n();
   const cleanOriginBot = formatPureBotName(session.originBotName);
-  const workflowName = session.originWorkflowName?.trim() || null;
+  const automationName = session.originAutomationName?.trim() || null;
 
   const resolvedTitle =
     session.title.trim() ||
@@ -374,7 +374,7 @@ function SessionListRow({
             <Home className="size-3.5" />
           ) : cleanOriginBot ? (
             <CornerDownRight className="size-3" />
-          ) : workflowName ? (
+          ) : automationName ? (
             <CalendarClock className="size-3.5" />
           ) : (
             <MessageSquare className="size-3.5" />
@@ -411,9 +411,9 @@ function SessionListRow({
                   en: `From ${cleanOriginBot}`,
                 })}
               </span>
-            ) : workflowName ? (
+            ) : automationName ? (
               <span className="max-w-[140px] shrink-0 truncate rounded-[var(--radius-xs)] bg-foreground/[0.06] px-1.5 text-2xs text-muted-foreground">
-                {workflowName}
+                {automationName}
               </span>
             ) : null}
             {session.archived ? (
@@ -807,8 +807,8 @@ export function BotOverviewChatsTab({
 
   const hasAnySessions = sessions.length > 0;
   const botOriginOptions = originOptions.filter((opt) => opt.kind === 'bot');
-  const workflowOriginOptions = originOptions.filter(
-    (opt) => opt.kind === 'workflow',
+  const automationOriginOptions = originOptions.filter(
+    (opt) => opt.kind === 'automation',
   );
 
   // 计算本次渲染实际挂载的全部操作菜单槽位集合，严格同步清理已卸载的菜单与重命名弹窗，彻底杜绝原生浏览器遮挡泄漏。
@@ -1034,7 +1034,7 @@ export function BotOverviewChatsTab({
                     : 'rounded-[var(--radius-xl)] text-muted-foreground hover:text-foreground',
                 )}
               >
-                {activeOriginOption?.kind === 'workflow' ? (
+                {activeOriginOption?.kind === 'automation' ? (
                   <CalendarClock
                     aria-hidden="true"
                     className="size-3.5 shrink-0 text-foreground/75"
@@ -1129,13 +1129,13 @@ export function BotOverviewChatsTab({
                       </>
                     ) : null}
 
-                    {workflowOriginOptions.length > 0 ? (
+                    {automationOriginOptions.length > 0 ? (
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuLabel className="px-2 py-1 text-2xs font-medium text-muted-foreground">
                           {pick({ zh: '自动化', en: 'Automations' })}
                         </DropdownMenuLabel>
-                        {workflowOriginOptions.map((option) => (
+                        {automationOriginOptions.map((option) => (
                           <DropdownMenuRadioItem
                             key={option.key}
                             value={option.key}

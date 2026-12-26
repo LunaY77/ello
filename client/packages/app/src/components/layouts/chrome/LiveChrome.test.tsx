@@ -155,8 +155,8 @@ function makeSession(
     muted: false,
     origin_bot_id: null,
     origin_bot_name: null,
-    origin_workflow_id: null,
-    origin_workflow_name: null,
+    origin_automation_id: null,
+    origin_automation_name: null,
     overrides: {},
     parent_call_id: null,
     parent_session_id: null,
@@ -1106,7 +1106,7 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     ).toBeInTheDocument();
   });
 
-  it('renders global-page breadcrumbs for /mission-control, /workflows, /connectors with clickable All Bots return, and omits occlusion when pinned+hoverPeek', async () => {
+  it('renders global-page breadcrumbs for /mission-control, /automations, /connectors with clickable All Bots return, and omits occlusion when pinned+hoverPeek', async () => {
     const user = userEvent.setup();
 
     // Controlled pinned + hoverPeek MUST NOT hold native browser occlusion
@@ -1116,10 +1116,10 @@ describe('LiveAppSidebar & LiveTopBar', () => {
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     unmountPinned();
 
-    // Global routes: /mission-control, /workflows, /connectors
+    // Global routes: /mission-control, /automations, /connectors
     for (const entry of [
       { path: '/mission-control', label: '任务' },
-      { path: '/workflows', label: '自动化' },
+      { path: '/automations', label: '自动化' },
       { path: '/connectors', label: '连接器' },
     ]) {
       const { unmount } = renderInChromeProviders(

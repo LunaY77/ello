@@ -31,7 +31,7 @@ client/packages/
     │   ├── sessions/              components/overview/（单 Bot 概览三页签 LiveBotOverviewPage / BotOverviewPage / SessionThumbnailCard）及 components/ 下管理弹窗（DeleteBotDialog / CreateWorktreeDialog / SessionHandoverDialog / ResetHomeChatDialog）
     │   ├── settings/              全页 12+1 设置中心（SettingsPage）与 12 个设置分区
     │   ├── usage/                 内嵌用量分析页（LiveUsageSection / UsageSection：趋势、44 周热力图、供应商占比、限额与明细表）
-    │   ├── workflows/             常驻工作流与一次性条件等待管理
+    │   ├── automations/           常驻自动化与一次性条件等待管理
     │   └── workspace-panel/       components/workbench/（每会话二叉树分屏画布 SplitWorkbenchCanvas、/btw 旁问 LiveSideQuestionPane）及 components/ 下平级 BrowserTab / TerminalTab / MarkdownRichPreview / PromptContextTab / StageReadyBanner
     ├── lib/                       跨业务基础设施（openapi-fetch 客户端、桌面桥接、i18n、主题、快捷键、导航）
     ├── store/                     7 个扁平 Zustand Store + 纯函数布局引擎 workbench-layout.ts
@@ -56,7 +56,7 @@ app  ──▶  features/* (跨包仅限引用对方 index.ts)  ──▶  compo
 
 - **三层变焦与全页路由（`createHashRouter`，路径集中于 `src/config/paths.ts`）**：
   - `/`（`LiveAllBotsCanvas`）↔ `/b/:botId?tab=chats|items|about`（`LiveBotOverviewPage`）↔ `/s/:sessionId`（`SessionWorkbench` + `SplitWorkbenchCanvas`）；
-  - 全局页面：`/new`、`/mission-control`（`MissionControlPage`）、`/workflows`、`/connectors`、`/settings/:tab?`（13 个分区含 `/settings/usage` 渲染 `LiveUsageSection`）。
+  - 全局页面：`/new`、`/mission-control`（`MissionControlPage`）、`/automations`、`/connectors`、`/settings/:tab?`（13 个分区含 `/settings/usage` 渲染 `LiveUsageSection`）。
   - 根壳层 `Root.tsx` 统一挂载 `LiveAppSidebar`、`LiveTopBar`、`LiveProviderQuota`、`LiveDeckOverlay` 与 `StageReadyBanner`；离开 `/s/:sessionId` 切往其他路由时，当前会话分屏工作台在恒定树位置以 `w-0 h-0 inert` 保活，返回瞬时恢复现场。
 - **服务端状态唯一归属**：所有服务端实体均由当前 `ConnectionSession` 独占的 TanStack `QueryClient`（`staleTime: Infinity`、`refetchOnWindowFocus: false`）托管；切换主机或断开连接时立即中止旧流并销毁旧 `QueryClient`，彻底杜绝跨主机串台与组件私自轮询。
 - **双通道实时同步**：
@@ -95,7 +95,7 @@ app  ──▶  features/* (跨包仅限引用对方 index.ts)  ──▶  compo
 - **命名与格式**：纯 TS 模块用 `kebab-case.ts`，React 组件用 `PascalCase.tsx`，目录用 `kebab-case`（`eslint-plugin-check-file` 校验）；跨目录导入走 `@/` 别名，由 Prettier + `prettier-plugin-tailwindcss` 格式化。
 - **测试环境分离**：纯逻辑、状态机、同步器与映射器单测写为 **`.test.ts`**（Node 环境，零 DOM 开销）；仅挂载 React 组件的测试写为 **`.test.tsx`**（`jsdom`），严禁固定 `sleep`。
 - **Storybook 10 规范分组（全仓 85 份 `*.stories.tsx`）**：
-  - 按稳定业务域前缀归类（如 `Foundation/`、`UI/`、`Shared/`、`Chrome/`、`Home/`、`Sessions/`、`Bots/`、`Session/`、`Transcript/`、`Approvals/`、`Workbench/`、`CodeReview/`、`MissionControl/`、`Workflows/`、`Connectors/`、`Settings/`、`Connection/`、`Notifications/` 及工作台工具组件组）；
+  - 按稳定业务域前缀归类（如 `Foundation/`、`UI/`、`Shared/`、`Chrome/`、`Home/`、`Sessions/`、`Bots/`、`Session/`、`Transcript/`、`Approvals/`、`Workbench/`、`CodeReview/`、`MissionControl/`、`Automations/`、`Connectors/`、`Settings/`、`Connection/`、`Notifications/` 及工作台工具组件组）；
   - 严禁手工复制重复的 Light/Dark 变体 Story（`make storybook-check` 自动在双主题下全量扫描全部套件并执行 `axe-core` 无障碍检查）；删除组件时同步删除对应 Story。
 
 ---

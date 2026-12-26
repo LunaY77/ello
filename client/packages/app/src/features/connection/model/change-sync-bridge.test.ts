@@ -8,6 +8,7 @@ import { resetProcessedWorkbenchCommands } from './workbench-command-dispatcher'
 
 import type {
   ApiClient,
+  Automation,
   Bootstrap,
   Bot,
   Connector,
@@ -15,7 +16,6 @@ import type {
   GlobalStreamHandlers,
   Health,
   Session,
-  Workflow,
 } from '@/lib/api';
 import {
   botSpaceKey,
@@ -64,10 +64,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '初始标题' });
     const bot = backend.bots[0];
-    const workflow = backend.workflows[0];
+    const automation = backend.automations[0];
     const connector = backend.connectors[0];
-    if (!bot || !workflow || !connector) {
-      throw new Error('expected seed bot, workflow, and connector');
+    if (!bot || !automation || !connector) {
+      throw new Error('expected seed bot, automation, and connector');
     }
 
     const queryClient = new QueryClient({
@@ -78,8 +78,8 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
       items: [session],
     });
     queryClient.setQueryData<{ items: Bot[] }>(['bots'], { items: [bot] });
-    queryClient.setQueryData<{ items: Workflow[] }>(['workflows'], {
-      items: [workflow],
+    queryClient.setQueryData<{ items: Automation[] }>(['automations'], {
+      items: [automation],
     });
     queryClient.setQueryData<{ items: Connector[] }>(['connectors'], {
       items: [connector],
@@ -146,12 +146,12 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     emit({
       seq: 3,
       event: 'entity.changed',
-      entity: 'workflow',
-      entity_id: workflow.id,
+      entity: 'automation',
+      entity_id: automation.id,
       op: 'state_changed',
       revision: 4,
       payload: { last_status: 'completed' },
-      scope: { workflow_id: workflow.id },
+      scope: { automation_id: automation.id },
       at: '2026-12-19T00:00:02Z',
     });
 
@@ -205,10 +205,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     expect(patchedBots?.items[0]?.paused).toBe(true);
     expect(patchedBots?.items[0]?.revision).toBe(9);
 
-    const patchedWorkflows = queryClient.getQueryData<{ items: Workflow[] }>([
-      'workflows',
-    ]);
-    expect(patchedWorkflows?.items[0]?.last_status).toBe('completed');
+    const patchedAutomations = queryClient.getQueryData<{
+      items: Automation[];
+    }>(['automations']);
+    expect(patchedAutomations?.items[0]?.last_status).toBe('completed');
 
     const patchedConnectors = queryClient.getQueryData<{ items: Connector[] }>([
       'connectors',

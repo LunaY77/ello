@@ -117,13 +117,13 @@ type PermissionEvaluator interface {
 func ResolveBrowserRoute(
 	dispatcher HostBridgeDispatcher,
 	computerTarget string,
-	isBackgroundWorkflow bool,
+	isBackgroundAutomation bool,
 	preferredHostID string,
 ) protocol.RouteDecision {
-	if isBackgroundWorkflow {
+	if isBackgroundAutomation {
 		return protocol.RouteDecision{
 			Target: protocol.BrowserTargetHeadless,
-			Reason: "background_workflow_headless",
+			Reason: "background_automation_headless",
 		}
 	}
 	norm := strings.ToLower(strings.TrimSpace(computerTarget))

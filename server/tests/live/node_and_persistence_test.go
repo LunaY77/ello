@@ -267,13 +267,13 @@ func hostVisibleOnline(ctx context.Context, t *testing.T, srv *liveServer, hostI
 	return false
 }
 
-// TestL1CoreBusinessWorkflowAndRestartPersistence exercises Project + Worktree
+// TestL1CoreBusinessFlowAndRestartPersistence exercises Project + Worktree
 // creation, Git status/diff with include_hunks=true, pure-Go workspace search
-// (engine=="go"), Workflow validation (malformed cron & overflow interval ->
+// (engine=="go"), Automation validation (malformed cron & overflow interval ->
 // 422), Bot + Session creation and deletion (verifying .v4.jsonl and
 // chat-scratch cleanup), and full SQLite persistence across a graceful
 // ello-server stop and restart on the same ELLO_HOME.
-func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
+func TestL1CoreBusinessFlowAndRestartPersistence(t *testing.T) {
 	ctx := t.Context()
 	fakeHome := t.TempDir()
 	elloHome := filepath.Join(fakeHome, "ello-home")
@@ -402,7 +402,7 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 		t.Fatalf("unexpected pure-Go search result: %s", string(searchBody))
 	}
 
-	// 5. Create Bot + test Workflow validation (malformed cron & overflow interval -> 422) + valid Workflow.
+	// 5. Create Bot + test Automation validation (malformed cron & overflow interval -> 422) + valid Automation.
 	botResp, botBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
 		"name": "l1-persist-bot",
 		"role": "dev",
@@ -418,29 +418,29 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 		t.Fatalf("decode bot: %v (%s)", err, string(botBody))
 	}
 
-	badCronResp, badCronBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/workflows", srv.APIToken, map[string]any{
-		"name":          "Bad Cron Workflow",
+	badCronResp, badCronBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/automations", srv.APIToken, map[string]any{
+		"name":          "Bad Cron Automation",
 		"bot_id":        bot.ID,
 		"trigger_kind":  "cron",
 		"schedule_expr": "0 9 * * 7-7/0",
 		"prompt":        "noop",
 	})
 	if badCronResp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("malformed cron POST /v1/workflows = %d, want 422 (%s)", badCronResp.StatusCode, string(badCronBody))
+		t.Fatalf("malformed cron POST /v1/automations = %d, want 422 (%s)", badCronResp.StatusCode, string(badCronBody))
 	}
 
-	badIntResp, badIntBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/workflows", srv.APIToken, map[string]any{
-		"name":          "Overflow Interval Workflow",
+	badIntResp, badIntBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/automations", srv.APIToken, map[string]any{
+		"name":          "Overflow Interval Automation",
 		"bot_id":        bot.ID,
 		"trigger_kind":  "interval",
 		"schedule_expr": "213503982334602d",
 		"prompt":        "noop",
 	})
 	if badIntResp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("overflow interval POST /v1/workflows = %d, want 422 (%s)", badIntResp.StatusCode, string(badIntBody))
+		t.Fatalf("overflow interval POST /v1/automations = %d, want 422 (%s)", badIntResp.StatusCode, string(badIntBody))
 	}
 
-	wfResp, wfBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/workflows", srv.APIToken, map[string]any{
+	autoResp, autoBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/automations", srv.APIToken, map[string]any{
 		"name":          "L1 Daily Check",
 		"bot_id":        bot.ID,
 		"project_id":    proj.ID,
@@ -450,15 +450,15 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 		"prompt":        "Run daily repository summary",
 		"enabled":       false,
 	})
-	if wfResp.StatusCode != http.StatusCreated {
-		t.Fatalf("valid POST /v1/workflows = %d, want 201 (%s)", wfResp.StatusCode, string(wfBody))
+	if autoResp.StatusCode != http.StatusCreated {
+		t.Fatalf("valid POST /v1/automations = %d, want 201 (%s)", autoResp.StatusCode, string(autoBody))
 	}
-	var wf struct {
+	var autoObj struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(wfBody, &wf); err != nil || wf.ID == "" {
-		t.Fatalf("decode workflow: %v (%s)", err, string(wfBody))
+	if err := json.Unmarshal(autoBody, &autoObj); err != nil || autoObj.ID == "" {
+		t.Fatalf("decode automation: %v (%s)", err, string(autoBody))
 	}
 
 	// 6. Create Session, seed its chat-scratch directory, delete Session, and
@@ -503,7 +503,7 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 	}
 
 	// 7. Gracefully stop and restart ello-server against the exact same ELLO_HOME
-	// and verify Project, Bot, and Workflow persisted in SQLite.
+	// and verify Project, Bot, and Automation persisted in SQLite.
 	srv.Stop(t)
 
 	srv2 := startLiveServer(t, liveServerOpts{
@@ -519,9 +519,9 @@ func TestL1CoreBusinessWorkflowAndRestartPersistence(t *testing.T) {
 	if b2Resp.StatusCode != http.StatusOK || !strings.Contains(string(b2Body), bot.Name) {
 		t.Fatalf("post-restart GET /v1/bots/%s = %d (%s)", bot.ID, b2Resp.StatusCode, string(b2Body))
 	}
-	w2Resp, w2Body := doJSONRequest(ctx, t, http.MethodGet, srv2.BaseURL+"/v1/workflows/"+wf.ID, srv2.APIToken, nil)
-	if w2Resp.StatusCode != http.StatusOK || !strings.Contains(string(w2Body), wf.Name) {
-		t.Fatalf("post-restart GET /v1/workflows/%s = %d (%s)", wf.ID, w2Resp.StatusCode, string(w2Body))
+	a2Resp, a2Body := doJSONRequest(ctx, t, http.MethodGet, srv2.BaseURL+"/v1/automations/"+autoObj.ID, srv2.APIToken, nil)
+	if a2Resp.StatusCode != http.StatusOK || !strings.Contains(string(a2Body), autoObj.Name) {
+		t.Fatalf("post-restart GET /v1/automations/%s = %d (%s)", autoObj.ID, a2Resp.StatusCode, string(a2Body))
 	}
 	s2Resp, _ := doJSONRequest(ctx, t, http.MethodGet, srv2.BaseURL+"/v1/sessions/"+sess.ID, srv2.APIToken, nil)
 	if s2Resp.StatusCode != http.StatusNotFound {

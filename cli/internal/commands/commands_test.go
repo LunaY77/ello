@@ -227,12 +227,12 @@ func TestRootHelpExcludesServerMaintenanceAndRemovedCommands(t *testing.T) {
 	if err != nil {
 		t.Fatalf("--help failed: %v", err)
 	}
-	for _, forbidden := range []string{"\n  serve ", "\n  db ", "\n  swarm ", "\n  space ", "\n  config ", "--text"} {
+	for _, forbidden := range []string{"\n  serve ", "\n  db ", "\n  swarm ", "\n  space ", "\n  config ", "\n  workflow ", "--text"} {
 		if strings.Contains(out, forbidden) {
 			t.Fatalf("ello --help must not expose %q:\n%s", forbidden, out)
 		}
 	}
-	for _, group := range []string{"token", "doctor", "devices", "memory", "ask", "approvals", "browser", "bot", "github", "items", "terminal", "delegate", "wait", "mail", "worktree", "session", "workflow", "whoami"} {
+	for _, group := range []string{"token", "doctor", "devices", "memory", "ask", "approvals", "automation", "browser", "bot", "github", "items", "terminal", "delegate", "wait", "mail", "worktree", "session", "whoami"} {
 		if !strings.Contains(out, group) {
 			t.Fatalf("expected %q in root --help:\n%s", group, out)
 		}
@@ -385,17 +385,17 @@ func TestBrowserAndBotAndGitHubSubcommands(t *testing.T) {
 	if req := mb.lastRequest(t); req.Path != "/v1/github/pr" || !strings.Contains(req.Query, "refresh=true") {
 		t.Fatalf("unexpected github pr-view req: %+v", req)
 	}
-	if _, _, err := runCLI([]string{"github", "watch-pr", "LunaY77/ello#223", "--bot", "lead", "--for", "30m", "--max-fix", "2"}, nil); err != nil {
-		t.Fatalf("github watch-pr: %v", err)
+	if _, _, err := runCLI([]string{"automation", "watch-pr", "LunaY77/ello#223", "--bot", "lead", "--for", "30m", "--max-fix", "2"}, nil); err != nil {
+		t.Fatalf("automation watch-pr: %v", err)
 	}
 	if req := mb.lastRequest(t); req.Path != "/v1/github/watch-pr" || !strings.Contains(req.Body, `"timeout_seconds":1800`) {
-		t.Fatalf("unexpected github watch-pr req: %+v", req)
+		t.Fatalf("unexpected automation watch-pr req: %+v", req)
 	}
-	if _, _, err := runCLI([]string{"github", "unwatch", "wait_1"}, nil); err != nil {
-		t.Fatalf("github unwatch: %v", err)
+	if _, _, err := runCLI([]string{"automation", "unwatch", "wait_1"}, nil); err != nil {
+		t.Fatalf("automation unwatch: %v", err)
 	}
 	if req := mb.lastRequest(t); req.Method != http.MethodDelete || req.Path != "/v1/github/watch-pr/wait_1" {
-		t.Fatalf("unexpected github unwatch req: %+v", req)
+		t.Fatalf("unexpected automation unwatch req: %+v", req)
 	}
 }
 
@@ -932,16 +932,24 @@ func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 		t.Fatalf("unexpected bridge browser open body: %+v", req)
 	}
 
+	// Standalone host browser open without bridge credentials fails closed with
+	// MISSING_BRIDGE_CREDENTIALS (exit 3) without probing /v1/browser/profiles.
 	mu.Lock()
-	publicProfilesJSON = `{"items":[{"id":"bprof_a","name":"Alpha","scope_kind":"project"},{"id":"bprof_b","name":"Beta","scope_kind":"bot"}]}`
+	requests = nil
 	mu.Unlock()
 	_, errOut, err = runCLI([]string{"browser", "open", "https://example.net", "--base-url", srv.URL, "--token", "admin-tok"}, nil)
-	if err == nil {
-		t.Fatal("expected AMBIGUOUS_BROWSER_PROFILE")
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+		t.Fatalf("expected exit 3 MISSING_BRIDGE_CREDENTIALS, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "AMBIGUOUS_BROWSER_PROFILE" || !strings.Contains(env.Error.Message, "bprof_a") {
-		t.Fatalf("expected AMBIGUOUS_BROWSER_PROFILE listing bprof_a, got %+v", env)
+	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "MISSING_BRIDGE_CREDENTIALS" {
+		t.Fatalf("expected MISSING_BRIDGE_CREDENTIALS, got %+v", env)
 	}
+	mu.Lock()
+	if len(requests) != 0 {
+		t.Fatalf("expected zero HTTP requests for standalone browser open without bridge credentials, got %+v", requests)
+	}
+	mu.Unlock()
 }
 
 func TestControlPlaneDiscoveryAndFailClosedBoundary(t *testing.T) {

@@ -33,9 +33,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/native"
 	"github.com/LunaY77/ello/server/biz/service/harness/skills"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -82,7 +82,7 @@ type domainBundle struct {
 	hostBridge       *hbhub.Bridge
 	swarmSvc         *swarm.Service
 	mailboxSvc       *mailbox.Service
-	workflowEngine   *workflow.Engine
+	automationEngine *automation.Engine
 	headlessPool     *browser.HeadlessBrowserPool
 	browserSvc       *browser.Service
 	computerSvc      *computer.Service
@@ -90,7 +90,7 @@ type domainBundle struct {
 	connectorOutbox  *core.Outbox
 	githubSvc        *github.Service
 	localGHPoller    *github.WatchPoller
-	inboundBridge    *connectorInboundWorkflowBridge
+	inboundBridge    *connectorInboundAutomationBridge
 	slotCoord        *runSlotCoordinator
 	ptyWSGateway     *realtime.PTYWSGateway
 	runTokens        *RunTokenStore

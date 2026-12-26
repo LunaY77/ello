@@ -175,7 +175,7 @@ func DecodeSeqCursor(cursor string) (int64, bool, error) {
 type hydrateContext struct {
 	bots               map[string]*model.Bot
 	worktrees          map[string]*model.Worktree
-	workflows          map[string]string
+	automations        map[string]string
 	activeRuns         map[string]*model.Run
 	queueCounts        map[string]int64
 	mailUnreadCounts   map[string]int64
@@ -188,7 +188,7 @@ type hydrateContext struct {
 	activityForSess    func(sessionID string) *string
 }
 
-// HydrateSessions batch-loads bots, worktrees, workflows, active runs, queued
+// HydrateSessions batch-loads bots, worktrees, automations, active runs, queued
 // counts, and side-chats with zero N+1 queries.
 func HydrateSessions(ctx context.Context, db *dal.DBPair, rows []*model.Session) ([]Response, error) {
 	return hydrateSessionsWithJournal(ctx, db, nil, nil, nil, nil, rows)
@@ -340,7 +340,7 @@ func loadHydrateContext(
 	sessionIDs := make([]string, 0, len(rows))
 	botIDSet := make(map[string]struct{}, len(rows)*2)
 	wtIDSet := make(map[string]struct{}, len(rows))
-	wfIDSet := make(map[string]struct{})
+	autoIDSet := make(map[string]struct{})
 	for _, r := range rows {
 		sessionIDs = append(sessionIDs, r.ID)
 		botIDSet[r.BotID] = struct{}{}
@@ -350,15 +350,15 @@ func loadHydrateContext(
 		if r.WorktreeID != nil && *r.WorktreeID != "" {
 			wtIDSet[*r.WorktreeID] = struct{}{}
 		}
-		if r.OriginWorkflowID != nil && *r.OriginWorkflowID != "" {
-			wfIDSet[*r.OriginWorkflowID] = struct{}{}
+		if r.OriginAutomationID != nil && *r.OriginAutomationID != "" {
+			autoIDSet[*r.OriginAutomationID] = struct{}{}
 		}
 	}
 
 	hctx := &hydrateContext{
 		bots:               make(map[string]*model.Bot, len(botIDSet)),
 		worktrees:          make(map[string]*model.Worktree, len(wtIDSet)),
-		workflows:          make(map[string]string, len(wfIDSet)),
+		automations:        make(map[string]string, len(autoIDSet)),
 		activeRuns:         make(map[string]*model.Run),
 		queueCounts:        make(map[string]int64),
 		mailUnreadCounts:   make(map[string]int64),
@@ -369,7 +369,7 @@ func loadHydrateContext(
 		globalPermMode:     scheduler.ReadGlobalDefaultPermissionMode(ctx, db),
 	}
 
-	if err := loadBotsWorktreesAndWorkflows(ctx, db, botIDSet, wtIDSet, wfIDSet, hctx); err != nil {
+	if err := loadBotsWorktreesAndAutomations(ctx, db, botIDSet, wtIDSet, autoIDSet, hctx); err != nil {
 		return nil, err
 	}
 	if err := loadRunsQueuesAndSideChats(ctx, db, jCoord, sessionIDs, hctx); err != nil {
@@ -378,10 +378,10 @@ func loadHydrateContext(
 	return hctx, nil
 }
 
-func loadBotsWorktreesAndWorkflows(
+func loadBotsWorktreesAndAutomations(
 	ctx context.Context,
 	db *dal.DBPair,
-	botIDSet, wtIDSet, wfIDSet map[string]struct{},
+	botIDSet, wtIDSet, autoIDSet map[string]struct{},
 	hctx *hydrateContext,
 ) error {
 	botIDs := mapKeys(botIDSet)
@@ -404,17 +404,17 @@ func loadBotsWorktreesAndWorkflows(
 			hctx.worktrees[w.ID] = w
 		}
 	}
-	wfIDs := mapKeys(wfIDSet)
-	if len(wfIDs) > 0 {
-		wfs, err := db.ReaderQuery.Workflow.WithContext(ctx).
-			Select(db.ReaderQuery.Workflow.ID, db.ReaderQuery.Workflow.Name).
-			Where(db.ReaderQuery.Workflow.ID.In(wfIDs...)).
+	autoIDs := mapKeys(autoIDSet)
+	if len(autoIDs) > 0 {
+		autos, err := db.ReaderQuery.Automation.WithContext(ctx).
+			Select(db.ReaderQuery.Automation.ID, db.ReaderQuery.Automation.Name).
+			Where(db.ReaderQuery.Automation.ID.In(autoIDs...)).
 			Find()
 		if err != nil {
-			return fmt.Errorf("batch load workflows for sessions: %w", err)
+			return fmt.Errorf("batch load automations for sessions: %w", err)
 		}
-		for _, wf := range wfs {
-			hctx.workflows[wf.ID] = wf.Name
+		for _, auto := range autos {
+			hctx.automations[auto.ID] = auto.Name
 		}
 	}
 	return nil
@@ -631,11 +631,11 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 			originBotName = &n
 		}
 	}
-	var originWorkflowName *string
-	if row.OriginWorkflowID != nil && *row.OriginWorkflowID != "" {
-		if wfName, ok := hctx.workflows[*row.OriginWorkflowID]; ok && wfName != "" {
-			n := wfName
-			originWorkflowName = &n
+	var originAutomationName *string
+	if row.OriginAutomationID != nil && *row.OriginAutomationID != "" {
+		if autoName, ok := hctx.automations[*row.OriginAutomationID]; ok && autoName != "" {
+			n := autoName
+			originAutomationName = &n
 		}
 	}
 
@@ -675,19 +675,19 @@ func assembleSessionResponse(row *model.Session, hctx *hydrateContext) Response 
 			Window:     row.ContextWindow,
 			Breakdown:  parseContextBreakdown(row.ContextBreakdownJSON),
 		},
-		LastSuggestion:     sse.CloneStringPtr(row.LastSuggestion),
-		Revision:           row.Revision,
-		CreatedAt:          row.CreatedAt,
-		UpdatedAt:          row.UpdatedAt,
-		LastMessagePreview: row.LastMessagePreview,
-		OriginBotID:        sse.CloneStringPtr(row.OriginBotID),
-		OriginBotName:      originBotName,
-		OriginWorkflowID:   sse.CloneStringPtr(row.OriginWorkflowID),
-		OriginWorkflowName: originWorkflowName,
-		WorktreePath:       worktreePath,
-		PendingInboxCount:  hctx.pendingInboxCounts[row.ID],
-		PendingAskCount:    hctx.pendingAskCounts[row.ID],
-		WorkItemCount:      hctx.workItemCounts[row.ID],
+		LastSuggestion:       sse.CloneStringPtr(row.LastSuggestion),
+		Revision:             row.Revision,
+		CreatedAt:            row.CreatedAt,
+		UpdatedAt:            row.UpdatedAt,
+		LastMessagePreview:   row.LastMessagePreview,
+		OriginBotID:          sse.CloneStringPtr(row.OriginBotID),
+		OriginBotName:        originBotName,
+		OriginAutomationID:   sse.CloneStringPtr(row.OriginAutomationID),
+		OriginAutomationName: originAutomationName,
+		WorktreePath:         worktreePath,
+		PendingInboxCount:    hctx.pendingInboxCounts[row.ID],
+		PendingAskCount:      hctx.pendingAskCounts[row.ID],
+		WorkItemCount:        hctx.workItemCounts[row.ID],
 	}
 }
 

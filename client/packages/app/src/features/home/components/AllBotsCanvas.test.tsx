@@ -44,8 +44,8 @@ function buildBaseGroups(): AllBotsFolderGroup[] {
             {
               id: 's-lead-daily',
               title: '每日迭代同步',
-              kind: 'workflow',
-              originWorkflowName: '定时 · 日报',
+              kind: 'automation',
+              originAutomationName: '定时 · 日报',
               lastMessagePreview: '今日 3 个 PR 已合并。',
               state: 'quiet',
               updatedAt: minutesAgo(20),

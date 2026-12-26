@@ -60,6 +60,7 @@ message InternalSwarmTaskView {
   optional string last_progress_at = 23;
   optional InternalCoordinatorWakeView coordinator_wake = 26;
   optional string work_item_id = 27;
+  optional string progress_summary = 28;
 }
 
 // InternalSwarmDispatchView is the read-only projection of a Swarm dispatch attempt.
@@ -75,6 +76,7 @@ message InternalSwarmDispatchView {
   optional string tracestate = 9;
   string started_at = 10 [(api.go_tag) = 'json:"started_at"'];
   optional string ended_at = 11;
+  optional string progress_note = 12;
 }
 
 // InternalResolvedPeerTarget describes the resolved target Bot and scoped session.
@@ -434,11 +436,11 @@ message InternalMailReplyResponse {
   optional string delivery_disposition = 5;
 }
 
-// InternalWorkflowEmptyResponse represents an empty HTTP 204 No Content response.
-message InternalWorkflowEmptyResponse {}
+// InternalAutomationEmptyResponse represents an empty HTTP 204 No Content response.
+message InternalAutomationEmptyResponse {}
 
-// InternalWorkflowView is the immutable read-only projection of a Bot-scoped workflow definition.
-message InternalWorkflowView {
+// InternalAutomationView is the immutable read-only projection of a Bot-scoped automation definition.
+message InternalAutomationView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
   string name = 2 [(api.go_tag) = 'json:"name"'];
   string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
@@ -467,17 +469,17 @@ message InternalWorkflowView {
   optional string last_run_at = 26;
 }
 
-// InternalWorkflowPage returns cursor-paginated Bot-scoped workflows.
-message InternalWorkflowPage {
-  repeated InternalWorkflowView items = 1 [(api.go_tag) = 'json:"items"'];
+// InternalAutomationPage returns cursor-paginated Bot-scoped automations.
+message InternalAutomationPage {
+  repeated InternalAutomationView items = 1 [(api.go_tag) = 'json:"items"'];
   optional string next_cursor = 2;
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
 }
 
-// InternalWorkflowRunView is the immutable read-only projection of a workflow execution run.
-message InternalWorkflowRunView {
+// InternalAutomationRunView is the immutable read-only projection of an automation execution run.
+message InternalAutomationRunView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
-  string workflow_id = 2 [(api.go_tag) = 'json:"workflow_id"'];
+  string automation_id = 2 [(api.go_tag) = 'json:"automation_id"'];
   optional string session_id = 3;
   optional string run_id = 4;
   string trigger_source = 5 [(api.go_tag) = 'json:"trigger_source"'];
@@ -494,27 +496,27 @@ message InternalWorkflowRunView {
   optional string output_summary = 16;
 }
 
-// InternalWorkflowRunPage returns cursor-paginated workflow execution runs.
-message InternalWorkflowRunPage {
-  repeated InternalWorkflowRunView items = 1 [(api.go_tag) = 'json:"items"'];
+// InternalAutomationRunPage returns cursor-paginated automation execution runs.
+message InternalAutomationRunPage {
+  repeated InternalAutomationRunView items = 1 [(api.go_tag) = 'json:"items"'];
   optional string next_cursor = 2;
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
 }
 
-// InternalTriggerWorkflowResponse reports an asynchronous manual workflow trigger outcome.
-message InternalTriggerWorkflowResponse {
-  string workflow_id = 1 [(api.go_tag) = 'json:"workflow_id"'];
-  optional string workflow_run_id = 2;
+// InternalTriggerAutomationResponse reports an asynchronous manual automation trigger outcome.
+message InternalTriggerAutomationResponse {
+  string automation_id = 1 [(api.go_tag) = 'json:"automation_id"'];
+  optional string automation_run_id = 2;
   optional string session_id = 3;
   optional string status = 4;
   bool accepted = 5 [(api.go_tag) = 'json:"accepted"'];
   string disposition = 6 [(api.go_tag) = 'json:"disposition"'];
-  optional string active_workflow_run_id = 7;
+  optional string active_automation_run_id = 7;
 }
 
-// InternalWorkflowHarnessConstraintView describes the resolved auth mode and
-// active workflow safety guardrails for a single execution harness.
-message InternalWorkflowHarnessConstraintView {
+// InternalAutomationHarnessConstraintView describes the resolved auth mode and
+// active automation safety guardrails for a single execution harness.
+message InternalAutomationHarnessConstraintView {
   string harness_id = 1 [(api.go_tag) = 'json:"harness_id"'];
   string auth_mode = 2 [(api.go_tag) = 'json:"auth_mode"'];
   bool subscription_guardrail_active = 3 [(api.go_tag) = 'json:"subscription_guardrail_active"'];
@@ -523,26 +525,26 @@ message InternalWorkflowHarnessConstraintView {
   optional string guardrail_note = 6;
 }
 
-// InternalWorkflowConstraintsResponse reports allowed workflow enums and active
-// harness safety guardrails for GET /internal/v1/workflows/constraints.
-message InternalWorkflowConstraintsResponse {
+// InternalAutomationConstraintsResponse reports allowed automation enums and active
+// harness safety guardrails for GET /internal/v1/automations/constraints.
+message InternalAutomationConstraintsResponse {
   optional string bot_id = 1;
   optional string resolved_harness_id = 2;
   int64 cli_min_cadence_seconds = 3 [(api.go_tag) = 'json:"cli_min_cadence_seconds"'];
   repeated string allowed_trigger_kinds = 4 [(api.go_tag) = 'json:"allowed_trigger_kinds"'];
   repeated string allowed_delivery_policies = 5 [(api.go_tag) = 'json:"allowed_delivery_policies"'];
   repeated string allowed_overlap_policies = 6 [(api.go_tag) = 'json:"allowed_overlap_policies"'];
-  repeated InternalWorkflowHarnessConstraintView harnesses = 7 [(api.go_tag) = 'json:"harnesses"'];
+  repeated InternalAutomationHarnessConstraintView harnesses = 7 [(api.go_tag) = 'json:"harnesses"'];
 }
 
-// InternalGetWorkflowConstraintsRequest binds GET /internal/v1/workflows/constraints.
-message InternalGetWorkflowConstraintsRequest {
+// InternalGetAutomationConstraintsRequest binds GET /internal/v1/automations/constraints.
+message InternalGetAutomationConstraintsRequest {
   optional string harness_id = 1 [(api.query) = "harness_id"];
   optional string bot_id = 2 [(api.query) = "bot_id"];
 }
 
-// InternalListWorkflowsRequest binds GET /internal/v1/workflows.
-message InternalListWorkflowsRequest {
+// InternalListAutomationsRequest binds GET /internal/v1/automations.
+message InternalListAutomationsRequest {
   optional string bot_id = 1 [(api.query) = "bot_id"];
   bool enabled_only = 2 [(api.query) = "enabled_only"];
   optional string trigger_kind = 3 [(api.query) = "trigger_kind"];
@@ -550,9 +552,9 @@ message InternalListWorkflowsRequest {
   optional int32 limit = 5 [(api.query) = "limit"];
 }
 
-// InternalCreateWorkflowRequest binds POST /internal/v1/workflows.
+// InternalCreateAutomationRequest binds POST /internal/v1/automations.
 // bot_id is optional and defaults to the authenticated run token's scope.BotID.
-message InternalCreateWorkflowRequest {
+message InternalCreateAutomationRequest {
   string name = 1 [(api.body) = "name"];
   optional string bot_id = 2 [(api.body) = "bot_id"];
   optional string project_id = 3 [(api.body) = "project_id"];
@@ -574,14 +576,14 @@ message InternalCreateWorkflowRequest {
   optional string work_item_id = 19 [(api.body) = "work_item_id"];
 }
 
-// InternalGetWorkflowRequest binds GET /internal/v1/workflows/:wf_id.
-message InternalGetWorkflowRequest {
-  string wf_id = 1 [(api.path) = "wf_id"];
+// InternalGetAutomationRequest binds GET /internal/v1/automations/:automation_id.
+message InternalGetAutomationRequest {
+  string automation_id = 1 [(api.path) = "automation_id"];
 }
 
-// InternalUpdateWorkflowRequest binds PATCH /internal/v1/workflows/:wf_id.
-message InternalUpdateWorkflowRequest {
-  string wf_id = 1 [(api.path) = "wf_id"];
+// InternalUpdateAutomationRequest binds PATCH /internal/v1/automations/:automation_id.
+message InternalUpdateAutomationRequest {
+  string automation_id = 1 [(api.path) = "automation_id"];
   int64 expected_revision = 2 [(api.body) = "expected_revision"];
   optional string name = 3 [(api.body) = "name"];
   optional string project_id = 4 [(api.body) = "project_id"];
@@ -599,34 +601,34 @@ message InternalUpdateWorkflowRequest {
   optional bool enabled = 16 [(api.body) = "enabled"];
 }
 
-// InternalDeleteWorkflowRequest binds DELETE /internal/v1/workflows/:wf_id.
-message InternalDeleteWorkflowRequest {
-  string wf_id = 1 [(api.path) = "wf_id"];
+// InternalDeleteAutomationRequest binds DELETE /internal/v1/automations/:automation_id.
+message InternalDeleteAutomationRequest {
+  string automation_id = 1 [(api.path) = "automation_id"];
 }
 
-// InternalRunWorkflowRequest binds POST /internal/v1/workflows/:wf_id/run.
-message InternalRunWorkflowRequest {
-  string wf_id = 1 [(api.path) = "wf_id"];
+// InternalRunAutomationRequest binds POST /internal/v1/automations/:automation_id/run.
+message InternalRunAutomationRequest {
+  string automation_id = 1 [(api.path) = "automation_id"];
   google.protobuf.Struct event_payload = 2 [(api.body) = "event_payload"];
   optional string override_prompt = 3 [(api.body) = "override_prompt"];
 }
 
-// InternalListWorkflowRunsRequest binds GET /internal/v1/workflows/:wf_id/runs.
-message InternalListWorkflowRunsRequest {
-  string wf_id = 1 [(api.path) = "wf_id"];
+// InternalListAutomationRunsRequest binds GET /internal/v1/automations/:automation_id/runs.
+message InternalListAutomationRunsRequest {
+  string automation_id = 1 [(api.path) = "automation_id"];
   string cursor = 2 [(api.query) = "cursor"];
   optional int32 limit = 3 [(api.query) = "limit"];
 }
 
-// InternalGetWorkflowRunRequest binds GET /internal/v1/workflows/:wf_id/runs/:wfr_id.
-message InternalGetWorkflowRunRequest {
-  string wf_id = 1 [(api.path) = "wf_id"];
-  string wfr_id = 2 [(api.path) = "wfr_id"];
+// InternalGetAutomationRunRequest binds GET /internal/v1/automations/:automation_id/runs/:run_id.
+message InternalGetAutomationRunRequest {
+  string automation_id = 1 [(api.path) = "automation_id"];
+  string run_id = 2 [(api.path) = "run_id"];
 }
 
 // InternalOrchestrateService exposes local-only Swarm, Bot Mailbox, and
-// Bot-scoped Workflow routes under /internal/v1/swarm, /internal/v1/mail,
-// and /internal/v1/workflows.
+// Bot-scoped Automation routes under /internal/v1/swarm, /internal/v1/mail,
+// and /internal/v1/automations.
 service InternalOrchestrateService {
   // Delegate routes (primary universal delegation surface)
   rpc InternalDelegateStart(InternalSwarmSpawnRequest) returns (InternalSwarmSpawnResponse) {
@@ -707,39 +709,39 @@ service InternalOrchestrateService {
     option (api.post) = "/internal/v1/mail/reply";
   }
 
-  rpc InternalGetWorkflowConstraints(InternalGetWorkflowConstraintsRequest) returns (InternalWorkflowConstraintsResponse) {
-    option (api.get) = "/internal/v1/workflows/constraints";
+  rpc InternalGetAutomationConstraints(InternalGetAutomationConstraintsRequest) returns (InternalAutomationConstraintsResponse) {
+    option (api.get) = "/internal/v1/automations/constraints";
   }
 
-  rpc InternalListWorkflows(InternalListWorkflowsRequest) returns (InternalWorkflowPage) {
-    option (api.get) = "/internal/v1/workflows";
+  rpc InternalListAutomations(InternalListAutomationsRequest) returns (InternalAutomationPage) {
+    option (api.get) = "/internal/v1/automations";
   }
 
-  rpc InternalCreateWorkflow(InternalCreateWorkflowRequest) returns (InternalWorkflowView) {
-    option (api.post) = "/internal/v1/workflows";
+  rpc InternalCreateAutomation(InternalCreateAutomationRequest) returns (InternalAutomationView) {
+    option (api.post) = "/internal/v1/automations";
   }
 
-  rpc InternalGetWorkflow(InternalGetWorkflowRequest) returns (InternalWorkflowView) {
-    option (api.get) = "/internal/v1/workflows/:wf_id";
+  rpc InternalGetAutomation(InternalGetAutomationRequest) returns (InternalAutomationView) {
+    option (api.get) = "/internal/v1/automations/:automation_id";
   }
 
-  rpc InternalUpdateWorkflow(InternalUpdateWorkflowRequest) returns (InternalWorkflowView) {
-    option (api.patch) = "/internal/v1/workflows/:wf_id";
+  rpc InternalUpdateAutomation(InternalUpdateAutomationRequest) returns (InternalAutomationView) {
+    option (api.patch) = "/internal/v1/automations/:automation_id";
   }
 
-  rpc InternalDeleteWorkflow(InternalDeleteWorkflowRequest) returns (InternalWorkflowEmptyResponse) {
-    option (api.delete) = "/internal/v1/workflows/:wf_id";
+  rpc InternalDeleteAutomation(InternalDeleteAutomationRequest) returns (InternalAutomationEmptyResponse) {
+    option (api.delete) = "/internal/v1/automations/:automation_id";
   }
 
-  rpc InternalRunWorkflow(InternalRunWorkflowRequest) returns (InternalTriggerWorkflowResponse) {
-    option (api.post) = "/internal/v1/workflows/:wf_id/run";
+  rpc InternalRunAutomation(InternalRunAutomationRequest) returns (InternalTriggerAutomationResponse) {
+    option (api.post) = "/internal/v1/automations/:automation_id/run";
   }
 
-  rpc InternalListWorkflowRuns(InternalListWorkflowRunsRequest) returns (InternalWorkflowRunPage) {
-    option (api.get) = "/internal/v1/workflows/:wf_id/runs";
+  rpc InternalListAutomationRuns(InternalListAutomationRunsRequest) returns (InternalAutomationRunPage) {
+    option (api.get) = "/internal/v1/automations/:automation_id/runs";
   }
 
-  rpc InternalGetWorkflowRun(InternalGetWorkflowRunRequest) returns (InternalWorkflowRunView) {
-    option (api.get) = "/internal/v1/workflows/:wf_id/runs/:wfr_id";
+  rpc InternalGetAutomationRun(InternalGetAutomationRunRequest) returns (InternalAutomationRunView) {
+    option (api.get) = "/internal/v1/automations/:automation_id/runs/:run_id";
   }
 }

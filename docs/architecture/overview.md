@@ -18,7 +18,7 @@ Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令�
 3. **单进程零外部中间件**：控制面在单进程内通过 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)` 驱动 SQLite WAL 控制库，配合追加式 `.v4.jsonl` 存储会话正文，不依赖 Redis、Kafka 或外部数据库。
 4. **崩溃恢复绝不重放外部副作用**：进程异常中断时，未走完的工具调用、挂起的审批单与结果未知的外发消息在重启后统一转入 `interrupted`、`failed` 或 `uncertain`，交由人类或上层显式续跑，杜绝重复改文件、重复发外部消息或重复扣费。
 5. **薄图形客户端与桌面壳层架构**：
-   - **三层变焦路由与根外壳**：前端 `@ello/app` 保持零业务状态机，全部权威实体由 Go 控制面与双通道 SSE 驱动。根路由 `Root.tsx` 在 `--floor`（支持 `[data-bot-floor]` Bot 环境底色微光）与圆角 `--paper` 主纸面之上挂载推开式 `LiveAppSidebar`（`72px` ↔ `272px`）、`44px` 无框面包屑 `LiveTopBar`、左下角多供应商额度 `LiveProviderQuota` 及全局唯一「一叠（`LiveDeckOverlay`）」；`AppRouter`（`HashRouter`）挂载 `/`（`LiveAllBotsCanvas` 所有 Bot 画布）、`/b/:botId?tab=chats|items|about`（`LiveBotOverviewPage` 单 Bot 三页签概览，内嵌 `SessionThumbnailCard` 与 `LiveBotConfigView`）、`/s/:sessionId`（`SessionWorkbench` 搭配每会话二叉树分屏画布 `SplitWorkbenchCanvas` 与纯函数布局引擎 `store/workbench-layout.ts`，上限 `4` 叶节点、单格最小 `320 × 200 px`，集成会话内决策卡 `LiveDecisionCard`、实时 `/btw` 旁问 `LiveSideQuestionPane`、底部活态委派胶囊 `LiveDelegationPill` 及按需单流围观 `LiveDelegationPeekPane`），以及 `/new`、`/mission-control`（`MissionControlPage`）、`/workflows`、`/connectors`、`/settings/:tab?`（`SettingsPage` 单轨 `12+1` 目录，含 `/settings/usage` 直嵌宽屏 `LiveUsageSection`）；
+   - **三层变焦路由与根外壳**：前端 `@ello/app` 保持零业务状态机，全部权威实体由 Go 控制面与双通道 SSE 驱动。根路由 `Root.tsx` 在 `--floor`（支持 `[data-bot-floor]` Bot 环境底色微光）与圆角 `--paper` 主纸面之上挂载推开式 `LiveAppSidebar`（`72px` ↔ `272px`）、`44px` 无框面包屑 `LiveTopBar`、左下角多供应商额度 `LiveProviderQuota` 及全局唯一「一叠（`LiveDeckOverlay`）」；`AppRouter`（`HashRouter`）挂载 `/`（`LiveAllBotsCanvas` 所有 Bot 画布）、`/b/:botId?tab=chats|items|about`（`LiveBotOverviewPage` 单 Bot 三页签概览，内嵌 `SessionThumbnailCard` 与 `LiveBotConfigView`）、`/s/:sessionId`（`SessionWorkbench` 搭配每会话二叉树分屏画布 `SplitWorkbenchCanvas` 与纯函数布局引擎 `store/workbench-layout.ts`，上限 `4` 叶节点、单格最小 `320 × 200 px`，集成会话内决策卡 `LiveDecisionCard`、实时 `/btw` 旁问 `LiveSideQuestionPane`、底部活态委派胶囊 `LiveDelegationPill` 及按需单流围观 `LiveDelegationPeekPane`），以及 `/new`、`/mission-control`（`MissionControlPage`）、`/automations`、`/connectors`、`/settings/:tab?`（`SettingsPage` 单轨 `12+1` 目录，含 `/settings/usage` 直嵌宽屏 `LiveUsageSection`）；
    - **Electron 40 托管与冻结帧生产接线**：`@ello/desktop-electron` 通过双 Preload 契约 `@ello/desktop-contract` 提供 `ello-server` 自动发现与拉起、macOS `44px` 无框红绿灯校准（`{ x: 12, y: 14 }`）、`safeStorage` 凭据加密、`WebContentsView` 6-LRU 原生浏览器视口池，并在主进程、预加载桥与 `BrowserTab` 渲染层完整接通冻结帧捕获链路（`ello:desktop:browser:capture-freeze-frame` / `captureTabFreezeFrame` / `BrowserViewportStage.freezeFrameDataUrl`，`250ms` 预算、优先 JPEG 85 编码并支持 PNG 回退与安全 `null` 降级），在侧栏推开动画、一叠、弹窗与菜单遮挡期间平滑铺帧并隐藏原生视图，遮挡解除后自动恢复。
 
 ---
@@ -142,8 +142,8 @@ erDiagram
     swarm_tasks ||--o{ verification_receipts : "校验回执"
     bot_messages ||--o{ mailbox_deliveries : "邮箱投递状态"
 
-    bots ||--o{ workflows : "定时与事件工作流"
-    workflows ||--o{ workflow_runs : "真实完赛记录"
+    bots ||--o{ automations : "定时与事件自动化"
+    automations ||--o{ automation_runs : "真实完赛记录"
     bots ||--o{ once_waits : "一次性事件等待"
     connectors ||--o{ connector_whitelist : "入站白名单"
     connectors ||--o{ connector_bot_acl : "Bot 授权"
@@ -158,7 +158,7 @@ erDiagram
 
 | 存储层 | 物理载体与连接模型 | 记录范围 | 核心不变量 |
 | :--- | :--- | :--- | :--- |
-| **控制面数据库** | `~/.ello/ello.db`（`ncruces/go-sqlite3/gormlite` WAL 显式双池：`WriterDB(1)` + `ReaderDB(4)`，共 **44 张表**，`goose` 嵌入式迁移） | Bot 与文件夹、项目/Worktree、会话头指针与 `session_nodes` 偏移索引、单活 Run 与队列、3 层工作项树与 `work_item_shares`、审批与 `SOUL.md` 提案 `inbox_items`、Swarm/邮箱、工作流/`once_waits`、连接器/`connector_audit_logs`/Outbox、浏览器配置档/标签、配对设备、`change_events`、`idempotency_keys`、`app_settings` | 所有写操作必须经不可重入的 `DBPair.WriteTx`（`BEGIN IMMEDIATE`）同事务写入 `change_events`，提交后在 `writePublishMu` 锁内按 `seq` 严格单调有序推送给 `realtime.Hub`（详见 [数据库 Schema 与双池机制](../backend/database-schema-and-migrations.md)） |
+| **控制面数据库** | `~/.ello/ello.db`（`ncruces/go-sqlite3/gormlite` WAL 显式双池：`WriterDB(1)` + `ReaderDB(4)`，共 **44 张表**，`goose` 嵌入式迁移） | Bot 与文件夹、项目/Worktree、会话头指针与 `session_nodes` 偏移索引、单活 Run 与队列、3 层工作项树与 `work_item_shares`、审批与 `SOUL.md` 提案 `inbox_items`、Swarm/邮箱、自动化/`once_waits`、连接器/`connector_audit_logs`/Outbox、浏览器配置档/标签、配对设备、`change_events`、`idempotency_keys`、`app_settings` | 所有写操作必须经不可重入的 `DBPair.WriteTx`（`BEGIN IMMEDIATE`）同事务写入 `change_events`，提交后在 `writePublishMu` 锁内按 `seq` 严格单调有序推送给 `realtime.Hub`（详见 [数据库 Schema 与双池机制](../backend/database-schema-and-migrations.md)） |
 | **会话正文存储** | `~/.ello/sessions/<session_id>.v4.jsonl`（追加式 JSONL v4；外部引擎调试流另存 `.raw.jsonl`） | `session.created`、对话/推理/工具调用 `item`、`run.started` / `run.ended`、`compaction`、`prune`、`session.updated`、`rewind.applied` / `rewind.restored`、`system.notice` | 已落盘字节永不原地改写；通过 `session_nodes.(byte_offset, byte_length)` + `(*os.File).ReadAt` 实现 **O(k)** 免锁随机读取；流式增量走内存 `SSEBus` 不落盘（详见 [JSONL v4 日志与上下文压缩](../kernel/journal-and-compaction.md)） |
 
 ### 3.3 `~/.ello`（`$ELLO_HOME`）标准运行时目录树
@@ -205,7 +205,7 @@ erDiagram
 | **守护进程入口** | `server/cmd/ello-server/` | Cobra 命令行树（`serve` / `db migrate` / `devices` / `telemetry export` / `version`） | `main.go <= 120` 行薄入口；不含业务编排逻辑 |
 | **组合根装配层** | `server/biz/app/` | 构造器 DI 装配、双 Hertz 实例、单 Run 令牌存储、窄接口桥接器与 `DrainState` 停机编排 | 零全局可变 Handler 单例；统一管理资源初始化与逆序释放 |
 | **传输与协议层** | `server/biz/{router,handler,middleware,pack}/` | 11 域生成式 DI 路由、`StrictBinder` 反走私参数绑定、鉴权/网络边界/幂等中间件与 SSE/WS 网关 | `biz/handler/**` 严禁 import `biz/dal/**`，严禁使用裸 `map[string]any` 绕过 Proto DTO |
-| **领域服务层** | `server/biz/service/` | 11 个顶层业务域及内聚子包（如 `bot/{inbox,memory,workitem}`、`harness/{core,native,claude,codex,agy,skills}`、`orchestrate/{swarm,mailbox,workflow}`） | 跨领域调用通过 `ports` 窄接口解耦，禁止环形依赖 |
+| **领域服务层** | `server/biz/service/` | 11 个顶层业务域及内聚子包（如 `bot/{inbox,memory,workitem}`、`harness/{core,native,claude,codex,agy,skills}`、`orchestrate/{swarm,mailbox,automation}`） | 跨领域调用通过 `ports` 窄接口解耦，禁止环形依赖 |
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
 | **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、97 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
@@ -241,7 +241,7 @@ sequenceDiagram
     CLI->>App: 收到 SIGINT / SIGTERM -> 触发 5s 有界 Shutdown
     App->>App: 1. 开启 DrainState（新写请求立即返回 503 SERVER_DRAINING）
     App->>Listeners: 2. CloseAllWS(1001) + 关闭公开/内部 Hertz 与活跃 SSE 流
-    App->>Sched: 3. 停止工作流/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树
+    App->>Sched: 3. 停止自动化/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树
     App->>DB: 4. 清理自身 run/server.json -> 关闭 ReaderDB/WriterDB -> Flush OTel Spans
 ```
 

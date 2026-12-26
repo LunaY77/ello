@@ -55,15 +55,12 @@ func newWorktreePsCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			resp, err := client.ListWorktreePs(cmd.Context(), &api.ListWorktreePsRequest{
-				Project: strings.TrimSpace(project),
+				Project: api.NonEmptyPtr(project),
 				All:     all,
-				Limit:   limit,
+				Limit:   api.PositiveInt32Ptr(limit),
 			})
 			if err != nil {
 				return err
-			}
-			if resp.Items == nil {
-				resp.Items = []api.WorktreePsItemView{}
 			}
 			return rt.WriteResult(cmd, resp)
 		}),
@@ -90,7 +87,7 @@ func newWorktreeShowCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			if caller.IsAgentRun {
-				psResp, pErr := client.ListWorktreePs(cmd.Context(), &api.ListWorktreePsRequest{All: true, Limit: 200})
+				psResp, pErr := client.ListWorktreePs(cmd.Context(), &api.ListWorktreePsRequest{All: true, Limit: api.Ptr(int32(200))})
 				if pErr != nil {
 					return pErr
 				}
@@ -140,15 +137,12 @@ func newWorktreeListCmd(rt *clictx.Runtime) *cobra.Command {
 				Pid:               resolvedPID,
 				HideBotWorkspaces: hideBotWorkspaces,
 				Cursor:            strings.TrimSpace(page.Cursor),
-				Limit:             page.Limit,
+				Limit:             api.PositiveInt32Ptr(page.Limit),
 			})
 			if err != nil {
 				return err
 			}
-			if resp.Items == nil {
-				resp.Items = []api.WorktreeInfo{}
-			}
-			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello worktree list --project "+resolvedPID, resp.NextCursor, page.Limit))
+			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello worktree list --project "+resolvedPID, api.DerefStr(resp.NextCursor), page.Limit))
 		}),
 	}
 	cmd.Flags().StringVar(&projectRef, "project", "", "Project ID or name (auto-resolved from session -> cwd -> sole authorized project)")
@@ -194,15 +188,14 @@ func newWorktreeCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			createBranch, acq := true, acquireLease
-			payload := &api.ProjectWorktreeCreatePayload{
+			payload := &api.WorktreeCreateRequest{
 				Branch:           cleanBranch,
-				BaseBranch:       resolvedBase,
-				CreateBranch:     &createBranch,
-				DisplayName:      strings.TrimSpace(displayName),
-				ParentWorktreeID: strings.TrimSpace(parentWorktreeID),
-				AcquireLease:     &acq,
-				LeaseMode:        leaseMode,
+				BaseBranch:       api.NonEmptyPtr(resolvedBase),
+				CreateBranch:     api.Ptr(true),
+				DisplayName:      api.NonEmptyPtr(displayName),
+				ParentWorktreeId: api.NonEmptyPtr(parentWorktreeID),
+				AcquireLease:     api.Ptr(acquireLease),
+				LeaseMode:        api.Ptr(leaseMode),
 			}
 			pidPlaceholder := clictx.FirstNonEmpty(strings.TrimSpace(projectRef), "<resolved_project_id>")
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
@@ -215,7 +208,8 @@ func newWorktreeCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				if err != nil {
 					return nil, err
 				}
-				resp, err := client.CreateProjectWorktreeWithOptions(cmd.Context(), resolvedPID, payload)
+				payload.Pid = resolvedPID
+				resp, err := client.CreateProjectWorktree(cmd.Context(), payload)
 				if err != nil {
 					return nil, err
 				}
@@ -310,11 +304,13 @@ func newWorktreeHandoverCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			req := &api.WorktreeHandoverRequest{
-				Wid:              wtID,
-				TargetBotId:      cleanTarget,
-				Instruction:      instruction,
-				HarnessPolicy:    harnessPolicy,
-				ExpectedRevision: expectedRev,
+				Wid:           wtID,
+				TargetBotId:   cleanTarget,
+				Instruction:   api.NonEmptyPtr(instruction),
+				HarnessPolicy: api.NonEmptyPtr(harnessPolicy),
+			}
+			if cmd.Flags().Changed("expected-revision") {
+				req.ExpectedRevision = api.Ptr(expectedRev)
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,

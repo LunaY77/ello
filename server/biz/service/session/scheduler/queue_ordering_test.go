@@ -153,15 +153,15 @@ func TestPromotePositionInvariantAndListQueueMatchesDrainOrder(t *testing.T) {
 	run0.handle.releaseCh <- RunOutcome{Status: RunStatusCompleted}
 
 	// CONSUMED_POS_1 starts immediately as active run; hold it busy while queuing
-	// low-priority workflow (Position=2) and high-priority mailbox_wake (Position=3).
+	// low-priority automation (Position=2) and high-priority mailbox_wake (Position=3).
 	busyRun := waitRun("CONSUMED_POS_1")
-	wfSub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
-		InputID:    "in_wf",
-		Text:       "PROMOTED_WORKFLOW",
-		SourceKind: "workflow",
-	}, DeliveryQueue, "workflow", nil)
-	if err != nil || wfSub.QueueItemID == nil {
-		t.Fatalf("enqueue workflow: (%+v, %v)", wfSub, err)
+	autoSub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+		InputID:    "in_auto",
+		Text:       "PROMOTED_AUTOMATION",
+		SourceKind: "automation",
+	}, DeliveryQueue, "automation", nil)
+	if err != nil || autoSub.QueueItemID == nil {
+		t.Fatalf("enqueue automation: (%+v, %v)", autoSub, err)
 	}
 	mailSub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
 		InputID:    "in_mail",
@@ -173,52 +173,52 @@ func TestPromotePositionInvariantAndListQueueMatchesDrainOrder(t *testing.T) {
 	}
 
 	// Before any explicit promotion, ListQueue MUST show HIGH_MAILBOX_WAKE ahead
-	// of PROMOTED_WORKFLOW to match actual priority drain order.
+	// of PROMOTED_AUTOMATION to match actual priority drain order.
 	listed, err := sched.ListQueue(ctx, sessID)
 	if err != nil || len(listed) != 2 {
 		t.Fatalf("ListQueue before promote = (%d items, %v), want 2", len(listed), err)
 	}
-	if listed[0].ID != *mailSub.QueueItemID || listed[1].ID != *wfSub.QueueItemID {
-		t.Fatalf("ListQueue before promote order = [%s (pos=%d prio=%d), %s (pos=%d prio=%d)], want [mailbox_wake, workflow]",
+	if listed[0].ID != *mailSub.QueueItemID || listed[1].ID != *autoSub.QueueItemID {
+		t.Fatalf("ListQueue before promote order = [%s (pos=%d prio=%d), %s (pos=%d prio=%d)], want [mailbox_wake, automation]",
 			listed[0].ID, listed[0].Position, listed[0].Priority,
 			listed[1].ID, listed[1].Position, listed[1].Priority)
 	}
 
-	// Explicitly promote low-priority workflow; even though first.Position >= 2,
+	// Explicitly promote low-priority automation; even though first.Position >= 2,
 	// promoted.Position MUST be <= 0 so it strictly outranks HIGH_MAILBOX_WAKE.
-	promotedWF, err := sched.PromoteQueueItem(ctx, sessID, *wfSub.QueueItemID)
+	promotedAuto, err := sched.PromoteQueueItem(ctx, sessID, *autoSub.QueueItemID)
 	if err != nil {
-		t.Fatalf("PromoteQueueItem(workflow): %v", err)
+		t.Fatalf("PromoteQueueItem(automation): %v", err)
 	}
-	if promotedWF.Position > 0 {
-		t.Fatalf("expected promoted workflow Position <= 0, got %d", promotedWF.Position)
+	if promotedAuto.Position > 0 {
+		t.Fatalf("expected promoted automation Position <= 0, got %d", promotedAuto.Position)
 	}
 
-	// Enqueue another background item and promote it too -> must get Position < promotedWF.Position
-	// and move to the very front ahead of both promotedWF and HIGH_MAILBOX_WAKE.
-	wf2Sub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
-		InputID:    "in_wf2",
-		Text:       "SECOND_PROMOTED_WORKFLOW",
-		SourceKind: "workflow",
-	}, DeliveryQueue, "workflow", nil)
-	if err != nil || wf2Sub.QueueItemID == nil {
-		t.Fatalf("enqueue workflow2: (%+v, %v)", wf2Sub, err)
+	// Enqueue another background item and promote it too -> must get Position < promotedAuto.Position
+	// and move to the very front ahead of both promotedAuto and HIGH_MAILBOX_WAKE.
+	auto2Sub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+		InputID:    "in_auto2",
+		Text:       "SECOND_PROMOTED_AUTOMATION",
+		SourceKind: "automation",
+	}, DeliveryQueue, "automation", nil)
+	if err != nil || auto2Sub.QueueItemID == nil {
+		t.Fatalf("enqueue automation2: (%+v, %v)", auto2Sub, err)
 	}
-	promotedWF2, err := sched.PromoteQueueItem(ctx, sessID, *wf2Sub.QueueItemID)
+	promotedAuto2, err := sched.PromoteQueueItem(ctx, sessID, *auto2Sub.QueueItemID)
 	if err != nil {
-		t.Fatalf("PromoteQueueItem(workflow2): %v", err)
+		t.Fatalf("PromoteQueueItem(automation2): %v", err)
 	}
-	if promotedWF2.Position >= promotedWF.Position {
-		t.Fatalf("expected second promotion position (%d) < first promotion position (%d)", promotedWF2.Position, promotedWF.Position)
+	if promotedAuto2.Position >= promotedAuto.Position {
+		t.Fatalf("expected second promotion position (%d) < first promotion position (%d)", promotedAuto2.Position, promotedAuto.Position)
 	}
 
 	// ListQueue order must match exact drain execution order:
-	// [SECOND_PROMOTED_WORKFLOW, PROMOTED_WORKFLOW, HIGH_MAILBOX_WAKE].
+	// [SECOND_PROMOTED_AUTOMATION, PROMOTED_AUTOMATION, HIGH_MAILBOX_WAKE].
 	listedAfter, err := sched.ListQueue(ctx, sessID)
 	if err != nil || len(listedAfter) != 3 {
 		t.Fatalf("ListQueue after promote = (%d items, %v), want 3", len(listedAfter), err)
 	}
-	wantIDs := []string{*wf2Sub.QueueItemID, *wfSub.QueueItemID, *mailSub.QueueItemID}
+	wantIDs := []string{*auto2Sub.QueueItemID, *autoSub.QueueItemID, *mailSub.QueueItemID}
 	for i, wantID := range wantIDs {
 		if listedAfter[i].ID != wantID {
 			t.Fatalf("ListQueue[%d] = %s (pos=%d prio=%d), want %s", i, listedAfter[i].ID, listedAfter[i].Position, listedAfter[i].Priority, wantID)
@@ -227,7 +227,7 @@ func TestPromotePositionInvariantAndListQueueMatchesDrainOrder(t *testing.T) {
 
 	// Release busyRun and verify drainNextQueuedItem executes in the exact ListQueue order.
 	busyRun.handle.releaseCh <- RunOutcome{Status: RunStatusCompleted}
-	wantTexts := []string{"SECOND_PROMOTED_WORKFLOW", "PROMOTED_WORKFLOW", "HIGH_MAILBOX_WAKE"}
+	wantTexts := []string{"SECOND_PROMOTED_AUTOMATION", "PROMOTED_AUTOMATION", "HIGH_MAILBOX_WAKE"}
 	for _, wantText := range wantTexts {
 		next := waitRun(wantText)
 		if len(next.req.Inputs) == 0 || next.req.Inputs[0].Text != wantText {
@@ -259,7 +259,7 @@ func TestPromotePositionInvariantAndListQueueMatchesDrainOrder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RequireSession(fresh): %v", err)
 	}
-	q1, err := sched.enqueueItem(ctx, freshSessRow, RunInputItem{InputID: "f1", Text: "first"}, DeliveryQueue, QueueStatusQueued, "workflow", PriorityBackground, nil)
+	q1, err := sched.enqueueItem(ctx, freshSessRow, RunInputItem{InputID: "f1", Text: "first"}, DeliveryQueue, QueueStatusQueued, "automation", PriorityBackground, nil)
 	if err != nil {
 		t.Fatalf("enqueue f1: %v", err)
 	}

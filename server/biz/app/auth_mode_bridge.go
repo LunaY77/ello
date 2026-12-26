@@ -10,8 +10,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 )
 
-// harnessAuthModeAdapter resolves live harness authentication modes for workflow
-// safety guardrails and GET /v1/workflows/constraints by querying harness.Registry's
+// harnessAuthModeAdapter resolves live harness authentication modes for automation
+// safety guardrails and GET /v1/automations/constraints by querying harness.Registry's
 // real probe snapshots rather than hardcoding CLI harnesses as personal subscriptions.
 //
 // Fail-closed invariant:
@@ -38,10 +38,10 @@ func (a *harnessAuthModeAdapter) ResolveAuthMode(ctx context.Context, harnessID 
 	if err != nil {
 		return ports.AuthModeUnknown, nil
 	}
-	return mapHarnessToWorkflowAuthMode(mode), nil
+	return mapHarnessToAutomationAuthMode(mode), nil
 }
 
-func mapHarnessToWorkflowAuthMode(mode harnesscore.AuthMode) ports.AuthMode {
+func mapHarnessToAutomationAuthMode(mode harnesscore.AuthMode) ports.AuthMode {
 	switch mode {
 	case harnesscore.AuthModeAPIKey:
 		return ports.AuthModeAPIKey
@@ -55,7 +55,7 @@ func mapHarnessToWorkflowAuthMode(mode harnesscore.AuthMode) ports.AuthMode {
 }
 
 // connectorAuthModeAdapter bridges connector/core.AuthModeResolver to harness.Registry
-// so connector whitelist/ACL compliance uses the same real probe auth mode as workflows.
+// so connector whitelist/ACL compliance uses the same real probe auth mode as automations.
 type connectorAuthModeAdapter struct {
 	registry *harnesssvc.Registry
 }

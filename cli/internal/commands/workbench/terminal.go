@@ -208,35 +208,31 @@ func runTerminalRun(cmd *cobra.Command, rt *clictx.Runtime, opts *terminalRunOpt
 		return err
 	}
 
-	reuse, focus, timeout := opts.reuse, opts.focus, opts.timeoutSec
-	payload := &api.TerminalRunPayload{
+	payload := &api.WorkbenchTerminalRunRequest{
 		Cmd:            shellCmd,
 		Name:           strings.TrimSpace(opts.name),
-		Reuse:          &reuse,
-		WaitHTTP:       resolvedHTTP,
+		Reuse:          api.Ptr(opts.reuse),
+		WaitHttp:       resolvedHTTP,
 		WaitPattern:    resolvedPattern,
-		TimeoutSeconds: &timeout,
+		TimeoutSeconds: api.Ptr(opts.timeoutSec),
 		Lease:          opts.lease,
-		LeaseID:        strings.TrimSpace(opts.leaseID),
-		ItemID:         strings.TrimSpace(opts.itemID),
-		Focus:          &focus,
+		LeaseId:        strings.TrimSpace(opts.leaseID),
+		ItemId:         strings.TrimSpace(opts.itemID),
+		Focus:          api.Ptr(opts.focus),
 		Split:          opts.split,
 		Cwd:            strings.TrimSpace(opts.cwd),
-		BotID:          strings.TrimSpace(opts.botID),
-		SessionID:      strings.TrimSpace(opts.sessionID),
-		WorktreeID:     strings.TrimSpace(opts.worktreeID),
+		BotId:          strings.TrimSpace(opts.botID),
+		SessionId:      strings.TrimSpace(opts.sessionID),
+		WorktreeId:     strings.TrimSpace(opts.worktreeID),
 	}
 	if resolvedPort > 0 {
-		wp := resolvedPort
-		payload.WaitPort = &wp
+		payload.WaitPort = api.Ptr(resolvedPort)
 	}
 	if opts.waitExit {
-		we, tl := true, opts.tailLines
-		payload.WaitExit = &we
-		payload.TailLines = &tl
+		payload.WaitExit = api.Ptr(true)
+		payload.TailLines = api.Ptr(opts.tailLines)
 	} else if cmd.Flags().Changed("lines") {
-		tl := opts.tailLines
-		payload.TailLines = &tl
+		payload.TailLines = api.Ptr(opts.tailLines)
 	}
 
 	if rt.IsDryRun() {
@@ -247,11 +243,11 @@ func runTerminalRun(cmd *cobra.Command, rt *clictx.Runtime, opts *terminalRunOpt
 		return rt.EmitDryRun(cmd, http.MethodPost, "/v1/workbench/terminals/run", nil, hdrs, payload)
 	}
 
-	client, caller, err := rt.V1ClientWithTimeout(cmd, hint, time.Duration(timeout*float64(time.Second))+clictx.WaitTimeoutBuffer)
+	client, caller, err := rt.V1ClientWithTimeout(cmd, hint, time.Duration(opts.timeoutSec*float64(time.Second))+clictx.WaitTimeoutBuffer)
 	if err != nil {
 		return err
 	}
-	payload.BotID, err = resolveHostBotID(cmd, client, caller, payload.BotID)
+	payload.BotId, err = resolveHostBotID(cmd, client, caller, payload.BotId)
 	if err != nil {
 		return err
 	}
@@ -340,12 +336,12 @@ func newTerminalReadCmd(rt *clictx.Runtime) *cobra.Command {
 			if offset > 0 {
 				fetchLines = min(int32(offset)+lines, maxTerminalLines)
 			}
-			resp, err := client.TerminalRead(cmd.Context(), &api.TerminalReadPayload{
-				TerminalID: tid,
-				Lines:      fetchLines,
-				BotID:      resolvedBot,
-				SessionID:  strings.TrimSpace(sessionID),
-				WorktreeID: strings.TrimSpace(worktreeID),
+			resp, err := client.WorkbenchTerminalRead(cmd.Context(), &api.WorkbenchTerminalReadRequest{
+				TerminalId: tid,
+				Lines:      api.Ptr(fetchLines),
+				BotId:      resolvedBot,
+				SessionId:  strings.TrimSpace(sessionID),
+				WorktreeId: strings.TrimSpace(worktreeID),
 			})
 			if err != nil {
 				return err
@@ -354,19 +350,28 @@ func newTerminalReadCmd(rt *clictx.Runtime) *cobra.Command {
 			nextCursor := ""
 			nextCmd := fmt.Sprintf("ello terminal read %s --lines %d", tid, max(20, lines/2))
 			if offset > 0 && resp.Output != "" {
-				sliced, hasMoreLines, nextOff := sliceOutputByLineCursor(resp.Output, offset, int(lines))
+				sliced, hasMoreLines, nextOff := sliceOutputByLineCursor(resp.Output, offset, int(lines), resp.Truncated)
 				resp.Output = sliced
 				resp.TailOutput = sliced
+				resp.Truncated = hasMoreLines
 				if hasMoreLines {
-					resp.Truncated = true
 					nextCursor = strconv.Itoa(nextOff)
 					nextCmd = fmt.Sprintf("ello terminal read %s --lines %d --cursor %s", tid, lines, nextCursor)
 				}
-			} else if resp.Output != "" {
-				nextCursor = strconv.Itoa(int(lines))
-				nextCmd = fmt.Sprintf("ello terminal read %s --lines %d --cursor %s", tid, lines, nextCursor)
+			} else if resp.Output != "" && resp.Truncated {
+				lineCount := len(strings.Split(resp.Output, "\n"))
+				if lineCount < maxTerminalLines {
+					nextCursor = strconv.Itoa(lineCount)
+					nextCmd = fmt.Sprintf("ello terminal read %s --lines %d --cursor %s", tid, lines, nextCursor)
+				}
 			}
-			return rt.WriteResult(cmd, resp, clictx.ResultOptions{
+			return rt.WriteResult(cmd, struct {
+				*api.WorkbenchTerminalReadResponse
+				NextCursor string `json:"next_cursor,omitempty"`
+			}{
+				WorkbenchTerminalReadResponse: resp,
+				NextCursor:                    nextCursor,
+			}, clictx.ResultOptions{
 				NextCursor:  nextCursor,
 				NextCommand: nextCmd,
 			})
@@ -374,7 +379,7 @@ func newTerminalReadCmd(rt *clictx.Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&terminalID, "terminal-id", "", "Managed terminal ID (alternative to positional argument)")
 	cmd.Flags().Int32Var(&lines, "lines", lines, "Maximum number of trailing lines to return (1-2000)")
-	cmd.Flags().StringVar(&cursor, "cursor", "", "Line offset cursor for bounded output pagination")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Tail-relative line offset cursor for paging backward through older output")
 	cmd.Flags().StringVar(&botID, "bot", "", "Target Bot ID or name (standalone host mode)")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Target session ID (standalone host mode)")
 	cmd.Flags().StringVar(&worktreeID, "worktree", "", "Optional worktree ID (standalone host mode)")
@@ -390,13 +395,20 @@ func parseLineOffsetCursor(raw string) (int, error) {
 	return val, nil
 }
 
-func sliceOutputByLineCursor(text string, offset, limit int) (sliced string, hasMore bool, nextOffset int) {
+// sliceOutputByLineCursor pages backward through tail output returned by
+// GET /v1/workbench/terminals/read. Offset counts lines skipped from the tail
+// (newest lines already returned by earlier pages); serverTruncated reports
+// whether older lines exist before the fetched window.
+func sliceOutputByLineCursor(text string, offset, limit int, serverTruncated bool) (sliced string, hasMore bool, nextOffset int) {
 	allLines := strings.Split(text, "\n")
-	if offset >= len(allLines) {
+	end := len(allLines) - offset
+	if end <= 0 {
 		return "", false, len(allLines)
 	}
-	end := min(offset+limit, len(allLines))
-	return strings.Join(allLines[offset:end], "\n"), end < len(allLines), end
+	start := max(0, end-limit)
+	nextOffset = offset + (end - start)
+	hasMore = (start > 0 || serverTruncated) && nextOffset < maxTerminalLines
+	return strings.Join(allLines[start:end], "\n"), hasMore, nextOffset
 }
 
 func newTerminalWaitCmd(rt *clictx.Runtime) *cobra.Command {
@@ -461,30 +473,27 @@ func runTerminalWait(cmd *cobra.Command, rt *clictx.Runtime, args []string, opts
 		return err
 	}
 
-	timeout, lines := opts.timeoutSec, opts.lines
-	payload := &api.TerminalWaitPayload{
-		TerminalID:  tid,
+	payload := &api.WorkbenchTerminalWaitRequest{
+		TerminalId:  tid,
 		WaitPattern: resolvedPattern,
-		WaitHTTP:    resolvedHTTP,
-		TimeoutSec:  &timeout,
-		TailLines:   &lines,
-		BotID:       strings.TrimSpace(opts.botID),
-		SessionID:   strings.TrimSpace(opts.sessionID),
-		WorktreeID:  strings.TrimSpace(opts.worktreeID),
+		WaitHttp:    resolvedHTTP,
+		TimeoutSec:  api.Ptr(opts.timeoutSec),
+		TailLines:   api.Ptr(opts.lines),
+		BotId:       strings.TrimSpace(opts.botID),
+		SessionId:   strings.TrimSpace(opts.sessionID),
+		WorktreeId:  strings.TrimSpace(opts.worktreeID),
 	}
 	if resolvedPort > 0 {
-		wp := resolvedPort
-		payload.WaitPort = &wp
+		payload.WaitPort = api.Ptr(resolvedPort)
 	}
 	if waitExit {
-		we := true
-		payload.WaitExit = &we
+		payload.WaitExit = api.Ptr(true)
 	}
-	client, caller, err := rt.V1ClientWithTimeout(cmd, hint, time.Duration(timeout*float64(time.Second))+clictx.WaitTimeoutBuffer)
+	client, caller, err := rt.V1ClientWithTimeout(cmd, hint, time.Duration(opts.timeoutSec*float64(time.Second))+clictx.WaitTimeoutBuffer)
 	if err != nil {
 		return err
 	}
-	payload.BotID, err = resolveHostBotID(cmd, client, caller, payload.BotID)
+	payload.BotId, err = resolveHostBotID(cmd, client, caller, payload.BotId)
 	if err != nil {
 		return err
 	}
@@ -533,15 +542,14 @@ func newTerminalKillCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			payload := &api.TerminalKillPayload{
-				TerminalID: tid,
-				BotID:      strings.TrimSpace(botID),
-				SessionID:  strings.TrimSpace(sessionID),
-				WorktreeID: strings.TrimSpace(worktreeID),
+			payload := &api.WorkbenchTerminalKillRequest{
+				TerminalId: tid,
+				BotId:      strings.TrimSpace(botID),
+				SessionId:  strings.TrimSpace(sessionID),
+				WorktreeId: strings.TrimSpace(worktreeID),
 			}
 			if graceSec > 0 {
-				g := graceSec
-				payload.GraceSeconds = &g
+				payload.GraceSeconds = api.Ptr(graceSec)
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
@@ -549,11 +557,11 @@ func newTerminalKillCmd(rt *clictx.Runtime) *cobra.Command {
 				Body:   payload,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 				var bErr error
-				payload.BotID, bErr = resolveHostBotID(cmd, client, caller, payload.BotID)
+				payload.BotId, bErr = resolveHostBotID(cmd, client, caller, payload.BotId)
 				if bErr != nil {
 					return nil, bErr
 				}
-				return client.TerminalKill(cmd.Context(), payload)
+				return client.WorkbenchTerminalKill(cmd.Context(), payload)
 			})
 		}),
 	}
@@ -630,10 +638,10 @@ func newTerminalCleanupCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 
 			if tid != "" {
-				killPayload := &api.TerminalKillPayload{
-					TerminalID: tid,
-					BotID:      strings.TrimSpace(botID),
-					SessionID:  strings.TrimSpace(sessionID),
+				killPayload := &api.WorkbenchTerminalKillRequest{
+					TerminalId: tid,
+					BotId:      strings.TrimSpace(botID),
+					SessionId:  strings.TrimSpace(sessionID),
 				}
 				return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 					Method: http.MethodPost,
@@ -641,19 +649,19 @@ func newTerminalCleanupCmd(rt *clictx.Runtime) *cobra.Command {
 					Body:   killPayload,
 				}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 					var bErr error
-					killPayload.BotID, bErr = resolveHostBotID(cmd, client, caller, killPayload.BotID)
+					killPayload.BotId, bErr = resolveHostBotID(cmd, client, caller, killPayload.BotId)
 					if bErr != nil {
 						return nil, bErr
 					}
-					return client.TerminalKill(cmd.Context(), killPayload)
+					return client.WorkbenchTerminalKill(cmd.Context(), killPayload)
 				})
 			}
 
-			payload := &api.TerminalCleanupPayload{
-				LeaseID:   lid,
+			payload := &api.WorkbenchCleanupRequest{
+				LeaseId:   lid,
 				AllOwned:  allOwned,
-				BotID:     strings.TrimSpace(botID),
-				SessionID: strings.TrimSpace(sessionID),
+				BotId:     strings.TrimSpace(botID),
+				SessionId: strings.TrimSpace(sessionID),
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
@@ -661,7 +669,7 @@ func newTerminalCleanupCmd(rt *clictx.Runtime) *cobra.Command {
 				Body:   payload,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 				var bErr error
-				payload.BotID, bErr = resolveHostBotID(cmd, client, caller, payload.BotID)
+				payload.BotId, bErr = resolveHostBotID(cmd, client, caller, payload.BotId)
 				if bErr != nil {
 					return nil, bErr
 				}
@@ -746,44 +754,41 @@ func runTerminalStage(cmd *cobra.Command, rt *clictx.Runtime, opts *terminalStag
 		return err
 	}
 
-	reuse, ro, fc, timeout := opts.reuse, opts.reuseOrigin, opts.focus, opts.timeoutSec
-	payload := &api.TerminalStagePayload{
+	payload := &api.WorkbenchStageRequest{
 		Cmd:            shellCmd,
 		Name:           strings.TrimSpace(opts.name),
-		Reuse:          &reuse,
-		WaitHTTP:       resolvedHTTP,
+		Reuse:          api.Ptr(opts.reuse),
+		WaitHttp:       resolvedHTTP,
 		WaitPattern:    resolvedPattern,
-		URL:            strings.TrimSpace(opts.url),
-		TimeoutSeconds: &timeout,
+		Url:            strings.TrimSpace(opts.url),
+		TimeoutSeconds: api.Ptr(opts.timeoutSec),
 		Lease:          opts.lease,
-		ItemID:         strings.TrimSpace(opts.itemID),
+		ItemId:         strings.TrimSpace(opts.itemID),
 		Split:          opts.split,
-		ReuseOrigin:    &ro,
-		Focus:          &fc,
+		ReuseOrigin:    api.Ptr(opts.reuseOrigin),
+		Focus:          api.Ptr(opts.focus),
 		Title:          opts.title,
 		Summary:        opts.summary,
 		Cwd:            strings.TrimSpace(opts.cwd),
-		BotID:          strings.TrimSpace(opts.botID),
-		SessionID:      strings.TrimSpace(opts.sessionID),
-		WorktreeID:     strings.TrimSpace(opts.worktreeID),
+		BotId:          strings.TrimSpace(opts.botID),
+		SessionId:      strings.TrimSpace(opts.sessionID),
+		WorktreeId:     strings.TrimSpace(opts.worktreeID),
 	}
 	if resolvedPort > 0 {
-		wp := resolvedPort
-		payload.WaitPort = &wp
+		payload.WaitPort = api.Ptr(resolvedPort)
 	}
 	if opts.noOpen {
-		no := true
-		payload.NoOpen = &no
+		payload.NoOpen = api.Ptr(true)
 	}
 
 	return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 		Method:  http.MethodPost,
 		Path:    "/v1/workbench/stage",
 		Body:    payload,
-		Timeout: time.Duration(timeout*float64(time.Second)) + clictx.WaitTimeoutBuffer,
+		Timeout: time.Duration(opts.timeoutSec*float64(time.Second)) + clictx.WaitTimeoutBuffer,
 	}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
 		var bErr error
-		payload.BotID, bErr = resolveHostBotID(cmd, client, caller, payload.BotID)
+		payload.BotId, bErr = resolveHostBotID(cmd, client, caller, payload.BotId)
 		if bErr != nil {
 			return nil, bErr
 		}

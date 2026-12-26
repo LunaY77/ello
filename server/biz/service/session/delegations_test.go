@@ -43,7 +43,7 @@ func (r *recordingGlobalActivity) snapshot() []scheduler.RunActivityEvent {
 	return out
 }
 
-func TestSessionListParentAndWorkflowFilters(t *testing.T) {
+func TestSessionListParentAndAutomationFilters(t *testing.T) {
 	ctx := context.Background()
 	fx := newTestFixture(t, nil, nil)
 
@@ -55,23 +55,23 @@ func TestSessionListParentAndWorkflowFilters(t *testing.T) {
 		t.Fatalf("CreateSession parent: %v", err)
 	}
 
-	wfID := "wf_filter_1"
+	autoID := "auto_filter_1"
 	if err := fx.db.WriterDB.WithContext(ctx).Exec(
-		`INSERT INTO workflows (id, name, bot_id, trigger_kind, timezone, overlap_policy, prompt, delivery_policy, enabled, last_status, revision, created_at, updated_at)
+		`INSERT INTO automations (id, name, bot_id, trigger_kind, timezone, overlap_policy, prompt, delivery_policy, enabled, last_status, revision, created_at, updated_at)
 		 VALUES (?, 'Nightly Patrol', ?, 'manual', 'UTC', 'skip', 'Run checks', 'never', 1, 'idle', 1, '2026-12-23T00:00:00Z', '2026-12-23T00:00:00Z')`,
-		wfID, fx.botA,
+		autoID, fx.botA,
 	).Error; err != nil {
-		t.Fatalf("insert workflow: %v", err)
+		t.Fatalf("insert automation: %v", err)
 	}
 
-	wfSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID:            fx.botA,
-		SessionKind:      session.KindWorkflow,
-		OriginWorkflowID: &wfID,
-		Title:            "Nightly Run #1",
+	autoSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:              fx.botA,
+		SessionKind:        session.KindAutomation,
+		OriginAutomationID: &autoID,
+		Title:              "Nightly Run #1",
 	}, "")
 	if err != nil {
-		t.Fatalf("CreateSession workflow: %v", err)
+		t.Fatalf("CreateSession automation: %v", err)
 	}
 
 	childSessID := "sess_child_filter_1"
@@ -97,12 +97,12 @@ func TestSessionListParentAndWorkflowFilters(t *testing.T) {
 		t.Fatalf("expected 1 child session %q, got total=%d items=%+v", childSessID, byParent.Total, byParent.Items)
 	}
 
-	byWorkflow, err := fx.svc.ListSessions(ctx, session.ListRequest{OriginWorkflowID: wfID})
+	byAutomation, err := fx.svc.ListSessions(ctx, session.ListRequest{OriginAutomationID: autoID})
 	if err != nil {
-		t.Fatalf("ListSessions(origin_workflow_id): %v", err)
+		t.Fatalf("ListSessions(origin_automation_id): %v", err)
 	}
-	if byWorkflow.Total != 1 || len(byWorkflow.Items) != 1 || byWorkflow.Items[0].ID != wfSess.ID {
-		t.Fatalf("expected 1 workflow session %q, got total=%d items=%+v", wfSess.ID, byWorkflow.Total, byWorkflow.Items)
+	if byAutomation.Total != 1 || len(byAutomation.Items) != 1 || byAutomation.Items[0].ID != autoSess.ID {
+		t.Fatalf("expected 1 automation session %q, got total=%d items=%+v", autoSess.ID, byAutomation.Total, byAutomation.Items)
 	}
 }
 

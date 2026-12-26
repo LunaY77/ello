@@ -51,7 +51,7 @@ func isWakeTriggerKind(triggerKind string) bool {
 // higher PrioritySwarmCritical (90) priority on both `runs` and `run_queue_items`.
 func persistedRunTriggerKind(triggerKind string) string {
 	switch strings.TrimSpace(triggerKind) {
-	case "user", "workflow", "delegation", "connector", "approval_resume", "mailbox_wake", "memory_tidy":
+	case "user", "automation", "delegation", "connector", "approval_resume", "mailbox_wake", "memory_tidy":
 		return strings.TrimSpace(triggerKind)
 	case "swarm_critical_wake":
 		return "mailbox_wake"

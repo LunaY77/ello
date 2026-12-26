@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -88,7 +88,7 @@ func TestCronParserAndNextFire(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			expr := tc.expr
-			got, ok, err := workflow.ComputeNextFireAt(workflow.WorkflowTriggerCron, &expr, tc.tz, base, true)
+			got, ok, err := automation.ComputeNextFireAt(automation.TriggerCron, &expr, tc.tz, base, true)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("expected error for expr=%q tz=%q, got nil", tc.expr, tc.tz)
@@ -114,23 +114,23 @@ func TestCronParserAndNextFire(t *testing.T) {
 func TestCronMinIntervalAndIntervalParser(t *testing.T) {
 	t.Parallel()
 
-	gap, ok, err := workflow.MinCronIntervalSeconds("*/5 * * * *", workflow.CLIMinCadenceSeconds)
+	gap, ok, err := automation.MinCronIntervalSeconds("*/5 * * * *", automation.CLIMinCadenceSeconds)
 	if err != nil || !ok || gap != 300 {
 		t.Fatalf("MinCronIntervalSeconds(*/5): gap=%d ok=%v err=%v", gap, ok, err)
 	}
-	gap15, ok15, err := workflow.MinCronIntervalSeconds("*/15 * * * *", workflow.CLIMinCadenceSeconds)
+	gap15, ok15, err := automation.MinCronIntervalSeconds("*/15 * * * *", automation.CLIMinCadenceSeconds)
 	if err != nil || !ok15 || gap15 != 900 {
 		t.Fatalf("MinCronIntervalSeconds(*/15): gap=%d ok=%v err=%v", gap15, ok15, err)
 	}
 
-	sec, err := workflow.ParseIntervalSeconds("15m")
+	sec, err := automation.ParseIntervalSeconds("15m")
 	if err != nil || sec != 900 {
 		t.Fatalf("ParseIntervalSeconds(15m): sec=%d err=%v", sec, err)
 	}
-	if _, err := workflow.ParseIntervalSeconds("0s"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := automation.ParseIntervalSeconds("0s"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
 		t.Fatalf("expected WorkflowInvalidSchedule for 0s, got %v", err)
 	}
-	if _, err := workflow.ParseIntervalSeconds("400d"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := automation.ParseIntervalSeconds("400d"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
 		t.Fatalf("expected WorkflowInvalidSchedule for 400d (>365d), got %v", err)
 	}
 }
@@ -164,27 +164,27 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 		"/usr/local/bin/codex exec",
 	}
 	for _, harness := range cliBypassVectors {
-		if err := workflow.EnforceWorkflowCLICompliance(harness, ports.AuthModeSubscription, workflow.WorkflowTriggerCron, &shortCron, workflow.WorkflowOverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeSubscription, automation.TriggerCron, &shortCron, automation.OverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
 			t.Fatalf("expected WorkflowCLIComplianceViolation for harness %q (*/5), got %v", harness, err)
 		}
-		if err := workflow.EnforceWorkflowCLICompliance(harness, ports.AuthModeUnknown, workflow.WorkflowTriggerInterval, &shortInt, workflow.WorkflowOverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeUnknown, automation.TriggerInterval, &shortInt, automation.OverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
 			t.Fatalf("expected fail-closed WorkflowCLIComplianceViolation for harness %q (5m), got %v", harness, err)
 		}
-		if err := workflow.EnforceWorkflowCLICompliance(harness, ports.AuthModeSubscription, workflow.WorkflowTriggerCron, &safeCron, workflow.WorkflowOverlapParallel); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeSubscription, automation.TriggerCron, &safeCron, automation.OverlapParallel); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
 			t.Fatalf("expected WorkflowCLIComplianceViolation for harness %q (parallel), got %v", harness, err)
 		}
 	}
 
 	// API key mode and native harness are unrestricted.
-	if err := workflow.EnforceWorkflowCLICompliance("claude", ports.AuthModeAPIKey, workflow.WorkflowTriggerCron, &shortCron, workflow.WorkflowOverlapParallel); err != nil {
+	if err := automation.EnforceAutomationCLICompliance("claude", ports.AuthModeAPIKey, automation.TriggerCron, &shortCron, automation.OverlapParallel); err != nil {
 		t.Fatalf("expected api_key claude allowed, got %v", err)
 	}
-	if err := workflow.EnforceWorkflowCLICompliance("native", ports.AuthModeUnknown, workflow.WorkflowTriggerCron, &shortCron, workflow.WorkflowOverlapParallel); err != nil {
+	if err := automation.EnforceAutomationCLICompliance("native", ports.AuthModeUnknown, automation.TriggerCron, &shortCron, automation.OverlapParallel); err != nil {
 		t.Fatalf("expected native allowed, got %v", err)
 	}
 
 	// Precheck pipeline security: allow pure '|', block all 21+ injection vectors.
-	stages, err := workflow.ParsePrecheckPipeline(`git status --porcelain | wc -l`)
+	stages, err := automation.ParsePrecheckPipeline(`git status --porcelain | wc -l`)
 	if err != nil || len(stages) != 2 || stages[0][0] != "git" || stages[1][0] != "wc" {
 		t.Fatalf("expected 2 stages for pure pipe, got stages=%v err=%v", stages, err)
 	}
@@ -220,7 +220,7 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 		`node -e "process.exit(0)"`,
 	}
 	for _, bad := range injectionVectors {
-		if _, err := workflow.ParsePrecheckPipeline(bad); !errors.Is(err, errno.WorkflowValidationError) {
+		if _, err := automation.ParsePrecheckPipeline(bad); !errors.Is(err, errno.WorkflowValidationError) {
 			t.Fatalf("expected WorkflowValidationError for %q, got %v", bad, err)
 		}
 	}
@@ -229,19 +229,19 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 func TestEventPatternAndFilterMatching(t *testing.T) {
 	t.Parallel()
 
-	if !workflow.MatchesEventPattern("github.pr_*", "github.pr_opened") {
+	if !automation.MatchesEventPattern("github.pr_*", "github.pr_opened") {
 		t.Fatalf("expected glob match")
 	}
-	if workflow.MatchesEventPattern("github.pr_*", "linear.issue_created") {
+	if automation.MatchesEventPattern("github.pr_*", "linear.issue_created") {
 		t.Fatalf("unexpected match")
 	}
 
 	filter := json.RawMessage(`{"repo":"LunaY77/ello","contains":"ready"}`)
 	payload := json.RawMessage(`{"repo":"LunaY77/ello","title":"PR is ready for review"}`)
-	if !workflow.MatchesEventFilter(filter, payload, "github.pr_opened") {
+	if !automation.MatchesEventFilter(filter, payload, "github.pr_opened") {
 		t.Fatalf("expected filter match")
 	}
-	if workflow.MatchesEventFilter(filter, json.RawMessage(`{"repo":"other/repo","title":"ready"}`), "github.pr_opened") {
+	if automation.MatchesEventFilter(filter, json.RawMessage(`{"repo":"other/repo","title":"ready"}`), "github.pr_opened") {
 		t.Fatalf("expected repo mismatch")
 	}
 }

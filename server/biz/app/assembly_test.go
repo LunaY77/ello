@@ -520,8 +520,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			}
 		}
 	}
-	if expectedPublic != 252 {
-		t.Fatalf("expected 252 public routes in docs/openapi.json, got %d", expectedPublic)
+	if expectedPublic != 254 {
+		t.Fatalf("expected 254 public routes in docs/openapi.json, got %d", expectedPublic)
 	}
 	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
 		if _, ok := pubRoutes[wsRoute]; !ok {
@@ -575,18 +575,18 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 
-	// 2. Verify static route priority: /v1/workflows/events/:event_name beats /:wf_id.
-	st, raw := doReq(http.MethodPost, rt.BaseURL+"/v1/workflows/events/github.pr_opened", rt.APIToken, []byte(`{"payload":{"pr":1}}`), nil)
+	// 2. Verify static route priority: /v1/automations/events/:event_name beats /:automation_id.
+	st, raw := doReq(http.MethodPost, rt.BaseURL+"/v1/automations/events/github.pr_opened", rt.APIToken, []byte(`{"payload":{"pr":1}}`), nil)
 	if st != http.StatusAccepted {
-		t.Fatalf("POST /v1/workflows/events/github.pr_opened = %d %s, want 202", st, string(raw))
+		t.Fatalf("POST /v1/automations/events/github.pr_opened = %d %s, want 202", st, string(raw))
 	}
 
-	// 3. Verify global 1024-byte limit rejects oversized /v1/workflows while route-level
+	// 3. Verify global 1024-byte limit rejects oversized /v1/automations while route-level
 	//    50 MiB override permits >1024 bytes on POST /v1/hosts/:host_id/artifacts.
 	oversized := bytes.Repeat([]byte("a"), 2048)
-	st, _ = doReq(http.MethodPost, rt.BaseURL+"/v1/workflows", rt.APIToken, oversized, nil)
+	st, _ = doReq(http.MethodPost, rt.BaseURL+"/v1/automations", rt.APIToken, oversized, nil)
 	if st != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized POST /v1/workflows = %d, want 413", st)
+		t.Fatalf("oversized POST /v1/automations = %d, want 413", st)
 	}
 	st, raw = doReq(http.MethodPost, rt.BaseURL+"/v1/hosts/host_offline_check/artifacts", rt.APIToken, oversized, map[string]string{
 		"Content-Type": "application/octet-stream",
@@ -596,7 +596,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 
 	// 4. Verify public RBAC on all 4 newly mounted domains.
-	for _, path := range []string{"/v1/hosts", "/v1/workflows", "/v1/browser/profiles", "/v1/connectors"} {
+	for _, path := range []string{"/v1/hosts", "/v1/automations", "/v1/browser/profiles", "/v1/connectors"} {
 		st, _ = doReq(http.MethodGet, rt.BaseURL+path, "", nil, nil)
 		if st != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated GET %s = %d, want 401", path, st)

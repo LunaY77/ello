@@ -13,6 +13,9 @@ import type {
   AgyQuotaSnapshot,
   AppSettings,
   Bootstrap,
+  Automation,
+  AutomationPage,
+  AutomationRunPage,
   Bot,
   BotDetail,
   BotFolderListResponse,
@@ -53,9 +56,6 @@ import type {
   UsageQuery,
   UsageReport,
   WhitelistListResponse,
-  Workflow,
-  WorkflowPage,
-  WorkflowRunPage,
   Worktree,
   WorktreeListResponse,
 } from '@/lib/api';
@@ -442,17 +442,17 @@ export function useInbox(
   return { ...result, items };
 }
 
-/** 工作流（`GET /v1/workflows` 游标分页）。 */
-export function useWorkflows(
+/** 自动化（`GET /v1/automations` 游标分页）。 */
+export function useAutomations(
   query: { bot_id?: string; project_id?: string; enabled?: boolean } = {},
 ) {
   const shell = useShell();
-  const result = useInfiniteQuery<WorkflowPage>({
-    queryKey: queryKeys.workflows(query),
+  const result = useInfiniteQuery<AutomationPage>({
+    queryKey: queryKeys.automations(query),
     initialPageParam: null as string | null,
     queryFn: ({ pageParam, signal }) => {
       if (!shell) throw new Error('Not connected');
-      return shell.api.listWorkflows(
+      return shell.api.listAutomations(
         {
           ...query,
           cursor: typeof pageParam === 'string' ? pageParam : undefined,
@@ -465,19 +465,19 @@ export function useWorkflows(
       lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
     enabled: shell !== null,
   });
-  const workflows = useMemo(() => flattenPages<Workflow>(result), [result]);
-  return { ...result, workflows };
+  const automations = useMemo(() => flattenPages<Automation>(result), [result]);
+  return { ...result, automations };
 }
 
-export function useWorkflowRuns(wfId: string | null) {
+export function useAutomationRuns(automationId: string | null) {
   const shell = useShell();
-  return useQuery<WorkflowRunPage>({
-    queryKey: queryKeys.workflowRuns(wfId ?? ''),
+  return useQuery<AutomationRunPage>({
+    queryKey: queryKeys.automationRuns(automationId ?? ''),
     queryFn: ({ signal }) => {
-      if (!shell || !wfId) throw new Error('Not connected');
-      return shell.api.listWorkflowRuns(wfId, { limit: 30 }, signal);
+      if (!shell || !automationId) throw new Error('Not connected');
+      return shell.api.listAutomationRuns(automationId, { limit: 30 }, signal);
     },
-    enabled: shell !== null && Boolean(wfId),
+    enabled: shell !== null && Boolean(automationId),
   });
 }
 

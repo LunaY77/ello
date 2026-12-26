@@ -663,9 +663,411 @@
         ],
         "type": "string"
       },
+      "AutomationConstraintsResponse": {
+        "description": "AutomationConstraintsResponse reports allowed automation enums and active\n harness safety guardrails for GET /v1/automations/constraints.",
+        "properties": {
+          "allowed_delivery_policies": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationDeliveryPolicy"
+            },
+            "type": "array"
+          },
+          "allowed_overlap_policies": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationOverlapPolicy"
+            },
+            "type": "array"
+          },
+          "allowed_trigger_kinds": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationTriggerKind"
+            },
+            "type": "array"
+          },
+          "bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "cli_min_cadence_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "harnesses": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationHarnessConstraintView"
+            },
+            "type": "array"
+          },
+          "resolved_harness_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed_delivery_policies",
+          "allowed_overlap_policies",
+          "allowed_trigger_kinds",
+          "cli_min_cadence_seconds",
+          "harnesses"
+        ],
+        "type": "object"
+      },
+      "AutomationDeliveryPolicy": {
+        "enum": [
+          "always",
+          "on_non_empty",
+          "on_alert",
+          "never"
+        ],
+        "type": "string"
+      },
+      "AutomationDeliveryReason": {
+        "enum": [
+          "no_target",
+          "policy_never",
+          "empty_output",
+          "not_alert",
+          "precheck_skipped",
+          "run_failed",
+          "delivery_error"
+        ],
+        "type": "string"
+      },
+      "AutomationDeliveryStatus": {
+        "enum": [
+          "pending",
+          "sent",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
       "AutomationEmptyResponse": {
         "description": "AutomationEmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
+        "type": "object"
+      },
+      "AutomationHarnessConstraintView": {
+        "description": "AutomationHarnessConstraintView describes the resolved auth mode and active\n Ello automation safety guardrails for a single execution harness.",
+        "properties": {
+          "allowed_overlap_policies": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationOverlapPolicy"
+            },
+            "type": "array"
+          },
+          "auth_mode": {
+            "$ref": "#/components/schemas/AuthMode"
+          },
+          "guardrail_note": {
+            "nullable": true,
+            "type": "string"
+          },
+          "harness_id": {
+            "$ref": "#/components/schemas/HarnessId"
+          },
+          "min_interval_seconds": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "subscription_guardrail_active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed_overlap_policies",
+          "auth_mode",
+          "harness_id",
+          "min_interval_seconds",
+          "subscription_guardrail_active"
+        ],
+        "type": "object"
+      },
+      "AutomationLastStatus": {
+        "enum": [
+          "idle",
+          "running",
+          "completed",
+          "failed",
+          "skipped_precheck"
+        ],
+        "type": "string"
+      },
+      "AutomationOverlapPolicy": {
+        "enum": [
+          "skip",
+          "queue",
+          "parallel"
+        ],
+        "type": "string"
+      },
+      "AutomationPage": {
+        "description": "AutomationPage returns cursor-paginated automations.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "items"
+        ],
+        "type": "object"
+      },
+      "AutomationRunPage": {
+        "description": "AutomationRunPage returns cursor-paginated automation runs.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AutomationRunView"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "has_more",
+          "items"
+        ],
+        "type": "object"
+      },
+      "AutomationRunSource": {
+        "enum": [
+          "schedule",
+          "manual",
+          "event"
+        ],
+        "type": "string"
+      },
+      "AutomationRunStatus": {
+        "enum": [
+          "queued",
+          "prechecking",
+          "skipped_precheck",
+          "running",
+          "completed",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "AutomationRunView": {
+        "description": "AutomationRunView is the immutable read-only projection of an automation run.",
+        "properties": {
+          "automation_id": {
+            "type": "string"
+          },
+          "delivery_reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutomationDeliveryReason"
+              }
+            ],
+            "nullable": true
+          },
+          "delivery_status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutomationDeliveryStatus"
+              }
+            ],
+            "nullable": true
+          },
+          "duration_ms": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "ended_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "error_message": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "output_preview": {
+            "nullable": true,
+            "type": "string"
+          },
+          "output_summary": {
+            "nullable": true,
+            "type": "string"
+          },
+          "precheck_exit": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "precheck_output": {
+            "nullable": true,
+            "type": "string"
+          },
+          "run_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AutomationRunStatus"
+          },
+          "trigger_source": {
+            "$ref": "#/components/schemas/AutomationRunSource"
+          }
+        },
+        "required": [
+          "automation_id",
+          "id",
+          "started_at",
+          "status",
+          "trigger_source"
+        ],
+        "type": "object"
+      },
+      "AutomationTriggerKind": {
+        "enum": [
+          "cron",
+          "interval",
+          "event",
+          "manual"
+        ],
+        "type": "string"
+      },
+      "AutomationView": {
+        "description": "AutomationView is the immutable read-only projection of an automation definition.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "deadline_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "delivery_policy": {
+            "$ref": "#/components/schemas/AutomationDeliveryPolicy"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_run_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "last_run_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "last_status": {
+            "$ref": "#/components/schemas/AutomationLastStatus"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_fire_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "once": {
+            "type": "boolean"
+          },
+          "overlap_policy": {
+            "$ref": "#/components/schemas/AutomationOverlapPolicy"
+          },
+          "precheck_cmd": {
+            "nullable": true,
+            "type": "string"
+          },
+          "precheck_timeout_s": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "schedule_expr": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_connector_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "$ref": "#/components/schemas/AutomationTriggerKind"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "work_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "worktree_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot_id",
+          "created_at",
+          "delivery_policy",
+          "enabled",
+          "id",
+          "last_status",
+          "name",
+          "overlap_policy",
+          "precheck_timeout_s",
+          "prompt",
+          "revision",
+          "timezone",
+          "trigger_kind",
+          "updated_at"
+        ],
         "type": "object"
       },
       "BatchSendCodeCommentsRequest": {
@@ -3795,6 +4197,81 @@
         ],
         "type": "object"
       },
+      "CreateAutomationRequest": {
+        "description": "CreateAutomationRequest creates an automation definition via POST /v1/automations.",
+        "properties": {
+          "bot_id": {
+            "type": "string"
+          },
+          "deadline_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "delivery_policy": {
+            "$ref": "#/components/schemas/AutomationDeliveryPolicy"
+          },
+          "enabled": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "event_filter": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "once": {
+            "type": "boolean"
+          },
+          "overlap_policy": {
+            "$ref": "#/components/schemas/AutomationOverlapPolicy"
+          },
+          "precheck_cmd": {
+            "nullable": true,
+            "type": "string"
+          },
+          "precheck_timeout_s": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "project_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "schedule_expr": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_connector_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "trigger_kind": {
+            "$ref": "#/components/schemas/AutomationTriggerKind"
+          },
+          "work_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "worktree_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "CreateBotFolderInput": {
         "description": "CreateBotFolderInput creates a Bot folder with optional position and member bots.",
         "properties": {
@@ -3954,7 +4431,7 @@
             "nullable": true,
             "type": "string"
           },
-          "is_background_workflow": {
+          "is_background_automation": {
             "type": "boolean"
           },
           "is_pinned": {
@@ -4352,81 +4829,6 @@
         },
         "type": "object"
       },
-      "CreateWorkflowRequest": {
-        "description": "CreateWorkflowRequest creates a workflow definition via POST /v1/workflows.",
-        "properties": {
-          "bot_id": {
-            "type": "string"
-          },
-          "deadline_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "delivery_policy": {
-            "$ref": "#/components/schemas/WorkflowDeliveryPolicy"
-          },
-          "enabled": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "event_filter": {
-            "additionalProperties": true,
-            "nullable": true,
-            "type": "object"
-          },
-          "name": {
-            "type": "string"
-          },
-          "once": {
-            "type": "boolean"
-          },
-          "overlap_policy": {
-            "$ref": "#/components/schemas/WorkflowOverlapPolicy"
-          },
-          "precheck_cmd": {
-            "nullable": true,
-            "type": "string"
-          },
-          "precheck_timeout_s": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "prompt": {
-            "type": "string"
-          },
-          "schedule_expr": {
-            "nullable": true,
-            "type": "string"
-          },
-          "target_connector_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "target_peer_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "timezone": {
-            "type": "string"
-          },
-          "trigger_kind": {
-            "$ref": "#/components/schemas/WorkflowTriggerKind"
-          },
-          "work_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "worktree_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "CreateWorktreeDirRequest": {
         "description": "CreateWorktreeDirRequest creates a new directory inside a worktree sandbox.",
         "properties": {
@@ -4538,6 +4940,10 @@
           },
           "task": {
             "$ref": "#/components/schemas/SwarmTaskView"
+          },
+          "task_id": {
+            "nullable": true,
+            "type": "string"
           },
           "woke_run_id": {
             "nullable": true,
@@ -4699,6 +5105,10 @@
             "nullable": true,
             "type": "string"
           },
+          "reassigned_automation_count": {
+            "format": "int64",
+            "type": "integer"
+          },
           "reassigned_connector_count": {
             "format": "int64",
             "type": "integer"
@@ -4715,10 +5125,6 @@
             "format": "int64",
             "type": "integer"
           },
-          "reassigned_workflow_count": {
-            "format": "int64",
-            "type": "integer"
-          },
           "reassigned_worktree_count": {
             "format": "int64",
             "type": "integer"
@@ -4731,11 +5137,11 @@
           "hard_deleted",
           "mode",
           "orphan_archived",
+          "reassigned_automation_count",
           "reassigned_connector_count",
           "reassigned_project_count",
           "reassigned_run_count",
           "reassigned_session_count",
-          "reassigned_workflow_count",
           "reassigned_worktree_count"
         ],
         "type": "object"
@@ -5309,7 +5715,7 @@
             "nullable": true,
             "type": "boolean"
           },
-          "is_background_workflow": {
+          "is_background_automation": {
             "type": "boolean"
           },
           "key": {
@@ -5392,7 +5798,7 @@
           "harness": {
             "$ref": "#/components/schemas/HarnessId"
           },
-          "is_background_workflow": {
+          "is_background_automation": {
             "type": "boolean"
           },
           "preferred_host_id": {
@@ -5587,6 +5993,10 @@
           },
           "task": {
             "$ref": "#/components/schemas/SwarmTaskView"
+          },
+          "task_id": {
+            "nullable": true,
+            "type": "string"
           },
           "woke_run_id": {
             "nullable": true,
@@ -10433,6 +10843,21 @@
         ],
         "type": "object"
       },
+      "RunAutomationRequest": {
+        "description": "RunAutomationRequest manually triggers an automation run with optional payload/prompt overrides.",
+        "properties": {
+          "event_payload": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
+          },
+          "override_prompt": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RunScoreResponse": {
         "description": "RunScoreResponse reports local persistence and Langfuse forwarding results.",
         "properties": {
@@ -10485,21 +10910,6 @@
           "interrupted"
         ],
         "type": "string"
-      },
-      "RunWorkflowRequest": {
-        "description": "RunWorkflowRequest manually triggers a workflow run with optional payload/prompt overrides.",
-        "properties": {
-          "event_payload": {
-            "additionalProperties": true,
-            "nullable": true,
-            "type": "object"
-          },
-          "override_prompt": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
       },
       "ScoreDataType": {
         "enum": [
@@ -10926,7 +11336,7 @@
           "project",
           "btw",
           "delegation",
-          "workflow"
+          "automation"
         ],
         "type": "string"
       },
@@ -11123,19 +11533,19 @@
           "muted": {
             "type": "boolean"
           },
+          "origin_automation_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "origin_automation_name": {
+            "nullable": true,
+            "type": "string"
+          },
           "origin_bot_id": {
             "nullable": true,
             "type": "string"
           },
           "origin_bot_name": {
-            "nullable": true,
-            "type": "string"
-          },
-          "origin_workflow_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "origin_workflow_name": {
             "nullable": true,
             "type": "string"
           },
@@ -11679,6 +12089,10 @@
               }
             ],
             "nullable": true
+          },
+          "task_id": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -11775,6 +12189,10 @@
             "type": "string"
           },
           "id": {
+            "type": "string"
+          },
+          "progress_note": {
+            "nullable": true,
             "type": "string"
           },
           "run_id": {
@@ -11931,6 +12349,10 @@
               "$ref": "#/components/schemas/PendingApprovalSummary"
             },
             "type": "array"
+          },
+          "progress_summary": {
+            "nullable": true,
+            "type": "string"
           },
           "result": {
             "additionalProperties": true,
@@ -12229,6 +12651,17 @@
         ],
         "type": "object"
       },
+      "ToggleAutomationRequest": {
+        "description": "ToggleAutomationRequest enables or disables an automation with optional optimistic revision.",
+        "properties": {
+          "expected_revision": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "TreeNodeView": {
         "description": "TreeNodeView represents one lazy-loaded directory tree node.",
         "properties": {
@@ -12309,6 +12742,46 @@
         ],
         "type": "object"
       },
+      "TriggerAutomationResponse": {
+        "description": "TriggerAutomationResponse reports an asynchronous automation trigger outcome.",
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "active_automation_run_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "automation_id": {
+            "type": "string"
+          },
+          "automation_run_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "disposition": {
+            "$ref": "#/components/schemas/TriggerDisposition"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutomationRunStatus"
+              }
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "accepted",
+          "automation_id",
+          "disposition"
+        ],
+        "type": "object"
+      },
       "TriggerBotMemoryTidyRequest": {
         "description": "TriggerBotMemoryTidyRequest triggers an asynchronous memory tidy run.",
         "properties": {
@@ -12326,8 +12799,19 @@
         ],
         "type": "string"
       },
+      "TriggerEventAutomationsRequest": {
+        "description": "TriggerEventAutomationsRequest dispatches a named event to matching event automations.",
+        "properties": {
+          "payload": {
+            "additionalProperties": true,
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
       "TriggerEventResponse": {
-        "description": "TriggerEventResponse summarizes all event workflows matched by an event name.",
+        "description": "TriggerEventResponse summarizes all event automations matched by an event name.",
         "properties": {
           "event_name": {
             "type": "string"
@@ -12338,7 +12822,7 @@
           },
           "triggered": {
             "items": {
-              "$ref": "#/components/schemas/TriggerWorkflowResponse"
+              "$ref": "#/components/schemas/TriggerAutomationResponse"
             },
             "type": "array"
           }
@@ -12347,57 +12831,6 @@
           "event_name",
           "matched_count",
           "triggered"
-        ],
-        "type": "object"
-      },
-      "TriggerEventWorkflowsRequest": {
-        "description": "TriggerEventWorkflowsRequest dispatches a named event to matching event workflows.",
-        "properties": {
-          "payload": {
-            "additionalProperties": true,
-            "nullable": true,
-            "type": "object"
-          }
-        },
-        "type": "object"
-      },
-      "TriggerWorkflowResponse": {
-        "description": "TriggerWorkflowResponse reports an asynchronous workflow trigger outcome.",
-        "properties": {
-          "accepted": {
-            "type": "boolean"
-          },
-          "active_workflow_run_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "disposition": {
-            "$ref": "#/components/schemas/TriggerDisposition"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "status": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkflowRunStatus"
-              }
-            ],
-            "nullable": true
-          },
-          "workflow_id": {
-            "type": "string"
-          },
-          "workflow_run_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "accepted",
-          "disposition",
-          "workflow_id"
         ],
         "type": "object"
       },
@@ -12497,6 +12930,85 @@
           "ok",
           "unshared"
         ],
+        "type": "object"
+      },
+      "UpdateAutomationRequest": {
+        "description": "UpdateAutomationRequest updates an automation under optimistic expected_revision.",
+        "properties": {
+          "delivery_policy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutomationDeliveryPolicy"
+              }
+            ],
+            "nullable": true
+          },
+          "enabled": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "overlap_policy": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutomationOverlapPolicy"
+              }
+            ],
+            "nullable": true
+          },
+          "precheck_cmd": {
+            "nullable": true,
+            "type": "string"
+          },
+          "precheck_timeout_s": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "project_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "prompt": {
+            "nullable": true,
+            "type": "string"
+          },
+          "schedule_expr": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_connector_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_peer_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "timezone": {
+            "nullable": true,
+            "type": "string"
+          },
+          "trigger_kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AutomationTriggerKind"
+              }
+            ],
+            "nullable": true
+          },
+          "worktree_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "UpdateBotFolderRequest": {
@@ -12830,85 +13342,6 @@
           "waiting_note": {
             "nullable": true,
             "type": "string"
-          },
-          "worktree_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "UpdateWorkflowRequest": {
-        "description": "UpdateWorkflowRequest updates a workflow under optimistic expected_revision.",
-        "properties": {
-          "delivery_policy": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkflowDeliveryPolicy"
-              }
-            ],
-            "nullable": true
-          },
-          "enabled": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "expected_revision": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "name": {
-            "nullable": true,
-            "type": "string"
-          },
-          "overlap_policy": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkflowOverlapPolicy"
-              }
-            ],
-            "nullable": true
-          },
-          "precheck_cmd": {
-            "nullable": true,
-            "type": "string"
-          },
-          "precheck_timeout_s": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "prompt": {
-            "nullable": true,
-            "type": "string"
-          },
-          "schedule_expr": {
-            "nullable": true,
-            "type": "string"
-          },
-          "target_connector_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "target_peer_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "timezone": {
-            "nullable": true,
-            "type": "string"
-          },
-          "trigger_kind": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkflowTriggerKind"
-              }
-            ],
-            "nullable": true
           },
           "worktree_id": {
             "nullable": true,
@@ -13473,6 +13906,14 @@
       "WaitDelegationResponse": {
         "description": "WaitDelegationResponse reports the delegation wait outcome and latest task state.",
         "properties": {
+          "dispatch": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SwarmDispatchView"
+              }
+            ],
+            "nullable": true
+          },
           "inline_consumed_message_id": {
             "nullable": true,
             "type": "string"
@@ -15491,408 +15932,6 @@
         ],
         "type": "object"
       },
-      "WorkflowConstraintsResponse": {
-        "description": "WorkflowConstraintsResponse reports allowed workflow enums and active\n harness safety guardrails for GET /v1/workflows/constraints.",
-        "properties": {
-          "allowed_delivery_policies": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowDeliveryPolicy"
-            },
-            "type": "array"
-          },
-          "allowed_overlap_policies": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowOverlapPolicy"
-            },
-            "type": "array"
-          },
-          "allowed_trigger_kinds": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowTriggerKind"
-            },
-            "type": "array"
-          },
-          "bot_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "cli_min_cadence_seconds": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "harnesses": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowHarnessConstraintView"
-            },
-            "type": "array"
-          },
-          "resolved_harness_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "allowed_delivery_policies",
-          "allowed_overlap_policies",
-          "allowed_trigger_kinds",
-          "cli_min_cadence_seconds",
-          "harnesses"
-        ],
-        "type": "object"
-      },
-      "WorkflowDeliveryPolicy": {
-        "enum": [
-          "always",
-          "on_non_empty",
-          "on_alert",
-          "never"
-        ],
-        "type": "string"
-      },
-      "WorkflowDeliveryReason": {
-        "enum": [
-          "no_target",
-          "policy_never",
-          "empty_output",
-          "not_alert",
-          "precheck_skipped",
-          "run_failed",
-          "delivery_error"
-        ],
-        "type": "string"
-      },
-      "WorkflowDeliveryStatus": {
-        "enum": [
-          "pending",
-          "sent",
-          "failed",
-          "skipped"
-        ],
-        "type": "string"
-      },
-      "WorkflowHarnessConstraintView": {
-        "description": "WorkflowHarnessConstraintView describes the resolved auth mode and active\n Ello workflow safety guardrails for a single execution harness.",
-        "properties": {
-          "allowed_overlap_policies": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowOverlapPolicy"
-            },
-            "type": "array"
-          },
-          "auth_mode": {
-            "$ref": "#/components/schemas/AuthMode"
-          },
-          "guardrail_note": {
-            "nullable": true,
-            "type": "string"
-          },
-          "harness_id": {
-            "$ref": "#/components/schemas/HarnessId"
-          },
-          "min_interval_seconds": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "subscription_guardrail_active": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "allowed_overlap_policies",
-          "auth_mode",
-          "harness_id",
-          "min_interval_seconds",
-          "subscription_guardrail_active"
-        ],
-        "type": "object"
-      },
-      "WorkflowLastStatus": {
-        "enum": [
-          "idle",
-          "running",
-          "completed",
-          "failed",
-          "skipped_precheck"
-        ],
-        "type": "string"
-      },
-      "WorkflowOverlapPolicy": {
-        "enum": [
-          "skip",
-          "queue",
-          "parallel"
-        ],
-        "type": "string"
-      },
-      "WorkflowPage": {
-        "description": "WorkflowPage returns cursor-paginated workflows.",
-        "properties": {
-          "has_more": {
-            "type": "boolean"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowView"
-            },
-            "type": "array"
-          },
-          "next_cursor": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "has_more",
-          "items"
-        ],
-        "type": "object"
-      },
-      "WorkflowRunPage": {
-        "description": "WorkflowRunPage returns cursor-paginated workflow runs.",
-        "properties": {
-          "has_more": {
-            "type": "boolean"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/WorkflowRunView"
-            },
-            "type": "array"
-          },
-          "next_cursor": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "has_more",
-          "items"
-        ],
-        "type": "object"
-      },
-      "WorkflowRunSource": {
-        "enum": [
-          "schedule",
-          "manual",
-          "event"
-        ],
-        "type": "string"
-      },
-      "WorkflowRunStatus": {
-        "enum": [
-          "queued",
-          "prechecking",
-          "skipped_precheck",
-          "running",
-          "completed",
-          "failed"
-        ],
-        "type": "string"
-      },
-      "WorkflowRunView": {
-        "description": "WorkflowRunView is the immutable read-only projection of a workflow run.",
-        "properties": {
-          "delivery_reason": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkflowDeliveryReason"
-              }
-            ],
-            "nullable": true
-          },
-          "delivery_status": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkflowDeliveryStatus"
-              }
-            ],
-            "nullable": true
-          },
-          "duration_ms": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "ended_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "error_message": {
-            "nullable": true,
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "output_preview": {
-            "nullable": true,
-            "type": "string"
-          },
-          "output_summary": {
-            "nullable": true,
-            "type": "string"
-          },
-          "precheck_exit": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "precheck_output": {
-            "nullable": true,
-            "type": "string"
-          },
-          "run_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "started_at": {
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/WorkflowRunStatus"
-          },
-          "trigger_source": {
-            "$ref": "#/components/schemas/WorkflowRunSource"
-          },
-          "workflow_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "started_at",
-          "status",
-          "trigger_source",
-          "workflow_id"
-        ],
-        "type": "object"
-      },
-      "WorkflowTriggerKind": {
-        "enum": [
-          "cron",
-          "interval",
-          "event",
-          "manual"
-        ],
-        "type": "string"
-      },
-      "WorkflowView": {
-        "description": "WorkflowView is the immutable read-only projection of a workflow definition.",
-        "properties": {
-          "bot_id": {
-            "type": "string"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "deadline_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "delivery_policy": {
-            "$ref": "#/components/schemas/WorkflowDeliveryPolicy"
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": "string"
-          },
-          "last_run_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "last_run_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "last_status": {
-            "$ref": "#/components/schemas/WorkflowLastStatus"
-          },
-          "name": {
-            "type": "string"
-          },
-          "next_fire_at": {
-            "nullable": true,
-            "type": "string"
-          },
-          "once": {
-            "type": "boolean"
-          },
-          "overlap_policy": {
-            "$ref": "#/components/schemas/WorkflowOverlapPolicy"
-          },
-          "precheck_cmd": {
-            "nullable": true,
-            "type": "string"
-          },
-          "precheck_timeout_s": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "prompt": {
-            "type": "string"
-          },
-          "revision": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "schedule_expr": {
-            "nullable": true,
-            "type": "string"
-          },
-          "target_connector_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "target_peer_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "timezone": {
-            "type": "string"
-          },
-          "trigger_kind": {
-            "$ref": "#/components/schemas/WorkflowTriggerKind"
-          },
-          "updated_at": {
-            "type": "string"
-          },
-          "work_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "worktree_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "bot_id",
-          "created_at",
-          "delivery_policy",
-          "enabled",
-          "id",
-          "last_status",
-          "name",
-          "overlap_policy",
-          "precheck_timeout_s",
-          "prompt",
-          "revision",
-          "timezone",
-          "trigger_kind",
-          "updated_at"
-        ],
-        "type": "object"
-      },
       "WorkspaceEmptyResponse": {
         "description": "WorkspaceEmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
@@ -16514,6 +16553,501 @@
         "summary": "Get authenticated caller identity and scopes",
         "tags": [
           "AuthControlPlaneService"
+        ]
+      }
+    },
+    "/v1/automations": {
+      "get": {
+        "description": "List automations. Returns paginated automation definitions; agent_run callers are restricted to automations owned by their own Bot.",
+        "operationId": "OrchestrateService_ListAutomations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "enabled_only",
+            "schema": {
+              "nullable": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "trigger_kind",
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/AutomationTriggerKind"
+                }
+              ],
+              "nullable": true
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "List automations",
+        "tags": [
+          "OrchestrateService"
+        ]
+      },
+      "post": {
+        "description": "Create an automation definition. Registers a cron, interval, event, or manual automation; agent_run callers are scoped to their own Bot and authorized resources.",
+        "operationId": "OrchestrateService_CreateAutomation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateAutomationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationView"
+                }
+              }
+            },
+            "description": "Created"
+          }
+        },
+        "summary": "Create an automation definition",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/constraints": {
+      "get": {
+        "description": "Get automation validation constraints and guardrails. Returns legal automation enums and per-harness cadence guardrails.",
+        "operationId": "OrchestrateService_GetAutomationConstraints",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "harness_id",
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/HarnessId"
+                }
+              ],
+              "nullable": true
+            }
+          },
+          {
+            "in": "query",
+            "name": "bot_id",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationConstraintsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Get automation validation constraints and guardrails",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/events/{event_name}": {
+      "post": {
+        "description": "Trigger event-driven automations by event name. Dispatches event_name and payload to matching enabled event automations.",
+        "operationId": "OrchestrateService_TriggerEventAutomations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "event_name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TriggerEventAutomationsRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerEventResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          }
+        },
+        "summary": "Trigger event-driven automations by event name",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/{automation_id}": {
+      "delete": {
+        "description": "Delete an automation definition. Permanently removes automation_id; agent_run callers require ownership.",
+        "operationId": "OrchestrateService_DeleteAutomation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "summary": "Delete an automation definition",
+        "tags": [
+          "OrchestrateService"
+        ]
+      },
+      "get": {
+        "description": "Get an automation definition. Returns automation metadata and schedule state for automation_id; agent_run callers require ownership.",
+        "operationId": "OrchestrateService_GetAutomation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Get an automation definition",
+        "tags": [
+          "OrchestrateService"
+        ]
+      },
+      "patch": {
+        "description": "Update an automation definition. Partially updates schedule, prompt, or bindings under optimistic expected_revision.",
+        "operationId": "OrchestrateService_UpdateAutomation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAutomationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Update an automation definition",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/{automation_id}/disable": {
+      "post": {
+        "description": "Disable an automation definition. Pauses scheduled and event triggers for automation_id.",
+        "operationId": "OrchestrateService_DisableAutomation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToggleAutomationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Disable an automation definition",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/{automation_id}/enable": {
+      "post": {
+        "description": "Enable an automation definition. Resumes scheduled or event triggers for automation_id.",
+        "operationId": "OrchestrateService_EnableAutomation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToggleAutomationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Enable an automation definition",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/{automation_id}/run": {
+      "post": {
+        "description": "Trigger an automation manually. Enqueues an asynchronous run of automation_id and returns HTTP 202 Accepted or 409 on overlap skip.",
+        "operationId": "OrchestrateService_RunAutomation",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunAutomationRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TriggerAutomationResponse"
+                }
+              }
+            },
+            "description": "Accepted"
+          }
+        },
+        "summary": "Trigger an automation manually",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/{automation_id}/runs": {
+      "get": {
+        "description": "List execution runs for an automation. Returns paginated historical and active automation runs for automation_id.",
+        "operationId": "OrchestrateService_ListAutomationRuns",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "nullable": true,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunPage"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "List execution runs for an automation",
+        "tags": [
+          "OrchestrateService"
+        ]
+      }
+    },
+    "/v1/automations/{automation_id}/runs/{run_id}": {
+      "get": {
+        "description": "Get a single automation run. Returns redacted run output summary, delivery status, and timing for run_id.",
+        "operationId": "OrchestrateService_GetAutomationRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "automation_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationRunView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Get a single automation run",
+        "tags": [
+          "OrchestrateService"
         ]
       }
     },
@@ -19242,7 +19776,7 @@
     },
     "/v1/connectors/{cid}/webhooks/github": {
       "post": {
-        "description": "Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching workflow events.",
+        "description": "Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching automation events.",
         "operationId": "ConnectorService_ReceiveGitHubWebhook",
         "parameters": [
           {
@@ -22239,7 +22773,7 @@
     },
     "/v1/sessions": {
       "get": {
-        "description": "List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_workflow_id, live state, and search query.",
+        "description": "List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_automation_id, live state, and search query.",
         "operationId": "SessionService_ListSessions",
         "parameters": [
           {
@@ -22361,7 +22895,7 @@
           },
           {
             "in": "query",
-            "name": "origin_workflow_id",
+            "name": "origin_automation_id",
             "schema": {
               "nullable": true,
               "type": "string"
@@ -22386,7 +22920,7 @@
         ]
       },
       "post": {
-        "description": "Create a new session. Provisions a home, project, btw, delegation, or workflow session and initializes its JSONL journal and scratch directory.",
+        "description": "Create a new session. Provisions a home, project, btw, delegation, or automation session and initializes its JSONL journal and scratch directory.",
         "operationId": "SessionService_CreateSession",
         "requestBody": {
           "content": {
@@ -24612,417 +25146,6 @@
         ]
       }
     },
-    "/v1/workflows": {
-      "get": {
-        "description": "List workflows. Returns paginated workflow definitions; agent_run callers are restricted to workflows owned by their own Bot.",
-        "operationId": "OrchestrateService_ListWorkflows",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "bot_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "enabled_only",
-            "schema": {
-              "nullable": true,
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "query",
-            "name": "trigger_kind",
-            "schema": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/WorkflowTriggerKind"
-                }
-              ],
-              "nullable": true
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "schema": {
-              "format": "int32",
-              "nullable": true,
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowPage"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "summary": "List workflows",
-        "tags": [
-          "OrchestrateService"
-        ]
-      },
-      "post": {
-        "description": "Create a workflow definition. Registers a cron, interval, event, or manual workflow; agent_run callers are scoped to their own Bot and authorized resources.",
-        "operationId": "OrchestrateService_CreateWorkflow",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateWorkflowRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowView"
-                }
-              }
-            },
-            "description": "Created"
-          }
-        },
-        "summary": "Create a workflow definition",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
-    "/v1/workflows/constraints": {
-      "get": {
-        "description": "Get workflow validation constraints and guardrails. Returns legal workflow enums and per-harness cadence guardrails.",
-        "operationId": "OrchestrateService_GetWorkflowConstraints",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "harness_id",
-            "schema": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/HarnessId"
-                }
-              ],
-              "nullable": true
-            }
-          },
-          {
-            "in": "query",
-            "name": "bot_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowConstraintsResponse"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "summary": "Get workflow validation constraints and guardrails",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
-    "/v1/workflows/events/{event_name}": {
-      "post": {
-        "description": "Trigger event-driven workflows by event name. Dispatches event_name and payload to matching enabled event workflows.",
-        "operationId": "OrchestrateService_TriggerEventWorkflows",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "event_name",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TriggerEventWorkflowsRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TriggerEventResponse"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        },
-        "summary": "Trigger event-driven workflows by event name",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
-    "/v1/workflows/{wf_id}": {
-      "delete": {
-        "description": "Delete a workflow definition. Permanently removes wf_id; agent_run callers require ownership.",
-        "operationId": "OrchestrateService_DeleteWorkflow",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "wf_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          }
-        },
-        "summary": "Delete a workflow definition",
-        "tags": [
-          "OrchestrateService"
-        ]
-      },
-      "get": {
-        "description": "Get a workflow definition. Returns workflow metadata and schedule state for wf_id; agent_run callers require ownership.",
-        "operationId": "OrchestrateService_GetWorkflow",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "wf_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowView"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "summary": "Get a workflow definition",
-        "tags": [
-          "OrchestrateService"
-        ]
-      },
-      "patch": {
-        "description": "Update a workflow definition. Partially updates schedule, prompt, or bindings under optimistic expected_revision.",
-        "operationId": "OrchestrateService_UpdateWorkflow",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "wf_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateWorkflowRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowView"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "summary": "Update a workflow definition",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
-    "/v1/workflows/{wf_id}/run": {
-      "post": {
-        "description": "Trigger a workflow manually. Enqueues an asynchronous run of wf_id and returns HTTP 202 Accepted or 409 on overlap skip.",
-        "operationId": "OrchestrateService_RunWorkflow",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "wf_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunWorkflowRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TriggerWorkflowResponse"
-                }
-              }
-            },
-            "description": "Accepted"
-          }
-        },
-        "summary": "Trigger a workflow manually",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
-    "/v1/workflows/{wf_id}/runs": {
-      "get": {
-        "description": "List execution runs for a workflow. Returns paginated historical and active workflow runs for wf_id.",
-        "operationId": "OrchestrateService_ListWorkflowRuns",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "wf_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "schema": {
-              "format": "int32",
-              "nullable": true,
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowRunPage"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "summary": "List execution runs for a workflow",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
-    "/v1/workflows/{wf_id}/runs/{wfr_id}": {
-      "get": {
-        "description": "Get a single workflow run. Returns redacted run output summary, delivery status, and timing for wfr_id.",
-        "operationId": "OrchestrateService_GetWorkflowRun",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "wf_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "wfr_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkflowRunView"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "summary": "Get a single workflow run",
-        "tags": [
-          "OrchestrateService"
-        ]
-      }
-    },
     "/v1/worktrees/ps": {
       "get": {
         "description": "List active worktrees from SQLite and in-memory port cache. Queries worktrees, projects, active leases, active sessions, and cached listening ports without disk or git scans.",
@@ -26577,7 +26700,7 @@
       "name": "HostBridgeService"
     },
     {
-      "description": "OrchestrateService exposes public Swarm read-only endpoints, Workflow control-plane endpoints, peer Mail, Delegation, and persistent Event Wait endpoints under /v1/.",
+      "description": "OrchestrateService exposes public Swarm read-only endpoints, Automation control-plane endpoints, peer Mail, Delegation, and persistent Event Wait endpoints under /v1/.",
       "name": "OrchestrateService"
     },
     {

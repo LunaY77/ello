@@ -49,7 +49,7 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	if err := rejectNullFields(fields, "profile_id", "url", "title", "is_pinned", "opened_by", "is_background_workflow"); err != nil {
+	if err := rejectNullFields(fields, "profile_id", "url", "title", "is_pinned", "opened_by", "is_background_automation"); err != nil {
 		pack.Error(c, err)
 		return
 	}
@@ -67,23 +67,23 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 			sid := callerSessionID
 			sessionID = &sid
 		}
-		openExecCtx := h.buildPublicAgentExecCtx(ctx, callerScope, boundBotID, sessionID, nil, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId)
+		openExecCtx := h.buildPublicAgentExecCtx(ctx, callerScope, boundBotID, sessionID, nil, req.ComputerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId)
 		if err := h.browser.CheckOpenURLPolicy(ctx, req.GetUrl(), openExecCtx); err != nil {
 			pack.Error(c, err)
 			return
 		}
 	}
 	view, err := h.browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID:            req.GetProfileId(),
-		SessionID:            sessionID,
-		ProjectID:            req.ProjectId,
-		URL:                  req.GetUrl(),
-		Title:                req.GetTitle(),
-		IsPinned:             req.GetIsPinned(),
-		OpenedBy:             openedBy,
-		ComputerTarget:       req.ComputerTarget,
-		IsBackgroundWorkflow: req.GetIsBackgroundWorkflow(),
-		PreferredHostID:      req.PreferredHostId,
+		ProfileID:              req.GetProfileId(),
+		SessionID:              sessionID,
+		ProjectID:              req.ProjectId,
+		URL:                    req.GetUrl(),
+		Title:                  req.GetTitle(),
+		IsPinned:               req.GetIsPinned(),
+		OpenedBy:               openedBy,
+		ComputerTarget:         req.ComputerTarget,
+		IsBackgroundAutomation: req.GetIsBackgroundAutomation(),
+		PreferredHostID:        req.PreferredHostId,
 	})
 	if err != nil {
 		pack.Error(c, err)
@@ -205,7 +205,7 @@ func (h *Handler) ExecuteBrowserTabAction(ctx context.Context, c *app.RequestCon
 		fields,
 		"action", "delta", "interactive_only", "compact", "timeout_ms",
 		"bot_id", "session_permission_mode", "bot_permission_mode",
-		"allow_full_access", "is_background_workflow", "harness", "actor",
+		"allow_full_access", "is_background_automation", "harness", "actor",
 	); err != nil {
 		pack.Error(c, err)
 		return
@@ -247,7 +247,7 @@ func (h *Handler) ExecuteBrowserTabBatch(ctx context.Context, c *app.RequestCont
 	if err := rejectNullFields(
 		fields,
 		"steps", "bail", "bot_id", "session_permission_mode", "bot_permission_mode",
-		"allow_full_access", "is_background_workflow", "harness", "actor",
+		"allow_full_access", "is_background_automation", "harness", "actor",
 	); err != nil {
 		pack.Error(c, err)
 		return
@@ -394,18 +394,18 @@ func publicActionToDomain(req *automodel.ExecuteBrowserTabActionRequest) (browse
 		Cursor:          publicCursorToDomain(req.Cursor),
 		ExtraArgs:       publicExtraArgsToDomain(req.ExtraArgs),
 	}, browser.ExecutionContext{
-		BotID:                 req.GetBotId(),
-		HostControl:           strings.TrimSpace(req.GetBotId()) == "",
-		SessionID:             req.SessionId,
-		RunID:                 req.RunId,
-		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
-		BotPermissionMode:     permission.Mode(req.GetBotPermissionMode()),
-		PermissionPolicy:      permission.Policy{AllowFullAccess: req.GetAllowFullAccess()},
-		ComputerTarget:        req.ComputerTarget,
-		IsBackgroundWorkflow:  req.GetIsBackgroundWorkflow(),
-		PreferredHostID:       req.PreferredHostId,
-		Harness:               sse.HarnessID(req.GetHarness()),
-		Actor:                 req.GetActor(),
+		BotID:                  req.GetBotId(),
+		HostControl:            strings.TrimSpace(req.GetBotId()) == "",
+		SessionID:              req.SessionId,
+		RunID:                  req.RunId,
+		SessionPermissionMode:  permission.Mode(req.GetSessionPermissionMode()),
+		BotPermissionMode:      permission.Mode(req.GetBotPermissionMode()),
+		PermissionPolicy:       permission.Policy{AllowFullAccess: req.GetAllowFullAccess()},
+		ComputerTarget:         req.ComputerTarget,
+		IsBackgroundAutomation: req.GetIsBackgroundAutomation(),
+		PreferredHostID:        req.PreferredHostId,
+		Harness:                sse.HarnessID(req.GetHarness()),
+		Actor:                  req.GetActor(),
 	}
 }
 
@@ -437,18 +437,18 @@ func publicBatchToDomain(req *automodel.ExecuteBrowserTabBatchRequest) (browser.
 		Bail:      req.Bail,
 		ExpectURL: req.ExpectUrl,
 	}, browser.ExecutionContext{
-		BotID:                 req.GetBotId(),
-		HostControl:           strings.TrimSpace(req.GetBotId()) == "",
-		SessionID:             req.SessionId,
-		RunID:                 req.RunId,
-		SessionPermissionMode: permission.Mode(req.GetSessionPermissionMode()),
-		BotPermissionMode:     permission.Mode(req.GetBotPermissionMode()),
-		PermissionPolicy:      permission.Policy{AllowFullAccess: req.GetAllowFullAccess()},
-		ComputerTarget:        req.ComputerTarget,
-		IsBackgroundWorkflow:  req.GetIsBackgroundWorkflow(),
-		PreferredHostID:       req.PreferredHostId,
-		Harness:               sse.HarnessID(req.GetHarness()),
-		Actor:                 req.GetActor(),
+		BotID:                  req.GetBotId(),
+		HostControl:            strings.TrimSpace(req.GetBotId()) == "",
+		SessionID:              req.SessionId,
+		RunID:                  req.RunId,
+		SessionPermissionMode:  permission.Mode(req.GetSessionPermissionMode()),
+		BotPermissionMode:      permission.Mode(req.GetBotPermissionMode()),
+		PermissionPolicy:       permission.Policy{AllowFullAccess: req.GetAllowFullAccess()},
+		ComputerTarget:         req.ComputerTarget,
+		IsBackgroundAutomation: req.GetIsBackgroundAutomation(),
+		PreferredHostID:        req.PreferredHostId,
+		Harness:                sse.HarnessID(req.GetHarness()),
+		Actor:                  req.GetActor(),
 	}
 }
 
@@ -557,18 +557,18 @@ func (h *Handler) buildPublicAgentExecCtx(
 	callerScope *workitem.InternalCallerScope,
 	boundBotID string,
 	sessionID, runID, computerTarget *string,
-	isBackgroundWorkflow bool,
+	isBackgroundAutomation bool,
 	preferredHostID *string,
 ) browser.ExecutionContext {
 	execCtx := browser.ExecutionContext{
-		BotID:                boundBotID,
-		HostControl:          false,
-		SessionID:            sessionID,
-		RunID:                runID,
-		ComputerTarget:       computerTarget,
-		IsBackgroundWorkflow: isBackgroundWorkflow,
-		PreferredHostID:      preferredHostID,
-		Actor:                "bot:" + boundBotID,
+		BotID:                  boundBotID,
+		HostControl:            false,
+		SessionID:              sessionID,
+		RunID:                  runID,
+		ComputerTarget:         computerTarget,
+		IsBackgroundAutomation: isBackgroundAutomation,
+		PreferredHostID:        preferredHostID,
+		Actor:                  "bot:" + boundBotID,
 	}
 	if h.resolveInternalExecCtx != nil && callerScope != nil {
 		resolved := h.resolveInternalExecCtx(ctx, callerScope)

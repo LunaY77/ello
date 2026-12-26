@@ -24,7 +24,7 @@ import (
 // ello-server and ello CLI binaries under an isolated ELLO_HOME and verifies:
 //  1. Four-domain session.activity persistence in the originating session
 //     journal across items (create/in_progress/done), mail ask, swarm spawn,
-//     and github watch-pr (watch_armed, watch_cancelled, and webhook-triggered
+//     and automation watch-pr (watch_armed, watch_cancelled, and webhook-triggered
 //     once_waits watch_over).
 //  2. Accepting and dismissing bot offers delivers the session notice and
 //     [System Receipt: Bot Offer Accepted] wake-up with zero self-sent status
@@ -235,11 +235,11 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 			case 5:
 				writeChunk(toolCallSSE("c-act-5", "call_act_swarm_spawn", `ello delegate start --to WorkerAct362 --title "Check PR 362"`))
 			case 6:
-				writeChunk(toolCallSSE("c-act-6", "call_act_watch_cancel", `ello github watch-pr LunaY77/ello#362 --json`))
+				writeChunk(toolCallSSE("c-act-6", "call_act_watch_cancel", `ello automation watch-pr LunaY77/ello#362 --json`))
 			case 7:
-				writeChunk(toolCallSSE("c-act-7", "call_act_unwatch", fmt.Sprintf(`ello github unwatch %s --json`, cancelWID)))
+				writeChunk(toolCallSSE("c-act-7", "call_act_unwatch", fmt.Sprintf(`ello automation unwatch %s --json`, cancelWID)))
 			case 8:
-				writeChunk(toolCallSSE("c-act-8", "call_act_watch_fire", `ello github watch-pr LunaY77/ello#363 --json`))
+				writeChunk(toolCallSSE("c-act-8", "call_act_watch_fire", `ello automation watch-pr LunaY77/ello#363 --json`))
 			default:
 				writeChunk(stopSSE("c-act-done", "activity-steps-complete"))
 				actWatchOnce.Do(func() { close(actWatchReady) })
@@ -771,7 +771,7 @@ func TestL1FourDomainActivityOfferSilenceAndSpaceCLI(t *testing.T) {
 
 	// ---- Scenario C: space terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile ----
 	sendUserMsg(spaceHomeSID, "SCENARIO_SPACE_362")
-	waitCh(spaceDoneCh, "SpaceBot362 full workbench CLI workflow")
+	waitCh(spaceDoneCh, "SpaceBot362 full workbench CLI flow")
 	waitIdle(spaceHomeSID, 1)
 
 	mu.Lock()

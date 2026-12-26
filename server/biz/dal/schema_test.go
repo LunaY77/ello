@@ -27,6 +27,8 @@ import (
 // including event_waits added in migration 00011.
 var expectedTables = []string{
 	"app_settings",
+	"automation_runs",
+	"automations",
 	"bot_folders",
 	"bot_messages",
 	"bot_projects",
@@ -67,8 +69,6 @@ var expectedTables = []string{
 	"work_item_links",
 	"work_item_shares",
 	"work_items",
-	"workflow_runs",
-	"workflows",
 	"worktree_leases",
 	"worktrees",
 }
@@ -228,10 +228,10 @@ func TestMigration00007BotMessageQueuedAtRoundTrip(t *testing.T) {
 	}
 }
 
-// TestMigration00008WorkflowObservabilityRoundTrip validates Up -> Down (7) -> Up (8)
-// reversibility of migration 00008 (`workflows.last_run_at`, `workflow_runs.delivery_reason`,
-// and `workflow_runs.output_summary`) while preserving all 44 tables and surviving rows.
-func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
+// TestMigration00008ObservabilityRoundTrip validates Up -> Down (7) -> Up (latest)
+// reversibility of migration 00008 (`last_run_at`, `delivery_reason`,
+// and `output_summary`) while preserving all 45 tables and surviving rows.
+func TestMigration00008ObservabilityRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -247,16 +247,16 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 		}
 		return false
 	}
-	if !hasCol("workflows", "last_run_at") ||
-		!hasCol("workflow_runs", "delivery_reason") ||
-		!hasCol("workflow_runs", "output_summary") {
+	if !hasCol("automations", "last_run_at") ||
+		!hasCol("automation_runs", "delivery_reason") ||
+		!hasCol("automation_runs", "output_summary") {
 		t.Fatal("expected migration 00008 columns after initial Up")
 	}
 
 	now := pair.NowISO()
 	botID := constants.MustNewPrefixedID(constants.PrefixBot)
-	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
-	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
+	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
+	arunID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
 	lastRunAt := now
 	delivStatus := "skipped"
 	delivReason := "no_target"
@@ -267,18 +267,18 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed bot: %v", err)
 	}
-	if err := pair.WriterQuery.Workflow.WithContext(ctx).Create(&model.Workflow{
-		ID: wfID, Name: "Obs WF", BotID: botID, TriggerKind: "manual", Prompt: "check",
+	if err := pair.WriterQuery.Automation.WithContext(ctx).Create(&model.Automation{
+		ID: autoID, Name: "Obs Auto", BotID: botID, TriggerKind: "manual", Prompt: "check",
 		Enabled: 1, LastRunAt: &lastRunAt, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
-		t.Fatalf("seed workflow: %v", err)
+		t.Fatalf("seed automation: %v", err)
 	}
-	if err := pair.WriterQuery.WorkflowRun.WithContext(ctx).Create(&model.WorkflowRun{
-		ID: wfrID, WorkflowID: wfID, TriggerSource: "manual", Status: "completed",
+	if err := pair.WriterQuery.AutomationRun.WithContext(ctx).Create(&model.AutomationRun{
+		ID: arunID, AutomationID: autoID, TriggerSource: "manual", Status: "completed",
 		DeliveryStatus: &delivStatus, DeliveryReason: &delivReason, OutputSummary: &summary,
 		StartedAt: now, EndedAt: &lastRunAt,
 	}); err != nil {
-		t.Fatalf("seed workflow_run: %v", err)
+		t.Fatalf("seed automation_run: %v", err)
 	}
 
 	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
@@ -300,39 +300,39 @@ func TestMigration00008WorkflowObservabilityRoundTrip(t *testing.T) {
 	if _, err := provider.Up(ctx); err != nil {
 		t.Fatalf("goose Up back to latest: %v", err)
 	}
-	if !hasCol("workflows", "last_run_at") ||
-		!hasCol("workflow_runs", "delivery_reason") ||
-		!hasCol("workflow_runs", "output_summary") {
+	if !hasCol("automations", "last_run_at") ||
+		!hasCol("automation_runs", "delivery_reason") ||
+		!hasCol("automation_runs", "output_summary") {
 		t.Fatal("expected migration 00008 columns restored after re-Up")
 	}
 	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 45 {
 		t.Fatalf("expected 45 tables after re-Up, got %d", got)
 	}
-	wfRow, err := pair.ReaderQuery.Workflow.WithContext(ctx).Where(pair.ReaderQuery.Workflow.ID.Eq(wfID)).First()
+	autoRow, err := pair.ReaderQuery.Automation.WithContext(ctx).Where(pair.ReaderQuery.Automation.ID.Eq(autoID)).First()
 	if err != nil {
-		t.Fatalf("read surviving workflow after 00008 Down->Up: %v", err)
+		t.Fatalf("read surviving automation after 00008 Down->Up: %v", err)
 	}
-	if wfRow.LastRunAt != nil {
-		t.Fatalf("expected restored nullable workflows.last_run_at to be nil, got %q", *wfRow.LastRunAt)
+	if autoRow.LastRunAt != nil {
+		t.Fatalf("expected restored nullable automations.last_run_at to be nil, got %q", *autoRow.LastRunAt)
 	}
-	wfrRow, err := pair.ReaderQuery.WorkflowRun.WithContext(ctx).Where(pair.ReaderQuery.WorkflowRun.ID.Eq(wfrID)).First()
+	arunRow, err := pair.ReaderQuery.AutomationRun.WithContext(ctx).Where(pair.ReaderQuery.AutomationRun.ID.Eq(arunID)).First()
 	if err != nil {
-		t.Fatalf("read surviving workflow_run after 00008 Down->Up: %v", err)
+		t.Fatalf("read surviving automation_run after 00008 Down->Up: %v", err)
 	}
-	if wfrRow.DeliveryReason != nil || wfrRow.OutputSummary != nil {
-		t.Fatalf("expected restored nullable workflow_runs columns to be nil, got reason=%v summary=%v", wfrRow.DeliveryReason, wfrRow.OutputSummary)
+	if arunRow.DeliveryReason != nil || arunRow.OutputSummary != nil {
+		t.Fatalf("expected restored nullable automation_runs columns to be nil, got reason=%v summary=%v", arunRow.DeliveryReason, arunRow.OutputSummary)
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("VerifyForeignKeys after 00008 round-trip: %v", err)
 	}
 }
 
-// TestMigration00009DesktopV2ContractsRoundTripAndBackfill validates migration
+// TestMigration00009DesktopContractsRoundTripAndBackfill validates migration
 // 00009 Up/Down/Up reversibility, schema/index additions, one-time SQL backfill
 // of sessions.origin_bot_id (from parent_session_id and forked_from_session_id)
-// and sessions.origin_workflow_id (from workflow_runs), and leaving pre-existing
+// and sessions.origin_automation_id (after 00014), and leaving pre-existing
 // work_items source columns NULL.
-func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
+func TestMigration00009DesktopContractsRoundTripAndBackfill(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -358,7 +358,7 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 		return err == nil && name == indexName
 	}
 
-	// Verify 00009 columns & indexes exist after initial Up.
+	// Verify 00009+00014 columns & indexes exist after initial Up.
 	for _, tc := range [][2]string{
 		{"work_items", "source_session_id"},
 		{"work_items", "source_node_id"},
@@ -367,19 +367,19 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 		{"work_item_comments", "source_run_id"},
 		{"sessions", "last_message_preview"},
 		{"sessions", "origin_bot_id"},
-		{"sessions", "origin_workflow_id"},
+		{"sessions", "origin_automation_id"},
 	} {
 		if !hasCol(tc[0], tc[1]) {
 			t.Fatalf("expected column %s.%s after initial Up", tc[0], tc[1])
 		}
 	}
-	for _, idx := range []string{"idx_sessions_bot_origin", "idx_workflow_runs_session_id"} {
+	for _, idx := range []string{"idx_sessions_bot_origin", "idx_automation_runs_session_id"} {
 		if !hasIndex(idx) {
 			t.Fatalf("expected index %s after initial Up", idx)
 		}
 	}
 
-	// Roll back to version 8, seed pre-00009 rows, then migrate Up to 9 to test
+	// Roll back to version 8, seed pre-00009 rows, then migrate Up to latest to test
 	// the one-time SQL backfill against real pre-00009 schema rows.
 	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
@@ -406,9 +406,9 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	sessLead := constants.MustNewPrefixedID(constants.PrefixSession)
 	sessDelegated := constants.MustNewPrefixedID(constants.PrefixSession)
 	sessForked := constants.MustNewPrefixedID(constants.PrefixSession)
-	sessWorkflow := constants.MustNewPrefixedID(constants.PrefixSession)
-	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
-	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
+	sessAuto := constants.MustNewPrefixedID(constants.PrefixSession)
+	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
+	arunID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
 	wiPre00009 := constants.MustNewPrefixedID(constants.PrefixWorkItem)
 
 	execSQL := func(q string, args ...any) {
@@ -422,9 +422,9 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at) VALUES (?, 'home', ?, 'native', 'Lead Home', 1, ?, ?)`, sessLead, botLead, now, now)
 	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, parent_session_id, title, revision, created_at, updated_at) VALUES (?, 'delegation', ?, 'native', ?, 'Delegated Task', 1, ?, ?)`, sessDelegated, botWorker, sessLead, now, now)
 	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, forked_from_session_id, title, revision, created_at, updated_at) VALUES (?, 'project', ?, 'native', ?, 'Forked Task', 1, ?, ?)`, sessForked, botWorker, sessLead, now, now)
-	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', 'Workflow Exec', 1, ?, ?)`, sessWorkflow, botWorker, now, now)
-	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, prompt, enabled, revision, created_at, updated_at) VALUES (?, 'Nightly', ?, 'manual', 'check', 1, 1, ?, ?)`, wfID, botWorker, now, now)
-	execSQL(`INSERT INTO workflow_runs (id, workflow_id, trigger_source, session_id, status, started_at) VALUES (?, ?, 'manual', ?, 'completed', ?)`, wfrID, wfID, sessWorkflow, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', 'Auto Exec', 1, ?, ?)`, sessAuto, botWorker, now, now)
+	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, prompt, enabled, revision, created_at, updated_at) VALUES (?, 'Nightly', ?, 'manual', 'check', 1, 1, ?, ?)`, autoID, botWorker, now, now)
+	execSQL(`INSERT INTO workflow_runs (id, workflow_id, trigger_source, session_id, status, started_at) VALUES (?, ?, 'manual', ?, 'completed', ?)`, arunID, autoID, sessAuto, now)
 	execSQL(`INSERT INTO work_items (id, owner_bot_id, session_id, title, status, priority, revision, created_at, updated_at) VALUES (?, ?, ?, 'Pre-00009 Item', 'in_progress', 'p2', 1, ?, ?)`, wiPre00009, botLead, sessLead, now, now)
 
 	// Re-apply migrations and verify SQL backfill + NULL preservation.
@@ -443,9 +443,9 @@ func TestMigration00009DesktopV2ContractsRoundTripAndBackfill(t *testing.T) {
 	if err != nil || sFork.OriginBotID == nil || *sFork.OriginBotID != botLead {
 		t.Fatalf("expected forked session origin_bot_id=%q, got %+v err=%v", botLead, sFork, err)
 	}
-	sWF, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessWorkflow)).First()
-	if err != nil || sWF.OriginWorkflowID == nil || *sWF.OriginWorkflowID != wfID {
-		t.Fatalf("expected workflow session origin_workflow_id=%q, got %+v err=%v", wfID, sWF, err)
+	sAuto, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessAuto)).First()
+	if err != nil || sAuto.OriginAutomationID == nil || *sAuto.OriginAutomationID != autoID || sAuto.SessionKind != "automation" {
+		t.Fatalf("expected automation session origin_automation_id=%q kind=automation, got %+v err=%v", autoID, sAuto, err)
 	}
 	wiRow, err := pair.ReaderQuery.WorkItem.WithContext(ctx).Where(pair.ReaderQuery.WorkItem.ID.Eq(wiPre00009)).First()
 	if err != nil || wiRow.SourceSessionID != nil || wiRow.SourceNodeID != nil {
@@ -568,8 +568,8 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 	itemLnkID := constants.MustNewPrefixedID(constants.PrefixWorkItemLink)
 	connID := constants.MustNewPrefixedID(constants.PrefixConnector)
 	obxID := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
-	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
-	wfrID := constants.MustNewPrefixedID(constants.PrefixWorkflowRun)
+	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
+	arunID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
 	waitID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
 	profID := constants.MustNewPrefixedID(constants.PrefixBrowserProfile)
 	tabID := constants.MustNewPrefixedID(constants.PrefixBrowserTab)
@@ -742,14 +742,14 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 		Operation: "pr.view", TargetRef: &auditTarget, Outcome: "allowed", Detail: "ok", CreatedAt: now,
 	}))
 
-	// 7. workflows, workflow_runs, once_waits
-	must("workflows", q.Workflow.WithContext(ctx).Create(&model.Workflow{
-		ID: wfID, Name: "Nightly", BotID: botID, ProjectID: &projID, WorktreeID: &wtID,
+	// 7. automations, automation_runs, once_waits
+	must("automations", q.Automation.WithContext(ctx).Create(&model.Automation{
+		ID: autoID, Name: "Nightly", BotID: botID, ProjectID: &projID, WorktreeID: &wtID,
 		TriggerKind: "manual", Prompt: "run patrol", TargetConnectorID: &connID, Enabled: 1,
 		WorkItemID: &item1ID, CreatedAt: now, UpdatedAt: now,
 	}))
-	must("workflow_runs", q.WorkflowRun.WithContext(ctx).Create(&model.WorkflowRun{
-		ID: wfrID, WorkflowID: wfID, SessionID: &sessID, RunID: &runID,
+	must("automation_runs", q.AutomationRun.WithContext(ctx).Create(&model.AutomationRun{
+		ID: arunID, AutomationID: autoID, SessionID: &sessID, RunID: &runID,
 		TriggerSource: "manual", Status: "completed", StartedAt: now,
 	}))
 	must("once_waits", q.OnceWait.WithContext(ctx).Create(&model.OnceWait{
@@ -1046,6 +1046,8 @@ func listModelColumns(m any) []string {
 // Verify that generated query.Query exposes all 45 table accessors via compilation.
 var _ = func(q *query.Query) {
 	_ = q.AppSetting
+	_ = q.AutomationRun
+	_ = q.Automation
 	_ = q.BotFolder
 	_ = q.BotMessage
 	_ = q.BotProject
@@ -1085,8 +1087,6 @@ var _ = func(q *query.Query) {
 	_ = q.WorkItemComment
 	_ = q.WorkItemLink
 	_ = q.WorkItem
-	_ = q.WorkflowRun
-	_ = q.Workflow
 	_ = q.WorktreeLease
 	_ = q.Worktree
 }
@@ -1388,5 +1388,105 @@ func TestMigration00013EventWaitsTraceparentRoundTrip(t *testing.T) {
 	}
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("VerifyForeignKeys after 00013 round-trip: %v", err)
+	}
+}
+
+// TestMigration00014AutomationsSchemaRoundTrip validates migration 00014
+// Up -> DownTo(13) -> Up(14) reversibility and full data migration across
+// automations, automation_runs, sessions, runs, outbox_items, run_queue_items,
+// and change_events with intact foreign key checks.
+func TestMigration00014AutomationsSchemaRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 13); err != nil {
+		t.Fatalf("goose DownTo(13): %v", err)
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	connID := constants.MustNewPrefixedID(constants.PrefixConnector)
+	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
+	arunID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	rqID := constants.MustNewPrefixedID(constants.PrefixRunQueue)
+	obxID := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
+
+	execSQL := func(q string, args ...any) {
+		t.Helper()
+		if _, e := pair.WriterSQL().ExecContext(ctx, q, args...); e != nil {
+			t.Fatalf("exec %q: %v", q, e)
+		}
+	}
+	execSQL(`INSERT INTO bots (id, name, name_key, enabled, revision, created_at, updated_at) VALUES (?, 'M014', 'm014', 1, 1, ?, ?)`, botID, now, now)
+	execSQL(`INSERT INTO connectors (id, kind, name, enabled, revision, created_at, updated_at) VALUES (?, 'feishu', 'Feishu014', 1, 1, ?, ?)`, connID, now, now)
+	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, prompt, enabled, revision, created_at, updated_at) VALUES (?, 'Patrol 014', ?, 'manual', 'check', 1, 1, ?, ?)`, autoID, botID, now, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, origin_workflow_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', ?, 'Auto Session', 1, ?, ?)`, sessID, botID, autoID, now, now)
+	execSQL(`INSERT INTO runs (id, session_id, bot_id, harness_id, status, trigger_kind, priority, created_at) VALUES (?, ?, ?, 'native', 'completed', 'workflow', 10, ?)`, runID, sessID, botID, now)
+	execSQL(`INSERT INTO run_queue_items (id, session_id, input_id, payload_json, position, priority, trigger_kind, created_at, updated_at) VALUES (?, ?, 'inp_014', '{}', 0, 10, 'workflow', ?, ?)`, rqID, sessID, now, now)
+	execSQL(`INSERT INTO outbox_items (id, connector_id, peer_id, session_id, run_id, kind, idem_key, payload_json, created_at, updated_at) VALUES (?, ?, 'ou_1', ?, ?, 'workflow', 'idem_014', '{}', ?, ?)`, obxID, connID, sessID, runID, now, now)
+	execSQL(`INSERT INTO workflow_runs (id, workflow_id, session_id, run_id, trigger_source, status, started_at) VALUES (?, ?, ?, ?, 'manual', 'completed', ?)`, arunID, autoID, sessID, runID, now)
+	execSQL(`INSERT INTO change_events (entity, action, entity_id, created_at) VALUES ('workflow', 'created', ?, ?), ('workflow_run', 'created', ?, ?)`, autoID, now, arunID, now)
+
+	// Migrate Up to 14 and verify all tables & values migrated cleanly.
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up to 14: %v", err)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after Up to 14: %v", err)
+	}
+
+	autoRow, err := pair.ReaderQuery.Automation.WithContext(ctx).Where(pair.ReaderQuery.Automation.ID.Eq(autoID)).First()
+	if err != nil || autoRow.Name != "Patrol 014" {
+		t.Fatalf("read migrated automation: row=%+v err=%v", autoRow, err)
+	}
+	arunRow, err := pair.ReaderQuery.AutomationRun.WithContext(ctx).Where(pair.ReaderQuery.AutomationRun.ID.Eq(arunID)).First()
+	if err != nil || arunRow.AutomationID != autoID {
+		t.Fatalf("read migrated automation_run: row=%+v err=%v", arunRow, err)
+	}
+	sessRow, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessID)).First()
+	if err != nil || sessRow.SessionKind != "automation" || sessRow.OriginAutomationID == nil || *sessRow.OriginAutomationID != autoID {
+		t.Fatalf("read migrated session: row=%+v err=%v", sessRow, err)
+	}
+	runRow, err := pair.ReaderQuery.Run.WithContext(ctx).Where(pair.ReaderQuery.Run.ID.Eq(runID)).First()
+	if err != nil || runRow.TriggerKind != "automation" {
+		t.Fatalf("read migrated run: row=%+v err=%v", runRow, err)
+	}
+	rqRow, err := pair.ReaderQuery.RunQueueItem.WithContext(ctx).Where(pair.ReaderQuery.RunQueueItem.ID.Eq(rqID)).First()
+	if err != nil || rqRow.TriggerKind != "automation" {
+		t.Fatalf("read migrated run_queue_item: row=%+v err=%v", rqRow, err)
+	}
+	obxRow, err := pair.ReaderQuery.OutboxItem.WithContext(ctx).Where(pair.ReaderQuery.OutboxItem.ID.Eq(obxID)).First()
+	if err != nil || obxRow.Kind != "automation" {
+		t.Fatalf("read migrated outbox_item: row=%+v err=%v", obxRow, err)
+	}
+	evRows, err := pair.ReaderQuery.ChangeEvent.WithContext(ctx).Where(pair.ReaderQuery.ChangeEvent.EntityID.In(autoID, arunID)).Find()
+	if err != nil || len(evRows) != 2 {
+		t.Fatalf("read migrated change_events: len=%d err=%v", len(evRows), err)
+	}
+	for _, ev := range evRows {
+		if ev.Entity != "automation" && ev.Entity != "automation_run" {
+			t.Fatalf("unexpected migrated change_event entity %q", ev.Entity)
+		}
+	}
+
+	// Verify DownTo(13) -> Up(14) reversibility preserves all rows and FK integrity.
+	if _, err := provider.DownTo(ctx, 13); err != nil {
+		t.Fatalf("goose DownTo(13) round-trip: %v", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose re-Up to 14: %v", err)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00014 round-trip: %v", err)
 	}
 }

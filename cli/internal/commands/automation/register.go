@@ -11,8 +11,8 @@ import (
 // Register attaches automation, GitHub, and event streaming commands to root.
 func Register(root *cobra.Command, rt *clictx.Runtime) {
 	root.AddCommand(
+		newAutomationCmd(rt),
 		newEventsCmd(rt),
 		newGitHubCmd(rt),
-		newWorkflowCmd(rt),
 	)
 }

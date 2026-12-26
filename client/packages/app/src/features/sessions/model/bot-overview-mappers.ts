@@ -210,7 +210,7 @@ function mapSessionKind(rawKind: string): SessionThumbnailKind {
     rawKind === 'home' ||
     rawKind === 'project' ||
     rawKind === 'delegation' ||
-    rawKind === 'workflow'
+    rawKind === 'automation'
   ) {
     return rawKind;
   }
@@ -464,7 +464,8 @@ export function mapSessionsToThumbnails({
       originBotId: originBotId ?? null,
       originBotName: originBotName || null,
       originBotAvatar,
-      originWorkflowName: nonEmptyString(session.origin_workflow_name) ?? null,
+      originAutomationName:
+        nonEmptyString(session.origin_automation_name) ?? null,
       modelLabel,
       state: stateMeta.state,
       pendingQuestionTitle: stateMeta.pendingQuestionTitle,

@@ -35,7 +35,7 @@ flowchart TB
     subgraph Runtime["独立 ello CLI（24 命令组 / 108 条子命令）"]
         Offline["纯离线自省\nello schema [query] · ello skills list|get|install|update"]
         Hybrid["通用调用与实时流\nello api <METHOD> <PATH> [--jq] · StreamSSE (events watch / session stream)"]
-        Domain["领域命令族\nbot / session / items / ask / approvals / mail / delegate / terminal / browser / memory / worktree / workflow / wait / github / open"]
+        Domain["领域命令族\nbot / session / items / ask / approvals / mail / delegate / terminal / browser / memory / worktree / automation / wait / github / open"]
         Gate["300ms 非阻塞能力门控\ndesktop-ui (/healthz) · bot-session · host-admin"]
     end
 

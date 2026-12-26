@@ -49,7 +49,7 @@
    - 全站实行统一单名制。所有展示具体 Bot 身份的位置（侧栏、顶栏面包屑、画布泳道、总控台筛选与行归属、委派胶囊、围观面板、一叠卡片、弹窗与系统通知）一律输出纯名称，严禁自动拼接 `@` 前缀（组件层统一经 `formatBotDisplayName` / `formatPureBotName` 清洗）。
    - **仅两处输入触发语法允许出现 `@`**：Composer 输入框内的 `@` 引用补全触发器，以及 `⌘K` 命令面板中键入 `@` 切换单 Bot 过滤芯片的触发器。
 3. **头像只代表归属，且统一白名单与确定性回退**：
-   - **「头像只代表归属」规则**：`BotAvatar` 仅用于标识「该项归属哪个 Bot」（侧栏 Bot 行、顶栏面包屑当前 Bot、画布泳道、总控台筛选与行责任人、委派队友堆叠头像与围观面板）；会话卡片顶部的**来源标记**一律使用单色线条图标（跨 Bot 委派用 `CornerDownRight`、自动化工作流用 `CalendarClock`、普通会话用 `MessageSquare`），不用头像表达来源。
+   - **「头像只代表归属」规则**：`BotAvatar` 仅用于标识「该项归属哪个 Bot」（侧栏 Bot 行、顶栏面包屑当前 Bot、画布泳道、总控台筛选与行责任人、委派队友堆叠头像与围观面板）；会话卡片顶部的**来源标记**一律使用单色线条图标（跨 Bot 委派用 `CornerDownRight`、自动化用 `CalendarClock`、普通会话用 `MessageSquare`），不用头像表达来源。
    - **9 枚内置预设 + 确定性 `botId` 哈希 + 安全白名单**：内置 9 枚 `192×192` 静态 PNG 预设头像（`turtle`/`owl`/`fox`/`shiba`/`cat`/`panda`/`astronaut`/`robot`/`studio`，兼容语义别名），每枚内置人工校准 OKLCH `hue`/`chroma`；当 `avatar_ref` 为空时统一按 `botId` 做 32-bit FNV-1a 确定性哈希映射预设（跨 `AppSidebar`、`TopBar`、`MissionControlFilterBar`、`MissionControlRow` 由 `BotAvatarConsistency.test.tsx` 守卫一致）。自定义头像严格限制在 `2 MiB` 内位图 DataURL（`png/jpeg/webp/gif`）、安全站内相对位图路径、`https://` 或回环 `http://`，拒绝 `svg+xml`、`javascript:`、`blob:`、`file:`、公网明文 `http://` 与含凭据 URL；底板主色通过 `32×32` 离屏 Canvas 在 OKLCH 空间环形直方图提取并写入 `128` 条有界 LRU 缓存，无 CORS 或解码异常静默回退 `{ hue: 260, chroma: 0 }`。
 4. **禁止控件下方堆砌灰色解释副标题、禁止内部字段外泄、禁止留假开关**：
    - 开关、下拉框、表单项与菜单项下方严禁堆砌灰色解释小字或快捷键推销文案（标签本身须自解释）。
@@ -229,7 +229,7 @@
 | 内置浏览器 6-LRU 原生视口、冻结帧遮挡过渡、圈选批注与人工接力 | [09 · 内置浏览器、同屏自动化与人工接力](docs/product/09-builtin-browser-and-handoff.md) |
 | 跨 Bot 邮箱、底部活态委派胶囊 `LiveDelegationPill`、右侧单流围观 `LiveDelegationPeekPane` 与委派编排 | [10 · 跨 Bot 邮箱与委派任务编排](docs/product/10-mailbox-and-delegation.md) |
 | 两层记忆体系、`SOUL.md` 乐观锁与记忆整理撤回 | [11 · 两层记忆体系、人设乐观锁与记忆整理](docs/product/11-layered-memory-and-tidying.md) |
-| 常驻工作流、一次性条件等待与外部连接器 | [12 · 常驻工作流、一次性条件等待与外部连接器](docs/product/12-workflows-and-connectors.md) |
+| 自动化规则、一次性条件等待与外部连接器 | [12 · 自动化规则、一次性条件等待与外部连接器](docs/product/12-automations-and-connectors.md) |
 | 全页设置 `12+1` 分区目录、内嵌用量页（`LiveUsageSection`）与左下角多供应商额度（`LiveProviderQuota`） | [13 · 全局设置与用量统计中心](docs/product/13-settings-and-usage.md) |
 
 ---

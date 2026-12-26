@@ -178,7 +178,7 @@ func TestAppFourDomainSessionActivityOfferSilenceAndWorkbenchWiring(t *testing.T
 		Number:    363,
 		Subject:   "LunaY77/ello#363",
 	})
-	if _, err := rt.Workflows.OnceWaits().DispatchEvent(ctx, "github.ci_passed", evPayload); err != nil {
+	if _, err := rt.Automations.OnceWaits().DispatchEvent(ctx, "github.ci_passed", evPayload); err != nil {
 		t.Fatalf("OnceWaits.DispatchEvent: %v", err)
 	}
 
@@ -480,7 +480,7 @@ func TestOnceWaitTriggerAndExpiryRecordWorkItemTimelineEvents(t *testing.T) {
 		Number:    369,
 		Subject:   "LunaY77/ello#369",
 	})
-	if _, err := rt.Workflows.OnceWaits().DispatchEvent(ctx, "github.ci_passed", evPayload); err != nil {
+	if _, err := rt.Automations.OnceWaits().DispatchEvent(ctx, "github.ci_passed", evPayload); err != nil {
 		t.Fatalf("OnceWaits.DispatchEvent: %v", err)
 	}
 
@@ -496,7 +496,7 @@ func TestOnceWaitTriggerAndExpiryRecordWorkItemTimelineEvents(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WatchPR expire: %v", err)
 	}
-	if _, err := rt.Workflows.OnceWaits().SweepExpired(ctx, rt.DB.Now().Add(2*time.Minute)); err != nil {
+	if _, err := rt.Automations.OnceWaits().SweepExpired(ctx, rt.DB.Now().Add(2*time.Minute)); err != nil {
 		t.Fatalf("SweepExpired: %v", err)
 	}
 

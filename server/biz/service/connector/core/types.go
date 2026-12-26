@@ -80,7 +80,7 @@ const (
 	OutboxKindReply       OutboxKind = "reply"
 	OutboxKindProactive   OutboxKind = "proactive"
 	OutboxKindInboxPrompt OutboxKind = "inbox_prompt"
-	OutboxKindWorkflow    OutboxKind = "workflow"
+	OutboxKindAutomation  OutboxKind = "automation"
 )
 
 // OutboxStatus tracks outbound delivery state stored in outbox_items.status.

@@ -16,7 +16,7 @@ Use ` + "`$ELLO_CLI_COMMAND`" + ` (or ` + "`ello`" + ` on ` + "`PATH`" + `) for 
 - **Identity & Bots**: ` + "`ello whoami`" + `, ` + "`ello bot list`" + `, ` + "`ello bot create --offer`" + ` (never create Bots silently), ` + "`ello bot soul show|propose-edit`" + `, ` + "`ello session show`" + `, ` + "`ello doctor --ping`" + `.
 - **Items & decisions**: ` + "`ello items`" + ` (incl. ` + "`artifacts`" + `, ` + "`share`" + `), ` + "`ello ask`" + ` (plain-word owner decision card), ` + "`ello approvals`" + `.
 - **Collaboration**: ` + "`ello mail`" + ` (` + "`--kind status`" + ` never wakes), ` + "`ello delegate`" + ` (` + "`start|followup|status|wait|done|cancel`" + `), ` + "`ello wait`" + `.
-- **Runtime & workspace**: ` + "`ello terminal`" + ` (` + "`--wait-exit`" + ` propagates exit ` + "`1`" + `), ` + "`ello browser`" + `, ` + "`ello memory`" + ` (` + "`bot`" + `/` + "`project`" + `), ` + "`ello worktree`" + `, ` + "`ello workflow`" + `, ` + "`ello github`" + `.
+- **Runtime & workspace**: ` + "`ello terminal`" + ` (` + "`--wait-exit`" + ` propagates exit ` + "`1`" + `), ` + "`ello browser`" + `, ` + "`ello memory`" + ` (` + "`bot`" + `/` + "`project`" + `), ` + "`ello worktree`" + `, ` + "`ello automation`" + `, ` + "`ello github`" + `.
 - **Live manual & API**: run ` + "`ello skills get ello [--reference <topic>]`" + ` (raw Markdown — omit ` + "`--json`" + `) for recipes, and ` + "`ello schema [query]`" + ` / ` + "`ello api <METHOD> <PATH>`" + ` for offline OpenAPI discovery.`
 
 func renderToolsSection() string {

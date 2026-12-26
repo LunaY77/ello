@@ -63,10 +63,10 @@ const SAMPLE_SESSIONS: Record<
   quiet: {
     id: 'sess-quiet',
     title: '每日迭代同步',
-    kind: 'workflow',
+    kind: 'automation',
     lastMessagePreview:
       '今日 3 个 PR 已通过白盒审查并合并到 dev，剩余 1 条等待明早确认。',
-    originWorkflowName: '定时 · 日报',
+    originAutomationName: '定时 · 日报',
     modelLabel: 'Sonnet 4.5',
     state: 'quiet',
     updatedAt: NOW_ISO,
@@ -136,7 +136,7 @@ export const SizeAndStateMatrix: Story = {
                         id: `${size}-${stateKey}`,
                         kind: 'home',
                         title: '主对话',
-                        originWorkflowName: null,
+                        originAutomationName: null,
                         lastUserPromptPreview: '发布说明以后都用中英双语。',
                         lastMessagePreview:
                           '收到，从 0.9.2 起全部按双语模板生成并自动校验链接。',
@@ -226,11 +226,12 @@ export const LongTextOverflowBilingual: Story = {
         size="home"
         onOpen={args.onOpen}
         session={{
-          id: 'overflow-workflow-home',
+          id: 'overflow-automation-home',
           title:
             'Automated Nightly Regression Patrol & Dependency Vulnerability Digest',
-          kind: 'workflow',
-          originWorkflowName: 'Scheduled · Daily Security & Dependency Patrol',
+          kind: 'automation',
+          originAutomationName:
+            'Scheduled · Daily Security & Dependency Patrol',
           modelLabel: 'Claude Opus 4.5 High',
           lastUserPromptPreview:
             'Summarize every high-severity advisory and open work items automatically if patches fail.',

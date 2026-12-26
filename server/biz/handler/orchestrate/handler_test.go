@@ -22,11 +22,11 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -58,7 +58,7 @@ type blockingExecutor struct {
 	release chan struct{}
 }
 
-func (e *blockingExecutor) Execute(ctx context.Context, _ ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
+func (e *blockingExecutor) Execute(ctx context.Context, _ ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
 	if e.started != nil {
 		select {
 		case e.started <- struct{}{}:
@@ -69,24 +69,24 @@ func (e *blockingExecutor) Execute(ctx context.Context, _ ports.WorkflowExecutio
 		select {
 		case <-e.release:
 		case <-ctx.Done():
-			return ports.WorkflowExecutionOutcome{Status: "failed"}, ctx.Err()
+			return ports.AutomationExecutionOutcome{Status: "failed"}, ctx.Err()
 		}
 	}
-	return ports.WorkflowExecutionOutcome{Status: "completed", Summary: "done"}, nil
+	return ports.AutomationExecutionOutcome{Status: "completed", Summary: "done"}, nil
 }
 
 type e2eEnv struct {
-	engine   *route.Engine
-	db       *dal.DBPair
-	wfEngine *workflow.Engine
-	mailSvc  *mailbox.Service
-	exec     *blockingExecutor
-	lead     actorFixture
-	dev      actorFixture
-	reviewer actorFixture
-	projID   string
-	wtID     string
-	scopes   map[string]*ports.CallerScope
+	engine     *route.Engine
+	db         *dal.DBPair
+	autoEngine *automation.Engine
+	mailSvc    *mailbox.Service
+	exec       *blockingExecutor
+	lead       actorFixture
+	dev        actorFixture
+	reviewer   actorFixture
+	projID     string
+	wtID       string
+	scopes     map[string]*ports.CallerScope
 }
 
 type actorFixture struct {
@@ -123,11 +123,11 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		t.Fatalf("NewMailboxService: %v", err)
 	}
 	t.Cleanup(mailSvc.Close)
-	wfEng, err := workflow.NewWorkflowEngine(db, workflow.WithWorkflowExecutor(exec), workflow.WithWorkflowWorkspaceRoot(rootDir))
+	autoEng, err := automation.NewAutomationEngine(db, automation.WithAutomationExecutor(exec), automation.WithAutomationWorkspaceRoot(rootDir))
 	if err != nil {
-		t.Fatalf("NewWorkflowEngine: %v", err)
+		t.Fatalf("NewAutomationEngine: %v", err)
 	}
-	t.Cleanup(wfEng.Close)
+	t.Cleanup(autoEng.Close)
 
 	verifier := stubTokenVerifier{
 		tokens: map[string]*middleware.Principal{
@@ -138,15 +138,15 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	}
 
 	env := &e2eEnv{
-		db:       db,
-		wfEngine: wfEng,
-		mailSvc:  mailSvc,
-		exec:     exec,
-		lead:     lead,
-		dev:      dev,
-		reviewer: rev,
-		projID:   projID,
-		wtID:     wtID,
+		db:         db,
+		autoEngine: autoEng,
+		mailSvc:    mailSvc,
+		exec:       exec,
+		lead:       lead,
+		dev:        dev,
+		reviewer:   rev,
+		projID:     projID,
+		wtID:       wtID,
 		scopes: map[string]*ports.CallerScope{
 			"lead-run": {RunID: "run_lead", SessionID: lead.sessID, BotID: lead.botID},
 			"dev-run":  {RunID: "run_dev", SessionID: dev.sessID, BotID: dev.botID},
@@ -161,7 +161,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	h := NewHandler(Config{
 		Swarm:      swarmSvc,
 		Mailbox:    mailSvc,
-		Workflow:   wfEng,
+		Automation: autoEng,
 		EventWaits: eventWaitSvc,
 	})
 	orchrouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{
@@ -233,62 +233,76 @@ func authHeader(tok string) ut.Header {
 	return ut.Header{Key: "Authorization", Value: "Bearer " + tok}
 }
 
-func TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap(t *testing.T) {
+func TestPublicAutomationRoutesRBACStrictJSONNullClearAndOverlap(t *testing.T) {
 	t.Parallel()
 	env := newE2EEnv(t)
 
 	// 1. Auth 401 and RBAC 403 (execution_node rejected, ui_client allowed).
-	if rec := doJSON(env.engine, http.MethodGet, "/v1/workflows", ""); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated GET /v1/workflows = %d, want 401", rec.Code)
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/automations", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/automations = %d, want 401", rec.Code)
 	}
-	if rec := doJSON(env.engine, http.MethodGet, "/v1/workflows", "", authHeader("node-tok")); rec.Code != http.StatusForbidden {
-		t.Fatalf("execution_node GET /v1/workflows = %d, want 403", rec.Code)
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/automations", "", authHeader("node-tok")); rec.Code != http.StatusForbidden {
+		t.Fatalf("execution_node GET /v1/automations = %d, want 403", rec.Code)
 	}
-	if rec := doJSON(env.engine, http.MethodGet, "/v1/workflows", "", authHeader("ui-tok")); rec.Code != http.StatusOK {
-		t.Fatalf("ui_client GET /v1/workflows = %d, want 200", rec.Code)
+	if rec := doJSON(env.engine, http.MethodGet, "/v1/automations", "", authHeader("ui-tok")); rec.Code != http.StatusOK {
+		t.Fatalf("ui_client GET /v1/automations = %d, want 200", rec.Code)
 	}
 
 	// 2. Strict JSON validation: case-variant key & null on non-nullable field -> 422.
 	caseVarBody := `{"Name":"BadCase","bot_id":"` + env.lead.botID + `","trigger_kind":"manual","prompt":"hi"}`
-	if rec := doJSON(env.engine, http.MethodPost, "/v1/workflows", caseVarBody, authHeader("admin-tok")); rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("case-variant key POST /v1/workflows = %d, want 422: %s", rec.Code, rec.Body.String())
+	if rec := doJSON(env.engine, http.MethodPost, "/v1/automations", caseVarBody, authHeader("admin-tok")); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("case-variant key POST /v1/automations = %d, want 422: %s", rec.Code, rec.Body.String())
 	}
 	nullNameBody := `{"name":null,"bot_id":"` + env.lead.botID + `","trigger_kind":"manual","prompt":"hi"}`
-	if rec := doJSON(env.engine, http.MethodPost, "/v1/workflows", nullNameBody, authHeader("admin-tok")); rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("null non-nullable POST /v1/workflows = %d, want 422: %s", rec.Code, rec.Body.String())
+	if rec := doJSON(env.engine, http.MethodPost, "/v1/automations", nullNameBody, authHeader("admin-tok")); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("null non-nullable POST /v1/automations = %d, want 422: %s", rec.Code, rec.Body.String())
 	}
 
-	// 3. Create workflow (201) -> Get (200) -> Patch SQL NULL clear (200).
+	// 3. Create automation (201) -> Get (200) -> Disable/Enable (200) -> Patch SQL NULL clear (200).
 	createBody := `{"name":"CI Patrol","bot_id":"` + env.lead.botID + `","project_id":"` + env.projID + `","worktree_id":"` + env.wtID + `","trigger_kind":"event","schedule_expr":"github.pr_*","precheck_cmd":"git status","overlap_policy":"skip","prompt":"Check PR"}`
-	rec := doJSON(env.engine, http.MethodPost, "/v1/workflows", createBody, authHeader("admin-tok"))
+	rec := doJSON(env.engine, http.MethodPost, "/v1/automations", createBody, authHeader("admin-tok"))
 	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /v1/workflows = %d, want 201: %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /v1/automations = %d, want 201: %s", rec.Code, rec.Body.String())
 	}
-	var created workflow.View
+	var created automation.View
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created: %v", err)
 	}
 
-	// Static prefix POST /v1/workflows/events/:event_name must route ahead of /:wf_id.
-	evRec := doJSON(env.engine, http.MethodPost, "/v1/workflows/events/github.pr_opened", `{"payload":{"pr":203}}`, authHeader("admin-tok"))
+	// Static prefix POST /v1/automations/events/:event_name must route ahead of /:automation_id.
+	evRec := doJSON(env.engine, http.MethodPost, "/v1/automations/events/github.pr_opened", `{"payload":{"pr":203}}`, authHeader("admin-tok"))
 	if evRec.Code != http.StatusAccepted {
-		t.Fatalf("POST /v1/workflows/events/github.pr_opened = %d, want 202: %s", evRec.Code, evRec.Body.String())
+		t.Fatalf("POST /v1/automations/events/github.pr_opened = %d, want 202: %s", evRec.Code, evRec.Body.String())
 	}
-	_ = env.wfEngine.WaitIdle(context.Background())
+	_ = env.autoEngine.WaitIdle(context.Background())
 
-	// GET /v1/workflows/:wf_id
-	getRec := doJSON(env.engine, http.MethodGet, "/v1/workflows/"+created.ID, "", authHeader("admin-tok"))
+	// GET /v1/automations/:automation_id
+	getRec := doJSON(env.engine, http.MethodGet, "/v1/automations/"+created.ID, "", authHeader("admin-tok"))
 	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET /v1/workflows/:wf_id = %d, want 200", getRec.Code)
+		t.Fatalf("GET /v1/automations/:automation_id = %d, want 200", getRec.Code)
 	}
 
-	// PATCH /v1/workflows/:wf_id clearing nullable fields to SQL NULL.
-	patchBody := `{"expected_revision":1,"trigger_kind":"manual","project_id":null,"worktree_id":null,"schedule_expr":null,"precheck_cmd":null}`
-	patchRec := doJSON(env.engine, http.MethodPatch, "/v1/workflows/"+created.ID, patchBody, authHeader("admin-tok"))
-	if patchRec.Code != http.StatusOK {
-		t.Fatalf("PATCH /v1/workflows/:wf_id = %d, want 200: %s", patchRec.Code, patchRec.Body.String())
+	// POST /v1/automations/:automation_id/disable & /enable
+	disRec := doJSON(env.engine, http.MethodPost, "/v1/automations/"+created.ID+"/disable", `{}`, authHeader("admin-tok"))
+	if disRec.Code != http.StatusOK || !strings.Contains(disRec.Body.String(), `"enabled":false`) {
+		t.Fatalf("POST /v1/automations/:automation_id/disable = %d %s, want 200 enabled=false", disRec.Code, disRec.Body.String())
 	}
-	var patched workflow.View
+	enRec := doJSON(env.engine, http.MethodPost, "/v1/automations/"+created.ID+"/enable", `{}`, authHeader("admin-tok"))
+	if enRec.Code != http.StatusOK || !strings.Contains(enRec.Body.String(), `"enabled":true`) {
+		t.Fatalf("POST /v1/automations/:automation_id/enable = %d %s, want 200 enabled=true", enRec.Code, enRec.Body.String())
+	}
+	var enabledView automation.View
+	if err := json.Unmarshal(enRec.Body.Bytes(), &enabledView); err != nil {
+		t.Fatalf("unmarshal enabledView: %v", err)
+	}
+
+	// PATCH /v1/automations/:automation_id clearing nullable fields to SQL NULL.
+	patchBody := `{"expected_revision":` + string(rune('0'+enabledView.Revision)) + `,"trigger_kind":"manual","project_id":null,"worktree_id":null,"schedule_expr":null,"precheck_cmd":null}`
+	patchRec := doJSON(env.engine, http.MethodPatch, "/v1/automations/"+created.ID, patchBody, authHeader("admin-tok"))
+	if patchRec.Code != http.StatusOK {
+		t.Fatalf("PATCH /v1/automations/:automation_id = %d, want 200: %s", patchRec.Code, patchRec.Body.String())
+	}
+	var patched automation.View
 	if err := json.Unmarshal(patchRec.Body.Bytes(), &patched); err != nil {
 		t.Fatalf("unmarshal patched: %v", err)
 	}
@@ -296,35 +310,35 @@ func TestPublicWorkflowRoutesRBACStrictJSONNullClearAndOverlap(t *testing.T) {
 		t.Fatalf("expected nullable fields cleared via PATCH null, got %+v", patched)
 	}
 
-	// 4. POST /v1/workflows/:wf_id/run -> 202 Accepted, second overlapping run -> 409 WORKFLOW_OVERLAP_SKIPPED.
+	// 4. POST /v1/automations/:automation_id/run -> 202 Accepted, second overlapping run -> 409 WORKFLOW_OVERLAP_SKIPPED.
 	env.exec.started = make(chan struct{}, 2)
 	env.exec.release = make(chan struct{})
-	run1 := doJSON(env.engine, http.MethodPost, "/v1/workflows/"+created.ID+"/run", `{}`, authHeader("admin-tok"))
+	run1 := doJSON(env.engine, http.MethodPost, "/v1/automations/"+created.ID+"/run", `{}`, authHeader("admin-tok"))
 	if run1.Code != http.StatusAccepted {
-		t.Fatalf("POST /v1/workflows/:wf_id/run #1 = %d, want 202: %s", run1.Code, run1.Body.String())
+		t.Fatalf("POST /v1/automations/:automation_id/run #1 = %d, want 202: %s", run1.Code, run1.Body.String())
 	}
 	<-env.exec.started
-	run2 := doJSON(env.engine, http.MethodPost, "/v1/workflows/"+created.ID+"/run", `{}`, authHeader("admin-tok"))
+	run2 := doJSON(env.engine, http.MethodPost, "/v1/automations/"+created.ID+"/run", `{}`, authHeader("admin-tok"))
 	if run2.Code != http.StatusConflict {
-		t.Fatalf("POST /v1/workflows/:wf_id/run overlap = %d, want 409: %s", run2.Code, run2.Body.String())
+		t.Fatalf("POST /v1/automations/:automation_id/run overlap = %d, want 409: %s", run2.Code, run2.Body.String())
 	}
 	close(env.exec.release)
-	_ = env.wfEngine.WaitIdle(context.Background())
+	_ = env.autoEngine.WaitIdle(context.Background())
 
-	// 5. GET /v1/workflows/:wf_id/runs pagination + 400 WORKFLOW_INVALID_CURSOR.
-	runsRec := doJSON(env.engine, http.MethodGet, "/v1/workflows/"+created.ID+"/runs?limit=1", "", authHeader("admin-tok"))
+	// 5. GET /v1/automations/:automation_id/runs pagination + 400 WORKFLOW_INVALID_CURSOR.
+	runsRec := doJSON(env.engine, http.MethodGet, "/v1/automations/"+created.ID+"/runs?limit=1", "", authHeader("admin-tok"))
 	if runsRec.Code != http.StatusOK {
-		t.Fatalf("GET /v1/workflows/:wf_id/runs = %d, want 200", runsRec.Code)
+		t.Fatalf("GET /v1/automations/:automation_id/runs = %d, want 200", runsRec.Code)
 	}
-	badCur := doJSON(env.engine, http.MethodGet, "/v1/workflows/"+created.ID+"/runs?cursor=bad!!", "", authHeader("admin-tok"))
+	badCur := doJSON(env.engine, http.MethodGet, "/v1/automations/"+created.ID+"/runs?cursor=bad!!", "", authHeader("admin-tok"))
 	if badCur.Code != http.StatusBadRequest {
-		t.Fatalf("GET /v1/workflows/:wf_id/runs invalid cursor = %d, want 400", badCur.Code)
+		t.Fatalf("GET /v1/automations/:automation_id/runs invalid cursor = %d, want 400", badCur.Code)
 	}
 
-	// 6. DELETE /v1/workflows/:wf_id -> 204 No Content.
-	delRec := doJSON(env.engine, http.MethodDelete, "/v1/workflows/"+created.ID, "", authHeader("admin-tok"))
+	// 6. DELETE /v1/automations/:automation_id -> 204 No Content.
+	delRec := doJSON(env.engine, http.MethodDelete, "/v1/automations/"+created.ID, "", authHeader("admin-tok"))
 	if delRec.Code != http.StatusNoContent {
-		t.Fatalf("DELETE /v1/workflows/:wf_id = %d, want 204", delRec.Code)
+		t.Fatalf("DELETE /v1/automations/:automation_id = %d, want 204", delRec.Code)
 	}
 }
 

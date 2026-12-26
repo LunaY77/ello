@@ -36,11 +36,11 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 )
@@ -157,7 +157,7 @@ func initConnectorDomain(
 	ghSvc := github.NewGitHubService(pair, nil, nil, redactor.Redactor())
 	ghSvc.SetActivityPublisher(b.activityPub)
 	onGitHubEvent := func(evCtx context.Context, ev github.NormalizedEvent) error {
-		if b.workflowEngine == nil || strings.TrimSpace(ev.EventType) == "" {
+		if b.automationEngine == nil || strings.TrimSpace(ev.EventType) == "" {
 			return nil
 		}
 		raw, mErr := json.Marshal(ev)
@@ -166,7 +166,7 @@ func initConnectorDomain(
 		}
 		actorID := firstNonEmptyStr(derefOptionalString(ev.ActorLogin), derefOptionalString(ev.ActorID))
 		repoFull := strings.Trim(strings.TrimSpace(ev.Owner)+"/"+strings.TrimSpace(ev.Repo), "/")
-		trustCtx := &workflow.EventTrustContext{
+		trustCtx := &automation.EventTrustContext{
 			ActorLevel: string(ev.ActorLevel),
 			ActorID:    actorID,
 			Source:     firstNonEmptyStr(strings.TrimSpace(ev.Source), "github"),
@@ -174,7 +174,7 @@ func initConnectorDomain(
 			Repo:       repoFull,
 			Subject:    ev.Subject,
 		}
-		_, trigErr := b.workflowEngine.TriggerEvent(evCtx, ev.EventType, raw, trustCtx)
+		_, trigErr := b.automationEngine.TriggerEvent(evCtx, ev.EventType, raw, trustCtx)
 		return trigErr
 	}
 	adapters := core.NewAdapterRegistry()
@@ -266,25 +266,25 @@ func initOrchestrateDomain(
 		return fmt.Errorf("init mailbox service: %w", err)
 	}
 	mailboxSvc.SetActivityPublisher(b.activityPub)
-	wfEngine, err := workflow.NewWorkflowEngine(
+	autoEngine, err := automation.NewAutomationEngine(
 		pair,
-		workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}),
-		workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}),
-		workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}),
-		workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}),
-		workflow.WithWorkflowRedactor(redactor.Redactor()),
-		workflow.WithWorkflowDrainChecker(drain),
-		workflow.WithWorkflowWorkspaceRoot(dataDir),
-		workflow.WithEventWaitSweeper(eventWaitSvc),
+		automation.WithAutomationExecutor(&automationExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}),
+		automation.WithAutomationDelivery(&automationDeliveryAdapter{outbox: b.connectorOutbox}),
+		automation.WithAutomationAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}),
+		automation.WithAutomationInboxRecorder(&automationInboxAdapter{inbox: b.inboxSvc}),
+		automation.WithAutomationRedactor(redactor.Redactor()),
+		automation.WithAutomationDrainChecker(drain),
+		automation.WithAutomationWorkspaceRoot(dataDir),
+		automation.WithEventWaitSweeper(eventWaitSvc),
 	)
 	if err != nil {
-		return fmt.Errorf("init workflow engine: %w", err)
+		return fmt.Errorf("init automation engine: %w", err)
 	}
-	eventWaitSvc.SetOnScheduled(wfEngine.WakeScheduler)
+	eventWaitSvc.SetOnScheduled(autoEngine.WakeScheduler)
 
-	b.inboundBridge = newConnectorInboundWorkflowBridge(
+	b.inboundBridge = newConnectorInboundAutomationBridge(
 		pair,
-		wfEngine,
+		autoEngine,
 		b.connectorMgr,
 		b.connectorOutbox,
 		b.sessionSvc,
@@ -297,7 +297,7 @@ func initOrchestrateDomain(
 	}
 	b.swarmSvc = swarmSvc
 	b.mailboxSvc = mailboxSvc
-	b.workflowEngine = wfEngine
+	b.automationEngine = autoEngine
 	return nil
 }
 
@@ -322,13 +322,13 @@ func mountExtendedPublicRouters(
 	hbrouter.RegisterBridgeProtected(h, hbHandler, mwCfg)
 
 	var ewSvc *eventwait.Service
-	if domains.workflowEngine != nil {
-		ewSvc, _ = domains.workflowEngine.EventWaitSweeper().(*eventwait.Service)
+	if domains.automationEngine != nil {
+		ewSvc, _ = domains.automationEngine.EventWaitSweeper().(*eventwait.Service)
 	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
-		Workflow:     domains.workflowEngine,
+		Automation:   domains.automationEngine,
 		EventWaits:   ewSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
@@ -359,13 +359,13 @@ func mountExtendedInternalRouters(
 	internalAuthMW []hertzapp.HandlerFunc,
 ) {
 	var ewSvc *eventwait.Service
-	if domains.workflowEngine != nil {
-		ewSvc, _ = domains.workflowEngine.EventWaitSweeper().(*eventwait.Service)
+	if domains.automationEngine != nil {
+		ewSvc, _ = domains.automationEngine.EventWaitSweeper().(*eventwait.Service)
 	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
-		Workflow:     domains.workflowEngine,
+		Automation:   domains.automationEngine,
 		EventWaits:   ewSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),

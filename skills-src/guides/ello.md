@@ -79,8 +79,8 @@ Load only the topic reference needed for your current task using `ello skills ge
 | :--- | :--- |
 | `bots-and-sessions` | Creating/listing/deleting Bots, proposing `SOUL.md` edits, inspecting or messaging sessions (`--behavior`, `--stream`) |
 | `items-and-decisions` | Managing flat work items, progress/comments/shares, item artifact storage, `ello ask` decision cards, and `ello approvals` |
-| `mail-and-delegate` | Sending/replying to peer Bot mail (`status` silent rule) and running `ello delegate` workflows or batch fan-out |
+| `mail-and-delegate` | Sending/replying to peer Bot mail (`status` silent rule) and running `ello delegate` fan-out or batch delegation |
 | `terminal-and-open` | Running/waiting/killing/staging managed PTY terminals (`--wait-exit` semantics) and desktop `ello open` navigation |
 | `browser` | Controlling managed browser profiles, tabs, incremental snapshots, screenshots (`--out`), action batches, and human handoff |
-| `memory-worktree-github` | Managing `bot`/`project` scoped memory, Git worktree leases/handovers, and GitHub PR snapshots, watches, audit logs, and policy |
-| `workflows-and-events` | Creating/running scheduled/event workflows, persistent `ello wait` rules, `ello events watch` NDJSON streams, and host `devices`/`token` |
+| `memory-worktree-github` | Managing `bot`/`project` scoped memory, Git worktree leases/handovers, and GitHub PR snapshots, audit logs, and policy |
+| `automations-and-events` | Creating/running scheduled or event automations, GitHub PR watches (`watch-pr`/`unwatch`), persistent `ello wait` rules, `ello events watch` NDJSON streams, and host `devices`/`token` |

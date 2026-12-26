@@ -95,7 +95,7 @@ pnpm --dir client --filter @ello/app dev
 | `codex` | 本机 `codex app-server` 子进程 | 本机已完成 `codex` 登录或 `OPENAI_API_KEY` | 标准输入输出 JSON-RPC 2.0 长会话协议（无 `codex exec` 降级分支），支持 `thread/rollback` |
 | `agy` | 本机 `agy acp` 子进程 | 设置页 Google OAuth 登录或本机 `agy` 凭据 | ACP JSON-RPC 协议，内置代理环境变量清洗与 `403 TOS_VIOLATION` 计费熔断保护 |
 
-> 个人订阅制外部 CLI（`claude` / `codex` / `agy`）用于定时工作流时，受合规守卫限制：最小调度间隔须 `>= 15` 分钟且禁止 `parallel` 并发重叠，违规返回 `422 WORKFLOW_CLI_COMPLIANCE_VIOLATION`。四引擎底层握手细节见 [多引擎执行协议](../backend/harness-protocols.md)。
+> 个人订阅制外部 CLI（`claude` / `codex` / `agy`）用于定时自动化时，受合规守卫限制：最小调度间隔须 `>= 15` 分钟且禁止 `parallel` 并发重叠，违规返回 `422`。四引擎底层握手细节见 [多引擎执行协议](../backend/harness-protocols.md)。
 
 ### 3.2 跨主机无状态节点 `ello-node`
 

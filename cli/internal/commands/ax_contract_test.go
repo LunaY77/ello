@@ -289,8 +289,8 @@ func TestAXUntrustedInputDefenseAndDryRunZeroNetwork(t *testing.T) {
 		{"delegate", "start", "--to", "developer", "--title", "Dry Task", "--idempotency-key", "k3", "--dry-run"},
 		{"terminal", "run", "--command", "echo dry", "--dry-run"},
 		{"session", "send", "sess_1", "--body", "ping", "--idempotency-key", "k4", "--dry-run"},
-		{"workflow", "delete", "wf_1", "--dry-run"},
-		{"github", "unwatch", "wait_1", "--dry-run"},
+		{"automation", "delete", "auto_1", "--dry-run"},
+		{"automation", "unwatch", "wait_1", "--dry-run"},
 	}
 	for _, argv := range dryRunCmds {
 		out, errOut, err := runCLI(argv, nil)

@@ -13,7 +13,7 @@
 //     `'timed_out'` before delivering a structured wake carrying live target
 //     diagnostics.
 //   - Active waits persist in SQLite across server restarts and resume
-//     scanning automatically when the workflow scheduler starts.
+//     scanning automatically when the automation scheduler starts.
 package eventwait
 
 import (

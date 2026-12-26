@@ -74,7 +74,7 @@ stateDiagram-v2
 | **`run.activity`**（`entity: 'run', op: 'activity'`） | 原地 `setQueryData` 修补子会话 `queryKeys.session(sid)` 的 `active_run`（`status` / `current_activity` / 终态清零）及父会话 `sessionDelegations` 列表对应委派条目的 `status` 与 `current_activity` | **零额外 SSE 开销**：即使一个会话并行委派多名队友，底部活态胶囊 `LiveDelegationPill` 与列表浮层完全由单条 Global SSE 实时驱动，严禁为后台未围观的子会话预先开启 N 路 Per-Session SSE |
 | **`session` / `bot`** | 原地修补标量字段（`unread_count`、`last_read_seq`、`paused`、`muted`、`folder_id`），运行态跳变同步刷新关联 Bot 摘要 | 侧栏、画布泳道与单 Bot 概览毫秒级响应，无整表闪烁 |
 | **`work_item` / `inbox`** | 刷新对应工作项详情、评论列表（含 `active_ask`）、全局 `useAttention` 计数及打开中的 `LiveDeckOverlay` 队列 | 多端或会内拍板后，侧栏、Mission Control、会话内决策卡与全局一叠即时联动收敛 |
-| **`workflow` / `connector` / `outbox_item`** | 失效工作流运行记录、连接器授权快照与一次性等待列表 | 保证定时任务回写与外发重试状态准确 |
+| **`automation` / `connector` / `outbox_item`** | 失效自动化运行记录、连接器授权快照与一次性等待列表 | 保证定时任务回写与外发重试状态准确 |
 | **`fs` / `git`** | 仅失效目标 `worktree_id` 下的文件树与 Git 状态/Diff 缓存 | 变更半径严格收敛在单 Worktree 内 |
 | **`workbench.command`** | 交由 `workbench-command-dispatcher` 在目标 Bot 空间打开终端（附着真实 `terminal_id`）/文件/内置浏览器，或响应 `cleanup_lease` 自动回收租约临时标签 | 停留在其他页面时后台铺场仍准确落位并弹出 `StageReadyBanner` |
 

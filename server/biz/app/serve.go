@@ -55,8 +55,8 @@ func (a *App) Serve(ctx context.Context) error {
 	}
 	defer stopBackground()
 
-	if a.domains != nil && a.domains.workflowEngine != nil {
-		if err := a.domains.workflowEngine.Start(ctx); err != nil {
+	if a.domains != nil && a.domains.automationEngine != nil {
+		if err := a.domains.automationEngine.Start(ctx); err != nil {
 			stopBackground()
 			_ = a.Shutdown(context.WithoutCancel(ctx))
 			return err

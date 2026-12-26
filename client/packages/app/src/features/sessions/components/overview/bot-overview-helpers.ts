@@ -173,17 +173,17 @@ export function collectOriginFilterOptions(
       continue;
     }
 
-    const workflowName = session.originWorkflowName?.trim();
-    if (workflowName) {
-      const key = `workflow:${workflowName.toLowerCase()}`;
+    const automationName = session.originAutomationName?.trim();
+    if (automationName) {
+      const key = `automation:${automationName.toLowerCase()}`;
       const existing = map.get(key);
       if (existing) {
         map.set(key, { ...existing, count: existing.count + 1 });
       } else {
         map.set(key, {
-          kind: 'workflow',
+          kind: 'automation',
           key,
-          label: workflowName,
+          label: automationName,
           count: 1,
         });
       }
@@ -205,9 +205,9 @@ export function getSessionOriginFilterKey(
   if (cleanOriginBot) {
     return `bot:${(session.originBotId ?? cleanOriginBot).toLowerCase()}`;
   }
-  const workflowName = session.originWorkflowName?.trim();
-  if (workflowName) {
-    return `workflow:${workflowName.toLowerCase()}`;
+  const automationName = session.originAutomationName?.trim();
+  if (automationName) {
+    return `automation:${automationName.toLowerCase()}`;
   }
   return null;
 }
@@ -230,7 +230,7 @@ export function matchesSessionFilter(
     session.pendingQuestionTitle ?? '',
     session.runningActivityLabel ?? '',
     formatPureBotName(session.originBotName),
-    session.originWorkflowName ?? '',
+    session.originAutomationName ?? '',
     session.modelLabel ?? '',
   ]
     .join(' ')

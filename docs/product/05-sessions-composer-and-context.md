@@ -2,7 +2,7 @@
 
 ## 1. 业务背景与概念边界
 
-会话是人类与专职 Bot 交互的核心执行单元。工程实践中既需要稳定的常驻主对话（`Home`），也需要绑定工作树的话题会话（`Project`）、跨 Bot 委派会话（`Delegation`）、自动化会话（`Workflow`），以及在主线运行期间随时发起的 `/btw` 旁问与多队友并行委派围观；同时需要把代码阅读、真 PTY 终端、内置浏览器与 6 层系统提示词透视收纳进每个会话独立的 1–4 格分屏工作台，并保证多模态输入、上下文压缩（`/compact`）与时光倒流（`Rewind`）在 Native、Claude Code、Codex 与 Antigravity 四引擎上一致生效。
+会话是人类与专职 Bot 交互的核心执行单元。工程实践中既需要稳定的常驻主对话（`Home`），也需要绑定工作树的话题会话（`Project`）、跨 Bot 委派会话（`Delegation`）、自动化会话（`Automation`），以及在主线运行期间随时发起的 `/btw` 旁问与多队友并行委派围观；同时需要把代码阅读、真 PTY 终端、内置浏览器与 6 层系统提示词透视收纳进每个会话独立的 1–4 格分屏工作台，并保证多模态输入、上下文压缩（`/compact`）与时光倒流（`Rewind`）在 Native、Claude Code、Codex 与 Antigravity 四引擎上一致生效。
 
 在存储与跨引擎一致性上，本规范确立三项核心边界：
 - **双存储协同与四引擎真实送达**：`ello.db` 维护会话元数据、DAG 节点索引与运行队列，`$ELLO_HOME/sessions/<sid>.v4.jsonl` 追加存储完整正文与分支检查点；多模态图片、行级代码批注（`code_comment_batch`）、网页圈选截图、`/btw` 合并结论与交接包全部进入模型真实输入载荷。
@@ -60,7 +60,7 @@
 
 ```mermaid
 stateDiagram-v2
-    [*] --> idle: 新建 Home / Project / Delegation / Workflow 会话
+    [*] --> idle: 新建 Home / Project / Delegation / Automation 会话
 
     idle --> running: 发送消息 / 收到交接包 / 消费队首排队项 (记录 GitCheckpoint)
     running --> running: steer 模式消息在工具边界即时并入当前回合 / 并行开启 /btw 旁问与委派围观
@@ -128,7 +128,7 @@ erDiagram
 
     SESSIONS {
         string id PK "sess_* 前缀唯一标识"
-        string session_kind "home | project | btw | delegation | workflow"
+        string session_kind "home | project | btw | delegation | automation"
         string bot_id FK
         string project_id FK
         string worktree_id FK
@@ -195,7 +195,7 @@ erDiagram
 ### 5.1 Public Control Plane 接口
 
 - **会话 CRUD、多模态消息、队列与委派查询**：
-  - `GET /v1/sessions`（支持 `bot_id`、`origin_bot_id`、`parent_session_id`、`origin_workflow_id`、`live`、`q`、`include_archived`、`limit`、`cursor`）/ `POST /v1/sessions` / `GET /v1/sessions/:sid` / `PATCH /v1/sessions/:sid` / `DELETE /v1/sessions/:sid`。
+  - `GET /v1/sessions`（支持 `bot_id`、`origin_bot_id`、`parent_session_id`、`origin_automation_id`、`live`、`q`、`include_archived`、`limit`、`cursor`）/ `POST /v1/sessions` / `GET /v1/sessions/:sid` / `PATCH /v1/sessions/:sid` / `DELETE /v1/sessions/:sid`。
   - `GET /v1/sessions/:sid/delegations`：返回当前主会话关联的全部实时与近期委派子会话、Swarm 任务、当前执行动词、耗时、子 Worker 数与待决摘要。
   - `POST /v1/sessions/:sid/messages`：携带 `Idempotency-Key` 头与 `{ segments, parts, delivery_mode?: "auto" | "queue" | "steer", reply_to_node_id? }`（行级代码批注以 `parts` 内 `{ type: "code_comment_batch", comment_ids: string[] }` 提交），返回 `disposition`（`started` / `queued` / `steered`）。
   - `GET /v1/sessions/:sid/queue` / `PATCH /v1/sessions/:sid/queue/:qid` / `POST /v1/sessions/:sid/queue/:qid/promote`（可选 `{ interrupt?: boolean }`）/ `DELETE /v1/sessions/:sid/queue/:qid`。
@@ -226,7 +226,7 @@ ello session show [session_id] [--fields <cols>]
 ello session delegations [session_id] [--fields <cols>]
 
 # 2. 宿主机独立会话生命周期（无 GUI 完整可用，Agent Run 内调用返回 exit 3 HOST_TOKEN_REQUIRED）
-ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--fields <cols>]
+ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--automation <automation_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--fields <cols>]
 ello session new --bot <name|id> [--title '<title>'] [--worktree <wid>] [--dry-run]
 ello session send <session_id> (--body '<msg>' | --body-file <path>) [--behavior auto|steer|queue|interrupt] [--idempotency-key <key>] [--dry-run]
 ello session stop <session_id> [--dry-run]

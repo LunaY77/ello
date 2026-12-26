@@ -387,16 +387,16 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 		t.Fatal("timed out waiting for dedicated handoff session to start while peer had busy session")
 	}
 
-	// 3. Queue a lower-priority background workflow turn on busySessionID, then send an
+	// 3. Queue a lower-priority background automation turn on busySessionID, then send an
 	//    explicit-session handoff to busySessionID. The mailbox_wake must enqueue at
 	//    PriorityDelegation (80) and drain FIRST ahead of the background item as soon as
 	//    busyRun finishes.
 	if _, qErr := sched.SubmitMessage(ctx, busySessionID, scheduler.RunInputItem{
-		InputID:    "wf_low_prio_1",
-		Text:       "Low priority background workflow",
-		SourceKind: "workflow",
-	}, scheduler.DeliveryQueue, "workflow", nil); qErr != nil {
-		t.Fatalf("enqueue background workflow item: %v", qErr)
+		InputID:    "auto_low_prio_1",
+		Text:       "Low priority background automation",
+		SourceKind: "automation",
+	}, scheduler.DeliveryQueue, "automation", nil); qErr != nil {
+		t.Fatalf("enqueue background automation item: %v", qErr)
 	}
 
 	pinnedRes, err := mailSvc.Send(ctx, MailSendInput{
@@ -417,7 +417,7 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 		t.Fatalf("expected queued disposition for busy explicit session, got %v", pinnedRes.DeliveryDisposition)
 	}
 
-	// Finish busyRun -> PriorityDelegation mailbox_wake must drain immediately before the workflow item!
+	// Finish busyRun -> PriorityDelegation mailbox_wake must drain immediately before the automation item!
 	busyRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
 
 	select {
@@ -441,12 +441,12 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 		t.Fatal("timed out waiting for queued PriorityDelegation mailbox_wake to drain after busy run ended")
 	}
 
-	// Drain the remaining background workflow item cleanly before closing DB.
+	// Drain the remaining background automation item cleanly before closing DB.
 	select {
 	case bgRun := <-runner.startedCh:
 		bgRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
 	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for remaining background workflow item to drain")
+		t.Fatal("timed out waiting for remaining background automation item to drain")
 	}
 	if err := sched.WaitActiveRun(ctx, busySessionID); err != nil {
 		t.Fatalf("WaitActiveRun: %v", err)

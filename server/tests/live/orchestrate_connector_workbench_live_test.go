@@ -20,10 +20,10 @@ import (
 	"time"
 )
 
-// TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser
+// TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser
 // boots a real compiled `ello-server` daemon and invokes the real compiled
 // `ello` CLI binary inside an isolated ELLO_HOME to verify all six live
-// dual-binary acceptance scenarios for Issue #327:
+// dual-binary acceptance scenarios:
 //  1. `ello swarm spawn --worktree-mode new_child` creates a child Git worktree
 //     & branch and completes with zero 409 lease self-conflict.
 //  2. DAG downstream task (`--depends-on <upstream_task_id>`) automatically
@@ -34,11 +34,11 @@ import (
 //  4. `ello space stage --cmd ... --wait-port <port>` succeeds WITHOUT `--url`,
 //     defaults lease level to `acceptance`, and closing the linked WorkItem (`done`)
 //     or calling `ello space cleanup` terminates the staged process PID cleanly.
-//  5. Triggering a real Workflow waits for actual session Run completion before
-//     marking `workflow_runs.status = "completed"` with the real assistant output.
+//  5. Triggering a real Automation waits for actual session Run completion before
+//     marking `automation_runs.status = "completed"` with the real assistant output.
 //  6. A clean ELLO_HOME automatically exposes the default `"default"` Browser
 //     Profile (`ello browser profiles --json`, zero `NO_BROWSER_PROFILE`).
-func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t *testing.T) {
+func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseAutomationAndDefaultBrowser(t *testing.T) {
 	ctx := t.Context()
 
 	freeLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -337,10 +337,10 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 				writeChunk(stopSSE("c-stg-4", "stage-done"))
 			}
 
-		// --- Scenario 5: True Workflow Completion ---
-		case strings.Contains(firstUserText, "LIVE_327_WORKFLOW_PROMPT"):
+		// --- Scenario 5: True Automation Completion ---
+		case strings.Contains(firstUserText, "LIVE_327_AUTOMATION_PROMPT"):
 			time.Sleep(150 * time.Millisecond)
-			writeChunk(stopSSE("c-wf-1", "WORKFLOW_TRUE_SUMMARY_327"))
+			writeChunk(stopSSE("c-auto-1", "AUTOMATION_TRUE_SUMMARY_327"))
 
 		default:
 			writeChunk(stopSSE("c-def", "ok"))
@@ -466,7 +466,7 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 	_, askCallerHomeSID := createBot("MailCaller327")
 	_, _ = createBot("MailPeer327")
 	_, stageHomeSID := createBot("StageBot327")
-	wfBotID, _ := createBot("WorkflowBot327")
+	autoBotID, _ := createBot("AutomationBot327")
 
 	// Create a project-bound session for Coord327 so new_child allocates a real Git child worktree!
 	coordSessResp, coordSessBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions", srv.APIToken, map[string]any{
@@ -585,32 +585,32 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 		}
 	}
 
-	// ---- Scenario 5: Workflow True Completion & Real Assistant Summary ----
-	wfCreateResp, wfCreateBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/workflows", srv.APIToken, map[string]any{
-		"name":            "Live327 Manual Workflow",
-		"bot_id":          wfBotID,
+	// ---- Scenario 5: Automation True Completion & Real Assistant Summary ----
+	autoCreateResp, autoCreateBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/automations", srv.APIToken, map[string]any{
+		"name":            "Live327 Manual Automation",
+		"bot_id":          autoBotID,
 		"trigger_kind":    "manual",
-		"prompt":          "LIVE_327_WORKFLOW_PROMPT",
+		"prompt":          "LIVE_327_AUTOMATION_PROMPT",
 		"delivery_policy": "never",
 	})
-	if wfCreateResp.StatusCode != http.StatusCreated {
-		t.Fatalf("POST /v1/workflows = %d (%s)", wfCreateResp.StatusCode, string(wfCreateBody))
+	if autoCreateResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /v1/automations = %d (%s)", autoCreateResp.StatusCode, string(autoCreateBody))
 	}
-	var wfCreated struct {
+	var autoCreated struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(wfCreateBody, &wfCreated)
+	_ = json.Unmarshal(autoCreateBody, &autoCreated)
 
-	trigResp, trigBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/workflows/"+wfCreated.ID+"/run", srv.APIToken, map[string]any{})
+	trigResp, trigBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/automations/"+autoCreated.ID+"/run", srv.APIToken, map[string]any{})
 	if trigResp.StatusCode != http.StatusAccepted {
-		t.Fatalf("POST /v1/workflows/%s/run = %d (%s)", wfCreated.ID, trigResp.StatusCode, string(trigBody))
+		t.Fatalf("POST /v1/automations/%s/run = %d (%s)", autoCreated.ID, trigResp.StatusCode, string(trigBody))
 	}
 
-	var wfRunCompleted bool
-	var wfSessionID string
-	wfDeadline := time.Now().Add(30 * time.Second)
-	for time.Now().Before(wfDeadline) {
-		runsResp, runsBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/workflows/"+wfCreated.ID+"/runs", srv.APIToken, nil)
+	var autoRunCompleted bool
+	var autoSessionID string
+	autoDeadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(autoDeadline) {
+		runsResp, runsBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/automations/"+autoCreated.ID+"/runs", srv.APIToken, nil)
 		if runsResp.StatusCode == http.StatusOK {
 			var page struct {
 				Items []struct {
@@ -621,24 +621,24 @@ func TestL1Issue327SwarmWorktreeDAGMailSlotStageLeaseWorkflowAndDefaultBrowser(t
 			}
 			if json.Unmarshal(runsBody, &page) == nil && len(page.Items) > 0 && page.Items[0].Status == "completed" {
 				if page.Items[0].DurationMS == nil || *page.Items[0].DurationMS < 100 {
-					t.Fatalf("Scenario 5 failed: workflow_run completed prematurely (duration_ms=%v < 100ms)", page.Items[0].DurationMS)
+					t.Fatalf("Scenario 5 failed: automation_run completed prematurely (duration_ms=%v < 100ms)", page.Items[0].DurationMS)
 				}
 				if page.Items[0].SessionID != nil {
-					wfSessionID = *page.Items[0].SessionID
+					autoSessionID = *page.Items[0].SessionID
 				}
-				wfRunCompleted = true
+				autoRunCompleted = true
 				break
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !wfRunCompleted || wfSessionID == "" {
-		t.Fatalf("Scenario 5 failed: workflow run did not reach true completed state\nlogs:\n%s", srv.CombinedLogs())
+	if !autoRunCompleted || autoSessionID == "" {
+		t.Fatalf("Scenario 5 failed: automation run did not reach true completed state\nlogs:\n%s", srv.CombinedLogs())
 	}
-	recResp, recBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+wfSessionID+"/records", srv.APIToken, nil)
-	if recResp.StatusCode != http.StatusOK || !strings.Contains(string(recBody), "WORKFLOW_TRUE_SUMMARY_327") {
-		t.Fatalf("Scenario 5 failed: workflow session records missing assistant output WORKFLOW_TRUE_SUMMARY_327:\n%s", string(recBody))
+	recResp, recBody := doJSONRequest(ctx, t, http.MethodGet, srv.BaseURL+"/v1/sessions/"+autoSessionID+"/records", srv.APIToken, nil)
+	if recResp.StatusCode != http.StatusOK || !strings.Contains(string(recBody), "AUTOMATION_TRUE_SUMMARY_327") {
+		t.Fatalf("Scenario 5 failed: automation session records missing assistant output AUTOMATION_TRUE_SUMMARY_327:\n%s", string(recBody))
 	}
 
-	t.Logf("L1 live dual-binary test passed: server_pid=%d staged_pgid=%d (reclaimed, alive=false) verified child-worktree swarm spawn, DAG auto-advance + settled wake, mail ask --wait slot release, space stage optional --url + acceptance lease cleanup, true workflow completion (>=100ms), and default browser profile", srv.PID, stageJSON.PGID)
+	t.Logf("L1 live dual-binary test passed: server_pid=%d staged_pgid=%d (reclaimed, alive=false) verified child-worktree swarm spawn, DAG auto-advance + settled wake, mail ask --wait slot release, space stage optional --url + acceptance lease cleanup, true automation completion (>=100ms), and default browser profile", srv.PID, stageJSON.PGID)
 }

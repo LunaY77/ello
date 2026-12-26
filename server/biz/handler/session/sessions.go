@@ -32,21 +32,21 @@ func (h *Handler) ListSessions(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.svc.ListSessions(ctx, sessionsvc.ListRequest{
-		BotID:            req.GetBotId(),
-		OriginBotID:      req.GetOriginBotId(),
-		ParentSessionID:  strings.TrimSpace(req.GetParentSessionId()),
-		OriginWorkflowID: strings.TrimSpace(req.GetOriginWorkflowId()),
-		ProjectID:        req.GetProjectId(),
-		WorktreeID:       req.GetWorktreeId(),
-		SessionKind:      sessionsvc.Kind(strings.TrimSpace(req.GetSessionKind())),
-		IncludeEphemeral: req.GetIncludeEphemeral(),
-		IncludeArchived:  req.GetIncludeArchived(),
-		IncludeHome:      req.IncludeHome,
-		UnreadOnly:       req.GetUnreadOnly(),
-		Live:             req.Live,
-		Query:            req.GetQ(),
-		Cursor:           req.GetCursor(),
-		Limit:            limit,
+		BotID:              req.GetBotId(),
+		OriginBotID:        req.GetOriginBotId(),
+		ParentSessionID:    strings.TrimSpace(req.GetParentSessionId()),
+		OriginAutomationID: strings.TrimSpace(req.GetOriginAutomationId()),
+		ProjectID:          req.GetProjectId(),
+		WorktreeID:         req.GetWorktreeId(),
+		SessionKind:        sessionsvc.Kind(strings.TrimSpace(req.GetSessionKind())),
+		IncludeEphemeral:   req.GetIncludeEphemeral(),
+		IncludeArchived:    req.GetIncludeArchived(),
+		IncludeHome:        req.IncludeHome,
+		UnreadOnly:         req.GetUnreadOnly(),
+		Live:               req.Live,
+		Query:              req.GetQ(),
+		Cursor:             req.GetCursor(),
+		Limit:              limit,
 	})
 	if err != nil {
 		pack.Error(c, err)
@@ -70,11 +70,11 @@ func (h *Handler) CreateSession(ctx context.Context, c *app.RequestContext) {
 	rawKind := strings.TrimSpace(req.GetSessionKind())
 	if rawKind != "" && !isValidSessionKind(sessionsvc.Kind(rawKind)) {
 		pack.Error(c, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid session_kind %q (allowed: home, project, btw, delegation, workflow).", rawKind),
+			fmt.Sprintf("Invalid session_kind %q (allowed: home, project, btw, delegation, automation).", rawKind),
 		).WithDetails(map[string]string{
 			"field":        "session_kind",
 			"session_kind": rawKind,
-			"allowed":      "home,project,btw,delegation,workflow",
+			"allowed":      "home,project,btw,delegation,automation",
 		}))
 		return
 	}
@@ -401,7 +401,7 @@ func isValidSessionKind(kind sessionsvc.Kind) bool {
 		sessionsvc.KindProject,
 		sessionsvc.KindBtw,
 		sessionsvc.KindDelegation,
-		sessionsvc.KindWorkflow:
+		sessionsvc.KindAutomation:
 		return true
 	default:
 		return false

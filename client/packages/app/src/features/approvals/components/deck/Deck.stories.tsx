@@ -2398,8 +2398,8 @@ function createLongActivityStressEntries(
         authorKind: 'system',
         authorName: 'System',
         text: pick({
-          zh: `工作流自动推进至校验节点 #${idx}（进行中）。`,
-          en: `Workflow advanced to verification checkpoint #${idx} (In progress).`,
+          zh: `自动化推进至校验节点 #${idx}（进行中）。`,
+          en: `Automation advanced to verification checkpoint #${idx} (In progress).`,
         }),
         timestampLabel,
         source: null,

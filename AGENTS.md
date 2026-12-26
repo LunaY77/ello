@@ -6,7 +6,7 @@
 
 ---
 
-## 1. 工作流与契约先行纪律
+## 1. 协作流程与契约先行纪律
 
 - 开工前先查阅 [全仓文档总导航](docs/README.md) 中对应的 `docs/product/01..13` 纵向业务规范与横向基础设施文档；涉及 `idl/`、`server/`、`cli/` 改动须遵守 [server/AGENTS.md](server/AGENTS.md)，涉及 `client/` 改动须遵守 [client/AGENTS.md](client/AGENTS.md) 与 [DESIGN.md](DESIGN.md)。
 - 发现设计冲突时直接修正源头契约与实现，不在调用方堆叠兼容分支；修改 Protobuf IDL、包结构或 CLI 命令时，必须在同一 PR 内同步更新 `docs/openapi.json`、`client/packages/app/src/lib/api/schema.d.ts`、`cli/internal/api/`、双份 `skills/ello`（仓库 `skills/ello/` 与内置 `server/biz/service/session/prompt/bundled/ello/`）及对应 `docs/` 文档。Playwright E2E 统一对接真实编译版 Go `ello-server` + 本地 `MockOpenAIServer`；`client/packages/app/src/testing/fake-backend.ts` 仅用于 Vitest 单测与静态 Storybook 夹具。
@@ -26,7 +26,7 @@
   - `cli/`（独立二进制 `ello`）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
-- **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（11 份公开业务域契约）是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（164 条路径 / 214 个操作 / 0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto`（4 份内部契约）仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（11 份公开业务域契约）是公开控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（0 条 `/internal/` 路径）和 `cli/internal/api/`；`idl/internal/*.proto`（4 份内部契约）仅生成本机 Internal Agent Bridge 与 CLI 内部客户端。
 
 ---
 
@@ -42,7 +42,7 @@
     3. **子包内聚与充实注释**：无单文件 500 行硬上限，无 `funlen`/`gocognit` 机械拦截，**800–1,000 行仅作为软参考**（仅保留 `cmd/ello-server/main.go` ≤ 120 行硬上限），按业务子域自然组织 3–5 个高内聚文件；每个业务包须具备清晰包头注释（大型多入口包用 `doc.go`），导出符号、核心内部函数与并发/安全/协议不变量必须注释准确，严禁机械拆出零注释 `*_helpers.go`；
     4. **测试卫生**：表驱动 + `go test -race` + Go 1.25 `testing/synctest`（零固定 `time.Sleep`）+ 动态端口 `127.0.0.1:0`。
 - **前端与桌面端（`client/`）**：
-  - 核心目录布局涵盖 `components/layouts/chrome/`（推开式侧栏、顶栏、设置目录）、`components/provider-quota/`（左下角多供应商额度）与 `features/` 下 **14 个业务领域包**（`approvals/`、`bots/`、`code-review/`、`connection/`、`connectors/`、`home/`、`mission-control/`、`notifications/`、`session/`、`sessions/`、`settings/`、`usage/`、`workflows/`、`workspace-panel/`；主要组件子目录包括 `approvals/components/{decision,deck}/`、`session/components/{transcript,composer,delegation}/`、`sessions/components/overview/` 与 `workspace-panel/components/workbench/`）。
+  - 核心目录布局涵盖 `components/layouts/chrome/`（推开式侧栏、顶栏、设置目录）、`components/provider-quota/`（左下角多供应商额度）与 `features/` 下 **14 个业务领域包**（`approvals/`、`automations/`、`bots/`、`code-review/`、`connection/`、`connectors/`、`home/`、`mission-control/`、`notifications/`、`session/`、`sessions/`、`settings/`、`usage/`、`workspace-panel/`；主要组件子目录包括 `approvals/components/{decision,deck}/`、`session/components/{transcript,composer,delegation}/`、`sessions/components/overview/` 与 `workspace-panel/components/workbench/`）。
   - 遵循 [DESIGN.md](DESIGN.md) 6 条硬性视觉约束并通过 4 项无目录豁免静态 UI 守卫（`no-color-literals`、`no-sluggish-motion`、`no-raw-radius-or-fontsize`、`no-hardcoded-chinese`）、`contrast.test.ts`（88 组明暗对比度 + 12 色相 OKLCH 底板）及 `BotAvatarConsistency.test.tsx`。
   - 服务端实体一律存每主机独立 `QueryClient`，纯客户端状态归 `src/store/` 下 **7 个扁平 Zustand Store**（`connection`、`stream-buffer`、`composer-drafts`、`prefs`、`overlays`、`workbench` + `workbench-layout`、`nav-history`）；所有用户可见文案支持 `中文 / English` 双语。
   - 纯逻辑 TypeScript 单测使用 `.test.ts`（Node 环境），仅 React 组件渲染测试使用 `.test.tsx`（`jsdom`）；组件维护覆盖典型状态的 `*.stories.tsx`（全仓 85 份套件，禁止手工复制重复 Light/Dark 变体，由 `make storybook-check` 自动巡检双主题与 `axe-core`）。

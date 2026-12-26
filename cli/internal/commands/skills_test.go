@@ -91,7 +91,7 @@ func TestSkillsListAndGetOfflineRawMarkdownAndJSON(t *testing.T) {
 
 	// 5. `--references` and `--full` work offline.
 	refsOut, refsErr, err := runCLI([]string{"skills", "get", "ello", "--references"}, nil)
-	if err != nil || refsErr != "" || !strings.Contains(refsOut, "bots-and-sessions") || !strings.Contains(refsOut, "workflows-and-events") {
+	if err != nil || refsErr != "" || !strings.Contains(refsOut, "bots-and-sessions") || !strings.Contains(refsOut, "automations-and-events") {
 		t.Fatalf("skills get --references failed: err=%v stderr=%q out=%s", err, refsErr, refsOut)
 	}
 	fullOut, fullErr, err := runCLI([]string{"skills", "get", "ello", "--full"}, nil)
@@ -479,6 +479,8 @@ func TestSkillsCommandTreeAndReferenceCrossIntegrity(t *testing.T) {
 		{"swarm", regexp.MustCompile(`(?i)\bswarm\b`)},
 		{"space", regexp.MustCompile(`(?i)\bello\s+space\b`)},
 		{"config", regexp.MustCompile(`(?i)\bello\s+config\b`)},
+		{"workflow", regexp.MustCompile(`(?i)\bello\s+workflow\b`)},
+		{"github watch-pr", regexp.MustCompile(`(?i)\bello\s+github\s+(?:watch-pr|unwatch)\b`)},
 		{"terminal attach", regexp.MustCompile(`(?i)\bterminal\s+attach\b`)},
 		{"--text", regexp.MustCompile(`--text\b`)},
 		{"personal", regexp.MustCompile(`(?i)\bpersonal\b`)},

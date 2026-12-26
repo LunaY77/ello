@@ -212,14 +212,14 @@ func TestWorkItemWakePrefersLiveSteerWithoutGlobalSetting(t *testing.T) {
 
 // TestWorkItemAskAnswersCoalesceIntoSingleRunAndJumpAheadOfBackground verifies:
 //  1. On a non-LiveSteer harness, 5 pending work_item_ask_answered wakes queued
-//     behind delegation and workflow items jump ahead of them via
+//     behind delegation and automation items jump ahead of them via
 //     PriorityInteractive (100) and coalesce into ONE single RunExecRequest
 //     containing all 5 RunInputItem entries in FIFO order.
 //  2. All 5 persisted user SessionNode rows share the exact coalesced runID and
 //     retain source_kind="work_item_ask_answered".
 //  3. A normal user message queued after the 5 answers is NOT swallowed into
 //     the coalesced batch and runs in the following turn, ahead of delegation
-//     and workflow items.
+//     and automation items.
 func TestWorkItemAskAnswersCoalesceIntoSingleRunAndJumpAheadOfBackground(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -247,7 +247,7 @@ func TestWorkItemAskAnswersCoalesceIntoSingleRunAndJumpAheadOfBackground(t *test
 	}
 	busy := waitRun("busy run")
 
-	// Enqueue lower-priority delegation & workflow items FIRST.
+	// Enqueue lower-priority delegation & automation items FIRST.
 	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
 		InputID:    "in_del",
 		Text:       "DELEGATION_WAKE",
@@ -256,11 +256,11 @@ func TestWorkItemAskAnswersCoalesceIntoSingleRunAndJumpAheadOfBackground(t *test
 		t.Fatalf("enqueue mailbox_wake: %v", err)
 	}
 	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
-		InputID:    "in_wf",
-		Text:       "BACKGROUND_WORKFLOW",
-		SourceKind: "workflow",
-	}, DeliveryAuto, "workflow", nil); err != nil {
-		t.Fatalf("enqueue workflow: %v", err)
+		InputID:    "in_auto",
+		Text:       "BACKGROUND_AUTOMATION",
+		SourceKind: "automation",
+	}, DeliveryAuto, "automation", nil); err != nil {
+		t.Fatalf("enqueue automation: %v", err)
 	}
 
 	// Enqueue 5 rapid work_item_ask_answered wakes while the session is busy.
@@ -316,9 +316,9 @@ func TestWorkItemAskAnswersCoalesceIntoSingleRunAndJumpAheadOfBackground(t *test
 	}
 
 	// Complete coalesced run and verify remaining drain order:
-	// REGULAR_USER_MSG (Priority 100) -> DELEGATION_WAKE (Priority 80) -> BACKGROUND_WORKFLOW (Priority 20).
+	// REGULAR_USER_MSG (Priority 100) -> DELEGATION_WAKE (Priority 80) -> BACKGROUND_AUTOMATION (Priority 20).
 	coalesced.handle.releaseCh <- RunOutcome{Status: RunStatusCompleted}
-	for _, want := range []string{"in_after_cards", "in_del", "in_wf"} {
+	for _, want := range []string{"in_after_cards", "in_del", "in_auto"} {
 		next := waitRun(want)
 		if len(next.req.Inputs) != 1 || next.req.Inputs[0].InputID != want {
 			t.Fatalf("expected single input %q, got %+v", want, next.req.Inputs)

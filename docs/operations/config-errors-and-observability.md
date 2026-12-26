@@ -92,10 +92,10 @@ telemetry:
 | :--- | :--- | :---: | :---: | :--- |
 | **`400xx / 413xx / 415xx / 422xx`<br>请求与契约校验** | `INVALID_REQUEST`、`INVALID_PROFILE_ID`、`SYMLINK_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`VISUAL_UNSUPPORTED_MEDIA`、`VALIDATION_ERROR` | `400` / `413` / `415` / `422` | `false` | `StrictBinder` 检出未知字段、Body 篡改路由参数、配置档 ID 非法、体积超限或路径命中软链/Junction；调用方应按提示修正参数 |
 | **`401xx / 403xx`<br>认证、配对、沙箱与合规红线** | `UNAUTHORIZED`、`MISSING_AUTH`、`PAIRING_CODE_INVALID`、`FORBIDDEN`、`WORK_ITEM_SCOPE_FORBIDDEN`、`WORKBENCH_PATH_FORBIDDEN`、`PATH_ACCESS_DENIED`、`HARD_BLOCKED_L3`、`TOS_VIOLATION` | `401` / `403` | `false` | Token/流票据失效、配对码无效或已过期（统一返回 `40103 PAIRING_CODE_INVALID`）、跨 Bot 越权写工作项、工作台路径逃逸沙箱（`40312`）、L3 安全护栏拦截或 AGY ToS 熔断；**严禁自动盲目重试** |
-| **`404xx / 405xx`<br>资源定位与方法校验** | `RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND`、`SWARM_TARGET_NOT_FOUND`、`METHOD_NOT_ALLOWED`（`40501`） | `404` / `405` | `false` | 目标会话、节点、工作项、终端、记忆条目、工作流运行记录或路由不存在（全局 `NoRoute`），或使用了不被该路由允许的 HTTP 方法（全局 `NoMethod`） |
-| **`409xx`（可重试）<br>并发乐观锁与活跃互斥** | `REVISION_CONFLICT`、`ETAG_CONFLICT`、`RUN_ACTIVE`、`MEMORY_CONFLICT`、`CONNECTOR_STATE_ERROR`、`WORKFLOW_OVERLAP_SKIPPED` | `409` | `true` | `revision` / 文件 `ETag` / 记忆文件发生并发修改或会话当前已有活跃 Run；刷新最新快照或等待当前 Run 结束后重试 |
+| **`404xx / 405xx`<br>资源定位与方法校验** | `RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND`、`SWARM_TARGET_NOT_FOUND`、`METHOD_NOT_ALLOWED`（`40501`） | `404` / `405` | `false` | 目标会话、节点、工作项、终端、记忆条目、自动化运行记录或路由不存在（全局 `NoRoute`），或使用了不被该路由允许的 HTTP 方法（全局 `NoMethod`） |
+| **`409xx`（可重试）<br>并发乐观锁与活跃互斥** | `REVISION_CONFLICT`、`ETAG_CONFLICT`、`RUN_ACTIVE`、`MEMORY_CONFLICT`、`CONNECTOR_STATE_ERROR` | `409` | `true` | `revision` / 文件 `ETag` / 记忆文件发生并发修改或会话当前已有活跃 Run；刷新最新快照或等待当前 Run 结束后重试 |
 | **`409xx`（不可直接重试）<br>状态机围栏、基线过期与幂等冲突** | `CONFLICT`、`IDEMPOTENCY_CONFLICT`、`DIFF_STALE`（`40925`）、`STALE_DISPATCH`、`WORKSPACE_CONFLICT`、`WORKTREE_DIRTY`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH` | `409` | `false` | 同一 `Idempotency-Key` 参数冲突、Diff 基线已陈旧需重新拉取最新工作区改动、`STALE_DISPATCH` 旧 Worker 已被改派或受管标签页正处于人工接力期；禁止用原载荷原样重放 |
-| **`400xx / 409xx / 422xx`<br>工作项树、结项门禁与工作流规则** | `ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE`、`WORK_ITEM_GATE_FAILED`（`40916`）、`WORK_ITEM_ILLEGAL_TRANSITION`、`WORKFLOW_INVALID_SCHEDULE`、`WORKFLOW_CLI_COMPLIANCE_VIOLATION` | `400` / `409` / `422` | `false` | 工作项超过 3 层、存在依赖环、未通过结项门禁（`WORK_ITEM_GATE_FAILED`，人类可通过 `--force --reason` 审计强关）或定时频率违反订阅 CLI 保护策略 |
+| **`400xx / 409xx / 422xx`<br>工作项树、结项门禁与自动化规则** | `ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE`、`WORK_ITEM_GATE_FAILED`（`40916`）、`WORK_ITEM_ILLEGAL_TRANSITION` | `400` / `409` / `422` | `false` | 工作项超过 3 层、存在依赖环、未通过结项门禁（`WORK_ITEM_GATE_FAILED`，人类可通过 `--force --reason` 审计强关）或定时频率违反订阅 CLI 保护策略 |
 | **`429xx / 502xx / 503xx / 504xx`<br>限流、排水、宿主离线与瞬态驱动故障** | `RATE_LIMITED`、`HARNESS_QUOTA_EXCEEDED`、`BROWSER_DRIVER_ERROR`、`DELIVERY_FAILED`、`WORKBENCH_PROBE_FAILED`、`SERVICE_UNAVAILABLE`、`SERVER_DRAINING`（`50302`）、`MODEL_UNAVAILABLE`、`DESKTOP_HOST_UNAVAILABLE`、`SEARCH_TIMEOUT` | `429` / `502` / `503` / `504` | `true` | 命中限流/配额、`DrainState` 优雅停机拦截新写入（`503 SERVER_DRAINING`）、目标宿主离线或浏览器驱动瞬态异常；按 `Retry-After` 或指数退避重试 |
 | **`500xx / 502xx`<br>非瞬态内部异常与外部子进程崩溃** | `INTERNAL_ERROR`（`50001`）、`HARNESS_PROCESS_ERROR`（`50203`） | `500` / `502` | `false` | 服务端未预期内部错误或外部 CLI 子进程异常非零退出；不自动盲目重放，保留脱敏诊断信息供用户或编排器决策 |
 
@@ -170,7 +170,7 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Root["Hertz HTTP / Workflow 入口 Span\n(hertz-contrib/obs-opentelemetry · W3C traceparent 透传)"] --> Run["harness.run\n(bot_id / session_id / run_id / harness_id / permission_mode)"]
+    Root["Hertz HTTP / Automation 入口 Span\n(hertz-contrib/obs-opentelemetry · W3C traceparent 透传)"] --> Run["harness.run\n(bot_id / session_id / run_id / harness_id / permission_mode)"]
     Run --> Turn1["provider.stream (Turn 1)\n(model / ttft_ms / input_tokens / cached_tokens / output_tokens)"]
     Run --> Tool["tool.execute (read / edit / bash / mcp__*)\n(tool_name / outcome / approval_wait_ms / duration_ms)"]
     Run --> Wait["slot.release_wait (ask --wait / mail ask --wait)\n(释放引擎并发槽等待人类拍板或同伴回复)"]

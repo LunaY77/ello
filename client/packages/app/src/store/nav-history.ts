@@ -83,7 +83,7 @@ export function formatNavLocation(location: {
 
 /**
  * 判断某条历史路径对应的目标实体是否仍然存活（对齐 Orca `isLiveEntry`）：
- * - 非实体全页视图（`/`、`/new`、`/mission-control`、`/workflows`、`/connectors`、`/settings/*`）恒视为存活；
+ * - 非实体全页视图（`/`、`/new`、`/mission-control`、`/automations`、`/connectors`、`/settings/*`）恒视为存活；
  * - `/b/:botId` 与 `/s/:sessionId` 在目录已水合后校验实体是否仍存在，已删除的实体在后退/前进时自动跳过。
  */
 export function isLiveNavPath(

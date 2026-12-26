@@ -15,7 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -24,12 +24,12 @@ import (
 
 const connectorSessionCacheCap = 4096
 
-// connectorInboundWorkflowBridge dispatches validated connector inbound
-// messages both to matching event workflows and to conversational Bot sessions
+// connectorInboundAutomationBridge dispatches validated connector inbound
+// messages both to matching event automations and to conversational Bot sessions
 // (e.g. Feishu DM/group chat), delivering assistant replies back via Outbox.
-type connectorInboundWorkflowBridge struct {
+type connectorInboundAutomationBridge struct {
 	db           *dal.DBPair
-	engine       *workflow.Engine
+	engine       *automation.Engine
 	connectors   *core.Manager
 	outbox       *core.Outbox
 	sessions     *sessionsvc.Service
@@ -45,20 +45,20 @@ type connectorInboundWorkflowBridge struct {
 	peerBotToSession    *lru.Cache[string, string]
 }
 
-var _ core.InboundSink = (*connectorInboundWorkflowBridge)(nil)
+var _ core.InboundSink = (*connectorInboundAutomationBridge)(nil)
 
-func newConnectorInboundWorkflowBridge(
+func newConnectorInboundAutomationBridge(
 	db *dal.DBPair,
-	engine *workflow.Engine,
+	engine *automation.Engine,
 	connectors *core.Manager,
 	outbox *core.Outbox,
 	sessions *sessionsvc.Service,
 	authResolver core.AuthModeResolver,
 	drain *DrainState,
-) *connectorInboundWorkflowBridge {
+) *connectorInboundAutomationBridge {
 	msgCache, _ := lru.New[string, string](connectorSessionCacheCap)
 	peerCache, _ := lru.New[string, string](connectorSessionCacheCap)
-	return &connectorInboundWorkflowBridge{
+	return &connectorInboundAutomationBridge{
 		db:                  db,
 		engine:              engine,
 		connectors:          connectors,
@@ -73,7 +73,7 @@ func newConnectorInboundWorkflowBridge(
 }
 
 // Close cancels and waits for any in-flight asynchronous reply deliveries.
-func (b *connectorInboundWorkflowBridge) Close() {
+func (b *connectorInboundAutomationBridge) Close() {
 	if b == nil {
 		return
 	}
@@ -95,9 +95,9 @@ func (b *connectorInboundWorkflowBridge) Close() {
 	b.wg.Wait()
 }
 
-// HandleInbound triggers matching event workflows and routes authorized
+// HandleInbound triggers matching event automations and routes authorized
 // conversational messages (such as Feishu) to the resolved target Bot session.
-func (b *connectorInboundWorkflowBridge) HandleInbound(ctx context.Context, msg core.InboundMessage) (core.InboundDispatchResult, error) {
+func (b *connectorInboundAutomationBridge) HandleInbound(ctx context.Context, msg core.InboundMessage) (core.InboundDispatchResult, error) {
 	res := core.InboundDispatchResult{
 		Action:      "accepted",
 		ConnectorID: msg.ConnectorID,
@@ -132,7 +132,7 @@ func (b *connectorInboundWorkflowBridge) HandleInbound(ctx context.Context, msg 
 	return res, nil
 }
 
-func (b *connectorInboundWorkflowBridge) routeInboundChatMessage(
+func (b *connectorInboundAutomationBridge) routeInboundChatMessage(
 	ctx context.Context,
 	msg core.InboundMessage,
 ) (botID, sessionID string, routed bool, err error) {
@@ -233,7 +233,7 @@ func (b *connectorInboundWorkflowBridge) routeInboundChatMessage(
 	return targetBot.ID, sessID, true, nil
 }
 
-func (b *connectorInboundWorkflowBridge) spawnOutboundReplyWaiter(
+func (b *connectorInboundAutomationBridge) spawnOutboundReplyWaiter(
 	ctx context.Context,
 	connectorID string,
 	msg core.InboundMessage,

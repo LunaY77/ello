@@ -1,12 +1,12 @@
 // Package ports defines the leaf domain contracts, port interfaces, and shared
 // JSON/redaction/pagination utilities consumed by the orchestrate subpackages
-// (routing, swarm, mailbox, and workflow).
+// (routing, swarm, mailbox, and automation).
 //
 // Architectural invariant: ports MUST NEVER import any sibling orchestrate
 // subpackage so the dependency DAG remains strictly acyclic:
 //
 //	ports <- routing <- {swarm, mailbox}
-//	ports <- workflow
+//	ports <- automation
 package ports
 
 import (
@@ -29,7 +29,7 @@ import (
 // AuthMode describes the authentication mode of a Bot harness.
 type AuthMode string
 
-// Supported harness authentication modes for workflow compliance enforcement.
+// Supported harness authentication modes for automation compliance enforcement.
 const (
 	AuthModeAPIKey        AuthMode = "api_key"
 	AuthModeEnterpriseADC AuthMode = "enterprise_adc"
@@ -37,14 +37,14 @@ const (
 	AuthModeUnknown       AuthMode = "unknown"
 )
 
-// WorkflowRunSource identifies what initiated a workflow_runs row.
-type WorkflowRunSource string
+// AutomationRunSource identifies what initiated an automation_runs row.
+type AutomationRunSource string
 
-// Canonical workflow run trigger sources.
+// Canonical automation run trigger sources.
 const (
-	WorkflowSourceSchedule WorkflowRunSource = "schedule"
-	WorkflowSourceManual   WorkflowRunSource = "manual"
-	WorkflowSourceEvent    WorkflowRunSource = "event"
+	AutomationSourceSchedule AutomationRunSource = "schedule"
+	AutomationSourceManual   AutomationRunSource = "manual"
+	AutomationSourceEvent    AutomationRunSource = "event"
 )
 
 // PendingApprovalSummary describes a pending user approval blocking a Bot session.
@@ -220,7 +220,7 @@ type EventWaitResolver interface {
 	DispatchResolvedWakes(ctx context.Context, resolved []ResolvedEventWait, outcomeSummary string)
 }
 
-// EventWaitTimeoutSweeper is the narrow seam used by workflow.Engine's
+// EventWaitTimeoutSweeper is the narrow seam used by automation.Engine's
 // scheduler loop to drive SQLite-persisted event_waits deadline timeouts.
 type EventWaitTimeoutSweeper interface {
 	SweepDueTimeouts(ctx context.Context, now time.Time) (int, error)
@@ -228,7 +228,7 @@ type EventWaitTimeoutSweeper interface {
 }
 
 // EventWaitExternalResolver resolves active external_event waits when a
-// matching event is dispatched through workflow.Engine.TriggerEvent.
+// matching event is dispatched through automation.Engine.TriggerEvent.
 type EventWaitExternalResolver interface {
 	ResolveExternalEvent(ctx context.Context, matchRefIDs []string, outcomeSummary string) ([]ResolvedEventWait, error)
 }
@@ -286,16 +286,16 @@ type AuthModeResolver interface {
 	ResolveAuthMode(ctx context.Context, harnessID string) (AuthMode, error)
 }
 
-// WorkflowExecutionRequest carries parameters for running a workflow turn.
-type WorkflowExecutionRequest struct {
-	WorkflowID       string
-	WorkflowRunID    string
+// AutomationExecutionRequest carries parameters for running an automation turn.
+type AutomationExecutionRequest struct {
+	AutomationID     string
+	AutomationRunID  string
 	BotID            string
 	HarnessID        string
 	SessionID        *string
 	Prompt           string
-	TriggerSource    WorkflowRunSource
-	WorkflowName     string
+	TriggerSource    AutomationRunSource
+	AutomationName   string
 	ProjectID        *string
 	WorktreeID       *string
 	PrecheckOutput   *string
@@ -306,8 +306,8 @@ type WorkflowExecutionRequest struct {
 	OnSessionCreated func(ctx context.Context, sessionID string, runID *string) error
 }
 
-// WorkflowExecutionOutcome summarizes the completion of a workflow run turn.
-type WorkflowExecutionOutcome struct {
+// AutomationExecutionOutcome summarizes the completion of an automation run turn.
+type AutomationExecutionOutcome struct {
 	Status       string
 	SessionID    *string
 	RunID        *string
@@ -317,40 +317,40 @@ type WorkflowExecutionOutcome struct {
 	ErrorMessage *string
 }
 
-// WorkflowExecutorPort executes the agent turn for a triggered workflow run.
-type WorkflowExecutorPort interface {
-	Execute(ctx context.Context, req WorkflowExecutionRequest) (WorkflowExecutionOutcome, error)
+// AutomationExecutorPort executes the agent turn for a triggered automation run.
+type AutomationExecutorPort interface {
+	Execute(ctx context.Context, req AutomationExecutionRequest) (AutomationExecutionOutcome, error)
 }
 
-// WorkflowDeliveryRequest carries a completed workflow summary to an outbound
+// AutomationDeliveryRequest carries a completed automation summary to an outbound
 // connector destination.
-type WorkflowDeliveryRequest struct {
-	WorkflowID    string
-	WorkflowRunID string
-	BotID         string
-	ConnectorID   string
-	PeerID        string
-	Summary       string
-	IdemKey       string
-	SessionID     *string
-	RunID         *string
-	IsAlert       bool
+type AutomationDeliveryRequest struct {
+	AutomationID    string
+	AutomationRunID string
+	BotID           string
+	ConnectorID     string
+	PeerID          string
+	Summary         string
+	IdemKey         string
+	SessionID       *string
+	RunID           *string
+	IsAlert         bool
 }
 
-// WorkflowDeliveryResult reports whether outbound connector delivery succeeded.
-type WorkflowDeliveryResult struct {
+// AutomationDeliveryResult reports whether outbound connector delivery succeeded.
+type AutomationDeliveryResult struct {
 	Delivered    bool
 	ErrorCode    *string
 	ErrorMessage *string
 	Retryable    bool
 }
 
-// DeliveryPort delivers workflow summaries to external messaging connectors.
+// DeliveryPort delivers automation summaries to external messaging connectors.
 type DeliveryPort interface {
-	Deliver(ctx context.Context, req WorkflowDeliveryRequest) (WorkflowDeliveryResult, error)
+	Deliver(ctx context.Context, req AutomationDeliveryRequest) (AutomationDeliveryResult, error)
 }
 
-// InboxFailureInput describes a workflow failure alert recorded in the Inbox.
+// InboxFailureInput describes an automation failure alert recorded in the Inbox.
 type InboxFailureInput struct {
 	BotID        string
 	RefID        string
@@ -364,7 +364,7 @@ type InboxFailureInput struct {
 	Retryable    bool
 }
 
-// InboxFailureRecorder records workflow execution or delivery failures in Inbox.
+// InboxFailureRecorder records automation execution or delivery failures in Inbox.
 type InboxFailureRecorder interface {
 	RecordFailure(ctx context.Context, in InboxFailureInput) error
 }

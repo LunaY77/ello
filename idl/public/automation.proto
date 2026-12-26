@@ -91,7 +91,7 @@ message CreateBrowserTabRequest {
   bool is_pinned = 6 [(api.body) = "is_pinned"];
   string opened_by = 7 [(api.body) = "opened_by"];
   optional string computer_target = 8 [(api.body) = "computer_target"];
-  bool is_background_workflow = 9 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 9 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 10 [(api.body) = "preferred_host_id"];
 }
 
@@ -181,7 +181,7 @@ message ExecuteBrowserTabActionRequest {
   string bot_permission_mode = 20 [(api.body) = "bot_permission_mode"];
   bool allow_full_access = 21 [(api.body) = "allow_full_access"];
   optional string computer_target = 22 [(api.body) = "computer_target"];
-  bool is_background_workflow = 23 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 23 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 24 [(api.body) = "preferred_host_id"];
   string harness = 25 [(api.body) = "harness"];
   string actor = 26 [(api.body) = "actor"];
@@ -259,7 +259,7 @@ message ExecuteBrowserTabBatchRequest {
   string bot_permission_mode = 9 [(api.body) = "bot_permission_mode"];
   bool allow_full_access = 10 [(api.body) = "allow_full_access"];
   optional string computer_target = 11 [(api.body) = "computer_target"];
-  bool is_background_workflow = 12 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 12 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 13 [(api.body) = "preferred_host_id"];
   string harness = 14 [(api.body) = "harness"];
   string actor = 15 [(api.body) = "actor"];

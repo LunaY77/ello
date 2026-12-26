@@ -8,7 +8,7 @@
 
 ## 1. 三包工作区拓扑与薄投影边界
 
-Ello 客户端是构建在 `ello-server` 有状态内核之上的**薄 GUI 投影**：客户端不持有业务 SQLite 数据库，不引入 `node-pty`，也不在前端运行多步业务编排或后台重试循环。全部会话、Bot、工作项、审批、工作流、真 PTY 终端与受管浏览器状态均由 `ello-server` 统一维护，经 `/v1/*` REST、双通道 SSE 与 WebSocket 同步至前端。
+Ello 客户端是构建在 `ello-server` 有状态内核之上的**薄 GUI 投影**：客户端不持有业务 SQLite 数据库，不引入 `node-pty`，也不在前端运行多步业务编排或后台重试循环。全部会话、Bot、工作项、审批、自动化、真 PTY 终端与受管浏览器状态均由 `ello-server` 统一维护，经 `/v1/*` REST、双通道 SSE 与 WebSocket 同步至前端。
 
 `client/` pnpm workspace 由三个职责正交的内部包组成：
 
@@ -41,7 +41,7 @@ flowchart TB
   subgraph RootChrome["RootRoute (src/app/routes/Root.tsx · [data-bot-floor] --floor)"]
     Sidebar["LiveAppSidebar\n(72px 收起 ↔ 272px 展开推开)\n左下角挂 LiveProviderQuota"]
     TopBar["LiveTopBar (44px)\n←/→ · 无框 > 三层面包屑 · SessionTopBarActions"]
-    GlobalOverlays["全局唯一浮层与宿主页\nLiveDeckOverlay (一叠) · CommandPaletteDialog · NewBotDialog\nAddProjectDialog · NewWorkflowDialog · ShortcutsDialog · NotificationHost"]
+    GlobalOverlays["全局唯一浮层与宿主页\nLiveDeckOverlay (一叠) · CommandPaletteDialog · NewBotDialog\nAddProjectDialog · NewAutomationDialog · ShortcutsDialog · NotificationHost"]
     Paper["圆角 --paper 主工作纸面 (StageReadyBanner)"]
   end
 
@@ -56,7 +56,7 @@ flowchart TB
   subgraph FullPageRoutes["全局全页路由（切换时 SessionWorkbench 置 w-0 h-0 inert 保活）"]
     NewChat["/new  NewChatRoute"]
     MC["/mission-control  MissionControlPage"]
-    WF["/workflows  WorkflowsView"]
+    Auto["/automations  AutomationsView"]
     Conn["/connectors  ConnectorsView"]
     Settings["/settings/:tab?  SettingsPage (单轨 272px SettingsNav)\n含 /settings/usage -> LiveUsageSection"]
   end
@@ -69,7 +69,7 @@ flowchart TB
 ```
 
 **路由与保活不变量**：
-1. **恒定树位置保活**：`SessionWorkbench` 挂载于 `Root.tsx` 固定节点（`data-testid="bots-workspace-pane"`）；当路由离开 `/s/:sessionId`（切往 `/`、`/b/:botId`、`/mission-control`、`/workflows`、`/connectors` 或 `/settings/*`）时，仅切换为 `w-0 h-0 inert` 并通过 `PaneActiveContext` 通知终端/浏览器失活，不卸载 WebGL 终端与对话状态；若对应 Bot 或会话被删除，则同步清理 `keptSessionContext`。
+1. **恒定树位置保活**：`SessionWorkbench` 挂载于 `Root.tsx` 固定节点（`data-testid="bots-workspace-pane"`）；当路由离开 `/s/:sessionId`（切往 `/`、`/b/:botId`、`/mission-control`、`/automations`、`/connectors` 或 `/settings/*`）时，仅切换为 `w-0 h-0 inert` 并通过 `PaneActiveContext` 通知终端/浏览器失活，不卸载 WebGL 终端与对话状态；若对应 Bot 或会话被删除，则同步清理 `keptSessionContext`。
 2. **设置页单轨替换**：进入 `/settings/:tab?` 时，隐藏工作台 `LiveAppSidebar` 与 `LiveTopBar`，由 `SettingsPage` 在同一 `--floor` 底板上铺设单轨 `272px` `SettingsNav`（窄屏 `< 960px` 切至顶部 `44px` 紧凑条），按 `Esc` 或点返回恢复 `previousWorkspaceRoute`。
 3. **全局快捷键作用域守卫**：`src/app/use-global-shortcuts.ts` 严格校验当前路由类型、焦点是否位于输入/终端控件、IME 组字态与前台打开的浮层/一叠，绝不在非会话页误改隐藏分屏或吞掉浏览器/系统快捷键。
 
@@ -107,7 +107,7 @@ app  ──▶  features/* (跨包仅限导入顶层 @/features/<name>)  ──�
 | **`sessions`** | `LiveBotOverviewPage`、`BotOverviewPage`、`BotOverview{Chats,Items,About}Tab`、`SessionThumbnailCard`、`DeleteBotDialog`、`CreateWorktreeDialog`、`SessionHandoverDialog`、`ResetHomeChatDialog` | 单 Bot 概览页（`/b/:botId` 三页签与会话缩略卡）及 Bot/会话生命周期弹窗 |
 | **`settings`** | `SettingsPage`、`ShortcutsDialog`、`AgySignInCard` | 全页 `12+1` 设置中心（含跨分区全文搜索与窄屏紧凑条）及快捷键面板 |
 | **`usage`** | `LiveUsageSection`、`UsageSection`、`UsageTrendCard`、`UsageHeatmap`、`UsageProviderMixCard`、`UsageLimitsCard`、`UsageBreakdownTable`、`useLiveUsage` | 内嵌于 `/settings/usage` 的真实 Token/估算成本趋势、44 周活跃热力图与供应商限额分析 |
-| **`workflows`** | `WorkflowsView`、`NewWorkflowDialog` | Cron/Interval/Event 常驻工作流与一次性条件等待管理 |
+| **`automations`** | `AutomationsView`、`NewAutomationDialog` | Cron/Interval/Event 常驻自动化与一次性条件等待管理 |
 | **`workspace-panel`** | `SplitWorkbenchCanvas`、`LiveSideQuestionPane`、`SideQuestionPane`、`SideQuestionFoldRow`、`BrowserTab`、`BrowserHandoffBanner`、`TerminalTab`、`PtyTerminalPane`、`TerminalPortPill`、`MarkdownRichPreview`、`PromptContextTab`、`StageReadyBanner`、`usePtyStore` | 每会话 1–4 格二叉树分屏画布、`/btw` 旁问、原生/无头浏览器、真 PTY 终端池、Markdown 预览与上下文透视 |
 
 ---

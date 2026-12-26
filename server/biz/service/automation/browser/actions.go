@@ -119,7 +119,7 @@ func (s *Service) ExecuteAction(
 	}
 	mu.Unlock()
 
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundAutomation, ports.DerefStr(normCtx.PreferredHostID))
 	authorizedInitNav, willAutoNav := s.planHeadlessInitialNav(ctx, tab, req.Action, route)
 	var consumedInitIDs []string
 	if willAutoNav && !normCtx.HostControl {
@@ -267,7 +267,7 @@ func (s *Service) CaptureSnapshot(
 		return SnapshotResult{}, err
 	}
 
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundAutomation, ports.DerefStr(normCtx.PreferredHostID))
 	authorizedInitNav, willAutoNav := s.planHeadlessInitialNav(ctx, tab, ActionSnapshot, route)
 	var consumedInitIDs []string
 	if !normCtx.HostControl {
@@ -424,7 +424,7 @@ func (s *Service) ExecuteBatch(
 	}
 	mu.Unlock()
 
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundWorkflow, ports.DerefStr(normCtx.PreferredHostID))
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(normCtx.ComputerTarget), normCtx.IsBackgroundAutomation, ports.DerefStr(normCtx.PreferredHostID))
 	var firstStepInitNav headlessInitialNav
 	var willAutoNav bool
 	if len(batchReq.Steps) > 0 {

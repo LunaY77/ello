@@ -42,13 +42,15 @@ export type InboxKind = components['schemas']['InboxKind'];
 export type InboxState = components['schemas']['InboxState'];
 export type InboxResolutionOutcome =
   components['schemas']['InboxResolutionOutcome'];
-export type WorkflowTriggerKind = components['schemas']['WorkflowTriggerKind'];
-export type WorkflowLastStatus = components['schemas']['WorkflowLastStatus'];
-export type WorkflowDeliveryPolicy =
-  components['schemas']['WorkflowDeliveryPolicy'];
-export type WorkflowOverlapPolicy =
-  components['schemas']['WorkflowOverlapPolicy'];
-export type WorkflowRunStatus = components['schemas']['WorkflowRunStatus'];
+export type AutomationTriggerKind =
+  components['schemas']['AutomationTriggerKind'];
+export type AutomationLastStatus =
+  components['schemas']['AutomationLastStatus'];
+export type AutomationDeliveryPolicy =
+  components['schemas']['AutomationDeliveryPolicy'];
+export type AutomationOverlapPolicy =
+  components['schemas']['AutomationOverlapPolicy'];
+export type AutomationRunStatus = components['schemas']['AutomationRunStatus'];
 export type ConnectorConnectionState =
   components['schemas']['ConnectorConnectionState'];
 export type ConnectorTransportMode =
@@ -632,7 +634,7 @@ export type ResumeSessionRequest =
 export type ResumeSessionResponse = components['schemas']['ResumeSessionView'];
 export type StopSessionResponse = components['schemas']['StopSessionView'];
 
-// ---- F. 统一 Inbox、Workflows、Connectors 与 Swarms ----
+// ---- F. 统一 Inbox、Automations、Connectors 与 Swarms ----
 
 export type InboxItem = components['schemas']['InboxItemView'] & {
   args_hash?: string | null;
@@ -652,18 +654,18 @@ export interface InboxQuery {
   limit?: number;
 }
 
-export type Workflow = components['schemas']['WorkflowView'];
-export type WorkflowPage = components['schemas']['WorkflowPage'];
-export type CreateWorkflowInput =
-  components['schemas']['CreateWorkflowRequest'];
-export type UpdateWorkflowInput =
-  components['schemas']['UpdateWorkflowRequest'];
-export type TriggerWorkflowRequest =
-  components['schemas']['RunWorkflowRequest'];
-export type TriggerWorkflowResponse =
-  components['schemas']['TriggerWorkflowResponse'];
-export type WorkflowRun = components['schemas']['WorkflowRunView'];
-export type WorkflowRunPage = components['schemas']['WorkflowRunPage'];
+export type Automation = components['schemas']['AutomationView'];
+export type AutomationPage = components['schemas']['AutomationPage'];
+export type CreateAutomationInput =
+  components['schemas']['CreateAutomationRequest'];
+export type UpdateAutomationInput =
+  components['schemas']['UpdateAutomationRequest'];
+export type TriggerAutomationRequest =
+  components['schemas']['RunAutomationRequest'];
+export type TriggerAutomationResponse =
+  components['schemas']['TriggerAutomationResponse'];
+export type AutomationRun = components['schemas']['AutomationRunView'];
+export type AutomationRunPage = components['schemas']['AutomationRunPage'];
 
 export type Connector = components['schemas']['ConnectorView'];
 export type ConnectorListResponse =
@@ -703,8 +705,8 @@ export type ChangeEntity =
   | 'swarm_task'
   | 'swarm_dispatch'
   | 'bot_message'
-  | 'workflow'
-  | 'workflow_run'
+  | 'automation'
+  | 'automation_run'
   | 'connector'
   | 'outbox'
   | 'code_comment'

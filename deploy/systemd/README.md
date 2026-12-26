@@ -35,6 +35,6 @@ journalctl -u ello.service -f
 
 `Type=exec` 会在缺少用户或二进制时立即报错，但不代表 HTTP 监听已就绪。`KillMode=mixed` 会先向主进程 `ello-server` 发送 `SIGTERM` 触发排水与优雅停机；主进程退出或达到 40 秒后，systemd 会清理控制组内残留子进程。进程异常退出后间隔 5 秒自动重启，手动停止不会重启。
 
-`StateDirectory=ello` 在 `ProtectSystem=strict` 下只开放 `/var/lib/ello` 写权限；私有临时目录并禁止提权，但仍允许工作流与 Agent 工具调用子进程，此单元不是恶意工具的强沙箱。
+`StateDirectory=ello` 在 `ProtectSystem=strict` 下只开放 `/var/lib/ello` 写权限；私有临时目录并禁止提权，但仍允许自动化与 Agent 工具调用子进程，此单元不是恶意工具的强沙箱。
 
 升级流程：`systemctl stop ello` -> 备份 `/var/lib/ello` -> 替换 `/usr/local/bin/ello-server` 与 `/usr/local/bin/ello` -> 可选执行 `sudo -u ello /usr/local/bin/ello-server --config /var/lib/ello/config.yaml --data-dir /var/lib/ello db migrate --json` -> `systemctl start ello`。密钥轮换后执行 `systemctl restart ello`。SSH 隧道、反向代理与备份注意事项见 [容器部署](../docker/README.md)。

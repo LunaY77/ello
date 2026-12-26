@@ -26,10 +26,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -113,13 +113,13 @@ func initTempGitRepo(t *testing.T, dir string) {
 	runGit("commit", "-m", "initial")
 }
 
-// TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHosts
-// exercises the full wired App composition root across all Issue #327 fixes:
+// TestAppBridgesSwarmWorktreeSlotReleaseAutomationTrustFeishuBrowserAndOnlineHosts
+// exercises the full wired App composition root across key bridge paths:
 //  1. Swarm spawn with WorktreeModeNewChild creates a real Git child branch/worktree
 //     without 409 self-conflict and MintRunSubprocessEnv injects ELLO_DISPATCH_ID.
 //  2. runSlotCoordinator releases and reacquires ConcurrencyGate permits during
 //     mail ask --wait and ask --wait, transitioning runs.status through waiting states.
-//  3. Workflow execution waits for true session Run completion, persists the real
+//  3. Automation execution waits for true session Run completion, persists the real
 //     assistant summary, injects GitHub EventTrustContext headers, and wakes
 //     OnceWaits back into OwnerSessionID.
 //  4. Feishu inbound routing dispatches @Bot mentions and quoted replies into Bot
@@ -127,7 +127,7 @@ func initTempGitRepo(t *testing.T, dir string) {
 //  5. Browser starts with the built-in "default" profile, resolves connector
 //     secrets, allows registered project/worktree file:// URLs while blocking
 //     ELLO_HOME secrets, and OnlineHosts reflects live HostBridge nodes.
-func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHosts(t *testing.T) {
+func TestAppBridgesSwarmWorktreeSlotReleaseAutomationTrustFeishuBrowserAndOnlineHosts(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -165,7 +165,7 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 		} else if strings.Contains(latestUser, "feishu-followup") {
 			reply = "FEISHU_QUOTED_FOLLOWUP_OK"
 		} else if strings.Contains(latestUser, "[ALERT]") {
-			reply = "[ALERT] workflow detected anomaly"
+			reply = "[ALERT] automation detected anomaly"
 		}
 
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -320,20 +320,20 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 		t.Fatalf("MintRunSubprocessEnv missing ELLO_DISPATCH_ID/ELLO_SWARM_ID: %+v", envMap)
 	}
 
-	// 3. True workflow completion + GitHub EventTrustContext + OnceWait OwnerSessionID wakeup.
-	if err := rt.Workflows.Start(ctx); err != nil {
-		t.Fatalf("Workflows.Start: %v", err)
+	// 3. True automation completion + GitHub EventTrustContext + OnceWait OwnerSessionID wakeup.
+	if err := rt.Automations.Start(ctx); err != nil {
+		t.Fatalf("Automations.Start: %v", err)
 	}
 	schedExpr := "github.pr_review_comment"
-	wfView, err := rt.Workflows.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
+	autoView, err := rt.Automations.CreateAutomation(ctx, automation.CreateAutomationInput{
 		Name:         "Untrusted PR Review Audit",
 		BotID:        "bot_coord_327",
-		TriggerKind:  workflow.WorkflowTriggerEvent,
+		TriggerKind:  automation.TriggerEvent,
 		ScheduleExpr: &schedExpr,
 		Prompt:       "Inspect comment safely. [ALERT]",
 	})
 	if err != nil {
-		t.Fatalf("CreateWorkflow: %v", err)
+		t.Fatalf("CreateAutomation: %v", err)
 	}
 	actorLogin := "stranger-user"
 	ev := github.NormalizedEvent{
@@ -351,7 +351,7 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 		UntrustedBoundary: true,
 	}
 	rawEv, _ := json.Marshal(ev)
-	if _, err := rt.Workflows.TriggerEvent(ctx, ev.EventType, rawEv, &workflow.EventTrustContext{
+	if _, err := rt.Automations.TriggerEvent(ctx, ev.EventType, rawEv, &automation.EventTrustContext{
 		ActorLevel: string(ev.ActorLevel),
 		ActorID:    actorLogin,
 		Source:     "github",
@@ -361,12 +361,12 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 	}); err != nil {
 		t.Fatalf("TriggerEvent: %v", err)
 	}
-	if err := rt.Workflows.WaitIdle(ctx); err != nil {
+	if err := rt.Automations.WaitIdle(ctx); err != nil {
 		t.Fatalf("WaitIdle: %v", err)
 	}
-	runsPage, err := rt.Workflows.ListWorkflowRuns(ctx, wfView.ID, workflow.ListWorkflowRunsOptions{Limit: 5})
-	if err != nil || len(runsPage.Items) != 1 || runsPage.Items[0].Status != workflow.WorkflowRunCompleted {
-		t.Fatalf("ListWorkflowRuns = (%+v, %v), want 1 completed run", runsPage, err)
+	runsPage, err := rt.Automations.ListAutomationRuns(ctx, autoView.ID, automation.ListAutomationRunsOptions{Limit: 5})
+	if err != nil || len(runsPage.Items) != 1 || runsPage.Items[0].Status != automation.RunCompleted {
+		t.Fatalf("ListAutomationRuns = (%+v, %v), want 1 completed run", runsPage, err)
 	}
 	promptMu.Lock()
 	foundTrustHeader := false
@@ -402,7 +402,7 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 		ActorLevel: github.GitHubActorSystem,
 		Source:     "polling",
 	})
-	if _, err := rt.Workflows.TriggerEvent(ctx, "github.ci_passed", ciEv, &workflow.EventTrustContext{
+	if _, err := rt.Automations.TriggerEvent(ctx, "github.ci_passed", ciEv, &automation.EventTrustContext{
 		ActorLevel: "system",
 		Source:     "polling",
 		Repo:       "LunaY77/ello",
@@ -410,7 +410,7 @@ func TestAppBridgesSwarmWorktreeSlotReleaseWorkflowTrustFeishuBrowserAndOnlineHo
 	}); err != nil {
 		t.Fatalf("TriggerEvent(github.ci_passed): %v", err)
 	}
-	if err := rt.Workflows.WaitIdle(ctx); err != nil {
+	if err := rt.Automations.WaitIdle(ctx); err != nil {
 		t.Fatalf("WaitIdle after OnceWait: %v", err)
 	}
 	var coordRunCount int64
@@ -1483,7 +1483,7 @@ func TestRunSlotCoordinatorReacquiresAndRestoresRunningWhenWaitRequestCtxCancell
 	cancelWait()
 }
 
-func TestResolveOrCreateExecutionSessionSeparatesWorkflowFromOnceWait(t *testing.T) {
+func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -1507,54 +1507,54 @@ func TestResolveOrCreateExecutionSessionSeparatesWorkflowFromOnceWait(t *testing
 	now := rt.DB.NowISO()
 	botID := constants.MustNewPrefixedID(constants.PrefixBot)
 	if err := rt.DB.WriterDB.Create(&model.Bot{
-		ID: botID, Name: "WFBridgeBot", NameKey: "wfbridgebot",
+		ID: botID, Name: "AutoBridgeBot", NameKey: "autobridgebot",
 		DefaultHarnessID: "native", WhoCanAsk: "owner_only",
 		Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}).Error; err != nil {
 		t.Fatalf("seed bot: %v", err)
 	}
-	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
-	if err := rt.DB.WriterDB.Create(&model.Workflow{
-		ID: wfID, Name: "Daily Audit", BotID: botID, TriggerKind: "manual",
+	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
+	if err := rt.DB.WriterDB.Create(&model.Automation{
+		ID: autoID, Name: "Daily Audit", BotID: botID, TriggerKind: "manual",
 		Prompt: "audit", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}).Error; err != nil {
-		t.Fatalf("seed workflow: %v", err)
+		t.Fatalf("seed automation: %v", err)
 	}
 
-	adapter := &workflowExecutorAdapter{db: rt.DB, sessions: rt.Sessions}
+	adapter := &automationExecutorAdapter{db: rt.DB, sessions: rt.Sessions}
 
-	// 1. Genuine workflow execution sets session_kind="workflow" and origin_workflow_id=wf_*.
-	wfSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.WorkflowExecutionRequest{
-		WorkflowID:   wfID,
-		WorkflowName: "Daily Audit",
-		BotID:        botID,
-		HarnessID:    "native",
+	// 1. Genuine automation execution sets session_kind="automation" and origin_automation_id=auto_*.
+	autoSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.AutomationExecutionRequest{
+		AutomationID:   autoID,
+		AutomationName: "Daily Audit",
+		BotID:          botID,
+		HarnessID:      "native",
 	})
 	if err != nil {
-		t.Fatalf("resolveOrCreateExecutionSession workflow: %v", err)
+		t.Fatalf("resolveOrCreateExecutionSession automation: %v", err)
 	}
-	wfSess, err := rt.Sessions.GetSession(ctx, wfSessID)
+	autoSess, err := rt.Sessions.GetSession(ctx, autoSessID)
 	if err != nil {
-		t.Fatalf("GetSession workflow: %v", err)
+		t.Fatalf("GetSession automation: %v", err)
 	}
-	if wfSess.SessionKind != sessionsvc.KindWorkflow {
-		t.Fatalf("expected workflow session_kind=%q, got %q", sessionsvc.KindWorkflow, wfSess.SessionKind)
+	if autoSess.SessionKind != sessionsvc.KindAutomation {
+		t.Fatalf("expected automation session_kind=%q, got %q", sessionsvc.KindAutomation, autoSess.SessionKind)
 	}
-	if wfSess.OriginWorkflowID == nil || *wfSess.OriginWorkflowID != wfID {
-		t.Fatalf("expected workflow origin_workflow_id=%q, got %v", wfID, wfSess.OriginWorkflowID)
+	if autoSess.OriginAutomationID == nil || *autoSess.OriginAutomationID != autoID {
+		t.Fatalf("expected automation origin_automation_id=%q, got %v", autoID, autoSess.OriginAutomationID)
 	}
-	if wfSess.OriginWorkflowName == nil || *wfSess.OriginWorkflowName != "Daily Audit" {
-		t.Fatalf("expected workflow origin_workflow_name='Daily Audit', got %v", wfSess.OriginWorkflowName)
+	if autoSess.OriginAutomationName == nil || *autoSess.OriginAutomationName != "Daily Audit" {
+		t.Fatalf("expected automation origin_automation_name='Daily Audit', got %v", autoSess.OriginAutomationName)
 	}
 
-	// 2. once_wait fallback execution (WorkflowID="wait_*", WorkflowName="once-wait:*")
-	//    MUST NOT pollute sessions.origin_workflow_id with wait_*.
+	// 2. once_wait fallback execution (AutomationID="wait_*", AutomationName="once-wait:*")
+	//    MUST NOT pollute sessions.origin_automation_id with wait_*.
 	waitID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
-	waitSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.WorkflowExecutionRequest{
-		WorkflowID:   waitID,
-		WorkflowName: "once-wait:github.ci_passed",
-		BotID:        botID,
-		HarnessID:    "native",
+	waitSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.AutomationExecutionRequest{
+		AutomationID:   waitID,
+		AutomationName: "once-wait:github.ci_passed",
+		BotID:          botID,
+		HarnessID:      "native",
 	})
 	if err != nil {
 		t.Fatalf("resolveOrCreateExecutionSession once_wait: %v", err)
@@ -1563,10 +1563,10 @@ func TestResolveOrCreateExecutionSessionSeparatesWorkflowFromOnceWait(t *testing
 	if err != nil {
 		t.Fatalf("GetSession once_wait: %v", err)
 	}
-	if waitSess.OriginWorkflowID != nil {
-		t.Fatalf("expected once_wait fallback session origin_workflow_id=nil, got %q", *waitSess.OriginWorkflowID)
+	if waitSess.OriginAutomationID != nil {
+		t.Fatalf("expected once_wait fallback session origin_automation_id=nil, got %q", *waitSess.OriginAutomationID)
 	}
-	if waitSess.SessionKind == sessionsvc.KindWorkflow {
-		t.Fatalf("expected once_wait fallback session_kind != workflow, got %q", waitSess.SessionKind)
+	if waitSess.SessionKind == sessionsvc.KindAutomation {
+		t.Fatalf("expected once_wait fallback session_kind != automation, got %q", waitSess.SessionKind)
 	}
 }

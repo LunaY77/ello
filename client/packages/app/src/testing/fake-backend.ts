@@ -3,7 +3,7 @@
  * - 100% 对齐 `docs/openapi.json` 控制面契约
  * - 支持 Global Delta SSE（`GET /v1/events/stream` + `Last-Event-ID`）与兜底轮询（`GET /v1/events/changes`）
  * - 支持 Per-Session Multiplexed SSE（`GET /v1/sessions/{sid}/stream`）
- * - 支持写接口乐观锁（`expected_revision`/`expected_etag` -> 409）、非破坏性 Rewind/Restore、Fork/Promote/Merge、Bot 两步删除、Connector 只写密钥与白名单 CRUD、Workflow 202 异步追踪
+ * - 支持写接口乐观锁（`expected_revision`/`expected_etag` -> 409）、非破坏性 Rewind/Restore、Fork/Promote/Merge、Bot 两步删除、Connector 只写密钥与白名单 CRUD、Automation 202 异步追踪
  * - 仅使用 `import type`（外加仅类型/纯 JS 的 `fake-seed.ts`），Node 可直接剥离类型执行
  */
 import type {
@@ -19,18 +19,20 @@ import type {
   AgyQuotaSnapshot,
   AppSettings,
   AppSettingsPatch,
+  Automation,
+  AutomationRun,
   Bootstrap,
   Bot,
   BotDetail,
   BotFolderView,
   CodeComment,
   Connector,
+  CreateAutomationInput,
   CreateBotFolderInput,
   CreateBotInput,
   CreateCodeCommentInput,
   CreateConnectorInput,
   CreatePairingCodeRequest,
-  CreateWorkflowInput,
   CreateWorkItemCommentInput,
   CreateWorkItemDependencyInput,
   CreateWorkItemInput,
@@ -67,17 +69,15 @@ import type {
   SessionStreamEvent,
   SkillDescriptor,
   TerminalSnapshot,
+  UpdateAutomationInput,
   UpdateBotFolderInput,
   UpdateBotInput,
   UpdateCodeCommentInput,
   UpdateConnectorInput,
-  UpdateWorkflowInput,
   UpdateWorkItemInput,
   UsageReport,
   UsageWindow,
   WhitelistMember,
-  Workflow,
-  WorkflowRun,
   WorkItemCommentView,
   WorkItemDependencyView,
   WorkItemDetailView,
@@ -105,7 +105,7 @@ import {
   createDefaultSouls,
   createDefaultUsageReport,
   createDefaultWhitelists,
-  createDefaultWorkflows,
+  createDefaultAutomations,
   createDefaultWorktrees,
   createSessionRecord,
   fileToContentResponse,
@@ -283,8 +283,8 @@ export class FakeBackend {
   diffs: DiffFileEntry[];
   prs: PrItem[];
   inbox: InboxItem[];
-  workflows: Workflow[];
-  workflowRuns: Record<string, WorkflowRun[]> = {};
+  automations: Automation[];
+  automationRuns: Record<string, AutomationRun[]> = {};
   connectors: Connector[];
   whitelists: Record<string, WhitelistMember[]>;
   githubPolicy: GitHubConnectorPolicy;
@@ -452,7 +452,7 @@ export class FakeBackend {
     this.diffs = createDefaultDiffs();
     this.prs = createDefaultPrs(stamp);
     this.inbox = createDefaultInbox(stamp);
-    this.workflows = createDefaultWorkflows(stamp);
+    this.automations = createDefaultAutomations(stamp);
     this.connectors = createDefaultConnectors(stamp);
     this.whitelists = createDefaultWhitelists(stamp);
     this.githubPolicy = {
@@ -1200,9 +1200,9 @@ export class FakeBackend {
       return this.#handleWorkItems(req, r2, r3, r4);
     }
 
-    // G. Workflows
-    if (r1 === 'workflows') {
-      return this.#handleWorkflows(req, r2, r3);
+    // G. Automations
+    if (r1 === 'automations') {
+      return this.#handleAutomations(req, r2, r3);
     }
 
     // H. Connectors
@@ -1890,7 +1890,7 @@ export class FakeBackend {
         const reassignTo = req.query.get('reassign_to_bot_id');
         if (mode === 'hard') {
           let reassignedSessions = 0;
-          let reassignedWorkflows = 0;
+          let reassignedAutomations = 0;
           if (reassignTo) {
             const target = this.bots.find((b) => b.id === reassignTo);
             for (const s of this.#sessions.values()) {
@@ -1906,11 +1906,11 @@ export class FakeBackend {
                 wt.revision += 1;
               }
             }
-            for (const wf of this.workflows) {
-              if (wf.bot_id === bot.id) {
-                wf.bot_id = reassignTo;
-                wf.revision += 1;
-                reassignedWorkflows += 1;
+            for (const auto of this.automations) {
+              if (auto.bot_id === bot.id) {
+                auto.bot_id = reassignTo;
+                auto.revision += 1;
+                reassignedAutomations += 1;
               }
             }
           }
@@ -1921,7 +1921,7 @@ export class FakeBackend {
             mode: 'hard',
             archived_at: null,
             reassigned_sessions: reassignedSessions,
-            reassigned_workflows: reassignedWorkflows,
+            reassigned_automation_count: reassignedAutomations,
           });
         }
         bot.archived_at = this.stamp();
@@ -1933,7 +1933,7 @@ export class FakeBackend {
           mode: 'archive',
           archived_at: bot.archived_at,
           reassigned_sessions: 0,
-          reassigned_workflows: 0,
+          reassigned_automation_count: 0,
         });
       }
     }
@@ -4520,23 +4520,27 @@ export class FakeBackend {
     return jsonErr(404, 'A0007', 'Inbox sub-route not found');
   }
 
-  // ---- Workflows ----
+  // ---- Automations ----
 
-  #handleWorkflows(req: FakeRequest, wfId?: string, sub?: string): Response {
-    if (!wfId) {
+  #handleAutomations(
+    req: FakeRequest,
+    automationId?: string,
+    sub?: string,
+  ): Response {
+    if (!automationId) {
       if (req.method === 'GET') {
         return jsonOk({
-          items: this.workflows,
+          items: this.automations,
           has_more: false,
           next_cursor: null,
         });
       }
       if (req.method === 'POST') {
-        const body = (req.body ?? {}) as Partial<CreateWorkflowInput>;
+        const body = (req.body ?? {}) as Partial<CreateAutomationInput>;
         const stamp = this.stamp();
-        const wf: Workflow = {
-          id: this.#nextId('wf'),
-          name: body.name ?? 'Untitled workflow',
+        const auto: Automation = {
+          id: this.#nextId('auto'),
+          name: body.name ?? 'Untitled automation',
           bot_id: body.bot_id ?? SEED_BOT_IDS.devLead,
           project_id: body.project_id ?? null,
           worktree_id: body.worktree_id ?? null,
@@ -4557,53 +4561,68 @@ export class FakeBackend {
           created_at: stamp,
           updated_at: stamp,
         };
-        this.workflows.push(wf);
-        this.#emitChange('workflow', wf.id, 'created', 1);
-        return jsonOk(wf, 201);
+        this.automations.push(auto);
+        this.#emitChange('automation', auto.id, 'created', 1);
+        return jsonOk(auto, 201);
       }
     }
 
-    if (!wfId) return jsonErr(404, 'A0007', 'Workflow not found');
-    const wf = this.workflows.find((w) => w.id === wfId);
-    if (!wf) return jsonErr(404, 'A0007', 'Workflow not found');
+    if (!automationId) return jsonErr(404, 'A0007', 'Automation not found');
+    const auto = this.automations.find((a) => a.id === automationId);
+    if (!auto) return jsonErr(404, 'A0007', 'Automation not found');
 
     if (!sub) {
-      if (req.method === 'GET') return jsonOk(wf);
+      if (req.method === 'GET') return jsonOk(auto);
       if (req.method === 'PATCH') {
-        const body = (req.body ?? {}) as Partial<UpdateWorkflowInput>;
+        const body = (req.body ?? {}) as Partial<UpdateAutomationInput>;
         if (
           typeof body.expected_revision === 'number' &&
-          body.expected_revision !== wf.revision
+          body.expected_revision !== auto.revision
         ) {
-          return jsonErr(409, 'B2013', 'Workflow revision conflict');
+          return jsonErr(409, 'B2013', 'Automation revision conflict');
         }
         const { expected_revision: _r, ...rest } = body;
         Object.assign(
-          wf,
+          auto,
           Object.fromEntries(
             Object.entries(rest).filter(
               ([, v]) => (v as unknown) !== undefined,
             ),
           ),
         );
-        wf.revision += 1;
-        wf.updated_at = this.stamp();
-        this.#emitChange('workflow', wf.id, 'updated', wf.revision);
-        return jsonOk(wf);
+        auto.revision += 1;
+        auto.updated_at = this.stamp();
+        this.#emitChange('automation', auto.id, 'updated', auto.revision);
+        return jsonOk(auto);
       }
       if (req.method === 'DELETE') {
-        this.workflows = this.workflows.filter((w) => w.id !== wfId);
-        this.#emitChange('workflow', wfId, 'deleted', wf.revision + 1);
+        this.automations = this.automations.filter(
+          (a) => a.id !== automationId,
+        );
+        this.#emitChange(
+          'automation',
+          automationId,
+          'deleted',
+          auto.revision + 1,
+        );
         return new Response(null, { status: 204 });
       }
     }
 
+    if ((sub === 'enable' || sub === 'disable') && req.method === 'POST') {
+      auto.enabled = sub === 'enable';
+      auto.revision += 1;
+      auto.updated_at = this.stamp();
+      this.#emitChange('automation', auto.id, 'updated', auto.revision);
+      return jsonOk(auto);
+    }
+
     if (sub === 'run' && req.method === 'POST') {
-      const runId = this.#nextId('wfr');
+      const runId = this.#nextId('arun');
       const now = this.stamp();
-      const run: WorkflowRun = {
+      const run: AutomationRun = {
         id: runId,
-        workflow_id: wf.id,
+        automation_id: auto.id,
         session_id: null,
         run_id: null,
         status: 'queued',
@@ -4616,16 +4635,20 @@ export class FakeBackend {
         started_at: now,
         ended_at: null,
       };
-      this.workflowRuns[wf.id] = [run, ...(this.workflowRuns[wf.id] ?? [])];
-      wf.last_run_id = runId;
-      wf.last_status = 'running';
-      wf.revision += 1;
-      this.#emitChange('workflow', wf.id, 'updated', wf.revision);
+      this.automationRuns[auto.id] = [
+        run,
+        ...(this.automationRuns[auto.id] ?? []),
+      ];
+      auto.last_run_id = runId;
+      auto.last_status = 'running';
+      auto.revision += 1;
+      this.#emitChange('automation', auto.id, 'updated', auto.revision);
       return jsonOk(
         {
-          workflow_id: wf.id,
-          run_id: runId,
+          automation_id: auto.id,
+          automation_run_id: runId,
           status: 'queued',
+          accepted: true,
           disposition: 'queued',
         },
         202,
@@ -4634,13 +4657,13 @@ export class FakeBackend {
 
     if (sub === 'runs' && req.method === 'GET') {
       return jsonOk({
-        items: this.workflowRuns[wf.id] ?? [],
+        items: this.automationRuns[auto.id] ?? [],
         has_more: false,
         next_cursor: null,
       });
     }
 
-    return jsonErr(404, 'A0007', 'Workflow sub-route not found');
+    return jsonErr(404, 'A0007', 'Automation sub-route not found');
   }
 
   // ---- Connectors ----

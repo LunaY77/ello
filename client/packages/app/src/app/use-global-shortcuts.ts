@@ -100,7 +100,7 @@ export function resolveActiveShortcutRouteKind(
   if (pathname.startsWith('/b/')) return 'bot';
   if (pathname.startsWith('/s/')) return 'session';
   if (pathname === '/mission-control') return 'mission-control';
-  if (pathname === '/workflows') return 'workflows';
+  if (pathname === '/automations') return 'automations';
   if (pathname === '/connectors') return 'connectors';
   if (pathname === '/settings' || pathname.startsWith('/settings/')) {
     return 'settings';

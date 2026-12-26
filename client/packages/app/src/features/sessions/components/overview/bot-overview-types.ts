@@ -3,7 +3,7 @@
  *
  * 设计约束：
  * - 静态会话缩略图仅消费服务端 `SessionView` 列表字段（`id`、`title`、`kind`、
- *   `lastMessagePreview`、`originBot*`、`originWorkflowName`、`modelLabel`、状态与时间），
+ *   `lastMessagePreview`、`originBot*`、`originAutomationName`、`modelLabel`、状态与时间），
  *   严禁在卡片内挂载真实 `Transcript` 或为缩略图额外发起 `/records` 请求；
  * - Bot 资料切页只表达 Ello 真实具备的运行配置、记忆体系与启停/通知开关，
  *   严禁引入虚拟「工具」行或未接通后端的假开关。
@@ -14,7 +14,7 @@ export type SessionThumbnailState = 'asking' | 'running' | 'unread' | 'quiet';
 
 /** 会话分类，对应服务端 `SessionView.session_kind`。 */
 export type SessionThumbnailKind =
-  'home' | 'project' | 'delegation' | 'workflow';
+  'home' | 'project' | 'delegation' | 'automation';
 
 /**
  * 静态会话缩略图卡三档精确尺寸规格：
@@ -38,7 +38,7 @@ export interface SessionThumbnailItem {
   readonly originBotId?: string | null;
   readonly originBotName?: string | null;
   readonly originBotAvatar?: string | null;
-  readonly originWorkflowName?: string | null;
+  readonly originAutomationName?: string | null;
   readonly modelLabel?: string | null;
   readonly state: SessionThumbnailState;
   readonly pendingQuestionTitle?: string | null;
@@ -161,7 +161,7 @@ export type BotOverviewLoadState = 'ready' | 'loading' | 'error';
 
 /** 会话筛选栏提取出的来源芯片（Bot 委派或自动化来源）。 */
 export interface SessionOriginFilterOption {
-  readonly kind: 'bot' | 'workflow';
+  readonly kind: 'bot' | 'automation';
   readonly key: string;
   readonly label: string;
   readonly botId?: string | null;

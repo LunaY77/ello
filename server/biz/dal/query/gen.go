@@ -18,6 +18,8 @@ import (
 var (
 	Q                     = new(Query)
 	AppSetting            *appSetting
+	Automation            *automation
+	AutomationRun         *automationRun
 	Bot                   *bot
 	BotFolder             *botFolder
 	BotMessage            *botMessage
@@ -58,8 +60,6 @@ var (
 	WorkItemComment       *workItemComment
 	WorkItemLink          *workItemLink
 	WorkItemShare         *workItemShare
-	Workflow              *workflow
-	WorkflowRun           *workflowRun
 	Worktree              *worktree
 	WorktreeLease         *worktreeLease
 )
@@ -67,6 +67,8 @@ var (
 func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	*Q = *Use(db, opts...)
 	AppSetting = &Q.AppSetting
+	Automation = &Q.Automation
+	AutomationRun = &Q.AutomationRun
 	Bot = &Q.Bot
 	BotFolder = &Q.BotFolder
 	BotMessage = &Q.BotMessage
@@ -107,8 +109,6 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	WorkItemComment = &Q.WorkItemComment
 	WorkItemLink = &Q.WorkItemLink
 	WorkItemShare = &Q.WorkItemShare
-	Workflow = &Q.Workflow
-	WorkflowRun = &Q.WorkflowRun
 	Worktree = &Q.Worktree
 	WorktreeLease = &Q.WorktreeLease
 }
@@ -117,6 +117,8 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 	return &Query{
 		db:                    db,
 		AppSetting:            newAppSetting(db, opts...),
+		Automation:            newAutomation(db, opts...),
+		AutomationRun:         newAutomationRun(db, opts...),
 		Bot:                   newBot(db, opts...),
 		BotFolder:             newBotFolder(db, opts...),
 		BotMessage:            newBotMessage(db, opts...),
@@ -157,8 +159,6 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		WorkItemComment:       newWorkItemComment(db, opts...),
 		WorkItemLink:          newWorkItemLink(db, opts...),
 		WorkItemShare:         newWorkItemShare(db, opts...),
-		Workflow:              newWorkflow(db, opts...),
-		WorkflowRun:           newWorkflowRun(db, opts...),
 		Worktree:              newWorktree(db, opts...),
 		WorktreeLease:         newWorktreeLease(db, opts...),
 	}
@@ -168,6 +168,8 @@ type Query struct {
 	db *gorm.DB
 
 	AppSetting            appSetting
+	Automation            automation
+	AutomationRun         automationRun
 	Bot                   bot
 	BotFolder             botFolder
 	BotMessage            botMessage
@@ -208,8 +210,6 @@ type Query struct {
 	WorkItemComment       workItemComment
 	WorkItemLink          workItemLink
 	WorkItemShare         workItemShare
-	Workflow              workflow
-	WorkflowRun           workflowRun
 	Worktree              worktree
 	WorktreeLease         worktreeLease
 }
@@ -222,6 +222,8 @@ func (q *Query) clone(db *gorm.DB) *Query {
 	return &Query{
 		db:                    db,
 		AppSetting:            q.AppSetting.clone(db),
+		Automation:            q.Automation.clone(db),
+		AutomationRun:         q.AutomationRun.clone(db),
 		Bot:                   q.Bot.clone(db),
 		BotFolder:             q.BotFolder.clone(db),
 		BotMessage:            q.BotMessage.clone(db),
@@ -262,8 +264,6 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		WorkItemComment:       q.WorkItemComment.clone(db),
 		WorkItemLink:          q.WorkItemLink.clone(db),
 		WorkItemShare:         q.WorkItemShare.clone(db),
-		Workflow:              q.Workflow.clone(db),
-		WorkflowRun:           q.WorkflowRun.clone(db),
 		Worktree:              q.Worktree.clone(db),
 		WorktreeLease:         q.WorktreeLease.clone(db),
 	}
@@ -281,6 +281,8 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 	return &Query{
 		db:                    db,
 		AppSetting:            q.AppSetting.replaceDB(db),
+		Automation:            q.Automation.replaceDB(db),
+		AutomationRun:         q.AutomationRun.replaceDB(db),
 		Bot:                   q.Bot.replaceDB(db),
 		BotFolder:             q.BotFolder.replaceDB(db),
 		BotMessage:            q.BotMessage.replaceDB(db),
@@ -321,8 +323,6 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		WorkItemComment:       q.WorkItemComment.replaceDB(db),
 		WorkItemLink:          q.WorkItemLink.replaceDB(db),
 		WorkItemShare:         q.WorkItemShare.replaceDB(db),
-		Workflow:              q.Workflow.replaceDB(db),
-		WorkflowRun:           q.WorkflowRun.replaceDB(db),
 		Worktree:              q.Worktree.replaceDB(db),
 		WorktreeLease:         q.WorktreeLease.replaceDB(db),
 	}
@@ -330,6 +330,8 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 
 type queryCtx struct {
 	AppSetting            IAppSettingDo
+	Automation            IAutomationDo
+	AutomationRun         IAutomationRunDo
 	Bot                   IBotDo
 	BotFolder             IBotFolderDo
 	BotMessage            IBotMessageDo
@@ -370,8 +372,6 @@ type queryCtx struct {
 	WorkItemComment       IWorkItemCommentDo
 	WorkItemLink          IWorkItemLinkDo
 	WorkItemShare         IWorkItemShareDo
-	Workflow              IWorkflowDo
-	WorkflowRun           IWorkflowRunDo
 	Worktree              IWorktreeDo
 	WorktreeLease         IWorktreeLeaseDo
 }
@@ -379,6 +379,8 @@ type queryCtx struct {
 func (q *Query) WithContext(ctx context.Context) *queryCtx {
 	return &queryCtx{
 		AppSetting:            q.AppSetting.WithContext(ctx),
+		Automation:            q.Automation.WithContext(ctx),
+		AutomationRun:         q.AutomationRun.WithContext(ctx),
 		Bot:                   q.Bot.WithContext(ctx),
 		BotFolder:             q.BotFolder.WithContext(ctx),
 		BotMessage:            q.BotMessage.WithContext(ctx),
@@ -419,8 +421,6 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		WorkItemComment:       q.WorkItemComment.WithContext(ctx),
 		WorkItemLink:          q.WorkItemLink.WithContext(ctx),
 		WorkItemShare:         q.WorkItemShare.WithContext(ctx),
-		Workflow:              q.Workflow.WithContext(ctx),
-		WorkflowRun:           q.WorkflowRun.WithContext(ctx),
 		Worktree:              q.Worktree.WithContext(ctx),
 		WorktreeLease:         q.WorktreeLease.WithContext(ctx),
 	}

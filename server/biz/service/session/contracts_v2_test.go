@@ -452,28 +452,28 @@ func TestOriginTrackingAndSideChatStatusAndPromoteGuard(t *testing.T) {
 	runner := newFakeRunnerPort(false)
 	fx := newTestFixture(t, runner, nil)
 
-	// 1. Create workflow session with OriginWorkflowID and verify OriginWorkflowName hydration.
+	// 1. Create automation session with OriginAutomationID and verify OriginAutomationName hydration.
 	now := fx.db.NowISO()
-	wfID := constants.MustNewPrefixedID(constants.PrefixWorkflow)
-	if err := fx.db.WriterQuery.Workflow.WithContext(ctx).Create(&model.Workflow{
-		ID: wfID, Name: "Release Guard", BotID: fx.botA, TriggerKind: "manual",
+	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
+	if err := fx.db.WriterQuery.Automation.WithContext(ctx).Create(&model.Automation{
+		ID: autoID, Name: "Release Guard", BotID: fx.botA, TriggerKind: "manual",
 		Prompt: "verify", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
-		t.Fatalf("seed workflow: %v", err)
+		t.Fatalf("seed automation: %v", err)
 	}
-	wfSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID:            fx.botA,
-		SessionKind:      session.KindWorkflow,
-		OriginWorkflowID: &wfID,
-		Title:            "Workflow: Release Guard",
+	autoSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
+		BotID:              fx.botA,
+		SessionKind:        session.KindAutomation,
+		OriginAutomationID: &autoID,
+		Title:              "Automation: Release Guard",
 	}, "")
 	if err != nil {
-		t.Fatalf("CreateSession workflow: %v", err)
+		t.Fatalf("CreateSession automation: %v", err)
 	}
-	if wfSess.SessionKind != session.KindWorkflow ||
-		wfSess.OriginWorkflowID == nil || *wfSess.OriginWorkflowID != wfID ||
-		wfSess.OriginWorkflowName == nil || *wfSess.OriginWorkflowName != "Release Guard" {
-		t.Fatalf("expected workflow origin hydration, got %+v", wfSess)
+	if autoSess.SessionKind != session.KindAutomation ||
+		autoSess.OriginAutomationID == nil || *autoSess.OriginAutomationID != autoID ||
+		autoSess.OriginAutomationName == nil || *autoSess.OriginAutomationName != "Release Guard" {
+		t.Fatalf("expected automation origin hydration, got %+v", autoSess)
 	}
 
 	// 2. Fork session across bots sets OriginBotID/OriginBotName to source Bot.

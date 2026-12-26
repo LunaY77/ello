@@ -839,9 +839,9 @@ export function projectTopBarRoute(params: {
       botsById,
     );
     if (originBot) return originBot;
-    const workflowName = nonEmptyTrimmed(session.origin_workflow_name);
-    if (workflowName) return workflowName;
-    if (session.origin_workflow_id) {
+    const automationName = nonEmptyTrimmed(session.origin_automation_name);
+    if (automationName) return automationName;
+    if (session.origin_automation_id) {
       return locale === 'en' ? 'Schedule' : '定时任务';
     }
     return null;
@@ -945,7 +945,7 @@ export function projectTopBarRoute(params: {
     };
   }
 
-  if (route?.kind === 'workflows') {
+  if (route?.kind === 'automations') {
     return {
       zoomLevel: zoomLevelOverride ?? 'global-page',
       activeBot: null,

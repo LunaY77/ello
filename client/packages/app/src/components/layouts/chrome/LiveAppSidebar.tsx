@@ -136,7 +136,7 @@ function resolveActiveNavFromRoute(
   switch (route.kind) {
     case 'mission-control':
       return 'tasks';
-    case 'workflows':
+    case 'automations':
       return 'automations';
     case 'connectors':
       return 'connectors';
@@ -400,7 +400,7 @@ function LiveAppSidebarInner({
           navigateHref(paths.missionControl.getHref());
           break;
         case 'automations':
-          navigateHref(paths.workflows.getHref());
+          navigateHref(paths.automations.getHref());
           break;
         case 'connectors':
           navigateHref(paths.connectors.getHref());
