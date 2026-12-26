@@ -501,7 +501,6 @@ describe('LiveBotOverviewPage', () => {
     backend.workItems = [
       {
         id: 'witem_oldest_ask',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
@@ -546,7 +545,6 @@ describe('LiveBotOverviewPage', () => {
       },
       {
         id: 'witem_participated_ask',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: otherBotId,
         owner_bot_name: 'QA Watch',
@@ -582,7 +580,6 @@ describe('LiveBotOverviewPage', () => {
       },
       {
         id: 'witem_done_owned',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
@@ -754,7 +751,6 @@ describe('LiveBotOverviewPage', () => {
     backend.workItems = [
       {
         id: 'witem_en_1',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',

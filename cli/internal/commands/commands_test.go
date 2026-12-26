@@ -419,7 +419,7 @@ func TestItemsTerminalDelegateMailAndWorktreeUnifiedV1(t *testing.T) {
 	_ = setupBridgeEnv(t, mb.server.URL)
 
 	// items over /v1/items*
-	if out, _, err := runCLI([]string{"items", "list", "--status", "in_progress", "--root-only"}, nil); err != nil || !strings.Contains(out, `"witem_1"`) {
+	if out, _, err := runCLI([]string{"items", "list", "--status", "in_progress"}, nil); err != nil || !strings.Contains(out, `"witem_1"`) {
 		t.Fatalf("items list = (%q, %v)", out, err)
 	}
 	if req := mb.lastRequest(t); req.Path != "/v1/items" {
@@ -428,7 +428,7 @@ func TestItemsTerminalDelegateMailAndWorktreeUnifiedV1(t *testing.T) {
 	if out, _, err := runCLI([]string{"items", "show", "witem_1"}, nil); err != nil || !strings.Contains(out, `"revision":4`) {
 		t.Fatalf("items show = (%q, %v)", out, err)
 	}
-	if _, _, err := runCLI([]string{"items", "create", "--title", "New Task", "--priority", "p1", "--depends-on", "witem_1", "--idempotency-key", "idem-item-1"}, nil); err != nil {
+	if _, _, err := runCLI([]string{"items", "create", "--title", "New Task", "--priority", "p1", "--idempotency-key", "idem-item-1"}, nil); err != nil {
 		t.Fatalf("items create: %v", err)
 	}
 	if req := mb.lastRequest(t); req.Path != "/v1/items" || req.Headers.Get("Idempotency-Key") != "idem-item-1" {

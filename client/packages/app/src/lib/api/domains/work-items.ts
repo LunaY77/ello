@@ -83,7 +83,6 @@ export function createWorkItemsApi(transport: ApiTransport) {
             done_means: '',
             status: 'planned',
             priority: 'p2',
-            depends_on_item_ids: [],
             ...body,
           },
           headers: { 'Idempotency-Key': idempotencyKey },

@@ -122,7 +122,7 @@ func newGitHubAuditCmd(rt *clictx.Runtime) *cobra.Command {
 				return clictx.ValidationErr("--bot filter is only available on host; Agent runs automatically query their own audit logs.")
 			}
 			if !caller.IsAgentRun && cleanBot != "" {
-				cleanBot, err = clictx.ResolveBotRef(cmd.Context(), client, cleanBot, "--bot")
+				cleanBot, err = clictx.ResolveBotExact(cmd.Context(), client, cleanBot)
 				if err != nil {
 					return err
 				}

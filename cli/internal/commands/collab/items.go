@@ -62,16 +62,14 @@ func newItemsCmd(rt *clictx.Runtime) *cobra.Command {
 
 func newItemsListCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
-		status       string
-		ownerBot     string
-		projectID    string
-		parentItemID string
-		sessionID    string
-		rootOnly     bool
-		q            string
-		page         clictx.PaginationFlags
+		status    string
+		ownerBot  string
+		projectID string
+		sessionID string
+		q         string
+		page      clictx.PaginationFlags
 	)
-	const hint = "ello items list [--status in_progress] [--bot <id_or_name>] [--parent <id>] [--session <sid>] [--root-only] [--limit 50] [--cursor <c>] [--fields <cols>]"
+	const hint = "ello items list [--status in_progress] [--bot <id_or_name>] [--project <pid>] [--session <sid>] [--limit 50] [--cursor <c>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List work items visible within the active caller scope",
@@ -80,7 +78,6 @@ func newItemsListCmd(rt *clictx.Runtime) *cobra.Command {
 			rules := append(clictx.ValidatePagination(&page, 200),
 				clictx.OneOf("--status", status, validItemStatuses),
 				clictx.OptionalResourceID("--project", projectID),
-				clictx.OptionalResourceID("--parent", parentItemID),
 				clictx.OptionalResourceID("--session", sessionID),
 				clictx.NoControl("--q", q),
 			)
@@ -92,22 +89,20 @@ func newItemsListCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			resolvedOwner := strings.TrimSpace(ownerBot)
-			if !caller.IsAgentRun && resolvedOwner != "" && !strings.HasPrefix(resolvedOwner, "bot_") {
-				resolvedOwner, err = clictx.ResolveBotRef(cmd.Context(), client, resolvedOwner, "--bot")
+			if !caller.IsAgentRun && resolvedOwner != "" {
+				resolvedOwner, err = clictx.ResolveBotExact(cmd.Context(), client, resolvedOwner)
 				if err != nil {
 					return err
 				}
 			}
 			resp, err := client.ListWorkItems(cmd.Context(), &api.ListWorkItemsRequest{
-				Status:       status,
-				OwnerBotId:   resolvedOwner,
-				ProjectId:    strings.TrimSpace(projectID),
-				ParentItemId: strings.TrimSpace(parentItemID),
-				SessionId:    api.NonEmptyPtr(sessionID),
-				RootOnly:     rootOnly,
-				Q:            q,
-				Cursor:       page.Cursor,
-				Limit:        api.PositiveInt32Ptr(page.Limit),
+				Status:     status,
+				OwnerBotId: resolvedOwner,
+				ProjectId:  strings.TrimSpace(projectID),
+				SessionId:  api.NonEmptyPtr(sessionID),
+				Q:          q,
+				Cursor:     page.Cursor,
+				Limit:      api.PositiveInt32Ptr(page.Limit),
 			})
 			if err != nil {
 				return err
@@ -127,9 +122,7 @@ func newItemsListCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&status, "status", "", "Filter by work item status")
 	cmd.Flags().StringVar(&ownerBot, "bot", "", "Filter by owner Bot ID or name")
 	cmd.Flags().StringVar(&projectID, "project", "", "Filter by project ID")
-	cmd.Flags().StringVar(&parentItemID, "parent", "", "Filter by parent work item ID")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Filter by bound or originating session ID")
-	cmd.Flags().BoolVar(&rootOnly, "root-only", false, "List top-level work items only")
 	cmd.Flags().StringVar(&q, "q", "", "Keyword search query")
 	clictx.BindPaginationFlags(cmd, &page, 50, "Maximum work items to return (1-200)")
 	return cmd
@@ -139,7 +132,7 @@ func newItemsShowCmd(rt *clictx.Runtime) *cobra.Command {
 	const hint = "ello items show <item_id> [--fields <cols>]"
 	return &cobra.Command{
 		Use:   "show <item_id>",
-		Short: "Show detailed metadata, links, and dependencies for a work item",
+		Short: "Show detailed metadata, links, and comments for a work item",
 		Args:  cobra.ExactArgs(1),
 		RunE: rt.Run(hint, func(cmd *cobra.Command, args []string) error {
 			itemID := strings.TrimSpace(args[0])
@@ -165,13 +158,11 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 		description    string
 		doneMeans      string
 		owner          string
-		parentItemID   string
 		projectID      string
 		worktreeID     string
 		delegationID   string
 		priority       string
 		status         string
-		dependsOn      []string
 		idempotencyKey string
 	)
 	const hint = "ello items create --title '<title>' [--owner '<Bot Name>'] [--priority p2] [--idempotency-key <k>] [--dry-run]"
@@ -187,7 +178,6 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 					map[string]any{"reason": "invalid_args"},
 				)
 			}
-			normalizedDeps := clictx.NormalizeCSVFlags(dependsOn)
 			rules := []clictx.Rule{
 				clictx.Required("--title", title),
 				clictx.NoControl("--title", title),
@@ -195,14 +185,10 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				clictx.TextInput("--done-means", doneMeans),
 				clictx.RequiredOneOf("--priority", priority, validItemPriorities),
 				clictx.RequiredOneOf("--status", status, validItemStatuses),
-				clictx.OptionalResourceID("--parent", parentItemID),
 				clictx.OptionalResourceID("--project", projectID),
 				clictx.OptionalResourceID("--worktree", worktreeID),
 				clictx.OptionalResourceID("--delegation", delegationID),
 				clictx.IdempotencyKey(idempotencyKey),
-			}
-			for _, dep := range normalizedDeps {
-				rules = append(rules, clictx.ResourceID("--depends-on", dep))
 			}
 			if err := clictx.Check(rules...); err != nil {
 				return err
@@ -210,18 +196,16 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 
 			cleanOwner := strings.TrimSpace(owner)
 			req := &api.CreateWorkItemRequest{
-				Title:            strings.TrimSpace(title),
-				Description:      description,
-				DoneMeans:        doneMeans,
-				OwnerBotId:       cleanOwner,
-				Owner:            api.NonEmptyPtr(cleanOwner),
-				ParentItemId:     api.NonEmptyPtr(parentItemID),
-				ProjectId:        api.NonEmptyPtr(projectID),
-				WorktreeId:       api.NonEmptyPtr(worktreeID),
-				SwarmTaskId:      api.NonEmptyPtr(delegationID),
-				Priority:         priority,
-				Status:           status,
-				DependsOnItemIds: normalizedDeps,
+				Title:       strings.TrimSpace(title),
+				Description: description,
+				DoneMeans:   doneMeans,
+				OwnerBotId:  cleanOwner,
+				Owner:       api.NonEmptyPtr(cleanOwner),
+				ProjectId:   api.NonEmptyPtr(projectID),
+				WorktreeId:  api.NonEmptyPtr(worktreeID),
+				SwarmTaskId: api.NonEmptyPtr(delegationID),
+				Priority:    priority,
+				Status:      status,
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method:         http.MethodPost,
@@ -229,8 +213,8 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				IdempotencyKey: idempotencyKey,
 				Body:           req,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
-				if !caller.IsAgentRun && cleanOwner != "" && !strings.HasPrefix(cleanOwner, "bot_") {
-					resolvedOwner, err := clictx.ResolveBotRef(cmd.Context(), client, cleanOwner, "--owner")
+				if !caller.IsAgentRun && cleanOwner != "" {
+					resolvedOwner, err := clictx.ResolveBotExact(cmd.Context(), client, cleanOwner)
 					if err != nil {
 						return nil, err
 					}
@@ -245,13 +229,11 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&description, "description", "", "Work item description")
 	cmd.Flags().StringVar(&doneMeans, "done-means", "", "Completion criteria")
 	cmd.Flags().StringVar(&owner, "owner", "", "Owner Bot ID or name")
-	cmd.Flags().StringVar(&parentItemID, "parent", "", "Parent work item ID")
 	cmd.Flags().StringVar(&projectID, "project", "", "Associated project ID")
 	cmd.Flags().StringVar(&worktreeID, "worktree", "", "Associated worktree ID")
 	cmd.Flags().StringVar(&delegationID, "delegation", "", "Associated delegation ID")
 	cmd.Flags().StringVar(&priority, "priority", "p2", "Priority: p0|p1|p2|p3")
 	cmd.Flags().StringVar(&status, "status", "planned", "Initial status: planned|in_progress|waiting|done|cancelled")
-	cmd.Flags().StringArrayVar(&dependsOn, "depends-on", nil, "Prerequisite work item ID (repeatable)")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
 	return cmd
 }
@@ -311,8 +293,8 @@ func updateWorkItem(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime,
 		Path:   "/v1/items/" + spec.itemID,
 		Body:   req,
 	}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
-		if !caller.IsAgentRun && cleanOwner != "" && !strings.HasPrefix(cleanOwner, "bot_") {
-			resolvedOwner, err := clictx.ResolveBotRef(ctx, client, cleanOwner, "--owner")
+		if !caller.IsAgentRun && cleanOwner != "" {
+			resolvedOwner, err := clictx.ResolveBotExact(ctx, client, cleanOwner)
 			if err != nil {
 				return nil, err
 			}

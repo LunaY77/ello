@@ -259,7 +259,20 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 		"public/workspace_runtime.proto": publicworkspacert.File_workspace_runtime_proto,
 	}
 
-	var totalRPCs int
+	expectedPublicTargets := 0
+	for protoRel, target := range diRouterTargets {
+		if !target.isPublic {
+			continue
+		}
+		expectedPublicTargets++
+		if _, ok := compiledPublic[protoRel]; !ok {
+			t.Fatalf("compiledPublic test map missing public diRouterTargets entry %s", protoRel)
+		}
+	}
+	if len(compiledPublic) != expectedPublicTargets {
+		t.Fatalf("compiledPublic has %d entries, want %d matching diRouterTargets", len(compiledPublic), expectedPublicTargets)
+	}
+
 	for protoRel, fd := range compiledPublic {
 		target, ok := diRouterTargets[protoRel]
 		if !ok || !target.isPublic {
@@ -276,8 +289,22 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 			t.Fatalf("unmarshal raw FileDescriptorProto(%s): %v", protoRel, err)
 		}
 
-		for _, svc := range wireFDP.GetService() {
-			totalRPCs += len(svc.GetMethod())
+		services := wireFDP.GetService()
+		if len(services) == 0 {
+			t.Fatalf("%s defines zero services", protoRel)
+		}
+		var protoRPCs []string
+		for _, svc := range services {
+			methods := svc.GetMethod()
+			if len(methods) == 0 {
+				t.Fatalf("%s service %s defines zero RPC methods", protoRel, svc.GetName())
+			}
+			for _, m := range methods {
+				if _, _, hasRoute := extractMethodRoute(m.GetOptions()); !hasRoute {
+					t.Fatalf("%s rpc %s.%s is missing HTTP route option", protoRel, svc.GetName(), m.GetName())
+				}
+				protoRPCs = append(protoRPCs, m.GetName())
+			}
 		}
 
 		rendered, err := renderDIRouterGo(&wireFDP, target)
@@ -292,6 +319,26 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 			t.Fatalf("renderDIRouterGo(%s) is not deterministic", protoRel)
 		}
 
+		renderedSrc := string(rendered)
+		mountCount := strings.Count(renderedSrc, "\tmount(")
+		if mountCount != len(protoRPCs) {
+			t.Fatalf("%s generated %d mounted routes, want 1:1 match with %d RPC methods", protoRel, mountCount, len(protoRPCs))
+		}
+		for _, rpcName := range protoRPCs {
+			ifaceDecl := "\t" + rpcName + "(ctx context.Context, c *app.RequestContext)\n"
+			if !strings.Contains(renderedSrc, ifaceDecl) {
+				t.Fatalf("%s generated router missing ServiceHandler method %q", protoRel, rpcName)
+			}
+			policyKey := `"` + rpcName + `":`
+			if !strings.Contains(renderedSrc, policyKey) {
+				t.Fatalf("%s generated router missing routeAuthPolicies entry for %q", protoRel, rpcName)
+			}
+			mountRef := ", h." + rpcName + ")\n"
+			if !strings.Contains(renderedSrc, mountRef) {
+				t.Fatalf("%s generated router missing mount call for %q", protoRel, rpcName)
+			}
+		}
+
 		committedPath := filepath.Join(serverDir, filepath.FromSlash(target.routerDir), target.outputFileName())
 		committed, err := os.ReadFile(committedPath)
 		if err != nil {
@@ -301,9 +348,6 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 		if !bytes.Equal(rendered, committed) {
 			t.Fatalf("committed %s does not match generated output for %s (re-run bash server/script/gen_idl.sh)", committedPath, protoRel)
 		}
-	}
-	if totalRPCs != 269 {
-		t.Fatalf("validated %d public RPCs across 10 compiled descriptors, want 269", totalRPCs)
 	}
 }
 
@@ -352,7 +396,13 @@ func TestAllRealPublicProtosDeclareValidRouteAuthAndRenderIdempotently(t *testin
 		}
 		checked++
 	}
-	if checked != 10 {
-		t.Fatalf("checked %d public service protos, want 10", checked)
+	wantPublic := 0
+	for _, target := range diRouterTargets {
+		if target.isPublic {
+			wantPublic++
+		}
+	}
+	if checked != wantPublic {
+		t.Fatalf("checked %d public service protos, want %d", checked, wantPublic)
 	}
 }

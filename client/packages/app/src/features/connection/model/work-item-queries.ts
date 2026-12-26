@@ -287,25 +287,6 @@ export function useNeedsYouChildrenQuery(params: {
   });
 }
 
-/** 懒加载已展开父项的直接子项（`limit=100`，不受 `Active | All` 隐藏已完成子项）。 */
-export function useExpandedChildrenQueries(parentIds: readonly string[]) {
-  const shell = useShell();
-
-  return useQueries({
-    queries: parentIds.map((parentId) => ({
-      queryKey: workItemQueryKeys.children(parentId),
-      enabled: shell !== null,
-      queryFn: ({ signal }: { signal: AbortSignal }) => {
-        if (!shell) throw new Error('Shell not connected');
-        return shell.api.listWorkItems(
-          { parent_item_id: parentId, limit: 100 },
-          signal,
-        );
-      },
-    })),
-  });
-}
-
 /** 单条 WorkItem 详情查询（含 `children` 与最新 `links`/`progress`）。 */
 export function useWorkItemDetailQuery(itemId: string | null, enabled = true) {
   const shell = useShell();

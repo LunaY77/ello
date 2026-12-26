@@ -1477,7 +1477,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
         id: 'wi_elec_flat',
         owner_bot_id: botId,
         owner_bot_name: 'Dev Lead',
-        parent_item_id: null,
         depth: 0,
         title: 'Electron 扁平任务',
         description: '',

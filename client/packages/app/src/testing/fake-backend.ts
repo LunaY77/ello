@@ -82,7 +82,6 @@ import type {
   WorkItemDependencyView,
   WorkItemDetailView,
   WorkItemLinkView,
-  WorkItemProgressSummary,
   WorkItemStatus,
   WorkItemView,
   Worktree,
@@ -1947,11 +1946,6 @@ export class FakeBackend {
             created_at: stamp,
           })),
           soul_revision: hashShort(body.initial_soul ?? `# ${name}\n\n`),
-          patrol_config: {
-            enabled: false,
-            every_sec: 14_400,
-            precheck_cmd: null,
-          },
           mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
           notify_prefs: { ask: true, done: true, fail: true },
           runtime_summary: {
@@ -4291,11 +4285,6 @@ export class FakeBackend {
               created_at: resolvedAt,
             })),
             soul_revision: hashShort(mergedSoul),
-            patrol_config: {
-              enabled: false,
-              every_sec: 14_400,
-              precheck_cmd: null,
-            },
             mem_tidy_config: {
               enabled: true,
               cron: '0 3 * * *',
@@ -5245,7 +5234,6 @@ export class FakeBackend {
     this.workItems = [
       {
         id: 'witem_approval_pr',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: ownerId,
         owner_bot_name: ownerName,
@@ -5281,7 +5269,6 @@ export class FakeBackend {
       },
       {
         id: 'witem_parent_mc',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: ownerId,
         owner_bot_name: ownerName,
@@ -5317,8 +5304,7 @@ export class FakeBackend {
       },
       {
         id: 'witem_child_api',
-        parent_item_id: 'witem_parent_mc',
-        depth: 2,
+        depth: 1,
         owner_bot_id: ownerId,
         owner_bot_name: ownerName,
         origin_bot_id: ownerId,
@@ -5353,8 +5339,7 @@ export class FakeBackend {
       },
       {
         id: 'witem_child_tree',
-        parent_item_id: 'witem_parent_mc',
-        depth: 2,
+        depth: 1,
         owner_bot_id: ownerId,
         owner_bot_name: ownerName,
         origin_bot_id: designId,
@@ -5388,8 +5373,7 @@ export class FakeBackend {
       },
       {
         id: 'witem_child_kanban',
-        parent_item_id: 'witem_parent_mc',
-        depth: 2,
+        depth: 1,
         owner_bot_id: designId,
         owner_bot_name: designName,
         origin_bot_id: null,
@@ -5423,7 +5407,6 @@ export class FakeBackend {
       },
       {
         id: 'witem_planned_perf',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: designId,
         owner_bot_name: designName,
@@ -5458,7 +5441,6 @@ export class FakeBackend {
       },
       {
         id: 'witem_waiting_ci',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: opsId,
         owner_bot_name: opsName,
@@ -5493,7 +5475,6 @@ export class FakeBackend {
       },
       {
         id: 'witem_done_contracts',
-        parent_item_id: null,
         depth: 1,
         owner_bot_id: ownerId,
         owner_bot_name: ownerName,
@@ -5594,32 +5575,6 @@ export class FakeBackend {
     }
     const pendingIds = Array.from(pendingSet);
 
-    const directChildren = this.workItems.filter(
-      (c) => c.parent_item_id === raw.id,
-    );
-    const progress: WorkItemProgressSummary =
-      directChildren.length > 0
-        ? directChildren.reduce<WorkItemProgressSummary>(
-            (acc, child) => {
-              acc.total += 1;
-              if (child.status === 'done') acc.done += 1;
-              else if (child.status === 'in_progress') acc.in_progress += 1;
-              else if (child.status === 'needs_you') acc.needs_you += 1;
-              else if (child.status === 'waiting') acc.waiting += 1;
-              else if (child.status === 'cancelled') acc.cancelled += 1;
-              return acc;
-            },
-            {
-              total: 0,
-              done: 0,
-              in_progress: 0,
-              needs_you: 0,
-              waiting: 0,
-              cancelled: 0,
-            },
-          )
-        : raw.progress;
-
     const deps = this.workItemDependencies[raw.id] ?? [];
     const blockedSet = new Set<string>();
     for (const depId of raw.blocked_by_item_ids) {
@@ -5635,18 +5590,14 @@ export class FakeBackend {
       }
     }
 
-    const parentItem = raw.parent_item_id
-      ? this.workItems.find((w) => w.id === raw.parent_item_id)
-      : undefined;
-
     return {
       ...structuredClone(raw),
-      parent_title: parentItem?.title ?? raw.parent_title ?? null,
+      parent_title: raw.parent_title ?? null,
       links: structuredClone(this.workItemLinks[raw.id] ?? raw.links ?? []),
       pending_inbox_ids: pendingIds,
       pending_inbox_count: pendingIds.length,
       blocked_by_item_ids: Array.from(blockedSet),
-      progress,
+      progress: raw.progress,
     };
   }
 
@@ -5662,8 +5613,6 @@ export class FakeBackend {
         const ownerBotId = req.query.get('owner_bot_id');
         const originBotId = req.query.get('origin_bot_id');
         const projectId = req.query.get('project_id');
-        const parentItemId = req.query.get('parent_item_id');
-        const rootOnly = req.query.get('root_only') === 'true';
         const q = req.query.get('q')?.trim().toLowerCase() ?? '';
         const cursor = req.query.get('cursor');
         const rawLimit = Number.parseInt(req.query.get('limit') ?? '50', 10);
@@ -5679,11 +5628,6 @@ export class FakeBackend {
           list = list.filter((w) => w.origin_bot_id === originBotId);
         }
         if (projectId) list = list.filter((w) => w.project_id === projectId);
-        if (parentItemId) {
-          list = list.filter((w) => w.parent_item_id === parentItemId);
-        } else if (rootOnly) {
-          list = list.filter((w) => !w.parent_item_id);
-        }
         if (q) {
           list = list.filter(
             (w) =>
@@ -5695,19 +5639,11 @@ export class FakeBackend {
           );
         }
 
-        if (parentItemId) {
-          list.sort(
-            (a, b) =>
-              a.created_at.localeCompare(b.created_at) ||
-              a.id.localeCompare(b.id),
-          );
-        } else {
-          list.sort(
-            (a, b) =>
-              b.updated_at.localeCompare(a.updated_at) ||
-              b.id.localeCompare(a.id),
-          );
-        }
+        list.sort(
+          (a, b) =>
+            b.updated_at.localeCompare(a.updated_at) ||
+            b.id.localeCompare(a.id),
+        );
 
         let startIndex = 0;
         if (cursor) {
@@ -5720,13 +5656,11 @@ export class FakeBackend {
             const cursorI = decoded.i;
             if (cursorU && cursorI) {
               const foundIdx = list.findIndex(
-                (w) =>
-                  (parentItemId ? w.created_at : w.updated_at) === cursorU &&
-                  w.id === cursorI,
+                (w) => w.updated_at === cursorU && w.id === cursorI,
               );
               if (foundIdx >= 0) {
                 startIndex = foundIdx + 1;
-              } else if (!parentItemId) {
+              } else {
                 const afterIdx = list.findIndex(
                   (w) =>
                     w.updated_at < cursorU ||
@@ -5747,7 +5681,7 @@ export class FakeBackend {
           hasMore && last
             ? btoa(
                 JSON.stringify({
-                  u: parentItemId ? last.created_at : last.updated_at,
+                  u: last.updated_at,
                   i: last.id,
                 }),
               )
@@ -5778,33 +5712,11 @@ export class FakeBackend {
         const originBot = body.origin_bot_id
           ? this.bots.find((b) => b.id === body.origin_bot_id)
           : null;
-        let depth = 1;
-        if (body.parent_item_id) {
-          const parent = this.workItems.find(
-            (w) => w.id === body.parent_item_id,
-          );
-          if (!parent) {
-            return jsonErr(
-              404,
-              'common.not_found',
-              'Parent work item not found',
-            );
-          }
-          if (parent.depth >= 3) {
-            return jsonErr(
-              400,
-              'common.validation_error',
-              'Max item tree depth is 3',
-            );
-          }
-          depth = parent.depth + 1;
-        }
         const now = this.stamp();
         const status: WorkItemStatus = body.status ?? 'planned';
         const item: WorkItemView = {
           id: this.#nextId('witem'),
-          parent_item_id: body.parent_item_id ?? null,
-          depth,
+          depth: 1,
           owner_bot_id: ownerBot.id,
           owner_bot_name: ownerBot.name,
           origin_bot_id: originBot?.id ?? null,
@@ -5822,7 +5734,7 @@ export class FakeBackend {
           priority: body.priority ?? 'p2',
           pending_inbox_count: 0,
           pending_inbox_ids: [],
-          blocked_by_item_ids: body.depends_on_item_ids ?? [],
+          blocked_by_item_ids: [],
           progress: {
             total: 0,
             done: 0,
@@ -5837,15 +5749,6 @@ export class FakeBackend {
           closed_at: status === 'done' || status === 'cancelled' ? now : null,
         };
         this.workItems.unshift(item);
-        if (body.depends_on_item_ids && body.depends_on_item_ids.length > 0) {
-          this.workItemDependencies[item.id] = body.depends_on_item_ids.map(
-            (depends_on_item_id) => ({
-              item_id: item.id,
-              depends_on_item_id,
-              created_at: now,
-            }),
-          );
-        }
         const view = this.#materializeWorkItem(item);
         if (idemKey) {
           this.#idempotencyCache.set(`work_item:${idemKey}`, {
@@ -5872,17 +5775,9 @@ export class FakeBackend {
     if (!sub) {
       if (req.method === 'GET') {
         const view = this.#materializeWorkItem(item);
-        const children = this.workItems
-          .filter((c) => c.parent_item_id === item.id)
-          .sort(
-            (a, b) =>
-              a.created_at.localeCompare(b.created_at) ||
-              a.id.localeCompare(b.id),
-          )
-          .map((c) => this.#materializeWorkItem(c));
         const detail: WorkItemDetailView = {
           ...view,
-          children,
+          children: [],
           dependencies: structuredClone(
             this.workItemDependencies[item.id] ?? [],
           ),

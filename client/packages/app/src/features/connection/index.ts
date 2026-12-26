@@ -93,7 +93,6 @@ export {
 export {
   invalidateWorkItemQueries,
   useDoneRootItemsQuery,
-  useExpandedChildrenQueries,
   useNeedsYouChildrenQuery,
   useWorkItemCommentsQuery,
   useWorkItemDetail,

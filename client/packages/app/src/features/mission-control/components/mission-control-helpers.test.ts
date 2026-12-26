@@ -48,7 +48,7 @@ function makeItem(
   return {
     blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
-    depth: overrides.parent_item_id ? 1 : 0,
+    depth: 0,
     description: '',
     done_means: '',
     pending_inbox_count: overrides.status === 'needs_you' ? 1 : 0,
@@ -117,7 +117,6 @@ describe('mission-control-helpers (pure Node)', () => {
       id: 'wi-112',
       title: 'OneBot 默认用哪种连接？',
       status: 'needs_you',
-      parent_item_id: 'wi-101',
       parent_title: '连接器适配器拆分',
       owner_bot_id: 'bot-be',
       owner_bot_name: '后端',
@@ -286,7 +285,6 @@ describe('mission-control-helpers (pure Node)', () => {
       id: 'wi-112',
       title: 'OneBot 默认用哪种连接？',
       status: 'needs_you',
-      parent_item_id: 'wi-101',
       owner_bot_id: 'bot-be',
       owner_bot_name: '后端',
       github_pr_snapshot: {
@@ -350,7 +348,6 @@ describe('mission-control-helpers (pure Node)', () => {
       id: 'wi-112',
       title: 'Oldest child',
       status: 'needs_you',
-      parent_item_id: 'wi-101',
       owner_bot_id: 'bot-be',
       owner_bot_name: '后端',
       waiting_since: '2026-12-23T08:15:00.000Z',

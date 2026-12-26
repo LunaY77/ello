@@ -173,7 +173,7 @@ export function MissionControlPage({
     return map;
   }, [allBots]);
 
-  // 按 item.id 去重拍平 items / childrenByParent / needsYouChildren，确保历史带 parent_item_id 的工作项零丢弃、零重复投影
+  // 按 item.id 去重拍平 items / childrenByParent / needsYouChildren，确保工作项零丢弃、零重复投影
   const flattenedItems = useMemo(() => {
     const map = new Map<string, MissionControlItem>();
     for (const item of items) {

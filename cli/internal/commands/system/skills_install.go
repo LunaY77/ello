@@ -89,7 +89,7 @@ func newSkillSyncCmd(rt *clictx.Runtime, operation, short string) *cobra.Command
 	cmd.Flags().StringVar(&opts.agent, "agent", opts.agent, "Target agent preset: universal|claude|codex|gemini|ello")
 	cmd.Flags().StringVar(&opts.dir, "dir", "", "Explicit target skills directory path")
 	cmd.Flags().BoolVar(&opts.local, "local", false, "Install into the current project directory instead of user home")
-	cmd.Flags().BoolVar(&opts.force, "force", false, "Back up modified or unmanaged skill folders to ~/.ello/skill-backups/ before replacing")
+	cmd.Flags().BoolVar(&opts.force, "force", false, "Back up modified or unmanaged skill folders to <data-dir>/skill-backups/ before replacing")
 	return cmd
 }
 
@@ -401,10 +401,11 @@ func applySkillPlans(
 				var err error
 				backupRoot, err = prepareSkillBackupDir(rt)
 				if err != nil {
+					backupBase := filepath.Join(rt.DataDir(), "skill-backups")
 					return clictx.RuntimeErr(
 						output.CodeInternalError,
 						err.Error(),
-						"Ensure ~/.ello/skill-backups is a safe writable directory.",
+						fmt.Sprintf("Ensure %s is a safe writable directory.", backupBase),
 						map[string]any{"reason": "skill_backup_failed"},
 					)
 				}
@@ -489,7 +490,8 @@ func applySkillPlans(
 	}
 	var guidance string
 	if len(conflicts) > 0 {
-		guidance = "Skipped locally modified or unmanaged SKILL.md files to preserve edits. Review changes or re-run with --force to back up into ~/.ello/skill-backups/ before replacing."
+		backupBase := filepath.Join(rt.DataDir(), "skill-backups")
+		guidance = fmt.Sprintf("Skipped locally modified or unmanaged SKILL.md files to preserve edits. Review changes or re-run with --force to back up into %s before replacing.", backupBase)
 	} else if !wroteAny && operation == "update" && summary.Skipped > 0 && summary.UpToDate == 0 {
 		guidance = "No previously installed Ello skills were found in the target directory. Run 'ello skills install' to install them."
 	}

@@ -58,7 +58,6 @@ function buildNeedsYouWorkItem(
     origin_bot_id: null,
     origin_bot_name: null,
     owner_bot_name: 'dev-lead',
-    parent_item_id: null,
     pending_inbox_count: 0,
     pending_inbox_ids: [],
     priority: 'p0',

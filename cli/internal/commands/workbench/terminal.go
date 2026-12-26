@@ -114,8 +114,8 @@ func newTerminalCmd(rt *clictx.Runtime) *cobra.Command {
 
 func resolveHostBotID(cmd *cobra.Command, client *api.Client, caller clictx.CallerContext, botID string) (string, error) {
 	clean := strings.TrimSpace(botID)
-	if !caller.IsAgentRun && clean != "" && !strings.HasPrefix(clean, "bot_") {
-		return clictx.ResolveBotRef(cmd.Context(), client, clean, "--bot")
+	if !caller.IsAgentRun && clean != "" {
+		return clictx.ResolveBotExact(cmd.Context(), client, clean)
 	}
 	return clean, nil
 }
