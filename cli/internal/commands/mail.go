@@ -32,6 +32,9 @@ func newMailCmd(rt *cliRuntime) *cobra.Command {
 func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 	var (
 		to          string
+		itemID      string
+		sessionID   string
+		newSession  bool
 		body        string
 		kind        string
 		payloadJSON string
@@ -42,15 +45,18 @@ func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "send",
-		Short: "Send a persistent mailbox message to a peer Bot",
+		Short: "Send a point-to-point mailbox message to a peer Bot",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff|task|question] --json"
-			if strings.TrimSpace(to) == "" {
-				return rt.failValidation("--to is required.", hint)
+			const hint = "ello mail send --to 'bot:<name>' --body '<message>' [--kind status|broadcast|handoff|task|question] [--item '<wi_id>'] [--session '<sid>'] [--new-session] --json"
+			if strings.TrimSpace(to) == "" && strings.TrimSpace(sessionID) == "" {
+				return rt.failValidation("--to or --session is required.", hint)
 			}
 			if !slices.Contains(validMailKinds, kind) {
 				return rt.failValidation(fmt.Sprintf("Invalid --kind %q (allowed: status|broadcast|handoff|task|question).", kind), hint)
+			}
+			if kind == "status" && newSession {
+				return rt.failValidation("Cannot combine --kind status with --new-session; status updates never wake or open peer sessions.", hint)
 			}
 			extraPayload, err := parseJSONObjectOption(payloadJSON, "--payload-json")
 			if err != nil {
@@ -62,6 +68,9 @@ func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 			}
 			resp, err := client.MailSend(cmd.Context(), &api.MailSendRequest{
 				To:         strings.TrimSpace(to),
+				ItemID:     strings.TrimSpace(itemID),
+				SessionID:  strings.TrimSpace(sessionID),
+				NewSession: newSession,
 				Body:       body,
 				Kind:       kind,
 				Payload:    extraPayload,
@@ -76,11 +85,14 @@ func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 			return renderMailSendResult(rt, resp)
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot_id, or session_id")
+	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot:<name>, bot_id, or session_id")
+	cmd.Flags().StringVar(&itemID, "item", "", "Optional WorkItem ID (routes to item session, or logs status comment without waking)")
+	cmd.Flags().StringVar(&sessionID, "session", "", "Optional explicit target session ID")
+	cmd.Flags().BoolVar(&newSession, "new-session", false, "Open a fresh target session on the peer Bot (forbidden with --kind status)")
 	cmd.Flags().StringVar(&body, "body", "", "Message body text")
 	cmd.Flags().StringVar(&kind, "kind", "status", "Message kind: status|broadcast|handoff|task|question")
 	cmd.Flags().StringVar(&payloadJSON, "payload-json", "", "Optional JSON object metadata payload")
-	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID")
+	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional coordination scope ID")
 	cmd.Flags().StringVar(&threadID, "thread-id", "", "Optional discussion thread ID")
 	cmd.Flags().StringVar(&worktreeID, "worktree-id", "", "Optional worktree scope")
 	cmd.Flags().BoolVar(&wake, "wake", true, "Schedule wake-up of target session")
@@ -90,6 +102,9 @@ func newMailSendCmd(rt *cliRuntime) *cobra.Command {
 func newMailAskCmd(rt *cliRuntime) *cobra.Command {
 	var (
 		to             string
+		itemID         string
+		sessionID      string
+		newSession     bool
 		question       string
 		wait           bool
 		timeoutSeconds float64
@@ -100,12 +115,12 @@ func newMailAskCmd(rt *cliRuntime) *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "ask",
-		Short: "Ask a peer Bot a question with optional hot-path wait",
+		Short: "Ask a peer Bot a question with optional hot-path wait and instant early exit",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			const hint = "ello mail ask --to '<Bot Name>' --question '<question>' [--wait] [--timeout 180] --json"
-			if strings.TrimSpace(to) == "" || strings.TrimSpace(question) == "" {
-				return rt.failValidation("--to and --question are required.", hint)
+			const hint = "ello mail ask --to 'bot:<name>' --question '<question>' [--item '<wi_id>'] [--session '<sid>'] [--new-session] [--wait] [--timeout 180] --json"
+			if (strings.TrimSpace(to) == "" && strings.TrimSpace(sessionID) == "") || strings.TrimSpace(question) == "" {
+				return rt.failValidation("--to (or --session) and --question are required.", hint)
 			}
 			if cmd.Flags().Changed("timeout") && (timeoutSeconds <= 0 || timeoutSeconds > 3600) {
 				return rt.failValidation("--timeout must be between 1 and 3600 seconds.", hint)
@@ -120,6 +135,9 @@ func newMailAskCmd(rt *cliRuntime) *cobra.Command {
 			}
 			req := &api.MailAskRequest{
 				To:         strings.TrimSpace(to),
+				ItemID:     strings.TrimSpace(itemID),
+				SessionID:  strings.TrimSpace(sessionID),
+				NewSession: newSession,
 				Question:   strings.TrimSpace(question),
 				Wait:       wait,
 				Payload:    extraPayload,
@@ -145,12 +163,15 @@ func newMailAskCmd(rt *cliRuntime) *cobra.Command {
 			return renderMailAskResult(rt, resp)
 		},
 	}
-	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot_id, or session_id")
+	cmd.Flags().StringVar(&to, "to", "", "Target Bot name, bot:<name>, bot_id, or session_id")
+	cmd.Flags().StringVar(&itemID, "item", "", "Optional WorkItem ID for target session routing")
+	cmd.Flags().StringVar(&sessionID, "session", "", "Optional explicit target session ID")
+	cmd.Flags().BoolVar(&newSession, "new-session", false, "Open a fresh target session on the peer Bot")
 	cmd.Flags().StringVar(&question, "question", "", "Question to ask the peer Bot")
 	cmd.Flags().BoolVar(&wait, "wait", false, "Wait for peer reply on the hot path")
 	cmd.Flags().Float64Var(&timeoutSeconds, "timeout", defaultMailHotWaitSeconds, "Hot-path wait timeout in seconds (1-3600)")
 	cmd.Flags().StringVar(&payloadJSON, "payload-json", "", "Optional JSON object context payload")
-	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional Swarm ID")
+	cmd.Flags().StringVar(&swarmID, "swarm-id", "", "Optional coordination scope ID")
 	cmd.Flags().StringVar(&threadID, "thread-id", "", "Optional discussion thread ID")
 	cmd.Flags().StringVar(&worktreeID, "worktree-id", "", "Optional worktree scope")
 	return cmd
@@ -276,9 +297,15 @@ func renderMailSendResult(rt *cliRuntime, resp map[string]any) error {
 		pairs = append(pairs, [2]string{"STATUS", status})
 	}
 	appendKVIfPresent(&pairs, "DELIVERY_DISPOSITION", resp["delivery_disposition"])
-	if v, ok := resp["swarm_created"].(bool); ok {
-		pairs = append(pairs, [2]string{"SWARM_CREATED", fmt.Sprint(v)})
+	if v, ok := resp["recorded"].(bool); ok {
+		pairs = append(pairs, [2]string{"RECORDED", fmt.Sprint(v)})
 	}
+	if v, ok := resp["delivered"].(bool); ok {
+		pairs = append(pairs, [2]string{"DELIVERED", fmt.Sprint(v)})
+	}
+	appendKVIfPresent(&pairs, "WORK_ITEM_ID", resp["work_item_id"])
+	appendKVIfPresent(&pairs, "COMMENT_ID", resp["comment_id"])
+	appendKVIfPresent(&pairs, "USAGE_HINT", resp["usage_hint"])
 	if v, ok := resp["created_session"].(bool); ok {
 		pairs = append(pairs, [2]string{"CREATED_SESSION", fmt.Sprint(v)})
 	}
@@ -310,6 +337,8 @@ func renderMailAskResult(rt *cliRuntime, resp map[string]any) error {
 	}
 	appendKVIfPresent(&pairs, "TARGET_STATE", resp["target_state"])
 	appendKVIfPresent(&pairs, "TARGET_ACTIVE_RUN_ID", resp["target_active_run_id"])
+	appendKVIfPresent(&pairs, "TARGET_RUN_STATUS", resp["target_run_status"])
+	appendKVIfPresent(&pairs, "TARGET_LAST_SUMMARY", resp["target_last_summary"])
 	if cnt := mapInt(resp, "target_pending_approval_count"); cnt > 0 {
 		pairs = append(pairs, [2]string{"TARGET_PENDING_APPROVAL_COUNT", fmt.Sprintf("%d", cnt)})
 	}

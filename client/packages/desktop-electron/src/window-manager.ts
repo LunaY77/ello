@@ -145,11 +145,14 @@ function normalizeTabUrl(url: string | null | undefined): string {
 const ALWAYS_FORBIDDEN_LOCAL_SEGMENTS_RE =
   /^(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
 const ELLO_SEGMENT_RE = /^\.ello$/i;
+const SAFE_MANAGED_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const WINDOWS_RESERVED_DEVICE_RE =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
 const SENSITIVE_LOCAL_FILE_PATTERNS = [
-  /^\.env(?:\.|$)/i,
+  /^\.env/i,
   /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
   /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
-  /^ello\.db(?:-(?:wal|shm|journal))?$/i,
+  /^ello\.db(?:[.-](?:wal|shm|journal)|\.|$)/i,
   /^(?:server_identity\.json|connector\.key)$/i,
   /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
   /^(?:shadow|passwd|sudoers)$/i,
@@ -356,33 +359,74 @@ function resolveCandidateElloHomes(
   return candidates;
 }
 
-function isAllowedManagedWorktreeRelSegments(
+function hasUnsafePathSegment(seg: string): boolean {
+  if (!seg || seg === '.' || seg === '..') return true;
+  if (seg.includes(':') || /[. ]$/.test(seg)) return true;
+  return WINDOWS_RESERVED_DEVICE_RE.test(seg);
+}
+
+function hasUnsafeLocalSyntax(rawPath: string): boolean {
+  const stripped = stripWindowsExtendedPrefix(rawPath);
+  const withoutDrive = /^[a-zA-Z]:[\\/]/.test(stripped)
+    ? stripped.slice(2)
+    : stripped;
+  const segments = withoutDrive
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter(Boolean);
+  return segments.some((seg) => hasUnsafePathSegment(seg));
+}
+
+function isAllowedManagedElloSubtreeRelSegments(
   relSegments: readonly string[],
   caseInsensitive: boolean,
 ): boolean {
   if (relSegments.length < 3) {
     return false;
   }
-  const first = relSegments[0] ?? '';
-  const isWorktreesDir = caseInsensitive
-    ? first.toLowerCase() === 'worktrees'
-    : first === 'worktrees';
-  if (!isWorktreesDir) {
+  const eq = (a: string | undefined, b: string): boolean =>
+    a !== undefined &&
+    (caseInsensitive ? a.toLowerCase() === b.toLowerCase() : a === b);
+
+  const first = relSegments[0];
+  const second = relSegments[1] ?? '';
+  const third = relSegments[2];
+  const isWorktreesSubtree = eq(first, 'worktrees');
+  const isBotWorkspaceSubtree =
+    eq(first, 'bots') &&
+    SAFE_MANAGED_ENTITY_ID_RE.test(second) &&
+    eq(third, 'workspace');
+  const isItemArtifactsSubtree =
+    eq(first, 'items') &&
+    SAFE_MANAGED_ENTITY_ID_RE.test(second) &&
+    eq(third, 'artifacts');
+
+  if (
+    !isWorktreesSubtree &&
+    !isBotWorkspaceSubtree &&
+    !isItemArtifactsSubtree
+  ) {
     return false;
   }
   return !relSegments
     .slice(1)
     .some(
-      (seg) => !seg || seg === '.' || seg === '..' || ELLO_SEGMENT_RE.test(seg),
+      (seg) =>
+        hasUnsafePathSegment(seg) ||
+        ELLO_SEGMENT_RE.test(seg) ||
+        ALWAYS_FORBIDDEN_LOCAL_SEGMENTS_RE.test(seg),
     );
 }
 
 /**
  * 判断真实路径是否命中敏感目录或敏感系统根：
  * - 严拦文件系统根、用户主目录根、系统目录（`/etc`、`C:\Windows` 等）与 `.ssh`/`.gnupg`/`.aws` 等凭据目录；
- * - 对 `~/.ello` / `$ELLO_HOME` / `$ELLO_DATA_DIR`，100% 严拦根目录及 `ello.db*`、`api.token`、`server_identity.json`、
- *   `run/`、`bots/`、`sessions/`、`traces/`、`worktrees/` 父目录等全部控制面路径，
- *   仅在经 `realpathSync.native` 消除符号链接/重解析点与 APFS 大小写伪装后精准放行 `<realpath($ELLO_HOME)>/worktrees/<project>/<wt>/` 受管工作树子树。
+ * - 对 `~/.ello` / `$ELLO_HOME` / `$ELLO_DATA_DIR`，严拦根目录及 `ello.db*`、`api.token`、`connector.key`、
+ *   `server_identity.json`、`run/`、`chat-scratch/`、`sessions/`、`traces/`、`bots/<id>/SOUL.md` 等全部控制面路径，
+ *   仅在经 `realpathSync.native` 消除符号链接/重解析点与 APFS 大小写伪装后精准放行以下受管子树：
+ *   `<realpath($ELLO_HOME)>/worktrees/<project>/<wt>/`、
+ *   `<realpath($ELLO_HOME)>/bots/<bot_id>/workspace/` 与
+ *   `<realpath($ELLO_HOME)>/items/<item_id>/artifacts/`。
  */
 export function isForbiddenLocalRoot(
   resolvedPath: string,
@@ -442,7 +486,7 @@ export function isForbiddenLocalRoot(
     return true;
   }
 
-  let matchedManagedWorktree = false;
+  let matchedManagedSubtree = false;
   const candidateElloHomes = resolveCandidateElloHomes(
     homeDirectory,
     isWindowsPath,
@@ -462,19 +506,19 @@ export function isForbiddenLocalRoot(
     );
     if (relSegments !== null) {
       if (
-        !isAllowedManagedWorktreeRelSegments(
+        !isAllowedManagedElloSubtreeRelSegments(
           relSegments,
           caseInsensitive || isWindowsStylePath(elloHome),
         )
       ) {
         return true;
       }
-      matchedManagedWorktree = true;
+      matchedManagedSubtree = true;
     }
   }
 
   if (
-    !matchedManagedWorktree &&
+    !matchedManagedSubtree &&
     segments.some((seg) => ELLO_SEGMENT_RE.test(seg))
   ) {
     return true;
@@ -491,6 +535,9 @@ function isSensitiveLocalFilePath(
   homeDirectory: string = homedir(),
   options?: LocalPathGuardOptions,
 ): boolean {
+  if (hasUnsafeLocalSyntax(resolvedFilePath)) {
+    return true;
+  }
   if (isForbiddenLocalRoot(resolvedFilePath, homeDirectory, options)) {
     return true;
   }
@@ -552,6 +599,9 @@ export function isLocalFileUrlAllowed(
   try {
     localPath = fileURLToPath(parsed);
   } catch {
+    return false;
+  }
+  if (isSensitiveLocalFilePath(localPath, homeDirectory, options)) {
     return false;
   }
   const realTarget = safeRealpath(localPath);

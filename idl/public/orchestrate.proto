@@ -55,6 +55,7 @@ message SwarmTaskView {
   optional string active_run_status = 22;
   optional string last_progress_at = 23;
   optional CoordinatorWakeView coordinator_wake = 24;
+  optional string work_item_id = 25;
 }
 
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.
@@ -75,7 +76,7 @@ message SwarmTaskListResponse {
 // BotMessageView is the redacted read-only projection of a persistent Bot mailbox message.
 message BotMessageView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
-  string swarm_id = 2 [(api.go_tag) = 'json:"swarm_id"'];
+  optional string swarm_id = 2;
   optional string from_session_id = 3;
   string from_bot_id = 4 [(api.go_tag) = 'json:"from_bot_id"'];
   optional string to_session_id = 5;

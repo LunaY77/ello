@@ -1316,6 +1316,7 @@
             "$ref": "#/components/schemas/BotMessageStatus"
           },
           "swarm_id": {
+            "nullable": true,
             "type": "string"
           },
           "thread_id": {
@@ -1345,7 +1346,6 @@
           "kind",
           "payload",
           "status",
-          "swarm_id",
           "to_bot_id"
         ],
         "type": "object"
@@ -8534,6 +8534,23 @@
         ],
         "type": "object"
       },
+      "RegisterWorkItemArtifactRequest": {
+        "description": "RegisterWorkItemArtifactRequest writes or registers a shared artifact under items/<item_id>/artifacts/.",
+        "properties": {
+          "content_type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "data_base64": {
+            "nullable": true,
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "RenameDeviceRequest": {
         "description": "RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.",
         "properties": {
@@ -10235,6 +10252,10 @@
           "waiting_for_user": {
             "type": "boolean"
           },
+          "work_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
           "worktree_branch": {
             "nullable": true,
             "type": "string"
@@ -11691,6 +11712,73 @@
         ],
         "type": "string"
       },
+      "WorkItemArtifactListResponse": {
+        "description": "WorkItemArtifactListResponse returns shared artifacts and directory path for a work item.",
+        "properties": {
+          "artifacts_dir": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemArtifactView"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "artifacts_dir",
+          "item_id",
+          "items"
+        ],
+        "type": "object"
+      },
+      "WorkItemArtifactView": {
+        "description": "WorkItemArtifactView describes a file stored in items/<item_id>/artifacts/\n or a backward-compatible attachment in attachments/<item_id>/.",
+        "properties": {
+          "content_type": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "filename": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "rel_path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content_type",
+          "created_at",
+          "filename",
+          "item_id",
+          "rel_path",
+          "size_bytes",
+          "source",
+          "uri"
+        ],
+        "type": "object"
+      },
       "WorkItemAskOptionView": {
         "description": "WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment.",
         "properties": {
@@ -11922,7 +12010,7 @@
         "type": "object"
       },
       "WorkItemDetailView": {
-        "description": "WorkItemDetailView extends WorkItemView with children, dependencies, and links.",
+        "description": "WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts.",
         "properties": {
           "active_ask": {
             "allOf": [
@@ -11931,6 +12019,16 @@
               }
             ],
             "nullable": true
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/WorkItemArtifactView"
+            },
+            "type": "array"
+          },
+          "artifacts_dir": {
+            "nullable": true,
+            "type": "string"
           },
           "blocked_by_item_ids": {
             "items": {
@@ -16871,6 +16969,112 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WorkItemView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/artifacts": {
+      "get": {
+        "operationId": "BotService_ListWorkItemArtifacts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemArtifactListResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "post": {
+        "operationId": "BotService_RegisterWorkItemArtifact",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterWorkItemArtifactRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemArtifactView"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/artifacts/metadata": {
+      "get": {
+        "operationId": "BotService_GetWorkItemArtifactMetadata",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemArtifactView"
                 }
               }
             },

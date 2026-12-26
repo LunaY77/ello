@@ -402,6 +402,7 @@ func buildCompletedOutcome(
 	ctxTokens, ctxWindow, breakdown, ctxEmitted := fwd.latestContextSnapshot()
 	return scheduler.RunOutcome{
 		Status:             scheduler.RunStatusCompleted,
+		Silent:             scheduler.IsNoReplyText(text),
 		AssistantText:      text,
 		ContextEmitted:     ctxEmitted,
 		Usage:              usage,
@@ -807,27 +808,32 @@ func (a *Adapter) persistAssistantTurn(
 
 	finalPersisted := false
 	if text := redactor.RedactText(msg.Text()); strings.TrimSpace(text) != "" {
-		_, err := a.journalCoord.AppendItem(ctx, sessjournal.AppendItemParams{
-			SessionID:      sessionID,
-			Role:           "assistant",
-			Content:        []sessjournal.OutputContentPart{{Type: "output_text", Text: text}},
-			RunID:          runID,
-			ResponseID:     msg.ResponseID,
-			Model:          modelName,
-			Usage:          toJournalItemUsage(msg.Usage),
-			HasFileChanges: hasFileChanges && len(msg.ToolCalls) == 0,
-		})
-		if err != nil {
-			slog.ErrorContext(ctx, "failed to persist native assistant message item",
-				"session_id", sessionID,
-				"run_id", derefStr(runID),
-				"error", err,
-			)
-			if firstErr == nil {
-				firstErr = err
+		if len(msg.ToolCalls) == 0 && scheduler.IsNoReplyText(text) {
+			// Exact single-turn NO_REPLY marker suppresses persisting a visible
+			// assistant message item so silent turns exit without UI noise.
+		} else {
+			_, err := a.journalCoord.AppendItem(ctx, sessjournal.AppendItemParams{
+				SessionID:      sessionID,
+				Role:           "assistant",
+				Content:        []sessjournal.OutputContentPart{{Type: "output_text", Text: text}},
+				RunID:          runID,
+				ResponseID:     msg.ResponseID,
+				Model:          modelName,
+				Usage:          toJournalItemUsage(msg.Usage),
+				HasFileChanges: hasFileChanges && len(msg.ToolCalls) == 0,
+			})
+			if err != nil {
+				slog.ErrorContext(ctx, "failed to persist native assistant message item",
+					"session_id", sessionID,
+					"run_id", derefStr(runID),
+					"error", err,
+				)
+				if firstErr == nil {
+					firstErr = err
+				}
+			} else if len(msg.ToolCalls) == 0 {
+				finalPersisted = true
 			}
-		} else if len(msg.ToolCalls) == 0 {
-			finalPersisted = true
 		}
 	}
 

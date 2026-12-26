@@ -612,7 +612,53 @@ function pickBestSearchMatch(
   return null;
 }
 
-function resolveWorkspaceFileTarget(
+const SAFE_SCOPE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+const EXPLICIT_FILE_SCOPE_PREFIX_RE =
+  /^(worktree|bot_workspace|item_artifacts|session_scratch):([^/]+)\/(.+)$/;
+
+const MANAGED_BOT_WORKSPACE_PATH_RE =
+  /(?:^~\/\.ello|\/\.ello)\/bots\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/workspace\/(.+)$/i;
+
+const MANAGED_ITEM_ARTIFACTS_PATH_RE =
+  /(?:^~\/\.ello|\/\.ello)\/(?:items\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/artifacts|attachments\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))\/(.+)$/i;
+
+/** 判断 worktreeId 是否为非 Git 虚拟文件作用域根（不应触发 Git status/diff 请求）。 */
+export function isVirtualFileScopeRootId(
+  worktreeId: string | null | undefined,
+): boolean {
+  if (!worktreeId) return false;
+  return (
+    worktreeId.startsWith('botws_') ||
+    worktreeId.startsWith('item_') ||
+    worktreeId.startsWith('scratch_') ||
+    worktreeId.startsWith('bot_workspace:') ||
+    worktreeId.startsWith('item_artifacts:') ||
+    worktreeId.startsWith('session_scratch:')
+  );
+}
+
+function hasParentTraversalSegment(relPath: string): boolean {
+  return relPath.split('/').some((seg) => seg === '..');
+}
+
+function toVirtualScopeWorktreeId(
+  kind: 'worktree' | 'bot_workspace' | 'item_artifacts' | 'session_scratch',
+  id: string,
+): string {
+  switch (kind) {
+    case 'bot_workspace':
+      return `botws_${id}`;
+    case 'item_artifacts':
+      return `item_${id}`;
+    case 'session_scratch':
+      return `scratch_${id}`;
+    default:
+      return id;
+  }
+}
+
+export function resolveWorkspaceFileTarget(
   worktreeId: string | null,
   normalizedInput: string,
   bootstrapWorktrees: readonly { id: string; path: string }[],
@@ -628,23 +674,80 @@ function resolveWorkspaceFileTarget(
       isExternalAbsolute: false,
     };
   }
-  if (normalizedInput.startsWith('/')) {
-    for (const wt of bootstrapWorktrees) {
-      const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
-      if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
+
+  // 1. 显式 File-Scope Root 前缀（worktree:<id>/...、bot_workspace:<id>/...、item_artifacts:<id>/...、session_scratch:<id>/...）
+  const explicitMatch = EXPLICIT_FILE_SCOPE_PREFIX_RE.exec(normalizedInput);
+  if (explicitMatch) {
+    const kind = explicitMatch[1] as
+      'worktree' | 'bot_workspace' | 'item_artifacts' | 'session_scratch';
+    const rawId = explicitMatch[2] ?? '';
+    const relPath = (explicitMatch[3] ?? '').replace(/^\.\//, '');
+    if (
+      SAFE_SCOPE_ID_RE.test(rawId) &&
+      relPath &&
+      !hasParentTraversalSegment(relPath)
+    ) {
+      return {
+        targetWorktreeId: toVirtualScopeWorktreeId(kind, rawId),
+        targetPath: relPath,
+        isExternalAbsolute: false,
+      };
+    }
+  }
+
+  // 2. 识别 `~/.ello/` 或绝对路径下的受管 Bot 工作区与 WorkItem 产物目录，跨 Web 与 Electron 统一走受控文件读取接口
+  const isTildePath =
+    normalizedInput === '~' || normalizedInput.startsWith('~/');
+  const isAbsPath =
+    normalizedInput.startsWith('/') || /^[A-Za-z]:\//.test(normalizedInput);
+
+  if (isTildePath || isAbsPath) {
+    if (isAbsPath) {
+      for (const wt of bootstrapWorktrees) {
+        const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
+        if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
+          return {
+            targetWorktreeId: wt.id,
+            targetPath: normalizedInput.slice(wtRoot.length + 1),
+            isExternalAbsolute: false,
+          };
+        }
+      }
+    }
+
+    const botWsMatch = MANAGED_BOT_WORKSPACE_PATH_RE.exec(normalizedInput);
+    if (botWsMatch) {
+      const botId = botWsMatch[1] ?? '';
+      const relPath = (botWsMatch[2] ?? '').replace(/^\.\//, '');
+      if (botId && relPath && !hasParentTraversalSegment(relPath)) {
         return {
-          targetWorktreeId: wt.id,
-          targetPath: normalizedInput.slice(wtRoot.length + 1),
+          targetWorktreeId: `botws_${botId}`,
+          targetPath: relPath,
           isExternalAbsolute: false,
         };
       }
     }
+
+    const itemArtMatch = MANAGED_ITEM_ARTIFACTS_PATH_RE.exec(normalizedInput);
+    if (itemArtMatch) {
+      const itemId = itemArtMatch[1] ?? itemArtMatch[2] ?? '';
+      const relPath = (itemArtMatch[3] ?? '').replace(/^\.\//, '');
+      if (itemId && relPath && !hasParentTraversalSegment(relPath)) {
+        return {
+          targetWorktreeId: `item_${itemId}`,
+          targetPath: relPath,
+          isExternalAbsolute: false,
+        };
+      }
+    }
+
     return {
       targetWorktreeId: null,
       targetPath: normalizedInput,
       isExternalAbsolute: true,
     };
   }
+
   return {
     targetWorktreeId: worktreeId,
     targetPath: normalizedInput.replace(/^\.\//, ''),
@@ -862,7 +965,11 @@ export function useWorktreeGitStatus(
       if (!shell || !worktreeId) throw new Error('Not connected');
       return shell.api.getWorktreeGitStatus(worktreeId, repoPath, signal);
     },
-    enabled: shell !== null && Boolean(worktreeId) && enabled,
+    enabled:
+      shell !== null &&
+      Boolean(worktreeId) &&
+      !isVirtualFileScopeRootId(worktreeId) &&
+      enabled,
   });
 }
 
@@ -889,7 +996,11 @@ export function useWorktreeGitDiff(
         signal,
       );
     },
-    enabled: shell !== null && Boolean(worktreeId) && enabled,
+    enabled:
+      shell !== null &&
+      Boolean(worktreeId) &&
+      !isVirtualFileScopeRootId(worktreeId) &&
+      enabled,
   });
 }
 

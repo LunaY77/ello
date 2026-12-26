@@ -1163,6 +1163,38 @@ export interface paths {
     patch: operations['BotService_UpdateWorkItem'];
     trace?: never;
   };
+  '/v1/items/{item_id}/artifacts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['BotService_ListWorkItemArtifacts'];
+    put?: never;
+    post: operations['BotService_RegisterWorkItemArtifact'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/artifacts/metadata': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get: operations['BotService_GetWorkItemArtifactMetadata'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/items/{item_id}/attachments': {
     parameters: {
       query?: never;
@@ -3058,7 +3090,7 @@ export interface components {
       queued_reason?: string | null;
       reply_to_msg_id?: string | null;
       status: components['schemas']['BotMessageStatus'];
-      swarm_id: string;
+      swarm_id?: string | null;
       thread_id?: string | null;
       to_bot_id: string;
       to_session_id?: string | null;
@@ -5209,6 +5241,12 @@ export interface components {
       token_estimate: number;
       uri: string;
     };
+    /** @description RegisterWorkItemArtifactRequest writes or registers a shared artifact under items/<item_id>/artifacts/. */
+    RegisterWorkItemArtifactRequest: {
+      content_type?: string | null;
+      data_base64?: string | null;
+      rel_path?: string;
+    };
     /** @description RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id. */
     RenameDeviceRequest: {
       name?: string;
@@ -5719,6 +5757,7 @@ export interface components {
       title: string;
       updated_at: string;
       waiting_for_user: boolean;
+      work_item_id?: string | null;
       worktree_branch?: string | null;
       worktree_id?: string | null;
     };
@@ -6158,6 +6197,28 @@ export interface components {
     UsageWindow: '24h' | '7d' | '30d' | '90d';
     /** @enum {string} */
     WhoCanAskMode: 'owner_only' | 'whitelist' | 'any_connector_peer';
+    /** @description WorkItemArtifactListResponse returns shared artifacts and directory path for a work item. */
+    WorkItemArtifactListResponse: {
+      artifacts_dir: string;
+      item_id: string;
+      items: components['schemas']['WorkItemArtifactView'][];
+    };
+    /**
+     * @description WorkItemArtifactView describes a file stored in items/<item_id>/artifacts/
+     *      or a backward-compatible attachment in attachments/<item_id>/.
+     */
+    WorkItemArtifactView: {
+      content_type: string;
+      created_at: string;
+      filename: string;
+      item_id: string;
+      rel_path: string;
+      sha256?: string;
+      /** Format: int64 */
+      size_bytes: number;
+      source: string;
+      uri: string;
+    };
     /** @description WorkItemAskOptionView describes a single preset choice inside a Needs you ask comment. */
     WorkItemAskOptionView: {
       description?: string | null;
@@ -6220,9 +6281,11 @@ export interface components {
       status?: components['schemas']['WorkItemStatus'] | null;
       title?: string | null;
     };
-    /** @description WorkItemDetailView extends WorkItemView with children, dependencies, and links. */
+    /** @description WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts. */
     WorkItemDetailView: {
       active_ask?: components['schemas']['WorkItemAskView'] | null;
+      artifacts?: components['schemas']['WorkItemArtifactView'][];
+      artifacts_dir?: string | null;
       blocked_by_item_ids: string[];
       children: components['schemas']['WorkItemView'][];
       closed_at?: string | null;
@@ -8986,6 +9049,78 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WorkItemView'];
+        };
+      };
+    };
+  };
+  BotService_ListWorkItemArtifacts: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemArtifactListResponse'];
+        };
+      };
+    };
+  };
+  BotService_RegisterWorkItemArtifact: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['RegisterWorkItemArtifactRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemArtifactView'];
+        };
+      };
+    };
+  };
+  BotService_GetWorkItemArtifactMetadata: {
+    parameters: {
+      query?: {
+        path?: string | null;
+      };
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkItemArtifactView'];
         };
       };
     };

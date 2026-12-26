@@ -53,8 +53,8 @@ func (s *Service) ReadMemoryIndex(ctx context.Context, botID string) (*IndexDocu
 }
 
 // WriteMemoryIndex atomically updates a Bot's authoritative top-level MEMORY.md
-// and synchronized memory/MEMORY.md mirror under per-Bot keylock serialization
-// and strong ETag optimistic locking (HTTP 409 ETAG_CONFLICT on mismatch).
+// under per-Bot keylock serialization and strong ETag optimistic locking
+// (HTTP 409 ETAG_CONFLICT on mismatch).
 func (s *Service) WriteMemoryIndex(
 	ctx context.Context,
 	botID, content, expectedETag string,
@@ -79,7 +79,6 @@ func (s *Service) WriteMemoryIndex(
 	defer unlock()
 
 	topRel := rootRel + "/" + MemoryIndexFilename
-	mirrorRel := rootRel + "/memory/" + MemoryIndexFilename
 
 	currentBytes, _, _, err := s.sandbox.ReadRegularFile(topRel)
 	if err != nil {
@@ -96,9 +95,6 @@ func (s *Service) WriteMemoryIndex(
 	}
 
 	newBytes := []byte(content)
-	if _, err := s.sandbox.WriteFileAtomic(mirrorRel, newBytes); err != nil {
-		return nil, err
-	}
 	updatedAt, err := s.sandbox.WriteFileAtomic(topRel, newBytes)
 	if err != nil {
 		return nil, err

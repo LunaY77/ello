@@ -24,6 +24,10 @@ const MESSAGES: Record<string, string> = {
   PERMISSION_DENIED: '权限不足，操作被拒绝',
   BOT_PROJECT_FORBIDDEN: '该 Bot 未被授权访问此项目',
   NOT_FOUND: '未找到请求的资源',
+  RESOURCE_NOT_FOUND: '未找到请求的资源或文件',
+  WORKBENCH_PATH_FORBIDDEN:
+    '当前路径不在允许访问的工作区范围内或属于受保护文件',
+  HARD_BLOCKED_L3: '该路径触发安全策略限制，已被禁止访问',
   CONFLICT_REVISION: '数据已被其他端修改，请刷新后重试',
   RUN_ACTIVE: '当前会话有任务正在运行，请先停止或等待完成',
   MODEL_UNAVAILABLE: '所选模型当前不可用，可切换备选模型或原地交接',
@@ -54,6 +58,10 @@ const MESSAGES_EN: Record<string, string> = {
   PERMISSION_DENIED: 'Permission denied',
   BOT_PROJECT_FORBIDDEN: 'This bot is not authorized to access this project',
   NOT_FOUND: 'Requested resource not found',
+  RESOURCE_NOT_FOUND: 'Requested resource or file not found',
+  WORKBENCH_PATH_FORBIDDEN:
+    'Path is outside the allowed workspace scope or refers to a protected file',
+  HARD_BLOCKED_L3: 'Access to this path is blocked by security policy',
   CONFLICT_REVISION:
     'Data was modified elsewhere; please refresh and try again',
   RUN_ACTIVE: 'A run is already active in this session; stop or wait for it',
@@ -118,12 +126,24 @@ export function describeError(
         Object.keys(error.details).length === 0)
         ? ''
         : `\n${JSON.stringify(error.details, null, 2)}`;
+    const entity =
+      error.details &&
+      typeof error.details === 'object' &&
+      !Array.isArray(error.details) &&
+      'entity' in error.details &&
+      typeof (error.details as { entity?: unknown }).entity === 'string'
+        ? (error.details as { entity: string }).entity
+        : '';
+    const isMissingFile =
+      error.code === 'RESOURCE_NOT_FOUND' &&
+      (entity === 'file' || entity === 'workspace_file');
+    const text = isMissingFile
+      ? locale === 'en'
+        ? 'Target file not found; check the path or workspace scope'
+        : '未找到目标文件，请检查路径或所属工作区'
+      : errorText(error.code, error.message || `HTTP ${error.status}`, locale);
     return {
-      text: errorText(
-        error.code,
-        error.message || `HTTP ${error.status}`,
-        locale,
-      ),
+      text,
       code: error.code,
       detail: error.message ? `${error.message}${details}` : null,
     };

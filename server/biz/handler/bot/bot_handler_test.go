@@ -562,8 +562,14 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("Create bot: %v", err)
 	}
 
-	// 1. WorkItem CRUD, Comments, Dependencies, Links.
-	r, b := doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, map[string]string{
+	// 1. Flat WorkItem CRUD, Shared Artifacts, Comments, Links.
+	// Empty list MUST serialize `"items":[]` (never omitting the key).
+	r, b := doReq(t, http.MethodGet, env.baseURL+"/v1/items", env.token, nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), `"items":[]`) {
+		t.Fatalf("GET empty /v1/items = %d (%s), want 200 with \"items\":[]", r.StatusCode, string(b))
+	}
+
+	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, map[string]string{
 		"Idempotency-Key": "create-wi-1",
 	}, map[string]any{
 		"owner_bot_id": botView.ID,
@@ -577,13 +583,23 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	var parent workitem.View
 	mustUnmarshal(t, b, &parent)
 
+	// Hierarchical child creation is rejected on flat work items (422).
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, nil, map[string]any{
 		"owner_bot_id":   botView.ID,
 		"parent_item_id": parent.ID,
 		"title":          "Child task",
 	})
+	if r.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("POST child item = %d, want 422 (%s)", r.StatusCode, string(b))
+	}
+
+	// Peer flat work item succeeds.
+	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, nil, map[string]any{
+		"owner_bot_id": botView.ID,
+		"title":        "Peer task",
+	})
 	if r.StatusCode != http.StatusCreated {
-		t.Fatalf("POST child item = %d, want 201 (%s)", r.StatusCode, string(b))
+		t.Fatalf("POST peer item = %d, want 201 (%s)", r.StatusCode, string(b))
 	}
 	var child workitem.View
 	mustUnmarshal(t, b, &child)
@@ -619,16 +635,30 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("GET comments = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
 
-	// Dependencies.
+	// Blocking dependencies are rejected on flat work items (422).
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+parent.ID+"/dependencies", env.token, nil, map[string]any{
 		"depends_on_item_id": child.ID,
 	})
-	if r.StatusCode != http.StatusCreated {
-		t.Fatalf("POST dependency = %d, want 201 (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("POST dependency = %d, want 422 (%s)", r.StatusCode, string(b))
 	}
-	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/items/"+parent.ID+"/dependencies/"+child.ID, env.token, nil, nil)
-	if r.StatusCode != http.StatusNoContent {
-		t.Fatalf("DELETE dependency = %d, want 204 (%s)", r.StatusCode, string(b))
+
+	// Shared artifacts store: register, list, metadata.
+	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+parent.ID+"/artifacts", env.token, nil, map[string]any{
+		"rel_path":     "notes/summary.md",
+		"content_type": "text/markdown",
+		"data_base64":  "IyBTdW1tYXJ5CkFsbCBncmVlbi4K",
+	})
+	if r.StatusCode != http.StatusCreated {
+		t.Fatalf("POST artifact = %d, want 201 (%s)", r.StatusCode, string(b))
+	}
+	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+parent.ID+"/artifacts", env.token, nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), "notes/summary.md") {
+		t.Fatalf("GET artifacts = %d (%s)", r.StatusCode, string(b))
+	}
+	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+parent.ID+"/artifacts/metadata?path=notes/summary.md", env.token, nil, nil)
+	if r.StatusCode != http.StatusOK || !strings.Contains(string(b), "notes/summary.md") {
+		t.Fatalf("GET artifact metadata = %d (%s)", r.StatusCode, string(b))
 	}
 
 	// Links.
@@ -688,14 +718,10 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("unexpected 416 response: range=%q bodyLen=%d", r.Header.Get("Content-Range"), len(b))
 	}
 
-	// Delete parent with open child -> 409, then force=true -> 204.
+	// Delete flat work item cleanly -> 204.
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/items/"+parent.ID, env.token, nil, nil)
-	if r.StatusCode != http.StatusConflict {
-		t.Fatalf("DELETE parent with open child = %d, want 409 (%s)", r.StatusCode, string(b))
-	}
-	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/items/"+parent.ID+"?force=true", env.token, nil, nil)
 	if r.StatusCode != http.StatusNoContent {
-		t.Fatalf("DELETE parent force=true = %d, want 204 (%s)", r.StatusCode, string(b))
+		t.Fatalf("DELETE flat work item = %d, want 204 (%s)", r.StatusCode, string(b))
 	}
 
 	// 3. Unified Inbox Routes: LIST / GET / RESOLVE.
@@ -806,8 +832,8 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 			assertOpenAPINoPathParamLeak(t, method, routePath, genDoc.Components.Schemas, genOp)
 		}
 	}
-	if matchedCount != 52 {
-		t.Fatalf("expected 52 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
+	if matchedCount != 55 {
+		t.Fatalf("expected 55 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
 	}
 
 	// 3. Verify attachment Range endpoint is also present in docs/openapi.json.

@@ -455,7 +455,7 @@ func (s *Service) GetBotTopic(ctx context.Context, botID, topic string) (*TopicD
 }
 
 // PutBotTopic creates or updates a Bot memory topic under optimistic locking
-// and atomically synchronizes both memory/MEMORY.md and top-level MEMORY.md.
+// and atomically updates the Bot's top-level MEMORY.md index.
 func (s *Service) PutBotTopic(ctx context.Context, botID, topic string, in PutTopicInput) (*TopicDetail, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err

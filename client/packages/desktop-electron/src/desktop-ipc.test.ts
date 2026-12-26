@@ -396,6 +396,17 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
         Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]),
       );
 
+      const elloRunDir = path.join(baseDir, '.ello', 'run');
+      mkdirSync(elloRunDir, { recursive: true });
+      const runServerJson = path.join(elloRunDir, 'server.json');
+      const connectorKey = path.join(baseDir, '.ello', 'connector.key');
+      const elloDb = path.join(baseDir, '.ello', 'ello.db');
+      const envrcFile = path.join(baseDir, '.envrc');
+      writeFileSync(runServerJson, '{"pid":1}', 'utf8');
+      writeFileSync(connectorKey, 'secret-connector', 'utf8');
+      writeFileSync(elloDb, 'sqlite', 'utf8');
+      writeFileSync(envrcFile, 'export SECRET=1', 'utf8');
+
       const okRes = readSafeLocalTextFile(skillFile, baseDir);
       expect(okRes.content).toContain('# Demo Skill');
       expect(okRes.sizeBytes).toBeGreaterThan(0);
@@ -404,7 +415,14 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       expect(tildeRes.content).toContain('# Demo Skill');
 
       expect(() => readSafeLocalTextFile(envFile, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(envrcFile, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(runServerJson, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(connectorKey, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(elloDb, baseDir)).toThrow();
       expect(() => readSafeLocalTextFile(sshKey, baseDir)).toThrow();
+      expect(() =>
+        readSafeLocalTextFile('C:\\Users\\alice\\note.txt:ads', baseDir),
+      ).toThrow();
       expect(() =>
         readSafeLocalTextFile(path.join(junctionToSsh, 'id_rsa'), baseDir),
       ).toThrow();
@@ -423,6 +441,28 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       expect(() =>
         readSafeLocalTextFile(path.join(baseDir, 'missing.md'), baseDir),
       ).toThrow();
+
+      // Custom --data-dir / elloHome run/ subtree must be blocked even when ELLO_DATA_DIR/ELLO_HOME env vars are unset.
+      const customElloHome = path.join(baseDir, 'custom-data-dir');
+      const customRunServerJson = path.join(
+        customElloHome,
+        'run',
+        'server.json',
+      );
+      mkdirSync(path.dirname(customRunServerJson), { recursive: true });
+      writeFileSync(customRunServerJson, '{"pid":9999}\n', 'utf8');
+      const prevDataDir = process.env.ELLO_DATA_DIR;
+      const prevHome = process.env.ELLO_HOME;
+      delete process.env.ELLO_DATA_DIR;
+      delete process.env.ELLO_HOME;
+      try {
+        expect(() =>
+          readSafeLocalTextFile(customRunServerJson, baseDir, customElloHome),
+        ).toThrow(/sensitive/i);
+      } finally {
+        if (prevDataDir !== undefined) process.env.ELLO_DATA_DIR = prevDataDir;
+        if (prevHome !== undefined) process.env.ELLO_HOME = prevHome;
+      }
     } finally {
       rmSync(baseDir, { recursive: true, force: true });
     }

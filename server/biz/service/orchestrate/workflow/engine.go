@@ -110,6 +110,25 @@ func WithWorkflowSpawner(spawn func(context.Context, func())) Option {
 	}
 }
 
+// WithEventWaitSweeper attaches the persistent event_waits timeout sweeper to
+// Engine's background scheduler loop so deadline waits share one unified timer.
+// When sweeper also implements ports.EventWaitExternalResolver, external_event
+// wait resolution is wired automatically.
+func WithEventWaitSweeper(sweeper ports.EventWaitTimeoutSweeper) Option {
+	return func(e *Engine) {
+		e.eventWaits = sweeper
+		if r, ok := sweeper.(ports.EventWaitExternalResolver); ok && e.externalEventWaits == nil {
+			e.externalEventWaits = r
+		}
+	}
+}
+
+// WithEventWaitExternalResolver attaches an explicit resolver used by
+// TriggerEvent to resolve matching active external_event waits.
+func WithEventWaitExternalResolver(resolver ports.EventWaitExternalResolver) Option {
+	return func(e *Engine) { e.externalEventWaits = resolver }
+}
+
 type queuedWorkflowTrigger struct {
 	workflowID     string
 	workflowRunID  string
@@ -146,6 +165,8 @@ type Engine struct {
 	redactor             ports.SecretRedactor
 	drainChecker         ports.DrainChecker
 	onceWaits            *OnceWaitService
+	eventWaits           ports.EventWaitTimeoutSweeper
+	externalEventWaits   ports.EventWaitExternalResolver
 	defaultWorkspaceRoot string
 	pollInterval         time.Duration
 	logger               *slog.Logger
@@ -196,6 +217,58 @@ func NewWorkflowEngine(db *dal.DBPair, opts ...Option) (*Engine, error) {
 // OnceWaits exposes the managed OnceWaitService for one-shot event/deadline waits.
 func (e *Engine) OnceWaits() *OnceWaitService {
 	return e.onceWaits
+}
+
+// SetEventWaitSweeper attaches or replaces the persistent event_waits timeout
+// sweeper driven by Engine's scheduler loop, synchronizes external_event
+// resolution when sweeper implements EventWaitExternalResolver, and wakes the
+// loop immediately.
+func (e *Engine) SetEventWaitSweeper(sweeper ports.EventWaitTimeoutSweeper) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.eventWaits = sweeper
+	if r, ok := sweeper.(ports.EventWaitExternalResolver); ok {
+		e.externalEventWaits = r
+	} else if sweeper == nil {
+		e.externalEventWaits = nil
+	}
+	e.mu.Unlock()
+	e.wakeScheduler()
+}
+
+// EventWaitSweeper returns the attached EventWaitTimeoutSweeper, if any.
+func (e *Engine) EventWaitSweeper() ports.EventWaitTimeoutSweeper {
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	ew := e.eventWaits
+	e.mu.Unlock()
+	return ew
+}
+
+// WakeScheduler nudges the background scheduler loop to recompute its sleep
+// duration immediately (used when a new event_waits deadline is armed).
+func (e *Engine) WakeScheduler() {
+	if e != nil {
+		e.wakeScheduler()
+	}
+}
+
+func (e *Engine) getEventWaitSweeper() ports.EventWaitTimeoutSweeper {
+	e.mu.Lock()
+	sw := e.eventWaits
+	e.mu.Unlock()
+	return sw
+}
+
+func (e *Engine) getExternalEventWaits() ports.EventWaitExternalResolver {
+	e.mu.Lock()
+	ew := e.externalEventWaits
+	e.mu.Unlock()
+	return ew
 }
 
 // IsDraining reports whether the engine is stopped or draining new work.

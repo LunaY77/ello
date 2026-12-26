@@ -30,12 +30,12 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
-	if err := rejectNullFields(fields, errno.ValidationError, "to", "body", "kind", "payload", "wake_target"); err != nil {
+	if err := rejectNullFields(fields, errno.ValidationError, "to", "body", "kind", "payload", "wake_target", "new_session"); err != nil {
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
-	if strings.TrimSpace(req.GetTo()) == "" {
-		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("to is required."))
+	if strings.TrimSpace(req.GetTo()) == "" && req.SessionId == nil {
+		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("to or session_id is required."))
 		return
 	}
 	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
@@ -58,6 +58,9 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 		FromBotID:     scope.BotID,
 		FromSessionID: scope.SessionID,
 		To:            req.GetTo(),
+		ItemID:        req.ItemId,
+		SessionID:     req.SessionId,
+		NewSession:    req.GetNewSession(),
 		Kind:          mailbox.BotMessageKind(strings.TrimSpace(req.GetKind())),
 		Body:          req.GetBody(),
 		Payload:       payloadRaw,
@@ -74,9 +77,19 @@ func (h *Handler) InternalMailSend(ctx context.Context, c *app.RequestContext) {
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
+	var msgPtr *mailbox.BotMessageView
+	if strings.TrimSpace(res.Message.ID) != "" {
+		mCopy := res.Message
+		msgPtr = &mCopy
+	}
 	pack.OK(c, InternalMailSendResponse{
 		OK:                  true,
-		Message:             res.Message,
+		Message:             msgPtr,
+		Recorded:            res.Recorded,
+		Delivered:           res.Delivered,
+		WorkItemID:          res.WorkItemID,
+		CommentID:           res.CommentID,
+		UsageHint:           res.UsageHint,
 		WokeSessionID:       res.WokeSessionID,
 		WokeRunID:           res.WokeRunID,
 		DeliveryDisposition: res.DeliveryDisposition,
@@ -103,12 +116,12 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
-	if err := rejectNullFields(fields, errno.ValidationError, "to", "question", "payload", "wait"); err != nil {
+	if err := rejectNullFields(fields, errno.ValidationError, "to", "question", "payload", "wait", "new_session"); err != nil {
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
-	if strings.TrimSpace(req.GetTo()) == "" || strings.TrimSpace(req.GetQuestion()) == "" {
-		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("to and question are required."))
+	if (strings.TrimSpace(req.GetTo()) == "" && req.SessionId == nil) || strings.TrimSpace(req.GetQuestion()) == "" {
+		h.writeInternalDomainError(ctx, c, errno.ValidationError.WithMessage("to (or session_id) and question are required."))
 		return
 	}
 	scopedSwarm, err := resolveScopedSwarmID(scope, req.SwarmId)
@@ -135,6 +148,9 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 		FromBotID:     scope.BotID,
 		FromSessionID: scope.SessionID,
 		To:            req.GetTo(),
+		ItemID:        req.ItemId,
+		SessionID:     req.SessionId,
+		NewSession:    req.GetNewSession(),
 		Question:      req.GetQuestion(),
 		Payload:       payloadRaw,
 		SwarmID:       optionalStringPtr(scopedSwarm),
@@ -160,6 +176,8 @@ func (h *Handler) InternalMailAsk(ctx context.Context, c *app.RequestContext) {
 		Reply:                      res.Reply,
 		TargetState:                res.TargetState,
 		TargetActiveRunID:          res.TargetActiveRunID,
+		TargetRunStatus:            res.TargetRunStatus,
+		TargetLastSummary:          res.TargetLastSummary,
 		TargetPendingApprovalCount: res.TargetPendingApprovalCount,
 		TargetPendingApprovals:     res.TargetPendingApprovals,
 		TargetLastActivityAt:       res.TargetLastActivityAt,
@@ -208,9 +226,11 @@ func (h *Handler) InternalMailInbox(ctx context.Context, c *app.RequestContext) 
 		h.writeInternalDomainError(ctx, c, err)
 		return
 	}
+	unreadCnt, _ := h.mailbox.CountUnreadMail(ctx, scope.SessionID, scope.BotID)
 	pack.OK(c, InternalMailInboxResponse{
-		OK:    true,
-		Items: items,
+		OK:              true,
+		Items:           items,
+		MailUnreadCount: unreadCnt,
 	})
 }
 

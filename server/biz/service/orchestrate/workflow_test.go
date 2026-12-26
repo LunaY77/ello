@@ -14,9 +14,11 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 func TestWorkflowCRUDNullClearRevisionAndCursor(t *testing.T) {
@@ -669,5 +671,94 @@ func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
 	}
 	if sec, err := workflow.ParseIntervalSeconds("365d"); err != nil || sec != workflow.MaxIntervalSeconds {
 		t.Fatalf("expected 365d == %d, got sec=%d err=%v", workflow.MaxIntervalSeconds, sec, err)
+	}
+}
+
+func TestTriggerEventResolvesExternalEventWaits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	tmpRoot := t.TempDir()
+	projID, wtID, _ := seedProjectWorktreeConnector(t, db, tmpRoot)
+	bot := seedBotAndSession(t, db, "ext-wait-bot", "native", &projID, &wtID)
+
+	sched := newStubScheduler()
+	ewSvc, err := eventwait.NewService(db, eventwait.WithScheduler(sched))
+	if err != nil {
+		t.Fatalf("eventwait.NewService: %v", err)
+	}
+	const secretToken = "ghp_ExternalWaitSecretToken1234567890ABCD"
+	redactor := eventbus.NewSecretRedactor()
+	eng, err := workflow.NewWorkflowEngine(
+		db,
+		workflow.WithWorkflowWorkspaceRoot(tmpRoot),
+		workflow.WithWorkflowRedactor(redactor),
+	)
+	if err != nil {
+		t.Fatalf("NewWorkflowEngine: %v", err)
+	}
+	// Attach via SetEventWaitSweeper to verify externalEventWaits is synchronized under lock.
+	eng.SetEventWaitSweeper(ewSvc)
+
+	armed, err := ewSvc.Create(ctx, eventwait.CreateInput{
+		TargetBotID:     bot.BotID,
+		TargetSessionID: bot.SessionID,
+		WaitKind:        eventwait.WaitKindExternalEvent,
+		MatchRefID:      "ci.build.finished",
+		Timeout:         10 * time.Minute,
+		PromptNote:      "Resume once CI build completes",
+	})
+	if err != nil || armed.State != eventwait.WaitStateActive {
+		t.Fatalf("Create external_event wait: %+v err=%v", armed, err)
+	}
+
+	oversized := strings.Repeat("X", workflow.MaxUntrustedEventFieldChars+512)
+	payloadBytes, err := json.Marshal(map[string]any{
+		"status": "green",
+		"secret": secretToken,
+		"detail": oversized,
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	trust := &workflow.EventTrustContext{
+		ActorLevel: "other",
+		ActorID:    "external_contributor",
+		Source:     "github",
+		Repo:       "LunaY77/ello",
+		Subject:    "PR #440",
+	}
+	if _, err := eng.TriggerEvent(ctx, "ci.build.finished", payloadBytes, trust); err != nil {
+		t.Fatalf("TriggerEvent: %v", err)
+	}
+
+	resolvedState := eventwait.WaitStateResolvedByEvent
+	items, err := ewSvc.List(ctx, eventwait.ListInput{
+		TargetBotID: &bot.BotID,
+		State:       &resolvedState,
+	})
+	if err != nil || len(items) != 1 || items[0].ID != armed.ID {
+		t.Fatalf("expected external_event wait resolved_by_event, got %+v err=%v", items, err)
+	}
+	sched.mu.Lock()
+	subs := append([]ports.RunSubmissionRequest(nil), sched.submissions...)
+	sched.mu.Unlock()
+	if len(subs) != 1 || subs[0].SessionID != bot.SessionID {
+		t.Fatalf("expected 1 external_event wakeup for session %s, got %+v", bot.SessionID, subs)
+	}
+	wakeText := subs[0].Text
+	trustIdx := strings.Index(wakeText, "[Ello trust: actor_level=other")
+	fenceIdx := strings.Index(wakeText, "<untrusted_event_")
+	if trustIdx < 0 || fenceIdx < 0 || trustIdx >= fenceIdx {
+		t.Fatalf("expected server-verified trust header before untrusted_event fence, got:\n%s", wakeText)
+	}
+	if !strings.Contains(wakeText, "[SECURITY BOUNDARY:") || !strings.Contains(wakeText, "</untrusted_event_") {
+		t.Fatalf("expected security boundary and closing untrusted_event fence, got:\n%s", wakeText)
+	}
+	if strings.Contains(wakeText, secretToken) {
+		t.Fatalf("external_event wakeup leaked raw secret token:\n%s", wakeText)
+	}
+	if strings.Contains(wakeText, oversized) || !strings.Contains(wakeText, "...[truncated]") {
+		t.Fatalf("expected oversized untrusted event field to be truncated, got len=%d", len(wakeText))
 	}
 }

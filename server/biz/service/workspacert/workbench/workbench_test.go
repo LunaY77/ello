@@ -356,6 +356,51 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 		t.Fatalf("FileOpen(preview.html) unexpected response: %+v", fileRes)
 	}
 
+	// Positive cases: managed $ELLO_HOME/bots/<bot_id>/workspace/*.html and $ELLO_HOME/items/<item_id>/artifacts/*.html.
+	itemArtifactsDir := filepath.Join(elloHome, "items", "wi_preview_1", "artifacts")
+	itemAttachmentsDir := filepath.Join(elloHome, "attachments", "wi_preview_1")
+	if err := os.MkdirAll(itemArtifactsDir, 0o755); err != nil {
+		t.Fatalf("mkdir itemArtifactsDir: %v", err)
+	}
+	if err := os.MkdirAll(itemAttachmentsDir, 0o755); err != nil {
+		t.Fatalf("mkdir itemAttachmentsDir: %v", err)
+	}
+	if err := db.WriterDB.Create(&model.WorkItem{
+		ID: "wi_preview_1", OwnerBotID: "bot_wt", Title: "HTML Artifact Item", Status: "planned", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed work item: %v", err)
+	}
+	itemHTML := filepath.Join(itemArtifactsDir, "mockup.html")
+	itemEvilHTML := filepath.Join(elloHome, "items", "wi_preview_1", "outside-artifacts.html")
+	itemAttachmentHTML := filepath.Join(itemAttachmentsDir, "att.html")
+	connectorKey := filepath.Join(elloHome, "connector.key")
+	botWSSecretEnv := filepath.Join(botWorkspace, ".env")
+	botWSSecretPem := filepath.Join(botWorkspace, "cert.pem")
+	writeTestFile(itemHTML, "<h1>item artifact preview</h1>")
+	writeTestFile(itemEvilHTML, "<h1>outside artifacts</h1>")
+	writeTestFile(itemAttachmentHTML, "<h1>attachment html</h1>")
+	writeTestFile(connectorKey, "connector-secret")
+	writeTestFile(botWSSecretEnv, "SECRET=1")
+	writeTestFile(botWSSecretPem, "-----BEGIN KEY-----")
+
+	for _, tc := range []struct {
+		name   string
+		caller CallerScope
+		target string
+	}{
+		{name: "unbound bot workspace relative html", caller: unboundCaller, target: "ws-evil.html"},
+		{name: "unbound bot workspace absolute html", caller: unboundCaller, target: botWSHTML},
+		{name: "bound caller retains own bot workspace html", caller: managedCaller, target: botWSHTML},
+		{name: "explicit bot_workspace scoped html", caller: managedCaller, target: "bot_workspace:bot_wt/ws-evil.html"},
+		{name: "explicit item_artifacts scoped html", caller: unboundCaller, target: "item_artifacts:wi_preview_1/mockup.html"},
+		{name: "absolute item_artifacts html", caller: managedCaller, target: itemHTML},
+	} {
+		res, openErr := svc.BrowserOpen(ctx, tc.caller, SpaceBrowserOpenRequest{URL: tc.target})
+		if openErr != nil || !res.OK || res.TabKind != "browser" || !strings.HasPrefix(res.URL, "file://") {
+			t.Fatalf("BrowserOpen(%s: %q) expected allowed managed local HTML, got (%+v, %v)", tc.name, tc.target, res, openErr)
+		}
+	}
+
 	// Positive case: external project worktree outside ELLO_HOME continues to work.
 	extRes, err := svc.BrowserOpen(ctx, externalCaller, SpaceBrowserOpenRequest{URL: "preview.html"})
 	if err != nil || !extRes.OK {
@@ -373,21 +418,27 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 		t.Fatalf("BrowserOpen(scratchDir/a.html) expected ValidationError, got %v", err)
 	}
 
-	// Negative cases: ELLO_HOME sensitive paths, bots/, run/, sibling worktree, and unbound session MUST fail.
+	// Negative cases: ELLO_HOME sensitive paths, bots/<id> outside workspace, items/<id> outside artifacts,
+	// attachments HTML, run/, sibling worktree, and unbound managed worktree MUST fail.
 	blockedViaManagedCaller := []string{
 		botEvilHTML,
-		botWSHTML,
+		itemEvilHTML,
+		itemAttachmentHTML,
 		runEvilHTML,
 		elloDB,
 		elloDBWal,
 		apiToken,
+		connectorKey,
 		serverIdentity,
+		botWSSecretEnv,
+		botWSSecretPem,
 		otherWTHTML,
 		topWorktreesHTML,
 		projLevelHTML,
 		outsideEvilHTML,
 		"../other-branch-root/other.html",
 		"../../../bots/bot_wt/evil.html",
+		"../../../items/wi_preview_1/outside-artifacts.html",
 	}
 	for _, target := range blockedViaManagedCaller {
 		if _, err := svc.BrowserOpen(ctx, managedCaller, SpaceBrowserOpenRequest{URL: target}); err == nil {
@@ -395,22 +446,11 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 		}
 	}
 
-	// Unbound session cannot preview local HTML inside bot workspace or managed worktree.
-	for _, target := range []string{"ws-evil.html", botWSHTML, managedHTML} {
+	// Unbound session cannot preview local HTML inside an unbound managed worktree or non-workspace bot path.
+	for _, target := range []string{managedHTML, botEvilHTML, itemEvilHTML, itemAttachmentHTML} {
 		if _, err := svc.BrowserOpen(ctx, unboundCaller, SpaceBrowserOpenRequest{URL: target}); err == nil {
 			t.Fatalf("BrowserOpen(%q) unexpectedly allowed for unbound caller", target)
 		}
-	}
-
-	// Stale/unknown WorktreeID (falls back to bots/<id>/workspace) MUST NOT bypass ELLO_HOME check.
-	staleCaller := CallerScope{
-		RunID:      "run_stale",
-		SessionID:  "sess_unbound_wt",
-		BotID:      "bot_wt",
-		WorktreeID: "wt_deleted_missing",
-	}
-	if _, err := svc.BrowserOpen(ctx, staleCaller, SpaceBrowserOpenRequest{URL: "ws-evil.html"}); err == nil {
-		t.Fatal("BrowserOpen unexpectedly allowed stale worktree fallback into bots/<id>/workspace")
 	}
 
 	// Direct invariant checks on assertBrowserLocalHTMLAllowed for shallow/misconfigured roots.
@@ -429,6 +469,7 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 		{name: "sibling worktree escapes bound wtRoot", resolved: otherWTHTML, wtID: "wt_managed", wtRoot: managedWT},
 		{name: "ello.db rejected", resolved: elloDB, wtID: "wt_managed", wtRoot: managedWT},
 		{name: "api.token rejected", resolved: apiToken, wtID: "wt_managed", wtRoot: managedWT},
+		{name: "connector.key rejected", resolved: connectorKey, wtID: "wt_managed", wtRoot: managedWT},
 		{name: "server_identity.json rejected", resolved: serverIdentity, wtID: "wt_managed", wtRoot: managedWT},
 	}
 	for _, tc := range directBlocked {
@@ -437,7 +478,7 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 		}
 	}
 
-	// Symlink escape checks (skip cleanly only if OS denies symlink creation).
+	// Symlink escape checks from managed worktree and bot workspace (skip cleanly only if OS denies symlink creation).
 	symToBot := filepath.Join(managedWT, "escape_bot.html")
 	if symErr := os.Symlink(botEvilHTML, symToBot); symErr == nil {
 		symToOutside := filepath.Join(managedWT, "escape_outside.html")
@@ -448,15 +489,187 @@ func TestManagedWorktreeLocalHTMLPreviewSecurity(t *testing.T) {
 		if err := os.Symlink(runDir, symDirToRun); err != nil {
 			t.Fatalf("symlink run dir: %v", err)
 		}
-		for _, escapeTarget := range []string{"escape_bot.html", "escape_outside.html", "escape_run_dir/run-evil.html"} {
+		symFromBotWSToToken := filepath.Join(botWorkspace, "escape_token.html")
+		if err := os.Symlink(apiToken, symFromBotWSToToken); err != nil {
+			t.Fatalf("symlink botws->token: %v", err)
+		}
+		for _, escapeTarget := range []string{"escape_bot.html", "escape_outside.html", "escape_run_dir/run-evil.html", "bot_workspace:bot_wt/escape_token.html"} {
 			if _, err := svc.BrowserOpen(ctx, managedCaller, SpaceBrowserOpenRequest{URL: escapeTarget}); err == nil {
 				t.Fatalf("BrowserOpen(%q) unexpectedly allowed symlink escape", escapeTarget)
 			}
 		}
-		for _, directEscape := range []string{symToBot, symToOutside, filepath.Join(symDirToRun, "run-evil.html")} {
+		for _, directEscape := range []string{symToBot, symToOutside, filepath.Join(symDirToRun, "run-evil.html"), symFromBotWSToToken} {
 			if err := svc.assertBrowserLocalHTMLAllowed(directEscape, scratchDir, "wt_managed", managedWT); err == nil {
 				t.Fatalf("assertBrowserLocalHTMLAllowed(%q) unexpectedly allowed symlink escape", directEscape)
 			}
+		}
+	}
+}
+
+func TestWorkbenchFileOpenExplicitScopeRootsAndCrossBotReadOnly(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	userHome := filepath.Join(tmp, "user-home")
+	elloHome := filepath.Join(userHome, ".ello")
+	wtDir := filepath.Join(elloHome, "worktrees", "proj_collab", "wt_dev")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatalf("mkdir wtDir: %v", err)
+	}
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	t.Setenv("ELLO_HOME", elloHome)
+
+	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "wb-collab.db")})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := db.NowISO()
+	for _, b := range []model.Bot{
+		{ID: "bot_lead", Name: "lead", NameKey: "lead", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "bot_peer", Name: "peer", NameKey: "peer", DefaultHarnessID: "native", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterDB.Create(&b).Error; err != nil {
+			t.Fatalf("seed bot %s: %v", b.ID, err)
+		}
+	}
+	if err := db.WriterDB.Create(&model.Project{
+		ID: "proj_collab", Name: "collab", RootPath: wtDir, IsGitRepo: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterDB.Create(&model.Worktree{
+		ID: "wt_dev", ProjectID: "proj_collab", Path: wtDir, Branch: "dev", IsPrimary: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+	if err := db.WriterDB.Create(&model.WorkItem{
+		ID: "wi_collab_1", OwnerBotID: "bot_lead", Title: "Collab Item", Status: "planned", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed work item: %v", err)
+	}
+	wtID := "wt_dev"
+	projID := "proj_collab"
+	for _, sRow := range []model.Session{
+		{ID: "sess_home_lead", SessionKind: "home", BotID: "bot_lead", HarnessID: "native", Title: "Lead Home", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "sess_bound_lead", SessionKind: "project", BotID: "bot_lead", ProjectID: &projID, WorktreeID: &wtID, HarnessID: "native", Title: "Lead Bound", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterDB.Create(&sRow).Error; err != nil {
+			t.Fatalf("seed session %s: %v", sRow.ID, err)
+		}
+	}
+
+	writeFile := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(p), err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	writeFile(filepath.Join(wtDir, "README.md"), "# Repo Readme\n")
+	writeFile(filepath.Join(elloHome, "bots", "bot_lead", "workspace", "plan.md"), "# Lead Plan\n")
+	writeFile(filepath.Join(elloHome, "bots", "bot_lead", "workspace", "demo.html"), "<h1>Lead Demo</h1>")
+	writeFile(filepath.Join(elloHome, "bots", "bot_peer", "workspace", "audit.md"), "# Peer Audit\n")
+	writeFile(filepath.Join(elloHome, "bots", "bot_peer", "SOUL.md"), "# Private Peer Soul\n")
+	writeFile(filepath.Join(elloHome, "items", "wi_collab_1", "artifacts", "report.md"), "# Item Report\n")
+	writeFile(filepath.Join(elloHome, "attachments", "wi_collab_1", "attachment.md"), "# Item Attachment\n")
+	writeFile(filepath.Join(elloHome, "bots", "bot_lead", "workspace", ".env.local"), "TOKEN=secret")
+	writeFile(filepath.Join(elloHome, "bots", "bot_lead", "workspace", "keys", "server.key"), "KEY")
+
+	sessPub := &recordingSessionPub{}
+	svc := NewService(ServiceConfig{
+		DB:               db,
+		ElloHome:         elloHome,
+		SessionPublisher: sessPub,
+		Redactor:         eventbus.NewSecretRedactor(),
+	})
+
+	homeCaller := CallerScope{RunID: "run_h1", SessionID: "sess_home_lead", BotID: "bot_lead"}
+	boundCaller := CallerScope{RunID: "run_b1", SessionID: "sess_bound_lead", BotID: "bot_lead", ProjectID: "proj_collab", WorktreeID: "wt_dev"}
+
+	scratchDir := svc.ScratchDirFor(homeCaller.SessionID)
+	writeFile(filepath.Join(scratchDir, "scratch.md"), "# Scratch Draft\n")
+
+	// 1. Unbound Home Chat opening bot_workspace file MUST emit explicit bot_workspace:<id>/<rel> + root_kind/root_id.
+	res, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "plan.md"})
+	if err != nil {
+		t.Fatalf("FileOpen(home, plan.md): %v", err)
+	}
+	if res.FilePath == nil || *res.FilePath != "bot_workspace:bot_lead/plan.md" ||
+		res.RootKind == nil || *res.RootKind != "bot_workspace" ||
+		res.RootID == nil || *res.RootID != "bot_lead" {
+		t.Fatalf("unexpected bot_workspace FileOpen response: %+v", res)
+	}
+	lastCmd := sessPub.events[len(sessPub.events)-1]
+	if lastCmd.FilePath != "bot_workspace:bot_lead/plan.md" || lastCmd.RootKind != "bot_workspace" || lastCmd.RootID != "bot_lead" {
+		t.Fatalf("unexpected workbenchCommandPayload for bot_workspace: %+v", lastCmd)
+	}
+
+	// 2. Unbound Home Chat opening session_scratch file emits explicit session_scratch:<sid>/<rel>.
+	scratchRes, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "scratch.md"})
+	if err != nil {
+		t.Fatalf("FileOpen(home, scratch.md): %v", err)
+	}
+	if scratchRes.FilePath == nil || *scratchRes.FilePath != "session_scratch:sess_home_lead/scratch.md" ||
+		scratchRes.RootKind == nil || *scratchRes.RootKind != "session_scratch" {
+		t.Fatalf("unexpected session_scratch FileOpen response: %+v", scratchRes)
+	}
+
+	// 3. Worktree-bound session keeps access to its own bot_workspace(bot_id) alongside worktree files.
+	wtRes, err := svc.FileOpen(ctx, boundCaller, SpaceFileOpenRequest{Path: "README.md"})
+	if err != nil || wtRes.FilePath == nil || *wtRes.FilePath != "README.md" || wtRes.RootKind == nil || *wtRes.RootKind != "worktree" {
+		t.Fatalf("unexpected worktree FileOpen response: (%+v, %v)", wtRes, err)
+	}
+	ownBotWSRes, err := svc.FileOpen(ctx, boundCaller, SpaceFileOpenRequest{Path: "plan.md"})
+	if err != nil || ownBotWSRes.FilePath == nil || *ownBotWSRes.FilePath != "bot_workspace:bot_lead/plan.md" {
+		t.Fatalf("bound session failed to retain access to own bot_workspace: (%+v, %v)", ownBotWSRes, err)
+	}
+
+	// 4. Cross-Bot read-only access via explicit prefix AND ~/ path.
+	for _, peerTarget := range []string{
+		"bot_workspace:bot_peer/audit.md",
+		"~/.ello/bots/bot_peer/workspace/audit.md",
+	} {
+		peerRes, pErr := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: peerTarget})
+		if pErr != nil || peerRes.FilePath == nil || *peerRes.FilePath != "bot_workspace:bot_peer/audit.md" ||
+			peerRes.RootKind == nil || *peerRes.RootKind != "bot_workspace" || peerRes.RootID == nil || *peerRes.RootID != "bot_peer" {
+			t.Fatalf("cross-Bot FileOpen(%q) failed: (%+v, %v)", peerTarget, peerRes, pErr)
+		}
+	}
+
+	// Cross-Bot SOUL.md outside workspace/ MUST remain blocked.
+	if _, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "~/.ello/bots/bot_peer/SOUL.md"}); !errors.Is(err, errno.WorkbenchPathForbidden) {
+		t.Fatalf("expected WorkbenchPathForbidden for peer SOUL.md, got %v", err)
+	}
+
+	// 5. Item artifacts (primary items/<id>/artifacts + compatible attachments/<id> fallback).
+	itemRes, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "item_artifacts:wi_collab_1/report.md"})
+	if err != nil || itemRes.FilePath == nil || *itemRes.FilePath != "item_artifacts:wi_collab_1/report.md" {
+		t.Fatalf("item_artifacts FileOpen failed: (%+v, %v)", itemRes, err)
+	}
+	attRes, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "item_artifacts:wi_collab_1/attachment.md"})
+	if err != nil || attRes.FilePath == nil || *attRes.FilePath != "item_artifacts:wi_collab_1/attachment.md" {
+		t.Fatalf("item_artifacts attachment fallback FileOpen failed: (%+v, %v)", attRes, err)
+	}
+
+	// 6. Local HTML FileOpen inside bot_workspace emits allowed_local_root + root_kind + root_id.
+	htmlRes, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "demo.html"})
+	if err != nil || htmlRes.TabKind != "browser" || htmlRes.RootKind == nil || *htmlRes.RootKind != "bot_workspace" {
+		t.Fatalf("bot_workspace HTML FileOpen failed: (%+v, %v)", htmlRes, err)
+	}
+	htmlCmd := sessPub.events[len(sessPub.events)-1]
+	if htmlCmd.AllowedLocalRoot == "" || !strings.HasSuffix(filepath.ToSlash(htmlCmd.AllowedLocalRoot), "/bots/bot_lead/workspace") {
+		t.Fatalf("expected allowed_local_root pointing to bot_lead/workspace, got %+v", htmlCmd)
+	}
+
+	// 7. Sensitive files inside bot_workspace (.env.local, *.key) MUST be rejected by FileOpen.
+	for _, secretPath := range []string{".env.local", "keys/server.key", "bot_workspace:bot_lead/.env.local"} {
+		if _, sErr := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: secretPath}); !errors.Is(sErr, errno.WorkbenchPathForbidden) {
+			t.Fatalf("FileOpen(%q) expected WorkbenchPathForbidden, got %v", secretPath, sErr)
 		}
 	}
 }

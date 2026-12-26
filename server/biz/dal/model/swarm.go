@@ -102,10 +102,10 @@ func (SwarmTelemetrySummary) TableName() string {
 	return "swarm_telemetry_summaries"
 }
 
-// BotMessage represents a row in the bot_messages table (DB-003).
+// BotMessage represents a row in the bot_messages table.
 type BotMessage struct {
 	ID            string  `gorm:"column:id;primaryKey"`
-	SwarmID       string  `gorm:"column:swarm_id;not null"`
+	SwarmID       *string `gorm:"column:swarm_id"`
 	FromSessionID *string `gorm:"column:from_session_id"`
 	FromBotID     string  `gorm:"column:from_bot_id;not null"`
 	ToSessionID   *string `gorm:"column:to_session_id"`

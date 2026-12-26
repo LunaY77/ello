@@ -83,7 +83,10 @@ type SkillListQuery struct {
 }
 
 // SkillServiceOptions configures SkillService root directories.
+// When PersonalRoots is nil, DataDir selects "<DataDir>/skills" as the primary
+// Ello personal skill root before falling back to "~/.ello/skills".
 type SkillServiceOptions struct {
+	DataDir       string
 	PersonalRoots []string
 	PluginRoots   []string
 	BuiltinRoots  []string
@@ -97,20 +100,13 @@ type SkillService struct {
 }
 
 // NewSkillService constructs a SkillService with default or explicit skill roots.
-// Default personal roots include Ello, Agents, Gemini, Claude, and Codex skill
-// directories so skills authored for any supported harness are discovered uniformly.
+// Default personal roots prioritize "<DataDir>/skills" when DataDir is set
+// (falling back to "~/.ello/skills" when unset) alongside Agents, Gemini,
+// Claude, and Codex personal skill directories.
 func NewSkillService(opts SkillServiceOptions) *SkillService {
 	personal := opts.PersonalRoots
 	if personal == nil {
-		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-			personal = []string{
-				filepath.Join(home, ".ello", "skills"),
-				filepath.Join(home, ".agents", "skills"),
-				filepath.Join(home, ".gemini", "config", "skills"),
-				filepath.Join(home, ".claude", "skills"),
-				filepath.Join(home, ".codex", "skills"),
-			}
-		}
+		personal = defaultPersonalSkillRoots(opts.DataDir)
 	}
 	roots := make([]SkillRootSpec, 0, len(opts.BuiltinRoots)+len(opts.PluginRoots)+len(personal)+len(opts.ExtraRoots))
 	for _, p := range opts.BuiltinRoots {
@@ -129,6 +125,26 @@ func NewSkillService(opts SkillServiceOptions) *SkillService {
 		roots = append(roots, spec)
 	}
 	return &SkillService{baseRoots: roots}
+}
+
+func defaultPersonalSkillRoots(dataDir string) []string {
+	roots := make([]string, 0, 5)
+	trimmedDataDir := strings.TrimSpace(dataDir)
+	if trimmedDataDir != "" {
+		roots = append(roots, filepath.Join(filepath.Clean(trimmedDataDir), "skills"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		if trimmedDataDir == "" {
+			roots = append(roots, filepath.Join(home, ".ello", "skills"))
+		}
+		roots = append(roots,
+			filepath.Join(home, ".agents", "skills"),
+			filepath.Join(home, ".gemini", "config", "skills"),
+			filepath.Join(home, ".claude", "skills"),
+			filepath.Join(home, ".codex", "skills"),
+		)
+	}
+	return roots
 }
 
 // ListSkills validates query filters, scans applicable skill roots, merges by
@@ -153,7 +169,7 @@ func (s *SkillService) ListSkills(ctx context.Context, q SkillListQuery) (SkillL
 		problems = append(problems, rootProblems...)
 		for _, item := range found {
 			existing, exists := merged[item.Name]
-			if !exists || skillSourcePriority[item.Source] >= skillSourcePriority[existing.Source] {
+			if !exists || skillSourcePriority[item.Source] > skillSourcePriority[existing.Source] {
 				merged[item.Name] = item
 			}
 		}

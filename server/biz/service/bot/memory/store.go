@@ -740,13 +740,12 @@ func rebuildIndexInSandboxDir(sandbox *RootSandbox, relMemDir, relTopIndex strin
 		return nil, err
 	}
 	rendered := []byte(renderMemoryIndex(topics))
-	if _, err := sandbox.WriteFileAtomic(relMemDir+"/"+MemoryIndexFilename, rendered); err != nil {
-		return nil, err
+	target := relTopIndex
+	if target == "" {
+		target = relMemDir + "/" + MemoryIndexFilename
 	}
-	if relTopIndex != "" {
-		if _, err := sandbox.WriteFileAtomic(relTopIndex, rendered); err != nil {
-			return nil, err
-		}
+	if _, err := sandbox.WriteFileAtomic(target, rendered); err != nil {
+		return nil, err
 	}
 	return rendered, nil
 }

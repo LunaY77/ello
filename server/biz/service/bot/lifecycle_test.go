@@ -73,7 +73,7 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 	msgOutID := constants.MustNewPrefixedID(constants.PrefixBotMessage)
 	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 		ID:            msgOutID,
-		SwarmID:       "swm_test_01",
+		SwarmID:       strPtr("swm_test_01"),
 		FromSessionID: botA.HomeSessionID,
 		FromBotID:     botA.ID,
 		ToSessionID:   botB.HomeSessionID,
@@ -89,7 +89,7 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 	msgInID := constants.MustNewPrefixedID(constants.PrefixBotMessage)
 	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 		ID:            msgInID,
-		SwarmID:       "swm_test_01",
+		SwarmID:       strPtr("swm_test_01"),
 		FromSessionID: botB.HomeSessionID,
 		FromBotID:     botB.ID,
 		ToSessionID:   botA.HomeSessionID,

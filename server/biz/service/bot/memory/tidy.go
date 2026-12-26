@@ -609,9 +609,6 @@ func (s *Service) finalizeTidySnapshot(
 		if _, err := s.sandbox.WriteFileAtomic(rootRel+"/"+MemoryIndexFilename, afterBytes); err != nil {
 			return false, "", err
 		}
-		if _, err := s.sandbox.WriteFileAtomic(rootRel+"/memory/"+MemoryIndexFilename, afterBytes); err != nil {
-			return false, "", err
-		}
 	}
 	manifest := tidySnapshotManifest{
 		TidyRunID: tidyRunID,
@@ -771,9 +768,6 @@ func (s *Service) undoTidyFilesLocked(
 	restoreBytes := snapMemBytes
 	if !manifest.MemoryMD.Existed {
 		restoreBytes = []byte(DefaultMemoryIndexContent)
-	}
-	if _, err := s.sandbox.WriteFileAtomic(rootRel+"/memory/"+MemoryIndexFilename, restoreBytes); err != nil {
-		return nil, nil, nil, err
 	}
 	if _, err := s.sandbox.WriteFileAtomic(rootRel+"/"+MemoryIndexFilename, restoreBytes); err != nil {
 		return nil, nil, nil, err

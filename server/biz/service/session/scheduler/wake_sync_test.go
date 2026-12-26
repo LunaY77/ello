@@ -237,12 +237,13 @@ func TestQueueConsumeAndCancelSyncLinkedBotMessages(t *testing.T) {
 
 	// Seed two pending bot_messages linked via mailbox_deliveries.operation_id.
 	qAt := now
+	swmSyncID := "swm_sync_1"
 	for _, tc := range []struct{ msgID, opID string }{
 		{"bmsg_cancel_1", *qCancel.QueueItemID},
 		{"bmsg_drain_1", *qDrain.QueueItemID},
 	} {
 		if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
-			ID: tc.msgID, SwarmID: "swm_sync_1", FromBotID: "bot_qorder_1", ToBotID: "bot_qorder_1",
+			ID: tc.msgID, SwarmID: &swmSyncID, FromBotID: "bot_qorder_1", ToBotID: "bot_qorder_1",
 			ToSessionID: &sessID, Kind: "handoff", Status: "pending", QueuedAt: &qAt, CreatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed %s: %v", tc.msgID, err)

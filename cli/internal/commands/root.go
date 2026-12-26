@@ -89,6 +89,8 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 		newGitHubCmd(rt),
 		newItemsCmd(rt),
 		newSpaceCmd(rt),
+		newDelegateCmd(rt),
+		newWaitCmd(rt),
 		newSwarmCmd(rt),
 		newMailCmd(rt),
 		newWorkflowCmd(rt),
