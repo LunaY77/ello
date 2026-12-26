@@ -134,13 +134,14 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 	showCmd.Flags().StringVar(&botRef, "bot", "", "Target Bot name or ID (defaults to active Bot inside Agent runs)")
 
 	var (
-		content        string
-		contentFile    string
-		reason         string
-		wait           bool
-		timeoutSeconds float64
+		content          string
+		contentFile      string
+		reason           string
+		expectedRevision string
+		wait             bool
+		timeoutSeconds   float64
 	)
-	const proposeHint = "ello bot soul propose-edit (--content '...' | --content-file <path>) [--reason '...'] [--wait] [--timeout 300] [--dry-run]"
+	const proposeHint = "ello bot soul propose-edit (--content '...' | --content-file <path>) [--expected-revision '<rev>'] [--reason '...'] [--wait] [--timeout 300] [--dry-run]"
 	proposeCmd := &cobra.Command{
 		Use:   "propose-edit",
 		Short: "Propose a SOUL.md diff edit for owner approval (Agent Run)",
@@ -151,10 +152,13 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 				return clictx.ValidationErr(err.Error())
 			}
 			timeoutChanged := cmd.Flags().Changed("timeout")
+			revChanged := cmd.Flags().Changed("expected-revision")
 			if err := clictx.Check(
 				clictx.Reject(!provided, "Either --content or --content-file is required."),
 				clictx.Required("--content", proposed),
 				clictx.TextInput("--content", proposed),
+				clictx.When(revChanged, clictx.Required("--expected-revision", expectedRevision)),
+				clictx.NoControl("--expected-revision", expectedRevision),
 				clictx.TextInput("--reason", reason),
 				clictx.When(timeoutChanged, clictx.FloatPositiveRange("--timeout", timeoutSeconds, 3600, "seconds")),
 			); err != nil {
@@ -162,9 +166,10 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 
 			req := &api.InternalProposeBotSoulEditRequest{
-				ProposedContent: proposed,
-				Reason:          strings.TrimSpace(reason),
-				Wait:            wait,
+				ProposedContent:  proposed,
+				Reason:           strings.TrimSpace(reason),
+				ExpectedRevision: strings.TrimSpace(expectedRevision),
+				Wait:             wait,
 			}
 			if timeoutChanged {
 				req.TimeoutSeconds = timeoutSeconds
@@ -194,7 +199,7 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 					if inboxID := clictx.MapString(resp, "inbox_item_id"); inboxID != "" {
 						opts.NextActions = []output.NextAction{
 							{Command: "ello approvals show " + inboxID, Description: "Inspect approval card status"},
-							{Command: "ello approvals cancel " + inboxID, Description: "Cancel pending SOUL.md proposal"},
+							{Command: "ello bot soul cancel " + inboxID, Description: "Cancel pending SOUL.md proposal"},
 						}
 					}
 				}
@@ -204,11 +209,46 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 	}
 	proposeCmd.Flags().StringVar(&content, "content", "", "Proposed full SOUL.md content")
 	proposeCmd.Flags().StringVar(&contentFile, "content-file", "", "Path to a local file containing proposed SOUL.md content")
+	proposeCmd.Flags().StringVar(&expectedRevision, "expected-revision", "", "Expected SOUL.md revision or SHA-256 for optimistic locking")
 	proposeCmd.Flags().StringVar(&reason, "reason", "", "Reason for proposing this SOUL.md change")
 	proposeCmd.Flags().BoolVar(&wait, "wait", false, "Wait for owner approval or rejection")
 	proposeCmd.Flags().Float64Var(&timeoutSeconds, "timeout", 300, "Wait timeout in seconds (1-3600); only used with --wait")
 
-	soulCmd.AddCommand(showCmd, proposeCmd)
+	var cancelReason string
+	const cancelHint = "ello bot soul cancel <inbox_item_id> [--reason '...'] [--dry-run]"
+	cancelCmd := &cobra.Command{
+		Use:   "cancel <inbox_item_id>",
+		Short: "Cancel a pending SOUL.md diff edit proposal created by the caller Bot (Agent Run)",
+		Args:  cobra.ExactArgs(1),
+		RunE: rt.Run(cancelHint, func(cmd *cobra.Command, args []string) error {
+			inboxID := strings.TrimSpace(args[0])
+			cleanReason := strings.TrimSpace(cancelReason)
+			if err := clictx.Check(
+				clictx.ResourceID("inbox_item_id", inboxID),
+				clictx.TextInput("--reason", cancelReason),
+			); err != nil {
+				return err
+			}
+			dryBody := map[string]any{}
+			if cleanReason != "" {
+				dryBody["reason"] = cleanReason
+			}
+			return rt.ExecSimpleMutation(cmd, cancelHint, clictx.MutationSpec{
+				Method: http.MethodPost,
+				Path:   "/internal/v1/bots/soul/proposals/" + inboxID + "/cancel",
+				Body:   dryBody,
+				Bridge: true,
+			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
+				return client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
+					InboxItemId: inboxID,
+					Reason:      cleanReason,
+				})
+			})
+		}),
+	}
+	cancelCmd.Flags().StringVar(&cancelReason, "reason", "", "Optional cancellation reason")
+
+	soulCmd.AddCommand(showCmd, proposeCmd, cancelCmd)
 	return soulCmd
 }
 

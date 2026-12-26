@@ -14,27 +14,29 @@ import (
 
 var (
 	validApprovalKinds  = []string{"bot_offer", "choice_ask", "soul_edit", "tool_approval"}
-	validApprovalStates = []string{"pending", "all"}
+	validApprovalStates = []string{"pending", "resolved", "approved", "rejected", "cancelled", "ignored", "superseded", "expired", "all"}
 )
 
 type approvalRecord struct {
-	ID         string         `json:"id"`
-	Kind       string         `json:"kind"`
-	RawKind    string         `json:"raw_kind,omitempty"`
-	State      string         `json:"state"`
-	Outcome    string         `json:"outcome,omitempty"`
-	BotID      string         `json:"bot_id,omitempty"`
-	SessionID  string         `json:"session_id,omitempty"`
-	WorkItemID string         `json:"work_item_id,omitempty"`
-	Title      string         `json:"title,omitempty"`
-	Summary    string         `json:"summary,omitempty"`
-	Question   string         `json:"question,omitempty"`
-	Options    []string       `json:"options,omitempty"`
-	Choice     string         `json:"choice,omitempty"`
-	ReplyText  string         `json:"reply_text,omitempty"`
-	CreatedAt  string         `json:"created_at,omitempty"`
-	ResolvedAt string         `json:"resolved_at,omitempty"`
-	Payload    map[string]any `json:"payload,omitempty"`
+	ID            string                              `json:"id"`
+	Kind          string                              `json:"kind"`
+	RawKind       string                              `json:"raw_kind,omitempty"`
+	State         string                              `json:"state"`
+	Outcome       string                              `json:"outcome,omitempty"`
+	BotID         string                              `json:"bot_id,omitempty"`
+	SessionID     string                              `json:"session_id,omitempty"`
+	WorkItemID    string                              `json:"work_item_id,omitempty"`
+	Title         string                              `json:"title,omitempty"`
+	Summary       string                              `json:"summary,omitempty"`
+	Question      string                              `json:"question,omitempty"`
+	MultiSelect   bool                                `json:"multi_select,omitempty"`
+	Options       []string                            `json:"options,omitempty"`
+	OptionDetails []api.InternalWorkItemAskOptionView `json:"option_details,omitempty"`
+	Choice        string                              `json:"choice,omitempty"`
+	ReplyText     string                              `json:"reply_text,omitempty"`
+	CreatedAt     string                              `json:"created_at,omitempty"`
+	ResolvedAt    string                              `json:"resolved_at,omitempty"`
+	Payload       map[string]any                      `json:"payload,omitempty"`
 }
 
 func newApprovalsCmd(rt *clictx.Runtime) *cobra.Command {
@@ -56,7 +58,7 @@ func newApprovalsListCmd(rt *clictx.Runtime) *cobra.Command {
 		state string
 		page  clictx.PaginationFlags
 	)
-	const hint = "ello approvals list [--kind bot_offer|choice_ask|soul_edit|tool_approval] [--state pending|all] [--limit 50] [--cursor <c>] [--fields <cols>]"
+	const hint = "ello approvals list [--kind bot_offer|choice_ask|soul_edit|tool_approval] [--state pending|resolved|approved|rejected|cancelled|ignored|superseded|expired|all] [--limit 50] [--cursor <c>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List approval cards (bot_offer, choice_ask, soul_edit, tool_approval)",
@@ -78,7 +80,7 @@ func newApprovalsListCmd(rt *clictx.Runtime) *cobra.Command {
 		}),
 	}
 	cmd.Flags().StringVar(&kind, "kind", "", "Filter by approval kind: bot_offer|choice_ask|soul_edit|tool_approval")
-	cmd.Flags().StringVar(&state, "state", "pending", "Filter by state: pending|all")
+	cmd.Flags().StringVar(&state, "state", "pending", "Filter by state: pending|resolved|approved|rejected|cancelled|ignored|superseded|expired|all")
 	clictx.BindPaginationFlags(cmd, &page, 50, "Maximum approvals to return (1-200)")
 	return cmd
 }
@@ -98,8 +100,8 @@ func listApprovalsViaPublicInbox(
 		Cursor: strings.TrimSpace(page.Cursor),
 		Limit:  page.Limit,
 	}
-	if normState == "pending" {
-		req.State = "pending"
+	if normState != "" && normState != "all" {
+		req.State = normState
 	}
 	filterToolApproval := false
 	switch normKind {
@@ -338,6 +340,28 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 			Reason:      cleanReason,
 		})
 		if err != nil {
+			// If the inbox item belongs to a soul_edit proposal rather than a
+			// choice ask, route transparently to the SOUL proposal cancel endpoint.
+			if strings.Contains(err.Error(), "not a choice ask") {
+				soulResp, sErr := client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
+					InboxItemId: approvalID,
+					Reason:      cleanReason,
+				})
+				if sErr != nil {
+					return nil, sErr
+				}
+				return map[string]any{
+					"ok":          true,
+					"id":          soulResp.InboxItemId,
+					"kind":        "soul_edit",
+					"state":       "cancelled",
+					"raw_state":   soulResp.State,
+					"cancelled":   true,
+					"bot_id":      soulResp.BotId,
+					"reason":      soulResp.Reason,
+					"resolved_at": soulResp.ResolvedAt,
+				}, nil
+			}
 			return nil, err
 		}
 		return map[string]any{
@@ -354,10 +378,7 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 }
 
 func cancelApprovalViaPublicAPI(cmd *cobra.Command, rt *clictx.Runtime, approvalID, cleanReason, sessionID, hint string) error {
-	if strings.HasPrefix(approvalID, "offer_") {
-		if sessionID == "" {
-			return clictx.ValidationErr("--session <sid> is required on host when cancelling a bot_offer card.")
-		}
+	if strings.HasPrefix(approvalID, "offer_") && sessionID != "" {
 		req := &api.ResolveBotOfferRequest{
 			Sid:     sessionID,
 			OfferId: approvalID,
@@ -429,6 +450,8 @@ func buildCancelResolveRequest(approvalID string, item *api.InboxItemView, reaso
 		req.Decision = "dismissed"
 	case "soul_edit":
 		req.Decision = "reject"
+	case "bot_offer":
+		req.Action = "dismiss"
 	case "cmd", "browser_write", "computer_foreground":
 		req.Decision = "deny"
 		req.ExpectedArgsHash = strings.TrimSpace(item.ArgsHash)
@@ -491,23 +514,28 @@ func normalizeInternalAsk(it api.InternalAskItemView) approvalRecord {
 		opts = []string{}
 	}
 	return approvalRecord{
-		ID:         it.InboxItemId,
-		Kind:       "choice_ask",
-		RawKind:    "choice",
-		State:      it.State,
-		WorkItemID: it.WorkItemId,
-		Question:   it.Question,
-		Options:    opts,
-		Choice:     it.Choice,
-		ReplyText:  it.ReplyText,
-		CreatedAt:  it.CreatedAt,
-		ResolvedAt: it.ResolvedAt,
+		ID:            it.InboxItemId,
+		Kind:          "choice_ask",
+		RawKind:       "choice",
+		State:         it.State,
+		WorkItemID:    it.WorkItemId,
+		Question:      it.Question,
+		MultiSelect:   it.MultiSelect,
+		Options:       opts,
+		OptionDetails: it.OptionDetails,
+		Choice:        it.Choice,
+		ReplyText:     it.ReplyText,
+		CreatedAt:     it.CreatedAt,
+		ResolvedAt:    it.ResolvedAt,
 	}
 }
 
 func normalizeBotOffer(it *api.InternalBotOfferStatusResponse) approvalRecord {
 	title := ""
 	payload := map[string]any{"offer_id": it.OfferId}
+	if strings.TrimSpace(it.InboxItemId) != "" {
+		payload["inbox_item_id"] = it.InboxItemId
+	}
 	if it.Proposal != nil {
 		if strings.TrimSpace(it.Proposal.Name) != "" {
 			title = it.Proposal.Name

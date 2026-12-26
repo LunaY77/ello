@@ -2,6 +2,8 @@ package bot
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -1298,5 +1301,235 @@ func TestChoiceMultiSelectResolutionDeduplicatesAndSortsInDefinitionOrder(t *tes
 		if notified := <-notifyDone; notified && got != want {
 			t.Fatalf("iteration %d: Notify returned true (inline claimed) yet ch had %v after cancelWaiter", i, got)
 		}
+	}
+}
+
+func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+
+	memSvc, err := memory.NewService(db, home, nil)
+	if err != nil {
+		t.Fatalf("NewMemoryService: %v", err)
+	}
+	botSvc, err := NewService(db, home, memSvc, nil)
+	if err != nil {
+		t.Fatalf("NewBotService: %v", err)
+	}
+	inboxSvc, err := inbox.NewService(db, nil)
+	if err != nil {
+		t.Fatalf("NewInboxService: %v", err)
+	}
+
+	initialSoul := "# SoulGuard\n\nOriginal immutable content.\n"
+	createdBot, err := botSvc.Create(ctx, CreateBotInput{
+		Name:        "SoulGuard",
+		InitialSoul: &initialSoul,
+	})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	origSnap, err := memSvc.ReadSoul(ctx, createdBot.ID)
+	if err != nil {
+		t.Fatalf("ReadSoul initial: %v", err)
+	}
+	soulDiskPath := filepath.Join(home, "bots", createdBot.ID, "SOUL.md")
+	origBytes, err := os.ReadFile(soulDiskPath)
+	if err != nil {
+		t.Fatalf("read SOUL.md from disk: %v", err)
+	}
+
+	createSoulProposal := func(suffix string, expiresAt *string) inbox.ItemView {
+		t.Helper()
+		proposed := origSnap.Content + "\nLine " + suffix + "\n"
+		sum := sha256.Sum256([]byte(proposed))
+		reason := "proposal " + suffix
+		payloadRaw, mErr := json.Marshal(inbox.SoulEditPayload{
+			BotID:           createdBot.ID,
+			BotName:         createdBot.Name,
+			BaseSHA256:      origSnap.SHA256,
+			ProposedSHA256:  hex.EncodeToString(sum[:]),
+			BaseRevision:    origSnap.Revision,
+			ProposedContent: proposed,
+			UnifiedDiff:     "+Line " + suffix,
+			AddedLines:      1,
+			Reason:          &reason,
+		})
+		if mErr != nil {
+			t.Fatalf("marshal soul payload: %v", mErr)
+		}
+		item, cErr := inboxSvc.CreateItem(ctx, inbox.CreateItemInput{
+			Kind:      inbox.KindSoulEdit,
+			BotID:     createdBot.ID,
+			SessionID: createdBot.HomeSessionID,
+			Title:     "SOUL edit " + suffix,
+			Summary:   "proposal " + suffix,
+			Payload:   payloadRaw,
+			ExpiresAt: expiresAt,
+		})
+		if cErr != nil {
+			t.Fatalf("CreateItem soul_edit %s: %v", suffix, cErr)
+		}
+		return *item
+	}
+
+	// 1. Stale expected_revision must reject with 409 without mutating SOUL.md.
+	p1 := createSoulProposal("stale-rev", nil)
+	staleRev := p1.Revision + 5
+	if _, err := inboxSvc.ResolveSoulEdit(ctx, p1.ID, inbox.ResolveInput{
+		ExpectedRevision: &staleRev,
+		Decision:         inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
+	}, memSvc); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("expected RevisionConflict on stale expected_revision, got %v", err)
+	}
+	afterStale, _ := os.ReadFile(soulDiskPath)
+	if string(afterStale) != string(origBytes) {
+		t.Fatalf("SOUL.md mutated after stale revision rejection")
+	}
+
+	// 2. Cancelled proposal must reject approve with 409 without mutating SOUL.md.
+	withdrawReason := "withdrawn"
+	if _, _, err := inboxSvc.CancelSoulEdit(ctx, p1.ID, createdBot.ID, &withdrawReason); err != nil {
+		t.Fatalf("CancelSoulEdit: %v", err)
+	}
+	if _, err := inboxSvc.ResolveSoulEdit(ctx, p1.ID, inbox.ResolveInput{
+		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
+	}, memSvc); !errors.Is(err, errno.InboxAlreadyResolved) {
+		t.Fatalf("expected InboxAlreadyResolved after cancel, got %v", err)
+	}
+	afterCancel, _ := os.ReadFile(soulDiskPath)
+	if string(afterCancel) != string(origBytes) {
+		t.Fatalf("SOUL.md mutated after approving cancelled proposal")
+	}
+
+	// 3. Expired proposal must reject approve with 409 without mutating SOUL.md.
+	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
+	pExp := createSoulProposal("expired", &past)
+	if _, err := inboxSvc.ResolveSoulEdit(ctx, pExp.ID, inbox.ResolveInput{
+		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
+	}, memSvc); !errors.Is(err, errno.InboxAlreadyResolved) {
+		t.Fatalf("expected InboxAlreadyResolved on past-due soul proposal, got %v", err)
+	}
+	afterExp, _ := os.ReadFile(soulDiskPath)
+	if string(afterExp) != string(origBytes) {
+		t.Fatalf("SOUL.md mutated after approving expired proposal")
+	}
+
+	// 4. Concurrent ResolveSoulEdit(allow) vs CancelSoulEdit: strictly one wins;
+	// if CancelSoulEdit wins, SOUL.md MUST remain byte-for-byte identical to origBytes.
+	pRace := createSoulProposal("race", nil)
+	raceReason := "race cancel"
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var approveErr, cancelErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, approveErr = inboxSvc.ResolveSoulEdit(ctx, pRace.ID, inbox.ResolveInput{
+			Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
+		}, memSvc)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, _, cancelErr = inboxSvc.CancelSoulEdit(ctx, pRace.ID, createdBot.ID, &raceReason)
+	}()
+	close(start)
+	wg.Wait()
+
+	if (approveErr == nil) == (cancelErr == nil) {
+		t.Fatalf("expected exactly one winner in approve vs cancel race: approveErr=%v cancelErr=%v", approveErr, cancelErr)
+	}
+	afterRace, _ := os.ReadFile(soulDiskPath)
+	if cancelErr == nil && string(afterRace) != string(origBytes) {
+		t.Fatalf("CancelSoulEdit won race yet SOUL.md on disk was modified")
+	}
+	if approveErr == nil && !strings.Contains(string(afterRace), "Line race") {
+		t.Fatalf("ResolveSoulEdit won race yet SOUL.md on disk was not updated")
+	}
+
+	// 5. Cross-Bot boundary: CreateItem rejects payload.bot_id != in.BotID, and even if
+	// a stored row's payload_json.bot_id is tampered to target another Bot, ResolveSoulEdit
+	// rejects with 403 Forbidden and leaves BOTH Bots' SOUL.md files byte-for-byte untouched.
+	victimInitial := "# VictimBot\n\nProtected SOUL content.\n"
+	victimBot, err := botSvc.Create(ctx, CreateBotInput{
+		Name:        "VictimBot",
+		InitialSoul: &victimInitial,
+	})
+	if err != nil {
+		t.Fatalf("Create victimBot: %v", err)
+	}
+	victimSoulPath := filepath.Join(home, "bots", victimBot.ID, "SOUL.md")
+	victimOrigBytes, err := os.ReadFile(victimSoulPath)
+	if err != nil {
+		t.Fatalf("read victim SOUL.md: %v", err)
+	}
+	curSnap, err := memSvc.ReadSoul(ctx, createdBot.ID)
+	if err != nil {
+		t.Fatalf("ReadSoul curSnap: %v", err)
+	}
+	crossProposed := "# VictimBot\n\nHijacked!\n"
+	crossSum := sha256.Sum256([]byte(crossProposed))
+	crossPayload, _ := json.Marshal(inbox.SoulEditPayload{
+		BotID:           victimBot.ID,
+		BotName:         victimBot.Name,
+		BaseSHA256:      curSnap.SHA256,
+		ProposedSHA256:  hex.EncodeToString(crossSum[:]),
+		ProposedContent: crossProposed,
+		UnifiedDiff:     "+Hijacked!",
+		AddedLines:      1,
+	})
+	if _, err := inboxSvc.CreateItem(ctx, inbox.CreateItemInput{
+		Kind:      inbox.KindSoulEdit,
+		BotID:     createdBot.ID,
+		SessionID: createdBot.HomeSessionID,
+		Title:     "Cross-bot hijack",
+		Payload:   crossPayload,
+	}); !errors.Is(err, errno.InboxInvalidPayload) {
+		t.Fatalf("expected InboxInvalidPayload when payload.bot_id != in.BotID, got %v", err)
+	}
+
+	// Simulate a cross-bot row with a valid args_hash (bypassing CreateItem) targeting victimBot on a row owned by createdBot.
+	pTamper := createSoulProposal("tamper-check", nil)
+	tamperedPayload, _ := json.Marshal(inbox.SoulEditPayload{
+		BotID:           victimBot.ID,
+		BotName:         victimBot.Name,
+		BaseSHA256:      curSnap.SHA256,
+		ProposedSHA256:  hex.EncodeToString(crossSum[:]),
+		ProposedContent: crossProposed,
+		UnifiedDiff:     "+Hijacked!",
+		AddedLines:      1,
+	})
+	tamperedNorm, nErr := inbox.ValidatePayload(inbox.KindSoulEdit, tamperedPayload)
+	if nErr != nil {
+		t.Fatalf("ValidatePayload tampered: %v", nErr)
+	}
+	tamperedHash, hErr := inbox.ComputeArgsHash(inbox.KindSoulEdit, tamperedNorm)
+	if hErr != nil {
+		t.Fatalf("ComputeArgsHash tampered: %v", hErr)
+	}
+	if _, uErr := db.WriterQuery.InboxItem.WithContext(ctx).
+		Where(db.WriterQuery.InboxItem.ID.Eq(pTamper.ID)).
+		UpdateSimple(
+			db.WriterQuery.InboxItem.PayloadJSON.Value(string(tamperedNorm)),
+			db.WriterQuery.InboxItem.ArgsHash.Value(tamperedHash),
+		); uErr != nil {
+		t.Fatalf("tamper payload_json: %v", uErr)
+	}
+	beforeGuardBytes, _ := os.ReadFile(soulDiskPath)
+	if _, err := inboxSvc.ResolveSoulEdit(ctx, pTamper.ID, inbox.ResolveInput{
+		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
+	}, memSvc); !errors.Is(err, errno.Forbidden) {
+		t.Fatalf("expected Forbidden on tampered cross-bot soul_edit payload, got %v", err)
+	}
+	afterGuardBytes, _ := os.ReadFile(soulDiskPath)
+	afterVictimBytes, _ := os.ReadFile(victimSoulPath)
+	if string(afterGuardBytes) != string(beforeGuardBytes) {
+		t.Fatalf("createdBot SOUL.md mutated after cross-bot rejection")
+	}
+	if string(afterVictimBytes) != string(victimOrigBytes) {
+		t.Fatalf("victimBot SOUL.md mutated after cross-bot rejection")
 	}
 }

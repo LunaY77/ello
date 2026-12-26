@@ -157,6 +157,8 @@ message InternalAskItemView {
   string work_item_id = 9 [(api.go_tag) = 'json:"work_item_id"'];
   string comment_id = 10 [(api.go_tag) = 'json:"comment_id"'];
   optional string reply_text = 11;
+  bool multi_select = 12 [(api.go_tag) = 'json:"multi_select"'];
+  repeated InternalWorkItemAskOptionView option_details = 13 [(api.go_tag) = 'json:"option_details,omitempty"'];
 }
 
 // InternalListAsksResponse returns paginated choice Inbox items in caller scope.
@@ -325,6 +327,7 @@ message InternalBotOfferResponse {
   string status = 8 [(api.go_tag) = 'json:"status"'];
   optional string created_bot_id = 9;
   string offered_at = 10 [(api.go_tag) = 'json:"offered_at"'];
+  optional string inbox_item_id = 11;
 }
 
 // InternalGetBotOfferRequest fetches the current status of a previously submitted Bot offer.
@@ -345,6 +348,7 @@ message InternalBotOfferStatusResponse {
   string offered_at = 9 [(api.go_tag) = 'json:"offered_at"'];
   optional string resolved_at = 10;
   optional string raw_status = 11;
+  optional string inbox_item_id = 12;
 }
 
 // InternalListBotOffersRequest lists Bot creation offers proposed in the caller session.
@@ -390,6 +394,7 @@ message InternalProposeBotSoulEditRequest {
   optional string reason = 2 [(api.body) = "reason"];
   bool wait = 3 [(api.body) = "wait"];
   optional double timeout_seconds = 4 [(api.body) = "timeout_seconds"];
+  optional string expected_revision = 5 [(api.body) = "expected_revision"];
 }
 
 // InternalProposeBotSoulEditResponse returns the created or resolved SOUL.md diff approval card.
@@ -409,6 +414,23 @@ message InternalProposeBotSoulEditResponse {
   optional string note = 13;
   optional string new_sha256 = 14;
   optional string updated_at = 15;
+  optional string base_revision = 16;
+}
+
+// InternalCancelBotSoulEditRequest cancels a pending SOUL.md diff proposal created by the caller Bot.
+message InternalCancelBotSoulEditRequest {
+  string inbox_item_id = 1 [(api.path) = "inbox_item_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+}
+
+// InternalCancelBotSoulEditResponse confirms cancellation of a pending SOUL.md diff proposal.
+message InternalCancelBotSoulEditResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string state = 3 [(api.go_tag) = 'json:"state"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  optional string reason = 5;
+  optional string resolved_at = 6;
 }
 
 // ============================================================================
@@ -1138,6 +1160,10 @@ service AgentBridgeService {
 
   rpc InternalProposeBotSoulEdit(InternalProposeBotSoulEditRequest) returns (InternalProposeBotSoulEditResponse) {
     option (api.post) = "/internal/v1/bots/soul/propose";
+  }
+
+  rpc InternalCancelBotSoulEdit(InternalCancelBotSoulEditRequest) returns (InternalCancelBotSoulEditResponse) {
+    option (api.post) = "/internal/v1/bots/soul/proposals/:inbox_item_id/cancel";
   }
 
   rpc CreateBotOffer(InternalBotOfferRequest) returns (InternalBotOfferResponse) {

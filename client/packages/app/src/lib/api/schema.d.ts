@@ -4667,7 +4667,7 @@ export interface components {
       fail: boolean;
     };
     /** @enum {string} */
-    BotOfferAction: 'accept' | 'approve' | 'dismiss' | 'reopen';
+    BotOfferAction: 'accept' | 'approve' | 'reject' | 'dismiss';
     /**
      * @description BotOfferProposalOverride carries optional overrides applied on top of the
      *      original Bot creation proposal when approving an offer atomically on the server.
@@ -4686,7 +4686,16 @@ export interface components {
       role?: string | null;
     };
     /** @enum {string} */
-    BotOfferStatus: 'pending' | 'created' | 'accepted' | 'dismissed';
+    BotOfferStatus:
+      | 'pending'
+      | 'created'
+      | 'accepted'
+      | 'approved'
+      | 'rejected'
+      | 'cancelled'
+      | 'dismissed'
+      | 'expired'
+      | 'superseded';
     /** @description BotPage returns a cursor-paginated slice of Bots. */
     BotPage: {
       has_more: boolean;
@@ -6416,7 +6425,9 @@ export interface components {
       | 'memory_candidate'
       | 'browser_handoff'
       | 'browser_write'
-      | 'computer_foreground';
+      | 'computer_foreground'
+      | 'soul_edit'
+      | 'bot_offer';
     /** @description InboxListResponse returns keyset-paginated Inbox items. */
     InboxListResponse: {
       has_more: boolean;
@@ -6435,7 +6446,15 @@ export interface components {
       resumed_via: components['schemas']['ResumeMode'];
     };
     /** @enum {string} */
-    InboxState: 'pending' | 'resolved' | 'rejected' | 'ignored' | 'expired';
+    InboxState:
+      | 'pending'
+      | 'resolved'
+      | 'approved'
+      | 'rejected'
+      | 'cancelled'
+      | 'superseded'
+      | 'ignored'
+      | 'expired';
     /** @enum {string} */
     KanbanStatus: 'todo' | 'in_progress' | 'in_review' | 'done';
     /** @description LinkedRef represents an external PR or Issue reference attached to a Worktree. */
@@ -7191,8 +7210,8 @@ export interface components {
     };
     /**
      * @description ResolveBotOfferRequest resolves an inline Bot creation offer card.
-     *      Callers may supply either explicit status (+ optional created_bot_id) or
-     *      action ("accept" | "approve" | "dismiss" | "reopen") with optional proposal overrides.
+     *      Callers supply action ("accept" | "approve" | "reject" | "dismiss") or explicit
+     *      terminal status with optional proposal overrides and optimistic lock guards.
      */
     ResolveBotOfferRequest: {
       action?: components['schemas']['BotOfferAction'] | null;
@@ -7206,6 +7225,9 @@ export interface components {
       default_harness_id?: string | null;
       default_model?: string | null;
       default_permission_mode?: string | null;
+      expected_args_hash?: string | null;
+      /** Format: int64 */
+      expected_revision?: number | null;
       initial_soul?: string | null;
       name?: string | null;
       override_proposal?:
@@ -7219,9 +7241,12 @@ export interface components {
       created_bot_avatar_ref?: string | null;
       created_bot_id?: string | null;
       created_bot_name?: string | null;
+      inbox_item_id?: string | null;
       node_id: string;
       offer_id: string;
       resolved_at: string;
+      /** Format: int64 */
+      revision?: number | null;
       /** Format: int64 */
       seq: number;
       session_id: string;

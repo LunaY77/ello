@@ -185,6 +185,7 @@ func mountPublicDomainRouters(
 		domains.workItemSvc,
 		domains.inboxSvc,
 		domains.askWaiters,
+		bothandler.WithBotOfferResolver(domains.sessionSvc),
 		bothandler.WithProjectVisibility(makeAgentProjectVisibilityChecker(domains)),
 		bothandler.WithSecretRedactor(redactor.Redactor()),
 	)

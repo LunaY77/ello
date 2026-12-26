@@ -1520,8 +1520,8 @@
         "enum": [
           "accept",
           "approve",
-          "dismiss",
-          "reopen"
+          "reject",
+          "dismiss"
         ],
         "type": "string"
       },
@@ -1584,7 +1584,12 @@
           "pending",
           "created",
           "accepted",
-          "dismissed"
+          "approved",
+          "rejected",
+          "cancelled",
+          "dismissed",
+          "expired",
+          "superseded"
         ],
         "type": "string"
       },
@@ -7334,7 +7339,9 @@
           "memory_candidate",
           "browser_handoff",
           "browser_write",
-          "computer_foreground"
+          "computer_foreground",
+          "soul_edit",
+          "bot_offer"
         ],
         "type": "string"
       },
@@ -7399,7 +7406,10 @@
         "enum": [
           "pending",
           "resolved",
+          "approved",
           "rejected",
+          "cancelled",
+          "superseded",
           "ignored",
           "expired"
         ],
@@ -9923,7 +9933,7 @@
         "type": "object"
       },
       "ResolveBotOfferRequest": {
-        "description": "ResolveBotOfferRequest resolves an inline Bot creation offer card.\n Callers may supply either explicit status (+ optional created_bot_id) or\n action (\"accept\" | \"approve\" | \"dismiss\" | \"reopen\") with optional proposal overrides.",
+        "description": "ResolveBotOfferRequest resolves an inline Bot creation offer card.\n Callers supply action (\"accept\" | \"approve\" | \"reject\" | \"dismiss\") or explicit\n terminal status with optional proposal overrides and optimistic lock guards.",
         "properties": {
           "action": {
             "allOf": [
@@ -9974,6 +9984,15 @@
           "default_permission_mode": {
             "nullable": true,
             "type": "string"
+          },
+          "expected_args_hash": {
+            "nullable": true,
+            "type": "string"
+          },
+          "expected_revision": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
           },
           "initial_soul": {
             "nullable": true,
@@ -10027,6 +10046,10 @@
             "nullable": true,
             "type": "string"
           },
+          "inbox_item_id": {
+            "nullable": true,
+            "type": "string"
+          },
           "node_id": {
             "type": "string"
           },
@@ -10035,6 +10058,11 @@
           },
           "resolved_at": {
             "type": "string"
+          },
+          "revision": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
           },
           "seq": {
             "format": "int64",

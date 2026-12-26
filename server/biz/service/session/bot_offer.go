@@ -3,20 +3,26 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
-	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// --- Inline bot creation offers ---
+// --- Inline bot creation offers backed by inbox_items (kind="bot_offer") ---
 
 type systemNoticeSSEPayload struct {
 	Code     string `json:"code"`
@@ -56,6 +62,7 @@ func (s *Service) EmitSystemNotice(
 
 type botCreateOfferNoticeMeta struct {
 	OfferID         string                 `json:"offer_id"`
+	InboxItemID     string                 `json:"inbox_item_id"`
 	ProposerBotID   string                 `json:"proposer_bot_id"`
 	ProposerBotName string                 `json:"proposer_bot_name"`
 	Proposal        BotCreateOfferProposal `json:"proposal"`
@@ -66,17 +73,12 @@ type botCreateOfferNoticeMeta struct {
 
 type botOfferResolvedNoticeMeta struct {
 	OfferID             string  `json:"offer_id"`
+	InboxItemID         string  `json:"inbox_item_id"`
 	Status              string  `json:"status"`
 	CreatedBotID        *string `json:"created_bot_id"`
 	CreatedBotName      *string `json:"created_bot_name"`
 	CreatedBotAvatarRef *string `json:"created_bot_avatar_ref"`
 	ResolvedAt          string  `json:"resolved_at"`
-}
-
-type storedBotOfferState struct {
-	offer        *botCreateOfferNoticeMeta
-	resolved     *botOfferResolvedNoticeMeta
-	resolvedNode *daljournal.Record
 }
 
 const (
@@ -159,9 +161,10 @@ func validateBotCreateOfferRequest(req BotCreateOfferRequest) (validatedOfferFie
 	}, nil
 }
 
-// CreateBotOffer persists a pending inline bot creation proposal into the
-// session's JSONL v4 journal without silently creating any bot entity, and
-// broadcasts a system.notice event on EventBus.
+// CreateBotOffer atomically persists a pending kind="bot_offer" row into
+// inbox_items inside SQLite WriteTx with a Global SSE Outbox event, then
+// records a secondary bot.create_offer reference node in the session journal
+// and broadcasts it over the session SSE bus.
 func (s *Service) CreateBotOffer(
 	ctx context.Context,
 	sessionID, proposerBotID string,
@@ -172,9 +175,6 @@ func (s *Service) CreateBotOffer(
 	if err != nil {
 		return nil, err
 	}
-	// Pre-validate case-insensitive duplicate Bot name so proposing an already
-	// existing Bot name fails immediately with 409 CONFLICT instead of deferring
-	// the conflict until owner acceptance.
 	if err := s.assertBotNameAvailable(ctx, validated.name); err != nil {
 		return nil, err
 	}
@@ -189,8 +189,74 @@ func (s *Service) CreateBotOffer(
 
 	offerID := constants.MustNewPrefixedID("offer_")
 	offeredAt := s.db.NowISO()
-	node, err := s.journal.AppendNotice(ctx, sessionID, BotCreateOfferCode, fmt.Sprintf("Proposed creating bot %s.", proposal.Name), botCreateOfferNoticeMeta{
+	inboxPayloadRaw, err := inbox.MarshalCanonicalJSON(inbox.BotOfferPayload{
 		OfferID:         offerID,
+		ProposerBotID:   proposerBotID,
+		ProposerBotName: proposerName,
+		Proposal:        toInboxOfferProposal(proposal),
+		OfferedAt:       offeredAt,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal bot_offer payload: %w", err)
+	}
+	normalizedPayload, err := inbox.ValidatePayload(inbox.KindBotOffer, json.RawMessage(inboxPayloadRaw))
+	if err != nil {
+		return nil, err
+	}
+	digest, err := inbox.ComputeArgsHash(inbox.KindBotOffer, normalizedPayload)
+	if err != nil {
+		return nil, fmt.Errorf("compute bot_offer args_hash: %w", err)
+	}
+
+	title := fmt.Sprintf("Create Bot %s", proposal.Name)
+	summary := strings.TrimSpace(proposal.Role)
+	if summary == "" {
+		summary = title
+	}
+	sidCopy := sessRow.ID
+
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		var validRunID *string
+		if runID != nil && strings.TrimSpace(*runID) != "" {
+			rid := strings.TrimSpace(*runID)
+			if _, rErr := tx.Run.WithContext(ctx).Where(tx.Run.ID.Eq(rid)).First(); rErr == nil {
+				validRunID = &rid
+			}
+		}
+		row := &model.InboxItem{
+			ID:          offerID,
+			Kind:        string(inbox.KindBotOffer),
+			State:       string(inbox.StatePending),
+			BotID:       proposerBotID,
+			SessionID:   &sidCopy,
+			RunID:       validRunID,
+			Title:       title,
+			Summary:     summary,
+			PayloadJSON: string(normalizedPayload),
+			ArgsHash:    &digest,
+			Revision:    1,
+			CreatedAt:   offeredAt,
+		}
+		if err := tx.InboxItem.WithContext(ctx).Create(row); err != nil {
+			return nil, err
+		}
+		rev := int64(1)
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionCreated,
+			EntityID: offerID,
+			Scope:    map[string]string{"bot_id": proposerBotID, "session_id": sidCopy},
+			Revision: &rev,
+			Patch:    inbox.CreatedPatch{Kind: inbox.KindBotOffer, State: inbox.StatePending, Title: title},
+		}}, nil
+	}); err != nil {
+		return nil, err
+	}
+
+	// Append secondary journal reference node + session SSE notification.
+	node, err := s.journal.AppendNotice(ctx, sessRow.ID, BotCreateOfferCode, fmt.Sprintf("Proposed creating bot %s.", proposal.Name), botCreateOfferNoticeMeta{
+		OfferID:         offerID,
+		InboxItemID:     offerID,
 		ProposerBotID:   proposerBotID,
 		ProposerBotName: proposerName,
 		Proposal:        proposal,
@@ -203,7 +269,7 @@ func (s *Service) CreateBotOffer(
 	}
 
 	if s.bus != nil && !s.bus.IsClosed() {
-		_, _ = s.bus.Publish(sessionID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), runID, sse.BotOfferNoticeEventPayload{
+		_, _ = s.bus.Publish(sessRow.ID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), runID, sse.BotOfferNoticeEventPayload{
 			Code:    BotCreateOfferCode,
 			OfferID: offerID,
 			NodeID:  node.NodeID,
@@ -212,7 +278,8 @@ func (s *Service) CreateBotOffer(
 	}
 	return &BotCreateOfferResponse{
 		OfferID:         offerID,
-		SessionID:       sessionID,
+		InboxItemID:     offerID,
+		SessionID:       sessRow.ID,
 		NodeID:          node.NodeID,
 		Seq:             node.Seq,
 		ProposerBotID:   proposerBotID,
@@ -223,8 +290,77 @@ func (s *Service) CreateBotOffer(
 	}, nil
 }
 
-// BotOfferCancelled is the canonical status for an offer withdrawn by its proposer.
-const BotOfferCancelled BotOfferStatus = "cancelled"
+// GetBotOffer loads a kind="bot_offer" row directly from SQLite inbox_items,
+// restricting visibility to the same session or the proposing Bot.
+func (s *Service) GetBotOffer(
+	ctx context.Context,
+	offerID, callerSessionID, callerBotID string,
+) (*BotOfferStatusView, error) {
+	cleanID := strings.TrimSpace(offerID)
+	if cleanID == "" {
+		return nil, errno.ValidationError.WithMessage("offer_id must not be empty.")
+	}
+	row, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+		Where(
+			s.db.ReaderQuery.InboxItem.ID.Eq(cleanID),
+			s.db.ReaderQuery.InboxItem.Kind.Eq(string(inbox.KindBotOffer)),
+		).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in caller scope.", cleanID))
+		}
+		return nil, err
+	}
+	sameSession := callerSessionID != "" && row.SessionID != nil && *row.SessionID == callerSessionID
+	sameBot := callerBotID != "" && row.BotID == callerBotID
+	if (callerSessionID != "" || callerBotID != "") && !sameSession && !sameBot {
+		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in caller scope.", cleanID))
+	}
+	return s.rowToBotOfferStatusView(ctx, row), nil
+}
+
+// ListBotOffers lists kind="bot_offer" inbox_items rows in sessionID ordered
+// newest-first from SQLite, optionally filtered by normalized offer status.
+func (s *Service) ListBotOffers(
+	ctx context.Context,
+	sessionID, filterStatus string,
+	limit int,
+) ([]BotOfferStatusView, error) {
+	cleanSID := strings.TrimSpace(sessionID)
+	if cleanSID == "" {
+		return []BotOfferStatusView{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var rows []*model.InboxItem
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.InboxItem{}).
+		Where("session_id = ? AND kind = ?", cleanSID, string(inbox.KindBotOffer)).
+		Order("created_at DESC, id DESC").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("list bot offers: %w", err)
+	}
+	normFilter := strings.ToLower(strings.TrimSpace(filterStatus))
+	switch normFilter {
+	case "accepted", "approved", "resolved":
+		normFilter = "created"
+	case "ignored":
+		normFilter = "dismissed"
+	}
+	out := make([]BotOfferStatusView, 0, min(len(rows), limit))
+	for _, row := range rows {
+		view := s.rowToBotOfferStatusView(ctx, row)
+		if normFilter != "" && normFilter != "all" && view.Status != normFilter {
+			continue
+		}
+		out = append(out, *view)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
 
 // assertBotNameAvailable checks whether an unarchived Bot with the same
 // case-insensitive name_key already exists and returns 409 CONFLICT if taken.
@@ -244,9 +380,10 @@ func (s *Service) assertBotNameAvailable(ctx context.Context, cleanName string) 
 	return nil
 }
 
-// CancelBotOffer withdraws a pending inline bot creation offer proposed in
-// sessionID by callerBotID, appending a bot.create_offer.resolved notice with
-// status="cancelled" and broadcasting it over EventBus.
+// CancelBotOffer atomically withdraws a pending kind="bot_offer" inbox_items
+// row in WriteTx via CAS (WHERE id = ? AND state = 'pending' AND revision = ?),
+// emits a Global SSE Outbox event so frontends immediately disable action
+// buttons, and appends a secondary bot.create_offer.resolved journal notice.
 func (s *Service) CancelBotOffer(
 	ctx context.Context,
 	sessionID, offerID, callerBotID, reason string,
@@ -262,23 +399,86 @@ func (s *Service) CancelBotOffer(
 	unlock := s.lockOffer(sessRow.ID, cleanOfferID)
 	defer unlock()
 
-	state, err := s.loadBotOfferState(ctx, sessRow.ID, cleanOfferID)
+	cleanReason := strings.TrimSpace(reason)
+	var reasonPtr *string
+	if cleanReason != "" {
+		r := cleanReason
+		reasonPtr = &r
+	}
+	resBytes, err := inbox.MarshalCanonicalJSON(inbox.BotOfferResolutionMeta{
+		Kind:    string(inbox.KindBotOffer),
+		Status:  string(BotOfferCancelled),
+		Reason:  reasonPtr,
+		Outcome: inbox.OutcomeDismissed,
+	})
 	if err != nil {
 		return nil, err
 	}
-	if state.offer == nil {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", cleanOfferID, sessRow.ID))
+	resStr := string(resBytes)
+	resolvedAt := s.db.NowISO()
+
+	var (
+		proposerBotID string
+		nextRev       int64
+	)
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, rErr := loadBotOfferRowInTx(ctx, tx, sessRow.ID, cleanOfferID)
+		if rErr != nil {
+			return nil, rErr
+		}
+		if callerBotID != "" && row.BotID != "" && row.BotID != callerBotID {
+			return nil, errno.Forbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel offer %q proposed by another bot.", callerBotID, cleanOfferID))
+		}
+		if row.State != string(inbox.StatePending) {
+			return nil, errno.Conflict.WithMessage(
+				fmt.Sprintf("Bot offer %q is already in terminal state %q and cannot be cancelled.", cleanOfferID, row.State),
+			)
+		}
+		nextRev = row.Revision + 1
+		upd, uErr := tx.InboxItem.WithContext(ctx).
+			Where(
+				tx.InboxItem.ID.Eq(cleanOfferID),
+				tx.InboxItem.Kind.Eq(string(inbox.KindBotOffer)),
+				tx.InboxItem.State.Eq(string(inbox.StatePending)),
+				tx.InboxItem.Revision.Eq(row.Revision),
+			).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(inbox.StateCancelled)),
+				tx.InboxItem.ResolutionJSON.Value(resStr),
+				tx.InboxItem.DecidedVia.Value("agent_cli"),
+				tx.InboxItem.ResolvedAt.Value(resolvedAt),
+				tx.InboxItem.Revision.Value(nextRev),
+			)
+		if uErr != nil {
+			return nil, uErr
+		}
+		if upd.RowsAffected == 0 {
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Bot offer %q was concurrently modified.", cleanOfferID))
+		}
+		proposerBotID = row.BotID
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: cleanOfferID,
+			Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessRow.ID},
+			Revision: &nextRev,
+			Patch:    inbox.StatePatch{State: inbox.StateCancelled, Outcome: inbox.OutcomeDismissed, DecidedVia: "agent_cli", Reason: cleanReason},
+		}}, nil
+	}); err != nil {
+		return nil, err
 	}
-	if callerBotID != "" && state.offer.ProposerBotID != "" && state.offer.ProposerBotID != callerBotID {
-		return nil, errno.Forbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel offer %q proposed by another bot.", callerBotID, cleanOfferID))
-	}
-	if state.resolved != nil && strings.TrimSpace(state.resolved.Status) != "" && state.resolved.Status != string(BotOfferPending) {
-		return nil, errno.Conflict.WithMessage(
-			fmt.Sprintf("Bot offer %q is already in terminal state %q and cannot be cancelled.", cleanOfferID, state.resolved.Status),
-		)
-	}
-	_ = strings.TrimSpace(reason)
-	return s.persistBotOfferResolution(ctx, sessRow, cleanOfferID, BotOfferCancelled, nil, nil, nil, state.offer.ProposerBotID)
+
+	nodeID, seq := s.emitBotOfferResolvedNoticeBestEffort(ctx, sessRow, cleanOfferID, BotOfferCancelled, nil, nil, nil, resolvedAt, proposerBotID)
+	return &ResolveBotOfferResponse{
+		OfferID:     cleanOfferID,
+		InboxItemID: cleanOfferID,
+		SessionID:   sessRow.ID,
+		NodeID:      nodeID,
+		Seq:         seq,
+		Status:      BotOfferCancelled,
+		ResolvedAt:  resolvedAt,
+		Revision:    nextRev,
+	}, nil
 }
 
 func (s *Service) buildOfferProposal(
@@ -323,18 +523,16 @@ func (s *Service) buildOfferProposal(
 	}, nil
 }
 
-// ResolveBotOffer resolves an inline bot offer card (POST /v1/sessions/{sid}/bot-offers/{offer_id}).
-//
-// Two compatible modes are supported:
-//  1. Atomic server-side approval (action == "accept"|"approve" or status == "accepted"
-//     without a pre-supplied created_bot_id): under a per-offer single-flight mutex,
-//     creates the Bot from the proposal (+ optional overrides), grants all requested
-//     connector ACLs (rolling back the Bot if any grant fails), records the terminal
-//     resolution in the session journal + SSE + proposer mailbox, and wakes the
-//     originating session if it is currently idle.
-//  2. Backward-compatible resolution (status == "created" with created_bot_id, or
-//     "dismissed"/"pending"): persists the resolution notice, emits SSE, and delivers
-//     a non-blocking status receipt to the proposer mailbox without waking extra runs.
+// ResolveBotOffer resolves a pending kind="bot_offer" inbox_items row atomically
+// inside a single SQLite WriteTx CAS (WHERE id = ? AND state = 'pending' AND revision = ?):
+//   - Accept/Approve (without pre-created bot_id): claims inbox_items, inserts
+//     the Bot, Home session, project grants, and connector ACLs in the exact same
+//     WriteTx (rolling back DB + disk on any error), then records secondary
+//     journal notice and wakes the originating idle session.
+//   - Reject/Dismiss: claims inbox_items to state="rejected" in WriteTx CAS and
+//     broadcasts Global SSE.
+//   - Any attempt against an already-cancelled, rejected, accepted, expired, or
+//     superseded offer fails atomically with HTTP 409 CONFLICT.
 func (s *Service) ResolveBotOffer(
 	ctx context.Context,
 	sessionID, offerID string,
@@ -355,7 +553,35 @@ func (s *Service) ResolveBotOffer(
 	if atomicCreate {
 		return s.resolveBotOfferAtomically(ctx, sessRow, cleanOfferID, targetStatus, req)
 	}
-	return s.persistBotOfferResolution(ctx, sessRow, cleanOfferID, targetStatus, trimOptionalPtr(req.CreatedBotID), trimOptionalPtr(req.CreatedBotName), trimOptionalPtr(req.CreatedBotAvatarRef), "")
+	return s.resolveBotOfferTerminalTransition(ctx, sessRow, cleanOfferID, targetStatus, req)
+}
+
+// ResolveBotOfferByID resolves a kind="bot_offer" inbox item when called from
+// the unified POST /v1/inbox/:item_id/resolve endpoint without a session path param.
+func (s *Service) ResolveBotOfferByID(
+	ctx context.Context,
+	offerID string,
+	req ResolveBotOfferRequest,
+) (*ResolveBotOfferResponse, error) {
+	cleanOfferID := strings.TrimSpace(offerID)
+	if cleanOfferID == "" {
+		return nil, errno.InvalidRequest.WithMessage("offer_id must not be empty.")
+	}
+	row, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+		Where(
+			s.db.ReaderQuery.InboxItem.ID.Eq(cleanOfferID),
+			s.db.ReaderQuery.InboxItem.Kind.Eq(string(inbox.KindBotOffer)),
+		).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found.", cleanOfferID))
+		}
+		return nil, err
+	}
+	if row.SessionID == nil || strings.TrimSpace(*row.SessionID) == "" {
+		return nil, errno.InternalError.WithMessage(fmt.Sprintf("Bot offer %q has no associated session_id.", cleanOfferID))
+	}
+	return s.ResolveBotOffer(ctx, *row.SessionID, cleanOfferID, req)
 }
 
 func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus, bool, error) {
@@ -366,7 +592,9 @@ func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus,
 	}
 	if rawStatus != "" {
 		switch BotOfferStatus(rawStatus) {
-		case BotOfferPending, BotOfferCreated, BotOfferAccepted, BotOfferDismissed:
+		case BotOfferCreated, BotOfferAccepted, BotOfferApproved, BotOfferRejected, BotOfferDismissed:
+		case BotOfferPending:
+			return "", false, errno.Conflict.WithMessage("Resolved or pending bot offers cannot be transitioned back to pending.")
 		default:
 			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported bot offer status %q.", req.Status))
 		}
@@ -375,9 +603,18 @@ func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus,
 	switch action {
 	case "":
 		st := BotOfferStatus(rawStatus)
-		return st, st == BotOfferAccepted && preCreatedID == nil, nil
-	case "accept", "approve":
-		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferAccepted && BotOfferStatus(rawStatus) != BotOfferCreated {
+		if st == BotOfferCreated && preCreatedID == nil {
+			return "", false, errno.ValidationError.WithMessage(
+				`status "created" requires created_bot_id, or pass action "accept" to create the bot atomically.`,
+			)
+		}
+		isApprove := st == BotOfferAccepted || st == BotOfferApproved
+		return st, isApprove && preCreatedID == nil, nil
+	case "accept", "accepted", "approve", "approved", "allow":
+		if rawStatus != "" &&
+			BotOfferStatus(rawStatus) != BotOfferAccepted &&
+			BotOfferStatus(rawStatus) != BotOfferApproved &&
+			BotOfferStatus(rawStatus) != BotOfferCreated {
 			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Conflicting action %q and status %q.", req.Action, req.Status))
 		}
 		st := BotOfferAccepted
@@ -385,16 +622,22 @@ func normalizeResolveBotOfferIntent(req ResolveBotOfferRequest) (BotOfferStatus,
 			st = BotOfferStatus(rawStatus)
 		}
 		return st, preCreatedID == nil, nil
-	case "dismiss":
-		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferDismissed {
+	case "reject", "rejected", "deny":
+		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferRejected && BotOfferStatus(rawStatus) != BotOfferDismissed {
+			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Conflicting action %q and status %q.", req.Action, req.Status))
+		}
+		st := BotOfferRejected
+		if rawStatus != "" {
+			st = BotOfferStatus(rawStatus)
+		}
+		return st, false, nil
+	case "dismiss", "dismissed":
+		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferDismissed && BotOfferStatus(rawStatus) != BotOfferRejected {
 			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Conflicting action %q and status %q.", req.Action, req.Status))
 		}
 		return BotOfferDismissed, false, nil
 	case "reopen", "pending":
-		if rawStatus != "" && BotOfferStatus(rawStatus) != BotOfferPending {
-			return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Conflicting action %q and status %q.", req.Action, req.Status))
-		}
-		return BotOfferPending, false, nil
+		return "", false, errno.Conflict.WithMessage("Terminal bot offers cannot be reopened.")
 	default:
 		return "", false, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported bot offer action %q.", req.Action))
 	}
@@ -407,6 +650,11 @@ func (s *Service) resolveBotOfferAtomically(
 	targetStatus BotOfferStatus,
 	req ResolveBotOfferRequest,
 ) (*ResolveBotOfferResponse, error) {
+	decidedVia := strings.TrimSpace(req.DecidedVia)
+	if decidedVia == "" {
+		decidedVia = "app"
+	}
+
 	var (
 		resp         *ResolveBotOfferResponse
 		created      *AtomicBotOfferCreatedBot
@@ -419,71 +667,138 @@ func (s *Service) resolveBotOfferAtomically(
 		unlock := s.lockOffer(sessRow.ID, offerID)
 		defer unlock()
 
-		offerState, err := s.loadBotOfferState(ctx, sessRow.ID, offerID)
+		// Pre-flight read to fail fast on already-terminal offers before touching disk.
+		preRow, prePayload, err := s.loadPendingOfferPreflight(ctx, sessRow.ID, offerID, req.ExpectedRevision, req.ExpectedArgsHash)
 		if err != nil {
 			resolveErr = err
 			return
 		}
-		if offerState.offer == nil {
-			resolveErr = errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessRow.ID))
-			return
-		}
-		// Terminal-state idempotency guard: concurrent double-clicks or retries
-		// return the already-created Bot without spawning duplicates.
-		if offerState.resolved != nil &&
-			(offerState.resolved.Status == string(BotOfferAccepted) || offerState.resolved.Status == string(BotOfferCreated)) &&
-			offerState.resolved.CreatedBotID != nil && strings.TrimSpace(*offerState.resolved.CreatedBotID) != "" {
-			woken := false
-			var nodeID string
-			var seq int64
-			if offerState.resolvedNode != nil {
-				nodeID = offerState.resolvedNode.NodeID
-				seq = offerState.resolvedNode.Seq
-			}
-			resp = &ResolveBotOfferResponse{
-				OfferID:             offerID,
-				SessionID:           sessRow.ID,
-				NodeID:              nodeID,
-				Seq:                 seq,
-				Status:              BotOfferStatus(offerState.resolved.Status),
-				CreatedBotID:        sse.CloneStringPtr(offerState.resolved.CreatedBotID),
-				CreatedBotName:      sse.CloneStringPtr(offerState.resolved.CreatedBotName),
-				CreatedBotAvatarRef: sse.CloneStringPtr(offerState.resolved.CreatedBotAvatarRef),
-				ResolvedAt:          offerState.resolved.ResolvedAt,
-				SessionWoken:        &woken,
-			}
-			return
-		}
-
 		creator := s.getBotOfferCreator()
 		if creator == nil {
 			resolveErr = errno.ServiceUnavailable.WithMessage("Atomic bot offer creation port is not configured.")
 			return
 		}
-		createIn, err := s.mergeOfferCreateInput(ctx, offerState.offer.Proposal, req.Override)
+		createIn, err := s.mergeOfferCreateInput(ctx, fromInboxOfferProposal(prePayload.Proposal), req.Override)
 		if err != nil {
 			resolveErr = err
 			return
 		}
-		createdBot, err := creator.CreateBotForOffer(ctx, createIn)
+		prep, err := creator.PrepareBotForOffer(ctx, createIn)
 		if err != nil {
 			resolveErr = err
 			return
 		}
+		committed := false
+		defer func() {
+			if !committed && prep != nil && prep.Cleanup != nil {
+				prep.Cleanup()
+			}
+		}()
 
+		createdBot := prep.Bot
 		createdID := createdBot.BotID
 		createdName := createdBot.BotName
-		persisted, err := s.persistBotOfferResolution(
-			ctx, sessRow, offerID, targetStatus,
-			&createdID, &createdName, sse.CloneStringPtr(createdBot.AvatarRef),
-			offerState.offer.ProposerBotID,
-		)
+		createdAvatar := sse.CloneStringPtr(createdBot.AvatarRef)
+		resolvedAt := s.db.NowISO()
+		resBytes, err := inbox.MarshalCanonicalJSON(inbox.BotOfferResolutionMeta{
+			Kind:                string(inbox.KindBotOffer),
+			Decision:            "allow",
+			Status:              string(targetStatus),
+			CreatedBotID:        &createdID,
+			CreatedBotName:      &createdName,
+			CreatedBotAvatarRef: createdAvatar,
+			Note:                trimOptionalPtr(req.Note),
+			Outcome:             inbox.OutcomeApproved,
+		})
 		if err != nil {
 			resolveErr = err
 			return
 		}
+		resStr := string(resBytes)
 
-		resp = persisted
+		var (
+			nextRev       int64
+			proposerBotID string
+		)
+		if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			row, lErr := loadBotOfferRowInTx(ctx, tx, sessRow.ID, offerID)
+			if lErr != nil {
+				return nil, lErr
+			}
+			if err := verifyOfferRowPendingForResolve(row, s.db.Now(), req.ExpectedRevision, req.ExpectedArgsHash); err != nil {
+				return nil, err
+			}
+			if preRow != nil && row.Revision != preRow.Revision {
+				return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Bot offer %q was concurrently modified.", offerID))
+			}
+
+			nextRev = row.Revision + 1
+			upd, uErr := tx.InboxItem.WithContext(ctx).
+				Where(
+					tx.InboxItem.ID.Eq(offerID),
+					tx.InboxItem.Kind.Eq(string(inbox.KindBotOffer)),
+					tx.InboxItem.State.Eq(string(inbox.StatePending)),
+					tx.InboxItem.Revision.Eq(row.Revision),
+				).
+				UpdateSimple(
+					tx.InboxItem.State.Value(string(inbox.StateApproved)),
+					tx.InboxItem.ResolutionJSON.Value(resStr),
+					tx.InboxItem.DecidedVia.Value(decidedVia),
+					tx.InboxItem.ResolvedAt.Value(resolvedAt),
+					tx.InboxItem.Revision.Value(nextRev),
+				)
+			if uErr != nil {
+				return nil, uErr
+			}
+			if upd.RowsAffected == 0 {
+				return nil, errno.InboxAlreadyResolved.WithMessage(
+					fmt.Sprintf("Bot offer %q is no longer pending.", offerID),
+				)
+			}
+
+			botEvents, applyErr := prep.ApplyTx(ctx, tx, resolvedAt)
+			if applyErr != nil {
+				return nil, applyErr
+			}
+
+			proposerBotID = row.BotID
+			events := make([]dal.OutboxEvent, 0, len(botEvents)+1)
+			events = append(events, botEvents...)
+			events = append(events, dal.OutboxEvent{
+				Entity:   "inbox",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: offerID,
+				Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessRow.ID},
+				Revision: &nextRev,
+				Patch:    inbox.StatePatch{State: inbox.StateApproved, Outcome: inbox.OutcomeApproved, DecidedVia: decidedVia},
+			})
+			return events, nil
+		}); err != nil {
+			resolveErr = err
+			return
+		}
+		committed = true
+		if prep.AfterCommit != nil {
+			prep.AfterCommit(ctx)
+		}
+
+		nodeID, seq := s.emitBotOfferResolvedNoticeBestEffort(
+			ctx, sessRow, offerID, targetStatus,
+			&createdID, &createdName, createdAvatar, resolvedAt, proposerBotID,
+		)
+		resp = &ResolveBotOfferResponse{
+			OfferID:             offerID,
+			InboxItemID:         offerID,
+			SessionID:           sessRow.ID,
+			NodeID:              nodeID,
+			Seq:                 seq,
+			Status:              targetStatus,
+			CreatedBotID:        &createdID,
+			CreatedBotName:      &createdName,
+			CreatedBotAvatarRef: createdAvatar,
+			ResolvedAt:          resolvedAt,
+			Revision:            nextRev,
+		}
 		created = createdBot
 		connectorIDs = createIn.ConnectorIDs
 		shouldWake = true
@@ -501,17 +816,132 @@ func (s *Service) resolveBotOfferAtomically(
 	return resp, nil
 }
 
-func (s *Service) persistBotOfferResolution(
+func (s *Service) resolveBotOfferTerminalTransition(
 	ctx context.Context,
 	sessRow *model.Session,
-	cleanOfferID string,
+	offerID string,
+	targetStatus BotOfferStatus,
+	req ResolveBotOfferRequest,
+) (*ResolveBotOfferResponse, error) {
+	unlock := s.lockOffer(sessRow.ID, offerID)
+	defer unlock()
+
+	decidedVia := strings.TrimSpace(req.DecidedVia)
+	if decidedVia == "" {
+		decidedVia = "app"
+	}
+	createdID := trimOptionalPtr(req.CreatedBotID)
+	createdName := trimOptionalPtr(req.CreatedBotName)
+	createdAvatar := trimOptionalPtr(req.CreatedBotAvatarRef)
+
+	targetState := inbox.StateRejected
+	targetOutcome := inbox.OutcomeDenied
+	decisionTok := "deny"
+	if targetStatus == BotOfferDismissed {
+		targetOutcome = inbox.OutcomeDismissed
+	}
+	if targetStatus == BotOfferCreated || targetStatus == BotOfferAccepted || targetStatus == BotOfferApproved {
+		if createdID == nil {
+			return nil, errno.ValidationError.WithMessage(
+				`Resolving a bot offer as approved/created without atomic creation requires created_bot_id.`,
+			)
+		}
+		targetState = inbox.StateApproved
+		targetOutcome = inbox.OutcomeApproved
+		decisionTok = "allow"
+	}
+	resolvedAt := s.db.NowISO()
+	resBytes, err := inbox.MarshalCanonicalJSON(inbox.BotOfferResolutionMeta{
+		Kind:                string(inbox.KindBotOffer),
+		Decision:            decisionTok,
+		Status:              string(targetStatus),
+		CreatedBotID:        createdID,
+		CreatedBotName:      createdName,
+		CreatedBotAvatarRef: createdAvatar,
+		Note:                trimOptionalPtr(req.Note),
+		Outcome:             targetOutcome,
+	})
+	if err != nil {
+		return nil, err
+	}
+	resStr := string(resBytes)
+
+	var (
+		nextRev       int64
+		proposerBotID string
+	)
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, lErr := loadBotOfferRowInTx(ctx, tx, sessRow.ID, offerID)
+		if lErr != nil {
+			return nil, lErr
+		}
+		if err := verifyOfferRowPendingForResolve(row, s.db.Now(), req.ExpectedRevision, req.ExpectedArgsHash); err != nil {
+			return nil, err
+		}
+		nextRev = row.Revision + 1
+		upd, uErr := tx.InboxItem.WithContext(ctx).
+			Where(
+				tx.InboxItem.ID.Eq(offerID),
+				tx.InboxItem.Kind.Eq(string(inbox.KindBotOffer)),
+				tx.InboxItem.State.Eq(string(inbox.StatePending)),
+				tx.InboxItem.Revision.Eq(row.Revision),
+			).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(targetState)),
+				tx.InboxItem.ResolutionJSON.Value(resStr),
+				tx.InboxItem.DecidedVia.Value(decidedVia),
+				tx.InboxItem.ResolvedAt.Value(resolvedAt),
+				tx.InboxItem.Revision.Value(nextRev),
+			)
+		if uErr != nil {
+			return nil, uErr
+		}
+		if upd.RowsAffected == 0 {
+			return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Bot offer %q is no longer pending.", offerID))
+		}
+		proposerBotID = row.BotID
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: offerID,
+			Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessRow.ID},
+			Revision: &nextRev,
+			Patch:    inbox.StatePatch{State: targetState, Outcome: targetOutcome, DecidedVia: decidedVia},
+		}}, nil
+	}); err != nil {
+		return nil, err
+	}
+
+	nodeID, seq := s.emitBotOfferResolvedNoticeBestEffort(
+		ctx, sessRow, offerID, targetStatus,
+		createdID, createdName, createdAvatar, resolvedAt, proposerBotID,
+	)
+	return &ResolveBotOfferResponse{
+		OfferID:             offerID,
+		InboxItemID:         offerID,
+		SessionID:           sessRow.ID,
+		NodeID:              nodeID,
+		Seq:                 seq,
+		Status:              targetStatus,
+		CreatedBotID:        createdID,
+		CreatedBotName:      createdName,
+		CreatedBotAvatarRef: createdAvatar,
+		ResolvedAt:          resolvedAt,
+		Revision:            nextRev,
+	}, nil
+}
+
+func (s *Service) emitBotOfferResolvedNoticeBestEffort(
+	ctx context.Context,
+	sessRow *model.Session,
+	offerID string,
 	status BotOfferStatus,
 	createdBotID, createdBotName, createdBotAvatar *string,
-	knownProposerBotID string,
-) (*ResolveBotOfferResponse, error) {
-	resolvedAt := s.db.NowISO()
-	node, err := s.journal.AppendNotice(ctx, sessRow.ID, BotCreateOfferResolvedCode, fmt.Sprintf("Bot offer %s updated to %s.", cleanOfferID, status), botOfferResolvedNoticeMeta{
-		OfferID:             cleanOfferID,
+	resolvedAt, proposerBotID string,
+) (nodeID string, seq int64) {
+	node, err := s.journal.AppendNotice(ctx, sessRow.ID, BotCreateOfferResolvedCode, fmt.Sprintf("Bot offer %s updated to %s.", offerID, status), botOfferResolvedNoticeMeta{
+		OfferID:             offerID,
+		InboxItemID:         offerID,
 		Status:              string(status),
 		CreatedBotID:        createdBotID,
 		CreatedBotName:      createdBotName,
@@ -519,45 +949,244 @@ func (s *Service) persistBotOfferResolution(
 		ResolvedAt:          resolvedAt,
 	}, nil)
 	if err != nil {
-		return nil, err
+		s.logger.WarnContext(ctx, "bot offer resolved: failed to append secondary journal notice",
+			"offer_id", offerID, "session_id", sessRow.ID, "status", status, "error", err)
+	} else {
+		nodeID = node.NodeID
+		seq = node.Seq
+		if s.bus != nil && !s.bus.IsClosed() {
+			_, _ = s.bus.Publish(sessRow.ID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), nil, sse.BotOfferResolvedEventPayload{
+				Code:         BotCreateOfferResolvedCode,
+				OfferID:      offerID,
+				Status:       string(status),
+				CreatedBotID: createdBotID,
+				NodeID:       node.NodeID,
+				Seq:          node.Seq,
+			})
+		}
 	}
-
-	if s.bus != nil && !s.bus.IsClosed() {
-		_, _ = s.bus.Publish(sessRow.ID, sse.EventSystemNotice, sse.NormalizeHarnessID(sessRow.HarnessID), nil, sse.BotOfferResolvedEventPayload{
-			Code:         BotCreateOfferResolvedCode,
-			OfferID:      cleanOfferID,
-			Status:       string(status),
-			CreatedBotID: createdBotID,
-			NodeID:       node.NodeID,
-			Seq:          node.Seq,
-		})
-	}
-	if s.onBotOfferResolved != nil && (status == BotOfferCreated || status == BotOfferAccepted || status == BotOfferDismissed) {
-		proposerBotID := strings.TrimSpace(knownProposerBotID)
-		if proposerBotID == "" {
-			proposerBotID = s.findOfferProposerBotID(ctx, sessRow.ID, cleanOfferID, sessRow.BotID)
+	if s.onBotOfferResolved != nil && status != BotOfferPending {
+		pid := strings.TrimSpace(proposerBotID)
+		if pid == "" {
+			pid = sessRow.BotID
 		}
 		s.invokeBotOfferResolvedHook(ctx, BotOfferResolvedEvent{
-			OfferID:        cleanOfferID,
+			OfferID:        offerID,
 			SessionID:      sessRow.ID,
-			ProposerBotID:  proposerBotID,
+			ProposerBotID:  pid,
 			Status:         status,
 			CreatedBotID:   createdBotID,
 			CreatedBotName: createdBotName,
 			ResolvedAt:     resolvedAt,
 		})
 	}
-	return &ResolveBotOfferResponse{
-		OfferID:             cleanOfferID,
-		SessionID:           sessRow.ID,
-		NodeID:              node.NodeID,
-		Seq:                 node.Seq,
-		Status:              status,
-		CreatedBotID:        createdBotID,
-		CreatedBotName:      createdBotName,
-		CreatedBotAvatarRef: createdBotAvatar,
-		ResolvedAt:          resolvedAt,
-	}, nil
+	return nodeID, seq
+}
+
+func (s *Service) loadPendingOfferPreflight(
+	ctx context.Context,
+	sessionID, offerID string,
+	expectedRevision *int64,
+	expectedArgsHash *string,
+) (*model.InboxItem, *inbox.BotOfferPayload, error) {
+	row, err := loadBotOfferRowInTx(ctx, s.db.ReaderQuery, sessionID, offerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := verifyOfferRowPendingForResolve(row, s.db.Now(), expectedRevision, expectedArgsHash); err != nil {
+		return nil, nil, err
+	}
+	var payload inbox.BotOfferPayload
+	if err := json.Unmarshal([]byte(row.PayloadJSON), &payload); err != nil {
+		return nil, nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Corrupted bot_offer payload: %v", err))
+	}
+	return row, &payload, nil
+}
+
+func loadBotOfferRowInTx(ctx context.Context, q *query.Query, sessionID, offerID string) (*model.InboxItem, error) {
+	row, err := q.InboxItem.WithContext(ctx).
+		Where(
+			q.InboxItem.ID.Eq(offerID),
+			q.InboxItem.Kind.Eq(string(inbox.KindBotOffer)),
+		).First()
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessionID))
+		}
+		return nil, err
+	}
+	if row.SessionID == nil || *row.SessionID != sessionID {
+		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessionID))
+	}
+	return row, nil
+}
+
+func verifyOfferRowPendingForResolve(
+	row *model.InboxItem,
+	nowTime time.Time,
+	expectedRevision *int64,
+	expectedArgsHash *string,
+) error {
+	if row.State != string(inbox.StatePending) {
+		return errno.InboxAlreadyResolved.WithMessage(
+			fmt.Sprintf("Bot offer %q is already in terminal state %q.", row.ID, row.State),
+		)
+	}
+	if row.ExpiresAt != nil && strings.TrimSpace(*row.ExpiresAt) != "" {
+		if exp, err := dal.ParseISO(*row.ExpiresAt); err == nil && !exp.After(nowTime.UTC()) {
+			return errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Bot offer %q has expired.", row.ID))
+		}
+	}
+	if expectedRevision != nil && row.Revision != *expectedRevision {
+		return errno.RevisionConflict.WithMessage(
+			fmt.Sprintf("Bot offer %q revision mismatch: expected %d, current %d.", row.ID, *expectedRevision, row.Revision),
+		)
+	}
+	if row.ArgsHash != nil && *row.ArgsHash != "" {
+		computed, err := inbox.ComputeArgsHash(inbox.KindBotOffer, json.RawMessage(row.PayloadJSON))
+		if err != nil || !inbox.VerifyArgsHash(*row.ArgsHash, computed) {
+			return errno.InboxHashMismatch.WithMessage(
+				fmt.Sprintf("Stored payload for bot offer %q failed args_hash integrity verification.", row.ID),
+			)
+		}
+		if expectedArgsHash != nil && strings.TrimSpace(*expectedArgsHash) != "" && !inbox.VerifyArgsHash(*row.ArgsHash, *expectedArgsHash) {
+			return errno.InboxHashMismatch.WithMessage(
+				fmt.Sprintf("Caller expected_args_hash does not match bot offer %q.", row.ID),
+			)
+		}
+	}
+	return nil
+}
+
+func (s *Service) rowToBotOfferStatusView(ctx context.Context, row *model.InboxItem) *BotOfferStatusView {
+	var payload inbox.BotOfferPayload
+	_ = json.Unmarshal([]byte(row.PayloadJSON), &payload)
+
+	var resMeta inbox.BotOfferResolutionMeta
+	if row.ResolutionJSON != nil && strings.TrimSpace(*row.ResolutionJSON) != "" {
+		_ = json.Unmarshal([]byte(*row.ResolutionJSON), &resMeta)
+	}
+
+	rawStatusVal := row.State
+	if strings.TrimSpace(resMeta.Status) != "" {
+		rawStatusVal = resMeta.Status
+	}
+	status, rawAlias := normalizeOfferProjectionStatus(row.State, rawStatusVal)
+	createdBotID := resMeta.CreatedBotID
+	createdBotName := resMeta.CreatedBotName
+	if createdBotID != nil && *createdBotID != "" && createdBotName == nil {
+		if botRow, bErr := s.requireBot(ctx, *createdBotID); bErr == nil && botRow != nil {
+			n := botRow.Name
+			createdBotName = &n
+		}
+	}
+	sessID := ""
+	if row.SessionID != nil {
+		sessID = *row.SessionID
+	}
+	offeredAt := payload.OfferedAt
+	if offeredAt == "" {
+		offeredAt = row.CreatedAt
+	}
+	proposerID := payload.ProposerBotID
+	if proposerID == "" {
+		proposerID = row.BotID
+	}
+	proposerName := payload.ProposerBotName
+	if proposerName == "" {
+		proposerName = proposerID
+	}
+	return &BotOfferStatusView{
+		OfferID:         row.ID,
+		InboxItemID:     row.ID,
+		SessionID:       sessID,
+		ProposerBotID:   proposerID,
+		ProposerBotName: proposerName,
+		Status:          status,
+		RawStatus:       rawAlias,
+		Proposal:        fromInboxOfferProposal(payload.Proposal),
+		CreatedBotID:    createdBotID,
+		CreatedBotName:  createdBotName,
+		OfferedAt:       offeredAt,
+		ResolvedAt:      row.ResolvedAt,
+		Revision:        row.Revision,
+	}
+}
+
+func normalizeOfferProjectionStatus(dbState, rawMetaStatus string) (canonical string, rawAlias *string) {
+	switch inbox.State(strings.ToLower(strings.TrimSpace(dbState))) {
+	case inbox.StatePending:
+		return "pending", nil
+	case inbox.StateApproved, inbox.StateResolved:
+		cleanMeta := strings.ToLower(strings.TrimSpace(rawMetaStatus))
+		if cleanMeta == "accepted" || cleanMeta == "approved" {
+			alias := cleanMeta
+			return "created", &alias
+		}
+		return "created", nil
+	case inbox.StateCancelled:
+		return "cancelled", nil
+	case inbox.StateExpired:
+		return "expired", nil
+	case inbox.StateSuperseded:
+		return "superseded", nil
+	case inbox.StateRejected, inbox.StateIgnored:
+		cleanMeta := strings.ToLower(strings.TrimSpace(rawMetaStatus))
+		if cleanMeta == "dismissed" {
+			return "dismissed", nil
+		}
+		return "rejected", nil
+	default:
+		return strings.ToLower(strings.TrimSpace(dbState)), nil
+	}
+}
+
+func toInboxOfferProposal(p BotCreateOfferProposal) inbox.BotOfferProposalPayload {
+	projIDs := p.ProjectIDs
+	if projIDs == nil {
+		projIDs = []string{}
+	}
+	connIDs := p.ConnectorIDs
+	if connIDs == nil {
+		connIDs = []string{}
+	}
+	return inbox.BotOfferProposalPayload{
+		Name:                  p.Name,
+		Role:                  p.Role,
+		AvatarRef:             sse.CloneStringPtr(p.AvatarRef),
+		InitialSoul:           p.InitialSoul,
+		DefaultHarnessID:      string(p.DefaultHarnessID),
+		DefaultModel:          sse.CloneStringPtr(p.DefaultModel),
+		DefaultEffort:         p.DefaultEffort,
+		DefaultFast:           p.DefaultFast,
+		DefaultPermissionMode: p.DefaultPermissionMode,
+		ProjectIDs:            projIDs,
+		ConnectorIDs:          connIDs,
+	}
+}
+
+func fromInboxOfferProposal(p inbox.BotOfferProposalPayload) BotCreateOfferProposal {
+	projIDs := p.ProjectIDs
+	if projIDs == nil {
+		projIDs = []string{}
+	}
+	connIDs := p.ConnectorIDs
+	if connIDs == nil {
+		connIDs = []string{}
+	}
+	return BotCreateOfferProposal{
+		Name:                  p.Name,
+		Role:                  p.Role,
+		AvatarRef:             sse.CloneStringPtr(p.AvatarRef),
+		InitialSoul:           p.InitialSoul,
+		DefaultHarnessID:      sse.NormalizeHarnessID(p.DefaultHarnessID),
+		DefaultModel:          sse.CloneStringPtr(p.DefaultModel),
+		DefaultEffort:         p.DefaultEffort,
+		DefaultFast:           p.DefaultFast,
+		DefaultPermissionMode: p.DefaultPermissionMode,
+		ProjectIDs:            projIDs,
+		ConnectorIDs:          connIDs,
+	}
 }
 
 func (s *Service) mergeOfferCreateInput(
@@ -585,7 +1214,7 @@ func (s *Service) mergeOfferCreateInput(
 		if ov.Role != nil {
 			req.Role = *ov.Role
 		}
-		if ov.AvatarRef != nil {
+		if ov.HasAvatarRef || ov.AvatarRef != nil {
 			req.AvatarRef = ov.AvatarRef
 		}
 		if ov.InitialSoul != nil {
@@ -594,7 +1223,7 @@ func (s *Service) mergeOfferCreateInput(
 		if ov.DefaultHarnessID != nil {
 			req.DefaultHarnessID = ov.DefaultHarnessID
 		}
-		if ov.DefaultModel != nil {
+		if ov.HasDefaultModel || ov.DefaultModel != nil {
 			req.DefaultModel = ov.DefaultModel
 		}
 		if ov.DefaultEffort != nil {
@@ -736,52 +1365,6 @@ func (s *Service) invokeBotOfferResolvedHook(ctx context.Context, ev BotOfferRes
 		}
 	}()
 	s.onBotOfferResolved(ctx, ev)
-}
-
-func (s *Service) loadBotOfferState(ctx context.Context, sessionID, offerID string) (storedBotOfferState, error) {
-	_, recs, err := s.journal.ReadActiveRecords(ctx, sessionID)
-	if err != nil {
-		return storedBotOfferState{}, err
-	}
-	var st storedBotOfferState
-	for _, rec := range recs {
-		if rec == nil || rec.Kind != daljournal.KindSystemNotice {
-			continue
-		}
-		var env struct {
-			Code     string          `json:"code"`
-			Metadata json.RawMessage `json:"metadata"`
-		}
-		if err := json.Unmarshal(rec.Data, &env); err != nil {
-			continue
-		}
-		switch env.Code {
-		case BotCreateOfferCode:
-			var m botCreateOfferNoticeMeta
-			if json.Unmarshal(env.Metadata, &m) == nil && m.OfferID == offerID {
-				cp := m
-				st.offer = &cp
-			}
-		case BotCreateOfferResolvedCode:
-			var rm botOfferResolvedNoticeMeta
-			if json.Unmarshal(env.Metadata, &rm) == nil && rm.OfferID == offerID {
-				cp := rm
-				st.resolved = &cp
-				st.resolvedNode = rec
-			}
-		}
-	}
-	return st, nil
-}
-
-func (s *Service) findOfferProposerBotID(ctx context.Context, sessionID, offerID, fallbackBotID string) string {
-	st, err := s.loadBotOfferState(ctx, sessionID, offerID)
-	if err == nil && st.offer != nil {
-		if pid := strings.TrimSpace(st.offer.ProposerBotID); pid != "" {
-			return pid
-		}
-	}
-	return fallbackBotID
 }
 
 func resolveOfferHarness(reqHarness *sse.HarnessID, botDefault *string, sessionHarness string) sse.HarnessID {

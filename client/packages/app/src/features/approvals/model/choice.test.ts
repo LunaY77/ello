@@ -186,6 +186,23 @@ describe('choice inbox helpers', () => {
     expect(extractResolvedChoiceDetail(superseded, 'ignored')).toBeNull();
     expect(formatChoiceAnswerLabel(superseded, 'ignored')).toBeNull();
 
+    const cancelled = makeChoiceApproval({
+      state: 'cancelled',
+      outcome: 'dismissed',
+      resolution: { outcome: 'dismissed', reason: 'cancelled_by_bot' },
+    });
+    expect(resolveChoiceSemanticState(cancelled, 'cancelled')).toBe('voided');
+    expect(extractResolvedChoiceDetail(cancelled, 'cancelled')).toBeNull();
+    expect(formatChoiceAnswerLabel(cancelled, 'cancelled')).toBeNull();
+
+    const supersededState = makeChoiceApproval({
+      state: 'superseded',
+      outcome: 'dismissed',
+    });
+    expect(resolveChoiceSemanticState(supersededState, 'superseded')).toBe(
+      'superseded',
+    );
+
     const voided = makeChoiceApproval({
       state: 'expired',
       outcome: null,

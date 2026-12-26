@@ -143,10 +143,28 @@ func (s *Service) PutSoul(ctx context.Context, botID, content, expectedBaseSHA25
 	return s.memory.WriteSoulBySHA256(ctx, botID, content, expectedBaseSHA256, force)
 }
 
-// Create creates a new Bot with an immutable prefixed ULID, initializes its
-// sandboxed home directory + default SOUL.md/MEMORY.md via os.OpenRoot, and
-// atomically creates its unique Home Chat session + change_events Outbox.
-func (s *Service) Create(ctx context.Context, in CreateBotInput) (*View, error) {
+// PreparedBot holds validated Bot metadata and initialized on-disk home files
+// ready to be inserted inside a caller-controlled SQLite WriteTx.
+type PreparedBot struct {
+	Row           *model.Bot
+	HomeSessionID string
+	ProjectIDs    []string
+	FolderID      *string
+	cleanup       func()
+}
+
+// Cleanup removes the prepared on-disk Bot directory when the surrounding
+// SQLite transaction rolls back before commit.
+func (p *PreparedBot) Cleanup() {
+	if p != nil && p.cleanup != nil {
+		p.cleanup()
+	}
+}
+
+// PrepareBotForTx validates CreateBotInput, initializes the Bot's sandboxed
+// home directory + SOUL.md/MEMORY.md/AGENTS.md on disk, and constructs the
+// ready-to-insert GORM row without committing SQLite state yet.
+func (s *Service) PrepareBotForTx(ctx context.Context, in CreateBotInput) (*PreparedBot, error) {
 	name, err := ValidateBotName(in.Name)
 	if err != nil {
 		return nil, err
@@ -188,26 +206,108 @@ func (s *Service) Create(ctx context.Context, in CreateBotInput) (*View, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.SyncBotHomeGuidance(ctx, botID, name); err != nil {
+	cleanupFn := func() {
 		if rmErr := s.sandbox.RemoveSubtree("bots/" + botID); rmErr != nil {
-			s.logger.WarnContext(ctx, "bot: failed to clean up sandbox directory after AGENTS.md write error",
+			s.logger.WarnContext(ctx, "bot: failed to clean up sandbox directory after create rollback",
 				"bot_id", botID, "error", rmErr)
 		}
+	}
+	if err := s.SyncBotHomeGuidance(ctx, botID, name); err != nil {
+		cleanupFn()
 		return nil, err
 	}
 
 	now := s.db.NowISO()
 	row := buildNewBotRow(botID, name, nameKey, soulETag, defaults, in, now)
-	if err := s.insertBotWithHomeTx(ctx, row, homeSessionID, uniqueProjects, now); err != nil {
-		if rmErr := s.sandbox.RemoveSubtree("bots/" + botID); rmErr != nil {
-			s.logger.WarnContext(ctx, "bot: failed to clean up sandbox directory after create rollback",
-				"bot_id", botID, "error", rmErr)
-		}
-		return nil, mapBotWriteError(err, name, in.FolderID)
-	}
-	s.ensureSessionScratchDir(ctx, homeSessionID)
+	return &PreparedBot{
+		Row:           row,
+		HomeSessionID: homeSessionID,
+		ProjectIDs:    uniqueProjects,
+		FolderID:      in.FolderID,
+		cleanup:       cleanupFn,
+	}, nil
+}
 
-	views, err := s.hydrateBots(ctx, []*model.Bot{row})
+// InsertPreparedBotInTx inserts the Bot, its project grants, and its Home Chat
+// session inside an existing SQLite WriteTx and returns the matching Outbox events.
+func (s *Service) InsertPreparedBotInTx(
+	ctx context.Context,
+	tx *query.Query,
+	prep *PreparedBot,
+	now string,
+) ([]dal.OutboxEvent, error) {
+	if prep == nil || prep.Row == nil {
+		return nil, errno.InternalError.WithMessage("prepared bot is required")
+	}
+	row := *prep.Row
+	if now != "" {
+		row.CreatedAt = now
+		row.UpdatedAt = now
+	}
+	if err := tx.Bot.WithContext(ctx).Create(&row); err != nil {
+		return nil, mapBotWriteError(err, row.Name, prep.FolderID)
+	}
+	for _, pid := range prep.ProjectIDs {
+		if err := tx.BotProject.WithContext(ctx).Create(&model.BotProject{
+			BotID:      row.ID,
+			ProjectID:  pid,
+			AccessRole: string(ProjectAccessMember),
+			CreatedAt:  row.CreatedAt,
+		}); err != nil {
+			return nil, mapBotWriteError(err, row.Name, prep.FolderID)
+		}
+	}
+	home := &model.Session{
+		ID:          prep.HomeSessionID,
+		SessionKind: "home",
+		BotID:       row.ID,
+		HarnessID:   row.DefaultHarnessID,
+		Title:       row.Name,
+		Revision:    1,
+		CreatedAt:   row.CreatedAt,
+		UpdatedAt:   row.UpdatedAt,
+	}
+	if err := tx.Session.WithContext(ctx).Create(home); err != nil {
+		return nil, mapBotWriteError(err, row.Name, prep.FolderID)
+	}
+	rev := int64(1)
+	return []dal.OutboxEvent{
+		{
+			Entity:   "bot",
+			Action:   dal.ChangeActionCreated,
+			EntityID: row.ID,
+			Scope:    map[string]string{"bot_id": row.ID},
+			Revision: &rev,
+			Patch:    botCreatedPatch{Name: row.Name},
+		},
+		{
+			Entity:   "session",
+			Action:   dal.ChangeActionCreated,
+			EntityID: prep.HomeSessionID,
+			Scope:    map[string]string{"bot_id": row.ID, "session_id": prep.HomeSessionID},
+			Revision: &rev,
+			Patch:    sessionCreatedPatch{SessionKind: "home", Title: row.Name},
+		},
+	}, nil
+}
+
+// Create creates a new Bot with an immutable prefixed ULID, initializes its
+// sandboxed home directory + default SOUL.md/MEMORY.md via os.OpenRoot, and
+// atomically creates its unique Home Chat session + change_events Outbox.
+func (s *Service) Create(ctx context.Context, in CreateBotInput) (*View, error) {
+	prep, err := s.PrepareBotForTx(ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return s.InsertPreparedBotInTx(ctx, tx, prep, prep.Row.CreatedAt)
+	}); err != nil {
+		prep.Cleanup()
+		return nil, mapBotWriteError(err, prep.Row.Name, in.FolderID)
+	}
+	s.ensureSessionScratchDir(ctx, prep.HomeSessionID)
+
+	views, err := s.hydrateBots(ctx, []*model.Bot{prep.Row})
 	if err != nil {
 		return nil, err
 	}
@@ -792,54 +892,10 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 	}
 }
 
-func (s *Service) insertBotWithHomeTx(ctx context.Context, row *model.Bot, homeSessionID string, projectIDs []string, now string) error {
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if err := tx.Bot.WithContext(ctx).Create(row); err != nil {
-			return nil, err
-		}
-		for _, pid := range projectIDs {
-			if err := tx.BotProject.WithContext(ctx).Create(&model.BotProject{
-				BotID:      row.ID,
-				ProjectID:  pid,
-				AccessRole: string(ProjectAccessMember),
-				CreatedAt:  now,
-			}); err != nil {
-				return nil, err
-			}
-		}
-		home := &model.Session{
-			ID:          homeSessionID,
-			SessionKind: "home",
-			BotID:       row.ID,
-			HarnessID:   row.DefaultHarnessID,
-			Title:       row.Name,
-			Revision:    1,
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		}
-		if err := tx.Session.WithContext(ctx).Create(home); err != nil {
-			return nil, err
-		}
-		rev := int64(1)
-		return []dal.OutboxEvent{
-			{
-				Entity:   "bot",
-				Action:   dal.ChangeActionCreated,
-				EntityID: row.ID,
-				Scope:    map[string]string{"bot_id": row.ID},
-				Revision: &rev,
-				Patch:    botCreatedPatch{Name: row.Name},
-			},
-			{
-				Entity:   "session",
-				Action:   dal.ChangeActionCreated,
-				EntityID: homeSessionID,
-				Scope:    map[string]string{"bot_id": row.ID, "session_id": homeSessionID},
-				Revision: &rev,
-				Patch:    sessionCreatedPatch{SessionKind: "home", Title: row.Name},
-			},
-		}, nil
-	})
+// EnsureSessionScratchDir pre-creates the isolated chat-scratch directory for
+// sessionID on disk after its session row has committed to SQLite.
+func (s *Service) EnsureSessionScratchDir(ctx context.Context, sessionID string) {
+	s.ensureSessionScratchDir(ctx, sessionID)
 }
 
 func (s *Service) ensureSessionScratchDir(ctx context.Context, sessionID string) {

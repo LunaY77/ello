@@ -359,7 +359,7 @@ func normalizeActionArgsField(fields map[string]json.RawMessage, current json.Ra
 }
 
 // ValidatePayload strictly validates raw JSON object payload fields for one of
-// the 7 canonical Kind values (rejecting unknown fields, wrong-case keys, JSON
+// the 9 canonical Kind values (rejecting unknown fields, wrong-case keys, JSON
 // null smuggling, and forbidden browser_page_id) and returns canonical sorted JSON.
 func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
@@ -396,6 +396,8 @@ func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 		return validateComputerForegroundPayload(trimmed)
 	case KindSoulEdit:
 		return validateSoulEditPayload(trimmed)
+	case KindBotOffer:
+		return validateBotOfferPayload(trimmed)
 	default:
 		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
@@ -630,7 +632,7 @@ func validateSoulEditPayload(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
 	}
 	if err := rejectNullFields(fields,
-		"bot_id", "bot_name", "base_sha256", "proposed_sha256",
+		"bot_id", "bot_name", "base_revision", "base_sha256", "proposed_sha256",
 		"old_content", "proposed_content", "unified_diff",
 		"added_lines", "removed_lines",
 	); err != nil {
@@ -642,6 +644,30 @@ func validateSoulEditPayload(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	if p.AddedLines < 0 || p.RemovedLines < 0 {
 		return nil, errno.InboxInvalidPayload.WithMessage("soul_edit payload added_lines and removed_lines must be >= 0.")
+	}
+	return MarshalCanonicalJSON(p)
+}
+
+func validateBotOfferPayload(raw json.RawMessage) (json.RawMessage, error) {
+	var p BotOfferPayload
+	fields, err := decodeStrictJSONObject(raw, &p)
+	if err != nil {
+		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid bot_offer payload: %v", err))
+	}
+	if err := rejectNullFields(fields,
+		"offer_id", "proposer_bot_id", "proposer_bot_name", "proposal", "offered_at",
+	); err != nil {
+		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid bot_offer payload: %v", err))
+	}
+	if strings.TrimSpace(p.OfferID) == "" || strings.TrimSpace(p.ProposerBotID) == "" ||
+		strings.TrimSpace(p.Proposal.Name) == "" {
+		return nil, errno.InboxInvalidPayload.WithMessage("bot_offer payload requires offer_id, proposer_bot_id, and proposal.name.")
+	}
+	if p.Proposal.ProjectIDs == nil {
+		p.Proposal.ProjectIDs = []string{}
+	}
+	if p.Proposal.ConnectorIDs == nil {
+		p.Proposal.ConnectorIDs = []string{}
 	}
 	return MarshalCanonicalJSON(p)
 }
@@ -674,6 +700,8 @@ func ValidateAndNormalizeResolution(
 		return validateBrowserHandoffResolution(resRaw)
 	case KindSoulEdit:
 		return validateSoulEditResolution(resRaw)
+	case KindBotOffer:
+		return validateBotOfferResolution(resRaw)
 	default:
 		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
@@ -756,15 +784,15 @@ func shorthandToRaw(kind Kind, text string, note *string) (json.RawMessage, erro
 	lower := strings.ToLower(strings.TrimSpace(text))
 	var obj any
 	switch kind {
-	case KindCmd, KindBrowserWrite, KindComputerForeground, KindSoulEdit:
+	case KindCmd, KindBrowserWrite, KindComputerForeground, KindSoulEdit, KindBotOffer:
 		switch lower {
-		case "allow", "approved", "approve":
+		case "allow", "approved", "approve", "accept", "accepted":
 			obj = struct {
 				Kind     string  `json:"kind"`
 				Decision string  `json:"decision"`
 				Note     *string `json:"note,omitempty"`
 			}{Kind: string(kind), Decision: "allow", Note: note}
-		case "deny", "denied", "reject", "rejected":
+		case "deny", "denied", "reject", "rejected", "dismiss", "dismissed":
 			obj = struct {
 				Kind     string  `json:"kind"`
 				Decision string  `json:"decision"`
@@ -1186,6 +1214,85 @@ func normalizeSoulDecisionToken(raw string) string {
 	case "allow", "approve", "approved":
 		return "allow"
 	case "deny", "reject", "rejected":
+		return "deny"
+	default:
+		return ""
+	}
+}
+
+func validateBotOfferResolution(raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
+	var r struct {
+		Kind     string  `json:"kind"`
+		Decision string  `json:"decision,omitempty"`
+		Action   string  `json:"action,omitempty"`
+		Note     *string `json:"note,omitempty"`
+	}
+	fields, err := decodeStrictJSONObject(raw, &r)
+	if err != nil {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", err))
+	}
+	if err := rejectNullFields(fields, "kind", "decision", "action"); err != nil {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", err))
+	}
+	rawChoice := strings.ToLower(strings.TrimSpace(r.Decision))
+	if rawChoice == "" {
+		rawChoice = strings.ToLower(strings.TrimSpace(r.Action))
+	} else if act := strings.ToLower(strings.TrimSpace(r.Action)); act != "" && normalizeBotOfferDecisionToken(act) != normalizeBotOfferDecisionToken(rawChoice) {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage("Conflicting decision and action for bot_offer resolution.")
+	}
+	normalized := normalizeBotOfferDecisionToken(rawChoice)
+	if normalized == "" {
+		return "", "", nil, errno.InboxInvalidResolution.WithMessage("bot_offer resolution requires decision/action in 'allow', 'approve', 'accept', 'deny', 'reject', or 'dismiss'.")
+	}
+	state, outcome, statusStr := StateRejected, OutcomeDenied, "rejected"
+	actLower := strings.ToLower(strings.TrimSpace(r.Action))
+	decLower := strings.ToLower(strings.TrimSpace(r.Decision))
+	if normalized == "allow" {
+		state, outcome, statusStr = StateApproved, OutcomeApproved, "accepted"
+	} else if actLower == "dismiss" || actLower == "dismissed" || decLower == "dismiss" || decLower == "dismissed" {
+		statusStr = "dismissed"
+		outcome = OutcomeDismissed
+	}
+	out, err := MarshalCanonicalJSON(botOfferResolutionNormalized{
+		Kind:     r.Kind,
+		Decision: normalized,
+		Status:   statusStr,
+		Note:     r.Note,
+		Outcome:  outcome,
+	})
+	if err != nil {
+		return "", "", nil, err
+	}
+	return state, outcome, json.RawMessage(out), nil
+}
+
+// ParseBotOfferResolutionIntent validates a kind="bot_offer" Inbox resolution
+// decision using the canonical alias and conflict rules, returning the
+// normalized action ("accept", "reject", or "dismiss") and optional trimmed note.
+func ParseBotOfferResolutionIntent(decision any, fallbackNote *string) (string, *string, error) {
+	_, _, normRaw, err := ValidateAndNormalizeResolution(KindBotOffer, nil, decision, fallbackNote)
+	if err != nil {
+		return "", nil, err
+	}
+	var parsed botOfferResolutionNormalized
+	if uErr := json.Unmarshal(normRaw, &parsed); uErr != nil {
+		return "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", uErr))
+	}
+	switch parsed.Status {
+	case "accepted":
+		return "accept", parsed.Note, nil
+	case "dismissed":
+		return "dismiss", parsed.Note, nil
+	default:
+		return "reject", parsed.Note, nil
+	}
+}
+
+func normalizeBotOfferDecisionToken(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "allow", "approve", "approved", "accept", "accepted":
+		return "allow"
+	case "deny", "reject", "rejected", "dismiss", "dismissed":
 		return "deny"
 	default:
 		return ""

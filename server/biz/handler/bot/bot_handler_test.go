@@ -1265,3 +1265,42 @@ func TestInboxHighRiskBrowserWriteAndComputerForegroundRememberScope(t *testing.
 		}
 	}
 }
+
+func TestResolveInboxBotOfferFailsClosedWithoutResolver(t *testing.T) {
+	env := startBotTestServer(t)
+	ctx := context.Background()
+
+	b, err := env.bundle.Bots.Create(ctx, botsvc.CreateBotInput{Name: "OfferFailClosedBot"})
+	if err != nil {
+		t.Fatalf("create bot: %v", err)
+	}
+	payload := json.RawMessage(`{"offer_id":"offer_failclosed_1","proposer_bot_id":"` + b.ID + `","proposer_bot_name":"OfferFailClosedBot","proposal":{"name":"GhostBot","role":"Must not approve without resolver"}}`)
+	item, err := env.bundle.Inbox.CreateItem(ctx, inbox.CreateItemInput{
+		ID:        "offer_failclosed_1",
+		Kind:      inbox.KindBotOffer,
+		BotID:     b.ID,
+		SessionID: b.HomeSessionID,
+		Title:     "Create Bot GhostBot",
+		Payload:   payload,
+	})
+	if err != nil {
+		t.Fatalf("CreateItem bot_offer: %v", err)
+	}
+
+	// Handler without OfferResolver attached MUST fail closed with 503 ServiceUnavailable
+	// rather than falling through to generic h.inbox.Resolve.
+	r, body := doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+item.ID+"/resolve", env.token, nil, map[string]any{
+		"kind":   "bot_offer",
+		"action": "accept",
+	})
+	if r.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 ServiceUnavailable when botOffers resolver is nil, got %d (%s)", r.StatusCode, string(body))
+	}
+	after, err := env.bundle.Inbox.GetItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetItem after fail-closed: %v", err)
+	}
+	if after.State != inbox.StatePending {
+		t.Fatalf("expected bot_offer item to remain pending after 503, got %q", after.State)
+	}
+}

@@ -1,6 +1,6 @@
-// Package inbox manages approval and intervention cards across all 8 canonical
+// Package inbox manages approval and intervention cards across all 9 canonical
 // kinds (cmd, choice, fail, memory_candidate, browser_handoff, browser_write,
-// computer_foreground, and soul_edit).
+// computer_foreground, soul_edit, and bot_offer).
 //
 // Security and concurrency invariants:
 //   - Every created card payload is strictly validated (rejecting unknown keys,
@@ -98,6 +98,17 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 	normalized, err := ValidatePayload(in.Kind, in.Payload)
 	if err != nil {
 		return nil, err
+	}
+	if in.Kind == KindSoulEdit {
+		var sp SoulEditPayload
+		if uErr := json.Unmarshal(normalized, &sp); uErr != nil {
+			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", uErr))
+		}
+		if payloadBotID := strings.TrimSpace(sp.BotID); payloadBotID != "" && payloadBotID != strings.TrimSpace(in.BotID) {
+			return nil, errno.InboxInvalidPayload.WithMessage(
+				fmt.Sprintf("soul_edit payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, strings.TrimSpace(in.BotID)),
+			)
+		}
 	}
 	digest, err := ComputeArgsHash(in.Kind, normalized)
 	if err != nil {
@@ -558,10 +569,22 @@ func (s *Service) Resolve(ctx context.Context, itemID string, in ResolveInput) (
 	return result, nil
 }
 
-// SoulEditApplyFunc atomically persists an approved SOUL.md proposal under
-// base_sha256 checking (or unconditional overwrite when force is true) and
-// returns the resulting SHA-256 digest.
-type SoulEditApplyFunc func(ctx context.Context, payload SoulEditPayload, force bool) (newSHA256 string, err error)
+// SoulEditTxApplier provides per-Bot locked disk snapshot, atomic write, and
+// rollback hooks invoked by ResolveSoulEdit around its single SQLite WriteTx.
+// Keeping the signature pure-stdlib avoids package cycles with bot/memory.
+type SoulEditTxApplier interface {
+	// LockBotSoul acquires the per-Bot SOUL mutex and returns its unlock func.
+	LockBotSoul(botID string) func()
+	// SnapshotSoulLocked reads current SOUL.md bytes, existence, SHA-256, and
+	// ETag while the caller holds LockBotSoul(botID).
+	SnapshotSoulLocked(botID string) (oldBytes []byte, existed bool, currentSHA, currentETag string, err error)
+	// WriteSoulDiskLocked atomically writes content to SOUL.md while the caller
+	// holds LockBotSoul(botID) and returns the resulting ETag and SHA-256.
+	WriteSoulDiskLocked(botID string, content []byte) (newETag, newSHA string, err error)
+	// RestoreSoulDiskLocked restores SOUL.md to its pre-transaction disk state
+	// when SQLite commit fails after WriteSoulDiskLocked succeeded.
+	RestoreSoulDiskLocked(botID string, prevBytes []byte, existed bool) error
+}
 
 type soulProposalResolvedNoticeMeta struct {
 	InboxItemID    string  `json:"inbox_item_id"`
@@ -576,19 +599,22 @@ type soulProposalResolvedNoticeMeta struct {
 }
 
 // ResolveSoulEdit atomically validates and resolves a pending kind="soul_edit"
-// Inbox item. On approval, it invokes applyFn before committing the resolved
-// state so base_sha256 conflicts (409 REVISION_CONFLICT) leave the inbox card
-// pending; on rejection, SOUL.md is left untouched. In both terminal outcomes
-// a system.notice (code="bot.soul_proposal.resolved") is emitted to the session.
+// Inbox item with zero TOCTOU window between inbox_items state, bots.soul_revision,
+// and on-disk SOUL.md:
+//   - Acquires s.soulMu and the per-Bot SOUL lock before starting WriteTx.
+//   - Inside a single SQLite WriteTx, verifies state=="pending", expiry,
+//     expected_revision, args_hash integrity, and (on approval) base_sha256 /
+//     base_revision against both disk and bots.soul_revision.
+//   - Claims inbox_items and updates bots.soul_revision via CAS WHERE clauses
+//     BEFORE writing SOUL.md to disk; if disk write fails, the transaction rolls
+//     back cleanly; if SQLite commit fails after disk write, SOUL.md is restored
+//     byte-for-byte from the pre-transaction snapshot.
 func (s *Service) ResolveSoulEdit(
 	ctx context.Context,
 	itemID string,
 	in ResolveInput,
-	applyFn SoulEditApplyFunc,
+	applier SoulEditTxApplier,
 ) (*ResolutionResult, error) {
-	s.soulMu.Lock()
-	defer s.soulMu.Unlock()
-
 	decidedVia := strings.TrimSpace(in.DecidedVia)
 	if decidedVia == "" {
 		decidedVia = "app"
@@ -596,119 +622,307 @@ func (s *Service) ResolveSoulEdit(
 	nowTime := s.db.Now()
 	nowISO := dal.FormatISO(nowTime)
 
-	row, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
-		}
-		return nil, err
-	}
-	if Kind(row.Kind) != KindSoulEdit {
-		return nil, errno.InboxInvalidResolution.WithMessage(
-			fmt.Sprintf("Inbox item %q has kind %q, expected %q.", row.ID, row.Kind, KindSoulEdit),
-		)
-	}
-	if row.State != string(StatePending) {
-		return nil, errno.InboxAlreadyResolved.WithMessage(
-			fmt.Sprintf("Inbox item %q is already in terminal state %q.", row.ID, row.State),
-		)
-	}
-	if s.isExpired(ctx, row, nowTime) {
-		_ = s.expireSingleIfPending(ctx, itemID, nowISO)
-		return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
-	}
-	if in.ExpectedRevision != nil && row.Revision != *in.ExpectedRevision {
-		return nil, errno.RevisionConflict.WithMessage(
-			fmt.Sprintf("Inbox item %q revision mismatch: expected %d, current %d.", row.ID, *in.ExpectedRevision, row.Revision),
-		)
-	}
+	var (
+		result      *ResolutionResult
+		payload     SoulEditPayload
+		parsedRes   soulEditResolutionNormalized
+		newState    State
+		newSHA      *string
+		expiredItem bool
+		txErr       error
+	)
 
-	newState, outVal, normalizedRes, err := verifyHashesAndResolution(row, in)
-	if err != nil {
-		return nil, err
-	}
+	func() {
+		s.soulMu.Lock()
+		defer s.soulMu.Unlock()
 
-	var payload SoulEditPayload
-	if err := json.Unmarshal(parseStoredJSONObject(row.PayloadJSON), &payload); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Corrupted soul_edit payload: %v", err))
-	}
-	var parsedRes soulEditResolutionNormalized
-	if err := json.Unmarshal(normalizedRes, &parsedRes); err != nil {
-		return nil, err
-	}
+		// Pre-read bot_id and kind to acquire the per-Bot disk mutex outside
+		// WriteTx so the canonical lock hierarchy (soulMu -> botSoulLock -> WriteTx)
+		// always holds. Any lookup failure fails closed rather than writing unlocked.
+		preRow, preErr := s.db.ReaderQuery.InboxItem.WithContext(ctx).
+			Select(s.db.ReaderQuery.InboxItem.BotID, s.db.ReaderQuery.InboxItem.Kind).
+			Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).
+			First()
+		if preErr != nil {
+			if errors.Is(preErr, gorm.ErrRecordNotFound) {
+				txErr = errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				return
+			}
+			txErr = preErr
+			return
+		}
+		if Kind(preRow.Kind) != KindSoulEdit {
+			txErr = errno.InboxInvalidResolution.WithMessage(
+				fmt.Sprintf("Inbox item %q has kind %q, expected %q.", itemID, preRow.Kind, KindSoulEdit),
+			)
+			return
+		}
+		lockedBotID := strings.TrimSpace(preRow.BotID)
+		if lockedBotID == "" {
+			txErr = errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Inbox item %q is missing bot_id.", itemID))
+			return
+		}
+		if applier != nil {
+			unlockBot := applier.LockBotSoul(lockedBotID)
+			defer unlockBot()
+		}
 
-	var newSHA *string
-	if newState == StateResolved {
-		if applyFn == nil {
-			return nil, errno.ServiceUnavailable.WithMessage("SOUL.md persistence service is not configured.")
-		}
-		appliedSHA, applyErr := applyFn(ctx, payload, parsedRes.Force)
-		if applyErr != nil {
-			return nil, applyErr
-		}
-		if strings.TrimSpace(appliedSHA) != "" {
-			sVal := strings.TrimSpace(appliedSHA)
-			newSHA = &sVal
-			parsedRes.NewSHA256 = newSHA
-			if enriched, mErr := MarshalCanonicalJSON(parsedRes); mErr == nil {
-				normalizedRes = json.RawMessage(enriched)
+		var (
+			diskWritten bool
+			snapBotID   string
+			snapBytes   []byte
+			snapExisted bool
+		)
+
+		txErr = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				}
+				return nil, err
+			}
+			if Kind(row.Kind) != KindSoulEdit {
+				return nil, errno.InboxInvalidResolution.WithMessage(
+					fmt.Sprintf("Inbox item %q has kind %q, expected %q.", row.ID, row.Kind, KindSoulEdit),
+				)
+			}
+			if row.State != string(StatePending) {
+				return nil, errno.InboxAlreadyResolved.WithMessage(
+					fmt.Sprintf("Inbox item %q is already in terminal state %q.", row.ID, row.State),
+				)
+			}
+			if s.isExpired(ctx, row, nowTime) {
+				expiredItem = true
+				return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
+			}
+			if in.ExpectedRevision != nil && row.Revision != *in.ExpectedRevision {
+				return nil, errno.RevisionConflict.WithMessage(
+					fmt.Sprintf("Inbox item %q revision mismatch: expected %d, current %d.", row.ID, *in.ExpectedRevision, row.Revision),
+				)
+			}
+
+			resolvedState, outVal, normalizedRes, vErr := verifyHashesAndResolution(row, in)
+			if vErr != nil {
+				return nil, vErr
+			}
+			var decodedPayload SoulEditPayload
+			if uErr := json.Unmarshal(parseStoredJSONObject(row.PayloadJSON), &decodedPayload); uErr != nil {
+				return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Corrupted soul_edit payload: %v", uErr))
+			}
+			rowBotID := strings.TrimSpace(row.BotID)
+			if payloadBotID := strings.TrimSpace(decodedPayload.BotID); payloadBotID != "" && payloadBotID != rowBotID {
+				return nil, errno.Forbidden.WithMessage(
+					fmt.Sprintf("soul_edit payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, rowBotID),
+				)
+			}
+			if rowBotID == "" || rowBotID != lockedBotID {
+				return nil, errno.Conflict.WithMessage(
+					fmt.Sprintf("Inbox item %q bot ownership changed concurrently during SOUL.md resolution.", row.ID),
+				)
+			}
+			var decodedRes soulEditResolutionNormalized
+			if uErr := json.Unmarshal(normalizedRes, &decodedRes); uErr != nil {
+				return nil, uErr
+			}
+
+			events := make([]dal.OutboxEvent, 0, 2)
+			var appliedNewSHA *string
+
+			if resolvedState == StateResolved {
+				if applier == nil {
+					return nil, errno.ServiceUnavailable.WithMessage("SOUL.md persistence service is not configured.")
+				}
+				targetBotID := lockedBotID
+				botRow, bErr := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(targetBotID)).First()
+				if bErr != nil {
+					if errors.Is(bErr, gorm.ErrRecordNotFound) {
+						return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", targetBotID))
+					}
+					return nil, bErr
+				}
+				oldBytes, existed, curSHA, curETag, snapErr := applier.SnapshotSoulLocked(targetBotID)
+				if snapErr != nil {
+					return nil, snapErr
+				}
+				wantSHA := strings.TrimSpace(decodedPayload.BaseSHA256)
+				wantRev := strings.TrimSpace(decodedPayload.BaseRevision)
+				if !decodedRes.Force {
+					if wantSHA != "" && curSHA != wantSHA {
+						return nil, errno.RevisionConflict.WithMessage(
+							fmt.Sprintf("SOUL.md changed since proposal (expected base_sha256 %q, current %q).", wantSHA, curSHA),
+						).WithDetails(map[string]string{
+							"expected_sha256": wantSHA,
+							"current_sha256":  curSHA,
+						})
+					}
+					if wantRev != "" && botRow.SoulRevision != wantRev && curETag != wantRev {
+						return nil, errno.RevisionConflict.WithMessage(
+							fmt.Sprintf("SOUL.md revision changed since proposal (expected %q, current %q).", wantRev, botRow.SoulRevision),
+						).WithDetails(map[string]string{
+							"expected_revision": wantRev,
+							"current_revision":  botRow.SoulRevision,
+						})
+					}
+				}
+
+				// WriteDisk computes canonical ETag/SHA256 AFTER both SQLite CAS
+				// guards below succeed so a cancelled/expired/stale proposal can
+				// never overwrite SOUL.md on disk.
+				proposedBytes := []byte(decodedPayload.ProposedContent)
+				proposedSHA := strings.TrimSpace(decodedPayload.ProposedSHA256)
+				if proposedSHA != "" {
+					sVal := proposedSHA
+					appliedNewSHA = &sVal
+					decodedRes.NewSHA256 = appliedNewSHA
+					if enriched, mErr := MarshalCanonicalJSON(decodedRes); mErr == nil {
+						normalizedRes = json.RawMessage(enriched)
+					}
+				}
+
+				nextRev := row.Revision + 1
+				upd, uErr := tx.InboxItem.WithContext(ctx).
+					Where(
+						tx.InboxItem.ID.Eq(itemID),
+						tx.InboxItem.Kind.Eq(string(KindSoulEdit)),
+						tx.InboxItem.State.Eq(string(StatePending)),
+						tx.InboxItem.Revision.Eq(row.Revision),
+					).
+					UpdateSimple(
+						tx.InboxItem.State.Value(string(resolvedState)),
+						tx.InboxItem.ResolutionJSON.Value(string(normalizedRes)),
+						tx.InboxItem.DecidedVia.Value(decidedVia),
+						tx.InboxItem.ResolvedAt.Value(nowISO),
+						tx.InboxItem.Revision.Value(nextRev),
+					)
+				if uErr != nil {
+					return nil, uErr
+				}
+				if upd.RowsAffected == 0 {
+					return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on inbox item %q.", itemID))
+				}
+
+				newETag, writtenSHA, wErr := applier.WriteSoulDiskLocked(targetBotID, proposedBytes)
+				if wErr != nil {
+					return nil, wErr
+				}
+				diskWritten = true
+				snapBotID = targetBotID
+				snapBytes = oldBytes
+				snapExisted = existed
+
+				if strings.TrimSpace(writtenSHA) != "" && (appliedNewSHA == nil || *appliedNewSHA != writtenSHA) {
+					sVal := strings.TrimSpace(writtenSHA)
+					appliedNewSHA = &sVal
+					decodedRes.NewSHA256 = appliedNewSHA
+					if enriched, mErr := MarshalCanonicalJSON(decodedRes); mErr == nil {
+						normalizedRes = json.RawMessage(enriched)
+						if _, rErr := tx.InboxItem.WithContext(ctx).
+							Where(tx.InboxItem.ID.Eq(itemID)).
+							Update(tx.InboxItem.ResolutionJSON, string(normalizedRes)); rErr != nil {
+							return nil, rErr
+						}
+					}
+				}
+
+				nextBotRev := botRow.Revision + 1
+				botUpd, bUpdErr := tx.Bot.WithContext(ctx).
+					Where(tx.Bot.ID.Eq(targetBotID), tx.Bot.Revision.Eq(botRow.Revision)).
+					UpdateSimple(
+						tx.Bot.SoulRevision.Value(newETag),
+						tx.Bot.Revision.Value(nextBotRev),
+						tx.Bot.UpdatedAt.Value(nowISO),
+					)
+				if bUpdErr != nil {
+					return nil, bUpdErr
+				}
+				if botUpd.RowsAffected == 0 {
+					return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on bot %q.", targetBotID))
+				}
+
+				events = append(events, dal.OutboxEvent{
+					Entity:   "bot",
+					Action:   dal.ChangeActionUpdated,
+					EntityID: targetBotID,
+					Scope:    map[string]string{"bot_id": targetBotID},
+					Revision: &nextBotRev,
+					Patch: struct {
+						SoulRevision string `json:"soul_revision"`
+						ETag         string `json:"etag"`
+					}{SoulRevision: newETag, ETag: newETag},
+				})
+				events = append(events, dal.OutboxEvent{
+					Entity:   "inbox",
+					Action:   dal.ChangeActionStateChanged,
+					EntityID: itemID,
+					Scope:    outboxScope(row.BotID, row.SessionID),
+					Revision: &nextRev,
+					Patch:    StatePatch{State: resolvedState, Outcome: outVal, DecidedVia: decidedVia},
+				})
+			} else {
+				nextRev := row.Revision + 1
+				upd, uErr := tx.InboxItem.WithContext(ctx).
+					Where(
+						tx.InboxItem.ID.Eq(itemID),
+						tx.InboxItem.Kind.Eq(string(KindSoulEdit)),
+						tx.InboxItem.State.Eq(string(StatePending)),
+						tx.InboxItem.Revision.Eq(row.Revision),
+					).
+					UpdateSimple(
+						tx.InboxItem.State.Value(string(resolvedState)),
+						tx.InboxItem.ResolutionJSON.Value(string(normalizedRes)),
+						tx.InboxItem.DecidedVia.Value(decidedVia),
+						tx.InboxItem.ResolvedAt.Value(nowISO),
+						tx.InboxItem.Revision.Value(nextRev),
+					)
+				if uErr != nil {
+					return nil, uErr
+				}
+				if upd.RowsAffected == 0 {
+					return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on inbox item %q.", itemID))
+				}
+				events = append(events, dal.OutboxEvent{
+					Entity:   "inbox",
+					Action:   dal.ChangeActionStateChanged,
+					EntityID: itemID,
+					Scope:    outboxScope(row.BotID, row.SessionID),
+					Revision: &nextRev,
+					Patch:    StatePatch{State: resolvedState, Outcome: outVal, DecidedVia: decidedVia},
+				})
+			}
+
+			updated, fErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
+			if fErr != nil {
+				return nil, fErr
+			}
+			result = &ResolutionResult{
+				Item:       RowToView(updated),
+				Outcome:    outVal,
+				Resolution: normalizedRes,
+			}
+			payload = decodedPayload
+			parsedRes = decodedRes
+			newState = resolvedState
+			newSHA = appliedNewSHA
+			return events, nil
+		})
+
+		if txErr != nil && diskWritten && applier != nil {
+			if restoreErr := applier.RestoreSoulDiskLocked(snapBotID, snapBytes, snapExisted); restoreErr != nil {
+				s.logger.ErrorContext(ctx, "inbox: failed to roll back SOUL.md disk write after WriteTx failure",
+					"item_id", itemID, "bot_id", snapBotID, "error", restoreErr)
 			}
 		}
-	}
+	}()
 
-	var result *ResolutionResult
-	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		cur, gErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
-		if gErr != nil {
-			if errors.Is(gErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+	if txErr != nil {
+		if expiredItem {
+			if expErr := s.expireSingleIfPending(ctx, itemID, nowISO); expErr != nil {
+				s.logger.WarnContext(ctx, "inbox: failed to persist lazy expiry transition for soul_edit",
+					"item_id", itemID, "error", expErr)
 			}
-			return nil, gErr
 		}
-		if cur.State != string(StatePending) {
-			return nil, errno.InboxAlreadyResolved.WithMessage(
-				fmt.Sprintf("Inbox item %q is already in terminal state %q.", cur.ID, cur.State),
-			)
-		}
-		nextRev := cur.Revision + 1
-		upd, uErr := tx.InboxItem.WithContext(ctx).
-			Where(
-				tx.InboxItem.ID.Eq(itemID),
-				tx.InboxItem.State.Eq(string(StatePending)),
-				tx.InboxItem.Revision.Eq(cur.Revision),
-			).
-			UpdateSimple(
-				tx.InboxItem.State.Value(string(newState)),
-				tx.InboxItem.ResolutionJSON.Value(string(normalizedRes)),
-				tx.InboxItem.DecidedVia.Value(decidedVia),
-				tx.InboxItem.ResolvedAt.Value(nowISO),
-				tx.InboxItem.Revision.Value(nextRev),
-			)
-		if uErr != nil {
-			return nil, uErr
-		}
-		if upd.RowsAffected == 0 {
-			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on inbox item %q.", itemID))
-		}
-		updated, fErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
-		if fErr != nil {
-			return nil, fErr
-		}
-		result = &ResolutionResult{
-			Item:       RowToView(updated),
-			Outcome:    outVal,
-			Resolution: normalizedRes,
-		}
-		return []dal.OutboxEvent{{
-			Entity:   "inbox",
-			Action:   dal.ChangeActionStateChanged,
-			EntityID: itemID,
-			Scope:    outboxScope(updated.BotID, updated.SessionID),
-			Revision: &nextRev,
-			Patch:    StatePatch{State: newState, Outcome: outVal, DecidedVia: decidedVia},
-		}}, nil
-	}); err != nil {
-		return nil, err
+		return nil, txErr
 	}
 
 	noticeStatus := "rejected"
@@ -736,9 +950,149 @@ func (s *Service) ResolveSoulEdit(
 	return result, nil
 }
 
+// CancelSoulEdit atomically cancels a pending kind="soul_edit" proposal created
+// by callerBotID, transitioning state to "cancelled" inside WriteTx with CAS,
+// emitting a Global SSE Outbox event and session notice, and returning the
+// committed ResolutionResult for inline waiter wakeup.
+func (s *Service) CancelSoulEdit(
+	ctx context.Context,
+	itemID, callerBotID string,
+	reason *string,
+) (*SoulEditCancelResult, *ResolutionResult, error) {
+	cleanID := strings.TrimSpace(itemID)
+	if cleanID == "" {
+		return nil, nil, errno.ValidationError.WithMessage("inbox_item_id is required.")
+	}
+	cleanReason := "cancelled_by_bot"
+	var reasonOut *string
+	if reason != nil && strings.TrimSpace(*reason) != "" {
+		cleanReason = strings.TrimSpace(*reason)
+		r := cleanReason
+		reasonOut = &r
+	}
+	resBytes, err := MarshalCanonicalJSON(SystemDismissedResolution{
+		Outcome: OutcomeDismissed,
+		Reason:  cleanReason,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	resStr := string(resBytes)
+	nowISO := s.db.NowISO()
+
+	var (
+		res       *ResolutionResult
+		payload   SoulEditPayload
+		sessionID *string
+		botID     string
+	)
+
+	s.soulMu.Lock()
+	txErr := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		row, rErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
+		if rErr != nil {
+			if errors.Is(rErr, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("SOUL edit proposal %q was not found.", cleanID))
+			}
+			return nil, rErr
+		}
+		if Kind(row.Kind) != KindSoulEdit {
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Inbox item %q is not a soul_edit proposal.", cleanID))
+		}
+		if callerBotID != "" && row.BotID != callerBotID {
+			return nil, errno.Forbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel SOUL edit proposal %q belonging to another bot.", callerBotID, cleanID))
+		}
+		if row.State != string(StatePending) {
+			return nil, errno.InboxAlreadyResolved.WithMessage(
+				fmt.Sprintf("SOUL edit proposal %q is already in terminal state %q.", cleanID, row.State),
+			)
+		}
+
+		nextRev := row.Revision + 1
+		upd, uErr := tx.InboxItem.WithContext(ctx).
+			Where(
+				tx.InboxItem.ID.Eq(cleanID),
+				tx.InboxItem.Kind.Eq(string(KindSoulEdit)),
+				tx.InboxItem.State.Eq(string(StatePending)),
+				tx.InboxItem.Revision.Eq(row.Revision),
+			).
+			UpdateSimple(
+				tx.InboxItem.State.Value(string(StateCancelled)),
+				tx.InboxItem.ResolutionJSON.Value(resStr),
+				tx.InboxItem.DecidedVia.Value("agent_cli"),
+				tx.InboxItem.ResolvedAt.Value(nowISO),
+				tx.InboxItem.Revision.Value(nextRev),
+			)
+		if uErr != nil {
+			return nil, uErr
+		}
+		if upd.RowsAffected == 0 {
+			return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Concurrent modification on SOUL edit proposal %q.", cleanID))
+		}
+		updated, fErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
+		if fErr != nil {
+			return nil, fErr
+		}
+		_ = json.Unmarshal(parseStoredJSONObject(updated.PayloadJSON), &payload)
+		botID = updated.BotID
+		sessionID = updated.SessionID
+		res = &ResolutionResult{
+			Item:       RowToView(updated),
+			Outcome:    OutcomeDismissed,
+			Resolution: json.RawMessage(resBytes),
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: cleanID,
+			Scope:    outboxScope(updated.BotID, updated.SessionID),
+			Revision: &nextRev,
+			Patch:    StatePatch{State: StateCancelled, Outcome: OutcomeDismissed, DecidedVia: "agent_cli", Reason: cleanReason},
+		}}, nil
+	})
+	s.soulMu.Unlock()
+	if txErr != nil {
+		return nil, nil, txErr
+	}
+
+	if sessionID != nil && strings.TrimSpace(*sessionID) != "" {
+		botName := payload.BotName
+		if botName == "" {
+			botName = botID
+		}
+		if _, _, nErr := s.EmitNotice(ctx, *sessionID, SoulProposalResolvedNoticeCode,
+			fmt.Sprintf("Cancelled SOUL.md edit proposal for %s.", botName),
+			soulProposalResolvedNoticeMeta{
+				InboxItemID:    cleanID,
+				BotID:          botID,
+				BotName:        botName,
+				Status:         "cancelled",
+				BaseSHA256:     payload.BaseSHA256,
+				ProposedSHA256: payload.ProposedSHA256,
+				Note:           reasonOut,
+				ResolvedAt:     nowISO,
+			}, nil); nErr != nil {
+			s.logger.WarnContext(ctx, "inbox: failed to emit soul_edit cancelled system.notice",
+				"item_id", cleanID, "session_id", *sessionID, "error", nErr)
+		}
+	}
+
+	return &SoulEditCancelResult{
+		InboxItemID: cleanID,
+		State:       StateCancelled,
+		BotID:       botID,
+		Reason:      reasonOut,
+		ResolvedAt:  &nowISO,
+	}, res, nil
+}
+
 // ExpireDue transitions pending inbox items past their expires_at timestamp
 // using RFC3339 time parsing (via dal.ParseISO) and atomic Outbox events.
+// Acquires s.soulMu so expiry is strictly serialized with ResolveSoulEdit.
 func (s *Service) ExpireDue(ctx context.Context, cutoff *time.Time) (int, error) {
+	s.soulMu.Lock()
+	defer s.soulMu.Unlock()
+
 	nowTime := s.db.Now()
 	if cutoff != nil {
 		nowTime = cutoff.UTC()
@@ -778,7 +1132,7 @@ func (s *Service) ExpireDue(ctx context.Context, cutoff *time.Time) (int, error)
 				Entity:   "inbox",
 				Action:   dal.ChangeActionStateChanged,
 				EntityID: row.ID,
-				Scope:    map[string]string{"bot_id": row.BotID},
+				Scope:    outboxScope(row.BotID, row.SessionID),
 				Revision: &nextRev,
 				Patch:    StatePatch{State: StateExpired},
 			})
@@ -790,11 +1144,15 @@ func (s *Service) ExpireDue(ctx context.Context, cutoff *time.Time) (int, error)
 
 // IgnorePendingForSession atomically transitions pending inbox items associated
 // with sessionID (optionally filtered by runIDs) to state="ignored".
+// Acquires s.soulMu so session-wide dismissal is strictly serialized with ResolveSoulEdit.
 func (s *Service) IgnorePendingForSession(
 	ctx context.Context,
 	sessionID, reason string,
 	runIDs []string,
 ) ([]ItemView, error) {
+	s.soulMu.Lock()
+	defer s.soulMu.Unlock()
+
 	nowISO := s.db.NowISO()
 	resBytes, err := MarshalCanonicalJSON(SystemDismissedResolution{
 		Outcome: OutcomeDismissed,
@@ -1017,6 +1375,9 @@ func (s *Service) voidLinkedWorkItemAskOnDismissInTx(
 }
 
 func (s *Service) expireSingleIfPending(ctx context.Context, itemID, nowISO string) error {
+	s.soulMu.Lock()
+	defer s.soulMu.Unlock()
+
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
 		if err != nil {
@@ -1047,7 +1408,7 @@ func (s *Service) expireSingleIfPending(ctx context.Context, itemID, nowISO stri
 			Entity:   "inbox",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: itemID,
-			Scope:    map[string]string{"bot_id": row.BotID},
+			Scope:    outboxScope(row.BotID, row.SessionID),
 			Revision: &nextRev,
 			Patch:    StatePatch{State: StateExpired},
 		}}, nil

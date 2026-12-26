@@ -31,6 +31,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/configs"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 func normalizeHertzRoute(p string) string {
@@ -89,8 +90,8 @@ func TestInternalBridgeRunTokenSubprocessEnvAndIsolation(t *testing.T) {
 	for _, r := range rt.InternalHertz.Routes() {
 		intRoutes[r.Method+" "+normalizeHertzRoute(r.Path)] = struct{}{}
 	}
-	if len(intRoutes) != 78 {
-		t.Fatalf("expected 78 internal routes on internal Hertz engine, got %d", len(intRoutes))
+	if len(intRoutes) != 79 {
+		t.Fatalf("expected 79 internal routes on internal Hertz engine, got %d", len(intRoutes))
 	}
 	if _, ok := pubRoutes["GET /v1/terminals/{param}/ws"]; !ok {
 		t.Fatal("missing PTY WS route GET /v1/terminals/:tid/ws on public Hertz engine")
@@ -481,7 +482,7 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 	defer func() { _ = stopRuntime() }()
 
-	// 1. Verify all 215 public OpenAPI routes and 68 internal routes mounted cleanly.
+	// 1. Verify all 215 public OpenAPI routes and 69 internal routes mounted cleanly.
 	openapiRaw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "openapi.json"))
 	if err != nil {
 		t.Fatalf("read docs/openapi.json: %v", err)
@@ -527,8 +528,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			t.Errorf("missing WebSocket route %s on public Hertz engine", wsRoute)
 		}
 	}
-	if len(intRoutes) != 78 {
-		t.Fatalf("expected 78 internal routes on InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 79 {
+		t.Fatalf("expected 79 internal routes on InternalHertz, got %d", len(intRoutes))
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -1311,6 +1312,13 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	if err != nil || createdBot.Role != "Overridden Role" || len(createdBot.ProjectIDs) != 1 || createdBot.ProjectIDs[0] != projID {
 		t.Fatalf("created bot mismatch: bot=%+v err=%v", createdBot, err)
 	}
+	if createdBot.HomeSessionID == nil || *createdBot.HomeSessionID == "" {
+		t.Fatalf("expected created bot to have a HomeSessionID: %+v", createdBot)
+	}
+	createdScratchDir := safefs.ScratchDirFor(rt.domains.dataDir, *createdBot.HomeSessionID)
+	if statInfo, statErr := os.Stat(createdScratchDir); statErr != nil || !statInfo.IsDir() {
+		t.Fatalf("expected Home session chat-scratch dir %q pre-created after bot_offer approval, statErr=%v", createdScratchDir, statErr)
+	}
 	allowed, err := rt.Connectors.IsBotAllowed(ctx, conn.ID, createdBot.ID)
 	if err != nil || !allowed {
 		t.Fatalf("expected connector ACL granted for %s on %s, got allowed=%v err=%v", createdBot.ID, conn.ID, allowed, err)
@@ -1326,26 +1334,149 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 		t.Fatal("timed out waiting for idle session wake run after atomic bot offer accept")
 	}
 
-	// 4. Re-sending action="accept" must be idempotent (same Bot ID, no duplicate Bot, no duplicate wake).
+	// 4. Re-sending action="accept" on an already-resolved offer must return 409 CONFLICT
+	// without creating a duplicate Bot or waking the session again.
+	includePaused := true
+	botsBeforeDup, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots before dup: %v", err)
+	}
 	dupStatus, dupBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+offer.OfferID, rt.APIToken, map[string]any{
 		"action": "accept",
 	})
-	if dupStatus != http.StatusOK {
-		t.Fatalf("duplicate atomic accept = %d (%s)", dupStatus, string(dupBody))
+	if dupStatus != http.StatusConflict {
+		t.Fatalf("duplicate atomic accept expected 409 CONFLICT, got %d (%s)", dupStatus, string(dupBody))
 	}
-	var dupResp struct {
-		CreatedBotID *string `json:"created_bot_id"`
-		SessionWoken *bool   `json:"session_woken"`
+	botsAfterDup, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots after dup: %v", err)
 	}
-	if err := json.Unmarshal(dupBody, &dupResp); err != nil {
-		t.Fatalf("decode duplicate accept: %v", err)
-	}
-	if dupResp.CreatedBotID == nil || *dupResp.CreatedBotID != *accResp.CreatedBotID ||
-		dupResp.SessionWoken == nil || *dupResp.SessionWoken {
-		t.Fatalf("expected idempotent duplicate accept returning %s without wake, got %+v", *accResp.CreatedBotID, dupResp)
+	if len(botsAfterDup.Items) != len(botsBeforeDup.Items) {
+		t.Fatalf("duplicate accept must not create another Bot: before=%d after=%d", len(botsBeforeDup.Items), len(botsAfterDup.Items))
 	}
 
-	// 5. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
+	// 5. Cancelled offer cannot be accepted directly OR via override_proposal (HTTP 409, zero Bots created).
+	cancelOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:        "CancelledBot",
+		Role:        "Must never be created",
+		InitialSoul: "Should stay cancelled.",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer cancelOffer: %v", err)
+	}
+	if cancelOffer.InboxItemID != cancelOffer.OfferID {
+		t.Fatalf("expected inbox_item_id == offer_id (%q), got %q", cancelOffer.OfferID, cancelOffer.InboxItemID)
+	}
+	if _, err := rt.Sessions.CancelBotOffer(ctx, homeSID, cancelOffer.OfferID, proposer.ID, "owner withdrew offer"); err != nil {
+		t.Fatalf("CancelBotOffer: %v", err)
+	}
+	inbStatus, inbBody := doAssembledJSON(t, http.MethodGet, rt.BaseURL+"/v1/inbox/"+cancelOffer.OfferID, rt.APIToken, nil)
+	if inbStatus != http.StatusOK || !strings.Contains(string(inbBody), `"state":"cancelled"`) {
+		t.Fatalf("expected GET /v1/inbox/%s to show state=cancelled, got %d (%s)", cancelOffer.OfferID, inbStatus, string(inbBody))
+	}
+	botsBeforeCancelAccept, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots before cancelled accept: %v", err)
+	}
+	cancelAcceptStatus, cancelAcceptBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+cancelOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+	})
+	if cancelAcceptStatus != http.StatusConflict {
+		t.Fatalf("accept after cancel expected 409 CONFLICT, got %d (%s)", cancelAcceptStatus, string(cancelAcceptBody))
+	}
+	overrideCancelStatus, overrideCancelBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+cancelOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+		"override_proposal": map[string]any{
+			"name": "OverrideCancelledBot",
+			"role": "Edited after cancel",
+		},
+	})
+	if overrideCancelStatus != http.StatusConflict {
+		t.Fatalf("override accept after cancel expected 409 CONFLICT, got %d (%s)", overrideCancelStatus, string(overrideCancelBody))
+	}
+	botsAfterCancelAccept, err := rt.domains.botSvc.List(ctx, botsvc.ListBotsOptions{IncludePaused: &includePaused, IncludeArchived: true, Limit: 100})
+	if err != nil {
+		t.Fatalf("list bots after cancelled accept: %v", err)
+	}
+	if len(botsAfterCancelAccept.Items) != len(botsBeforeCancelAccept.Items) {
+		t.Fatalf("cancelled offer accept must not create a Bot: before=%d after=%d", len(botsBeforeCancelAccept.Items), len(botsAfterCancelAccept.Items))
+	}
+
+	// 6. Bare {"status":"created"} without created_bot_id must be rejected with 422 (zero fake created rows);
+	// override_proposal with explicit null default_model & avatar_ref clears inherited values;
+	// POST /v1/inbox/:offer_id/resolve rejects conflicting action+decision with 400 and forwards note/aliases.
+	baseAvatar := "preset:shiba"
+	baseModel := "claude-sonnet-4-5"
+	nullClearOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name:         "NullClearOffer",
+		Role:         "Original Role",
+		AvatarRef:    &baseAvatar,
+		DefaultModel: &baseModel,
+		InitialSoul:  "Check explicit null override.",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer nullClearOffer: %v", err)
+	}
+	bareStatus, bareBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+nullClearOffer.OfferID, rt.APIToken, map[string]any{
+		"status": "created",
+	})
+	if bareStatus != http.StatusUnprocessableEntity {
+		t.Fatalf("bare status=created without created_bot_id expected 422, got %d (%s)", bareStatus, string(bareBody))
+	}
+	conflictInboxStatus, conflictInboxBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/inbox/"+nullClearOffer.OfferID+"/resolve", rt.APIToken, map[string]any{
+		"kind":     "bot_offer",
+		"action":   "accept",
+		"decision": "deny",
+	})
+	if conflictInboxStatus != http.StatusBadRequest {
+		t.Fatalf("conflicting action+decision on /v1/inbox resolve expected 400, got %d (%s)", conflictInboxStatus, string(conflictInboxBody))
+	}
+	clearStatus, clearBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+nullClearOffer.OfferID, rt.APIToken, map[string]any{
+		"action": "accept",
+		"override_proposal": map[string]any{
+			"name":               "NullClearedBot",
+			"default_harness_id": "codex",
+			"default_model":      nil,
+			"avatar_ref":         nil,
+		},
+	})
+	if clearStatus != http.StatusOK {
+		t.Fatalf("override accept with explicit nulls = %d (%s)", clearStatus, string(clearBody))
+	}
+	var clearResp struct {
+		CreatedBotID *string `json:"created_bot_id"`
+	}
+	if err := json.Unmarshal(clearBody, &clearResp); err != nil || clearResp.CreatedBotID == nil {
+		t.Fatalf("decode clearResp: err=%v body=%s", err, string(clearBody))
+	}
+	clearedBot, err := rt.domains.botSvc.Get(ctx, *clearResp.CreatedBotID)
+	if err != nil {
+		t.Fatalf("get clearedBot: %v", err)
+	}
+	if clearedBot.DefaultModel != nil || clearedBot.AvatarRef != nil {
+		t.Fatalf("expected explicit null override_proposal to clear default_model and avatar_ref, got model=%v avatar=%v", clearedBot.DefaultModel, clearedBot.AvatarRef)
+	}
+
+	dismissNoteOffer, err := rt.Sessions.CreateBotOffer(ctx, homeSID, proposer.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "DismissNoteBot",
+		Role: "Dismiss via inbox resolve",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer dismissNoteOffer: %v", err)
+	}
+	dismissStatus, dismissBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/inbox/"+dismissNoteOffer.OfferID+"/resolve", rt.APIToken, map[string]any{
+		"kind":     "bot_offer",
+		"decision": "dismissed",
+		"note":     "defer until next sprint",
+	})
+	if dismissStatus != http.StatusOK {
+		t.Fatalf("inbox resolve bot_offer decision=dismissed with note = %d (%s)", dismissStatus, string(dismissBody))
+	}
+	if !strings.Contains(string(dismissBody), `"defer until next sprint"`) || !strings.Contains(string(dismissBody), `"dismissed"`) {
+		t.Fatalf("expected note and dismissed status persisted on inbox resolve, got %s", string(dismissBody))
+	}
+
+	// 7. Rollback safety: when GrantBotACL fails ToS compliance (personal-subscription harness on
 	// connector with group peer), the newly created Bot must be rolled back with zero orphan rows.
 	if _, err := rt.Connectors.UpsertWhitelistMember(ctx, conn.ID, conncore.WhitelistMemberInput{
 		PeerID:   "oc_external_group",
@@ -1363,6 +1494,7 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	if err != nil {
 		t.Fatalf("CreateBotOffer tosOffer: %v", err)
 	}
+	scratchBeforeRollback, _ := os.ReadDir(filepath.Join(rt.domains.dataDir, "chat-scratch"))
 	failStatus, failBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+tosOffer.OfferID, rt.APIToken, map[string]any{
 		"action": "accept",
 	})
@@ -1371,6 +1503,10 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	}
 	if _, lookupErr := rt.domains.botSvc.GetByName(ctx, "RollbackBot"); lookupErr == nil {
 		t.Fatal("expected RollbackBot to be rolled back after connector ACL failure")
+	}
+	scratchAfterRollback, _ := os.ReadDir(filepath.Join(rt.domains.dataDir, "chat-scratch"))
+	if len(scratchAfterRollback) != len(scratchBeforeRollback) {
+		t.Fatalf("rolled-back bot_offer must not leak chat-scratch directories: before=%d after=%d", len(scratchBeforeRollback), len(scratchAfterRollback))
 	}
 }
 

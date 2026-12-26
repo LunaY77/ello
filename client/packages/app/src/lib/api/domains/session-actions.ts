@@ -34,21 +34,16 @@ export type PreviewSideChatMergeRequest =
 export type PreviewSideChatMergeResponse =
   components['schemas']['PreviewSideChatMergeResponse'];
 
-/** 原子审批/决议动作枚举（对齐后端单事务 `ResolveBotOffer`，不修改生成的 `schema.d.ts`）。 */
-export type BotOfferResolveAction = 'accept' | 'approve' | 'dismiss' | 'reopen';
+/** 原子审批/决议动作枚举（对齐后端单事务 `ResolveBotOffer`）。 */
+export type BotOfferResolveAction = 'accept' | 'approve' | 'reject' | 'dismiss';
 
-/** 对 `ResolveBotOfferRequest` 的窄可选扩展：支持传入 `action` 触发服务端单事务原子创建。 */
+/** 决议 Bot Offer 请求体。 */
 export type ResolveBotOfferRequestCompat = ResolveBotOfferRequest & {
-  action?: BotOfferResolveAction;
+  action?: BotOfferResolveAction | null;
 };
 
-/** 对 `ResolveBotOfferResponse` 的窄可选扩展：兼容后端单事务原子创建返回的 `status: "accepted"`。 */
-export type ResolveBotOfferResponseCompat = Omit<
-  ResolveBotOfferResponse,
-  'status'
-> & {
-  status?: ResolveBotOfferResponse['status'] | 'accepted';
-};
+/** 决议 Bot Offer 响应体。 */
+export type ResolveBotOfferResponseCompat = ResolveBotOfferResponse;
 
 /**
  * 会话运行控制与分支编排接口：

@@ -42,6 +42,9 @@ export type BrowserNavRequest =
 export interface NewBotOfferDraft {
   sessionId: string;
   offerId: string;
+  inboxItemId?: string | null;
+  expectedRevision?: number | null;
+  expectedArgsHash?: string | null;
   proposerBotId: string;
   proposerBotName: string;
   proposal: BotCreateOfferProposal;

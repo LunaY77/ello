@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -9,13 +10,17 @@ import (
 	"strings"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	conncore "github.com/LunaY77/ello/server/biz/service/connector/core"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
@@ -29,33 +34,28 @@ import (
 )
 
 // botOfferCreatorAdapter bridges session.BotOfferCreatorPort to bot.Service and
-// connector/core.Manager so accepting a Bot creation offer atomically creates
-// the Bot, authorizes its requested connector ACLs, and rolls back the Bot if
-// any connector authorization fails.
+// connector compliance/ACL persistence so accepting a Bot creation offer inserts
+// the Bot, Home session, project grants, and connector ACLs inside the exact
+// same SQLite WriteTx that claims the pending bot_offer inbox_items row.
 type botOfferCreatorAdapter struct {
 	bundle *domainBundle
+	db     *dal.DBPair
 }
 
 var _ sessionsvc.BotOfferCreatorPort = (*botOfferCreatorAdapter)(nil)
 
-// CreateBotForOffer creates the proposed Bot and grants every requested
-// connector_bot_acl entry, rolling back the newly created Bot on grant failure.
-func (a *botOfferCreatorAdapter) CreateBotForOffer(
+// PrepareBotForOffer validates Bot inputs and connector ToS compliance,
+// prepares the Bot's disk home layout, and returns an ApplyTx callback executed
+// inside the caller's single WriteTx alongside the inbox_items CAS update.
+func (a *botOfferCreatorAdapter) PrepareBotForOffer(
 	ctx context.Context,
 	in sessionsvc.AtomicBotOfferCreateInput,
-) (*sessionsvc.AtomicBotOfferCreatedBot, error) {
-	if a == nil || a.bundle == nil || a.bundle.botSvc == nil {
+) (*sessionsvc.PreparedOfferBot, error) {
+	if a == nil || a.bundle == nil || a.bundle.botSvc == nil || a.db == nil {
 		return nil, errno.ServiceUnavailable.WithMessage("Bot service is not configured.")
 	}
-	if len(in.ConnectorIDs) > 0 {
-		if a.bundle.connectorMgr == nil {
-			return nil, errno.ServiceUnavailable.WithMessage("Connector manager is not configured.")
-		}
-		for _, cid := range in.ConnectorIDs {
-			if _, err := a.bundle.connectorMgr.Get(ctx, cid); err != nil {
-				return nil, err
-			}
-		}
+	if len(in.ConnectorIDs) > 0 && a.bundle.connectorMgr == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Connector manager is not configured.")
 	}
 
 	var initialSoul *string
@@ -70,7 +70,8 @@ func (a *botOfferCreatorAdapter) CreateBotForOffer(
 	if role == "" {
 		role = in.Name
 	}
-	created, err := a.bundle.botSvc.Create(ctx, botsvc.CreateBotInput{
+
+	prep, err := a.bundle.botSvc.PrepareBotForTx(ctx, botsvc.CreateBotInput{
 		Name:                  in.Name,
 		Role:                  role,
 		AvatarRef:             in.AvatarRef,
@@ -86,21 +87,84 @@ func (a *botOfferCreatorAdapter) CreateBotForOffer(
 		return nil, err
 	}
 
-	for _, cid := range in.ConnectorIDs {
-		if _, grantErr := a.bundle.connectorMgr.GrantBotACL(ctx, cid, created.ID); grantErr != nil {
-			// Roll back the newly created Bot so no partially-authorized Bot remains.
-			_, _ = a.bundle.botSvc.Delete(context.WithoutCancel(ctx), created.ID, botsvc.DeleteBotOptions{
-				Mode:               botsvc.DeleteHard,
-				AllowOrphanArchive: true,
-			})
-			return nil, grantErr
+	// Pre-check connector existence and ToS compliance before opening WriteTx;
+	// clean up prepared disk files immediately on failure.
+	if len(in.ConnectorIDs) > 0 {
+		authResolver := &connectorAuthModeAdapter{registry: a.bundle.harnessRegistry}
+		for _, cid := range in.ConnectorIDs {
+			connRow, cErr := a.db.ReaderQuery.Connector.WithContext(ctx).
+				Where(a.db.ReaderQuery.Connector.ID.Eq(cid)).First()
+			if cErr != nil {
+				prep.Cleanup()
+				if errors.Is(cErr, gorm.ErrRecordNotFound) {
+					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
+				}
+				return nil, cErr
+			}
+			wl, wErr := a.db.ReaderQuery.ConnectorWhitelist.WithContext(ctx).
+				Where(a.db.ReaderQuery.ConnectorWhitelist.ConnectorID.Eq(cid)).Find()
+			if wErr != nil {
+				prep.Cleanup()
+				return nil, fmt.Errorf("load whitelist for connector %q: %w", cid, wErr)
+			}
+			if compErr := conncore.EnforceBotBindingCompliance(ctx, prep.Row, json.RawMessage(connRow.ConfigJSON), wl, authResolver); compErr != nil {
+				prep.Cleanup()
+				return nil, compErr
+			}
 		}
 	}
 
-	return &sessionsvc.AtomicBotOfferCreatedBot{
-		BotID:     created.ID,
-		BotName:   created.Name,
-		AvatarRef: cloneOptionalString(created.AvatarRef),
+	connectorIDs := append([]string(nil), in.ConnectorIDs...)
+	authResolver := &connectorAuthModeAdapter{registry: a.bundle.harnessRegistry}
+
+	return &sessionsvc.PreparedOfferBot{
+		Bot: &sessionsvc.AtomicBotOfferCreatedBot{
+			BotID:     prep.Row.ID,
+			BotName:   prep.Row.Name,
+			AvatarRef: cloneOptionalString(prep.Row.AvatarRef),
+		},
+		ApplyTx: func(txCtx context.Context, tx *query.Query, now string) ([]dal.OutboxEvent, error) {
+			events, insErr := a.bundle.botSvc.InsertPreparedBotInTx(txCtx, tx, prep, now)
+			if insErr != nil {
+				return nil, insErr
+			}
+			for _, cid := range connectorIDs {
+				connRow, cErr := tx.Connector.WithContext(txCtx).Where(tx.Connector.ID.Eq(cid)).First()
+				if cErr != nil {
+					if errors.Is(cErr, gorm.ErrRecordNotFound) {
+						return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
+					}
+					return nil, cErr
+				}
+				wl, wErr := tx.ConnectorWhitelist.WithContext(txCtx).
+					Where(tx.ConnectorWhitelist.ConnectorID.Eq(cid)).Find()
+				if wErr != nil {
+					return nil, fmt.Errorf("load whitelist for connector %q: %w", cid, wErr)
+				}
+				if compErr := conncore.EnforceBotBindingCompliance(txCtx, prep.Row, json.RawMessage(connRow.ConfigJSON), wl, authResolver); compErr != nil {
+					return nil, compErr
+				}
+				entry := &model.ConnectorBotACL{ConnectorID: cid, BotID: prep.Row.ID}
+				if aclErr := tx.UnderlyingDB().WithContext(txCtx).
+					Clauses(clause.OnConflict{DoNothing: true}).
+					Create(entry).Error; aclErr != nil {
+					return nil, fmt.Errorf("grant connector %q acl for bot %q: %w", cid, prep.Row.ID, aclErr)
+				}
+				events = append(events, dal.OutboxEvent{
+					Entity:   "connector",
+					Action:   dal.ChangeActionUpdated,
+					EntityID: cid,
+					Patch: struct {
+						BotID string `json:"bot_id"`
+					}{BotID: prep.Row.ID},
+				})
+			}
+			return events, nil
+		},
+		AfterCommit: func(commitCtx context.Context) {
+			a.bundle.botSvc.EnsureSessionScratchDir(commitCtx, prep.HomeSessionID)
+		},
+		Cleanup: prep.Cleanup,
 	}, nil
 }
 

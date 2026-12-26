@@ -24,6 +24,22 @@ export function ResultBlock({ approval }: { approval: InboxItem }) {
           })}
         </p>
       )}
+      {status === 'cancelled' && (
+        <p className="text-muted-foreground">
+          {pick({
+            zh: '审批请求已取消。',
+            en: 'This approval request was cancelled.',
+          })}
+        </p>
+      )}
+      {status === 'superseded' && (
+        <p className="text-muted-foreground">
+          {pick({
+            zh: '审批请求已被更新请求取代。',
+            en: 'This approval request was superseded.',
+          })}
+        </p>
+      )}
       {status === 'ignored' && (
         <p className="text-muted-foreground">
           {pick({
@@ -40,7 +56,7 @@ export function ResultBlock({ approval }: { approval: InboxItem }) {
           })}
         </p>
       )}
-      {status === 'resolved' && (
+      {(status === 'resolved' || status === 'approved') && (
         <p className="text-muted-foreground">
           {pick({
             zh: '已批准并继续执行。',

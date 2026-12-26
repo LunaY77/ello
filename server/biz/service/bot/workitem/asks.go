@@ -521,7 +521,7 @@ func (s *Service) AskOnWorkItem(
 }
 
 // CancelAsk atomically cancels a pending choice Inbox ask card created by
-// caller.BotID, marking the inbox card as ignored, voiding its work_item ask
+// caller.BotID, marking the inbox card as cancelled, voiding its work_item ask
 // comment, transitioning the bound work item back to in_progress when no other
 // pending inbox items remain, and waking any blocked inline waiters.
 func (s *Service) CancelAsk(
@@ -583,19 +583,29 @@ func (s *Service) CancelAsk(
 		}
 
 		nextRev := row.Revision + 1
-		if _, uErr := tx.InboxItem.WithContext(ctx).
-			Where(tx.InboxItem.ID.Eq(cleanID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
+		upd, uErr := tx.InboxItem.WithContext(ctx).
+			Where(
+				tx.InboxItem.ID.Eq(cleanID),
+				tx.InboxItem.State.Eq(string(inbox.StatePending)),
+				tx.InboxItem.Revision.Eq(row.Revision),
+			).
 			UpdateSimple(
-				tx.InboxItem.State.Value(string(inbox.StateIgnored)),
+				tx.InboxItem.State.Value(string(inbox.StateCancelled)),
 				tx.InboxItem.ResolutionJSON.Value(resStr),
 				tx.InboxItem.DecidedVia.Value("agent_cli"),
 				tx.InboxItem.ResolvedAt.Value(now),
 				tx.InboxItem.Revision.Value(nextRev),
-			); uErr != nil {
+			)
+		if uErr != nil {
 			return nil, uErr
 		}
+		if upd.RowsAffected == 0 {
+			return nil, errno.InboxAlreadyResolved.WithMessage(
+				fmt.Sprintf("Concurrent modification on ask %q.", cleanID),
+			)
+		}
 		via := "agent_cli"
-		row.State = string(inbox.StateIgnored)
+		row.State = string(inbox.StateCancelled)
 		row.ResolutionJSON = &resStr
 		row.DecidedVia = &via
 		row.ResolvedAt = &now
@@ -612,7 +622,7 @@ func (s *Service) CancelAsk(
 			EntityID: cleanID,
 			Scope:    scope,
 			Revision: &nextRev,
-			Patch:    inbox.StatePatch{State: inbox.StateIgnored, Outcome: inbox.OutcomeDismissed, DecidedVia: "agent_cli", Reason: cleanReason},
+			Patch:    inbox.StatePatch{State: inbox.StateCancelled, Outcome: inbox.OutcomeDismissed, DecidedVia: "agent_cli", Reason: cleanReason},
 		}}
 
 		// Sync bound work item ask comment & status if linked.
@@ -721,7 +731,7 @@ func (s *Service) CancelAsk(
 	}
 	return &CancelAskResult{
 		InboxItemID: cleanID,
-		State:       string(inbox.StateIgnored),
+		State:       string(inbox.StateCancelled),
 		WorkItemID:  workItemID,
 		Reason:      reasonOut,
 		ResolvedAt:  &now,
@@ -798,6 +808,11 @@ func supersedeOrVoidOpenAsksInTx(
 	}
 	resStr := string(resBytes)
 
+	targetInboxState := inbox.StateIgnored
+	if targetAskState == AskStateSuperseded {
+		targetInboxState = inbox.StateSuperseded
+	}
+
 	events := make([]dal.OutboxEvent, 0, len(pendingInb))
 	dismissedIDs := make([]string, 0, len(pendingInb))
 	for _, inb := range pendingInb {
@@ -805,7 +820,7 @@ func supersedeOrVoidOpenAsksInTx(
 		if _, err := tx.InboxItem.WithContext(ctx).
 			Where(tx.InboxItem.ID.Eq(inb.ID), tx.InboxItem.State.Eq(string(inbox.StatePending))).
 			UpdateSimple(
-				tx.InboxItem.State.Value(string(inbox.StateIgnored)),
+				tx.InboxItem.State.Value(string(targetInboxState)),
 				tx.InboxItem.ResolutionJSON.Value(resStr),
 				tx.InboxItem.DecidedVia.Value("system"),
 				tx.InboxItem.ResolvedAt.Value(now),
@@ -824,7 +839,7 @@ func supersedeOrVoidOpenAsksInTx(
 			EntityID: inb.ID,
 			Scope:    scope,
 			Revision: &nextRev,
-			Patch:    inbox.StatePatch{State: inbox.StateIgnored, Reason: reason},
+			Patch:    inbox.StatePatch{State: targetInboxState, Reason: reason},
 		})
 	}
 	return events, dismissedIDs, nil

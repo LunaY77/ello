@@ -257,6 +257,57 @@ func (s *Service) WriteSoulBySHA256(
 	}, nil
 }
 
+// LockBotSoul acquires the per-Bot memory/SOUL mutex and returns its unlock func.
+// Satisfies inbox.SoulEditTxApplier for zero-TOCTOU SOUL.md approval commits.
+func (s *Service) LockBotSoul(botID string) func() {
+	return s.locks.Lock("bot:" + botID)
+}
+
+// SnapshotSoulLocked reads the current SOUL.md bytes, existence, SHA-256, and
+// strong ETag while the caller holds LockBotSoul(botID).
+func (s *Service) SnapshotSoulLocked(botID string) (oldBytes []byte, existed bool, currentSHA, currentETag string, err error) {
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return nil, false, "", "", err
+	}
+	raw, _, exists, err := s.sandbox.ReadRegularFile(rootRel + "/" + SoulFilename)
+	if err != nil {
+		return nil, false, "", "", err
+	}
+	return raw, exists, ComputeSHA256(raw), ComputeETag(raw), nil
+}
+
+// WriteSoulDiskLocked atomically writes content to SOUL.md while the caller
+// holds LockBotSoul(botID) and returns the resulting ETag and SHA-256 digest.
+func (s *Service) WriteSoulDiskLocked(botID string, content []byte) (newETag, newSHA string, err error) {
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := s.sandbox.WriteFileAtomic(rootRel+"/"+SoulFilename, content); err != nil {
+		return "", "", err
+	}
+	return ComputeETag(content), ComputeSHA256(content), nil
+}
+
+// RestoreSoulDiskLocked restores SOUL.md to its pre-transaction disk content
+// (or removes it when it did not previously exist) on SQLite commit failure.
+func (s *Service) RestoreSoulDiskLocked(botID string, prevBytes []byte, existed bool) error {
+	rootRel, err := botRootRel(botID)
+	if err != nil {
+		return err
+	}
+	soulRel := rootRel + "/" + SoulFilename
+	if !existed {
+		if rmErr := s.sandbox.RemoveRegularFile(soulRel); rmErr != nil && !os.IsNotExist(rmErr) {
+			return rmErr
+		}
+		return nil
+	}
+	_, err = s.sandbox.WriteFileAtomic(soulRel, prevBytes)
+	return err
+}
+
 func (s *Service) persistBotSoulRevision(ctx context.Context, botID, newETag string) error {
 	now := s.db.NowISO()
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {

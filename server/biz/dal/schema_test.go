@@ -640,15 +640,23 @@ func TestAll44TablesCRUDAndConstraints(t *testing.T) {
 		CreatedAt: now, UpdatedAt: now,
 	}))
 
-	// 4. inbox_items (including soul_edit added in migration 00005)
+	// 4. inbox_items (cmd, soul_edit, bot_offer, and unified states)
 	must("inbox_items", q.InboxItem.WithContext(ctx).Create(
 		&model.InboxItem{
 			ID: inbID, Kind: "cmd", BotID: botID, SessionID: &sessID, RunID: &runID,
 			Title: "Approve command", PayloadJSON: `{"cmd":"go test"}`, CreatedAt: now,
 		},
 		&model.InboxItem{
-			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "soul_edit", BotID: botID, SessionID: &sessID, RunID: &runID,
+			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "soul_edit", State: "cancelled", BotID: botID, SessionID: &sessID, RunID: &runID,
 			Title: "Approve SOUL.md edit", PayloadJSON: `{"bot_id":"` + botID + `"}`, CreatedAt: now,
+		},
+		&model.InboxItem{
+			ID: constants.MustNewPrefixedID("offer_"), Kind: "bot_offer", State: "approved", BotID: botID, SessionID: &sessID, RunID: &runID,
+			Title: "Create Bot QA", PayloadJSON: `{"offer_id":"offer_1"}`, CreatedAt: now,
+		},
+		&model.InboxItem{
+			ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "choice", State: "superseded", BotID: botID, SessionID: &sessID, RunID: &runID,
+			Title: "Superseded ask", PayloadJSON: `{"question":"which?"}`, CreatedAt: now,
 		},
 	))
 
@@ -1083,6 +1091,89 @@ var _ = func(q *query.Query) {
 	_ = q.Worktree
 }
 
+// TestMigration00010UnifiedAtomicApprovalsRoundTrip validates migration 00010
+// Up -> DownTo(9) -> Up reversibility, inbox_items bot_offer kind and unified
+// terminal states (approved, cancelled, superseded), and idx_inbox_session_kind_state.
+func TestMigration00010UnifiedAtomicApprovalsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	hasIndex := func(indexName string) bool {
+		var name string
+		qErr := pair.WriterSQL().QueryRowContext(
+			ctx,
+			`SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?`,
+			indexName,
+		).Scan(&name)
+		return qErr == nil && name == indexName
+	}
+	if !hasIndex("idx_inbox_session_kind_state") {
+		t.Fatal("expected idx_inbox_session_kind_state after initial Up")
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	offerID := constants.MustNewPrefixedID("offer_")
+	choiceID := constants.MustNewPrefixedID(constants.PrefixInboxItem)
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "M010", NameKey: "m010", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID: sessID, SessionKind: "home", BotID: botID, HarnessID: "native", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := pair.WriterQuery.InboxItem.WithContext(ctx).Create(
+		&model.InboxItem{
+			ID: offerID, Kind: "bot_offer", State: "approved", BotID: botID, SessionID: &sessID,
+			Title: "Offer Bot", PayloadJSON: `{"offer_id":"` + offerID + `"}`, CreatedAt: now,
+		},
+		&model.InboxItem{
+			ID: choiceID, Kind: "choice", State: "cancelled", BotID: botID, SessionID: &sessID,
+			Title: "Cancelled choice", PayloadJSON: `{"question":"ok?"}`, CreatedAt: now,
+		},
+	); err != nil {
+		t.Fatalf("seed 00010 inbox_items: %v", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 9); err != nil {
+		t.Fatalf("goose DownTo(9): %v", err)
+	}
+	if hasIndex("idx_inbox_session_kind_state") {
+		t.Fatal("expected idx_inbox_session_kind_state dropped after DownTo(9)")
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 44 {
+		t.Fatalf("expected 44 tables at version 9, got %d", got)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to latest: %v", err)
+	}
+	if !hasIndex("idx_inbox_session_kind_state") {
+		t.Fatal("expected idx_inbox_session_kind_state restored after re-Up")
+	}
+	if got := len(listUserTables(ctx, t, pair.WriterSQL())); got != 45 {
+		t.Fatalf("expected 45 tables after re-Up, got %d", got)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00010 round-trip: %v", err)
+	}
+}
+
+// TestOutOfOrderMigrationGap00010After00011 verifies that an existing database
+// that already applied 00001..00009, 00011, and 00012 cleanly backfills
+// 00010_unified_atomic_approvals.sql via goose.WithAllowOutofOrder(true)
+// without ErrMissingMigrations or foreign-key regressions.
 func TestOutOfOrderMigrationGap00010After00011(t *testing.T) {
 	ctx := context.Background()
 	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
@@ -1091,40 +1182,69 @@ func TestOutOfOrderMigrationGap00010After00011(t *testing.T) {
 	}
 	defer func() { _ = pair.Close() }()
 
-	// Build a filesystem containing all embedded migrations (including 00011)
-	// plus a backfilled 00010 migration to verify goose.WithAllowOutofOrder(true)
-	// applies out-of-order gaps without ErrMissingMigrations.
-	combined := fstest.MapFS{}
+	if err := dal.MigrateDown(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("MigrateDown: %v", err)
+	}
+
+	// Apply all embedded migrations EXCEPT 00010 to simulate an existing DB
+	// upgraded through 00011/00012 before 00010 landed.
+	without00010 := fstest.MapFS{}
 	if err := fs.WalkDir(migrations.FS, ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || d.IsDir() || !strings.HasSuffix(p, ".sql") {
 			return walkErr
+		}
+		if strings.HasPrefix(p, "00010_") {
+			return nil
 		}
 		raw, rErr := fs.ReadFile(migrations.FS, p)
 		if rErr != nil {
 			return rErr
 		}
-		combined[p] = &fstest.MapFile{Data: raw}
+		without00010[p] = &fstest.MapFile{Data: raw}
 		return nil
 	}); err != nil {
 		t.Fatalf("walk migrations.FS: %v", err)
 	}
-	combined["00010_gap_regression_check.sql"] = &fstest.MapFile{
-		Data: []byte("-- +goose Up\nCREATE TABLE IF NOT EXISTS migration_gap_check (id TEXT PRIMARY KEY);\n-- +goose Down\nDROP TABLE IF EXISTS migration_gap_check;\n"),
+
+	preProvider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), without00010, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider(without00010): %v", err)
+	}
+	if _, err := preProvider.Up(ctx); err != nil {
+		t.Fatalf("preProvider.Up(without00010): %v", err)
 	}
 
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), combined, goose.WithAllowOutofOrder(true))
+	// Now apply full migrations.FS (including 00010) and verify only 00010 runs.
+	fullProvider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
 	if err != nil {
-		t.Fatalf("goose.NewProvider(WithAllowOutofOrder): %v", err)
+		t.Fatalf("goose.NewProvider(full): %v", err)
 	}
-	results, err := provider.Up(ctx)
+	results, err := fullProvider.Up(ctx)
 	if err != nil {
-		t.Fatalf("provider.Up with backfilled 00010 failed: %v", err)
+		t.Fatalf("fullProvider.Up with backfilled 00010 failed: %v", err)
 	}
 	if len(results) != 1 || results[0].Source.Version != 10 {
 		t.Fatalf("expected exactly backfilled version 10 applied, got %+v", results)
 	}
 	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
-		t.Fatalf("dal.MigrateUp on DB with applied 00010+00011 failed: %v", err)
+		t.Fatalf("dal.MigrateUp on DB with applied 00010+00011+00012 failed: %v", err)
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "GapBot", NameKey: "gapbot", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+		ID: constants.MustNewPrefixedID("offer_"), Kind: "bot_offer", State: "approved",
+		BotID: botID, Title: "Backfilled Offer", PayloadJSON: `{}`, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert bot_offer after out-of-order 00010 backfill failed: %v", err)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after out-of-order 00010 backfill: %v", err)
 	}
 }
 

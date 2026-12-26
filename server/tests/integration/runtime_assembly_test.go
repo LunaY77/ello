@@ -241,8 +241,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 			t.Errorf("OpenAPI route %s missing on assembled public Hertz engine", op)
 		}
 	}
-	if len(intRoutes) != 78 {
-		t.Fatalf("expected 78 internal routes on assembled InternalHertz, got %d", len(intRoutes))
+	if len(intRoutes) != 79 {
+		t.Fatalf("expected 79 internal routes on assembled InternalHertz, got %d", len(intRoutes))
 	}
 }
 
@@ -682,6 +682,12 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	}
 	if err := json.Unmarshal(itemRaw, &itemOut); err != nil || itemOut.ID == "" {
 		t.Fatalf("decode item: %v (%s)", err, string(itemRaw))
+	}
+
+	// Stop any still-active run started on helperHome by step 1's mail/send so
+	// activeBySession[helperHome] is cleared before testing user-comment wake.
+	if stopCode, stopRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/sessions/"+helperHome+"/stop", rt.APIToken, ""); stopCode != http.StatusOK {
+		t.Fatalf("POST /v1/sessions/%s/stop = %d, want 200: %s", helperHome, stopCode, string(stopRaw))
 	}
 
 	var runsBefore int64

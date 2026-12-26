@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { BotCreateOfferStep } from '../../model/step-types';
-import { buildSteps } from '../../model/steps';
+import { buildSteps, parseOfferStatus } from '../../model/steps';
 import { useTranscript } from '../../model/use-transcript';
 
 import { BotCreateOfferCard } from './BotCreateOfferCard';
@@ -90,19 +90,24 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     }
   });
 
-  it('creates bot directly, morphs to created receipt, and persists dismissed/undo transitions', async () => {
+  it('creates bot atomically on direct click and treats dismissed as read-only terminal without undo', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const session = backend.addSession({
       id: 'sess-offer-direct',
       title: 'lead',
     });
-    const { steps } = buildSteps([makeOfferNotice(1)]);
+    const offerLine = makeOfferNotice(1);
+    backend.appendRecord(session.id, {
+      kind: 'system.notice',
+      data: offerLine.data,
+    });
+    const { steps } = buildSteps([offerLine]);
     const offerStep = steps[0];
     if (offerStep?.kind !== 'bot.create_offer')
       throw new Error('expected offer step');
 
-    renderWithProviders(
+    const first = renderWithProviders(
       <BotCreateOfferCard step={offerStep} sessionId={session.id} />,
       { shell: createTestShell(backend) },
     );
@@ -118,23 +123,7 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     await user.click(soulToggle);
     expect(soulToggle).toHaveAttribute('aria-expanded', 'true');
 
-    // Dismiss & undo
-    await user.click(within(card).getByTestId('bot-offer-dismiss'));
-    await waitFor(() => {
-      expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
-        'data-offer-state',
-        'dismissed',
-      );
-    });
-    await user.click(screen.getByTestId('bot-offer-undo'));
-    await waitFor(() => {
-      expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
-        'data-offer-state',
-        'pending',
-      );
-    });
-
-    // Direct create
+    // Direct create via atomic resolveBotOffer (zero client POST /v1/bots)
     await user.click(screen.getByTestId('bot-offer-create'));
     await waitFor(() => {
       expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
@@ -143,7 +132,41 @@ describe('BotCreateOfferCard & steps aggregation', () => {
       );
     });
     expect(backend.bots.some((b) => b.name === '发布守门员')).toBe(true);
+    expect(
+      backend.requests.some(
+        (r) => r.method === 'POST' && r.path === '/v1/bots',
+      ),
+    ).toBe(false);
     expect(screen.getByTestId('bot-offer-open-chat')).toBeInTheDocument();
+    first.unmount();
+
+    // Dismissing a second pending offer transitions to read-only terminal with no undo
+    const dismissLine = makeOfferNotice(2, '临时巡检员');
+    if (
+      dismissLine.kind === 'system.notice' &&
+      dismissLine.data.metadata &&
+      typeof dismissLine.data.metadata === 'object'
+    ) {
+      dismissLine.data.metadata.offer_id = 'offer_dismiss_01';
+    }
+    const { steps: dismissSteps } = buildSteps([dismissLine]);
+    const dismissStep = dismissSteps[0];
+    if (dismissStep?.kind !== 'bot.create_offer')
+      throw new Error('expected offer step');
+
+    renderWithProviders(
+      <BotCreateOfferCard step={dismissStep} sessionId={session.id} />,
+      { shell: createTestShell(backend) },
+    );
+    await user.click(await screen.findByTestId('bot-offer-dismiss'));
+    await waitFor(() => {
+      expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
+        'data-offer-state',
+        'dismissed',
+      );
+    });
+    expect(screen.queryByTestId('bot-offer-undo')).toBeNull();
+    expect(screen.queryByTestId('bot-offer-create')).toBeNull();
   });
 
   it('opens prefilled NewBotDialog on Edit and switches primary CTA on name conflict', async () => {
@@ -300,9 +323,12 @@ describe('BotCreateOfferCard & steps aggregation', () => {
       },
     });
 
-    const { steps: directSteps } = buildSteps([
-      makeAgyNotice(1, 'offer_agy_direct', 'agy-direct-bot'),
-    ]);
+    const directNotice = makeAgyNotice(1, 'offer_agy_direct', 'agy-direct-bot');
+    backend.appendRecord(session.id, {
+      kind: 'system.notice',
+      data: directNotice.data,
+    });
+    const { steps: directSteps } = buildSteps([directNotice]);
     const directStep = directSteps[0];
     if (directStep?.kind !== 'bot.create_offer')
       throw new Error('expected offer step');
@@ -328,9 +354,12 @@ describe('BotCreateOfferCard & steps aggregation', () => {
 
     unmount();
 
-    const { steps: editSteps } = buildSteps([
-      makeAgyNotice(2, 'offer_agy_edit', 'agy-edit-bot'),
-    ]);
+    const editNotice = makeAgyNotice(2, 'offer_agy_edit', 'agy-edit-bot');
+    backend.appendRecord(session.id, {
+      kind: 'system.notice',
+      data: editNotice.data,
+    });
+    const { steps: editSteps } = buildSteps([editNotice]);
     const editStep = editSteps[0];
     if (editStep?.kind !== 'bot.create_offer')
       throw new Error('expected offer step');
@@ -392,6 +421,10 @@ describe('BotCreateOfferCard & steps aggregation', () => {
         },
       },
     };
+    backend.appendRecord(session.id, {
+      kind: 'system.notice',
+      data: offerLine.data,
+    });
     const { steps } = buildSteps([offerLine]);
     const offerStep = steps[0];
     if (offerStep?.kind !== 'bot.create_offer') {
@@ -412,13 +445,16 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     await waitFor(() => {
       expect(backend.bots.some((b) => b.name === 'PR 巡检员')).toBe(true);
     });
-    const createBotReq = backend.requests.find(
-      (r) => r.method === 'POST' && r.path === '/v1/bots',
+    const createdBot = backend.bots.find((b) => b.name === 'PR 巡检员');
+    if (!createdBot) throw new Error('expected createdBot');
+    expect(backend.souls[createdBot.id]).toBe(
+      '# PR 巡检员\n\n严格核对 CI 状态。\n',
     );
-    const submittedSoul = (
-      createBotReq?.body as { initial_soul?: string } | undefined
-    )?.initial_soul;
-    expect(submittedSoul).toBe('# PR 巡检员\n\n严格核对 CI 状态。\n');
+    expect(
+      backend.requests.some(
+        (r) => r.method === 'POST' && r.path === '/v1/bots',
+      ),
+    ).toBe(false);
   });
 
   it('supports atomic server-side ResolveBotOffer returning created_bot_id without extra client POST /v1/bots', async () => {
@@ -559,15 +595,31 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     }
   });
 
-  it('falls back once on legacy 400/422 rejection and preserves pending state without fallback on 409 Conflict', async () => {
+  it('never maps cancelled/dismissed/rejected/expired/superseded/unknown statuses to pending, syncs live inbox cancellation, and never calls POST /v1/bots on 409', async () => {
+    // 1. Exhaustive status parser verification
+    expect(parseOfferStatus('pending')).toBe('pending');
+    expect(parseOfferStatus('accepted')).toBe('created');
+    expect(parseOfferStatus('approved')).toBe('created');
+    expect(parseOfferStatus('created')).toBe('created');
+    expect(parseOfferStatus('cancelled')).toBe('cancelled');
+    expect(parseOfferStatus('dismissed')).toBe('dismissed');
+    expect(parseOfferStatus('rejected')).toBe('rejected');
+    expect(parseOfferStatus('expired')).toBe('expired');
+    expect(parseOfferStatus('superseded')).toBe('superseded');
+    expect(parseOfferStatus('unknown_status')).toBe('cancelled');
+
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const session = backend.addSession({
-      id: 'sess-offer-fallback-conflict',
+      id: 'sess-offer-cancel-409',
       title: 'lead',
     });
 
-    const makeOffer = (offerId: string, name: string): BotCreateOfferStep => {
+    const makeOffer = (
+      offerId: string,
+      name: string,
+      status = 'pending',
+    ): BotCreateOfferStep => {
       const line: RecordLine = {
         seq: 1,
         kind: 'system.notice',
@@ -576,9 +628,10 @@ describe('BotCreateOfferCard & steps aggregation', () => {
           text: `Proposed creating bot ${name}.`,
           metadata: {
             offer_id: offerId,
+            inbox_item_id: offerId,
             proposer_bot_id: 'bot_lead',
             proposer_bot_name: 'lead',
-            status: 'pending',
+            status,
             created_bot_id: null,
             offered_at: '2026-12-20T03:00:00Z',
             proposal: {
@@ -591,7 +644,7 @@ describe('BotCreateOfferCard & steps aggregation', () => {
               default_fast: false,
               default_permission_mode: 'accept_edits',
               project_ids: [],
-              connector_ids: ['conn_feishu_1'],
+              connector_ids: [],
             },
           },
         },
@@ -603,46 +656,68 @@ describe('BotCreateOfferCard & steps aggregation', () => {
       return built;
     };
 
-    // Case 1: legacy backend rejects { action: 'accept' } with 422 -> single createBot + single resolveBotOffer(status:'created')
-    const legacyStep = makeOffer('offer_legacy_422', '旧后端兼容官');
-    const firstRender = renderWithProviders(
-      <BotCreateOfferCard step={legacyStep} sessionId={session.id} />,
+    // 2. Cancelled offer in SQLite inbox_items immediately renders read-only even if transcript step still says pending
+    backend.inbox.push({
+      id: 'offer_cancelled_inbox',
+      kind: 'bot_offer',
+      state: 'cancelled',
+      outcome: 'dismissed',
+      bot_id: 'bot_lead',
+      session_id: session.id,
+      run_id: null,
+      title: 'Create Bot',
+      summary: 'Cancelled offer',
+      payload: {},
+      resolution: { status: 'cancelled' },
+      created_at: backend.stamp(),
+      resolved_at: backend.stamp(),
+      expires_at: null,
+      revision: 2,
+    });
+    const stalePendingStep = makeOffer('offer_cancelled_inbox', '已取消巡检员');
+    const cancelledRender = renderWithProviders(
+      <BotCreateOfferCard step={stalePendingStep} sessionId={session.id} />,
       { shell: createTestShell(backend) },
     );
 
-    await user.click(await screen.findByTestId('bot-offer-create'));
     await waitFor(() => {
       expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
         'data-offer-state',
-        'created',
+        'cancelled',
       );
     });
-    const createdBots = backend.requests.filter(
-      (r) => r.method === 'POST' && r.path === '/v1/bots',
+    expect(screen.getByTestId('bot-create-offer-card')).toHaveTextContent(
+      '已取消创建提议',
     );
-    expect(createdBots).toHaveLength(1);
-    const resolvedOfferCalls = backend.requests.filter(
-      (r) =>
-        r.method === 'POST' &&
-        r.path === `/v1/sessions/${session.id}/bot-offers/offer_legacy_422`,
-    );
-    // 1st call: { action: 'accept' } -> 422 (zero side effect); 2nd call: { status: 'created', created_bot_id, ... }
-    expect(resolvedOfferCalls).toHaveLength(2);
-    const resolvedNotices = backend
-      .recordsOf(session.id)
-      .filter(
-        (r) =>
-          r.kind === 'system.notice' &&
-          r.data.code === 'bot.create_offer.resolved',
-      );
-    expect(resolvedNotices).toHaveLength(1);
-    firstRender.unmount();
+    expect(screen.queryByTestId('bot-offer-create')).toBeNull();
+    expect(screen.queryByTestId('bot-offer-edit')).toBeNull();
+    expect(screen.queryByTestId('bot-offer-dismiss')).toBeNull();
+    cancelledRender.unmount();
 
-    // Case 2: backend returns 409 Conflict -> MUST NOT call createBot or corrupt pending state
+    // 3. Backend returning 409 Conflict preserves zero POST /v1/bots calls and refreshes inbox state
     const conflictStep = makeOffer('offer_conflict_409', '冲突检测官');
+    backend.inbox.push({
+      id: 'offer_conflict_409',
+      kind: 'bot_offer',
+      state: 'pending',
+      bot_id: 'bot_lead',
+      session_id: session.id,
+      run_id: null,
+      title: 'Create Bot',
+      summary: 'Conflict offer',
+      args_hash: 'hash_offer_409',
+      payload: {},
+      resolution: null,
+      created_at: backend.stamp(),
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
     const baseShell = createTestShell(backend);
     const baseFetch = baseShell.shellOptions.fetch;
     let conflictResolveCalls = 0;
+    let firstGetHeld = false;
+    const firstGetHolder: { release?: () => void } = {};
     const conflictShell = {
       ...baseShell,
       shellOptions: {
@@ -654,16 +729,42 @@ describe('BotCreateOfferCard & steps aggregation', () => {
               : input instanceof URL
                 ? input.toString()
                 : input.url;
+          const method = init?.method ?? 'GET';
           if (
-            init?.method === 'POST' &&
+            method === 'GET' &&
+            url.endsWith('/v1/inbox/offer_conflict_409') &&
+            !firstGetHeld
+          ) {
+            firstGetHeld = true;
+            // Deterministically hold the initial GET in-flight (state.data === undefined)
+            // until cancelled by 409 recovery, covering the TanStack Query v5 reuse race.
+            await new Promise<void>((resolve) => {
+              firstGetHolder.release = resolve;
+              init?.signal?.addEventListener('abort', () => {
+                resolve();
+              });
+            });
+            if (init?.signal?.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+          }
+          if (
+            method === 'POST' &&
             url.includes('/bot-offers/offer_conflict_409')
           ) {
             conflictResolveCalls += 1;
+            const row = backend.inbox.find(
+              (i) => i.id === 'offer_conflict_409',
+            );
+            if (row) {
+              row.state = 'cancelled';
+              row.revision = 2;
+            }
             return new Response(
               JSON.stringify({
                 error: {
                   code: 'CONFLICT',
-                  message: 'Bot name already exists',
+                  message: 'Offer already cancelled',
                 },
               }),
               {
@@ -690,10 +791,13 @@ describe('BotCreateOfferCard & steps aggregation', () => {
     await waitFor(() => {
       expect(conflictResolveCalls).toBe(1);
     });
-    expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
-      'data-offer-state',
-      'pending',
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('bot-create-offer-card')).toHaveAttribute(
+        'data-offer-state',
+        'cancelled',
+      );
+    });
+    firstGetHolder.release?.();
     expect(
       backend.requests.filter(
         (r) => r.method === 'POST' && r.path === '/v1/bots',

@@ -114,11 +114,37 @@ function cloneState(prev: BuilderState): BuilderState {
   };
 }
 
-function parseOfferStatus(raw: unknown): BotOfferStatus {
-  if (raw === 'accepted') return 'created';
-  return raw === 'created' || raw === 'dismissed' || raw === 'pending'
-    ? raw
-    : 'pending';
+/**
+ * 显式穷举 Bot Offer 状态枚举，绝不把 `cancelled`、`dismissed` 或未知终态静默回退为 `pending`。
+ * 仅当原始字段缺失（`undefined` / `null` / 空串）时采用 `missingFallback`。
+ */
+export function parseOfferStatus(
+  raw: unknown,
+  missingFallback: BotOfferStatus = 'cancelled',
+): BotOfferStatus {
+  if (raw === undefined || raw === null || raw === '') {
+    return missingFallback;
+  }
+  switch (raw) {
+    case 'pending':
+      return 'pending';
+    case 'accepted':
+    case 'approved':
+    case 'created':
+      return 'created';
+    case 'rejected':
+      return 'rejected';
+    case 'cancelled':
+      return 'cancelled';
+    case 'dismissed':
+      return 'dismissed';
+    case 'expired':
+      return 'expired';
+    case 'superseded':
+      return 'superseded';
+    default:
+      return 'cancelled';
+  }
 }
 
 function stripSideChatConclusionEnvelope(raw: string): string {
@@ -638,15 +664,21 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             meta.proposer_bot_name.trim().length > 0
               ? meta.proposer_bot_name.trim()
               : proposerBotId;
+          const inboxItemId =
+            typeof meta.inbox_item_id === 'string' &&
+            meta.inbox_item_id.trim().length > 0
+              ? meta.inbox_item_id.trim()
+              : offerId;
           const step: BotCreateOfferStep = {
             kind: 'bot.create_offer',
             key,
             turn: false,
             offerId,
+            inboxItemId,
             proposerBotId,
             proposerBotName,
             proposal,
-            status: parseOfferStatus(meta.status),
+            status: parseOfferStatus(meta.status, 'pending'),
             createdBotId:
               typeof meta.created_bot_id === 'string' &&
               meta.created_bot_id.trim().length > 0
@@ -690,30 +722,40 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           prevStep &&
           prevStep.kind === 'bot.create_offer'
         ) {
-          const nextStatus = parseOfferStatus(meta.status);
+          const nextStatus = parseOfferStatus(meta.status, 'cancelled');
+          const nextInboxItemId =
+            typeof meta.inbox_item_id === 'string' &&
+            meta.inbox_item_id.trim().length > 0
+              ? meta.inbox_item_id.trim()
+              : prevStep.inboxItemId;
+          const isCreated =
+            nextStatus === 'created' ||
+            nextStatus === 'accepted' ||
+            nextStatus === 'approved';
           const nextCreatedBotId =
             typeof meta.created_bot_id === 'string' &&
             meta.created_bot_id.trim().length > 0
               ? meta.created_bot_id.trim()
-              : nextStatus === 'created'
+              : isCreated
                 ? prevStep.createdBotId
                 : null;
           const nextCreatedBotName =
             typeof meta.created_bot_name === 'string' &&
             meta.created_bot_name.trim().length > 0
               ? meta.created_bot_name.trim()
-              : nextStatus === 'created'
+              : isCreated
                 ? prevStep.createdBotName
                 : null;
           const nextCreatedBotAvatar =
             typeof meta.created_bot_avatar_ref === 'string' &&
             meta.created_bot_avatar_ref.trim().length > 0
               ? meta.created_bot_avatar_ref.trim()
-              : nextStatus === 'created'
+              : isCreated
                 ? prevStep.createdBotAvatarRef
                 : null;
           state.steps[existingIdx] = {
             ...prevStep,
+            inboxItemId: nextInboxItemId,
             status: nextStatus,
             createdBotId: nextCreatedBotId,
             createdBotName: nextCreatedBotName,

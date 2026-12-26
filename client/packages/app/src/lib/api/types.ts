@@ -795,7 +795,7 @@ export type SessionStreamFrame =
   | { kind: 'event'; data: SessionStreamEvent }
   | { kind: 'resync'; data: SessionResyncEvent };
 
-export type BotOfferStatus = 'pending' | 'created' | 'dismissed';
+export type BotOfferStatus = components['schemas']['BotOfferStatus'];
 
 /** `ello bot create --offer` 提案数据结构（与 `CreateBotInput` 1:1 对齐）。 */
 export interface BotCreateOfferProposal {

@@ -13,6 +13,8 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -66,10 +68,15 @@ type BotOfferStatus string
 
 // Supported inline bot offer states.
 const (
-	BotOfferPending   BotOfferStatus = "pending"
-	BotOfferCreated   BotOfferStatus = "created"
-	BotOfferAccepted  BotOfferStatus = "accepted"
-	BotOfferDismissed BotOfferStatus = "dismissed"
+	BotOfferPending    BotOfferStatus = "pending"
+	BotOfferCreated    BotOfferStatus = "created"
+	BotOfferAccepted   BotOfferStatus = "accepted"
+	BotOfferApproved   BotOfferStatus = "approved"
+	BotOfferRejected   BotOfferStatus = "rejected"
+	BotOfferCancelled  BotOfferStatus = "cancelled"
+	BotOfferDismissed  BotOfferStatus = "dismissed"
+	BotOfferExpired    BotOfferStatus = "expired"
+	BotOfferSuperseded BotOfferStatus = "superseded"
 )
 
 // UsageWindow identifies the aggregation lookback window for GET /v1/usage.
@@ -626,9 +633,11 @@ type BotCreateOfferRequest struct {
 	ConnectorIDs          []string       `json:"connector_ids,omitempty"`
 }
 
-// BotCreateOfferResponse is the receipt returned after appending a bot.create_offer notice.
+// BotCreateOfferResponse is the receipt returned after persisting a pending
+// kind="bot_offer" inbox_items row and appending the session reference notice.
 type BotCreateOfferResponse struct {
 	OfferID         string                 `json:"offer_id"`
+	InboxItemID     string                 `json:"inbox_item_id,omitempty"`
 	SessionID       string                 `json:"session_id"`
 	NodeID          string                 `json:"node_id"`
 	Seq             int64                  `json:"seq"`
@@ -640,14 +649,34 @@ type BotCreateOfferResponse struct {
 	OfferedAt       string                 `json:"offered_at"`
 }
 
+// BotOfferStatusView is the authoritative SQLite projection of a bot_offer
+// inbox_items record used by internal bridge introspection endpoints.
+type BotOfferStatusView struct {
+	OfferID         string                 `json:"offer_id"`
+	InboxItemID     string                 `json:"inbox_item_id"`
+	SessionID       string                 `json:"session_id"`
+	ProposerBotID   string                 `json:"proposer_bot_id"`
+	ProposerBotName string                 `json:"proposer_bot_name"`
+	Status          string                 `json:"status"`
+	RawStatus       *string                `json:"raw_status,omitempty"`
+	Proposal        BotCreateOfferProposal `json:"proposal"`
+	CreatedBotID    *string                `json:"created_bot_id,omitempty"`
+	CreatedBotName  *string                `json:"created_bot_name,omitempty"`
+	OfferedAt       string                 `json:"offered_at"`
+	ResolvedAt      *string                `json:"resolved_at,omitempty"`
+	Revision        int64                  `json:"revision"`
+}
+
 // BotOfferProposalOverride captures optional proposal fields overridden by the
 // user when atomically approving an inline Bot creation offer.
 type BotOfferProposalOverride struct {
 	Name                  *string        `json:"name,omitempty"`
 	Role                  *string        `json:"role,omitempty"`
+	HasAvatarRef          bool           `json:"-"`
 	AvatarRef             *string        `json:"avatar_ref,omitempty"`
 	InitialSoul           *string        `json:"initial_soul,omitempty"`
 	DefaultHarnessID      *sse.HarnessID `json:"default_harness_id,omitempty"`
+	HasDefaultModel       bool           `json:"-"`
 	DefaultModel          *string        `json:"default_model,omitempty"`
 	DefaultEffort         *string        `json:"default_effort,omitempty"`
 	DefaultFast           *bool          `json:"default_fast,omitempty"`
@@ -682,11 +711,23 @@ type AtomicBotOfferCreatedBot struct {
 	AvatarRef *string
 }
 
-// BotOfferCreatorPort abstracts atomic Bot creation and connector ACL granting
-// for server-side Bot Offer approval without coupling session to bot or connector
-// domain packages.
+// PreparedOfferBot holds validated Bot metadata and disk setup ready to execute
+// inside the same SQLite WriteTx that claims the pending bot_offer inbox row.
+// AfterCommit, when non-nil, runs best-effort post-commit filesystem setup
+// (such as pre-creating the new Bot's Home session chat-scratch directory)
+// strictly after the surrounding SQLite transaction commits.
+type PreparedOfferBot struct {
+	Bot         *AtomicBotOfferCreatedBot
+	ApplyTx     func(ctx context.Context, tx *query.Query, now string) ([]dal.OutboxEvent, error)
+	AfterCommit func(ctx context.Context)
+	Cleanup     func()
+}
+
+// BotOfferCreatorPort abstracts single-transaction Bot creation and connector
+// ACL granting for server-side Bot Offer approval without coupling session to
+// bot or connector domain packages.
 type BotOfferCreatorPort interface {
-	CreateBotForOffer(ctx context.Context, in AtomicBotOfferCreateInput) (*AtomicBotOfferCreatedBot, error)
+	PrepareBotForOffer(ctx context.Context, in AtomicBotOfferCreateInput) (*PreparedOfferBot, error)
 }
 
 // ResolveBotOfferRequest defines parameters for POST /v1/sessions/{sid}/bot-offers/{offer_id}.
@@ -697,11 +738,16 @@ type ResolveBotOfferRequest struct {
 	CreatedBotName      *string                   `json:"created_bot_name,omitempty"`
 	CreatedBotAvatarRef *string                   `json:"created_bot_avatar_ref,omitempty"`
 	Override            *BotOfferProposalOverride `json:"override_proposal,omitempty"`
+	ExpectedRevision    *int64                    `json:"expected_revision,omitempty"`
+	ExpectedArgsHash    *string                   `json:"expected_args_hash,omitempty"`
+	DecidedVia          string                    `json:"decided_via,omitempty"`
+	Note                *string                   `json:"note,omitempty"`
 }
 
 // ResolveBotOfferResponse is returned after persisting a bot offer resolution.
 type ResolveBotOfferResponse struct {
 	OfferID             string         `json:"offer_id"`
+	InboxItemID         string         `json:"inbox_item_id,omitempty"`
 	SessionID           string         `json:"session_id"`
 	NodeID              string         `json:"node_id"`
 	Seq                 int64          `json:"seq"`
@@ -710,6 +756,7 @@ type ResolveBotOfferResponse struct {
 	CreatedBotName      *string        `json:"created_bot_name"`
 	CreatedBotAvatarRef *string        `json:"created_bot_avatar_ref"`
 	ResolvedAt          string         `json:"resolved_at"`
+	Revision            int64          `json:"revision,omitempty"`
 	SessionWoken        *bool          `json:"session_woken,omitempty"`
 	WakeRunID           *string        `json:"wake_run_id,omitempty"`
 }

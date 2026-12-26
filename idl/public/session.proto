@@ -604,8 +604,8 @@ message BotOfferProposalOverride {
 }
 
 // ResolveBotOfferRequest resolves an inline Bot creation offer card.
-// Callers may supply either explicit status (+ optional created_bot_id) or
-// action ("accept" | "approve" | "dismiss" | "reopen") with optional proposal overrides.
+// Callers supply action ("accept" | "approve" | "reject" | "dismiss") or explicit
+// terminal status with optional proposal overrides and optimistic lock guards.
 message ResolveBotOfferRequest {
   string sid = 1 [(api.path) = "sid"];
   string offer_id = 2 [(api.path) = "offer_id"];
@@ -626,6 +626,8 @@ message ResolveBotOfferRequest {
   optional string default_permission_mode = 17 [(api.body) = "default_permission_mode"];
   repeated string project_ids = 18 [(api.body) = "project_ids"];
   repeated string connector_ids = 20 [(api.body) = "connector_ids"];
+  optional int64 expected_revision = 21 [(api.body) = "expected_revision"];
+  optional string expected_args_hash = 22 [(api.body) = "expected_args_hash"];
 }
 
 // ResolveBotOfferResponse returns the persisted bot offer resolution metadata.
@@ -641,6 +643,8 @@ message ResolveBotOfferResponse {
   string resolved_at = 9 [(api.go_tag) = 'json:"resolved_at"'];
   optional bool session_woken = 10;
   optional string wake_run_id = 11;
+  optional string inbox_item_id = 12;
+  optional int64 revision = 13;
 }
 
 // ============================================================================

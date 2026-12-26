@@ -3,12 +3,22 @@ import { pickText, translate, type Locale, type MessageKey } from '@/lib/i18n';
 import { channelName } from '@/utils/format';
 
 export type ApprovalStatus =
-  'pending' | 'resolved' | 'rejected' | 'ignored' | 'expired';
+  | 'pending'
+  | 'resolved'
+  | 'approved'
+  | 'rejected'
+  | 'cancelled'
+  | 'superseded'
+  | 'ignored'
+  | 'expired';
 
 const STATUS_KEYS: Record<ApprovalStatus, MessageKey> = {
   pending: 'approval.statusPending',
   resolved: 'approval.statusResolved',
+  approved: 'approval.statusApproved',
   rejected: 'approval.statusRejected',
+  cancelled: 'approval.statusCancelled',
+  superseded: 'approval.statusSuperseded',
   ignored: 'approval.statusIgnored',
   expired: 'approval.statusExpired',
 };
@@ -37,8 +47,30 @@ export function uncertainText(locale: Locale = 'zh-CN'): string {
 export function approvalStatusOf(
   item: Pick<InboxItem, 'state' | 'outcome'>,
 ): ApprovalStatus {
-  if (item.outcome === 'denied') return 'rejected';
-  return item.state;
+  const rawState =
+    typeof item.state === 'string' ? item.state.trim().toLowerCase() : '';
+  switch (rawState) {
+    case 'pending':
+      return item.outcome === 'denied' ? 'rejected' : 'pending';
+    case 'approved':
+      return 'approved';
+    case 'resolved':
+      return item.outcome === 'denied' ? 'rejected' : 'resolved';
+    case 'rejected':
+      return 'rejected';
+    case 'cancelled':
+    case 'canceled':
+      return 'cancelled';
+    case 'superseded':
+      return 'superseded';
+    case 'ignored':
+      return 'ignored';
+    case 'expired':
+      return 'expired';
+    default:
+      // 未知终态绝不静默回退为 pending，统一收敛为只读不可操作态。
+      return item.outcome === 'denied' ? 'rejected' : 'ignored';
+  }
 }
 
 export function viaText(

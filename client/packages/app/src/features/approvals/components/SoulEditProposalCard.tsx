@@ -16,7 +16,7 @@ import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { queryKeys, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { createIdempotencyKey, type InboxItem } from '@/lib/api';
+import { ApiError, createIdempotencyKey, type InboxItem } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
@@ -233,23 +233,27 @@ export function SoulEditProposalCard({
   const [diffExpanded, setDiffExpanded] = useState(defaultDiffExpanded);
   const [resolvedOpen, setResolvedOpen] = useState(defaultResolvedExpanded);
 
-  const needsInboxHydration =
-    !proposal.unifiedDiff.trim() && Boolean(proposal.inboxItemId.trim());
+  const hasInboxItemId = Boolean(proposal.inboxItemId.trim());
 
   const cachedInboxItem = useMemo<InboxItem | undefined>(() => {
-    if (!needsInboxHydration) return undefined;
+    if (!hasInboxItemId) return undefined;
     return findCachedInboxItem(queryClient, proposal.inboxItemId);
-  }, [needsInboxHydration, proposal.inboxItemId, queryClient]);
+  }, [hasInboxItemId, proposal.inboxItemId, queryClient]);
 
   const hydratedInboxQuery = useQuery<InboxItem | null>({
     queryKey: queryKeys.inboxItem(proposal.inboxItemId),
-    queryFn: ({ signal }) => {
-      if (!shell) return Promise.resolve(null);
-      return shell.api
-        .getInboxItem(proposal.inboxItemId, signal)
-        .catch(() => null);
+    queryFn: async ({ signal }) => {
+      if (!shell) return null;
+      try {
+        return await shell.api.getInboxItem(proposal.inboxItemId, signal);
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.status === 404) {
+          return null;
+        }
+        throw error;
+      }
     },
-    enabled: shell !== null && needsInboxHydration,
+    enabled: shell !== null && hasInboxItemId,
     placeholderData: cachedInboxItem,
     staleTime: 10_000,
     retry: false,
@@ -265,6 +269,8 @@ export function SoulEditProposalCard({
     const mergedUnifiedDiff = proposal.unifiedDiff.trim()
       ? proposal.unifiedDiff
       : fromInbox.unifiedDiff;
+    const resolvedStatus: SoulEditProposalStatus =
+      fromInbox.status !== 'pending' ? fromInbox.status : proposal.status;
     return {
       ...proposal,
       botId: proposal.botId || fromInbox.botId,
@@ -281,8 +287,9 @@ export function SoulEditProposalCard({
           ? proposal.removedLines
           : fromInbox.removedLines,
       reason: proposal.reason ?? fromInbox.reason,
-      status:
-        proposal.status !== 'pending' ? proposal.status : fromInbox.status,
+      status: resolvedStatus,
+      revision: fromInbox.revision ?? proposal.revision,
+      argsHash: fromInbox.argsHash ?? proposal.argsHash ?? null,
     };
   }, [hydratedInboxItem, proposal]);
 
@@ -301,9 +308,20 @@ export function SoulEditProposalCard({
   );
   const canToggleExpand = diffLines.length > DIFF_COLLAPSE_LINE_THRESHOLD;
 
-  const invalidateRelatedQueries = async () => {
+  const invalidateRelatedQueries = async (skipSingleInboxItem = false) => {
+    const itemId = effectiveProposal.inboxItemId;
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['inbox'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['inbox'],
+        predicate: skipSingleInboxItem
+          ? (query) =>
+              !(
+                query.queryKey[0] === 'inbox' &&
+                query.queryKey[1] === 'item' &&
+                query.queryKey[2] === itemId
+              )
+          : undefined,
+      }),
       queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
       queryClient.invalidateQueries({
         queryKey: queryKeys.botDetail(effectiveProposal.botId),
@@ -321,6 +339,33 @@ export function SoulEditProposalCard({
     ]);
   };
 
+  /**
+   * 409 冲突或手动刷新：先 `cancelQueries` 终止仍在飞行的首轮 `GET /v1/inbox/:id`，
+   * 再直拉服务端最新终态写入 `queryKeys.inboxItem(id)`，避免 TanStack Query v5 在
+   * `state.data === undefined` 时复用陈旧请求导致卡片卡在 `pending`。
+   */
+  const refreshSoulInboxState = async () => {
+    const itemId = effectiveProposal.inboxItemId;
+    let hydrated = false;
+    if (hasInboxItemId) {
+      const itemKey = queryKeys.inboxItem(itemId);
+      await queryClient.cancelQueries({ queryKey: itemKey });
+      if (shell) {
+        try {
+          const latest = await shell.api.getInboxItem(itemId);
+          queryClient.setQueryData(itemKey, latest);
+          hydrated = true;
+        } catch (fetchErr: unknown) {
+          if (fetchErr instanceof ApiError && fetchErr.status === 404) {
+            queryClient.setQueryData(itemKey, null);
+            hydrated = true;
+          }
+        }
+      }
+    }
+    await invalidateRelatedQueries(hydrated);
+  };
+
   const canSubmit = Boolean(onDecision || shell);
 
   const handleResolve = async (decision: 'allow' | 'deny') => {
@@ -331,11 +376,24 @@ export function SoulEditProposalCard({
       if (onDecision) {
         await onDecision(decision);
       } else if (shell) {
+        const expectedRevision =
+          hydratedInboxItem?.revision ?? effectiveProposal.revision;
+        const expectedArgsHash =
+          hydratedInboxItem?.args_hash ?? effectiveProposal.argsHash ?? null;
         await shell.api.requestJson(
           'POST',
           `/v1/inbox/${encodeURIComponent(effectiveProposal.inboxItemId)}/resolve`,
           {
-            body: { kind: 'soul_edit', decision },
+            body: {
+              kind: 'soul_edit',
+              decision,
+              ...(expectedRevision !== undefined
+                ? { expected_revision: expectedRevision }
+                : {}),
+              ...(expectedArgsHash
+                ? { expected_args_hash: expectedArgsHash }
+                : {}),
+            },
             headers: { 'Idempotency-Key': createIdempotencyKey() },
           },
         );
@@ -355,10 +413,11 @@ export function SoulEditProposalCard({
       );
     } catch (error: unknown) {
       if (isConflict(error)) {
+        await refreshSoulInboxState();
         setConflictMsg(
           pick({
-            zh: 'SOUL.md 已被其他修改更新，请刷新后重新确认',
-            en: 'SOUL.md changed concurrently; refresh to review latest diff',
+            zh: 'SOUL.md 变更提议已过期、被取消或版本已变化，请刷新后查看最新状态',
+            en: 'SOUL.md proposal is no longer pending or changed concurrently; refresh to review latest state',
           }),
         );
       } else {
@@ -374,22 +433,49 @@ export function SoulEditProposalCard({
     if (onRefresh) {
       onRefresh();
     } else {
-      void invalidateRelatedQueries();
+      void refreshSoulInboxState();
     }
   };
 
-  // Terminal state (approved / rejected): in-place 34px collapsed strip with expandable read-only diff
+  // Terminal state (approved / rejected / cancelled / ignored / expired / superseded):
+  // in-place 34px collapsed read-only strip with expandable historical diff
   if (effectiveStatus !== 'pending') {
     const isApproved = effectiveStatus === 'approved';
-    const summaryText = isApproved
-      ? pick({
-          zh: `已批准更新 ${pureBotName} 的 SOUL.md (+${String(effectiveProposal.addedLines)} -${String(effectiveProposal.removedLines)})`,
-          en: `Approved SOUL.md update for ${pureBotName} (+${String(effectiveProposal.addedLines)} -${String(effectiveProposal.removedLines)})`,
-        })
-      : pick({
-          zh: `已拒绝更新 ${pureBotName} 的 SOUL.md`,
-          en: `Rejected SOUL.md update for ${pureBotName}`,
-        });
+    const summaryText = (() => {
+      switch (effectiveStatus) {
+        case 'approved':
+          return pick({
+            zh: `已批准更新 ${pureBotName} 的 SOUL.md (+${String(effectiveProposal.addedLines)} -${String(effectiveProposal.removedLines)})`,
+            en: `Approved SOUL.md update for ${pureBotName} (+${String(effectiveProposal.addedLines)} -${String(effectiveProposal.removedLines)})`,
+          });
+        case 'cancelled':
+          return pick({
+            zh: `已取消 ${pureBotName} 的 SOUL.md 变更提议`,
+            en: `Cancelled SOUL.md update proposal for ${pureBotName}`,
+          });
+        case 'expired':
+          return pick({
+            zh: `${pureBotName} 的 SOUL.md 变更提议已过期`,
+            en: `Expired SOUL.md update proposal for ${pureBotName}`,
+          });
+        case 'superseded':
+          return pick({
+            zh: `${pureBotName} 的 SOUL.md 变更提议已被取代`,
+            en: `Superseded SOUL.md update proposal for ${pureBotName}`,
+          });
+        case 'ignored':
+          return pick({
+            zh: `已忽略 ${pureBotName} 的 SOUL.md 变更提议`,
+            en: `Dismissed SOUL.md update proposal for ${pureBotName}`,
+          });
+        case 'rejected':
+        default:
+          return pick({
+            zh: `已拒绝更新 ${pureBotName} 的 SOUL.md`,
+            en: `Rejected SOUL.md update for ${pureBotName}`,
+          });
+      }
+    })();
 
     return (
       <section

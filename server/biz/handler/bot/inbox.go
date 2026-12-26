@@ -11,6 +11,7 @@ import (
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -68,9 +69,16 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 			return h.items.ResolveChoiceInbox(ctx, h.inbox, itemID, in, h.waiters)
 		}
 		var res *inbox.ResolutionResult
-		if kind == inbox.KindSoulEdit {
-			res, err = h.inbox.ResolveSoulEdit(ctx, itemID, in, h.applySoulEdit)
-		} else {
+		switch kind {
+		case inbox.KindSoulEdit:
+			var applier inbox.SoulEditTxApplier
+			if h.memory != nil {
+				applier = h.memory
+			}
+			res, err = h.inbox.ResolveSoulEdit(ctx, itemID, in, applier)
+		case inbox.KindBotOffer:
+			res, err = h.resolveBotOfferInbox(ctx, itemID, in)
+		default:
 			res, err = h.inbox.Resolve(ctx, itemID, in)
 		}
 		if err != nil {
@@ -84,15 +92,40 @@ func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-func (h *Handler) applySoulEdit(ctx context.Context, payload inbox.SoulEditPayload, force bool) (string, error) {
-	if h.memory == nil {
-		return "", errno.ServiceUnavailable.WithMessage("Memory service is not configured for SOUL.md updates.")
+func (h *Handler) resolveBotOfferInbox(
+	ctx context.Context,
+	itemID string,
+	in inbox.ResolveInput,
+) (*inbox.ResolutionResult, error) {
+	if h.botOffers == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Bot offer resolution service is not configured.")
 	}
-	doc, err := h.memory.WriteSoulBySHA256(ctx, payload.BotID, payload.ProposedContent, payload.BaseSHA256, force)
+	act, cleanNote, err := inbox.ParseBotOfferResolutionIntent(in.Decision, in.Note)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return doc.SHA256, nil
+	if _, err := h.botOffers.ResolveBotOfferByID(ctx, itemID, sessionsvc.ResolveBotOfferRequest{
+		Action:           act,
+		ExpectedRevision: in.ExpectedRevision,
+		ExpectedArgsHash: in.ExpectedArgsHash,
+		DecidedVia:       in.DecidedVia,
+		Note:             cleanNote,
+	}); err != nil {
+		return nil, err
+	}
+	updated, err := h.inbox.GetItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	outcome := inbox.OutcomeDenied
+	if updated.Outcome != nil {
+		outcome = *updated.Outcome
+	}
+	return &inbox.ResolutionResult{
+		Item:       *updated,
+		Outcome:    outcome,
+		Resolution: updated.Resolution,
+	}, nil
 }
 
 func validateInboxIdempotencyHeader(c *app.RequestContext, kind inbox.Kind) error {
@@ -229,6 +262,16 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 			Decision: req.GetDecision(),
 			Action:   req.GetAction(),
 			Force:    req.GetForce(),
+			Note:     req.Note,
+		}, nil
+	case inbox.KindBotOffer:
+		if err := rejectDisallowedFields(fields, "decision", "action"); err != nil {
+			return nil, err
+		}
+		return inbox.BotOfferResolutionDecision{
+			Kind:     string(kind),
+			Decision: req.GetDecision(),
+			Action:   req.GetAction(),
 			Note:     req.Note,
 		}, nil
 	default:
