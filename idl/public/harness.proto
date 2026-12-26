@@ -5,6 +5,7 @@ package ello.public.harness;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/harness";
 
@@ -260,6 +261,10 @@ service HarnessService {
     option (google.api.http) = {
       get: "/v1/harnesses"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Probe execution harnesses. Forces a fresh live capability and health probe for the specified or all harnesses.
@@ -268,6 +273,11 @@ service HarnessService {
     option (google.api.http) = {
       post: "/v1/harnesses/probe"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -278,6 +288,11 @@ service HarnessService {
       post: "/v1/harnesses/agy/auth/login"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get Antigravity authentication status. Returns current sign-in state, auth mode, and any active OAuth login flow.
@@ -285,6 +300,10 @@ service HarnessService {
     option (api.get) = "/v1/harnesses/agy/auth/status";
     option (google.api.http) = {
       get: "/v1/harnesses/agy/auth/status"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -295,6 +314,11 @@ service HarnessService {
       post: "/v1/harnesses/agy/auth/complete"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Cancel Antigravity OAuth login flow. Aborts an in-progress Antigravity sign-in flow by flow_id.
@@ -304,6 +328,11 @@ service HarnessService {
       post: "/v1/harnesses/agy/auth/cancel"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Reset Antigravity circuit breaker. Clears a tripped circuit breaker and forces a fresh Antigravity harness probe.
@@ -311,6 +340,11 @@ service HarnessService {
     option (api.post) = "/v1/harnesses/agy/circuit-breaker/reset";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/circuit-breaker/reset"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -320,6 +354,10 @@ service HarnessService {
     option (google.api.http) = {
       get: "/v1/harnesses/agy/quota"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Refresh Antigravity model quota snapshot. Triggers a guarded live refresh of Antigravity quota buckets.
@@ -327,6 +365,11 @@ service HarnessService {
     option (api.post) = "/v1/harnesses/agy/quota/refresh";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/quota/refresh"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -336,6 +379,10 @@ service HarnessService {
     option (google.api.http) = {
       get: "/v1/skills"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Get OpenTelemetry observability status. Reports active exporter configuration, content policy, and span export counters.
@@ -343,6 +390,10 @@ service HarnessService {
     option (api.get) = "/v1/observability/status";
     option (google.api.http) = {
       get: "/v1/observability/status"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -352,6 +403,11 @@ service HarnessService {
     option (google.api.http) = {
       post: "/v1/runs/{run_id}/score"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 }

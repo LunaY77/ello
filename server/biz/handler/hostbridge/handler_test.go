@@ -103,7 +103,7 @@ func startTestHertzHostBridgeServer(
 		DrainChecker:  stubDrainChecker{},
 		ArtifactsRoot: artifactsRoot,
 	})
-	hbrouter.RegisterProtected(engine, h, hbrouter.MiddlewareConfig{
+	hbrouter.RegisterBridgeProtected(engine, h, middleware.RouteMiddlewareConfig{
 		Verifier:   verifier,
 		DrainCheck: stubDrainChecker{},
 	})

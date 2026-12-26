@@ -86,7 +86,7 @@ func collectElloMessages(fds *descriptorpb.FileDescriptorSet) (map[string]*descr
 	msgByFullName := make(map[string]*descriptorpb.DescriptorProto)
 	for _, f := range fds.GetFile() {
 		pkg := f.GetPackage()
-		if !strings.HasPrefix(pkg, "ello.") {
+		if !strings.HasPrefix(pkg, "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {
@@ -96,7 +96,7 @@ func collectElloMessages(fds *descriptorpb.FileDescriptorSet) (map[string]*descr
 
 	var messages []cliMessage
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {
@@ -118,7 +118,7 @@ func indexDescriptorTree(prefix string, m *descriptorpb.DescriptorProto, dst map
 func collectElloMethods(fds *descriptorpb.FileDescriptorSet, msgByFullName map[string]*descriptorpb.DescriptorProto) []cliMethod {
 	var methods []cliMethod
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, svc := range f.GetService() {

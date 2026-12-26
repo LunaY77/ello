@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package ello.auth;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "public/authopt";
+
+// RouteAuth declares the authentication, RBAC role, token scope, idempotency,
+// stream ticket channel, public drain-guard, and optional body-limit policy
+// enforced by generated public DI routers for an RPC in idl/public/*.proto.
+message RouteAuth {
+  // Canonical caller roles permitted to invoke this RPC:
+  // "local_admin" | "ui_client" | "execution_node" | "agent_run".
+  repeated string roles = 1;
+  // Fine-grained permission scope constant (e.g. "api:read", "items:write",
+  // "collab:delegate"). Leave empty for role-only authenticated routes.
+  string scope = 2;
+  // Mount middleware.Idempotency on mutating requests when true.
+  bool idempotent = 3;
+  // Enable one-time ?ticket= stream authentication bound to this channel when
+  // non-empty (e.g. "events", "session").
+  string stream_channel = 4;
+  // Must be explicitly set to true for unauthenticated endpoints (such as
+  // pairing exchange or HMAC-verified external webhooks).
+  bool public = 5;
+  // Mount middleware.RequireWriteNotDraining on public write endpoints.
+  bool drain_guard = 6;
+  // Optional per-route request body ceiling in bytes (e.g. 1048576 for webhooks).
+  int64 max_body_bytes = 7;
+}
+
+extend google.protobuf.MethodOptions {
+  RouteAuth route_auth = 52001;
+}

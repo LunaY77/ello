@@ -5,6 +5,7 @@ package ello.public.session;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/session";
 
@@ -876,6 +877,10 @@ service SessionService {
     option (google.api.http) = {
       get: "/v1/sessions"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Create a new session. Provisions a home, project, btw, delegation, or workflow session and initializes its JSONL journal and scratch directory.
@@ -885,6 +890,11 @@ service SessionService {
       post: "/v1/sessions"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get session details. Returns hydrated session metadata, active run status, zero-preserving counts, and worktree path; agent_run callers may read only their own session.
@@ -892,6 +902,10 @@ service SessionService {
     option (api.get) = "/v1/sessions/:sid";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "sessions:read"
     };
   }
 
@@ -902,6 +916,11 @@ service SessionService {
       patch: "/v1/sessions/{sid}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete a session. Stops any active run and permanently removes session sid and its journal files.
@@ -909,6 +928,11 @@ service SessionService {
     option (api.delete) = "/v1/sessions/:sid";
     option (google.api.http) = {
       delete: "/v1/sessions/{sid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -919,6 +943,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/bot-offers/{offer_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List session DAG branches. Returns active and historical conversation branches recorded in session sid.
@@ -926,6 +955,10 @@ service SessionService {
     option (api.get) = "/v1/sessions/:sid/branches";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/branches"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -935,6 +968,10 @@ service SessionService {
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/delegations"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "sessions:read"
+    };
   }
 
   // Cancel active run in a session. Signals cancellation to the currently running execution turn on session sid.
@@ -942,6 +979,11 @@ service SessionService {
     option (api.post) = "/v1/sessions/:sid/cancel";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/cancel"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -952,6 +994,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/compact"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Fork a session. Creates a new session branched from the head or a specific node in session sid.
@@ -960,6 +1007,11 @@ service SessionService {
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/fork"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -970,6 +1022,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/handover"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Send a message to a session. Enqueues or live-steers a multimodal user turn onto session sid and returns HTTP 202 Accepted.
@@ -978,6 +1035,11 @@ service SessionService {
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/messages"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -988,6 +1050,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/promote"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List queued messages for a session. Returns pending queued turns waiting to execute on session sid.
@@ -996,6 +1063,10 @@ service SessionService {
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/queue"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Delete a queued session message. Removes queued turn qid from session sid before execution.
@@ -1003,6 +1074,11 @@ service SessionService {
     option (api.delete) = "/v1/sessions/:sid/queue/:qid";
     option (google.api.http) = {
       delete: "/v1/sessions/{sid}/queue/{qid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1013,6 +1089,11 @@ service SessionService {
       patch: "/v1/sessions/{sid}/queue/{qid}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Promote a queued session message. Moves queue item qid to immediate execution with optional active-run interruption.
@@ -1021,6 +1102,11 @@ service SessionService {
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/queue/{qid}/promote"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List session timeline records. Supports forward after_seq, reverse before_seq, and centered around_seq windowing over JSONL records.
@@ -1028,6 +1114,10 @@ service SessionService {
     option (api.get) = "/v1/sessions/:sid/records";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/records"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1038,6 +1128,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/restore"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Resume an interrupted session run. Continues execution of session sid after interruption or pause.
@@ -1046,6 +1141,11 @@ service SessionService {
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/resume"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1056,6 +1156,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/rewind"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Preview merging a btw side-chat back into its parent session. Generates a non-mutating summary preview before committing the merge.
@@ -1064,6 +1169,11 @@ service SessionService {
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/side-chats/{side_id}/merge-preview"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1074,6 +1184,11 @@ service SessionService {
       post: "/v1/sessions/{sid}/side-chats/{side_id}/merge"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Stop the active run in a session. Gracefully interrupts the active execution turn on session sid.
@@ -1081,6 +1196,11 @@ service SessionService {
     option (api.post) = "/v1/sessions/:sid/stop";
     option (google.api.http) = {
       post: "/v1/sessions/{sid}/stop"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1090,6 +1210,11 @@ service SessionService {
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/stream"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+      stream_channel: "session"
+    };
   }
 
   // Read a local image referenced by a session visual artifact. Streams a magic-byte-verified image confined within session sid's scratch root.
@@ -1097,6 +1222,10 @@ service SessionService {
     option (api.get) = "/v1/sessions/:sid/visuals/image";
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/visuals/image"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1106,6 +1235,10 @@ service SessionService {
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/visuals/{filename}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Get token usage and FinOps analytics. Aggregates token counts, estimated cost, heatmap activity, and quota utilization across harnesses and models.
@@ -1113,6 +1246,10 @@ service SessionService {
     option (api.get) = "/v1/usage";
     option (google.api.http) = {
       get: "/v1/usage"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1122,6 +1259,10 @@ service SessionService {
     option (google.api.http) = {
       get: "/v1/sessions/{sid}/prompt-preview"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Preview assembled system prompt layers for a Bot. Returns ordered prompt layers, token counts, and edit targets for bot_id.
@@ -1129,6 +1270,10 @@ service SessionService {
     option (api.get) = "/v1/bots/:bot_id/prompt-preview";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/prompt-preview"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 }

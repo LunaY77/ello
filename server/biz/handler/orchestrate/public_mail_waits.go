@@ -165,7 +165,7 @@ func (h *Handler) AskBotMail(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.AskBotMailRequest, fields pack.FieldSet) (InternalMailAskResponse, error) {
-		if err := rejectNullFields(fields, errno.ValidationError, "to", "question", "payload", "wait", "new_session"); err != nil {
+		if err := rejectNullFields(fields, errno.ValidationError, "to", "payload", "wait", "new_session"); err != nil {
 			return InternalMailAskResponse{}, err
 		}
 		if strings.TrimSpace(req.GetTo()) == "" && req.SessionId == nil {
@@ -264,7 +264,7 @@ func (h *Handler) ReplyBotMail(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ReplyBotMailRequest, fields pack.FieldSet) (InternalMailReplyResponse, error) {
-		if err := rejectNullFields(fields, errno.ValidationError, "reply_to_msg_id", "body", "payload"); err != nil {
+		if err := rejectNullFields(fields, errno.ValidationError, "payload"); err != nil {
 			return InternalMailReplyResponse{}, err
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)

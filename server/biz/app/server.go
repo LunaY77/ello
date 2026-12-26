@@ -163,40 +163,29 @@ func mountPublicDomainRouters(
 			resolveBundledSkillPath(domains.dataDir),
 		),
 	)
-	authrouter.RegisterProtected(h, authHandler, authrouter.MiddlewareConfig{
+	mwCfg := middleware.RouteMiddlewareConfig{
 		Verifier:    verifier,
 		DrainCheck:  drain,
 		Idempotency: idemStore,
-	})
+	}
+	authrouter.RegisterProtected(h, authHandler, mwCfg)
 	wsHandler := workspacehandler.NewHandler(
 		domains.dirBrowser,
 		domains.workspaceSvc,
 		domains.prSvc,
 		workspacehandler.WithInternalWorktrees(domains.internalWorktree),
 	)
-	workspacerouter.RegisterProtected(h, wsHandler, workspacerouter.MiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	workspacerouter.RegisterProtected(h, wsHandler, mwCfg)
 	wsrtHandler := wsrthandler.NewHandler(
 		domains.codeComments, domains.fileSvc, domains.searchSvc, domains.terminalSvc, domains.portScanner, domains.workbenchSvc,
 	)
-	wsrtrouter.RegisterProtected(h, wsrtHandler, wsrtrouter.MiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	wsrtrouter.RegisterProtected(h, wsrtHandler, mwCfg)
 	hHandler := harnesshandler.NewHandler(
 		domains.harnessRegistry,
 		harnesshandler.WithSkillService(domains.skillSvc),
 		harnesshandler.WithObservabilityService(domains.observabilitySvc),
 	)
-	harnessrouter.RegisterProtected(h, hHandler, harnessrouter.MiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	harnessrouter.RegisterProtected(h, hHandler, mwCfg)
 	botHandler := bothandler.NewHandler(
 		domains.botSvc,
 		domains.folderSvc,
@@ -207,16 +196,8 @@ func mountPublicDomainRouters(
 		bothandler.WithProjectVisibility(makeAgentProjectVisibilityChecker(domains)),
 		bothandler.WithSecretRedactor(redactor.Redactor()),
 	)
-	botrouter.RegisterProtected(h, botHandler, botrouter.MiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
-	sessionrouter.RegisterProtected(h, domains.sessionHandler, sessionrouter.MiddlewareConfig{
-		Verifier:    verifier,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	botrouter.RegisterProtected(h, botHandler, mwCfg)
+	sessionrouter.RegisterProtected(h, domains.sessionHandler, mwCfg)
 	domains.ptyWSGateway = realtime.NewPTYWSGateway(realtime.PTYWSGatewayConfig{
 		Hub: hub,
 		LookupSession: func(terminalID string) (realtime.PTYSessionHandle, error) {

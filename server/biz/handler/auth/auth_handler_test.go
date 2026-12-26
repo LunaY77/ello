@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/gorilla/websocket"
@@ -89,7 +90,7 @@ func startFullAuthTestServerWithHeartbeat(t *testing.T, heartbeat time.Duration)
 		middleware.NetworkBoundary(middleware.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}),
 		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: middleware.DefaultMaxBodyBytes}),
 	)
-	authrouter.RegisterProtected(h, handler, authrouter.MiddlewareConfig{
+	authrouter.RegisterProtected(h, handler, middleware.RouteMiddlewareConfig{
 		Verifier:    deviceSvc,
 		Idempotency: middleware.NewMemoryIdempotencyStore(),
 	})
@@ -600,4 +601,24 @@ func TestGlobalSSEEmptyStreamImmediateConnectedViaAuthRoute(t *testing.T) {
 	// Cancel all streams so the 15s idle stream exits cleanly before cleanup.
 	hub.CancelAllStreams()
 	_, _ = io.Copy(io.Discard, br)
+}
+
+func TestWhoAmIEmptyScopesSerializesAsJSONArray(t *testing.T) {
+	handler := authhandler.NewHandler(nil, nil, nil, nil, nil)
+	c := app.NewContext(0)
+	c.Request.SetMethod(http.MethodGet)
+	c.Request.SetRequestURI("/v1/auth/whoami")
+	ctx := middleware.WithPrincipal(context.Background(), &middleware.Principal{
+		Kind:   "device",
+		Role:   middleware.RoleUIClient,
+		Scopes: nil,
+	})
+	handler.GetWhoAmI(ctx, c)
+	if c.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("GetWhoAmI status = %d, want 200 (%s)", c.Response.StatusCode(), string(c.Response.Body()))
+	}
+	body := string(c.Response.Body())
+	if !strings.Contains(body, `"scopes":[]`) {
+		t.Fatalf("expected empty scopes to serialize as JSON array [], got %s", body)
+	}
 }

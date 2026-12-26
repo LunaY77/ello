@@ -153,7 +153,7 @@ func validatePublicOpenAPIDoc(doc map[string]any) error {
 func collectNonBodyFieldsByMessage(fds *descriptorpb.FileDescriptorSet) map[string]map[string]struct{} {
 	result := make(map[string]map[string]struct{})
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {

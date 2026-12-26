@@ -52,7 +52,7 @@ func ensureSchemasMap(doc map[string]any) map[string]any {
 func indexProtoMessages(fds *descriptorpb.FileDescriptorSet) map[string]*descriptorpb.DescriptorProto {
 	index := make(map[string]*descriptorpb.DescriptorProto, 256)
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {
@@ -201,7 +201,7 @@ func fixParamTypesAndNullability(doc map[string]any, fds *descriptorpb.FileDescr
 func collectOperationRequestMessages(fds *descriptorpb.FileDescriptorSet) map[string]string {
 	out := make(map[string]string, 256)
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, svc := range f.GetService() {

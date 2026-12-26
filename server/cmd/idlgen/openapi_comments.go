@@ -36,7 +36,7 @@ func extractProtoComments(fds *descriptorpb.FileDescriptorSet) protoCommentIndex
 		fieldDocs:   make(map[string]map[string]string),
 	}
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		sci := f.GetSourceCodeInfo()

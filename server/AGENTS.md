@@ -33,8 +33,9 @@
   - 提供 `pack.OK`、`pack.Created`、`pack.NoContent`、`pack.JSON`、`pack.Error`、`pack.ClientIP`、`pack.NewStrictBinder()`、`pack.Bind`、`pack.BindPatch`、`pack.BindOptional`（后两者返回 `pack.FieldSet` 以精确区分 PATCH 省略字段与显式 `null`）以及泛型处理器适配器 `pack.RunJSON`、`pack.RunCreated`、`pack.RunJSONPatch`、`pack.RunOptional`、`pack.RunVoid`、`pack.RunNoBody`。
   - 所有 Hertz 实例必须注册 `server.WithCustomBinder(pack.NewStrictBinder())`，通过 Hertz 原生 `c.BindAndValidate(&req)` 完成 path/query/header 绑定、严格 JSON 解码（`DisallowUnknownFields` + 尾随字节校验 + 禁止 path/query 字段经 body 覆盖）以及 IDL `[(api.vd) = "..."]` 声明式字段校验，错误统一返回 `422 VALIDATION_ERROR`，完整保留标准 REST 状态码（`200/201/204/400/401/403/404/409/413/422/429/500/503`）。
   - 严禁在 `biz/pack/` 外重复定义私有 JSON 编解码、query 解析或响应封装辅助函数。
-- **强类型 DI 路由生成（`server/cmd/idlgen`）**：
+- **强类型 DI 路由生成与声明式路由鉴权（`server/cmd/idlgen`）**：
   - 顶层 `idl/public/*.proto` 与 `idl/internal/*.proto` 经 `bash server/script/gen_idl.sh` 生成 `biz/model/.../*.pb.go` 以及全部 11 个领域（10 个公开域 + 1 个内部桥接域）的强类型 DI 路由 `biz/router/<domain>/routes_gen.go`（定义 `ServiceHandler` 接口 + `Register` / `RegisterProtected` 函数）。
+  - 全部 10 个公开域的路由鉴权策略在 `idl/public/*.proto` 中通过 `option (ello.auth.route_auth)`（定义于 `idl/public/auth_options.proto`）唯一声明，覆盖角色、Scope、幂等、流通道、公开写排空与单路由体积上限。`server/cmd/idlgen` 在生成期强制校验每一条公开 RPC 必须显式声明合法的 `roles` 或 `public: true`（缺漏或非法角色/Scope 直接拒绝生成），并统一经 `middleware.BuildRouteMiddleware` 生成 `RegisterProtected`，禁止在各 `biz/router/*` 包内手写重复鉴权表。
   - 严禁在 `biz/handler/**` 中使用全局单例 handler、假模型占位变量、私有请求 body 结构体或 `map[string]any`（强制 HTTP 接口层全部走强类型 Proto DTO）。
 - **Service 直连 `biz/dal` 与单源 Outbox**：
   - Service 层直接消费 `*dal.DBPair` 与 `biz/dal/` 仓库及 `gorm/gen` 生成查询，并通过 `DBPair.SetOnCommittedChange(func(*model.ChangeEvent))` 在内部写发布锁保护下按 `change_events.seq` 严格单调有序广播变更事件。

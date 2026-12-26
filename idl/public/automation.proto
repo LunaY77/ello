@@ -4,6 +4,7 @@ package ello.public.automation;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/automation";
 
@@ -341,6 +342,10 @@ service AutomationService {
     option (google.api.http) = {
       get: "/v1/browser/profiles"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Create a managed browser profile. Allocates an isolated browser partition for global, bot, project, or session use.
@@ -350,6 +355,10 @@ service AutomationService {
       post: "/v1/browser/profiles"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // Get browser profile details. Returns metadata for a single managed browser profile by profile_id.
@@ -357,6 +366,10 @@ service AutomationService {
     option (api.get) = "/v1/browser/profiles/:profile_id";
     option (google.api.http) = {
       get: "/v1/browser/profiles/{profile_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -366,6 +379,10 @@ service AutomationService {
     option (google.api.http) = {
       delete: "/v1/browser/profiles/{profile_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // List controlled browser tabs. Optionally filters open tabs by session_id or project_id.
@@ -373,6 +390,10 @@ service AutomationService {
     option (api.get) = "/v1/browser/tabs";
     option (google.api.http) = {
       get: "/v1/browser/tabs"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -383,6 +404,10 @@ service AutomationService {
       post: "/v1/browser/tabs"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // Get controlled browser tab details. Returns URL, title, control owner, control epoch, and handoff status.
@@ -390,6 +415,10 @@ service AutomationService {
     option (api.get) = "/v1/browser/tabs/:browser_tab_id";
     option (google.api.http) = {
       get: "/v1/browser/tabs/{browser_tab_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -400,6 +429,10 @@ service AutomationService {
       patch: "/v1/browser/tabs/{browser_tab_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // Close a controlled browser tab. Closes the active page and removes its runtime registration.
@@ -407,6 +440,10 @@ service AutomationService {
     option (api.delete) = "/v1/browser/tabs/:browser_tab_id";
     option (google.api.http) = {
       delete: "/v1/browser/tabs/{browser_tab_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
     };
   }
 
@@ -417,6 +454,10 @@ service AutomationService {
       post: "/v1/browser/tabs/{browser_tab_id}/action"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // Execute a batch of browser tab actions. Runs ordered action steps sequentially with optional bail-on-error semantics.
@@ -426,6 +467,10 @@ service AutomationService {
       post: "/v1/browser/tabs/{browser_tab_id}/batch"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // Capture a semantic browser tab snapshot. Returns full, compact, interactive-only, or delta DOM accessibility text.
@@ -433,6 +478,10 @@ service AutomationService {
     option (api.get) = "/v1/browser/tabs/:browser_tab_id/snapshot";
     option (google.api.http) = {
       get: "/v1/browser/tabs/{browser_tab_id}/snapshot"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -443,6 +492,10 @@ service AutomationService {
       post: "/v1/browser/tabs/{browser_tab_id}/handoff/takeover"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // Resume automated control after human handoff. Resolves any pending handoff inbox card and returns tab control to the agent.
@@ -451,6 +504,10 @@ service AutomationService {
     option (google.api.http) = {
       post: "/v1/browser/tabs/{browser_tab_id}/handoff/resume"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
     };
   }
 }

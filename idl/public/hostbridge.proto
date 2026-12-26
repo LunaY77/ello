@@ -5,6 +5,7 @@ package ello.public.hostbridge;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/hostbridge";
 
@@ -70,6 +71,10 @@ service HostBridgeService {
     option (google.api.http) = {
       get: "/v1/hosts"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Upload a remote execution host artifact. Streams a binary artifact (up to 50 MiB) from an execution node bound to host_id.
@@ -77,6 +82,10 @@ service HostBridgeService {
     option (api.post) = "/v1/hosts/:host_id/artifacts";
     option (google.api.http) = {
       post: "/v1/hosts/{host_id}/artifacts"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "execution_node"]
+      scope: "host:artifact_upload"
     };
   }
 }

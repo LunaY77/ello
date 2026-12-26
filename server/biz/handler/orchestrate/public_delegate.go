@@ -170,7 +170,7 @@ func (h *Handler) FollowupDelegation(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.FollowupDelegationRequest, fields pack.FieldSet) (InternalSwarmReassignResponse, error) {
-		if err := rejectNullFields(fields, errno.ValidationError, "task_id", "dispatch_run", "fresh"); err != nil {
+		if err := rejectNullFields(fields, errno.ValidationError, "dispatch_run", "fresh"); err != nil {
 			return InternalSwarmReassignResponse{}, err
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
@@ -266,7 +266,7 @@ func (h *Handler) WaitDelegation(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.WaitDelegationRequest, fields pack.FieldSet) (InternalSwarmWaitResponse, error) {
-		if err := rejectNullFields(fields, errno.ValidationError, "task_id", "until", "timeout_seconds"); err != nil {
+		if err := rejectNullFields(fields, errno.ValidationError, "until", "timeout_seconds"); err != nil {
 			return InternalSwarmWaitResponse{}, err
 		}
 		until, err := swarm.ParseWaitUntilMode(strings.TrimSpace(req.GetUntil()))
@@ -368,10 +368,7 @@ func (h *Handler) CancelDelegation(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelDelegationRequest, fields pack.FieldSet) (InternalSwarmCancelResponse, error) {
-		if err := rejectNullFields(fields, errno.ValidationError, "task_id"); err != nil {
-			return InternalSwarmCancelResponse{}, err
-		}
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelDelegationRequest) (InternalSwarmCancelResponse, error) {
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
 			return InternalSwarmCancelResponse{}, err

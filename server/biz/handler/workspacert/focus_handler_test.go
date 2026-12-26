@@ -107,7 +107,7 @@ func TestFocusWorkbenchHandlerPeerLocalityAndRoleEnforcement(t *testing.T) {
 	}
 
 	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
-	wsrtrouter.RegisterProtected(h, handler, wsrtrouter.MiddlewareConfig{Verifier: verifier})
+	wsrtrouter.RegisterProtected(h, handler, middleware.RouteMiddlewareConfig{Verifier: verifier})
 
 	callFocus := func(peer net.Addr, token string) (int, map[string]any) {
 		body := []byte(`{"target_type":"work_item","target_id":"witem_1","focus":true}`)

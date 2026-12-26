@@ -164,7 +164,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 		Workflow:   wfEng,
 		EventWaits: eventWaitSvc,
 	})
-	orchrouter.RegisterProtected(engine, h, orchrouter.MiddlewareConfig{
+	orchrouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{
 		Verifier: verifier,
 	})
 	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
