@@ -42,7 +42,7 @@ function makeItem(
   return {
     blocked_by_item_ids: [],
     created_at: '2026-12-23T08:00:00.000Z',
-    depth: overrides.parent_item_id ? 1 : 0,
+    depth: 0,
     description: '',
     done_means: '',
     pending_inbox_count: overrides.status === 'needs_you' ? 1 : 0,
@@ -101,7 +101,6 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     title: isEn ? 'Default OneBot transport?' : 'OneBot 默认用哪种连接？',
     done_means: isEn ? 'Pick default transport' : '确定默认连接协议',
     status: 'needs_you',
-    parent_item_id: 'wi-101',
     parent_title: isEn ? 'Connector runtime split' : '连接器适配器拆分',
     owner_bot_id: 'bot-backend',
     owner_bot_name: isEn ? 'Backend' : '后端',
@@ -114,7 +113,6 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
     id: 'wi-113',
     title: isEn ? '720px narrow breakpoint layout' : '720px 窄屏断点适配',
     status: 'done',
-    parent_item_id: 'wi-101',
     owner_bot_id: 'bot-frontend',
     owner_bot_name: isEn ? 'Frontend' : '前端',
     origin_bot_id: 'bot-lead',
@@ -380,7 +378,7 @@ describe('MissionControlPage', () => {
     expect(root.textContent).not.toMatch(/#[A-Z0-9]{4}\b/);
     expect(root.textContent).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
 
-    // 5. Flat list: historical item with parent_item_id (wi-112) is flattened (NOT dropped and NOT double-projected),
+    // 5. Flat list: item passed via childrenByParent (wi-112) is flattened (NOT dropped and NOT double-projected),
     // zero tree stems, zero expand chevrons, zero ProgressRing
     expect(root.querySelectorAll('[data-slot="mc-tree-stem"]')).toHaveLength(0);
     expect(root.querySelectorAll('[data-slot="mc-expand-btn"]')).toHaveLength(

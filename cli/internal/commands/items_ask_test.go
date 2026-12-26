@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -206,5 +208,35 @@ func TestCLIAskMultiWaitTimeoutEmptyApprovalsAndMemoryReadHint(t *testing.T) {
 	}
 	if prob := decodeProblemDetail(t, memErr); !strings.Contains(prob.Hint, "ello memory read <topic>") {
 		t.Fatalf("expected positional <topic> in memory read hint, got %+v", prob)
+	}
+}
+
+func TestItemsComment16000RuneValidationWithBodyAndBodyFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	setupBridgeEnv(t, srv.URL)
+
+	tooLong := strings.Repeat("汉", 16001)
+
+	_, errOut, err := runCLI([]string{"items", "comment", "witem_1", "--body", tooLong}, nil)
+	if err == nil {
+		t.Fatal("expected VALIDATION_ERROR for 16001-rune --body")
+	}
+	if !strings.Contains(errOut, "16000") || !strings.Contains(errOut, "16001") {
+		t.Fatalf("expected untruncated 16000 and 16001 counts in error output:\n%s", errOut)
+	}
+
+	bodyFile := filepath.Join(t.TempDir(), "long_comment.txt")
+	if wErr := os.WriteFile(bodyFile, []byte(tooLong), 0o600); wErr != nil {
+		t.Fatalf("write body file: %v", wErr)
+	}
+	_, fileErrOut, err := runCLI([]string{"items", "comment", "witem_1", "--body-file", bodyFile}, nil)
+	if err == nil {
+		t.Fatal("expected VALIDATION_ERROR for 16001-rune --body-file")
+	}
+	if !strings.Contains(fileErrOut, "16000") || !strings.Contains(fileErrOut, "16001") {
+		t.Fatalf("expected untruncated 16000 and 16001 counts for --body-file:\n%s", fileErrOut)
 	}
 }

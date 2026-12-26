@@ -251,69 +251,25 @@ func readStringExt(msg proto.Message, fieldNum uint64) string {
 	}
 	raw := msg.ProtoReflect().GetUnknown()
 	for len(raw) > 0 {
-		num, wireType, rest, ok := consumeFieldHeader(raw)
-		if !ok {
+		num, wireType, tagLen := protowire.ConsumeTag(raw)
+		if tagLen < 0 {
 			return ""
 		}
-		val, next, ok := consumeFieldValue(wireType, rest)
-		if !ok {
+		raw = raw[tagLen:]
+		valLen := protowire.ConsumeFieldValue(num, wireType, raw)
+		if valLen < 0 {
 			return ""
 		}
-		if wireType == 2 && num == fieldNum {
-			return string(val)
+		if wireType == protowire.BytesType && uint64(num) == fieldNum {
+			s, n := protowire.ConsumeString(raw[:valLen])
+			if n < 0 {
+				return ""
+			}
+			return s
 		}
-		raw = next
+		raw = raw[valLen:]
 	}
 	return ""
-}
-
-func consumeFieldHeader(raw []byte) (uint64, uint64, []byte, bool) {
-	tag, n := consumeVarint(raw)
-	if n <= 0 {
-		return 0, 0, nil, false
-	}
-	return tag >> 3, tag & 7, raw[n:], true
-}
-
-func consumeFieldValue(wireType uint64, raw []byte) ([]byte, []byte, bool) {
-	switch wireType {
-	case 0:
-		_, m := consumeVarint(raw)
-		if m <= 0 {
-			return nil, nil, false
-		}
-		return nil, raw[m:], true
-	case 1:
-		if len(raw) < 8 {
-			return nil, nil, false
-		}
-		return nil, raw[8:], true
-	case 2:
-		l, m := consumeVarint(raw)
-		if m <= 0 || int(l) > len(raw[m:]) {
-			return nil, nil, false
-		}
-		return raw[m : m+int(l)], raw[m+int(l):], true
-	case 5:
-		if len(raw) < 4 {
-			return nil, nil, false
-		}
-		return nil, raw[4:], true
-	default:
-		return nil, nil, false
-	}
-}
-
-func consumeVarint(b []byte) (uint64, int) {
-	var v uint64
-	for i := 0; i < len(b) && i < 10; i++ {
-		c := b[i]
-		v |= uint64(c&0x7f) << (7 * i)
-		if c < 0x80 {
-			return v, i + 1
-		}
-	}
-	return 0, 0
 }
 
 func shortTypeName(full string) string {

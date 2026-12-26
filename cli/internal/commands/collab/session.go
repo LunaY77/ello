@@ -146,7 +146,7 @@ func newSessionNewCmd(rt *clictx.Runtime) *cobra.Command {
 				Body:           dryBody,
 				HostOnlyCmd:    "ello session new",
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				botID, err := clictx.ResolveBotRef(cmd.Context(), client, cleanBot, "--bot")
+				botID, err := clictx.ResolveBotExact(cmd.Context(), client, cleanBot)
 				if err != nil {
 					return nil, err
 				}
@@ -355,13 +355,19 @@ func newSessionListCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resolvedBotID, err := clictx.ResolveBotRef(cmd.Context(), client, botRef, "--bot")
-			if err != nil {
-				return err
+			var resolvedBotID string
+			if strings.TrimSpace(botRef) != "" {
+				resolvedBotID, err = clictx.ResolveBotExact(cmd.Context(), client, botRef)
+				if err != nil {
+					return err
+				}
 			}
-			resolvedOriginBotID, err := clictx.ResolveBotRef(cmd.Context(), client, fromRef, "--from")
-			if err != nil {
-				return err
+			var resolvedOriginBotID string
+			if strings.TrimSpace(fromRef) != "" {
+				resolvedOriginBotID, err = clictx.ResolveBotExact(cmd.Context(), client, fromRef)
+				if err != nil {
+					return err
+				}
 			}
 			var livePtr *bool
 			if cmd.Flags().Changed("live") {

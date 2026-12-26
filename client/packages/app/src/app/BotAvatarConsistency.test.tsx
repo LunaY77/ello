@@ -57,7 +57,6 @@ describe('Cross-surface BotAvatar fallback consistency (botId propagation)', () 
 
     const workItem: WorkItemView = {
       id: 'witem_avatar_1',
-      parent_item_id: null,
       depth: 1,
       owner_bot_id: bot.id,
       owner_bot_name: bot.name,

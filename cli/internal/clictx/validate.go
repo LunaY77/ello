@@ -148,7 +148,7 @@ func FloatPositiveRange(field string, val, maxVal float64, unit string) Rule {
 	return func() error {
 		if val <= 0 || val > maxVal {
 			if unit != "" {
-				return fmt.Errorf("%s must be between 1 and %g %s", field, maxVal, unit)
+				return fmt.Errorf("%s must be > 0 and <= %g %s", field, maxVal, unit)
 			}
 			return fmt.Errorf("%s must be > 0 and <= %g", field, maxVal)
 		}

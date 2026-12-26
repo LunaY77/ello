@@ -265,15 +265,27 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 		t.Fatalf("missing managed manifest %s: %v", manifestPath, err)
 	}
 
-	// 4. Modify installed SKILL.md locally -> `update` safely skips without overwriting.
+	// 4. Modify installed SKILL.md locally -> `update` safely skips without overwriting
+	//    and reports the active custom --data-dir backup root in guidance.
 	elloStubPath := filepath.Join(targetDir, "ello", "SKILL.md")
 	customBody := []byte("# Custom User Edits\nDo not clobber.\n")
 	if err := os.WriteFile(elloStubPath, customBody, 0o644); err != nil {
 		t.Fatalf("modify SKILL.md: %v", err)
 	}
-	skipOut, skipErr, err := runCLI([]string{"skills", "update", "--dir", targetDir}, nil)
+	customDataDir := filepath.Join(t.TempDir(), "custom-ello-home")
+	skipOut, skipErr, err := runCLI([]string{"--data-dir", customDataDir, "skills", "update", "--dir", targetDir}, nil)
 	if err != nil || skipErr != "" || !strings.Contains(skipOut, `"skip_conflict"`) {
 		t.Fatalf("expected skip_conflict on modified SKILL.md: err=%v stderr=%q out=%s", err, skipErr, skipOut)
+	}
+	var skipResp struct {
+		Guidance string `json:"guidance"`
+	}
+	if uErr := json.Unmarshal([]byte(skipOut), &skipResp); uErr != nil {
+		t.Fatalf("decode skipOut JSON: %v (%s)", uErr, skipOut)
+	}
+	wantBackupDir := filepath.Join(customDataDir, "skill-backups")
+	if !strings.Contains(skipResp.Guidance, wantBackupDir) || strings.Contains(skipResp.Guidance, "~/.ello/skill-backups") {
+		t.Fatalf("conflict guidance should report actual data-dir backup path %q, got %q", wantBackupDir, skipResp.Guidance)
 	}
 	afterSkip, err := os.ReadFile(elloStubPath)
 	if err != nil || !bytes.Equal(afterSkip, customBody) {

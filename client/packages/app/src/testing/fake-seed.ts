@@ -410,7 +410,6 @@ export function createDefaultBots(stamp: string): Bot[] {
         },
       ],
       soul_revision: 'soul-rev-dev-lead',
-      patrol_config: { enabled: true, every_sec: 14_400, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
       runtime_summary: {
@@ -450,7 +449,6 @@ export function createDefaultBots(stamp: string): Bot[] {
       project_ids: [],
       projects: [],
       soul_revision: 'soul-rev-daily-brief',
-      patrol_config: { enabled: true, every_sec: 86_400, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
       runtime_summary: {
@@ -497,7 +495,6 @@ export function createDefaultBots(stamp: string): Bot[] {
         },
       ],
       soul_revision: 'soul-rev-researcher',
-      patrol_config: { enabled: false, every_sec: 43_200, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
       runtime_summary: {
@@ -550,7 +547,6 @@ export function createDefaultBots(stamp: string): Bot[] {
         },
       ],
       soul_revision: 'soul-rev-qa-watch',
-      patrol_config: { enabled: true, every_sec: 21_600, precheck_cmd: null },
       mem_tidy_config: { enabled: true, cron: '0 3 * * *', stale_days: 30 },
       notify_prefs: { ask: true, done: true, fail: true },
       runtime_summary: {

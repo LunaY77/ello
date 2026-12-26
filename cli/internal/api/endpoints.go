@@ -1,3 +1,12 @@
+// Package api provides the typed pure-stdlib HTTP/UDS control-plane client
+// for the ello CLI.
+//
+// Standard /v1/* DTOs and RPC methods are generated from idl/public/*.proto
+// into client_gen.go by server/cmd/idlgen. Hand-written helpers in this file
+// are restricted to transport combinators, non-IDL endpoints (/healthz),
+// explicit-null PATCH payloads, base64 attachment decoding, and runtime
+// workbench/browser payloads that carry dynamic fields beyond the current
+// proto response messages.
 package api
 
 import (
@@ -11,36 +20,6 @@ import (
 
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
-
-// Ptr returns a heap-allocated pointer to v for populating optional generated DTO fields.
-func Ptr[T any](v T) *T {
-	return &v
-}
-
-// NonEmptyPtr returns a pointer to the trimmed string when non-empty, or nil when blank.
-func NonEmptyPtr(s string) *string {
-	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return nil
-	}
-	return &trimmed
-}
-
-// PositiveInt32Ptr returns a pointer to n when n > 0, or nil otherwise.
-func PositiveInt32Ptr(n int32) *int32 {
-	if n <= 0 {
-		return nil
-	}
-	return &n
-}
-
-// DerefStr returns *p when non-nil, or the empty string otherwise.
-func DerefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return *p
-}
 
 // HealthzResponse represents the payload returned by GET /healthz.
 type HealthzResponse struct {
@@ -238,19 +217,6 @@ func (c *Client) TerminalCleanup(ctx context.Context, req *WorkbenchCleanupReque
 		ensureMapSlices(report, "cleaned_leases", "terminated_terminals", "released_ports", "errors")
 	}
 	return resp, nil
-}
-
-// AskUserRaw calls POST /v1/ask and returns the decoded JSON map so timeout
-// cancellation metadata (cancelled=true) is preserved verbatim.
-func (c *Client) AskUserRaw(ctx context.Context, req *AskUserRequest) (map[string]any, error) {
-	return c.postMap(ctx, "AskUserRaw", "/v1/ask", req)
-}
-
-// ProposeBotSoulEditRaw calls POST /v1/bots/soul/propose and returns the
-// decoded JSON map so explicit false booleans (such as approved: false on
-// rejection) and zero line counts are preserved verbatim.
-func (c *Client) ProposeBotSoulEditRaw(ctx context.Context, req *ProposeBotSoulEditRequest) (map[string]any, error) {
-	return c.postMap(ctx, "ProposeBotSoulEditRaw", "/v1/bots/soul/propose", req)
 }
 
 // BrowserBatchRequest executes a sequence of actions via POST /v1/browser/batch

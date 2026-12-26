@@ -328,49 +328,11 @@ func NestedMapString(m map[string]any, parentKey, childKey string) string {
 	return MapString(sub, childKey)
 }
 
-// ResolveBotRef resolves a Bot filter or target reference (name or ID) using a
-// fast-path when the value already carries the `bot_` ID prefix.
-func ResolveBotRef(ctx context.Context, client *api.Client, rawRef, flagName string) (string, error) {
-	cleaned := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rawRef), "@"))
-	if cleaned == "" {
-		return "", nil
-	}
-	if strings.HasPrefix(cleaned, "bot_") {
-		return cleaned, nil
-	}
-	var cursor string
-	for range 20 {
-		resp, err := client.ListBots(ctx, &api.ListBotsRequest{
-			IncludeArchived: true,
-			Cursor:          cursor,
-			Limit:           api.Ptr(int32(200)),
-		})
-		if err != nil {
-			return "", APIErr(err)
-		}
-		for _, bot := range resp.Items {
-			if strings.EqualFold(strings.TrimSpace(bot.Name), cleaned) || bot.Id == cleaned {
-				return bot.Id, nil
-			}
-		}
-		nextCur := strings.TrimSpace(api.DerefStr(resp.NextCursor))
-		if !resp.HasMore || nextCur == "" {
-			break
-		}
-		cursor = nextCur
-	}
-	return "", NotFoundErr(
-		output.CodeNotFound,
-		fmt.Sprintf("Bot %q specified by %s was not found.", rawRef, flagName),
-		"",
-		map[string]any{"entity": "bot", "flag": flagName, "bot": rawRef},
-	)
-}
-
 // ResolveBotExact scans paginated Bots matching exact Bot ID first, then
-// case-insensitive Bot name (handling Bots whose names begin with "bot_").
+// case-insensitive Bot name (correctly resolving Bots whose names begin with
+// "bot_").
 func ResolveBotExact(ctx context.Context, client *api.Client, idOrName string) (string, error) {
-	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(idOrName), "@"))
+	cleaned := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(idOrName), "@"))
 	if cleaned == "" {
 		return "", NotFoundErr(output.CodeNotFound, fmt.Sprintf("bot %q was not found", idOrName), "", map[string]any{"entity": "bot", "target": idOrName})
 	}

@@ -59,7 +59,6 @@ function makeBot(overrides: Partial<Bot> & { id: string; name: string }): Bot {
     mem_tidy_config: { cron: '0 3 * * *', enabled: true, stale_days: 30 },
     muted: false,
     notify_prefs: { ask: true, done: true, fail: true },
-    patrol_config: { enabled: false, every_sec: 300 },
     paused: false,
     project_ids: [],
     projects: [],

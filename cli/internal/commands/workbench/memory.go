@@ -44,16 +44,16 @@ func resolveMemoryScopeTarget(
 ) (botID, projectID string, err error) {
 	if scope == "bot" {
 		target := strings.TrimSpace(botRef)
-		if target == "" && caller != nil && caller.IsAgentRun {
+		if target == "" {
+			if caller == nil || !caller.IsAgentRun {
+				return "", "", clictx.ValidationErr("--bot <name|id> is required for --scope bot outside an active Agent Run.")
+			}
 			if err := rt.ResolveCallerIdentity(cmd.Context(), client, caller); err != nil {
 				return "", "", err
 			}
-			target = caller.BotID
+			return caller.BotID, "", nil
 		}
-		if target == "" {
-			return "", "", clictx.ValidationErr("--bot <name|id> is required for --scope bot outside an active Agent Run.")
-		}
-		resolved, err := clictx.ResolveBotRef(cmd.Context(), client, target, "--bot")
+		resolved, err := clictx.ResolveBotExact(cmd.Context(), client, target)
 		if err != nil {
 			return "", "", err
 		}

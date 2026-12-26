@@ -88,7 +88,7 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     (item) => item.kind === 'choice' && item.session_id === aclSessionId,
   );
 
-  // Create flat WorkItems and verify hierarchical parent_item_id is rejected with 422.
+  // Create flat WorkItems.
   const leadItemResp = await server.apiJson('POST', '/v1/items', {
     title: '交付全局一叠与任务控制面',
     owner_bot_id: seeded.devLead.id,
@@ -97,17 +97,6 @@ test('Mission Control + Global LiveDeckOverlay: centered list, multi-select Bot 
     priority: 'p1',
   });
   expect(leadItemResp.status).toBe(201);
-  const leadItemId = (leadItemResp.data as { id: string }).id;
-
-  const rejectedNestedResp = await server.apiJson('POST', '/v1/items', {
-    title: '拒绝层级子任务',
-    parent_item_id: leadItemId,
-    owner_bot_id: seeded.researcher.id,
-    project_id: seeded.projectId,
-    status: 'in_progress',
-    priority: 'p1',
-  });
-  expect(rejectedNestedResp.status).toBe(422);
 
   const researcherItemResp = await server.apiJson('POST', '/v1/items', {
     title: '核对多选 Bot 筛选与扁平任务流',

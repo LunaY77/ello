@@ -466,3 +466,51 @@ func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *tes
 		t.Fatalf("github policy set PUT wire body dropped empty allowed_bot_ids: %s", gotPolicyBody)
 	}
 }
+
+func TestWorktreeCreateAndReleaseHelpTextSemantics(t *testing.T) {
+	createHelp, _, err := runCLI([]string{"worktree", "create", "--help"}, nil)
+	if err != nil {
+		t.Fatalf("worktree create --help: %v", err)
+	}
+	if !strings.Contains(createHelp, "--project") {
+		t.Fatalf("worktree create --help missing --project:\n%s", createHelp)
+	}
+
+	releaseHelp, _, err := runCLI([]string{"worktree", "release", "--help"}, nil)
+	if err != nil {
+		t.Fatalf("worktree release --help: %v", err)
+	}
+	lowerRelease := strings.ToLower(releaseHelp)
+	for _, want := range []string{"without --delete", "with --delete", "preserve", "directory"} {
+		if !strings.Contains(lowerRelease, want) {
+			t.Fatalf("worktree release --help missing %q:\n%s", want, releaseHelp)
+		}
+	}
+}
+
+func TestMemoryWriteInvalidTopicSurfacesServerUsageHint(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{
+			"ok": false,
+			"error_code": "MEMORY_INVALID",
+			"message": "Invalid memory topic name \"bad topic\". Allowed format: 1-64 lowercase ASCII characters matching [a-z0-9_-] (no .md suffix).",
+			"details": {
+				"topic": "bad_topic_hint",
+				"usage_hint": "Use a lowercase ASCII topic slug matching [a-z0-9_-] (1-64 chars, no spaces, no .md suffix, e.g. 'project_notes')."
+			}
+		}`))
+	}))
+	defer srv.Close()
+	setupBridgeEnv(t, srv.URL)
+
+	_, errOut, err := runCLI([]string{"memory", "write", "--topic", "BadTopic.md", "--content", "# Title"}, nil)
+	if err == nil {
+		t.Fatal("expected MEMORY_INVALID error")
+	}
+	prob := decodeProblemDetail(t, errOut)
+	if prob.Code != "MEMORY_INVALID" || !strings.Contains(prob.Hint, "[a-z0-9_-]") || !strings.Contains(prob.Hint, ".md") {
+		t.Fatalf("expected server usage_hint surfaced for invalid memory topic, got %+v", prob)
+	}
+}

@@ -97,13 +97,13 @@ func runAskCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *askCmdOpts, hint st
 		AgentOnly: true,
 		Timeout:   httpTimeout,
 	}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
-		resp, err := client.AskUserRaw(cmd.Context(), req)
+		resp, err := client.AskUser(cmd.Context(), req)
 		if err != nil {
 			return nil, clictx.ResultOptions{}, err
 		}
 		resOpts := clictx.ResultOptions{}
-		if clictx.MapString(resp, "status") == "pending" {
-			id := clictx.MapString(resp, "inbox_item_id")
+		if strings.TrimSpace(resp.Status) == "pending" {
+			id := strings.TrimSpace(resp.InboxItemId)
 			resOpts.Guidance = "Decision card submitted for human approval. Present the approval item clearly to the owner and end this turn to wait for wakeup."
 			if id != "" {
 				resOpts.NextActions = []output.NextAction{

@@ -31,6 +31,7 @@ func TestCheckValidationRules(t *testing.T) {
 		RequiredOneOf("--kind", "task", []string{"status", "task"}),
 		IntRange("--limit", 50, 1, 200),
 		FloatRange("--timeout", 10.5, 0.5, 300, "seconds"),
+		FloatPositiveRange("--wait", 0.2, 3600, "seconds"),
 		FloatPositiveRange("--wait", 60, 3600, "seconds"),
 		When(false, Required("--never", "")),
 		JSONObject("--spec-json", `{"k":"v"}`),
@@ -54,7 +55,7 @@ func TestCheckValidationRules(t *testing.T) {
 		{"oneof invalid", RequiredOneOf("--kind", "bogus", []string{"status", "task"}), "status|task"},
 		{"int range", IntRange("--limit", 0, 1, 200), "between 1 and 200"},
 		{"float range", FloatRange("--timeout", 0.1, 0.5, 300, "seconds"), "between 0.5 and 300 seconds"},
-		{"float positive", FloatPositiveRange("--wait", 0, 60, "seconds"), "between 1 and 60 seconds"},
+		{"float positive", FloatPositiveRange("--wait", 0, 60, "seconds"), "> 0 and <= 60 seconds"},
 		{"when active", When(true, Required("--bot", "")), "--bot is required"},
 		{"json array rejected", JSONObject("--spec", `[1,2]`), "JSON object"},
 		{"max runes", MaxRunes("--body", "汉字长度超限", 3), "maximum length of 3"},
@@ -261,6 +262,53 @@ func TestPathGuardAndSafeFileWrite(t *testing.T) {
 	} {
 		if err := ValidateLocalFilePath(bad); err == nil {
 			t.Fatalf("expected ValidateLocalFilePath(%q) to fail", bad)
+		}
+	}
+}
+
+func TestResolveBotExactHandlesBotPrefixNamesAndPagination(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/bots" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("cursor") == "page2" {
+			_, _ = w.Write([]byte(`{"items":[{"id":"bot_01JHELPER","name":"bot_helper","role":"Helper"}],"has_more":false}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[{"id":"bot_01JLEAD","name":"lead","role":"Lead"}],"next_cursor":"page2","has_more":true}`))
+	}))
+	defer srv.Close()
+
+	tr, err := transport.NewClient(transport.Config{BaseURL: srv.URL, Token: "tok-1"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client := api.NewClient(tr)
+
+	// Bot named "bot_helper" MUST resolve to its ULID rather than short-circuiting on the "bot_" prefix.
+	for _, ref := range []string{"bot_helper", "BOT_HELPER", "@bot_helper", "bot_01JHELPER"} {
+		got, err := ResolveBotExact(t.Context(), client, ref)
+		if err != nil {
+			t.Fatalf("ResolveBotExact(%q) error = %v", ref, err)
+		}
+		if got != "bot_01JHELPER" {
+			t.Fatalf("ResolveBotExact(%q) = %q, want %q", ref, got, "bot_01JHELPER")
+		}
+	}
+
+	gotLead, err := ResolveBotExact(t.Context(), client, "@Lead")
+	if err != nil || gotLead != "bot_01JLEAD" {
+		t.Fatalf("ResolveBotExact(@Lead) = (%q, %v), want bot_01JLEAD", gotLead, err)
+	}
+
+	if _, err := ResolveBotExact(t.Context(), client, "bot_nonexistent"); err == nil {
+		t.Fatal("expected not-found error for missing bot_nonexistent")
+	} else {
+		var cliErr *CLIError
+		if !errors.As(err, &cliErr) || cliErr.ExitCode != output.ExitNotFound {
+			t.Fatalf("expected ExitNotFound for missing bot, got %v", err)
 		}
 	}
 }

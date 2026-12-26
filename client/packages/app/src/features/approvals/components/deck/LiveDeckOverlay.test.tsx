@@ -37,7 +37,6 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     id: 'wi_deck_1',
     owner_bot_id: SEED_BOT_IDS.devLead,
     owner_bot_name: 'Dev Lead',
-    parent_item_id: null,
     depth: 0,
     title: '确认发布切流窗口',
     description: '核对所有依赖后切流',
@@ -1033,7 +1032,6 @@ describe('LiveDeckOverlay', () => {
 
     const parentItem = makeWorkItem({
       id: 'wi_parent_nav',
-      parent_item_id: null,
       depth: 0,
       title: '父任务：一叠交互优化',
       status: 'in_progress',
@@ -1042,7 +1040,6 @@ describe('LiveDeckOverlay', () => {
     });
     const childItem = makeWorkItem({
       id: 'wi_child_nav',
-      parent_item_id: 'wi_parent_nav',
       depth: 1,
       title: '子任务：扁平展示校验',
       status: 'in_progress',
@@ -1231,7 +1228,6 @@ describe('LiveDeckOverlay', () => {
 
     const item = makeWorkItem({
       id: 'wi_c_cache',
-      parent_item_id: null,
       depth: 0,
       title: '多文件上传校验',
       status: 'needs_you',

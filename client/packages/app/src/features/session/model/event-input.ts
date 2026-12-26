@@ -110,7 +110,6 @@ const SPEC_TEXT_KEYS = [
 const SPEC_META_KEYS = new Set([
   'work_item_id',
   'item_id',
-  'parent_item_id',
   'task_id',
   'dispatch_id',
   'swarm_id',
@@ -141,7 +140,6 @@ const MAIL_PRIMARY_KEYS = [
 const MAIL_META_KEYS = new Set([
   'work_item_id',
   'item_id',
-  'parent_item_id',
   'task_id',
   'dispatch_id',
   'swarm_id',

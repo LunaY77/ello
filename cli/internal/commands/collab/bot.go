@@ -111,18 +111,20 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			target := strings.TrimSpace(botRef)
-			if target == "" && caller.IsAgentRun {
+			var botID string
+			if target == "" {
+				if !caller.IsAgentRun {
+					return clictx.ValidationErr("--bot <name|id> is required outside an active Agent Run.")
+				}
 				if err := rt.ResolveCallerIdentity(cmd.Context(), client, &caller); err != nil {
 					return err
 				}
-				target = caller.BotID
-			}
-			if target == "" {
-				return clictx.ValidationErr("--bot <name|id> is required outside an active Agent Run.")
-			}
-			botID, err := clictx.ResolveBotRef(cmd.Context(), client, target, "--bot")
-			if err != nil {
-				return err
+				botID = caller.BotID
+			} else {
+				botID, err = clictx.ResolveBotExact(cmd.Context(), client, target)
+				if err != nil {
+					return err
+				}
 			}
 			resp, err := client.GetBotSoul(cmd.Context(), &api.GetBotSoulRequest{BotId: botID})
 			if err != nil {
@@ -189,14 +191,14 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 				AgentOnly: true,
 				Timeout:   httpTimeout,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
-				resp, callErr := client.ProposeBotSoulEditRaw(cmd.Context(), req)
+				resp, callErr := client.ProposeBotSoulEdit(cmd.Context(), req)
 				if callErr != nil {
 					return nil, clictx.ResultOptions{}, callErr
 				}
 				opts := clictx.ResultOptions{}
-				if clictx.MapString(resp, "status") == "pending" {
+				if strings.TrimSpace(resp.Status) == "pending" {
 					opts.Guidance = "SOUL.md edit proposal submitted for human review. Present the approval item clearly to the owner and end this turn to wait for wakeup."
-					if inboxID := clictx.MapString(resp, "inbox_item_id"); inboxID != "" {
+					if inboxID := strings.TrimSpace(resp.InboxItemId); inboxID != "" {
 						opts.NextActions = []output.NextAction{
 							{Command: "ello approvals show " + inboxID, Description: "Inspect approval card status"},
 							{Command: "ello bot soul cancel " + inboxID, Description: "Cancel pending SOUL.md proposal"},

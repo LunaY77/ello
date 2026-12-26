@@ -52,7 +52,7 @@ function makeWorkItem(
   return {
     blocked_by_item_ids: [],
     created_at: hoursAgo(6),
-    depth: overrides.parent_item_id ? 1 : 0,
+    depth: 0,
     description: '',
     done_means: '',
     pending_inbox_count: overrides.status === 'needs_you' ? 1 : 0,
