@@ -133,6 +133,13 @@ func (a *App) cleanupResources(ctx context.Context) {
 	a.shutdownOnce.Do(func() {
 		a.closeRealtime(ctx)
 		a.cleanupServerDiscoveryFile()
+		// Clear the post-commit DB callback before waiting on reclaimWG in
+		// closeAll: SetOnCommittedChange acquires DBPair.writePublishMu,
+		// establishing a happens-before fence so no in-flight or subsequent
+		// commit can invoke reclaimWG.Add(1) concurrently with reclaimWG.Wait().
+		if a.DB != nil {
+			a.DB.SetOnCommittedChange(nil)
+		}
 		if a.domains != nil {
 			a.domains.closeAll(ctx)
 		}

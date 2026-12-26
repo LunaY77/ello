@@ -102,6 +102,13 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 		if a.domains.connectorMgr != nil {
 			a.domains.connectorMgr.StartEnabled(ctx)
 		}
+		if a.domains.connectorOutbox != nil {
+			if recovered, err := a.domains.connectorOutbox.RecoverOrphanSending(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("connector outbox orphan sending recovery error", "err", err)
+			} else if recovered > 0 {
+				slog.Info("recovered orphaned sending outbox items on startup", "count", recovered)
+			}
+		}
 		if a.domains.localGHPoller != nil {
 			a.domains.localGHPoller.Start(ctx)
 		}
