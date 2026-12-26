@@ -4,18 +4,30 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/cloudwego/hertz/pkg/common/hlog"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	collectorlogspb "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
+	applogger "github.com/LunaY77/ello/server/pkg/logger"
 )
 
 func execServerCLI(args ...string) (string, error) {
@@ -359,5 +371,220 @@ func assertNoSecretLeaked(t *testing.T, content string) {
 	}
 	if !strings.Contains(content, "[REDACTED]") {
 		t.Fatalf("expected [REDACTED] marker in redacted telemetry export:\n%s", content)
+	}
+}
+
+func TestInitServeLoggerWiringSlogHlogGormDualFilesAndOTLP(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	const (
+		otlpToken  = "otlp-live-bearer-secret-9988776655"
+		adminToken = "local-admin-secret-token-11223344"
+		leakedERT  = "ert_0123456789abcdef0123456789abcdef"
+	)
+
+	var (
+		mu          sync.Mutex
+		otlpAuths   []string
+		otlpHeaders []string
+		otlpPaths   []string
+		otlpReqs    []*collectorlogspb.ExportLogsServiceRequest
+	)
+	otlpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "read failed", http.StatusInternalServerError)
+			return
+		}
+		reqPB := &collectorlogspb.ExportLogsServiceRequest{}
+		if err := proto.Unmarshal(raw, reqPB); err != nil {
+			http.Error(w, "invalid protobuf", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		otlpPaths = append(otlpPaths, r.URL.Path)
+		otlpAuths = append(otlpAuths, r.Header.Get("Authorization"))
+		otlpHeaders = append(otlpHeaders, r.Header.Get("X-Ello-Test"))
+		otlpReqs = append(otlpReqs, reqPB)
+		mu.Unlock()
+
+		respBytes, _ := proto.Marshal(&collectorlogspb.ExportLogsServiceResponse{})
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respBytes)
+	}))
+	defer otlpSrv.Close()
+
+	dataDir := filepath.Join(home, "ello-home")
+	t.Setenv("ELLO_LOG_DIR", "")
+	t.Setenv("ELLO_LOG_LEVEL", "info")
+	t.Setenv("ELLO_LOG_CONSOLE", "false")
+	t.Setenv("ELLO_OTLP_LOGS_ENDPOINT", otlpSrv.URL)
+	t.Setenv("ELLO_OTLP_BEARER_TOKEN", otlpToken)
+	t.Setenv("ELLO_OTLP_HEADERS", "X-Ello-Test=wired")
+
+	// Offline subcommands must not create logs directory or install global daemon logger.
+	offlineDB := filepath.Join(home, "offline", "ello.db")
+	if _, err := execServerCLI("--db", offlineDB, "--data-dir", filepath.Join(home, "offline"), "--json", "db", "migrate"); err != nil {
+		t.Fatalf("offline db migrate failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "offline", "logs")); !os.IsNotExist(err) {
+		t.Fatalf("offline db migrate must not create daemon logs dir, stat err=%v", err)
+	}
+	if _, installed := applogger.InstalledDefault(); installed {
+		t.Fatal("offline db migrate must not install process-wide logger default")
+	}
+
+	cfg := app.DefaultConfig()
+	cfg.Database.Path = filepath.Join(dataDir, "ello.db")
+
+	var stderrBuf bytes.Buffer
+	handle, err := initServeLogger(context.Background(), cfg, "0.9.9-test", dataDir, adminToken, &stderrBuf)
+	if err != nil {
+		t.Fatalf("initServeLogger: %v", err)
+	}
+	if got, ok := applogger.InstalledDefault(); !ok || got != handle.logger {
+		t.Fatalf("expected process-wide logger default to be installed")
+	}
+
+	tp := sdktrace.NewTracerProvider()
+	defer func() { _ = tp.Shutdown(context.Background()) }()
+	spanCtx, span := tp.Tracer("serve-logger-test").Start(context.Background(), "http.request")
+	wantTraceID := span.SpanContext().TraceID().String()
+
+	slog.InfoContext(spanCtx, "slog bridged info with "+adminToken, "request_id", "req_wiring_1")
+	slog.ErrorContext(spanCtx, "slog bridged error with "+leakedERT+" and "+otlpToken, "request_id", "req_wiring_1")
+	hlog.CtxInfof(spanCtx, "hertz bridged info %s", "ok")
+	hlog.CtxErrorf(spanCtx, "hertz bridged error %s", leakedERT)
+
+	// Verify dal.Open picks up the installed global logger automatically for GORM.
+	pair, err := dal.Open(spanCtx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	var count int
+	_ = pair.WriterDB.WithContext(spanCtx).Raw("SELECT * FROM missing_wiring_table WHERE secret = ?", "bind-secret-do-not-log").Scan(&count).Error
+	_ = pair.Close()
+	span.End()
+
+	if err := handle.Shutdown(context.Background()); err != nil {
+		t.Fatalf("handle.Shutdown: %v", err)
+	}
+	if _, installed := applogger.InstalledDefault(); installed {
+		t.Fatal("expected Shutdown to restore uninstalled global default")
+	}
+	if stderrBuf.Len() != 0 {
+		t.Fatalf("expected zero stderr output with ELLO_LOG_CONSOLE=false, got: %s", stderrBuf.String())
+	}
+
+	// Verify dual JSONL files, permissions, redaction, sources, and trace_id.
+	logDir := filepath.Join(dataDir, "logs")
+	serverLogPath := filepath.Join(logDir, applogger.DefaultServerLogFile)
+	errorLogPath := filepath.Join(logDir, applogger.DefaultErrorLogFile)
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(logDir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("logDir mode = %v (err=%v), want 0700", fi, err)
+		}
+		for _, p := range []string{serverLogPath, errorLogPath} {
+			if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Fatalf("%s mode = %v (err=%v), want 0600", p, fi, err)
+			}
+		}
+	}
+
+	serverBytes, err := os.ReadFile(serverLogPath)
+	if err != nil {
+		t.Fatalf("read server log: %v", err)
+	}
+	errorBytes, err := os.ReadFile(errorLogPath)
+	if err != nil {
+		t.Fatalf("read error log: %v", err)
+	}
+	for _, secret := range []string{otlpToken, adminToken, leakedERT, "bind-secret-do-not-log"} {
+		if strings.Contains(string(serverBytes), secret) || strings.Contains(string(errorBytes), secret) {
+			t.Fatalf("secret %q leaked into JSONL logs", secret)
+		}
+	}
+
+	sources := map[string]bool{}
+	var traceMatches int
+	for line := range strings.SplitSeq(strings.TrimSpace(string(serverBytes)), "\n") {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("decode server jsonl %q: %v", line, err)
+		}
+		if src, ok := rec["source"].(string); ok {
+			sources[src] = true
+		}
+		if rec["trace_id"] == wantTraceID {
+			traceMatches++
+		}
+	}
+	for _, wantSrc := range []string{"slog", "hertz", "sqlite"} {
+		if !sources[wantSrc] {
+			t.Fatalf("expected source %q in server jsonl, saw %v", wantSrc, sources)
+		}
+	}
+	if traceMatches < 5 {
+		t.Fatalf("expected >=5 records carrying trace_id %s, got %d", wantTraceID, traceMatches)
+	}
+
+	errorLines := strings.Split(strings.TrimSpace(string(errorBytes)), "\n")
+	if len(errorLines) != 3 {
+		t.Fatalf("expected 3 error records (slog + hertz + sqlite) in ello-error.jsonl, got %d:\n%s", len(errorLines), string(errorBytes))
+	}
+	for _, line := range errorLines {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("decode error jsonl %q: %v", line, err)
+		}
+		if rec["level"] != "error" {
+			t.Fatalf("ello-error.jsonl contained non-error level %v", rec["level"])
+		}
+	}
+
+	// Verify mock OTLP collector received Bearer auth, custom header, non-empty TraceId, and redacted payloads.
+	mu.Lock()
+	defer mu.Unlock()
+	if len(otlpReqs) == 0 {
+		t.Fatal("expected mock OTLP server to receive at least 1 log export batch")
+	}
+	var otlpTraceMatches int
+	for i, reqPB := range otlpReqs {
+		if otlpPaths[i] != applogger.DefaultOTLPLogsPath {
+			t.Fatalf("OTLP path = %q, want %q", otlpPaths[i], applogger.DefaultOTLPLogsPath)
+		}
+		if otlpAuths[i] != "Bearer "+otlpToken {
+			t.Fatalf("OTLP Authorization = %q, want Bearer <token>", otlpAuths[i])
+		}
+		if otlpHeaders[i] != "wired" {
+			t.Fatalf("OTLP X-Ello-Test = %q, want wired", otlpHeaders[i])
+		}
+		for _, rl := range reqPB.GetResourceLogs() {
+			for _, sl := range rl.GetScopeLogs() {
+				for _, lr := range sl.GetLogRecords() {
+					if hex.EncodeToString(lr.GetTraceId()) == wantTraceID {
+						otlpTraceMatches++
+					}
+					body := lr.GetBody().GetStringValue()
+					for _, secret := range []string{otlpToken, adminToken, leakedERT} {
+						if strings.Contains(body, secret) {
+							t.Fatalf("OTLP log body leaked secret %q: %q", secret, body)
+						}
+					}
+				}
+			}
+		}
+	}
+	if otlpTraceMatches < 5 {
+		t.Fatalf("expected >=5 OTLP log records with TraceId %s, got %d", wantTraceID, otlpTraceMatches)
+	}
+
+	// Traversal ELLO_LOG_DIR must fail closed.
+	t.Setenv("ELLO_LOG_DIR", filepath.Join(home, "sub")+string(filepath.Separator)+".."+string(filepath.Separator)+"escape")
+	if _, err := initServeLogger(context.Background(), cfg, "0.9.9-test", dataDir, "", &stderrBuf); err == nil {
+		t.Fatal("expected traversal ELLO_LOG_DIR to be rejected by initServeLogger")
 	}
 }

@@ -28,7 +28,7 @@ type otlpComponent struct {
 	secrets    []string
 }
 
-func buildOTLPComponent(cfg OTLPConfig, defaultEnabler zapcore.LevelEnabler) (otlpComponent, error) {
+func buildOTLPComponent(ctx context.Context, cfg OTLPConfig, defaultEnabler zapcore.LevelEnabler) (otlpComponent, error) {
 	rawEndpoint := strings.TrimSpace(cfg.Endpoint)
 	if rawEndpoint == "" {
 		return otlpComponent{}, nil
@@ -73,7 +73,7 @@ func buildOTLPComponent(cfg OTLPConfig, defaultEnabler zapcore.LevelEnabler) (ot
 		otlploghttp.WithRetry(otlploghttp.RetryConfig{Enabled: false}),
 	}
 
-	exporter, err := otlploghttp.New(context.Background(), expOpts...)
+	exporter, err := otlploghttp.New(ctx, expOpts...)
 	if err != nil {
 		return otlpComponent{}, fmt.Errorf("create otlp log exporter: %w", err)
 	}

@@ -411,3 +411,35 @@ func TestRejectSymlinkLogDir(t *testing.T) {
 		t.Fatalf("expected symlink log directory to be rejected")
 	}
 }
+
+func TestInstalledDefaultLifecycle(t *testing.T) {
+	prev, hadPrev := InstalledDefault()
+	t.Cleanup(func() {
+		if hadPrev {
+			SetDefault(prev)
+		} else {
+			SetDefault(nil)
+		}
+	})
+
+	SetDefault(nil)
+	if got, ok := InstalledDefault(); ok || got != nil {
+		t.Fatalf("InstalledDefault() after nil reset = (%v, %t), want (nil, false)", got, ok)
+	}
+
+	l, err := New(Config{Level: "info"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = l.Shutdown(context.Background()) }()
+
+	SetDefault(l)
+	if got, ok := InstalledDefault(); !ok || got != l {
+		t.Fatalf("InstalledDefault() after SetDefault = (%v, %t), want (%v, true)", got, ok, l)
+	}
+
+	SetDefault(nil)
+	if got, ok := InstalledDefault(); ok || got != nil {
+		t.Fatalf("InstalledDefault() after second reset = (%v, %t), want (nil, false)", got, ok)
+	}
+}

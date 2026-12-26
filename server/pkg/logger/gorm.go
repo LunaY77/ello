@@ -169,14 +169,14 @@ func (g *gormAdapter) Trace(ctx context.Context, begin time.Time, fc func() (sql
 	case err != nil && g.logLevel >= glogger.Error && (!errors.Is(err, glogger.ErrRecordNotFound) || !g.ignoreRecordNotFound):
 		sql, rows := fc()
 		g.write(ctx, zapcore.ErrorLevel, "sql query error", err,
-			zap.String("sql", sql),
+			zap.String("sql", g.sanitizeSQL(sql)),
 			zap.Int64("rows", rows),
 			zap.Float64("elapsed_ms", elapsedMS),
 		)
 	case g.slowThreshold > 0 && elapsed > g.slowThreshold && g.logLevel >= glogger.Warn:
 		sql, rows := fc()
 		g.write(ctx, zapcore.WarnLevel, "slow sql query", nil,
-			zap.String("sql", sql),
+			zap.String("sql", g.sanitizeSQL(sql)),
 			zap.Int64("rows", rows),
 			zap.Float64("elapsed_ms", elapsedMS),
 			zap.Float64("slow_threshold_ms", float64(g.slowThreshold.Microseconds())/1000.0),
@@ -184,11 +184,55 @@ func (g *gormAdapter) Trace(ctx context.Context, begin time.Time, fc func() (sql
 	case g.logLevel >= glogger.Info:
 		sql, rows := fc()
 		g.write(ctx, zapcore.InfoLevel, "sql query", nil,
-			zap.String("sql", sql),
+			zap.String("sql", g.sanitizeSQL(sql)),
 			zap.Int64("rows", rows),
 			zap.Float64("elapsed_ms", elapsedMS),
 		)
 	}
+}
+
+func (g *gormAdapter) sanitizeSQL(sql string) string {
+	if !g.parameterizedQueries {
+		return sql
+	}
+	return scrubSQLStringLiterals(sql)
+}
+
+// scrubSQLStringLiterals replaces single-quoted ('...') and double-quoted
+// ("...") SQL string literals (handling doubled quote escapes while leaving
+// backtick-quoted SQLite identifiers intact) with '?' / "?". This provides
+// defense in depth for GORM query paths such as DB.Scan that internally swap in
+// gorm/logger.Recorder (bypassing per-DB ParamsFilter) and for gormlite's
+// ExplainSQL double-quoted string formatting.
+func scrubSQLStringLiterals(sql string) string {
+	if !strings.ContainsAny(sql, `'"`) {
+		return sql
+	}
+	var b strings.Builder
+	b.Grow(len(sql))
+	var quote byte
+	for i := 0; i < len(sql); i++ {
+		ch := sql[i]
+		if quote == 0 {
+			if ch == '\'' || ch == '"' {
+				quote = ch
+				b.WriteByte(ch)
+				b.WriteByte('?')
+				b.WriteByte(ch)
+				continue
+			}
+			b.WriteByte(ch)
+			continue
+		}
+		if ch == quote {
+			if i+1 < len(sql) && sql[i+1] == quote {
+				i++
+				continue
+			}
+			quote = 0
+		}
+	}
+	return b.String()
 }
 
 func (g *gormAdapter) write(ctx context.Context, lvl zapcore.Level, msg string, err error, extra ...zap.Field) {

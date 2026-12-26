@@ -21,11 +21,12 @@ import (
 	"github.com/ncruces/go-sqlite3/vfs/memdb"
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/LunaY77/ello/server/biz/dal/migrations"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	applogger "github.com/LunaY77/ello/server/pkg/logger"
 )
 
 const (
@@ -43,7 +44,11 @@ type Options struct {
 	SlowTxWarn         time.Duration
 	OnSlowTx           func(elapsed time.Duration)
 	Logger             *slog.Logger
-	Clock              func() time.Time
+	// GormLogger optionally overrides the GORM SQL logger adapter. When nil,
+	// Open mounts pkg/logger.NewGormLogger over the installed process default
+	// logger if present, or stays silent in isolated unit tests and offline tools.
+	GormLogger gormlogger.Interface
+	Clock      func() time.Time
 }
 
 // DBPair holds physically separated WriterDB and ReaderDB pools alongside
@@ -90,7 +95,7 @@ func Open(ctx context.Context, opts Options) (*DBPair, error) {
 
 	gormCfg := &gorm.Config{
 		TranslateError: true,
-		Logger:         logger.Default.LogMode(logger.Silent),
+		Logger:         resolveGormLogger(opts),
 	}
 
 	writerDB, writerSQL, err := openPool(buildWriterDSN(targetPath, opts.BusyTimeoutMS, isMemory), 1, gormCfg)
@@ -284,6 +289,23 @@ func normalizeOptions(opts Options) Options {
 		opts.Clock = func() time.Time { return time.Now().UTC() }
 	}
 	return opts
+}
+
+// resolveGormLogger chooses the GORM logger attached to both WriterDB and
+// ReaderDB. An explicit opts.GormLogger wins first; otherwise, if the host
+// process installed a default structured logger via logger.SetDefault (such as
+// ello-server serve), GORM is wired through logger.NewGormLogger with
+// source="sqlite", SlowThreshold=200ms, IgnoreRecordNotFoundError=true, and
+// ParameterizedQueries=true. Isolated unit tests and offline CLI tools that do
+// not install a global logger remain silent with zero stderr side effects.
+func resolveGormLogger(opts Options) gormlogger.Interface {
+	if opts.GormLogger != nil {
+		return opts.GormLogger
+	}
+	if installed, ok := applogger.InstalledDefault(); ok {
+		return applogger.NewGormLogger(installed)
+	}
+	return gormlogger.Default.LogMode(gormlogger.Silent)
 }
 
 func prepareTargetPath(rawPath string, isMemory bool) (string, string, error) {

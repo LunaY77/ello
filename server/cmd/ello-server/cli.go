@@ -262,6 +262,23 @@ func runServe(ctx context.Context, cmd *cobra.Command, version string, gopts *gl
 	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	dataDir, _, _ := app.ResolvePaths(app.Options{
+		Config:  cfg,
+		DataDir: gopts.dataDir,
+	})
+	logHandle, err := initServeLogger(sigCtx, cfg, version, dataDir, sopts.token, stderr)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = logHandle.Shutdown(sigCtx)
+	}()
+	logHandle.logger.Info(sigCtx, "ello-server logging initialized",
+		"log_dir", logHandle.logDir,
+		"level", logHandle.level,
+		"otlp_enabled", logHandle.otlpEnabled,
+	)
+
 	a, err := app.New(sigCtx, app.Options{
 		Version:         version,
 		Config:          cfg,
@@ -277,6 +294,7 @@ func runServe(ctx context.Context, cmd *cobra.Command, version string, gopts *gl
 		ErrorWriter:     stderr,
 	})
 	if err != nil {
+		logHandle.logger.ErrorErr(sigCtx, "ello-server initialization failed", err)
 		return err
 	}
 	return a.Serve(sigCtx)

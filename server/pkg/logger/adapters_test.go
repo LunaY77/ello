@@ -212,6 +212,26 @@ func TestGormLoggerAdapterRealSQLiteAndBehavior(t *testing.T) {
 	if len(strictRecs) != 1 || strictRecs[0]["level"] != "error" {
 		t.Fatalf("expected ErrRecordNotFound error when IgnoreRecordNotFound=false, got %v", strictRecs)
 	}
+
+	// Verify DB.Scan (which uses gorm/logger.Recorder and bypasses ParamsFilter)
+	// still scrubs gormlite double-quoted and standard single-quoted string
+	// literals when ParameterizedQueries is enabled.
+	buf.Reset()
+	var scanOut int
+	_ = db.WithContext(ctx).Raw("SELECT * FROM `missing_scan_tbl` WHERE secret = ? AND note = ? AND inline = 'literal-inline-secret'", "plain-bind-secret", "it's a \"quoted\" secret").Scan(&scanOut).Error
+	if strings.Contains(buf.String(), "plain-bind-secret") ||
+		strings.Contains(buf.String(), "quoted") ||
+		strings.Contains(buf.String(), "literal-inline-secret") {
+		t.Fatalf("GORM DB.Scan leaked SQL string literal: %s", buf.String())
+	}
+	scanRecs := parseJSONLines(t, buf.Bytes())
+	if len(scanRecs) != 1 {
+		t.Fatalf("expected 1 DB.Scan error log, got %v", scanRecs)
+	}
+	loggedSQL, _ := scanRecs[0]["sql"].(string)
+	if !strings.Contains(loggedSQL, "`missing_scan_tbl`") || !strings.Contains(loggedSQL, `"?"`) || !strings.Contains(loggedSQL, `'?'`) {
+		t.Fatalf("expected backtick table preserved and quoted literals scrubbed in DB.Scan log, got %q", loggedSQL)
+	}
 }
 
 type sampleLogValuer struct {
