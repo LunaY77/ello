@@ -108,6 +108,8 @@ func TestEventWaitEarlyMatchAtomicallyVoidsDeadlineAlarm(t *testing.T) {
 			MatchRefID:      "sdisp_early_1",
 			Timeout:         10 * time.Minute,
 			PromptNote:      "Check worker output once done",
+			Traceparent:     "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+			Tracestate:      "ello=early",
 		})
 		if err != nil || armed.State != eventwait.WaitStateActive || armed.DeadlineAt == nil {
 			t.Fatalf("Create armed wait: %+v err=%v", armed, err)
@@ -139,6 +141,10 @@ func TestEventWaitEarlyMatchAtomicallyVoidsDeadlineAlarm(t *testing.T) {
 		wakes := sched.snapshot()
 		if len(wakes) != 1 || !strings.Contains(wakes[0].Text, "[event_wait:resolved]") || !strings.Contains(wakes[0].Text, "Worker completed implementation") {
 			t.Fatalf("expected exactly 1 early-resolved wake, got %+v", wakes)
+		}
+		if wakes[0].Traceparent == nil || *wakes[0].Traceparent != "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" ||
+			wakes[0].Tracestate == nil || *wakes[0].Tracestate != "ello=early" {
+			t.Fatalf("expected traceparent/tracestate propagated on early-resolved wake, got %+v", wakes[0])
 		}
 	})
 }
@@ -183,6 +189,8 @@ func TestEventWaitDeadlineTimeoutWakeAndRestartRecovery(t *testing.T) {
 			MatchRefID:      "sdisp_slow_1",
 			Timeout:         5 * time.Minute,
 			PromptNote:      "Follow up if still running",
+			Traceparent:     "00-abcdef0123456789abcdef0123456789-1122334455667788-01",
+			Tracestate:      "ello=timeout",
 		})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
@@ -215,6 +223,10 @@ func TestEventWaitDeadlineTimeoutWakeAndRestartRecovery(t *testing.T) {
 		wakes := schedAfter.snapshot()
 		if len(wakes) != 1 || !strings.Contains(wakes[0].Text, "[event_wait:timed_out]") || !strings.Contains(wakes[0].Text, "dispatch=sdisp_slow_1 status=running") {
 			t.Fatalf("expected structured timeout wake with live target status, got %+v", wakes)
+		}
+		if wakes[0].Traceparent == nil || *wakes[0].Traceparent != "00-abcdef0123456789abcdef0123456789-1122334455667788-01" ||
+			wakes[0].Tracestate == nil || *wakes[0].Tracestate != "ello=timeout" {
+			t.Fatalf("expected traceparent/tracestate preserved across restart timeout wake, got %+v", wakes[0])
 		}
 
 		// Verify persisted state is timed_out.

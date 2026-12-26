@@ -668,7 +668,7 @@ type BrowserActionEffects struct {
 	NewTabIds       []string                 `json:"new_tab_ids"`
 	ConsoleErrors   []string                 `json:"console_errors"`
 	Dialogs         []string                 `json:"dialogs"`
-	Downloads       []string                 `json:"downloads"`
+	Downloads       []BrowserDownloadEffect  `json:"downloads"`
 	BlockedPrint    bool                     `json:"blocked_print"`
 	DeltaSnapshot   string                   `json:"delta_snapshot,omitempty"`
 	HandoffDetected *BrowserHandoffDetection `json:"handoff_detected,omitempty"`
@@ -676,10 +676,11 @@ type BrowserActionEffects struct {
 
 // BrowserActionExtraArgs is an IDL-generated DTO for the Ello CLI.
 type BrowserActionExtraArgs struct {
-	Annotate  bool   `json:"annotate,omitempty"`
-	Direction string `json:"direction,omitempty"`
-	Amount    int32  `json:"amount,omitempty"`
-	Ms        int32  `json:"ms,omitempty"`
+	Annotate   bool   `json:"annotate,omitempty"`
+	Direction  string `json:"direction,omitempty"`
+	Amount     int32  `json:"amount,omitempty"`
+	Ms         int32  `json:"ms,omitempty"`
+	PromptText string `json:"prompt_text,omitempty"`
 }
 
 // BrowserActionResult is an IDL-generated DTO for the Ello CLI.
@@ -759,14 +760,32 @@ type BrowserCursorPosition struct {
 	Label string  `json:"label,omitempty"`
 }
 
+// BrowserDownloadEffect is an IDL-generated DTO for the Ello CLI.
+type BrowserDownloadEffect struct {
+	Filename           string `json:"filename"`
+	Url                string `json:"url"`
+	MimeType           string `json:"mime_type,omitempty"`
+	SizeBytes          int64  `json:"size_bytes,omitempty"`
+	InitiatedByBotId   string `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string `json:"initiated_by_bot_name,omitempty"`
+}
+
 // BrowserHandoffDetection is an IDL-generated DTO for the Ello CLI.
 type BrowserHandoffDetection struct {
-	Category       string `json:"category"`
-	InboxReason    string `json:"inbox_reason"`
-	RealtimeReason string `json:"realtime_reason"`
-	Origin         string `json:"origin"`
-	MatchedSignal  string `json:"matched_signal"`
-	Instruction    string `json:"instruction"`
+	Category           string `json:"category"`
+	InboxReason        string `json:"inbox_reason"`
+	RealtimeReason     string `json:"realtime_reason"`
+	Origin             string `json:"origin"`
+	MatchedSignal      string `json:"matched_signal"`
+	Instruction        string `json:"instruction"`
+	Reason             string `json:"reason"`
+	ReasonLabel        string `json:"reason_label"`
+	Domain             string `json:"domain,omitempty"`
+	TriggerAction      string `json:"trigger_action,omitempty"`
+	TriggerSelector    string `json:"trigger_selector,omitempty"`
+	MatchedRule        string `json:"matched_rule,omitempty"`
+	InitiatedByBotId   string `json:"initiated_by_bot_id,omitempty"`
+	InitiatedByBotName string `json:"initiated_by_bot_name,omitempty"`
 }
 
 // BrowserHandoffResumeResponse is an IDL-generated DTO for the Ello CLI.
@@ -842,21 +861,22 @@ func (m *BrowserTabListResponse) ensureNonNilSlices() {
 
 // BrowserTabView is an IDL-generated DTO for the Ello CLI.
 type BrowserTabView struct {
-	BrowserTabId       string `json:"browser_tab_id"`
-	SessionId          string `json:"session_id,omitempty"`
-	ProjectId          string `json:"project_id,omitempty"`
-	ProfileId          string `json:"profile_id"`
-	Url                string `json:"url"`
-	Title              string `json:"title"`
-	HostKind           string `json:"host_kind"`
-	IsPinned           bool   `json:"is_pinned"`
-	OpenedBy           string `json:"opened_by"`
-	HandoffActive      bool   `json:"handoff_active"`
-	HandoffInboxItemId string `json:"handoff_inbox_item_id,omitempty"`
-	ControlOwner       string `json:"control_owner"`
-	ControlEpoch       int64  `json:"control_epoch"`
-	LastActiveAt       string `json:"last_active_at"`
-	CreatedAt          string `json:"created_at"`
+	BrowserTabId       string                   `json:"browser_tab_id"`
+	SessionId          string                   `json:"session_id,omitempty"`
+	ProjectId          string                   `json:"project_id,omitempty"`
+	ProfileId          string                   `json:"profile_id"`
+	Url                string                   `json:"url"`
+	Title              string                   `json:"title"`
+	HostKind           string                   `json:"host_kind"`
+	IsPinned           bool                     `json:"is_pinned"`
+	OpenedBy           string                   `json:"opened_by"`
+	HandoffActive      bool                     `json:"handoff_active"`
+	HandoffInboxItemId string                   `json:"handoff_inbox_item_id,omitempty"`
+	ControlOwner       string                   `json:"control_owner"`
+	ControlEpoch       int64                    `json:"control_epoch"`
+	LastActiveAt       string                   `json:"last_active_at"`
+	CreatedAt          string                   `json:"created_at"`
+	HandoffDetection   *BrowserHandoffDetection `json:"handoff_detection,omitempty"`
 }
 
 // CancelDelegationRequest is an IDL-generated DTO for the Ello CLI.
@@ -2839,10 +2859,11 @@ type InternalBotSummary struct {
 
 // InternalBrowserActionExtraArgs is an IDL-generated DTO for the Ello CLI.
 type InternalBrowserActionExtraArgs struct {
-	Annotate  bool   `json:"annotate,omitempty"`
-	Direction string `json:"direction,omitempty"`
-	Amount    int32  `json:"amount,omitempty"`
-	Ms        int32  `json:"ms,omitempty"`
+	Annotate   bool   `json:"annotate,omitempty"`
+	Direction  string `json:"direction,omitempty"`
+	Amount     int32  `json:"amount,omitempty"`
+	Ms         int32  `json:"ms,omitempty"`
+	PromptText string `json:"prompt_text,omitempty"`
 }
 
 // InternalBrowserActionPayload is an IDL-generated DTO for the Ello CLI.

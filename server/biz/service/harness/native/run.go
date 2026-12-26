@@ -25,7 +25,6 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/attribute"
 
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -41,18 +40,27 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/skill"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
-	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 type nativeRunHandle struct {
-	runID  string
-	state  *loop.RunState
-	cancel context.CancelFunc
-	done   chan struct{}
+	runID       string
+	state       *loop.RunState
+	genProvider *otelGenerationProvider
+	cancel      context.CancelFunc
+	done        chan struct{}
 
 	mu      sync.Mutex
 	outcome scheduler.RunOutcome
 	err     error
+}
+
+// EmittedGenerationUsage reports whether at least one recording per-turn
+// `ello.generation` span emitted token usage for this run.
+func (h *nativeRunHandle) EmittedGenerationUsage() bool {
+	if h == nil || h.genProvider == nil {
+		return false
+	}
+	return h.genProvider.EmittedUsage()
 }
 
 func (a *Adapter) launchHandle(
@@ -113,8 +121,13 @@ func (a *Adapter) launchHandle(
 	if strings.TrimSpace(modelName) == "" {
 		modelName = effectiveModel
 	}
+	genProvider := newOTelGenerationProvider(resolved.Provider, req, modelName)
+	var engProvider agent.Provider
+	if genProvider != nil {
+		engProvider = genProvider
+	}
 	eng, err := loop.NewEngine(loop.Config{
-		Provider:        resolved.Provider,
+		Provider:        engProvider,
 		Model:           modelName,
 		MaxOutputTokens: maxOut,
 		ReasoningEffort: req.Effort,
@@ -130,10 +143,11 @@ func (a *Adapter) launchHandle(
 
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	handle := &nativeRunHandle{
-		runID:  req.RunID,
-		state:  runState,
-		cancel: cancel,
-		done:   make(chan struct{}),
+		runID:       req.RunID,
+		state:       runState,
+		genProvider: genProvider,
+		cancel:      cancel,
+		done:        make(chan struct{}),
 	}
 	userMsg, userInput := prepareNativeTurnInput(req)
 	if userMsg != nil {
@@ -160,18 +174,8 @@ func (a *Adapter) executeRun(
 	defer close(handle.done)
 	defer handle.cancel()
 
-	spanCtx, span := tracer.StartSpan(
-		runCtx,
-		"ello.native.run",
-		attribute.String("ello.run_id", req.RunID),
-		attribute.String("ello.session_id", req.SessionID),
-		attribute.String("ello.bot_id", req.BotID),
-		attribute.String("gen_ai.request.model", modelName),
-	)
-	defer span.End()
-
 	core.EmitEvent(req, sse.EventRunState, nativeRunStatePayload{State: "streaming"})
-	res, err := eng.Run(spanCtx, runState, userInput)
+	res, err := eng.Run(runCtx, runState, userInput)
 
 	var outcome scheduler.RunOutcome
 	extraSecrets := a.dynamicSecretsSnapshot()

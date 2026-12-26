@@ -31,6 +31,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/configs"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 func normalizeHertzRoute(p string) string {
@@ -1314,7 +1315,7 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	if createdBot.HomeSessionID == nil || *createdBot.HomeSessionID == "" {
 		t.Fatalf("expected created bot to have a HomeSessionID: %+v", createdBot)
 	}
-	createdScratchDir := filepath.Join(rt.domains.dataDir, "chat-scratch", *createdBot.HomeSessionID)
+	createdScratchDir := safefs.ScratchDirFor(rt.domains.dataDir, *createdBot.HomeSessionID)
 	if statInfo, statErr := os.Stat(createdScratchDir); statErr != nil || !statInfo.IsDir() {
 		t.Fatalf("expected Home session chat-scratch dir %q pre-created after bot_offer approval, statErr=%v", createdScratchDir, statErr)
 	}

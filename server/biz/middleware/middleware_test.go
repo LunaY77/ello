@@ -608,6 +608,29 @@ func TestPrincipalHasScopeAndRequireScopeMiddleware(t *testing.T) {
 	}
 }
 
+func TestPrincipalIsAgentRunCaseInsensitive(t *testing.T) {
+	cases := []struct {
+		name      string
+		principal *middleware.Principal
+		want      bool
+	}{
+		{name: "nil principal", principal: nil, want: false},
+		{name: "canonical lowercase role", principal: &middleware.Principal{Role: middleware.RoleAgentRun}, want: true},
+		{name: "uppercase role", principal: &middleware.Principal{Role: middleware.Role("AGENT_RUN")}, want: true},
+		{name: "mixed case with whitespace", principal: &middleware.Principal{Role: middleware.Role("  Agent_Run  ")}, want: true},
+		{name: "kind agent_run fallback", principal: &middleware.Principal{Kind: "AGENT_RUN", Role: middleware.RoleLocalAdmin}, want: true},
+		{name: "local admin is not agent run", principal: middleware.LocalAdminPrincipal(), want: false},
+		{name: "ui client is not agent run", principal: &middleware.Principal{Role: middleware.RoleUIClient}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.principal.IsAgentRun(); got != tc.want {
+				t.Fatalf("IsAgentRun() = %v, want %v (principal=%+v)", got, tc.want, tc.principal)
+			}
+		})
+	}
+}
+
 type fakeNetConn struct {
 	network.Conn
 	remote net.Addr

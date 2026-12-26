@@ -85,6 +85,8 @@ type activeRunState struct {
 	botID            string
 	harnessID        sse.HarnessID
 	dispatchID       *string
+	traceparent      string
+	tracestate       string
 	cancelFunc       context.CancelFunc
 	handle           RunHandle
 	cancelRequested  bool

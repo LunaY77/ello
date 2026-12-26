@@ -14,6 +14,8 @@ export type CdpEventListener = (
   params: Record<string, unknown>,
 ) => void;
 
+export type CdpDetachListener = (reason: string) => void;
+
 /**
  * 引用计数管理的 Electron `webContents.debugger` 租约。
  * 多个消费者（如 `CdpWsProxy` 与内部命令）共享同一附加会话，归零或销毁时自动分离并清理监听。
@@ -22,6 +24,7 @@ export class ElectronDebuggerLease {
   private readonly webContents: ElectronWebContents;
   private readonly consumers = new Set<string>();
   private readonly listeners = new Set<CdpEventListener>();
+  private readonly detachObservers = new Set<CdpDetachListener>();
   private attached = false;
   private readonly handleMessage: (
     event: unknown,
@@ -33,14 +36,21 @@ export class ElectronDebuggerLease {
   constructor(webContents: ElectronWebContents) {
     this.webContents = webContents;
     this.handleMessage = (_event, method, params) => {
-      for (const listener of this.listeners) {
+      for (const listener of [...this.listeners]) {
         listener(method, params);
       }
     };
-    this.handleDetach = () => {
+    this.handleDetach = (_event, reason) => {
       this.attached = false;
       this.consumers.clear();
       this.detachListeners();
+      for (const observer of [...this.detachObservers]) {
+        try {
+          observer(typeof reason === 'string' ? reason : 'detached');
+        } catch {
+          // 忽略单个 detach 观察者异常，确保其余观察者与租约清理必达。
+        }
+      }
     };
   }
 
@@ -92,6 +102,14 @@ export class ElectronDebuggerLease {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
+    };
+  }
+
+  /** 订阅 debugger 外部 detach 事件（如用户打开/关闭 DevTools 或目标页重载），返回幂等取消函数。 */
+  onDetach(listener: CdpDetachListener): () => void {
+    this.detachObservers.add(listener);
+    return () => {
+      this.detachObservers.delete(listener);
     };
   }
 

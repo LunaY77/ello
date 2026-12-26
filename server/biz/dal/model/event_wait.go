@@ -15,6 +15,8 @@ type EventWait struct {
 	PromptNote      string  `gorm:"column:prompt_note;not null;default:''"`
 	State           string  `gorm:"column:state;not null;default:'active'"`
 	OutcomeJSON     *string `gorm:"column:outcome_json"`
+	Traceparent     string  `gorm:"column:traceparent;not null;default:''"`
+	Tracestate      string  `gorm:"column:tracestate;not null;default:''"`
 	CreatedAt       string  `gorm:"column:created_at;not null"`
 	ResolvedAt      *string `gorm:"column:resolved_at"`
 }

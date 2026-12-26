@@ -203,6 +203,8 @@ func (s *Service) persistSpawnedTask(
 				MatchRefID:      dispID,
 				DeadlineISO:     &dl,
 				PromptNote:      note,
+				Traceparent:     p.traceparent,
+				Tracestate:      p.tracestate,
 			}, now)
 			if ewErr != nil {
 				return nil, ewErr
@@ -432,6 +434,8 @@ func (s *Service) persistFollowup(
 				MatchRefID:      newDispID,
 				DeadlineISO:     &dl,
 				PromptNote:      note,
+				Traceparent:     tp,
+				Tracestate:      ts,
 			}, now)
 			if ewErr != nil {
 				return nil, ewErr

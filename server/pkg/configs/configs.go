@@ -37,10 +37,14 @@ type DatabaseConfig struct {
 	SlowTxWarnMS       int    `yaml:"slow_tx_warn_ms"`
 }
 
-// TelemetryConfig configures OpenTelemetry OTLP export (e.g., Langfuse v4).
+// TelemetryConfig configures OpenTelemetry span export (none, file, langfuse,
+// or both) and span payload content recording policy.
 type TelemetryConfig struct {
-	ServiceName  string `yaml:"service_name"`
-	OTLPEndpoint string `yaml:"otlp_endpoint"`
+	ServiceName   string `yaml:"service_name"`
+	Exporter      string `yaml:"exporter"`
+	ContentPolicy string `yaml:"content_policy"`
+	OTLPEndpoint  string `yaml:"otlp_endpoint"`
+	FileDir       string `yaml:"file_dir"`
 }
 
 // Load reads and validates a YAML configuration file from path.

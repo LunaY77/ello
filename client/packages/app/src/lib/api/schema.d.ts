@@ -4800,7 +4800,7 @@ export interface components {
       console_errors: string[];
       delta_snapshot?: string | null;
       dialogs: string[];
-      downloads: string[];
+      downloads: components['schemas']['BrowserDownloadEffect'][];
       handoff_detected?:
         components['schemas']['BrowserHandoffDetection'] | null;
       navigated: boolean;
@@ -4816,6 +4816,7 @@ export interface components {
       direction?: string;
       /** Format: int32 */
       ms?: number;
+      prompt_text?: string;
     };
     /** @enum {string} */
     BrowserActionKind:
@@ -4909,14 +4910,35 @@ export interface components {
       /** Format: double */
       y?: number;
     };
+    /**
+     * @description BrowserDownloadEffect describes a browser file download triggered during an
+     *      action along with its initiating Bot attribution metadata.
+     */
+    BrowserDownloadEffect: {
+      filename: string;
+      initiated_by_bot_id?: string | null;
+      initiated_by_bot_name?: string | null;
+      mime_type?: string | null;
+      /** Format: int64 */
+      size_bytes?: number | null;
+      url: string;
+    };
     /** @description BrowserHandoffDetection describes a matched human-handoff boundary event. */
     BrowserHandoffDetection: {
       category: string;
+      domain?: string | null;
       inbox_reason: string;
+      initiated_by_bot_id?: string | null;
+      initiated_by_bot_name?: string | null;
       instruction: string;
+      matched_rule?: string | null;
       matched_signal: string;
       origin: string;
       realtime_reason: string;
+      reason: string;
+      reason_label: string;
+      trigger_action?: string | null;
+      trigger_selector?: string | null;
     };
     /** @enum {string} */
     BrowserHandoffReason:
@@ -4989,6 +5011,8 @@ export interface components {
       control_owner: components['schemas']['BrowserControlOwner'];
       created_at: string;
       handoff_active: boolean;
+      handoff_detection?:
+        components['schemas']['BrowserHandoffDetection'] | null;
       handoff_inbox_item_id?: string | null;
       host_kind: components['schemas']['BrowserHostKind'];
       is_pinned: boolean;

@@ -17,6 +17,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 type queueItemUpdateSpec struct {
@@ -581,6 +582,24 @@ func (s *RunScheduler) enqueueItem(
 	priority int64,
 	dispatchID *string,
 ) (*model.RunQueueItem, error) {
+	item.Traceparent = strings.TrimSpace(item.Traceparent)
+	item.Tracestate = strings.TrimSpace(item.Tracestate)
+	if item.Traceparent == "" {
+		ctxTP, ctxTS := tracer.InjectTraceHeaders(ctx)
+		item.Traceparent = ctxTP
+		if item.Tracestate == "" {
+			item.Tracestate = ctxTS
+		}
+	}
+	var traceparentPtr, tracestatePtr *string
+	if item.Traceparent != "" {
+		tp := item.Traceparent
+		traceparentPtr = &tp
+	}
+	if item.Tracestate != "" {
+		ts := item.Tracestate
+		tracestatePtr = &ts
+	}
 	rawPayload, err := json.Marshal(item)
 	if err != nil {
 		return nil, fmt.Errorf("marshal run_queue_item payload: %w", err)
@@ -614,6 +633,8 @@ func (s *RunScheduler) enqueueItem(
 			TriggerKind:  triggerKind,
 			Priority:     priority,
 			DispatchID:   sse.CloneStringPtr(dispatchID),
+			Traceparent:  traceparentPtr,
+			Tracestate:   tracestatePtr,
 		}
 		if cErr := rq.WithContext(ctx).Create(row); cErr != nil {
 			return nil, fmt.Errorf("insert run_queue_item %q: %w", qid, cErr)
@@ -765,7 +786,7 @@ func validateStoredQueueDeliveryMode(m DeliveryMode) error {
 func deserializeQueueInput(row *model.RunQueueItem) RunInputItem {
 	var parsed RunInputItem
 	if err := json.Unmarshal([]byte(row.PayloadJSON), &parsed); err != nil {
-		return RunInputItem{
+		parsed = RunInputItem{
 			InputID:    row.InputID,
 			Text:       row.PayloadJSON,
 			SourceKind: "app",
@@ -776,6 +797,12 @@ func deserializeQueueInput(row *model.RunQueueItem) RunInputItem {
 	}
 	if parsed.SourceKind == "" {
 		parsed.SourceKind = "app"
+	}
+	if strings.TrimSpace(parsed.Traceparent) == "" && row.Traceparent != nil {
+		parsed.Traceparent = strings.TrimSpace(*row.Traceparent)
+	}
+	if strings.TrimSpace(parsed.Tracestate) == "" && row.Tracestate != nil {
+		parsed.Tracestate = strings.TrimSpace(*row.Tracestate)
 	}
 	return parsed
 }

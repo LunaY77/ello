@@ -270,9 +270,11 @@ func (a *orchestrateSchedulerAdapter) SubmitMessage(ctx context.Context, req por
 	res, err := a.sessions.Scheduler().SubmitMessage(
 		ctx,
 		req.SessionID, scheduler.RunInputItem{
-			InputID:    inputID,
-			Text:       req.Text,
-			SourceKind: req.SourceKind,
+			InputID:     inputID,
+			Text:        req.Text,
+			SourceKind:  req.SourceKind,
+			Traceparent: derefTrimmedStr(req.Traceparent),
+			Tracestate:  derefTrimmedStr(req.Tracestate),
 		}, scheduler.DeliveryMode(req.DeliveryMode), req.TriggerKind,
 		req.DispatchID,
 	)
@@ -576,6 +578,13 @@ func firstNonEmptyStr(primary, fallback string) string {
 	return fallback
 }
 
+func derefTrimmedStr(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(*s)
+}
+
 func optionalStrPtr(s string) *string {
 	if s == "" {
 		return nil
@@ -733,9 +742,11 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	subRes, err := a.sessions.Scheduler().SubmitMessage(
 		ctx,
 		sessID, scheduler.RunInputItem{
-			InputID:    constants.MustNewPrefixedID(constants.PrefixWorkflowRun),
-			Text:       req.Prompt,
-			SourceKind: "workflow",
+			InputID:     constants.MustNewPrefixedID(constants.PrefixWorkflowRun),
+			Text:        req.Prompt,
+			SourceKind:  "workflow",
+			Traceparent: derefTrimmedStr(req.Traceparent),
+			Tracestate:  derefTrimmedStr(req.Tracestate),
 		}, scheduler.DeliveryAuto, "workflow",
 		nil,
 	)

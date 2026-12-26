@@ -35,10 +35,16 @@ type Principal struct {
 	AgentScope *AgentScope `json:"-"`
 }
 
-// IsAgentRun reports whether p represents a loopback-bound single-run agent
-// caller carrying a non-nil AgentScope.
+// IsAgentRun reports whether p represents an authenticated scoped Agent run
+// principal (ert_ token / RoleAgentRun), which must never obtain host-control
+// privileges on public control-plane endpoints. It matches both canonical role
+// and Kind fail-closed even when AgentScope is absent.
 func (p *Principal) IsAgentRun() bool {
-	return p != nil && canonicalRoleClass(p.Role) == RoleAgentRun && p.AgentScope != nil
+	if p == nil {
+		return false
+	}
+	return canonicalRoleClass(p.Role) == RoleAgentRun ||
+		strings.EqualFold(strings.TrimSpace(p.Kind), string(RoleAgentRun))
 }
 
 // CanManageControlPlane reports whether p may access control-plane management
@@ -252,7 +258,7 @@ func authenticateRequest(
 		if principal == nil {
 			return nil, errno.Unauthorized
 		}
-		if canonicalRoleClass(principal.Role) == RoleAgentRun {
+		if principal.IsAgentRun() {
 			if !IsLoopbackOrUnixPeer(c) {
 				return nil, errno.Forbidden.
 					WithMessage("Agent run tokens are only accepted over loopback or Unix domain socket connections.").

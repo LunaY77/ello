@@ -67,6 +67,7 @@ message BrowserTabView {
   int64 control_epoch = 13 [(api.go_tag) = 'json:"control_epoch"'];
   string last_active_at = 14 [(api.go_tag) = 'json:"last_active_at"'];
   string created_at = 15 [(api.go_tag) = 'json:"created_at"'];
+  optional BrowserHandoffDetection handoff_detection = 16;
 }
 
 // BrowserTabListResponse wraps controlled browser tab summaries.
@@ -135,6 +136,7 @@ message BrowserActionExtraArgs {
   string direction = 2 [(api.body) = "direction", (api.go_tag) = 'json:"direction,omitempty"'];
   int32 amount = 3 [(api.body) = "amount", (api.go_tag) = 'json:"amount,omitempty"'];
   int32 ms = 4 [(api.body) = "ms", (api.go_tag) = 'json:"ms,omitempty"'];
+  string prompt_text = 5 [(api.body) = "prompt_text", (api.go_tag) = 'json:"prompt_text,omitempty"'];
 }
 
 // BrowserActionStep describes a single browser action step inside a batch request.
@@ -193,6 +195,25 @@ message BrowserHandoffDetection {
   string origin = 4 [(api.go_tag) = 'json:"origin"'];
   string matched_signal = 5 [(api.go_tag) = 'json:"matched_signal"'];
   string instruction = 6 [(api.go_tag) = 'json:"instruction"'];
+  string reason = 7 [(api.go_tag) = 'json:"reason"'];
+  string reason_label = 8 [(api.go_tag) = 'json:"reason_label"'];
+  optional string domain = 9;
+  optional string trigger_action = 10;
+  optional string trigger_selector = 11;
+  optional string matched_rule = 12;
+  optional string initiated_by_bot_id = 13;
+  optional string initiated_by_bot_name = 14;
+}
+
+// BrowserDownloadEffect describes a browser file download triggered during an
+// action along with its initiating Bot attribution metadata.
+message BrowserDownloadEffect {
+  string filename = 1 [(api.go_tag) = 'json:"filename"'];
+  string url = 2 [(api.go_tag) = 'json:"url"'];
+  optional string mime_type = 3;
+  optional int64 size_bytes = 4;
+  optional string initiated_by_bot_id = 5;
+  optional string initiated_by_bot_name = 6;
 }
 
 // BrowserActionEffects summarizes redacted side effects of a browser action.
@@ -203,7 +224,7 @@ message BrowserActionEffects {
   repeated string new_tab_ids = 4 [(api.go_tag) = 'json:"new_tab_ids"'];
   repeated string console_errors = 5 [(api.go_tag) = 'json:"console_errors"'];
   repeated string dialogs = 6 [(api.go_tag) = 'json:"dialogs"'];
-  repeated string downloads = 7 [(api.go_tag) = 'json:"downloads"'];
+  repeated BrowserDownloadEffect downloads = 7 [(api.go_tag) = 'json:"downloads"'];
   bool blocked_print = 8 [(api.go_tag) = 'json:"blocked_print"'];
   optional string delta_snapshot = 9;
   optional BrowserHandoffDetection handoff_detected = 10;

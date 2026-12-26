@@ -6,9 +6,10 @@ package agy
 // Security & concurrency invariants:
 //   - Process-level `agy acp` launch env NEVER contains per-run ELLO_RUN_TOKEN,
 //     ELLO_RUN_ID, ELLO_SESSION_ID, ELLO_BOT_ID, ELLO_PROJECT_ID, ELLO_SWARM_ID,
-//     or ELLO_DISPATCH_ID when SessionEnvDir is configured; instead `agy acp`
-//     inherits static ELLO_INTERNAL_URL, ELLO_URL, ELLO_ACP_SESSION_ENV_DIR,
-//     and bundled `ello` CLI PATH.
+//     ELLO_DISPATCH_ID, TRACEPARENT, or TRACESTATE (from either per-run overrides
+//     or host environment inheritance) when SessionEnvDir is configured; instead
+//     `agy acp` inherits static ELLO_INTERNAL_URL, ELLO_URL,
+//     ELLO_ACP_SESSION_ENV_DIR, and bundled `ello` CLI PATH.
 //   - `agy acp` automatically exports ANTIGRAVITY_CONVERSATION_ID=<acpSessionId>
 //     into every tool shell. This manager atomically publishes credentials to
 //     `$ELLO_HOME/run/acp-sessions/<acpSessionId>.json` via
@@ -54,6 +55,8 @@ var perRunBridgeEnvKeys = map[string]struct{}{
 	"ELLO_SWARM_ID":      {},
 	"ELLO_DISPATCH_ID":   {},
 	"ELLO_RUN_AUTH_FILE": {},
+	"TRACEPARENT":        {},
+	"TRACESTATE":         {},
 }
 
 // ACPSessionAuthPayload is the JSON credential file schema written to
@@ -67,6 +70,8 @@ type ACPSessionAuthPayload struct {
 	ProjectID   string `json:"project_id,omitempty"`
 	SwarmID     string `json:"swarm_id,omitempty"`
 	DispatchID  string `json:"dispatch_id,omitempty"`
+	Traceparent string `json:"traceparent,omitempty"`
+	Tracestate  string `json:"tracestate,omitempty"`
 }
 
 // ValidateACPSessionID verifies that id is a safe single-segment file stem
@@ -120,7 +125,32 @@ func ExtractSessionAuthPayload(env map[string]string) (ACPSessionAuthPayload, bo
 		ProjectID:   strings.TrimSpace(env["ELLO_PROJECT_ID"]),
 		SwarmID:     strings.TrimSpace(env["ELLO_SWARM_ID"]),
 		DispatchID:  strings.TrimSpace(env["ELLO_DISPATCH_ID"]),
+		Traceparent: strings.TrimSpace(env["TRACEPARENT"]),
+		Tracestate:  strings.TrimSpace(env["TRACESTATE"]),
 	}, true
+}
+
+// StripPerRunBridgeHostEnv removes dynamic per-run bridge variables — including
+// any host-inherited TRACEPARENT and TRACESTATE — from a `KEY=VALUE` host
+// environment slice before launching a pooled `agy acp` subprocess. Stripping
+// host trace headers ensures `ello` CLI in tool shells strictly consumes the
+// per-session rotated `<acpSessionId>.json` file instead of stale host env vars.
+func StripPerRunBridgeHostEnv(base []string) []string {
+	if len(base) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(base))
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if _, strip := perRunBridgeEnvKeys[strings.ToUpper(strings.TrimSpace(k))]; strip {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // StripPerRunBridgeEnv returns a copy of env and extraPass with all per-run
