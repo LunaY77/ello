@@ -100,8 +100,8 @@ func TestAESGCMVaultHKDFRoundtripAndAADBinding(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("insert swapped ciphertext: %v", err)
 	}
-	if _, _, err := vault.Get(ctx, "connector:beta"); !errors.Is(err, errno.ConnectorSecretError) {
-		t.Fatalf("swapped-AAD Get err = %v, want ConnectorSecretError", err)
+	if _, _, err := vault.Get(ctx, "connector:beta"); !errors.Is(err, errno.ConnectorAuthError) {
+		t.Fatalf("swapped-AAD Get err = %v, want ConnectorAuthError", err)
 	}
 }
 
@@ -190,8 +190,8 @@ func TestOutboxAbortsCorruptPayloadAndProcessesDueRetries(t *testing.T) {
 		t.Fatalf("seed corrupt outbox item: %v", err)
 	}
 	res, err := outbox.DeliverItem(ctx, corruptID)
-	if !errors.Is(err, errno.DeliveryFailed) {
-		t.Fatalf("DeliverItem(corrupt) err = %v, want DeliveryFailed", err)
+	if !errors.Is(err, errno.InternalError) {
+		t.Fatalf("DeliverItem(corrupt) err = %v, want InternalError", err)
 	}
 	if res.Status != core.OutboxStatusDead || res.LastError == nil || !strings.Contains(*res.LastError, "corrupted") {
 		t.Fatalf("corrupt item result = %+v, want status=dead with corrupted last_error", res)

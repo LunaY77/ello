@@ -15,9 +15,10 @@ import (
 
 const maxRouteErrorDetailLen = 256
 
-// registerJSONRouteErrorHandlers installs uniform JSON 404 (RESOURCE_NOT_FOUND)
-// and 405 (METHOD_NOT_ALLOWED) handlers on a Hertz server instance so unmatched
-// routes and wrong HTTP methods never fall back to text/plain bodies.
+// registerJSONRouteErrorHandlers installs uniform RFC 9457 JSON 404
+// (common.not_found) and 405 (common.method_not_allowed) handlers on a Hertz
+// server instance so unmatched routes and wrong HTTP methods never fall back
+// to text/plain bodies.
 //
 // Precondition: the Hertz engine must be created with
 // server.WithHandleMethodNotAllowed(true) so wrong HTTP methods on existing
@@ -26,26 +27,29 @@ func registerJSONRouteErrorHandlers(h *server.Hertz) {
 	if h == nil {
 		return
 	}
-	h.NoRoute(func(_ context.Context, c *hertzapp.RequestContext) {
+	h.NoRoute(func(ctx context.Context, c *hertzapp.RequestContext) {
 		method := sanitizeRouteErrorToken(string(c.Request.Method()), 32)
 		reqPath := sanitizeRouteErrorToken(string(c.Request.URI().Path()), maxRouteErrorDetailLen)
-		pack.Error(c, errno.ResourceNotFound.
+		pack.ErrorContext(ctx, c, errno.NotFound.
 			WithMessage(fmt.Sprintf("Route %q was not found.", method+" "+reqPath)).
 			WithDetails(map[string]string{
+				"entity": "route",
 				"method": method,
 				"path":   reqPath,
-			}),
+			}).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "route_not_found"),
 		)
 	})
-	h.NoMethod(func(_ context.Context, c *hertzapp.RequestContext) {
+	h.NoMethod(func(ctx context.Context, c *hertzapp.RequestContext) {
 		method := sanitizeRouteErrorToken(string(c.Request.Method()), 32)
 		reqPath := sanitizeRouteErrorToken(string(c.Request.URI().Path()), maxRouteErrorDetailLen)
-		pack.Error(c, errno.MethodNotAllowed.
+		pack.ErrorContext(ctx, c, errno.MethodNotAllowed.
 			WithMessage(fmt.Sprintf("Method %q is not allowed for %q.", method, reqPath)).
 			WithDetails(map[string]string{
 				"method": method,
 				"path":   reqPath,
-			}),
+			}).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "method_not_allowed"),
 		)
 	})
 }

@@ -195,7 +195,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	env := core.FilterSubprocessEnv(core.BaseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
 	mp, err := core.StartManagedProcess(ctx, a.cmdFactory, a.binary, []string{"app-server"}, req.Boundary.CWD, env)
 	if err != nil {
-		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
+		return nil, errno.HarnessExecutionError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
 	}
 
 	recorder := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
@@ -228,7 +228,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 		_ = mp.ForceKill()
 		<-h.rpc.Done()
 		_, _ = mp.Wait()
-		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
+		return nil, errno.HarnessExecutionError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
 	}
 
 	gopool.CtxGo(ctx, func() {

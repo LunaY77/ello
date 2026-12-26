@@ -252,7 +252,7 @@ func (s *Service) Followup(ctx context.Context, in FollowupTaskInput) (*SpawnRes
 		return nil, err
 	}
 	if existing.Status == string(SwarmTaskCancelled) {
-		return nil, errno.SwarmInvalidState.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Task %q is cancelled and cannot be followed up.", existing.ID),
 		)
 	}
@@ -321,7 +321,7 @@ func (s *Service) Reassign(ctx context.Context, in ReassignTaskInput) (*SpawnRes
 		return nil, err
 	}
 	if existing.Status == string(SwarmTaskCompleted) || existing.Status == string(SwarmTaskCancelled) {
-		return nil, errno.SwarmInvalidState.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Task %q is already in terminal status %q and cannot be reassigned.", existing.ID, existing.Status),
 		)
 	}
@@ -355,7 +355,7 @@ func (s *Service) Complete(ctx context.Context, in CompleteTaskInput) (*Complete
 		status = SwarmTaskCompleted
 	}
 	if status == SwarmTaskCancelled {
-		return nil, errno.SwarmScopeForbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Worker %q cannot self-cancel assigned task %q.", in.CallerBotID, in.TaskID),
 		)
 	}
@@ -521,7 +521,7 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 	}
 	effectiveDepth := max(int64(1), max(in.Depth, parentDepth+1))
 	if effectiveDepth > NestedWorkerMaxDepth {
-		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, errno.SwarmScopeForbidden.WithMessage(
+		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Nested delegation depth %d exceeds limit %d.", effectiveDepth, NestedWorkerMaxDepth),
 		)
 	}
@@ -791,7 +791,7 @@ func (s *Service) verifyDispatchReportCaller(
 	callerDispatchID, expectedSwarmID *string,
 ) error {
 	if callerDispatchID != nil && strings.TrimSpace(*callerDispatchID) != "" && strings.TrimSpace(*callerDispatchID) != dispatchID {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Run token is scoped to dispatch %q, cannot report for %q.", *callerDispatchID, dispatchID),
 		)
 	}
@@ -801,7 +801,7 @@ func (s *Service) verifyDispatchReportCaller(
 	}
 	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
 		strings.TrimSpace(*expectedSwarmID) != taskRow.SwarmID {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", taskRow.ID, taskRow.SwarmID, strings.TrimSpace(*expectedSwarmID)),
 		)
 	}
@@ -820,7 +820,7 @@ func (s *Service) verifyDispatchReportCaller(
 	isOwner := dispRow.BotID == callerBotID && dispRow.SessionID == callerSID
 	isCoordinator := taskRow.CoordinatorSessionID == callerSID
 	if callerSID != "" && !isOwner && !isCoordinator {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Caller session %q is not authorized to report dispatch %q.", callerSID, dispatchID),
 		)
 	}
@@ -892,7 +892,7 @@ func (s *Service) resolveSpawnWorkItem(
 			if fromSpec {
 				return "", nil
 			}
-			return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *resolved))
+			return "", errno.NotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *resolved))
 		}
 		return "", err
 	}
@@ -914,7 +914,7 @@ func (s *Service) resolveSpawnWorkItem(
 	if fromSpec {
 		return "", nil
 	}
-	return "", errno.WorkItemScopeForbidden.WithMessage(
+	return "", errno.AuthForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to bind work item %q.", coordinatorBotID, *resolved),
 	)
 }

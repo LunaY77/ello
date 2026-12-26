@@ -224,7 +224,7 @@ func (m *Manager) IsDraining() bool {
 
 func (m *Manager) assertAccepting() error {
 	if m.IsDraining() {
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	return nil
 }
@@ -611,7 +611,7 @@ func (m *Manager) requireBot(ctx context.Context, botID string) (*model.Bot, err
 	row, err := b.WithContext(ctx).Where(b.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.
+			return nil, errno.NotFound.
 				WithMessage(fmt.Sprintf("Bot %q was not found.", botID)).
 				WithDetails(map[string]string{"entity": "bot", "entity_id": botID})
 		}
@@ -691,7 +691,7 @@ func transportModePtrToString(tm *TransportMode) *string {
 }
 
 func connectorNotFoundErr(cid string) error {
-	return errno.ResourceNotFound.
+	return errno.NotFound.
 		WithMessage(fmt.Sprintf("Connector %q was not found.", cid)).
 		WithDetails(map[string]string{"entity": "connector", "entity_id": cid})
 }
@@ -748,19 +748,19 @@ func equalStrPtr(a, b *string) bool {
 
 func validateCreateInput(in CreateInput) error {
 	if strings.TrimSpace(in.Kind) == "" {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector kind is required.")
+		return errno.ValidationError.WithMessage("Connector kind is required.")
 	}
 	if strings.TrimSpace(in.Name) == "" {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector name must not be blank.")
+		return errno.ValidationError.WithMessage("Connector name must not be blank.")
 	}
 	if in.TransportMode != nil && !IsValidTransportMode(*in.TransportMode) {
-		return errno.ConnectorInvalidConfig.WithMessage(fmt.Sprintf("Unsupported transport_mode %q.", *in.TransportMode))
+		return errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported transport_mode %q.", *in.TransportMode))
 	}
 	if in.AppSecret != nil && in.SecretRef != nil {
-		return errno.ConnectorInvalidConfig.WithMessage("Provide either 'app_secret' or 'secret_ref', not both.")
+		return errno.ValidationError.WithMessage("Provide either 'app_secret' or 'secret_ref', not both.")
 	}
 	if in.EncryptKey != nil && in.EncryptKeyRef != nil {
-		return errno.ConnectorInvalidConfig.WithMessage("Provide either 'encrypt_key' or 'encrypt_key_ref', not both.")
+		return errno.ValidationError.WithMessage("Provide either 'encrypt_key' or 'encrypt_key_ref', not both.")
 	}
 	return nil
 }
@@ -770,16 +770,16 @@ func validateUpdateInput(in UpdateInput) error {
 		return errno.ValidationError.WithMessage("expected_revision must be >= 1.")
 	}
 	if in.HasName && (in.Name == nil || strings.TrimSpace(*in.Name) == "") {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector name must not be blank.")
+		return errno.ValidationError.WithMessage("Connector name must not be blank.")
 	}
 	if in.HasTransportMode && in.TransportMode != nil && !IsValidTransportMode(*in.TransportMode) {
-		return errno.ConnectorInvalidConfig.WithMessage(fmt.Sprintf("Unsupported transport_mode %q.", *in.TransportMode))
+		return errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported transport_mode %q.", *in.TransportMode))
 	}
 	if countTrue(in.AppSecret != nil, in.SecretRef != nil, in.ClearSecret) > 1 {
-		return errno.ConnectorInvalidConfig.WithMessage("Specify at most one of 'app_secret', 'secret_ref', or 'clear_secret'.")
+		return errno.ValidationError.WithMessage("Specify at most one of 'app_secret', 'secret_ref', or 'clear_secret'.")
 	}
 	if countTrue(in.EncryptKey != nil, in.EncryptKeyRef != nil, in.ClearEncryptKey) > 1 {
-		return errno.ConnectorInvalidConfig.WithMessage("Specify at most one of 'encrypt_key', 'encrypt_key_ref', or 'clear_encrypt_key'.")
+		return errno.ValidationError.WithMessage("Specify at most one of 'encrypt_key', 'encrypt_key_ref', or 'clear_encrypt_key'.")
 	}
 	return nil
 }
@@ -800,11 +800,11 @@ func parseConfigMap(raw json.RawMessage) (map[string]json.RawMessage, error) {
 		return make(map[string]json.RawMessage), nil
 	}
 	if trimmed[0] != '{' || !json.Valid(trimmed) {
-		return nil, errno.ConnectorInvalidConfig.WithMessage("Connector config must be a valid JSON object.")
+		return nil, errno.ValidationError.WithMessage("Connector config must be a valid JSON object.")
 	}
 	var out map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &out); err != nil {
-		return nil, errno.ConnectorInvalidConfig.WithMessage("Connector config must be a valid JSON object.")
+		return nil, errno.ValidationError.WithMessage("Connector config must be a valid JSON object.")
 	}
 	if out == nil {
 		out = make(map[string]json.RawMessage)
@@ -818,7 +818,7 @@ func marshalConfigMap(m map[string]json.RawMessage) (string, error) {
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
-		return "", errno.ConnectorInvalidConfig.WithMessage("Failed to serialize connector config.").WithCause(err)
+		return "", errno.ValidationError.WithMessage("Failed to serialize connector config.").WithCause(err)
 	}
 	return string(b), nil
 }

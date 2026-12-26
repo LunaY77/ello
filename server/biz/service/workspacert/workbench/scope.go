@@ -45,12 +45,12 @@ func (s *Service) assertCallerScope(
 
 func assertExplicitCallerIDs(caller CallerScope, reqBotID, reqSessionID string) error {
 	if b := strings.TrimSpace(reqBotID); b != "" && b != caller.BotID {
-		return errno.WorkbenchScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Cannot control bot %q from run scope bound to %q.", reqBotID, caller.BotID),
 		)
 	}
 	if sid := strings.TrimSpace(reqSessionID); sid != "" && sid != caller.SessionID {
-		return errno.WorkbenchScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Cannot control session %q from run scope bound to %q.", reqSessionID, caller.SessionID),
 		)
 	}
@@ -78,7 +78,7 @@ func (s *Service) lookupCallerScopeRows(
 	}
 	if sErr == nil {
 		if sessRow.BotID != caller.BotID {
-			return "", "", "", errno.WorkbenchScopeForbidden.WithMessage(
+			return "", "", "", errno.AuthForbidden.WithMessage(
 				"Authenticated session does not belong to authenticated bot.",
 			)
 		}
@@ -143,7 +143,7 @@ func assertWorktreeScopeMatch(effWTID, reqWTID string) error {
 		return nil
 	}
 	if effWTID == "" || req != effWTID {
-		return errno.WorkbenchScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Cannot control worktree %q from scope bound to %q.", req, effWTID),
 		)
 	}
@@ -153,7 +153,7 @@ func assertWorktreeScopeMatch(effWTID, reqWTID string) error {
 func (s *Service) assertLeaseOwned(leaseID, ownerScope string) error {
 	for _, sn := range s.leases.List("", false) {
 		if sn.LeaseID == leaseID && sn.OwnerScope != ownerScope {
-			return errno.WorkbenchScopeForbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Lease %q belongs to another bot/session scope.", leaseID),
 			)
 		}
@@ -217,7 +217,7 @@ func (s *Service) validateBrowserURL(
 	if _, _, hasExplicitScope, _ := wsfiles.ParseExplicitScopedFilePath(trimmed); !hasExplicitScope {
 		isWinDrive := len(trimmed) >= 2 && safefs.IsASCIIAlpha(trimmed[0]) && trimmed[1] == ':'
 		if idx := strings.Index(trimmed, "://"); idx > 0 && !strings.EqualFold(trimmed[:idx], "file") && !isWinDrive {
-			return validatedBrowserTarget{}, errno.WorkbenchPathForbidden.WithMessage(
+			return validatedBrowserTarget{}, errno.WorkspacePathForbidden.WithMessage(
 				fmt.Sprintf("Unsupported browser URL scheme %q.", trimmed[:idx]),
 			)
 		}
@@ -273,7 +273,7 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 ) error {
 	elloHomes := s.collectForbiddenElloHomes()
 	if wsfiles.IsSensitivePath(resolved, elloHomes) {
-		return errno.WorkbenchPathForbidden.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target refers to a sensitive file or control-plane path. " + localFileHTTPAlternativeHint,
 		).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
@@ -281,14 +281,14 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 	}
 	realResolved, err := wsgit.CanonicalizePath(resolved)
 	if err != nil {
-		return errno.WorkbenchPathForbidden.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target path could not be canonicalized. " + localFileHTTPAlternativeHint,
 		).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
 		})
 	}
 	if wsfiles.IsSensitivePath(realResolved, elloHomes) {
-		return errno.WorkbenchPathForbidden.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target resolves to a sensitive file or control-plane path. " + localFileHTTPAlternativeHint,
 		).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
@@ -339,7 +339,7 @@ func (s *Service) assertBrowserLocalHTMLAllowedCore(
 		})
 	}
 	if !isStrictDescendant(realWorktreeRoot, realResolved) {
-		return errno.WorkbenchPathForbidden.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// browser open target escapes the bound project worktree. " + localFileHTTPAlternativeHint,
 		).WithDetails(map[string]string{
 			"usage_hint": localFileHTTPAlternativeHint,
@@ -502,15 +502,16 @@ func enrichWorkbenchPathError(err error, bounds workbenchPathBounds) error {
 	if err == nil {
 		return nil
 	}
-	var appErr errno.ErrNo
-	if !errors.As(err, &appErr) {
+	appErr, ok := errno.AsError(err)
+	if !ok {
 		return err
 	}
-	if appErr.Key != errno.WorkbenchPathForbidden.Key && appErr.Key != errno.ResourceNotFound.Key {
+	if appErr.Code() != errno.WorkspacePathForbidden.Code && appErr.Code() != errno.NotFound.Code {
 		return err
 	}
-	details := make(map[string]string, len(appErr.Details)+4)
-	for k, v := range appErr.Details {
+	existingDetails := appErr.Details()
+	details := make(map[string]string, len(existingDetails)+4)
+	for k, v := range existingDetails {
 		details[k] = v
 	}
 	details["workspace_root"] = bounds.workspaceRoot
@@ -520,7 +521,7 @@ func enrichWorkbenchPathError(err error, bounds workbenchPathBounds) error {
 		details["bot_workspace_root"] = bounds.botWorkspaceRoot
 	}
 
-	msg := strings.TrimSpace(appErr.Message)
+	msg := strings.TrimSpace(appErr.Detail())
 	if !strings.Contains(msg, "workspace_root=") {
 		wsDisplay := bounds.workspaceRoot
 		if wsDisplay == "" {
@@ -568,13 +569,13 @@ func (s *Service) resolveWorkbenchFileTargetInner(
 ) (resolvedWorkbenchFile, error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Target path must not be empty or contain null bytes.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Target path must not be empty or contain null bytes.")
 	}
 	elloHomes := s.collectForbiddenElloHomes()
 
 	if explicitRoot, explicitRel, hasExplicit, parseErr := wsfiles.ParseExplicitScopedFilePath(trimmed); hasExplicit {
 		if parseErr != nil {
-			return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage(parseErr.Error())
+			return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage(parseErr.Error())
 		}
 		return s.resolveExplicitScopedWorkbenchFile(ctx, caller, bounds, explicitRoot, explicitRel, rawPath, elloHomes, requireHTML)
 	}
@@ -584,7 +585,7 @@ func (s *Service) resolveWorkbenchFileTargetInner(
 		return resolvedWorkbenchFile{}, err
 	}
 	if wsfiles.IsSensitivePath(cleaned, elloHomes) {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
 	}
 
 	existingPrimary := collectExistingWorkbenchRoots(bounds.primaryRoots)
@@ -597,7 +598,7 @@ func (s *Service) resolveWorkbenchFileTargetInner(
 	}
 
 	if len(existingPrimary) == 0 {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("No authorized workspace or scratch root is available.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("No authorized workspace or scratch root is available.")
 	}
 	matchedRoot, relPosix := matchRelWorkbenchRoot(cleaned, existingPrimary)
 	return finalizeConfinedWorkbenchFile(matchedRoot, relPosix, rawPath, elloHomes, requireHTML)
@@ -618,11 +619,11 @@ func (s *Service) resolveExplicitScopedWorkbenchFile(
 		return resolvedWorkbenchFile{}, err
 	}
 	if filepath.IsAbs(cleanedRel) {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Scoped file path must use a relative path after '<kind>:<id>/'.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Scoped file path must use a relative path after '<kind>:<id>/'.")
 	}
 	relPosix := strings.TrimPrefix(strings.ReplaceAll(cleanedRel, `\`, "/"), "./")
 	if wsfiles.IsSensitivePath(relPosix, nil) {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
 	}
 
 	candidates, err := s.resolveExplicitScopeCandidates(ctx, caller, bounds, scopeRoot, requireHTML)
@@ -633,7 +634,7 @@ func (s *Service) resolveExplicitScopedWorkbenchFile(
 	for _, cand := range candidates {
 		realDir, rErr := wsfiles.ResolveRootReal(cand.Dir)
 		if rErr != nil {
-			lastNotFound = errno.ResourceNotFound.WithMessage("File not found.").
+			lastNotFound = errno.NotFound.WithMessage("File not found.").
 				WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawOriginal})
 			continue
 		}
@@ -642,7 +643,7 @@ func (s *Service) resolveExplicitScopedWorkbenchFile(
 		if fErr == nil {
 			return res, nil
 		}
-		if !errors.Is(fErr, errno.ResourceNotFound) {
+		if !errors.Is(fErr, errno.NotFound) {
 			return resolvedWorkbenchFile{}, fErr
 		}
 		lastNotFound = fErr
@@ -650,7 +651,7 @@ func (s *Service) resolveExplicitScopedWorkbenchFile(
 	if lastNotFound != nil {
 		return resolvedWorkbenchFile{}, lastNotFound
 	}
-	return resolvedWorkbenchFile{}, errno.ResourceNotFound.WithMessage("File not found.").
+	return resolvedWorkbenchFile{}, errno.NotFound.WithMessage("File not found.").
 		WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawOriginal})
 }
 
@@ -664,7 +665,7 @@ func (s *Service) resolveExplicitScopeCandidates(
 	switch scopeRoot.Kind {
 	case wsfiles.FileScopeRootWorktree:
 		if !bounds.worktreeBound || scopeRoot.ID != bounds.worktreeID || bounds.worktreeRoot == "" {
-			return nil, errno.WorkbenchScopeForbidden.WithMessage(
+			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Cannot access worktree %q from scope bound to %q.", scopeRoot.ID, bounds.worktreeID),
 			)
 		}
@@ -727,12 +728,12 @@ func (s *Service) resolveExplicitScopeCandidates(
 
 	case wsfiles.FileScopeRootSessionScratch:
 		if scopeRoot.ID != caller.SessionID {
-			return nil, errno.WorkbenchScopeForbidden.WithMessage(
+			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Cannot access session scratch %q from scope bound to %q.", scopeRoot.ID, caller.SessionID),
 			)
 		}
 		if bounds.scratchDir == "" {
-			return nil, errno.WorkbenchPathForbidden.WithMessage("Session scratch directory is not available.")
+			return nil, errno.WorkspacePathForbidden.WithMessage("Session scratch directory is not available.")
 		}
 		return []workbenchFileRoot{{
 			Kind:           wsfiles.FileScopeRootSessionScratch,
@@ -742,7 +743,7 @@ func (s *Service) resolveExplicitScopeCandidates(
 			AllowLocalHTML: false,
 		}}, nil
 	default:
-		return nil, errno.WorkbenchPathForbidden.WithMessage("Unsupported file scope root.")
+		return nil, errno.WorkspacePathForbidden.WithMessage("Unsupported file scope root.")
 	}
 }
 
@@ -754,7 +755,7 @@ func (s *Service) verifyManagedBotExists(ctx context.Context, botID string) erro
 	_, err := botQ.WithContext(ctx).Where(botQ.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Bot workspace not found.").
+			return errno.NotFound.WithMessage("Bot workspace not found.").
 				WithDetails(map[string]string{"entity": "bot", "entity_id": botID})
 		}
 		return fmt.Errorf("lookup bot %q: %w", botID, err)
@@ -770,7 +771,7 @@ func (s *Service) verifyManagedWorkItemExists(ctx context.Context, itemID string
 	_, err := itemQ.WithContext(ctx).Where(itemQ.ID.Eq(itemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Work item artifacts not found.").
+			return errno.NotFound.WithMessage("Work item artifacts not found.").
 				WithDetails(map[string]string{"entity": "work_item", "entity_id": itemID})
 		}
 		return fmt.Errorf("lookup work item %q: %w", itemID, err)
@@ -790,10 +791,10 @@ func (s *Service) assertManagedWorkItemReadable(ctx context.Context, caller Call
 	}
 	if s.workItemChecker != nil {
 		if err := s.workItemChecker(ctx, caller.BotID, caller.SessionID, caller.SwarmID, itemID); err != nil {
-			if errors.Is(err, errno.ResourceNotFound) {
+			if errors.Is(err, errno.NotFound) {
 				return err
 			}
-			return errno.WorkbenchScopeForbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Work item %q artifacts are outside caller read scope.", itemID),
 			)
 		}
@@ -804,13 +805,13 @@ func (s *Service) assertManagedWorkItemReadable(ctx context.Context, caller Call
 			Where(s.db.ReaderQuery.WorkItem.ID.Eq(itemID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errno.ResourceNotFound.WithMessage("Work item artifacts not found.").
+				return errno.NotFound.WithMessage("Work item artifacts not found.").
 					WithDetails(map[string]string{"entity": "work_item", "entity_id": itemID})
 			}
 			return fmt.Errorf("lookup work item %q: %w", itemID, err)
 		}
 		if row.OwnerBotID != caller.BotID && (row.OriginBotID == nil || *row.OriginBotID != caller.BotID) {
-			return errno.WorkbenchScopeForbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Work item %q artifacts are outside caller read scope.", itemID),
 			)
 		}
@@ -821,7 +822,7 @@ func (s *Service) assertManagedWorkItemReadable(ctx context.Context, caller Call
 func (s *Service) resolveManagedElloSubdir(topDir, entityID, leafDir string, createIfMissing bool) (string, error) {
 	homeReal, err := wsfiles.ResolveRootReal(s.elloHome)
 	if err != nil {
-		return "", errno.WorkbenchPathForbidden.WithMessage("Ello home directory is not available.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Ello home directory is not available.")
 	}
 	segs := []string{topDir, entityID}
 	if leafDir != "" {
@@ -838,21 +839,21 @@ func (s *Service) resolveManagedElloSubdir(topDir, entityID, leafDir string, cre
 				}
 				break
 			}
-			return "", errno.WorkbenchPathForbidden.WithMessage("Failed to inspect managed scope directory.")
+			return "", errno.WorkspacePathForbidden.WithMessage("Failed to inspect managed scope directory.")
 		}
 		if isLink {
-			return "", errno.WorkbenchPathForbidden.WithMessage("Managed scope directory must not be a symlink or NTFS junction.")
+			return "", errno.WorkspacePathForbidden.WithMessage("Managed scope directory must not be a symlink or NTFS junction.")
 		}
 	}
 	full := filepath.Join(append([]string{homeReal}, segs...)...)
 	if createIfMissing {
 		if mkErr := os.MkdirAll(full, 0o755); mkErr != nil {
-			return "", errno.WorkbenchPathForbidden.WithMessage("Failed to prepare managed workspace directory.")
+			return "", errno.WorkspacePathForbidden.WithMessage("Failed to prepare managed workspace directory.")
 		}
 	}
 	if realDir, rErr := wsgit.CanonicalizePath(full); rErr == nil {
 		if !wsgit.IsWithinRoot(homeReal, realDir) {
-			return "", errno.WorkbenchPathForbidden.WithMessage("Managed scope directory escapes ELLO_HOME boundary.")
+			return "", errno.WorkspacePathForbidden.WithMessage("Managed scope directory escapes ELLO_HOME boundary.")
 		}
 		return realDir, nil
 	}
@@ -867,14 +868,14 @@ func finalizeConfinedWorkbenchFile(
 	requireHTML bool,
 ) (resolvedWorkbenchFile, error) {
 	if wsfiles.IsSensitivePath(relPosix, nil) {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
 	}
 	resolvedAbs, err := wsgit.ResolveContainedPathStrict(matchedRoot.Dir, relPosix)
 	if err != nil {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage(err.Error())
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage(err.Error())
 	}
 	if wsfiles.IsSensitivePath(resolvedAbs, elloHomes) {
-		return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
 	}
 	if err := statRegularFileInWorkbenchRoot(matchedRoot.Dir, relPosix, rawPath); err != nil {
 		return resolvedWorkbenchFile{}, err
@@ -882,7 +883,7 @@ func finalizeConfinedWorkbenchFile(
 	if requireHTML {
 		ext := strings.ToLower(filepath.Ext(resolvedAbs))
 		if ext != ".html" && ext != ".htm" {
-			return resolvedWorkbenchFile{}, errno.WorkbenchPathForbidden.WithMessage("Local browser open only permits .html/.htm files.")
+			return resolvedWorkbenchFile{}, errno.WorkspacePathForbidden.WithMessage("Local browser open only permits .html/.htm files.")
 		}
 	}
 	return resolvedWorkbenchFile{
@@ -895,24 +896,24 @@ func finalizeConfinedWorkbenchFile(
 func decodeAndValidateWorkbenchRawPath(rawPath string) (string, error) {
 	cleaned := strings.TrimSpace(rawPath)
 	if cleaned == "" || strings.ContainsRune(cleaned, '\x00') {
-		return "", errno.WorkbenchPathForbidden.WithMessage("Target path must not be empty or contain null bytes.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Target path must not be empty or contain null bytes.")
 	}
 	if strings.HasPrefix(strings.ToLower(cleaned), "file://") {
 		decoded, err := netguard.ValidateFileURI(cleaned)
 		if err != nil {
-			return "", errno.WorkbenchPathForbidden.WithMessage(err.Error())
+			return "", errno.WorkspacePathForbidden.WithMessage(err.Error())
 		}
 		cleaned = filepath.FromSlash(decoded)
 	}
 	if cleaned == "~" || strings.HasPrefix(cleaned, "~/") || strings.HasPrefix(cleaned, `~\`) {
 		for _, seg := range strings.Split(strings.ReplaceAll(cleaned, `\`, "/"), "/") {
 			if seg == ".." {
-				return "", errno.WorkbenchPathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
+				return "", errno.WorkspacePathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
 			}
 		}
 		home, hErr := os.UserHomeDir()
 		if hErr != nil || strings.TrimSpace(home) == "" {
-			return "", errno.WorkbenchPathForbidden.WithMessage("Cannot expand home directory for '~/' path.")
+			return "", errno.WorkspacePathForbidden.WithMessage("Cannot expand home directory for '~/' path.")
 		}
 		if cleaned == "~" {
 			cleaned = home
@@ -923,7 +924,7 @@ func decodeAndValidateWorkbenchRawPath(rawPath string) (string, error) {
 	if safefs.HasExtendedOrNTPrefix(cleaned) || safefs.IsUNCPath(cleaned) ||
 		safefs.IsWindowsDriveRelative(cleaned) || wsgit.IsWindowsRootRelative(cleaned) ||
 		safefs.HasNTFSADS(cleaned) {
-		return "", errno.WorkbenchPathForbidden.WithMessage("Unsafe local path syntax is forbidden.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Unsafe local path syntax is forbidden.")
 	}
 	return cleaned, nil
 }
@@ -945,20 +946,20 @@ func collectExistingWorkbenchRoots(roots []workbenchFileRoot) []workbenchFileRoo
 func statRegularFileInWorkbenchRoot(matchedRoot, relPosix, rawPath string) error {
 	osRoot, err := wsfiles.OpenSafeRoot(matchedRoot)
 	if err != nil {
-		return errno.WorkbenchPathForbidden.WithMessage(err.Error())
+		return errno.WorkspacePathForbidden.WithMessage(err.Error())
 	}
 	defer func() { _ = osRoot.Close() }()
 
 	fi, statErr := osRoot.Stat(relPosix)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
-			return errno.ResourceNotFound.WithMessage("File not found.").
+			return errno.NotFound.WithMessage("File not found.").
 				WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawPath})
 		}
-		return errno.WorkbenchPathForbidden.WithMessage(statErr.Error())
+		return errno.WorkspacePathForbidden.WithMessage(statErr.Error())
 	}
 	if !fi.Mode().IsRegular() {
-		return errno.WorkbenchPathForbidden.WithMessage("Target path must be a regular file.")
+		return errno.WorkspacePathForbidden.WithMessage("Target path must be a regular file.")
 	}
 	return nil
 }
@@ -983,7 +984,7 @@ func (s *Service) matchAbsWorkbenchFileRoot(
 	norm := filepath.ToSlash(cleaned)
 	for _, seg := range strings.Split(norm, "/") {
 		if seg == ".." {
-			return workbenchFileRoot{}, "", errno.WorkbenchPathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
+			return workbenchFileRoot{}, "", errno.WorkspacePathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
 		}
 	}
 	cleanAbs := filepath.Clean(cleaned)
@@ -1011,7 +1012,7 @@ func (s *Service) matchAbsWorkbenchFileRoot(
 	} else if ok {
 		return collabRoot, collabRel, nil
 	}
-	return workbenchFileRoot{}, "", errno.WorkbenchPathForbidden.WithMessage("Path escapes authorized workspace or scratch boundary.")
+	return workbenchFileRoot{}, "", errno.WorkspacePathForbidden.WithMessage("Path escapes authorized workspace or scratch boundary.")
 }
 
 func (s *Service) matchManagedCollabAbsPath(
@@ -1055,7 +1056,7 @@ func (s *Service) matchManagedCollabAbsPath(
 	if len(segs) >= 4 && eq(segs[0], "bots") && eq(segs[2], "workspace") {
 		botID, vErr := wsfiles.ValidateSafeScopeID(segs[1], "bot_id")
 		if vErr != nil {
-			return workbenchFileRoot{}, "", false, errno.WorkbenchPathForbidden.WithMessage(vErr.Error())
+			return workbenchFileRoot{}, "", false, errno.WorkspacePathForbidden.WithMessage(vErr.Error())
 		}
 		if botID != caller.BotID {
 			if bErr := s.verifyManagedBotExists(ctx, botID); bErr != nil {
@@ -1068,7 +1069,7 @@ func (s *Service) matchManagedCollabAbsPath(
 		}
 		realWS, rErr := wsfiles.ResolveRootReal(wsDir)
 		if rErr != nil {
-			return workbenchFileRoot{}, "", false, errno.ResourceNotFound.WithMessage("File not found.")
+			return workbenchFileRoot{}, "", false, errno.NotFound.WithMessage("File not found.")
 		}
 		return workbenchFileRoot{
 			Kind:           wsfiles.FileScopeRootBotWorkspace,
@@ -1083,7 +1084,7 @@ func (s *Service) matchManagedCollabAbsPath(
 	if len(segs) >= 4 && eq(segs[0], "items") && eq(segs[2], "artifacts") {
 		itemID, vErr := wsfiles.ValidateSafeScopeID(segs[1], "item_id")
 		if vErr != nil {
-			return workbenchFileRoot{}, "", false, errno.WorkbenchPathForbidden.WithMessage(vErr.Error())
+			return workbenchFileRoot{}, "", false, errno.WorkspacePathForbidden.WithMessage(vErr.Error())
 		}
 		if iErr := s.assertManagedWorkItemReadable(ctx, caller, itemID); iErr != nil {
 			return workbenchFileRoot{}, "", false, iErr
@@ -1094,7 +1095,7 @@ func (s *Service) matchManagedCollabAbsPath(
 		}
 		realArt, rErr := wsfiles.ResolveRootReal(artDir)
 		if rErr != nil {
-			return workbenchFileRoot{}, "", false, errno.ResourceNotFound.WithMessage("File not found.")
+			return workbenchFileRoot{}, "", false, errno.NotFound.WithMessage("File not found.")
 		}
 		return workbenchFileRoot{
 			Kind:           wsfiles.FileScopeRootItemArtifacts,
@@ -1109,7 +1110,7 @@ func (s *Service) matchManagedCollabAbsPath(
 	if !requireHTML && len(segs) >= 3 && eq(segs[0], "attachments") {
 		itemID, vErr := wsfiles.ValidateSafeScopeID(segs[1], "item_id")
 		if vErr != nil {
-			return workbenchFileRoot{}, "", false, errno.WorkbenchPathForbidden.WithMessage(vErr.Error())
+			return workbenchFileRoot{}, "", false, errno.WorkspacePathForbidden.WithMessage(vErr.Error())
 		}
 		if iErr := s.assertManagedWorkItemReadable(ctx, caller, itemID); iErr != nil {
 			return workbenchFileRoot{}, "", false, iErr
@@ -1120,7 +1121,7 @@ func (s *Service) matchManagedCollabAbsPath(
 		}
 		realAtt, rErr := wsfiles.ResolveRootReal(attDir)
 		if rErr != nil {
-			return workbenchFileRoot{}, "", false, errno.ResourceNotFound.WithMessage("File not found.")
+			return workbenchFileRoot{}, "", false, errno.NotFound.WithMessage("File not found.")
 		}
 		return workbenchFileRoot{
 			Kind:           wsfiles.FileScopeRootItemArtifacts,

@@ -19,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/permission/shell"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -239,6 +240,7 @@ func (s *SessionBusSink) Emit(
 // RunRequest carries all inputs and collaborators for executing a harness run.
 type RunRequest struct {
 	RunID                   string
+	TraceID                 string
 	SessionID               string
 	BotID                   string
 	BotName                 string
@@ -724,10 +726,18 @@ type ContextUpdatedEventPayload struct {
 	Breakdown  *ContextBreakdownPayload `json:"breakdown,omitempty"`
 }
 
-// ErrorEventPayload reports a terminal or non-fatal runtime error over SSE.
-type ErrorEventPayload struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+// ErrorEventPayload reports a terminal or non-fatal runtime error over SSE
+// using the flat RFC 9457 ProblemDetail contract (including trace_id).
+type ErrorEventPayload = errno.ProblemDetail
+
+// EmitErrorEvent formats err as a flat RFC 9457 ProblemDetail carrying the
+// active run trace_id (when present) and emits it on sse.EventError.
+func EmitErrorEvent(req RunRequest, err error) {
+	if req.EventSink == nil {
+		return
+	}
+	appErr := errno.FromError(err)
+	EmitEvent(req, sse.EventError, appErr.ToProblemDetail("", "", req.TraceID))
 }
 
 // SystemNoticeEventPayload communicates operational notices (such as falling

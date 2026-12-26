@@ -36,13 +36,13 @@ type staticAdminVerifier struct {
 
 func (v staticAdminVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != v.token {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return &middleware.Principal{DeviceID: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}}, nil
 }
 
 func (v staticAdminVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func startFullWorkspaceHTTPServer(t *testing.T, rootReal string) (addr string, db *dal.DBPair, browser *wssvc.DirectoryBrowser, cleanup func()) {

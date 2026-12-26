@@ -239,9 +239,6 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 	if b.terminalSvc != nil {
 		_ = b.terminalSvc.Close()
 	}
-	if b.watcherBridge != nil {
-		_ = b.watcherBridge.Close()
-	}
 	if b.harnessRegistry != nil {
 		_ = b.harnessRegistry.Close()
 	}

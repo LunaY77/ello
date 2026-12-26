@@ -57,7 +57,7 @@ func TestBotNamingAndMentionMatching(t *testing.T) {
 	}
 	// Forbidden characters & control chars rejected with InvalidBotName.
 	for _, bad := range []string{"", "   ", "@@@", "dev/ops", `dev\ops`, "dev`bot", "dev@ops", "line1\nline2", "a[b]", "a<b"} {
-		if _, err := ValidateBotName(bad); !errors.Is(err, errno.InvalidBotName) {
+		if _, err := ValidateBotName(bad); !errors.Is(err, errno.ValidationError) {
 			t.Errorf("ValidateBotName(%q): expected InvalidBotName, got %v", bad, err)
 		}
 	}
@@ -103,7 +103,7 @@ func TestBotServiceLifecycleOptimisticLockAndDeletePolicy(t *testing.T) {
 	if bot1.Name != "Developer" || bot1.HomeSessionID == nil || bot1.SoulRevision == "" {
 		t.Fatalf("unexpected bot1: %+v", bot1)
 	}
-	if _, err := svc.Create(ctx, CreateBotInput{Name: "developer"}); !errors.Is(err, errno.BotNameConflict) {
+	if _, err := svc.Create(ctx, CreateBotInput{Name: "developer"}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected BotNameConflict, got %v", err)
 	}
 
@@ -131,18 +131,18 @@ func TestBotServiceLifecycleOptimisticLockAndDeletePolicy(t *testing.T) {
 		t.Fatalf("Pause failed: %+v err=%v", paused, err)
 	}
 
-	// Hard delete without reassign or allow_orphan_archive -> BOT_DELETE_POLICY_VIOLATION (400).
+	// Hard delete without reassign or allow_orphan_archive -> common.validation_error (422).
 	_, err = svc.Delete(ctx, bot1.ID, DeleteBotOptions{Mode: DeleteHard})
-	if !errors.Is(err, errno.BotDeletePolicyViolation) {
-		t.Fatalf("expected BotDeletePolicyViolation, got %v", err)
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError, got %v", err)
 	}
-	if errno.FromError(err).HTTPStatus != http.StatusBadRequest {
-		t.Fatalf("expected HTTP 400 for BOT_DELETE_POLICY_VIOLATION, got %d", errno.FromError(err).HTTPStatus)
+	if errno.FromError(err).HTTPStatus() != http.StatusUnprocessableEntity {
+		t.Fatalf("expected HTTP 422 for bot delete policy validation, got %d", errno.FromError(err).HTTPStatus())
 	}
 
 	// Hard delete self-reassign -> BOT_DELETE_POLICY_VIOLATION (400).
 	_, err = svc.Delete(ctx, bot1.ID, DeleteBotOptions{Mode: DeleteHard, ReassignToBotID: strPtr(bot1.ID)})
-	if !errors.Is(err, errno.BotDeletePolicyViolation) {
+	if !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected self-reassign BotDeletePolicyViolation, got %v", err)
 	}
 
@@ -164,7 +164,7 @@ func TestBotServiceLifecycleOptimisticLockAndDeletePolicy(t *testing.T) {
 	if err != nil || !archRes.BotArchived || archRes.HardDeleted {
 		t.Fatalf("soft archive failed: %+v err=%v", archRes, err)
 	}
-	if _, err := svc.Pause(ctx, bot2.ID, nil); !errors.Is(err, errno.BotArchived) {
+	if _, err := svc.Pause(ctx, bot2.ID, nil); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected BotArchived on archived bot, got %v", err)
 	}
 

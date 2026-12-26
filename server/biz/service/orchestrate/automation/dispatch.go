@@ -19,7 +19,7 @@ import (
 // asynchronously according to overlap_policy (skip, queue, or parallel).
 func (e *Engine) TriggerAutomation(ctx context.Context, automationID string, in TriggerAutomationInput) (*TriggerAutomationResponse, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	auto, err := e.getAutomationRow(ctx, automationID)
 	if err != nil {
@@ -87,7 +87,7 @@ func (e *Engine) TriggerAutomation(ctx context.Context, automationID string, in 
 // supplied via trust; untrusted payload fields are never promoted to trust headers.
 func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload json.RawMessage, trust ...*EventTrustContext) (*TriggerEventResponse, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	normalized, err := ValidateEventPattern(eventName)
 	if err != nil {
@@ -267,14 +267,14 @@ func (e *Engine) fireScheduledAutomation(ctx context.Context, auto *model.Automa
 	}
 	res, err := e.TriggerAutomation(ctx, auto.ID, TriggerAutomationInput{Source: SourceSchedule})
 	if err != nil {
-		if !errors.Is(err, errno.ServerDraining) && e.inboxRecorder != nil {
+		if !errors.Is(err, errno.ServiceUnavailable) && e.inboxRecorder != nil {
 			appErr := errno.FromError(err)
 			if rErr := e.inboxRecorder.RecordFailure(ctx, ports.InboxFailureInput{
 				BotID:        auto.BotID,
 				RefID:        auto.ID,
 				Title:        fmt.Sprintf("Automation %q blocked at schedule trigger", auto.Name),
-				ErrorCode:    appErr.Key,
-				ErrorMessage: appErr.Message,
+				ErrorCode:    appErr.Code(),
+				ErrorMessage: appErr.Detail(),
 				HarnessID:    &botRow.DefaultHarnessID,
 				Retryable:    false,
 			}); rErr != nil {

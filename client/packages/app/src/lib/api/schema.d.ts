@@ -4874,6 +4874,8 @@ export interface components {
       /** Format: int64 */
       duration_ms?: number | null;
       ended_at?: string | null;
+      error?: components['schemas']['ProblemDetail'] | null;
+      error_code?: string | null;
       error_message?: string | null;
       id: string;
       output_preview?: string | null;
@@ -6366,18 +6368,52 @@ export interface components {
     };
     /** @description EmptyResponse represents an empty HTTP 204 No Content response. */
     EmptyResponse: Record<string, never>;
-    ErrorDetail: {
-      code: string;
-      details?: {
-        [key: string]: unknown;
-      } | null;
-      message: string;
-      request_id?: string | null;
-      retryable?: boolean;
-    };
-    ErrorResponse: {
-      error: components['schemas']['ErrorDetail'];
-    };
+    /**
+     * @description Canonical stable domain.reason control-plane error code.
+     * @enum {string}
+     */
+    ErrorCode:
+      | 'common.invalid_request'
+      | 'common.validation_error'
+      | 'common.policy_blocked'
+      | 'common.not_found'
+      | 'common.method_not_allowed'
+      | 'common.conflict'
+      | 'common.revision_conflict'
+      | 'common.resource_busy'
+      | 'common.idempotency_conflict'
+      | 'common.payload_too_large'
+      | 'common.unsupported_media'
+      | 'common.rate_limited'
+      | 'common.upstream_rate_limited'
+      | 'common.internal_error'
+      | 'common.upstream_error'
+      | 'common.service_unavailable'
+      | 'common.timeout'
+      | 'auth.unauthenticated'
+      | 'auth.pairing_invalid'
+      | 'auth.forbidden'
+      | 'auth.host_token_required'
+      | 'workspace.invalid_path'
+      | 'workspace.path_forbidden'
+      | 'workspace.git_error'
+      | 'session.run_cancelled'
+      | 'session.stop_unknown'
+      | 'collab.already_resolved'
+      | 'browser.driver_error'
+      | 'connector.auth_error'
+      | 'harness.auth_required'
+      | 'harness.model_unavailable'
+      | 'harness.policy_violation'
+      | 'harness.context_overflow'
+      | 'harness.execution_error'
+      | 'host.unavailable';
+    /**
+     * @description Fault attribution for error handling and retry decisions.
+     * @enum {string}
+     */
+    ErrorOrigin: 'client' | 'system' | 'upstream';
+    ErrorResponse: components['schemas']['ProblemDetail'];
     /** @enum {string} */
     EventWaitKind:
       | 'delegate_settled'
@@ -6468,6 +6504,14 @@ export interface components {
       last_error?: string | null;
       last_error_at?: string | null;
       last_export_at?: string | null;
+    };
+    FieldError: {
+      /** @description Human-readable validation failure detail. */
+      message: string;
+      /** @description RFC 6901 JSON Pointer referencing the invalid field. */
+      path: string;
+      /** @description Machine-readable validation failure reason. */
+      reason: string;
     };
     /** @description FileContentResponse returns file content, language, binary flag, and strong ETag. */
     FileContentResponse: {
@@ -7454,6 +7498,31 @@ export interface components {
     /** @description ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses. */
     ProbeHarnessesRequest: {
       harness_ids?: components['schemas']['HarnessId'][];
+    };
+    /** @description Flat RFC 9457 Problem Details error payload returned by all control-plane HTTP error responses. */
+    ProblemDetail: {
+      code: components['schemas']['ErrorCode'];
+      /** @description Specific human-readable explanation for this occurrence. */
+      detail: string;
+      details?: {
+        [key: string]: string;
+      } | null;
+      fields?: components['schemas']['FieldError'][] | null;
+      hint?: string | null;
+      instance?: string | null;
+      origin: components['schemas']['ErrorOrigin'];
+      request_id?: string | null;
+      /** Format: int32 */
+      retry_after_seconds?: number | null;
+      retryable: boolean;
+      /** Format: int32 */
+      status?: number | null;
+      /** @description Short human-readable summary of the error type. */
+      title: string;
+      /** @description 32-character OpenTelemetry trace ID when tracing is active. */
+      trace_id?: string | null;
+      /** @description URN identifying the error code (urn:ello:error:<domain.reason>). */
+      type: string;
     };
     /** @enum {string} */
     ProjectAccessRole: 'member' | 'readonly';
@@ -9724,7 +9793,17 @@ export interface components {
       path?: string;
     };
   };
-  responses: never;
+  responses: {
+    /** @description RFC 9457 Problem Details error response. */
+    DefaultError: {
+      headers: {
+        [name: string]: unknown;
+      };
+      content: {
+        'application/problem+json': components['schemas']['ProblemDetail'];
+      };
+    };
+  };
   parameters: never;
   requestBodies: never;
   headers: never;
@@ -9754,6 +9833,7 @@ export interface operations {
           'application/json': components['schemas']['ListAsksResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_AskUser: {
@@ -9778,6 +9858,7 @@ export interface operations {
           'application/json': components['schemas']['AskUserResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CancelAsk: {
@@ -9804,6 +9885,7 @@ export interface operations {
           'application/json': components['schemas']['CancelAskResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_IssueStreamTicket: {
@@ -9826,6 +9908,7 @@ export interface operations {
           'application/json': components['schemas']['StreamTicketResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_GetWhoAmI: {
@@ -9846,6 +9929,7 @@ export interface operations {
           'application/json': components['schemas']['WhoAmIResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ListAutomations: {
@@ -9872,6 +9956,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationPage'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_CreateAutomation: {
@@ -9896,6 +9981,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_GetAutomationConstraints: {
@@ -9919,6 +10005,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationConstraintsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_TriggerEventAutomations: {
@@ -9945,6 +10032,7 @@ export interface operations {
           'application/json': components['schemas']['TriggerEventResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_GetAutomation: {
@@ -9967,6 +10055,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_DeleteAutomation: {
@@ -9987,6 +10076,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_UpdateAutomation: {
@@ -10013,6 +10103,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_DisableAutomation: {
@@ -10039,6 +10130,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_EnableAutomation: {
@@ -10065,6 +10157,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_RunAutomation: {
@@ -10091,6 +10184,7 @@ export interface operations {
           'application/json': components['schemas']['TriggerAutomationResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ListAutomationRuns: {
@@ -10116,6 +10210,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationRunPage'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_GetAutomationRun: {
@@ -10139,6 +10234,7 @@ export interface operations {
           'application/json': components['schemas']['AutomationRunView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_GetBootstrap: {
@@ -10159,6 +10255,7 @@ export interface operations {
           'application/json': components['schemas']['BootstrapResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListBotFolders: {
@@ -10179,6 +10276,7 @@ export interface operations {
           'application/json': components['schemas']['BotFolderListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CreateBotFolder: {
@@ -10203,6 +10301,7 @@ export interface operations {
           'application/json': components['schemas']['BotFolderItem'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ReorderBotFolders: {
@@ -10227,6 +10326,7 @@ export interface operations {
           'application/json': components['schemas']['BotFolderListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_DeleteBotFolder: {
@@ -10247,6 +10347,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UpdateBotFolder: {
@@ -10273,6 +10374,7 @@ export interface operations {
           'application/json': components['schemas']['BotFolderItem'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_MarkBotFolderRead: {
@@ -10295,6 +10397,7 @@ export interface operations {
           'application/json': components['schemas']['MarkBotFolderReadResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListBots: {
@@ -10321,6 +10424,7 @@ export interface operations {
           'application/json': components['schemas']['BotPage'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CreateBot: {
@@ -10345,6 +10449,7 @@ export interface operations {
           'application/json': components['schemas']['BotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CreateBotOffer: {
@@ -10369,6 +10474,7 @@ export interface operations {
           'application/json': components['schemas']['BotOfferResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListBotOffers: {
@@ -10392,6 +10498,7 @@ export interface operations {
           'application/json': components['schemas']['ListBotOffersResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetBotOffer: {
@@ -10414,6 +10521,7 @@ export interface operations {
           'application/json': components['schemas']['BotOfferStatusResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CancelBotOffer: {
@@ -10440,6 +10548,7 @@ export interface operations {
           'application/json': components['schemas']['BotOfferStatusResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CancelBotSoulEdit: {
@@ -10466,6 +10575,7 @@ export interface operations {
           'application/json': components['schemas']['CancelBotSoulEditResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ProposeBotSoulEdit: {
@@ -10490,6 +10600,7 @@ export interface operations {
           'application/json': components['schemas']['ProposeBotSoulEditResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetBot: {
@@ -10512,6 +10623,7 @@ export interface operations {
           'application/json': components['schemas']['BotDetailView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_DeleteBot: {
@@ -10539,6 +10651,7 @@ export interface operations {
           'application/json': components['schemas']['DeleteBotResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UpdateBot: {
@@ -10565,6 +10678,7 @@ export interface operations {
           'application/json': components['schemas']['BotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ResetBotHomeSession: {
@@ -10591,6 +10705,7 @@ export interface operations {
           'application/json': components['schemas']['HomeSessionResetResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListBotMemory: {
@@ -10617,6 +10732,7 @@ export interface operations {
           'application/json': components['schemas']['BotMemoryListView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetBotMemoryIndex: {
@@ -10639,6 +10755,7 @@ export interface operations {
           'application/json': components['schemas']['BotMemoryIndexDocument'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_PutBotMemoryIndex: {
@@ -10665,6 +10782,7 @@ export interface operations {
           'application/json': components['schemas']['BotMemoryIndexDocument'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_TriggerBotMemoryTidy: {
@@ -10691,6 +10809,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTidyTriggerResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListBotTidyRuns: {
@@ -10716,6 +10835,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTidyRunPage'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetBotTidyRun: {
@@ -10739,6 +10859,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTidyRunView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UndoBotTidyRun: {
@@ -10766,6 +10887,7 @@ export interface operations {
           'application/json': components['schemas']['UndoTidyResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetBotMemoryTopic: {
@@ -10789,6 +10911,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_PutBotMemoryTopic: {
@@ -10816,6 +10939,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_DeleteBotMemoryTopic: {
@@ -10839,6 +10963,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_MuteBot: {
@@ -10865,6 +10990,7 @@ export interface operations {
           'application/json': components['schemas']['BotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_PauseBot: {
@@ -10891,6 +11017,7 @@ export interface operations {
           'application/json': components['schemas']['BotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListBotProjects: {
@@ -10913,6 +11040,7 @@ export interface operations {
           'application/json': components['schemas']['BotProjectListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GrantBotProject: {
@@ -10940,6 +11068,7 @@ export interface operations {
           'application/json': components['schemas']['BotProjectGrant'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_RevokeBotProject: {
@@ -10961,6 +11090,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_GetBotPromptPreview: {
@@ -10983,6 +11113,7 @@ export interface operations {
           'application/json': components['schemas']['PromptPreviewView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ResumeBot: {
@@ -11009,6 +11140,7 @@ export interface operations {
           'application/json': components['schemas']['BotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetBotSoul: {
@@ -11031,6 +11163,7 @@ export interface operations {
           'application/json': components['schemas']['SoulDocument'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_PutBotSoul: {
@@ -11057,6 +11190,7 @@ export interface operations {
           'application/json': components['schemas']['SoulDocument'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UnmuteBot: {
@@ -11083,6 +11217,7 @@ export interface operations {
           'application/json': components['schemas']['BotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_RunBrowserAction: {
@@ -11107,6 +11242,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserActionResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_RunBrowserBatch: {
@@ -11131,6 +11267,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserBatchResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_CloseBrowserTab: {
@@ -11155,6 +11292,7 @@ export interface operations {
           'application/json': components['schemas']['CloseBrowserTabResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_ResumeBrowserHandoff: {
@@ -11179,6 +11317,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserHandoffResumeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_OpenBrowserTab: {
@@ -11203,6 +11342,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserTabView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_ListBrowserProfiles: {
@@ -11225,6 +11365,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserProfileListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_CreateBrowserProfile: {
@@ -11249,6 +11390,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserProfileView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_GetBrowserProfile: {
@@ -11271,6 +11413,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserProfileView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_DeleteBrowserProfile: {
@@ -11291,6 +11434,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_CaptureBrowserSnapshot: {
@@ -11315,6 +11459,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserSnapshotResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_ListBrowserTabs: {
@@ -11338,6 +11483,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserTabListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_CreateBrowserTab: {
@@ -11362,6 +11508,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserTabView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_GetBrowserTab: {
@@ -11384,6 +11531,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserTabView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_DeleteBrowserTab: {
@@ -11407,6 +11555,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_PatchBrowserTab: {
@@ -11433,6 +11582,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserTabView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_ExecuteBrowserTabAction: {
@@ -11459,6 +11609,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserActionResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_ExecuteBrowserTabBatch: {
@@ -11485,6 +11636,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserBatchResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_ResumeBrowserTabHandoff: {
@@ -11511,6 +11663,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserHandoffResumeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_TakeoverBrowserTabHandoff: {
@@ -11537,6 +11690,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserHandoffTakeoverResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AutomationService_GetBrowserTabSnapshot: {
@@ -11569,6 +11723,7 @@ export interface operations {
           'application/json': components['schemas']['BrowserSnapshotResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_ListCodeComments: {
@@ -11597,6 +11752,7 @@ export interface operations {
           'application/json': components['schemas']['CodeCommentListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_CreateCodeComment: {
@@ -11621,6 +11777,7 @@ export interface operations {
           'application/json': components['schemas']['CodeCommentView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_BatchSendCodeComments: {
@@ -11645,6 +11802,7 @@ export interface operations {
           'application/json': components['schemas']['BatchSendCodeCommentsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_GetCodeComment: {
@@ -11667,6 +11825,7 @@ export interface operations {
           'application/json': components['schemas']['CodeCommentView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_DeleteCodeComment: {
@@ -11687,6 +11846,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_UpdateCodeComment: {
@@ -11713,6 +11873,7 @@ export interface operations {
           'application/json': components['schemas']['CodeCommentView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ListConnectors: {
@@ -11738,6 +11899,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_CreateConnector: {
@@ -11762,6 +11924,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ListConnectorAuditLogs: {
@@ -11789,6 +11952,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorAuditLogListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GetGitHubPolicy: {
@@ -11809,6 +11973,7 @@ export interface operations {
           'application/json': components['schemas']['GitHubAccessPolicyView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_UpdateGitHubPolicy: {
@@ -11833,6 +11998,7 @@ export interface operations {
           'application/json': components['schemas']['GitHubAccessPolicyView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GetConnector: {
@@ -11855,6 +12021,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_DeleteConnector: {
@@ -11875,6 +12042,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_UpdateConnector: {
@@ -11901,6 +12069,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ListConnectorBotACL: {
@@ -11923,6 +12092,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorBotACLListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GrantConnectorBotACLPost: {
@@ -11949,6 +12119,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorBotACLEntryView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GrantConnectorBotACLPut: {
@@ -11972,6 +12143,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorBotACLEntryView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_RevokeConnectorBotACL: {
@@ -11993,6 +12165,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GetConnectorGitHubStatus: {
@@ -12015,6 +12188,7 @@ export interface operations {
           'application/json': components['schemas']['GitHubConnectorStatusView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ProbeConnector: {
@@ -12037,6 +12211,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorProbeResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ReconnectConnector: {
@@ -12059,6 +12234,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_StartConnector: {
@@ -12081,6 +12257,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_StopConnector: {
@@ -12103,6 +12280,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ReceiveGitHubWebhook: {
@@ -12125,6 +12303,7 @@ export interface operations {
           'application/json': components['schemas']['GitHubWebhookResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_ListConnectorWhitelist: {
@@ -12147,6 +12326,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorWhitelistListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_UpsertConnectorWhitelistMember: {
@@ -12173,6 +12353,7 @@ export interface operations {
           'application/json': components['schemas']['ConnectorWhitelistMemberView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_RemoveConnectorWhitelistMember: {
@@ -12194,6 +12375,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_CancelDelegation: {
@@ -12218,6 +12400,7 @@ export interface operations {
           'application/json': components['schemas']['CancelDelegationResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_CompleteDelegation: {
@@ -12242,6 +12425,7 @@ export interface operations {
           'application/json': components['schemas']['CompleteDelegationResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_FollowupDelegation: {
@@ -12266,6 +12450,7 @@ export interface operations {
           'application/json': components['schemas']['FollowupDelegationResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_StartDelegation: {
@@ -12290,6 +12475,7 @@ export interface operations {
           'application/json': components['schemas']['StartDelegationResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_GetDelegationStatus: {
@@ -12314,6 +12500,7 @@ export interface operations {
           'application/json': components['schemas']['DelegationStatusResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_WaitDelegation: {
@@ -12338,6 +12525,7 @@ export interface operations {
           'application/json': components['schemas']['WaitDelegationResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_ListDevices: {
@@ -12360,6 +12548,7 @@ export interface operations {
           'application/json': components['schemas']['DeviceListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_RevokeDevice: {
@@ -12380,6 +12569,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_RenameDevice: {
@@ -12406,6 +12596,7 @@ export interface operations {
           'application/json': components['schemas']['DeviceView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_ListChanges: {
@@ -12429,6 +12620,7 @@ export interface operations {
           'application/json': components['schemas']['ChangeEventsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_StreamEvents: {
@@ -12454,6 +12646,7 @@ export interface operations {
           'application/json': components['schemas']['StreamEventsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListDirs: {
@@ -12478,6 +12671,7 @@ export interface operations {
           'application/json': components['schemas']['DirectoryListing'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GetGitHubPR: {
@@ -12505,6 +12699,7 @@ export interface operations {
           'application/json': components['schemas']['PublicGitHubPRViewResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_GetGitHubStatus: {
@@ -12528,6 +12723,7 @@ export interface operations {
           'application/json': components['schemas']['GitHubConnectorStatusView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_WatchGitHubPR: {
@@ -12552,6 +12748,7 @@ export interface operations {
           'application/json': components['schemas']['PublicGitHubWatchPRView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   ConnectorService_CancelGitHubWatchPR: {
@@ -12575,6 +12772,7 @@ export interface operations {
           'application/json': components['schemas']['PublicGitHubCancelWatchResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_ListHarnesses: {
@@ -12598,6 +12796,7 @@ export interface operations {
           'application/json': components['schemas']['HarnessListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_CancelAgyAuthLogin: {
@@ -12622,6 +12821,7 @@ export interface operations {
           'application/json': components['schemas']['AgyAuthFlowStatusView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_CompleteAgyAuthLogin: {
@@ -12646,6 +12846,7 @@ export interface operations {
           'application/json': components['schemas']['AgyAuthFlowStatusView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_StartAgyAuthLogin: {
@@ -12670,6 +12871,7 @@ export interface operations {
           'application/json': components['schemas']['AgyAuthFlowStatusView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_GetAgyAuthStatus: {
@@ -12690,6 +12892,7 @@ export interface operations {
           'application/json': components['schemas']['AgyAuthStatusResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_ResetAgyCircuitBreaker: {
@@ -12710,6 +12913,7 @@ export interface operations {
           'application/json': components['schemas']['HarnessProbeResultView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_GetAgyQuota: {
@@ -12730,6 +12934,7 @@ export interface operations {
           'application/json': components['schemas']['AgyQuotaSnapshotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_RefreshAgyQuota: {
@@ -12750,6 +12955,7 @@ export interface operations {
           'application/json': components['schemas']['AgyQuotaSnapshotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_ProbeHarnesses: {
@@ -12774,6 +12980,7 @@ export interface operations {
           'application/json': components['schemas']['HarnessListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_GetHealth: {
@@ -12794,6 +13001,7 @@ export interface operations {
           'application/json': components['schemas']['HealthResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HostBridgeService_ListHosts: {
@@ -12814,6 +13022,7 @@ export interface operations {
           'application/json': components['schemas']['HostListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HostBridgeService_UploadArtifact: {
@@ -12836,6 +13045,7 @@ export interface operations {
           'application/json': components['schemas']['HostArtifactUploadResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListInboxItems: {
@@ -12863,6 +13073,7 @@ export interface operations {
           'application/json': components['schemas']['InboxListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetInboxItem: {
@@ -12885,6 +13096,7 @@ export interface operations {
           'application/json': components['schemas']['InboxItemView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ResolveInboxItem: {
@@ -12911,6 +13123,7 @@ export interface operations {
           'application/json': components['schemas']['InboxResolveResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListWorkItems: {
@@ -12942,6 +13155,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_CreateWorkItem: {
@@ -12966,6 +13180,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetWorkItem: {
@@ -12988,6 +13203,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemDetailView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_DeleteWorkItem: {
@@ -13010,6 +13226,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UpdateWorkItem: {
@@ -13036,6 +13253,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListWorkItemArtifacts: {
@@ -13058,6 +13276,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemArtifactListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_RegisterWorkItemArtifact: {
@@ -13084,6 +13303,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemArtifactView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetWorkItemArtifactMetadata: {
@@ -13108,6 +13328,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemArtifactView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UploadWorkItemAttachment: {
@@ -13134,6 +13355,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemAttachmentView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetWorkItemAttachment: {
@@ -13160,6 +13382,7 @@ export interface operations {
           'application/json': components['schemas']['BotEmptyResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListWorkItemComments: {
@@ -13185,6 +13408,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemCommentListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_AddWorkItemComment: {
@@ -13211,6 +13435,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemCommentView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_AddWorkItemDependency: {
@@ -13237,6 +13462,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemDependencyView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_RemoveWorkItemDependency: {
@@ -13258,6 +13484,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_AddWorkItemLink: {
@@ -13284,6 +13511,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemLinkView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_DeleteWorkItemLink: {
@@ -13305,6 +13533,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ShareWorkItem: {
@@ -13331,6 +13560,7 @@ export interface operations {
           'application/json': components['schemas']['WorkItemShareView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_UnshareWorkItem: {
@@ -13354,6 +13584,7 @@ export interface operations {
           'application/json': components['schemas']['UnshareWorkItemResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_AskBotMail: {
@@ -13378,6 +13609,7 @@ export interface operations {
           'application/json': components['schemas']['AskBotMailResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ListBotMailInbox: {
@@ -13402,6 +13634,7 @@ export interface operations {
           'application/json': components['schemas']['ListBotMailInboxResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ReplyBotMail: {
@@ -13426,6 +13659,7 @@ export interface operations {
           'application/json': components['schemas']['ReplyBotMailResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_SendBotMail: {
@@ -13450,6 +13684,7 @@ export interface operations {
           'application/json': components['schemas']['SendBotMailResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_SearchPublicMemory: {
@@ -13474,6 +13709,7 @@ export interface operations {
           'application/json': components['schemas']['PublicMemorySearchResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_GetObservabilityStatus: {
@@ -13494,6 +13730,7 @@ export interface operations {
           'application/json': components['schemas']['ObservabilityStatusResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_CreatePairingCode: {
@@ -13518,6 +13755,7 @@ export interface operations {
           'application/json': components['schemas']['PairingCodeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_RevokePairingCode: {
@@ -13538,6 +13776,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_ExchangePairingCode: {
@@ -13562,6 +13801,7 @@ export interface operations {
           'application/json': components['schemas']['PairingExchangeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListProjects: {
@@ -13586,6 +13826,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_CreateProject: {
@@ -13610,6 +13851,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_CloneProject: {
@@ -13634,6 +13876,7 @@ export interface operations {
           'application/json': components['schemas']['CloneJob'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GetCloneJob: {
@@ -13656,6 +13899,7 @@ export interface operations {
           'application/json': components['schemas']['CloneJob'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_InitProject: {
@@ -13680,6 +13924,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectInitResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GetProject: {
@@ -13702,6 +13947,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_DeleteProject: {
@@ -13722,6 +13968,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_PatchProject: {
@@ -13748,6 +13995,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListProjectRepos: {
@@ -13770,6 +14018,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectReposResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_RescanProjectRepos: {
@@ -13792,6 +14041,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectReposResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListProjectWorktrees: {
@@ -13818,6 +14068,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_CreateProjectWorktree: {
@@ -13844,6 +14095,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeCreateResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListGitWorktrees: {
@@ -13868,6 +14120,7 @@ export interface operations {
           'application/json': components['schemas']['GitWorktreeListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_PruneProjectWorktrees: {
@@ -13894,6 +14147,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreePruneResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_ListProjectMemory: {
@@ -13920,6 +14174,7 @@ export interface operations {
           'application/json': components['schemas']['ProjectMemoryListView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_GetProjectMemoryTopic: {
@@ -13943,6 +14198,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_PutProjectMemoryTopic: {
@@ -13970,6 +14226,7 @@ export interface operations {
           'application/json': components['schemas']['MemoryTopicDetail'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   BotService_DeleteProjectMemoryTopic: {
@@ -13993,6 +14250,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_CreateRunScore: {
@@ -14019,6 +14277,7 @@ export interface operations {
           'application/json': components['schemas']['RunScoreResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ListSessions: {
@@ -14055,6 +14314,7 @@ export interface operations {
           'application/json': components['schemas']['SessionListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_CreateSession: {
@@ -14079,6 +14339,7 @@ export interface operations {
           'application/json': components['schemas']['SessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_GetSession: {
@@ -14101,6 +14362,7 @@ export interface operations {
           'application/json': components['schemas']['SessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_DeleteSession: {
@@ -14121,6 +14383,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_PatchSession: {
@@ -14147,6 +14410,7 @@ export interface operations {
           'application/json': components['schemas']['SessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ResolveBotOffer: {
@@ -14174,6 +14438,7 @@ export interface operations {
           'application/json': components['schemas']['ResolveBotOfferResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ListSessionBranches: {
@@ -14196,6 +14461,7 @@ export interface operations {
           'application/json': components['schemas']['SessionBranchesResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_CancelSession: {
@@ -14218,6 +14484,7 @@ export interface operations {
           'application/json': components['schemas']['StopSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_CompactSession: {
@@ -14244,6 +14511,7 @@ export interface operations {
           'application/json': components['schemas']['CompactSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ListSessionDelegations: {
@@ -14266,6 +14534,7 @@ export interface operations {
           'application/json': components['schemas']['SessionDelegationsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ForkSession: {
@@ -14292,6 +14561,7 @@ export interface operations {
           'application/json': components['schemas']['ForkSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_HandoverSession: {
@@ -14318,6 +14588,7 @@ export interface operations {
           'application/json': components['schemas']['HandoverSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_SendSessionMessage: {
@@ -14344,6 +14615,7 @@ export interface operations {
           'application/json': components['schemas']['MessageIngressResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_PromoteSession: {
@@ -14370,6 +14642,7 @@ export interface operations {
           'application/json': components['schemas']['SessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_GetSessionPromptPreview: {
@@ -14392,6 +14665,7 @@ export interface operations {
           'application/json': components['schemas']['PromptPreviewView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ListSessionQueue: {
@@ -14414,6 +14688,7 @@ export interface operations {
           'application/json': components['schemas']['SessionQueueListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_DeleteSessionQueueItem: {
@@ -14435,6 +14710,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_PatchSessionQueueItem: {
@@ -14462,6 +14738,7 @@ export interface operations {
           'application/json': components['schemas']['QueueItemView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_PromoteSessionQueueItem: {
@@ -14488,6 +14765,7 @@ export interface operations {
           'application/json': components['schemas']['QueueItemView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ListSessionRecords: {
@@ -14519,6 +14797,7 @@ export interface operations {
           'application/json': components['schemas']['SessionRecordsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_RestoreSession: {
@@ -14545,6 +14824,7 @@ export interface operations {
           'application/json': components['schemas']['RestoreSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_ResumeSession: {
@@ -14571,6 +14851,7 @@ export interface operations {
           'application/json': components['schemas']['ResumeSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_RewindSession: {
@@ -14597,6 +14878,7 @@ export interface operations {
           'application/json': components['schemas']['RewindSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_MergeSideChat: {
@@ -14624,6 +14906,7 @@ export interface operations {
           'application/json': components['schemas']['MergeSideChatResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_PreviewSideChatMerge: {
@@ -14651,6 +14934,7 @@ export interface operations {
           'application/json': components['schemas']['PreviewSideChatMergeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_StopSession: {
@@ -14673,6 +14957,7 @@ export interface operations {
           'application/json': components['schemas']['StopSessionView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_StreamSession: {
@@ -14698,6 +14983,7 @@ export interface operations {
           'application/json': components['schemas']['SessionEmptyResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_GetSessionVisualImage: {
@@ -14722,6 +15008,7 @@ export interface operations {
           'application/json': components['schemas']['SessionEmptyResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_GetSessionVisual: {
@@ -14745,6 +15032,7 @@ export interface operations {
           'application/json': components['schemas']['SessionVisualResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_GetSettings: {
@@ -14765,6 +15053,7 @@ export interface operations {
           'application/json': components['schemas']['AppSettingsView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_PatchSettings: {
@@ -14789,6 +15078,7 @@ export interface operations {
           'application/json': components['schemas']['AppSettingsView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_GetGlobalRules: {
@@ -14809,6 +15099,7 @@ export interface operations {
           'application/json': components['schemas']['GlobalRulesDocument'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_PutGlobalRules: {
@@ -14833,6 +15124,7 @@ export interface operations {
           'application/json': components['schemas']['GlobalRulesDocument'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   HarnessService_ListSkills: {
@@ -14859,6 +15151,7 @@ export interface operations {
           'application/json': components['schemas']['SkillListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ListSwarmMessages: {
@@ -14887,6 +15180,7 @@ export interface operations {
           'application/json': components['schemas']['SwarmMessageListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ListSwarmTasks: {
@@ -14913,6 +15207,7 @@ export interface operations {
           'application/json': components['schemas']['SwarmTaskListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_DeleteTerminal: {
@@ -14935,6 +15230,7 @@ export interface operations {
           'application/json': components['schemas']['DeleteTerminalResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_ResizeTerminal: {
@@ -14961,6 +15257,7 @@ export interface operations {
           'application/json': components['schemas']['TerminalSnapshotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_SignalTerminal: {
@@ -14987,6 +15284,7 @@ export interface operations {
           'application/json': components['schemas']['SignalTerminalResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   SessionService_GetUsage: {
@@ -15011,6 +15309,7 @@ export interface operations {
           'application/json': components['schemas']['UsageReportResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_ListEventWaits: {
@@ -15038,6 +15337,7 @@ export interface operations {
           'application/json': components['schemas']['EventWaitListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_CreateEventWait: {
@@ -15062,6 +15362,7 @@ export interface operations {
           'application/json': components['schemas']['EventWaitResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   OrchestrateService_CancelEventWait: {
@@ -15084,6 +15385,7 @@ export interface operations {
           'application/json': components['schemas']['EventWaitResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   AuthControlPlaneService_GetWhoAmIAlias: {
@@ -15104,6 +15406,7 @@ export interface operations {
           'application/json': components['schemas']['WhoAmIResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_AckWorkbenchCommand: {
@@ -15128,6 +15431,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchAckResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchBrowserOpen: {
@@ -15152,6 +15456,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchBrowserOpenResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchCleanup: {
@@ -15176,6 +15481,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchCleanupResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchFileOpen: {
@@ -15200,6 +15506,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchFileOpenResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_FocusWorkbench: {
@@ -15224,6 +15531,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchFocusResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchList: {
@@ -15249,6 +15557,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchStage: {
@@ -15273,6 +15582,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchStageResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchTerminalKill: {
@@ -15297,6 +15607,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchTerminalKillResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchTerminalRead: {
@@ -15323,6 +15634,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchTerminalReadResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchTerminalRun: {
@@ -15347,6 +15659,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchTerminalRunResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WorkbenchTerminalWait: {
@@ -15371,6 +15684,7 @@ export interface operations {
           'application/json': components['schemas']['WorkbenchTerminalWaitResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListWorktreePs: {
@@ -15398,6 +15712,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreePsResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GetWorktree: {
@@ -15420,6 +15735,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_DeleteWorktree: {
@@ -15443,6 +15759,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_PatchWorktree: {
@@ -15469,6 +15786,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitCreateCheckpoint: {
@@ -15495,6 +15813,7 @@ export interface operations {
           'application/json': components['schemas']['GitCheckpointResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitCommit: {
@@ -15521,6 +15840,7 @@ export interface operations {
           'application/json': components['schemas']['GitCommitResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitDraftCommitMessage: {
@@ -15547,6 +15867,7 @@ export interface operations {
           'application/json': components['schemas']['GitCommitMessageDraftResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GetGitDiff: {
@@ -15576,6 +15897,7 @@ export interface operations {
           'application/json': components['schemas']['GitDiffResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitDiscardFiles: {
@@ -15602,6 +15924,7 @@ export interface operations {
           'application/json': components['schemas']['GitDiscardResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitDiscardHunk: {
@@ -15628,6 +15951,7 @@ export interface operations {
           'application/json': components['schemas']['GitDiscardResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitStageHunk: {
@@ -15654,6 +15978,7 @@ export interface operations {
           'application/json': components['schemas']['GitStatusResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitUnstageHunk: {
@@ -15680,6 +16005,7 @@ export interface operations {
           'application/json': components['schemas']['GitStatusResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitMerge: {
@@ -15706,6 +16032,7 @@ export interface operations {
           'application/json': components['schemas']['GitMergeResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitPush: {
@@ -15732,6 +16059,7 @@ export interface operations {
           'application/json': components['schemas']['GitPushResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitRestoreCheckpoint: {
@@ -15758,6 +16086,7 @@ export interface operations {
           'application/json': components['schemas']['GitCheckpointRestoreResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitStage: {
@@ -15784,6 +16113,7 @@ export interface operations {
           'application/json': components['schemas']['GitStatusResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GetGitStatus: {
@@ -15808,6 +16138,7 @@ export interface operations {
           'application/json': components['schemas']['GitStatusResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_GitUnstage: {
@@ -15834,6 +16165,7 @@ export interface operations {
           'application/json': components['schemas']['GitStatusResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_HandoverWorktree: {
@@ -15860,6 +16192,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeHandoverResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_ListWorktreePorts: {
@@ -15884,6 +16217,7 @@ export interface operations {
           'application/json': components['schemas']['ListeningPortListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ListWorktreePRs: {
@@ -15909,6 +16243,7 @@ export interface operations {
           'application/json': components['schemas']['PrListResult'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_ReleaseWorktree: {
@@ -15935,6 +16270,7 @@ export interface operations {
           'application/json': components['schemas']['ReleaseWorktreeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_SleepWorktree: {
@@ -15961,6 +16297,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_ListTerminals: {
@@ -15985,6 +16322,7 @@ export interface operations {
           'application/json': components['schemas']['TerminalListResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_CreateTerminal: {
@@ -16011,6 +16349,7 @@ export interface operations {
           'application/json': components['schemas']['TerminalSnapshotView'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceGitService_WakeWorktree: {
@@ -16037,6 +16376,7 @@ export interface operations {
           'application/json': components['schemas']['WorktreeInfo'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_CreateWorktreeDir: {
@@ -16063,6 +16403,7 @@ export interface operations {
           'application/json': components['schemas']['DirectoryCreateResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_CreateWorktreeFile: {
@@ -16089,6 +16430,7 @@ export interface operations {
           'application/json': components['schemas']['FileContentResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_DeleteWorktreePath: {
@@ -16113,6 +16455,7 @@ export interface operations {
         };
         content?: never;
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_ReadWorktreeFile: {
@@ -16138,6 +16481,7 @@ export interface operations {
           'application/json': components['schemas']['FileContentResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_WriteWorktreeFile: {
@@ -16164,6 +16508,7 @@ export interface operations {
           'application/json': components['schemas']['FileContentResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_RenameWorktreePath: {
@@ -16190,6 +16535,7 @@ export interface operations {
           'application/json': components['schemas']['RenamePathResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_SearchWorktree: {
@@ -16218,6 +16564,7 @@ export interface operations {
           'application/json': components['schemas']['SearchResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
   WorkspaceRuntimeService_GetWorktreeTree: {
@@ -16245,6 +16592,7 @@ export interface operations {
           'application/json': components['schemas']['TreeResponse'];
         };
       };
+      default: components['responses']['DefaultError'];
     };
   };
 }

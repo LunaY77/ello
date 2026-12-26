@@ -97,7 +97,7 @@ func (a *botOfferCreatorAdapter) PrepareBotForOffer(
 			if cErr != nil {
 				prep.Cleanup()
 				if errors.Is(cErr, gorm.ErrRecordNotFound) {
-					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
 				}
 				return nil, cErr
 			}
@@ -132,7 +132,7 @@ func (a *botOfferCreatorAdapter) PrepareBotForOffer(
 				connRow, cErr := tx.Connector.WithContext(txCtx).Where(tx.Connector.ID.Eq(cid)).First()
 				if cErr != nil {
 					if errors.Is(cErr, gorm.ErrRecordNotFound) {
-						return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
+						return nil, errno.NotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
 					}
 					return nil, cErr
 				}
@@ -405,7 +405,7 @@ func (a *GitCheckpointAdapter) lookupWorktreeIDByPath(ctx context.Context, workt
 	}
 	cleaned := strings.TrimSpace(worktreePath)
 	if cleaned == "" {
-		return "", errno.InvalidParameter.WithMessage("worktree path must not be empty.")
+		return "", errno.InvalidRequest.WithMessage("worktree path must not be empty.")
 	}
 	wtQ := a.DB.ReaderQuery.Worktree
 	row, err := wtQ.WithContext(ctx).Where(wtQ.Path.Eq(cleaned)).First()
@@ -419,7 +419,7 @@ func (a *GitCheckpointAdapter) lookupWorktreeIDByPath(ctx context.Context, workt
 		}
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree for path %q not found.", cleaned))
+		return "", errno.NotFound.WithMessage(fmt.Sprintf("Worktree for path %q not found.", cleaned))
 	}
 	return "", fmt.Errorf("lookup worktree by path %q: %w", cleaned, err)
 }

@@ -64,9 +64,9 @@ type RoutePolicy struct {
 //   - Public routes skip Bearer authentication and optionally attach
 //     RequireWriteNotDraining followed by a per-route BodyLimit cap.
 //   - Non-public routes with an empty Roles list fail closed with HTTP 403
-//     FORBIDDEN so manually constructed empty policies can never bypass RBAC.
+//     auth.forbidden so manually constructed empty policies can never bypass RBAC.
 //   - Non-public routes with a nil cfg.Verifier fail closed with HTTP 503
-//     SERVICE_UNAVAILABLE and never execute downstream handlers.
+//     common.service_unavailable and never execute downstream handlers.
 //   - Protected routes run Auth -> RequireRole -> RequireScope -> shared
 //     Idempotency (when enabled) -> BodyLimit (when configured).
 func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {
@@ -113,18 +113,20 @@ func hasConfiguredRole(roles []Role) bool {
 }
 
 func denyUnconfiguredRoutePolicy() app.HandlerFunc {
-	return func(_ context.Context, c *app.RequestContext) {
-		WriteError(c, errno.Forbidden.
+	return func(ctx context.Context, c *app.RequestContext) {
+		WriteError(ctx, c, errno.AuthForbidden.
 			WithMessage("Route authorization policy requires explicit roles or public access.").
-			WithDetails(map[string]string{"reason": "route_policy_missing_roles"}))
+			WithDetails(map[string]string{"reason": "route_policy_missing_roles"}).
+			WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "route_policy_missing_roles"))
 	}
 }
 
 func denyMissingVerifier() app.HandlerFunc {
-	return func(_ context.Context, c *app.RequestContext) {
-		WriteError(c, errno.ServiceUnavailable.
+	return func(ctx context.Context, c *app.RequestContext) {
+		WriteError(ctx, c, errno.ServiceUnavailable.
 			WithMessage("Authentication verifier is not configured.").
-			WithDetails(map[string]string{"reason": "route_auth_verifier_missing"}))
+			WithDetails(map[string]string{"reason": "route_auth_verifier_missing"}).
+			WithDiagnosis(errno.CategoryRuntime, errno.StageAuthGate, "route_auth_verifier_missing"))
 	}
 }
 

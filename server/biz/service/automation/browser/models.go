@@ -19,7 +19,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -34,13 +33,10 @@ import (
 
 // ErrNoActiveHandoff is returned with HTTP 409 when handoff_resume is invoked
 // on a tab that is not currently in an active human handoff state.
-var ErrNoActiveHandoff = errno.New(
-	40926,
-	"NO_ACTIVE_HANDOFF",
-	http.StatusConflict,
-	false,
-	"Browser tab does not have an active human handoff.",
-)
+var ErrNoActiveHandoff = errno.Conflict.
+	WithMessage("Browser tab does not have an active human handoff.").
+	WithDetails(map[string]string{"reason": "no_active_handoff"}).
+	WithDiagnosis(errno.CategoryConflict, errno.StageService, "no_active_handoff")
 
 // ProfileScope identifies the isolation scope of a browser profile.
 type ProfileScope string
@@ -470,12 +466,12 @@ func (c ExecutionContext) Normalized() (ExecutionContext, error) {
 	out := c
 	out.BotID = strings.TrimSpace(out.BotID)
 	if out.HostControl && out.BotID != "" {
-		return ExecutionContext{}, errno.Forbidden.WithMessage(
+		return ExecutionContext{}, errno.AuthForbidden.WithMessage(
 			"Conflicting browser execution identity: host control context cannot specify bot_id.",
 		)
 	}
 	if !out.HostControl && out.BotID == "" {
-		return ExecutionContext{}, errno.Forbidden.WithMessage(
+		return ExecutionContext{}, errno.AuthForbidden.WithMessage(
 			"Browser execution requires an authenticated host control context or a non-empty bot_id.",
 		)
 	}
@@ -565,15 +561,15 @@ var (
 // (via safefs), and leading/trailing spaces.
 func ValidateProfileID(profileID string) (string, error) {
 	if profileID == "" || profileID != strings.TrimSpace(profileID) {
-		return "", errno.InvalidProfileID.WithMessage("Browser profile_id must not be blank or padded with spaces.")
+		return "", errno.ValidationError.WithMessage("Browser profile_id must not be blank or padded with spaces.")
 	}
 	if !safeProfileIDRe.MatchString(profileID) {
-		return "", errno.InvalidProfileID.
+		return "", errno.ValidationError.
 			WithMessage(fmt.Sprintf("Browser profile_id %q contains forbidden characters.", profileID)).
 			WithDetails(map[string]string{"profile_id": profileID})
 	}
 	if safefs.IsWindowsReservedDeviceName(profileID) {
-		return "", errno.InvalidProfileID.
+		return "", errno.ValidationError.
 			WithMessage(fmt.Sprintf("Browser profile_id %q uses a reserved device name.", profileID)).
 			WithDetails(map[string]string{"profile_id": profileID})
 	}

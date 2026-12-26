@@ -16,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func TestFormatCodexTurnPromptFallbackAndDeltaHandoff(t *testing.T) {
@@ -317,4 +318,72 @@ func TestCodexFullAccessApprovalPolicyAndCommandApproval(t *testing.T) {
 		t.Fatalf("thread/start got (%q, %q), want (danger-full-access, never)", start.Params.Sandbox, start.Params.ApprovalPolicy)
 	}
 	_ = sink.snapshot()
+}
+
+func TestCodexClassifyError(t *testing.T) {
+	cases := []struct {
+		name       string
+		text       string
+		wantCode   string
+		wantStatus int
+		wantReason string
+	}{
+		{
+			name:       "http_401_unauthorized",
+			text:       "API returned 401 Unauthorized: invalid api key",
+			wantCode:   errno.HarnessAuthRequired.Code,
+			wantStatus: 502,
+			wantReason: "codex_auth_required",
+		},
+		{
+			name:       "not_logged_in",
+			text:       "User is not logged in; run codex login",
+			wantCode:   errno.HarnessAuthRequired.Code,
+			wantStatus: 502,
+			wantReason: "codex_auth_required",
+		},
+		{
+			name:       "rate_limit_429",
+			text:       "429 Too Many Requests: quota exceeded",
+			wantCode:   errno.UpstreamRateLimited.Code,
+			wantStatus: 429,
+			wantReason: "codex_rate_limited",
+		},
+		{
+			name:       "tos_policy_violation",
+			text:       "Request rejected by usage policy / safety system",
+			wantCode:   errno.HarnessPolicyViolation.Code,
+			wantStatus: 403,
+			wantReason: "codex_policy_violation",
+		},
+		{
+			name:       "context_overflow",
+			text:       "context_length_exceeded: prompt is too long for model",
+			wantCode:   errno.HarnessContextOverflow.Code,
+			wantStatus: 422,
+			wantReason: "codex_context_overflow",
+		},
+		{
+			name:       "generic_execution_failure",
+			text:       "codex app-server crashed unexpectedly",
+			wantCode:   errno.HarnessExecutionError.Code,
+			wantStatus: 502,
+			wantReason: "codex_turn_failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ClassifyError(tc.text)
+			if got == nil {
+				t.Fatal("ClassifyError returned nil")
+			}
+			if got.Code() != tc.wantCode || got.HTTPStatus() != tc.wantStatus {
+				t.Fatalf("ClassifyError(%q) = (%s, %d), want (%s, %d)", tc.text, got.Code(), got.HTTPStatus(), tc.wantCode, tc.wantStatus)
+			}
+			diag := got.Diagnosis()
+			if diag.Reason != tc.wantReason || diag.Provider != "codex" || diag.Stage != errno.StageHarnessExec {
+				t.Fatalf("unexpected diagnosis: %+v", diag)
+			}
+		})
+	}
 }

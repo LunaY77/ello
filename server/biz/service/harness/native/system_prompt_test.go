@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
@@ -17,6 +18,8 @@ import (
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -218,5 +221,56 @@ func TestNativeFormatContextNoticeDeduplicatesSideChatMergedXML(t *testing.T) {
 	}
 	if !strings.Contains(got, `<side_chat_conclusion session_id="sess_side_dedup">`) {
 		t.Fatalf("expected canonical <side_chat_conclusion> tag preserved, got %q", got)
+	}
+}
+
+func TestClassifyAgentErrorAll16Kinds(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		kind      agent.ErrorKind
+		wantCode  string
+		wantStage errno.Stage
+	}{
+		{agent.ErrKindAuth, errno.HarnessAuthRequired.Code, errno.StageHarnessExec},
+		{agent.ErrKindConfig, errno.HarnessAuthRequired.Code, errno.StageHarnessExec},
+		{agent.ErrKindRateLimited, errno.UpstreamRateLimited.Code, errno.StageHarnessExec},
+		{agent.ErrKindContextOverflow, errno.HarnessContextOverflow.Code, errno.StageHarnessExec},
+		{agent.ErrKindSecurity, errno.HarnessPolicyViolation.Code, errno.StagePolicyGuard},
+		{agent.ErrKindCancelled, errno.SessionRunCancelled.Code, errno.StageHarnessExec},
+		{agent.ErrKindTool, errno.HarnessExecutionError.Code, errno.StageToolCall},
+		{agent.ErrKindToolTimeout, errno.HarnessExecutionError.Code, errno.StageToolCall},
+		{agent.ErrKindToolRetryExhausted, errno.HarnessExecutionError.Code, errno.StageToolCall},
+		{agent.ErrKindTimeout, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+		{agent.ErrKindProvider, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+		{agent.ErrKindIncompleteResponse, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+		{agent.ErrKindRunLimit, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+		{agent.ErrKindLoopDetected, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+		{agent.ErrKindCompaction, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+		{agent.ErrKindMCP, errno.HarnessExecutionError.Code, errno.StageHarnessExec},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			rtErr := &agent.RuntimeError{
+				Kind:       tc.kind,
+				Message:    "simulated " + string(tc.kind),
+				Retryable:  tc.kind == agent.ErrKindRateLimited,
+				RetryAfter: 15 * time.Second,
+			}
+			got := classifyAgentError(rtErr, "safe message")
+			if got == nil {
+				t.Fatal("classifyAgentError returned nil")
+			}
+			if got.Code() != tc.wantCode {
+				t.Fatalf("kind %s code = %q, want %q", tc.kind, got.Code(), tc.wantCode)
+			}
+			diag := got.Diagnosis()
+			if diag.Stage != tc.wantStage || diag.Reason != string(tc.kind) || diag.Provider != "native" {
+				t.Fatalf("kind %s diagnosis = %+v", tc.kind, diag)
+			}
+			if hdr, ok := got.RetryAfterHeader(); !ok || hdr != "15" {
+				t.Fatalf("kind %s RetryAfterHeader = (%q, %v), want (15, true)", tc.kind, hdr, ok)
+			}
+		})
 	}
 }

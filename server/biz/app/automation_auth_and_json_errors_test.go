@@ -334,24 +334,24 @@ func TestUnifiedHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 		if resp.StatusCode != wantStatus {
 			t.Fatalf("%s %s status = %d, want %d (body=%s)", method, url, resp.StatusCode, wantStatus, string(raw))
 		}
-		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
-			t.Fatalf("%s %s Content-Type = %q, want application/json (body=%s)", method, url, ct, string(raw))
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+			t.Fatalf("%s %s Content-Type = %q, want application/problem+json (body=%s)", method, url, ct, string(raw))
 		}
-		var env errno.Envelope
-		if err := json.Unmarshal(raw, &env); err != nil {
-			t.Fatalf("%s %s invalid JSON error envelope: %v (%s)", method, url, err, string(raw))
+		var pd errno.ProblemDetail
+		if err := json.Unmarshal(raw, &pd); err != nil {
+			t.Fatalf("%s %s invalid problem detail JSON: %v (%s)", method, url, err, string(raw))
 		}
-		if env.Error.Key != wantCode || env.Error.Message == "" {
-			t.Fatalf("%s %s envelope = %+v, want code=%q", method, url, env, wantCode)
+		if pd.Code != wantCode || pd.Detail == "" {
+			t.Fatalf("%s %s problem detail = %+v, want code=%q", method, url, pd, wantCode)
 		}
 	}
 
 	// Unified Hertz: 404 NoRoute and 405 NoMethod return JSON envelopes.
-	checkJSONErr(t, http.MethodGet, rt.BaseURL+"/v1/nonexistent", rt.APIToken, http.StatusNotFound, errno.ResourceNotFound.Key)
-	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/internal/ask", rt.APIToken, http.StatusNotFound, errno.ResourceNotFound.Key)
-	checkJSONErr(t, http.MethodDelete, rt.BaseURL+"/v1/automations", rt.APIToken, http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
-	checkJSONErr(t, http.MethodDelete, rt.BaseURL+"/v1/whoami", rt.APIToken, http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
-	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/healthz", "", http.StatusMethodNotAllowed, errno.MethodNotAllowed.Key)
+	checkJSONErr(t, http.MethodGet, rt.BaseURL+"/v1/nonexistent", rt.APIToken, http.StatusNotFound, errno.NotFound.Code)
+	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/internal/ask", rt.APIToken, http.StatusNotFound, errno.NotFound.Code)
+	checkJSONErr(t, http.MethodDelete, rt.BaseURL+"/v1/automations", rt.APIToken, http.StatusMethodNotAllowed, errno.MethodNotAllowed.Code)
+	checkJSONErr(t, http.MethodDelete, rt.BaseURL+"/v1/whoami", rt.APIToken, http.StatusMethodNotAllowed, errno.MethodNotAllowed.Code)
+	checkJSONErr(t, http.MethodPost, rt.BaseURL+"/healthz", "", http.StatusMethodNotAllowed, errno.MethodNotAllowed.Code)
 
 	// CORS OPTIONS preflight must still return 204 No Content (not 405).
 	optReq, _ := http.NewRequestWithContext(ctx, http.MethodOptions, rt.BaseURL+"/v1/automations/constraints", nil)
@@ -378,14 +378,14 @@ func TestUnifiedHertzJSON404And405ErrorEnvelopes(t *testing.T) {
 	if utf8Resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("long UTF-8 path status = %d, want 404 (%s)", utf8Resp.StatusCode, string(utf8Raw))
 	}
-	var utf8Env errno.Envelope
-	if err := json.Unmarshal(utf8Raw, &utf8Env); err != nil {
+	var utf8PD errno.ProblemDetail
+	if err := json.Unmarshal(utf8Raw, &utf8PD); err != nil {
 		t.Fatalf("decode long UTF-8 404 JSON: %v (%s)", err, string(utf8Raw))
 	}
-	if !utf8.ValidString(utf8Env.Error.Message) {
-		t.Fatalf("invalid UTF-8 in 404 message: %q", utf8Env.Error.Message)
+	if !utf8.ValidString(utf8PD.Detail) {
+		t.Fatalf("invalid UTF-8 in 404 detail: %q", utf8PD.Detail)
 	}
-	if pathVal, ok := utf8Env.Error.Details["path"]; !ok || !utf8.ValidString(pathVal) || len(pathVal) > 256 {
+	if pathVal, ok := utf8PD.Details["path"]; !ok || !utf8.ValidString(pathVal) || len(pathVal) > 256 {
 		t.Fatalf("expected valid UTF-8 path detail <= 256 bytes, got %q (len=%d)", pathVal, len(pathVal))
 	}
 }

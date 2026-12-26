@@ -257,7 +257,7 @@ func (m *Manager) RevokeBotACL(ctx context.Context, connectorID, botID string) e
 			return nil, fmt.Errorf("delete connector_bot_acl %q: %w", cleanBot, err)
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.
+			return nil, errno.NotFound.
 				WithMessage(fmt.Sprintf("connector_bot_acl entry %q not found on connector %q.", cleanBot, connectorID)).
 				WithDetails(map[string]string{"entity": "connector_bot_acl", "entity_id": cleanBot})
 		}
@@ -300,7 +300,7 @@ func (m *Manager) deleteConnectorAccess(
 			return nil, fmt.Errorf("delete %s %q: %w", entity, entityID, delErr)
 		}
 		if affected == 0 {
-			return nil, errno.ResourceNotFound.
+			return nil, errno.NotFound.
 				WithMessage(fmt.Sprintf("%s entry %q not found on connector %q.", entity, entityID, connectorID)).
 				WithDetails(map[string]string{"entity": entity, "entity_id": entityID})
 		}
@@ -587,7 +587,7 @@ func EnforceInboundRoutingCompliance(
 func AssertNoPermissionEscalation(connectorID, peerID string, metadata map[string]string) error {
 	for _, key := range []string{"permission_mode_override", "permission_mode"} {
 		if strings.EqualFold(strings.TrimSpace(metadata[key]), "full_access") {
-			return errno.HardBlockedL3.
+			return errno.PolicyBlocked.
 				WithMessage("External connector payloads are forbidden from escalating permission mode to full_access.").
 				WithDetails(map[string]string{
 					"connector_id":   connectorID,
@@ -609,7 +609,7 @@ func tosViolationError(bot *model.Bot, reason, peerKind string) error {
 	if peerKind != "" {
 		details["peer_kind"] = peerKind
 	}
-	return errno.TosViolation.
+	return errno.HarnessPolicyViolation.
 		WithMessage(fmt.Sprintf("Bot %q (%s) violates personal-subscription compliance policy: %s.", bot.ID, bot.DefaultHarnessID, reason)).
 		WithDetails(details)
 }

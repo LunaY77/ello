@@ -48,11 +48,11 @@ func (v multiRoleTestVerifier) VerifyBearerToken(_ context.Context, rawToken, _ 
 			AgentScope: sc.Clone(),
 		}, nil
 	}
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func (v multiRoleTestVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 type controlledSlotReleaser struct {

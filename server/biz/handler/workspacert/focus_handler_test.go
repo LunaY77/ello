@@ -30,11 +30,11 @@ func (v *stubFocusVerifier) VerifyBearerToken(_ context.Context, rawToken, _ str
 	if p, ok := v.principals[rawToken]; ok {
 		return p, nil
 	}
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func (v *stubFocusVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 type fakeFocusPeerConn struct {

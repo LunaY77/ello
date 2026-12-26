@@ -223,7 +223,7 @@ func (r *Registry) Heartbeat(params protocol.HeartbeatParams, connID string) (pr
 
 	entry, ok := r.entries[params.HostID]
 	if !ok {
-		return protocol.HostInfo{}, false, errno.ResourceNotFound.WithMessage("Host not found.")
+		return protocol.HostInfo{}, false, errno.NotFound.WithMessage("Host not found.")
 	}
 	if connID != "" && entry.conn.ID() != connID {
 		return protocol.HostInfo{}, false, nil

@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-
-	"github.com/LunaY77/ello/server/pkg/watcher"
 )
 
 func TestGitignoreExcludeNestedNegationAndDirOnly(t *testing.T) {
@@ -59,35 +57,6 @@ func TestGitignoreExcludeNestedNegationAndDirOnly(t *testing.T) {
 	}
 	if eval.IsIgnored("build", false) {
 		t.Fatal("expected regular file named 'build' NOT to be ignored by 'build/'")
-	}
-}
-
-func TestWatcherBridgeDoublestarGlobs(t *testing.T) {
-	bridge := NewWatcherBridge(WatcherBridgeConfig{})
-	defer func() { _ = bridge.Close() }()
-
-	var received []string
-	_, err := bridge.RegisterCallback(func(batch FsChangeBatch) {
-		for _, ch := range batch.Changes {
-			received = append(received, ch.Path)
-		}
-	}, "wt_glob", []string{"src/**/*.go", "*.toml"})
-	if err != nil {
-		t.Fatalf("RegisterCallback: %v", err)
-	}
-
-	bridge.HandleBatch("wt_glob", "wt_glob", "proj_1", false, watcher.Batch{
-		Root: "/tmp/wt",
-		Events: []watcher.Event{
-			{Path: "src/a/b/main.go", Op: watcher.OpWrite},
-			{Path: "docs/readme.md", Op: watcher.OpWrite},
-			{Path: "config.toml", Op: watcher.OpCreate},
-		},
-		TotalCount: 3,
-	})
-
-	if len(received) != 2 || received[0] != "src/a/b/main.go" || received[1] != "config.toml" {
-		t.Fatalf("unexpected doublestar callback matches: %v", received)
 	}
 }
 

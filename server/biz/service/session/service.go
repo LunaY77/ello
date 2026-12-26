@@ -449,7 +449,7 @@ func (s *Service) PatchSession(ctx context.Context, sessionID string, req PatchR
 		live, lErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).First()
 		if lErr != nil {
 			if errors.Is(lErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessionID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessionID))
 			}
 			return nil, fmt.Errorf("reload session %q for patch: %w", sessionID, lErr)
 		}
@@ -1368,7 +1368,7 @@ func (s *Service) resolveWorktreeScope(ctx context.Context, projectID, worktreeI
 	row, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *worktreeID))
+			return nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *worktreeID))
 		}
 		return nil, nil, fmt.Errorf("load worktree %q: %w", *worktreeID, err)
 	}
@@ -1387,7 +1387,7 @@ func (s *Service) ensureProjectExists(ctx context.Context, projectID *string) er
 	}
 	if _, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(*projectID)).First(); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q not found.", *projectID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Project %q not found.", *projectID))
 		}
 		return fmt.Errorf("load project %q: %w", *projectID, err)
 	}
@@ -1404,7 +1404,7 @@ func (s *Service) resolveWorkspacePatch(
 		row, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*wt.Value)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return proj, wt, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *wt.Value))
+				return proj, wt, errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *wt.Value))
 			}
 			return proj, wt, fmt.Errorf("load worktree %q: %w", *wt.Value, err)
 		}
@@ -1633,7 +1633,7 @@ func (s *Service) requireBot(ctx context.Context, botID string) (*model.Bot, err
 	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q not found.", botID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q not found.", botID))
 		}
 		return nil, fmt.Errorf("load bot %q: %w", botID, err)
 	}
@@ -1645,7 +1645,7 @@ func clampPageLimit(limit int) (int, error) {
 		return defaultPageLimit, nil
 	}
 	if limit < 1 || limit > maxPageLimit {
-		return 0, errno.InvalidParameter.WithMessage(fmt.Sprintf("Pagination limit must be between 1 and %d.", maxPageLimit))
+		return 0, errno.InvalidRequest.WithMessage(fmt.Sprintf("Pagination limit must be between 1 and %d.", maxPageLimit))
 	}
 	return limit, nil
 }

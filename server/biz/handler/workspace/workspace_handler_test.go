@@ -32,13 +32,13 @@ type staticVerifier struct {
 
 func (v staticVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != v.token {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return &middleware.Principal{DeviceID: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}}, nil
 }
 
 func (v staticVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func startHandlerTestServer(t *testing.T, rootReal string) (string, func()) {

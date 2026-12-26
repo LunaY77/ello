@@ -151,7 +151,7 @@ func TestWorkbenchFocusDeliveryAckAndAntiHijack(t *testing.T) {
 		AckWaitTimeout:  200 * time.Millisecond,
 		WorkItemChecker: func(_ context.Context, botID, _, _, itemID string) error {
 			if botID == "bot_a" && itemID == "witem_b" {
-				return errno.WorkItemScopeForbidden.WithMessage("private item")
+				return errno.AuthForbidden.WithMessage("private item")
 			}
 			return nil
 		},
@@ -249,13 +249,13 @@ func TestWorkbenchFocusDeliveryAckAndAntiHijack(t *testing.T) {
 	}
 
 	// Forbidden (403): other bot's private item, non-descendant session, outside file, javascript:/data: URL.
-	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "work_item", TargetID: "witem_b"}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "work_item", TargetID: "witem_b"}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkItemScopeForbidden for beta private item, got %v", err)
 	}
-	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "session", TargetID: otherSID}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "session", TargetID: otherSID}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkbenchScopeForbidden for unrelated session, got %v", err)
 	}
-	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "file", FilePath: outsideFile}); !errors.Is(err, errno.WorkbenchPathForbidden) {
+	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "file", FilePath: outsideFile}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("expected WorkbenchPathForbidden for outside file, got %v", err)
 	}
 	for _, badURL := range []string{"javascript:alert(1)", "data:text/html,<h1>x</h1>", "file://" + outsideFile} {
@@ -272,7 +272,7 @@ func TestWorkbenchFocusDeliveryAckAndAntiHijack(t *testing.T) {
 		{TargetType: "terminal", TargetID: "term_missing"},
 		{TargetType: "file", FilePath: "does_not_exist.go"},
 	} {
-		if _, err := svc.Focus(ctx, hostLocal, nfReq); !errors.Is(err, errno.ResourceNotFound) && nfReq.TargetType != "file" {
+		if _, err := svc.Focus(ctx, hostLocal, nfReq); !errors.Is(err, errno.NotFound) && nfReq.TargetType != "file" {
 			t.Fatalf("expected ResourceNotFound for %+v, got %v", nfReq, err)
 		}
 	}
@@ -367,7 +367,7 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 		AckWaitTimeout:  2 * time.Second,
 		WorkItemChecker: func(_ context.Context, botID, _, _, itemID string) error {
 			if botID == "bot_a" && itemID == "witem_b" {
-				return errno.WorkItemScopeForbidden.WithMessage("private item")
+				return errno.AuthForbidden.WithMessage("private item")
 			}
 			return nil
 		},
@@ -402,7 +402,7 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "bot", TargetID: "Alpha"}); err != nil {
 		t.Fatalf("Agent Run opening own bot failed: %v", err)
 	}
-	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "bot", TargetID: "Beta"}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "bot", TargetID: "Beta"}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("Agent Run opening other bot: got %v, want WorkbenchScopeForbidden", err)
 	}
 
@@ -411,7 +411,7 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 		if _, err := svc.Focus(ctx, hostCaller, FocusRequest{TargetType: view}); err != nil {
 			t.Fatalf("host opening %s failed: %v", view, err)
 		}
-		if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: view}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+		if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: view}); !errors.Is(err, errno.AuthForbidden) {
 			t.Fatalf("Agent Run opening %s: got %v, want WorkbenchScopeForbidden", view, err)
 		}
 	}
@@ -441,7 +441,7 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 		{TargetType: "url", URL: "https://example.com", WorktreeID: "wt_b"},
 	}
 	for _, req := range forgedReqs {
-		if _, err := svc.Focus(ctx, agentCaller, req); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+		if _, err := svc.Focus(ctx, agentCaller, req); !errors.Is(err, errno.AuthForbidden) {
 			t.Fatalf("forged Agent Run identity %+v: got %v, want WorkbenchScopeForbidden", req, err)
 		}
 	}
@@ -450,7 +450,7 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "terminal", TargetID: "term_alpha_owned"}); err != nil {
 		t.Fatalf("Agent Run own leased terminal failed: %v", err)
 	}
-	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "terminal", TargetID: "term_beta_owned"}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := svc.Focus(ctx, agentCaller, FocusRequest{TargetType: "terminal", TargetID: "term_beta_owned"}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("Agent Run peer leased terminal on shared worktree: got %v, want WorkbenchScopeForbidden", err)
 	}
 
@@ -468,7 +468,7 @@ func TestWorkbenchFocusAgentRedTeamGuardsAndAckWaiterConcurrency(t *testing.T) {
 		{TargetType: "url", URL: "item_artifacts:witem_b/p.html"},
 		{TargetType: "url", URL: localPathToFileURI(filepath.Join(elloHome, "items", "witem_b", "artifacts", "p.html"))},
 	} {
-		if _, err := svc.Focus(ctx, agentCaller, privReq); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+		if _, err := svc.Focus(ctx, agentCaller, privReq); !errors.Is(err, errno.AuthForbidden) {
 			t.Fatalf("Agent Run private item artifact/attachment %+v: got %v, want WorkbenchScopeForbidden", privReq, err)
 		}
 	}

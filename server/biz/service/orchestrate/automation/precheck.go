@@ -158,7 +158,7 @@ func normalizeExecutableBasename(token string) string {
 func ParsePrecheckPipeline(cmd string) ([][]string, error) {
 	stages, err := ports.ParsePOSIXPipeline(cmd, true)
 	if err != nil {
-		return nil, errno.WorkflowValidationError.WithMessage("Invalid precheck_cmd: " + err.Error())
+		return nil, errno.ValidationError.WithMessage("Invalid precheck_cmd: " + err.Error())
 	}
 	for _, argv := range stages {
 		if err := validatePrecheckStage(argv); err != nil {
@@ -172,14 +172,14 @@ func validatePrecheckStage(argv []string) error {
 	exe := argv[0]
 	base := normalizeExecutableBasename(exe)
 	if _, bad := forbiddenPrecheckShells[base]; bad {
-		return errno.WorkflowValidationError.WithMessage(
+		return errno.ValidationError.WithMessage(
 			fmt.Sprintf("Shell wrapper %q is forbidden in precheck_cmd.", exe),
 		)
 	}
 	if _, interp := scriptInterpreterNames[base]; interp {
 		for _, arg := range argv[1:] {
 			if _, badFlag := inlineExecFlags[strings.ToLower(strings.TrimSpace(arg))]; badFlag {
-				return errno.WorkflowValidationError.WithMessage(
+				return errno.ValidationError.WithMessage(
 					fmt.Sprintf("Inline script execution flag %q for %q is forbidden in precheck_cmd.", arg, exe),
 				)
 			}

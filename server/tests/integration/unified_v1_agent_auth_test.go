@@ -368,8 +368,8 @@ func TestUnifiedV1RoleAgentRunSecurityIsolationRegressions(t *testing.T) {
 	}
 	for _, tc := range delegateForbidden {
 		got, raw := doUnifiedHTTPJSON(t, http.MethodPost, rt.BaseURL+tc.path, outsiderToken, tc.body, nil)
-		if got != http.StatusForbidden || !strings.Contains(string(raw), "SWARM_SCOPE_FORBIDDEN") {
-			t.Errorf("%s = %d (want 403 SWARM_SCOPE_FORBIDDEN): %s", tc.name, got, string(raw))
+		if got != http.StatusForbidden || !strings.Contains(string(raw), "auth.forbidden") {
+			t.Errorf("%s = %d (want 403 auth.forbidden): %s", tc.name, got, string(raw))
 		}
 	}
 
@@ -449,16 +449,16 @@ func TestUnifiedV1RoleAgentRunSecurityIsolationRegressions(t *testing.T) {
 	}
 	_ = json.Unmarshal(rawItem, &privItem)
 
-	// Unrelated third-party mail status write -> 403 WORK_ITEM_SCOPE_FORBIDDEN.
+	// Unrelated third-party mail status write -> 403 auth.forbidden.
 	if got, raw := doUnifiedHTTPJSON(t, http.MethodPost, rt.BaseURL+"/v1/mail/send", outsiderToken,
-		`{"to":"iso-coord","kind":"status","item_id":"`+privItem.ID+`","body":"forged status comment"}`, nil); got != http.StatusForbidden || !strings.Contains(string(raw), "WORK_ITEM_SCOPE_FORBIDDEN") {
-		t.Errorf("outsider mail status write = %d (want 403 WORK_ITEM_SCOPE_FORBIDDEN): %s", got, string(raw))
+		`{"to":"iso-coord","kind":"status","item_id":"`+privItem.ID+`","body":"forged status comment"}`, nil); got != http.StatusForbidden || !strings.Contains(string(raw), "auth.forbidden") {
+		t.Errorf("outsider mail status write = %d (want 403 auth.forbidden): %s", got, string(raw))
 	}
 
-	// Unrelated third-party github watch-pr linking private item -> 403 WORK_ITEM_SCOPE_FORBIDDEN.
+	// Unrelated third-party github watch-pr linking private item -> 403 auth.forbidden.
 	if got, raw := doUnifiedHTTPJSON(t, http.MethodPost, rt.BaseURL+"/v1/github/watch-pr", outsiderToken,
-		`{"subject":"LunaY77/ello#446","item_id":"`+privItem.ID+`"}`, nil); got != http.StatusForbidden || !strings.Contains(string(raw), "WORK_ITEM_SCOPE_FORBIDDEN") {
-		t.Errorf("outsider github watch-pr write = %d (want 403 WORK_ITEM_SCOPE_FORBIDDEN): %s", got, string(raw))
+		`{"subject":"LunaY77/ello#446","item_id":"`+privItem.ID+`"}`, nil); got != http.StatusForbidden || !strings.Contains(string(raw), "auth.forbidden") {
+		t.Errorf("outsider github watch-pr write = %d (want 403 auth.forbidden): %s", got, string(raw))
 	}
 
 	// Confirm zero comments or links were mutated on the private work item.

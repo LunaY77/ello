@@ -123,20 +123,20 @@ func TestWindowsNTFSJunctionGuardsAcrossServices(t *testing.T) {
 	if _, err := fileSvc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath: "junc_dangling",
 		DstPath: "renamed_dangling",
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("RenamePathAt(junc_dangling -> renamed_dangling) expected HardBlockedL3, got %v", err)
 	}
 	if _, err := fileSvc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath: "junc_escape",
 		DstPath: "renamed_escape",
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("RenamePathAt(junc_escape -> renamed_escape) expected HardBlockedL3, got %v", err)
 	}
 	if _, err := fileSvc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath:   "safe.txt",
 		DstPath:   "junc_escape",
 		Overwrite: true,
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("RenamePathAt(safe.txt -> junc_escape, overwrite=true) expected HardBlockedL3, got %v", err)
 	}
 	if raw, err := os.ReadFile(filepath.Join(root, "safe.txt")); err != nil || string(raw) != "SAFE_NEEDLE" {
@@ -253,14 +253,14 @@ func TestWindowsWorkbenchShortPath83AndJunctionGuard(t *testing.T) {
 	// Missing file inside 8.3 short worktree path must return ResourceNotFound (404), NOT 403.
 	if _, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{
 		Path: filepath.Join(shortWT, "does_not_exist.txt"),
-	}); !errors.Is(err, errno.ResourceNotFound) {
+	}); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("FileOpen(shortWT/does_not_exist.txt) expected ResourceNotFound, got %v", err)
 	}
 
 	// Escaping NTFS junction accessed through 8.3 short path must still be blocked with 403.
 	if _, err := wbSvc.FileOpen(ctx, caller, workbench.SpaceFileOpenRequest{
 		Path: filepath.Join(shortWT, "junc_escape", "secret.txt"),
-	}); !errors.Is(err, errno.WorkbenchPathForbidden) {
+	}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("FileOpen(shortWT/junc_escape/secret.txt) expected WorkbenchPathForbidden, got %v", err)
 	}
 }

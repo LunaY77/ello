@@ -60,7 +60,7 @@ func (r *PairedDeviceRepo) GetByID(ctx context.Context, id string) (*model.Paire
 	row, err := d.WithContext(ctx).Where(d.ID.Eq(id)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("device %q not found", id)).WithCause(err)
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("device %q not found", id)).WithCause(err)
 		}
 		return nil, fmt.Errorf("get paired_device %q: %w", id, err)
 	}
@@ -105,7 +105,7 @@ func (r *PairedDeviceRepo) Rename(ctx context.Context, id, name string) (*model.
 			return nil, fmt.Errorf("rename paired_device %q: %w", id, updateErr)
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("device %q not found", id))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("device %q not found", id))
 		}
 		row, getErr := d.WithContext(ctx).Where(d.ID.Eq(id)).First()
 		if getErr != nil {
@@ -159,7 +159,7 @@ func (r *PairedDeviceRepo) Revoke(ctx context.Context, id string) (*model.Paired
 		row, getErr := d.WithContext(ctx).Where(d.ID.Eq(id)).First()
 		if getErr != nil {
 			if errors.Is(getErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("device %q not found", id)).WithCause(getErr)
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("device %q not found", id)).WithCause(getErr)
 			}
 			return nil, fmt.Errorf("get paired_device %q for revoke: %w", id, getErr)
 		}

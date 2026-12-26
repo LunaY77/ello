@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 
@@ -157,7 +156,7 @@ func WithStreamChannel(channel string) AuthOption {
 	}
 }
 
-// WithDrainChecker rejects mutating requests with 503 SERVER_DRAINING when
+// WithDrainChecker rejects mutating requests with 503 common.service_unavailable when
 // checker reports the server is shutting down.
 func WithDrainChecker(checker DrainChecker) AuthOption {
 	return func(cfg *authConfig) {
@@ -213,18 +212,24 @@ func Auth(verifier TokenVerifier, opts ...AuthOption) app.HandlerFunc {
 			return
 		}
 		if verifier == nil {
-			WriteError(c, errno.ServiceUnavailable.WithMessage("Authentication verifier is not configured."))
+			WriteError(ctx, c, errno.ServiceUnavailable.
+				WithMessage("Authentication verifier is not configured.").
+				WithDetails(map[string]string{"reason": "auth_verifier_missing"}).
+				WithDiagnosis(errno.CategoryRuntime, errno.StageAuthGate, "verifier_missing"))
 			return
 		}
 
 		principal, err := authenticateRequest(ctx, c, verifier, cfg.streamChannel)
 		if err != nil {
-			WriteError(c, err)
+			WriteError(ctx, c, err)
 			return
 		}
 
 		if cfg.drainChecker != nil && cfg.drainChecker.IsDraining() && isWriteMethod(strings.ToUpper(string(c.Request.Header.Method()))) {
-			WriteError(c, errno.ServerDraining)
+			WriteError(ctx, c, errno.ServiceUnavailable.
+				WithMessage("Server is draining and not accepting new work.").
+				WithDetails(map[string]string{"reason": "server_draining"}).
+				WithDiagnosis(errno.CategoryRuntime, errno.StageAuthGate, "server_draining"))
 			return
 		}
 
@@ -248,7 +253,9 @@ func authenticateRequest(
 	if rawAuth != "" {
 		token, ok := parseBearerHeader(rawAuth)
 		if !ok {
-			return nil, errno.Unauthorized
+			return nil, errno.AuthUnauthenticated.
+				WithMessage("Invalid Authorization header.").
+				WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "invalid_bearer_header")
 		}
 		clientIP := peerIPString(c)
 		principal, err := verifier.VerifyBearerToken(ctx, token, clientIP)
@@ -256,19 +263,23 @@ func authenticateRequest(
 			return nil, mapAuthError(err)
 		}
 		if principal == nil {
-			return nil, errno.Unauthorized
+			return nil, errno.AuthUnauthenticated.
+				WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "invalid_token")
 		}
 		if principal.IsAgentRun() {
 			if !IsLoopbackOrUnixPeer(c) {
-				return nil, errno.Forbidden.
+				return nil, errno.AuthForbidden.
 					WithMessage("Agent run tokens are only accepted over loopback or Unix domain socket connections.").
-					WithDetails(map[string]string{"reason": "agent_run_loopback_required"})
+					WithDetails(map[string]string{"reason": "agent_run_loopback_required"}).
+					WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "agent_run_loopback_required")
 			}
 			if principal.AgentScope == nil ||
 				strings.TrimSpace(principal.AgentScope.RunID) == "" ||
 				strings.TrimSpace(principal.AgentScope.SessionID) == "" ||
 				strings.TrimSpace(principal.AgentScope.BotID) == "" {
-				return nil, errno.Unauthorized.WithMessage("Invalid agent run token scope.")
+				return nil, errno.AuthUnauthenticated.
+					WithMessage("Invalid agent run token scope.").
+					WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "invalid_agent_scope")
 			}
 			if err := AssertAgentScopeHeadersMatch(c, principal.AgentScope); err != nil {
 				return nil, err
@@ -287,11 +298,14 @@ func authenticateRequest(
 			if principal != nil {
 				return principal, nil
 			}
-			return nil, errno.Unauthorized
+			return nil, errno.AuthUnauthenticated.
+				WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "invalid_stream_ticket")
 		}
 	}
 
-	return nil, errno.MissingAuth
+	return nil, errno.AuthUnauthenticated.
+		WithMessage("Missing authentication credentials.").
+		WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "missing_auth")
 }
 
 func parseBearerHeader(raw string) (string, bool) {
@@ -318,11 +332,12 @@ func peerIPString(c *app.RequestContext) string {
 }
 
 func mapAuthError(err error) error {
-	var target errno.ErrNo
-	if errors.As(err, &target) {
-		return target
+	if appErr, ok := errno.AsError(err); ok {
+		return appErr
 	}
-	return errno.Unauthorized
+	return errno.AuthUnauthenticated.
+		WithCause(err).
+		WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "auth_verify_failed")
 }
 
 // RequireRole enforces strict role isolation on authenticated routes. It
@@ -343,13 +358,22 @@ func RequireRole(allowed ...Role) app.HandlerFunc {
 			principal, ok = PrincipalFromContext(ctx)
 		}
 		if !ok || principal == nil {
-			WriteError(c, errno.MissingAuth)
+			WriteError(ctx, c, errno.AuthUnauthenticated.
+				WithMessage("Missing authentication credentials.").
+				WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "missing_auth"))
 			return
 		}
 		if _, permitted := allowedSet[canonicalRoleClass(principal.Role)]; !permitted {
-			WriteError(c, errno.Forbidden.
+			if principal.IsAgentRun() {
+				WriteError(ctx, c, errno.AuthHostTokenRequired.
+					WithDetails(map[string]string{"role": string(principal.Role)}).
+					WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "host_token_required"))
+				return
+			}
+			WriteError(ctx, c, errno.AuthForbidden.
 				WithMessage("Caller role is not permitted to access this endpoint.").
-				WithDetails(map[string]string{"role": string(principal.Role)}))
+				WithDetails(map[string]string{"role": string(principal.Role)}).
+				WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "role_forbidden"))
 			return
 		}
 		c.Next(ctx)
@@ -359,8 +383,8 @@ func RequireRole(allowed ...Role) app.HandlerFunc {
 // RequireScope enforces fine-grained token scope authorization on
 // authenticated routes. Every scope in required must be satisfied by the
 // authenticated Principal (exact match, "<prefix>:*" namespace wildcard, or
-// global "*"). Unauthenticated requests fail with 401 MISSING_AUTH; missing
-// scopes fail with 403 FORBIDDEN.
+// global "*"). Unauthenticated requests fail with 401 auth.unauthenticated;
+// missing scopes fail with 403 auth.forbidden.
 func RequireScope(required ...string) app.HandlerFunc {
 	reqs := make([]string, 0, len(required))
 	for _, scope := range required {
@@ -378,17 +402,21 @@ func RequireScope(required ...string) app.HandlerFunc {
 			principal, ok = PrincipalFromContext(ctx)
 		}
 		if !ok || principal == nil {
-			WriteError(c, errno.MissingAuth)
+			WriteError(ctx, c, errno.AuthUnauthenticated.
+				WithMessage("Missing authentication credentials.").
+				WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "missing_auth"))
 			return
 		}
 		for _, scope := range reqs {
 			if !principal.HasScope(scope) {
-				WriteError(c, errno.Forbidden.
+				WriteError(ctx, c, errno.AuthForbidden.
 					WithMessage("Caller token does not include the required scope.").
 					WithDetails(map[string]string{
 						"role":           string(principal.Role),
 						"required_scope": scope,
-					}))
+						"missing_scope":  scope,
+					}).
+					WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "missing_scope"))
 				return
 			}
 		}
@@ -396,13 +424,16 @@ func RequireScope(required ...string) app.HandlerFunc {
 	}
 }
 
-// RequireWriteNotDraining rejects mutating requests with 503 SERVER_DRAINING
-// when checker reports draining state, without requiring Bearer auth (for
-// endpoints like POST /v1/pairing/exchange).
+// RequireWriteNotDraining rejects mutating requests with 503
+// common.service_unavailable when checker reports draining state, without
+// requiring Bearer auth (for endpoints like POST /v1/pairing/exchange).
 func RequireWriteNotDraining(checker DrainChecker) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		if checker != nil && checker.IsDraining() && isWriteMethod(strings.ToUpper(string(c.Request.Header.Method()))) {
-			WriteError(c, errno.ServerDraining)
+			WriteError(ctx, c, errno.ServiceUnavailable.
+				WithMessage("Server is draining and not accepting new work.").
+				WithDetails(map[string]string{"reason": "server_draining"}).
+				WithDiagnosis(errno.CategoryRuntime, errno.StageAuthGate, "server_draining"))
 			return
 		}
 		c.Next(ctx)

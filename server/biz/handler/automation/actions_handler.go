@@ -41,7 +41,7 @@ func (h *Handler) OpenBrowserTab(ctx context.Context, c *app.RequestContext) {
 
 	if isAgent, callerBotID, _, _, callerScope := resolvePublicAgentCaller(ctx, c); isAgent {
 		if callerScope == nil || strings.TrimSpace(callerBotID) == "" {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers require a bound bot_id to open browser tabs."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers require a bound bot_id to open browser tabs."))
 			return
 		}
 		if profileID == "" {
@@ -420,7 +420,7 @@ func (h *Handler) requireAgentProfileVisible(ctx context.Context, profileID stri
 		return err
 	}
 	if !profileVisibleToScope(profile, scope) {
-		return errno.Forbidden.WithMessage("Requested browser profile is outside the authenticated agent run scope.")
+		return errno.AuthForbidden.WithMessage("Requested browser profile is outside the authenticated agent run scope.")
 	}
 	return nil
 }
@@ -471,7 +471,7 @@ func (h *Handler) resolveAgentDefaultProfileID(ctx context.Context, scope *worki
 			return id, nil
 		}
 	}
-	return "", errno.ResourceNotFound.WithMessage(
+	return "", errno.NotFound.WithMessage(
 		"No managed browser profiles exist for this run scope; create a browser profile first (e.g. via Settings or POST /v1/browser/profiles) or pass --profile-id explicitly, or use 'ello open url <url>' to open a preview tab.",
 	)
 }
@@ -493,7 +493,7 @@ func (h *Handler) resolveOperatorDefaultProfileID(ctx context.Context) (string, 
 	if id := pickPreferredProfile(all); id != "" {
 		return id, nil
 	}
-	return "", errno.ResourceNotFound.WithMessage(
+	return "", errno.NotFound.WithMessage(
 		"No managed browser profiles exist; create one via POST /v1/browser/profiles or pass --profile-id explicitly.",
 	)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -325,7 +326,7 @@ func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
 		t.Fatalf("unexpected HandoverWorktree: %+v", hoRes)
 	}
 	// Handover to archived bot must fail with WorkspaceConflict.
-	if _, err := svc.HandoverWorktree(ctx, wt.Id, "bot_01TESTBOTARCHIVEDCCCCCCC", nil, "keep_current", nil); !errors.Is(err, errno.WorkspaceConflict) {
+	if _, err := svc.HandoverWorktree(ctx, wt.Id, "bot_01TESTBOTARCHIVEDCCCCCCC", nil, "keep_current", nil); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkspaceConflict for archived bot, got %v", err)
 	}
 
@@ -333,7 +334,7 @@ func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.Path, "dirty.txt"), []byte("uncommitted"), 0o644); err != nil {
 		t.Fatalf("write dirty.txt: %v", err)
 	}
-	if err := svc.DeleteWorktree(ctx, wt.Id, false, false); !errors.Is(err, errno.WorktreeDirty) {
+	if err := svc.DeleteWorktree(ctx, wt.Id, false, false); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorktreeDirty, got %v", err)
 	}
 	// Force delete succeeds and permanently retires firstBase.
@@ -462,7 +463,7 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 		t.Fatalf("StageHunk: %+v err=%v", stAfterStage, err)
 	}
 	// Stale hunk stage must return 409 DIFF_STALE.
-	if _, err := svc.StageHunk(ctx, wid, rawPatch, nil); !errors.Is(err, errno.DiffStale) {
+	if _, err := svc.StageHunk(ctx, wid, rawPatch, nil); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected DiffStale on re-staging hunk, got %v", err)
 	}
 	stAfterUnstage, err := svc.UnstageHunk(ctx, wid, rawPatch, nil)
@@ -976,7 +977,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"+++ /dev/null\n" +
 				"@@ -1 +0,0 @@\n" +
 				"-package main\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "non_ab_new_prefix_x",
@@ -984,7 +985,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"+++ x/app.go\n" +
 				"@@ -0,0 +1 @@\n" +
 				"+package main\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "swapped_b_and_a_prefixes",
@@ -993,7 +994,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "bare_relative_paths",
@@ -1002,7 +1003,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "absolute_header_path",
@@ -1011,7 +1012,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "malformed_diff_git_x_y",
@@ -1021,7 +1022,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "malformed_diff_git_single_side",
@@ -1031,7 +1032,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "rename_to_vcs_metadata",
@@ -1043,7 +1044,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.HardBlockedL3,
+			wantErr: errno.PolicyBlocked,
 		},
 		{
 			name: "rename_to_empty",
@@ -1054,7 +1055,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 		{
 			name: "hunk_count_int_overflow",
@@ -1114,7 +1115,7 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 				"@@ -1 +1 @@\n" +
 				"-old\n" +
 				"+new\n",
-			wantErr: errno.HardBlockedL3,
+			wantErr: errno.PolicyBlocked,
 		},
 	}
 
@@ -1213,11 +1214,11 @@ func TestWorkspaceLifecycleErrorGuards(t *testing.T) {
 	}
 	wid := created.Items[0].Id
 
-	// 1. fork_new_session MUST return HTTP 501 HANDOVER_POLICY_UNSUPPORTED instead of silently reusing sessions.
+	// 1. fork_new_session MUST return HTTP 422 common.validation_error instead of silently reusing sessions.
 	_, err = svc.HandoverWorktree(ctx, wid, "bot_01GUARDBBBBBBBBBBBBBBBBB", nil, "fork_new_session", nil)
-	var appErr errno.ErrNo
-	if !errors.As(err, &appErr) || appErr.HTTPStatus != 501 || appErr.Key != "HANDOVER_POLICY_UNSUPPORTED" {
-		t.Fatalf("HandoverWorktree(fork_new_session) err = %v, want HTTP 501 HANDOVER_POLICY_UNSUPPORTED", err)
+	appErr, ok := errno.AsError(err)
+	if !ok || appErr.HTTPStatus() != http.StatusUnprocessableEntity || appErr.Code() != errno.ValidationError.Code {
+		t.Fatalf("HandoverWorktree(fork_new_session) err = %v, want HTTP 422 %s", err, errno.ValidationError.Code)
 	}
 
 	// 2. DeleteWorktree with force=false MUST fail closed when git status exits non-zero.

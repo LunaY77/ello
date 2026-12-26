@@ -103,7 +103,7 @@ func (s *SettingsService) GetSettings(ctx context.Context) (*authmodel.AppSettin
 	}
 	row, err := s.db.Settings().Get(ctx, globalSettingsKey)
 	if err != nil {
-		if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, errno.NotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return settingsToView(defaultPersistedSettings(), 1, nil), nil
 		}
 		return nil, fmt.Errorf("load settings: %w", err)

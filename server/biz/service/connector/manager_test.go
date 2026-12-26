@@ -131,8 +131,8 @@ func TestAESGCMVaultEncryptionAndTamperRejection(t *testing.T) {
 	db.SetOnCommittedChange(func(*model.ChangeEvent) { outboxCount.Add(1) })
 
 	// Persistent vault must fail closed when masterKey is empty; in-memory vault succeeds.
-	if _, err := core.NewAESGCMVault(db, nil); !errors.Is(err, errno.ConnectorSecretError) {
-		t.Fatalf("NewAESGCMVault(db, nil) err = %v, want ConnectorSecretError", err)
+	if _, err := core.NewAESGCMVault(db, nil); !errors.Is(err, errno.ConnectorAuthError) {
+		t.Fatalf("NewAESGCMVault(db, nil) err = %v, want ConnectorAuthError", err)
 	}
 	if _, err := core.NewAESGCMVault(nil, nil); err != nil {
 		t.Fatalf("NewAESGCMVault(nil, nil) err = %v, want nil", err)
@@ -166,16 +166,16 @@ func TestAESGCMVaultEncryptionAndTamperRejection(t *testing.T) {
 		t.Fatalf("vault.Get = (%q, %v, %v), want (%q, true, nil)", got, ok, err, secretVal)
 	}
 
-	// Wrong master key must fail with ConnectorSecretError.
+	// Wrong master key must fail with ConnectorAuthError.
 	wrongVault, err := core.NewAESGCMVault(db, []byte("different-master-key"))
 	if err != nil {
 		t.Fatalf("NewAESGCMVault wrong key: %v", err)
 	}
-	if _, _, err := wrongVault.Get(ctx, "con_1:app_secret"); !errors.Is(err, errno.ConnectorSecretError) {
-		t.Fatalf("wrong key decrypt err = %v, want ConnectorSecretError", err)
+	if _, _, err := wrongVault.Get(ctx, "con_1:app_secret"); !errors.Is(err, errno.ConnectorAuthError) {
+		t.Fatalf("wrong key decrypt err = %v, want ConnectorAuthError", err)
 	}
 
-	// Tampered ciphertext must fail with ConnectorSecretError.
+	// Tampered ciphertext must fail with ConnectorAuthError.
 	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		_, uErr := tx.AppSetting.WithContext(ctx).
 			Where(tx.AppSetting.Key.Eq("connector_secret:con_1:app_secret")).
@@ -184,8 +184,8 @@ func TestAESGCMVaultEncryptionAndTamperRejection(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("tamper row: %v", err)
 	}
-	if _, _, err := vault.Get(ctx, "con_1:app_secret"); !errors.Is(err, errno.ConnectorSecretError) {
-		t.Fatalf("tampered decrypt err = %v, want ConnectorSecretError", err)
+	if _, _, err := vault.Get(ctx, "con_1:app_secret"); !errors.Is(err, errno.ConnectorAuthError) {
+		t.Fatalf("tampered decrypt err = %v, want ConnectorAuthError", err)
 	}
 }
 
@@ -231,7 +231,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close(ctx) })
 
 	// Unregistered adapter must return ConnectorAdapterNotRegistered.
-	if _, err := mgr.Create(ctx, core.CreateInput{Kind: "unknown", Name: "bad", Enabled: true}); !errors.Is(err, errno.ConnectorAdapterNotRegistered) {
+	if _, err := mgr.Create(ctx, core.CreateInput{Kind: "unknown", Name: "bad", Enabled: true}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("unregistered adapter err = %v, want ConnectorAdapterNotRegistered", err)
 	}
 
@@ -239,7 +239,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 	if _, err := mgr.Create(ctx, core.CreateInput{
 		Kind: "mock", Name: "leak", Enabled: true,
 		Config: json.RawMessage(`{"app_secret":"oops"}`),
-	}); !errors.Is(err, errno.ConnectorSecretError) {
+	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("plaintext config err = %v, want ConnectorSecretError", err)
 	}
 
@@ -276,7 +276,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 	}
 
 	// Lifecycle state transitions: Stop on disconnected -> 409 ConnectorStateError.
-	if _, err := mgr.Stop(ctx, created.ID); !errors.Is(err, errno.ConnectorStateError) {
+	if _, err := mgr.Stop(ctx, created.ID); !errors.Is(err, errno.ResourceBusy) {
 		t.Fatalf("Stop when disconnected err = %v, want ConnectorStateError", err)
 	}
 	started, err := mgr.Start(ctx, created.ID)
@@ -284,7 +284,7 @@ func TestManagerCRUDLifecycleOutboxAndSecrets(t *testing.T) {
 		t.Fatalf("Start = (%+v, %v), want connected", started, err)
 	}
 	// Duplicate Start -> 409 ConnectorStateError.
-	if _, err := mgr.Start(ctx, created.ID); !errors.Is(err, errno.ConnectorStateError) {
+	if _, err := mgr.Start(ctx, created.ID); !errors.Is(err, errno.ResourceBusy) {
 		t.Fatalf("duplicate Start err = %v, want ConnectorStateError", err)
 	}
 	reconnected, err := mgr.Reconnect(ctx, created.ID)
@@ -387,7 +387,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 
 	// Personal subscription CLI bot with who_can_ask != owner_only must fail TosViolation.
 	nonOwnerCLIBot := seedTestBot(t, db, "claude-team", "claude", "any_connector_peer")
-	if _, err := mgr.GrantBotACL(ctx, created.ID, nonOwnerCLIBot.ID); !errors.Is(err, errno.TosViolation) {
+	if _, err := mgr.GrantBotACL(ctx, created.ID, nonOwnerCLIBot.ID); !errors.Is(err, errno.HarnessPolicyViolation) {
 		t.Fatalf("non-owner personal CLI bot ACL err = %v, want TosViolation", err)
 	}
 
@@ -402,7 +402,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 	}
 	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, core.WhitelistMemberInput{
 		PeerID: "grp_1", PeerKind: core.PeerKindGroup,
-	}); !errors.Is(err, errno.TosViolation) {
+	}); !errors.Is(err, errno.HarnessPolicyViolation) {
 		t.Fatalf("group whitelist on personal CLI err = %v, want TosViolation", err)
 	}
 	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, core.WhitelistMemberInput{
@@ -412,7 +412,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 	}
 	if _, err := mgr.UpsertWhitelistMember(ctx, created.ID, core.WhitelistMemberInput{
 		PeerID: "ou_other", PeerKind: core.PeerKindDM,
-	}); !errors.Is(err, errno.TosViolation) {
+	}); !errors.Is(err, errno.HarnessPolicyViolation) {
 		t.Fatalf("second DM whitelist on personal CLI err = %v, want TosViolation", err)
 	}
 
@@ -449,7 +449,7 @@ func TestComplianceACLWhitelistAndOutbox(t *testing.T) {
 		t.Fatalf("Enqueue fail: %v", err)
 	}
 	failRes, err := outbox.DeliverItem(ctx, failRow.ID)
-	if !errors.Is(err, errno.DeliveryFailed) || failRes.Status != core.OutboxStatusDead {
+	if !errors.Is(err, errno.UpstreamError) || failRes.Status != core.OutboxStatusDead {
 		t.Fatalf("DeliverItem failure = (%+v, %v), want DeliveryFailed + dead", failRes, err)
 	}
 	if failRes.LastError == nil || strings.Contains(*failRes.LastError, "top-secret-token-xyz") {

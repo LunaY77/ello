@@ -249,7 +249,7 @@ func TestBridge_PerRPCTimeoutAndCancelNeverEvictsHealthyHost(t *testing.T) {
 		_ = peer.readSentFrame(t)
 		<-time.After(250 * time.Millisecond)
 		synctest.Wait()
-		if err := <-rpc2ErrCh; !errors.Is(err, errno.DesktopHostUnavailable) {
+		if err := <-rpc2ErrCh; !errors.Is(err, errno.HostUnavailable) {
 			t.Fatalf("expected timeout DesktopHostUnavailable, got %v", err)
 		}
 
@@ -472,7 +472,7 @@ func TestBridge_CallHostEvictsStaleAndFailsInFlightExecsAtomically(t *testing.T)
 
 	// CallHost detects stale host -> atomically unregisters, fails in-flight exec, closes peer.
 	_, callErr := bridge.CallHost(context.Background(), "host-stale", "browser.ping", nil, time.Second)
-	if !errors.Is(callErr, errno.DesktopHostUnavailable) {
+	if !errors.Is(callErr, errno.HostUnavailable) {
 		t.Fatalf("expected DesktopHostUnavailable on stale host, got %v", callErr)
 	}
 	if _, exists := bridge.Registry().Get("host-stale", true); exists {
@@ -499,7 +499,7 @@ func TestRouter_StrictOnHostAndHeadlessDegrade(t *testing.T) {
 	router := NewRouter(bridge)
 
 	// Computer use offline -> honest 503 DESKTOP_HOST_UNAVAILABLE.
-	if _, err := router.ResolveComputerRoute(""); !errors.Is(err, errno.DesktopHostUnavailable) {
+	if _, err := router.ResolveComputerRoute(""); !errors.Is(err, errno.HostUnavailable) {
 		t.Fatalf("expected DesktopHostUnavailable for offline computer_use, got %v", err)
 	}
 
@@ -513,7 +513,7 @@ func TestRouter_StrictOnHostAndHeadlessDegrade(t *testing.T) {
 	}
 
 	// Explicit --on node-b MUST NOT fall back to node-a!
-	if _, err := router.ResolveExecRoute(protocol.CapabilityLinuxShell, "node-b"); !errors.Is(err, errno.DesktopHostUnavailable) {
+	if _, err := router.ResolveExecRoute(protocol.CapabilityLinuxShell, "node-b"); !errors.Is(err, errno.HostUnavailable) {
 		t.Fatalf("expected strict --on node-b miss to return 503, got %v", err)
 	}
 
@@ -586,7 +586,7 @@ func TestRouter_ResolveComputerRouteSupportsWindowsAndExplicitCapabilities(t *te
 	}
 
 	// Explicit macOS capability request must not match a Windows-only host.
-	if _, err := router.ResolveComputerRoute("", protocol.CapabilityMacOSComputerUse); !errors.Is(err, errno.DesktopHostUnavailable) {
+	if _, err := router.ResolveComputerRoute("", protocol.CapabilityMacOSComputerUse); !errors.Is(err, errno.HostUnavailable) {
 		t.Fatalf("expected DesktopHostUnavailable when requesting macOS on Windows-only hub, got %v", err)
 	}
 

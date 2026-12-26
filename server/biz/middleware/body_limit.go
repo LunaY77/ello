@@ -54,7 +54,7 @@ func BodyLimit(cfg BodyLimitConfig) app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		limit := resolveBodyLimit(c, defaultMax, overrides)
 		if err := validateBodySize(c, limit); err != nil {
-			WriteError(c, err)
+			WriteError(ctx, c, err)
 			return
 		}
 		c.Next(ctx)

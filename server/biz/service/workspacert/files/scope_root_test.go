@@ -154,19 +154,19 @@ func TestFileServiceExplicitFourScopeRootsAndReadOnlyEnforcement(t *testing.T) {
 
 	// 5. Virtual scope roots are strictly read-only on worktree mutation routes.
 	for _, roScope := range []string{"botws_bot_alpha", "item_wi_scope_1", "scratch_sess_scope_1"} {
-		if _, wErr := svc.WriteFile(ctx, roScope, WriteFileInput{Path: "x.md", Content: "no"}); !errors.Is(wErr, errno.Forbidden) {
+		if _, wErr := svc.WriteFile(ctx, roScope, WriteFileInput{Path: "x.md", Content: "no"}); !errors.Is(wErr, errno.AuthForbidden) {
 			t.Fatalf("WriteFile(%q) expected Forbidden, got %v", roScope, wErr)
 		}
-		if _, cErr := svc.CreateFile(ctx, roScope, CreateFileInput{Path: "new.md", Content: "no"}); !errors.Is(cErr, errno.Forbidden) {
+		if _, cErr := svc.CreateFile(ctx, roScope, CreateFileInput{Path: "new.md", Content: "no"}); !errors.Is(cErr, errno.AuthForbidden) {
 			t.Fatalf("CreateFile(%q) expected Forbidden, got %v", roScope, cErr)
 		}
-		if _, dErr := svc.CreateDir(ctx, roScope, CreateDirInput{Path: "dir"}); !errors.Is(dErr, errno.Forbidden) {
+		if _, dErr := svc.CreateDir(ctx, roScope, CreateDirInput{Path: "dir"}); !errors.Is(dErr, errno.AuthForbidden) {
 			t.Fatalf("CreateDir(%q) expected Forbidden, got %v", roScope, dErr)
 		}
-		if _, rErr := svc.RenamePath(ctx, roScope, RenamePathInput{SrcPath: "a", DstPath: "b"}); !errors.Is(rErr, errno.Forbidden) {
+		if _, rErr := svc.RenamePath(ctx, roScope, RenamePathInput{SrcPath: "a", DstPath: "b"}); !errors.Is(rErr, errno.AuthForbidden) {
 			t.Fatalf("RenamePath(%q) expected Forbidden, got %v", roScope, rErr)
 		}
-		if delErr := svc.DeletePath(ctx, roScope, DeletePathInput{Path: "a"}); !errors.Is(delErr, errno.Forbidden) {
+		if delErr := svc.DeletePath(ctx, roScope, DeletePathInput{Path: "a"}); !errors.Is(delErr, errno.AuthForbidden) {
 			t.Fatalf("DeletePath(%q) expected Forbidden, got %v", roScope, delErr)
 		}
 	}
@@ -213,7 +213,7 @@ func TestFileServiceSensitiveBlacklistAndSymlinkEscapeBlocked(t *testing.T) {
 
 	svc := NewFileService(db, FileServiceConfig{ElloHome: elloHome})
 	for _, rel := range sensitiveCases {
-		if _, err := svc.ReadFile(ctx, "botws_bot_alpha", ReadFileInput{Path: rel}); !errors.Is(err, errno.HardBlockedL3) {
+		if _, err := svc.ReadFile(ctx, "botws_bot_alpha", ReadFileInput{Path: rel}); !errors.Is(err, errno.PolicyBlocked) {
 			t.Fatalf("ReadFile(botws_bot_alpha, %q) expected HardBlockedL3, got %v", rel, err)
 		}
 	}
@@ -231,13 +231,13 @@ func TestFileServiceSensitiveBlacklistAndSymlinkEscapeBlocked(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		symToken := filepath.Join(botWS, "innocent.txt")
 		if err := os.Symlink(filepath.Join(elloHome, "api.token"), symToken); err == nil {
-			if _, rErr := svc.ReadFile(ctx, "botws_bot_alpha", ReadFileInput{Path: "innocent.txt"}); !errors.Is(rErr, errno.HardBlockedL3) {
+			if _, rErr := svc.ReadFile(ctx, "botws_bot_alpha", ReadFileInput{Path: "innocent.txt"}); !errors.Is(rErr, errno.PolicyBlocked) {
 				t.Fatalf("ReadFile symlink to api.token expected HardBlockedL3, got %v", rErr)
 			}
 		}
 		symRun := filepath.Join(botWS, "run-link.json")
 		if err := os.Symlink(filepath.Join(elloHome, "run", "server.json"), symRun); err == nil {
-			if _, rErr := svc.ReadFile(ctx, "botws_bot_alpha", ReadFileInput{Path: "run-link.json"}); !errors.Is(rErr, errno.HardBlockedL3) {
+			if _, rErr := svc.ReadFile(ctx, "botws_bot_alpha", ReadFileInput{Path: "run-link.json"}); !errors.Is(rErr, errno.PolicyBlocked) {
 				t.Fatalf("ReadFile symlink to run/server.json expected HardBlockedL3, got %v", rErr)
 			}
 		}
@@ -269,7 +269,7 @@ func TestFileServiceCustomElloHomeBlocksRunSubtreeWithoutEnvVars(t *testing.T) {
 	}
 
 	svc := NewFileService(nil, FileServiceConfig{ElloHome: customHome})
-	if _, err := svc.ReadFileAt(ctx, parentDir, ReadFileInput{Path: "custom-ello-data/run/server.json"}); !errors.Is(err, errno.HardBlockedL3) {
+	if _, err := svc.ReadFileAt(ctx, parentDir, ReadFileInput{Path: "custom-ello-data/run/server.json"}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("expected HardBlockedL3 for custom --data-dir run/server.json, got %v", err)
 	}
 	tree, err := svc.GetTreeAt(ctx, parentDir, GetTreeInput{Depth: 3, IncludeIgnored: true})

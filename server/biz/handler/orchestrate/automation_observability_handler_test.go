@@ -146,9 +146,9 @@ func TestPublicAutomationObservabilityRunShowAndConstraintsRoutes(t *testing.T) 
 		t.Fatalf("unexpected run detail fields: %+v", runView)
 	}
 
-	// 4. Nonexistent run returns JSON 404 RESOURCE_NOT_FOUND.
+	// 4. Nonexistent run returns JSON 404 common.not_found.
 	missResp := ut.PerformRequest(h.Engine, http.MethodGet, "/v1/automations/"+autoView.ID+"/runs/arun_missing", nil)
-	if missResp.Code != http.StatusNotFound || !strings.Contains(missResp.Body.String(), "RESOURCE_NOT_FOUND") {
-		t.Fatalf("expected JSON 404 RESOURCE_NOT_FOUND, got %d %s", missResp.Code, missResp.Body.String())
+	if missResp.Code != http.StatusNotFound || !strings.Contains(missResp.Body.String(), "common.not_found") {
+		t.Fatalf("expected JSON 404 common.not_found, got %d %s", missResp.Code, missResp.Body.String())
 	}
 }

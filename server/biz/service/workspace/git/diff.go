@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -394,7 +393,7 @@ func (o *Operations) resolveDiffScope(
 	case strings.HasPrefix(scope, "commit:"):
 		return o.resolveCommitScope(ctx, repoDir, strings.TrimPrefix(scope, "commit:"))
 	default:
-		return diffScopeResolution{}, errno.InvalidWorkspacePath.WithMessage(
+		return diffScopeResolution{}, errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Unsupported diff scope: %s", scope),
 		).WithDetails(map[string]string{"scope": scope})
 	}
@@ -417,10 +416,10 @@ func (o *Operations) resolveBranchScope(
 			return diffScopeResolution{}, vErr
 		}
 		if verify.ReturnCode != 0 {
-			return diffScopeResolution{}, errno.New(
-				errno.GitError.Code, "GIT_INVALID_REF", http.StatusBadRequest, false,
-				fmt.Sprintf("Unknown base_ref: %s", safeBase),
-			).WithDetails(map[string]string{"base_ref": safeBase})
+			return diffScopeResolution{}, errno.WorkspaceGitError.
+				WithMessage(fmt.Sprintf("Unknown base_ref: %s", safeBase)).
+				WithDetails(map[string]string{"reason": "git_invalid_ref", "base_ref": safeBase}).
+				WithDiagnosis(errno.CategoryValidation, errno.StageGitFS, "git_invalid_ref")
 		}
 		resolvedBase := strings.TrimSpace(verify.StdoutText())
 		sha, ok, mbErr := o.resolveMergeBaseWithHEAD(ctx, repoDir, resolvedBase)
@@ -517,7 +516,7 @@ func (o *Operations) resolveLatestTurnScope(ctx context.Context, worktreeID stri
 func (o *Operations) resolveTurnScope(ctx context.Context, worktreeID, rawTurnID string) (diffScopeResolution, error) {
 	cleaned := strings.TrimSpace(rawTurnID)
 	if cleaned == "" {
-		return diffScopeResolution{}, errno.InvalidWorkspacePath.WithMessage("turn scope requires a non-empty turn/node ID.")
+		return diffScopeResolution{}, errno.WorkspaceInvalidPath.WithMessage("turn scope requires a non-empty turn/node ID.")
 	}
 	var node model.SessionNode
 	matchedByRun := false
@@ -539,13 +538,13 @@ func (o *Operations) resolveTurnScope(ctx context.Context, worktreeID, rawTurnID
 	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return diffScopeResolution{}, errno.ResourceNotFound.WithMessage("Turn checkpoint not found.").
+			return diffScopeResolution{}, errno.NotFound.WithMessage("Turn checkpoint not found.").
 				WithDetails(map[string]string{"entity": "turn_checkpoint", "entity_id": cleaned})
 		}
 		return diffScopeResolution{}, fmt.Errorf("query turn checkpoint: %w", err)
 	}
 	if node.GitCheckpointRef == nil || *node.GitCheckpointRef == "" {
-		return diffScopeResolution{}, errno.ResourceNotFound.WithMessage("Turn checkpoint not found.")
+		return diffScopeResolution{}, errno.NotFound.WithMessage("Turn checkpoint not found.")
 	}
 
 	nextQ := o.db.ReaderDB.WithContext(ctx).
@@ -575,7 +574,7 @@ func (o *Operations) resolveCommitScope(ctx context.Context, repoDir, rawSHA str
 		return diffScopeResolution{}, vErr
 	}
 	if verify.ReturnCode != 0 {
-		return diffScopeResolution{}, errno.ResourceNotFound.WithMessage("Commit not found.").
+		return diffScopeResolution{}, errno.NotFound.WithMessage("Commit not found.").
 			WithDetails(map[string]string{"entity": "commit", "entity_id": safeSHA})
 	}
 	commitSHA := strings.TrimSpace(verify.StdoutText())
@@ -1040,7 +1039,7 @@ func convertGitDiffFragments(frags []*gitdiff.TextFragment) ([]*wsmodel.DiffHunk
 //     VCS metadata paths (.git/.hg/.svn/.jj), traversal, and symlinks/NTFS junctions
 func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 	if strings.ContainsRune(patch, '\x00') {
-		return nil, errno.HardBlockedL3.WithMessage("Patch must not contain NUL bytes.")
+		return nil, errno.PolicyBlocked.WithMessage("Patch must not contain NUL bytes.")
 	}
 	if len(strings.TrimSpace(patch)) == 0 {
 		return nil, errno.InvalidRequest.WithMessage("Patch must not be empty.")
@@ -1100,10 +1099,10 @@ func ValidateAndNormalizePatch(repoDir, patch string) ([]byte, error) {
 	totalFragments := 0
 	for _, f := range files {
 		if f.IsBinary {
-			return nil, errno.InvalidWorkspacePath.WithMessage("Binary patches are not supported for hunk operations.")
+			return nil, errno.WorkspaceInvalidPath.WithMessage("Binary patches are not supported for hunk operations.")
 		}
 		if isSymlinkFileMode(f.OldMode) || isSymlinkFileMode(f.NewMode) {
-			return nil, errno.HardBlockedL3.WithMessage("Symlink mode (120000) is forbidden in hunk patches.")
+			return nil, errno.PolicyBlocked.WithMessage("Symlink mode (120000) is forbidden in hunk patches.")
 		}
 		for _, frag := range f.TextFragments {
 			if vErr := frag.Validate(); vErr != nil {
@@ -1204,11 +1203,11 @@ func inspectRawPatchHeaders(normalizedLF string) (paths []string, hasDiffGit boo
 		}
 
 		if symlinkModeRe.MatchString(line) {
-			return nil, false, errno.HardBlockedL3.WithMessage("Symlink mode (120000) is forbidden in hunk patches.").
+			return nil, false, errno.PolicyBlocked.WithMessage("Symlink mode (120000) is forbidden in hunk patches.").
 				WithDetails(map[string]string{"line": line})
 		}
 		if strings.HasPrefix(line, "GIT binary patch") || strings.HasPrefix(line, "Binary files ") {
-			return nil, false, errno.InvalidWorkspacePath.WithMessage("Binary patches are not supported for hunk operations.")
+			return nil, false, errno.WorkspaceInvalidPath.WithMessage("Binary patches are not supported for hunk operations.")
 		}
 		switch {
 		case line == "diff --git" || strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --git\t"):
@@ -1217,17 +1216,17 @@ func inspectRawPatchHeaders(normalizedLF string) (paths []string, hasDiffGit boo
 				return nil, false, err
 			}
 			if strings.ContainsRune(line, '\r') {
-				return nil, false, errno.PathAccessDenied.WithMessage("Malformed diff --git header: CR bytes are forbidden.")
+				return nil, false, errno.WorkspacePathForbidden.WithMessage("Malformed diff --git header: CR bytes are forbidden.")
 			}
 			m := diffGitHeaderRe.FindStringSubmatch(line)
 			if len(m) != 3 {
-				return nil, false, errno.PathAccessDenied.WithMessage(
+				return nil, false, errno.WorkspacePathForbidden.WithMessage(
 					"Malformed diff --git header: must match 'diff --git a/<old> b/<new>'.",
 				).WithDetails(map[string]string{"header": line})
 			}
 			paths = append(paths, m[1], m[2])
 		case strings.HasPrefix(line, "---\t") || strings.HasPrefix(line, "+++\t"):
-			return nil, false, errno.PathAccessDenied.WithMessage("Malformed patch file header: space required after ---/+++.")
+			return nil, false, errno.WorkspacePathForbidden.WithMessage("Malformed patch file header: space required after ---/+++.")
 		case strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "+++ "):
 			prefix := "b/"
 			if strings.HasPrefix(line, "--- ") {
@@ -1247,7 +1246,7 @@ func inspectRawPatchHeaders(normalizedLF string) (paths []string, hasDiffGit boo
 			strings.HasPrefix(line, "copy from "), strings.HasPrefix(line, "copy to "):
 			parts := strings.SplitN(line, " ", 3)
 			if len(parts) < 3 || parts[2] == "" || strings.ContainsRune(parts[2], '\r') {
-				return nil, false, errno.PathAccessDenied.WithMessage("Invalid rename/copy header in hunk patch.").
+				return nil, false, errno.WorkspacePathForbidden.WithMessage("Invalid rename/copy header in hunk patch.").
 					WithDetails(map[string]string{"header": line})
 			}
 			if err := rejectQuotedHeaderPath(parts[2]); err != nil {
@@ -1302,7 +1301,7 @@ func parseHunkCountsForHeaderScan(line string) (oldCount, newCount int, err erro
 
 func rejectQuotedHeaderPath(raw string) error {
 	if strings.ContainsRune(raw, '"') {
-		return errno.HardBlockedL3.WithMessage("Quoted paths (Git C-quoting) are forbidden in hunk patches.").
+		return errno.PolicyBlocked.WithMessage("Quoted paths (Git C-quoting) are forbidden in hunk patches.").
 			WithDetails(map[string]string{"header": raw})
 	}
 	return nil
@@ -1317,19 +1316,19 @@ func extractPatchSidePath(rawHeader, expectedPrefix string) (string, bool, error
 		cleaned = cleaned[:tab]
 	}
 	if strings.ContainsRune(cleaned, '\r') {
-		return "", false, errno.PathAccessDenied.WithMessage("Patch header path must not contain CR bytes.")
+		return "", false, errno.WorkspacePathForbidden.WithMessage("Patch header path must not contain CR bytes.")
 	}
 	if cleaned == "/dev/null" {
 		return "", false, nil
 	}
 	if !strings.HasPrefix(cleaned, expectedPrefix) {
-		return "", false, errno.PathAccessDenied.WithMessage(
+		return "", false, errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Patch header path must start with %q or equal /dev/null.", expectedPrefix),
 		).WithDetails(map[string]string{"header": cleaned, "expected_prefix": expectedPrefix})
 	}
 	rel := cleaned[len(expectedPrefix):]
 	if rel == "" {
-		return "", false, errno.PathAccessDenied.WithMessage(
+		return "", false, errno.WorkspacePathForbidden.WithMessage(
 			"Patch header path must not be empty after prefix.",
 		).WithDetails(map[string]string{"header": cleaned, "expected_prefix": expectedPrefix})
 	}
@@ -1341,7 +1340,7 @@ func validatePatchPath(repoDir, relPath string) error {
 		return err
 	}
 	if strings.ContainsRune(relPath, '\r') {
-		return errno.PathAccessDenied.WithMessage("Patch path must not contain CR bytes.")
+		return errno.WorkspacePathForbidden.WithMessage("Patch path must not contain CR bytes.")
 	}
 	if _, err := ResolveContainedPathStrict(repoDir, relPath); err != nil {
 		return err

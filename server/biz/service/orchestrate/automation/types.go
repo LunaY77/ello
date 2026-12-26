@@ -175,22 +175,24 @@ type View struct {
 // ListAutomationRuns populates OutputPreview while leaving OutputSummary nil;
 // GetAutomationRun populates both OutputPreview and the full redacted OutputSummary.
 type RunView struct {
-	ID             string          `json:"id"`
-	AutomationID   string          `json:"automation_id"`
-	SessionID      *string         `json:"session_id,omitempty"`
-	RunID          *string         `json:"run_id,omitempty"`
-	TriggerSource  RunSource       `json:"trigger_source"`
-	Status         RunStatus       `json:"status"`
-	PrecheckExit   *int64          `json:"precheck_exit,omitempty"`
-	PrecheckOutput *string         `json:"precheck_output,omitempty"`
-	DeliveryStatus *DeliveryStatus `json:"delivery_status,omitempty"`
-	DeliveryReason *DeliveryReason `json:"delivery_reason,omitempty"`
-	OutputPreview  *string         `json:"output_preview,omitempty"`
-	OutputSummary  *string         `json:"output_summary,omitempty"`
-	DurationMS     *int64          `json:"duration_ms,omitempty"`
-	ErrorMessage   *string         `json:"error_message,omitempty"`
-	StartedAt      string          `json:"started_at"`
-	EndedAt        *string         `json:"ended_at,omitempty"`
+	ID             string               `json:"id"`
+	AutomationID   string               `json:"automation_id"`
+	SessionID      *string              `json:"session_id,omitempty"`
+	RunID          *string              `json:"run_id,omitempty"`
+	TriggerSource  RunSource            `json:"trigger_source"`
+	Status         RunStatus            `json:"status"`
+	PrecheckExit   *int64               `json:"precheck_exit,omitempty"`
+	PrecheckOutput *string              `json:"precheck_output,omitempty"`
+	DeliveryStatus *DeliveryStatus      `json:"delivery_status,omitempty"`
+	DeliveryReason *DeliveryReason      `json:"delivery_reason,omitempty"`
+	OutputPreview  *string              `json:"output_preview,omitempty"`
+	OutputSummary  *string              `json:"output_summary,omitempty"`
+	DurationMS     *int64               `json:"duration_ms,omitempty"`
+	ErrorCode      *string              `json:"error_code,omitempty"`
+	ErrorMessage   *string              `json:"error_message,omitempty"`
+	Error          *errno.ProblemDetail `json:"error,omitempty"`
+	StartedAt      string               `json:"started_at"`
+	EndedAt        *string              `json:"ended_at,omitempty"`
 }
 
 // Page holds a cursor-paginated slice of View records.
@@ -333,6 +335,7 @@ type automationRunOutboxPatch struct {
 	DeliveryStatus  *string `json:"delivery_status,omitempty"`
 	DeliveryReason  *string `json:"delivery_reason,omitempty"`
 	DurationMS      *int64  `json:"duration_ms,omitempty"`
+	ErrorCode       *string `json:"error_code,omitempty"`
 	ErrorMessage    *string `json:"error_message,omitempty"`
 }
 
@@ -350,11 +353,11 @@ func DecodePairCursor(cursor string) (ts, entityID string, hasCursor bool, err e
 	}
 	raw, decErr := base64.URLEncoding.DecodeString(cursor)
 	if decErr != nil {
-		return "", "", false, errno.WorkflowInvalidCursor.WithMessage("Invalid pagination cursor.")
+		return "", "", false, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	parts := strings.Split(string(raw), "|")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", false, errno.WorkflowInvalidCursor.WithMessage("Invalid pagination cursor.")
+		return "", "", false, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	return parts[0], parts[1], true, nil
 }
@@ -417,7 +420,7 @@ func rowToAutomationView(row *model.Automation) View {
 	}
 }
 
-func rowToAutomationRunView(row *model.AutomationRun, includeSummary bool) RunView {
+func rowToAutomationRunView(row *model.AutomationRun, includeSummary bool, traceID string) RunView {
 	var deliv *DeliveryStatus
 	if row.DeliveryStatus != nil {
 		d := DeliveryStatus(*row.DeliveryStatus)
@@ -442,6 +445,20 @@ func rowToAutomationRunView(row *model.AutomationRun, includeSummary bool) RunVi
 			summary = &s
 		}
 	}
+	var projectedErr *errno.ProblemDetail
+	if row.ErrorCode != nil && strings.TrimSpace(*row.ErrorCode) != "" {
+		detail := ""
+		if row.ErrorMessage != nil {
+			detail = *row.ErrorMessage
+		}
+		pd := errno.Project(*row.ErrorCode, detail)
+		pd.TraceID = strings.TrimSpace(traceID)
+		projectedErr = &pd
+	} else if row.ErrorMessage != nil && strings.TrimSpace(*row.ErrorMessage) != "" {
+		pd := errno.Project(errno.InternalError.Code, *row.ErrorMessage)
+		pd.TraceID = strings.TrimSpace(traceID)
+		projectedErr = &pd
+	}
 	return RunView{
 		ID:             row.ID,
 		AutomationID:   row.AutomationID,
@@ -456,7 +473,9 @@ func rowToAutomationRunView(row *model.AutomationRun, includeSummary bool) RunVi
 		OutputPreview:  preview,
 		OutputSummary:  summary,
 		DurationMS:     row.DurationMS,
+		ErrorCode:      row.ErrorCode,
 		ErrorMessage:   row.ErrorMessage,
+		Error:          projectedErr,
 		StartedAt:      row.StartedAt,
 		EndedAt:        row.EndedAt,
 	}

@@ -120,7 +120,7 @@ type Decision struct {
 	Category        Category              `json:"category"`
 	Reason          string                `json:"reason"`
 	ReasonCode      string                `json:"reason_code"`
-	ErrorCode       *errno.ErrNo          `json:"error_code,omitempty"`
+	ErrorCode       *errno.Error          `json:"error_code,omitempty"`
 	ShellAnalysis   *shell.AnalysisResult `json:"shell_analysis,omitempty"`
 	PathChecks      []PathCheckResult     `json:"path_checks,omitempty"`
 	FallbackApplied bool                  `json:"fallback_applied"`

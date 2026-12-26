@@ -46,7 +46,9 @@ import (
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 const defaultProcessJournalFlushTimeout = 5 * time.Second
@@ -629,10 +631,12 @@ func (r *ProcessJournalRecorder) FlushTerminal(
 		if rid != "" {
 			runIDPtr = &rid
 		}
-		r.eventSink.Emit(r.sessionID, sse.EventError, r.harnessID, runIDPtr, ErrorEventPayload{
-			Code:    "JOURNAL_PERSISTENCE_FAILED",
-			Message: "Failed to persist one or more run process journal items.",
-		})
+		persistErr := errno.InternalError.
+			WithMessage("Failed to persist one or more run process journal items.").
+			WithCause(finalErr).
+			WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "journal_persistence_failed")
+		r.eventSink.Emit(r.sessionID, sse.EventError, r.harnessID, runIDPtr,
+			persistErr.ToProblemDetail("", "", tracer.ActiveTraceID(ctx)))
 	}
 
 	return ProcessJournalResult{

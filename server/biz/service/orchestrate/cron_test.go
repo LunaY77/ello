@@ -93,7 +93,7 @@ func TestCronParserAndNextFire(t *testing.T) {
 				if err == nil {
 					t.Fatalf("expected error for expr=%q tz=%q, got nil", tc.expr, tc.tz)
 				}
-				if !errors.Is(err, errno.WorkflowInvalidSchedule) {
+				if !errors.Is(err, errno.ValidationError) {
 					t.Fatalf("expected WorkflowInvalidSchedule, got %v", err)
 				}
 				return
@@ -127,10 +127,10 @@ func TestCronMinIntervalAndIntervalParser(t *testing.T) {
 	if err != nil || sec != 900 {
 		t.Fatalf("ParseIntervalSeconds(15m): sec=%d err=%v", sec, err)
 	}
-	if _, err := automation.ParseIntervalSeconds("0s"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := automation.ParseIntervalSeconds("0s"); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected WorkflowInvalidSchedule for 0s, got %v", err)
 	}
-	if _, err := automation.ParseIntervalSeconds("400d"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := automation.ParseIntervalSeconds("400d"); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected WorkflowInvalidSchedule for 400d (>365d), got %v", err)
 	}
 }
@@ -164,13 +164,13 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 		"/usr/local/bin/codex exec",
 	}
 	for _, harness := range cliBypassVectors {
-		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeSubscription, automation.TriggerCron, &shortCron, automation.OverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeSubscription, automation.TriggerCron, &shortCron, automation.OverlapSkip); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected WorkflowCLIComplianceViolation for harness %q (*/5), got %v", harness, err)
 		}
-		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeUnknown, automation.TriggerInterval, &shortInt, automation.OverlapSkip); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeUnknown, automation.TriggerInterval, &shortInt, automation.OverlapSkip); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected fail-closed WorkflowCLIComplianceViolation for harness %q (5m), got %v", harness, err)
 		}
-		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeSubscription, automation.TriggerCron, &safeCron, automation.OverlapParallel); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+		if err := automation.EnforceAutomationCLICompliance(harness, ports.AuthModeSubscription, automation.TriggerCron, &safeCron, automation.OverlapParallel); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected WorkflowCLIComplianceViolation for harness %q (parallel), got %v", harness, err)
 		}
 	}
@@ -220,7 +220,7 @@ func TestCLIComplianceAndPrecheckSecurity(t *testing.T) {
 		`node -e "process.exit(0)"`,
 	}
 	for _, bad := range injectionVectors {
-		if _, err := automation.ParsePrecheckPipeline(bad); !errors.Is(err, errno.WorkflowValidationError) {
+		if _, err := automation.ParsePrecheckPipeline(bad); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected WorkflowValidationError for %q, got %v", bad, err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/sse"
 
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -227,16 +228,19 @@ func (h *Hub) finishStream(streamID string, entry *streamEntry) {
 // CancelHandler exposes an explicit POST /cancel endpoint so clients (or
 // Windows reconnect flows) can immediately cancel an in-flight stream context.
 func (h *Hub) CancelHandler() app.HandlerFunc {
-	return func(_ context.Context, c *app.RequestContext) {
+	return func(ctx context.Context, c *app.RequestContext) {
 		streamID := string(c.QueryArgs().Peek("stream_id"))
 		if streamID == "" {
 			streamID = "default"
 		}
 		if err := h.CancelStream(streamID); err != nil {
-			c.JSON(http.StatusNotFound, errno.ResourceNotFound.WithMessage(err.Error()).ToEnvelope())
+			pack.ErrorContext(ctx, c, errno.NotFound.
+				WithMessage(err.Error()).
+				WithDetails(map[string]string{"entity": "stream", "stream_id": streamID}).
+				WithDiagnosis(errno.CategoryValidation, errno.StageStreamBus, "stream_not_found"))
 			return
 		}
-		c.JSON(http.StatusOK, cancelStreamResponse{Cancelled: true, StreamID: streamID})
+		pack.OK(c, cancelStreamResponse{Cancelled: true, StreamID: streamID})
 	}
 }
 

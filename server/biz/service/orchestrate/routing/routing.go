@@ -133,19 +133,19 @@ func (r *ScopedBotRouter) ResolveMailTarget(ctx context.Context, opts ResolveMai
 			First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q was not found.", *explicitSID))
+				return ResolvedPeerTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Session %q was not found.", *explicitSID))
 			}
 			return ResolvedPeerTarget{}, err
 		}
 		if sess.ArchivedAt != nil {
-			return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q is archived.", *explicitSID))
+			return ResolvedPeerTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Session %q is archived.", *explicitSID))
 		}
 		botRow, err := r.db.ReaderQuery.Bot.WithContext(ctx).
 			Where(r.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
 			First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
+				return ResolvedPeerTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
 			}
 			return ResolvedPeerTarget{}, err
 		}
@@ -167,7 +167,7 @@ func (r *ScopedBotRouter) ResolveMailTarget(ctx context.Context, opts ResolveMai
 	}
 
 	if cleanedTarget == "" {
-		return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage("Target bot or session is empty.")
+		return ResolvedPeerTarget{}, errno.NotFound.WithMessage("Target bot or session is empty.")
 	}
 	botRow, err := r.resolveBot(ctx, cleanedTarget)
 	if err != nil {
@@ -331,7 +331,7 @@ func (r *ScopedBotRouter) findLatestActiveSession(ctx context.Context, botID str
 func (r *ScopedBotRouter) Resolve(ctx context.Context, opts ResolvePeerOptions) (ResolvedPeerTarget, error) {
 	cleaned := strings.TrimSpace(opts.Target)
 	if cleaned == "" {
-		return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage("Target bot or session is empty.")
+		return ResolvedPeerTarget{}, errno.NotFound.WithMessage("Target bot or session is empty.")
 	}
 	if strings.HasPrefix(cleaned, constants.PrefixSession) {
 		return r.resolveExplicitSession(ctx, opts.SwarmID, cleaned)
@@ -350,7 +350,7 @@ func (r *ScopedBotRouter) Resolve(ctx context.Context, opts ResolvePeerOptions) 
 func (r *ScopedBotRouter) LookupTargetBot(ctx context.Context, target string) (*model.Bot, error) {
 	cleaned := strings.TrimSpace(target)
 	if cleaned == "" {
-		return nil, errno.SwarmTargetNotFound.WithMessage("Target bot or session is empty.")
+		return nil, errno.NotFound.WithMessage("Target bot or session is empty.")
 	}
 	if strings.HasPrefix(cleaned, constants.PrefixSession) {
 		sess, err := r.db.ReaderQuery.Session.WithContext(ctx).
@@ -358,19 +358,19 @@ func (r *ScopedBotRouter) LookupTargetBot(ctx context.Context, target string) (*
 			First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q was not found.", cleaned))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q was not found.", cleaned))
 			}
 			return nil, err
 		}
 		if sess.ArchivedAt != nil {
-			return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q is archived.", cleaned))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q is archived.", cleaned))
 		}
 		botRow, err := r.db.ReaderQuery.Bot.WithContext(ctx).
 			Where(r.db.ReaderQuery.Bot.ID.Eq(sess.BotID)).
 			First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
 			}
 			return nil, err
 		}
@@ -385,19 +385,19 @@ func (r *ScopedBotRouter) resolveExplicitSession(ctx context.Context, swarmID, s
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q was not found.", sessionID))
+			return ResolvedPeerTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Session %q was not found.", sessionID))
 		}
 		return ResolvedPeerTarget{}, err
 	}
 	if sess.ArchivedAt != nil {
-		return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Session %q is archived.", sessionID))
+		return ResolvedPeerTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Session %q is archived.", sessionID))
 	}
 	boundSwarm, err := FindSwarmIDForSession(ctx, r.db, sessionID)
 	if err != nil {
 		return ResolvedPeerTarget{}, err
 	}
 	if boundSwarm != "" && boundSwarm != swarmID {
-		return ResolvedPeerTarget{}, errno.SwarmScopeForbidden.WithMessage(
+		return ResolvedPeerTarget{}, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Session %q belongs to swarm %q, not %q.", sessionID, boundSwarm, swarmID),
 		).WithDetails(map[string]string{
 			"target_session_id": sessionID,
@@ -410,7 +410,7 @@ func (r *ScopedBotRouter) resolveExplicitSession(ctx context.Context, swarmID, s
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ResolvedPeerTarget{}, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
+			return ResolvedPeerTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", sess.BotID))
 		}
 		return ResolvedPeerTarget{}, err
 	}
@@ -431,7 +431,7 @@ func (r *ScopedBotRouter) resolveBot(ctx context.Context, rawTarget string) (*mo
 	}
 	normalized := strings.TrimSpace(strings.TrimLeft(cleaned, "@"))
 	if normalized == "" {
-		return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", rawTarget))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", rawTarget))
 	}
 
 	lookups := []func(context.Context, string) (*model.Bot, bool, error){r.lookupBotByName, r.lookupBotByID}
@@ -450,7 +450,7 @@ func (r *ScopedBotRouter) resolveBot(ctx context.Context, rawTarget string) (*mo
 			return row, nil
 		}
 	}
-	return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", rawTarget))
+	return nil, errno.NotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", rawTarget))
 }
 
 func (r *ScopedBotRouter) lookupBotByID(ctx context.Context, id string) (*model.Bot, bool, error) {
@@ -1027,7 +1027,7 @@ func ResolveCallerSwarmID(ctx context.Context, db *dal.DBPair, callerSessionID s
 	if explicitSwarmID != nil && strings.TrimSpace(*explicitSwarmID) != "" {
 		reqSwarm := strings.TrimSpace(*explicitSwarmID)
 		if bound != "" && bound != reqSwarm {
-			return "", errno.SwarmScopeForbidden.WithMessage(
+			return "", errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Session %q belongs to swarm %q, cannot act in %q.", callerSessionID, bound, reqSwarm),
 			).WithDetails(map[string]string{
 				"session_id":         callerSessionID,
@@ -1043,5 +1043,5 @@ func ResolveCallerSwarmID(ctx context.Context, db *dal.DBPair, callerSessionID s
 	if createIfMissing {
 		return constants.NewPrefixedID(constants.PrefixSwarm)
 	}
-	return "", errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("No swarm found for session %q.", callerSessionID))
+	return "", errno.NotFound.WithMessage(fmt.Sprintf("No swarm found for session %q.", callerSessionID))
 }

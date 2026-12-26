@@ -676,10 +676,10 @@ func (s *Service) Cleanup(
 		rawReport, err := s.leases.ReclaimLease(ctx, req.LeaseID, ownerScope, "cli_cleanup_lease")
 		if err != nil {
 			if errors.Is(err, proc.ErrLeaseScopeForbidden) {
-				return nil, errno.WorkbenchScopeForbidden.WithMessage(err.Error())
+				return nil, errno.AuthForbidden.WithMessage(err.Error())
 			}
 			if errors.Is(err, proc.ErrLeaseNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage("Lease not found.").
+				return nil, errno.NotFound.WithMessage("Lease not found.").
 					WithDetails(map[string]string{"entity": "lease", "entity_id": req.LeaseID})
 			}
 			return nil, err
@@ -1374,15 +1374,14 @@ func (s *Service) rollbackProbeFailure(
 	report, _ := s.leases.ReclaimLease(context.WithoutCancel(ctx), leaseID, ownerScope, "probe_failed_rollback")
 	s.clearNamedTerm(ownerScope, termName, termID)
 	s.purgeLeaseMetadata(leaseID)
-	var eno errno.ErrNo
-	if errors.As(probeErr, &eno) {
+	if eno, ok := errno.AsError(probeErr); ok {
 		details := map[string]string{
 			"terminal_id":            termID,
 			"rolled_back":            "true",
 			"rollback_stopped_count": strconv.Itoa(report.StoppedCount),
 			"rollback_failed_count":  strconv.Itoa(report.FailedCount),
 		}
-		for k, v := range eno.Details {
+		for k, v := range eno.Details() {
 			details[k] = v
 		}
 		return eno.WithDetails(details)
@@ -1481,7 +1480,7 @@ func (s *Service) acquireOrSpawnWorkbenchTerminal(
 	})
 	if err != nil {
 		if errors.Is(err, proc.ErrLeaseScopeForbidden) {
-			return "", 0, proc.LeaseSnapshot{}, false, errno.WorkbenchScopeForbidden.WithMessage(err.Error())
+			return "", 0, proc.LeaseSnapshot{}, false, errno.AuthForbidden.WithMessage(err.Error())
 		}
 		return "", 0, proc.LeaseSnapshot{}, false, errno.ValidationError.WithMessage(err.Error())
 	}

@@ -19,6 +19,7 @@ import (
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -510,8 +511,8 @@ func TestProcessJournalRecorderErrorVisibilityAndNonBlockingQueue(t *testing.T) 
 		if res.AssistantPersisted {
 			t.Fatal("expected AssistantPersisted=false when final AppendItem fails")
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 	})
 
@@ -665,8 +666,8 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "simulated coordinator boom") {
 			t.Fatalf("expected recovered panic error, got err=%v", err)
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 		// Remaining 3 queued tool ops + final assistant must NOT be silently dropped.
 		writer.mu.Lock()
@@ -707,8 +708,8 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		if res.AssistantPersisted {
 			t.Fatal("expected AssistantPersisted=false when final AppendItem panics")
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 	})
 
@@ -747,8 +748,8 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		if elapsed > 350*time.Millisecond {
 			t.Fatalf("FlushTerminal took %v, expected bounded shared ~80ms budget", elapsed)
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 	})
 }
@@ -806,5 +807,33 @@ func TestProcessJournalFlushTerminalSuppressesExactNoReplyOnly(t *testing.T) {
 	}
 	if !res3.AssistantPersisted || len(w3.ops) != 1 || w3.ops[0] != "item:assistant" {
 		t.Fatalf("expected normal prose containing NO_REPLY to persist, got res=%+v ops=%+v", res3, w3.ops)
+	}
+}
+
+func TestSafeErrorDetailNeverLeaksCause(t *testing.T) {
+	const (
+		secretCause = "secret-db-cause: internal sql"
+		secretToken = "sk-live-harness-secret-abcdef123456"
+	)
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(
+		eventbus.NewInMemorySecretRegistry(16, 4, secretToken),
+	))
+
+	appErr := errno.HarnessExecutionError.
+		WithMessage("Harness failed with key " + secretToken).
+		WithCause(errors.New(secretCause))
+	got := core.SafeErrorDetail(redactor, appErr, errno.HarnessExecutionError)
+	if got != "Harness failed with key [REDACTED]" {
+		t.Fatalf("SafeErrorDetail(*errno.Error) = %q, want redacted detail without cause or code prefix", got)
+	}
+	for _, forbidden := range []string{secretCause, secretToken, "[harness.execution_error]"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("SafeErrorDetail leaked %q in %q", forbidden, got)
+		}
+	}
+
+	gotBare := core.SafeErrorDetail(redactor, errors.New("raw "+secretCause), errno.HarnessExecutionError)
+	if gotBare != errno.HarnessExecutionError.DefaultDetail {
+		t.Fatalf("SafeErrorDetail(bare) = %q, want %q", gotBare, errno.HarnessExecutionError.DefaultDetail)
 	}
 }

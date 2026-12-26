@@ -3,7 +3,6 @@ package bot
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -15,13 +14,10 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-var errIdempotencyKeyRequired = errno.New(
-	40090,
-	"IDEMPOTENCY_KEY_REQUIRED",
-	http.StatusBadRequest,
-	false,
-	"Idempotency-Key header is required when resolving high-risk inbox items.",
-)
+var errIdempotencyKeyRequired = errno.InvalidRequest.
+	WithMessage("Idempotency-Key header is required when resolving high-risk inbox items.").
+	WithDetails(map[string]string{"header": "Idempotency-Key"}).
+	WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "missing_idempotency_key")
 
 // ListInboxItems handles GET /v1/inbox.
 func (h *Handler) ListInboxItems(ctx context.Context, c *app.RequestContext) {

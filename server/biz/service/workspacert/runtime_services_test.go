@@ -23,7 +23,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/service/workspace"
 	"github.com/LunaY77/ello/server/biz/service/workspacert"
-	"github.com/LunaY77/ello/server/biz/service/workspacert/files"
 	"github.com/LunaY77/ello/server/biz/service/workspacert/ports"
 	"github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
 	"github.com/LunaY77/ello/server/biz/service/workspacert/workbench"
@@ -31,7 +30,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/proc"
 	"github.com/LunaY77/ello/server/pkg/safefs"
-	"github.com/LunaY77/ello/server/pkg/watcher"
 )
 
 func initRealGitRepo(t *testing.T, dir string) {
@@ -198,7 +196,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	if _, err := svc.CreateTerminal(ctx, terminal.CreateInput{
 		WorktreeID: wtID,
 		Cwd:        "../outside",
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("expected HardBlockedL3 for escaping cwd, got %v", err)
 	}
 
@@ -231,7 +229,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	}
 
 	// POST /v1/terminals/{tid}/signal.
-	if _, err := svc.SignalTerminal(ctx, snap.ID, "SIGBOGUS"); !errors.Is(err, errno.InvalidParameter) {
+	if _, err := svc.SignalTerminal(ctx, snap.ID, "SIGBOGUS"); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidParameter for unsupported signal, got %v", err)
 	}
 	sigRes, err := svc.SignalTerminal(ctx, snap.ID, "SIGINT")
@@ -244,7 +242,7 @@ func TestTerminalServiceLifecycleAndEnvFilter(t *testing.T) {
 	if err != nil || !delRes.Deleted {
 		t.Fatalf("DeleteTerminal: (%+v, %v)", delRes, err)
 	}
-	if _, err := svc.GetTerminal(ctx, snap.ID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := svc.GetTerminal(ctx, snap.ID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound after delete, got %v", err)
 	}
 	if len(invalidated) < 2 {
@@ -353,99 +351,6 @@ func TestPortScannerDiscoveryAndCacheTTL(t *testing.T) {
 	}
 }
 
-// TestWatcherBridgeDebouncedGlobalSSEAndCallbacks covers debounced fs and git
-// global SSE events, ref-counting, glob callbacks, and zero-leak Close.
-func TestWatcherBridgeDebouncedGlobalSSEAndCallbacks(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
-	ctx := context.Background()
-	root := t.TempDir()
-
-	var mu sync.Mutex
-	fsCh := make(chan recordedGlobalEvent, 8)
-	gitCh := make(chan recordedGlobalEvent, 8)
-	bus := &fakeGlobalBus{
-		onPub: func(ev recordedGlobalEvent) {
-			mu.Lock()
-			defer mu.Unlock()
-			if ev.entity == "fs" && ev.eventName == "fs.changed" {
-				fsCh <- ev
-			}
-			if ev.entity == "git" && ev.eventName == "git.status_dirty" {
-				gitCh <- ev
-			}
-		},
-	}
-
-	bridge := files.NewWatcherBridge(files.WatcherBridgeConfig{
-		GlobalBus: bus,
-		WatcherConfig: watcher.Config{
-			Debounce:    40 * time.Millisecond,
-			MaxDebounce: 120 * time.Millisecond,
-		},
-	})
-	defer func() { _ = bridge.Close() }()
-
-	cbCh := make(chan files.FsChangeBatch, 4)
-	cbID, err := bridge.RegisterCallback(func(batch files.FsChangeBatch) {
-		cbCh <- batch
-	}, "wt_watch", []string{"*.md"})
-	if err != nil {
-		t.Fatalf("RegisterCallback: %v", err)
-	}
-	defer bridge.UnregisterCallback(cbID)
-
-	rc1, err := bridge.WatchWorktree(ctx, "wt_watch", root, "proj_1")
-	if err != nil || rc1 != 1 {
-		t.Fatalf("WatchWorktree(1): (%d, %v)", rc1, err)
-	}
-	rc2, err := bridge.WatchWorktree(ctx, "wt_watch", root, "proj_1")
-	if err != nil || rc2 != 2 || bridge.RefCount("wt_watch") != 2 {
-		t.Fatalf("WatchWorktree(2): (%d, %v)", rc2, err)
-	}
-
-	// Trigger a real file write inside the watched temp directory.
-	if err := os.WriteFile(filepath.Join(root, "NOTES.md"), []byte("hello watcher\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case ev := <-fsCh:
-		if ev.entityID != "wt_watch" || ev.scope["project_id"] != "proj_1" {
-			t.Fatalf("unexpected fs.changed event: %+v", ev)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for fs.changed Global SSE event")
-	}
-
-	select {
-	case ev := <-gitCh:
-		if ev.entityID != "wt_watch" {
-			t.Fatalf("unexpected git.status_dirty event: %+v", ev)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for git.status_dirty Global SSE event")
-	}
-
-	select {
-	case batch := <-cbCh:
-		if len(batch.Changes) == 0 || batch.Changes[0].Path != "NOTES.md" {
-			t.Fatalf("unexpected callback batch: %+v", batch)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for glob-filtered callback")
-	}
-
-	if rem := bridge.UnwatchWorktree("wt_watch"); rem != 1 {
-		t.Fatalf("expected refCount=1 after first unwatch, got %d", rem)
-	}
-	if rem := bridge.UnwatchWorktree("wt_watch"); rem != 0 {
-		t.Fatalf("expected refCount=0 after second unwatch, got %d", rem)
-	}
-	if len(bridge.ActiveKeys()) != 0 {
-		t.Fatalf("expected zero active watch keys, got %v", bridge.ActiveKeys())
-	}
-}
-
 type fakeSessionPublisher struct {
 	mu      sync.Mutex
 	subs    map[string]int
@@ -528,7 +433,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	if _, err := wbSvc.RecordAck("", "layout_applied", nil); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for empty command_id, got %v", err)
 	}
-	if _, err := wbSvc.ListSpace(ctx, caller, "other_bot", ""); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := wbSvc.ListSpace(ctx, caller, "other_bot", ""); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkbenchScopeForbidden for cross-bot access, got %v", err)
 	}
 
@@ -607,7 +512,7 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 
 	// Cross-scope cleanup must return 403.
 	otherCaller := workbench.CallerScope{RunID: "run_other", SessionID: "sess_other", BotID: "bot_other"}
-	if _, err := wbSvc.Cleanup(ctx, otherCaller, workbench.SpaceCleanupRequest{LeaseID: stageRes.LeaseID}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := wbSvc.Cleanup(ctx, otherCaller, workbench.SpaceCleanupRequest{LeaseID: stageRes.LeaseID}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkbenchScopeForbidden for cross-scope cleanup, got %v", err)
 	}
 
@@ -626,21 +531,22 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		WaitPattern: "NEVER_PRINTED",
 		Timeout:     5 * time.Second,
 	})
-	if !errors.Is(probeErr, errno.WorkbenchProbeFailed) {
+	if !errors.Is(probeErr, errno.UpstreamError) {
 		t.Fatalf("expected WorkbenchProbeFailed on premature exit, got %v", probeErr)
 	}
-	var eno errno.ErrNo
-	if !errors.As(probeErr, &eno) {
-		t.Fatalf("expected errno.ErrNo details on premature exit, got %T (%v)", probeErr, probeErr)
+	eno, ok := errno.AsError(probeErr)
+	if !ok {
+		t.Fatalf("expected *errno.Error details on premature exit, got %T (%v)", probeErr, probeErr)
 	}
-	if eno.Details["exit_code"] != "2" {
-		t.Fatalf("expected exit_code=2 in probe failure details, got %+v", eno.Details)
+	details := eno.Details()
+	if details["exit_code"] != "2" {
+		t.Fatalf("expected exit_code=2 in probe failure details, got %+v", details)
 	}
-	if strings.Contains(eno.Details["tail_output"], "wb_top_secret_value_888") {
-		t.Fatalf("secret leaked in probe tail_output: %q", eno.Details["tail_output"])
+	if strings.Contains(details["tail_output"], "wb_top_secret_value_888") {
+		t.Fatalf("secret leaked in probe tail_output: %q", details["tail_output"])
 	}
-	if eno.Details["rolled_back"] != "true" {
-		t.Fatalf("expected rolled_back=true in probe failure details: %+v", eno.Details)
+	if details["rolled_back"] != "true" {
+		t.Fatalf("expected rolled_back=true in probe failure details: %+v", details)
 	}
 	listAfterCrash, err := wbSvc.ListSpace(ctx, caller, "", "")
 	if err != nil || len(listAfterCrash.Leases) != 0 {
@@ -706,21 +612,22 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			WaitPattern: "NEVER_PRINTED",
 			Timeout:     5 * time.Second,
 		})
-		if !errors.Is(probeErr, errno.WorkbenchProbeFailed) {
+		if !errors.Is(probeErr, errno.UpstreamError) {
 			t.Fatalf("expected WorkbenchProbeFailed on ESRCH premature exit, got %v", probeErr)
 		}
-		var eno errno.ErrNo
-		if !errors.As(probeErr, &eno) {
-			t.Fatalf("expected errno.ErrNo, got %T (%v)", probeErr, probeErr)
+		eno, ok := errno.AsError(probeErr)
+		if !ok {
+			t.Fatalf("expected *errno.Error, got %T (%v)", probeErr, probeErr)
 		}
-		if eno.Details["exit_code"] != "2" {
-			t.Fatalf("expected exit_code=2, got %+v", eno.Details)
+		details := eno.Details()
+		if details["exit_code"] != "2" {
+			t.Fatalf("expected exit_code=2, got %+v", details)
 		}
-		if eno.Details["rolled_back"] != "true" {
-			t.Fatalf("expected rolled_back=true, got %+v", eno.Details)
+		if details["rolled_back"] != "true" {
+			t.Fatalf("expected rolled_back=true, got %+v", details)
 		}
-		if strings.Contains(eno.Details["tail_output"], "wb_esrch_secret_999") {
-			t.Fatalf("secret leaked in tail_output: %q", eno.Details["tail_output"])
+		if strings.Contains(details["tail_output"], "wb_esrch_secret_999") {
+			t.Fatalf("secret leaked in tail_output: %q", details["tail_output"])
 		}
 		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
 		if err != nil || len(listRes.Leases) != 0 {
@@ -780,7 +687,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			Terminals: termSvc,
 			Leases:    proc.NewLeaseManager(proc.WithTermGrace(200 * time.Millisecond)),
 			ShellResolver: func(_, _ string) (string, error) {
-				return "", errno.InvalidParameter.WithMessage("simulated shell unavailable")
+				return "", errno.InvalidRequest.WithMessage("simulated shell unavailable")
 			},
 		})
 
@@ -788,7 +695,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			Cmd:  "echo noop",
 			Name: "bad-shell",
 		})
-		if !errors.Is(runErr, errno.InvalidParameter) {
+		if !errors.Is(runErr, errno.InvalidRequest) {
 			t.Fatalf("expected InvalidParameter from ResolveShell failure, got %v", runErr)
 		}
 		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
@@ -815,7 +722,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			Name: "bad-cwd",
 			Cwd:  "../outside",
 		})
-		if !errors.Is(runErr, errno.HardBlockedL3) {
+		if !errors.Is(runErr, errno.PolicyBlocked) {
 			t.Fatalf("expected HardBlockedL3 from CreateTerminal escaping cwd, got %v", runErr)
 		}
 		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
@@ -840,7 +747,7 @@ func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
 			Cwd:     "../outside",
 			LeaseID: existing.LeaseID,
 		})
-		if !errors.Is(runErr, errno.HardBlockedL3) {
+		if !errors.Is(runErr, errno.PolicyBlocked) {
 			t.Fatalf("expected HardBlockedL3 with existing lease, got %v", runErr)
 		}
 		listRes, err = wbSvc.ListSpace(ctx, caller, "", "")
@@ -926,7 +833,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	}
 
 	// Cross-project access must fail with 403.
-	if _, err := intSvc.ListWorktrees(ctx, scope, workspacert.InternalWorktreeListInput{ProjectID: "proj_other"}); !errors.Is(err, errno.Forbidden) {
+	if _, err := intSvc.ListWorktrees(ctx, scope, workspacert.InternalWorktreeListInput{ProjectID: "proj_other"}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected Forbidden on cross-project list, got %v", err)
 	}
 
@@ -943,7 +850,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	newWTID := createRes.Worktrees[0].Id
 
 	// Conflicting lease from another holder must return WorkspaceConflict.
-	if err := intSvc.AcquireWorktreeLease(ctx, newWTID, nil, "sess_2", "shared_readonly"); !errors.Is(err, errno.WorkspaceConflict) {
+	if err := intSvc.AcquireWorktreeLease(ctx, newWTID, nil, "sess_2", "shared_readonly"); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkspaceConflict against exclusive lease, got %v", err)
 	}
 
@@ -967,7 +874,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	if _, err := intSvc.HandoverWorktree(ctx, unauthScope, workspacert.InternalHandoverWorktreeInput{
 		WorktreeID:  newWTID,
 		TargetBotID: "bot_rev",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected Forbidden for non-owner handover, got %v", err)
 	}
 	handoverRes, err := intSvc.HandoverWorktree(ctx, scope, workspacert.InternalHandoverWorktreeInput{
@@ -985,7 +892,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	if _, err := intSvc.ReleaseWorktree(ctx, scope, workspacert.InternalReleaseWorktreeInput{
 		WorktreeID:     newWTID,
 		DeleteWorktree: true,
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected previous owner bot_dev delete after handover to fail Forbidden, got %v", err)
 	}
 	revScope := workspacert.InternalWorktreeScope{
@@ -1007,7 +914,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	if err != nil || !relRes.LeaseReleased || !relRes.WorktreeDeleted {
 		t.Fatalf("ReleaseWorktree: (%+v, %v)", relRes, err)
 	}
-	if _, err := wsSvc.GetWorktree(ctx, newWTID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := wsSvc.GetWorktree(ctx, newWTID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound after release+delete, got %v", err)
 	}
 	_ = fmt.Sprintf("verified %s", newWTID)
@@ -1048,7 +955,7 @@ func TestInternalWorktreeLeaseUpgradeConflictAndOrdering(t *testing.T) {
 	}
 
 	// sess_a is ordered ahead of sess_b; upgrading to exclusive MUST be rejected.
-	if err := intSvc.AcquireWorktreeLease(ctx, wtID, nil, "sess_a", "exclusive"); !errors.Is(err, errno.WorkspaceConflict) {
+	if err := intSvc.AcquireWorktreeLease(ctx, wtID, nil, "sess_a", "exclusive"); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkspaceConflict upgrading sess_a while sess_b holds shared_readonly, got %v", err)
 	}
 

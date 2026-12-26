@@ -217,7 +217,7 @@ func (h *Hub) KickWS(connID string, closeCode int, reason string) error {
 	entry, ok := h.wsConns[connID]
 	h.mu.Unlock()
 	if !ok || entry == nil || entry.conn == nil {
-		return errno.ResourceNotFound.WithMessage("websocket connection not found")
+		return errno.NotFound.WithMessage("websocket connection not found")
 	}
 	msg := websocket.FormatCloseMessage(closeCode, reason)
 	_ = entry.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))

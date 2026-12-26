@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,8 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -704,5 +707,185 @@ func TestGlobalW3CPropagatorInjectExtractAndMalformedFallback(t *testing.T) {
 	}
 	if freshStub := byName["fresh.root"]; freshStub.Parent.IsValid() {
 		t.Fatalf("expected fresh.root to have no parent span, got %+v", freshStub.Parent)
+	}
+}
+
+func TestRecordRedactedErrorTypedAttributesAndUnwrapScrubbing(t *testing.T) {
+	const dynSec = "sk-ant-api03-wrappedsecret1234567890abcdef"
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(16, 4, dynSec)))
+	shutdown, err := tracer.Init(tracer.Config{
+		Exporter:      tracer.ExporterNone,
+		ContentPolicy: tracer.ContentPolicyFull,
+		Redactor:      redactor,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	memExp := tracetest.NewInMemoryExporter()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	otel.SetTracerProvider(tp)
+	defer func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	}()
+
+	// 1. Typed *errno.Error preserves *errno.Error exception.type, emits error.type/ello.error.*/langfuse metadata, and scrubs wrapped cause.
+	_, spErrno := tracer.StartSpan(context.Background(), "typed.errno")
+	appErr := errno.ConnectorAuthError.
+		WithMessage("GitHub auth rejected").
+		WithCause(errors.New("token failed: "+dynSec)).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, "github_auth_failed")
+	tracer.RecordRedactedError(spErrno, appErr)
+	spErrno.End()
+
+	// 2. Typed *agent.RuntimeError preserves *agent.RuntimeError exception.type and maps code attributes.
+	_, spAgent := tracer.StartSpan(context.Background(), "typed.agent")
+	rtErr := &agent.RuntimeError{
+		Kind:      agent.ErrKindRateLimited,
+		Message:   "429 upstream key=" + dynSec,
+		Retryable: true,
+	}
+	tracer.RecordRedactedError(spAgent, rtErr)
+	spAgent.End()
+
+	spans := memExp.GetSpans()
+	byName := make(map[string]tracetest.SpanStub, len(spans))
+	for _, s := range spans {
+		byName[s.Name] = s
+	}
+
+	assertAttrs := func(t *testing.T, sp tracetest.SpanStub, wantExType string, wantAttrs map[string]string) {
+		t.Helper()
+		if sp.Status.Code != codes.Error || strings.Contains(sp.Status.Description, dynSec) {
+			t.Fatalf("span %s bad status: %+v", sp.Name, sp.Status)
+		}
+		got := make(map[string]string, len(sp.Attributes))
+		for _, kv := range sp.Attributes {
+			got[string(kv.Key)] = kv.Value.String()
+		}
+		for k, want := range wantAttrs {
+			if got[k] != want {
+				t.Fatalf("span %s attr %q = %q, want %q (all=%+v)", sp.Name, k, got[k], want, got)
+			}
+		}
+		if len(sp.Events) == 0 {
+			t.Fatalf("span %s missing exception event", sp.Name)
+		}
+		evAttrs := make(map[string]string)
+		for _, kv := range sp.Events[0].Attributes {
+			evAttrs[string(kv.Key)] = kv.Value.String()
+		}
+		if evAttrs["exception.type"] != wantExType {
+			t.Fatalf("span %s exception.type = %q, want %q", sp.Name, evAttrs["exception.type"], wantExType)
+		}
+		if strings.Contains(evAttrs["exception.message"], dynSec) {
+			t.Fatalf("span %s leaked secret in exception.message: %q", sp.Name, evAttrs["exception.message"])
+		}
+	}
+
+	assertAttrs(t, byName["typed.errno"], "*errno.Error", map[string]string{
+		"error.type":          errno.ConnectorAuthError.Code,
+		"ello.error.code":     errno.ConnectorAuthError.Code,
+		"ello.error.origin":   string(errno.OriginUpstream),
+		"ello.error.category": string(errno.CategoryUpstream),
+		"ello.error.stage":    string(errno.StageConnectorIO),
+		"ello.error.reason":   "github_auth_failed",
+		"langfuse.observation.metadata.ello_error_code":     errno.ConnectorAuthError.Code,
+		"langfuse.observation.metadata.ello_error_stage":    string(errno.StageConnectorIO),
+		"langfuse.observation.metadata.ello_error_reason":   "github_auth_failed",
+		"langfuse.observation.metadata.ello_error_category": string(errno.CategoryUpstream),
+	})
+	assertAttrs(t, byName["typed.agent"], "*agent.RuntimeError", map[string]string{
+		"error.type":        errno.UpstreamRateLimited.Code,
+		"ello.error.code":   errno.UpstreamRateLimited.Code,
+		"ello.error.reason": string(agent.ErrKindRateLimited),
+		"langfuse.observation.metadata.ello_error_code": errno.UpstreamRateLimited.Code,
+	})
+}
+
+type unhashableValueError struct {
+	tags  []string
+	meta  map[string]string
+	msg   string
+	cause error
+}
+
+func (e unhashableValueError) Error() string {
+	if e.cause != nil {
+		return e.msg + ": " + e.cause.Error()
+	}
+	return e.msg
+}
+
+func (e unhashableValueError) Unwrap() error { return e.cause }
+
+type cyclicError struct {
+	msg  string
+	next error
+}
+
+func (e *cyclicError) Error() string { return e.msg }
+func (e *cyclicError) Unwrap() error { return e.next }
+
+func TestRedactErrorMessageUnhashableAndMultiBranchJoin(t *testing.T) {
+	const (
+		secA = "sk-branch-alpha-secret-9988776655"
+		secB = "sk-branch-beta-secret-1122334455"
+		secU = "sk-unhashable-secret-abcdef123456"
+	)
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(
+		eventbus.NewInMemorySecretRegistry(16, 4, secA, secB, secU),
+	))
+	shutdown, err := tracer.Init(tracer.Config{
+		Exporter:      tracer.ExporterNone,
+		ContentPolicy: tracer.ContentPolicyFull,
+		Redactor:      redactor,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	// 1. Value-receiver unhashable error (contains slice + map) must NEVER panic.
+	unhashable := unhashableValueError{
+		tags:  []string{"db", "retry"},
+		meta:  map[string]string{"op": "query"},
+		msg:   "unhashable wrapper",
+		cause: errors.New("inner secret=" + secU),
+	}
+	gotUnhashable := tracer.RedactErrorMessage(unhashable)
+	if strings.Contains(gotUnhashable, secU) {
+		t.Fatalf("unhashable error leaked secret: %q", gotUnhashable)
+	}
+	if !strings.Contains(gotUnhashable, "unhashable wrapper") {
+		t.Fatalf("unexpected redacted unhashable message: %q", gotUnhashable)
+	}
+
+	// 2. errors.Join multi-branch error tree scrubs secrets across every branch.
+	joined := errors.Join(
+		unhashableValueError{tags: []string{"a"}, msg: "branch A token=" + secA},
+		errors.New("branch B token="+secB),
+	)
+	wrappedJoined := fmt.Errorf("aggregate failure: %w", joined)
+	gotJoined := tracer.RedactErrorMessage(wrappedJoined)
+	for _, sec := range []string{secA, secB} {
+		if strings.Contains(gotJoined, sec) {
+			t.Fatalf("errors.Join redaction leaked %q in %q", sec, gotJoined)
+		}
+	}
+	if !strings.Contains(gotJoined, "branch A") || !strings.Contains(gotJoined, "branch B") {
+		t.Fatalf("expected both branches preserved after scrubbing, got %q", gotJoined)
+	}
+
+	// 3. Cyclic unwrap chains terminate safely under the bounded depth guard.
+	c1 := &cyclicError{msg: "cycle leak=" + secA}
+	c2 := &cyclicError{msg: "cycle step", next: c1}
+	c1.next = c2
+	gotCycle := tracer.RedactErrorMessage(c1)
+	if strings.Contains(gotCycle, secA) {
+		t.Fatalf("cyclic error leaked secret: %q", gotCycle)
 	}
 }

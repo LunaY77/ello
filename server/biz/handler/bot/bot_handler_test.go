@@ -39,13 +39,13 @@ type staticVerifier struct {
 
 func (v staticVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != v.token {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return &middleware.Principal{DeviceID: "local_admin", Role: middleware.RoleLocalAdmin, Scopes: []string{"*"}}, nil
 }
 
 func (v staticVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 type botTestEnv struct {
@@ -376,8 +376,8 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots/"+botA.ID+"/home-session/reset", env.token, nil, map[string]any{
 		"force_stop": false,
 	})
-	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), "HOME_SESSION_BUSY") {
-		t.Fatalf("expected 409 HOME_SESSION_BUSY, got %d (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), errno.ResourceBusy.Code) {
+		t.Fatalf("expected 409 common.resource_busy, got %d (%s)", r.StatusCode, string(b))
 	}
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots/"+botA.ID+"/home-session/reset", env.token, map[string]string{
 		"Idempotency-Key": "reset-home-1",
@@ -391,10 +391,10 @@ func TestBotFoldersAndBotsLifecycleRoutesE2E(t *testing.T) {
 		t.Fatalf("unexpected home session reset result: %+v", resetResp)
 	}
 
-	// 6. DeleteBot policy: hard without policy -> 400; hard with reassign -> 200.
+	// 6. DeleteBot policy: hard without policy -> 422; hard with reassign -> 200.
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/bots/"+botA.ID+"?mode=hard", env.token, nil, nil)
-	if r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "BOT_DELETE_POLICY_VIOLATION") {
-		t.Fatalf("hard delete without policy = %d, want 400 (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusUnprocessableEntity || !strings.Contains(string(b), errno.ValidationError.Code) {
+		t.Fatalf("hard delete without policy = %d, want 422 (%s)", r.StatusCode, string(b))
 	}
 	r, b = doReq(t, http.MethodDelete, env.baseURL+"/v1/bots/"+botA.ID+"?mode=hard&reassign_to_bot_id="+botB.ID, env.token, nil, nil)
 	if r.StatusCode != http.StatusOK {
@@ -432,8 +432,8 @@ func TestSoulMemoryTidyAndProjectMemoryRoutesE2E(t *testing.T) {
 		"content":       "# Updated Soul\n",
 		"expected_etag": "wrong-etag",
 	})
-	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), "ETAG_CONFLICT") {
-		t.Fatalf("stale PUT soul = %d, want 409 ETAG_CONFLICT (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), errno.RevisionConflict.Code) {
+		t.Fatalf("stale PUT soul = %d, want 409 common.revision_conflict (%s)", r.StatusCode, string(b))
 	}
 	r, b = doReq(t, http.MethodPut, env.baseURL+"/v1/bots/"+botView.ID+"/soul", env.token, nil, map[string]any{
 		"content":       "# Updated Soul\n",
@@ -751,11 +751,11 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		"decision":           "allow",
 		"expected_args_hash": *cmdItem.ArgsHash,
 	})
-	if r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), "IDEMPOTENCY_KEY_REQUIRED") {
-		t.Fatalf("high-risk resolve without Idempotency-Key = %d, want 400 IDEMPOTENCY_KEY_REQUIRED (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusBadRequest || !strings.Contains(string(b), errno.InvalidRequest.Code) {
+		t.Fatalf("high-risk resolve without Idempotency-Key = %d, want 400 common.invalid_request (%s)", r.StatusCode, string(b))
 	}
 
-	// Wrong args_hash -> 409 INBOX_HASH_MISMATCH.
+	// Wrong args_hash -> 409 common.revision_conflict.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+cmdItem.ID+"/resolve", env.token, map[string]string{
 		"Idempotency-Key": "resolve-bad-hash",
 	}, map[string]any{
@@ -763,8 +763,8 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		"decision":           "allow",
 		"expected_args_hash": "deadbeef",
 	})
-	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), "INBOX_HASH_MISMATCH") {
-		t.Fatalf("wrong args_hash = %d, want 409 INBOX_HASH_MISMATCH (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), errno.Conflict.Code) {
+		t.Fatalf("wrong args_hash = %d, want 409 common.conflict (%s)", r.StatusCode, string(b))
 	}
 
 	// Valid high-risk resolution -> 200 with resumed_via="none".
@@ -790,7 +790,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		t.Fatalf("unexpected resolve payload: %+v", resolved)
 	}
 
-	// Already resolved -> 409 INBOX_ALREADY_RESOLVED.
+	// Already resolved -> 409 collab.already_resolved.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/inbox/"+cmdItem.ID+"/resolve", env.token, map[string]string{
 		"Idempotency-Key": "resolve-again-2",
 	}, map[string]any{
@@ -798,8 +798,8 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 		"decision":           "deny",
 		"expected_args_hash": *cmdItem.ArgsHash,
 	})
-	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), "INBOX_ALREADY_RESOLVED") {
-		t.Fatalf("double resolve = %d, want 409 INBOX_ALREADY_RESOLVED (%s)", r.StatusCode, string(b))
+	if r.StatusCode != http.StatusConflict || !strings.Contains(string(b), errno.CollabAlreadyResolved.Code) {
+		t.Fatalf("double resolve = %d, want 409 %s (%s)", r.StatusCode, errno.CollabAlreadyResolved.Code, string(b))
 	}
 }
 

@@ -183,7 +183,7 @@ func (s *Service) ReadSoul(ctx context.Context, botID string) (*SoulDocument, er
 }
 
 // WriteSoul atomically updates SOUL.md under strong ETag optimistic locking
-// (returning errno.EtagConflict 409 on mismatch) and updates bots.soul_revision.
+// (returning errno.RevisionConflict 409 on mismatch) and updates bots.soul_revision.
 func (s *Service) WriteSoul(ctx context.Context, botID, content, expectedETag string) (*SoulDocument, error) {
 	botRow, err := s.requireBot(ctx, botID)
 	if err != nil {
@@ -376,7 +376,7 @@ func (s *Service) writeSoulLocked(rootRel, content, expectedETag string) (newETa
 	}
 	currentETag := ComputeETag(currentBytes)
 	if currentETag != expectedETag {
-		return "", "", false, errno.EtagConflict.WithMessage(
+		return "", "", false, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("SOUL.md ETag mismatch: expected %q, current %q.", expectedETag, currentETag),
 		).WithDetails(map[string]string{
 			"expected_etag": expectedETag,
@@ -758,16 +758,16 @@ func (s *Service) PublicSearch(ctx context.Context, in PublicSearchInput) (*Inte
 	if in.IsAgentCaller {
 		callerBotID := strings.TrimSpace(in.CallerBotID)
 		if callerBotID == "" {
-			return nil, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+			return nil, errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 		}
 		if reqBotID != "" && reqBotID != callerBotID {
-			return nil, errno.Forbidden.WithMessage("Agent run callers may not search another Bot's memory.")
+			return nil, errno.AuthForbidden.WithMessage("Agent run callers may not search another Bot's memory.")
 		}
 		botID = callerBotID
 		projectID = in.CallerProject
 		if reqProjectID != "" {
 			if in.CheckProjectOK == nil {
-				return nil, errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
+				return nil, errno.AuthForbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
 			}
 			if err := in.CheckProjectOK(ctx, reqProjectID); err != nil {
 				return nil, err
@@ -1222,7 +1222,7 @@ func (s *Service) internalDeleteAutoRevision(ctx context.Context, scope, botID, 
 			return err
 		}
 		if !exists {
-			return errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
 		}
 		if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
 			return err
@@ -1253,7 +1253,7 @@ func (s *Service) internalDeleteAutoRevision(ctx context.Context, scope, botID, 
 		return err
 	}
 	if !exists {
-		return errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+		return errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
 	}
 	if err := deleteTopicInSandboxDir(s.sandbox, memRel, topic, curRev, false); err != nil {
 		return err
@@ -1315,7 +1315,7 @@ func (s *Service) requireBot(ctx context.Context, botID string) (*model.Bot, err
 	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return nil, fmt.Errorf("lookup bot %q: %w", botID, err)
 	}
@@ -1326,7 +1326,7 @@ func (s *Service) requireProject(ctx context.Context, projectID string) error {
 	_, err := s.db.ReaderQuery.Project.WithContext(ctx).Where(s.db.ReaderQuery.Project.ID.Eq(projectID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q was not found.", projectID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Project %q was not found.", projectID))
 		}
 		return fmt.Errorf("lookup project %q: %w", projectID, err)
 	}

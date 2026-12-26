@@ -119,7 +119,7 @@ func (h *Handler) GetSession(ctx context.Context, c *app.RequestContext) {
 			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 		}
 		if scope == nil || strings.TrimSpace(scope.SessionID) == "" || sid != strings.TrimSpace(scope.SessionID) {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers may only read their own session."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers may only read their own session."))
 			return
 		}
 	}
@@ -145,7 +145,7 @@ func (h *Handler) ListSessionDelegations(ctx context.Context, c *app.RequestCont
 			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 		}
 		if scope == nil || strings.TrimSpace(scope.SessionID) == "" {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run scope is required to list delegations."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Agent run scope is required to list delegations."))
 			return
 		}
 		allowed, err := h.svc.IsSessionOrDescendant(ctx, scope.SessionID, sid)
@@ -154,7 +154,7 @@ func (h *Handler) ListSessionDelegations(ctx context.Context, c *app.RequestCont
 			return
 		}
 		if !allowed {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers may only list delegations for their own session or descendant sessions."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers may only list delegations for their own session or descendant sessions."))
 			return
 		}
 	}
@@ -435,7 +435,7 @@ func toServiceParts(parts []*structpb.Struct) ([]json.RawMessage, error) {
 		}
 		raw, err := p.MarshalJSON()
 		if err != nil {
-			return nil, errno.InvalidParameter.WithMessage("invalid structured part payload")
+			return nil, errno.InvalidRequest.WithMessage("invalid structured part payload")
 		}
 		out = append(out, json.RawMessage(raw))
 	}

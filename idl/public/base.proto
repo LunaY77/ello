@@ -2,19 +2,35 @@ syntax = "proto3";
 
 package ello.public.base;
 
+import "api/api.proto";
+
 option go_package = "public/base";
 
-// ErrorDetail represents the canonical Ello control-plane error payload.
-message ErrorDetail {
-  string code = 1;
-  string message = 2;
-  bool retryable = 3;
-  map<string, string> details = 4;
+// FieldError describes a single request field validation failure identified by
+// an RFC 6901 JSON Pointer path.
+message FieldError {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string reason = 2 [(api.go_tag) = 'json:"reason"'];
+  string message = 3 [(api.go_tag) = 'json:"message"'];
 }
 
-// ErrorResponse wraps ErrorDetail in the standard control-plane error envelope.
-message ErrorResponse {
-  ErrorDetail error = 1;
+// ProblemDetail represents the canonical flat RFC 9457 error payload returned
+// across HTTP responses, SSE error events, and projected run records.
+message ProblemDetail {
+  string type = 1 [(api.go_tag) = 'json:"type"'];
+  string title = 2 [(api.go_tag) = 'json:"title"'];
+  optional int32 status = 3;
+  string detail = 4 [(api.go_tag) = 'json:"detail"'];
+  optional string instance = 5;
+  string code = 6 [(api.go_tag) = 'json:"code"'];
+  string origin = 7 [(api.go_tag) = 'json:"origin"'];
+  bool retryable = 8 [(api.go_tag) = 'json:"retryable"'];
+  optional int32 retry_after_seconds = 9;
+  optional string hint = 10;
+  optional string request_id = 11;
+  optional string trace_id = 12;
+  repeated FieldError fields = 13;
+  map<string, string> details = 14;
 }
 
 // PageMeta carries cursor pagination metadata for list endpoints.

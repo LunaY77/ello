@@ -105,7 +105,7 @@ func TestMailboxSendScopeAndInbox(t *testing.T) {
 		FromBotID:       eve.BotID,
 		Body:            "forged reply",
 		ExpectedSwarmID: &swarmID,
-	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected 403 SWARM_SCOPE_FORBIDDEN on forged reply, got %v", err)
 	}
 
@@ -949,7 +949,7 @@ func TestMailboxDeliveryServerDrainingNoRetryStorm(t *testing.T) {
 			submitMu.Lock()
 			submitCalls++
 			submitMu.Unlock()
-			return ports.RunSubmissionResult{}, errno.ServerDraining
+			return ports.RunSubmissionResult{}, errno.ServiceUnavailable
 		},
 	}
 

@@ -398,12 +398,12 @@ func TestShellASTHardensWrappersQuotesBOMAndDepthUnderFullAccess(t *testing.T) {
 			p.PreserveWinBackslash = boolPtr(tc.winMode)
 			decision, err := engine.Enforce(ctx, p, ModeSmartAuto, "bash",
 				NewCommandInput(tc.cmd), nil, ModeSmartAuto)
-			if !errors.Is(err, errno.HardBlockedL3) {
-				t.Fatalf("cmd=%q (winMode=%v): expected errno.HardBlockedL3 (403) in controlled mode, got err=%v decision=%+v",
+			if !errors.Is(err, errno.PolicyBlocked) {
+				t.Fatalf("cmd=%q (winMode=%v): expected errno.PolicyBlocked (403) in controlled mode, got err=%v decision=%+v",
 					tc.cmd, tc.winMode, err, decision)
 			}
-			if errno.FromError(err).HTTPStatus != http.StatusForbidden {
-				t.Fatalf("cmd=%q: expected HTTP 403, got %d", tc.cmd, errno.FromError(err).HTTPStatus)
+			if errno.FromError(err).HTTPStatus() != http.StatusForbidden {
+				t.Fatalf("cmd=%q: expected HTTP 403, got %d", tc.cmd, errno.FromError(err).HTTPStatus())
 			}
 			if decision.RiskLevel != shell.RiskL3 || decision.Action != ActionHardBlockedL3 {
 				t.Fatalf("cmd=%q: expected L3/HARD_BLOCKED_L3, got %+v", tc.cmd, decision)
@@ -480,7 +480,7 @@ func TestShellRedTeamHerestringCompoundHeredocAndFlagPrefixedVaultL3(t *testing.
 				t.Fatalf("Analyze(%q): got risk=%s reasons=%v, want L3", tc.cmd, res.RiskLevel, res.Reasons)
 			}
 			decision, err := engine.Enforce(ctx, policy, ModeSmartAuto, "bash", ToolInput{Command: tc.cmd}, nil, "")
-			if !errors.Is(err, errno.HardBlockedL3) || decision.RiskLevel != shell.RiskL3 {
+			if !errors.Is(err, errno.PolicyBlocked) || decision.RiskLevel != shell.RiskL3 {
 				t.Fatalf("ModeSmartAuto Enforce(%q): got decision=%+v err=%v, want HardBlockedL3/L3", tc.cmd, decision, err)
 			}
 		})

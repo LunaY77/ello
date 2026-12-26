@@ -150,12 +150,12 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 	row, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
 		return nil, err
 	}
 	if row.Status != string(TidyStatusRunning) {
-		return nil, errno.TidyRunStateConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Memory tidy run %q has status %q and cannot be executed (expected %q).", tidyRunID, row.Status, TidyStatusRunning),
 		)
 	}
@@ -168,12 +168,12 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 	fresh, err := s.db.WriterQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.WriterQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
 		return nil, err
 	}
 	if fresh.Status != string(TidyStatusRunning) {
-		return nil, errno.TidyRunStateConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Memory tidy run %q has status %q and cannot be executed (expected %q).", tidyRunID, fresh.Status, TidyStatusRunning),
 		)
 	}
@@ -221,12 +221,12 @@ func (s *Service) GetTidyRun(ctx context.Context, botID, tidyRunID string) (*Tid
 	row, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
 		return nil, err
 	}
 	if row.BotID != botID {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 	}
 	v := tidyRowToView(row)
 	return &v, nil
@@ -268,7 +268,7 @@ func (s *Service) ListTidyRuns(ctx context.Context, botID, cursor string, limit 
 }
 
 // UndoTidyRun rolls back a completed Memory Tidy run from its os.OpenRoot snapshot.
-// Missing snapshot artifacts return errno.TidySnapshotMissing (HTTP 409).
+// Missing snapshot artifacts return errno.Conflict (HTTP 409).
 func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scope UndoScope) (*UndoTidyResult, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err
@@ -290,18 +290,18 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 	row, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
 		return nil, err
 	}
 	if row.BotID != botID {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 	}
 	if row.Status == string(TidyStatusUndone) {
-		return nil, errno.TidyRunStateConflict.WithMessage(fmt.Sprintf("Tidy run %q has already been undone.", tidyRunID))
+		return nil, errno.Conflict.WithMessage(fmt.Sprintf("Tidy run %q has already been undone.", tidyRunID))
 	}
 	if row.Status != string(TidyStatusCompleted) {
-		return nil, errno.TidyRunStateConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Tidy run %q with status %q cannot be undone.", tidyRunID, row.Status),
 		)
 	}
@@ -323,7 +323,7 @@ func (s *Service) UndoTidyRun(ctx context.Context, botID, tidyRunID string, scop
 			return nil, txErr
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.TidyRunStateConflict.WithMessage(fmt.Sprintf("Tidy run %q state changed concurrently.", tidyRunID))
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Tidy run %q state changed concurrently.", tidyRunID))
 		}
 		return []dal.OutboxEvent{
 			{
@@ -486,7 +486,7 @@ func (s *Service) applyTidyMutations(
 		}
 		loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, d, nil, true)
 		if err != nil {
-			if errors.Is(err, errno.MemoryConflict) {
+			if errors.Is(err, errno.RevisionConflict) {
 				skip(d.Name, "conflict")
 				continue
 			}
@@ -511,7 +511,7 @@ func (s *Service) applyTidyMutations(
 		beforeRev := existing.Revision
 		loaded, _, err := writeTopicInSandboxDir(s.sandbox, memRel, d, &beforeRev, true)
 		if err != nil {
-			if errors.Is(err, errno.MemoryConflict) {
+			if errors.Is(err, errno.RevisionConflict) {
 				skip(d.Name, "concurrent_modification")
 				continue
 			}
@@ -548,7 +548,7 @@ func (s *Service) applyTidyMutations(
 		}
 		beforeRev := existing.Revision
 		if err := deleteTopicInSandboxDir(s.sandbox, memRel, name, beforeRev, true); err != nil {
-			if errors.Is(err, errno.MemoryConflict) {
+			if errors.Is(err, errno.RevisionConflict) {
 				skip(name, "concurrent_modification")
 				continue
 			}
@@ -722,7 +722,7 @@ func (s *Service) undoTidyFilesLocked(
 				return nil, nil, nil, sErr
 			}
 			if !snapExists {
-				return nil, nil, nil, errno.TidySnapshotMissing.WithMessage(fmt.Sprintf("Snapshot topic file missing: %s", entry.SnapshotFile))
+				return nil, nil, nil, errno.Conflict.WithMessage(fmt.Sprintf("Snapshot topic file missing: %s", entry.SnapshotFile))
 			}
 			if _, wErr := s.sandbox.WriteFileAtomic(targetRel, snapRaw); wErr != nil {
 				return nil, nil, nil, wErr
@@ -749,7 +749,7 @@ func (s *Service) undoTidyFilesLocked(
 				return nil, nil, nil, sErr
 			}
 			if !snapExists {
-				return nil, nil, nil, errno.TidySnapshotMissing.WithMessage(fmt.Sprintf("Snapshot topic file missing: %s", entry.SnapshotFile))
+				return nil, nil, nil, errno.Conflict.WithMessage(fmt.Sprintf("Snapshot topic file missing: %s", entry.SnapshotFile))
 			}
 			if _, wErr := s.sandbox.WriteFileAtomic(targetRel, snapRaw); wErr != nil {
 				return nil, nil, nil, wErr
@@ -781,18 +781,18 @@ func (s *Service) loadSnapshotArtifacts(snapRel string) (*tidySnapshotManifest, 
 		return nil, nil, err
 	}
 	if !exists {
-		return nil, nil, errno.TidySnapshotMissing.WithMessage(fmt.Sprintf("Tidy snapshot manifest not found at %s.", snapRel))
+		return nil, nil, errno.Conflict.WithMessage(fmt.Sprintf("Tidy snapshot manifest not found at %s.", snapRel))
 	}
 	var manifest tidySnapshotManifest
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
-		return nil, nil, errno.TidySnapshotMissing.WithMessage("Tidy snapshot manifest is corrupted.").WithCause(err)
+		return nil, nil, errno.Conflict.WithMessage("Tidy snapshot manifest is corrupted.").WithCause(err)
 	}
 	memBytes, _, memExists, err := s.sandbox.ReadRegularFile(snapRel + "/" + MemoryIndexFilename)
 	if err != nil {
 		return nil, nil, err
 	}
 	if !memExists {
-		return nil, nil, errno.TidySnapshotMissing.WithMessage(fmt.Sprintf("Tidy snapshot MEMORY.md not found at %s.", snapRel))
+		return nil, nil, errno.Conflict.WithMessage(fmt.Sprintf("Tidy snapshot MEMORY.md not found at %s.", snapRel))
 	}
 	return &manifest, memBytes, nil
 }
@@ -845,7 +845,7 @@ func (s *Service) finishTidyRunTx(
 			return nil, err
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.TidyRunStateConflict.WithMessage(fmt.Sprintf("Memory tidy run %q is no longer running.", tidyRunID))
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Memory tidy run %q is no longer running.", tidyRunID))
 		}
 		return []dal.OutboxEvent{{
 			Entity:   "memory_tidy",

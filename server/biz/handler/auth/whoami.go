@@ -52,7 +52,7 @@ func (h *Handler) serveWhoAmI(ctx context.Context, c *app.RequestContext) {
 	pack.RunNoBody(ctx, c, func(ctx context.Context, c *app.RequestContext) (*authmodel.WhoAmIResponse, error) {
 		principal, ok := resolvePrincipal(ctx, c)
 		if !ok {
-			return nil, errno.MissingAuth
+			return nil, errno.AuthUnauthenticated
 		}
 		scopes := make([]string, len(principal.Scopes))
 		copy(scopes, principal.Scopes)
@@ -88,7 +88,7 @@ func (h *Handler) hydrateAgentWhoAmI(
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
-		return errno.Forbidden.WithMessage("Authenticated agent run scope is missing.")
+		return errno.AuthForbidden.WithMessage("Authenticated agent run scope is missing.")
 	}
 	resp.RunId = trimmedNonEmptyPtr(scope.RunID)
 	if scope.SwarmID != nil {

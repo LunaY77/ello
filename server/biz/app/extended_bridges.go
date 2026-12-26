@@ -252,7 +252,7 @@ func (a *browserConnectorSecretAdapter) Resolve(ctx context.Context, ref autopor
 		return "", err
 	}
 	if !ok {
-		return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Secret %q was not found.", key))
+		return "", errno.NotFound.WithMessage(fmt.Sprintf("Secret %q was not found.", key))
 	}
 	return val, nil
 }

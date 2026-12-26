@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 
@@ -46,13 +45,10 @@ const (
 // ErrGitHubBotForbidden is returned when a Bot attempts to invoke GitHub bridge
 // operations while the GitHub access policy is set to allowlist without granting
 // that Bot access.
-var ErrGitHubBotForbidden = errno.New(
-	40314,
-	"GITHUB_BOT_FORBIDDEN",
-	http.StatusForbidden,
-	false,
-	"Bot is not authorized to use GitHub credentials under the current allowlist policy.",
-)
+var ErrGitHubBotForbidden = errno.AuthForbidden.
+	WithMessage("Bot is not authorized to use GitHub credentials under the current allowlist policy.").
+	WithDetails(map[string]string{"scope_kind": "github_bot_allowlist"}).
+	WithDiagnosis(errno.CategoryAuth, errno.StagePolicyGuard, "github_bot_forbidden")
 
 // GitHubAccessPolicy describes the effective per-Bot GitHub credential policy.
 type GitHubAccessPolicy struct {
@@ -561,7 +557,7 @@ func resolveDistinctBotIDs(ctx context.Context, db *dal.DBPair, identifiers []st
 			foundByName, nameErr := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(strings.ToLower(cleaned))).First()
 			if nameErr != nil {
 				if errors.Is(nameErr, gorm.ErrRecordNotFound) {
-					return nil, errno.ResourceNotFound.
+					return nil, errno.NotFound.
 						WithMessage(fmt.Sprintf("Bot %q was not found.", raw)).
 						WithDetails(map[string]string{"entity": "bot", "entity_id": raw})
 				}

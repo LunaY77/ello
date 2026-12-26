@@ -30,25 +30,25 @@ func ValidateBotName(raw string) (string, error) {
 	collapsed := strings.Trim(botNameHorizontalWSRe.ReplaceAllString(trimmed, " "), " ")
 
 	if collapsed == "" {
-		return "", errno.InvalidBotName.WithMessage(fmt.Sprintf("Invalid bot name %q: name must not be empty.", raw)).WithDetails(map[string]string{
+		return "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid bot name %q: name must not be empty.", raw)).WithDetails(map[string]string{
 			"name":   raw,
 			"reason": "empty",
 		})
 	}
 	runeLen := utf8.RuneCountInString(collapsed)
 	if runeLen > BotNameMaxLength {
-		return "", errno.InvalidBotName.WithMessage(
+		return "", errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid bot name %q: length %d exceeds %d characters.", raw, runeLen, BotNameMaxLength),
 		).WithDetails(map[string]string{"name": raw})
 	}
 	for _, r := range collapsed {
 		if _, bad := forbiddenBotNameChars[r]; bad {
-			return "", errno.InvalidBotName.WithMessage(
+			return "", errno.ValidationError.WithMessage(
 				fmt.Sprintf("Invalid bot name %q: character %q is forbidden.", raw, r),
 			).WithDetails(map[string]string{"name": raw, "forbidden_char": string(r)})
 		}
 		if r < 32 || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
-			return "", errno.InvalidBotName.WithMessage(
+			return "", errno.ValidationError.WithMessage(
 				fmt.Sprintf("Invalid bot name %q: control or newline characters are forbidden.", raw),
 			).WithDetails(map[string]string{"name": raw, "reason": "control_character"})
 		}

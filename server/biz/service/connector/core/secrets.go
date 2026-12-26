@@ -87,25 +87,30 @@ func NewAESGCMVault(db *dal.DBPair, masterKey []byte) (*AESGCMVault, error) {
 	seed := masterKey
 	if len(seed) == 0 {
 		if db != nil {
-			return nil, errno.ConnectorSecretError.WithMessage("Persistent connector secret vault requires a non-empty masterKey.")
+			return nil, errno.ConnectorAuthError.WithMessage("Persistent connector secret vault requires a non-empty masterKey.").
+				WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "missing_vault_master_key")
 		}
 		ephemeral := make([]byte, 32)
 		if _, err := io.ReadFull(rand.Reader, ephemeral); err != nil {
-			return nil, errno.ConnectorSecretError.WithMessage("Failed to generate ephemeral encryption key.").WithCause(err)
+			return nil, errno.ConnectorAuthError.WithMessage("Failed to generate ephemeral encryption key.").WithCause(err).
+				WithDiagnosis(errno.CategoryInternal, errno.StageConnectorIO, "ephemeral_key_gen_failed")
 		}
 		seed = ephemeral
 	}
 	derived, err := hkdf.Key(sha256.New, seed, nil, secretKeyDomain, 32)
 	if err != nil {
-		return nil, errno.ConnectorSecretError.WithMessage("Failed to derive AES-256 vault key via HKDF.").WithCause(err)
+		return nil, errno.ConnectorAuthError.WithMessage("Failed to derive AES-256 vault key via HKDF.").WithCause(err).
+			WithDiagnosis(errno.CategoryInternal, errno.StageConnectorIO, "hkdf_failed")
 	}
 	block, err := aes.NewCipher(derived)
 	if err != nil {
-		return nil, errno.ConnectorSecretError.WithMessage("Failed to initialize AES-256 cipher.").WithCause(err)
+		return nil, errno.ConnectorAuthError.WithMessage("Failed to initialize AES-256 cipher.").WithCause(err).
+			WithDiagnosis(errno.CategoryInternal, errno.StageConnectorIO, "cipher_init_failed")
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return nil, errno.ConnectorSecretError.WithMessage("Failed to initialize AES-GCM AEAD.").WithCause(err)
+		return nil, errno.ConnectorAuthError.WithMessage("Failed to initialize AES-GCM AEAD.").WithCause(err).
+			WithDiagnosis(errno.CategoryInternal, errno.StageConnectorIO, "aead_init_failed")
 	}
 	return &AESGCMVault{
 		gcm:    gcm,
@@ -117,7 +122,8 @@ func NewAESGCMVault(db *dal.DBPair, masterKey []byte) (*AESGCMVault, error) {
 func (v *AESGCMVault) seal(key, plaintext string) (string, error) {
 	nonce := make([]byte, secretGCMNonceSize)
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", errno.ConnectorSecretError.WithMessage("Failed to generate AES-GCM nonce.").WithCause(err)
+		return "", errno.ConnectorAuthError.WithMessage("Failed to generate AES-GCM nonce.").WithCause(err).
+			WithDiagnosis(errno.CategoryInternal, errno.StageConnectorIO, "nonce_gen_failed")
 	}
 	ct := v.gcm.Seal(nil, nonce, []byte(plaintext), []byte(key))
 	env := encryptedSecretEnvelope{
@@ -128,7 +134,8 @@ func (v *AESGCMVault) seal(key, plaintext string) (string, error) {
 	}
 	raw, err := json.Marshal(env)
 	if err != nil {
-		return "", errno.ConnectorSecretError.WithMessage("Failed to encode encrypted secret envelope.").WithCause(err)
+		return "", errno.ConnectorAuthError.WithMessage("Failed to encode encrypted secret envelope.").WithCause(err).
+			WithDiagnosis(errno.CategoryInternal, errno.StageConnectorIO, "envelope_encode_failed")
 	}
 	return string(raw), nil
 }
@@ -136,24 +143,29 @@ func (v *AESGCMVault) seal(key, plaintext string) (string, error) {
 func (v *AESGCMVault) open(key, encoded string) (string, error) {
 	var env encryptedSecretEnvelope
 	if err := json.Unmarshal([]byte(encoded), &env); err != nil {
-		return "", errno.ConnectorSecretError.WithMessage("Stored connector secret envelope is malformed.").WithCause(err)
+		return "", errno.ConnectorAuthError.WithMessage("Stored connector secret envelope is malformed.").WithCause(err).
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_envelope_malformed")
 	}
 	if env.Version != secretEnvelopeVersion || env.Algorithm != "AES-256-GCM" {
-		return "", errno.ConnectorSecretError.WithMessage("Unsupported encrypted secret envelope version or algorithm.")
+		return "", errno.ConnectorAuthError.WithMessage("Unsupported encrypted secret envelope version or algorithm.").
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_envelope_unsupported")
 	}
 	nonce, err := base64.StdEncoding.DecodeString(env.NonceB64)
 	if err != nil || len(nonce) != secretGCMNonceSize {
-		return "", errno.ConnectorSecretError.WithMessage("Stored connector secret nonce is invalid.")
+		return "", errno.ConnectorAuthError.WithMessage("Stored connector secret nonce is invalid.").
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_nonce_invalid")
 	}
 	ct, err := base64.StdEncoding.DecodeString(env.CipherB64)
 	if err != nil || len(ct) == 0 {
-		return "", errno.ConnectorSecretError.WithMessage("Stored connector secret ciphertext is invalid.")
+		return "", errno.ConnectorAuthError.WithMessage("Stored connector secret ciphertext is invalid.").
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_ciphertext_invalid")
 	}
 	pt, err := v.gcm.Open(nil, nonce, ct, []byte(key))
 	if err != nil {
-		return "", errno.ConnectorSecretError.
+		return "", errno.ConnectorAuthError.
 			WithMessage("Failed to decrypt connector secret; key mismatch or tampered ciphertext.").
-			WithCause(err)
+			WithCause(err).
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_decrypt_failed")
 	}
 	return string(pt), nil
 }
@@ -269,7 +281,7 @@ func ClassifySecretSource(secretRef *string) SecretSource {
 // ValidateSecretRef verifies that secretRef conforms to env:<VAR> or keyring:<key>.
 func ValidateSecretRef(secretRef string) (string, error) {
 	if ClassifySecretSource(&secretRef) == SecretSourceNone {
-		return "", errno.ConnectorSecretError.
+		return "", errno.ValidationError.
 			WithMessage("Invalid secret_ref format: must be 'env:<ENV_VAR>' or 'keyring:<key>'.").
 			WithDetails(map[string]string{"reason": "invalid_secret_ref_format"})
 	}
@@ -289,14 +301,14 @@ func AssertConfigHasNoPlaintextSecrets(raw json.RawMessage) error {
 		return nil
 	}
 	if trimmed[0] != '{' || !json.Valid(trimmed) {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector config must be a valid JSON object.")
+		return errno.ValidationError.WithMessage("Connector config must be a valid JSON object.")
 	}
 	return scanJSONForPlaintextKeys(trimmed, 0)
 }
 
 func scanJSONForPlaintextKeys(raw json.RawMessage, depth int) error {
 	if depth > 32 {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector config nesting exceeds maximum depth.")
+		return errno.ValidationError.WithMessage("Connector config nesting exceeds maximum depth.")
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -315,12 +327,12 @@ func scanJSONForPlaintextKeys(raw json.RawMessage, depth int) error {
 func scanJSONObjectKeys(trimmed []byte, depth int) error {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &obj); err != nil {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector config must be a valid JSON object.")
+		return errno.ValidationError.WithMessage("Connector config must be a valid JSON object.")
 	}
 	for key, val := range obj {
 		norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(key)), "-", "_")
 		if _, banned := forbiddenPlainKey[norm]; banned {
-			return errno.ConnectorSecretError.
+			return errno.ValidationError.
 				WithMessage(fmt.Sprintf("Plaintext secret key %q is forbidden in connector config; use write-only secret fields.", key)).
 				WithDetails(map[string]string{"forbidden_key": key})
 		}
@@ -334,7 +346,7 @@ func scanJSONObjectKeys(trimmed []byte, depth int) error {
 func scanJSONArrayKeys(trimmed []byte, depth int) error {
 	var arr []json.RawMessage
 	if err := json.Unmarshal(trimmed, &arr); err != nil {
-		return errno.ConnectorInvalidConfig.WithMessage("Connector config array is malformed.")
+		return errno.ValidationError.WithMessage("Connector config array is malformed.")
 	}
 	for _, item := range arr {
 		if err := scanJSONForPlaintextKeys(item, depth+1); err != nil {
@@ -418,12 +430,12 @@ func (s *PluggableSecretStore) registerSecret(plaintext string) {
 // registers it with the redactor, and returns a keyring:<key> handle.
 func (s *PluggableSecretStore) Put(ctx context.Context, key, plaintext string) (string, error) {
 	if !secretVaultKeyRe.MatchString(key) {
-		return "", errno.ConnectorSecretError.
+		return "", errno.ValidationError.
 			WithMessage(fmt.Sprintf("Invalid secret vault key %q.", key)).
 			WithDetails(map[string]string{"reason": "invalid_vault_key"})
 	}
 	if plaintext == "" {
-		return "", errno.ConnectorSecretError.
+		return "", errno.ValidationError.
 			WithMessage("Secret plaintext must not be empty.").
 			WithDetails(map[string]string{"reason": "empty_secret"})
 	}
@@ -461,7 +473,7 @@ func (s *PluggableSecretStore) Resolve(ctx context.Context, secretRef *string) (
 		s.registerSecret(val)
 		return val, true, nil
 	default:
-		return "", false, errno.ConnectorSecretError.
+		return "", false, errno.ValidationError.
 			WithMessage("Invalid secret_ref format: must be 'env:<ENV_VAR>' or 'keyring:<key>'.").
 			WithDetails(map[string]string{"reason": "invalid_secret_ref_format"})
 	}

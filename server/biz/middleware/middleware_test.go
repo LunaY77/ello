@@ -4,12 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
+	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -17,9 +24,14 @@ import (
 	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 type fakeVerifier struct {
@@ -48,13 +60,13 @@ type fakeDrainChecker struct {
 
 func (f fakeDrainChecker) IsDraining() bool { return f.draining }
 
-func decodeErrEnvelope(t *testing.T, body []byte) errno.Envelope {
+func decodeProblemDetail(t *testing.T, body []byte) errno.ProblemDetail {
 	t.Helper()
-	var env errno.Envelope
-	if err := json.Unmarshal(body, &env); err != nil {
-		t.Fatalf("unmarshal error envelope %q: %v", string(body), err)
+	var pd errno.ProblemDetail
+	if err := json.Unmarshal(body, &pd); err != nil {
+		t.Fatalf("unmarshal problem detail %q: %v", string(body), err)
 	}
-	return env
+	return pd
 }
 
 func TestRequestIDRecoveryAndOTelTracing(t *testing.T) {
@@ -94,20 +106,244 @@ func TestRequestIDRecoveryAndOTelTracing(t *testing.T) {
 		t.Fatalf("expected control-char X-Request-ID to be replaced, got %q", got)
 	}
 
-	// 3. Recovery catches panic -> 500 INTERNAL_ERROR without leaking panic string.
+	// 3. Recovery catches panic -> 500 common.internal_error without leaking panic string.
 	w4 := ut.PerformRequest(h.Engine, consts.MethodGet, "/panic", nil)
 	if w4.Code != http.StatusInternalServerError {
 		t.Fatalf("GET /panic status = %d, want 500", w4.Code)
 	}
+	if ct := w4.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/problem+json") {
+		t.Fatalf("panic Content-Type = %q, want application/problem+json", ct)
+	}
 	if strings.Contains(w4.Body.String(), "super-secret") {
 		t.Fatalf("panic payload leaked into response body: %s", w4.Body.String())
 	}
-	env := decodeErrEnvelope(t, w4.Body.Bytes())
-	if env.Error.Key != errno.InternalError.Key {
-		t.Fatalf("panic error code = %q, want INTERNAL_ERROR", env.Error.Key)
+	pd := decodeProblemDetail(t, w4.Body.Bytes())
+	if pd.Code != errno.InternalError.Code || pd.Status != http.StatusInternalServerError || pd.Origin != errno.OriginSystem {
+		t.Fatalf("panic problem detail = %+v, want 500 common.internal_error", pd)
 	}
 	if capturedPanic != "super-secret-api-token-leaked-in-panic" {
 		t.Fatalf("expected onPanic hook to capture panic, got %v", capturedPanic)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestTraceIDHeaderAndWriteErrorObservability(t *testing.T) {
+	memExp := tracetest.NewInMemoryExporter()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	otel.SetTracerProvider(tp)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	})
+
+	var logBuf syncBuffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen 127.0.0.1:0: %v", err)
+	}
+	addr := ln.Addr().String()
+	tracerOpt, traceMw := middleware.NewOTelTracing()
+	h := server.New(
+		tracerOpt,
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithExitWaitTime(500*time.Millisecond),
+	)
+	h.Use(
+		middleware.RequestID(),
+		traceMw,
+		middleware.TraceID(),
+		middleware.Recovery(),
+	)
+	h.GET("/ok", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(consts.StatusOK, map[string]string{"hello": "world"})
+	})
+	h.GET("/err422", func(ctx context.Context, c *app.RequestContext) {
+		middleware.WriteError(ctx, c, errno.ValidationError.
+			WithMessage("name is required").
+			WithFields(errno.FieldError{Path: "/name", Reason: "required", Message: "name is required"}).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "missing_name"))
+	})
+	h.GET("/err429", func(ctx context.Context, c *app.RequestContext) {
+		middleware.WriteError(ctx, c, errno.UpstreamRateLimited.
+			WithMessage("upstream throttled").
+			WithRetryAfterDuration(17*time.Second).
+			WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, "github_rate_limited"))
+	})
+	h.GET("/err503", func(ctx context.Context, c *app.RequestContext) {
+		middleware.WriteError(ctx, c, errno.ServiceUnavailable.
+			WithMessage("backing off").
+			WithRetryAfter(9).
+			WithDiagnosis(errno.CategoryRuntime, errno.StageService, "draining"))
+	})
+	h.GET("/err500", func(ctx context.Context, c *app.RequestContext) {
+		middleware.WriteError(ctx, c, errno.InternalError.
+			WithCause(errors.New("sqlite locked: SELECT * FROM secrets")).
+			WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "sqlite_busy"))
+	})
+	h.GET("/panic-traced", func(_ context.Context, _ *app.RequestContext) {
+		panic("boom-internal-token")
+	})
+
+	go func() { _ = h.Run() }()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, dialErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		runtime.Gosched()
+	}
+	t.Cleanup(func() {
+		shCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = h.Shutdown(shCtx)
+	})
+
+	doGet := func(path string) (int, http.Header, []byte) {
+		t.Helper()
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+path, nil)
+		if reqErr != nil {
+			t.Fatalf("NewRequest %s: %v", path, reqErr)
+		}
+		resp, doErr := http.DefaultClient.Do(req)
+		if doErr != nil {
+			t.Fatalf("GET %s: %v", path, doErr)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, resp.Header, raw
+	}
+
+	// 1. 2xx response gets X-Trace-ID header without polluting 2xx JSON body.
+	stOK, hdrOK, bodyOK := doGet("/ok")
+	if stOK != http.StatusOK {
+		t.Fatalf("GET /ok status = %d, want 200", stOK)
+	}
+	okTrace := hdrOK.Get("X-Trace-ID")
+	if !tracer.IsValidTraceID(okTrace) {
+		t.Fatalf("GET /ok missing valid X-Trace-ID, got %q", okTrace)
+	}
+	if strings.Contains(string(bodyOK), "trace_id") || strings.TrimSpace(string(bodyOK)) != `{"hello":"world"}` {
+		t.Fatalf("2xx body polluted: %s", string(bodyOK))
+	}
+
+	// 2. 422 response carries flat ProblemDetail + trace_id + fields and does NOT mark span ERROR.
+	st422, hdr422, body422 := doGet("/err422")
+	if st422 != http.StatusUnprocessableEntity {
+		t.Fatalf("GET /err422 status = %d, want 422", st422)
+	}
+	pd422 := decodeProblemDetail(t, body422)
+	if pd422.Code != errno.ValidationError.Code || pd422.TraceID == "" || pd422.TraceID != hdr422.Get("X-Trace-ID") {
+		t.Fatalf("unexpected 422 problem detail: %+v (header=%q)", pd422, hdr422.Get("X-Trace-ID"))
+	}
+	if len(pd422.Fields) != 1 || pd422.Fields[0].Path != "/name" || pd422.Retryable {
+		t.Fatalf("unexpected 422 fields/retryable: %+v", pd422)
+	}
+
+	// 3. 429 and explicit 503 emit standard Retry-After header matching retry_after_seconds.
+	st429, hdr429, body429 := doGet("/err429")
+	if st429 != http.StatusTooManyRequests || hdr429.Get("Retry-After") != "17" {
+		t.Fatalf("GET /err429 status=%d Retry-After=%q, want 429 and 17", st429, hdr429.Get("Retry-After"))
+	}
+	pd429 := decodeProblemDetail(t, body429)
+	if pd429.RetryAfterSeconds == nil || *pd429.RetryAfterSeconds != 17 || !pd429.Retryable {
+		t.Fatalf("unexpected 429 ProblemDetail: %+v", pd429)
+	}
+	st503, hdr503, body503 := doGet("/err503")
+	if st503 != http.StatusServiceUnavailable || hdr503.Get("Retry-After") != "9" {
+		t.Fatalf("GET /err503 status=%d Retry-After=%q, want 503 and 9", st503, hdr503.Get("Retry-After"))
+	}
+	pd503 := decodeProblemDetail(t, body503)
+	if pd503.RetryAfterSeconds == nil || *pd503.RetryAfterSeconds != 9 {
+		t.Fatalf("unexpected 503 ProblemDetail: %+v", pd503)
+	}
+
+	// 4. 500 leaks zero SQL/cause/stacktrace in JSON, but logs structured diagnostics + marks span ERROR.
+	st500, hdr500, body500 := doGet("/err500")
+	if st500 != http.StatusInternalServerError {
+		t.Fatalf("GET /err500 status = %d, want 500", st500)
+	}
+	raw500 := string(body500)
+	for _, forbidden := range []string{"sqlite", "SELECT", "stacktrace", "sqlite_busy", "dal_tx"} {
+		if strings.Contains(raw500, forbidden) {
+			t.Fatalf("500 response leaked internal text %q: %s", forbidden, raw500)
+		}
+	}
+	pd500 := decodeProblemDetail(t, body500)
+	if !tracer.IsValidTraceID(pd500.TraceID) || pd500.TraceID != hdr500.Get("X-Trace-ID") {
+		t.Fatalf("500 trace_id mismatch: body=%q header=%q", pd500.TraceID, hdr500.Get("X-Trace-ID"))
+	}
+	logText := logBuf.String()
+	for _, wantLog := range []string{pd500.TraceID, `"code":"common.internal_error"`, `"stage":"dal_tx"`, `"reason":"sqlite_busy"`, `"stacktrace"`} {
+		if !strings.Contains(logText, wantLog) {
+			t.Fatalf("server slog missing %q in:\n%s", wantLog, logText)
+		}
+	}
+
+	// 5. Panic recovery inside otelMw records on the live OTel span and includes trace_id.
+	stPanic, _, bodyPanic := doGet("/panic-traced")
+	if stPanic != http.StatusInternalServerError {
+		t.Fatalf("GET /panic-traced status = %d, want 500", stPanic)
+	}
+	pdPanic := decodeProblemDetail(t, bodyPanic)
+	if !tracer.IsValidTraceID(pdPanic.TraceID) || strings.Contains(string(bodyPanic), "boom-internal-token") {
+		t.Fatalf("unexpected panic response: %+v body=%s", pdPanic, string(bodyPanic))
+	}
+
+	// Verify OTel spans: wait briefly for Hertz ServerTracer.Finish to end the
+	// last HTTP response span after the client receives the response bytes.
+	spansByTrace := make(map[string]tracetest.SpanStub)
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		for _, sp := range memExp.GetSpans() {
+			spansByTrace[sp.SpanContext.TraceID().String()] = sp
+		}
+		if _, has422 := spansByTrace[pd422.TraceID]; has422 {
+			if _, has500 := spansByTrace[pd500.TraceID]; has500 {
+				if _, hasPanic := spansByTrace[pdPanic.TraceID]; hasPanic {
+					break
+				}
+			}
+		}
+		runtime.Gosched()
+	}
+	sp422, ok := spansByTrace[pd422.TraceID]
+	if !ok {
+		t.Fatalf("missing OTel span for 422 trace %s", pd422.TraceID)
+	}
+	if sp422.Status.Code == codes.Error {
+		t.Fatalf("4xx span must not be marked codes.Error: %+v", sp422.Status)
+	}
+	sp500, ok := spansByTrace[pd500.TraceID]
+	if !ok || sp500.Status.Code != codes.Error {
+		t.Fatalf("expected 500 span marked codes.Error, got ok=%v status=%+v", ok, sp500.Status)
+	}
+	spPanic, ok := spansByTrace[pdPanic.TraceID]
+	if !ok || spPanic.Status.Code != codes.Error {
+		t.Fatalf("expected panic span marked codes.Error, got ok=%v status=%+v", ok, spPanic.Status)
 	}
 }
 
@@ -237,8 +473,8 @@ func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
 	if wDenied.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("POST /v1/normal 2KB status = %d, want 413", wDenied.Code)
 	}
-	if env := decodeErrEnvelope(t, wDenied.Body.Bytes()); env.Error.Key != errno.PayloadTooLarge.Key {
-		t.Fatalf("expected PAYLOAD_TOO_LARGE, got %+v", env)
+	if pd := decodeProblemDetail(t, wDenied.Body.Bytes()); pd.Code != errno.PayloadTooLarge.Code {
+		t.Fatalf("expected common.payload_too_large, got %+v", pd)
 	}
 
 	// Same 2KB payload accepted on route-level overridden upload path.
@@ -361,8 +597,8 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	if w3.Code != http.StatusConflict {
 		t.Fatalf("different body conflict status=%d, want 409", w3.Code)
 	}
-	if env := decodeErrEnvelope(t, w3.Body.Bytes()); env.Error.Key != errno.IdempotencyConflict.Key {
-		t.Fatalf("expected IDEMPOTENCY_CONFLICT, got %+v", env)
+	if pd := decodeProblemDetail(t, w3.Body.Bytes()); pd.Code != errno.IdempotencyConflict.Code {
+		t.Fatalf("expected common.idempotency_conflict, got %+v", pd)
 	}
 
 	// 4. Reusing key on a different route returns 409 IDEMPOTENCY_CONFLICT.
@@ -394,8 +630,8 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	if wDelB.Code != http.StatusConflict {
 		t.Fatalf("DELETE dev_BBB with dev_AAA key status=%d replay=%q, want 409 IDEMPOTENCY_CONFLICT", wDelB.Code, wDelB.Header().Get(middleware.IdempotencyReplayHeader))
 	}
-	if env := decodeErrEnvelope(t, wDelB.Body.Bytes()); env.Error.Key != errno.IdempotencyConflict.Key {
-		t.Fatalf("expected IDEMPOTENCY_CONFLICT on cross-entity delete, got %+v", env)
+	if pd := decodeProblemDetail(t, wDelB.Body.Bytes()); pd.Code != errno.IdempotencyConflict.Code {
+		t.Fatalf("expected common.idempotency_conflict on cross-entity delete, got %+v", pd)
 	}
 	// Repeating DELETE /v1/devices/dev_AAA with the same key still replays 204 cleanly.
 	wDelAReplay := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_AAA", nil,
@@ -428,6 +664,7 @@ func TestAuthAndRoleHardIsolation(t *testing.T) {
 			"tok-admin":  middleware.LocalAdminPrincipal(),
 			"tok-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: middleware.RoleUIClient, Scopes: []string{"api:read", "api:write"}},
 			"tok-node":   {Kind: "device", DeviceID: "dev_node", Role: middleware.RoleExecutionNode, Scopes: []string{"host:bridge"}},
+			"tok-agent":  {Kind: "agent_run", Role: middleware.RoleAgentRun, AgentScope: &middleware.AgentScope{RunID: "run_1", SessionID: "sess_1", BotID: "bot_1"}},
 		},
 		ticket: map[string]*middleware.Principal{
 			"events:stk-mobile": {Kind: "device", DeviceID: "dev_mobile", Role: middleware.RoleUIClient},
@@ -474,22 +711,36 @@ func TestAuthAndRoleHardIsolation(t *testing.T) {
 		},
 	)
 
-	// Missing auth -> 401 MISSING_AUTH.
+	// Missing auth -> 401 auth.unauthenticated.
 	wMissing := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/control", nil)
 	if wMissing.Code != http.StatusUnauthorized {
 		t.Fatalf("missing auth status = %d, want 401", wMissing.Code)
 	}
-	if env := decodeErrEnvelope(t, wMissing.Body.Bytes()); env.Error.Key != errno.MissingAuth.Key {
-		t.Fatalf("expected MISSING_AUTH, got %+v", env)
+	if pd := decodeProblemDetail(t, wMissing.Body.Bytes()); pd.Code != errno.AuthUnauthenticated.Code {
+		t.Fatalf("expected auth.unauthenticated, got %+v", pd)
 	}
 
-	// Invalid bearer -> 401 UNAUTHORIZED.
+	// Invalid bearer -> 401 auth.unauthenticated.
 	wBad := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/control", nil, ut.Header{Key: "Authorization", Value: "Bearer bad"})
 	if wBad.Code != http.StatusUnauthorized {
 		t.Fatalf("invalid bearer status = %d, want 401", wBad.Code)
 	}
-	if env := decodeErrEnvelope(t, wBad.Body.Bytes()); env.Error.Key != errno.Unauthorized.Key {
-		t.Fatalf("expected UNAUTHORIZED, got %+v", env)
+	if pd := decodeProblemDetail(t, wBad.Body.Bytes()); pd.Code != errno.AuthUnauthenticated.Code {
+		t.Fatalf("expected auth.unauthenticated, got %+v", pd)
+	}
+
+	// agent_run token over loopback on host-only endpoint -> 403 auth.host_token_required.
+	rcAgent := app.NewContext(0)
+	rcAgent.Request.SetMethod(consts.MethodGet)
+	rcAgent.Request.SetRequestURI("/v1/admin-only")
+	rcAgent.Request.Header.Set("Authorization", "Bearer tok-agent")
+	rcAgent.SetConn(fakeNetConn{remote: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 51234}})
+	h.ServeHTTP(context.Background(), rcAgent)
+	if rcAgent.Response.StatusCode() != http.StatusForbidden {
+		t.Fatalf("agent_run on /v1/admin-only status = %d, want 403", rcAgent.Response.StatusCode())
+	}
+	if pd := decodeProblemDetail(t, rcAgent.Response.Body()); pd.Code != errno.AuthHostTokenRequired.Code {
+		t.Fatalf("expected auth.host_token_required, got %+v", pd)
 	}
 
 	// ui_client / remote_mobile allowed on /v1/control, denied on /v1/node-only and /v1/admin-only.
@@ -516,13 +767,13 @@ func TestAuthAndRoleHardIsolation(t *testing.T) {
 		t.Fatalf("stream ticket on /v1/events/stream status = %d, want 200", w.Code)
 	}
 
-	// Draining rejects write with 503 SERVER_DRAINING.
+	// Draining rejects write with 503 common.service_unavailable.
 	wDrain := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/draining-write", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-admin"})
 	if wDrain.Code != http.StatusServiceUnavailable {
 		t.Fatalf("draining write status = %d, want 503", wDrain.Code)
 	}
-	if env := decodeErrEnvelope(t, wDrain.Body.Bytes()); env.Error.Key != errno.ServerDraining.Key {
-		t.Fatalf("expected SERVER_DRAINING, got %+v", env)
+	if pd := decodeProblemDetail(t, wDrain.Body.Bytes()); pd.Code != errno.ServiceUnavailable.Code {
+		t.Fatalf("expected common.service_unavailable, got %+v", pd)
 	}
 }
 
@@ -577,23 +828,23 @@ func TestPrincipalHasScopeAndRequireScopeMiddleware(t *testing.T) {
 		},
 	)
 
-	// Missing principal -> 401 MISSING_AUTH.
+	// Missing principal -> 401 auth.unauthenticated.
 	wUnauth := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/unauth-scope", nil)
 	if wUnauth.Code != http.StatusUnauthorized {
 		t.Fatalf("RequireScope without Auth status = %d, want 401", wUnauth.Code)
 	}
-	if env := decodeErrEnvelope(t, wUnauth.Body.Bytes()); env.Error.Key != errno.MissingAuth.Key {
-		t.Fatalf("expected MISSING_AUTH, got %+v", env)
+	if pd := decodeProblemDetail(t, wUnauth.Body.Bytes()); pd.Code != errno.AuthUnauthenticated.Code {
+		t.Fatalf("expected auth.unauthenticated, got %+v", pd)
 	}
 
-	// Missing api:write -> 403 FORBIDDEN with required_scope detail.
+	// Missing api:write -> 403 auth.forbidden with required_scope detail.
 	wDenied := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/scoped-write", nil, ut.Header{Key: "Authorization", Value: "Bearer tok-read-only"})
 	if wDenied.Code != http.StatusForbidden {
 		t.Fatalf("read-only token on scoped write status = %d, want 403", wDenied.Code)
 	}
-	env := decodeErrEnvelope(t, wDenied.Body.Bytes())
-	if env.Error.Key != errno.Forbidden.Key || env.Error.Details["required_scope"] != "api:write" {
-		t.Fatalf("expected FORBIDDEN with required_scope=api:write, got %+v", env)
+	pd := decodeProblemDetail(t, wDenied.Body.Bytes())
+	if pd.Code != errno.AuthForbidden.Code || pd.Details["required_scope"] != "api:write" {
+		t.Fatalf("expected auth.forbidden with required_scope=api:write, got %+v", pd)
 	}
 
 	// Exact scopes and wildcard admin both pass.
@@ -628,6 +879,28 @@ func TestPrincipalIsAgentRunCaseInsensitive(t *testing.T) {
 				t.Fatalf("IsAgentRun() = %v, want %v (principal=%+v)", got, tc.want, tc.principal)
 			}
 		})
+	}
+}
+
+func TestWriteErrorSanitizeInstancePathUTF8RuneSafe(t *testing.T) {
+	h := server.New(server.WithHostPorts("127.0.0.1:0"), server.WithTransport(standard.NewTransporter))
+	h.GET("/v1/*rest", func(ctx context.Context, c *app.RequestContext) {
+		middleware.WriteError(ctx, c, errno.NotFound.WithMessage("missing"))
+	})
+
+	// Construct a path >256 bytes using 3-byte UTF-8 runes so byte offset 256
+	// falls inside a multi-byte rune.
+	longUTF8Path := "/v1/a" + strings.Repeat("中", 100)
+	w := ut.PerformRequest(h.Engine, consts.MethodGet, longUTF8Path, nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body=%s)", w.Code, w.Body.String())
+	}
+	pd := decodeProblemDetail(t, w.Body.Bytes())
+	if !utf8.ValidString(pd.Instance) {
+		t.Fatalf("ProblemDetail.Instance split a multi-byte UTF-8 rune: %q", pd.Instance)
+	}
+	if len(pd.Instance) == 0 || len(pd.Instance) > 256 {
+		t.Fatalf("ProblemDetail.Instance byte len = %d, want in (0, 256]", len(pd.Instance))
 	}
 }
 

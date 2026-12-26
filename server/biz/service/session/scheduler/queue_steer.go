@@ -752,12 +752,12 @@ func (s *RunScheduler) requireQueueItem(ctx context.Context, sessionID, queueIte
 	row, err := rq.WithContext(ctx).Where(rq.ID.Eq(queueItemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Queue item %q not found.", queueItemID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Queue item %q not found.", queueItemID))
 		}
 		return nil, fmt.Errorf("load queue item %q: %w", queueItemID, err)
 	}
 	if row.SessionID != sessionID {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Queue item %q not found in session %q.", queueItemID, sessionID))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Queue item %q not found in session %q.", queueItemID, sessionID))
 	}
 	return row, nil
 }

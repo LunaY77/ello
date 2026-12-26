@@ -391,7 +391,7 @@ func (h *Handler) awaitAskOutcome(
 				_, cErr := h.items.CancelAsk(ctx, scope, item.ID, &reason, h.waiters)
 				if cErr == nil {
 					cancelled = true
-				} else if !errors.Is(cErr, errno.InboxAlreadyResolved) {
+				} else if !errors.Is(cErr, errno.CollabAlreadyResolved) {
 					slog.WarnContext(ctx, "bot: auto-cancel ask on wait timeout failed",
 						"inbox_item_id", item.ID, "run_id", scope.RunID, "error", cErr)
 				}
@@ -403,7 +403,7 @@ func (h *Handler) awaitAskOutcome(
 				})
 				if cErr == nil {
 					cancelled = true
-				} else if !errors.Is(cErr, errno.InboxAlreadyResolved) {
+				} else if !errors.Is(cErr, errno.CollabAlreadyResolved) {
 					slog.WarnContext(ctx, "bot: auto-dismiss ask on wait timeout failed",
 						"inbox_item_id", item.ID, "run_id", scope.RunID, "error", cErr)
 				}

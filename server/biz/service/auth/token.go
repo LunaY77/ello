@@ -41,27 +41,27 @@ const (
 // using anti-resurrection revocation caching and constant-time HMAC matching.
 func (s *DeviceAuthService) VerifyBearerToken(ctx context.Context, rawToken, clientIP string) (*middleware.Principal, error) {
 	if rawToken == "" {
-		return nil, errno.MissingAuth
+		return nil, errno.AuthUnauthenticated
 	}
 	if len(s.apiTokenBytes) > 0 && subtle.ConstantTimeCompare([]byte(rawToken), s.apiTokenBytes) == 1 {
 		return middleware.LocalAdminPrincipal(), nil
 	}
 	if !strings.HasPrefix(rawToken, DeviceTokenPrefix) {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 
 	deviceID, rawSecret, ok := ParseDeviceToken(rawToken)
 	if !ok {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	entry, active, err := s.loadActiveDevice(ctx, deviceID)
 	if err != nil {
 		slog.Error("load active paired device failed during bearer verification",
 			"device_id", deviceID, "error", err)
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	if !active || entry == nil {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	identity, err := s.EnsureIdentity()
 	if err != nil {
@@ -69,7 +69,7 @@ func (s *DeviceAuthService) VerifyBearerToken(ctx context.Context, rawToken, cli
 	}
 	computedHash := ComputeTokenHash(identity.ServerPepper, rawSecret)
 	if subtle.ConstantTimeCompare([]byte(computedHash), []byte(entry.tokenHash)) != 1 {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 
 	s.registerTokenSecrets(rawToken, rawSecret)
@@ -91,7 +91,7 @@ func (s *DeviceAuthService) IssueStreamTicket(
 	channel string,
 ) (*authmodel.StreamTicketResponse, error) {
 	if principal == nil {
-		return nil, errno.MissingAuth
+		return nil, errno.AuthUnauthenticated
 	}
 	ch := strings.TrimSpace(channel)
 	if ch != "" && !IsValidStreamChannel(ch) {
@@ -116,19 +116,19 @@ func (s *DeviceAuthService) IssueStreamTicket(
 func resolveAllowedStreamChannels(role middleware.Role, ch string) ([]string, error) {
 	switch role {
 	case middleware.RoleAgentRun:
-		return nil, errno.Forbidden.
+		return nil, errno.AuthForbidden.
 			WithMessage("Agent runs are not permitted to request stream tickets.").
 			WithDetails(map[string]string{"role": string(role)})
 	case middleware.RoleExecutionNode, middleware.RoleRemoteNode:
 		if ch != "" && ch != "host_bridge" {
-			return nil, errno.Forbidden.
+			return nil, errno.AuthForbidden.
 				WithMessage(fmt.Sprintf("Execution nodes can only request stream tickets for 'host_bridge', not '%s'.", ch)).
 				WithDetails(map[string]string{"role": string(role), "channel": ch})
 		}
 		return []string{"host_bridge"}, nil
 	case middleware.RoleUIClient, middleware.RoleRemoteMobile:
 		if ch == "host_bridge" {
-			return nil, errno.Forbidden.
+			return nil, errno.AuthForbidden.
 				WithMessage("UI clients are not permitted to request stream tickets for 'host_bridge'.").
 				WithDetails(map[string]string{"role": string(role), "channel": ch})
 		}
@@ -150,10 +150,10 @@ func resolveAllowedStreamChannels(role middleware.Role, ch string) ([]string, er
 func (s *DeviceAuthService) VerifyStreamTicket(ctx context.Context, ticket, channel string) (*middleware.Principal, error) {
 	rec, allowed := s.streamTickets.ConsumeRecord(ticket, channel)
 	if rec == nil {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	if !allowed {
-		return nil, errno.Forbidden.
+		return nil, errno.AuthForbidden.
 			WithMessage(fmt.Sprintf("Stream ticket is not permitted for channel '%s'.", channel)).
 			WithDetails(map[string]string{"channel": channel, "role": rec.Role})
 	}
@@ -162,10 +162,10 @@ func (s *DeviceAuthService) VerifyStreamTicket(ctx context.Context, ticket, chan
 		if err != nil {
 			slog.Error("load active paired device failed during stream ticket verification",
 				"device_id", rec.DeviceID, "channel", channel, "error", err)
-			return nil, errno.Unauthorized.WithMessage("Device has been revoked.")
+			return nil, errno.AuthUnauthenticated.WithMessage("Device has been revoked.")
 		}
 		if !active || entry == nil {
-			return nil, errno.Unauthorized.WithMessage("Device has been revoked.")
+			return nil, errno.AuthUnauthenticated.WithMessage("Device has been revoked.")
 		}
 		role := entry.role
 		if role == "" {
@@ -220,7 +220,7 @@ func (s *DeviceAuthService) loadActiveDevice(ctx context.Context, deviceID strin
 
 	row, err := s.devices.GetByID(ctx, deviceID)
 	if err != nil {
-		if errors.Is(err, errno.ResourceNotFound) {
+		if errors.Is(err, errno.NotFound) {
 			return nil, false, nil
 		}
 		return nil, false, err
@@ -247,7 +247,7 @@ func (s *DeviceAuthService) loadActiveDevice(ctx context.Context, deviceID strin
 		}
 		fresh, freshErr := s.devices.GetByID(ctx, deviceID)
 		if freshErr != nil {
-			if errors.Is(freshErr, errno.ResourceNotFound) {
+			if errors.Is(freshErr, errno.NotFound) {
 				return nil, false, nil
 			}
 			return nil, false, freshErr
@@ -640,7 +640,9 @@ func (l *PairingExchangeRateLimiter) CheckAndRecord(clientIP string) error {
 		retryMS := retryAfter.Milliseconds() + 1
 		return errno.RateLimited.
 			WithMessage("Too many pairing exchange attempts from this IP; retry later.").
-			WithDetails(map[string]string{"retry_after_ms": strconv.FormatInt(retryMS, 10)})
+			WithRetryAfterDuration(retryAfter).
+			WithDetails(map[string]string{"retry_after_ms": strconv.FormatInt(retryMS, 10)}).
+			WithDiagnosis(errno.CategoryPolicy, errno.StageAuthGate, "pairing_rate_limited")
 	}
 	entry.timestamps = append(entry.timestamps, now)
 	return nil

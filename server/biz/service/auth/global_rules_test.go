@@ -40,8 +40,8 @@ func TestGlobalRulesLifecycleAndOptimisticLock(t *testing.T) {
 	}
 
 	// 2. Wrong expected_etag on initial create fails with 409 ETAG_CONFLICT.
-	if _, err := svc.PutGlobalRules(ctx, "# Global\n", "0000000000000000"); !errors.Is(err, errno.EtagConflict) {
-		t.Fatalf("PutGlobalRules wrong initial etag err = %v, want errno.EtagConflict", err)
+	if _, err := svc.PutGlobalRules(ctx, "# Global\n", "0000000000000000"); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("PutGlobalRules wrong initial etag err = %v, want errno.RevisionConflict", err)
 	}
 
 	// 3. First creation succeeds with empty-file ETag.
@@ -58,8 +58,8 @@ func TestGlobalRulesLifecycleAndOptimisticLock(t *testing.T) {
 	}
 
 	// 4. Stale expected_etag fails with 409 and preserves disk content.
-	if _, err := svc.PutGlobalRules(ctx, "stale overwrite", emptyDoc.GetEtag()); !errors.Is(err, errno.EtagConflict) {
-		t.Fatalf("PutGlobalRules stale etag err = %v, want errno.EtagConflict", err)
+	if _, err := svc.PutGlobalRules(ctx, "stale overwrite", emptyDoc.GetEtag()); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("PutGlobalRules stale etag err = %v, want errno.RevisionConflict", err)
 	}
 	got, err := svc.GetGlobalRules(ctx)
 	if err != nil {
@@ -118,11 +118,11 @@ func TestGlobalRulesRejectsSymlinkEscape(t *testing.T) {
 	svc := authsvc.NewSettingsService(nil, nil, authsvc.WithElloHome(elloHome))
 	ctx := t.Context()
 
-	if _, err := svc.GetGlobalRules(ctx); !errors.Is(err, errno.SymlinkNotAllowed) {
-		t.Fatalf("GetGlobalRules symlink err = %v, want errno.SymlinkNotAllowed", err)
+	if _, err := svc.GetGlobalRules(ctx); !errors.Is(err, errno.WorkspaceInvalidPath) {
+		t.Fatalf("GetGlobalRules symlink err = %v, want errno.WorkspaceInvalidPath", err)
 	}
-	if _, err := svc.PutGlobalRules(ctx, "overwrite", authsvc.ComputeDocumentETag(nil)); !errors.Is(err, errno.SymlinkNotAllowed) {
-		t.Fatalf("PutGlobalRules symlink err = %v, want errno.SymlinkNotAllowed", err)
+	if _, err := svc.PutGlobalRules(ctx, "overwrite", authsvc.ComputeDocumentETag(nil)); !errors.Is(err, errno.WorkspaceInvalidPath) {
+		t.Fatalf("PutGlobalRules symlink err = %v, want errno.WorkspaceInvalidPath", err)
 	}
 	rawOutside, err := os.ReadFile(outside)
 	if err != nil {
@@ -161,7 +161,7 @@ func TestGlobalRulesConcurrentOptimisticLock(t *testing.T) {
 			switch {
 			case pErr == nil:
 				succeeded.Add(1)
-			case errors.Is(pErr, errno.EtagConflict):
+			case errors.Is(pErr, errno.RevisionConflict):
 				conflicts.Add(1)
 			default:
 				t.Errorf("worker %d unexpected error: %v", idx, pErr)

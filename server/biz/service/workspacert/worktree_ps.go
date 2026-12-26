@@ -217,7 +217,7 @@ func (s *InternalWorktreeService) resolvePsVisibleProjects(
 		if err == nil {
 			for _, row := range allRows {
 				if row.ID == projectFilter || strings.EqualFold(strings.TrimSpace(row.Name), projectFilter) {
-					return nil, errno.Forbidden.WithMessage(
+					return nil, errno.AuthForbidden.WithMessage(
 						fmt.Sprintf("Project %q is outside the authenticated run scope.", projectFilter),
 					)
 				}

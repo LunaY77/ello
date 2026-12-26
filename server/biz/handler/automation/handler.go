@@ -14,7 +14,6 @@ import (
 	automodel "github.com/LunaY77/ello/server/biz/model/public/automation"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
-	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -43,7 +42,6 @@ const defaultInternalApprovalWaitTimeout = 5 * time.Minute
 // Config configures the automation Hertz Handler via explicit dependency injection.
 type Config struct {
 	Browser                    *browser.Service
-	Computer                   *computer.Service
 	ResolveInternalExecContext InternalExecContextResolver
 	ApprovalWaitTimeout        time.Duration
 }
@@ -51,7 +49,6 @@ type Config struct {
 // Handler wires the unified /v1/browser/* routes to the automation domain services.
 type Handler struct {
 	browser                *browser.Service
-	computer               *computer.Service
 	resolveInternalExecCtx InternalExecContextResolver
 	approvalWaitTimeout    time.Duration
 }
@@ -64,7 +61,6 @@ func NewHandler(cfg Config) *Handler {
 	}
 	return &Handler{
 		browser:                cfg.Browser,
-		computer:               cfg.Computer,
 		resolveInternalExecCtx: cfg.ResolveInternalExecContext,
 		approvalWaitTimeout:    waitTimeout,
 	}
@@ -102,7 +98,7 @@ func (h *Handler) ListBrowserProfiles(ctx context.Context, c *app.RequestContext
 	}
 	if isAgent, callerBotID, _, _, callerScope := resolvePublicAgentCaller(ctx, c); isAgent {
 		if callerScope == nil || strings.TrimSpace(callerBotID) == "" {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers require a bound scope to list browser profiles."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers require a bound scope to list browser profiles."))
 			return
 		}
 		visible := make([]browser.ProfileView, 0, len(items))
@@ -122,7 +118,7 @@ func (h *Handler) CreateBrowserProfile(ctx context.Context, c *app.RequestContex
 		return
 	}
 	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
-		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot create browser profiles via public control-plane endpoints."))
+		pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers cannot create browser profiles via public control-plane endpoints."))
 		return
 	}
 	var req automodel.CreateBrowserProfileRequest
@@ -173,7 +169,7 @@ func (h *Handler) DeleteBrowserProfile(ctx context.Context, c *app.RequestContex
 		return
 	}
 	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
-		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot delete browser profiles via public control-plane endpoints."))
+		pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers cannot delete browser profiles via public control-plane endpoints."))
 		return
 	}
 	var req automodel.DeleteBrowserProfileRequest
@@ -350,5 +346,8 @@ func handoffActiveErr(tabID string, msg, inboxID *string, det *browser.HandoffDe
 			details["domain"] = det.Domain
 		}
 	}
-	return errno.BrowserHandoffActive.WithMessage(text).WithDetails(details)
+	if details["reason"] == "" {
+		details["reason"] = "browser_handoff_active"
+	}
+	return errno.Conflict.WithMessage(text).WithDetails(details)
 }

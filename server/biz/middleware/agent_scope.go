@@ -104,7 +104,7 @@ func AgentScopeFromRequest(ctx context.Context, c *app.RequestContext) (*AgentSc
 
 // AssertAgentScopeHeadersMatch verifies that any caller-supplied X-Ello-*
 // scope headers match the authenticated run token scope, rejecting forged
-// headers with HTTP 403 SWARM_SCOPE_FORBIDDEN.
+// headers with HTTP 403 auth.forbidden.
 func AssertAgentScopeHeadersMatch(c *app.RequestContext, scope *AgentScope) error {
 	if c == nil || scope == nil {
 		return nil
@@ -120,12 +120,13 @@ func AssertAgentScopeHeadersMatch(c *app.RequestContext, scope *AgentScope) erro
 	for _, pair := range checks {
 		provided := strings.TrimSpace(string(c.Request.Header.Peek(pair[0])))
 		if provided != "" && provided != pair[1] {
-			return errno.SwarmScopeForbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Header %q does not match the authenticated run token scope.", strings.ToLower(pair[0])),
 			).WithDetails(map[string]string{
-				"header":   strings.ToLower(pair[0]),
-				"expected": pair[1],
-			})
+				"scope_kind": "agent_header",
+				"header":     strings.ToLower(pair[0]),
+				"expected":   pair[1],
+			}).WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "forged_agent_scope_header")
 		}
 	}
 	return nil

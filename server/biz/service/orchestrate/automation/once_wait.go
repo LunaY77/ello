@@ -102,10 +102,10 @@ func NewOnceWaitService(db *dal.DBPair, onWake OnceWaitWakeFunc) *OnceWaitServic
 func (s *OnceWaitService) CreateWait(ctx context.Context, in CreateOnceWaitInput) (*OnceWaitView, error) {
 	eventType := strings.TrimSpace(in.EventType)
 	if eventType == "" {
-		return nil, errno.WorkflowValidationError.WithMessage("once_wait event_type must not be empty.")
+		return nil, errno.ValidationError.WithMessage("once_wait event_type must not be empty.")
 	}
 	if _, err := dal.ParseISO(strings.TrimSpace(in.DeadlineAt)); err != nil {
-		return nil, errno.WorkflowInvalidSchedule.WithMessage("once_wait deadline_at must be a valid RFC3339 timestamp.")
+		return nil, errno.ValidationError.WithMessage("once_wait deadline_at must be a valid RFC3339 timestamp.")
 	}
 	filterJSON, err := ports.NormalizeJSONObject(in.EventFilter, false)
 	if err != nil {
@@ -272,7 +272,7 @@ func (s *OnceWaitService) CancelWait(ctx context.Context, waitID string) (*OnceW
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Once wait %q was not found.", waitID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Once wait %q was not found.", waitID))
 		}
 		return nil, err
 	}

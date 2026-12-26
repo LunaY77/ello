@@ -31,13 +31,13 @@ import (
 // executes the real compiled ello CLI inside scoped Agent runs (holding ONLY
 // ELLO_URL + ELLO_RUN_TOKEN, never local_admin api.token) to verify:
 //  1. When zero browser profiles exist, `ello browser open <url> --json` without
-//     `--profile-id` returns actionable RESOURCE_NOT_FOUND (never MISSING_AUTH).
+//     `--profile-id` returns actionable common.not_found (never auth.unauthenticated).
 //  2. `ello browser profiles` (JSON + --scope-kind + --text) routes over the
 //     unified GET /v1/browser/profiles endpoint, returns only the 5 safe
 //     metadata fields (id, name, scope_kind, owner_id, partition_key), and
 //     hides profiles owned by other Bots.
 //  3. `ello browser open <url> --json` without `--profile-id` succeeds over
-//     POST /v1/browser/open with zero MISSING_AUTH and auto-resolves the Bot's
+//     POST /v1/browser/open with zero auth.unauthenticated errors and auto-resolves the Bot's
 //     own scoped profile ahead of the global default profile.
 //  4. `ello swarm status` (JSON + --text) and `ello mail ask --wait` (JSON +
 //     --text) expose redacted, length-bounded pending_approvals[].summary text
@@ -434,11 +434,11 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 	gotOpenAuto := browserOpenAutoOut
 	mu.Unlock()
 
-	if strings.Contains(gotOpenZero, "MISSING_AUTH") || !strings.Contains(gotOpenZero, "RESOURCE_NOT_FOUND") {
-		t.Fatalf("Scenario A1 failed: expected RESOURCE_NOT_FOUND (never MISSING_AUTH) with zero profiles, got:\n%s", gotOpenZero)
+	if strings.Contains(gotOpenZero, "auth.unauthenticated") || !strings.Contains(gotOpenZero, "common.not_found") {
+		t.Fatalf("Scenario A1 failed: expected common.not_found (never auth.unauthenticated) with zero profiles, got:\n%s", gotOpenZero)
 	}
-	if strings.Contains(gotProfilesJSON, "MISSING_AUTH") || strings.Contains(gotProfilesJSON, "bprof_other_private") {
-		t.Fatalf("Scenario A2 failed: profiles leaked MISSING_AUTH or another bot's profile:\n%s", gotProfilesJSON)
+	if strings.Contains(gotProfilesJSON, "auth.unauthenticated") || strings.Contains(gotProfilesJSON, "bprof_other_private") {
+		t.Fatalf("Scenario A2 failed: profiles leaked auth.unauthenticated or another bot's profile:\n%s", gotProfilesJSON)
 	}
 	var parsedProfiles struct {
 		OK    bool             `json:"ok"`
@@ -464,8 +464,8 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario A2 failed: --scope-kind global output unexpected:\n%s", gotProfilesText)
 	}
 
-	if strings.Contains(gotOpenAuto, "MISSING_AUTH") {
-		t.Fatalf("Scenario A3 failed: browser open without --profile-id hit MISSING_AUTH:\n%s", gotOpenAuto)
+	if strings.Contains(gotOpenAuto, "auth.unauthenticated") || strings.Contains(gotOpenAuto, "MISSING_AUTH") {
+		t.Fatalf("Scenario A3 failed: browser open without --profile-id hit unauthenticated error:\n%s", gotOpenAuto)
 	}
 	var parsedOpen struct {
 		OK           bool   `json:"ok"`
@@ -1718,7 +1718,7 @@ func main() {
 // zero host browser popups, exact PID teardown) and verifies:
 //  1. Real headless Chromium screenshot --out across random-noise canvas pages:
 //     compact metadata, valid PNG on disk, zero payment_checkout false positives.
-//  2. handoff-resume without active handoff returns 409 NO_ACTIVE_HANDOFF with
+//  2. handoff-resume without active handoff returns 409 common.conflict with
 //     non-zero CLI exit code and preserves control_epoch unchanged.
 //  3. eval JS exception returns non-zero CLI exit code, top-level ok=false,
 //     real JS ReferenceError detail, and populated effects.console_errors.
@@ -2163,9 +2163,9 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			}
 		}
 
-		// 2. handoff-resume without active handoff returned 409 NO_ACTIVE_HANDOFF & non-zero exit code.
-		if !strings.Contains(gotResumeIdle, "NO_ACTIVE_HANDOFF") || strings.Contains(gotResumeIdle, "EXIT_CODE=0") {
-			t.Fatalf("handoff-resume while idle expected non-zero exit + NO_ACTIVE_HANDOFF, got:\n%s", gotResumeIdle)
+		// 2. handoff-resume without active handoff returned 409 common.conflict & non-zero exit code.
+		if !strings.Contains(gotResumeIdle, "common.conflict") || strings.Contains(gotResumeIdle, "EXIT_CODE=0") {
+			t.Fatalf("handoff-resume while idle expected non-zero exit + common.conflict, got:\n%s", gotResumeIdle)
 		}
 
 		// 3. eval JS exception returned non-zero exit code, top-level ok=false, real JS error detail, and console_errors.
@@ -2226,12 +2226,18 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			t.Fatalf("download navigation polluted tab URL: got %q", dlEnv.Effects.URL)
 		}
 		// 5. Genuine /checkout triggered payment_checkout handoff with full attribution,
-		//    follow-up action returned BROWSER_HANDOFF_ACTIVE, and handoff-resume succeeded.
+		//    follow-up action returned 409 common.conflict (EXIT_CODE=5) with handoff
+		//    attribution, and handoff-resume succeeded.
 		if !strings.Contains(gotCheckout, "payment_checkout") || !strings.Contains(gotCheckout, "命中支付确认规则") || !strings.Contains(gotCheckout, "Issue355LiveBot") {
 			t.Fatalf("expected payment_checkout handoff with attribution, got:\n%s", gotCheckout)
 		}
-		if !strings.Contains(gotBlocked, "BROWSER_HANDOFF_ACTIVE") || !strings.Contains(gotBlocked, "命中支付确认规则") || strings.Contains(gotBlocked, "EXIT_CODE=0") {
-			t.Fatalf("expected blocked action BROWSER_HANDOFF_ACTIVE with attribution and non-zero exit, got:\n%s", gotBlocked)
+		if !strings.Contains(gotBlocked, "common.conflict") ||
+			!strings.Contains(gotBlocked, "EXIT_CODE=5") ||
+			!strings.Contains(gotBlocked, "命中支付确认规则") ||
+			!strings.Contains(gotBlocked, "payment_checkout") ||
+			!strings.Contains(gotBlocked, "Issue355LiveBot") ||
+			!strings.Contains(gotBlocked, "human handoff") {
+			t.Fatalf("expected blocked action common.conflict (EXIT_CODE=5) with handoff attribution, got:\n%s", gotBlocked)
 		}
 		if !strings.Contains(gotResumeOK, `"ok": true`) && !strings.Contains(gotResumeOK, `"ok":true`) {
 			t.Fatalf("expected handoff-resume after checkout to succeed, got:\n%s", gotResumeOK)

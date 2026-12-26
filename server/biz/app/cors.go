@@ -12,7 +12,8 @@ import (
 
 const (
 	corsAllowedMethods = "GET, POST, PATCH, PUT, DELETE, OPTIONS"
-	corsAllowedHeaders = "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Request-ID"
+	corsAllowedHeaders = "Authorization, Content-Type, Idempotency-Key, Last-Event-ID, X-Request-ID, traceparent, tracestate"
+	corsExposedHeaders = "X-Request-ID, X-Trace-ID, Retry-After"
 )
 
 // loopbackCORSMiddleware adds strict CORS headers for local loopback desktop/web
@@ -28,6 +29,7 @@ func loopbackCORSMiddleware() hertzapp.HandlerFunc {
 			c.Response.Header.Set("Vary", "Origin")
 			c.Response.Header.Set("Access-Control-Allow-Methods", corsAllowedMethods)
 			c.Response.Header.Set("Access-Control-Allow-Headers", corsAllowedHeaders)
+			c.Response.Header.Set("Access-Control-Expose-Headers", corsExposedHeaders)
 			c.Response.Header.Set("Access-Control-Max-Age", "600")
 		}
 		if string(c.Request.Method()) == consts.MethodOptions {

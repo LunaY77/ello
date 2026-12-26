@@ -204,9 +204,10 @@ func (a *Adapter) Connect(ctx context.Context, rt core.RuntimeContext) error {
 	if appID == "" || appSecret == "" {
 		errMsg := "missing_credentials: app_id and app_secret are required"
 		a.setState(core.StateError, &errMsg)
-		return errno.ConnectorSecretError.
+		return errno.ConnectorAuthError.
 			WithMessage("Feishu connector requires both app_id and resolved app_secret.").
-			WithDetails(map[string]string{"connector_id": rt.ConnectorID})
+			WithDetails(map[string]string{"connector_id": rt.ConnectorID}).
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "feishu_credentials_missing")
 	}
 
 	api := a.apiFactory(appID, appSecret, a.effectiveBaseURL())

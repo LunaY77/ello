@@ -128,7 +128,7 @@ func ensureSafeArtifactDir(remoteRoot, safeHostID string) (string, error) {
 	}
 	absRoot, err := filepath.Abs(remoteRoot)
 	if err != nil {
-		return "", errno.InvalidPath.WithCause(err)
+		return "", errno.WorkspaceInvalidPath.WithCause(err)
 	}
 	cleanRoot := filepath.Clean(absRoot)
 	if err := protocol.AssertNoReparseChain(cleanRoot, ""); err != nil {

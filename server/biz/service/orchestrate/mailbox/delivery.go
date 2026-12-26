@@ -199,10 +199,10 @@ func (s *Service) executeDeliveryBatch(
 			s.logger.Warn("mailbox: failed to release delivery batch claims after submit error",
 				"message_ids", msgIDs, "session_id", targetSID, "err", relErr)
 		}
-		if !errors.Is(err, errno.ServerDraining) && isLeaderContextCanceled(ctx, err) {
+		if !errors.Is(err, errno.ServiceUnavailable) && isLeaderContextCanceled(ctx, err) {
 			return deliveryBatchResult{}, triggerRow, true, true
 		}
-		if errors.Is(err, errno.ServerDraining) {
+		if errors.Is(err, errno.ServiceUnavailable) {
 			d := "deferred_draining"
 			return deliveryBatchResult{disp: &d, attempted: attempted, failed: true}, triggerRow, false, true
 		}

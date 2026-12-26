@@ -127,10 +127,10 @@ func TestAutomationObservabilityDeliveryReasonsSummaryRedactionAndLastRunAt(t *t
 	if err != nil {
 		t.Fatalf("CreateAutomation other: %v", err)
 	}
-	if _, err := eng.GetAutomationRun(ctx, autoOther.ID, *trig.AutomationRunID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := eng.GetAutomationRun(ctx, autoOther.ID, *trig.AutomationRunID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("cross-automation GetAutomationRun expected 404, got %v", err)
 	}
-	if _, err := eng.GetAutomationRun(ctx, autoNoTarget.ID, "arun_does_not_exist"); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := eng.GetAutomationRun(ctx, autoNoTarget.ID, "arun_does_not_exist"); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("missing GetAutomationRun expected 404, got %v", err)
 	}
 
@@ -290,7 +290,7 @@ func TestAutomationValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T
 		TriggerKind: automation.TriggerKind("hourly"),
 		Prompt:      "ping",
 	})
-	if !errors.Is(err, errno.WorkflowValidationError) || !strings.Contains(err.Error(), "cron|interval|event|manual") {
+	if !errors.Is(err, errno.ValidationError) || !strings.Contains(err.Error(), "cron|interval|event|manual") {
 		t.Fatalf("expected trigger_kind enum hint, got %v", err)
 	}
 
@@ -301,7 +301,7 @@ func TestAutomationValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T
 		OverlapPolicy: automation.OverlapPolicy("burst"),
 		Prompt:        "ping",
 	})
-	if !errors.Is(err, errno.WorkflowValidationError) || !strings.Contains(err.Error(), "skip|queue|parallel") {
+	if !errors.Is(err, errno.ValidationError) || !strings.Contains(err.Error(), "skip|queue|parallel") {
 		t.Fatalf("expected overlap_policy enum hint, got %v", err)
 	}
 
@@ -312,7 +312,7 @@ func TestAutomationValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T
 		DeliveryPolicy: automation.DeliveryPolicy("sometimes"),
 		Prompt:         "ping",
 	})
-	if !errors.Is(err, errno.WorkflowValidationError) || !strings.Contains(err.Error(), "always|on_non_empty|on_alert|never") {
+	if !errors.Is(err, errno.ValidationError) || !strings.Contains(err.Error(), "always|on_non_empty|on_alert|never") {
 		t.Fatalf("expected delivery_policy enum hint, got %v", err)
 	}
 
@@ -324,7 +324,7 @@ func TestAutomationValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T
 		ScheduleExpr: strPtr("*/5 * * * *"),
 		Prompt:       "ping",
 	})
-	if !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+	if !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected WorkflowCLIComplianceViolation, got %v", err)
 	}
 	msg := err.Error()
@@ -393,7 +393,7 @@ func TestAutomationValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T
 	}
 
 	conflictHarness := "claude"
-	if _, err := eng.GetAutomationConstraints(ctx, automation.GetConstraintsOptions{BotID: &botAgy.BotID, HarnessID: &conflictHarness}); !errors.Is(err, errno.WorkflowValidationError) {
+	if _, err := eng.GetAutomationConstraints(ctx, automation.GetConstraintsOptions{BotID: &botAgy.BotID, HarnessID: &conflictHarness}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected 422 conflict for mismatched bot_id + harness_id, got %v", err)
 	}
 
@@ -407,11 +407,11 @@ func TestAutomationValidationEnumHintsHonestGuardrailAndConstraints(t *testing.T
 
 	// Invalid harness_id -> 422, missing bot_id -> 404.
 	badHarness := "unknown_engine"
-	if _, err := eng.GetAutomationConstraints(ctx, automation.GetConstraintsOptions{HarnessID: &badHarness}); !errors.Is(err, errno.WorkflowValidationError) {
+	if _, err := eng.GetAutomationConstraints(ctx, automation.GetConstraintsOptions{HarnessID: &badHarness}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected 422 for invalid harness_id, got %v", err)
 	}
 	missingBot := "bot_missing_123"
-	if _, err := eng.GetAutomationConstraints(ctx, automation.GetConstraintsOptions{BotID: &missingBot}); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := eng.GetAutomationConstraints(ctx, automation.GetConstraintsOptions{BotID: &missingBot}); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected 404 for missing bot_id, got %v", err)
 	}
 }

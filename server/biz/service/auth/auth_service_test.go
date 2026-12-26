@@ -284,7 +284,7 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 				issuedMu.Unlock()
 				return
 			}
-			if errors.Is(exErr, errno.PairingCodeInvalid) {
+			if errors.Is(exErr, errno.AuthPairingInvalid) {
 				invalidCount.Add(1)
 				return
 			}
@@ -330,7 +330,7 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 		DeviceName: "Late Phone",
 		Platform:   "android",
 	}, "100.64.1.1")
-	if !errors.Is(err, errno.PairingCodeInvalid) {
+	if !errors.Is(err, errno.AuthPairingInvalid) {
 		t.Fatalf("expired code error = %v, want PAIRING_CODE_INVALID", err)
 	}
 
@@ -341,7 +341,7 @@ func TestPairingSingleConsumeAntiEnumerationAndRateLimit(t *testing.T) {
 			DeviceName: "Brute",
 			Platform:   "android",
 		}, "100.64.9.9")
-		if !errors.Is(err, errno.PairingCodeInvalid) {
+		if !errors.Is(err, errno.AuthPairingInvalid) {
 			t.Fatalf("attempt %d err = %v, want PAIRING_CODE_INVALID", attempt, err)
 		}
 	}
@@ -376,9 +376,9 @@ func TestRenameDeviceRejectsBlankAndControlChars(t *testing.T) {
 	badNames := []string{"", "   ", "\t\n  ", "bad\x00name", "bad\r\nname", string(make([]rune, 129))}
 	for _, bad := range badNames {
 		_, err := svc.RenameDevice(ctx, exResp.GetDeviceId(), bad)
-		var e errno.ErrNo
-		if !errors.As(err, &e) || (e.HTTPStatus != http.StatusBadRequest && e.HTTPStatus != http.StatusUnprocessableEntity) {
-			t.Fatalf("RenameDevice(%q) err = %v, want 400 or 422 ErrNo", bad, err)
+		e, ok := errno.AsError(err)
+		if !ok || (e.HTTPStatus() != http.StatusBadRequest && e.HTTPStatus() != http.StatusUnprocessableEntity) {
+			t.Fatalf("RenameDevice(%q) err = %v, want 400 or 422 *errno.Error", bad, err)
 		}
 	}
 

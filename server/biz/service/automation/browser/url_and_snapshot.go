@@ -93,7 +93,7 @@ const FileURLAlternativeHint = "Start a local HTTP server bound to 127.0.0.1 (e.
 
 func validateWorkspaceFileURL(rawURI string, allowedRoots []string) error {
 	if len(allowedRoots) == 0 {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// navigation requires configured workspace roots. " + FileURLAlternativeHint,
 		).WithDetails(map[string]string{
 			"reason":     "FILE_URL_NO_WORKSPACE_ROOT",
@@ -101,7 +101,7 @@ func validateWorkspaceFileURL(rawURI string, allowedRoots []string) error {
 		})
 	}
 	if hasForbiddenRawFilePattern(rawURI) {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// URL contains forbidden prefix or mixed-slash smuggling. " + FileURLAlternativeHint,
 		).WithDetails(map[string]string{
 			"reason":     "FILE_URL_FORBIDDEN_PATTERN",
@@ -112,7 +112,7 @@ func validateWorkspaceFileURL(rawURI string, allowedRoots []string) error {
 		AllowRemoteHost: false,
 	})
 	if err != nil {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Unsafe local file:// URL: %v. %s", err, FileURLAlternativeHint),
 		).WithDetails(map[string]string{
 			"reason":     "FILE_URL_UNSAFE",
@@ -121,7 +121,7 @@ func validateWorkspaceFileURL(rawURI string, allowedRoots []string) error {
 	}
 	canonRoot, relPath, ok := matchAllowedRoot(localPath, allowedRoots)
 	if !ok {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// URL is outside allowed workspace roots. " + FileURLAlternativeHint,
 		).WithDetails(map[string]string{
 			"reason":     "FILE_URL_OUTSIDE_WORKSPACE_ROOT",
@@ -293,10 +293,10 @@ func assertNoReparseChain(targetPath, stopRoot string) error {
 		}
 		isLink, err := safefs.IsSymlinkOrReparsePoint(cur)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Inspect local file:// path failed: %v", err))
+			return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Inspect local file:// path failed: %v", err))
 		}
 		if isLink {
-			return errno.SymlinkNotAllowed.WithMessage("Symbolic links and NTFS junctions are forbidden in file:// URLs.")
+			return errno.WorkspaceInvalidPath.WithMessage("Symbolic links and NTFS junctions are forbidden in file:// URLs.")
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
@@ -313,7 +313,7 @@ func assertNoReparseChain(targetPath, stopRoot string) error {
 func verifyFileContainedInRoot(rootPath, relPath string) error {
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Workspace root is inaccessible: %v", err))
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Workspace root is inaccessible: %v", err))
 	}
 	defer func() {
 		_ = root.Close()
@@ -326,10 +326,10 @@ func verifyFileContainedInRoot(rootPath, relPath string) error {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return errno.PathAccessDenied.WithMessage(fmt.Sprintf("File escapes workspace root sandbox: %v", err))
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("File escapes workspace root sandbox: %v", err))
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return errno.SymlinkNotAllowed.WithMessage("Symbolic links are forbidden in file:// URLs.")
+		return errno.WorkspaceInvalidPath.WithMessage("Symbolic links are forbidden in file:// URLs.")
 	}
 	return nil
 }

@@ -287,12 +287,12 @@ func (s *Service) persistFollowup(
 		task, qErr := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(existing.ID)).First()
 		if qErr != nil {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
-				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", existing.ID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", existing.ID))
 			}
 			return nil, qErr
 		}
 		if task.Status == string(SwarmTaskCancelled) {
-			return nil, errno.SwarmInvalidState.WithMessage(
+			return nil, errno.Conflict.WithMessage(
 				fmt.Sprintf("Task %q is cancelled and cannot be followed up.", task.ID),
 			)
 		}
@@ -490,7 +490,7 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 		task, err := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(p.taskID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", p.taskID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", p.taskID))
 			}
 			return nil, err
 		}
@@ -530,7 +530,7 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 			return nil, nil
 		}
 		if !isLegalSwarmTaskTransition(TaskStatus(task.Status), p.newStatus) {
-			return nil, errno.SwarmInvalidState.WithMessage(
+			return nil, errno.Conflict.WithMessage(
 				fmt.Sprintf("Illegal task transition %q -> %q.", task.Status, p.newStatus),
 			)
 		}
@@ -676,7 +676,7 @@ func upsertWorktreeLeaseInTx(ctx context.Context, tx *query.Query, worktreeID, d
 			continue
 		}
 		if row.Mode == "exclusive" || leaseMode == "exclusive" {
-			return errno.WorkspaceConflict.WithMessage("Target worktree is leased by another active dispatch.")
+			return errno.Conflict.WithMessage("Target worktree is leased by another active dispatch.")
 		}
 	}
 	if len(expiredKeys) > 0 {
@@ -1025,7 +1025,7 @@ func staleDispatchErr(taskID, dispatchID string, activeDispatchID *string) error
 	if activeDispatchID != nil {
 		active = *activeDispatchID
 	}
-	return errno.StaleDispatch.WithMessage(
+	return errno.Conflict.WithMessage(
 		fmt.Sprintf("Dispatch %q is stale for task %q (active dispatch: %q).", dispatchID, taskID, active),
 	).WithDetails(map[string]string{
 		"task_id":            taskID,

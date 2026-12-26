@@ -109,14 +109,14 @@ func (b *Bridge) CallHost(
 	info, peer, ok := b.registry.GetConnection(hostID)
 	if !ok || peer == nil || peer.IsClosed() {
 		b.evictHostAtomically(hostID, fmt.Sprintf("Execution host '%s' is offline or heartbeat expired.", hostID))
-		return nil, errno.DesktopHostUnavailable.
+		return nil, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("Execution host '%s' is offline or heartbeat expired.", hostID)).
 			WithDetails(map[string]string{"host_id": hostID, "method": method})
 	}
 	bc, exists := b.lookupBridgeConn(info.ConnectionID)
 	if !exists {
 		b.evictHostAtomically(hostID, fmt.Sprintf("Execution host '%s' connection is closed.", hostID))
-		return nil, errno.DesktopHostUnavailable.
+		return nil, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("Execution host '%s' connection is closed.", hostID)).
 			WithDetails(map[string]string{"host_id": hostID, "method": method})
 	}
@@ -198,7 +198,7 @@ func (b *Bridge) waitForRPCResponse(
 		b.evictHostAtomically(hostID, reason)
 		return nil, &protocol.HostDisconnectedError{Message: reason, HostID: hostID, Method: method}
 	case <-timer.C:
-		return nil, errno.DesktopHostUnavailable.
+		return nil, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("Execution host '%s' RPC '%s' timed out.", hostID, method)).
 			WithDetails(map[string]string{"host_id": hostID, "method": method, "reason": "timeout"})
 	case <-ctx.Done():
@@ -217,7 +217,7 @@ func (b *Bridge) CallCapableHost(
 ) (protocol.HostInfo, json.RawMessage, error) {
 	info, _, ok := b.registry.FindCapableHost(capability, preferredHostID, preferredHostID != "")
 	if !ok {
-		return protocol.HostInfo{}, nil, errno.DesktopHostUnavailable.
+		return protocol.HostInfo{}, nil, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("No online execution host advertises capability '%s'.", capability)).
 			WithDetails(map[string]string{"required_capability": string(capability), "method": method})
 	}
@@ -243,12 +243,12 @@ func (b *Bridge) ExecOnHost(ctx context.Context, req ExecRequest) (*protocol.Exe
 	info, _, ok := b.registry.GetConnection(req.HostID)
 	if !ok {
 		b.evictHostAtomically(req.HostID, fmt.Sprintf("Execution host '%s' is offline.", req.HostID))
-		return nil, errno.DesktopHostUnavailable.
+		return nil, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("Execution host '%s' is offline or heartbeat expired.", req.HostID)).
 			WithDetails(map[string]string{"host_id": req.HostID})
 	}
 	if !info.HasCapability(req.Capability) {
-		return nil, errno.DesktopHostUnavailable.
+		return nil, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("Execution host '%s' does not advertise capability '%s'.", req.HostID, req.Capability)).
 			WithDetails(map[string]string{"host_id": req.HostID, "required_capability": string(req.Capability)})
 	}

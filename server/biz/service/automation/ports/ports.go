@@ -161,7 +161,7 @@ func ResolveBrowserRoute(
 
 // ResolveComputerRoute resolves an online desktop host advertising the
 // macos_computer_use capability. If no matching host is online, it honestly
-// returns errno.DesktopHostUnavailable (HTTP 503).
+// returns errno.HostUnavailable (HTTP 503).
 func ResolveComputerRoute(dispatcher HostBridgeDispatcher, preferredHostID string) (protocol.HostInfo, error) {
 	if dispatcher == nil || dispatcher.Registry() == nil {
 		return protocol.HostInfo{}, computerHostUnavailableErr(preferredHostID)
@@ -187,7 +187,7 @@ func computerHostUnavailableErr(preferredHostID string) error {
 			preferredHostID, protocol.CapabilityMacOSComputerUse,
 		)
 	}
-	return errno.DesktopHostUnavailable.WithMessage(msg).WithDetails(details)
+	return errno.HostUnavailable.WithMessage(msg).WithDetails(details)
 }
 
 // NormalizePasswordMasks normalizes bullet sequences and password textbox

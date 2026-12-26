@@ -26,6 +26,7 @@ type automationRunUpdate struct {
 	deliveryReason *DeliveryReason
 	outputSummary  *string
 	durationMS     *int64
+	errorCode      *string
 	errorMessage   *string
 	endedAt        *string
 }
@@ -107,6 +108,10 @@ func (e *Engine) updateAutomationRunRow(ctx context.Context, runID string, u aut
 			assigns = append(assigns, tx.AutomationRun.DurationMS.Value(*u.durationMS))
 			row.DurationMS = u.durationMS
 		}
+		if u.errorCode != nil {
+			assigns = append(assigns, tx.AutomationRun.ErrorCode.Value(*u.errorCode))
+			row.ErrorCode = u.errorCode
+		}
 		if u.errorMessage != nil {
 			assigns = append(assigns, tx.AutomationRun.ErrorMessage.Value(*u.errorMessage))
 			row.ErrorMessage = u.errorMessage
@@ -143,6 +148,7 @@ func (e *Engine) updateAutomationRunRow(ctx context.Context, runID string, u aut
 				DeliveryStatus:  row.DeliveryStatus,
 				DeliveryReason:  row.DeliveryReason,
 				DurationMS:      row.DurationMS,
+				ErrorCode:       row.ErrorCode,
 				ErrorMessage:    row.ErrorMessage,
 			},
 		}}, nil

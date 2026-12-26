@@ -255,7 +255,7 @@ func (b *Bridge) ServeConnection(ctx context.Context, peer PeerConn, reader Fram
 	bc, ok := b.registerBridgeConn(peer)
 	if !ok {
 		_ = peer.Close(constants.WSCloseGoingAway, "Server draining")
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	connDone := make(chan struct{})
 	watchdogDone := b.startHeartbeatWatchdog(ctx, bc, connDone)

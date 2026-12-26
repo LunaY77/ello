@@ -204,14 +204,14 @@ func (b *DirectoryBrowser) NormalizeDirPath(rawPath string) (string, error) {
 	fi, statErr := os.Stat(realPath)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
-			return "", errno.ResourceNotFound.WithMessage(
+			return "", errno.NotFound.WithMessage(
 				fmt.Sprintf("Directory not found: %s", realPath),
 			).WithDetails(map[string]string{"entity": "directory", "entity_id": realPath})
 		}
-		return "", errno.PathAccessDenied.WithMessage("Directory is not accessible.").WithCause(statErr)
+		return "", errno.WorkspacePathForbidden.WithMessage("Directory is not accessible.").WithCause(statErr)
 	}
 	if !fi.IsDir() {
-		return "", errno.InvalidWorkspacePath.WithMessage("Target path is not a directory.").
+		return "", errno.WorkspaceInvalidPath.WithMessage("Target path is not a directory.").
 			WithDetails(map[string]string{"path": realPath})
 	}
 	return realPath, nil
@@ -280,10 +280,10 @@ func scanDirCandidates(realDir string, allowedRoots []string, includeHidden bool
 	dirEntries, err := os.ReadDir(realDir)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) {
-			return nil, errno.PathAccessDenied.WithMessage("Directory is not readable.").
+			return nil, errno.WorkspacePathForbidden.WithMessage("Directory is not readable.").
 				WithDetails(map[string]string{"path": realDir})
 		}
-		return nil, errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return nil, errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 
 	candidates := make([]dirCandidate, 0, len(dirEntries))
@@ -442,22 +442,22 @@ func (b *DirectoryBrowser) InitRepository(
 func (b *DirectoryBrowser) prepareInitDir(parentReal, safeName string) (string, error) {
 	targetJoined := filepath.Join(parentReal, safeName)
 	if _, lErr := os.Lstat(targetJoined); lErr == nil {
-		return "", errno.WorkspaceConflict.WithMessage(
+		return "", errno.Conflict.WithMessage(
 			fmt.Sprintf("Target directory already exists: %s", safeName),
 		).WithDetails(map[string]string{"path": targetJoined})
 	}
 	targetReal, err := wsgit.CanonicalizePath(targetJoined)
 	if err != nil || !wsgit.IsWithinRoots(targetReal, b.allowedRoots) {
-		return "", errno.PathAccessDenied.WithMessage("Target directory is outside allowed browse roots.").
+		return "", errno.WorkspacePathForbidden.WithMessage("Target directory is outside allowed browse roots.").
 			WithDetails(map[string]string{"path": targetJoined})
 	}
 	if err := os.Mkdir(targetJoined, 0o755); err != nil {
-		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return "", errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	finalReal, err := wsgit.CanonicalizePath(targetJoined)
 	if err != nil || !wsgit.IsWithinRoots(finalReal, b.allowedRoots) {
 		removeAllWithRetry(targetJoined)
-		return "", errno.PathAccessDenied.WithMessage("Target directory is outside allowed browse roots.").
+		return "", errno.WorkspacePathForbidden.WithMessage("Target directory is outside allowed browse roots.").
 			WithDetails(map[string]string{"path": targetJoined})
 	}
 	return finalReal, nil
@@ -587,7 +587,7 @@ func (b *DirectoryBrowser) WaitCloneJob(ctx context.Context, jobID string) (*wsm
 	}
 	job := b.GetCloneJob(jobID)
 	if job == nil {
-		return nil, errno.ResourceNotFound.WithMessage("Clone job not found.").
+		return nil, errno.NotFound.WithMessage("Clone job not found.").
 			WithDetails(map[string]string{"entity": "clone_job", "entity_id": jobID})
 	}
 	return job, nil
@@ -642,13 +642,13 @@ func (b *DirectoryBrowser) StartClone(
 
 	targetJoined := filepath.Join(parentReal, safeName)
 	if _, lErr := os.Lstat(targetJoined); lErr == nil {
-		return nil, errno.WorkspaceConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Target clone directory already exists: %s", safeName),
 		).WithDetails(map[string]string{"path": targetJoined})
 	}
 	targetReal, err := wsgit.CanonicalizePath(targetJoined)
 	if err != nil || !wsgit.IsWithinRoots(targetReal, b.allowedRoots) {
-		return nil, errno.PathAccessDenied.WithMessage("Target clone path is outside allowed browse roots.").
+		return nil, errno.WorkspacePathForbidden.WithMessage("Target clone path is outside allowed browse roots.").
 			WithDetails(map[string]string{"path": targetJoined})
 	}
 
@@ -679,7 +679,7 @@ func (b *DirectoryBrowser) StartClone(
 	if _, dup := b.pendingTargets[targetKey]; dup {
 		b.mu.Unlock()
 		cancel()
-		return nil, errno.WorkspaceConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Another clone job is already targeting: %s", safeName),
 		).WithDetails(map[string]string{"path": targetReal})
 	}
@@ -965,11 +965,11 @@ func ValidateCloneURL(rawURL string, allowedRoots []string) (execURL, redactedUR
 	cleaned := strings.TrimSpace(rawURL)
 	lower := strings.ToLower(cleaned)
 	if strings.HasPrefix(lower, "ext::") || strings.HasPrefix(lower, "fd::") {
-		return "", "", errno.PathAccessDenied.WithMessage("Unsupported or unsafe Git transport protocol.").
+		return "", "", errno.WorkspacePathForbidden.WithMessage("Unsupported or unsafe Git transport protocol.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	if cleaned == "" || strings.HasPrefix(cleaned, "-") || strings.ContainsAny(cleaned, " \t\r\n") {
-		return "", "", errno.InvalidWorkspacePath.WithMessage(
+		return "", "", errno.WorkspaceInvalidPath.WithMessage(
 			"git_url must be non-empty without whitespace or leading '-'.",
 		).WithDetails(map[string]string{"field": "git_url"})
 	}
@@ -986,19 +986,19 @@ func ValidateCloneURL(rawURL string, allowedRoots []string) (execURL, redactedUR
 		}
 		return localReal, localReal, nil
 	}
-	return "", "", errno.InvalidWorkspacePath.WithMessage("Unsupported git_url format.").
+	return "", "", errno.WorkspaceInvalidPath.WithMessage("Unsupported git_url format.").
 		WithDetails(map[string]string{"field": "git_url"})
 }
 
 func validateSchemeCloneURL(cleaned string, allowedRoots []string) (string, string, error) {
 	parsed, err := url.Parse(cleaned)
 	if err != nil {
-		return "", "", errno.InvalidWorkspacePath.WithMessage("Invalid git_url syntax.").
+		return "", "", errno.WorkspaceInvalidPath.WithMessage("Invalid git_url syntax.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if _, ok := allowedCloneSchemes[scheme]; !ok {
-		return "", "", errno.InvalidWorkspacePath.WithMessage(
+		return "", "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Unsupported git_url scheme: %s.", scheme),
 		).WithDetails(map[string]string{"field": "git_url", "scheme": scheme})
 	}
@@ -1009,7 +1009,7 @@ func validateSchemeCloneURL(cleaned string, allowedRoots []string) (string, stri
 		}
 		localReal, cErr := wsgit.CanonicalizePath(localPath)
 		if cErr != nil || !wsgit.IsWithinRoots(localReal, allowedRoots) {
-			return "", "", errno.PathAccessDenied.WithMessage(
+			return "", "", errno.WorkspacePathForbidden.WithMessage(
 				"Local file:// clone source is outside allowed browse roots.",
 			).WithDetails(map[string]string{"field": "git_url"})
 		}
@@ -1017,15 +1017,15 @@ func validateSchemeCloneURL(cleaned string, allowedRoots []string) (string, stri
 	}
 	host := parsed.Hostname()
 	if host == "" {
-		return "", "", errno.InvalidWorkspacePath.WithMessage("git_url is missing a host.").
+		return "", "", errno.WorkspaceInvalidPath.WithMessage("git_url is missing a host.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	if strings.HasPrefix(host, "-") {
-		return "", "", errno.InvalidWorkspacePath.WithMessage("git_url host must not start with '-'.").
+		return "", "", errno.WorkspaceInvalidPath.WithMessage("git_url host must not start with '-'.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	if parsed.User != nil && strings.HasPrefix(parsed.User.Username(), "-") {
-		return "", "", errno.InvalidWorkspacePath.WithMessage("git_url username must not start with '-'.").
+		return "", "", errno.WorkspaceInvalidPath.WithMessage("git_url username must not start with '-'.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	return cleaned, wsgit.RedactURLCredentials(cleaned), nil
@@ -1037,13 +1037,13 @@ func validateSchemeCloneURL(cleaned string, allowedRoots []string) (string, stri
 func FileCloneURLToLocalPath(rawURL string) (string, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil || !strings.EqualFold(parsed.Scheme, "file") {
-		return "", errno.InvalidWorkspacePath.WithMessage("Unsupported file clone URL scheme.").
+		return "", errno.WorkspaceInvalidPath.WithMessage("Unsupported file clone URL scheme.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 	host := parsed.Host
 	decodedPath, err := url.PathUnescape(parsed.EscapedPath())
 	if err != nil {
-		return "", errno.InvalidWorkspacePath.WithMessage("Malformed percent-encoding in file:// URL.").
+		return "", errno.WorkspaceInvalidPath.WithMessage("Malformed percent-encoding in file:// URL.").
 			WithDetails(map[string]string{"field": "git_url"})
 	}
 
@@ -1052,7 +1052,7 @@ func FileCloneURLToLocalPath(rawURL string) (string, error) {
 		localPath = filepath.FromSlash(host + decodedPath)
 	} else {
 		if host != "" && !strings.EqualFold(host, "localhost") {
-			return "", errno.PathAccessDenied.WithMessage(
+			return "", errno.WorkspacePathForbidden.WithMessage(
 				fmt.Sprintf("Remote host in file:// clone URL is forbidden: %q", host),
 			).WithDetails(map[string]string{"field": "git_url"})
 		}
@@ -1070,7 +1070,7 @@ func FileCloneURLToLocalPath(rawURL string) (string, error) {
 		wsgit.IsWindowsDriveRelative(localPath) ||
 		wsgit.IsWindowsRootRelative(localPath) ||
 		wsgit.HasNTFSADSSyntax(localPath) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"Local file:// clone source resolves to an unsafe or non-absolute path.",
 		).WithDetails(map[string]string{"field": "git_url"})
 	}
@@ -1135,7 +1135,7 @@ func ParseCloneProgressLine(line string) (string, int32, bool) {
 
 // ClassifyCloneError maps git clone stderr into a stable CloneJob error_code and redacted summary.
 func ClassifyCloneError(stderrText string) (reason, summary string) {
-	code, _, _ := wsgit.ClassifyGitError(stderrText)
+	_, gitReason := wsgit.ClassifyGitError(stderrText)
 	rawLines := strings.Split(strings.ReplaceAll(stderrText, "\r", "\n"), "\n")
 	summary = "Git clone failed."
 	for i := len(rawLines) - 1; i >= 0; i-- {
@@ -1148,12 +1148,12 @@ func ClassifyCloneError(stderrText string) (reason, summary string) {
 	if len(summary) > 300 {
 		summary = summary[:297] + "..."
 	}
-	switch code {
-	case "GIT_AUTH_FAILED":
+	switch gitReason {
+	case "git_auth_failed":
 		return "auth_failed", summary
-	case "GIT_REPO_NOT_FOUND":
+	case "git_repo_not_found":
 		return "not_found", summary
-	case "GIT_NETWORK_ERROR":
+	case "git_network_error":
 		return "network_error", summary
 	default:
 		return "clone_failed", summary

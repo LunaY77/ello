@@ -145,7 +145,7 @@ func nullableStringAssign(col field.String, val *string) field.AssignExpr {
 func assertInternalProjectScope(scope InternalWorktreeScope, requestedProjectID string) (string, error) {
 	req := strings.TrimSpace(requestedProjectID)
 	if scope.ProjectID != "" && req != "" && req != scope.ProjectID {
-		return "", errno.Forbidden.WithMessage(
+		return "", errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Run scope is bound to project %q and cannot access %q.", scope.ProjectID, req),
 		)
 	}
@@ -308,7 +308,7 @@ func (s *InternalWorktreeService) HandoverWorktree(
 		return nil, err
 	}
 	if scope.ProjectID != "" && wt.ProjectId != scope.ProjectID {
-		return nil, errno.Forbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Worktree %q belongs to project %q, not %q.", in.WorktreeID, wt.ProjectId, scope.ProjectID),
 		)
 	}
@@ -319,7 +319,7 @@ func (s *InternalWorktreeService) HandoverWorktree(
 	holdsLease := callerHoldsLease(scope, leases)
 	ownsWorktree := wt.OwnerBotId != nil && *wt.OwnerBotId == scope.BotID
 	if !ownsWorktree && !holdsLease {
-		return nil, errno.Forbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q cannot hand over worktree %q.", scope.BotID, in.WorktreeID),
 		)
 	}
@@ -341,7 +341,7 @@ func (s *InternalWorktreeService) ReleaseWorktree(
 		return nil, err
 	}
 	if scope.ProjectID != "" && wt.ProjectId != scope.ProjectID {
-		return nil, errno.Forbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Worktree %q belongs to project %q, not %q.", in.WorktreeID, wt.ProjectId, scope.ProjectID),
 		)
 	}
@@ -353,7 +353,7 @@ func (s *InternalWorktreeService) ReleaseWorktree(
 	if in.DeleteWorktree {
 		owns := wt.OwnerBotId != nil && *wt.OwnerBotId == scope.BotID
 		if !released && !owns {
-			return nil, errno.Forbidden.WithMessage(
+			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Bot %q does not own or hold a lease on worktree %q.", scope.BotID, in.WorktreeID),
 			)
 		}
@@ -502,7 +502,7 @@ func reconcileExistingWorktreeLeases(
 			continue
 		}
 		if mode == "exclusive" || l.Mode == "exclusive" {
-			return false, errno.WorkspaceConflict.WithMessage(
+			return false, errno.Conflict.WithMessage(
 				fmt.Sprintf("Worktree %q is already leased (%s) by another holder.", worktreeID, l.Mode),
 			).WithDetails(map[string]string{"worktree_id": worktreeID, "lease_mode": l.Mode})
 		}

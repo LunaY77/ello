@@ -1,12 +1,16 @@
-// Package pack centralizes HTTP responses, error envelopes, and strict Hertz binding.
+// Package pack centralizes HTTP responses, RFC 9457 error dispatch, strict
+// Hertz binding, and structured field validation normalization.
 package pack
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -34,8 +38,17 @@ func JSON(c *app.RequestContext, status int, data any) {
 	c.JSON(status, data)
 }
 
-// Error writes err as a canonical Ello REST error envelope preserving status codes.
-func Error(c *app.RequestContext, err error) { middleware.WriteError(c, err) }
+// Error writes err as a canonical flat RFC 9457 error response, recovering the
+// active request OTel span and trace ID from RequestContext.
+func Error(c *app.RequestContext, err error) {
+	middleware.WriteErrorFromRequest(c, err)
+}
+
+// ErrorContext writes err as a canonical flat RFC 9457 error response using ctx
+// for active OTel span and slog correlation.
+func ErrorContext(ctx context.Context, c *app.RequestContext, err error) {
+	middleware.WriteError(ctx, c, err)
+}
 
 // ClientIP resolves the verified client IP for rate limiting and audit, defaulting to 127.0.0.1.
 func ClientIP(c *app.RequestContext) string {
@@ -102,10 +115,11 @@ func (b *strictBinder) Bind(req *protocol.Request, v any, params param.Params) e
 	return nil
 }
 
-// Bind invokes Hertz native c.BindAndValidate and normalizes errors to 422.
+// Bind invokes Hertz native c.BindAndValidate and normalizes syntax errors to
+// 400 common.invalid_request and schema/field errors to 422 common.validation_error.
 func Bind(c *app.RequestContext, req any) error {
 	if err := c.BindAndValidate(req); err != nil {
-		return normalizeBindErr(err)
+		return normalizeBindErr(err, req)
 	}
 	return nil
 }
@@ -129,10 +143,10 @@ func BindOptional(c *app.RequestContext, req any) (FieldSet, error) {
 			bindErrs = append(bindErrs, c.BindHeader(req))
 		}
 		if err := errors.Join(bindErrs...); err != nil {
-			return nil, normalizeBindErr(err)
+			return nil, normalizeBindErr(err, req)
 		}
 		if err := c.Validate(req); err != nil {
-			return nil, normalizeBindErr(err)
+			return nil, normalizeBindErr(err, req)
 		}
 		return FieldSet{}, nil
 	}
@@ -179,18 +193,335 @@ func typeHasHeaderTag(t reflect.Type, visited map[reflect.Type]bool) bool {
 	return false
 }
 
-func normalizeBindErr(err error) error {
-	var appErr errno.ErrNo
-	if errors.As(err, &appErr) {
+var (
+	paramNamePattern      = regexp.MustCompile(`paramName='([^']+)'`)
+	goStructFieldLeakRe   = regexp.MustCompile(`Go struct field [^\s]+ of type [^\s]+`)
+	leadingFieldTokenRe   = regexp.MustCompile(`^([a-z][a-z0-9_]*)\b`)
+	unknownJSONFieldRe    = regexp.MustCompile(`json: unknown field "([^"]+)"`)
+	invalidParamPrefixStr = "invalid parameter: "
+)
+
+func normalizeBindErr(err error, req any) error {
+	if err == nil {
+		return nil
+	}
+	if appErr, ok := errno.AsError(err); ok {
 		return appErr
 	}
-	return errno.ValidationError.WithMessage(err.Error())
+
+	var syntaxErr *json.SyntaxError
+	if errors.As(err, &syntaxErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errno.InvalidRequest.
+			WithMessage("Malformed JSON request body.").
+			WithCause(err).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "malformed_json")
+	}
+
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) {
+		ptr := dotPathToJSONPointer(typeErr.Field)
+		msg := fmt.Sprintf("expected %s, got %s", friendlyJSONType(typeErr.Type), sanitizeJSONValueKind(typeErr.Value))
+		return errno.ValidationError.
+			WithMessage("Request field type validation failed.").
+			WithFields(errno.FieldError{
+				Path:    ptr,
+				Reason:  "invalid_type",
+				Message: msg,
+			}).
+			WithCause(err).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "invalid_json_type")
+	}
+
+	if failPath, msg, ok := extractValidationFieldError(err); ok {
+		ptr := structFieldPathToJSONPointer(req, failPath)
+		if msg == "" {
+			msg = "validation failed"
+		}
+		return errno.ValidationError.
+			WithMessage(msg).
+			WithFields(errno.FieldError{
+				Path:    ptr,
+				Reason:  "validation_failed",
+				Message: msg,
+			}).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "vd_validation_failed")
+	}
+
+	rawMsg := strings.TrimSpace(err.Error())
+	if m := unknownJSONFieldRe.FindStringSubmatch(rawMsg); len(m) == 2 {
+		fieldName := m[1]
+		msg := fmt.Sprintf("Unknown field %q.", fieldName)
+		return errno.ValidationError.
+			WithMessage(msg).
+			WithFields(errno.FieldError{
+				Path:    "/" + escapeJSONPointer(fieldName),
+				Reason:  "unknown_field",
+				Message: msg,
+			}).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "unknown_field")
+	}
+
+	if fields := extractFieldErrorsFromJoined(err, req); len(fields) > 0 {
+		detail := fields[0].Message
+		if detail == "" {
+			detail = errno.ValidationError.DefaultDetail
+		}
+		return errno.ValidationError.
+			WithMessage(detail).
+			WithFields(fields...).
+			WithCause(err).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "bind_validation_failed")
+	}
+
+	cleanMsg := sanitizeBindMessage(rawMsg)
+	return errno.ValidationError.
+		WithMessage(cleanMsg).
+		WithCause(err).
+		WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "bind_validation_failed")
+}
+
+// extractValidationFieldError inspects err and its unwrap chain for Hertz's
+// built-in tagexpr validation error struct (which exposes exported FailPath
+// and Msg string fields) without importing deprecated validator constructors.
+func extractValidationFieldError(err error) (failPath, msg string, ok bool) {
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		v := reflect.ValueOf(cur)
+		for v.Kind() == reflect.Pointer {
+			if v.IsNil() {
+				break
+			}
+			v = v.Elem()
+		}
+		if v.Kind() != reflect.Struct {
+			continue
+		}
+		fp := v.FieldByName("FailPath")
+		mf := v.FieldByName("Msg")
+		if fp.IsValid() && fp.Kind() == reflect.String && mf.IsValid() && mf.Kind() == reflect.String {
+			pathStr := strings.TrimSpace(fp.String())
+			msgStr := strings.TrimSpace(mf.String())
+			if pathStr != "" {
+				return pathStr, msgStr, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func extractFieldErrorsFromJoined(err error, req any) []errno.FieldError {
+	type multiUnwrapper interface {
+		Unwrap() []error
+	}
+	var subs []error
+	if mu, ok := err.(multiUnwrapper); ok {
+		subs = mu.Unwrap()
+	} else {
+		subs = []error{err}
+	}
+	fields := make([]errno.FieldError, 0, len(subs))
+	for _, sub := range subs {
+		if sub == nil {
+			continue
+		}
+		if fe, ok := extractSingleFieldError(sub, req); ok {
+			fields = append(fields, fe)
+		}
+	}
+	return fields
+}
+
+func extractSingleFieldError(err error, req any) (errno.FieldError, bool) {
+	raw := strings.TrimSpace(err.Error())
+	if raw == "" {
+		return errno.FieldError{}, false
+	}
+	if m := paramNamePattern.FindStringSubmatch(raw); len(m) == 2 {
+		paramName := strings.TrimSpace(m[1])
+		return errno.FieldError{
+			Path:    "/" + escapeJSONPointer(paramName),
+			Reason:  "invalid_parameter",
+			Message: fmt.Sprintf("invalid value for parameter %q", paramName),
+		}, true
+	}
+	if strings.HasPrefix(raw, invalidParamPrefixStr) {
+		failPath := strings.TrimSpace(strings.TrimPrefix(raw, invalidParamPrefixStr))
+		ptr := structFieldPathToJSONPointer(req, failPath)
+		return errno.FieldError{
+			Path:    ptr,
+			Reason:  "validation_failed",
+			Message: fmt.Sprintf("invalid value for %q", strings.TrimPrefix(ptr, "/")),
+		}, true
+	}
+	if m := leadingFieldTokenRe.FindStringSubmatch(raw); len(m) == 2 && structHasTagField(req, m[1]) {
+		clean := sanitizeBindMessage(raw)
+		return errno.FieldError{
+			Path:    "/" + escapeJSONPointer(m[1]),
+			Reason:  "validation_failed",
+			Message: clean,
+		}, true
+	}
+	return errno.FieldError{}, false
+}
+
+func sanitizeBindMessage(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return errno.ValidationError.DefaultDetail
+	}
+	if goStructFieldLeakRe.MatchString(cleaned) ||
+		strings.Contains(cleaned, "json: cannot unmarshal") ||
+		strings.Contains(cleaned, "strconv.") {
+		return errno.ValidationError.DefaultDetail
+	}
+	return cleaned
+}
+
+func friendlyJSONType(t reflect.Type) string {
+	if t == nil {
+		return "value"
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "integer"
+	case reflect.Float32, reflect.Float64:
+		return "number"
+	case reflect.Slice, reflect.Array:
+		return "array"
+	case reflect.Map, reflect.Struct:
+		return "object"
+	default:
+		return "value"
+	}
+}
+
+func sanitizeJSONValueKind(val string) string {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "string", "number", "bool", "boolean", "object", "array", "null":
+		return strings.ToLower(strings.TrimSpace(val))
+	default:
+		return "unexpected value"
+	}
+}
+
+func escapeJSONPointer(seg string) string {
+	seg = strings.ReplaceAll(seg, "~", "~0")
+	seg = strings.ReplaceAll(seg, "/", "~1")
+	return seg
+}
+
+func dotPathToJSONPointer(dotPath string) string {
+	trimmed := strings.TrimSpace(dotPath)
+	if trimmed == "" {
+		return "/"
+	}
+	parts := strings.Split(trimmed, ".")
+	var b strings.Builder
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		b.WriteByte('/')
+		b.WriteString(escapeJSONPointer(p))
+	}
+	if b.Len() == 0 {
+		return "/"
+	}
+	return b.String()
+}
+
+func structFieldPathToJSONPointer(req any, failPath string) string {
+	trimmed := strings.TrimSpace(failPath)
+	if trimmed == "" {
+		return "/"
+	}
+	trimmed = strings.TrimPrefix(trimmed, ".")
+	if req == nil {
+		return dotPathToJSONPointer(trimmed)
+	}
+	t := reflect.TypeOf(req)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return dotPathToJSONPointer(trimmed)
+	}
+	segs := strings.Split(trimmed, ".")
+	resolved := make([]string, 0, len(segs))
+	cur := t
+	for _, seg := range segs {
+		if seg == "" {
+			continue
+		}
+		name := seg
+		if cur != nil && cur.Kind() == reflect.Struct {
+			if fld, ok := cur.FieldByName(seg); ok {
+				if tagName := wireTagName(fld); tagName != "" {
+					name = tagName
+				}
+				ft := fld.Type
+				for ft.Kind() == reflect.Pointer || ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array {
+					ft = ft.Elem()
+				}
+				cur = ft
+			} else {
+				cur = nil
+			}
+		}
+		resolved = append(resolved, escapeJSONPointer(name))
+	}
+	if len(resolved) == 0 {
+		return "/"
+	}
+	return "/" + strings.Join(resolved, "/")
+}
+
+func wireTagName(f reflect.StructField) string {
+	for _, key := range []string{"json", "query", "path", "header"} {
+		raw := strings.TrimSpace(f.Tag.Get(key))
+		if raw == "" || raw == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(raw, ",")
+		if name != "" && name != "-" {
+			return name
+		}
+	}
+	return ""
+}
+
+func structHasTagField(req any, fieldName string) bool {
+	if req == nil || fieldName == "" {
+		return false
+	}
+	t := reflect.TypeOf(req)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return false
+	}
+	for i := range t.NumField() {
+		if wireTagName(t.Field(i)) == fieldName {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return errno.ValidationError.WithMessage("Request JSON body is required.")
+		return errno.InvalidRequest.
+			WithMessage("Request JSON body is required.").
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "empty_body")
 	}
 	keys, err := parseFieldSet(trimmed)
 	if err != nil {
@@ -201,17 +532,38 @@ func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
 	// before handing off to encoding/json, whose struct tag matcher is
 	// case-insensitive even with DisallowUnknownFields enabled.
 	for k := range keys {
-		if forbidden.Has(strings.ToLower(k)) || !allowed.Has(k) {
-			return errno.ValidationError.WithMessage(`json: unknown field "` + k + `"`)
+		if forbidden.Has(strings.ToLower(k)) {
+			msg := fmt.Sprintf("Field %q cannot be provided in the JSON body.", k)
+			return errno.ValidationError.
+				WithMessage(msg).
+				WithFields(errno.FieldError{
+					Path:    "/" + escapeJSONPointer(k),
+					Reason:  "forbidden_field",
+					Message: msg,
+				}).
+				WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "forbidden_body_field")
+		}
+		if !allowed.Has(k) {
+			msg := fmt.Sprintf("Unknown field %q.", k)
+			return errno.ValidationError.
+				WithMessage(msg).
+				WithFields(errno.FieldError{
+					Path:    "/" + escapeJSONPointer(k),
+					Reason:  "unknown_field",
+					Message: msg,
+				}).
+				WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "unknown_field")
 		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return errno.ValidationError.WithMessage(err.Error())
+		return normalizeBindErr(err, dst)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errno.ValidationError.WithMessage("Unexpected trailing tokens in JSON body.")
+		return errno.InvalidRequest.
+			WithMessage("Unexpected trailing tokens in JSON body.").
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "trailing_json_tokens")
 	}
 	return nil
 }
@@ -219,7 +571,9 @@ func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
 func parseFieldSet(raw []byte) (FieldSet, error) {
 	var fields FieldSet
 	if err := json.Unmarshal(bytes.TrimSpace(raw), &fields); err != nil || fields == nil {
-		return nil, errno.ValidationError.WithMessage("Invalid JSON request body.")
+		return nil, errno.InvalidRequest.
+			WithMessage("Request body must be a valid JSON object.").
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "malformed_json")
 	}
 	return fields, nil
 }

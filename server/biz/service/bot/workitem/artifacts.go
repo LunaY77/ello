@@ -99,39 +99,39 @@ func normalizeArtifactRelPath(rawPath, rawFilename string) (string, error) {
 		return "", errno.ValidationError.WithMessage("Artifact path or filename is required.")
 	}
 	if strings.ContainsRune(candidate, '\x00') {
-		return "", errno.InvalidPathSegment.WithMessage("Artifact path must not contain NUL bytes.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Artifact path must not contain NUL bytes.")
 	}
 	if safefs.HasExtendedOrNTPrefix(candidate) {
-		return "", errno.InvalidPathSegment.WithMessage("Windows extended device prefix is forbidden.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Windows extended device prefix is forbidden.")
 	}
 	if safefs.IsWindowsDriveRelative(candidate) || (len(candidate) >= 2 && safefs.IsASCIIAlpha(candidate[0]) && candidate[1] == ':') {
-		return "", errno.InvalidPathSegment.WithMessage("Windows drive-relative path is forbidden.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Windows drive-relative path is forbidden.")
 	}
 	if strings.ContainsRune(candidate, ':') || safefs.HasNTFSADS(candidate) {
-		return "", errno.InvalidPathSegment.WithMessage("Colon or NTFS alternate data stream syntax is forbidden.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Colon or NTFS alternate data stream syntax is forbidden.")
 	}
 	if strings.HasPrefix(candidate, "/") || strings.HasPrefix(candidate, `\`) {
-		return "", errno.InvalidPathSegment.WithMessage("Artifact path must be relative to items/<item_id>/artifacts/.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Artifact path must be relative to items/<item_id>/artifacts/.")
 	}
 
 	slash := strings.ReplaceAll(candidate, `\`, "/")
 	rawSegs := strings.Split(slash, "/")
 	if len(rawSegs) > maxArtifactWalkDepth {
-		return "", errno.InvalidPathSegment.WithMessage("Artifact relative path exceeds maximum directory depth.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Artifact relative path exceeds maximum directory depth.")
 	}
 	cleaned := make([]string, 0, len(rawSegs))
 	for _, seg := range rawSegs {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Invalid artifact path segment %q.", seg))
+			return "", errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Invalid artifact path segment %q.", seg))
 		}
 		if safefs.HasTrailingDotOrSpace(seg) || safefs.IsWindowsReservedDeviceName(seg) {
-			return "", errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Forbidden artifact path segment %q.", seg))
+			return "", errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Forbidden artifact path segment %q.", seg))
 		}
 		cleaned = append(cleaned, seg)
 	}
 	base := cleaned[len(cleaned)-1]
 	if base == artifactManifestFilename || strings.HasPrefix(base, ".tmp-") {
-		return "", errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Artifact filename %q is reserved.", base))
+		return "", errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Artifact filename %q is reserved.", base))
 	}
 	return strings.Join(cleaned, "/"), nil
 }
@@ -216,7 +216,7 @@ func (s *ArtifactStore) Register(
 			}
 		}
 		if !exists {
-			return nil, errno.ResourceNotFound.WithMessage(
+			return nil, errno.NotFound.WithMessage(
 				fmt.Sprintf("Artifact %q was not found under items/%s/artifacts/.", relPath, safeItemID),
 			)
 		}
@@ -437,7 +437,7 @@ func (s *ArtifactStore) Metadata(
 		}
 	}
 	if !exists {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Artifact %q was not found.", relPath))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Artifact %q was not found.", relPath))
 	}
 	digest := meta.SHA256
 	if digest == "" {
@@ -577,12 +577,12 @@ func (s *Service) OpenArtifactRange(ctx context.Context, itemID, relPath, rangeH
 		if err == nil {
 			return res, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errno.ResourceNotFound) {
+		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errno.NotFound) {
 			return nil, err
 		}
 	}
 	if s.attachments != nil && !strings.Contains(strings.ReplaceAll(relPath, `\`, "/"), "/") {
 		return s.attachments.OpenRange(ctx, itemID+"/"+relPath, rangeHeader)
 	}
-	return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Artifact %q was not found.", relPath))
+	return nil, errno.NotFound.WithMessage(fmt.Sprintf("Artifact %q was not found.", relPath))
 }

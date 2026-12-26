@@ -601,8 +601,8 @@ func TestL1OrchestrateVisibilityAutoShareBatchAndOfferNotify(t *testing.T) {
 	if !strings.Contains(gotRevShow, "Shared Review Item 312") {
 		t.Fatalf("Scenario 3 failed: ReviewWorker `ello items show` did not return shared item:\n%s", gotRevShow)
 	}
-	if !strings.Contains(gotRevWrite, "WORK_ITEM_SCOPE_FORBIDDEN") {
-		t.Fatalf("Scenario 3 failed: ReviewWorker write was not rejected with WORK_ITEM_SCOPE_FORBIDDEN:\n%s", gotRevWrite)
+	if !strings.Contains(gotRevWrite, "auth.forbidden") {
+		t.Fatalf("Scenario 3 failed: ReviewWorker write was not rejected with auth.forbidden:\n%s", gotRevWrite)
 	}
 
 	var swarmStatusParsed struct {

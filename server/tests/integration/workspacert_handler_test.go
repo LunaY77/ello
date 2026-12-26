@@ -187,8 +187,8 @@ func TestWorkspaceRuntime21PublicRoutesEndToEnd(t *testing.T) {
 		"path":          "sub/dir/note.txt",
 		"content":       nil,
 		"expected_etag": fileRes.ETag,
-	}); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "VALIDATION_ERROR") {
-		t.Fatalf("PUT files/content with content=null = %d %s, want 422 VALIDATION_ERROR", rec.Code, rec.Body.String())
+	}); rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "common.validation_error") {
+		t.Fatalf("PUT files/content with content=null = %d %s, want 422 common.validation_error", rec.Code, rec.Body.String())
 	}
 	if rec = performWSRT(env.engine, http.MethodPut, "/v1/worktrees/"+env.worktreeID+"/files/content", map[string]any{
 		"path":          "sub/dir/note.txt",

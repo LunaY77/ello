@@ -306,14 +306,14 @@ func assertAgentExplicitScopeFields(caller FocusCaller, reqBotID, reqSessionID s
 	}
 	if !allowDifferentBot {
 		if b := strings.TrimSpace(reqBotID); b != "" && b != caller.BotID {
-			return errno.WorkbenchScopeForbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Agent run cannot target bot %q outside authenticated bot scope %q.", b, caller.BotID),
 			)
 		}
 	}
 	if !allowDifferentSession {
 		if sid := strings.TrimSpace(reqSessionID); sid != "" && sid != caller.SessionID {
-			return errno.WorkbenchScopeForbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Agent run cannot target session %q outside authenticated session scope %q.", sid, caller.SessionID),
 			)
 		}
@@ -340,7 +340,7 @@ func (s *Service) resolveFocusTarget(
 	switch targetType {
 	case "mission_control", "automations", "settings":
 		if caller.IsAgentRun {
-			return resolvedFocusTarget{}, errno.WorkbenchScopeForbidden.WithMessage(
+			return resolvedFocusTarget{}, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Agent run cannot navigate to host global view %q.", targetType),
 			)
 		}
@@ -393,7 +393,7 @@ func (s *Service) resolveFocusBot(ctx context.Context, caller FocusCaller, req F
 		return resolvedFocusTarget{}, err
 	}
 	if caller.IsAgentRun && botRow.ID != caller.BotID {
-		return resolvedFocusTarget{}, errno.WorkbenchScopeForbidden.WithMessage(
+		return resolvedFocusTarget{}, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Agent run cannot navigate to bot %q outside authenticated bot scope %q.", botRow.ID, caller.BotID),
 		)
 	}
@@ -407,7 +407,7 @@ func (s *Service) resolveFocusBot(ctx context.Context, caller FocusCaller, req F
 func (s *Service) lookupBotByIDOrName(ctx context.Context, ref string) (*model.Bot, error) {
 	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(ref), "@"))
 	if cleaned == "" {
-		return nil, errno.ResourceNotFound.WithMessage("Bot not found.")
+		return nil, errno.NotFound.WithMessage("Bot not found.")
 	}
 	if s.db == nil {
 		return &model.Bot{ID: cleaned, Name: cleaned}, nil
@@ -425,7 +425,7 @@ func (s *Service) lookupBotByIDOrName(ctx context.Context, ref string) (*model.B
 		First()
 	if nErr != nil {
 		if errors.Is(nErr, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q not found.", ref)).
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q not found.", ref)).
 				WithDetails(map[string]string{"entity": "bot", "entity_id": ref})
 		}
 		return nil, fmt.Errorf("lookup bot by name %q: %w", cleaned, nErr)
@@ -460,7 +460,7 @@ func (s *Service) resolveFocusSession(ctx context.Context, caller FocusCaller, r
 			return resolvedFocusTarget{}, aErr
 		}
 		if !allowed {
-			return resolvedFocusTarget{}, errno.WorkbenchScopeForbidden.WithMessage(
+			return resolvedFocusTarget{}, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Agent run cannot open session %q outside its own session or descendant subtree.", sid),
 			)
 		}
@@ -479,13 +479,13 @@ func (s *Service) resolveFocusSession(ctx context.Context, caller FocusCaller, r
 
 func (s *Service) loadSessionRow(ctx context.Context, sid string) (*model.Session, error) {
 	if s.db == nil {
-		return nil, errno.ResourceNotFound.WithMessage("Session not found.")
+		return nil, errno.NotFound.WithMessage("Session not found.")
 	}
 	sessQ := s.db.ReaderQuery.Session
 	row, err := sessQ.WithContext(ctx).Where(sessQ.ID.Eq(sid)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q not found.", sid)).
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q not found.", sid)).
 				WithDetails(map[string]string{"entity": "session", "entity_id": sid})
 		}
 		return nil, fmt.Errorf("lookup session %q: %w", sid, err)
@@ -548,13 +548,13 @@ func (s *Service) resolveFocusWorkItem(ctx context.Context, caller FocusCaller, 
 		return resolvedFocusTarget{}, errno.ValidationError.WithMessage("target_id is required for target_type=work_item.")
 	}
 	if s.db == nil {
-		return resolvedFocusTarget{}, errno.ResourceNotFound.WithMessage("Work item not found.")
+		return resolvedFocusTarget{}, errno.NotFound.WithMessage("Work item not found.")
 	}
 	itemQ := s.db.ReaderQuery.WorkItem
 	row, err := itemQ.WithContext(ctx).Where(itemQ.ID.Eq(itemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return resolvedFocusTarget{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q not found.", itemID)).
+			return resolvedFocusTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Work item %q not found.", itemID)).
 				WithDetails(map[string]string{"entity": "work_item", "entity_id": itemID})
 		}
 		return resolvedFocusTarget{}, fmt.Errorf("lookup work item %q: %w", itemID, err)
@@ -565,7 +565,7 @@ func (s *Service) resolveFocusWorkItem(ctx context.Context, caller FocusCaller, 
 				return resolvedFocusTarget{}, checkErr
 			}
 		} else if row.OwnerBotID != caller.BotID && (row.OriginBotID == nil || *row.OriginBotID != caller.BotID) {
-			return resolvedFocusTarget{}, errno.WorkItemScopeForbidden.WithMessage(
+			return resolvedFocusTarget{}, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Work item %q is outside caller read scope.", itemID),
 			)
 		}
@@ -611,17 +611,17 @@ func (s *Service) resolveFocusTerminal(ctx context.Context, caller FocusCaller, 
 		}
 	}
 	if !found {
-		return resolvedFocusTarget{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Terminal %q not found.", tid)).
+		return resolvedFocusTarget{}, errno.NotFound.WithMessage(fmt.Sprintf("Terminal %q not found.", tid)).
 			WithDetails(map[string]string{"entity": "terminal", "entity_id": tid})
 	}
 	if caller.IsAgentRun {
 		if reqWT := strings.TrimSpace(req.WorktreeID); reqWT != "" && reqWT != wtID {
-			return resolvedFocusTarget{}, errno.WorkbenchScopeForbidden.WithMessage(
+			return resolvedFocusTarget{}, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Worktree %q does not match terminal %q scope.", reqWT, tid),
 			)
 		}
 		if !s.isTerminalVisibleToAgent(ctx, caller, tid, wtID, meta, hasMeta) {
-			return resolvedFocusTarget{}, errno.WorkbenchScopeForbidden.WithMessage(
+			return resolvedFocusTarget{}, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Terminal %q is outside caller lease and worktree scope.", tid),
 			)
 		}
@@ -772,7 +772,7 @@ func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, ra
 	}
 	elloHomes := s.collectForbiddenElloHomes()
 	if wsfiles.IsSensitivePath(cleaned, elloHomes) {
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
 	}
 
 	reqWT := strings.TrimSpace(req.WorktreeID)
@@ -783,7 +783,7 @@ func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, ra
 		}
 		realRoot, rErr := wsfiles.ResolveRootReal(wtRow.Path)
 		if rErr != nil {
-			return resolvedFocusTarget{}, errno.ResourceNotFound.WithMessage("Worktree root directory not found.")
+			return resolvedFocusTarget{}, errno.NotFound.WithMessage("Worktree root directory not found.")
 		}
 		root := workbenchFileRoot{
 			Kind:           wsfiles.FileScopeRootWorktree,
@@ -813,7 +813,7 @@ func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, ra
 	// against known worktree roots first, otherwise validate an existing non-sensitive regular file.
 	for _, seg := range strings.Split(filepath.ToSlash(cleaned), "/") {
 		if seg == ".." {
-			return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
+			return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
 		}
 	}
 	if !filepath.IsAbs(cleaned) {
@@ -843,24 +843,24 @@ func (s *Service) resolveHostFocusFile(ctx context.Context, req FocusRequest, ra
 	realAbs, cErr := wsgit.CanonicalizePath(cleaned)
 	if cErr != nil {
 		if errors.Is(cErr, os.ErrNotExist) {
-			return resolvedFocusTarget{}, errno.ResourceNotFound.WithMessage("File not found.").
+			return resolvedFocusTarget{}, errno.NotFound.WithMessage("File not found.").
 				WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawPath})
 		}
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage(cErr.Error())
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(cErr.Error())
 	}
 	if wsfiles.IsSensitivePath(realAbs, elloHomes) {
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.")
 	}
 	fi, statErr := os.Stat(realAbs)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
-			return resolvedFocusTarget{}, errno.ResourceNotFound.WithMessage("File not found.").
+			return resolvedFocusTarget{}, errno.NotFound.WithMessage("File not found.").
 				WithDetails(map[string]string{"entity": "workspace_file", "entity_id": rawPath})
 		}
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage(statErr.Error())
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(statErr.Error())
 	}
 	if !fi.Mode().IsRegular() {
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage("Target path must be a regular file.")
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Target path must be a regular file.")
 	}
 	return resolvedFocusTarget{
 		targetID:  realAbs,
@@ -885,7 +885,7 @@ func (s *Service) resolveFocusURL(ctx context.Context, caller FocusCaller, req F
 	lower := strings.ToLower(strings.TrimSpace(rawURL))
 	for _, blocked := range []string{"javascript:", "data:", "vbscript:", "blob:", "about:"} {
 		if strings.HasPrefix(lower, blocked) {
-			return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage(
+			return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(
 				fmt.Sprintf("URL scheme %q is forbidden.", strings.TrimSuffix(blocked, ":")),
 			)
 		}
@@ -948,7 +948,7 @@ func (s *Service) resolveFocusURL(ctx context.Context, caller FocusCaller, req F
 	// Host local .html preview path or file:// URI.
 	isWinDrive := len(rawURL) >= 2 && safefs.IsASCIIAlpha(rawURL[0]) && rawURL[1] == ':'
 	if idx := strings.Index(rawURL, "://"); idx > 0 && !strings.EqualFold(rawURL[:idx], "file") && !isWinDrive {
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage(
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Unsupported URL scheme %q.", rawURL[:idx]),
 		)
 	}
@@ -963,7 +963,7 @@ func (s *Service) resolveFocusURL(ctx context.Context, caller FocusCaller, req F
 	}
 	ext := strings.ToLower(filepath.Ext(resFile.filePath))
 	if ext != ".html" && ext != ".htm" {
-		return resolvedFocusTarget{}, errno.WorkbenchPathForbidden.WithMessage("Local URL preview only permits .html/.htm files.")
+		return resolvedFocusTarget{}, errno.WorkspacePathForbidden.WithMessage("Local URL preview only permits .html/.htm files.")
 	}
 	absForURI := resFile.filePath
 	if resFile.worktreeID != "" && !filepath.IsAbs(absForURI) {
@@ -1003,7 +1003,7 @@ func (s *Service) resolveRequestedWorktree(
 					return "", "", vErr
 				}
 				if !visible {
-					return "", "", errno.WorkbenchScopeForbidden.WithMessage(
+					return "", "", errno.AuthForbidden.WithMessage(
 						fmt.Sprintf("Worktree %q is outside caller visible project scope.", reqWT),
 					)
 				}
@@ -1045,7 +1045,7 @@ func (s *Service) resolveAgentBoundWorktree(ctx context.Context, caller FocusCal
 	}
 	wtRow, wErr := s.loadWorktreeRow(ctx, effWTID)
 	if wErr != nil {
-		if errors.Is(wErr, errno.ResourceNotFound) {
+		if errors.Is(wErr, errno.NotFound) {
 			return effWTID, "", nil
 		}
 		return "", "", wErr
@@ -1065,13 +1065,13 @@ func (s *Service) isWorktreeProjectVisible(ctx context.Context, caller FocusCall
 
 func (s *Service) loadWorktreeRow(ctx context.Context, wid string) (*model.Worktree, error) {
 	if s.db == nil {
-		return nil, errno.ResourceNotFound.WithMessage("Worktree not found.")
+		return nil, errno.NotFound.WithMessage("Worktree not found.")
 	}
 	wtQ := s.db.ReaderQuery.Worktree
 	row, err := wtQ.WithContext(ctx).Where(wtQ.ID.Eq(wid)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", wid)).
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", wid)).
 				WithDetails(map[string]string{"entity": "worktree", "entity_id": wid})
 		}
 		return nil, fmt.Errorf("lookup worktree %q: %w", wid, err)
@@ -1130,7 +1130,7 @@ func (s *Service) matchRegisteredWorktreeForHostFile(
 func relativePathUnderRoot(cleaned, realRoot string) (string, error) {
 	for _, seg := range strings.Split(filepath.ToSlash(cleaned), "/") {
 		if seg == ".." {
-			return "", errno.WorkbenchPathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
+			return "", errno.WorkspacePathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
 		}
 	}
 	if !filepath.IsAbs(cleaned) {
@@ -1156,7 +1156,7 @@ func relativePathUnderRoot(cleaned, realRoot string) (string, error) {
 			}
 		}
 	}
-	return "", errno.WorkbenchPathForbidden.WithMessage("Path escapes requested worktree root.")
+	return "", errno.WorkspacePathForbidden.WithMessage("Path escapes requested worktree root.")
 }
 
 func firstNonEmptyString(vals ...string) string {

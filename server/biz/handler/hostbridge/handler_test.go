@@ -48,7 +48,7 @@ func (v *stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ str
 	}
 	p, ok := v.tokens[rawToken]
 	if !ok {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	copyP := *p
 	return &copyP, nil
@@ -198,7 +198,7 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-e2e-2", Scopes: []string{middleware.ScopeHostBridge, middleware.ScopeHostArtifactUpload}},
 		},
 		tokenErrors: map[string]error{
-			"tok-forbidden": errno.Forbidden,
+			"tok-forbidden": errno.AuthForbidden,
 		},
 	}
 
@@ -365,7 +365,7 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 		t.Fatalf("expected WS 4403 immediate stop (code=43, attempts=1), got code=%d attempts=%d err=%v", uiCode, uiAgent.ConnectAttempts(), uiErr)
 	}
 
-	// 6. Verifier returning errno.Forbidden maps to WS 4403 (not 4401) and stops immediately (exit 43).
+	// 6. Verifier returning errno.AuthForbidden maps to WS 4403 (not 4401) and stops immediately (exit 43).
 	forbAgent := node.NewNodeAgent(node.AgentOptions{
 		Config: node.Config{
 			Version:           1,
@@ -383,7 +383,7 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	})
 	forbCode, forbErr := forbAgent.Run(context.Background())
 	if forbErr == nil || forbCode != 43 || forbAgent.FatalCloseCode() != 4403 || forbAgent.ConnectAttempts() != 1 {
-		t.Fatalf("expected errno.Forbidden -> WS 4403 immediate stop, got code=%d close=%d attempts=%d err=%v",
+		t.Fatalf("expected errno.AuthForbidden -> WS 4403 immediate stop, got code=%d close=%d attempts=%d err=%v",
 			forbCode, forbAgent.FatalCloseCode(), forbAgent.ConnectAttempts(), forbErr)
 	}
 }
@@ -399,7 +399,7 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 			"tok-ui": {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{middleware.ScopeAPIRead, middleware.ScopeAPIWrite}},
 		},
 		tokenErrors: map[string]error{
-			"tok-forbidden": errno.Forbidden,
+			"tok-forbidden": errno.AuthForbidden,
 		},
 	}
 
@@ -420,7 +420,7 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 			wantCloseCode: 4403,
 		},
 		{
-			name:          "verifier errno.Forbidden rejected with WS 4403",
+			name:          "verifier errno.AuthForbidden rejected with WS 4403",
 			token:         "tok-forbidden",
 			wantExitCode:  43,
 			wantCloseCode: 4403,

@@ -834,7 +834,7 @@ func TestDelegateFollowupThreeTierSessionReuseVsFresh(t *testing.T) {
 		Summary:         &staleNote,
 		CallerSessionID: origSID,
 		CallerBotID:     worker.BotID,
-	}); !errors.Is(err, errno.StaleDispatch) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected 409 STALE_DISPATCH for superseded dispatch, got %v", err)
 	}
 

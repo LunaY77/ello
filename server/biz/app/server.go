@@ -90,12 +90,13 @@ func buildPublicServer(
 		otelOpt,
 	)
 	h.Use(
+		middleware.RequestID(),
+		otelMw,
+		middleware.TraceID(),
 		middleware.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
 			msg := redactor.RedactText(fmt.Sprintf("http panic recovered: %v\n%s\n", r, string(stack)))
 			_, _ = io.WriteString(errWriter, msg)
 		}),
-		middleware.RequestID(),
-		otelMw,
 		loopbackCORSMiddleware(),
 		middleware.BodyLimit(middleware.BodyLimitConfig{
 			DefaultMaxBytes: maxBody,
@@ -349,7 +350,7 @@ func makeWSAuthenticator(verifier middleware.TokenVerifier, channel string, requ
 	return func(r *http.Request) (string, int, string) {
 		principal, err := authenticateWSRequest(r, verifier, channel)
 		if err != nil {
-			if errors.Is(err, errno.Forbidden) {
+			if errors.Is(err, errno.AuthForbidden) {
 				return "", wsCloseForbidden, "Forbidden"
 			}
 			return "", constants.WSCloseDeviceRevoked, "Unauthorized"
@@ -371,7 +372,7 @@ func makePTYWSAuthenticator(verifier middleware.TokenVerifier) realtime.PTYWSAut
 	return func(r *http.Request) realtime.PTYWSAuthResult {
 		principal, err := authenticateWSRequest(r, verifier, "terminal")
 		if err != nil {
-			if errors.Is(err, errno.Forbidden) {
+			if errors.Is(err, errno.AuthForbidden) {
 				return realtime.PTYWSAuthResult{CloseCode: wsCloseForbidden, Reason: "Forbidden"}
 			}
 			return realtime.PTYWSAuthResult{CloseCode: constants.WSCloseDeviceRevoked, Reason: "Unauthorized"}

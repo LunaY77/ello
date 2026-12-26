@@ -255,7 +255,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 	if len(page2.Items) != 1 || page2.Items[0].ID == page1.Items[0].ID {
 		t.Fatalf("unexpected page2 items: %+v", page2)
 	}
-	if _, err := fx.svc.ListSessions(ctx, session.ListRequest{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.InvalidCursor) {
+	if _, err := fx.svc.ListSessions(ctx, session.ListRequest{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidCursor, got %v", err)
 	}
 
@@ -313,7 +313,7 @@ func TestSessionCRUDAndPagination(t *testing.T) {
 	if err := fx.svc.DeleteSession(ctx, second.ID); err != nil {
 		t.Fatalf("DeleteSession: %v", err)
 	}
-	if _, err := fx.svc.GetSession(ctx, second.ID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := fx.svc.GetSession(ctx, second.ID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound after delete, got %v", err)
 	}
 }
@@ -360,7 +360,7 @@ func TestSessionRecordsPaginationAndActiveFilter(t *testing.T) {
 		t.Fatalf("expected 1 remaining item on page 2, got %d", len(p2.Items))
 	}
 
-	if _, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Cursor: "invalid-seq-cursor"}); !errors.Is(err, errno.InvalidCursor) {
+	if _, err := fx.svc.ListRecords(ctx, sess.ID, session.RecordsRequest{Cursor: "invalid-seq-cursor"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidCursor, got %v", err)
 	}
 }
@@ -468,7 +468,7 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 	for _, badName := range []string{"bad/slash", `bad\back`, "bad`tick", "bad[br]", "bad<lt>", "bad\x00ctrl", "bad\u200bzero", "bad\u2028sep"} {
 		if _, err := fx.svc.CreateBotOffer(ctx, sess.ID, fx.botA, nil, session.BotCreateOfferRequest{
 			Name: badName,
-		}); !errors.Is(err, errno.InvalidBotName) {
+		}); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("CreateBotOffer(%q) = %v, want InvalidBotName", badName, err)
 		}
 	}
@@ -1466,7 +1466,7 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 	// Re-resolving a terminal offer must fail with 409 InboxAlreadyResolved and NOT invoke the callback again.
 	if _, err := svc.ResolveBotOffer(ctx, sess.ID, offer.OfferID, session.ResolveBotOfferRequest{
 		Status: session.BotOfferDismissed,
-	}); !errors.Is(err, errno.InboxAlreadyResolved) {
+	}); !errors.Is(err, errno.CollabAlreadyResolved) {
 		t.Fatalf("expected InboxAlreadyResolved re-resolving terminal offer, got %v", err)
 	}
 	if len(received) != 1 {
@@ -1509,7 +1509,7 @@ func TestResolveBotOfferInvokesOnBotOfferResolvedHook(t *testing.T) {
 		Status:         session.BotOfferCreated,
 		CreatedBotID:   &createdID,
 		CreatedBotName: &createdName,
-	}); !errors.Is(err, errno.InboxAlreadyResolved) {
+	}); !errors.Is(err, errno.CollabAlreadyResolved) {
 		t.Fatalf("expected InboxAlreadyResolved resolving cancelled offer, got %v", err)
 	}
 

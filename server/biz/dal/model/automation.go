@@ -50,6 +50,7 @@ type AutomationRun struct {
 	DeliveryReason *string `gorm:"column:delivery_reason"`
 	OutputSummary  *string `gorm:"column:output_summary"`
 	DurationMS     *int64  `gorm:"column:duration_ms"`
+	ErrorCode      *string `gorm:"column:error_code"`
 	ErrorMessage   *string `gorm:"column:error_message"`
 	StartedAt      string  `gorm:"column:started_at;not null"`
 	EndedAt        *string `gorm:"column:ended_at"`

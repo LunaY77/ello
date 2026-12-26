@@ -158,20 +158,20 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 	if _, err := fx.svc.InternalUpdateItem(ctx, scopeB, itemSwarm.ID, workitem.UpdateInput{
 		ExpectedRevision: itemSwarm.Revision,
 		Title:            &newTitle,
-	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("reverse swarm read-only should reject update, got %v", err)
 	}
-	if _, err := fx.svc.InternalAddComment(ctx, scopeB, itemSwarm.ID, "hijack comment", nil); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := fx.svc.InternalAddComment(ctx, scopeB, itemSwarm.ID, "hijack comment", nil); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("reverse swarm read-only should reject comment, got %v", err)
 	}
 	if _, err := fx.svc.InternalAddLink(ctx, scopeB, itemSwarm.ID, workitem.CreateLinkInput{
 		LinkKind: workitem.LinkKindURL, TargetRef: "https://example.com",
-	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("reverse swarm read-only should reject link, got %v", err)
 	}
 
 	// 3. Before sharing, Beta cannot read itemShared.
-	if _, err := fx.svc.InternalGetItem(ctx, scopeB, itemShared.ID); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := fx.svc.InternalGetItem(ctx, scopeB, itemShared.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkItemScopeForbidden before share, got %v", err)
 	}
 
@@ -187,10 +187,10 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 	if _, err := fx.svc.InternalUpdateItem(ctx, scopeB, itemShared.ID, workitem.UpdateInput{
 		ExpectedRevision: itemShared.Revision + 1,
 		Title:            &newTitle,
-	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("read share should reject update, got %v", err)
 	}
-	if _, err := fx.svc.InternalShareItem(ctx, scopeB, itemShared.ID, "gamma", workitem.ShareAccessRead); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := fx.svc.InternalShareItem(ctx, scopeB, itemShared.ID, "gamma", workitem.ShareAccessRead); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("read-only holder must not re-share item, got %v", err)
 	}
 
@@ -221,10 +221,10 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 	}
 
 	// 6. Unrelated Gamma remains strictly forbidden from both items.
-	if _, err := fx.svc.InternalGetItem(ctx, scopeC, itemShared.ID); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := fx.svc.InternalGetItem(ctx, scopeC, itemShared.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("Gamma should not access itemShared, got %v", err)
 	}
-	if _, err := fx.svc.InternalGetItem(ctx, scopeC, itemSwarm.ID); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := fx.svc.InternalGetItem(ctx, scopeC, itemSwarm.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("Gamma should not access itemSwarm, got %v", err)
 	}
 }
@@ -270,7 +270,7 @@ func TestWorkItemOrphanNeedsYouGuardAndFlatLifecycle(t *testing.T) {
 	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		ExpectedRevision: askRes.Item.Revision,
 		Status:           &stWaiting,
-	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemIllegalTransition for needs_you -> waiting, got %v", err)
 	}
 
@@ -469,7 +469,7 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		Body:         "Duplicate answer",
 		ReplyToAskID: &ask2.Comment.ID,
 	})
-	if !errors.Is(dupErr, errno.InboxAlreadyResolved) {
+	if !errors.Is(dupErr, errno.CollabAlreadyResolved) {
 		t.Fatalf("expected InboxAlreadyResolved on repeat answer, got %v", dupErr)
 	}
 
@@ -537,7 +537,7 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		ExpectedRevision: root.Revision,
 		Status:           &stDone,
 		Force:            true,
-	}); !errors.Is(err, errno.WorkItemGateFailed) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemGateFailed when Force=true without ForceReason, got %v", err)
 	}
 	forceReason := "Child tasks migrated to next sprint"
@@ -555,7 +555,7 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		ExpectedRevision: forcedRoot.Revision,
 		Status:           &stInProg,
 		AllowReopen:      false,
-	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemIllegalTransition when AllowReopen=false, got %v", err)
 	}
 	reopenedRoot, err := fx.svc.UpdateItem(ctx, root.ID, workitem.UpdateInput{
@@ -961,7 +961,7 @@ func TestWaitingNoteAutoClearedWhenLeavingWaiting(t *testing.T) {
 	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		AutoRevision: true,
 		Status:       &stWaitBlocked,
-	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemIllegalTransition for needs_you -> waiting, got %v", err)
 	}
 	if _, err := fx.svc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
@@ -1023,7 +1023,7 @@ func TestCreateItemResolvesOwnerBotNameAndRejectsOverlongComment(t *testing.T) {
 		OwnerBotID: "NoSuchBotName",
 		Title:      "Should fail",
 	})
-	if !errors.Is(err, errno.ResourceNotFound) {
+	if !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound for unknown owner bot name, got %v", err)
 	}
 
@@ -1036,15 +1036,15 @@ func TestCreateItemResolvesOwnerBotNameAndRejectsOverlongComment(t *testing.T) {
 	if !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for 16001-rune comment, got %v", err)
 	}
-	var eno errno.ErrNo
-	if !errors.As(err, &eno) {
-		t.Fatalf("expected errno.ErrNo, got %T", err)
+	eno, ok := errno.AsError(err)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", err)
 	}
-	if !strings.Contains(eno.Message, "16000") || !strings.Contains(eno.Message, "16001") {
-		t.Fatalf("expected untruncated rune counts in error message, got %q", eno.Message)
+	if !strings.Contains(eno.Detail(), "16000") || !strings.Contains(eno.Detail(), "16001") {
+		t.Fatalf("expected untruncated rune counts in error detail, got %q", eno.Detail())
 	}
-	if eno.Details["max_runes"] != "16000" || eno.Details["got_runes"] != "16001" {
-		t.Fatalf("expected max_runes=16000 got_runes=16001 in details, got %+v", eno.Details)
+	if eno.Details()["max_runes"] != "16000" || eno.Details()["got_runes"] != "16001" {
+		t.Fatalf("expected max_runes=16000 got_runes=16001 in details, got %+v", eno.Details())
 	}
 
 	// 4. Exact 16,000-rune comment succeeds.
@@ -1106,7 +1106,7 @@ func TestMultiSelectAskPersistsNormalizesAndWakesWithAskAnsweredSourceKind(t *te
 			SelectedOptionIDs: []string{"", "opt_1"},
 		},
 		DecidedVia: "app",
-	}, nil); !errors.Is(err, errno.InboxInvalidResolution) {
+	}, nil); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected InboxInvalidResolution for blank option ID, got %v", err)
 	}
 	note := "Run all in parallel"
@@ -1269,7 +1269,7 @@ func TestSharedArtifactsStoreRegisterListMetadataAndCompatibility(t *testing.T) 
 		if _, err := svc.RegisterArtifact(ctx, item.ID, workitem.RegisterArtifactInput{
 			Path: bad,
 			Data: []byte("bad"),
-		}); !errors.Is(err, errno.InvalidPathSegment) {
+		}); !errors.Is(err, errno.WorkspaceInvalidPath) {
 			t.Errorf("RegisterArtifact(%q): expected InvalidPathSegment, got %v", bad, err)
 		}
 	}

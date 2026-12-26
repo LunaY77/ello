@@ -85,12 +85,12 @@ var safeScopeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 func ValidateSafeScopeID(raw, label string) (string, error) {
 	id := strings.TrimSpace(raw)
 	if id == "" || id == "." || id == ".." || !safeScopeIDRe.MatchString(id) {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s %q.", label, raw),
 		).WithDetails(map[string]string{"label": label, "value": raw})
 	}
 	if safefs.HasTrailingDotOrSpace(id) || safefs.IsWindowsReservedDeviceName(id) || strings.ContainsRune(id, ':') {
-		return "", errno.HardBlockedL3.WithMessage(
+		return "", errno.PolicyBlocked.WithMessage(
 			fmt.Sprintf("Forbidden %s segment %q.", label, raw),
 		).WithDetails(map[string]string{"label": label, "value": raw})
 	}
@@ -165,7 +165,7 @@ func ParseExplicitScopedFilePath(raw string) (FileScopeRoot, string, bool, error
 	rest := norm[colon+1:]
 	slash := strings.IndexByte(rest, '/')
 	if slash <= 0 || slash >= len(rest)-1 {
-		return FileScopeRoot{}, "", true, errno.InvalidWorkspacePath.WithMessage(
+		return FileScopeRoot{}, "", true, errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Scoped file path %q must use '<kind>:<id>/<relative_path>' format.", raw),
 		)
 	}
@@ -176,7 +176,7 @@ func ParseExplicitScopedFilePath(raw string) (FileScopeRoot, string, bool, error
 		return FileScopeRoot{}, "", true, err
 	}
 	if strings.TrimSpace(relPart) == "" {
-		return FileScopeRoot{}, "", true, errno.InvalidWorkspacePath.WithMessage("Scoped file relative path must not be empty.")
+		return FileScopeRoot{}, "", true, errno.WorkspaceInvalidPath.WithMessage("Scoped file relative path must not be empty.")
 	}
 	return FileScopeRoot{Kind: kind, ID: safeID}, relPart, true, nil
 }
@@ -441,14 +441,14 @@ func resolveFileScopeDirs(
 	}
 	if parsed.Kind == FileScopeRootWorktree {
 		if db == nil {
-			return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Worktree not found.").
+			return resolvedFileScope{}, errno.NotFound.WithMessage("Worktree not found.").
 				WithDetails(map[string]string{"entity": "worktree", "entity_id": parsed.ID})
 		}
 		w := db.ReaderQuery.Worktree
 		row, wErr := w.WithContext(ctx).Where(w.ID.Eq(parsed.ID)).First()
 		if wErr != nil {
 			if errors.Is(wErr, gorm.ErrRecordNotFound) {
-				return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Worktree not found.").
+				return resolvedFileScope{}, errno.NotFound.WithMessage("Worktree not found.").
 					WithDetails(map[string]string{"entity": "worktree", "entity_id": parsed.ID})
 			}
 			return resolvedFileScope{}, fmt.Errorf("load worktree %q: %w", parsed.ID, wErr)
@@ -462,11 +462,11 @@ func resolveFileScopeDirs(
 
 	homeDir := ResolveDefaultElloHome(elloHome)
 	if homeDir == "" {
-		return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Ello home directory is not configured.")
+		return resolvedFileScope{}, errno.NotFound.WithMessage("Ello home directory is not configured.")
 	}
 	homeReal, err := ResolveRootReal(homeDir)
 	if err != nil {
-		return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Ello home directory not found.").
+		return resolvedFileScope{}, errno.NotFound.WithMessage("Ello home directory not found.").
 			WithDetails(map[string]string{"entity": string(parsed.Kind), "entity_id": parsed.ID})
 	}
 
@@ -476,7 +476,7 @@ func resolveFileScopeDirs(
 			botQ := db.ReaderQuery.Bot
 			if _, bErr := botQ.WithContext(ctx).Where(botQ.ID.Eq(parsed.ID)).First(); bErr != nil {
 				if errors.Is(bErr, gorm.ErrRecordNotFound) {
-					return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Bot workspace not found.").
+					return resolvedFileScope{}, errno.NotFound.WithMessage("Bot workspace not found.").
 						WithDetails(map[string]string{"entity": "bot", "entity_id": parsed.ID})
 				}
 				return resolvedFileScope{}, fmt.Errorf("load bot %q: %w", parsed.ID, bErr)
@@ -497,7 +497,7 @@ func resolveFileScopeDirs(
 			itemQ := db.ReaderQuery.WorkItem
 			if _, iErr := itemQ.WithContext(ctx).Where(itemQ.ID.Eq(parsed.ID)).First(); iErr != nil {
 				if errors.Is(iErr, gorm.ErrRecordNotFound) {
-					return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Work item artifacts not found.").
+					return resolvedFileScope{}, errno.NotFound.WithMessage("Work item artifacts not found.").
 						WithDetails(map[string]string{"entity": "work_item", "entity_id": parsed.ID})
 				}
 				return resolvedFileScope{}, fmt.Errorf("load work item %q: %w", parsed.ID, iErr)
@@ -522,7 +522,7 @@ func resolveFileScopeDirs(
 			sessQ := db.ReaderQuery.Session
 			if _, sErr := sessQ.WithContext(ctx).Where(sessQ.ID.Eq(parsed.ID)).First(); sErr != nil {
 				if errors.Is(sErr, gorm.ErrRecordNotFound) {
-					return resolvedFileScope{}, errno.ResourceNotFound.WithMessage("Session scratch directory not found.").
+					return resolvedFileScope{}, errno.NotFound.WithMessage("Session scratch directory not found.").
 						WithDetails(map[string]string{"entity": "session", "entity_id": parsed.ID})
 				}
 				return resolvedFileScope{}, fmt.Errorf("load session %q: %w", parsed.ID, sErr)
@@ -539,7 +539,7 @@ func resolveFileScopeDirs(
 			ReadOnly: true,
 		}, nil
 	default:
-		return resolvedFileScope{}, errno.InvalidWorkspacePath.WithMessage("Unsupported file scope root.")
+		return resolvedFileScope{}, errno.WorkspaceInvalidPath.WithMessage("Unsupported file scope root.")
 	}
 }
 
@@ -549,11 +549,11 @@ func resolveFileScopeDirs(
 // an uninitialized workspace/artifacts folder from a security violation.
 func verifyContainedManagedDir(homeReal, candidateDir string) (string, error) {
 	if candidateDir == "" || !wsgit.IsWithinRoot(homeReal, candidateDir) {
-		return "", errno.HardBlockedL3.WithMessage("Managed scope root escapes ELLO_HOME boundary.")
+		return "", errno.PolicyBlocked.WithMessage("Managed scope root escapes ELLO_HOME boundary.")
 	}
 	rel, err := filepath.Rel(homeReal, candidateDir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", errno.HardBlockedL3.WithMessage("Managed scope root escapes ELLO_HOME boundary.")
+		return "", errno.PolicyBlocked.WithMessage("Managed scope root escapes ELLO_HOME boundary.")
 	}
 	cur := homeReal
 	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
@@ -563,18 +563,18 @@ func verifyContainedManagedDir(homeReal, candidateDir string) (string, error) {
 			if errors.Is(lErr, os.ErrNotExist) {
 				return candidateDir, nil
 			}
-			return "", errno.HardBlockedL3.WithMessage("Failed to inspect managed scope root.").WithCause(lErr)
+			return "", errno.PolicyBlocked.WithMessage("Failed to inspect managed scope root.").WithCause(lErr)
 		}
 		if isLink {
-			return "", errno.HardBlockedL3.WithMessage("Managed scope root must not traverse symlinks or NTFS junctions.")
+			return "", errno.PolicyBlocked.WithMessage("Managed scope root must not traverse symlinks or NTFS junctions.")
 		}
 	}
 	realDir, rErr := wsgit.CanonicalizePath(candidateDir)
 	if rErr != nil {
-		return "", errno.HardBlockedL3.WithMessage("Failed to canonicalize managed scope root.").WithCause(rErr)
+		return "", errno.PolicyBlocked.WithMessage("Failed to canonicalize managed scope root.").WithCause(rErr)
 	}
 	if !wsgit.IsWithinRoot(homeReal, realDir) {
-		return "", errno.HardBlockedL3.WithMessage("Managed scope root escapes ELLO_HOME boundary.")
+		return "", errno.PolicyBlocked.WithMessage("Managed scope root escapes ELLO_HOME boundary.")
 	}
 	return realDir, nil
 }

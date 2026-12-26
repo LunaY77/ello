@@ -69,7 +69,7 @@ func (u *UsageService) GetUsage(ctx context.Context, q UsageQuery) (*UsageReport
 		return nil, err
 	}
 	if q.Harness != "" && !sse.IsValidHarnessID(string(q.Harness)) {
-		return nil, errno.InvalidParameter.WithMessage(fmt.Sprintf("Unsupported harness filter %q.", q.Harness))
+		return nil, errno.InvalidRequest.WithMessage(fmt.Sprintf("Unsupported harness filter %q.", q.Harness))
 	}
 
 	nowDT := u.clock().UTC()
@@ -243,7 +243,7 @@ func resolveUsageWindow(w UsageWindow) (time.Duration, int, error) {
 	case UsageWindow90d:
 		return 90 * 24 * time.Hour, 90, nil
 	default:
-		return 0, 0, errno.InvalidParameter.WithMessage(fmt.Sprintf("Unsupported usage window %q.", w))
+		return 0, 0, errno.InvalidRequest.WithMessage(fmt.Sprintf("Unsupported usage window %q.", w))
 	}
 }
 

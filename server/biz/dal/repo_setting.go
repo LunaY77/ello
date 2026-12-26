@@ -29,7 +29,7 @@ func (r *AppSettingRepo) Get(ctx context.Context, key string) (*model.AppSetting
 	row, err := s.WithContext(ctx).Where(s.Key.Eq(key)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("app_setting %q not found", key)).WithCause(err)
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("app_setting %q not found", key)).WithCause(err)
 		}
 		return nil, fmt.Errorf("get app_setting %q: %w", key, err)
 	}
@@ -49,7 +49,7 @@ func (r *AppSettingRepo) ListAll(ctx context.Context) ([]*model.AppSetting, erro
 // Set creates or updates an app_settings row inside WriteTx and emits a
 // change_events record. When expectedRevision is non-nil, the update enforces
 // optimistic locking and returns errno.RevisionConflict on mismatch or
-// errno.ResourceNotFound if the key does not exist.
+// errno.NotFound if the key does not exist.
 func (r *AppSettingRepo) Set(
 	ctx context.Context,
 	key string,
@@ -88,7 +88,7 @@ func (r *AppSettingRepo) Set(
 }
 
 // Delete removes an app_settings row by key inside WriteTx and emits a deletion
-// change_events record. Returns errno.ResourceNotFound if key does not exist.
+// change_events record. Returns errno.NotFound if key does not exist.
 func (r *AppSettingRepo) Delete(ctx context.Context, key string) error {
 	return r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
 		s := tx.AppSetting
@@ -97,7 +97,7 @@ func (r *AppSettingRepo) Delete(ctx context.Context, key string) error {
 			return nil, fmt.Errorf("delete app_setting %q: %w", key, err)
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("app_setting %q not found", key))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("app_setting %q not found", key))
 		}
 		return []OutboxEvent{{
 			Entity:   "settings",
@@ -128,7 +128,7 @@ func updateSettingOptimistic(
 	if res.RowsAffected == 0 {
 		existing, getErr := s.WithContext(ctx).Where(s.Key.Eq(key)).First()
 		if errors.Is(getErr, gorm.ErrRecordNotFound) {
-			return nil, OutboxEvent{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("app_setting %q not found", key))
+			return nil, OutboxEvent{}, errno.NotFound.WithMessage(fmt.Sprintf("app_setting %q not found", key))
 		}
 		if getErr != nil {
 			return nil, OutboxEvent{}, fmt.Errorf("check app_setting %q revision: %w", key, getErr)

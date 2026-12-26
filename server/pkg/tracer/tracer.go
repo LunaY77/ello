@@ -268,13 +268,21 @@ func StartSpan(ctx context.Context, name string, attrs ...attribute.KeyValue) (c
 	return tr.Start(ctx, name)
 }
 
-// ActiveTraceID extracts the 32-hex OTel trace ID from ctx, if valid.
+// ActiveTraceID extracts the 32-character lowercase hex OTel trace ID from ctx
+// when an active, valid non-zero SpanContext is present; otherwise returns "".
 func ActiveTraceID(ctx context.Context) string {
-	sc := trace.SpanContextFromContext(ctx)
-	if !sc.IsValid() {
+	if ctx == nil {
 		return ""
 	}
-	return sc.TraceID().String()
+	sc := trace.SpanContextFromContext(ctx)
+	if !sc.IsValid() || !sc.TraceID().IsValid() {
+		return ""
+	}
+	id := strings.ToLower(sc.TraceID().String())
+	if !IsValidTraceID(id) {
+		return ""
+	}
+	return id
 }
 
 // IsValidTraceID reports whether raw is a valid 32-character non-zero lowercase hex trace ID.

@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bytedance/gopkg/util/gopool"
-	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -327,7 +327,7 @@ func (p *WatchPoller) pollTarget(ctx context.Context, key watchTargetKey, now ti
 		InstallationID: p.cfg.InstallationID,
 	})
 	if err != nil {
-		hlog.Debugf("github watch-pr poll skipped subject=%s host=%s: %v", key.subject, key.host, err)
+		slog.DebugContext(ctx, "github watch-pr poll skipped", "subject", key.subject, "host", key.host, "err", err)
 		return false, err
 	}
 
@@ -338,7 +338,7 @@ func (p *WatchPoller) pollTarget(ctx context.Context, key watchTargetKey, now ti
 	if p.cfg.OnEvent != nil {
 		for _, ev := range events {
 			if evErr := p.cfg.OnEvent(ctx, ev); evErr != nil {
-				hlog.Warnf("github watch-pr poll event callback failed event=%s subject=%s: %v", ev.EventType, ev.Subject, evErr)
+				slog.WarnContext(ctx, "github watch-pr poll event callback failed", "event", ev.EventType, "subject", ev.Subject, "err", evErr)
 			}
 		}
 	}

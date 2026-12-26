@@ -239,7 +239,7 @@ func TestDelegateSpawnWithWorkItemAutoGrantsReadShareWithoutDowngradingWrite(t *
 	if _, err := wiSvc.InternalGetItem(ctx, workerScope, item.ID); err != nil {
 		t.Fatalf("expected worker readonly get to succeed: %v", err)
 	}
-	if _, err := wiSvc.InternalAddComment(ctx, workerScope, item.ID, "unauthorized write", nil); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	if _, err := wiSvc.InternalAddComment(ctx, workerScope, item.ID, "unauthorized write", nil); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkItemScopeForbidden on worker write, got %v", err)
 	}
 
@@ -438,7 +438,7 @@ func TestDelegateCancelStopsRunAndReleasesLease(t *testing.T) {
 		TaskID:          sp.Task.ID,
 		CallerSessionID: sp.Target.SessionID,
 		CallerBotID:     worker.BotID,
-	}); !errors.Is(err, errno.SwarmScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("worker Cancel = %v, want SWARM_SCOPE_FORBIDDEN", err)
 	}
 
@@ -464,7 +464,7 @@ func TestDelegateCancelStopsRunAndReleasesLease(t *testing.T) {
 		TaskID:          sp.Task.ID,
 		CallerSessionID: coord.SessionID,
 		CallerBotID:     coord.BotID,
-	}); !errors.Is(err, errno.SwarmInvalidState) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("duplicate Cancel = %v, want SWARM_INVALID_STATE", err)
 	}
 }

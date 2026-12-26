@@ -8,13 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/common/hlog"
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -61,7 +61,7 @@ func NewGitHubAdapter(
 	trimmed := strings.TrimSpace(string(cfg.ConfigJSON))
 	if trimmed != "" && trimmed != "{}" && trimmed != "null" {
 		if err := json.Unmarshal([]byte(trimmed), &acfg); err != nil {
-			return nil, errno.ConnectorInvalidConfig.WithMessage("Invalid GitHub connector config JSON.").WithCause(err)
+			return nil, errno.ValidationError.WithMessage("Invalid GitHub connector config JSON.").WithCause(err)
 		}
 	}
 	if acfg.AuthMode == "" {
@@ -71,7 +71,7 @@ func NewGitHubAdapter(
 		acfg.Host = "github.com"
 	}
 	if _, err := ValidateGitHubHost(acfg.Host); err != nil {
-		return nil, errno.ConnectorInvalidConfig.WithMessage(err.Error()).WithCause(err)
+		return nil, errno.ValidationError.WithMessage(err.Error()).WithCause(err)
 	}
 	seenCache, err := lru.New[string, struct{}](githubWebhookDeliveryCap)
 	if err != nil {
@@ -134,7 +134,7 @@ func (a *Adapter) Connect(ctx context.Context, rt core.RuntimeContext) error {
 	poller.Start(context.WithoutCancel(ctx))
 	if rt.OnStateChange != nil {
 		if cbErr := rt.OnStateChange(ctx, core.StateConnected, nil); cbErr != nil {
-			hlog.Warnf("github adapter state callback failed connector_id=%s: %v", a.cfg.ConnectorID, cbErr)
+			slog.WarnContext(ctx, "github adapter state callback failed", "connector_id", a.cfg.ConnectorID, "err", cbErr)
 		}
 	}
 	return nil
@@ -152,7 +152,7 @@ func (a *Adapter) failConnect(ctx context.Context, rt core.RuntimeContext, err e
 	a.mu.Unlock()
 	if rt.OnStateChange != nil {
 		if cbErr := rt.OnStateChange(ctx, core.StateError, &msg); cbErr != nil {
-			hlog.Warnf("github adapter error state callback failed connector_id=%s: %v", a.cfg.ConnectorID, cbErr)
+			slog.WarnContext(ctx, "github adapter error state callback failed", "connector_id", a.cfg.ConnectorID, "err", cbErr)
 		}
 	}
 	return err
@@ -249,7 +249,7 @@ func (a *Adapter) Send(ctx context.Context, peerID string, payload core.Outbound
 		ID int64 `json:"id"`
 	}
 	if uErr := json.Unmarshal(raw, &created); uErr != nil {
-		hlog.Warnf("github comment response decode failed peer=%s: %v", peerID, uErr)
+		slog.WarnContext(ctx, "github comment response decode failed", "peer", peerID, "err", uErr)
 	}
 	var extID *string
 	if created.ID > 0 {
@@ -385,13 +385,13 @@ func (a *Adapter) HandleWebhook(
 
 func (a *Adapter) resolveWebhookSecret(ctx context.Context) (string, error) {
 	if a.secrets == nil {
-		return "", errno.GitHubWebhookSignatureInvalid.WithMessage("Webhook secret is not configured on this GitHub connector.")
+		return "", errno.AuthUnauthenticated.WithMessage("Webhook secret is not configured on this GitHub connector.")
 	}
 	encRef := core.ExtractEncryptKeyRef(string(a.cfg.ConfigJSON))
 	if encRef != nil {
 		val, ok, err := a.secrets.Resolve(ctx, encRef)
 		if err != nil {
-			return "", errno.GitHubWebhookSignatureInvalid.WithMessage("Failed to resolve webhook secret.").WithCause(err)
+			return "", errno.AuthUnauthenticated.WithMessage("Failed to resolve webhook secret.").WithCause(err)
 		}
 		if ok && strings.TrimSpace(val) != "" {
 			return strings.TrimSpace(val), nil
@@ -400,13 +400,13 @@ func (a *Adapter) resolveWebhookSecret(ctx context.Context) (string, error) {
 	if a.cfg.SecretRef != nil {
 		val, ok, err := a.secrets.Resolve(ctx, a.cfg.SecretRef)
 		if err != nil {
-			return "", errno.GitHubWebhookSignatureInvalid.WithMessage("Failed to resolve webhook secret.").WithCause(err)
+			return "", errno.AuthUnauthenticated.WithMessage("Failed to resolve webhook secret.").WithCause(err)
 		}
 		if ok && strings.TrimSpace(val) != "" {
 			return strings.TrimSpace(val), nil
 		}
 	}
-	return "", errno.GitHubWebhookSignatureInvalid.WithMessage("Webhook secret is not configured on this GitHub connector.")
+	return "", errno.AuthUnauthenticated.WithMessage("Webhook secret is not configured on this GitHub connector.")
 }
 
 func (a *Adapter) claimDelivery(ctx context.Context, deliveryID, githubEvent string, rawBody []byte) (string, bool, error) {
@@ -455,7 +455,7 @@ func (a *Adapter) rollbackDelivery(ctx context.Context, dedupeKey string) {
 		_, delErr := ik.WithContext(rbCtx).Where(ik.IdemKey.Eq(dedupeKey)).Delete()
 		return nil, delErr
 	}); err != nil {
-		hlog.Warnf("github webhook dedupe rollback failed key=%s: %v", dedupeKey, err)
+		slog.WarnContext(ctx, "github webhook dedupe rollback failed", "key", dedupeKey, "err", err)
 	}
 }
 
@@ -490,29 +490,29 @@ func ComputeGitHubSignature256(secret string, rawBody []byte) string {
 
 // VerifyGitHubWebhookSignature performs constant-time HMAC-SHA256 verification
 // of X-Hub-Signature-256. Missing/blank secrets or malformed/mismatched
-// signatures always fail closed with errno.GitHubWebhookSignatureInvalid.
+// signatures always fail closed with errno.AuthUnauthenticated.
 func VerifyGitHubWebhookSignature(secret string, rawBody []byte, signatureHeader string) error {
 	cleanSecret := strings.TrimSpace(secret)
 	if cleanSecret == "" {
-		return errno.GitHubWebhookSignatureInvalid.WithMessage("Webhook secret is not configured on this GitHub connector.")
+		return errno.AuthUnauthenticated.WithMessage("Webhook secret is not configured on this GitHub connector.")
 	}
 	sig := strings.TrimSpace(signatureHeader)
 	if !strings.HasPrefix(sig, "sha256=") {
-		return errno.GitHubWebhookSignatureInvalid.WithMessage("Missing or malformed X-Hub-Signature-256 header.")
+		return errno.AuthUnauthenticated.WithMessage("Missing or malformed X-Hub-Signature-256 header.")
 	}
 	providedHex := sig[len("sha256="):]
 	if !isLowerHex64(providedHex) {
-		return errno.GitHubWebhookSignatureInvalid.WithMessage("Malformed X-Hub-Signature-256 digest.")
+		return errno.AuthUnauthenticated.WithMessage("Malformed X-Hub-Signature-256 digest.")
 	}
 	providedMAC, err := hex.DecodeString(providedHex)
 	if err != nil || len(providedMAC) != sha256.Size {
-		return errno.GitHubWebhookSignatureInvalid.WithMessage("Malformed X-Hub-Signature-256 digest.")
+		return errno.AuthUnauthenticated.WithMessage("Malformed X-Hub-Signature-256 digest.")
 	}
 	mac := hmac.New(sha256.New, []byte(cleanSecret))
 	_, _ = mac.Write(rawBody)
 	expectedMAC := mac.Sum(nil)
 	if !hmac.Equal(expectedMAC, providedMAC) {
-		return errno.GitHubWebhookSignatureInvalid.WithMessage("GitHub webhook signature verification failed.")
+		return errno.AuthUnauthenticated.WithMessage("GitHub webhook signature verification failed.")
 	}
 	return nil
 }
@@ -604,10 +604,10 @@ type webhookPayload struct {
 func decodeWebhookObject(rawBody []byte, dst *webhookPayload) error {
 	trimmed := bytes.TrimSpace(rawBody)
 	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
-		return errno.GitHubValidationError.WithMessage("GitHub webhook payload must be a valid JSON object.")
+		return errno.ValidationError.WithMessage("GitHub webhook payload must be a valid JSON object.")
 	}
 	if err := json.Unmarshal(trimmed, dst); err != nil {
-		return errno.GitHubValidationError.WithMessage("Invalid GitHub webhook JSON payload.").WithCause(err)
+		return errno.ValidationError.WithMessage("Invalid GitHub webhook JSON payload.").WithCause(err)
 	}
 	return nil
 }

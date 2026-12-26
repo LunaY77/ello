@@ -812,7 +812,7 @@ func (s *Service) maybeRestoreGitCheckpoint(ctx context.Context, sessRow *model.
 	wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q required to restore git checkpoint was not found.", *sessRow.WorktreeID))
+			return false, errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q required to restore git checkpoint was not found.", *sessRow.WorktreeID))
 		}
 		return false, fmt.Errorf("load worktree %q for checkpoint restore: %w", *sessRow.WorktreeID, err)
 	}
@@ -934,12 +934,12 @@ func (s *Service) requireRewindRow(ctx context.Context, sessionID, rewindID stri
 	row, err := sr.WithContext(ctx).Where(sr.RewindID.Eq(rewindID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session rewind %q not found.", rewindID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session rewind %q not found.", rewindID))
 		}
 		return nil, fmt.Errorf("load session_rewind %q: %w", rewindID, err)
 	}
 	if row.SessionID != sessionID {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session rewind %q not found in session %q.", rewindID, sessionID))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session rewind %q not found in session %q.", rewindID, sessionID))
 	}
 	return row, nil
 }
@@ -954,7 +954,7 @@ func (s *Service) revertWorkspaceForRewind(ctx context.Context, sessRow *model.S
 	wt, err := s.db.ReaderQuery.Worktree.WithContext(ctx).Where(s.db.ReaderQuery.Worktree.ID.Eq(*sessRow.WorktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *sessRow.WorktreeID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q not found.", *sessRow.WorktreeID))
 		}
 		return nil, fmt.Errorf("load worktree for rewind: %w", err)
 	}
@@ -1638,12 +1638,12 @@ func (s *Service) verifyNodeBelongsToSession(ctx context.Context, sessionID, nod
 	node, err := sn.WithContext(ctx).Where(sn.NodeID.Eq(nodeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session node %q not found.", nodeID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Session node %q not found.", nodeID))
 		}
 		return fmt.Errorf("load session node %q: %w", nodeID, err)
 	}
 	if node.SessionID != sessionID {
-		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session node %q not found in session %q.", nodeID, sessionID))
+		return errno.NotFound.WithMessage(fmt.Sprintf("Session node %q not found in session %q.", nodeID, sessionID))
 	}
 	return nil
 }
@@ -1914,7 +1914,7 @@ func (s *Service) resolveSideChatPrefixCount(
 	}
 	chain, _, err := s.journal.ReadChainToNode(ctx, mainRow.ID, sideRow.ForkedAtNodeID)
 	if err != nil {
-		if errors.Is(err, errno.ResourceNotFound) {
+		if errors.Is(err, errno.NotFound) {
 			return 0, nil
 		}
 		return 0, fmt.Errorf("resolve parent chain prefix for side-chat %q: %w", sideRow.ID, err)

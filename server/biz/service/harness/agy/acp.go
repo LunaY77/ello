@@ -212,7 +212,7 @@ func newACPClientWithArgs(
 	mp, err := core.StartManagedProcess(procCtx, factory, binary, argv, cwd, env)
 	if err != nil {
 		procCancel()
-		return nil, errno.HarnessProcessError.WithMessage(err.Error()).WithCause(err)
+		return nil, errno.HarnessExecutionError.WithMessage(err.Error()).WithCause(err)
 	}
 	client := &ACPClient{
 		mp:                mp,
@@ -258,7 +258,7 @@ func (c *ACPClient) initialize(ctx context.Context) error {
 		},
 	})
 	if err != nil {
-		return errno.HarnessProcessError.WithMessage("ACP initialize failed").WithCause(err)
+		return errno.HarnessExecutionError.WithMessage("ACP initialize failed").WithCause(err)
 	}
 	if _, err := ValidateInitializeResult(res); err != nil {
 		return err
@@ -846,15 +846,15 @@ type acpContentText struct {
 // ensuring it is a JSON object with a positive integer protocolVersion.
 func ValidateInitializeResult(raw json.RawMessage) (int, error) {
 	if !core.IsJSONObject(raw) {
-		return 0, errno.HarnessProcessError.WithMessage("invalid ACP initialize result: expected JSON object")
+		return 0, errno.HarnessExecutionError.WithMessage("invalid ACP initialize result: expected JSON object")
 	}
 	var res acpInitializeResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return 0, errno.HarnessProcessError.WithMessage("invalid ACP initialize result: malformed JSON object")
+		return 0, errno.HarnessExecutionError.WithMessage("invalid ACP initialize result: malformed JSON object")
 	}
 	pv := parseStrictACPProtocolVersion(res.ProtocolVersion, res.ProtocolVersionSnake)
 	if pv < agyACPProtocolVersion {
-		return 0, errno.HarnessProcessError.WithMessage("invalid ACP initialize result: unsupported protocolVersion")
+		return 0, errno.HarnessExecutionError.WithMessage("invalid ACP initialize result: unsupported protocolVersion")
 	}
 	return pv, nil
 }

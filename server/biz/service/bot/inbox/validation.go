@@ -364,16 +364,16 @@ func normalizeActionArgsField(fields map[string]json.RawMessage, current json.Ra
 func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Payload JSON object is required for inbox kind %q.", kind))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Payload JSON object is required for inbox kind %q.", kind))
 	}
 	if kind == KindBrowserHandoff || kind == KindBrowserWrite {
 		var topFields map[string]json.RawMessage
 		if err := json.Unmarshal(trimmed, &topFields); err != nil {
-			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid %s payload: %v", kind, err))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s payload: %v", kind, err))
 		}
 		for k := range topFields {
 			if strings.EqualFold(k, "browser_page_id") {
-				return nil, errno.InboxInvalidPayload.WithMessage(
+				return nil, errno.ValidationError.WithMessage(
 					"Use 'browser_tab_id' instead of forbidden 'browser_page_id'.",
 				)
 			}
@@ -399,7 +399,7 @@ func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 	case KindBotOffer:
 		return validateBotOfferPayload(trimmed)
 	default:
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
 }
 
@@ -407,26 +407,26 @@ func validateCmdPayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p cmdPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid cmd payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd payload: %v", err))
 	}
 	if err := rejectNullFields(fields, "tool", "command_or_args", "risk_level", "target_paths"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid cmd payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd payload: %v", err))
 	}
 	if err := rejectNonStringArrayElements(fields, "target_paths"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid cmd payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd payload: %v", err))
 	}
 	if strings.TrimSpace(p.Tool) == "" || len(bytes.TrimSpace(p.CommandOrArgs)) == 0 {
-		return nil, errno.InboxInvalidPayload.WithMessage("cmd payload requires tool and command_or_args.")
+		return nil, errno.ValidationError.WithMessage("cmd payload requires tool and command_or_args.")
 	}
 	cmdTrimmed := bytes.TrimSpace(p.CommandOrArgs)
 	switch cmdTrimmed[0] {
 	case '"':
 		var s string
 		if err := json.Unmarshal(cmdTrimmed, &s); err != nil {
-			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid cmd command_or_args: %v", err))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd command_or_args: %v", err))
 		}
 		if strings.TrimSpace(s) == "" {
-			return nil, errno.InboxInvalidPayload.WithMessage("cmd payload command_or_args string must not be blank.")
+			return nil, errno.ValidationError.WithMessage("cmd payload command_or_args string must not be blank.")
 		}
 		canon, err := EncodeJSONNoEscape(s)
 		if err != nil {
@@ -436,17 +436,17 @@ func validateCmdPayload(raw json.RawMessage) (json.RawMessage, error) {
 	case '{':
 		canon, err := canonicalizeJSON(cmdTrimmed)
 		if err != nil {
-			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid cmd command_or_args object: %v", err))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd command_or_args object: %v", err))
 		}
 		p.CommandOrArgs = json.RawMessage(canon)
 	default:
-		return nil, errno.InboxInvalidPayload.WithMessage("cmd payload command_or_args must be a non-empty string or JSON object.")
+		return nil, errno.ValidationError.WithMessage("cmd payload command_or_args must be a non-empty string or JSON object.")
 	}
 	if p.RiskLevel == "" {
 		p.RiskLevel = "L2"
 	}
 	if _, ok := validRiskLevels[p.RiskLevel]; !ok {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid risk_level %q.", p.RiskLevel))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid risk_level %q.", p.RiskLevel))
 	}
 	if p.TargetPaths == nil {
 		p.TargetPaths = []string{}
@@ -469,30 +469,30 @@ func validateChoicePayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p choicePayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
 	}
 	if err := rejectNullFields(fields, "question", "multi_select", "options", "allow_note"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
 	}
 	if err := validateChoiceOptionRawEntries(fields); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice payload: %v", err))
 	}
 	if strings.TrimSpace(p.Question) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("choice payload requires a non-empty question.")
+		return nil, errno.ValidationError.WithMessage("choice payload requires a non-empty question.")
 	}
 	if p.Options == nil {
 		p.Options = []ChoiceOption{}
 	}
 	if p.MultiSelect && len(p.Options) < 2 {
-		return nil, errno.InboxInvalidPayload.WithMessage("multi_select choice payload requires at least 2 options.")
+		return nil, errno.ValidationError.WithMessage("multi_select choice payload requires at least 2 options.")
 	}
 	seen := make(map[string]struct{}, len(p.Options))
 	for _, opt := range p.Options {
 		if strings.TrimSpace(opt.ID) == "" || strings.TrimSpace(opt.Label) == "" {
-			return nil, errno.InboxInvalidPayload.WithMessage("Each choice option requires non-empty id and label.")
+			return nil, errno.ValidationError.WithMessage("Each choice option requires non-empty id and label.")
 		}
 		if _, dup := seen[opt.ID]; dup {
-			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Duplicate choice option id %q.", opt.ID))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Duplicate choice option id %q.", opt.ID))
 		}
 		seen[opt.ID] = struct{}{}
 	}
@@ -515,28 +515,28 @@ func validateFailPayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p failPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid fail payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid fail payload: %v", err))
 	}
 	if err := rejectNullFields(fields, "failure_source", "ref_id", "error_code", "error_message", "retryable", "priority", "alert_type"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid fail payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid fail payload: %v", err))
 	}
 	if _, ok := validFailureSources[p.FailureSource]; !ok {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid failure_source %q.", p.FailureSource))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid failure_source %q.", p.FailureSource))
 	}
 	if strings.TrimSpace(p.RefID) == "" || strings.TrimSpace(p.ErrorCode) == "" || strings.TrimSpace(p.ErrorMessage) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("fail payload requires ref_id, error_code, and error_message.")
+		return nil, errno.ValidationError.WithMessage("fail payload requires ref_id, error_code, and error_message.")
 	}
 	if p.Priority == "" {
 		p.Priority = "normal"
 	}
 	if _, ok := validFailPriorities[p.Priority]; !ok {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid fail priority %q.", p.Priority))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid fail priority %q.", p.Priority))
 	}
 	if p.AlertType == "" {
 		p.AlertType = "generic"
 	}
 	if _, ok := validFailAlertTypes[p.AlertType]; !ok {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid fail alert_type %q.", p.AlertType))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid fail alert_type %q.", p.AlertType))
 	}
 	return MarshalCanonicalJSON(p)
 }
@@ -545,16 +545,16 @@ func validateMemoryCandidatePayload(raw json.RawMessage) (json.RawMessage, error
 	var p memoryCandidatePayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid memory_candidate payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate payload: %v", err))
 	}
 	if err := rejectNullFields(fields, "bot_id", "topic_name", "proposed_diff", "confidence"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid memory_candidate payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate payload: %v", err))
 	}
 	if strings.TrimSpace(p.BotID) == "" || strings.TrimSpace(p.TopicName) == "" || strings.TrimSpace(p.ProposedDiff) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("memory_candidate payload requires bot_id, topic_name, and proposed_diff.")
+		return nil, errno.ValidationError.WithMessage("memory_candidate payload requires bot_id, topic_name, and proposed_diff.")
 	}
 	if p.Confidence == nil || math.IsNaN(*p.Confidence) || math.IsInf(*p.Confidence, 0) || *p.Confidence < 0.0 || *p.Confidence > 1.0 {
-		return nil, errno.InboxInvalidPayload.WithMessage("memory_candidate payload requires confidence in [0.0, 1.0].")
+		return nil, errno.ValidationError.WithMessage("memory_candidate payload requires confidence in [0.0, 1.0].")
 	}
 	return MarshalCanonicalJSON(p)
 }
@@ -563,20 +563,20 @@ func validateBrowserHandoffPayload(raw json.RawMessage) (json.RawMessage, error)
 	var p browserHandoffPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
 	}
 	if err := rejectNullFields(fields,
 		"reason", "browser_tab_id", "origin", "instruction",
 		"category", "reason_label", "trigger_action", "trigger_selector",
 		"matched_rule", "initiated_by_bot_id", "initiated_by_bot_name", "domain",
 	); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
 	}
 	if _, ok := validBrowserHandoffReasons[p.Reason]; !ok {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_handoff reason %q.", p.Reason))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff reason %q.", p.Reason))
 	}
 	if strings.TrimSpace(p.BrowserTabID) == "" || strings.TrimSpace(p.Origin) == "" || strings.TrimSpace(p.Instruction) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("browser_handoff payload requires browser_tab_id, origin, and instruction.")
+		return nil, errno.ValidationError.WithMessage("browser_handoff payload requires browser_tab_id, origin, and instruction.")
 	}
 	return MarshalCanonicalJSON(p)
 }
@@ -585,17 +585,17 @@ func validateBrowserWritePayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p browserWritePayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
 	}
 	if err := rejectNullFields(fields, "browser_tab_id", "origin", "action_summary", "action_args"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
 	}
 	if strings.TrimSpace(p.BrowserTabID) == "" || strings.TrimSpace(p.Origin) == "" || strings.TrimSpace(p.ActionSummary) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("browser_write payload requires browser_tab_id, origin, and action_summary.")
+		return nil, errno.ValidationError.WithMessage("browser_write payload requires browser_tab_id, origin, and action_summary.")
 	}
 	args, err := normalizeActionArgsField(fields, p.ActionArgs)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
 	}
 	p.ActionArgs = args
 	return MarshalCanonicalJSON(p)
@@ -605,13 +605,13 @@ func validateComputerForegroundPayload(raw json.RawMessage) (json.RawMessage, er
 	var p computerForegroundPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
 	}
 	if err := rejectNullFields(fields, "app_name", "bundle_id", "action_summary", "requires_foreground", "action_args"); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
 	}
 	if strings.TrimSpace(p.AppName) == "" || strings.TrimSpace(p.BundleID) == "" || strings.TrimSpace(p.ActionSummary) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("computer_foreground payload requires app_name, bundle_id, and action_summary.")
+		return nil, errno.ValidationError.WithMessage("computer_foreground payload requires app_name, bundle_id, and action_summary.")
 	}
 	if p.RequiresForeground == nil {
 		t := true
@@ -619,7 +619,7 @@ func validateComputerForegroundPayload(raw json.RawMessage) (json.RawMessage, er
 	}
 	args, err := normalizeActionArgsField(fields, p.ActionArgs)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
 	}
 	p.ActionArgs = args
 	return MarshalCanonicalJSON(p)
@@ -629,21 +629,21 @@ func validateSoulEditPayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p SoulEditPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
 	}
 	if err := rejectNullFields(fields,
 		"bot_id", "bot_name", "base_revision", "base_sha256", "proposed_sha256",
 		"old_content", "proposed_content", "unified_diff",
 		"added_lines", "removed_lines",
 	); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", err))
 	}
 	if strings.TrimSpace(p.BotID) == "" || strings.TrimSpace(p.BaseSHA256) == "" ||
 		strings.TrimSpace(p.ProposedSHA256) == "" || strings.TrimSpace(p.ProposedContent) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("soul_edit payload requires bot_id, base_sha256, proposed_sha256, and proposed_content.")
+		return nil, errno.ValidationError.WithMessage("soul_edit payload requires bot_id, base_sha256, proposed_sha256, and proposed_content.")
 	}
 	if p.AddedLines < 0 || p.RemovedLines < 0 {
-		return nil, errno.InboxInvalidPayload.WithMessage("soul_edit payload added_lines and removed_lines must be >= 0.")
+		return nil, errno.ValidationError.WithMessage("soul_edit payload added_lines and removed_lines must be >= 0.")
 	}
 	return MarshalCanonicalJSON(p)
 }
@@ -652,16 +652,16 @@ func validateBotOfferPayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p BotOfferPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
 	if err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid bot_offer payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid bot_offer payload: %v", err))
 	}
 	if err := rejectNullFields(fields,
 		"offer_id", "proposer_bot_id", "proposer_bot_name", "proposal", "offered_at",
 	); err != nil {
-		return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid bot_offer payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid bot_offer payload: %v", err))
 	}
 	if strings.TrimSpace(p.OfferID) == "" || strings.TrimSpace(p.ProposerBotID) == "" ||
 		strings.TrimSpace(p.Proposal.Name) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("bot_offer payload requires offer_id, proposer_bot_id, and proposal.name.")
+		return nil, errno.ValidationError.WithMessage("bot_offer payload requires offer_id, proposer_bot_id, and proposal.name.")
 	}
 	if p.Proposal.ProjectIDs == nil {
 		p.Proposal.ProjectIDs = []string{}
@@ -703,13 +703,13 @@ func ValidateAndNormalizeResolution(
 	case KindBotOffer:
 		return validateBotOfferResolution(resRaw)
 	default:
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported inbox kind %q.", kind))
 	}
 }
 
 func coerceResolutionRaw(kind Kind, decision any, note *string) (json.RawMessage, error) {
 	if decision == nil {
-		return nil, errno.InboxInvalidResolution.WithMessage("Resolution decision is required.")
+		return nil, errno.ValidationError.WithMessage("Resolution decision is required.")
 	}
 	if text, ok := decision.(string); ok {
 		return shorthandToRaw(kind, text, note)
@@ -724,36 +724,36 @@ func coerceResolutionRaw(kind Kind, decision any, note *string) (json.RawMessage
 		var err error
 		rawBytes, err = EncodeJSONNoEscape(d)
 		if err != nil {
-			return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid resolution format: %v", err))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid resolution format: %v", err))
 		}
 	}
 
 	trimmed := bytes.TrimSpace(rawBytes)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, errno.InboxInvalidResolution.WithMessage("Resolution decision must be a JSON object or shorthand string.")
+		return nil, errno.ValidationError.WithMessage("Resolution decision must be a JSON object or shorthand string.")
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(trimmed, &fields); err != nil {
-		return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid resolution format: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid resolution format: %v", err))
 	}
 
 	// Reject case-variant "kind" smuggling before stamping canonical kind.
 	for k := range fields {
 		if k != "kind" && strings.EqualFold(k, "kind") {
-			return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("json: unknown field %q", k))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("json: unknown field %q", k))
 		}
 	}
 	if rawKind, hasKind := fields["kind"]; hasKind {
 		kt := bytes.TrimSpace(rawKind)
 		if len(kt) == 0 || kt[0] != '"' {
-			return nil, errno.InboxInvalidResolution.WithMessage("Resolution kind must be a non-null string.")
+			return nil, errno.ValidationError.WithMessage("Resolution kind must be a non-null string.")
 		}
 		var providedKind string
 		if err := json.Unmarshal(kt, &providedKind); err != nil {
-			return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid resolution kind: %v", err))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid resolution kind: %v", err))
 		}
 		if providedKind != "" && Kind(providedKind) != kind {
-			return nil, errno.InboxInvalidResolution.WithMessage(
+			return nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf("Resolution kind %q does not match inbox item kind %q.", providedKind, kind),
 			)
 		}
@@ -862,7 +862,7 @@ func shorthandToRaw(kind Kind, text string, note *string) (json.RawMessage, erro
 		}
 	}
 	if obj == nil {
-		return nil, errno.InboxInvalidResolution.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Unsupported shorthand decision %q for inbox kind %q.", text, kind),
 		)
 	}
@@ -882,19 +882,19 @@ func validateCmdResolution(raw json.RawMessage) (State, ResolutionOutcome, json.
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid cmd resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "decision", "remember_scope"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid cmd resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid cmd resolution: %v", err))
 	}
 	if r.Decision != "allow" && r.Decision != "deny" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("cmd resolution decision must be 'allow' or 'deny'.")
+		return "", "", nil, errno.ValidationError.WithMessage("cmd resolution decision must be 'allow' or 'deny'.")
 	}
 	if r.RememberScope == "" {
 		r.RememberScope = "once"
 	}
 	if _, ok := validRememberScopes[r.RememberScope]; !ok {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid remember_scope %q.", r.RememberScope))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid remember_scope %q.", r.RememberScope))
 	}
 	state, outcome := StateRejected, OutcomeDenied
 	if r.Decision == "allow" {
@@ -922,10 +922,10 @@ func validateAllowDenyResolution(kind Kind, raw json.RawMessage) (State, Resolut
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
 	}
 	if err := rejectNullFields(fields, "kind", "decision", "remember_scope"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
 	}
 	if r.RememberScope != "" && r.RememberScope != "once" {
 		return "", "", nil, errno.ValidationError.WithMessage(
@@ -933,7 +933,7 @@ func validateAllowDenyResolution(kind Kind, raw json.RawMessage) (State, Resolut
 		)
 	}
 	if r.Decision != "allow" && r.Decision != "deny" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("%s resolution decision must be 'allow' or 'deny'.", kind))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("%s resolution decision must be 'allow' or 'deny'.", kind))
 	}
 	state, outcome := StateRejected, OutcomeDenied
 	if r.Decision == "allow" {
@@ -961,16 +961,16 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "decision", "selected_option_ids", "attachments"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if err := rejectNonStringArrayElements(fields, "selected_option_ids"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if err := rejectNonStringArrayElements(fields, "attachments"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if len(r.Attachments) > 0 {
 		cleanAttachments, aErr := ValidateAttachmentRefs(r.Attachments, "")
@@ -983,7 +983,7 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 		r.Decision = "selected"
 	}
 	if r.Decision != "selected" && r.Decision != "dismissed" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("choice resolution decision must be 'selected' or 'dismissed'.")
+		return "", "", nil, errno.ValidationError.WithMessage("choice resolution decision must be 'selected' or 'dismissed'.")
 	}
 	if r.Decision == "selected" {
 		normSelected, vErr := validateAndNormalizeSelectedChoiceOptions(r.SelectedOptionIDs, r.Note, r.Attachments, storedPayload)
@@ -1024,7 +1024,7 @@ func validateAndNormalizeSelectedChoiceOptions(
 ) ([]string, error) {
 	var payload choicePayload
 	if err := json.Unmarshal(storedPayload, &payload); err != nil {
-		return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Corrupted stored choice payload: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Corrupted stored choice payload: %v", err))
 	}
 	allowNote := true
 	if payload.AllowNote != nil {
@@ -1032,16 +1032,16 @@ func validateAndNormalizeSelectedChoiceOptions(
 	}
 	hasNote := note != nil && strings.TrimSpace(*note) != ""
 	if hasNote && !allowNote {
-		return nil, errno.InboxInvalidResolution.WithMessage("Notes are not permitted for this 'choice' item.")
+		return nil, errno.ValidationError.WithMessage("Notes are not permitted for this 'choice' item.")
 	}
 	if len(selected) == 0 {
 		if !hasNote && len(attachments) == 0 {
-			return nil, errno.InboxInvalidResolution.WithMessage("At least one selected option, free-form reply note, or attachment is required when resolving a 'choice' item.")
+			return nil, errno.ValidationError.WithMessage("At least one selected option, free-form reply note, or attachment is required when resolving a 'choice' item.")
 		}
 		return []string{}, nil
 	}
 	if !payload.MultiSelect && len(selected) > 1 {
-		return nil, errno.InboxInvalidResolution.WithMessage("Multiple options selected for a single-select 'choice' item.")
+		return nil, errno.ValidationError.WithMessage("Multiple options selected for a single-select 'choice' item.")
 	}
 	validIDs := make(map[string]struct{}, len(payload.Options))
 	for _, opt := range payload.Options {
@@ -1051,7 +1051,7 @@ func validateAndNormalizeSelectedChoiceOptions(
 	for _, rawOptID := range selected {
 		optID := strings.TrimSpace(rawOptID)
 		if _, ok := validIDs[optID]; !ok {
-			return nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option id %q is not present in choice options.", rawOptID))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Selected option id %q is not present in choice options.", rawOptID))
 		}
 		picked[optID] = struct{}{}
 	}
@@ -1074,13 +1074,13 @@ func validateFailResolution(raw json.RawMessage) (State, ResolutionOutcome, json
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid fail resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid fail resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "action"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid fail resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid fail resolution: %v", err))
 	}
 	if r.Action != "retry" && r.Action != "mark_handled" && r.Action != "ignore" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("fail resolution action must be 'retry', 'mark_handled', or 'ignore'.")
+		return "", "", nil, errno.ValidationError.WithMessage("fail resolution action must be 'retry', 'mark_handled', or 'ignore'.")
 	}
 	state, outcome := StateResolved, OutcomeApproved
 	if r.Action == "ignore" {
@@ -1107,16 +1107,16 @@ func validateMemoryCandidateResolution(raw json.RawMessage) (State, ResolutionOu
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid memory_candidate resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "action"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid memory_candidate resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory_candidate resolution: %v", err))
 	}
 	if r.Action != "accept" && r.Action != "edit_accept" && r.Action != "reject" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("memory_candidate action must be 'accept', 'edit_accept', or 'reject'.")
+		return "", "", nil, errno.ValidationError.WithMessage("memory_candidate action must be 'accept', 'edit_accept', or 'reject'.")
 	}
 	if r.Action == "edit_accept" && (r.EditedBody == nil || strings.TrimSpace(*r.EditedBody) == "") {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("'edited_body' is required when action is 'edit_accept'.")
+		return "", "", nil, errno.ValidationError.WithMessage("'edited_body' is required when action is 'edit_accept'.")
 	}
 	state, outcome := StateResolved, OutcomeApproved
 	if r.Action == "reject" {
@@ -1143,13 +1143,13 @@ func validateBrowserHandoffResolution(raw json.RawMessage) (State, ResolutionOut
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid browser_handoff resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "action"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid browser_handoff resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff resolution: %v", err))
 	}
 	if r.Action != "completed" && r.Action != "cancel" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("browser_handoff action must be 'completed' or 'cancel'.")
+		return "", "", nil, errno.ValidationError.WithMessage("browser_handoff action must be 'completed' or 'cancel'.")
 	}
 	state, outcome := StateRejected, OutcomeDenied
 	if r.Action == "completed" {
@@ -1177,20 +1177,20 @@ func validateSoulEditResolution(raw json.RawMessage) (State, ResolutionOutcome, 
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid soul_edit resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid soul_edit resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "decision", "action", "force"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid soul_edit resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid soul_edit resolution: %v", err))
 	}
 	rawChoice := strings.ToLower(strings.TrimSpace(r.Decision))
 	if rawChoice == "" {
 		rawChoice = strings.ToLower(strings.TrimSpace(r.Action))
 	} else if act := strings.ToLower(strings.TrimSpace(r.Action)); act != "" && normalizeSoulDecisionToken(act) != normalizeSoulDecisionToken(rawChoice) {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("Conflicting decision and action for soul_edit resolution.")
+		return "", "", nil, errno.ValidationError.WithMessage("Conflicting decision and action for soul_edit resolution.")
 	}
 	normalized := normalizeSoulDecisionToken(rawChoice)
 	if normalized == "" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("soul_edit resolution requires decision/action in 'allow', 'approve', 'deny', or 'reject'.")
+		return "", "", nil, errno.ValidationError.WithMessage("soul_edit resolution requires decision/action in 'allow', 'approve', 'deny', or 'reject'.")
 	}
 	state, outcome := StateRejected, OutcomeDenied
 	if normalized == "allow" {
@@ -1229,20 +1229,20 @@ func validateBotOfferResolution(raw json.RawMessage) (State, ResolutionOutcome, 
 	}
 	fields, err := decodeStrictJSONObject(raw, &r)
 	if err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", err))
 	}
 	if err := rejectNullFields(fields, "kind", "decision", "action"); err != nil {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", err))
+		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", err))
 	}
 	rawChoice := strings.ToLower(strings.TrimSpace(r.Decision))
 	if rawChoice == "" {
 		rawChoice = strings.ToLower(strings.TrimSpace(r.Action))
 	} else if act := strings.ToLower(strings.TrimSpace(r.Action)); act != "" && normalizeBotOfferDecisionToken(act) != normalizeBotOfferDecisionToken(rawChoice) {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("Conflicting decision and action for bot_offer resolution.")
+		return "", "", nil, errno.ValidationError.WithMessage("Conflicting decision and action for bot_offer resolution.")
 	}
 	normalized := normalizeBotOfferDecisionToken(rawChoice)
 	if normalized == "" {
-		return "", "", nil, errno.InboxInvalidResolution.WithMessage("bot_offer resolution requires decision/action in 'allow', 'approve', 'accept', 'deny', 'reject', or 'dismiss'.")
+		return "", "", nil, errno.ValidationError.WithMessage("bot_offer resolution requires decision/action in 'allow', 'approve', 'accept', 'deny', 'reject', or 'dismiss'.")
 	}
 	state, outcome, statusStr := StateRejected, OutcomeDenied, "rejected"
 	actLower := strings.ToLower(strings.TrimSpace(r.Action))
@@ -1276,7 +1276,7 @@ func ParseBotOfferResolutionIntent(decision any, fallbackNote *string) (string, 
 	}
 	var parsed botOfferResolutionNormalized
 	if uErr := json.Unmarshal(normRaw, &parsed); uErr != nil {
-		return "", nil, errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", uErr))
+		return "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid bot_offer resolution: %v", uErr))
 	}
 	switch parsed.Status {
 	case "accepted":

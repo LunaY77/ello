@@ -48,14 +48,28 @@ func (e *InputValidationError) Error() string {
 	return e.Message
 }
 
-// APIError represents a structured control-plane or internal bridge error
-// envelope returned by ello-server.
+// FieldError describes a single request field validation failure returned in
+// an RFC 9457 ProblemDetail payload.
+type FieldError struct {
+	Path    string `json:"path"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// APIError represents a structured control-plane error returned by ello-server
+// in flat RFC 9457 ProblemDetail format (with fallback decoding for nested
+// error envelopes).
 type APIError struct {
 	StatusCode        int            `json:"status_code"`
 	Code              string         `json:"code"`
 	Message           string         `json:"message"`
+	Origin            string         `json:"origin,omitempty"`
 	Retryable         bool           `json:"retryable"`
 	RetryAfterSeconds *int           `json:"retry_after_seconds,omitempty"`
+	Hint              string         `json:"hint,omitempty"`
+	RequestID         string         `json:"request_id,omitempty"`
+	TraceID           string         `json:"trace_id,omitempty"`
+	Fields            []FieldError   `json:"fields,omitempty"`
 	Endpoint          string         `json:"endpoint,omitempty"`
 	Details           map[string]any `json:"details,omitempty"`
 }
@@ -116,6 +130,23 @@ func classifyTransportError(err error) string {
 }
 
 type apiErrorEnvelope struct {
+	// Flat RFC 9457 ProblemDetail fields.
+	Type              string         `json:"type"`
+	Title             string         `json:"title"`
+	Status            int            `json:"status"`
+	Detail            string         `json:"detail"`
+	Instance          string         `json:"instance"`
+	Code              string         `json:"code"`
+	Origin            string         `json:"origin"`
+	Retryable         bool           `json:"retryable"`
+	RetryAfterSeconds *int           `json:"retry_after_seconds"`
+	Hint              string         `json:"hint"`
+	RequestID         string         `json:"request_id"`
+	TraceID           string         `json:"trace_id"`
+	Fields            []FieldError   `json:"fields"`
+	Details           map[string]any `json:"details"`
+
+	// Fallback wrapped envelope shapes.
 	Error *struct {
 		Code              string         `json:"code"`
 		Message           string         `json:"message"`
@@ -123,10 +154,9 @@ type apiErrorEnvelope struct {
 		RetryAfterSeconds *int           `json:"retry_after_seconds"`
 		Details           map[string]any `json:"details"`
 	} `json:"error"`
-	OK        *bool          `json:"ok"`
-	ErrorCode string         `json:"error_code"`
-	Message   string         `json:"message"`
-	Details   map[string]any `json:"details"`
+	OK        *bool  `json:"ok"`
+	ErrorCode string `json:"error_code"`
+	Message   string `json:"message"`
 }
 
 // Client sends authenticated JSON requests over loopback HTTP, HTTPS, or UDS.
@@ -489,7 +519,13 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 	}
 
 	if resp.StatusCode >= 400 {
-		apiErr := decodeAPIError(resp.StatusCode, rawResp, resp.Header.Get("Retry-After"))
+		apiErr := decodeAPIError(
+			resp.StatusCode,
+			rawResp,
+			resp.Header.Get("Retry-After"),
+			resp.Header.Get("X-Request-ID"),
+			resp.Header.Get("X-Trace-ID"),
+		)
 		apiErr.Endpoint = c.endpoint
 		return apiErr
 	}
@@ -519,10 +555,57 @@ func parseRetryAfterHeader(raw string) *int {
 	return nil
 }
 
-func decodeAPIError(status int, raw []byte, retryAfterHeader string) *APIError {
+func decodeAPIError(status int, raw []byte, retryAfterHeader string, extraHeaders ...string) *APIError {
 	retryAfter := parseRetryAfterHeader(retryAfterHeader)
+	headerReqID := ""
+	headerTraceID := ""
+	if len(extraHeaders) > 0 {
+		headerReqID = strings.TrimSpace(extraHeaders[0])
+	}
+	if len(extraHeaders) > 1 {
+		headerTraceID = strings.TrimSpace(extraHeaders[1])
+	}
+
 	var env apiErrorEnvelope
 	if err := json.Unmarshal(raw, &env); err == nil {
+		// Top-level flat RFC 9457 ProblemDetail payload.
+		if env.Code != "" {
+			if retryAfter == nil && env.RetryAfterSeconds != nil && *env.RetryAfterSeconds > 0 {
+				v := *env.RetryAfterSeconds
+				retryAfter = &v
+			}
+			msg := strings.TrimSpace(env.Detail)
+			if msg == "" {
+				msg = strings.TrimSpace(env.Message)
+			}
+			if msg == "" {
+				msg = strings.TrimSpace(env.Title)
+			}
+			if msg == "" {
+				msg = http.StatusText(status)
+			}
+			reqID := strings.TrimSpace(env.RequestID)
+			if reqID == "" {
+				reqID = headerReqID
+			}
+			traceID := strings.TrimSpace(env.TraceID)
+			if traceID == "" {
+				traceID = headerTraceID
+			}
+			return &APIError{
+				StatusCode:        status,
+				Code:              env.Code,
+				Message:           msg,
+				Origin:            strings.TrimSpace(env.Origin),
+				Retryable:         env.Retryable,
+				RetryAfterSeconds: retryAfter,
+				Hint:              strings.TrimSpace(env.Hint),
+				RequestID:         reqID,
+				TraceID:           traceID,
+				Fields:            env.Fields,
+				Details:           env.Details,
+			}
+		}
 		if env.Error != nil && env.Error.Code != "" {
 			if retryAfter == nil && env.Error.RetryAfterSeconds != nil && *env.Error.RetryAfterSeconds > 0 {
 				v := *env.Error.RetryAfterSeconds
@@ -534,6 +617,8 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string) *APIError {
 				Message:           env.Error.Message,
 				Retryable:         env.Error.Retryable,
 				RetryAfterSeconds: retryAfter,
+				RequestID:         headerReqID,
+				TraceID:           headerTraceID,
 				Details:           env.Error.Details,
 			}
 		}
@@ -546,7 +631,10 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string) *APIError {
 				StatusCode:        status,
 				Code:              env.ErrorCode,
 				Message:           msg,
+				Retryable:         env.Retryable,
 				RetryAfterSeconds: retryAfter,
+				RequestID:         headerReqID,
+				TraceID:           headerTraceID,
 				Details:           env.Details,
 			}
 		}
@@ -560,5 +648,7 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string) *APIError {
 		Code:              "HTTP_ERROR",
 		Message:           msg,
 		RetryAfterSeconds: retryAfter,
+		RequestID:         headerReqID,
+		TraceID:           headerTraceID,
 	}
 }

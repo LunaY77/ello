@@ -434,13 +434,19 @@ func classifyAPIExitCode(apiErr *transport.APIError) int {
 		return output.ExitConflict
 	default:
 		switch apiErr.Code {
-		case "HOST_TOKEN_REQUIRED", "MISSING_AUTH", "UNAUTHORIZED", "FORBIDDEN", "INVALID_RUN_TOKEN", "SWARM_SCOPE_FORBIDDEN":
+		case "HOST_TOKEN_REQUIRED", "MISSING_AUTH", "UNAUTHORIZED", "FORBIDDEN", "INVALID_RUN_TOKEN", "SWARM_SCOPE_FORBIDDEN",
+			"auth.unauthenticated", "auth.pairing_invalid", "auth.forbidden", "auth.host_token_required",
+			"workspace.path_forbidden", "common.policy_blocked", "connector.auth_error", "harness.auth_required", "harness.policy_violation":
 			return output.ExitAuth
-		case "RESOURCE_NOT_FOUND", "MEMORY_NOT_FOUND":
+		case "RESOURCE_NOT_FOUND", "MEMORY_NOT_FOUND", "common.not_found":
 			return output.ExitNotFound
-		case "REVISION_CONFLICT", "ETAG_CONFLICT", "CONFLICT", "STALE_DISPATCH", "IDEMPOTENCY_CONFLICT":
+		case "REVISION_CONFLICT", "ETAG_CONFLICT", "CONFLICT", "STALE_DISPATCH", "IDEMPOTENCY_CONFLICT",
+			"common.conflict", "common.revision_conflict", "common.resource_busy", "common.idempotency_conflict", "collab.already_resolved":
 			return output.ExitConflict
-		case "VALIDATION_ERROR", "INVALID_REQUEST", "INVALID_ARGS":
+		case "VALIDATION_ERROR", "INVALID_REQUEST", "INVALID_ARGS",
+			"common.invalid_request", "common.validation_error", "common.method_not_allowed",
+			"common.payload_too_large", "common.unsupported_media", "workspace.invalid_path",
+			"workspace.git_error", "harness.context_overflow":
 			return output.ExitValidation
 		default:
 			return output.ExitRuntime

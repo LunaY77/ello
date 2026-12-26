@@ -67,12 +67,12 @@ func TestCompositeTokenVerifierEnforcesLoopbackForAgentRunTokens(t *testing.T) {
 		if code != http.StatusForbidden {
 			t.Fatalf("%s from LAN peer status = %d, want 403 (%s)", name, code, string(body))
 		}
-		var env errno.Envelope
-		if err := json.Unmarshal(body, &env); err != nil {
-			t.Fatalf("unmarshal %s error envelope: %v (%s)", name, err, string(body))
+		var pd errno.ProblemDetail
+		if err := json.Unmarshal(body, &pd); err != nil {
+			t.Fatalf("unmarshal %s problem detail: %v (%s)", name, err, string(body))
 		}
-		if env.Error.Key != errno.Forbidden.Key || env.Error.Details["reason"] != "agent_run_loopback_required" {
-			t.Fatalf("%s error envelope = %+v, want FORBIDDEN with reason=agent_run_loopback_required", name, env)
+		if pd.Code != errno.AuthForbidden.Code || pd.Details["reason"] != "agent_run_loopback_required" {
+			t.Fatalf("%s problem detail = %+v, want auth.forbidden with reason=agent_run_loopback_required", name, pd)
 		}
 	}
 

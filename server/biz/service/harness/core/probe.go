@@ -532,31 +532,59 @@ func BaseHostEnv() []string {
 	return os.Environ()
 }
 
-// MapErrCode maps err into a canonical errno key (promoting 401 strings to HarnessAuthRequired).
+// MapErrCode maps err into a canonical domain.reason error code (promoting 401
+// strings to harness.auth_required and defaulting to harness.execution_error).
 func MapErrCode(err error) string {
 	if err == nil {
 		return ""
 	}
-	var e errno.ErrNo
-	if errors.As(err, &e) && e.Key != "" {
-		return e.Key
+	if e, ok := errno.AsError(err); ok {
+		return e.Code()
 	}
 	if strings.Contains(err.Error(), "401") {
-		return errno.HarnessAuthRequired.Key
+		return errno.HarnessAuthRequired.Code
 	}
-	return errno.HarnessProcessError.Key
+	return errno.HarnessExecutionError.Code
 }
 
-// ExtractErrKey extracts an errno.ErrNo key or falls back to HarnessProcessError.
+// ExtractErrKey extracts a registered domain.reason code or falls back to
+// harness.execution_error.
 func ExtractErrKey(err error) string {
 	if err == nil {
 		return ""
 	}
-	var e errno.ErrNo
-	if errors.As(err, &e) && e.Key != "" {
-		return e.Key
+	if e, ok := errno.AsError(err); ok {
+		return e.Code()
 	}
-	return errno.HarnessProcessError.Key
+	return errno.HarnessExecutionError.Code
+}
+
+// SafeErrorDetail returns a secret-redacted public detail message for err.
+// For *errno.Error values it extracts Detail() exclusively (never .Error(),
+// which concatenates "[code]" prefixes and internal causes); for unclassified
+// bare errors it falls back to fallback.DefaultDetail so raw internal errors
+// never leak into persisted run outcomes or SSE error payloads.
+func SafeErrorDetail(redactor *eventbus.SecretRedactor, err error, fallback errno.Spec) string {
+	if err == nil {
+		return ""
+	}
+	redact := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if redactor != nil {
+			return redactor.RedactText(s)
+		}
+		return eventbus.NewSecretRedactor().RedactText(s)
+	}
+	if appErr, ok := errno.AsError(err); ok {
+		detail := strings.TrimSpace(redact(appErr.Detail()))
+		if detail != "" {
+			return detail
+		}
+		return appErr.Spec().DefaultDetail
+	}
+	return fallback.DefaultDetail
 }
 
 // CloneRawJSON returns a detached copy of trimmed raw JSON bytes.

@@ -164,7 +164,7 @@ func (h *Handler) HandoverWorktree(ctx context.Context, c *app.RequestContext) {
 		}
 		if wtScope != nil {
 			if h.internalWorktrees == nil {
-				return nil, errno.Forbidden.WithMessage("Authenticated agent run worktree scope is unavailable.")
+				return nil, errno.AuthForbidden.WithMessage("Authenticated agent run worktree scope is unavailable.")
 			}
 			return h.internalWorktrees.HandoverWorktree(ctx, *wtScope, workspacert.InternalHandoverWorktreeInput{
 				WorktreeID:       req.GetWid(),

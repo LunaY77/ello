@@ -54,12 +54,12 @@ func (h *Handler) SearchWorktree(ctx context.Context, c *app.RequestContext) {
 		mode = wsfiles.SearchModeContents
 	}
 	if mode != wsfiles.SearchModeNames && mode != wsfiles.SearchModeContents {
-		pack.Error(c, errno.InvalidSearchQuery.WithMessage("mode must be 'names' or 'contents'."))
+		pack.Error(c, errno.InvalidRequest.WithMessage("mode must be 'names' or 'contents'."))
 		return
 	}
 	query := req.GetQ()
 	if len(query) > wsfiles.MaxSearchQueryLength {
-		pack.Error(c, errno.InvalidSearchQuery.WithMessage("Search query exceeds maximum length."))
+		pack.Error(c, errno.InvalidRequest.WithMessage("Search query exceeds maximum length."))
 		return
 	}
 	limit, err := boundedInt("limit", req.Limit, wsfiles.DefaultSearchLimit, 1, wsfiles.MaxSearchLimit)

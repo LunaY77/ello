@@ -97,7 +97,7 @@ func (h *Handler) RunAutomation(ctx context.Context, c *app.RequestContext) {
 		if resp.ActiveAutomationRunID != nil {
 			details["active_automation_run_id"] = *resp.ActiveAutomationRunID
 		}
-		pack.Error(c, errno.WorkflowOverlapSkipped.WithDetails(details))
+		pack.Error(c, errno.ResourceBusy.WithDetails(details))
 		return
 	}
 	pack.JSON(c, http.StatusAccepted, resp)
@@ -263,7 +263,7 @@ func (h *Handler) CreateAutomation(ctx context.Context, c *app.RequestContext) {
 func validateCreateAutomationRequiredFields(fields pack.FieldSet, req *orchmodel.CreateAutomationRequest, scope *orchports.CallerScope) error {
 	if scope != nil {
 		if reqBotID := strings.TrimSpace(req.GetBotId()); reqBotID != "" && reqBotID != scope.BotID {
-			return errno.Forbidden.WithMessage("Bot cannot create automations for another bot.").
+			return errno.AuthForbidden.WithMessage("Bot cannot create automations for another bot.").
 				WithDetails(map[string]string{"caller_bot_id": scope.BotID, "requested_bot_id": reqBotID})
 		}
 		if !fields.Has("name") || !fields.Has("trigger_kind") || !fields.Has("prompt") {
@@ -303,9 +303,9 @@ func (h *Handler) UpdateAutomation(ctx context.Context, c *app.RequestContext) {
 	}
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.UpdateAutomationRequest, fields pack.FieldSet) (*automation.View, error) {
 		if !fields.Has("expected_revision") || fields.IsNull("expected_revision") {
-			return nil, errno.WorkflowValidationError.WithMessage("expected_revision is required and cannot be null.")
+			return nil, errno.ValidationError.WithMessage("expected_revision is required and cannot be null.")
 		}
-		if err := rejectNullFields(fields, errno.WorkflowValidationError,
+		if err := rejectNullFields(fields, errno.ValidationError,
 			"name", "trigger_kind", "timezone", "overlap_policy",
 			"precheck_timeout_s", "prompt", "delivery_policy", "enabled",
 		); err != nil {
@@ -345,7 +345,7 @@ func (h *Handler) toggleAutomation(ctx context.Context, c *app.RequestContext, e
 		return
 	}
 	if fields.IsNull("expected_revision") {
-		pack.Error(c, errno.WorkflowValidationError.WithMessage("expected_revision cannot be null."))
+		pack.Error(c, errno.ValidationError.WithMessage("expected_revision cannot be null."))
 		return
 	}
 	scope, _, err := callerPublicAgentScope(ctx, c)

@@ -52,7 +52,7 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 	if err != nil || soul.ETag == "" || !strings.Contains(soul.Content, "# MemoryBot") {
 		t.Fatalf("ReadSoul failed: %+v err=%v", soul, err)
 	}
-	if _, err := memSvc.WriteSoul(ctx, b.ID, "# Updated\n", "deadbeef00000000"); !errors.Is(err, errno.EtagConflict) {
+	if _, err := memSvc.WriteSoul(ctx, b.ID, "# Updated\n", "deadbeef00000000"); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected EtagConflict (409), got %v", err)
 	}
 	updatedSoul, err := memSvc.WriteSoul(ctx, b.ID, "# Updated Soul\n", soul.ETag)
@@ -75,7 +75,7 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 		Type:             memory.TypeFeedback,
 		Body:             "nope",
 		ExpectedRevision: strPtr("wrongrev"),
-	}); !errors.Is(err, errno.MemoryConflict) {
+	}); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected MemoryConflict, got %v", err)
 	}
 
@@ -91,13 +91,13 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 
 	// Invalid path segments, traversal, ADS, and Windows reserved names rejected.
 	for _, badTopic := range []string{"../escape", "CON", "NUL", "a:stream", "MEMORY", "soul"} {
-		if _, err := memSvc.GetBotTopic(ctx, b.ID, badTopic); !errors.Is(err, errno.MemoryInvalid) {
+		if _, err := memSvc.GetBotTopic(ctx, b.ID, badTopic); !errors.Is(err, errno.ValidationError) {
 			t.Errorf("GetBotTopic(%q): expected MemoryInvalid, got %v", badTopic, err)
 		}
 	}
 	sandbox, _ := memory.NewRootSandbox(home)
 	for _, badRel := range []string{"../outside.md", "bots/CON.md", "bots/a.md::$DATA", `\\?\C:\secret`, "C:foo", "bots/a.md."} {
-		if _, _, _, err := sandbox.ReadRegularFile(badRel); !errors.Is(err, errno.InvalidPathSegment) {
+		if _, _, _, err := sandbox.ReadRegularFile(badRel); !errors.Is(err, errno.WorkspaceInvalidPath) {
 			t.Errorf("ReadRegularFile(%q): expected InvalidPathSegment, got %v", badRel, err)
 		}
 	}
@@ -110,11 +110,11 @@ func TestMemorySoulTopicsAndSandboxSecurity(t *testing.T) {
 	symlinkTarget := filepath.Join(home, "bots", b.ID, "memory", "evil_link.md")
 	if err := os.Symlink(outsideFile, symlinkTarget); err == nil {
 		_, rErr := memSvc.GetBotTopic(ctx, b.ID, "evil_link")
-		if !errors.Is(rErr, errno.SymlinkNotAllowed) {
+		if !errors.Is(rErr, errno.WorkspaceInvalidPath) {
 			t.Fatalf("expected SymlinkNotAllowed (400), got %v", rErr)
 		}
-		if errno.FromError(rErr).HTTPStatus != http.StatusBadRequest {
-			t.Fatalf("expected HTTP 400 for SymlinkNotAllowed, got %d", errno.FromError(rErr).HTTPStatus)
+		if errno.FromError(rErr).HTTPStatus() != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for WorkspaceInvalidPath, got %d", errno.FromError(rErr).HTTPStatus())
 		}
 	}
 }
@@ -235,7 +235,7 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 	}
 
 	// Second undo returns TidyRunStateConflict (409).
-	if _, err := memSvc.UndoTidyRun(ctx, b.ID, run.ID, memory.UndoScopeFull); !errors.Is(err, errno.TidyRunStateConflict) {
+	if _, err := memSvc.UndoTidyRun(ctx, b.ID, run.ID, memory.UndoScopeFull); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected TidyRunStateConflict on double undo, got %v", err)
 	}
 
@@ -248,11 +248,11 @@ func TestMemoryTidySnapshotDiffAndUndo(t *testing.T) {
 		t.Fatalf("remove snapshot dir: %v", err)
 	}
 	_, err = memSvc.UndoTidyRun(ctx, b.ID, run2.ID, memory.UndoScopeIndexOnly)
-	if !errors.Is(err, errno.TidySnapshotMissing) {
+	if !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected TidySnapshotMissing (409), got %v", err)
 	}
-	if errno.FromError(err).HTTPStatus != http.StatusConflict {
-		t.Fatalf("expected HTTP 409 for TidySnapshotMissing, got %d", errno.FromError(err).HTTPStatus)
+	if errno.FromError(err).HTTPStatus() != http.StatusConflict {
+		t.Fatalf("expected HTTP 409 for missing snapshot conflict, got %d", errno.FromError(err).HTTPStatus())
 	}
 }
 
@@ -280,13 +280,13 @@ func TestMemoryProjectConcurrencyLockAndTidyStateGuard(t *testing.T) {
 	if err != nil || completed.Status != memory.TidyStatusCompleted {
 		t.Fatalf("first ExecutePreparedTidy: %+v err=%v", completed, err)
 	}
-	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 99}); !errors.Is(err, errno.TidyRunStateConflict) {
+	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 99}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected TidyRunStateConflict on re-executing completed tidy run, got %v", err)
 	}
 	if _, err := memSvc.UndoTidyRun(ctx, b.ID, prepared.ID, memory.UndoScopeFull); err != nil {
 		t.Fatalf("UndoTidyRun: %v", err)
 	}
-	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 5}); !errors.Is(err, errno.TidyRunStateConflict) {
+	if _, err := memSvc.ExecutePreparedTidy(ctx, prepared.ID, memory.TidyPlan{SessionsScanned: 5}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected TidyRunStateConflict on re-executing undone tidy run, got %v", err)
 	}
 	after, err := memSvc.GetTidyRun(ctx, b.ID, prepared.ID)

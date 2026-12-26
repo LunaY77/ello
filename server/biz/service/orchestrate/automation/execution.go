@@ -26,7 +26,8 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 	}
 	botRow, err := e.requireBot(ctx, auto.BotID)
 	if err != nil {
-		e.markRunFailed(ctx, auto, trig.automationRunID, "native", "BOT_NOT_FOUND", err.Error(), started, nil, nil, nil, nil, nil)
+		errCode, errMsg := e.safeErrorSummary(err, errno.NotFound)
+		e.markRunFailed(ctx, auto, trig.automationRunID, "native", errCode, errMsg, started, nil, nil, nil, nil, nil)
 		return
 	}
 
@@ -63,16 +64,19 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 
 	outcome, boundSID, boundRID, execErr := e.invokeAutomationExecutor(ctx, auto, botRow, trig, rendered, precheckOut)
 	if execErr != nil {
-		e.markRunFailed(ctx, auto, trig.automationRunID, botRow.DefaultHarnessID, "AUTOMATION_EXECUTION_ERROR", execErr.Error(), started, boundSID, boundRID, precheckExit, precheckOut, nil)
+		execCode, execMsg := e.safeErrorSummary(execErr, errno.HarnessExecutionError)
+		e.markRunFailed(ctx, auto, trig.automationRunID, botRow.DefaultHarnessID, execCode, execMsg, started, boundSID, boundRID, precheckExit, precheckOut, nil)
 		return
 	}
 	finalSID := coalescePtr(outcome.SessionID, boundSID)
 	finalRID := coalescePtr(outcome.RunID, boundRID)
 	persistedSummary := e.formatPersistedOutputSummary(outcome.Summary)
 	if outcome.Status != "" && outcome.Status != "completed" {
-		code := "AUTOMATION_RUN_FAILED"
+		code := errno.HarnessExecutionError.Code
 		if outcome.ErrorCode != nil && *outcome.ErrorCode != "" {
-			code = *outcome.ErrorCode
+			if spec, ok := errno.Lookup(strings.TrimSpace(*outcome.ErrorCode)); ok {
+				code = spec.Code
+			}
 		}
 		msg := fmt.Sprintf("Automation run ended with status %q.", outcome.Status)
 		if outcome.ErrorMessage != nil && *outcome.ErrorMessage != "" {
@@ -82,7 +86,7 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 		return
 	}
 
-	delivStatus, delivReason, delivErr := e.dispatchDelivery(ctx, auto, botRow, trig.automationRunID, outcome, finalSID, finalRID)
+	delivStatus, delivReason, delivCode, delivErr := e.dispatchDelivery(ctx, auto, botRow, trig.automationRunID, outcome, finalSID, finalRID)
 	endedAt := e.db.NowISO()
 	dur := e.db.Now().Sub(started).Milliseconds()
 	if _, uErr := e.updateAutomationRunRow(ctx, trig.automationRunID, automationRunUpdate{
@@ -95,6 +99,7 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 		deliveryReason: delivReason,
 		outputSummary:  persistedSummary,
 		durationMS:     &dur,
+		errorCode:      delivCode,
 		errorMessage:   delivErr,
 		endedAt:        &endedAt,
 	}); uErr != nil {
@@ -121,9 +126,9 @@ func (e *Engine) runPrecheckStage(
 	exit64 := int64(res.ExitCode)
 	outCopy := res.Output
 	if res.TimedOut || res.Error != "" {
-		code := "PRECHECK_ERROR"
+		code := errno.InternalError.Code
 		if res.TimedOut {
-			code = "PRECHECK_TIMEOUT"
+			code = errno.Timeout.Code
 		}
 		errMsg := res.Error
 		if errMsg == "" {
@@ -213,7 +218,7 @@ func (e *Engine) dispatchDelivery(
 	runID string,
 	outcome ports.AutomationExecutionOutcome,
 	sid, rid *string,
-) (DeliveryStatus, *DeliveryReason, *string) {
+) (DeliveryStatus, *DeliveryReason, *string, *string) {
 	shouldDeliver, skipReason := EvaluateDeliveryDecision(
 		DeliveryPolicy(auto.DeliveryPolicy),
 		outcome.Summary,
@@ -223,12 +228,13 @@ func (e *Engine) dispatchDelivery(
 	)
 	if !shouldDeliver {
 		r := skipReason
-		return DeliveryStatusSkipped, &r, nil
+		return DeliveryStatusSkipped, &r, nil, nil
 	}
 	if e.delivery == nil {
 		reason := DeliveryReasonDeliveryError
+		code := errno.ServiceUnavailable.Code
 		errMsg := "Outbound connector delivery service is not configured."
-		return DeliveryStatusFailed, &reason, &errMsg
+		return DeliveryStatusFailed, &reason, &code, &errMsg
 	}
 	summary := e.redactText(outcome.Summary)
 	res, err := e.delivery.Deliver(ctx, ports.AutomationDeliveryRequest{
@@ -244,26 +250,28 @@ func (e *Engine) dispatchDelivery(
 		IsAlert:         outcome.IsAlert,
 	})
 	if err != nil {
-		safeErr := e.redactText(err.Error())
-		e.recordInboxFailure(ctx, auto, runID, botRow.DefaultHarnessID, "AUTOMATION_DELIVERY_FAILED", safeErr, sid, rid, auto.TargetConnectorID, true)
+		code, safeErr := e.safeErrorSummary(err, errno.UpstreamError)
+		e.recordInboxFailure(ctx, auto, runID, botRow.DefaultHarnessID, code, safeErr, sid, rid, auto.TargetConnectorID, true)
 		reason := DeliveryReasonDeliveryError
-		return DeliveryStatusFailed, &reason, &safeErr
+		return DeliveryStatusFailed, &reason, &code, &safeErr
 	}
 	if res.Delivered {
-		return DeliveryStatusSent, nil, nil
+		return DeliveryStatusSent, nil, nil, nil
 	}
 	errMsg := "Automation summary delivery failed."
 	if res.ErrorMessage != nil && *res.ErrorMessage != "" {
 		errMsg = *res.ErrorMessage
 	}
-	code := "AUTOMATION_DELIVERY_FAILED"
+	code := errno.UpstreamError.Code
 	if res.ErrorCode != nil && *res.ErrorCode != "" {
-		code = *res.ErrorCode
+		if spec, ok := errno.Lookup(strings.TrimSpace(*res.ErrorCode)); ok {
+			code = spec.Code
+		}
 	}
 	safeErr := e.redactText(errMsg)
 	e.recordInboxFailure(ctx, auto, runID, botRow.DefaultHarnessID, code, safeErr, sid, rid, auto.TargetConnectorID, res.Retryable)
 	reason := DeliveryReasonDeliveryError
-	return DeliveryStatusFailed, &reason, &safeErr
+	return DeliveryStatusFailed, &reason, &code, &safeErr
 }
 
 func (e *Engine) markRunFailed(
@@ -280,6 +288,10 @@ func (e *Engine) markRunFailed(
 	if safeMsg == "" {
 		safeMsg = "Automation execution failed."
 	}
+	stableCode := errno.InternalError.Code
+	if spec, ok := errno.Lookup(strings.TrimSpace(code)); ok {
+		stableCode = spec.Code
+	}
 	endedAt := e.db.NowISO()
 	dur := e.db.Now().Sub(started).Milliseconds()
 	deliv := DeliveryStatusSkipped
@@ -294,6 +306,7 @@ func (e *Engine) markRunFailed(
 		deliveryReason: &reason,
 		outputSummary:  outputSummary,
 		durationMS:     &dur,
+		errorCode:      &stableCode,
 		errorMessage:   &safeMsg,
 		endedAt:        &endedAt,
 	}); uErr != nil {
@@ -303,7 +316,7 @@ func (e *Engine) markRunFailed(
 	if uErr := e.updateAutomationRuntimeFields(ctx, auto.ID, auto.BotID, &runID, &lsFail, &endedAt, false, nil); uErr != nil {
 		e.logger.Error("automation: failed to persist automation last_status=failed", "automation_id", auto.ID, "err", uErr)
 	}
-	e.recordInboxFailure(ctx, auto, runID, harnessID, code, safeMsg, sid, rid, nil, true)
+	e.recordInboxFailure(ctx, auto, runID, harnessID, stableCode, safeMsg, sid, rid, nil, true)
 }
 
 func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage, trust ...*EventTrustContext) {
@@ -374,12 +387,13 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 			e.logger.Error("automation: once_wait wake execution failed", "wait_id", wait.ID, "event_type", wait.EventType, "err", execErr)
 			if e.inboxRecorder != nil {
 				h := botRow.DefaultHarnessID
+				errCode, safeMsg := e.safeErrorSummary(execErr, errno.HarnessExecutionError)
 				_ = e.inboxRecorder.RecordFailure(context.WithoutCancel(runCtx), ports.InboxFailureInput{
 					BotID:        wait.OwnerBotID,
 					RefID:        wait.ID,
 					Title:        fmt.Sprintf("Once-wait %q execution failed", wait.EventType),
-					ErrorCode:    "ONCE_WAIT_EXECUTION_ERROR",
-					ErrorMessage: e.redactText(execErr.Error()),
+					ErrorCode:    errCode,
+					ErrorMessage: safeMsg,
 					HarnessID:    &h,
 					Retryable:    true,
 				})
@@ -411,6 +425,22 @@ func (e *Engine) formatPersistedOutputSummary(raw string) *string {
 	}
 	bounded := eventbus.TruncateRunesPreservingPlaceholder(redacted, MaxAutomationOutputSummaryRunes, placeholder)
 	return &bounded
+}
+
+// safeErrorSummary extracts a canonical domain.reason code and secret-redacted
+// public detail message without calling .Error() on *errno.Error values (which
+// would include "[code]" prefixes and internal causes). Unclassified bare
+// errors degrade to fallback.DefaultDetail so internal causes never persist to
+// automation_runs.error_message or inbox failure cards.
+func (e *Engine) safeErrorSummary(err error, fallback errno.Spec) (code, detail string) {
+	if appErr, ok := errno.AsError(err); ok {
+		d := strings.TrimSpace(e.redactText(appErr.Detail()))
+		if d == "" {
+			d = appErr.Spec().DefaultDetail
+		}
+		return appErr.Code(), d
+	}
+	return fallback.Code, fallback.DefaultDetail
 }
 
 func (e *Engine) redactText(s string) string {

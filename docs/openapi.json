@@ -1,5 +1,17 @@
 {
   "components": {
+    "responses": {
+      "DefaultError": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/ProblemDetail"
+            }
+          }
+        },
+        "description": "RFC 9457 Problem Details error response."
+      }
+    },
     "schemas": {
       "ActiveRunSummaryView": {
         "description": "ActiveRunSummaryView summarizes a session's currently active run.",
@@ -1068,6 +1080,18 @@
             "type": "integer"
           },
           "ended_at": {
+            "nullable": true,
+            "type": "string"
+          },
+          "error": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ProblemDetail"
+              }
+            ],
+            "nullable": true
+          },
+          "error_code": {
             "nullable": true,
             "type": "string"
           },
@@ -6073,43 +6097,58 @@
         "properties": {},
         "type": "object"
       },
-      "ErrorDetail": {
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "details": {
-            "additionalProperties": true,
-            "nullable": true,
-            "type": "object"
-          },
-          "message": {
-            "type": "string"
-          },
-          "request_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "retryable": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "code",
-          "message"
+      "ErrorCode": {
+        "description": "Canonical stable domain.reason control-plane error code.",
+        "enum": [
+          "common.invalid_request",
+          "common.validation_error",
+          "common.policy_blocked",
+          "common.not_found",
+          "common.method_not_allowed",
+          "common.conflict",
+          "common.revision_conflict",
+          "common.resource_busy",
+          "common.idempotency_conflict",
+          "common.payload_too_large",
+          "common.unsupported_media",
+          "common.rate_limited",
+          "common.upstream_rate_limited",
+          "common.internal_error",
+          "common.upstream_error",
+          "common.service_unavailable",
+          "common.timeout",
+          "auth.unauthenticated",
+          "auth.pairing_invalid",
+          "auth.forbidden",
+          "auth.host_token_required",
+          "workspace.invalid_path",
+          "workspace.path_forbidden",
+          "workspace.git_error",
+          "session.run_cancelled",
+          "session.stop_unknown",
+          "collab.already_resolved",
+          "browser.driver_error",
+          "connector.auth_error",
+          "harness.auth_required",
+          "harness.model_unavailable",
+          "harness.policy_violation",
+          "harness.context_overflow",
+          "harness.execution_error",
+          "host.unavailable"
         ],
-        "type": "object"
+        "type": "string"
+      },
+      "ErrorOrigin": {
+        "description": "Fault attribution for error handling and retry decisions.",
+        "enum": [
+          "client",
+          "system",
+          "upstream"
+        ],
+        "type": "string"
       },
       "ErrorResponse": {
-        "properties": {
-          "error": {
-            "$ref": "#/components/schemas/ErrorDetail"
-          }
-        },
-        "required": [
-          "error"
-        ],
-        "type": "object"
+        "$ref": "#/components/schemas/ProblemDetail"
       },
       "EventWaitKind": {
         "enum": [
@@ -6416,6 +6455,28 @@
           "dropped_spans",
           "exported_spans",
           "failed_exports"
+        ],
+        "type": "object"
+      },
+      "FieldError": {
+        "properties": {
+          "message": {
+            "description": "Human-readable validation failure detail.",
+            "type": "string"
+          },
+          "path": {
+            "description": "RFC 6901 JSON Pointer referencing the invalid field.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Machine-readable validation failure reason.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "reason",
+          "message"
         ],
         "type": "object"
       },
@@ -9727,6 +9788,82 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "ProblemDetail": {
+        "description": "Flat RFC 9457 Problem Details error payload returned by all control-plane HTTP error responses.",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "detail": {
+            "description": "Specific human-readable explanation for this occurrence.",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "object"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldError"
+            },
+            "nullable": true,
+            "type": "array"
+          },
+          "hint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "instance": {
+            "nullable": true,
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ErrorOrigin"
+          },
+          "request_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "status": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "title": {
+            "description": "Short human-readable summary of the error type.",
+            "type": "string"
+          },
+          "trace_id": {
+            "description": "32-character OpenTelemetry trace ID when tracing is active.",
+            "nullable": true,
+            "type": "string"
+          },
+          "type": {
+            "description": "URN identifying the error code (urn:ello:error:<domain.reason>).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "detail",
+          "code",
+          "origin",
+          "retryable"
+        ],
         "type": "object"
       },
       "ProjectAccessRole": {
@@ -17434,6 +17571,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List agent asks Lists choice Inbox items scoped to the calling Bot and Session",
@@ -17464,6 +17604,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Ask user for decision Submits a structured Needs You choice card bound to a work item and optionally blocks for inline",
@@ -17506,6 +17649,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel pending ask Cancels a pending choice Inbox ask card created by the caller Bot",
@@ -17542,6 +17688,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Issue one-time SSE or WebSocket stream ticket",
@@ -17564,6 +17713,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get authenticated caller identity and scopes",
@@ -17633,6 +17785,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List automations",
@@ -17663,6 +17818,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create an automation definition",
@@ -17707,6 +17865,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get automation validation constraints and guardrails",
@@ -17749,6 +17910,9 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Trigger event-driven automations by event name",
@@ -17774,6 +17938,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete an automation definition",
@@ -17804,6 +17971,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get an automation definition",
@@ -17844,6 +18014,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update an automation definition",
@@ -17886,6 +18059,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Disable an automation definition",
@@ -17928,6 +18104,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Enable an automation definition",
@@ -17970,6 +18149,9 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Trigger an automation manually",
@@ -18019,6 +18201,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List execution runs for an automation",
@@ -18059,6 +18244,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get a single automation run",
@@ -18081,6 +18269,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get lightweight first-screen bootstrap snapshot",
@@ -18103,6 +18294,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Bot folders Returns all ordered Bot sidebar folders and their unread counts",
@@ -18133,6 +18327,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create Bot folder Creates a new sidebar folder for grouping Bots",
@@ -18165,6 +18362,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Reorder Bot folders Updates the display order of all Bot folders atomically",
@@ -18190,6 +18390,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete Bot folder Deletes a Bot folder and unassigns its member Bots",
@@ -18230,6 +18433,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update Bot folder Renames or edits metadata of a Bot folder",
@@ -18262,6 +18468,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Mark Bot folder read Marks all unread sessions inside the folder as read",
@@ -18327,6 +18536,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Bots Returns keyset-paginated Bots; agent_run callers receive a read-only directory projection",
@@ -18357,6 +18569,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create Bot Creates a new Bot with its Home Session, SOUL.md, and initial permissions",
@@ -18389,6 +18604,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create Bot creation offer Submits a pending Bot creation proposal card in the caller session for owner approval",
@@ -18430,6 +18648,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Bot creation offers Lists Bot creation offers proposed in the caller session with unified status filtering",
@@ -18462,6 +18683,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Bot creation offer Fetches the current resolution status and created Bot metadata of a Bot creation offer",
@@ -18504,6 +18728,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel Bot creation offer Cancels a pending Bot creation offer proposed in the caller session",
@@ -18546,6 +18773,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel Bot SOUL.md proposal Cancels a pending SOUL.md diff proposal created by the caller Bot",
@@ -18578,6 +18808,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Propose Bot SOUL.md edit Creates a pending SOUL.md diff approval card for the caller Bot and optionally waits for owner",
@@ -18647,6 +18880,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete Bot Soft-deletes a Bot and releases its active leases and scheduled automations",
@@ -18677,6 +18913,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Bot detail Returns full Bot metadata, project grants, and memory summary statistics",
@@ -18717,6 +18956,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update Bot Applies partial updates to a Bot's identity, harness defaults, or folder assignment",
@@ -18759,6 +19001,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Reset Bot home session Archives the current Home Session and provisions a fresh one for the Bot",
@@ -18816,6 +19061,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Bot memory topics Lists keyset-paginated memory topics owned by the Bot; agent_run callers are restricted to their",
@@ -18848,6 +19096,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Bot MEMORY.md index Reads the generated and curated MEMORY.md index document for a Bot",
@@ -18888,6 +19139,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update Bot MEMORY.md index Replaces the Bot's MEMORY.md index document under optimistic revision control",
@@ -18930,6 +19184,9 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Trigger Bot memory tidy Starts an asynchronous memory tidy job for the Bot",
@@ -18979,6 +19236,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Bot memory tidy runs Lists historical memory tidy audit records for the Bot",
@@ -19019,6 +19279,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Bot memory tidy run Returns a single memory tidy audit run and its diff summary",
@@ -19069,6 +19332,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Undo Bot memory tidy run Rolls back files modified by a completed memory tidy run",
@@ -19110,6 +19376,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete Bot memory topic Deletes a Bot memory topic under optional expected_revision check",
@@ -19148,6 +19417,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Bot memory topic Reads a single Bot memory topic by slug; agent_run callers are restricted to their own Bot",
@@ -19196,6 +19468,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Put Bot memory topic Creates or updates a Bot memory topic via structured fields or raw Markdown content",
@@ -19238,6 +19513,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Mute Bot Silences desktop notifications from the Bot while keeping it active",
@@ -19280,6 +19558,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Pause Bot Pauses automatic wakeups and background runs for the Bot",
@@ -19312,6 +19593,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Bot project grants Lists all projects granted to the Bot and their permission levels",
@@ -19345,6 +19629,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Revoke Bot project access Revokes a Bot's access grant on a project",
@@ -19393,6 +19680,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Grant project access to Bot Grants or updates a Bot's access to a project",
@@ -19425,6 +19715,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Preview assembled system prompt layers for a Bot",
@@ -19467,6 +19760,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resume Bot Resumes a paused Bot so queued wakeups and automations can run",
@@ -19499,6 +19795,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Bot SOUL.md Reads a Bot's SOUL.md document and revision; agent_run callers may only read their own Bot",
@@ -19539,6 +19838,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update Bot SOUL.md Writes a Bot's SOUL.md document under optimistic revision control",
@@ -19581,6 +19883,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Unmute Bot Restores desktop notifications for the Bot",
@@ -19613,6 +19918,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Execute a guarded browser action",
@@ -19645,6 +19953,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Execute a batch of guarded browser actions",
@@ -19677,6 +19988,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Close a managed browser tab by ID",
@@ -19709,6 +20023,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resume a browser tab after human intervention",
@@ -19741,6 +20058,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Open a managed browser tab with default profile resolution",
@@ -19777,6 +20097,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List managed browser profiles",
@@ -19807,6 +20130,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a managed browser profile",
@@ -19832,6 +20158,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a managed browser profile",
@@ -19862,6 +20191,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get browser profile details",
@@ -19894,6 +20226,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Capture a semantic browser snapshot",
@@ -19934,6 +20269,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List controlled browser tabs",
@@ -19964,6 +20302,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Open a new controlled browser tab",
@@ -20005,6 +20346,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Close a controlled browser tab",
@@ -20035,6 +20379,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get controlled browser tab details",
@@ -20075,6 +20422,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update controlled browser tab metadata",
@@ -20117,6 +20467,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Execute a single browser tab action",
@@ -20159,6 +20512,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Execute a batch of browser tab actions",
@@ -20201,6 +20557,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resume automated control after human handoff",
@@ -20243,6 +20602,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Take over browser tab control for a human operator",
@@ -20343,6 +20705,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Capture a semantic browser tab snapshot",
@@ -20428,6 +20793,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List code review comments",
@@ -20458,6 +20826,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a code review comment",
@@ -20490,6 +20861,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Batch-send pending code comments to a session",
@@ -20515,6 +20889,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a code review comment",
@@ -20545,6 +20922,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get a code review comment",
@@ -20585,6 +20965,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update a code review comment",
@@ -20642,6 +21025,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List configured external connectors",
@@ -20672,6 +21058,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create an external connector",
@@ -20745,6 +21134,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List connector invocation audit logs",
@@ -20767,6 +21159,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get global GitHub Bot access policy",
@@ -20797,6 +21192,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update global GitHub Bot access policy",
@@ -20822,6 +21220,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete an external connector",
@@ -20852,6 +21253,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get external connector details",
@@ -20892,6 +21296,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update an external connector",
@@ -20924,6 +21331,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List connector Bot ACL entries",
@@ -20964,6 +21374,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Grant Bot access to a connector",
@@ -20997,6 +21410,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Revoke Bot access from a connector",
@@ -21035,6 +21451,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Idempotently grant Bot access to a connector",
@@ -21067,6 +21486,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get GitHub diagnostics for a specific connector",
@@ -21099,6 +21521,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Probe connector connectivity",
@@ -21131,6 +21556,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Reconnect a connector runtime adapter",
@@ -21163,6 +21591,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Start a connector runtime adapter",
@@ -21195,6 +21626,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Stop a connector runtime adapter",
@@ -21227,6 +21661,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Receive an HMAC-signed GitHub webhook event",
@@ -21259,6 +21696,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List connector peer whitelist entries",
@@ -21299,6 +21739,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Add or update a connector whitelist peer",
@@ -21332,6 +21775,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Remove a connector whitelist peer",
@@ -21364,6 +21810,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel a delegated task",
@@ -21396,6 +21845,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Report completion or progress on a delegated task",
@@ -21428,6 +21880,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Send a follow-up or reassignment on a delegated task",
@@ -21460,6 +21915,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Start one or more delegated tasks",
@@ -21492,6 +21950,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Inspect delegation task status",
@@ -21524,6 +21985,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Wait for a delegated task state transition",
@@ -21556,6 +22020,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List paired devices",
@@ -21581,6 +22048,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Revoke a paired device",
@@ -21621,6 +22091,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Rename a paired device",
@@ -21663,6 +22136,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Poll incremental control-plane change events",
@@ -21720,6 +22196,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Subscribe to the global SSE event stream",
@@ -21769,6 +22248,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List local directories",
@@ -21820,6 +22302,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get a GitHub pull request snapshot",
@@ -21853,6 +22338,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get local GitHub CLI authentication and quota status",
@@ -21885,6 +22373,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Register a one-shot GitHub pull request watch",
@@ -21918,6 +22409,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel a GitHub pull request watch",
@@ -21962,6 +22456,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List available execution harnesses",
@@ -21994,6 +22491,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel Antigravity OAuth login flow",
@@ -22026,6 +22526,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Complete Antigravity OAuth login flow",
@@ -22058,6 +22561,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Start Antigravity OAuth login flow",
@@ -22080,6 +22586,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Antigravity authentication status",
@@ -22102,6 +22611,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Reset Antigravity circuit breaker",
@@ -22124,6 +22636,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Antigravity model quota snapshot",
@@ -22146,6 +22661,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Refresh Antigravity model quota snapshot",
@@ -22178,6 +22696,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Probe execution harnesses",
@@ -22200,6 +22721,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get control-plane health and subsystem status",
@@ -22222,6 +22746,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List online execution hosts",
@@ -22254,6 +22781,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Upload a remote execution host artifact",
@@ -22335,6 +22865,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Inbox items Lists keyset-paginated unified Inbox approval, ask, and offer cards",
@@ -22367,6 +22900,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Inbox item Returns a single unified Inbox card by ID",
@@ -22409,6 +22945,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resolve Inbox item Submits a discriminated-union owner resolution for a pending Inbox card",
@@ -22518,6 +23057,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List work items Lists keyset-paginated work items filtered by status, owner, project, session, or query",
@@ -22548,6 +23090,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create work item Creates a new work item with optional dependencies, owner, project, and session links",
@@ -22581,6 +23126,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete work item Deletes a work item; agent_run callers may delete items they own or originated",
@@ -22611,6 +23159,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts",
@@ -22651,6 +23202,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update work item Applies optimistic-locked partial updates to a work item's status, fields, or owner",
@@ -22683,6 +23237,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List work item artifacts Lists shared artifacts stored under items/<item_id>/artifacts/",
@@ -22723,6 +23280,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Register work item artifact Writes or registers a shared artifact file inside items/<item_id>/artifacts/",
@@ -22763,6 +23323,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get work item artifact metadata Returns read-only metadata for a single shared work item artifact path",
@@ -22805,6 +23368,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Upload work item attachment Uploads a binary or image attachment for use in work item comments",
@@ -22861,6 +23427,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get work item attachment Downloads or base64-encodes a work item attachment with HTTP Range support",
@@ -22910,6 +23479,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List work item comments Returns keyset-paginated timeline comments, asks, and progress checkpoints for a work item",
@@ -22950,6 +23522,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Add work item comment Appends a comment, structured progress checkpoint (kind=\"progress\"), or ask reply to a work item",
@@ -22992,6 +23567,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Add work item dependency Adds a directed prerequisite dependency edge between two work items",
@@ -23025,6 +23603,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Remove work item dependency Removes a directed prerequisite dependency edge from a work item",
@@ -23067,6 +23648,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Add work item link Attaches an external PR/issue URL, session, or inbox card link to a work item",
@@ -23100,6 +23684,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete work item link Removes an attached link from a work item",
@@ -23142,6 +23729,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Share work item",
@@ -23182,6 +23772,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Unshare work item",
@@ -23214,6 +23807,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Ask another Bot a question via peer mail",
@@ -23246,6 +23842,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Read a Bot's peer mail inbox",
@@ -23278,6 +23877,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Reply to a peer mail message",
@@ -23310,6 +23912,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Send a peer mail message to another Bot or session",
@@ -23342,6 +23947,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Search memory topics",
@@ -23364,6 +23972,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get OpenTelemetry observability status",
@@ -23396,6 +24007,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a one-time pairing code",
@@ -23421,6 +24035,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Revoke an unused pairing code",
@@ -23453,6 +24070,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Exchange a pairing code for a device token",
@@ -23502,6 +24122,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List managed projects",
@@ -23532,6 +24155,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Register an existing directory as a managed project",
@@ -23564,6 +24190,9 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Clone a Git repository asynchronously",
@@ -23596,6 +24225,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get async Git clone job status",
@@ -23628,6 +24260,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Initialize a new local Git project",
@@ -23653,6 +24288,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a managed project",
@@ -23683,6 +24321,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get managed project details",
@@ -23723,6 +24364,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update a managed project",
@@ -23755,6 +24399,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List nested Git repositories in a project",
@@ -23787,6 +24434,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Rescan nested Git repositories in a project",
@@ -23844,6 +24494,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List worktrees for a project",
@@ -23884,6 +24537,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a project worktree",
@@ -23924,6 +24580,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List raw Git worktrees on disk",
@@ -23966,6 +24625,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Prune stale Git worktree references",
@@ -24023,6 +24685,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List Project memory topics Lists shared memory topics belonging to a project; agent_run callers require visibility on",
@@ -24064,6 +24729,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete Project memory topic Deletes a shared project memory topic under optional expected_revision check",
@@ -24102,6 +24770,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Project memory topic Reads a single shared project memory topic by slug",
@@ -24150,6 +24821,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Put Project memory topic Creates or updates a shared project memory topic via structured fields or raw Markdown content",
@@ -24192,6 +24866,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Record a score for an execution run",
@@ -24341,6 +25018,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List sessions with filters and keyset pagination",
@@ -24371,6 +25051,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a new session",
@@ -24396,6 +25079,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a session",
@@ -24426,6 +25112,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get session details",
@@ -24466,6 +25155,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update session metadata and overrides",
@@ -24516,6 +25208,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resolve an inline Bot creation offer",
@@ -24548,6 +25243,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List session DAG branches",
@@ -24580,6 +25278,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel active run in a session",
@@ -24622,6 +25323,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Compact session context",
@@ -24654,6 +25358,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List delegated child sessions and tasks",
@@ -24696,6 +25403,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Fork a session",
@@ -24738,6 +25448,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Hand over a session to another Bot",
@@ -24780,6 +25493,9 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Send a message to a session",
@@ -24822,6 +25538,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Promote an ephemeral btw side-chat to a standalone session",
@@ -24854,6 +25573,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Preview assembled system prompt layers for a session",
@@ -24886,6 +25608,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List queued messages for a session",
@@ -24919,6 +25644,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a queued session message",
@@ -24967,6 +25695,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update a queued session message",
@@ -25023,6 +25754,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Promote a queued session message",
@@ -25125,6 +25859,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List session timeline records",
@@ -25167,6 +25904,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Restore a session to a prior checkpoint",
@@ -25209,6 +25949,9 @@
               }
             },
             "description": "Accepted"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resume an interrupted session run",
@@ -25251,6 +25994,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Rewind a session branch",
@@ -25301,6 +26047,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Merge a btw side-chat back into its parent session",
@@ -25351,6 +26100,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Preview merging a btw side-chat back into its parent session",
@@ -25383,6 +26135,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Stop the active run in a session",
@@ -25431,6 +26186,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Subscribe to a single-session SSE stream",
@@ -25471,6 +26229,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Read a local image referenced by a session visual artifact",
@@ -25511,6 +26272,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Read a session HTML visual artifact",
@@ -25533,6 +26297,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get global control-plane settings",
@@ -25563,6 +26330,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update global control-plane settings",
@@ -25585,6 +26355,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get host-level global rules document",
@@ -25615,6 +26388,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Replace host-level global rules document",
@@ -25687,6 +26463,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List discovered skills",
@@ -25768,6 +26547,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List mailbox messages in a Swarm",
@@ -25829,6 +26611,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List tasks in a Swarm",
@@ -25861,6 +26646,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Terminate and remove a PTY terminal",
@@ -25903,6 +26691,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Resize a PTY terminal",
@@ -25945,6 +26736,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Send a signal to a PTY terminal",
@@ -26001,6 +26795,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get token usage and FinOps analytics",
@@ -26074,6 +26871,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List persistent event waits",
@@ -26104,6 +26904,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a persistent event wait",
@@ -26136,6 +26939,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Cancel a persistent event wait",
@@ -26158,6 +26964,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get authenticated caller identity via short alias",
@@ -26190,6 +26999,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Acknowledge a workbench command from the desktop UI",
@@ -26222,6 +27034,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Open a preview URL in a Bot Space browser pane",
@@ -26254,6 +27069,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Clean up workbench leases",
@@ -26286,6 +27104,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Open a file in a Bot Space editor pane",
@@ -26318,6 +27139,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Navigate desktop workbench to a target entity, file, URL, or view",
@@ -26374,6 +27198,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List active workbench leases and managed service terminals",
@@ -26406,6 +27233,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Stage a live preview environment atomically",
@@ -26438,6 +27268,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Kill a managed workbench terminal",
@@ -26503,6 +27336,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Read tail logs from a managed workbench terminal",
@@ -26535,6 +27371,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Launch a managed workbench terminal",
@@ -26567,6 +27406,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Wait for a managed workbench terminal condition",
@@ -26619,6 +27461,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List active worktrees from SQLite and in-memory port cache",
@@ -26660,6 +27505,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a worktree",
@@ -26690,6 +27538,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get worktree details",
@@ -26730,6 +27581,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Update worktree metadata",
@@ -26772,6 +27626,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a Git checkpoint snapshot",
@@ -26814,6 +27671,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Commit staged changes in a worktree",
@@ -26856,6 +27716,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Draft a commit message from staged diff",
@@ -26936,6 +27799,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get structured Git diff for a worktree",
@@ -26978,6 +27844,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Discard working tree changes for files",
@@ -27020,6 +27889,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Discard a single diff hunk",
@@ -27062,6 +27934,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Stage a single diff hunk",
@@ -27104,6 +27979,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Unstage a single diff hunk",
@@ -27146,6 +28024,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Merge a worktree branch",
@@ -27188,6 +28069,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Push a worktree branch to remote",
@@ -27230,6 +28114,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Restore a Git checkpoint snapshot",
@@ -27272,6 +28159,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Stage files in a worktree",
@@ -27312,6 +28202,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get Git status for a worktree",
@@ -27354,6 +28247,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Unstage files in a worktree",
@@ -27396,6 +28292,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Hand over a worktree to another Bot",
@@ -27436,6 +28335,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List listening TCP ports for a worktree",
@@ -27484,6 +28386,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List pull requests for a worktree branch",
@@ -27526,6 +28431,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Release a worktree lease",
@@ -27568,6 +28476,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Put a worktree to sleep",
@@ -27608,6 +28519,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "List managed PTY terminals in a worktree",
@@ -27648,6 +28562,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a managed PTY terminal in a worktree",
@@ -27690,6 +28607,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Wake a sleeping worktree",
@@ -27732,6 +28652,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a directory in a worktree",
@@ -27781,6 +28704,9 @@
         "responses": {
           "204": {
             "description": "No Content"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Delete a file or directory in a worktree",
@@ -27821,6 +28747,9 @@
               }
             },
             "description": "Created"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Create a new file in a worktree",
@@ -27869,6 +28798,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Read file content from a worktree",
@@ -27909,6 +28841,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Write file content in a worktree",
@@ -27951,6 +28886,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Rename or move a path in a worktree",
@@ -28028,6 +28966,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Search files and contents in a worktree",
@@ -28094,6 +29035,9 @@
               }
             },
             "description": "OK"
+          },
+          "default": {
+            "$ref": "#/components/responses/DefaultError"
           }
         },
         "summary": "Get a worktree file tree",

@@ -17,18 +17,18 @@ func TestValidateNavigationURLFileRefusalIncludesLoopbackHTTPAlternativeHint(t *
 
 	// 1. No workspace roots configured (unbound session).
 	errNoRoots := ValidateNavigationURL("file:///tmp/demo.html", nil, false)
-	if !errors.Is(errNoRoots, errno.PathAccessDenied) {
+	if !errors.Is(errNoRoots, errno.WorkspacePathForbidden) {
 		t.Fatalf("expected PathAccessDenied with no roots, got %v", errNoRoots)
 	}
-	var enoNoRoots errno.ErrNo
-	if !errors.As(errNoRoots, &enoNoRoots) {
-		t.Fatalf("expected errno.ErrNo, got %T", errNoRoots)
+	enoNoRoots, ok := errno.AsError(errNoRoots)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", errNoRoots)
 	}
-	if !strings.Contains(enoNoRoots.Message, "127.0.0.1") || !strings.Contains(enoNoRoots.Message, "http.server") {
-		t.Fatalf("expected 127.0.0.1 HTTP alternative in message, got %q", enoNoRoots.Message)
+	if !strings.Contains(enoNoRoots.Detail(), "127.0.0.1") || !strings.Contains(enoNoRoots.Detail(), "http.server") {
+		t.Fatalf("expected 127.0.0.1 HTTP alternative in detail, got %q", enoNoRoots.Detail())
 	}
-	if !strings.Contains(enoNoRoots.Details["usage_hint"], "127.0.0.1") || !strings.Contains(enoNoRoots.Details["usage_hint"], "http.server") {
-		t.Fatalf("expected 127.0.0.1 HTTP alternative in details.usage_hint, got %+v", enoNoRoots.Details)
+	if !strings.Contains(enoNoRoots.Details()["usage_hint"], "127.0.0.1") || !strings.Contains(enoNoRoots.Details()["usage_hint"], "http.server") {
+		t.Fatalf("expected 127.0.0.1 HTTP alternative in details.usage_hint, got %+v", enoNoRoots.Details())
 	}
 
 	// 2. file:// path outside configured workspace root.
@@ -40,15 +40,15 @@ func TestValidateNavigationURLFileRefusalIncludesLoopbackHTTPAlternativeHint(t *
 		outsideURI = "file:///" + strings.TrimPrefix(filepath.ToSlash(outsideFile), "/")
 	}
 	errOutside := ValidateNavigationURL(outsideURI, []string{allowedRoot}, false)
-	if !errors.Is(errOutside, errno.PathAccessDenied) {
+	if !errors.Is(errOutside, errno.WorkspacePathForbidden) {
 		t.Fatalf("expected PathAccessDenied for outside root, got %v", errOutside)
 	}
-	var enoOutside errno.ErrNo
-	if !errors.As(errOutside, &enoOutside) {
-		t.Fatalf("expected errno.ErrNo, got %T", errOutside)
+	enoOutside, ok := errno.AsError(errOutside)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", errOutside)
 	}
-	if !strings.Contains(enoOutside.Message, "127.0.0.1") || !strings.Contains(enoOutside.Details["usage_hint"], "127.0.0.1") {
-		t.Fatalf("expected 127.0.0.1 HTTP alternative in outside-root error, got msg=%q details=%+v", enoOutside.Message, enoOutside.Details)
+	if !strings.Contains(enoOutside.Detail(), "127.0.0.1") || !strings.Contains(enoOutside.Details()["usage_hint"], "127.0.0.1") {
+		t.Fatalf("expected 127.0.0.1 HTTP alternative in outside-root error, got detail=%q details=%+v", enoOutside.Detail(), enoOutside.Details())
 	}
 }
 
@@ -77,8 +77,8 @@ func TestResolveLatestOpenTabForSession(t *testing.T) {
 	if !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidRequest when session has no open tabs, got %v", err)
 	}
-	var eno errno.ErrNo
-	if !errors.As(err, &eno) || !strings.Contains(eno.Details["usage_hint"], "ello browser open --url") {
+	eno, ok := errno.AsError(err)
+	if !ok || !strings.Contains(eno.Details()["usage_hint"], "ello browser open --url") {
 		t.Fatalf("expected usage_hint mentioning 'ello browser open --url', got %+v", err)
 	}
 

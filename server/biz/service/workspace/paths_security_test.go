@@ -166,7 +166,7 @@ func TestSEC002NTFSJunctionAndSymlinkEscape(t *testing.T) {
 	if _, cErr := git.ResolveContainedPath(sandboxReal, "escape_dir/secret.txt", "path"); cErr == nil {
 		t.Fatal("ResolveContainedPath allowed escape through junction/symlink")
 	}
-	if _, sErr := git.ResolveContainedPathStrict(sandboxReal, "escape_dir/secret.txt"); !errors.Is(sErr, errno.HardBlockedL3) {
+	if _, sErr := git.ResolveContainedPathStrict(sandboxReal, "escape_dir/secret.txt"); !errors.Is(sErr, errno.PolicyBlocked) {
 		t.Fatalf("ResolveContainedPathStrict err = %v, want HARD_BLOCKED_L3", sErr)
 	}
 
@@ -200,7 +200,7 @@ func TestSEC002NTFSJunctionAndSymlinkEscape(t *testing.T) {
 		"@@ -1 +1 @@\n" +
 		"-top-secret\n" +
 		"+pwned\n"
-	if _, pErr := git.ValidateAndNormalizePatch(sandboxReal, maliciousPatch); !errors.Is(pErr, errno.HardBlockedL3) {
+	if _, pErr := git.ValidateAndNormalizePatch(sandboxReal, maliciousPatch); !errors.Is(pErr, errno.PolicyBlocked) {
 		t.Fatalf("ValidateAndNormalizePatch through junction err = %v, want HARD_BLOCKED_L3", pErr)
 	}
 }
@@ -289,8 +289,8 @@ func TestGitInjectionAndCloneURLSecurity(t *testing.T) {
 		t.Fatalf("ClassifyCloneError leaked password with '@': %q", cloneSummary)
 	}
 	gitErr := git.BuildClassifiedGitErr("remote: Invalid credentials for https://bob:p@ss@word@github.com/org/repo.git", []string{"push"}, 128)
-	if strings.Contains(gitErr.Message, "p@ss") || strings.Contains(gitErr.Message, "word") || strings.Contains(gitErr.Details["stderr"], "word") {
-		t.Fatalf("buildClassifiedGitErr leaked embedded credentials: msg=%q details=%+v", gitErr.Message, gitErr.Details)
+	if strings.Contains(gitErr.Detail(), "p@ss") || strings.Contains(gitErr.Detail(), "word") || strings.Contains(gitErr.Details()["stderr"], "word") {
+		t.Fatalf("buildClassifiedGitErr leaked embedded credentials: detail=%q details=%+v", gitErr.Detail(), gitErr.Details())
 	}
 	if got := git.RedactURLCredentialsInText("keep https://github.com/org/@scope/pkg.git intact"); got != "keep https://github.com/org/@scope/pkg.git intact" {
 		t.Fatalf("RedactURLCredentialsInText corrupted '@' in URL path: %q", got)

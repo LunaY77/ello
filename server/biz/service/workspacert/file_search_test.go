@@ -265,7 +265,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "large.txt"), []byte(largePayload), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "large.txt"}); !errors.Is(err, errno.FileTooLarge) {
+	if _, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "large.txt"}); !errors.Is(err, errno.PayloadTooLarge) {
 		t.Fatalf("expected FileTooLarge for oversized file, got %v", err)
 	}
 	truncRes, err := svc.ReadFile(ctx, wtID, files.ReadFileInput{Path: "large.txt", AllowTruncated: true})
@@ -278,7 +278,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 		Path:         "src/main.go",
 		Content:      "package main\n// updated\n",
 		ExpectedETag: "0000000000000000",
-	}); !errors.Is(err, errno.EtagConflict) {
+	}); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected EtagConflict on stale ETag, got %v", err)
 	}
 	writeRes, err := svc.WriteFile(ctx, wtID, files.WriteFileInput{
@@ -321,7 +321,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	if _, err := svc.RenamePath(ctx, wtID, files.RenamePathInput{
 		SrcPath: "pkg",
 		DstPath: "pkg/inside",
-	}); !errors.Is(err, errno.InvalidWorkspacePath) {
+	}); !errors.Is(err, errno.WorkspaceInvalidPath) {
 		t.Fatalf("expected InvalidWorkspacePath moving dir into itself, got %v", err)
 	}
 
@@ -333,7 +333,7 @@ func TestFileServiceTreeCRUDAndETag(t *testing.T) {
 	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{
 		Path:         "pkg/sub/renamed.ts",
 		ExpectedETag: &badETag,
-	}); !errors.Is(err, errno.EtagConflict) {
+	}); !errors.Is(err, errno.RevisionConflict) {
 		t.Fatalf("expected EtagConflict on delete ETag mismatch, got %v", err)
 	}
 	if err := svc.DeletePath(ctx, wtID, files.DeletePathInput{
@@ -551,7 +551,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		StartLine:  1,
 		EndLine:    1,
 		Body:       "bad path",
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("expected HardBlockedL3 for traversal file_path, got %v", err)
 	}
 	if _, err := svc.CreateComment(ctx, files.CreateCodeCommentInput{
@@ -561,7 +561,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 		StartLine:  10,
 		EndLine:    5,
 		Body:       "bad range",
-	}); !errors.Is(err, errno.InvalidCodeComment) {
+	}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected InvalidCodeComment for end_line < start_line, got %v", err)
 	}
 
@@ -644,7 +644,7 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	if err := svc.DeleteComment(ctx, c2.ID); err != nil {
 		t.Fatalf("DeleteComment: %v", err)
 	}
-	if _, err := svc.GetComment(ctx, c2.ID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := svc.GetComment(ctx, c2.ID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound after delete, got %v", err)
 	}
 
@@ -682,14 +682,14 @@ func TestFileServiceRenameRejectsSymlinkSourceAndDestination(t *testing.T) {
 	if _, err := svc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath: "dangling_link",
 		DstPath: "renamed_link",
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("expected HardBlockedL3 renaming dangling symlink, got %v", err)
 	}
 	if _, err := svc.RenamePathAt(ctx, root, files.RenamePathInput{
 		SrcPath:   "safe.txt",
 		DstPath:   "escape_link",
 		Overwrite: true,
-	}); !errors.Is(err, errno.HardBlockedL3) {
+	}); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("expected HardBlockedL3 overwriting symlink destination, got %v", err)
 	}
 }

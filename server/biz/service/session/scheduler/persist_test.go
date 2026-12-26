@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
 // TestRecordRunPIDStopsImmediatelyOnContextCancel verifies that cancelling ctx
@@ -677,7 +680,7 @@ func TestRecoverOnStartupRecordsServerRestartedAndSkipsBlindDispatchRetries(t *t
 		t.Fatalf("reload run: %v", err)
 	}
 	if runRow.Status != string(RunStatusInterrupted) || runRow.ErrorCode == nil || *runRow.ErrorCode != ErrCodeServerRestarted {
-		t.Fatalf("expected interrupted + SERVER_RESTARTED, got status=%s code=%v", runRow.Status, runRow.ErrorCode)
+		t.Fatalf("expected interrupted + common.service_unavailable, got status=%s code=%v", runRow.Status, runRow.ErrorCode)
 	}
 	dispRow, err := db.ReaderQuery.SwarmDispatch.WithContext(ctx).Where(db.ReaderQuery.SwarmDispatch.ID.Eq("sdisp_restart_1")).First()
 	if err != nil || dispRow.InfraRetryCount != 0 {
@@ -697,7 +700,7 @@ func TestRecoverOnStartupRecordsServerRestartedAndSkipsBlindDispatchRetries(t *t
 		}
 	}
 	if !sawEnded {
-		t.Fatalf("expected SERVER_RESTARTED run.ended journal record")
+		t.Fatalf("expected common.service_unavailable run.ended journal record")
 	}
 }
 
@@ -779,5 +782,195 @@ func TestNoReplyTurnSkipsNoisyAssistantMessageAndOnRunCompleted(t *testing.T) {
 	}
 	if !sawSilentEnded {
 		t.Fatalf("expected run.ended control record with silent=true")
+	}
+}
+
+type errInjectRunner struct {
+	startErr error
+	waitErr  error
+}
+
+func (*errInjectRunner) Capabilities(sse.HarnessID) RunnerCapabilities { return RunnerCapabilities{} }
+
+func (r *errInjectRunner) StartRun(_ context.Context, req RunExecRequest) (RunHandle, error) {
+	if r.startErr != nil {
+		return nil, r.startErr
+	}
+	return &errInjectHandle{runID: req.RunID, waitErr: r.waitErr}, nil
+}
+
+type errInjectHandle struct {
+	runID   string
+	waitErr error
+}
+
+func (h *errInjectHandle) RunID() string                                     { return h.runID }
+func (h *errInjectHandle) PID() int                                          { return 0 }
+func (h *errInjectHandle) Steer(context.Context, RunInputItem) (bool, error) { return false, nil }
+func (h *errInjectHandle) Cancel(context.Context) error                      { return nil }
+func (h *errInjectHandle) ForceKill(context.Context) error                   { return nil }
+func (h *errInjectHandle) Wait(context.Context) (RunOutcome, error) {
+	return RunOutcome{}, h.waitErr
+}
+
+// TestTerminalErrorSanitizationNeverLeaksCause verifies that *errno.Error values
+// carrying internal causes and unclassified bare errors never leak internal cause
+// strings, "[domain.reason]" prefixes, or secrets into runs.error_message,
+// run.ended JSONL records, or SSE error events, and that StartRun failures emit
+// an SSE error event.
+func TestTerminalErrorSanitizationNeverLeaksCause(t *testing.T) {
+	const (
+		secretCause = "secret-db-cause: SELECT * FROM api_keys"
+		secretToken = "sk-live-secret-token-1234567890abcdef"
+	)
+	cases := []struct {
+		name           string
+		runner         *errInjectRunner
+		wantCode       string
+		wantDetail     string
+		wantSSEError   bool
+		forbiddenTexts []string
+	}{
+		{
+			name: "start_run_errno_with_cause_and_secret",
+			runner: &errInjectRunner{
+				startErr: errno.HarnessExecutionError.
+					WithMessage("Agent start failed for key " + secretToken).
+					WithCause(errors.New(secretCause)),
+			},
+			wantCode:       errno.HarnessExecutionError.Code,
+			wantDetail:     "Agent start failed for key [REDACTED]",
+			wantSSEError:   true,
+			forbiddenTexts: []string{secretCause, secretToken, "[harness.execution_error]"},
+		},
+		{
+			name: "wait_errno_with_cause",
+			runner: &errInjectRunner{
+				waitErr: errno.HarnessExecutionError.
+					WithMessage("Harness turn failed.").
+					WithCause(errors.New(secretCause)),
+			},
+			wantCode:       errno.HarnessExecutionError.Code,
+			wantDetail:     "Harness turn failed.",
+			wantSSEError:   false,
+			forbiddenTexts: []string{secretCause, "[harness.execution_error]"},
+		},
+		{
+			name: "start_run_unclassified_bare_error",
+			runner: &errInjectRunner{
+				startErr: errors.New("raw-internal-sql: " + secretCause),
+			},
+			wantCode:       errno.HarnessExecutionError.Code,
+			wantDetail:     errno.HarnessExecutionError.DefaultDetail,
+			wantSSEError:   true,
+			forbiddenTexts: []string{"raw-internal-sql", secretCause},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, store, jCoord, _, sessID := setupSchedulerTestEnv(t, tc.runner, nil)
+			bus := sse.NewEventBus(sse.BusOptions{})
+			defer bus.Close()
+
+			redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(
+				eventbus.NewInMemorySecretRegistry(16, 4, secretToken),
+			))
+			sched := NewRunScheduler(RunSchedulerOptions{
+				DB:       db,
+				Journal:  jCoord,
+				Runner:   tc.runner,
+				Bus:      bus,
+				Redactor: redactor,
+				Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+
+			sub, err := bus.Subscribe(sessID, "")
+			if err != nil {
+				t.Fatalf("bus.Subscribe: %v", err)
+			}
+			defer sub.Close()
+
+			res, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+				InputID: "inp_" + tc.name,
+				Text:    "trigger failure",
+			}, DeliveryAuto, "user", nil)
+			if err != nil || res.RunID == nil {
+				t.Fatalf("SubmitMessage: res=%+v err=%v", res, err)
+			}
+			if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+				t.Fatalf("WaitActiveRun: %v", err)
+			}
+
+			runRow, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(*res.RunID)).First()
+			if err != nil {
+				t.Fatalf("load run row: %v", err)
+			}
+			if runRow.Status != string(RunStatusFailed) || runRow.ErrorCode == nil || *runRow.ErrorCode != tc.wantCode {
+				t.Fatalf("unexpected run status/code: status=%s code=%v want=%s", runRow.Status, runRow.ErrorCode, tc.wantCode)
+			}
+			if runRow.ErrorMessage == nil || *runRow.ErrorMessage != tc.wantDetail {
+				t.Fatalf("runs.error_message = %v, want %q", runRow.ErrorMessage, tc.wantDetail)
+			}
+
+			recs, err := readAllJSONLRecords(store, sessID)
+			if err != nil {
+				t.Fatalf("readAllJSONLRecords: %v", err)
+			}
+			var ended *runEndedRecordData
+			for _, rec := range recs {
+				if rec.Kind == daljournal.KindRunEnded {
+					var d runEndedRecordData
+					if json.Unmarshal(rec.Data, &d) == nil && d.RunID == *res.RunID {
+						ended = &d
+					}
+				}
+			}
+			if ended == nil || ended.Error == nil {
+				t.Fatalf("missing run.ended error projection for run %s: %+v", *res.RunID, ended)
+			}
+			if ended.Error.Code != tc.wantCode || ended.Error.Detail != tc.wantDetail {
+				t.Fatalf("run.ended.error = %+v, want code=%q detail=%q", ended.Error, tc.wantCode, tc.wantDetail)
+			}
+			for _, forbidden := range tc.forbiddenTexts {
+				if strings.Contains(*runRow.ErrorMessage, forbidden) {
+					t.Fatalf("runs.error_message leaked %q: %q", forbidden, *runRow.ErrorMessage)
+				}
+				if strings.Contains(ended.Error.Detail, forbidden) {
+					t.Fatalf("run.ended.error.detail leaked %q: %q", forbidden, ended.Error.Detail)
+				}
+			}
+
+			if tc.wantSSEError {
+				var gotErrEvent *errno.ProblemDetail
+				drainCtx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+				defer cancel()
+				for gotErrEvent == nil {
+					item, ok := sub.Next(drainCtx)
+					if !ok {
+						break
+					}
+					if item.Event != nil && item.Event.Event == sse.EventError {
+						var pd errno.ProblemDetail
+						if err := json.Unmarshal(item.Event.Payload, &pd); err != nil {
+							t.Fatalf("unmarshal SSE error payload: %v", err)
+						}
+						gotErrEvent = &pd
+					}
+				}
+				if gotErrEvent == nil {
+					t.Fatalf("expected SSE event: error for %s, got none", tc.name)
+				}
+				if gotErrEvent.Code != tc.wantCode || gotErrEvent.Detail != tc.wantDetail {
+					t.Fatalf("SSE ProblemDetail = %+v, want code=%q detail=%q", gotErrEvent, tc.wantCode, tc.wantDetail)
+				}
+				for _, forbidden := range tc.forbiddenTexts {
+					if strings.Contains(gotErrEvent.Detail, forbidden) {
+						t.Fatalf("SSE ProblemDetail.detail leaked %q: %q", forbidden, gotErrEvent.Detail)
+					}
+				}
+			}
+		})
 	}
 }

@@ -163,7 +163,7 @@ func (s *FolderService) UpdateFolder(ctx context.Context, folderID string, in Up
 		folder, err := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(folderID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", folderID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", folderID))
 			}
 			return nil, err
 		}
@@ -252,7 +252,7 @@ func (s *FolderService) ReorderFolders(ctx context.Context, orderedIDs []string)
 		for _, fid := range orderedIDs {
 			r, ok := byID[fid]
 			if !ok {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", fid))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", fid))
 			}
 			reordered = append(reordered, r)
 		}
@@ -285,7 +285,7 @@ func (s *FolderService) DeleteFolder(ctx context.Context, folderID string) error
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if _, err := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(folderID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", folderID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", folderID))
 			}
 			return nil, err
 		}
@@ -348,7 +348,7 @@ func (s *FolderService) MarkAllRead(ctx context.Context, folderID string) (*Mark
 		folder, err := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(folderID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", folderID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", folderID))
 			}
 			return nil, err
 		}
@@ -460,7 +460,7 @@ func loadActiveBotsExactInTx(ctx context.Context, tx *query.Query, botIDs []stri
 	for _, bid := range botIDs {
 		r, ok := byID[bid]
 		if !ok {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", bid))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", bid))
 		}
 		ordered = append(ordered, r)
 	}

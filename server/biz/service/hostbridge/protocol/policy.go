@@ -155,15 +155,15 @@ func ValidateSafeHostID(hostID string) (string, error) {
 }
 
 // ValidatePathSyntax delegates raw Windows/POSIX path smuggling checks to
-// server/pkg/safefs and normalizes failures into errno.InvalidPath.
+// server/pkg/safefs and normalizes failures into errno.WorkspaceInvalidPath.
 func ValidatePathSyntax(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if err := safefs.RejectForbiddenRawSyntax(raw); err != nil {
-		return errno.InvalidPath.WithMessage(err.Error())
+		return errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	if trimmed != raw {
 		if err := safefs.RejectForbiddenRawSyntax(trimmed); err != nil {
-			return errno.InvalidPath.WithMessage(err.Error())
+			return errno.WorkspaceInvalidPath.WithMessage(err.Error())
 		}
 	}
 	remainder := stripOptionalDrivePrefix(raw)
@@ -172,10 +172,10 @@ func ValidatePathSyntax(raw string) error {
 			continue
 		}
 		if safefs.HasTrailingDotOrSpace(seg) {
-			return errno.InvalidPath.WithMessage("Path segment with trailing dot or space is forbidden.")
+			return errno.WorkspaceInvalidPath.WithMessage("Path segment with trailing dot or space is forbidden.")
 		}
 		if safefs.IsWindowsReservedDeviceName(seg) {
-			return errno.InvalidPath.WithMessage("Windows reserved device name is forbidden in path.")
+			return errno.WorkspaceInvalidPath.WithMessage("Windows reserved device name is forbidden in path.")
 		}
 	}
 	return nil
@@ -201,7 +201,7 @@ func AssertNoReparseChain(targetPath, stopAt string) error {
 				return fmt.Errorf("inspect path %s: %w", cur, err)
 			}
 		} else if isLink {
-			return errno.SymlinkNotAllowed.WithMessage("Symlink or NTFS junction is forbidden in path.")
+			return errno.WorkspaceInvalidPath.WithMessage("Symlink or NTFS junction is forbidden in path.")
 		}
 		if cleanStop != "" && PathsEqual(cur, cleanStop) {
 			break
@@ -225,7 +225,7 @@ func ValidateFSPath(rawPath, workspaceRoot string) (string, error) {
 	if workspaceRoot == "" {
 		absPath, err := filepath.Abs(rawPath)
 		if err != nil {
-			return "", errno.InvalidPath.WithCause(err)
+			return "", errno.WorkspaceInvalidPath.WithCause(err)
 		}
 		cleanTarget := filepath.Clean(absPath)
 		if err := AssertNoReparseChain(cleanTarget, ""); err != nil {
@@ -239,7 +239,7 @@ func ValidateFSPath(rawPath, workspaceRoot string) (string, error) {
 	}
 	absRoot, err := filepath.Abs(workspaceRoot)
 	if err != nil {
-		return "", errno.InvalidWorkspacePath.WithCause(err)
+		return "", errno.WorkspaceInvalidPath.WithCause(err)
 	}
 	cleanRoot := filepath.Clean(absRoot)
 	if err := AssertNoReparseChain(cleanRoot, ""); err != nil {
@@ -252,7 +252,7 @@ func ValidateFSPath(rawPath, workspaceRoot string) (string, error) {
 	}
 	cleanCandidate := filepath.Clean(candidate)
 	if !IsWithinRoot(cleanRoot, cleanCandidate) {
-		return "", errno.PathAccessDenied.WithMessage("Path escapes configured workspace root.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Path escapes configured workspace root.")
 	}
 	if err := AssertNoReparseChain(cleanCandidate, cleanRoot); err != nil {
 		return "", err

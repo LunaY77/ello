@@ -33,14 +33,14 @@ func (s *Service) ResolveOwnerBotID(ctx context.Context, rawRef string) (string,
 	}
 	nameKey, kErr := s.normalizeBotName(trimmed)
 	if kErr != nil {
-		return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", trimmed))
+		return "", errno.NotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", trimmed))
 	}
 	byName, err := s.db.ReaderQuery.Bot.WithContext(ctx).
 		Where(s.db.ReaderQuery.Bot.NameKey.Eq(nameKey), s.db.ReaderQuery.Bot.ArchivedAt.IsNull()).
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", trimmed))
+			return "", errno.NotFound.WithMessage(fmt.Sprintf("Active bot %q was not found.", trimmed))
 		}
 		return "", err
 	}
@@ -162,7 +162,7 @@ func (s *Service) InternalUpdateItem(ctx context.Context, caller InternalCallerS
 	}
 	if in.SetSwarmTaskID {
 		if row.SwarmTaskID != nil && !equalStrPtr(in.SwarmTaskID, row.SwarmTaskID) {
-			return nil, errno.WorkItemScopeForbidden.WithMessage(
+			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Bot %q cannot unbind or replace existing swarm_task_id %q on work item %q.", caller.BotID, *row.SwarmTaskID, itemID),
 			)
 		}
@@ -309,7 +309,7 @@ func (s *Service) InternalDeleteItem(ctx context.Context, caller InternalCallerS
 		return err
 	}
 	if row.OriginBotID == nil || *row.OriginBotID != caller.BotID {
-		return errno.WorkItemScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q can only delete work items it originated.", caller.BotID),
 		).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": caller.BotID})
 	}
@@ -402,7 +402,7 @@ func CheckBotWriteScopeInTx(
 	cleanBot := strings.TrimSpace(botID)
 	cleanSess := strings.TrimSpace(sessionID)
 	if row == nil || cleanBot == "" {
-		return errno.WorkItemScopeForbidden.WithMessage("Authenticated Bot write scope is required for this work item.")
+		return errno.AuthForbidden.WithMessage("Authenticated Bot write scope is required for this work item.")
 	}
 	if isBotOwnerOrOrigin(row, cleanBot) {
 		return nil
@@ -434,7 +434,7 @@ func CheckBotWriteScopeInTx(
 	if shareWriteCnt > 0 {
 		return nil
 	}
-	return errno.WorkItemScopeForbidden.WithMessage(
+	return errno.AuthForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to modify work item %q.", cleanBot, row.ID),
 	).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": cleanBot})
 }
@@ -474,7 +474,7 @@ func (s *Service) loadReadRow(ctx context.Context, itemID string) (*model.WorkIt
 	row, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).Where(s.db.ReaderQuery.WorkItem.ID.Eq(itemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
 		}
 		return nil, err
 	}
@@ -519,7 +519,7 @@ func (s *Service) assertSwarmTaskInScope(ctx context.Context, swarmTaskID string
 		return err
 	}
 	if callerSwarm == "" || task == nil || task.SwarmID != callerSwarm {
-		return errno.WorkItemScopeForbidden.WithMessage(fmt.Sprintf("Swarm task %q is outside caller swarm scope.", swarmTaskID))
+		return errno.AuthForbidden.WithMessage(fmt.Sprintf("Swarm task %q is outside caller swarm scope.", swarmTaskID))
 	}
 	return nil
 }
@@ -609,7 +609,7 @@ func (s *Service) assertInternalScope(
 			return nil
 		}
 	}
-	return errno.WorkItemScopeForbidden.WithMessage(
+	return errno.AuthForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to access work item %q.", caller.BotID, row.ID),
 	).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": caller.BotID})
 }

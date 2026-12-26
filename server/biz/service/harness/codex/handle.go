@@ -391,7 +391,7 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 	if termErr != nil {
 		outcome.Status = scheduler.RunStatusFailed
 		code := core.ExtractErrKey(termErr)
-		msg := h.redactor.RedactText(termErr.Error())
+		msg := core.SafeErrorDetail(h.redactor, termErr, errno.HarnessExecutionError)
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &msg
 		return outcome, nil
@@ -400,12 +400,18 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 		stderrClean := h.redactor.RedactText(strings.TrimSpace(h.mp.StderrText()))
 		msg := core.FirstNonEmpty(stderrClean, fmt.Sprintf("codex disconnected before turn/completed (exit %d)", exitCode))
 		if waitErr != nil && stderrClean == "" {
-			msg = h.redactor.RedactText(waitErr.Error())
+			if _, isAppErr := errno.AsError(waitErr); isAppErr {
+				msg = core.SafeErrorDetail(h.redactor, waitErr, errno.HarnessExecutionError)
+			} else {
+				msg = h.redactor.RedactText(waitErr.Error())
+			}
 		}
-		code := errno.HarnessProcessError.Key
+		classified := ClassifyError(msg)
+		code := classified.Code()
+		detail := h.redactor.RedactText(classified.Detail())
 		outcome.Status = scheduler.RunStatusFailed
 		outcome.ErrorCode = &code
-		outcome.ErrorMessage = &msg
+		outcome.ErrorMessage = &detail
 		return outcome, nil
 	}
 	return outcome, nil

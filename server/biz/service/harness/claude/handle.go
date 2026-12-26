@@ -224,7 +224,7 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 			"request_id", ctrl.RequestID,
 			"error", err,
 		)
-		h.state.terminalErr = errno.HarnessProcessError.WithMessage("failed to encode Claude approval response").WithCause(err)
+		h.state.terminalErr = errno.HarnessExecutionError.WithMessage("failed to encode Claude approval response").WithCause(err)
 		_ = h.mp.ForceKill()
 		return h.state.terminalErr
 	}
@@ -234,7 +234,7 @@ func (h *claudeHandle) handleApproval(ctx context.Context, ctrl *ControlRequest)
 			"request_id", ctrl.RequestID,
 			"error", err,
 		)
-		h.state.terminalErr = errno.HarnessProcessError.WithMessage("failed to deliver Claude approval response").WithCause(err)
+		h.state.terminalErr = errno.HarnessExecutionError.WithMessage("failed to deliver Claude approval response").WithCause(err)
 		_ = h.mp.ForceKill()
 		return h.state.terminalErr
 	}
@@ -277,7 +277,7 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 	if h.state.terminalErr != nil {
 		outcome.Status = scheduler.RunStatusFailed
 		code := core.ExtractErrKey(h.state.terminalErr)
-		msg := h.redactor.RedactText(h.state.terminalErr.Error())
+		msg := core.SafeErrorDetail(h.redactor, h.state.terminalErr, errno.HarnessExecutionError)
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &msg
 		return outcome, nil
@@ -291,10 +291,10 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 			errText = h.redactor.RedactText(waitErr.Error())
 		}
 		classified := ClassifyErrorText(errText)
-		code := errno.HarnessProcessError.Key
+		code := errno.HarnessExecutionError.Code
 		if classified != nil {
-			code = classified.Key
-			errText = classified.Message
+			code = classified.Code()
+			errText = classified.Detail()
 		}
 		outcome.Status = scheduler.RunStatusFailed
 		outcome.ErrorCode = &code

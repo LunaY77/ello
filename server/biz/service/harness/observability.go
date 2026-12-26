@@ -241,7 +241,7 @@ func (s *ObservabilityService) ResolveSkillScopeRoots(
 			bTbl := s.db.ReaderQuery.Bot
 			if _, qErr := bTbl.WithContext(ctx).Where(bTbl.ID.Eq(trimmedBot)).First(); qErr != nil {
 				if errors.Is(qErr, gorm.ErrRecordNotFound) {
-					return "", "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q not found.", trimmedBot))
+					return "", "", errno.NotFound.WithMessage(fmt.Sprintf("Bot %q not found.", trimmedBot))
 				}
 				return "", "", qErr
 			}
@@ -261,7 +261,7 @@ func (s *ObservabilityService) ResolveSkillScopeRoots(
 			proj, qErr := pTbl.WithContext(ctx).Where(pTbl.ID.Eq(trimmedProj)).First()
 			if qErr != nil {
 				if errors.Is(qErr, gorm.ErrRecordNotFound) {
-					return "", "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q not found.", trimmedProj))
+					return "", "", errno.NotFound.WithMessage(fmt.Sprintf("Project %q not found.", trimmedProj))
 				}
 				return "", "", qErr
 			}

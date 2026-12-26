@@ -36,7 +36,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 		return nil, err
 	}
 	if isTerminalSwarmTaskStatus(TaskStatus(taskRow.Status)) {
-		return nil, errno.SwarmInvalidState.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Task %q is already in terminal status %q and cannot be cancelled.", taskRow.ID, taskRow.Status),
 		)
 	}
@@ -78,12 +78,12 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 		task, qErr := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(in.TaskID)).First()
 		if qErr != nil {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
-				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", in.TaskID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", in.TaskID))
 			}
 			return nil, qErr
 		}
 		if isTerminalSwarmTaskStatus(TaskStatus(task.Status)) {
-			return nil, errno.SwarmInvalidState.WithMessage(
+			return nil, errno.Conflict.WithMessage(
 				fmt.Sprintf("Task %q is already in terminal status %q and cannot be cancelled.", task.ID, task.Status),
 			)
 		}
@@ -235,21 +235,21 @@ func verifyTaskCoordinatorCaller(
 ) error {
 	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
 		strings.TrimSpace(*expectedSwarmID) != task.SwarmID {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", task.ID, task.SwarmID, strings.TrimSpace(*expectedSwarmID)),
 		)
 	}
 	cleanCaller := strings.TrimSpace(callerSID)
 	if callerDispatchID != nil && strings.TrimSpace(*callerDispatchID) != "" &&
 		task.ActiveDispatchID != nil && strings.TrimSpace(*task.ActiveDispatchID) == strings.TrimSpace(*callerDispatchID) {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Assigned worker dispatch %q cannot control its own task %q.", *callerDispatchID, task.ID),
 		)
 	}
 	if cleanCaller != "" && task.AssignedSessionID != nil &&
 		strings.TrimSpace(*task.AssignedSessionID) == cleanCaller &&
 		strings.TrimSpace(task.CoordinatorSessionID) != cleanCaller {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Assigned worker session %q cannot control its own task %q.", cleanCaller, task.ID),
 		)
 	}
@@ -261,7 +261,7 @@ func verifyTaskCoordinatorCaller(
 		if coordSID == cleanCaller {
 			return nil
 		}
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Caller session %q is not the coordinator of task %q.", cleanCaller, task.ID),
 		)
 	}
@@ -269,7 +269,7 @@ func verifyTaskCoordinatorCaller(
 	if cleanBot != "" && task.OriginBotID != nil && strings.TrimSpace(*task.OriginBotID) == cleanBot {
 		return nil
 	}
-	return errno.SwarmScopeForbidden.WithMessage(
+	return errno.AuthForbidden.WithMessage(
 		fmt.Sprintf("Caller session %q is not authorized to control task %q.", cleanCaller, task.ID),
 	)
 }
@@ -287,7 +287,7 @@ func (s *Service) verifyTaskParticipantOrSwarmScope(
 ) error {
 	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
 		strings.TrimSpace(*expectedSwarmID) != task.SwarmID {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", task.ID, task.SwarmID, strings.TrimSpace(*expectedSwarmID)),
 		)
 	}
@@ -306,7 +306,7 @@ func (s *Service) verifyTaskParticipantOrSwarmScope(
 		return err
 	}
 	if !inSwarm {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Caller session %q is outside delegation scope for task %q.", cleanCaller, task.ID),
 		)
 	}
@@ -323,7 +323,7 @@ func (s *Service) verifySwarmReadCaller(
 	cleanSwarm := strings.TrimSpace(targetSwarmID)
 	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
 		strings.TrimSpace(*expectedSwarmID) != cleanSwarm {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Swarm %q is outside expected swarm %q.", cleanSwarm, strings.TrimSpace(*expectedSwarmID)),
 		)
 	}
@@ -336,7 +336,7 @@ func (s *Service) verifySwarmReadCaller(
 		return err
 	}
 	if !inSwarm {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Caller session %q is not a participant of swarm %q.", cleanCaller, cleanSwarm),
 		)
 	}
@@ -684,7 +684,7 @@ func (s *Service) dispatchToScheduler(
 		Tracestate:   dispatch.Tracestate,
 	})
 	if err != nil {
-		if errors.Is(err, errno.ServerDraining) {
+		if errors.Is(err, errno.ServiceUnavailable) {
 			d := "deferred_draining"
 			return nil, &d, dispatch
 		}
@@ -904,7 +904,7 @@ func (s *Service) deliverCoordinatorNotification(
 		Tracestate:   tsPtr,
 	})
 	if subErr != nil {
-		if !errors.Is(subErr, errno.ServerDraining) {
+		if !errors.Is(subErr, errno.ServiceUnavailable) {
 			s.logger.Warn("swarm: failed to wake coordinator notification",
 				"task_id", task.ID, "coordinator_session_id", task.CoordinatorSessionID, "err", subErr)
 		}
@@ -950,7 +950,7 @@ func (s *Service) getTaskRow(ctx context.Context, taskID string) (*model.SwarmTa
 		Where(s.db.ReaderQuery.SwarmTask.ID.Eq(taskID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", taskID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", taskID))
 		}
 		return nil, err
 	}

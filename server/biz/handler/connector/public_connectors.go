@@ -48,7 +48,7 @@ func (h *Handler) CreateConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.CreateConnectorRequest
@@ -128,7 +128,7 @@ func (h *Handler) UpdateConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.UpdateConnectorRequest
@@ -199,7 +199,7 @@ func (h *Handler) DeleteConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.DeleteConnectorRequest
@@ -221,7 +221,7 @@ func (h *Handler) StartConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.StartConnectorRequest
@@ -244,7 +244,7 @@ func (h *Handler) StopConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.StopConnectorRequest
@@ -267,7 +267,7 @@ func (h *Handler) ReconnectConnector(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.ReconnectConnectorRequest
@@ -290,7 +290,7 @@ func (h *Handler) ProbeConnector(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.ProbeConnectorRequest

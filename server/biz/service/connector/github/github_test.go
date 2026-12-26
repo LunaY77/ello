@@ -60,7 +60,7 @@ func TestGitHubGraphQLAndGitPushGuards(t *testing.T) {
 		{"/graphql", `mutation { updateBranchProtectionRule(input:{}) { clientMutationId } }`},
 	}
 	for _, tc := range blockedGraphQL {
-		if err := gh.AssertGitHubHTTPOperationAllowedWithBody("POST", tc.path, false, []byte(tc.body)); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if err := gh.AssertGitHubHTTPOperationAllowedWithBody("POST", tc.path, false, []byte(tc.body)); !errors.Is(err, errno.AuthForbidden) {
 			t.Errorf("POST %s body=%q err=%v, want GitHubForbiddenOperation", tc.path, tc.body, err)
 		}
 	}
@@ -105,7 +105,7 @@ func TestGitHubGraphQLAndGitPushGuards(t *testing.T) {
 		{"git", "push", "origin", "feat/x:refs/heads/main"},
 	}
 	for _, argv := range blockedCLI {
-		if err := gh.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if err := gh.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.AuthForbidden) {
 			t.Errorf("AssertGitHubCLIArgvAllowed(%v) = %v, want GitHubForbiddenOperation", argv, err)
 		}
 	}
@@ -299,7 +299,7 @@ func TestGitHubGHESMappingsPATViewPRAndBoundedETagCache(t *testing.T) {
 		AuthMode:    gh.GitHubAuthPAT,
 		Secrets:     store,
 		SecretRef:   &patRef,
-	}); !errors.Is(err, errno.GitHubRateLimited) {
+	}); !errors.Is(err, errno.UpstreamRateLimited) {
 		t.Fatalf("ViewPRWithOptions rate-limited check-runs err = %v, want GitHubRateLimited", err)
 	}
 

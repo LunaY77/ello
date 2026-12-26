@@ -180,7 +180,7 @@ func (s *Service) PrepareBotForTx(ctx context.Context, in CreateBotInput) (*Prep
 	if _, found, err := s.findBotByNameKey(ctx, nameKey); err != nil {
 		return nil, err
 	} else if found {
-		return nil, errno.BotNameConflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", name))
+		return nil, errno.Conflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", name))
 	}
 	if err := s.ensureProjectsExist(ctx, uniqueProjects); err != nil {
 		return nil, err
@@ -338,7 +338,7 @@ func (s *Service) GetByName(ctx context.Context, rawName string) (*View, error) 
 		return nil, err
 	}
 	if !found {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", rawName))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", rawName))
 	}
 	views, err := s.hydrateBots(ctx, []*model.Bot{row})
 	if err != nil {
@@ -439,7 +439,7 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 			return nil, err
 		}
 		if found && owner.ID != botID {
-			return nil, errno.BotNameConflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", newName))
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", newName))
 		}
 	}
 
@@ -449,12 +449,12 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 		existing, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 			}
 			return nil, fmt.Errorf("load bot for update: %w", err)
 		}
 		if existing.ArchivedAt != nil {
-			return nil, errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot be updated.", botID))
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Archived bot %q cannot be updated.", botID))
 		}
 		if existing.Revision != in.ExpectedRevision {
 			return nil, errno.RevisionConflict.WithMessage(
@@ -464,7 +464,7 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 		if in.SetFolderID && in.FolderID != nil {
 			if _, fErr := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(*in.FolderID)).First(); fErr != nil {
 				if errors.Is(fErr, gorm.ErrRecordNotFound) {
-					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *in.FolderID))
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *in.FolderID))
 				}
 				return nil, fmt.Errorf("check folder: %w", fErr)
 			}
@@ -548,12 +548,12 @@ func (s *Service) setToggleFlag(ctx context.Context, botID, flagName string, val
 		existing, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 			}
 			return nil, fmt.Errorf("load bot: %w", err)
 		}
 		if existing.ArchivedAt != nil {
-			return nil, errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot change %q.", botID, flagName))
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Archived bot %q cannot change %q.", botID, flagName))
 		}
 		targetRev := existing.Revision
 		if expectedRev != nil {
@@ -912,7 +912,7 @@ func (s *Service) getBotRow(ctx context.Context, botID string) (*model.Bot, erro
 	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return nil, fmt.Errorf("get bot %q: %w", botID, err)
 	}
@@ -947,7 +947,7 @@ func (s *Service) ensureProjectsExist(ctx context.Context, projectIDs []string) 
 	}
 	for _, pid := range projectIDs {
 		if _, ok := found[pid]; !ok {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q was not found.", pid))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Project %q was not found.", pid))
 		}
 	}
 	return nil
@@ -960,7 +960,7 @@ func (s *Service) ensureFolderExists(ctx context.Context, folderID *string) erro
 	_, err := s.db.ReaderQuery.BotFolder.WithContext(ctx).Where(s.db.ReaderQuery.BotFolder.ID.Eq(*folderID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *folderID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *folderID))
 		}
 		return fmt.Errorf("check folder %q: %w", *folderID, err)
 	}
@@ -973,10 +973,10 @@ func mapBotWriteError(err error, name string, folderID *string) error {
 	}
 	lower := strings.ToLower(err.Error())
 	if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(lower, "uq_bots_name_key") || strings.Contains(lower, "bots.name_key") {
-		return errno.BotNameConflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", name)).WithCause(err)
+		return errno.Conflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", name)).WithCause(err)
 	}
 	if folderID != nil && (errors.Is(err, gorm.ErrForeignKeyViolated) || strings.Contains(lower, "foreign key")) {
-		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *folderID)).WithCause(err)
+		return errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *folderID)).WithCause(err)
 	}
 	return err
 }

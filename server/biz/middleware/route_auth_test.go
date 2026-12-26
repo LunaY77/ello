@@ -141,9 +141,9 @@ func TestBuildRouteMiddlewarePolicies(t *testing.T) {
 	if wNil.Code != http.StatusServiceUnavailable {
 		t.Fatalf("nil verifier protected route status = %d, want 503 (body=%s)", wNil.Code, wNil.Body.String())
 	}
-	nilEnv := decodeErrEnvelope(t, wNil.Body.Bytes())
-	if nilEnv.Error.Key != errno.ServiceUnavailable.Key || nilEnv.Error.Details["reason"] != "route_auth_verifier_missing" {
-		t.Fatalf("unexpected nil verifier error envelope: %+v", nilEnv)
+	nilPD := decodeProblemDetail(t, wNil.Body.Bytes())
+	if nilPD.Code != errno.ServiceUnavailable.Code || nilPD.Details["reason"] != "route_auth_verifier_missing" {
+		t.Fatalf("unexpected nil verifier problem detail: %+v", nilPD)
 	}
 
 	// 7. NewRouteMiddlewareConfig shares a single Idempotency middleware instance
@@ -218,9 +218,9 @@ func TestBuildRouteMiddlewareFailsClosedOnEmptyRoles(t *testing.T) {
 			if w.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403 (body=%s)", w.Code, w.Body.String())
 			}
-			env := decodeErrEnvelope(t, w.Body.Bytes())
-			if env.Error.Key != errno.Forbidden.Key || env.Error.Details["reason"] != "route_policy_missing_roles" {
-				t.Fatalf("unexpected error envelope: %+v", env)
+			pd := decodeProblemDetail(t, w.Body.Bytes())
+			if pd.Code != errno.AuthForbidden.Code || pd.Details["reason"] != "route_policy_missing_roles" {
+				t.Fatalf("unexpected problem detail: %+v", pd)
 			}
 		})
 	}

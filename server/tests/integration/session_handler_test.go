@@ -456,11 +456,11 @@ func (v staticAgentRunVerifier) VerifyBearerToken(_ context.Context, rawToken, _
 			},
 		}, nil
 	}
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func (staticAgentRunVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func TestUnifiedV1BotOfferEndToEndJournalSSEAndResolve(t *testing.T) {

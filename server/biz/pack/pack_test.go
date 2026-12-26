@@ -148,31 +148,40 @@ func TestStrictBinderAndPackHelpers(t *testing.T) {
 		t.Fatalf("valid rename = %d %s", code, string(raw))
 	}
 
-	// Leaked path param (including case variants), case-variant body keys,
-	// unknown field, trailing garbage, and empty body -> 422 VALIDATION_ERROR.
+	// Syntax/framing errors -> 400 common.invalid_request; schema/field errors -> 422 common.validation_error.
 	badBodies := []struct {
-		name string
-		body string
+		name       string
+		body       string
+		wantStatus int
+		wantCode   string
+		wantPath   string
 	}{
-		{name: "leaked_path_param", body: `{"device_id":"dev_1","name":"Bad"}`},
-		{name: "leaked_path_param_upper", body: `{"DEVICE_ID":"dev_victim","name":"PwnedByCase"}`},
-		{name: "leaked_path_param_mixed", body: `{"Device_Id":"dev_victim","name":"PwnedByCase2"}`},
-		{name: "body_key_case_variant", body: `{"NAME":"UpperBodyKey"}`},
-		{name: "body_key_unicode_fold", body: `{"name":"Ok","de\u0076ice_id":"dev_victim"}`},
-		{name: "unknown_field", body: `{"name":"Ok","extra":1}`},
-		{name: "trailing_tokens", body: `{"name":"Ok"}{"junk":true}`},
-		{name: "empty_body", body: ""},
-		{name: "invalid_json", body: `{"name":`},
+		{name: "leaked_path_param", body: `{"device_id":"dev_1","name":"Bad"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/device_id"},
+		{name: "leaked_path_param_upper", body: `{"DEVICE_ID":"dev_victim","name":"PwnedByCase"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/DEVICE_ID"},
+		{name: "leaked_path_param_mixed", body: `{"Device_Id":"dev_victim","name":"PwnedByCase2"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/Device_Id"},
+		{name: "body_key_case_variant", body: `{"NAME":"UpperBodyKey"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/NAME"},
+		{name: "body_key_unicode_fold", body: `{"name":"Ok","de\u0076ice_id":"dev_victim"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/device_id"},
+		{name: "unknown_field", body: `{"name":"Ok","extra":1}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/extra"},
+		{name: "wrong_field_type", body: `{"name":123}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code, wantPath: "/name"},
+		{name: "trailing_tokens", body: `{"name":"Ok"}{"junk":true}`, wantStatus: http.StatusBadRequest, wantCode: errno.InvalidRequest.Code},
+		{name: "empty_body", body: "", wantStatus: http.StatusBadRequest, wantCode: errno.InvalidRequest.Code},
+		{name: "invalid_json", body: `{"name":`, wantStatus: http.StatusBadRequest, wantCode: errno.InvalidRequest.Code},
 	}
 	for _, tc := range badBodies {
 		t.Run(tc.name, func(t *testing.T) {
 			st, b := doReq(http.MethodPatch, "/devices/dev_1", tc.body)
-			if st != http.StatusUnprocessableEntity {
-				t.Fatalf("%s status = %d, want 422 (%s)", tc.name, st, string(b))
+			if st != tc.wantStatus {
+				t.Fatalf("%s status = %d, want %d (%s)", tc.name, st, tc.wantStatus, string(b))
 			}
-			var env errno.Envelope
-			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
-				t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			var pd errno.ProblemDetail
+			if err := json.Unmarshal(b, &pd); err != nil || pd.Code != tc.wantCode {
+				t.Fatalf("%s expected %s, got %s", tc.name, tc.wantCode, string(b))
+			}
+			if bytes.Contains(b, []byte("Go struct field")) || bytes.Contains(b, []byte("RenameDeviceRequest")) {
+				t.Fatalf("%s leaked Go struct type name: %s", tc.name, string(b))
+			}
+			if tc.wantPath != "" && (len(pd.Fields) == 0 || pd.Fields[0].Path != tc.wantPath) {
+				t.Fatalf("%s expected fields[0].path=%q, got %+v", tc.name, tc.wantPath, pd.Fields)
 			}
 		})
 	}
@@ -192,9 +201,9 @@ func TestStrictBinderAndPackHelpers(t *testing.T) {
 			if st != http.StatusUnprocessableEntity {
 				t.Fatalf("%s status = %d, want 422 (%s)", tc.name, st, string(b))
 			}
-			var env errno.Envelope
-			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
-				t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			var pd errno.ProblemDetail
+			if err := json.Unmarshal(b, &pd); err != nil || pd.Code != errno.ValidationError.Code {
+				t.Fatalf("%s expected common.validation_error, got %s", tc.name, string(b))
 			}
 		})
 	}
@@ -304,29 +313,31 @@ func TestBindOptionalStrictSemantics(t *testing.T) {
 		t.Fatalf("explicit field null = %d %s", code, string(raw))
 	}
 
-	// Strict rejection invariants: leaked path param (any case), case-variant body key,
-	// unknown field, trailing tokens, and malformed JSON -> 422 VALIDATION_ERROR.
+	// Strict rejection invariants: field/schema violations -> 422 common.validation_error;
+	// malformed/non-object/trailing JSON -> 400 common.invalid_request.
 	for _, tc := range []struct {
-		name string
-		body string
+		name       string
+		body       string
+		wantStatus int
+		wantCode   string
 	}{
-		{name: "leaked_path_exact", body: `{"wid":"evil"}`},
-		{name: "leaked_path_upper", body: `{"WID":"evil"}`},
-		{name: "leaked_path_mixed", body: `{"Wid":"evil"}`},
-		{name: "body_case_variant", body: `{"REMOTE":"origin"}`},
-		{name: "unknown_field", body: `{"extra":true}`},
-		{name: "trailing_tokens", body: `{"remote":"origin"}{"junk":1}`},
-		{name: "malformed_json", body: `{"remote":`},
-		{name: "json_array", body: `["origin"]`},
+		{name: "leaked_path_exact", body: `{"wid":"evil"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code},
+		{name: "leaked_path_upper", body: `{"WID":"evil"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code},
+		{name: "leaked_path_mixed", body: `{"Wid":"evil"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code},
+		{name: "body_case_variant", body: `{"REMOTE":"origin"}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code},
+		{name: "unknown_field", body: `{"extra":true}`, wantStatus: http.StatusUnprocessableEntity, wantCode: errno.ValidationError.Code},
+		{name: "trailing_tokens", body: `{"remote":"origin"}{"junk":1}`, wantStatus: http.StatusBadRequest, wantCode: errno.InvalidRequest.Code},
+		{name: "malformed_json", body: `{"remote":`, wantStatus: http.StatusBadRequest, wantCode: errno.InvalidRequest.Code},
+		{name: "json_array", body: `["origin"]`, wantStatus: http.StatusBadRequest, wantCode: errno.InvalidRequest.Code},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, b := post("/worktrees/wt_42/git/push", tc.body)
-			if st != http.StatusUnprocessableEntity {
-				t.Fatalf("%s status = %d, want 422 (%s)", tc.name, st, string(b))
+			if st != tc.wantStatus {
+				t.Fatalf("%s status = %d, want %d (%s)", tc.name, st, tc.wantStatus, string(b))
 			}
-			var env errno.Envelope
-			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
-				t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			var pd errno.ProblemDetail
+			if err := json.Unmarshal(b, &pd); err != nil || pd.Code != tc.wantCode {
+				t.Fatalf("%s expected %s, got %s", tc.name, tc.wantCode, string(b))
 			}
 		})
 	}
@@ -566,7 +577,7 @@ func TestAllOptionalProtoBodyAllowsEmptyBody(t *testing.T) {
 		t.Fatalf("unknown field expected 422, got %d %s", code, string(raw))
 	}
 	code, raw = doPost("/sessions/sess_1/queue/q_1/promote", `null`)
-	if code != http.StatusUnprocessableEntity {
-		t.Fatalf("literal null body expected 422, got %d %s", code, string(raw))
+	if code != http.StatusBadRequest {
+		t.Fatalf("literal null body expected 400, got %d %s", code, string(raw))
 	}
 }

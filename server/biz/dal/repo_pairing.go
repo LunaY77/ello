@@ -64,7 +64,7 @@ func (r *PairingSessionRepo) GetByID(ctx context.Context, id string) (*model.Pai
 	row, err := ps.WithContext(ctx).Where(ps.ID.Eq(id)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("pairing session %q not found", id)).WithCause(err)
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("pairing session %q not found", id)).WithCause(err)
 		}
 		return nil, fmt.Errorf("get pairing_session %q: %w", id, err)
 	}
@@ -77,7 +77,7 @@ func (r *PairingSessionRepo) GetByCodeHash(ctx context.Context, codeHash string)
 	row, err := ps.WithContext(ctx).Where(ps.CodeHash.Eq(codeHash)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.PairingCodeInvalid.WithCause(err)
+			return nil, errno.AuthPairingInvalid.WithCause(err)
 		}
 		return nil, fmt.Errorf("get pairing_session by code_hash: %w", err)
 	}
@@ -92,7 +92,7 @@ func (r *PairingSessionRepo) Revoke(ctx context.Context, id string) error {
 		row, err := ps.WithContext(ctx).Where(ps.ID.Eq(id)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("pairing session %q not found", id)).WithCause(err)
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("pairing session %q not found", id)).WithCause(err)
 			}
 			return nil, fmt.Errorf("get pairing_session %q for revoke: %w", id, err)
 		}
@@ -178,16 +178,16 @@ func consumePairingTx(
 	sessRow, getErr := ps.WithContext(ctx).Where(predicate).First()
 	if getErr != nil {
 		if errors.Is(getErr, gorm.ErrRecordNotFound) {
-			return nil, errno.PairingCodeInvalid.WithCause(getErr)
+			return nil, errno.AuthPairingInvalid.WithCause(getErr)
 		}
 		return nil, fmt.Errorf("lookup pairing_session: %w", getErr)
 	}
 	if sessRow.ConsumedAt != nil {
-		return nil, errno.PairingCodeInvalid
+		return nil, errno.AuthPairingInvalid
 	}
 	expiresAt, parseErr := ParseISO(sessRow.ExpiresAt)
 	if parseErr != nil || !expiresAt.After(nowTime) {
-		return nil, errno.PairingCodeInvalid
+		return nil, errno.AuthPairingInvalid
 	}
 
 	applyPairedDeviceDefaults(device, sessRow, nowISO)
@@ -208,7 +208,7 @@ func consumePairingTx(
 		return nil, fmt.Errorf("consume pairing_session %q: %w", sessRow.ID, updErr)
 	}
 	if res.RowsAffected != 1 {
-		return nil, errno.PairingCodeInvalid
+		return nil, errno.AuthPairingInvalid
 	}
 
 	sessRow.ConsumedAt = &nowISO

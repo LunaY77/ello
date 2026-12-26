@@ -272,7 +272,7 @@ func (s *Service) CaptureSnapshot(
 	var consumedInitIDs []string
 	if !normCtx.HostControl {
 		if strings.TrimSpace(normCtx.BotID) == "" {
-			return SnapshotResult{}, errno.Forbidden.WithMessage("Browser snapshot requires an authenticated host control context or a non-empty bot_id.")
+			return SnapshotResult{}, errno.AuthForbidden.WithMessage("Browser snapshot requires an authenticated host control context or a non-empty bot_id.")
 		}
 		if willAutoNav {
 			initOutcome, initErr := s.authorizeInitialNavigation(ctx, tab, authorizedInitNav, normCtx)
@@ -293,7 +293,7 @@ func (s *Service) CaptureSnapshot(
 				if initOutcome.ApprovalInboxItemID != nil {
 					details["approval_inbox_item_id"] = *initOutcome.ApprovalInboxItemID
 				}
-				return SnapshotResult{}, errno.Forbidden.WithMessage(msg).WithDetails(details)
+				return SnapshotResult{}, errno.AuthForbidden.WithMessage(msg).WithDetails(details)
 			}
 			if initOutcome.ConsumedInboxItemID != "" {
 				consumedInitIDs = append(consumedInitIDs, initOutcome.ConsumedInboxItemID)
@@ -320,7 +320,7 @@ func (s *Service) CaptureSnapshot(
 		if decision.Action != permission.ActionAllow {
 			s.releaseConsumedApprovals(consumedInitIDs)
 			msg := ports.FirstNonEmpty(decision.Reason, "Browser snapshot requires approval or was denied.")
-			return SnapshotResult{}, errno.Forbidden.
+			return SnapshotResult{}, errno.AuthForbidden.
 				WithMessage(msg).
 				WithDetails(map[string]string{
 					"browser_tab_id": tab.BrowserTabID,
@@ -1007,7 +1007,7 @@ func (s *Service) checkBrowserPermission(
 ) (ports.ApprovalOutcome, error) {
 	if execCtx.HostControl {
 		if strings.TrimSpace(execCtx.BotID) != "" {
-			return ports.ApprovalOutcome{}, errno.Forbidden.WithMessage(
+			return ports.ApprovalOutcome{}, errno.AuthForbidden.WithMessage(
 				"Conflicting browser execution identity: host control context cannot specify bot_id.",
 			)
 		}
@@ -1017,7 +1017,7 @@ func (s *Service) checkBrowserPermission(
 		return ports.ApprovalOutcome{Allowed: true}, nil
 	}
 	if strings.TrimSpace(execCtx.BotID) == "" {
-		return ports.ApprovalOutcome{}, errno.Forbidden.WithMessage(
+		return ports.ApprovalOutcome{}, errno.AuthForbidden.WithMessage(
 			"Browser execution requires an authenticated host control context or a non-empty bot_id.",
 		)
 	}
@@ -1138,7 +1138,7 @@ func (s *Service) pauseForHandoff(
 			Payload:   fullPayload,
 		}
 		item, err := s.inbox.CreateItem(ctx, createIn)
-		if err != nil && errors.Is(err, errno.InboxInvalidPayload) {
+		if err != nil && errors.Is(err, errno.ValidationError) {
 			// Backward-compatible single fallback when the inbox validator on
 			// an older merge baseline only accepts the 4 required handoff keys.
 			baseRaw, mErr := json.Marshal(baseBrowserHandoffInboxPayload{
@@ -1239,15 +1239,18 @@ func (s *Service) resolveSecretAtBoundary(ctx context.Context, ref *ports.Secret
 		return "", false, nil
 	}
 	if s.secretResolver == nil {
-		return "", false, errno.SecretRefResolutionFailed.
+		return "", false, errno.ConnectorAuthError.
 			WithMessage(fmt.Sprintf("No secret resolver configured for %q.", ref.SecretRef)).
-			WithDetails(map[string]string{"secret_ref": ref.SecretRef})
+			WithDetails(map[string]string{"secret_ref": ref.SecretRef}).
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_resolver_missing")
 	}
 	secret, err := s.secretResolver.Resolve(ctx, *ref)
 	if err != nil {
-		return "", false, errno.SecretRefResolutionFailed.
+		return "", false, errno.ConnectorAuthError.
 			WithMessage(fmt.Sprintf("Failed to resolve secret reference %q.", ref.SecretRef)).
-			WithDetails(map[string]string{"secret_ref": ref.SecretRef})
+			WithDetails(map[string]string{"secret_ref": ref.SecretRef}).
+			WithCause(err).
+			WithDiagnosis(errno.CategoryAuth, errno.StageConnectorIO, "secret_ref_resolution_failed")
 	}
 	return secret, true, nil
 }
@@ -1257,12 +1260,11 @@ func (s *Service) scrubError(err error, secret string, hasSecret bool) error {
 	if hasSecret && secret != "" {
 		extra = []string{secret}
 	}
-	var appErr errno.ErrNo
-	if errors.As(err, &appErr) {
-		appErr.Message = ports.SanitizeText(s.redactor, appErr.Message, extra)
-		return appErr
+	if appErr, ok := errno.AsError(err); ok {
+		return appErr.WithMessage(ports.SanitizeText(s.redactor, appErr.Detail(), extra))
 	}
-	return errno.BrowserDriverError.WithMessage(ports.SanitizeText(s.redactor, err.Error(), extra))
+	return errno.BrowserDriverError.WithMessage(ports.SanitizeText(s.redactor, err.Error(), extra)).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageToolCall, "browser_driver_error")
 }
 
 // resolveEffectiveURL determines the tab's canonical URL after an action while
@@ -1391,7 +1393,7 @@ func isInteractiveCursorAction(action ActionKind) bool {
 }
 
 func isHostFallbackError(err error) bool {
-	if errors.Is(err, errno.DesktopHostUnavailable) {
+	if errors.Is(err, errno.HostUnavailable) {
 		return true
 	}
 	var disc *protocol.HostDisconnectedError
@@ -1403,7 +1405,7 @@ func isHostFallbackError(err error) bool {
 }
 
 func expectURLMismatchErr(tabID, expected, actual string) error {
-	return errno.BrowserExpectedURLMismatch.
+	return errno.Conflict.
 		WithMessage(fmt.Sprintf("Expected tab URL %q, but current URL is %q.", expected, actual)).
 		WithDetails(map[string]string{
 			"browser_tab_id": tabID,
@@ -1618,7 +1620,7 @@ func (s *Service) CheckOpenURLPolicy(ctx context.Context, rawURL string, execCtx
 	}
 	if decision.Action == permission.ActionDeny {
 		msg := ports.FirstNonEmpty(decision.Reason, "Tool 'browser_goto' is denied by policy.")
-		return errno.Forbidden.
+		return errno.AuthForbidden.
 			WithMessage(msg).
 			WithDetails(map[string]string{
 				"tool":     "browser_goto",

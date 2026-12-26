@@ -98,7 +98,7 @@ func (r *Router) DispatchBrowser(
 		if err == nil {
 			return decision, res, nil
 		}
-		if errors.Is(err, errno.DesktopHostUnavailable) {
+		if errors.Is(err, errno.HostUnavailable) {
 			degraded := protocol.RouteDecision{
 				Target: protocol.BrowserTargetHeadless,
 				Reason: "desktop_disconnected_headless_degrade",
@@ -136,7 +136,7 @@ func (r *Router) ResolveComputerRoute(preferredHostID string, capabilities ...pr
 		if preferredHostID != "" {
 			details["preferred_host_id"] = preferredHostID
 		}
-		return protocol.HostInfo{}, errno.DesktopHostUnavailable.
+		return protocol.HostInfo{}, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("Computer Use requires an online desktop host with '%s' capability.", joined)).
 			WithDetails(details)
 	}
@@ -174,14 +174,14 @@ func (r *Router) ResolveExecRoute(capability protocol.Capability, preferredHostI
 	)
 	if !ok {
 		if preferredHostID != "" {
-			return protocol.HostInfo{}, errno.DesktopHostUnavailable.
+			return protocol.HostInfo{}, errno.HostUnavailable.
 				WithMessage(fmt.Sprintf("Target host '%s' is offline or lacks required capability '%s'.", preferredHostID, capability)).
 				WithDetails(map[string]string{
 					"required_capability": string(capability),
 					"preferred_host_id":   preferredHostID,
 				})
 		}
-		return protocol.HostInfo{}, errno.DesktopHostUnavailable.
+		return protocol.HostInfo{}, errno.HostUnavailable.
 			WithMessage(fmt.Sprintf("No online execution host advertises required capability '%s'.", capability)).
 			WithDetails(map[string]string{"required_capability": string(capability)})
 	}

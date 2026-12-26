@@ -180,21 +180,60 @@ func ExtractControlRequest(raw json.RawMessage) *ControlRequest {
 	}
 }
 
-// ClassifyErrorText maps Claude CLI error messages to canonical errno codes.
-func ClassifyErrorText(text string) *errno.ErrNo {
+// ClassifyErrorText maps Claude CLI error messages to canonical *errno.Error values.
+func ClassifyErrorText(text string) *errno.Error {
 	lower := strings.ToLower(text)
 	authMarkers := []string{"401", "unauthorized", "authentication required", "not logged in", "please run /login", "claude login"}
 	for _, m := range authMarkers {
 		if strings.Contains(lower, m) {
-			e := errno.HarnessAuthRequired.WithMessage("Claude Code authentication required; run 'claude auth login' in terminal.")
-			return &e
+			return errno.HarnessAuthRequired.
+				WithMessage("Claude Code authentication required; run 'claude auth login' in terminal.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "claude_auth_required",
+					Provider: "claude",
+				})
 		}
 	}
 	quotaMarkers := []string{"429", "rate limit", "overloaded", "quota exceeded"}
 	for _, m := range quotaMarkers {
 		if strings.Contains(lower, m) {
-			e := errno.HarnessQuotaExceeded.WithMessage("Claude Code rate limit or quota exceeded.")
-			return &e
+			return errno.UpstreamRateLimited.
+				WithMessage("Claude Code rate limit or quota exceeded.").
+				WithDetails(map[string]string{"provider": "claude"}).
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "claude_rate_limited",
+					Provider: "claude",
+				})
+		}
+	}
+	policyMarkers := []string{"terms of service", "usage policy", "safety policy", "content policy", "account suspended"}
+	for _, m := range policyMarkers {
+		if strings.Contains(lower, m) {
+			return errno.HarnessPolicyViolation.
+				WithMessage("Claude Code request was blocked by provider policy.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryPolicy,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "claude_policy_violation",
+					Provider: "claude",
+				})
+		}
+	}
+	overflowMarkers := []string{"context length", "prompt is too long", "context window", "maximum context", "token limit"}
+	for _, m := range overflowMarkers {
+		if strings.Contains(lower, m) {
+			return errno.HarnessContextOverflow.
+				WithMessage("Claude Code conversation context exceeds the model window.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryValidation,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "claude_context_overflow",
+					Provider: "claude",
+				})
 		}
 	}
 	return nil
@@ -541,14 +580,18 @@ func (st *StreamState) handleResultFrame(frame claudeStreamFrame, req core.RunRe
 		r2, _ := core.ExtractStrictJSONString(frame.Error)
 		errMsg := redactor.RedactText(core.FirstNonEmpty(r1, r2, "Claude run failed"))
 		if classified := ClassifyErrorText(errMsg); classified != nil {
-			st.terminalErr = *classified
+			st.terminalErr = classified
 		} else {
-			st.terminalErr = errno.HarnessProcessError.WithMessage(errMsg)
+			st.terminalErr = errno.HarnessExecutionError.
+				WithMessage(errMsg).
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "claude_run_failed",
+					Provider: "claude",
+				})
 		}
-		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{
-			Code:    core.MapErrCode(st.terminalErr),
-			Message: errMsg,
-		})
+		core.EmitErrorEvent(req, st.terminalErr)
 		return
 	}
 	if finalText, ok := core.ExtractStrictJSONString(frame.Result); ok && finalText != "" && len(st.textChunks) == 0 {
