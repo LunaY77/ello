@@ -50,6 +50,14 @@ func WithHarnessProvider(p HarnessSummaryProvider) BootstrapOption {
 	}
 }
 
+// WithGUISubscriberCounter injects the live Global SSE GUI subscriber counter
+// used by GetHealth to expose desktop_online accurately.
+func WithGUISubscriberCounter(c GUISubscriberCounter) BootstrapOption {
+	return func(s *BootstrapService) {
+		s.guiCounter = c
+	}
+}
+
 // BootstrapService implements GET /v1/health and GET /v1/bootstrap directly
 // over SQLite WAL ReaderDB and narrow runtime seams.
 type BootstrapService struct {
@@ -57,6 +65,7 @@ type BootstrapService struct {
 	db            *dal.DBPair
 	settings      *SettingsService
 	onlineHosts   OnlineHostProvider
+	guiCounter    GUISubscriberCounter
 	drainChecker  middleware.DrainChecker
 	observability ObservabilityStatusProvider
 	harnesses     HarnessSummaryProvider
@@ -132,7 +141,8 @@ func defaultObservabilitySummary() *authmodel.BootstrapObservabilitySummary {
 func (s *BootstrapService) GetHealth(ctx context.Context) (*authmodel.HealthResponse, error) {
 	draining := s.drainChecker != nil && s.drainChecker.IsDraining()
 	dbOK, activeRuns, connectors := s.probeDatabase(ctx)
-	desktopOnline := s.onlineHosts != nil && len(s.onlineHosts.ListOnlineHosts()) > 0
+	desktopHostOnline := s.onlineHosts != nil && len(s.onlineHosts.ListOnlineHosts()) > 0
+	desktopOnline := s.guiCounter != nil && s.guiCounter.ActiveGUISubscriberCount() > 0
 
 	status := "ok"
 	if draining {
@@ -149,7 +159,8 @@ func (s *BootstrapService) GetHealth(ctx context.Context) (*authmodel.HealthResp
 		DbOk:                dbOK,
 		ActiveRuns:          activeRuns,
 		ConnectorsConnected: connectors,
-		DesktopHostOnline:   desktopOnline,
+		DesktopHostOnline:   desktopHostOnline,
+		DesktopOnline:       desktopOnline,
 		Observability:       s.observabilitySummary(),
 	}, nil
 }

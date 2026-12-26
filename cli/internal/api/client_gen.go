@@ -2575,6 +2575,7 @@ type HealthResponse struct {
 	ConnectorsConnected int32                          `json:"connectors_connected"`
 	DesktopHostOnline   bool                           `json:"desktop_host_online"`
 	Observability       *BootstrapObservabilitySummary `json:"observability"`
+	DesktopOnline       bool                           `json:"desktop_online"`
 }
 
 // HomeSessionResetRequest is an IDL-generated DTO for the Ello CLI.
@@ -7290,6 +7291,7 @@ type WhoAmIResponse struct {
 	DispatchId       string                `json:"dispatch_id,omitempty"`
 	ElloUrl          string                `json:"ello_url,omitempty"`
 	BundledSkillPath string                `json:"bundled_skill_path,omitempty"`
+	DesktopOnline    bool                  `json:"desktop_online"`
 }
 
 func (m *WhoAmIResponse) ensureNonNilSlices() {

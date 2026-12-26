@@ -312,6 +312,7 @@ func wireSubsystems(
 		nil,
 		authsvc.WithObservabilityProvider(&BootstrapObservabilityAdapter{Observability: domains.observabilitySvc}),
 		authsvc.WithHarnessProvider(&BootstrapHarnessAdapter{Registry: domains.harnessRegistry}),
+		authsvc.WithGUISubscriberCounter(globalEventBusAdapter{bus: hub.Bus()}),
 	)
 
 	h := buildPublicServer(opts, version, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, wsTracker, drain, idemStore, errWriter)

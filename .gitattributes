@@ -1,2 +1,6 @@
 *.go text eol=lf
 *.sh text eol=lf
+skills/**/*.md text eol=lf
+skills-src/**/*.md text eol=lf
+server/biz/service/session/prompt/bundled/**/*.md text eol=lf
+resources/skills/*.json text eol=lf

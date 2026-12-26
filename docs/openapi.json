@@ -6928,6 +6928,9 @@
           "desktop_host_online": {
             "type": "boolean"
           },
+          "desktop_online": {
+            "type": "boolean"
+          },
           "draining": {
             "type": "boolean"
           },
@@ -6950,6 +6953,7 @@
           "connectors_connected",
           "db_ok",
           "desktop_host_online",
+          "desktop_online",
           "draining",
           "observability",
           "server_time",
@@ -13453,6 +13457,9 @@
             "nullable": true,
             "type": "string"
           },
+          "desktop_online": {
+            "type": "boolean"
+          },
           "device_id": {
             "nullable": true,
             "type": "string"
@@ -13499,6 +13506,7 @@
           }
         },
         "required": [
+          "desktop_online",
           "kind",
           "role",
           "scopes"

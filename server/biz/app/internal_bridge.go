@@ -23,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 )
@@ -185,33 +186,19 @@ func isLoopbackBindHost(host string) bool {
 }
 
 func resolveBundledSkillPath(dataDir string) string {
-	candidates := make([]string, 0, 8)
 	if envPath := strings.TrimSpace(os.Getenv("ELLO_BUNDLED_SKILL_PATH")); envPath != "" {
-		candidates = append(candidates, envPath)
-	}
-	if d := strings.TrimSpace(dataDir); d != "" {
-		candidates = append(candidates, filepath.Join(d, "skills", "ello", "SKILL.md"))
-	}
-	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		exeDir := filepath.Dir(exe)
-		candidates = append(candidates,
-			filepath.Join(exeDir, "skills", "ello", "SKILL.md"),
-			filepath.Join(exeDir, "..", "skills", "ello", "SKILL.md"),
-			filepath.Join(exeDir, "..", "Resources", "skills", "ello", "SKILL.md"),
-			filepath.Join(exeDir, "..", "resources", "skills", "ello", "SKILL.md"),
-		)
-	}
-	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
-		candidates = append(candidates, filepath.Join(cwd, "skills", "ello", "SKILL.md"))
-	}
-	for _, cand := range candidates {
-		abs, err := filepath.Abs(cand)
-		if err != nil {
-			continue
+		if abs, err := filepath.Abs(envPath); err == nil {
+			if fi, statErr := os.Stat(abs); statErr == nil && fi.Mode().IsRegular() {
+				return abs
+			}
 		}
-		if fi, statErr := os.Stat(abs); statErr == nil && fi.Mode().IsRegular() {
-			return abs
-		}
+	}
+	cand := sessionprompt.BundledSkillPath(dataDir)
+	if cand == "" || cand == sessionprompt.FallbackBundledSkillPath {
+		return ""
+	}
+	if fi, statErr := os.Lstat(cand); statErr == nil && fi.Mode().IsRegular() {
+		return cand
 	}
 	return ""
 }

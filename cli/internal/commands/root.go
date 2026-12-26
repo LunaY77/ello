@@ -105,6 +105,7 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 		newOpenCmd(rt),
 		newSchemaCmd(rt),
 		newSessionCmd(rt),
+		newSkillsCmd(rt),
 		newTerminalCmd(rt),
 		newTokenCmd(rt),
 		newVersionCmd(rt),

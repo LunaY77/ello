@@ -46,8 +46,9 @@ const (
 )
 
 type healthzResponse struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
+	OK            bool   `json:"ok"`
+	Version       string `json:"version"`
+	DesktopOnline bool   `json:"desktop_online"`
 }
 
 func buildPublicServer(
@@ -120,7 +121,8 @@ func buildPublicServer(
 	mountPublicDomainRouters(h, verifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
 
 	h.GET("/healthz", func(_ context.Context, c *hertzapp.RequestContext) {
-		pack.OK(c, healthzResponse{OK: true, Version: version})
+		desktopOnline := hub != nil && hub.ActiveGUISubscriberCount() > 0
+		pack.OK(c, healthzResponse{OK: true, Version: version, DesktopOnline: desktopOnline})
 	})
 	h.POST(
 		"/v1/events/cancel",
