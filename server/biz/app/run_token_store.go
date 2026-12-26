@@ -228,6 +228,10 @@ func cloneCallerScope(in workitem.InternalCallerScope) workitem.InternalCallerSc
 		v := *in.ProjectID
 		out.ProjectID = &v
 	}
+	if in.WorktreeID != nil {
+		v := *in.WorktreeID
+		out.WorktreeID = &v
+	}
 	if in.SwarmID != nil {
 		v := *in.SwarmID
 		out.SwarmID = &v

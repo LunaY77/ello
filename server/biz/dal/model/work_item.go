@@ -42,6 +42,7 @@ type WorkItemComment struct {
 	Body             string  `gorm:"column:body;not null"`
 	AttachmentsJSON  string  `gorm:"column:attachments_json;not null;default:'[]'"`
 	AskJSON          *string `gorm:"column:ask_json"`
+	ProgressJSON     *string `gorm:"column:progress_json"`
 	ReplyToCommentID *string `gorm:"column:reply_to_comment_id"`
 	ReplyToQuestion  *string `gorm:"column:reply_to_question"`
 	SourceSessionID  *string `gorm:"column:source_session_id"`

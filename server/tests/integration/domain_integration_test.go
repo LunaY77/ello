@@ -46,6 +46,7 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 	var openAPISpec struct {
 		OpenAPI string `json:"openapi"`
 		Paths   map[string]map[string]struct {
+			Summary    string `json:"summary"`
 			Parameters []struct {
 				In   string `json:"in"`
 				Name string `json:"name"`
@@ -64,15 +65,18 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 		if strings.Contains(p, "/internal/") {
 			t.Fatalf("internal route leaked into docs/openapi.json: %s", p)
 		}
-		for m := range methods {
+		for m, op := range methods {
 			lm := strings.ToLower(m)
 			if lm == "get" || lm == "post" || lm == "put" || lm == "patch" || lm == "delete" {
 				opCount++
+				if strings.TrimSpace(op.Summary) == "" {
+					t.Errorf("missing OpenAPI summary on %s %s", strings.ToUpper(lm), p)
+				}
 			}
 		}
 	}
-	if opCount != 218 {
-		t.Fatalf("expected 218 public operations in docs/openapi.json, got %d", opCount)
+	if opCount != 251 {
+		t.Fatalf("expected 251 public operations in docs/openapi.json, got %d", opCount)
 	}
 
 	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json

@@ -11,6 +11,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
+	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -82,6 +83,8 @@ func (h *Handler) InitProject(ctx context.Context, c *app.RequestContext) {
 }
 
 // ListProjects handles GET /v1/projects.
+// RoleAgentRun callers receive only projects visible under Ello's 3-tier
+// visibility policy.
 func (h *Handler) ListProjects(ctx context.Context, c *app.RequestContext) {
 	var req wsmodel.ListProjectsRequest
 	if err := pack.Bind(c, &req); err != nil {
@@ -91,6 +94,36 @@ func (h *Handler) ListProjects(ctx context.Context, c *app.RequestContext) {
 	limit, err := boundedLimit("limit", req.Limit, defaultListLimit, 1, maxListLimit)
 	if err != nil {
 		pack.Error(c, err)
+		return
+	}
+	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
+		if wtScope == nil || h.internalWorktrees == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run project scope is unavailable."))
+			return
+		}
+		vis, vErr := h.internalWorktrees.ListVisibleProjects(ctx, *wtScope, strings.TrimSpace(req.GetCursor()), limit)
+		if vErr != nil {
+			pack.Error(c, vErr)
+			return
+		}
+		items := make([]*wsmodel.ProjectInfo, 0, len(vis.Items))
+		for _, summary := range vis.Items {
+			info, gErr := h.svc.GetProject(ctx, summary.ID)
+			if gErr != nil {
+				items = append(items, &wsmodel.ProjectInfo{
+					Id:       summary.ID,
+					Name:     summary.Name,
+					RootPath: summary.RootPath,
+				})
+				continue
+			}
+			items = append(items, info)
+		}
+		pack.OK(c, &wsmodel.ProjectListResponse{
+			Items:      items,
+			NextCursor: vis.NextCursor,
+			HasMore:    vis.HasMore,
+		})
 		return
 	}
 	resp, err := h.svc.ListProjects(ctx, req.GetIncludeArchived(), strings.TrimSpace(req.GetCursor()), limit)
@@ -234,6 +267,21 @@ func (h *Handler) ListProjectWorktrees(ctx context.Context, c *app.RequestContex
 		pack.Error(c, err)
 		return
 	}
+	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
+		if wtScope == nil || h.internalWorktrees == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run project scope is unavailable."))
+			return
+		}
+		visible, vErr := h.internalWorktrees.IsProjectVisible(ctx, *wtScope, req.GetPid())
+		if vErr != nil {
+			pack.Error(c, vErr)
+			return
+		}
+		if !visible {
+			pack.Error(c, errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope."))
+			return
+		}
+	}
 	limit, err := boundedLimit("limit", req.Limit, defaultListLimit, 1, maxListLimit)
 	if err != nil {
 		pack.Error(c, err)
@@ -257,6 +305,39 @@ func (h *Handler) CreateProjectWorktree(ctx context.Context, c *app.RequestConte
 	branch := strings.TrimSpace(req.GetBranch())
 	if branch == "" {
 		pack.Error(c, errno.ValidationError.WithMessage("branch must not be blank."))
+		return
+	}
+	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
+		if wtScope == nil || h.internalWorktrees == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run project scope is unavailable."))
+			return
+		}
+		visible, vErr := h.internalWorktrees.IsProjectVisible(ctx, *wtScope, req.GetPid())
+		if vErr != nil {
+			pack.Error(c, vErr)
+			return
+		}
+		if !visible {
+			pack.Error(c, errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope."))
+			return
+		}
+		created, cErr := h.internalWorktrees.CreateWorktree(ctx, *wtScope, workspacert.InternalCreateWorktreeInput{
+			ProjectID:        req.GetPid(),
+			Branch:           branch,
+			BaseBranch:       req.BaseBranch,
+			CreateBranch:     boolOrDefault(req.CreateBranch, true),
+			StartFromRemote:  req.GetStartFromRemote(),
+			RepoRelPaths:     req.GetRepoRelPaths(),
+			DisplayName:      req.DisplayName,
+			ParentWorktreeID: req.ParentWorktreeId,
+			AcquireLease:     boolOrDefault(req.AcquireLease, false),
+			LeaseMode:        req.GetLeaseMode(),
+		})
+		if cErr != nil {
+			pack.Error(c, cErr)
+			return
+		}
+		pack.Created(c, &wsmodel.WorktreeCreateResponse{Items: created.Worktrees})
 		return
 	}
 	resp, err := h.svc.CreateWorktree(ctx, req.GetPid(), wssvc.WorktreeCreateInput{

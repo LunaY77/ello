@@ -193,9 +193,9 @@ func TestHertzHostBridge_EndToEndNodeExecArtifactsAndRevocation(t *testing.T) {
 	verifier := &stubTokenVerifier{
 		tokens: map[string]*middleware.Principal{
 			"tok-admin":  middleware.LocalAdminPrincipal(),
-			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
-			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: middleware.RoleExecutionNode, HostID: "node-e2e-1"},
-			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-e2e-2"},
+			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{middleware.ScopeAPIRead, middleware.ScopeAPIWrite}},
+			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: middleware.RoleExecutionNode, HostID: "node-e2e-1", Scopes: []string{middleware.ScopeHostBridge, middleware.ScopeHostArtifactUpload}},
+			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-e2e-2", Scopes: []string{middleware.ScopeHostBridge, middleware.ScopeHostArtifactUpload}},
 		},
 		tokenErrors: map[string]error{
 			"tok-forbidden": errno.Forbidden,
@@ -396,7 +396,7 @@ func TestHertzHostBridge_ImmediateAuthRejectPreserves4401And4403CloseFrame(t *te
 
 	verifier := &stubTokenVerifier{
 		tokens: map[string]*middleware.Principal{
-			"tok-ui": {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
+			"tok-ui": {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{middleware.ScopeAPIRead, middleware.ScopeAPIWrite}},
 		},
 		tokenErrors: map[string]error{
 			"tok-forbidden": errno.Forbidden,
@@ -478,9 +478,9 @@ func TestHertzHostBridge_ArtifactAuthAndStreaming26MBAnd51MBBodyLimits(t *testin
 
 	verifier := &stubTokenVerifier{
 		tokens: map[string]*middleware.Principal{
-			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient},
-			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: middleware.RoleExecutionNode, HostID: "node-art-1"},
-			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-art-2"},
+			"tok-ui":     {Kind: "device", DeviceID: "dev_ui", Role: middleware.RoleUIClient, Scopes: []string{middleware.ScopeAPIRead, middleware.ScopeAPIWrite}},
+			"tok-node-1": {Kind: "device", DeviceID: "dev_node_1", Role: middleware.RoleExecutionNode, HostID: "node-art-1", Scopes: []string{middleware.ScopeHostBridge, middleware.ScopeHostArtifactUpload}},
+			"tok-node-2": {Kind: "device", DeviceID: "dev_node_2", Role: middleware.RoleExecutionNode, HostID: "node-art-2", Scopes: []string{middleware.ScopeHostBridge, middleware.ScopeHostArtifactUpload}},
 		},
 	}
 

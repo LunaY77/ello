@@ -22,6 +22,7 @@ import (
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/safefs"
@@ -756,6 +757,12 @@ func (s *RunScheduler) buildRunExecRequest(
 			}
 		}
 		if scratch := safefs.ScratchDirFor(elloHome, sessRow.ID); scratch != "" {
+			if ensured, scErr := visuals.NewVisualScratchService(elloHome).EnsureScratchDir(sessRow.ID); scErr == nil && ensured != "" {
+				scratch = ensured
+			} else if scErr != nil {
+				s.logger.WarnContext(ctx, "failed to ensure session scratch directory before run",
+					"session_id", sessRow.ID, "run_id", active.runID, "error", scErr)
+			}
 			scratchDir = scratch
 			boundaryRoots = appendUniqueRoot(boundaryRoots, scratch)
 		}

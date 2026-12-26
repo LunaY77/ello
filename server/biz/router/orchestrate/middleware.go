@@ -7,37 +7,119 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
-// MiddlewareConfig configures authentication, control-plane RBAC, drain guard,
-// and idempotency middleware for public Swarm and Workflow routes.
+// MiddlewareConfig configures authentication, RBAC, token scope enforcement,
+// drain guard, and idempotency middleware for public Swarm, Workflow, Mail,
+// Delegation, and Event Wait routes.
 type MiddlewareConfig struct {
 	Verifier    middleware.TokenVerifier
 	DrainCheck  middleware.DrainChecker
 	Idempotency middleware.IdempotencyStore
 }
 
-// RegisterProtected mounts all 12 public Orchestrate routes onto r with
-// control-plane RBAC (local_admin and ui_client only) and per-operation
-// idempotency replay protection on CreateWorkflow and RunWorkflow.
+// RegisterProtected mounts all public OrchestrateService routes onto r with
+// per-route RBAC, fine-grained Scope enforcement, and idempotency protection.
 func RegisterProtected(r route.IRouter, h ServiceHandler, cfg MiddlewareConfig, extraMW ...app.HandlerFunc) {
-	base := make([]app.HandlerFunc, 0, len(extraMW)+2)
-	base = append(base, extraMW...)
-	if cfg.Verifier != nil {
-		var opts []middleware.AuthOption
-		if cfg.DrainCheck != nil {
-			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
-		}
-		base = append(base, middleware.Auth(cfg.Verifier, opts...))
-	}
-	base = append(base, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient))
-	RegisterWithMiddleware(r, h, cfg.routeMiddleware, base...)
+	RegisterWithMiddleware(r, h, cfg.routeMiddleware, extraMW...)
 }
 
 func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
-	if cfg.Idempotency == nil {
+	switch op {
+	case "GetWorkflowConstraints",
+		"ListWorkflows",
+		"GetWorkflow",
+		"ListWorkflowRuns",
+		"GetWorkflowRun":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeWorkflowsRead,
+			false,
+		)
+	case "CreateWorkflow", "RunWorkflow":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeWorkflowsWrite,
+			true,
+		)
+	case "UpdateWorkflow", "DeleteWorkflow":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeWorkflowsWrite,
+			false,
+		)
+	case "SendBotMail", "AskBotMail", "ReplyBotMail":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeMailAccess,
+			true,
+		)
+	case "ListBotMailInbox":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeMailAccess,
+			false,
+		)
+	case "StartDelegation":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeDelegateAccess,
+			true,
+		)
+	case "FollowupDelegation",
+		"GetDelegationStatus",
+		"WaitDelegation",
+		"CompleteDelegation",
+		"CancelDelegation":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeDelegateAccess,
+			false,
+		)
+	case "CreateEventWait":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeWaitAccess,
+			true,
+		)
+	case "ListEventWaits", "CancelEventWait":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeWaitAccess,
+			false,
+		)
+	case "ListSwarmTasks", "ListSwarmMessages":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIRead,
+			false,
+		)
+	default:
+		// TriggerEventWorkflows and any future administrative orchestration routes.
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIWrite,
+			false,
+		)
+	}
+}
+
+func (cfg MiddlewareConfig) scopedAuthMw(roles []middleware.Role, scope string, withIdempotency bool) []app.HandlerFunc {
+	if cfg.Verifier == nil {
+		if withIdempotency && cfg.Idempotency != nil {
+			return []app.HandlerFunc{middleware.Idempotency(cfg.Idempotency)}
+		}
 		return nil
 	}
-	if op == "CreateWorkflow" || op == "RunWorkflow" {
-		return []app.HandlerFunc{middleware.Idempotency(cfg.Idempotency)}
+	var opts []middleware.AuthOption
+	if cfg.DrainCheck != nil {
+		opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 	}
-	return nil
+	chain := []app.HandlerFunc{
+		middleware.Auth(cfg.Verifier, opts...),
+		middleware.RequireRole(roles...),
+		middleware.RequireScope(scope),
+	}
+	if withIdempotency && cfg.Idempotency != nil {
+		chain = append(chain, middleware.Idempotency(cfg.Idempotency))
+	}
+	return chain
 }

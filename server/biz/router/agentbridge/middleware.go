@@ -90,7 +90,17 @@ func requireRunTokenMiddleware(verifier RunTokenVerifier) app.HandlerFunc {
 			return
 		}
 		bridgehandler.SetCallerScope(c, scope)
-		c.Next(bridgehandler.WithCallerScope(ctx, scope))
+		nextCtx := bridgehandler.WithCallerScope(ctx, scope)
+		nextCtx = middleware.WithAgentScope(nextCtx, &middleware.AgentScope{
+			RunID:      scope.RunID,
+			SessionID:  scope.SessionID,
+			BotID:      scope.BotID,
+			ProjectID:  scope.ProjectID,
+			WorktreeID: scope.WorktreeID,
+			SwarmID:    scope.SwarmID,
+			DispatchID: scope.DispatchID,
+		})
+		c.Next(nextCtx)
 	}
 }
 

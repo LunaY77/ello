@@ -168,7 +168,7 @@ type ModelPoolValidator interface {
 // WorkItemStatusRecorder appends a Bot-to-Bot status update as a timeline
 // comment on a work item so `--kind status` messages never wake peer Bots.
 type WorkItemStatusRecorder interface {
-	RecordBotStatusComment(ctx context.Context, itemID, authorBotID, body string) (string, error)
+	RecordBotStatusComment(ctx context.Context, itemID, authorBotID, callerSessionID, body string) (string, error)
 }
 
 // ResolvedEventWait carries a committed event_waits row resolved by an early

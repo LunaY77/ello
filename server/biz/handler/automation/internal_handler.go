@@ -8,6 +8,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 
 	"github.com/LunaY77/ello/server/biz/handler/agentbridge"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	bridgemodel "github.com/LunaY77/ello/server/biz/model/automationbridge"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
@@ -16,8 +17,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-const internalCallerScopeReqKey = "ello.internal_caller_scope"
-
 type internalScopeCtxKey int
 
 const internalScopeKey internalScopeCtxKey = 1
@@ -25,7 +24,7 @@ const internalScopeKey internalScopeCtxKey = 1
 // SetInternalCallerScope attaches the authenticated run token scope to c.
 func SetInternalCallerScope(c *app.RequestContext, scope *workitem.InternalCallerScope) {
 	if c != nil && scope != nil {
-		c.Set(internalCallerScopeReqKey, scope)
+		c.Set(middleware.AgentScopeReqKey, scope)
 	}
 }
 
@@ -525,9 +524,20 @@ func (h *Handler) buildInternalExecCtx(
 
 func resolveInternalCallerScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
 	if c != nil {
-		if v, ok := c.Get(internalCallerScopeReqKey); ok {
+		if v, ok := c.Get(middleware.AgentScopeReqKey); ok {
 			if s, ok2 := v.(*workitem.InternalCallerScope); ok2 && s != nil {
 				return s, true
+			}
+			if a, ok2 := v.(*middleware.AgentScope); ok2 && a != nil {
+				return &workitem.InternalCallerScope{
+					RunID:      a.RunID,
+					SessionID:  a.SessionID,
+					BotID:      a.BotID,
+					ProjectID:  a.ProjectID,
+					WorktreeID: a.WorktreeID,
+					SwarmID:    a.SwarmID,
+					DispatchID: a.DispatchID,
+				}, true
 			}
 		}
 	}

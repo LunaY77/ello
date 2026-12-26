@@ -77,11 +77,24 @@ func (h *Handler) RunWorkflow(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	wfID := req.GetWfId()
-	resp, err := h.workflow.TriggerWorkflow(ctx, wfID, workflow.TriggerWorkflowInput{
+	tp, ts := extractTraceHeaders(c, nil, nil)
+	in := workflow.TriggerWorkflowInput{
 		Source:         orchports.WorkflowSourceManual,
 		EventPayload:   eventPayload,
 		OverridePrompt: req.OverridePrompt,
-	})
+		Traceparent:    tp,
+		Tracestate:     ts,
+	}
+	var resp *workflow.TriggerWorkflowResponse
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		resp, err = h.workflow.InternalRunWorkflow(ctx, *scope, wfID, in)
+	} else {
+		resp, err = h.workflow.TriggerWorkflow(ctx, wfID, in)
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -113,10 +126,17 @@ func (h *Handler) ListWorkflowRuns(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	page, err := h.workflow.ListWorkflowRuns(ctx, req.GetWfId(), workflow.ListWorkflowRunsOptions{
-		Cursor: req.GetCursor(),
-		Limit:  limit,
-	})
+	opts := workflow.ListWorkflowRunsOptions{Cursor: req.GetCursor(), Limit: limit}
+	var page *workflow.RunPage
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		page, err = h.workflow.InternalListWorkflowRuns(ctx, *scope, req.GetWfId(), opts)
+	} else {
+		page, err = h.workflow.ListWorkflowRuns(ctx, req.GetWfId(), opts)
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -124,9 +144,7 @@ func (h *Handler) ListWorkflowRuns(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, page)
 }
 
-// GetWorkflowRun handles GET /v1/workflows/:wf_id/runs/:wfr_id, returning the
-// complete redacted WorkflowRunView (including output_summary and delivery_reason)
-// or 404 RESOURCE_NOT_FOUND when missing or belonging to another workflow.
+// GetWorkflowRun handles GET /v1/workflows/:wf_id/runs/:wfr_id.
 func (h *Handler) GetWorkflowRun(ctx context.Context, c *app.RequestContext) {
 	if h.workflow == nil {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
@@ -137,7 +155,19 @@ func (h *Handler) GetWorkflowRun(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.workflow.GetWorkflowRun(ctx, req.GetWfId(), req.GetWfrId())
+	var (
+		view *workflow.RunView
+		err  error
+	)
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		view, err = h.workflow.InternalGetWorkflowRun(ctx, *scope, req.GetWfId(), req.GetWfrId())
+	} else {
+		view, err = h.workflow.GetWorkflowRun(ctx, req.GetWfId(), req.GetWfrId())
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -145,8 +175,7 @@ func (h *Handler) GetWorkflowRun(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, view)
 }
 
-// GetWorkflowConstraints handles GET /v1/workflows/constraints, exposing active
-// harness auth modes, Ello workflow safety guardrails, and legal validation enums.
+// GetWorkflowConstraints handles GET /v1/workflows/constraints.
 func (h *Handler) GetWorkflowConstraints(ctx context.Context, c *app.RequestContext) {
 	if h.workflow == nil {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
@@ -157,10 +186,20 @@ func (h *Handler) GetWorkflowConstraints(ctx context.Context, c *app.RequestCont
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.workflow.GetWorkflowConstraints(ctx, workflow.GetConstraintsOptions{
-		HarnessID: req.HarnessId,
-		BotID:     req.BotId,
-	})
+	opts := workflow.GetConstraintsOptions{HarnessID: req.HarnessId, BotID: req.BotId}
+	var (
+		view *workflow.ConstraintsView
+		err  error
+	)
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		view, err = h.workflow.InternalGetWorkflowConstraints(ctx, *scope, opts)
+	} else {
+		view, err = h.workflow.GetWorkflowConstraints(ctx, opts)
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -189,13 +228,23 @@ func (h *Handler) ListWorkflows(ctx context.Context, c *app.RequestContext) {
 		k := workflow.TriggerKind(strings.TrimSpace(*req.TriggerKind))
 		kindPtr = &k
 	}
-	page, err := h.workflow.ListWorkflows(ctx, workflow.ListWorkflowsOptions{
+	opts := workflow.ListWorkflowsOptions{
 		BotID:       req.BotId,
 		EnabledOnly: req.GetEnabledOnly(),
 		TriggerKind: kindPtr,
 		Cursor:      req.GetCursor(),
 		Limit:       limit,
-	})
+	}
+	var page *workflow.Page
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		page, err = h.workflow.InternalListWorkflows(ctx, *scope, opts)
+	} else {
+		page, err = h.workflow.ListWorkflows(ctx, opts)
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -230,7 +279,23 @@ func (h *Handler) CreateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	if !fields.Has("name") || !fields.Has("bot_id") || !fields.Has("trigger_kind") || !fields.Has("prompt") {
+	scope, isAgent := resolvePublicAgentScope(ctx, c)
+	if isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		reqBotID := strings.TrimSpace(req.GetBotId())
+		if reqBotID != "" && reqBotID != scope.BotID {
+			pack.Error(c, errno.Forbidden.WithMessage("Bot cannot create workflows for another bot.").
+				WithDetails(map[string]string{"caller_bot_id": scope.BotID, "requested_bot_id": reqBotID}))
+			return
+		}
+		if !fields.Has("name") || !fields.Has("trigger_kind") || !fields.Has("prompt") {
+			pack.Error(c, errno.ValidationError.WithMessage("Fields 'name', 'trigger_kind', and 'prompt' are required."))
+			return
+		}
+	} else if !fields.Has("name") || !fields.Has("bot_id") || !fields.Has("trigger_kind") || !fields.Has("prompt") {
 		pack.Error(c, errno.ValidationError.WithMessage("Fields 'name', 'bot_id', 'trigger_kind', and 'prompt' are required."))
 		return
 	}
@@ -239,7 +304,7 @@ func (h *Handler) CreateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.workflow.CreateWorkflow(ctx, workflow.CreateWorkflowInput{
+	in := workflow.CreateWorkflowInput{
 		Name:              req.GetName(),
 		BotID:             req.GetBotId(),
 		ProjectID:         req.ProjectId,
@@ -259,7 +324,13 @@ func (h *Handler) CreateWorkflow(ctx context.Context, c *app.RequestContext) {
 		Once:              req.GetOnce(),
 		DeadlineAt:        req.DeadlineAt,
 		WorkItemID:        req.WorkItemId,
-	})
+	}
+	var view *workflow.View
+	if isAgent {
+		view, err = h.workflow.InternalCreateWorkflow(ctx, *scope, in)
+	} else {
+		view, err = h.workflow.CreateWorkflow(ctx, in)
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -278,7 +349,19 @@ func (h *Handler) GetWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	view, err := h.workflow.GetWorkflow(ctx, req.GetWfId())
+	var (
+		view *workflow.View
+		err  error
+	)
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		view, err = h.workflow.InternalGetWorkflow(ctx, *scope, req.GetWfId())
+	} else {
+		view, err = h.workflow.GetWorkflow(ctx, req.GetWfId())
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -286,8 +369,7 @@ func (h *Handler) GetWorkflow(ctx context.Context, c *app.RequestContext) {
 	pack.OK(c, view)
 }
 
-// UpdateWorkflow handles PATCH /v1/workflows/:wf_id with explicit FieldSet
-// distinction between omitted keys and SQL NULL resets.
+// UpdateWorkflow handles PATCH /v1/workflows/:wf_id.
 func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 	if h.workflow == nil {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Workflow engine is not configured."))
@@ -314,7 +396,6 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-
 	in := workflow.UpdateWorkflowInput{
 		ExpectedRevision:     req.GetExpectedRevision(),
 		Name:                 req.Name,
@@ -347,7 +428,16 @@ func (h *Handler) UpdateWorkflow(ctx context.Context, c *app.RequestContext) {
 		dp := workflow.DeliveryPolicy(strings.TrimSpace(*req.DeliveryPolicy))
 		in.DeliveryPolicy = &dp
 	}
-	view, err := h.workflow.UpdateWorkflow(ctx, req.GetWfId(), in)
+	var view *workflow.View
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		view, err = h.workflow.InternalUpdateWorkflow(ctx, *scope, req.GetWfId(), in)
+	} else {
+		view, err = h.workflow.UpdateWorkflow(ctx, req.GetWfId(), in)
+	}
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -368,6 +458,18 @@ func (h *Handler) DeleteWorkflow(ctx context.Context, c *app.RequestContext) {
 	var req orchmodel.DeleteWorkflowRequest
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
+		return
+	}
+	if scope, isAgent := resolvePublicAgentScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		if err := h.workflow.InternalDeleteWorkflow(ctx, *scope, req.GetWfId()); err != nil {
+			pack.Error(c, err)
+			return
+		}
+		pack.NoContent(c)
 		return
 	}
 	if err := h.workflow.DeleteWorkflow(ctx, req.GetWfId()); err != nil {

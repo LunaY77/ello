@@ -9,17 +9,17 @@ import (
 
 const maxWebhookBodyBytes = 1 << 20 // 1 MiB cap for incoming GitHub webhook payloads
 
-// MiddlewareConfig configures authentication, RBAC, drain enforcement, and
-// idempotency for the 18 public /v1/connectors/* routes.
+// MiddlewareConfig configures authentication, RBAC, token scope enforcement,
+// drain enforcement, and idempotency for public Connector and GitHub routes.
 type MiddlewareConfig struct {
 	Verifier    middleware.TokenVerifier
 	DrainCheck  middleware.DrainChecker
 	Idempotency middleware.IdempotencyStore
 }
 
-// RegisterProtected mounts all 17 RBAC-protected connector control-plane routes
-// and the 1 HMAC-authenticated GitHub webhook route (without Bearer auth,
-// capped at 1 MiB) onto r.
+// RegisterProtected mounts all RBAC-protected connector and GitHub routes and
+// the HMAC-authenticated GitHub webhook route (without Bearer auth, capped at
+// 1 MiB) onto r.
 func RegisterProtected(r route.IRouter, h ServiceHandler, cfg MiddlewareConfig, extraMW ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, cfg.routeMiddleware, extraMW...)
 }
@@ -33,16 +33,62 @@ func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
 		chain = append(chain, middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: maxWebhookBodyBytes}))
 		return chain
 	}
-	chain := make([]app.HandlerFunc, 0, 3)
-	if cfg.Verifier != nil {
-		var opts []middleware.AuthOption
-		if cfg.DrainCheck != nil {
-			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
-		}
-		chain = append(chain, middleware.Auth(cfg.Verifier, opts...))
+	switch op {
+	case "ListConnectorAuditLogs", "GetGitHubStatus", "GetGitHubPR":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeGitHubRead,
+			false,
+		)
+	case "WatchGitHubPR", "CancelGitHubWatchPR":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeGitHubWrite,
+			false,
+		)
+	case "ListConnectors",
+		"GetConnector",
+		"ListConnectorWhitelist",
+		"ListConnectorBotACL",
+		"GetConnectorGitHubStatus",
+		"GetGitHubPolicy":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIRead,
+			false,
+		)
+	case "CreateConnector":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIWrite,
+			true,
+		)
+	default:
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIWrite,
+			false,
+		)
 	}
-	chain = append(chain, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient))
-	if op == "CreateConnector" && cfg.Idempotency != nil {
+}
+
+func (cfg MiddlewareConfig) scopedAuthMw(roles []middleware.Role, scope string, withIdempotency bool) []app.HandlerFunc {
+	if cfg.Verifier == nil {
+		if withIdempotency && cfg.Idempotency != nil {
+			return []app.HandlerFunc{middleware.Idempotency(cfg.Idempotency)}
+		}
+		return nil
+	}
+	var opts []middleware.AuthOption
+	if cfg.DrainCheck != nil {
+		opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
+	}
+	chain := []app.HandlerFunc{
+		middleware.Auth(cfg.Verifier, opts...),
+		middleware.RequireRole(roles...),
+		middleware.RequireScope(scope),
+	}
+	if withIdempotency && cfg.Idempotency != nil {
 		chain = append(chain, middleware.Idempotency(cfg.Idempotency))
 	}
 	return chain

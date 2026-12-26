@@ -487,6 +487,12 @@ message InternalWorkItemView {
   optional string waiting_since = 29;
 }
 
+// InternalWorkItemProgressPayload carries structured checkpoint telemetry on kind="progress" comments.
+message InternalWorkItemProgressPayload {
+  int32 percent = 1 [(api.go_tag) = 'json:"percent"'];
+  string note = 2 [(api.go_tag) = 'json:"note,omitempty"'];
+}
+
 // InternalWorkItemCommentView mirrors WorkItemCommentView for internal Agent Bridge responses.
 message InternalWorkItemCommentView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -501,6 +507,7 @@ message InternalWorkItemCommentView {
   optional string reply_to_comment_id = 10;
   optional string reply_to_question = 11;
   optional InternalWorkItemSourceView source = 12;
+  optional InternalWorkItemProgressPayload progress = 13;
 }
 
 // InternalWorkItemLinkView mirrors WorkItemLinkView for internal Agent Bridge responses.
@@ -638,12 +645,14 @@ message InternalUpdateWorkItemRequest {
   optional string swarm_task_id = 15 [(api.body) = "swarm_task_id"];
 }
 
-// InternalAddWorkItemCommentRequest appends a bot-authored comment to a scoped work item.
+// InternalAddWorkItemCommentRequest appends a bot-authored comment or structured progress checkpoint to a scoped work item.
 message InternalAddWorkItemCommentRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
   string body = 3 [(api.body) = "body"];
   repeated string attachments = 4 [(api.body) = "attachments"];
+  optional string kind = 5 [(api.body) = "kind"];
+  optional InternalWorkItemProgressPayload progress = 6 [(api.body) = "progress"];
 }
 
 // InternalAddWorkItemLinkRequest binds an external resource or inbox link to a scoped work item.

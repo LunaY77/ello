@@ -692,7 +692,30 @@ func TestPureP2PMailRoutingStatusRedirectAndEventWaitResolution(t *testing.T) {
 		t.Fatalf("expected ValidationError for --kind status --new-session, got %v", err)
 	}
 
-	// 2. --kind status --item <id> records comment on WorkItem with delivered=false.
+	// 2a. --kind status --item <id> from an unauthorized Bot without write share MUST return 403 WORK_ITEM_SCOPE_FORBIDDEN.
+	if _, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     workerBot,
+		FromSessionID: workerSess,
+		To:            "LeadP2P",
+		ItemID:        &itemID,
+		Kind:          BotMessageKindStatus,
+		Body:          "Unauthorized status write",
+		WakeTarget:    true,
+	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+		t.Fatalf("expected WorkItemScopeForbidden for unauthorized status --item write, got %v", err)
+	}
+
+	// Grant workerBot explicit write share on Lead's WorkItem so status comment succeeds.
+	if err := db.WriterQuery.WorkItemShare.WithContext(ctx).Create(&model.WorkItemShare{
+		ItemID:      itemID,
+		BotID:       workerBot,
+		AccessLevel: "write",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("grant write share: %v", err)
+	}
+
+	// 2b. --kind status --item <id> from authorized collaborator records comment on WorkItem with delivered=false.
 	stRes, err := svc.Send(ctx, MailSendInput{
 		FromBotID:     workerBot,
 		FromSessionID: workerSess,

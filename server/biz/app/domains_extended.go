@@ -28,7 +28,6 @@ import (
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
-	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -304,7 +303,7 @@ func initOrchestrateDomain(
 
 func mountExtendedPublicRouters(
 	h *server.Hertz,
-	deviceSvc *authsvc.DeviceAuthService,
+	verifier middleware.TokenVerifier,
 	domains *domainBundle,
 	drain *DrainState,
 	idemStore middleware.IdempotencyStore,
@@ -312,11 +311,11 @@ func mountExtendedPublicRouters(
 ) {
 	hbHandler := hbhandler.NewHandler(hbhandler.Config{
 		Bridge:       domains.hostBridge,
-		Verifier:     deviceSvc,
+		Verifier:     verifier,
 		DrainChecker: drain,
 	})
 	hbrouter.RegisterProtected(h, hbHandler, hbrouter.MiddlewareConfig{
-		Verifier:   deviceSvc,
+		Verifier:   verifier,
 		DrainCheck: drain,
 	})
 
@@ -333,7 +332,7 @@ func mountExtendedPublicRouters(
 		Redactor:     redactor.Redactor(),
 	})
 	orchrouter.RegisterProtected(h, orchHandler, orchrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
+		Verifier:    verifier,
 		DrainCheck:  drain,
 		Idempotency: idemStore,
 	})
@@ -343,7 +342,7 @@ func mountExtendedPublicRouters(
 		Computer: domains.computerSvc,
 	})
 	autorouter.RegisterProtected(h, autoHandler, autorouter.MiddlewareConfig{
-		Verifier:   deviceSvc,
+		Verifier:   verifier,
 		DrainCheck: drain,
 	})
 
@@ -354,7 +353,7 @@ func mountExtendedPublicRouters(
 		Redactor:     redactor.Redactor(),
 	})
 	connrouter.RegisterProtected(h, connHandler, connrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
+		Verifier:    verifier,
 		DrainCheck:  drain,
 		Idempotency: idemStore,
 	})

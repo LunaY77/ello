@@ -12,6 +12,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -295,7 +296,7 @@ func (s *Service) CountUnreadMail(ctx context.Context, sessionID, botID string) 
 	return cnt, err
 }
 
-func (s *Service) recordStatusCommentFallback(ctx context.Context, itemID, authorBotID, body string) (string, error) {
+func (s *Service) recordStatusCommentFallback(ctx context.Context, itemID, authorBotID, callerSessionID, body string) (string, error) {
 	cid, err := constants.NewPrefixedID(constants.PrefixWorkItemComment)
 	if err != nil {
 		return "", err
@@ -308,6 +309,9 @@ func (s *Service) recordStatusCommentFallback(ctx context.Context, itemID, autho
 				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
 			}
 			return nil, qErr
+		}
+		if scopeErr := workitem.CheckBotWriteScopeInTx(ctx, tx, item, authorBotID, callerSessionID); scopeErr != nil {
+			return nil, scopeErr
 		}
 		if err := tx.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
 			ID:              cid,

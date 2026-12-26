@@ -431,11 +431,11 @@ func (s *Service) ViewPRWithOptions(ctx context.Context, opts ViewPROptions) (PR
 		return PRViewResult{}, errno.ServiceUnavailable.WithMessage("Failed to decode GitHub PR payload.").WithCause(uErr)
 	}
 
-	ciStatus, ciSummary, err := s.fetchPRCheckSummary(ctx, parsed, account, token, prObj.Head.SHA, opts.BypassCache)
+	ciStatus, ciSummary, checksSpend, checksNotMod, err := s.fetchPRCheckSummary(ctx, parsed, account, token, prObj.Head.SHA, opts.BypassCache)
 	if err != nil {
 		return PRViewResult{}, err
 	}
-	unresolvedCount, hasUnresolved, err := s.fetchPRUnresolvedReviews(ctx, parsed, account, token, opts.BypassCache)
+	unresolvedCount, hasUnresolved, reviewsSpend, reviewsNotMod, err := s.fetchPRUnresolvedReviews(ctx, parsed, account, token, opts.BypassCache)
 	if err != nil {
 		return PRViewResult{}, err
 	}
@@ -484,11 +484,13 @@ func (s *Service) ViewPRWithOptions(ctx context.Context, opts ViewPROptions) (PR
 	if err != nil {
 		return PRViewResult{}, err
 	}
+	totalSpend := prResp.Spend + checksSpend + reviewsSpend
+	allNotModified := prResp.NotModified && checksNotMod && reviewsNotMod
 	return PRViewResult{
 		Snapshot:    snapView,
-		NotModified: prResp.NotModified,
-		Spend:       prResp.Spend,
-		RateLimit:   prResp.RateLimit,
+		NotModified: allNotModified,
+		Spend:       totalSpend,
+		RateLimit:   s.client.RateLimits().Snapshot(parsed.Host, account),
 	}, nil
 }
 
@@ -497,28 +499,28 @@ func (s *Service) fetchPRCheckSummary(
 	parsed ParsedGitHubRef,
 	account, token, headSHA string,
 	bypassCache bool,
-) (ciStatus, ciSummary *string, err error) {
+) (ciStatus, ciSummary *string, spend int, notModified bool, err error) {
 	if headSHA == "" {
-		return nil, nil, nil
+		return nil, nil, 0, true, nil
 	}
 	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", parsed.Owner, parsed.Repo, headSHA)
 	checksResp, getErr := s.client.GetJSON(ctx, parsed.Host, account, token, checksEP, bypassCache)
 	if getErr != nil {
 		if errors.Is(getErr, errno.GitHubAuthError) || errors.Is(getErr, errno.GitHubRateLimited) {
-			return nil, nil, getErr
+			return nil, nil, 0, false, getErr
 		}
 		hlog.Warnf("github check-runs fetch degraded repo=%s/%s sha=%s: %v", parsed.Owner, parsed.Repo, headSHA, getErr)
-		return nil, nil, nil
+		return nil, nil, 0, false, nil
 	}
 	var checksPayload struct {
 		CheckRuns []ghCheckRunPayload `json:"check_runs"`
 	}
 	if uErr := json.Unmarshal(checksResp.Body, &checksPayload); uErr != nil {
 		hlog.Warnf("github check-runs decode failed repo=%s/%s sha=%s: %v", parsed.Owner, parsed.Repo, headSHA, uErr)
-		return nil, nil, nil
+		return nil, nil, checksResp.Spend, checksResp.NotModified, nil
 	}
 	st, sum := SummarizeCheckRuns(checksPayload.CheckRuns)
-	return &st, &sum, nil
+	return &st, &sum, checksResp.Spend, checksResp.NotModified, nil
 }
 
 func (s *Service) fetchPRUnresolvedReviews(
@@ -526,22 +528,22 @@ func (s *Service) fetchPRUnresolvedReviews(
 	parsed ParsedGitHubRef,
 	account, token string,
 	bypassCache bool,
-) (int64, bool, error) {
+) (count int64, ok bool, spend int, notModified bool, err error) {
 	reviewsEP := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", parsed.Owner, parsed.Repo, parsed.Number)
 	revResp, getErr := s.client.GetJSON(ctx, parsed.Host, account, token, reviewsEP, bypassCache)
 	if getErr != nil {
 		if errors.Is(getErr, errno.GitHubAuthError) || errors.Is(getErr, errno.GitHubRateLimited) {
-			return 0, false, getErr
+			return 0, false, 0, false, getErr
 		}
 		hlog.Warnf("github reviews fetch degraded repo=%s/%s pr=%d: %v", parsed.Owner, parsed.Repo, parsed.Number, getErr)
-		return 0, false, nil
+		return 0, false, 0, false, nil
 	}
 	var reviews []ghReviewPayload
 	if uErr := json.Unmarshal(revResp.Body, &reviews); uErr != nil {
 		hlog.Warnf("github reviews decode failed repo=%s/%s pr=%d: %v", parsed.Owner, parsed.Repo, parsed.Number, uErr)
-		return 0, false, nil
+		return 0, false, revResp.Spend, revResp.NotModified, nil
 	}
-	return CountUnresolvedReviewThreads(reviews), true, nil
+	return CountUnresolvedReviewThreads(reviews), true, revResp.Spend, revResp.NotModified, nil
 }
 
 // UpsertSnapshot inserts or merges a github_object_snapshots row atomically.
@@ -743,7 +745,7 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 			}
 		}
 		row.WorkItemID = resolvedWorkItemID
-		if refErr := ensureWatchPRRefsTx(ctx, tx, botID, row.WorkItemID); refErr != nil {
+		if refErr := ensureWatchPRRefsTx(ctx, tx, botID, ownerSessionID, row.WorkItemID, in.EnforceWorkItemWriteScope); refErr != nil {
 			return nil, refErr
 		}
 		existingRow, foundExisting, findErr := findExistingArmedWatchTx(ctx, tx, botID, ownerSessionID, parsed.Host, canonicalSubject)
@@ -896,6 +898,16 @@ func findExistingArmedWatchTx(
 
 // CancelWatchPR cancels waitID after strictly verifying callerBotID owns the wait.
 func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string) (CancelWatchResult, error) {
+	return s.cancelWatchPR(ctx, waitID, callerBotID, true)
+}
+
+// CancelWatchPRAdmin cancels waitID for an authenticated control-plane operator
+// without requiring a matching caller Bot identity.
+func (s *Service) CancelWatchPRAdmin(ctx context.Context, waitID string) (CancelWatchResult, error) {
+	return s.cancelWatchPR(ctx, waitID, "", false)
+}
+
+func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string, enforceOwner bool) (CancelWatchResult, error) {
 	cleanID := strings.TrimSpace(waitID)
 	if cleanID == "" {
 		return CancelWatchResult{}, errno.GitHubValidationError.WithMessage("wait_id is required.")
@@ -908,11 +920,13 @@ func (s *Service) CancelWatchPR(ctx context.Context, waitID, callerBotID string)
 		}
 		return CancelWatchResult{}, err
 	}
-	cleanCaller := strings.TrimSpace(callerBotID)
-	if cleanCaller == "" || existing.OwnerBotID != cleanCaller {
-		return CancelWatchResult{}, errno.GitHubForbiddenOperation.
-			WithMessage(fmt.Sprintf("Caller bot %q does not own watch %q.", cleanCaller, cleanID)).
-			WithDetails(map[string]string{"wait_id": cleanID, "owner_bot_id": existing.OwnerBotID})
+	if enforceOwner {
+		cleanCaller := strings.TrimSpace(callerBotID)
+		if cleanCaller == "" || existing.OwnerBotID != cleanCaller {
+			return CancelWatchResult{}, errno.GitHubForbiddenOperation.
+				WithMessage(fmt.Sprintf("Caller bot %q does not own watch %q.", cleanCaller, cleanID)).
+				WithDetails(map[string]string{"wait_id": cleanID, "owner_bot_id": existing.OwnerBotID})
+		}
 	}
 
 	now := s.db.NowISO()
@@ -1134,7 +1148,13 @@ func validateWatchPRInput(in WatchPRInput) (ParsedGitHubRef, string, int, error)
 	return parsed, botID, timeoutSec, nil
 }
 
-func ensureWatchPRRefsTx(ctx context.Context, tx *query.Query, botID string, workItemID *string) error {
+func ensureWatchPRRefsTx(
+	ctx context.Context,
+	tx *query.Query,
+	botID string,
+	ownerSessionID, workItemID *string,
+	enforceWorkItemWriteScope bool,
+) error {
 	if _, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First(); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
@@ -1144,11 +1164,21 @@ func ensureWatchPRRefsTx(ctx context.Context, tx *query.Query, botID string, wor
 	if workItemID == nil {
 		return nil
 	}
-	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(*workItemID)).First(); err != nil {
+	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(*workItemID)).First()
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *workItemID))
 		}
 		return err
+	}
+	if enforceWorkItemWriteScope {
+		sessID := ""
+		if ownerSessionID != nil {
+			sessID = strings.TrimSpace(*ownerSessionID)
+		}
+		if err := workitem.CheckBotWriteScopeInTx(ctx, tx, item, botID, sessID); err != nil {
+			return err
+		}
 	}
 	return nil
 }

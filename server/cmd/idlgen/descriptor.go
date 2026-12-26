@@ -16,6 +16,7 @@ const (
 	extFieldHeader = 50103
 	extFieldBody   = 50105
 	extFieldPath   = 50106
+	extFieldGoTag  = 51001
 
 	extMethodGet    = 50201
 	extMethodPost   = 50202
@@ -39,6 +40,7 @@ func loadFileDescriptorSet(idlDir, thirdPartyDir string, protos []string) (*desc
 		"-I", idlDir,
 		"-I", thirdPartyDir,
 		"--include_imports",
+		"--include_source_info",
 		"--descriptor_set_out=" + fdsPath,
 	}
 	for _, p := range protos {

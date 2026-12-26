@@ -370,9 +370,9 @@ func (s *Service) handleStatusSend(ctx context.Context, in MailSendInput, payloa
 			err   error
 		)
 		if s.workItemStatus != nil {
-			cmtID, err = s.workItemStatus.RecordBotStatusComment(ctx, *itemID, in.FromBotID, body)
+			cmtID, err = s.workItemStatus.RecordBotStatusComment(ctx, *itemID, in.FromBotID, in.FromSessionID, body)
 		} else {
-			cmtID, err = s.recordStatusCommentFallback(ctx, *itemID, in.FromBotID, body)
+			cmtID, err = s.recordStatusCommentFallback(ctx, *itemID, in.FromBotID, in.FromSessionID, body)
 		}
 		if err != nil {
 			return nil, err

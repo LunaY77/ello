@@ -169,7 +169,7 @@ func newE2EEnv(t *testing.T) *e2eEnv {
 	})
 	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
 		if sc, ok := env.scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
-			c.Set(callerScopeReqKey, sc)
+			c.Set(middleware.AgentScopeReqKey, sc)
 		}
 		c.Next(reqCtx)
 	})
@@ -647,7 +647,7 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	h := NewHandler(Config{Mailbox: mailSvc})
 	orchrouter.RegisterInternal(engine, h, func(reqCtx context.Context, c *app.RequestContext) {
 		if sc, ok := scopes[string(c.GetHeader("X-Test-Run-Token"))]; ok {
-			c.Set(callerScopeReqKey, sc)
+			c.Set(middleware.AgentScopeReqKey, sc)
 		}
 		c.Next(reqCtx)
 	})

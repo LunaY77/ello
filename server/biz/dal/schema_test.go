@@ -1127,3 +1127,80 @@ func TestOutOfOrderMigrationGap00010After00011(t *testing.T) {
 		t.Fatalf("dal.MigrateUp on DB with applied 00010+00011 failed: %v", err)
 	}
 }
+
+// TestMigration00012WorkItemProgressCommentsRoundTrip verifies that migration
+// 00012 adds progress_json and permits kind='progress' in work_item_comments,
+// rolls back cleanly to version 11, and re-applies cleanly with intact FK checks.
+func TestMigration00012WorkItemProgressCommentsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	hasCol := func(colName string) bool {
+		for _, col := range listTableColumns(ctx, t, pair.WriterSQL(), "work_item_comments") {
+			if col == colName {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json after initial Up")
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	commentID := constants.MustNewPrefixedID(constants.PrefixWorkItemComment)
+	progJSON := `{"percent":45,"note":"midway"}`
+
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "ProgBot", NameKey: "progbot", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+		ID: itemID, Depth: 1, OwnerBotID: botID, Title: "Track progress",
+		Status: "in_progress", Priority: "p2", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed work item: %v", err)
+	}
+	if err := pair.WriterQuery.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+		ID: commentID, ItemID: itemID, AuthorKind: "bot", AuthorBotID: &botID,
+		Kind: "progress", Body: "[progress: 45%] midway", AttachmentsJSON: "[]",
+		ProgressJSON: &progJSON, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert kind='progress' comment: %v", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 11); err != nil {
+		t.Fatalf("goose DownTo(11): %v", err)
+	}
+	if hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json dropped after DownTo(11)")
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 12: %v", err)
+	}
+	if !hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json restored after re-Up")
+	}
+	row, err := pair.ReaderQuery.WorkItemComment.WithContext(ctx).
+		Where(pair.ReaderQuery.WorkItemComment.ID.Eq(commentID)).First()
+	if err != nil {
+		t.Fatalf("read surviving comment after 00012 Down->Up: %v", err)
+	}
+	if row.Kind != "comment" {
+		t.Fatalf("expected rolled-back progress comment downgraded to 'comment', got %q", row.Kind)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00012 round-trip: %v", err)
+	}
+}

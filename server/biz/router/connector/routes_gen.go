@@ -11,11 +11,14 @@ import (
 
 // ServiceHandler defines the strongly typed Hertz handler contract for ConnectorService.
 type ServiceHandler interface {
+	CancelGitHubWatchPR(ctx context.Context, c *app.RequestContext)
 	CreateConnector(ctx context.Context, c *app.RequestContext)
 	DeleteConnector(ctx context.Context, c *app.RequestContext)
 	GetConnector(ctx context.Context, c *app.RequestContext)
 	GetConnectorGitHubStatus(ctx context.Context, c *app.RequestContext)
+	GetGitHubPR(ctx context.Context, c *app.RequestContext)
 	GetGitHubPolicy(ctx context.Context, c *app.RequestContext)
+	GetGitHubStatus(ctx context.Context, c *app.RequestContext)
 	GrantConnectorBotACLPost(ctx context.Context, c *app.RequestContext)
 	GrantConnectorBotACLPut(ctx context.Context, c *app.RequestContext)
 	ListConnectorAuditLogs(ctx context.Context, c *app.RequestContext)
@@ -32,6 +35,7 @@ type ServiceHandler interface {
 	UpdateConnector(ctx context.Context, c *app.RequestContext)
 	UpdateGitHubPolicy(ctx context.Context, c *app.RequestContext)
 	UpsertConnectorWhitelistMember(ctx context.Context, c *app.RequestContext)
+	WatchGitHubPR(ctx context.Context, c *app.RequestContext)
 }
 
 // Register mounts all ConnectorService routes onto r with optional common middleware.
@@ -77,4 +81,8 @@ func RegisterWithMiddleware(
 	mount("GET", "/v1/connectors/:cid/whitelist", "ListConnectorWhitelist", h.ListConnectorWhitelist)
 	mount("POST", "/v1/connectors/:cid/whitelist", "UpsertConnectorWhitelistMember", h.UpsertConnectorWhitelistMember)
 	mount("DELETE", "/v1/connectors/:cid/whitelist/:peer_id", "RemoveConnectorWhitelistMember", h.RemoveConnectorWhitelistMember)
+	mount("GET", "/v1/github/pr", "GetGitHubPR", h.GetGitHubPR)
+	mount("GET", "/v1/github/status", "GetGitHubStatus", h.GetGitHubStatus)
+	mount("POST", "/v1/github/watch-pr", "WatchGitHubPR", h.WatchGitHubPR)
+	mount("DELETE", "/v1/github/watch-pr/:wait_id", "CancelGitHubWatchPR", h.CancelGitHubWatchPR)
 }

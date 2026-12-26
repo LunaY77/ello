@@ -517,6 +517,7 @@ message PutBotMemoryTopicRequest {
   string body = 5 [(api.body) = "body"];
   optional string expected_revision = 6 [(api.body) = "expected_revision"];
   optional string maintenance = 7 [(api.body) = "maintenance"];
+  optional string content = 8 [(api.body) = "content"];
 }
 
 // DeleteBotMemoryTopicRequest deletes a single Bot memory topic under expected_revision.
@@ -618,6 +619,7 @@ message PutProjectMemoryTopicRequest {
   string body = 5 [(api.body) = "body"];
   optional string expected_revision = 6 [(api.body) = "expected_revision"];
   optional string maintenance = 7 [(api.body) = "maintenance"];
+  optional string content = 8 [(api.body) = "content"];
 }
 
 // DeleteProjectMemoryTopicRequest deletes a shared Project memory topic under expected_revision.
@@ -625,6 +627,40 @@ message DeleteProjectMemoryTopicRequest {
   string project_id = 1 [(api.path) = "project_id"];
   string topic = 2 [(api.path) = "topic"];
   string expected_revision = 3 [(api.query) = "expected_revision"];
+}
+
+// PublicMemorySearchRequest searches Bot and/or Project memory topics via POST /v1/memory/search.
+message PublicMemorySearchRequest {
+  string query = 1 [(api.body) = "query"];
+  optional int32 limit = 2 [(api.body) = "limit"];
+  string scope = 3 [(api.body) = "scope"];
+  optional string bot_id = 4 [(api.body) = "bot_id"];
+  optional string project_id = 5 [(api.body) = "project_id"];
+}
+
+// PublicMemorySearchItem describes a matched topic returned by POST /v1/memory/search.
+message PublicMemorySearchItem {
+  string topic = 1 [(api.go_tag) = 'json:"topic"'];
+  string description = 2 [(api.go_tag) = 'json:"description"'];
+  string type = 3 [(api.go_tag) = 'json:"type"'];
+  string revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string uri = 5 [(api.go_tag) = 'json:"uri"'];
+  string scope = 6 [(api.go_tag) = 'json:"scope"'];
+}
+
+// PublicMemorySearchHit represents a single matched snippet for POST /v1/memory/search.
+message PublicMemorySearchHit {
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string snippet = 2 [(api.go_tag) = 'json:"snippet"'];
+  double score = 3 [(api.go_tag) = 'json:"score"'];
+}
+
+// PublicMemorySearchResponse returns ranked memory items and snippets.
+message PublicMemorySearchResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  repeated PublicMemorySearchItem items = 3 [(api.go_tag) = 'json:"items"'];
+  repeated PublicMemorySearchHit hits = 4 [(api.go_tag) = 'json:"hits,omitempty"'];
 }
 
 // ============================================================================
@@ -723,6 +759,12 @@ message WorkItemView {
   optional string waiting_since = 30;
 }
 
+// WorkItemProgressPayload carries structured milestone progress on kind="progress" comments.
+message WorkItemProgressPayload {
+  int32 percent = 1 [(api.go_tag) = 'json:"percent"'];
+  string note = 2 [(api.go_tag) = 'json:"note,omitempty"'];
+}
+
 // WorkItemCommentView represents a single work_item_comments entry.
 message WorkItemCommentView {
   string id = 1 [(api.go_tag) = 'json:"id"'];
@@ -737,6 +779,7 @@ message WorkItemCommentView {
   optional string reply_to_comment_id = 10;
   optional string reply_to_question = 11;
   optional WorkItemSourceView source = 12;
+  optional WorkItemProgressPayload progress = 13;
 }
 
 // WorkItemLinkView represents a single work_item_links entry.
@@ -855,6 +898,7 @@ message CreateWorkItemRequest {
   optional string waiting_note = 13 [(api.body) = "waiting_note"];
   string priority = 14 [(api.body) = "priority"];
   repeated string depends_on_item_ids = 15 [(api.body) = "depends_on_item_ids"];
+  optional string owner = 16 [(api.body) = "owner"];
 }
 
 // GetWorkItemRequest fetches a work item detail by ID.
@@ -880,6 +924,7 @@ message UpdateWorkItemRequest {
   optional string swarm_task_id = 14 [(api.body) = "swarm_task_id"];
   optional bool force = 15 [(api.body) = "force"];
   optional string force_reason = 16 [(api.body) = "force_reason"];
+  optional string owner = 17 [(api.body) = "owner"];
 }
 
 // DeleteWorkItemRequest deletes a work item (with optional force=true).
@@ -902,7 +947,7 @@ message WorkItemCommentListResponse {
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
 }
 
-// AddWorkItemCommentRequest appends a comment or ask answer to a work item.
+// AddWorkItemCommentRequest appends a comment, progress checkpoint, or ask answer to a work item.
 message AddWorkItemCommentRequest {
   string item_id = 1 [(api.path) = "item_id"];
   string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
@@ -913,6 +958,39 @@ message AddWorkItemCommentRequest {
   optional string reply_to_ask_id = 7 [(api.body) = "reply_to_ask_id"];
   optional string selected_option_id = 8 [(api.body) = "selected_option_id"];
   optional bool plain = 9 [(api.body) = "plain"];
+  optional string kind = 10 [(api.body) = "kind"];
+  optional WorkItemProgressPayload progress = 11 [(api.body) = "progress"];
+}
+
+// ShareWorkItemRequest grants another Bot explicit read or write visibility on a work item.
+message ShareWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string with = 2 [(api.body) = "with"];
+  string access = 3 [(api.body) = "access"];
+}
+
+// WorkItemShareView reports a persisted cross-Bot work item share grant.
+message WorkItemShareView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 3 [(api.go_tag) = 'json:"bot_name"'];
+  string access_level = 4 [(api.go_tag) = 'json:"access_level"'];
+  optional string granted_by_bot_id = 5;
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// UnshareWorkItemRequest revokes another Bot's share grant on a work item.
+message UnshareWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string bot_id = 2 [(api.path) = "bot_id"];
+}
+
+// UnshareWorkItemResponse confirms revocation of a cross-Bot share grant.
+message UnshareWorkItemResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string bot_id = 3 [(api.go_tag) = 'json:"bot_id"'];
+  bool unshared = 4 [(api.go_tag) = 'json:"unshared"'];
 }
 
 // AddWorkItemDependencyRequest adds a directed dependency edge.
@@ -1068,12 +1146,10 @@ message InboxResolveResponse {
   string resumed_via = 4 [(api.go_tag) = 'json:"resumed_via"'];
 }
 
-// ============================================================================
-// Public Bot, Folder, Memory, WorkItem (+Range), and Inbox Control-Plane Service
-// ============================================================================
-
+// BotService manages Bots, Bot folders, memory topics, work items, shared artifacts, and unified Inbox approvals.
 service BotService {
-  // --- Bot Folders ---
+  // List Bot folders
+  // Returns all ordered Bot sidebar folders and their unread counts.
   rpc ListBotFolders(ListBotFoldersRequest) returns (BotFolderListResponse) {
     option (api.get) = "/v1/bot-folders";
     option (google.api.http) = {
@@ -1081,6 +1157,8 @@ service BotService {
     };
   }
 
+  // Create Bot folder
+  // Creates a new sidebar folder for grouping Bots.
   rpc CreateBotFolder(CreateBotFolderInput) returns (BotFolderItem) {
     option (api.post) = "/v1/bot-folders";
     option (google.api.http) = {
@@ -1089,6 +1167,8 @@ service BotService {
     };
   }
 
+  // Reorder Bot folders
+  // Updates the display order of all Bot folders atomically.
   rpc ReorderBotFolders(ReorderBotFoldersInput) returns (BotFolderListResponse) {
     option (api.post) = "/v1/bot-folders/reorder";
     option (google.api.http) = {
@@ -1097,6 +1177,8 @@ service BotService {
     };
   }
 
+  // Update Bot folder
+  // Renames or edits metadata of a Bot folder.
   rpc UpdateBotFolder(UpdateBotFolderRequest) returns (BotFolderItem) {
     option (api.patch) = "/v1/bot-folders/:folder_id";
     option (google.api.http) = {
@@ -1105,6 +1187,8 @@ service BotService {
     };
   }
 
+  // Delete Bot folder
+  // Deletes a Bot folder and unassigns its member Bots.
   rpc DeleteBotFolder(DeleteBotFolderRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/bot-folders/:folder_id";
     option (google.api.http) = {
@@ -1112,6 +1196,8 @@ service BotService {
     };
   }
 
+  // Mark Bot folder read
+  // Marks all unread sessions inside the folder as read.
   rpc MarkBotFolderRead(MarkBotFolderReadRequest) returns (MarkBotFolderReadResponse) {
     option (api.post) = "/v1/bot-folders/:folder_id/mark-read";
     option (google.api.http) = {
@@ -1119,7 +1205,8 @@ service BotService {
     };
   }
 
-  // --- Bots & Lifecycle & Projects ---
+  // List Bots
+  // Returns keyset-paginated Bots; agent_run callers receive a read-only directory projection.
   rpc ListBots(ListBotsRequest) returns (BotPage) {
     option (api.get) = "/v1/bots";
     option (google.api.http) = {
@@ -1127,6 +1214,8 @@ service BotService {
     };
   }
 
+  // Create Bot
+  // Creates a new Bot with its Home Session, SOUL.md, and initial permissions.
   rpc CreateBot(CreateBotRequest) returns (BotView) {
     option (api.post) = "/v1/bots";
     option (google.api.http) = {
@@ -1135,6 +1224,8 @@ service BotService {
     };
   }
 
+  // Get Bot detail
+  // Returns full Bot metadata, project grants, and memory summary statistics.
   rpc GetBot(GetBotRequest) returns (BotDetailView) {
     option (api.get) = "/v1/bots/:bot_id";
     option (google.api.http) = {
@@ -1142,6 +1233,8 @@ service BotService {
     };
   }
 
+  // Update Bot
+  // Applies partial updates to a Bot's identity, harness defaults, or folder assignment.
   rpc UpdateBot(UpdateBotRequest) returns (BotView) {
     option (api.patch) = "/v1/bots/:bot_id";
     option (google.api.http) = {
@@ -1150,6 +1243,8 @@ service BotService {
     };
   }
 
+  // Delete Bot
+  // Soft-deletes a Bot and releases its active leases and scheduled automations.
   rpc DeleteBot(DeleteBotRequest) returns (DeleteBotResult) {
     option (api.delete) = "/v1/bots/:bot_id";
     option (google.api.http) = {
@@ -1157,6 +1252,8 @@ service BotService {
     };
   }
 
+  // Reset Bot home session
+  // Archives the current Home Session and provisions a fresh one for the Bot.
   rpc ResetBotHomeSession(HomeSessionResetRequest) returns (HomeSessionResetResponse) {
     option (api.post) = "/v1/bots/:bot_id/home-session/reset";
     option (google.api.http) = {
@@ -1165,6 +1262,8 @@ service BotService {
     };
   }
 
+  // Pause Bot
+  // Pauses automatic wakeups and background runs for the Bot.
   rpc PauseBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/pause";
     option (google.api.http) = {
@@ -1173,6 +1272,8 @@ service BotService {
     };
   }
 
+  // Resume Bot
+  // Resumes a paused Bot so queued wakeups and automations can run.
   rpc ResumeBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/resume";
     option (google.api.http) = {
@@ -1181,6 +1282,8 @@ service BotService {
     };
   }
 
+  // Mute Bot
+  // Silences desktop notifications from the Bot while keeping it active.
   rpc MuteBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/mute";
     option (google.api.http) = {
@@ -1189,6 +1292,8 @@ service BotService {
     };
   }
 
+  // Unmute Bot
+  // Restores desktop notifications for the Bot.
   rpc UnmuteBot(BotActionRequest) returns (BotView) {
     option (api.post) = "/v1/bots/:bot_id/unmute";
     option (google.api.http) = {
@@ -1197,6 +1302,8 @@ service BotService {
     };
   }
 
+  // List Bot project grants
+  // Lists all projects granted to the Bot and their permission levels.
   rpc ListBotProjects(ListBotProjectsRequest) returns (BotProjectListResponse) {
     option (api.get) = "/v1/bots/:bot_id/projects";
     option (google.api.http) = {
@@ -1204,6 +1311,8 @@ service BotService {
     };
   }
 
+  // Grant project access to Bot
+  // Grants or updates a Bot's access to a project.
   rpc GrantBotProject(GrantBotProjectRequest) returns (BotProjectGrant) {
     option (api.put) = "/v1/bots/:bot_id/projects/:project_id";
     option (google.api.http) = {
@@ -1212,6 +1321,8 @@ service BotService {
     };
   }
 
+  // Revoke Bot project access
+  // Revokes a Bot's access grant on a project.
   rpc RevokeBotProject(RevokeBotProjectRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/bots/:bot_id/projects/:project_id";
     option (google.api.http) = {
@@ -1219,7 +1330,8 @@ service BotService {
     };
   }
 
-  // --- SOUL.md & Bot Memory & Tidy ---
+  // Get Bot SOUL.md
+  // Reads a Bot's SOUL.md document and revision; agent_run callers may only read their own Bot.
   rpc GetBotSoul(GetBotSoulRequest) returns (SoulDocument) {
     option (api.get) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
@@ -1227,6 +1339,8 @@ service BotService {
     };
   }
 
+  // Update Bot SOUL.md
+  // Writes a Bot's SOUL.md document under optimistic revision control.
   rpc PutBotSoul(PutBotSoulRequest) returns (SoulDocument) {
     option (api.put) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
@@ -1235,6 +1349,8 @@ service BotService {
     };
   }
 
+  // Get Bot MEMORY.md index
+  // Reads the generated and curated MEMORY.md index document for a Bot.
   rpc GetBotMemoryIndex(GetBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
     option (api.get) = "/v1/bots/:bot_id/memory-index";
     option (google.api.http) = {
@@ -1242,6 +1358,8 @@ service BotService {
     };
   }
 
+  // Update Bot MEMORY.md index
+  // Replaces the Bot's MEMORY.md index document under optimistic revision control.
   rpc PutBotMemoryIndex(PutBotMemoryIndexRequest) returns (BotMemoryIndexDocument) {
     option (api.put) = "/v1/bots/:bot_id/memory-index";
     option (google.api.http) = {
@@ -1250,6 +1368,8 @@ service BotService {
     };
   }
 
+  // List Bot memory topics
+  // Lists keyset-paginated memory topics owned by the Bot; agent_run callers are restricted to their own Bot.
   rpc ListBotMemory(ListBotMemoryRequest) returns (BotMemoryListView) {
     option (api.get) = "/v1/bots/:bot_id/memory";
     option (google.api.http) = {
@@ -1257,6 +1377,8 @@ service BotService {
     };
   }
 
+  // Trigger Bot memory tidy
+  // Starts an asynchronous memory tidy job for the Bot.
   rpc TriggerBotMemoryTidy(TriggerBotMemoryTidyRequest) returns (MemoryTidyTriggerResponse) {
     option (api.post) = "/v1/bots/:bot_id/memory/tidy";
     option (google.api.http) = {
@@ -1265,6 +1387,8 @@ service BotService {
     };
   }
 
+  // List Bot memory tidy runs
+  // Lists historical memory tidy audit records for the Bot.
   rpc ListBotTidyRuns(ListBotTidyRunsRequest) returns (MemoryTidyRunPage) {
     option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs";
     option (google.api.http) = {
@@ -1272,6 +1396,8 @@ service BotService {
     };
   }
 
+  // Get Bot memory tidy run
+  // Returns a single memory tidy audit run and its diff summary.
   rpc GetBotTidyRun(GetBotTidyRunRequest) returns (MemoryTidyRunView) {
     option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id";
     option (google.api.http) = {
@@ -1279,6 +1405,8 @@ service BotService {
     };
   }
 
+  // Undo Bot memory tidy run
+  // Rolls back files modified by a completed memory tidy run.
   rpc UndoBotTidyRun(UndoBotTidyRunRequest) returns (UndoTidyResult) {
     option (api.post) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id/undo";
     option (google.api.http) = {
@@ -1287,6 +1415,8 @@ service BotService {
     };
   }
 
+  // Get Bot memory topic
+  // Reads a single Bot memory topic by slug; agent_run callers are restricted to their own Bot.
   rpc GetBotMemoryTopic(GetBotMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.get) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
@@ -1294,6 +1424,8 @@ service BotService {
     };
   }
 
+  // Put Bot memory topic
+  // Creates or updates a Bot memory topic via structured fields or raw Markdown content.
   rpc PutBotMemoryTopic(PutBotMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.put) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
@@ -1302,6 +1434,8 @@ service BotService {
     };
   }
 
+  // Delete Bot memory topic
+  // Deletes a Bot memory topic under optional expected_revision check.
   rpc DeleteBotMemoryTopic(DeleteBotMemoryTopicRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
@@ -1309,7 +1443,8 @@ service BotService {
     };
   }
 
-  // --- Shared Project Memory ---
+  // List Project memory topics
+  // Lists shared memory topics belonging to a project; agent_run callers require visibility on the project.
   rpc ListProjectMemory(ListProjectMemoryRequest) returns (ProjectMemoryListView) {
     option (api.get) = "/v1/projects/:project_id/memory";
     option (google.api.http) = {
@@ -1317,6 +1452,8 @@ service BotService {
     };
   }
 
+  // Get Project memory topic
+  // Reads a single shared project memory topic by slug.
   rpc GetProjectMemoryTopic(GetProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.get) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
@@ -1324,6 +1461,8 @@ service BotService {
     };
   }
 
+  // Put Project memory topic
+  // Creates or updates a shared project memory topic via structured fields or raw Markdown content.
   rpc PutProjectMemoryTopic(PutProjectMemoryTopicRequest) returns (MemoryTopicDetail) {
     option (api.put) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
@@ -1332,6 +1471,8 @@ service BotService {
     };
   }
 
+  // Delete Project memory topic
+  // Deletes a shared project memory topic under optional expected_revision check.
   rpc DeleteProjectMemoryTopic(DeleteProjectMemoryTopicRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
@@ -1339,7 +1480,18 @@ service BotService {
     };
   }
 
-  // --- Work Items, Comments, Dependencies, Links & Attachments ---
+  // Search memory topics.
+  // Performs full-text search across Bot and/or Project memory topics within caller visibility scope.
+  rpc SearchPublicMemory(PublicMemorySearchRequest) returns (PublicMemorySearchResponse) {
+    option (api.post) = "/v1/memory/search";
+    option (google.api.http) = {
+      post: "/v1/memory/search"
+      body: "*"
+    };
+  }
+
+  // List work items
+  // Lists keyset-paginated work items filtered by status, owner, project, session, or query.
   rpc ListWorkItems(ListWorkItemsRequest) returns (WorkItemListResponse) {
     option (api.get) = "/v1/items";
     option (google.api.http) = {
@@ -1347,6 +1499,8 @@ service BotService {
     };
   }
 
+  // Create work item
+  // Creates a new work item with optional dependencies, owner, project, and session links.
   rpc CreateWorkItem(CreateWorkItemRequest) returns (WorkItemView) {
     option (api.post) = "/v1/items";
     option (google.api.http) = {
@@ -1355,6 +1509,8 @@ service BotService {
     };
   }
 
+  // Get work item detail
+  // Returns full work item detail including children, dependencies, links, comments, and artifacts.
   rpc GetWorkItem(GetWorkItemRequest) returns (WorkItemDetailView) {
     option (api.get) = "/v1/items/:item_id";
     option (google.api.http) = {
@@ -1362,6 +1518,8 @@ service BotService {
     };
   }
 
+  // Update work item
+  // Applies optimistic-locked partial updates to a work item's status, fields, or owner.
   rpc UpdateWorkItem(UpdateWorkItemRequest) returns (WorkItemView) {
     option (api.patch) = "/v1/items/:item_id";
     option (google.api.http) = {
@@ -1370,6 +1528,8 @@ service BotService {
     };
   }
 
+  // Delete work item
+  // Deletes a work item; agent_run callers may delete items they own or originated.
   rpc DeleteWorkItem(DeleteWorkItemRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/items/:item_id";
     option (google.api.http) = {
@@ -1377,6 +1537,8 @@ service BotService {
     };
   }
 
+  // List work item comments
+  // Returns keyset-paginated timeline comments, asks, and progress checkpoints for a work item.
   rpc ListWorkItemComments(ListWorkItemCommentsRequest) returns (WorkItemCommentListResponse) {
     option (api.get) = "/v1/items/:item_id/comments";
     option (google.api.http) = {
@@ -1384,6 +1546,8 @@ service BotService {
     };
   }
 
+  // Add work item comment
+  // Appends a comment, structured progress checkpoint (kind="progress"), or ask reply to a work item.
   rpc AddWorkItemComment(AddWorkItemCommentRequest) returns (WorkItemCommentView) {
     option (api.post) = "/v1/items/:item_id/comments";
     option (google.api.http) = {
@@ -1392,6 +1556,27 @@ service BotService {
     };
   }
 
+  // Share work item.
+  // Grants another Bot explicit read or write access to a work item.
+  rpc ShareWorkItem(ShareWorkItemRequest) returns (WorkItemShareView) {
+    option (api.post) = "/v1/items/:item_id/share";
+    option (google.api.http) = {
+      post: "/v1/items/{item_id}/share"
+      body: "*"
+    };
+  }
+
+  // Unshare work item.
+  // Revokes a previously granted cross-Bot share on a work item.
+  rpc UnshareWorkItem(UnshareWorkItemRequest) returns (UnshareWorkItemResponse) {
+    option (api.delete) = "/v1/items/:item_id/share/:bot_id";
+    option (google.api.http) = {
+      delete: "/v1/items/{item_id}/share/{bot_id}"
+    };
+  }
+
+  // Add work item dependency
+  // Adds a directed prerequisite dependency edge between two work items.
   rpc AddWorkItemDependency(AddWorkItemDependencyRequest) returns (WorkItemDependencyView) {
     option (api.post) = "/v1/items/:item_id/dependencies";
     option (google.api.http) = {
@@ -1400,6 +1585,8 @@ service BotService {
     };
   }
 
+  // Remove work item dependency
+  // Removes a directed prerequisite dependency edge from a work item.
   rpc RemoveWorkItemDependency(RemoveWorkItemDependencyRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/items/:item_id/dependencies/:depends_on_item_id";
     option (google.api.http) = {
@@ -1407,6 +1594,8 @@ service BotService {
     };
   }
 
+  // Add work item link
+  // Attaches an external PR/issue URL, session, or inbox card link to a work item.
   rpc AddWorkItemLink(AddWorkItemLinkRequest) returns (WorkItemLinkView) {
     option (api.post) = "/v1/items/:item_id/links";
     option (google.api.http) = {
@@ -1415,6 +1604,8 @@ service BotService {
     };
   }
 
+  // Delete work item link
+  // Removes an attached link from a work item.
   rpc DeleteWorkItemLink(DeleteWorkItemLinkRequest) returns (BotEmptyResponse) {
     option (api.delete) = "/v1/items/:item_id/links/:link_id";
     option (google.api.http) = {
@@ -1422,6 +1613,8 @@ service BotService {
     };
   }
 
+  // Upload work item attachment
+  // Uploads a binary or image attachment for use in work item comments.
   rpc UploadWorkItemAttachment(UploadWorkItemAttachmentRequest) returns (WorkItemAttachmentView) {
     option (api.post) = "/v1/items/:item_id/attachments";
     option (google.api.http) = {
@@ -1430,6 +1623,8 @@ service BotService {
     };
   }
 
+  // Get work item attachment
+  // Downloads or base64-encodes a work item attachment with HTTP Range support.
   rpc GetWorkItemAttachment(GetWorkItemAttachmentRequest) returns (BotEmptyResponse) {
     option (api.get) = "/v1/items/:item_id/attachments/:filename";
     option (google.api.http) = {
@@ -1437,6 +1632,8 @@ service BotService {
     };
   }
 
+  // List work item artifacts
+  // Lists shared artifacts stored under items/<item_id>/artifacts/.
   rpc ListWorkItemArtifacts(ListWorkItemArtifactsRequest) returns (WorkItemArtifactListResponse) {
     option (api.get) = "/v1/items/:item_id/artifacts";
     option (google.api.http) = {
@@ -1444,6 +1641,8 @@ service BotService {
     };
   }
 
+  // Register work item artifact
+  // Writes or registers a shared artifact file inside items/<item_id>/artifacts/.
   rpc RegisterWorkItemArtifact(RegisterWorkItemArtifactRequest) returns (WorkItemArtifactView) {
     option (api.post) = "/v1/items/:item_id/artifacts";
     option (google.api.http) = {
@@ -1452,6 +1651,8 @@ service BotService {
     };
   }
 
+  // Get work item artifact metadata
+  // Returns read-only metadata for a single shared work item artifact path.
   rpc GetWorkItemArtifactMetadata(GetWorkItemArtifactMetadataRequest) returns (WorkItemArtifactView) {
     option (api.get) = "/v1/items/:item_id/artifacts/metadata";
     option (google.api.http) = {
@@ -1459,7 +1660,8 @@ service BotService {
     };
   }
 
-  // --- Unified Inbox ---
+  // List Inbox items
+  // Lists keyset-paginated unified Inbox approval, ask, and offer cards.
   rpc ListInboxItems(ListInboxItemsRequest) returns (InboxListResponse) {
     option (api.get) = "/v1/inbox";
     option (google.api.http) = {
@@ -1467,6 +1669,8 @@ service BotService {
     };
   }
 
+  // Get Inbox item
+  // Returns a single unified Inbox card by ID.
   rpc GetInboxItem(GetInboxItemRequest) returns (InboxItemView) {
     option (api.get) = "/v1/inbox/:item_id";
     option (google.api.http) = {
@@ -1474,6 +1678,8 @@ service BotService {
     };
   }
 
+  // Resolve Inbox item
+  // Submits a discriminated-union owner resolution for a pending Inbox card.
   rpc ResolveInboxItem(ResolveInboxItemRequest) returns (InboxResolveResponse) {
     option (api.post) = "/v1/inbox/:item_id/resolve";
     option (google.api.http) = {

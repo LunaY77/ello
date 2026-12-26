@@ -15,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // GetWorkItemAttachment streams a work item attachment with RFC 9110 Range
@@ -38,6 +39,16 @@ func (h *Handler) GetWorkItemAttachment(ctx context.Context, c *app.RequestConte
 	if err != nil {
 		pack.Error(c, err)
 		return
+	}
+	if scope, isAgent := resolveAgentRunScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		if err := h.items.InternalCheckReadScope(ctx, *scope, itemID); err != nil {
+			pack.Error(c, err)
+			return
+		}
 	}
 	if strings.EqualFold(strings.TrimSpace(req.GetEncoding()), "base64") {
 		view, bErr := h.items.ReadAttachmentBase64(ctx, itemID, filename)

@@ -164,15 +164,16 @@ type NormalizedEvent struct {
 
 // WatchPRInput carries validated parameters for registering a one-shot PR watch.
 type WatchPRInput struct {
-	Subject        string
-	BotID          string
-	SessionID      *string
-	WorkItemID     *string
-	TimeoutSeconds int
-	MaxFix         int
-	FixAttempt     int
-	Host           string
-	Prompt         *string
+	Subject                   string
+	BotID                     string
+	SessionID                 *string
+	WorkItemID                *string
+	TimeoutSeconds            int
+	MaxFix                    int
+	FixAttempt                int
+	Host                      string
+	Prompt                    *string
+	EnforceWorkItemWriteScope bool
 }
 
 // WatchPRView represents an armed or cancelled watch-pr record.

@@ -36,6 +36,7 @@ func newWorkItemComment(db *gorm.DB, opts ...gen.DOOption) workItemComment {
 	_workItemComment.Body = field.NewString(tableName, "body")
 	_workItemComment.AttachmentsJSON = field.NewString(tableName, "attachments_json")
 	_workItemComment.AskJSON = field.NewString(tableName, "ask_json")
+	_workItemComment.ProgressJSON = field.NewString(tableName, "progress_json")
 	_workItemComment.ReplyToCommentID = field.NewString(tableName, "reply_to_comment_id")
 	_workItemComment.ReplyToQuestion = field.NewString(tableName, "reply_to_question")
 	_workItemComment.SourceSessionID = field.NewString(tableName, "source_session_id")
@@ -60,6 +61,7 @@ type workItemComment struct {
 	Body             field.String
 	AttachmentsJSON  field.String
 	AskJSON          field.String
+	ProgressJSON     field.String
 	ReplyToCommentID field.String
 	ReplyToQuestion  field.String
 	SourceSessionID  field.String
@@ -90,6 +92,7 @@ func (w *workItemComment) updateTableName(table string) *workItemComment {
 	w.Body = field.NewString(table, "body")
 	w.AttachmentsJSON = field.NewString(table, "attachments_json")
 	w.AskJSON = field.NewString(table, "ask_json")
+	w.ProgressJSON = field.NewString(table, "progress_json")
 	w.ReplyToCommentID = field.NewString(table, "reply_to_comment_id")
 	w.ReplyToQuestion = field.NewString(table, "reply_to_question")
 	w.SourceSessionID = field.NewString(table, "source_session_id")
@@ -124,7 +127,7 @@ func (w *workItemComment) GetFieldByName(fieldName string) (field.OrderExpr, boo
 }
 
 func (w *workItemComment) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 14)
+	w.fieldMap = make(map[string]field.Expr, 15)
 	w.fieldMap["id"] = w.ID
 	w.fieldMap["item_id"] = w.ItemID
 	w.fieldMap["author_kind"] = w.AuthorKind
@@ -133,6 +136,7 @@ func (w *workItemComment) fillFieldMap() {
 	w.fieldMap["body"] = w.Body
 	w.fieldMap["attachments_json"] = w.AttachmentsJSON
 	w.fieldMap["ask_json"] = w.AskJSON
+	w.fieldMap["progress_json"] = w.ProgressJSON
 	w.fieldMap["reply_to_comment_id"] = w.ReplyToCommentID
 	w.fieldMap["reply_to_question"] = w.ReplyToQuestion
 	w.fieldMap["source_session_id"] = w.SourceSessionID

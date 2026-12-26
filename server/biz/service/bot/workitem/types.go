@@ -93,7 +93,15 @@ const (
 	CommentKindAsk          CommentKind = "ask"
 	CommentKindAnswer       CommentKind = "answer"
 	CommentKindStatusChange CommentKind = "status_change"
+	CommentKindProgress     CommentKind = "progress"
 )
+
+// ProgressPayload carries structured checkpoint telemetry persisted on
+// kind="progress" work item timeline comments.
+type ProgressPayload struct {
+	Percent *int   `json:"percent,omitempty"`
+	Note    string `json:"note"`
+}
 
 // AskState represents the lifecycle state of a work item ask comment.
 type AskState string
@@ -244,6 +252,7 @@ type InternalCallerScope struct {
 	SessionID  string
 	BotID      string
 	ProjectID  *string
+	WorktreeID *string
 	SwarmID    *string
 	DispatchID *string
 }
@@ -301,6 +310,7 @@ type CommentView struct {
 	Body             string            `json:"body"`
 	Attachments      []string          `json:"attachments"`
 	Ask              *AskPayload       `json:"ask,omitempty"`
+	Progress         *ProgressPayload  `json:"progress,omitempty"`
 	ReplyToCommentID *string           `json:"reply_to_comment_id,omitempty"`
 	ReplyToQuestion  *string           `json:"reply_to_question,omitempty"`
 	CreatedAt        string            `json:"created_at"`
@@ -421,12 +431,15 @@ type ListOptions struct {
 	Limit        int
 }
 
-// CreateCommentInput captures parameters for appending a comment or answering an ask.
+// CreateCommentInput captures parameters for appending a comment, structured
+// progress checkpoint, or answering an ask.
 type CreateCommentInput struct {
 	AuthorKind       CommentAuthorKind
 	AuthorBotID      *string
+	Kind             CommentKind
 	Body             string
 	Attachments      []string
+	Progress         *ProgressPayload
 	ReplyToAskID     *string
 	SelectedOptionID *string
 	Plain            bool

@@ -315,10 +315,52 @@ message StreamEventsRequest {
 // StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.
 message StreamEventsResponse {}
 
+// GetWhoAmIRequest queries the authenticated principal and active run context.
+message GetWhoAmIRequest {}
+
+// WhoAmIBotSummary describes the Bot bound to an agent_run token.
+message WhoAmIBotSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string role = 3 [(api.go_tag) = 'json:"role"'];
+  string default_harness_id = 4 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 5;
+  string default_permission_mode = 6 [(api.go_tag) = 'json:"default_permission_mode"'];
+}
+
+// WhoAmISessionSummary describes the active Session bound to an agent_run token.
+message WhoAmISessionSummary {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string kind = 2 [(api.go_tag) = 'json:"kind"'];
+  string title = 3 [(api.go_tag) = 'json:"title"'];
+  optional string project_id = 4;
+  optional string worktree_id = 5;
+  optional string branch = 6;
+  optional string worktree_path = 7;
+}
+
+// WhoAmIResponse reports the authenticated caller role, scopes, and optional
+// single-run agent context returned by GET /v1/auth/whoami and GET /v1/whoami.
+message WhoAmIResponse {
+  string kind = 1 [(api.go_tag) = 'json:"kind"'];
+  string role = 2 [(api.go_tag) = 'json:"role"'];
+  repeated string scopes = 3 [(api.go_tag) = 'json:"scopes"'];
+  optional string device_id = 4;
+  optional string host_id = 5;
+  optional WhoAmIBotSummary bot = 6;
+  optional WhoAmISessionSummary session = 7;
+  optional string run_id = 8;
+  optional string swarm_id = 9;
+  optional string dispatch_id = 10;
+  optional string ello_url = 11;
+  optional string bundled_skill_path = 12;
+}
+
 // AuthControlPlaneService exposes the public control-plane routes for
-// health, bootstrap, stream tickets, paired devices, Ed25519 pairing, global
-// change events, global settings, and host-level RULES.md.
+// health, caller identity, bootstrap, stream tickets, paired devices, Ed25519
+// pairing, global change events, global settings, and host-level RULES.md.
 service AuthControlPlaneService {
+  // Get control-plane health and subsystem status. Returns database readiness, active run count, connector count, and observability status.
   rpc GetHealth(GetHealthRequest) returns (HealthResponse) {
     option (api.get) = "/v1/health";
     option (google.api.http) = {
@@ -326,6 +368,23 @@ service AuthControlPlaneService {
     };
   }
 
+  // Get authenticated caller identity and scopes. Returns role, granted scopes, and active Bot/Session/Worktree context for agent_run tokens.
+  rpc GetWhoAmI(GetWhoAmIRequest) returns (WhoAmIResponse) {
+    option (api.get) = "/v1/auth/whoami";
+    option (google.api.http) = {
+      get: "/v1/auth/whoami"
+    };
+  }
+
+  // Get authenticated caller identity via short alias. Alias of GET /v1/auth/whoami returning caller role, scopes, and active run context.
+  rpc GetWhoAmIAlias(GetWhoAmIRequest) returns (WhoAmIResponse) {
+    option (api.get) = "/v1/whoami";
+    option (google.api.http) = {
+      get: "/v1/whoami"
+    };
+  }
+
+  // Get lightweight first-screen bootstrap snapshot. Aggregates Bots, folders, projects, pending inbox count, global settings, and harnesses.
   rpc GetBootstrap(GetBootstrapRequest) returns (BootstrapResponse) {
     option (api.get) = "/v1/bootstrap";
     option (google.api.http) = {
@@ -333,6 +392,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Issue one-time SSE or WebSocket stream ticket. Issues a 30-second single-use ticket scoped to events, session, terminal, or host_bridge.
   rpc IssueStreamTicket(IssueStreamTicketRequest) returns (StreamTicketResponse) {
     option (api.post) = "/v1/auth/stream-ticket";
     option (google.api.http) = {
@@ -340,6 +400,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // List paired devices. Returns active paired UI clients and execution nodes, optionally including revoked devices.
   rpc ListDevices(ListDevicesRequest) returns (DeviceListResponse) {
     option (api.get) = "/v1/devices";
     option (google.api.http) = {
@@ -347,6 +408,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Rename a paired device. Updates the display name of an active paired device.
   rpc RenameDevice(RenameDeviceRequest) returns (DeviceView) {
     option (api.patch) = "/v1/devices/:device_id";
     option (google.api.http) = {
@@ -355,6 +417,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Revoke a paired device. Immediately invalidates the device token and disconnects active SSE and WebSocket channels.
   rpc RevokeDevice(RevokeDeviceRequest) returns (EmptyResponse) {
     option (api.delete) = "/v1/devices/:device_id";
     option (google.api.http) = {
@@ -362,6 +425,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Create a one-time pairing code. Generates an expiring pairing URI and secret for onboarding a UI client or execution node.
   rpc CreatePairingCode(CreatePairingCodeRequest) returns (PairingCodeResponse) {
     option (api.post) = "/v1/pairing/codes";
     option (google.api.http) = {
@@ -370,6 +434,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Revoke an unused pairing code. Invalidates a pending pairing session before expiration.
   rpc RevokePairingCode(RevokePairingCodeRequest) returns (EmptyResponse) {
     option (api.delete) = "/v1/pairing/codes/:pair_id";
     option (google.api.http) = {
@@ -377,6 +442,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Exchange a pairing code for a device token. Verifies the one-time pairing secret and returns an Ed25519 challenge signature plus device token.
   rpc ExchangePairingCode(PairingExchangeRequest) returns (PairingExchangeResponse) {
     option (api.post) = "/v1/pairing/exchange";
     option (google.api.http) = {
@@ -385,6 +451,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Poll incremental control-plane change events. Returns ordered SQLite outbox deltas after the requested sequence number.
   rpc ListChanges(ListChangesRequest) returns (ChangeEventsResponse) {
     option (api.get) = "/v1/events/changes";
     option (google.api.http) = {
@@ -392,6 +459,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Subscribe to the global SSE event stream. Streams real-time control-plane deltas with 15-second keepalive pings and cursor resume.
   rpc StreamEvents(StreamEventsRequest) returns (StreamEventsResponse) {
     option (api.get) = "/v1/events/stream";
     option (google.api.http) = {
@@ -399,6 +467,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Get global control-plane settings. Returns application defaults, concurrency limits, and optimistic lock revision.
   rpc GetSettings(GetSettingsRequest) returns (AppSettingsView) {
     option (api.get) = "/v1/settings";
     option (google.api.http) = {
@@ -406,6 +475,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Update global control-plane settings. Applies a partial patch under optimistic expected_revision concurrency control.
   rpc PatchSettings(AppSettingsPatchRequest) returns (AppSettingsView) {
     option (api.patch) = "/v1/settings";
     option (google.api.http) = {
@@ -414,6 +484,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Get host-level global rules document. Reads $ELLO_HOME/RULES.md along with its strong ETag.
   rpc GetGlobalRules(GetGlobalRulesRequest) returns (GlobalRulesDocument) {
     option (api.get) = "/v1/settings/global-rules";
     option (google.api.http) = {
@@ -421,6 +492,7 @@ service AuthControlPlaneService {
     };
   }
 
+  // Replace host-level global rules document. Writes $ELLO_HOME/RULES.md guarded by strong expected_etag optimistic locking.
   rpc PutGlobalRules(PutGlobalRulesRequest) returns (GlobalRulesDocument) {
     option (api.put) = "/v1/settings/global-rules";
     option (google.api.http) = {

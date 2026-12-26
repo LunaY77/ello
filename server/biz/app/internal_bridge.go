@@ -53,6 +53,7 @@ func MintRunSubprocessEnv(
 		if sRow, err := pair.ReaderQuery.Session.WithContext(ctx).
 			Where(pair.ReaderQuery.Session.ID.Eq(req.SessionID)).First(); err == nil && sRow != nil {
 			scope.ProjectID = sRow.ProjectID
+			scope.WorktreeID = sRow.WorktreeID
 		}
 		populateRunSwarmAndDispatchScope(ctx, pair, &scope)
 	}
@@ -80,6 +81,9 @@ func MintRunSubprocessEnv(
 	}
 	if scope.DispatchID != nil && *scope.DispatchID != "" {
 		env["ELLO_DISPATCH_ID"] = *scope.DispatchID
+	}
+	if strings.TrimSpace(req.ScratchDir) != "" {
+		env["ELLO_CHAT_SCRATCH_DIR"] = strings.TrimSpace(req.ScratchDir)
 	}
 	if cliPath, ok := resolveBundledElloCLI(os.Getenv, os.Executable, runtime.GOOS); ok {
 		applyBundledElloCLIEnv(env, cliPath, os.Environ(), runtime.GOOS)

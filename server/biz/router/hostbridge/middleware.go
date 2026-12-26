@@ -22,8 +22,9 @@ type MiddlewareConfig struct {
 }
 
 // RegisterProtected mounts the generated HostBridge HTTP routes with per-route
-// RBAC (ListHosts restricted to control-plane roles, UploadArtifact permitting
-// execution nodes) alongside the WebSocket bridge handler at /v1/hosts/bridge.
+// RBAC and Scope enforcement (ListHosts restricted to control-plane roles,
+// UploadArtifact permitting execution nodes and local_admin with host:artifact_upload)
+// alongside the WebSocket bridge handler at /v1/hosts/bridge.
 func RegisterProtected(r route.IRouter, h BridgeHandler, cfg MiddlewareConfig, extraMW ...app.HandlerFunc) {
 	RegisterWithMiddleware(r, h, cfg.routeMiddleware, extraMW...)
 	wsChain := make([]app.HandlerFunc, 0, len(extraMW)+1)
@@ -33,16 +34,26 @@ func RegisterProtected(r route.IRouter, h BridgeHandler, cfg MiddlewareConfig, e
 }
 
 func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
-	chain := make([]app.HandlerFunc, 0, 2)
-	if cfg.Verifier != nil {
-		var opts []middleware.AuthOption
-		if cfg.DrainCheck != nil {
-			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
-		}
-		chain = append(chain, middleware.Auth(cfg.Verifier, opts...))
+	if cfg.Verifier == nil {
+		return nil
 	}
+	var opts []middleware.AuthOption
+	if cfg.DrainCheck != nil {
+		opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
+	}
+	chain := []app.HandlerFunc{middleware.Auth(cfg.Verifier, opts...)}
 	if op == "ListHosts" {
-		chain = append(chain, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient))
+		chain = append(
+			chain,
+			middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+			middleware.RequireScope(middleware.ScopeAPIRead),
+		)
+		return chain
 	}
+	chain = append(
+		chain,
+		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleExecutionNode),
+		middleware.RequireScope(middleware.ScopeHostArtifactUpload),
+	)
 	return chain
 }

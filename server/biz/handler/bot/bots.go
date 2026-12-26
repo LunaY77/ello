@@ -12,7 +12,8 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// ListBots handles GET /v1/bots.
+// ListBots handles GET /v1/bots. RoleAgentRun callers receive a read-only
+// directory projection with administrative configuration fields stripped.
 func (h *Handler) ListBots(ctx context.Context, c *app.RequestContext) {
 	var req botmodel.ListBotsRequest
 	if err := pack.Bind(c, &req); err != nil {
@@ -22,6 +23,22 @@ func (h *Handler) ListBots(ctx context.Context, c *app.RequestContext) {
 	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
 	if err != nil {
 		pack.Error(c, err)
+		return
+	}
+	if _, isAgent := resolveAgentRunScope(ctx, c); isAgent {
+		includePaused := false
+		page, lErr := h.bots.List(ctx, botsvc.ListBotsOptions{
+			IncludeArchived: false,
+			IncludePaused:   &includePaused,
+			FolderID:        nonEmptyPtr(req.GetFolderId()),
+			Cursor:          req.GetCursor(),
+			Limit:           limit,
+		})
+		if lErr != nil {
+			pack.Error(c, lErr)
+			return
+		}
+		pack.OK(c, redactBotPageForAgent(page))
 		return
 	}
 	includePaused := boolOrDefault(req.IncludePaused, true)
@@ -37,6 +54,38 @@ func (h *Handler) ListBots(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.OK(c, resp)
+}
+
+func redactBotPageForAgent(page *botsvc.Page) *botsvc.Page {
+	if page == nil {
+		return &botsvc.Page{Items: []botsvc.View{}}
+	}
+	items := make([]botsvc.View, 0, len(page.Items))
+	for _, b := range page.Items {
+		items = append(items, botsvc.View{
+			ID:               b.ID,
+			Name:             b.Name,
+			Role:             b.Role,
+			Icon:             b.Icon,
+			Color:            b.Color,
+			AvatarRef:        b.AvatarRef,
+			Enabled:          b.Enabled,
+			Paused:           b.Paused,
+			Muted:            b.Muted,
+			DefaultHarnessID: b.DefaultHarnessID,
+			DefaultModel:     b.DefaultModel,
+			AllowedSkills:    []string{},
+			ProjectIDs:       []string{},
+			Projects:         []botsvc.ProjectGrant{},
+			FolderID:         b.FolderID,
+			FolderPosition:   b.FolderPosition,
+		})
+	}
+	return &botsvc.Page{
+		Items:      items,
+		NextCursor: page.NextCursor,
+		HasMore:    page.HasMore,
+	}
 }
 
 // CreateBot handles POST /v1/bots (HTTP 201 Created).

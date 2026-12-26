@@ -312,6 +312,8 @@ type StatusInput struct {
 	SwarmID         *string
 	TaskID          *string
 	CallerSessionID string
+	CallerBotID     string
+	ExpectedSwarmID *string
 	Status          *TaskStatus
 	Limit           int
 }
