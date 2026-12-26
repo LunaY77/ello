@@ -271,8 +271,6 @@ type ProgressSummary struct {
 // View is the canonical read-only projection of a work_items record.
 type View struct {
 	ID                string          `json:"id"`
-	ParentItemID      *string         `json:"parent_item_id,omitempty"`
-	Depth             int64           `json:"depth"`
 	OwnerBotID        string          `json:"owner_bot_id"`
 	OwnerBotName      string          `json:"owner_bot_name"`
 	OriginBotID       *string         `json:"origin_bot_id,omitempty"`
@@ -290,7 +288,6 @@ type View struct {
 	Priority          Priority        `json:"priority"`
 	PendingInboxCount int             `json:"pending_inbox_count"`
 	PendingInboxIDs   []string        `json:"pending_inbox_ids"`
-	BlockedByItemIDs  []string        `json:"blocked_by_item_ids"`
 	Progress          ProgressSummary `json:"progress"`
 	Revision          int64           `json:"revision"`
 	CreatedAt         string          `json:"created_at"`
@@ -329,30 +326,15 @@ type LinkView struct {
 	CreatedAt   string   `json:"created_at"`
 }
 
-// DependencyView represents a single directed dependency edge together with
-// peer work item title and status metadata (upstream dependency for
-// dependencies; downstream blocked work item for dependents).
-type DependencyView struct {
-	ItemID          string  `json:"item_id"`
-	DependsOnItemID string  `json:"depends_on_item_id"`
-	CreatedAt       string  `json:"created_at"`
-	Title           *string `json:"title,omitempty"`
-	Status          *Status `json:"status,omitempty"`
-}
-
 // DetailView extends View with links, comments, shared artifacts, and optional
-// collaboration scope reference. Children, Dependencies, and Dependents are
-// retained as empty slices for flat work items.
+// collaboration scope reference.
 type DetailView struct {
 	View
-	Children     []View           `json:"children"`
-	Dependencies []DependencyView `json:"dependencies"`
-	Dependents   []DependencyView `json:"dependents"`
-	Links        []LinkView       `json:"links"`
-	Comments     []CommentView    `json:"comments"`
-	Artifacts    []ArtifactView   `json:"artifacts"`
-	ArtifactsDir *string          `json:"artifacts_dir,omitempty"`
-	SwarmID      *string          `json:"swarm_id,omitempty"`
+	Links        []LinkView     `json:"links"`
+	Comments     []CommentView  `json:"comments"`
+	Artifacts    []ArtifactView `json:"artifacts"`
+	ArtifactsDir *string        `json:"artifacts_dir,omitempty"`
+	SwarmID      *string        `json:"swarm_id,omitempty"`
 }
 
 // ListResponse holds a keyset-paginated slice of View items.
@@ -371,20 +353,18 @@ type CommentListResponse struct {
 
 // CreateInput captures parameters for creating a work item.
 type CreateInput struct {
-	OwnerBotID       string
-	OriginBotID      *string
-	ParentItemID     *string
-	ProjectID        *string
-	WorktreeID       *string
-	SessionID        *string
-	SwarmTaskID      *string
-	Title            string
-	Description      string
-	DoneMeans        string
-	Status           Status
-	WaitingNote      *string
-	Priority         Priority
-	DependsOnItemIDs []string
+	OwnerBotID  string
+	OriginBotID *string
+	ProjectID   *string
+	WorktreeID  *string
+	SessionID   *string
+	SwarmTaskID *string
+	Title       string
+	Description string
+	DoneMeans   string
+	Status      Status
+	WaitingNote *string
+	Priority    Priority
 }
 
 // UpdateInput captures partial optimistic-locked work item updates.
@@ -401,7 +381,6 @@ type UpdateInput struct {
 	WaitingNote      *string
 	Priority         *Priority
 	OwnerBotID       *string
-	ParentItemID     pack.Patch[string]
 	ProjectID        pack.Patch[string]
 	WorktreeID       pack.Patch[string]
 	SessionID        pack.Patch[string]
@@ -415,16 +394,14 @@ type UpdateInput struct {
 
 // ListOptions configures filtered, keyset-paginated work item queries.
 type ListOptions struct {
-	Status       *Status
-	OwnerBotID   *string
-	OriginBotID  *string
-	ProjectID    *string
-	ParentItemID *string
-	SessionID    *string
-	RootOnly     bool
-	Query        string
-	Cursor       string
-	Limit        int
+	Status      *Status
+	OwnerBotID  *string
+	OriginBotID *string
+	ProjectID   *string
+	SessionID   *string
+	Query       string
+	Cursor      string
+	Limit       int
 }
 
 // CreateCommentInput captures parameters for appending a comment, structured

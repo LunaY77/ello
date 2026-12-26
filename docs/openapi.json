@@ -87,15 +87,6 @@
         },
         "type": "object"
       },
-      "AddWorkItemDependencyRequest": {
-        "description": "AddWorkItemDependencyRequest adds a directed dependency edge.",
-        "properties": {
-          "depends_on_item_id": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "AddWorkItemLinkRequest": {
         "description": "AddWorkItemLinkRequest binds an external resource, session, or inbox card to a work item.",
         "properties": {
@@ -1792,9 +1783,6 @@
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
           },
-          "patrol_config": {
-            "$ref": "#/components/schemas/BotPatrolConfig"
-          },
           "paused": {
             "type": "boolean"
           },
@@ -1848,7 +1836,6 @@
           "muted",
           "name",
           "notify_prefs",
-          "patrol_config",
           "paused",
           "project_ids",
           "projects",
@@ -2383,27 +2370,6 @@
         ],
         "type": "object"
       },
-      "BotPatrolConfig": {
-        "description": "BotPatrolConfig defines scheduled patrol settings for a Bot.",
-        "properties": {
-          "enabled": {
-            "type": "boolean"
-          },
-          "every_sec": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "precheck_cmd": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "enabled",
-          "every_sec"
-        ],
-        "type": "object"
-      },
       "BotPermissionMode": {
         "enum": [
           "inherit",
@@ -2568,9 +2534,6 @@
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
           },
-          "patrol_config": {
-            "$ref": "#/components/schemas/BotPatrolConfig"
-          },
           "paused": {
             "type": "boolean"
           },
@@ -2623,7 +2586,6 @@
           "muted",
           "name",
           "notify_prefs",
-          "patrol_config",
           "paused",
           "project_ids",
           "projects",
@@ -4956,14 +4918,6 @@
             ],
             "nullable": true
           },
-          "patrol_config": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BotPatrolConfig"
-              }
-            ],
-            "nullable": true
-          },
           "paused": {
             "nullable": true,
             "type": "boolean"
@@ -5353,12 +5307,6 @@
       "CreateWorkItemRequest": {
         "description": "CreateWorkItemRequest creates a new work item.",
         "properties": {
-          "depends_on_item_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "description": {
             "type": "string"
           },
@@ -5374,10 +5322,6 @@
             "type": "string"
           },
           "owner_bot_id": {
-            "type": "string"
-          },
-          "parent_item_id": {
-            "nullable": true,
             "type": "string"
           },
           "priority": {
@@ -14163,14 +14107,6 @@
             ],
             "nullable": true
           },
-          "patrol_config": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BotPatrolConfig"
-              }
-            ],
-            "nullable": true
-          },
           "paused": {
             "nullable": true,
             "type": "boolean"
@@ -14330,10 +14266,6 @@
             "type": "string"
           },
           "owner_bot_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "parent_item_id": {
             "nullable": true,
             "type": "string"
           },
@@ -15419,38 +15351,6 @@
         ],
         "type": "object"
       },
-      "WorkItemDependencyView": {
-        "description": "WorkItemDependencyView represents a single directed dependency edge with\n peer work item title and status metadata.",
-        "properties": {
-          "created_at": {
-            "type": "string"
-          },
-          "depends_on_item_id": {
-            "type": "string"
-          },
-          "item_id": {
-            "type": "string"
-          },
-          "status": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WorkItemStatus"
-              }
-            ],
-            "nullable": true
-          },
-          "title": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "created_at",
-          "depends_on_item_id",
-          "item_id"
-        ],
-        "type": "object"
-      },
       "WorkItemDetailView": {
         "description": "WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts.",
         "properties": {
@@ -15472,18 +15372,6 @@
             "nullable": true,
             "type": "string"
           },
-          "blocked_by_item_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "children": {
-            "items": {
-              "$ref": "#/components/schemas/WorkItemView"
-            },
-            "type": "array"
-          },
           "closed_at": {
             "nullable": true,
             "type": "string"
@@ -15496,22 +15384,6 @@
           },
           "created_at": {
             "type": "string"
-          },
-          "dependencies": {
-            "items": {
-              "$ref": "#/components/schemas/WorkItemDependencyView"
-            },
-            "type": "array"
-          },
-          "dependents": {
-            "items": {
-              "$ref": "#/components/schemas/WorkItemDependencyView"
-            },
-            "type": "array"
-          },
-          "depth": {
-            "format": "int64",
-            "type": "integer"
           },
           "description": {
             "type": "string"
@@ -15548,10 +15420,6 @@
             "type": "string"
           },
           "owner_bot_name": {
-            "type": "string"
-          },
-          "parent_item_id": {
-            "nullable": true,
             "type": "string"
           },
           "pending_inbox_count": {
@@ -15625,11 +15493,7 @@
           }
         },
         "required": [
-          "blocked_by_item_ids",
-          "children",
           "created_at",
-          "dependencies",
-          "depth",
           "description",
           "done_means",
           "id",
@@ -15880,22 +15744,12 @@
             ],
             "nullable": true
           },
-          "blocked_by_item_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "closed_at": {
             "nullable": true,
             "type": "string"
           },
           "created_at": {
             "type": "string"
-          },
-          "depth": {
-            "format": "int64",
-            "type": "integer"
           },
           "description": {
             "type": "string"
@@ -15926,10 +15780,6 @@
             "type": "string"
           },
           "owner_bot_name": {
-            "type": "string"
-          },
-          "parent_item_id": {
-            "nullable": true,
             "type": "string"
           },
           "pending_inbox_count": {
@@ -15999,9 +15849,7 @@
           }
         },
         "required": [
-          "blocked_by_item_ids",
           "created_at",
-          "depth",
           "description",
           "done_means",
           "id",
@@ -22998,22 +22846,6 @@
           },
           {
             "in": "query",
-            "name": "parent_item_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "root_only",
-            "schema": {
-              "nullable": true,
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "query",
             "name": "q",
             "schema": {
               "nullable": true,
@@ -23067,7 +22899,7 @@
         ]
       },
       "post": {
-        "description": "Create work item Creates a new work item with optional dependencies, owner, project, and session links.",
+        "description": "Create work item Creates a new flat work item with optional owner, project, and session links.",
         "operationId": "BotService_CreateWorkItem",
         "requestBody": {
           "content": {
@@ -23094,7 +22926,7 @@
             "$ref": "#/components/responses/DefaultError"
           }
         },
-        "summary": "Create work item Creates a new work item with optional dependencies, owner, project, and session links",
+        "summary": "Create work item Creates a new flat work item with optional owner, project, and session links",
         "tags": [
           "BotService"
         ]
@@ -23136,7 +22968,7 @@
         ]
       },
       "get": {
-        "description": "Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts.",
+        "description": "Get work item detail Returns full work item detail including links, comments, and shared artifacts.",
         "operationId": "BotService_GetWorkItem",
         "parameters": [
           {
@@ -23163,7 +22995,7 @@
             "$ref": "#/components/responses/DefaultError"
           }
         },
-        "summary": "Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts",
+        "summary": "Get work item detail Returns full work item detail including links, comments, and shared artifacts",
         "tags": [
           "BotService"
         ]
@@ -23527,87 +23359,6 @@
           }
         },
         "summary": "Add work item comment Appends a comment, structured progress checkpoint (kind=\"progress\"), or ask reply to a work item",
-        "tags": [
-          "BotService"
-        ]
-      }
-    },
-    "/v1/items/{item_id}/dependencies": {
-      "post": {
-        "description": "Add work item dependency Adds a directed prerequisite dependency edge between two work items.",
-        "operationId": "BotService_AddWorkItemDependency",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "item_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/AddWorkItemDependencyRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkItemDependencyView"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Add work item dependency Adds a directed prerequisite dependency edge between two work items",
-        "tags": [
-          "BotService"
-        ]
-      }
-    },
-    "/v1/items/{item_id}/dependencies/{depends_on_item_id}": {
-      "delete": {
-        "description": "Remove work item dependency Removes a directed prerequisite dependency edge from a work item.",
-        "operationId": "BotService_RemoveWorkItemDependency",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "item_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "depends_on_item_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Remove work item dependency Removes a directed prerequisite dependency edge from a work item",
         "tags": [
           "BotService"
         ]

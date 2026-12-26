@@ -499,9 +499,6 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create default bot: %v", err)
 	}
-	if def.PatrolConfig.Enabled || def.PatrolConfig.EverySec != 14400 || def.PatrolConfig.PrecheckCmd != nil {
-		t.Fatalf("unexpected default PatrolConfig: %+v", def.PatrolConfig)
-	}
 	if !def.MemTidyConfig.Enabled || def.MemTidyConfig.Cron != "0 4 * * *" || def.MemTidyConfig.StaleDays != 30 {
 		t.Fatalf("unexpected default MemTidyConfig: %+v", def.MemTidyConfig)
 	}
@@ -522,9 +519,6 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	hydrated, err := botSvc.Get(ctx, def.ID)
 	if err != nil {
 		t.Fatalf("Get bot after partial JSON: %v", err)
-	}
-	if hydrated.PatrolConfig.Enabled || hydrated.PatrolConfig.EverySec != 14400 {
-		t.Fatalf("default PatrolConfig mismatch: %+v", hydrated.PatrolConfig)
 	}
 	if hydrated.MemTidyConfig.Enabled || hydrated.MemTidyConfig.Cron != "0 4 * * *" || hydrated.MemTidyConfig.StaleDays != 30 {
 		t.Fatalf("partial MemTidyConfig mismatch: %+v", hydrated.MemTidyConfig)

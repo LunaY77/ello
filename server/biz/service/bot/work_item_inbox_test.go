@@ -48,37 +48,20 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 		t.Fatalf("NewInboxService: %v", err)
 	}
 
-	// Flat WorkItems reject parent_item_id hierarchy and blocking dependencies.
+	// Create flat work items for lifecycle and closing gate verification.
 	root, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID: b.ID,
 		Title:      "Ship Work Item",
 		DoneMeans:  "All Go tests green",
 		Priority:   workitem.PriorityP1,
 	})
-	if err != nil || root.Depth != 1 || root.ParentItemID != nil {
+	if err != nil || root.ID == "" {
 		t.Fatalf("create root: %+v err=%v", root, err)
-	}
-	if _, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:   b.ID,
-		ParentItemID: strPtr(root.ID),
-		Title:        "Hierarchy rejected",
-	}); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected ValidationError for parent_item_id on flat item, got %v", err)
 	}
 
 	itemA, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Item A"})
 	if err != nil {
 		t.Fatalf("create itemA: %v", err)
-	}
-	if _, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:       b.ID,
-		Title:            "Dep rejected",
-		DependsOnItemIDs: []string{itemA.ID},
-	}); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected ValidationError for depends_on_item_ids on flat item, got %v", err)
-	}
-	if _, err := wiSvc.AddDependency(ctx, itemA.ID, root.ID); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected ValidationError for AddDependency on flat item, got %v", err)
 	}
 
 	// AskNeedsYou transitions itemA -> needs_you and binds a pending choice inbox item.
@@ -600,7 +583,6 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 		DoneMeans:        strPtr(""),
 		Status:           &inProg,
 		Force:            true,
-		ParentItemID:     pack.PatchNull[string](),
 		ProjectID:        pack.PatchNull[string](),
 		SetWaitingNote:   true,
 		WaitingNote:      nil,
@@ -608,8 +590,8 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UpdateItem clear nulls: %v", err)
 	}
-	if updated.ParentItemID != nil || updated.ProjectID != nil || updated.WaitingNote != nil ||
-		updated.ClosedAt != nil || updated.Description != "" || updated.DoneMeans != "" || updated.Depth != 1 {
+	if updated.ProjectID != nil || updated.WaitingNote != nil ||
+		updated.ClosedAt != nil || updated.Description != "" || updated.DoneMeans != "" {
 		t.Fatalf("unexpected work item view after null/zero update: %+v", updated)
 	}
 
@@ -1087,7 +1069,7 @@ func TestWorkItemAddCommentWakesSessionAndPreventsSelfWake(t *testing.T) {
 	}
 }
 
-func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T) {
+func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsFlatItems(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDBPair(t)
 	home := t.TempDir()
@@ -1114,7 +1096,7 @@ func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T
 		t.Fatalf("expected ValidationError for direct needs_you creation, got %v", err)
 	}
 
-	// ListItems and InternalListItems return flat items with empty blocked_by_item_ids.
+	// ListItems and InternalListItems return flat items cleanly.
 	flatItem, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID: b.ID,
 		Title:      "Flat task",
@@ -1131,8 +1113,8 @@ func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T
 	for _, it := range pubList.Items {
 		if it.ID == flatItem.ID {
 			found = true
-			if it.Depth != 1 || it.ParentItemID != nil || len(it.BlockedByItemIDs) != 0 {
-				t.Fatalf("expected flat item metadata, got %+v", it)
+			if it.Title != "Flat task" {
+				t.Fatalf("unexpected flat item metadata: %+v", it)
 			}
 		}
 	}
@@ -1152,8 +1134,8 @@ func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T
 	for _, it := range intList.Items {
 		if it.ID == flatItem.ID {
 			foundInternal = true
-			if it.Depth != 1 || len(it.BlockedByItemIDs) != 0 {
-				t.Fatalf("expected flat internal item, got %+v", it)
+			if it.Title != "Flat task" {
+				t.Fatalf("unexpected flat internal item: %+v", it)
 			}
 		}
 	}

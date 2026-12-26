@@ -587,16 +587,6 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	var parent workitem.View
 	mustUnmarshal(t, b, &parent)
 
-	// Hierarchical child creation is rejected on flat work items (422).
-	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, nil, map[string]any{
-		"owner_bot_id":   botView.ID,
-		"parent_item_id": parent.ID,
-		"title":          "Child task",
-	})
-	if r.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("POST child item = %d, want 422 (%s)", r.StatusCode, string(b))
-	}
-
 	// Peer flat work item succeeds.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items", env.token, nil, map[string]any{
 		"owner_bot_id": botView.ID,
@@ -608,7 +598,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	var child workitem.View
 	mustUnmarshal(t, b, &child)
 
-	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/items?root_only=true&q=Parent", env.token, nil, nil)
+	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/items?q=Parent", env.token, nil, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/items = %d, want 200 (%s)", r.StatusCode, string(b))
 	}
@@ -637,14 +627,6 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	r, b = doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+parent.ID+"/comments", env.token, nil, nil)
 	if r.StatusCode != http.StatusOK {
 		t.Fatalf("GET comments = %d, want 200 (%s)", r.StatusCode, string(b))
-	}
-
-	// Blocking dependencies are rejected on flat work items (422).
-	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+parent.ID+"/dependencies", env.token, nil, map[string]any{
-		"depends_on_item_id": child.ID,
-	})
-	if r.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("POST dependency = %d, want 422 (%s)", r.StatusCode, string(b))
 	}
 
 	// Shared artifacts store: register, list, metadata.
@@ -1116,9 +1098,6 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	// Strongly typed config structs bind cleanly via IDL DTOs without map[string]any.
 	r, b = doReq(t, http.MethodPost, env.baseURL+"/v1/bots", env.token, nil, map[string]any{
 		"name": "typed_cfg_bot",
-		"patrol_config": map[string]any{
-			"enabled": true, "every_sec": 300, "precheck_cmd": "git status -s",
-		},
 		"mem_tidy_config": map[string]any{
 			"enabled": true, "cron": "0 3 * * *", "stale_days": 14,
 		},
@@ -1131,12 +1110,11 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	}
 	var typed botsvc.View
 	mustUnmarshal(t, b, &typed)
-	if typed.PatrolConfig != botsvc.DefaultPatrolConfig() ||
-		typed.MemTidyConfig.Cron != "0 3 * * *" ||
+	if typed.MemTidyConfig.Cron != "0 3 * * *" ||
 		typed.NotifyPrefs.Done ||
 		!typed.NotifyPrefs.Fail {
-		t.Fatalf("typed config roundtrip mismatch: patrol=%+v tidy=%+v notify=%+v",
-			typed.PatrolConfig, typed.MemTidyConfig, typed.NotifyPrefs)
+		t.Fatalf("typed config roundtrip mismatch: tidy=%+v notify=%+v",
+			typed.MemTidyConfig, typed.NotifyPrefs)
 	}
 }
 

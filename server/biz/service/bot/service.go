@@ -1333,7 +1333,6 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 		ComputerTarget:        row.ComputerTarget,
 		WhoCanAsk:             row.WhoCanAsk,
 		AllowedSkills:         parseJSONStringSlice(row.AllowedSkillsJSON),
-		PatrolConfig:          DefaultPatrolConfig(),
 		MemTidyConfig:         parseJSONStructWithDefaults(row.MemTidyConfigJSON, DefaultMemoryTidyConfig()),
 		NotifyPrefs:           parseJSONStructWithDefaults(row.NotifyPrefsJSON, DefaultNotifyPrefs()),
 		ProjectIDs:            projectIDs,

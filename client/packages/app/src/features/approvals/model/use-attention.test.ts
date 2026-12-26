@@ -22,8 +22,6 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     done_means: 'Done',
     status: 'needs_you',
     priority: 'p1',
-    depth: 0,
-    blocked_by_item_ids: [],
     pending_inbox_count: 0,
     pending_inbox_ids: [],
     progress: {

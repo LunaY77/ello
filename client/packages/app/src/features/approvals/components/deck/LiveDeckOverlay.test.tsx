@@ -37,7 +37,6 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     id: 'wi_deck_1',
     owner_bot_id: SEED_BOT_IDS.devLead,
     owner_bot_name: 'Dev Lead',
-    depth: 0,
     title: '确认发布切流窗口',
     description: '核对所有依赖后切流',
     done_means: '线上验证通过且无回归',
@@ -49,7 +48,6 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     swarm_task_id: null,
     pending_inbox_count: 1,
     pending_inbox_ids: ['inb_deck_choice_1'],
-    blocked_by_item_ids: [],
     progress: {
       total: 0,
       done: 0,
@@ -1032,7 +1030,6 @@ describe('LiveDeckOverlay', () => {
 
     const parentItem = makeWorkItem({
       id: 'wi_parent_nav',
-      depth: 0,
       title: '父任务：一叠交互优化',
       status: 'in_progress',
       pending_inbox_count: 0,
@@ -1040,7 +1037,6 @@ describe('LiveDeckOverlay', () => {
     });
     const childItem = makeWorkItem({
       id: 'wi_child_nav',
-      depth: 1,
       title: '子任务：扁平展示校验',
       status: 'in_progress',
       pending_inbox_count: 0,
@@ -1228,7 +1224,6 @@ describe('LiveDeckOverlay', () => {
 
     const item = makeWorkItem({
       id: 'wi_c_cache',
-      depth: 0,
       title: '多文件上传校验',
       status: 'needs_you',
       pending_inbox_count: 1,

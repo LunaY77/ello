@@ -20,16 +20,14 @@ func (h *Handler) ListWorkItems(ctx context.Context, c *app.RequestContext) {
 			statusPtr = &st
 		}
 		opts := workitem.ListOptions{
-			Status:       statusPtr,
-			OwnerBotID:   nonEmptyPtr(req.GetOwnerBotId()),
-			OriginBotID:  nonEmptyPtr(req.GetOriginBotId()),
-			ProjectID:    nonEmptyPtr(req.GetProjectId()),
-			ParentItemID: nonEmptyPtr(req.GetParentItemId()),
-			SessionID:    nonEmptyPtr(req.GetSessionId()),
-			RootOnly:     req.GetRootOnly(),
-			Query:        req.GetQ(),
-			Cursor:       req.GetCursor(),
-			Limit:        intOrDefault(req.Limit, workitem.DefaultItemsPageLimit),
+			Status:      statusPtr,
+			OwnerBotID:  nonEmptyPtr(req.GetOwnerBotId()),
+			OriginBotID: nonEmptyPtr(req.GetOriginBotId()),
+			ProjectID:   nonEmptyPtr(req.GetProjectId()),
+			SessionID:   nonEmptyPtr(req.GetSessionId()),
+			Query:       req.GetQ(),
+			Cursor:      req.GetCursor(),
+			Limit:       intOrDefault(req.Limit, workitem.DefaultItemsPageLimit),
 		}
 		scope, _, err := callerAgentScope(ctx, c)
 		if err != nil {
@@ -46,20 +44,18 @@ func (h *Handler) ListWorkItems(ctx context.Context, c *app.RequestContext) {
 func (h *Handler) CreateWorkItem(ctx context.Context, c *app.RequestContext) {
 	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.CreateWorkItemRequest) (*workitem.View, error) {
 		in := workitem.CreateInput{
-			OwnerBotID:       trimmed(req.GetOwnerBotId()),
-			OriginBotID:      req.OriginBotId,
-			ParentItemID:     req.ParentItemId,
-			ProjectID:        req.ProjectId,
-			WorktreeID:       req.WorktreeId,
-			SessionID:        req.SessionId,
-			SwarmTaskID:      req.SwarmTaskId,
-			Title:            req.GetTitle(),
-			Description:      req.GetDescription(),
-			DoneMeans:        req.GetDoneMeans(),
-			Status:           workitem.Status(req.GetStatus()),
-			WaitingNote:      req.WaitingNote,
-			Priority:         workitem.Priority(req.GetPriority()),
-			DependsOnItemIDs: req.GetDependsOnItemIds(),
+			OwnerBotID:  trimmed(req.GetOwnerBotId()),
+			OriginBotID: req.OriginBotId,
+			ProjectID:   req.ProjectId,
+			WorktreeID:  req.WorktreeId,
+			SessionID:   req.SessionId,
+			SwarmTaskID: req.SwarmTaskId,
+			Title:       req.GetTitle(),
+			Description: req.GetDescription(),
+			DoneMeans:   req.GetDoneMeans(),
+			Status:      workitem.Status(req.GetStatus()),
+			WaitingNote: req.WaitingNote,
+			Priority:    workitem.Priority(req.GetPriority()),
 		}
 		scope, _, err := callerAgentScope(ctx, c)
 		if err != nil {
@@ -149,7 +145,6 @@ func (h *Handler) buildWorkItemUpdateInput(req *botmodel.UpdateWorkItemRequest, 
 		SetWaitingNote:   fields.Has("waiting_note"),
 		WaitingNote:      req.WaitingNote,
 		Priority:         prioPtr,
-		ParentItemID:     pack.PatchPtr(fields, "parent_item_id", req.ParentItemId),
 		ProjectID:        pack.PatchPtr(fields, "project_id", req.ProjectId),
 		WorktreeID:       pack.PatchPtr(fields, "worktree_id", req.WorktreeId),
 		SessionID:        pack.PatchPtr(fields, "session_id", req.SessionId),

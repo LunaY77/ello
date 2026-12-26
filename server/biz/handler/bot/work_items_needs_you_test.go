@@ -369,14 +369,6 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 		t.Fatalf("set source_session_id: %v", err)
 	}
 
-	// Blocking item dependencies are rejected on flat work items (422).
-	depResp, depBody := doReq(t, http.MethodPost, env.baseURL+"/v1/items/"+middleID+"/dependencies", env.token, nil, map[string]any{
-		"depends_on_item_id": upstreamID,
-	})
-	if depResp.StatusCode != http.StatusUnprocessableEntity {
-		t.Fatalf("add dep middle->upstream = %d, want 422 (%s)", depResp.StatusCode, string(depBody))
-	}
-
 	// Link a Swarm task to middleID via delegation_tasks.work_item_id so detail resolves swarm_id.
 	const wantSwarmID = "swarm_detail_graph_1"
 	const swarmTaskID = "stask_detail_graph_1"
@@ -387,30 +379,22 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 	).Error; err != nil {
 		t.Fatalf("insert swarm_task: %v", err)
 	}
+	_ = upstreamID
 	_ = downstreamID
 
-	// Verify GET /v1/items/:id resolves swarm_id and returns empty dependencies/dependents.
+	// Verify GET /v1/items/:id resolves swarm_id cleanly.
 	detResp, detBody := doReq(t, http.MethodGet, env.baseURL+"/v1/items/"+middleID, env.token, nil, nil)
 	if detResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/items/%s = %d (%s)", middleID, detResp.StatusCode, string(detBody))
 	}
 	var detail struct {
-		SwarmID      *string `json:"swarm_id"`
-		Dependencies []struct {
-			ItemID string `json:"item_id"`
-		} `json:"dependencies"`
-		Dependents []struct {
-			ItemID string `json:"item_id"`
-		} `json:"dependents"`
+		SwarmID *string `json:"swarm_id"`
 	}
 	if err := json.Unmarshal(detBody, &detail); err != nil {
 		t.Fatalf("decode detail: %v (%s)", err, string(detBody))
 	}
 	if detail.SwarmID == nil || *detail.SwarmID != wantSwarmID {
 		t.Fatalf("detail.swarm_id = %v, want %q", detail.SwarmID, wantSwarmID)
-	}
-	if len(detail.Dependencies) != 0 || len(detail.Dependents) != 0 {
-		t.Fatalf("expected flat work item detail to have empty dependencies/dependents, got deps=%d dependents=%d", len(detail.Dependencies), len(detail.Dependents))
 	}
 
 	// Req 2: Verify GET /v1/items?session_id=<sessA>&limit=2 paginates across both session_id and source_session_id.

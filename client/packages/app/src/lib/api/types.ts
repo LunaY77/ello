@@ -124,8 +124,6 @@ export type WorkItemCommentListResponse = Omit<
   items: WorkItemCommentView[];
   next_cursor: string | null;
 };
-export type WorkItemDependencyView =
-  components['schemas']['WorkItemDependencyView'];
 export type CreateWorkItemInput = Partial<
   Pick<
     components['schemas']['CreateWorkItemRequest'],
@@ -147,15 +145,12 @@ export type CreateWorkItemCommentInput = Omit<
 };
 export type CreateWorkItemLinkInput =
   components['schemas']['AddWorkItemLinkRequest'];
-export type CreateWorkItemDependencyInput =
-  components['schemas']['AddWorkItemDependencyRequest'];
 
 export interface WorkItemQuery {
   status?: WorkItemStatus | null;
   owner_bot_id?: string | null;
   origin_bot_id?: string | null;
   project_id?: string | null;
-  root_only?: boolean;
   q?: string | null;
   cursor?: string | null;
   limit?: number;
@@ -323,45 +318,9 @@ export interface UsageQuery {
 
 // ---- B. Bots、人格与记忆 ----
 
-type ActiveBotViewKeys =
-  | 'allowed_skills'
-  | 'archived_at'
-  | 'avatar_ref'
-  | 'color'
-  | 'computer_target'
-  | 'created_at'
-  | 'default_effort'
-  | 'default_fast'
-  | 'default_harness_id'
-  | 'default_model'
-  | 'default_permission_mode'
-  | 'enabled'
-  | 'fallback_model'
-  | 'folder_id'
-  | 'folder_position'
-  | 'home_session_id'
-  | 'icon'
-  | 'id'
-  | 'mem_tidy_config'
-  | 'muted'
-  | 'name'
-  | 'notify_prefs'
-  | 'paused'
-  | 'project_ids'
-  | 'projects'
-  | 'revision'
-  | 'role'
-  | 'runtime_summary'
-  | 'soul_revision'
-  | 'updated_at'
-  | 'who_can_ask';
-
-export type Bot = Pick<components['schemas']['BotView'], ActiveBotViewKeys>;
-export type BotDetail = Bot &
-  Pick<components['schemas']['BotDetailView'], 'memory_stats'>;
-export type BotPage = Omit<components['schemas']['BotPage'], 'items'> & {
-  items: Bot[];
-};
+export type Bot = components['schemas']['BotView'];
+export type BotDetail = components['schemas']['BotDetailView'];
+export type BotPage = components['schemas']['BotPage'];
 export type BotRuntimeSummary = components['schemas']['BotRuntimeSummary'];
 export type BotMemoryTidyConfig = components['schemas']['BotMemoryTidyConfig'];
 export type BotNotifyPrefs = components['schemas']['BotNotifyPrefs'];

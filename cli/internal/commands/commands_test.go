@@ -748,7 +748,7 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	}
 }
 
-func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
+func TestItemsUpdateAutoRevisionAndCreateNeedsYouGuard(t *testing.T) {
 	var (
 		mu       sync.Mutex
 		requests []recordedRequest
@@ -767,11 +767,11 @@ func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items":
-			_, _ = w.Write([]byte(`{"items":[{"id":"witem_2","title":"Blocked Task","status":"planned","priority":"p1","owner_bot_name":"developer","blocked_by_item_ids":["witem_1"],"revision":2}]}`))
+			_, _ = w.Write([]byte(`{"items":[{"id":"witem_2","title":"Flat Task","status":"planned","priority":"p1","owner_bot_name":"developer","revision":2}]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/items/witem_2":
-			_, _ = w.Write([]byte(`{"id":"witem_2","title":"Blocked Task","status":"planned","priority":"p1","owner_bot_name":"developer","blocked_by_item_ids":["witem_1"],"revision":6}`))
+			_, _ = w.Write([]byte(`{"id":"witem_2","title":"Flat Task","status":"planned","priority":"p1","owner_bot_name":"developer","revision":6}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/items/witem_2":
-			_, _ = w.Write([]byte(`{"id":"witem_2","title":"Blocked Task","status":"in_progress","revision":7}`))
+			_, _ = w.Write([]byte(`{"id":"witem_2","title":"Flat Task","status":"in_progress","revision":7}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":{"code":"NOT_FOUND","message":"not found"}}`))
@@ -818,10 +818,10 @@ func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
 	requests = nil
 	mu.Unlock()
 
-	// 4. items list surfaces blocked_by_item_ids in compact JSON.
+	// 4. items list returns compact JSON with active flat fields.
 	outJSON, _, err := runCLI([]string{"items", "list"}, nil)
-	if err != nil || !strings.Contains(outJSON, `"blocked_by_item_ids":["witem_1"]`) {
-		t.Fatalf("items list json missing blocked_by_item_ids: out=%q err=%v", outJSON, err)
+	if err != nil || !strings.Contains(outJSON, `"title":"Flat Task"`) || !strings.Contains(outJSON, `"revision":2`) {
+		t.Fatalf("items list json missing expected item fields: out=%q err=%v", outJSON, err)
 	}
 
 	// 5. Standalone host mode auto-fetches revision via GET /v1/items/:id then PATCHes with 6.

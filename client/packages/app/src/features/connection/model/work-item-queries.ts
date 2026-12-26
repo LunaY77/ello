@@ -23,7 +23,6 @@ const WORK_ITEM_DELTA_ENTITIES = new Set([
   'work_item',
   'work_item_comment',
   'work_item_link',
-  'work_item_dependency',
   'inbox',
 ]);
 
@@ -175,7 +174,6 @@ export function useWorkItemRootsQuery(params: {
 }) {
   const shell = useShell();
   const trimmedQ = params.q.trim();
-  const isSearchMode = trimmedQ.length > 0;
 
   return useInfiniteQuery({
     queryKey: workItemQueryKeys.roots({
@@ -192,8 +190,6 @@ export function useWorkItemRootsQuery(params: {
         cursor: pageParam ?? undefined,
         owner_bot_id: params.ownerBotId ?? undefined,
         q: trimmedQ || undefined,
-        // 搜索态不传 root_only，允许命中子项并由列表作为孤儿项平铺附 `↳ Parent`
-        ...(isSearchMode ? {} : { root_only: true }),
       };
       return shell.api.listWorkItems(query, signal);
     },
@@ -233,7 +229,6 @@ export function useDoneRootItemsQuery(params: {
       if (!shell) throw new Error('Shell not connected');
       return shell.api.listWorkItems(
         {
-          root_only: true,
           status,
           owner_bot_id: params.ownerBotId ?? undefined,
           q: trimmedQ || undefined,
@@ -287,7 +282,7 @@ export function useNeedsYouChildrenQuery(params: {
   });
 }
 
-/** 单条 WorkItem 详情查询（含 `children` 与最新 `links`/`progress`）。 */
+/** 单条 WorkItem 详情查询（含最新 `links`、`comments` 与 `artifacts`）。 */
 export function useWorkItemDetailQuery(itemId: string | null, enabled = true) {
   const shell = useShell();
   return useQuery({

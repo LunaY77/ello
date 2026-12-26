@@ -135,10 +135,8 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     const workItems: WorkItemView[] = [
       {
         active_ask: null,
-        blocked_by_item_ids: [],
         closed_at: null,
         created_at: '2026-12-23T09:10:00.000Z',
-        depth: 0,
         description: '',
         done_means: '',
         github_pr_snapshot: null,
@@ -473,10 +471,8 @@ describe('chrome-live-mappers (Node pure logic)', () => {
     const botsById = new Map([[maliciousBot.id, maliciousBot]]);
     const wi: WorkItemView = {
       active_ask: null,
-      blocked_by_item_ids: [],
       closed_at: null,
       created_at: '2026-12-23T09:10:00.000Z',
-      depth: 0,
       description: '',
       done_means: '',
       github_pr_snapshot: null,

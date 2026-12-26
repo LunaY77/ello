@@ -304,7 +304,7 @@ func TestWorkItemOrphanNeedsYouGuardAndFlatLifecycle(t *testing.T) {
 		t.Fatalf("mark item done: %v", err)
 	}
 	detailAfter, err := fx.svc.GetItem(ctx, item.ID)
-	if err != nil || len(detailAfter.BlockedByItemIDs) != 0 || detailAfter.Depth != 1 || detailAfter.ParentItemID != nil {
+	if err != nil || detailAfter.Status != workitem.StatusDone {
 		t.Fatalf("expected flat completed detail, got %+v err=%v", detailAfter, err)
 	}
 }
@@ -357,7 +357,7 @@ func TestNeedsYouUnifiedLifecycleScopeAndGates(t *testing.T) {
 		SessionID:  &fx.sessC,
 		Title:      "Shared schema check",
 	})
-	if err != nil || grandchild.Depth != 1 {
+	if err != nil || grandchild.ID == "" {
 		t.Fatalf("CreateItem grandchild: %+v err=%v", grandchild, err)
 	}
 	if _, err := fx.svc.ShareWorkItem(ctx, grandchild.ID, fx.botA, workitem.ShareAccessWrite, &fx.botC); err != nil {

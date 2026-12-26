@@ -14,7 +14,6 @@ import (
 // ServiceHandler defines the strongly typed Hertz handler contract for BotService.
 type ServiceHandler interface {
 	AddWorkItemComment(ctx context.Context, c *app.RequestContext)
-	AddWorkItemDependency(ctx context.Context, c *app.RequestContext)
 	AddWorkItemLink(ctx context.Context, c *app.RequestContext)
 	AskUser(ctx context.Context, c *app.RequestContext)
 	CancelAsk(ctx context.Context, c *app.RequestContext)
@@ -63,7 +62,6 @@ type ServiceHandler interface {
 	PutBotSoul(ctx context.Context, c *app.RequestContext)
 	PutProjectMemoryTopic(ctx context.Context, c *app.RequestContext)
 	RegisterWorkItemArtifact(ctx context.Context, c *app.RequestContext)
-	RemoveWorkItemDependency(ctx context.Context, c *app.RequestContext)
 	ReorderBotFolders(ctx context.Context, c *app.RequestContext)
 	ResetBotHomeSession(ctx context.Context, c *app.RequestContext)
 	ResolveInboxItem(ctx context.Context, c *app.RequestContext)
@@ -83,7 +81,6 @@ type ServiceHandler interface {
 
 var routeAuthPolicies = map[string]middleware.RoutePolicy{
 	"AddWorkItemComment":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
-	"AddWorkItemDependency":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
 	"AddWorkItemLink":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
 	"AskUser":                     {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
 	"CancelAsk":                   {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
@@ -132,7 +129,6 @@ var routeAuthPolicies = map[string]middleware.RoutePolicy{
 	"PutBotSoul":                  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"PutProjectMemoryTopic":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryWrite, Idempotent: true},
 	"RegisterWorkItemArtifact":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
-	"RemoveWorkItemDependency":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
 	"ReorderBotFolders":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"ResetBotHomeSession":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"ResolveInboxItem":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
@@ -261,8 +257,6 @@ func RegisterWithMiddleware(
 	mount("GET", "/v1/items/:item_id/attachments/:filename", "GetWorkItemAttachment", h.GetWorkItemAttachment)
 	mount("GET", "/v1/items/:item_id/comments", "ListWorkItemComments", h.ListWorkItemComments)
 	mount("POST", "/v1/items/:item_id/comments", "AddWorkItemComment", h.AddWorkItemComment)
-	mount("POST", "/v1/items/:item_id/dependencies", "AddWorkItemDependency", h.AddWorkItemDependency)
-	mount("DELETE", "/v1/items/:item_id/dependencies/:depends_on_item_id", "RemoveWorkItemDependency", h.RemoveWorkItemDependency)
 	mount("POST", "/v1/items/:item_id/links", "AddWorkItemLink", h.AddWorkItemLink)
 	mount("DELETE", "/v1/items/:item_id/links/:link_id", "DeleteWorkItemLink", h.DeleteWorkItemLink)
 	mount("POST", "/v1/items/:item_id/share", "ShareWorkItem", h.ShareWorkItem)

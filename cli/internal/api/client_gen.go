@@ -36,12 +36,6 @@ type AddWorkItemCommentRequest struct {
 	Progress         *WorkItemProgressPayload `json:"progress,omitempty"`
 }
 
-// AddWorkItemDependencyRequest is an IDL-generated DTO for the Ello CLI.
-type AddWorkItemDependencyRequest struct {
-	ItemId          string `json:"-"`
-	DependsOnItemId string `json:"depends_on_item_id,omitempty"`
-}
-
 // AddWorkItemLinkRequest is an IDL-generated DTO for the Ello CLI.
 type AddWorkItemLinkRequest struct {
 	ItemId      string  `json:"-"`
@@ -536,7 +530,6 @@ type BotDetailView struct {
 	ComputerTarget        string               `json:"computer_target"`
 	WhoCanAsk             string               `json:"who_can_ask"`
 	AllowedSkills         []string             `json:"allowed_skills"`
-	PatrolConfig          *BotPatrolConfig     `json:"patrol_config"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config"`
 	NotifyPrefs           *BotNotifyPrefs      `json:"notify_prefs"`
 	ProjectIds            []string             `json:"project_ids"`
@@ -725,13 +718,6 @@ func (m *BotPage) ensureNonNilSlices() {
 	}
 }
 
-// BotPatrolConfig is an IDL-generated DTO for the Ello CLI.
-type BotPatrolConfig struct {
-	Enabled     bool    `json:"enabled"`
-	EverySec    int32   `json:"every_sec"`
-	PrecheckCmd *string `json:"precheck_cmd,omitempty"`
-}
-
 // BotProjectGrant is an IDL-generated DTO for the Ello CLI.
 type BotProjectGrant struct {
 	BotId      string `json:"bot_id"`
@@ -793,7 +779,6 @@ type BotView struct {
 	ComputerTarget        string               `json:"computer_target"`
 	WhoCanAsk             string               `json:"who_can_ask"`
 	AllowedSkills         []string             `json:"allowed_skills"`
-	PatrolConfig          *BotPatrolConfig     `json:"patrol_config"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config"`
 	NotifyPrefs           *BotNotifyPrefs      `json:"notify_prefs"`
 	ProjectIds            []string             `json:"project_ids"`
@@ -1543,7 +1528,6 @@ type CreateBotRequest struct {
 	ComputerTarget        string               `json:"computer_target,omitempty"`
 	WhoCanAsk             string               `json:"who_can_ask,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
-	PatrolConfig          *BotPatrolConfig     `json:"patrol_config,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
 	NotifyPrefs           *BotNotifyPrefs      `json:"notify_prefs,omitempty"`
 	ProjectIds            []string             `json:"project_ids,omitempty"`
@@ -1668,22 +1652,20 @@ type CreateTerminalRequest struct {
 
 // CreateWorkItemRequest is an IDL-generated DTO for the Ello CLI.
 type CreateWorkItemRequest struct {
-	IdempotencyKey   string   `json:"-"`
-	OwnerBotId       string   `json:"owner_bot_id,omitempty"`
-	OriginBotId      *string  `json:"origin_bot_id,omitempty"`
-	ParentItemId     *string  `json:"parent_item_id,omitempty"`
-	ProjectId        *string  `json:"project_id,omitempty"`
-	WorktreeId       *string  `json:"worktree_id,omitempty"`
-	SessionId        *string  `json:"session_id,omitempty"`
-	SwarmTaskId      *string  `json:"swarm_task_id,omitempty"`
-	Title            string   `json:"title,omitempty"`
-	Description      string   `json:"description,omitempty"`
-	DoneMeans        string   `json:"done_means,omitempty"`
-	Status           string   `json:"status,omitempty"`
-	WaitingNote      *string  `json:"waiting_note,omitempty"`
-	Priority         string   `json:"priority,omitempty"`
-	DependsOnItemIds []string `json:"depends_on_item_ids,omitempty"`
-	Owner            *string  `json:"owner,omitempty"`
+	IdempotencyKey string  `json:"-"`
+	OwnerBotId     string  `json:"owner_bot_id,omitempty"`
+	OriginBotId    *string `json:"origin_bot_id,omitempty"`
+	ProjectId      *string `json:"project_id,omitempty"`
+	WorktreeId     *string `json:"worktree_id,omitempty"`
+	SessionId      *string `json:"session_id,omitempty"`
+	SwarmTaskId    *string `json:"swarm_task_id,omitempty"`
+	Title          string  `json:"title,omitempty"`
+	Description    string  `json:"description,omitempty"`
+	DoneMeans      string  `json:"done_means,omitempty"`
+	Status         string  `json:"status,omitempty"`
+	WaitingNote    *string `json:"waiting_note,omitempty"`
+	Priority       string  `json:"priority,omitempty"`
+	Owner          *string `json:"owner,omitempty"`
 }
 
 // CreateWorktreeDirRequest is an IDL-generated DTO for the Ello CLI.
@@ -3319,16 +3301,14 @@ type ListWorkItemCommentsRequest struct {
 
 // ListWorkItemsRequest is an IDL-generated DTO for the Ello CLI.
 type ListWorkItemsRequest struct {
-	Status       string  `json:"-"`
-	OwnerBotId   string  `json:"-"`
-	OriginBotId  string  `json:"-"`
-	ProjectId    string  `json:"-"`
-	ParentItemId string  `json:"-"`
-	RootOnly     bool    `json:"-"`
-	Q            string  `json:"-"`
-	Cursor       string  `json:"-"`
-	Limit        *int32  `json:"-"`
-	SessionId    *string `json:"-"`
+	Status      string  `json:"-"`
+	OwnerBotId  string  `json:"-"`
+	OriginBotId string  `json:"-"`
+	ProjectId   string  `json:"-"`
+	Q           string  `json:"-"`
+	Cursor      string  `json:"-"`
+	Limit       *int32  `json:"-"`
+	SessionId   *string `json:"-"`
 }
 
 // ListWorktreePRsRequest is an IDL-generated DTO for the Ello CLI.
@@ -4239,12 +4219,6 @@ type ReleaseWorktreeResponse struct {
 type RemoveConnectorWhitelistRequest struct {
 	Cid    string `json:"-"`
 	PeerId string `json:"-"`
-}
-
-// RemoveWorkItemDependencyRequest is an IDL-generated DTO for the Ello CLI.
-type RemoveWorkItemDependencyRequest struct {
-	ItemId          string `json:"-"`
-	DependsOnItemId string `json:"-"`
 }
 
 // RenameDeviceRequest is an IDL-generated DTO for the Ello CLI.
@@ -5298,7 +5272,6 @@ type UpdateBotRequest struct {
 	ComputerTarget        *string              `json:"computer_target,omitempty"`
 	WhoCanAsk             *string              `json:"who_can_ask,omitempty"`
 	AllowedSkills         []string             `json:"allowed_skills,omitempty"`
-	PatrolConfig          *BotPatrolConfig     `json:"patrol_config,omitempty"`
 	MemTidyConfig         *BotMemoryTidyConfig `json:"mem_tidy_config,omitempty"`
 	NotifyPrefs           *BotNotifyPrefs      `json:"notify_prefs,omitempty"`
 	ProjectIds            []string             `json:"project_ids,omitempty"`
@@ -5351,7 +5324,6 @@ type UpdateWorkItemRequest struct {
 	WaitingNote      *string `json:"waiting_note,omitempty"`
 	Priority         *string `json:"priority,omitempty"`
 	OwnerBotId       *string `json:"owner_bot_id,omitempty"`
-	ParentItemId     *string `json:"parent_item_id,omitempty"`
 	ProjectId        *string `json:"project_id,omitempty"`
 	WorktreeId       *string `json:"worktree_id,omitempty"`
 	SessionId        *string `json:"session_id,omitempty"`
@@ -5672,20 +5644,9 @@ func (m *WorkItemCommentView) ensureNonNilSlices() {
 	}
 }
 
-// WorkItemDependencyView is an IDL-generated DTO for the Ello CLI.
-type WorkItemDependencyView struct {
-	ItemId          string  `json:"item_id"`
-	DependsOnItemId string  `json:"depends_on_item_id"`
-	CreatedAt       string  `json:"created_at"`
-	Title           *string `json:"title,omitempty"`
-	Status          *string `json:"status,omitempty"`
-}
-
 // WorkItemDetailView is an IDL-generated DTO for the Ello CLI.
 type WorkItemDetailView struct {
 	Id                string                   `json:"id"`
-	ParentItemId      *string                  `json:"parent_item_id,omitempty"`
-	Depth             int64                    `json:"depth"`
 	OwnerBotId        string                   `json:"owner_bot_id"`
 	OwnerBotName      string                   `json:"owner_bot_name"`
 	OriginBotId       *string                  `json:"origin_bot_id,omitempty"`
@@ -5703,21 +5664,17 @@ type WorkItemDetailView struct {
 	Priority          string                   `json:"priority"`
 	PendingInboxCount int32                    `json:"pending_inbox_count"`
 	PendingInboxIds   []string                 `json:"pending_inbox_ids"`
-	BlockedByItemIds  []string                 `json:"blocked_by_item_ids"`
 	Progress          *WorkItemProgressSummary `json:"progress"`
 	Revision          int64                    `json:"revision"`
 	CreatedAt         string                   `json:"created_at"`
 	UpdatedAt         string                   `json:"updated_at"`
 	ClosedAt          *string                  `json:"closed_at,omitempty"`
-	Children          []WorkItemView           `json:"children"`
-	Dependencies      []WorkItemDependencyView `json:"dependencies"`
 	Links             []WorkItemLinkView       `json:"links"`
 	GithubPrSnapshot  *GitHubLinkSnapshotView  `json:"github_pr_snapshot,omitempty"`
 	ActiveAsk         *WorkItemAskView         `json:"active_ask,omitempty"`
 	Comments          []WorkItemCommentView    `json:"comments,omitempty"`
 	Source            *WorkItemSourceView      `json:"source,omitempty"`
 	WaitingSince      *string                  `json:"waiting_since,omitempty"`
-	Dependents        []WorkItemDependencyView `json:"dependents,omitempty"`
 	SwarmId           *string                  `json:"swarm_id,omitempty"`
 	Artifacts         []WorkItemArtifactView   `json:"artifacts,omitempty"`
 	ArtifactsDir      *string                  `json:"artifacts_dir,omitempty"`
@@ -5726,15 +5683,6 @@ type WorkItemDetailView struct {
 func (m *WorkItemDetailView) ensureNonNilSlices() {
 	if m.PendingInboxIds == nil {
 		m.PendingInboxIds = []string{}
-	}
-	if m.BlockedByItemIds == nil {
-		m.BlockedByItemIds = []string{}
-	}
-	if m.Children == nil {
-		m.Children = []WorkItemView{}
-	}
-	if m.Dependencies == nil {
-		m.Dependencies = []WorkItemDependencyView{}
 	}
 	if m.Links == nil {
 		m.Links = []WorkItemLinkView{}
@@ -5804,8 +5752,6 @@ type WorkItemSourceView struct {
 // WorkItemView is an IDL-generated DTO for the Ello CLI.
 type WorkItemView struct {
 	Id                string                   `json:"id"`
-	ParentItemId      *string                  `json:"parent_item_id,omitempty"`
-	Depth             int64                    `json:"depth"`
 	OwnerBotId        string                   `json:"owner_bot_id"`
 	OwnerBotName      string                   `json:"owner_bot_name"`
 	OriginBotId       *string                  `json:"origin_bot_id,omitempty"`
@@ -5823,7 +5769,6 @@ type WorkItemView struct {
 	Priority          string                   `json:"priority"`
 	PendingInboxCount int32                    `json:"pending_inbox_count"`
 	PendingInboxIds   []string                 `json:"pending_inbox_ids"`
-	BlockedByItemIds  []string                 `json:"blocked_by_item_ids"`
 	Progress          *WorkItemProgressSummary `json:"progress"`
 	Revision          int64                    `json:"revision"`
 	CreatedAt         string                   `json:"created_at"`
@@ -5838,9 +5783,6 @@ type WorkItemView struct {
 func (m *WorkItemView) ensureNonNilSlices() {
 	if m.PendingInboxIds == nil {
 		m.PendingInboxIds = []string{}
-	}
-	if m.BlockedByItemIds == nil {
-		m.BlockedByItemIds = []string{}
 	}
 }
 
@@ -6464,30 +6406,6 @@ func (c *Client) AddWorkItemComment(ctx context.Context, req *AddWorkItemComment
 		return nil, fmt.Errorf("AddWorkItemComment: %w", err)
 	}
 	resp.ensureNonNilSlices()
-	return &resp, nil
-}
-
-// AddWorkItemDependency calls POST /v1/items/:item_id/dependencies.
-func (c *Client) AddWorkItemDependency(ctx context.Context, req *AddWorkItemDependencyRequest) (*WorkItemDependencyView, error) {
-	routePath := "/v1/items/:item_id/dependencies"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("AddWorkItemDependency: request with required path parameters is nil")
-	}
-	encodedItemId, err := encodePathParam("item_id", req.ItemId)
-	if err != nil {
-		return nil, fmt.Errorf("AddWorkItemDependency: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":item_id", encodedItemId)
-	routePath = strings.ReplaceAll(routePath, "{item_id}", encodedItemId)
-	var body any
-	if req != nil {
-		body = req
-	}
-	var resp WorkItemDependencyView
-	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("AddWorkItemDependency: %w", err)
-	}
 	return &resp, nil
 }
 
@@ -10343,12 +10261,6 @@ func (c *Client) ListWorkItems(ctx context.Context, req *ListWorkItemsRequest) (
 		if req.ProjectId != "" {
 			query.Set("project_id", req.ProjectId)
 		}
-		if req.ParentItemId != "" {
-			query.Set("parent_item_id", req.ParentItemId)
-		}
-		if req.RootOnly {
-			query.Set("root_only", "true")
-		}
 		if req.Q != "" {
 			query.Set("q", req.Q)
 		}
@@ -11166,33 +11078,6 @@ func (c *Client) RemoveConnectorWhitelistMember(ctx context.Context, req *Remove
 	var resp ConnectorEmptyResponse
 	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
 		return nil, fmt.Errorf("RemoveConnectorWhitelistMember: %w", err)
-	}
-	return &resp, nil
-}
-
-// RemoveWorkItemDependency calls DELETE /v1/items/:item_id/dependencies/:depends_on_item_id.
-func (c *Client) RemoveWorkItemDependency(ctx context.Context, req *RemoveWorkItemDependencyRequest) (*BotEmptyResponse, error) {
-	routePath := "/v1/items/:item_id/dependencies/:depends_on_item_id"
-	var query url.Values
-	if req == nil {
-		return nil, fmt.Errorf("RemoveWorkItemDependency: request with required path parameters is nil")
-	}
-	encodedItemId, err := encodePathParam("item_id", req.ItemId)
-	if err != nil {
-		return nil, fmt.Errorf("RemoveWorkItemDependency: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":item_id", encodedItemId)
-	routePath = strings.ReplaceAll(routePath, "{item_id}", encodedItemId)
-	encodedDependsOnItemId, err := encodePathParam("depends_on_item_id", req.DependsOnItemId)
-	if err != nil {
-		return nil, fmt.Errorf("RemoveWorkItemDependency: %w", err)
-	}
-	routePath = strings.ReplaceAll(routePath, ":depends_on_item_id", encodedDependsOnItemId)
-	routePath = strings.ReplaceAll(routePath, "{depends_on_item_id}", encodedDependsOnItemId)
-	var body any
-	var resp BotEmptyResponse
-	if err := c.tr.DoJSON(ctx, "DELETE", routePath, query, body, &resp); err != nil {
-		return nil, fmt.Errorf("RemoveWorkItemDependency: %w", err)
 	}
 	return &resp, nil
 }

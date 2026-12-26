@@ -542,7 +542,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       id: 'witem_multi_1',
       owner_bot_id: SEED_BOT_IDS.devLead,
       owner_bot_name: 'Dev Lead',
-      depth: 0,
       title: '发布目标确认',
       description: '',
       done_means: '',
@@ -554,7 +553,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       swarm_task_id: null,
       pending_inbox_count: 1,
       pending_inbox_ids: ['inb_multi_1'],
-      blocked_by_item_ids: [],
       progress: {
         total: 0,
         done: 0,
@@ -796,7 +794,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         id: 'witem_bar_needs_you',
         owner_bot_id: SEED_BOT_IDS.devLead,
         owner_bot_name: 'Dev Lead',
-        depth: 0,
         title: '决策任务 A',
         description: '',
         done_means: '',
@@ -808,7 +805,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         swarm_task_id: null,
         pending_inbox_count: 1,
         pending_inbox_ids: ['inb_bar_choice'],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,
@@ -1462,7 +1458,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       id: workItemId,
       owner_bot_id: SEED_BOT_IDS.devLead,
       owner_bot_name: 'Dev Lead',
-      depth: 0,
       title: '附件决策任务',
       description: '',
       done_means: '',
@@ -1474,7 +1469,6 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       swarm_task_id: null,
       pending_inbox_count: 1,
       pending_inbox_ids: ['inb_att_retry_1'],
-      blocked_by_item_ids: [],
       progress: {
         total: 0,
         done: 0,

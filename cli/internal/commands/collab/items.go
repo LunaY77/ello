@@ -852,7 +852,7 @@ func newItemsDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 			})
 		}),
 	}
-	cmd.Flags().BoolVar(&force, "force", false, "Force delete even with open children/dependents (host operators only)")
+	cmd.Flags().BoolVar(&force, "force", false, "Force delete work item (host operators only)")
 	cmd.Flags().BoolVar(&yes, "yes", false, "Confirm non-interactive deletion")
 	return cmd
 }

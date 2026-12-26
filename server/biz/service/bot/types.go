@@ -74,7 +74,6 @@ type View struct {
 	ComputerTarget        string           `json:"computer_target"`
 	WhoCanAsk             string           `json:"who_can_ask"`
 	AllowedSkills         []string         `json:"allowed_skills"`
-	PatrolConfig          PatrolConfig     `json:"patrol_config"`
 	MemTidyConfig         MemoryTidyConfig `json:"mem_tidy_config"`
 	NotifyPrefs           NotifyPrefs      `json:"notify_prefs"`
 	ProjectIDs            []string         `json:"project_ids"`
@@ -100,18 +99,6 @@ type Page struct {
 	Items      []View  `json:"items"`
 	NextCursor *string `json:"next_cursor,omitempty"`
 	HasMore    bool    `json:"has_more"`
-}
-
-// PatrolConfig defines scheduled patrol settings for a Bot.
-type PatrolConfig struct {
-	Enabled     bool    `json:"enabled"`
-	EverySec    int32   `json:"every_sec"`
-	PrecheckCmd *string `json:"precheck_cmd,omitempty"`
-}
-
-// DefaultPatrolConfig returns the canonical OpenAPI defaults for BotPatrolConfig.
-func DefaultPatrolConfig() PatrolConfig {
-	return PatrolConfig{Enabled: false, EverySec: 14400}
 }
 
 // MemoryTidyConfig defines automated memory tidy scheduling settings.
@@ -157,7 +144,6 @@ type CreateBotInput struct {
 	ComputerTarget        string
 	WhoCanAsk             string
 	AllowedSkills         []string
-	PatrolConfig          *PatrolConfig
 	MemTidyConfig         *MemoryTidyConfig
 	NotifyPrefs           *NotifyPrefs
 	ProjectIDs            []string
@@ -188,7 +174,6 @@ type UpdateBotInput struct {
 	ComputerTarget        *string
 	WhoCanAsk             *string
 	AllowedSkills         pack.Patch[[]string]
-	PatrolConfig          *PatrolConfig
 	MemTidyConfig         *MemoryTidyConfig
 	NotifyPrefs           *NotifyPrefs
 	ProjectIDs            pack.Patch[[]string]

@@ -125,12 +125,10 @@ sequenceDiagram
 
 ## 4. 核心领域模型与字段不变量
 
-### 4.1 工作项树、双向依赖图、跨 Bot 共享与结构化提问评论模型
+### 4.1 扁平工作项、跨 Bot 共享与结构化提问评论模型
 
 ```mermaid
 erDiagram
-    WORK_ITEMS ||--o{ WORK_ITEMS : "parent_item_id 最多 3 层父子树"
-    WORK_ITEMS ||--o{ ITEM_DEPENDENCIES : "前后置依赖 DAG (最多 32 条/单)"
     WORK_ITEMS ||--o{ WORK_ITEM_SHARES : "跨 Bot 只读/读写共享"
     WORK_ITEMS ||--o{ WORK_ITEM_COMMENTS : "1:N 时间线记录"
     WORK_ITEMS ||--o{ WORK_ITEM_LINKS : "1:N 关联会话/PR/分支/待办"
@@ -138,8 +136,6 @@ erDiagram
 
     WORK_ITEMS {
         string id PK "witem_* 前缀唯一标识"
-        string parent_item_id FK "父项 ID (根项为 null)"
-        int depth "1 | 2 | 3 (禁止创建第 4 层)"
         string owner_bot_id FK "当前负责 Bot ID"
         string session_id FK "关联会话 ID"
         string swarm_task_id FK "关联 Swarm 任务 ID"
@@ -148,8 +144,6 @@ erDiagram
         string status "planned | in_progress | waiting | needs_you | done | cancelled"
         string priority "p0 | p1 | p2 | p3"
         json active_ask "当前唯一 open 提问的运行时投影 (无则为 null)"
-        json verification_policy_json "可选自动化验收门禁策略 (畸形 JSON 失败关闭)"
-        string latest_receipt_id "最新验收回执 ID"
         int revision "乐观锁版本号"
     }
     WORK_ITEM_COMMENTS {
@@ -157,7 +151,7 @@ erDiagram
         string item_id FK
         string author_kind "user | bot | system"
         string author_bot_id FK "Bot 评论作者 ID (可空)"
-        string kind "comment | ask | answer | status_change"
+        string kind "comment | ask | answer | status_change | progress"
         string body "正文、背景说明或强关审计原因"
         json attachments_json "沙箱附件 URI 列表"
         json ask_json "AskPayload (comment_id, inbox_item_id, question, options[], recommended, state)"
@@ -171,21 +165,14 @@ erDiagram
         string access_level "read | write"
         string granted_by_bot_id FK
     }
-    ITEM_DEPENDENCIES {
-        string item_id PK "下游工作项 (复合主键)"
-        string depends_on_item_id FK "上游前置工作项 (复合主键)"
-    }
 ```
 
-### 4.2 进入 `done` 的 5 道完成门禁（Done Gates）与解阻规则
+### 4.2 进入 `done` 的完成门禁（Done Gates）
 
 | 门禁序号 | 校验规则 | 拦截错误码与人类强关处理 |
 | :---: | :--- | :--- |
-| **Gate 1：子项完结** | 名下所有第 2、3 层后代工作项均必须处于 `done` 或 `cancelled` | 未通过时统一返回 `409 common.conflict`（明细见 `details.failed_checks`） |
-| **Gate 2：前置依赖解阻** | `item_dependencies` 中全部上游前置项均处于 **`done` 或 `cancelled`**（上游取消自动解阻，不卡死下游） | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出未结依赖） |
-| **Gate 3：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出挂起交互） |
-| **Gate 4：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出未完赛任务） |
-| **Gate 5：验收回执达标** | 若配置了 `verification_policy_json`，`latest_receipt_id` 对应回执必须 `exit_code == 0` 且满足独立评审要求（畸形策略 JSON 失败关闭） | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出校验失败项） |
+| **Gate 1：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出挂起交互） |
+| **Gate 2：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出未完赛任务） |
 | **人类 `--force` 通道** | **仅限宿主机 / UI 人工角色调用**传入 `force = true` 与非空 `force_reason`（缺失 `force_reason` 同样返 `409 common.conflict`；`RoleAgentRun` 请求永久剥离 `force` 与 `force_reason`） | 放行流转至 `done`，同事务写入不可删改的 `system` 强关审计评论，将残留 `open` 提问置 `voided` 并唤醒阻塞 `AskWaiter` |
 
 ### 4.3 核心领域不变量
@@ -202,14 +189,14 @@ erDiagram
 ### 5.1 Agent Run 作用域接口（统一 `/v1/*` + `RoleAgentRun` 回环鉴权）
 
 - **`POST /v1/ask`** / **`GET /v1/ask`** / **`POST /v1/ask/:inbox_item_id/cancel`**：发起绑定工作项的 `Needs you` 提问（传 `item_id` 校验 3 层祖先/Swarm 写权限，省略时自动建单；传 `--option` 时至少 2 个去重非空选项，支持 `--multi` 多选、`--wait` 超时返 `status="timeout"` 及 `--cancel-on-timeout`）；分页查询挂起/历史提问或主动撤回未答提问。
-- **`GET /v1/items`** / **`POST /v1/items`** / **`GET /v1/items/:item_id`**（返回 `dependencies`、`dependents` 与 `blocked_by_item_ids`）/ **`PATCH /v1/items/:item_id`**（禁止直设 `status = "needs_you"`，服务端对 `RoleAgentRun` 强制剥离 `force`/`force_reason`）/ **`DELETE /v1/items/:item_id`**（Agent 仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项）/ **`POST /v1/items/:item_id/comments`** / **`POST /v1/items/:item_id/links`** / **`GET /v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /v1/items/:item_id/share`** / **`DELETE /v1/items/:item_id/share/:bot_id`**。
+- **`GET /v1/items`** / **`POST /v1/items`** / **`GET /v1/items/:item_id`**（返回 `links`、`comments`、`artifacts`、`source` 原话锚点与 `swarm_id`）/ **`PATCH /v1/items/:item_id`**（禁止直设 `status = "needs_you"`，服务端对 `RoleAgentRun` 强制剥离 `force`/`force_reason`）/ **`DELETE /v1/items/:item_id`**（Agent 仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项）/ **`POST /v1/items/:item_id/comments`** / **`POST /v1/items/:item_id/links`** / **`GET /v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /v1/items/:item_id/share`** / **`DELETE /v1/items/:item_id/share/:bot_id`**。
 
 ### 5.2 Public Control Plane（供桌面端 / Web / 终端人类调用）
 
-- **工作项 CRUD、强关/重开、双向依赖与链接**：
-  - `GET /v1/items`（支持 `status`、`owner_bot_id`、`origin_bot_id`、`project_id`、`parent_item_id`、`root_only`、`q`、`cursor`、`limit`；传 `status=needs_you` 且不设 `root_only=true` 返回全 1–3 层待拍板工作项）/ `POST /v1/items` / `GET /v1/items/:item_id`（含 `children`、`dependencies`、`dependents`、`links`、`comments`、`source` 原话锚点与 `swarm_id`）/ `DELETE /v1/items/:item_id?force=false`。
+- **工作项 CRUD、强关/重开与链接**：
+  - `GET /v1/items`（支持 `status`、`owner_bot_id`、`origin_bot_id`、`project_id`、`session_id`、`q`、`cursor`、`limit`）/ `POST /v1/items` / `GET /v1/items/:item_id`（含 `links`、`comments`、`artifacts`、`source` 原话锚点与 `swarm_id`）/ `DELETE /v1/items/:item_id?force=false`。
   - `PATCH /v1/items/:item_id`：更新元数据、常规状态流转、终态重开为 `in_progress`，以及人类专属 `{ expected_revision, status: "done", force: true, force_reason: "..." }`。
-  - `POST /v1/items/:item_id/dependencies` / `DELETE /v1/items/:item_id/dependencies/:depends_on_item_id`；`POST /v1/items/:item_id/links` / `DELETE /v1/items/:item_id/links/:link_id`。
+  - `POST /v1/items/:item_id/links` / `DELETE /v1/items/:item_id/links/:link_id`。
 - **原子决策裁决、普通补充评论与沙箱附件**：
   - `POST /v1/inbox/:item_id/resolve`（`kind = "choice"`）：携带 `Idempotency-Key`，支持 `{ kind: "choice", decision, selected_option_ids?, note?, attachments?, expected_revision?, decided_via? }`，单事务完成决策落盘、附件绑定与热/冷双模唤醒；重复抢答返 `409 collab.already_resolved`。
   - `GET /v1/items/:item_id/comments` / `POST /v1/items/:item_id/comments`：支持 `{ author_kind, body, attachments[], reply_to_ask_id?, selected_option_id?, plain? }`；`plain = true` 仅记录普通评论，保持 `needs_you` 且不唤醒 Bot。
@@ -221,9 +208,9 @@ erDiagram
 
 ```bash
 # 1. 工作项查询、建单、更新、评论、进度汇报、附件下载、共享撤销、安全删除与人类强关
-ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--bot <id|name>] [--parent <item_id>] [--session <sid>] [--root-only] [--q '<keyword>'] [--cursor <cur>] [--limit 1..200] [--fields <cols>]
+ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--bot <id|name>] [--session <sid>] [--q '<keyword>'] [--cursor <cur>] [--limit 1..200] [--fields <cols>]
 ello items show <item_id> [--fields <cols>]
-ello items create --title '...' [--description '...'] [--done-means '...'] [--owner <bot>] [--parent <item_id>] [--project <proj>] [--worktree <wt>] [--delegation <did>] [--priority p0|p1|p2|p3] [--status planned|in_progress|waiting] [--depends-on <upstream_id>]... [--idempotency-key <key>] [--dry-run]
+ello items create --title '...' [--description '...'] [--done-means '...'] [--owner <bot>] [--project <proj>] [--worktree <wt>] [--delegation <did>] [--priority p0|p1|p2|p3] [--status planned|in_progress|waiting] [--idempotency-key <key>] [--dry-run]
 ello items update <item_id> [--expected-revision <n>] [--status planned|in_progress|waiting|done|cancelled] [--owner <bot>] [--title '...'] [--description '...'] [--done-means '...'] [--waiting-note '...'] [--priority p0..p3] [--dry-run]
 ello items comment <item_id> (--body '...' | --body-file <path>) [--attachment <uri>]... [--idempotency-key <key>] [--dry-run]
 ello items progress <item_id> --percent <0-100> [--note '...'] [--dry-run]

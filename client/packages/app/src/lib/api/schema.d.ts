@@ -2218,8 +2218,8 @@ export interface paths {
     get: operations['BotService_ListWorkItems'];
     put?: never;
     /**
-     * Create work item Creates a new work item with optional dependencies, owner, project, and session links
-     * @description Create work item Creates a new work item with optional dependencies, owner, project, and session links.
+     * Create work item Creates a new flat work item with optional owner, project, and session links
+     * @description Create work item Creates a new flat work item with optional owner, project, and session links.
      */
     post: operations['BotService_CreateWorkItem'];
     delete?: never;
@@ -2236,8 +2236,8 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts
-     * @description Get work item detail Returns full work item detail including children, dependencies, links, comments, and artifacts.
+     * Get work item detail Returns full work item detail including links, comments, and shared artifacts
+     * @description Get work item detail Returns full work item detail including links, comments, and shared artifacts.
      */
     get: operations['BotService_GetWorkItem'];
     put?: never;
@@ -2359,46 +2359,6 @@ export interface paths {
      */
     post: operations['BotService_AddWorkItemComment'];
     delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/items/{item_id}/dependencies': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /**
-     * Add work item dependency Adds a directed prerequisite dependency edge between two work items
-     * @description Add work item dependency Adds a directed prerequisite dependency edge between two work items.
-     */
-    post: operations['BotService_AddWorkItemDependency'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/items/{item_id}/dependencies/{depends_on_item_id}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    post?: never;
-    /**
-     * Remove work item dependency Removes a directed prerequisite dependency edge from a work item
-     * @description Remove work item dependency Removes a directed prerequisite dependency edge from a work item.
-     */
-    delete: operations['BotService_RemoveWorkItemDependency'];
     options?: never;
     head?: never;
     patch?: never;
@@ -4559,10 +4519,6 @@ export interface components {
       reply_to_ask_id?: string | null;
       selected_option_id?: string | null;
     };
-    /** @description AddWorkItemDependencyRequest adds a directed dependency edge. */
-    AddWorkItemDependencyRequest: {
-      depends_on_item_id?: string;
-    };
     /** @description AddWorkItemLinkRequest binds an external resource, session, or inbox card to a work item. */
     AddWorkItemLinkRequest: {
       inbox_item_id?: string | null;
@@ -5073,7 +5029,6 @@ export interface components {
       muted: boolean;
       name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
-      patrol_config: components['schemas']['BotPatrolConfig'];
       paused: boolean;
       project_ids: string[];
       projects: components['schemas']['BotProjectGrant'][];
@@ -5241,13 +5196,6 @@ export interface components {
       items: components['schemas']['BotView'][];
       next_cursor?: string | null;
     };
-    /** @description BotPatrolConfig defines scheduled patrol settings for a Bot. */
-    BotPatrolConfig: {
-      enabled: boolean;
-      /** Format: int32 */
-      every_sec: number;
-      precheck_cmd?: string | null;
-    };
     /** @enum {string} */
     BotPermissionMode:
       'inherit' | 'ask' | 'accept_edits' | 'smart_auto' | 'full_access';
@@ -5300,7 +5248,6 @@ export interface components {
       muted: boolean;
       name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
-      patrol_config: components['schemas']['BotPatrolConfig'];
       paused: boolean;
       project_ids: string[];
       projects: components['schemas']['BotProjectGrant'][];
@@ -6023,7 +5970,6 @@ export interface components {
       muted?: boolean | null;
       name?: string;
       notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
-      patrol_config?: components['schemas']['BotPatrolConfig'] | null;
       paused?: boolean | null;
       project_ids?: string[];
       role?: string;
@@ -6144,13 +6090,11 @@ export interface components {
     };
     /** @description CreateWorkItemRequest creates a new work item. */
     CreateWorkItemRequest: {
-      depends_on_item_ids?: string[];
       description?: string;
       done_means?: string;
       origin_bot_id?: string | null;
       owner?: string | null;
       owner_bot_id?: string;
-      parent_item_id?: string | null;
       priority?: components['schemas']['WorkItemPriority'];
       project_id?: string | null;
       session_id?: string | null;
@@ -8798,7 +8742,6 @@ export interface components {
       muted?: boolean | null;
       name?: string | null;
       notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
-      patrol_config?: components['schemas']['BotPatrolConfig'] | null;
       paused?: boolean | null;
       project_ids?: string[];
       role?: string | null;
@@ -8847,7 +8790,6 @@ export interface components {
       force_reason?: string | null;
       owner?: string | null;
       owner_bot_id?: string | null;
-      parent_item_id?: string | null;
       priority?: components['schemas']['WorkItemPriority'] | null;
       project_id?: string | null;
       session_id?: string | null;
@@ -9177,31 +9119,14 @@ export interface components {
       reply_to_question?: string | null;
       source?: components['schemas']['WorkItemSourceView'] | null;
     };
-    /**
-     * @description WorkItemDependencyView represents a single directed dependency edge with
-     *      peer work item title and status metadata.
-     */
-    WorkItemDependencyView: {
-      created_at: string;
-      depends_on_item_id: string;
-      item_id: string;
-      status?: components['schemas']['WorkItemStatus'] | null;
-      title?: string | null;
-    };
     /** @description WorkItemDetailView extends WorkItemView with links, comments, and shared artifacts. */
     WorkItemDetailView: {
       active_ask?: components['schemas']['WorkItemAskView'] | null;
       artifacts?: components['schemas']['WorkItemArtifactView'][];
       artifacts_dir?: string | null;
-      blocked_by_item_ids: string[];
-      children: components['schemas']['WorkItemView'][];
       closed_at?: string | null;
       comments?: components['schemas']['WorkItemCommentView'][];
       created_at: string;
-      dependencies: components['schemas']['WorkItemDependencyView'][];
-      dependents?: components['schemas']['WorkItemDependencyView'][];
-      /** Format: int64 */
-      depth: number;
       description: string;
       done_means: string;
       github_pr_snapshot?:
@@ -9212,7 +9137,6 @@ export interface components {
       origin_bot_name?: string | null;
       owner_bot_id: string;
       owner_bot_name: string;
-      parent_item_id?: string | null;
       /** Format: int32 */
       pending_inbox_count: number;
       pending_inbox_ids: string[];
@@ -9314,11 +9238,8 @@ export interface components {
     /** @description WorkItemView is the canonical read-only projection of a work_items record. */
     WorkItemView: {
       active_ask?: components['schemas']['WorkItemAskView'] | null;
-      blocked_by_item_ids: string[];
       closed_at?: string | null;
       created_at: string;
-      /** Format: int64 */
-      depth: number;
       description: string;
       done_means: string;
       github_pr_snapshot?:
@@ -9328,7 +9249,6 @@ export interface components {
       origin_bot_name?: string | null;
       owner_bot_id: string;
       owner_bot_name: string;
-      parent_item_id?: string | null;
       /** Format: int32 */
       pending_inbox_count: number;
       pending_inbox_ids: string[];
@@ -13129,8 +13049,6 @@ export interface operations {
         owner_bot_id?: string | null;
         origin_bot_id?: string | null;
         project_id?: string | null;
-        parent_item_id?: string | null;
-        root_only?: boolean | null;
         q?: string | null;
         cursor?: string | null;
         limit?: number | null;
@@ -13430,55 +13348,6 @@ export interface operations {
         content: {
           'application/json': components['schemas']['WorkItemCommentView'];
         };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  BotService_AddWorkItemDependency: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        item_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json': components['schemas']['AddWorkItemDependencyRequest'];
-      };
-    };
-    responses: {
-      /** @description Created */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['WorkItemDependencyView'];
-        };
-      };
-      default: components['responses']['DefaultError'];
-    };
-  };
-  BotService_RemoveWorkItemDependency: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        item_id: string;
-        depends_on_item_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description No Content */
-      204: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
       };
       default: components['responses']['DefaultError'];
     };

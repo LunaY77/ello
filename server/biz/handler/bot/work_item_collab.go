@@ -102,32 +102,6 @@ func (h *Handler) uploadMultipartAttachment(ctx context.Context, c *app.RequestC
 	return h.items.SaveAttachment(ctx, itemID, fh.Filename, fh.Header.Get("Content-Type"), data)
 }
 
-// AddWorkItemDependency handles POST /v1/items/:item_id/dependencies (HTTP 201 Created).
-func (h *Handler) AddWorkItemDependency(ctx context.Context, c *app.RequestContext) {
-	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.AddWorkItemDependencyRequest) (*workitem.DependencyView, error) {
-		scope, _, err := h.requireItemWriteScope(ctx, c, req.GetItemId())
-		if err != nil {
-			return nil, err
-		}
-		if scope != nil {
-			if err := h.items.InternalCheckReadScope(ctx, *scope, req.GetDependsOnItemId()); err != nil {
-				return nil, err
-			}
-		}
-		return h.items.AddDependency(ctx, req.GetItemId(), req.GetDependsOnItemId())
-	})
-}
-
-// RemoveWorkItemDependency handles DELETE /v1/items/:item_id/dependencies/:depends_on_item_id (HTTP 204).
-func (h *Handler) RemoveWorkItemDependency(ctx context.Context, c *app.RequestContext) {
-	pack.RunVoid(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.RemoveWorkItemDependencyRequest) error {
-		if _, _, err := h.requireItemWriteScope(ctx, c, req.GetItemId()); err != nil {
-			return err
-		}
-		return h.items.RemoveDependency(ctx, req.GetItemId(), req.GetDependsOnItemId())
-	})
-}
-
 // AddWorkItemLink handles POST /v1/items/:item_id/links (HTTP 201 Created).
 func (h *Handler) AddWorkItemLink(ctx context.Context, c *app.RequestContext) {
 	pack.RunCreated(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.AddWorkItemLinkRequest) (*workitem.LinkView, error) {

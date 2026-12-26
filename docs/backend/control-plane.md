@@ -130,9 +130,8 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 2. **会话与工作项定向筛选**：
    - `GET /v1/sessions` 支持 `parent_session_id`（按父会话筛选派生子会话）与 `origin_automation_id`（按触发自动化筛选会话），并可与 `bot_id`、`origin_bot_id`、`live=true|false`、`q` 组合查询；
    - `GET /v1/items` 支持 `session_id` 参数，SQL 条件按 `(session_id = ? OR source_session_id = ?)` 同时匹配显式绑定该会话与原话锚点源自该会话的工作项。
-3. **工作项双向依赖与权威 Swarm 归属（`WorkItemDetailView`）**：
-   - `GET /v1/items/:item_id` 在单次批量查询中水合双向依赖视图：`dependencies[]` 携带上游前置项的 `{item_id, depends_on_item_id, created_at, title, status}`，`dependents[]` 携带下游被阻塞项的 `{item_id, depends_on_item_id, created_at, title, status}`；
-   - 同步返回由服务端确定性解析的 `swarm_id`（依次核查 `swarm_task_id`、反向 `swarm_tasks.work_item_id`、`work_item_links` 的 `swarm_task`/`swarm_dispatch` 链接及关联会话的 `assigned_session_id`），客户端无需通过正则猜测归属 Swarm。
+3. **工作项权威 Swarm 归属（`WorkItemDetailView`）**：
+   - `GET /v1/items/:item_id` 返回扁平工作项详情（含 `links`、`comments`、`artifacts`、`source` 原话锚点），并同步返回由服务端确定性解析的 `swarm_id`（依次核查 `swarm_task_id`、反向 `delegation_tasks.work_item_id`、`work_item_links` 的 `swarm_task`/`swarm_dispatch` 链接及关联会话的 `assigned_session_id`），客户端无需通过正则猜测归属 Swarm。
 4. **`POST /v1/inbox/:item_id/resolve`（`kind="choice"` 原子附件与 `safefs` 校验）**：
    - `kind="choice"` 决议支持可选 `attachments[]`（上限 `32` 条、单条 `<= 512` 字节，拒绝显式 `null` 与非字符串数组项，按序去重）；支持仅凭选项、仅凭自由文本 `note` 或仅凭 `attachments[]` 完成答复；
    - `inbox.ValidateAttachmentRefs` 仅允许标准工作项附件 URI（`/v1/items/<item_id>/attachments/<filename>`）或安全裸文件名（`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`），结合 `pkg/safefs` 严格拦截控制字符、`\ ? # :`、`..` 目录穿越、Windows 扩展/NT 前缀、驱动器相对路径、NTFS ADS、尾部点号/空格及 Windows 保留设备名；当关联到具体工作项时额外核对 `<item_id>` 与目标工作项一致，阻断跨工作项附件 URI 走私；
@@ -150,7 +149,7 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | 受管浏览器 | `GET /v1/browser/profiles`、`GET /v1/browser/tabs`、`POST /v1/browser/{open,snapshot,action,batch,close,handoff-resume}` | `browser:read`、`browser:write` | 硬覆写 `HostControl=false`，仅返回可见 Profile 安全字段，禁止读写人类或他人 Bot 标签页，强制 8 处敏感文件上传拦截与禁止建删 Profile |
 | 会话与委派 | `GET /v1/sessions/:sid`、`GET /v1/sessions/:sid/delegations` | `sessions:read` | `GetSession` 严格限制自身 `session_id`；`ListSessionDelegations` 允许自身及深度 `<= 8` 的后代委派会话（越权返回 `403`） |
 | 记忆读写与检索 | `/v1/bots/:bot_id/memory[/:topic]`、`/v1/projects/:project_id/memory[/:topic]`、`POST /v1/memory/search` | `memory:read`、`memory:write` | Bot 记忆仅限自身 `bot_id`；Project 记忆校验三层项目可见性（跨 Bot / 未授权项目返回 `403`）；支持 `content` Markdown 简写 |
-| 工作项与产物 | `/v1/items` CRUD、`/comments`（支持 `kind="progress"`）、`/share[/:bot_id]`、`/links`、`/dependencies`、`/attachments[/:filename]`、`/artifacts*` | `items:read`、`items:write` | 读写复用工作项归属/共享 ACL；禁止 `force` 强制覆写；删除仅限自身发起（`origin_bot_id`）的工作项；评论作者锁定为自身 Bot |
+| 工作项与产物 | `/v1/items` CRUD、`/comments`（支持 `kind="progress"`）、`/share[/:bot_id]`、`/links`、`/attachments[/:filename]`、`/artifacts*` | `items:read`、`items:write` | 读写复用工作项归属/共享 ACL；禁止 `force` 强制覆写；删除仅限自身发起（`origin_bot_id`）的工作项；评论作者锁定为自身 Bot |
 | 自动化 | `/v1/automations/constraints`、`/v1/automations[/:automation_id]` CRUD、`/enable`、`/disable`、`/run`、`/runs[/:run_id]` | `automations:read`、`automations:write` | 仅限自身 `bot_id` 所属自动化与已授权资源；禁止触发 `POST /v1/automations/events/:event_name` |
 | 项目与工作树 | `GET /v1/projects`、`GET /v1/worktrees/ps`、`GET/POST /v1/projects/:pid/worktrees`、`POST /v1/worktrees/:wid/{handover,release}` | `projects:read`、`worktrees:read`、`worktrees:write` | 严格应用三层项目可见性；创建强制绑定自身 `owner_bot_id`（支持原子 `acquire_lease` 回滚）；`handover`/`release` 校验所有权或活跃租约 |
 | 工作台 | `/v1/workbench/{list,terminals/run,terminals/read,terminals/wait,terminals/kill,browser/open,file/open,focus,stage,cleanup}` | `workbench:read`、`workbench:write`、`workbench:focus` | 强制锁定在当前 `(bot_id, session_id, worktree_id)` 作用域，跨作用域返回 `403 auth.forbidden`；`/v1/workbench/focus` 对 `RoleAgentRun` 无条件强制 `focus=false` 防抢焦点 |

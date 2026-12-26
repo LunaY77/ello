@@ -944,7 +944,6 @@ describe('Approvals/InSessionDecision', () => {
         id: 'wi_live_paste',
         owner_bot_id: SEED_BOT_IDS.devLead,
         owner_bot_name: 'Dev Lead',
-        depth: 0,
         title: '验证 Needs you 贴图',
         description: '',
         done_means: '',
@@ -956,7 +955,6 @@ describe('Approvals/InSessionDecision', () => {
         swarm_task_id: null,
         pending_inbox_count: 1,
         pending_inbox_ids: ['inb_live_paste'],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,
@@ -1038,7 +1036,6 @@ describe('Approvals/InSessionDecision', () => {
         id: 'wi_live_guard',
         owner_bot_id: SEED_BOT_IDS.devLead,
         owner_bot_name: 'Dev Lead',
-        depth: 0,
         title: '验证附件预校验与部分成功保留',
         description: '',
         done_means: '',
@@ -1050,7 +1047,6 @@ describe('Approvals/InSessionDecision', () => {
         swarm_task_id: null,
         pending_inbox_count: 1,
         pending_inbox_ids: ['inb_live_guard'],
-        blocked_by_item_ids: [],
         progress: {
           total: 0,
           done: 0,
