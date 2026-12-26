@@ -124,12 +124,20 @@ func (e *Engine) computeNextSleepDuration(ctx context.Context) time.Duration {
 	now := e.db.Now()
 	best := e.pollInterval
 
-	a := e.db.ReaderQuery.Automation
-	if nextRow, err := a.WithContext(ctx).
-		Select(a.NextFireAt).
-		Where(a.Enabled.Eq(1), a.NextFireAt.IsNotNull()).
-		Order(a.NextFireAt.Asc()).
-		First(); err == nil && nextRow != nil && nextRow.NextFireAt != nil {
+	// Filter through active bots (enabled=1, paused=0, archived_at IS NULL) so
+	// overdue automations owned by paused/disabled/archived bots neither trigger
+	// a 10ms busy-spin loop nor head-of-line mask active bots' upcoming triggers.
+	var nextRow struct {
+		NextFireAt *string `gorm:"column:next_fire_at"`
+	}
+	if err := e.db.ReaderDB.WithContext(ctx).
+		Table("automations").
+		Select("automations.next_fire_at").
+		Joins("JOIN bots ON bots.id = automations.bot_id").
+		Where("automations.enabled = 1 AND automations.next_fire_at IS NOT NULL AND bots.enabled = 1 AND bots.paused = 0 AND bots.archived_at IS NULL").
+		Order("automations.next_fire_at ASC").
+		Limit(1).
+		Take(&nextRow).Error; err == nil && nextRow.NextFireAt != nil {
 		if t, pErr := dal.ParseISO(*nextRow.NextFireAt); pErr == nil {
 			best = minPositiveDuration(best, t.Sub(now))
 		}
@@ -137,11 +145,17 @@ func (e *Engine) computeNextSleepDuration(ctx context.Context) time.Duration {
 		e.logger.Warn("automation: failed to query earliest next_fire_at", "err", err)
 	}
 
-	if dlRow, err := a.WithContext(ctx).
-		Select(a.DeadlineAt).
-		Where(a.Enabled.Eq(1), a.Once.Eq(1), a.DeadlineAt.IsNotNull()).
-		Order(a.DeadlineAt.Asc()).
-		First(); err == nil && dlRow != nil && dlRow.DeadlineAt != nil {
+	var dlRow struct {
+		DeadlineAt *string `gorm:"column:deadline_at"`
+	}
+	if err := e.db.ReaderDB.WithContext(ctx).
+		Table("automations").
+		Select("automations.deadline_at").
+		Joins("JOIN bots ON bots.id = automations.bot_id").
+		Where("automations.enabled = 1 AND automations.once = 1 AND automations.deadline_at IS NOT NULL AND bots.enabled = 1 AND bots.paused = 0 AND bots.archived_at IS NULL").
+		Order("automations.deadline_at ASC").
+		Limit(1).
+		Take(&dlRow).Error; err == nil && dlRow.DeadlineAt != nil {
 		if t, pErr := dal.ParseISO(*dlRow.DeadlineAt); pErr == nil {
 			best = minPositiveDuration(best, t.Sub(now))
 		}

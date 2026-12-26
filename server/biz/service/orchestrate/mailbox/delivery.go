@@ -34,11 +34,11 @@ type deliveryBatchCycle struct {
 	res     deliveryBatchResult
 }
 
-// deliverViaScheduler delivers the first arrival on an idle target session
-// immediately (zero upfront coalesce delay) while keeping a per-session
-// delivery cycle active for the duration of the in-flight submission. Any
-// concurrent messages arriving while that submission is in flight wait for the
-// cycle to finish and are then claimed together in a single coalesced batch.
+// deliverViaScheduler coalesces concurrent pending mailbox messages for the
+// same target session over a short per-session window (DefaultDeliveryCoalesceWindow,
+// 80ms) before submitting a single wakeup batch to RunSchedulerPort, while also
+// keeping the cycle active while submission is in flight so additional arrivals
+// are claimed together in the next batch.
 func (s *Service) deliverViaScheduler(ctx context.Context, row *model.BotMessage) (*string, *string, *string, *model.BotMessage) {
 	if s.scheduler == nil || row.ToSessionID == nil || *row.ToSessionID == "" {
 		return nil, nil, nil, row

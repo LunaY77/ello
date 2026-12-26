@@ -1357,3 +1357,88 @@ func TestArtifactStoreConcurrentRegisterManifestRaceFree(t *testing.T) {
 		}
 	}
 }
+
+func TestInternalGetItemResolvesThreeSegmentParentCallIDSwarmScope(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+
+	now := fx.db.NowISO()
+	swarmID := "swm_3seg_wi_1"
+	taskID := "stask_3seg_wi_1"
+	if err := fx.db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+		ID:                   taskID,
+		SwarmID:              swarmID,
+		CoordinatorSessionID: fx.sessA,
+		Title:                "Three-segment parent_call_id scope task",
+		Status:               "running",
+		AssignedBotID:        &fx.botA,
+		AssignedSessionID:    &fx.sessA,
+		OriginBotID:          &fx.botA,
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}); err != nil {
+		t.Fatalf("seed delegation_task: %v", err)
+	}
+
+	item, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID:  fx.botA,
+		SwarmTaskID: &taskID,
+		Title:       "Swarm-scoped work item",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	// Bot B has a session whose ONLY Swarm membership is 3-segment parent_call_id
+	// ("swarm:<swarm_id>:<bot_id>"), with no row in delegation_tasks/delegation_dispatches.
+	sameSwarmParent := "swarm:" + swarmID + ":" + fx.botB
+	sameSwarmSess := "sess_3seg_same_wi"
+	if err := fx.db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:           sameSwarmSess,
+		SessionKind:  "project",
+		BotID:        fx.botB,
+		HarnessID:    "native",
+		Title:        "Swarm peer session",
+		ParentCallID: &sameSwarmParent,
+		Revision:     1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed sameSwarmSess: %v", err)
+	}
+
+	got, err := fx.svc.InternalGetItem(ctx, workitem.InternalCallerScope{
+		BotID:     fx.botB,
+		SessionID: sameSwarmSess,
+	}, item.ID)
+	if err != nil {
+		t.Fatalf("InternalGetItem for same-swarm 3-segment parent_call_id failed: %v", err)
+	}
+	if got.ID != item.ID {
+		t.Fatalf("got item %q, want %q", got.ID, item.ID)
+	}
+
+	// Bot C with a different 3-segment swarm ID must still be rejected with 403.
+	otherSwarmParent := "swarm:swm_other_999:" + fx.botC
+	otherSwarmSess := "sess_3seg_other_wi"
+	if err := fx.db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:           otherSwarmSess,
+		SessionKind:  "project",
+		BotID:        fx.botC,
+		HarnessID:    "native",
+		Title:        "Other swarm session",
+		ParentCallID: &otherSwarmParent,
+		Revision:     1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed otherSwarmSess: %v", err)
+	}
+	if _, err := fx.svc.InternalGetItem(ctx, workitem.InternalCallerScope{
+		BotID:     fx.botC,
+		SessionID: otherSwarmSess,
+	}, item.ID); !errors.Is(err, errno.AuthForbidden) {
+		t.Fatalf("InternalGetItem for foreign-swarm 3-segment parent_call_id = %v, want 403 auth.forbidden", err)
+	}
+}

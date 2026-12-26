@@ -300,8 +300,12 @@ func (e *Engine) resolveCallerSwarmIDOnQuery(ctx context.Context, q *query.Query
 	if sErr != nil {
 		return "", sErr
 	}
-	if sess.ParentCallID != nil && strings.HasPrefix(*sess.ParentCallID, "swarm:") {
-		return strings.TrimPrefix(*sess.ParentCallID, "swarm:"), nil
+	if sess.ParentCallID == nil || !strings.HasPrefix(*sess.ParentCallID, "swarm:") {
+		return "", nil
+	}
+	parts := strings.SplitN(*sess.ParentCallID, ":", 3)
+	if len(parts) >= 2 && parts[1] != "" {
+		return parts[1], nil
 	}
 	return "", nil
 }

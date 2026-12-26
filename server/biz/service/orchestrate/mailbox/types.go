@@ -64,7 +64,7 @@ const (
 	DefaultHotWaitTimeout         = 180 * time.Second
 	DefaultMaxPendingWaiters      = 1024
 	DefaultMaxThreadHops          = 6
-	DefaultDeliveryCoalesceWindow = 0
+	DefaultDeliveryCoalesceWindow = 80 * time.Millisecond
 	DefaultMaxDeliveryBatchSize   = 20
 
 	// MailSendUsageHint documents all message kinds accepted by `ello mail send`.
