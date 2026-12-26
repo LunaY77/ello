@@ -22,6 +22,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 )
 
 const (
@@ -118,8 +119,7 @@ type Manager struct {
 	inboundMu   sync.RWMutex
 	inboundSink InboundSink
 
-	locksMu sync.Mutex
-	locks   map[string]*sync.Mutex
+	locks *keylock.Map[string]
 
 	runMu   sync.RWMutex
 	running map[string]Adapter
@@ -139,7 +139,7 @@ func NewManager(db *dal.DBPair, adapters *AdapterRegistry, opts ...ManagerOption
 	m := &Manager{
 		db:       db,
 		adapters: adapters,
-		locks:    make(map[string]*sync.Mutex),
+		locks:    keylock.New[string](),
 		running:  make(map[string]Adapter),
 	}
 	for _, opt := range opts {
@@ -230,15 +230,7 @@ func (m *Manager) assertAccepting() error {
 }
 
 func (m *Manager) lockConnector(connectorID string) func() {
-	m.locksMu.Lock()
-	mu, ok := m.locks[connectorID]
-	if !ok {
-		mu = &sync.Mutex{}
-		m.locks[connectorID] = mu
-	}
-	m.locksMu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	return m.locks.Lock(connectorID)
 }
 
 // Get returns the sanitized control-plane view for connectorID.

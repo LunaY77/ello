@@ -16,6 +16,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/LunaY77/ello/server/biz/app"
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -72,11 +74,11 @@ func pairTestDevice(t *testing.T, baseURL, adminToken, role, name, platform stri
 
 // TestHealthBootstrapAndSettingsOptimisticLock exercises GET /v1/health,
 // GET /v1/bootstrap, GET/PATCH /v1/settings (including 409 common.revision_conflict
-// and SQLite WAL persistence across a real ello-server restart).
+// and SQLite WAL persistence across an in-process app.New restart).
 func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "settings.db")
-	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
+	srv := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath})
 
 	// Missing auth -> 401 auth.unauthenticated; invalid token -> 401 auth.unauthenticated.
 	resp, raw := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/health", "", nil, nil)
@@ -173,9 +175,9 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 		t.Fatalf("expected common.revision_conflict, got %s", string(raw))
 	}
 
-	// Restart real ello-server against the same SQLite DB and verify persistence.
+	// Restart in-process server against the same SQLite DB and verify persistence.
 	srv.Stop(t)
-	srv2 := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
+	srv2 := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath})
 	resp, raw = doHTTPJSON(t, http.MethodGet, srv2.BaseURL+"/v1/settings", srv2.APIToken, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("post-restart GET /v1/settings = %d %s", resp.StatusCode, string(raw))
@@ -191,7 +193,7 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 // auth.pairing_invalid anti-enumeration, GET/PATCH /v1/devices (422 blank
 // name), and strict role isolation (403 auth.forbidden).
 func TestPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
-	srv := startRealElloServer(t, liveServerOpts{})
+	srv := startInProcessServer(t, inProcessServerOpts{})
 
 	// Create and revoke an unused pairing code.
 	resp, raw := doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/pairing/codes", srv.APIToken, nil, map[string]any{
@@ -328,7 +330,7 @@ func assertWSCloseCode(t *testing.T, addr, path, bearerToken string, wantCode in
 //   - Revoked device's own SSE terminates immediately and its token returns 401.
 //   - Bystander device's WS remains completely unaffected.
 func TestDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
-	srv := startRealElloServer(t, liveServerOpts{SSEHeartbeatMS: 100})
+	srv := startInProcessServer(t, inProcessServerOpts{SSEHeartbeatMS: 100})
 
 	devA, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Device A", "android")
 	devB, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Device B", "macos")
@@ -448,7 +450,7 @@ func TestDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 func TestChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "events.db")
-	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath, SSEHeartbeatMS: 50})
+	srv := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath, SSEHeartbeatMS: 50})
 
 	// Generate 3 distinct persisted mutations -> expect exact seq 1, 2, 3 (no duplicates).
 	dev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Tablet", "android")
@@ -520,7 +522,7 @@ func TestChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 
 	// Restart server on the same DB -> GlobalEventBus seeds latest_seq=3 with empty ring -> Last-Event-ID: 1 triggers cursor_evicted resync_required!
 	srv.Stop(t)
-	srv2 := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath, SSEHeartbeatMS: 50})
+	srv2 := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath, SSEHeartbeatMS: 50})
 	ctx3, cancel3 := context.WithCancel(context.Background())
 	defer cancel3()
 	req3, _ := http.NewRequestWithContext(ctx3, http.MethodGet, srv2.BaseURL+"/v1/events/stream", nil)
@@ -541,11 +543,11 @@ func TestChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 // TestIdempotencyBodyLimitAndListenSecurity exercises SQLite-backed
 // Idempotency-Key canonical replay & cross-resource 409 common.idempotency_conflict
 // (including persistence across restart), BodyLimit 413 common.payload_too_large,
-// CLI public bind-host rejection, and the non-loopback startup security warning.
+// public bind-host rejection, and the non-loopback startup security warning.
 func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "guards.db")
-	srv := startRealElloServer(t, liveServerOpts{
+	srv := startInProcessServer(t, inProcessServerOpts{
 		DataDir:      dataDir,
 		DBPath:       dbPath,
 		MaxBodyBytes: 2048,
@@ -593,7 +595,7 @@ func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 
 	// Verify Idempotency-Key persists in SQLite across restart.
 	srv.Stop(t)
-	srv2 := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
+	srv2 := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath})
 	resp3, _ := doHTTPJSON(t, http.MethodPatch, srv2.BaseURL+"/v1/settings", srv2.APIToken, idemHeaders,
 		`{"expected_revision":1,"keep_awake":true}`)
 	if resp3.StatusCode != http.StatusOK || resp3.Header.Get(middleware.IdempotencyReplayHeader) != "true" {
@@ -601,10 +603,9 @@ func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 	}
 
 	// 3. Listen-address security:
-	//    (a) Public bind host rejected by real ello-server CLI.
-	_, errOut, cliErr := runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "serve", "--addr", "203.0.113.10:0")
-	if cliErr == nil || !strings.Contains(errOut, "public") {
-		t.Fatalf("expected public listen host to fail, got err=%v stderr=%q", cliErr, errOut)
+	//    (a) Public bind host rejected unless --allow-public is explicitly set.
+	if err := app.ValidateListenAddress("203.0.113.10:0", false, false); err == nil || !strings.Contains(err.Error(), "public") {
+		t.Fatalf("expected public listen host to fail, got err=%v", err)
 	}
 
 	//    (b) Loopback listen emits zero non-loopback startup warning.
@@ -615,10 +616,10 @@ func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 
 	//    (c) Wildcard 0.0.0.0:0 listen emits a structured startup warning (without leaking api.token)
 	//        and accepts valid Bearer token requests while rejecting unauthenticated traffic.
-	srvWild := startRealElloServer(t, liveServerOpts{
-		DataDir:   dataDir,
-		DBPath:    dbPath,
-		ExtraArgs: []string{"--addr", "0.0.0.0:0"},
+	srvWild := startInProcessServer(t, inProcessServerOpts{
+		DataDir: dataDir,
+		DBPath:  dbPath,
+		Addr:    "0.0.0.0:0",
 	})
 	wildStderr := srvWild.stderrBuf.String()
 	if !strings.Contains(wildStderr, "event=non_loopback_listen_warning") {
@@ -640,49 +641,37 @@ func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 	}
 }
 
-// TestOfflineCLIMigrateAndDevicesListRevoke runs the compiled ello-server
-// binary end-to-end for db migrate, devices list --offline, and devices revoke
-// --offline, verifying that offline revocation takes immediate effect when
-// ello-server restarts.
-func TestOfflineCLIMigrateAndDevicesListRevoke(t *testing.T) {
+// TestOfflineDBDeviceRevocationPersistsAcrossRestart verifies direct SQLite
+// offline device listing and revocation takes immediate effect when the server
+// restarts against the same database.
+func TestOfflineDBDeviceRevocationPersistsAcrossRestart(t *testing.T) {
+	ctx := context.Background()
 	dataDir := t.TempDir()
-	dbPath := filepath.Join(dataDir, "cli.db")
+	dbPath := filepath.Join(dataDir, "offline.db")
 
-	// 1. ello-server db migrate --json
-	out, errOut, err := runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "--json", "db", "migrate")
-	if err != nil {
-		t.Fatalf("ello-server db migrate failed: %v (stderr=%s)", err, errOut)
-	}
-	var migResp map[string]any
-	if err := json.Unmarshal([]byte(out), &migResp); err != nil || migResp["ok"] != true || migResp["foreign_key_check"] != "ok" {
-		t.Fatalf("unexpected db migrate JSON: %s", out)
-	}
-
-	// 2. Boot ello-server, pair a device via HTTP, then stop ello-server.
-	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
+	// 1. Boot in-process server, pair a device via HTTP, then stop server.
+	srv := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath})
 	dev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "CLI Managed Phone", "android")
 	srv.Stop(t)
 
-	// 3. ello-server devices list --offline --json
-	out, errOut, err = runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "--json", "devices", "list", "--offline")
+	// 2. Open SQLite directly offline, verify device is listed and revoke it.
+	pair, err := dal.Open(ctx, dal.Options{Path: dbPath})
 	if err != nil {
-		t.Fatalf("ello-server devices list failed: %v (stderr=%s)", err, errOut)
+		t.Fatalf("dal.Open offline: %v", err)
 	}
-	if !strings.Contains(out, dev.GetDeviceId()) || !strings.Contains(out, "CLI Managed Phone") || strings.Contains(out, "token_hash") {
-		t.Fatalf("unexpected devices list output: %s", out)
+	listed, err := pair.Devices().List(ctx, dal.DeviceFilter{})
+	if err != nil || len(listed) != 1 || listed[0].ID != dev.GetDeviceId() {
+		_ = pair.Close()
+		t.Fatalf("offline Devices().List = (%+v, %v), want %s", listed, err, dev.GetDeviceId())
+	}
+	revoked, err := pair.Devices().Revoke(ctx, dev.GetDeviceId())
+	_ = pair.Close()
+	if err != nil || revoked.RevokedAt == nil {
+		t.Fatalf("offline Devices().Revoke = (%+v, %v), want non-nil revoked_at", revoked, err)
 	}
 
-	// 4. ello-server devices revoke --offline <id> --json
-	out, errOut, err = runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "--json", "devices", "revoke", "--offline", dev.GetDeviceId())
-	if err != nil {
-		t.Fatalf("ello-server devices revoke failed: %v (stderr=%s)", err, errOut)
-	}
-	if !strings.Contains(out, `"mode": "offline_db"`) || !strings.Contains(out, `"revoked_at"`) {
-		t.Fatalf("unexpected devices revoke output: %s", out)
-	}
-
-	// 5. Boot ello-server again and confirm the offline-revoked device token is rejected with 401.
-	srv2 := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
+	// 3. Boot server again and confirm the offline-revoked device token is rejected with 401.
+	srv2 := startInProcessServer(t, inProcessServerOpts{DataDir: dataDir, DBPath: dbPath})
 	resp, _ := doHTTPJSON(t, http.MethodGet, srv2.BaseURL+"/v1/health", dev.GetDeviceToken(), nil, nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("offline-revoked device token GET /v1/health = %d, want 401", resp.StatusCode)

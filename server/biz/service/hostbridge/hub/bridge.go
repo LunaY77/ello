@@ -79,6 +79,16 @@ func WithClock(nowFn func() time.Time) BridgeOption {
 	}
 }
 
+// WithMaxExecOutputBytes overrides the per-stream (stdout/stderr) byte ceiling
+// applied to in-memory exec output buffering (default DefaultMaxExecStreamBytes).
+func WithMaxExecOutputBytes(limit int) BridgeOption {
+	return func(b *Bridge) {
+		if limit > 0 {
+			b.maxExecStreamBytes = limit
+		}
+	}
+}
+
 type pendingRPCCall struct {
 	resultCh chan protocol.RPCCallOutcome
 }
@@ -177,13 +187,14 @@ func (bc *bridgeConn) resolvePending(id string, outcome protocol.RPCCallOutcome)
 //   - mu is never held while performing WebSocket I/O, invoking EventPublisher,
 //     or acquiring activeExecCall.mu or Registry.mu, preventing lock inversion.
 type Bridge struct {
-	cfg           protocol.Config
-	registry      *Registry
-	publisher     EventPublisher
-	redactor      *eventbus.SecretRedactor
-	onHostEvent   HostEventHook
-	artifactsRoot string
-	clock         func() time.Time
+	cfg                protocol.Config
+	registry           *Registry
+	publisher          EventPublisher
+	redactor           *eventbus.SecretRedactor
+	onHostEvent        HostEventHook
+	artifactsRoot      string
+	clock              func() time.Time
+	maxExecStreamBytes int
 
 	rpcSeq atomic.Uint64
 
@@ -199,11 +210,12 @@ type Bridge struct {
 func NewBridge(cfg protocol.Config, opts ...BridgeOption) *Bridge {
 	norm := cfg.Normalized()
 	b := &Bridge{
-		cfg:           norm,
-		redactor:      eventbus.NewSecretRedactor(),
-		conns:         make(map[string]*bridgeConn),
-		connsByDevice: make(map[string]map[string]*bridgeConn),
-		activeExecs:   make(map[string]*activeExecCall),
+		cfg:                norm,
+		redactor:           eventbus.NewSecretRedactor(),
+		maxExecStreamBytes: DefaultMaxExecStreamBytes,
+		conns:              make(map[string]*bridgeConn),
+		connsByDevice:      make(map[string]map[string]*bridgeConn),
+		activeExecs:        make(map[string]*activeExecCall),
 	}
 	for _, opt := range opts {
 		if opt != nil {

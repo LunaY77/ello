@@ -11,6 +11,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/sse"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -53,7 +54,7 @@ func (h *Hub) ServeGlobalSSEWithClient(ctx context.Context, c *app.RequestContex
 	// 15s heartbeat while guaranteeing subscription happens-before client onOpen.
 	if err := writer.WriteComment("connected"); err != nil {
 		sub.Close("write_error")
-		h.finishStream(streamID, entry)
+		h.finishStream(entry)
 		if onClose != nil {
 			onClose()
 		}
@@ -65,7 +66,7 @@ func (h *Hub) ServeGlobalSSEWithClient(ctx context.Context, c *app.RequestContex
 	gopool.CtxGo(streamCtx, func() {
 		defer close(workerDone)
 		defer sub.Close("stream_closed")
-		defer h.finishStream(streamID, entry)
+		defer h.finishStream(entry)
 		if onClose != nil {
 			defer onClose()
 		}
@@ -141,46 +142,6 @@ func (h *Hub) drainRemainingFrames(writer SSEEventWriter, sub *GlobalSubscriptio
 	}
 }
 
-// SSEStreamHandler serves a Hertz native pkg/protocol/sse stream that emits an
-// initial ready frame, sends periodic ": ping\n\n" heartbeats for cross-platform
-// (especially Windows) write-error disconnect detection, and cancels cleanly
-// when CancelStream is invoked via POST /cancel.
-func (h *Hub) SSEStreamHandler() app.HandlerFunc {
-	return func(ctx context.Context, c *app.RequestContext) {
-		streamID := string(c.QueryArgs().Peek("stream_id"))
-		if streamID == "" {
-			streamID = "default"
-		}
-		deviceID := string(c.QueryArgs().Peek("device_id"))
-
-		c.Response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
-		c.Response.Header.Set("Cache-Control", "no-cache")
-		c.Response.Header.Set("Connection", "keep-alive")
-		c.SetStatusCode(http.StatusOK)
-
-		streamCtx, cancel := context.WithCancel(ctx)
-		entry := h.registerStream(streamID, deviceID, cancel)
-
-		writer := sse.NewWriter(c)
-
-		// Publish initial ready frame synchronously before launching the
-		// background heartbeat pump via gopool.CtxGo.
-		if err := writer.WriteEvent("1", "ready", []byte(`{"status":"connected"}`)); err != nil {
-			h.finishStream(streamID, entry)
-			return
-		}
-
-		workerDone := make(chan struct{})
-		gopool.CtxGo(streamCtx, func() {
-			defer close(workerDone)
-			defer h.finishStream(streamID, entry)
-			h.RunSSEHeartbeatLoop(streamCtx, writer)
-		})
-		<-workerDone
-		c.SetConnectionClose()
-	}
-}
-
 // RunSSEHeartbeatLoop emits periodic ": ping" comments at the Hub's configured
 // heartbeat interval until ctx is cancelled or writer returns an error.
 func (h *Hub) RunSSEHeartbeatLoop(ctx context.Context, writer SSECommentWriter) {
@@ -199,15 +160,21 @@ func (h *Hub) RunSSEHeartbeatLoop(ctx context.Context, writer SSECommentWriter) 
 	}
 }
 
+// registerStream indexes an active Global SSE stream by (deviceID, streamID).
+// Scoping the key by deviceID prevents one paired device from hijacking or
+// displacing another device's stream that chooses the same ?stream_id= value,
+// while still allowing the same device to supersede its own previous stream.
 func (h *Hub) registerStream(streamID, deviceID string, cancel context.CancelFunc) *streamEntry {
+	key := streamKey{deviceID: deviceID, streamID: streamID}
 	entry := &streamEntry{
+		key:      key,
 		deviceID: deviceID,
 		cancel:   cancel,
 		done:     make(chan struct{}),
 	}
 	h.mu.Lock()
-	prev := h.streams[streamID]
-	h.streams[streamID] = entry
+	prev := h.streams[key]
+	h.streams[key] = entry
 	h.mu.Unlock()
 	if prev != nil {
 		prev.cancel()
@@ -215,25 +182,31 @@ func (h *Hub) registerStream(streamID, deviceID string, cancel context.CancelFun
 	return entry
 }
 
-func (h *Hub) finishStream(streamID string, entry *streamEntry) {
+func (h *Hub) finishStream(entry *streamEntry) {
 	entry.cancel()
 	h.mu.Lock()
-	if h.streams[streamID] == entry {
-		delete(h.streams, streamID)
+	if h.streams[entry.key] == entry {
+		delete(h.streams, entry.key)
 	}
 	h.mu.Unlock()
 	close(entry.done)
 }
 
 // CancelHandler exposes an explicit POST /cancel endpoint so clients (or
-// Windows reconnect flows) can immediately cancel an in-flight stream context.
+// Windows reconnect flows) can immediately cancel their own in-flight stream
+// context. Paired devices may cancel only streams registered under their own
+// authenticated deviceID.
 func (h *Hub) CancelHandler() app.HandlerFunc {
 	return func(ctx context.Context, c *app.RequestContext) {
 		streamID := string(c.QueryArgs().Peek("stream_id"))
 		if streamID == "" {
 			streamID = "default"
 		}
-		if err := h.CancelStream(streamID); err != nil {
+		deviceID := ""
+		if p, ok := middleware.PrincipalFromContext(ctx); ok && p != nil {
+			deviceID = p.DeviceID
+		}
+		if err := h.CancelDeviceStream(deviceID, streamID); err != nil {
 			pack.ErrorContext(ctx, c, errno.NotFound.
 				WithMessage(err.Error()).
 				WithDetails(map[string]string{"entity": "stream", "stream_id": streamID}).
@@ -244,10 +217,17 @@ func (h *Hub) CancelHandler() app.HandlerFunc {
 	}
 }
 
-// CancelStream cancels the context of an active SSE stream by streamID.
+// CancelStream cancels the active local-admin SSE stream (deviceID == "")
+// identified by streamID.
 func (h *Hub) CancelStream(streamID string) error {
+	return h.CancelDeviceStream("", streamID)
+}
+
+// CancelDeviceStream cancels the active SSE stream scoped to (deviceID, streamID).
+func (h *Hub) CancelDeviceStream(deviceID, streamID string) error {
+	key := streamKey{deviceID: deviceID, streamID: streamID}
 	h.mu.Lock()
-	entry, ok := h.streams[streamID]
+	entry, ok := h.streams[key]
 	h.mu.Unlock()
 	if !ok || entry == nil {
 		return errors.New("active stream not found")
@@ -278,11 +258,18 @@ func (h *Hub) ActiveStreamCount() int {
 	return len(h.streams)
 }
 
-// WaitStreamExited blocks until the currently active stream for streamID exits
-// or ctx expires. If no stream with streamID is active, it returns nil.
+// WaitStreamExited blocks until the active local-admin stream for streamID
+// exits or ctx expires.
 func (h *Hub) WaitStreamExited(ctx context.Context, streamID string) error {
+	return h.WaitDeviceStreamExited(ctx, "", streamID)
+}
+
+// WaitDeviceStreamExited blocks until the active stream for (deviceID, streamID)
+// exits or ctx expires. If no matching stream is active, it returns nil.
+func (h *Hub) WaitDeviceStreamExited(ctx context.Context, deviceID, streamID string) error {
+	key := streamKey{deviceID: deviceID, streamID: streamID}
 	h.mu.Lock()
-	entry, ok := h.streams[streamID]
+	entry, ok := h.streams[key]
 	h.mu.Unlock()
 	if !ok || entry == nil {
 		return nil

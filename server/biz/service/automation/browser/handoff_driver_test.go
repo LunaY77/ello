@@ -22,20 +22,14 @@ import (
 )
 
 type recordingInboxStore struct {
-	mu           sync.Mutex
-	calls        []botinbox.CreateItemInput
-	failOnceCode error
-	failedOnce   bool
+	mu    sync.Mutex
+	calls []botinbox.CreateItemInput
 }
 
 func (r *recordingInboxStore) CreateItem(_ context.Context, in botinbox.CreateItemInput) (*botinbox.ItemView, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, in)
-	if r.failOnceCode != nil && !r.failedOnce {
-		r.failedOnce = true
-		return nil, r.failOnceCode
-	}
 	return &botinbox.ItemView{
 		ID:      "inb_recorded_1",
 		Kind:    in.Kind,
@@ -386,29 +380,6 @@ func TestBrowserServiceHandoffAttributionInboxPayloadAndResume409(t *testing.T) 
 	tabAfter, _ := svc.GetTab(ctx, tabID)
 	if tabAfter.ControlEpoch != 2 {
 		t.Fatalf("control_epoch mutated after rejected duplicate resume: got %d, want 2", tabAfter.ControlEpoch)
-	}
-
-	// 6. Payload fallback: when inbox creation rejects the full 12-field payload
-	//    with common.validation_error, browser retries once with the minimal
-	//    4-field base payload and succeeds.
-	fallbackInbox := &recordingInboxStore{failOnceCode: errno.ValidationError}
-	svcFallback, _, fallbackTabID := setupTestBrowserService(t, runner, fallbackInbox)
-	mode = "payment_click"
-	if _, err := svcFallback.ExecuteAction(ctx, fallbackTabID, ActionRequest{
-		Action:   ActionClick,
-		Selector: ports.NonEmptyStrPtr("#pay"),
-	}, execCtx); err != nil {
-		t.Fatalf("minimal payload fallback action failed: %v", err)
-	}
-	fallbackPayloads := fallbackInbox.recordedPayloads()
-	if len(fallbackPayloads) != 2 {
-		t.Fatalf("expected 2 CreateItem attempts (12-field then 4-field fallback), got %d", len(fallbackPayloads))
-	}
-	if _, hasCat := fallbackPayloads[0]["category"]; !hasCat {
-		t.Fatalf("first attempt must include full 12-field attribution: %+v", fallbackPayloads[0])
-	}
-	if len(fallbackPayloads[1]) != 4 {
-		t.Fatalf("fallback attempt must submit 4 minimal base fields, got %+v", fallbackPayloads[1])
 	}
 }
 

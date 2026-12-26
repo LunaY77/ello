@@ -2,8 +2,10 @@ package core_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,5 +320,446 @@ func TestRevokeDefaultBotACLClearsDefaultBotIDAndStartEnabled(t *testing.T) {
 	// StartEnabled must start enabled healthy connectors while isolating failing ones.
 	if started := mgr.StartEnabled(ctx); started != 1 {
 		t.Fatalf("StartEnabled = %d, want 1", started)
+	}
+}
+
+type blockingSendAdapter struct {
+	failingConnectAdapter
+	inSend  chan struct{}
+	release chan struct{}
+}
+
+func (a *blockingSendAdapter) Send(_ context.Context, _ string, _ core.OutboundPayload) (core.DeliveryReceipt, error) {
+	a.sendCalls.Add(1)
+	select {
+	case a.inSend <- struct{}{}:
+	default:
+	}
+	<-a.release
+	extID := "ext_msg_1"
+	return core.DeliveryReceipt{
+		ExternalMessageID: &extID,
+		DeliveredAt:       dal.FormatISO(time.Now().UTC()),
+	}, nil
+}
+
+func TestOutboxConcurrentDeliverSingleFlightAndNoTerminalResurrection(t *testing.T) {
+	ctx := context.Background()
+	db := openCoreTestDB(t)
+	adapter := &blockingSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		inSend:                make(chan struct{}, 1),
+		release:               make(chan struct{}),
+	}
+	outbox := core.NewOutbox(db, lookupAdapterFunc(func(string) core.Adapter { return adapter }), core.OutboxConfig{}, nil)
+
+	now := db.NowISO()
+	cid := constants.MustNewPrefixedID(constants.PrefixConnector)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Connector.WithContext(ctx).Create(&model.Connector{
+			ID: cid, Kind: "feishu", Name: "RaceConn", Enabled: 1,
+			ConfigJSON: "{}", ConnectionState: "connected", Revision: 1,
+			CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+
+	row, err := outbox.Enqueue(ctx, core.OutboxEnqueueInput{
+		ConnectorID: cid, PeerID: "ou_race", Text: "single delivery", IdemKey: "idem-race-1", Kind: core.OutboxKindReply,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	statuses := make(chan core.OutboxStatus, workers)
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, dErr := outbox.DeliverItem(ctx, row.ID)
+			errs <- dErr
+			statuses <- res.Status
+		}()
+	}
+
+	// Wait until the winning worker enters adapter.Send, then release it.
+	<-adapter.inSend
+	close(adapter.release)
+	wg.Wait()
+	close(errs)
+	close(statuses)
+
+	for dErr := range errs {
+		if dErr != nil {
+			t.Fatalf("concurrent DeliverItem returned error: %v", dErr)
+		}
+	}
+	for st := range statuses {
+		if st != core.OutboxStatusSent {
+			t.Fatalf("concurrent DeliverItem status = %q, want sent", st)
+		}
+	}
+	if calls := adapter.sendCalls.Load(); calls != 1 {
+		t.Fatalf("adapter.Send called %d times under %d concurrent workers, want 1", calls, workers)
+	}
+
+	// Non-pending items (sending, dead, uncertain, cancelled, sent) MUST return
+	// idempotently with zero outbound sends and zero status resurrection.
+	adapter.sendCalls.Store(0)
+	for _, st := range []core.OutboxStatus{
+		core.OutboxStatusSending,
+		core.OutboxStatusDead,
+		core.OutboxStatusUncertain,
+		core.OutboxStatusCancelled,
+		core.OutboxStatusSent,
+	} {
+		id := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
+		if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			return nil, tx.OutboxItem.WithContext(ctx).Create(&model.OutboxItem{
+				ID: id, ConnectorID: cid, PeerID: "ou_term", Kind: "reply",
+				IdemKey: "idem-term-" + string(st), PayloadJSON: `{"text":"hello","chunks":["hello"]}`,
+				Status: string(st), CreatedAt: now, UpdatedAt: now,
+			})
+		}); err != nil {
+			t.Fatalf("seed %s row: %v", st, err)
+		}
+		res, dErr := outbox.DeliverItem(ctx, id)
+		if dErr != nil {
+			t.Fatalf("DeliverItem(%s) returned error: %v", st, dErr)
+		}
+		if res.Status != st {
+			t.Fatalf("DeliverItem(%s) mutated status to %q", st, res.Status)
+		}
+	}
+	if calls := adapter.sendCalls.Load(); calls != 0 {
+		t.Fatalf("adapter.Send called %d times for non-pending rows, want 0", calls)
+	}
+}
+
+type configurableSendAdapter struct {
+	failingConnectAdapter
+	dedupeWindow time.Duration
+	sendFn       func(ctx context.Context, peerID string, payload core.OutboundPayload) (core.DeliveryReceipt, error)
+}
+
+func (a *configurableSendAdapter) DedupeWindow() time.Duration { return a.dedupeWindow }
+
+func (a *configurableSendAdapter) Send(ctx context.Context, peerID string, payload core.OutboundPayload) (core.DeliveryReceipt, error) {
+	a.sendCalls.Add(1)
+	if a.sendFn != nil {
+		return a.sendFn(ctx, peerID, payload)
+	}
+	extID := "ext_cfg_1"
+	return core.DeliveryReceipt{ExternalMessageID: &extID, DeliveredAt: dal.FormatISO(time.Now().UTC())}, nil
+}
+
+func seedTestConnector(ctx context.Context, t *testing.T, db *dal.DBPair, name string) string {
+	t.Helper()
+	now := db.NowISO()
+	cid := constants.MustNewPrefixedID(constants.PrefixConnector)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Connector.WithContext(ctx).Create(&model.Connector{
+			ID: cid, Kind: "feishu", Name: name, Enabled: 1,
+			ConfigJSON: "{}", ConnectionState: "connected", Revision: 1,
+			CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed connector %s: %v", name, err)
+	}
+	return cid
+}
+
+func TestOutboxContextCancelDuringSendConvergesWithoutStrandingSending(t *testing.T) {
+	baseCtx := context.Background()
+	db := openCoreTestDB(t)
+
+	cidDedupe := seedTestConnector(baseCtx, t, db, "CancelDedupeConn")
+	cidNoDedupe := seedTestConnector(baseCtx, t, db, "CancelNoDedupeConn")
+	cidRaceSent := seedTestConnector(baseCtx, t, db, "CancelRaceSentConn")
+
+	inSendDedupe := make(chan struct{}, 1)
+	adapterDedupe := &configurableSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		dedupeWindow:          time.Hour,
+		sendFn: func(ctx context.Context, _ string, _ core.OutboundPayload) (core.DeliveryReceipt, error) {
+			inSendDedupe <- struct{}{}
+			<-ctx.Done()
+			return core.DeliveryReceipt{}, ctx.Err()
+		},
+	}
+
+	inSendNoDedupe := make(chan struct{}, 1)
+	adapterNoDedupe := &configurableSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		dedupeWindow:          0,
+		sendFn: func(ctx context.Context, _ string, _ core.OutboundPayload) (core.DeliveryReceipt, error) {
+			inSendNoDedupe <- struct{}{}
+			<-ctx.Done()
+			return core.DeliveryReceipt{}, ctx.Err()
+		},
+	}
+
+	inSendRaceSent := make(chan struct{}, 1)
+	adapterRaceSent := &configurableSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		dedupeWindow:          time.Hour,
+		sendFn: func(ctx context.Context, _ string, _ core.OutboundPayload) (core.DeliveryReceipt, error) {
+			inSendRaceSent <- struct{}{}
+			<-ctx.Done()
+			// Simulate remote provider accepting the request just as caller ctx cancels.
+			extID := "ext_sent_on_cancel"
+			return core.DeliveryReceipt{ExternalMessageID: &extID, DeliveredAt: dal.FormatISO(time.Now().UTC())}, nil
+		},
+	}
+
+	adapters := map[string]core.Adapter{
+		cidDedupe:   adapterDedupe,
+		cidNoDedupe: adapterNoDedupe,
+		cidRaceSent: adapterRaceSent,
+	}
+	outbox := core.NewOutbox(db, lookupAdapterFunc(func(cid string) core.Adapter { return adapters[cid] }), core.OutboxConfig{
+		MaxAttempts:      3,
+		BackoffDurations: []time.Duration{time.Second},
+	}, nil)
+
+	// 1. Cancel during adapter.Send with positive DedupeWindow -> converges to pending + next_retry_at (never stuck sending).
+	itemDedupe, err := outbox.Enqueue(baseCtx, core.OutboxEnqueueInput{
+		ConnectorID: cidDedupe, PeerID: "ou_c1", Text: "cancel with dedupe", IdemKey: "idem-cancel-dedupe", Kind: core.OutboxKindReply,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue itemDedupe: %v", err)
+	}
+	ctx1, cancel1 := context.WithCancel(baseCtx)
+	done1 := make(chan error, 1)
+	go func() {
+		_, dErr := outbox.DeliverItem(ctx1, itemDedupe.ID)
+		done1 <- dErr
+	}()
+	<-inSendDedupe
+	cancel1()
+	if dErr := <-done1; dErr == nil {
+		t.Fatal("expected delivery error when ctx cancelled during adapter.Send")
+	}
+	got1, err := db.ReaderQuery.OutboxItem.WithContext(baseCtx).Where(db.ReaderQuery.OutboxItem.ID.Eq(itemDedupe.ID)).First()
+	if err != nil {
+		t.Fatalf("read itemDedupe: %v", err)
+	}
+	if got1.Status != string(core.OutboxStatusPending) || got1.NextRetryAt == nil || got1.Attempts != 1 {
+		t.Fatalf("itemDedupe after cancel = (status=%q next_retry_at=%v attempts=%d), want pending + non-nil next_retry_at + attempts=1",
+			got1.Status, got1.NextRetryAt, got1.Attempts)
+	}
+
+	// 2. Cancel during adapter.Send with zero DedupeWindow -> converges to uncertain (never stuck sending).
+	itemNoDedupe, err := outbox.Enqueue(baseCtx, core.OutboxEnqueueInput{
+		ConnectorID: cidNoDedupe, PeerID: "ou_c2", Text: "cancel no dedupe", IdemKey: "idem-cancel-nodedupe", Kind: core.OutboxKindReply,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue itemNoDedupe: %v", err)
+	}
+	ctx2, cancel2 := context.WithCancel(baseCtx)
+	done2 := make(chan error, 1)
+	go func() {
+		_, dErr := outbox.DeliverItem(ctx2, itemNoDedupe.ID)
+		done2 <- dErr
+	}()
+	<-inSendNoDedupe
+	cancel2()
+	if dErr := <-done2; dErr == nil {
+		t.Fatal("expected delivery error when ctx cancelled on zero-dedupe adapter")
+	}
+	got2, err := db.ReaderQuery.OutboxItem.WithContext(baseCtx).Where(db.ReaderQuery.OutboxItem.ID.Eq(itemNoDedupe.ID)).First()
+	if err != nil {
+		t.Fatalf("read itemNoDedupe: %v", err)
+	}
+	if got2.Status != string(core.OutboxStatusUncertain) || got2.NextRetryAt != nil || got2.Attempts != 1 {
+		t.Fatalf("itemNoDedupe after cancel = (status=%q next_retry_at=%v attempts=%d), want uncertain + nil next_retry_at + attempts=1",
+			got2.Status, got2.NextRetryAt, got2.Attempts)
+	}
+
+	// 3. Cancel just before adapter.Send returns success -> OutboxStatusSent still commits via detached persist ctx.
+	itemSent, err := outbox.Enqueue(baseCtx, core.OutboxEnqueueInput{
+		ConnectorID: cidRaceSent, PeerID: "ou_c3", Text: "sent on cancel", IdemKey: "idem-cancel-sent", Kind: core.OutboxKindReply,
+	})
+	if err != nil {
+		t.Fatalf("Enqueue itemSent: %v", err)
+	}
+	ctx3, cancel3 := context.WithCancel(baseCtx)
+	done3 := make(chan error, 1)
+	go func() {
+		_, dErr := outbox.DeliverItem(ctx3, itemSent.ID)
+		done3 <- dErr
+	}()
+	<-inSendRaceSent
+	cancel3()
+	if dErr := <-done3; dErr != nil {
+		t.Fatalf("expected nil error when adapter.Send succeeded as ctx cancelled, got %v", dErr)
+	}
+	got3, err := db.ReaderQuery.OutboxItem.WithContext(baseCtx).Where(db.ReaderQuery.OutboxItem.ID.Eq(itemSent.ID)).First()
+	if err != nil {
+		t.Fatalf("read itemSent: %v", err)
+	}
+	if got3.Status != string(core.OutboxStatusSent) {
+		t.Fatalf("itemSent status = %q, want sent", got3.Status)
+	}
+}
+
+func TestOutboxRecoverOrphanSendingAndZeroDedupeWindowGuard(t *testing.T) {
+	ctx := context.Background()
+	db := openCoreTestDB(t)
+
+	cidWithWindow := seedTestConnector(ctx, t, db, "RecoverWindowConn")
+	cidZeroWindow := seedTestConnector(ctx, t, db, "RecoverZeroWindowConn")
+
+	adapterWithWindow := &configurableSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		dedupeWindow:          time.Hour,
+	}
+	adapterZeroWindow := &configurableSendAdapter{
+		failingConnectAdapter: failingConnectAdapter{kind: "feishu"},
+		dedupeWindow:          0,
+	}
+	adapters := map[string]core.Adapter{
+		cidWithWindow: adapterWithWindow,
+		cidZeroWindow: adapterZeroWindow,
+	}
+	outbox := core.NewOutbox(db, lookupAdapterFunc(func(cid string) core.Adapter { return adapters[cid] }), core.OutboxConfig{
+		MaxAttempts:      3,
+		BackoffDurations: []time.Duration{time.Second},
+	}, nil)
+
+	now := db.Now()
+	nowISO := dal.FormatISO(now)
+	recentSendingAt := dal.FormatISO(now.Add(-10 * time.Second))
+	expiredSendingAt := dal.FormatISO(now.Add(-2 * time.Hour))
+
+	seedRow := func(cid, idem, status, payloadJSON string, attempts int64) string {
+		t.Helper()
+		id := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
+		if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			return nil, tx.OutboxItem.WithContext(ctx).Create(&model.OutboxItem{
+				ID: id, ConnectorID: cid, PeerID: "ou_rec", Kind: "reply",
+				IdemKey: idem, PayloadJSON: payloadJSON, Status: status,
+				Attempts: attempts, CreatedAt: nowISO, UpdatedAt: nowISO,
+			})
+		}); err != nil {
+			t.Fatalf("seed row %s: %v", idem, err)
+		}
+		return id
+	}
+
+	// 1. Orphan sending with SendingAt==nil -> direct revert to pending + next_retry_at=now, attempts unchanged.
+	idNoSendingAt := seedRow(cidZeroWindow, "idem-rec-nosending", string(core.OutboxStatusSending),
+		`{"text":"pre-send crash","chunks":["pre-send crash"],"sent_count":0,"external_ids":[]}`, 0)
+
+	// 2. Orphan sending with SendingAt within positive DedupeWindow and attempts<MaxAttempts -> pending + attempts=1.
+	idWithinWindow := seedRow(cidWithWindow, "idem-rec-window-ok", string(core.OutboxStatusSending),
+		`{"text":"in-flight crash ok","chunks":["in-flight crash ok"],"sent_count":0,"external_ids":[],"sending_at":"`+recentSendingAt+`"}`, 0)
+
+	// 3. Orphan sending with SendingAt != nil and adapter DedupeWindow <= 0 -> uncertain.
+	idZeroWindow := seedRow(cidZeroWindow, "idem-rec-zero-window", string(core.OutboxStatusSending),
+		`{"text":"no dedupe crash","chunks":["no dedupe crash"],"sent_count":0,"external_ids":[],"sending_at":"`+recentSendingAt+`"}`, 0)
+
+	// 4. Orphan sending with SendingAt past positive DedupeWindow -> uncertain.
+	idExpiredWindow := seedRow(cidWithWindow, "idem-rec-expired", string(core.OutboxStatusSending),
+		`{"text":"expired crash","chunks":["expired crash"],"sent_count":0,"external_ids":[],"sending_at":"`+expiredSendingAt+`"}`, 0)
+
+	// 5. Orphan sending with SendingAt within window but attempts+1 >= MaxAttempts -> uncertain.
+	idExhausted := seedRow(cidWithWindow, "idem-rec-exhausted", string(core.OutboxStatusSending),
+		`{"text":"exhausted crash","chunks":["exhausted crash"],"sent_count":0,"external_ids":[],"sending_at":"`+recentSendingAt+`"}`, 2)
+
+	// 6. Orphan sending with corrupt payload -> dead.
+	idCorrupt := seedRow(cidWithWindow, "idem-rec-corrupt", string(core.OutboxStatusSending), "{bad-json", 0)
+
+	// 7. Pending row with SendingAt != nil on zero-window adapter (verifies dedupeWindowExpired guard directly in DeliverItem).
+	idPendingZeroWindow := seedRow(cidZeroWindow, "idem-pending-zero-window", string(core.OutboxStatusPending),
+		`{"text":"pending with sending_at","chunks":["pending with sending_at"],"sent_count":0,"external_ids":[],"sending_at":"`+recentSendingAt+`"}`, 0)
+
+	recovered, err := outbox.RecoverOrphanSending(ctx)
+	if err != nil {
+		t.Fatalf("RecoverOrphanSending: %v", err)
+	}
+	if recovered != 6 {
+		t.Fatalf("RecoverOrphanSending recovered = %d, want 6", recovered)
+	}
+
+	readRow := func(id string) *model.OutboxItem {
+		t.Helper()
+		row, rErr := db.ReaderQuery.OutboxItem.WithContext(ctx).Where(db.ReaderQuery.OutboxItem.ID.Eq(id)).First()
+		if rErr != nil {
+			t.Fatalf("read row %s: %v", id, rErr)
+		}
+		return row
+	}
+
+	r1 := readRow(idNoSendingAt)
+	if r1.Status != string(core.OutboxStatusPending) || r1.NextRetryAt == nil || r1.Attempts != 0 {
+		t.Fatalf("SendingAt==nil orphan = (status=%q next_retry_at=%v attempts=%d), want pending + next_retry_at + attempts=0",
+			r1.Status, r1.NextRetryAt, r1.Attempts)
+	}
+
+	r2 := readRow(idWithinWindow)
+	if r2.Status != string(core.OutboxStatusPending) || r2.NextRetryAt == nil || r2.Attempts != 1 {
+		t.Fatalf("within-window orphan = (status=%q next_retry_at=%v attempts=%d), want pending + next_retry_at + attempts=1",
+			r2.Status, r2.NextRetryAt, r2.Attempts)
+	}
+	var p2 map[string]any
+	if err := json.Unmarshal([]byte(r2.PayloadJSON), &p2); err != nil || p2["sending_at"] != recentSendingAt {
+		t.Fatalf("within-window orphan must preserve sending_at=%q, got %s", recentSendingAt, r2.PayloadJSON)
+	}
+
+	r3 := readRow(idZeroWindow)
+	if r3.Status != string(core.OutboxStatusUncertain) || r3.NextRetryAt != nil || r3.Attempts != 1 {
+		t.Fatalf("zero-window orphan = (status=%q next_retry_at=%v attempts=%d), want uncertain + nil next_retry_at + attempts=1",
+			r3.Status, r3.NextRetryAt, r3.Attempts)
+	}
+
+	r4 := readRow(idExpiredWindow)
+	if r4.Status != string(core.OutboxStatusUncertain) || r4.NextRetryAt != nil || r4.Attempts != 1 {
+		t.Fatalf("expired-window orphan = (status=%q next_retry_at=%v attempts=%d), want uncertain + nil next_retry_at + attempts=1",
+			r4.Status, r4.NextRetryAt, r4.Attempts)
+	}
+
+	r5 := readRow(idExhausted)
+	if r5.Status != string(core.OutboxStatusUncertain) || r5.NextRetryAt != nil || r5.Attempts != 3 {
+		t.Fatalf("exhausted orphan = (status=%q next_retry_at=%v attempts=%d), want uncertain + nil next_retry_at + attempts=3",
+			r5.Status, r5.NextRetryAt, r5.Attempts)
+	}
+
+	r6 := readRow(idCorrupt)
+	if r6.Status != string(core.OutboxStatusDead) || r6.NextRetryAt != nil || r6.Attempts != 1 {
+		t.Fatalf("corrupt orphan = (status=%q next_retry_at=%v attempts=%d), want dead + nil next_retry_at + attempts=1",
+			r6.Status, r6.NextRetryAt, r6.Attempts)
+	}
+
+	// DeliverItem on pending row with SendingAt != nil & window <= 0 must transition to uncertain without calling Send.
+	res7, err7 := outbox.DeliverItem(ctx, idPendingZeroWindow)
+	if err7 == nil || res7.Status != core.OutboxStatusUncertain {
+		t.Fatalf("DeliverItem(pending+sending_at+zeroWindow) = (%+v, %v), want status=uncertain + error", res7, err7)
+	}
+	if adapterZeroWindow.sendCalls.Load() != 0 {
+		t.Fatalf("zero-window adapter.Send called %d times on uncertain item, want 0", adapterZeroWindow.sendCalls.Load())
+	}
+
+	// ProcessDueRetries must pick up both recovered pending items (idNoSendingAt & idWithinWindow) and deliver them cleanly.
+	processed, err := outbox.ProcessDueRetries(ctx, 10)
+	if err != nil {
+		t.Fatalf("ProcessDueRetries after recovery: %v", err)
+	}
+	if processed != 2 {
+		t.Fatalf("ProcessDueRetries processed = %d, want 2", processed)
+	}
+	if got := readRow(idNoSendingAt).Status; got != string(core.OutboxStatusSent) {
+		t.Fatalf("idNoSendingAt status after retry = %q, want sent", got)
+	}
+	if got := readRow(idWithinWindow).Status; got != string(core.OutboxStatusSent) {
+		t.Fatalf("idWithinWindow status after retry = %q, want sent", got)
+	}
+	if adapterZeroWindow.sendCalls.Load() != 1 || adapterWithWindow.sendCalls.Load() != 1 {
+		t.Fatalf("send counts after recovery retry: zeroWindow=%d withWindow=%d, want 1 and 1",
+			adapterZeroWindow.sendCalls.Load(), adapterWithWindow.sendCalls.Load())
 	}
 }

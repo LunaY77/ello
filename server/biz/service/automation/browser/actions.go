@@ -71,13 +71,6 @@ type browserHandoffInboxPayload struct {
 	Domain             string          `json:"domain,omitempty"`
 }
 
-type baseBrowserHandoffInboxPayload struct {
-	Reason       string `json:"reason"`
-	BrowserTabID string `json:"browser_tab_id"`
-	Origin       string `json:"origin"`
-	Instruction  string `json:"instruction"`
-}
-
 // ExecuteAction runs a single controlled browser action with per-tab locking,
 // expected_url drift checks, permission enforcement, secret_ref boundary
 // resolution, desktop-first routing with headless fallback, and 18-category
@@ -1138,21 +1131,6 @@ func (s *Service) pauseForHandoff(
 			Payload:   fullPayload,
 		}
 		item, err := s.inbox.CreateItem(ctx, createIn)
-		if err != nil && errors.Is(err, errno.ValidationError) {
-			// Backward-compatible single fallback when the inbox validator on
-			// an older merge baseline only accepts the 4 required handoff keys.
-			baseRaw, mErr := json.Marshal(baseBrowserHandoffInboxPayload{
-				Reason:       detection.InboxReason,
-				BrowserTabID: tab.BrowserTabID,
-				Origin:       detection.Origin,
-				Instruction:  instruction,
-			})
-			if mErr != nil {
-				return nil, fmt.Errorf("encode fallback browser_handoff payload: %w", mErr)
-			}
-			createIn.Payload = baseRaw
-			item, err = s.inbox.CreateItem(ctx, createIn)
-		}
 		if err != nil {
 			return nil, err
 		}

@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 	"github.com/gorilla/websocket"
@@ -42,8 +43,10 @@ func startTestHertzServer(t *testing.T, heartbeat time.Duration) (string, *realt
 		server.WithExitWaitTime(500*time.Millisecond),
 	)
 	h.Use(middleware.Recovery(), middleware.RequestID())
-	h.GET("/v1/ws", hub.EchoWSHandler())
-	h.GET("/v1/events/stream", hub.SSEStreamHandler())
+	h.GET("/v1/ws", hub.DeviceWSHandler(nil))
+	h.GET("/v1/events/stream", func(ctx context.Context, c *app.RequestContext) {
+		hub.ServeGlobalSSE(ctx, c, "", "", nil)
+	})
 	h.POST("/v1/events/cancel", hub.CancelHandler())
 
 	go func() {
@@ -146,16 +149,16 @@ func TestHertzStandardSSEDisconnectHeartbeatAndCancel(t *testing.T) {
 		line, readErr := reader.ReadString('\n')
 		if readErr != nil {
 			_ = rawConn.Close()
-			t.Fatalf("read SSE initial ready frame: %v", readErr)
+			t.Fatalf("read SSE initial connected comment: %v", readErr)
 		}
-		if strings.Contains(line, "event: ready") {
+		if strings.Contains(line, ":connected") || strings.Contains(line, ": connected") {
 			readySeen = true
 			break
 		}
 	}
 	if !readySeen {
 		_ = rawConn.Close()
-		t.Fatal("did not receive initial SSE ready frame")
+		t.Fatal("did not receive initial SSE connected comment")
 	}
 
 	// Abruptly reset client TCP socket to simulate Windows client crash/drop.
@@ -186,9 +189,9 @@ func TestHertzStandardSSEDisconnectHeartbeatAndCancel(t *testing.T) {
 	for i := 0; i < 16; i++ {
 		line, readErr := br.ReadString('\n')
 		if readErr != nil {
-			t.Fatalf("read SSE ready frame for cancel test: %v", readErr)
+			t.Fatalf("read SSE connected comment for cancel test: %v", readErr)
 		}
-		if strings.Contains(line, "event: ready") {
+		if strings.Contains(line, ":connected") || strings.Contains(line, ": connected") {
 			break
 		}
 	}
@@ -232,7 +235,9 @@ func TestHubDuplicateStreamIDTakeoverAndZeroTimeoutShutdown(t *testing.T) {
 		server.WithExitWaitTime(2*time.Second),
 	)
 	h.Use(middleware.Recovery(), middleware.RequestID())
-	h.GET("/v1/events/stream", hub.SSEStreamHandler())
+	h.GET("/v1/events/stream", func(ctx context.Context, c *app.RequestContext) {
+		hub.ServeGlobalSSE(ctx, c, "", "", nil)
+	})
 	h.POST("/v1/events/cancel", hub.CancelHandler())
 	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
 		hub.CancelAllStreams()
@@ -270,14 +275,14 @@ func TestHubDuplicateStreamIDTakeoverAndZeroTimeoutShutdown(t *testing.T) {
 			line, readErr := br.ReadString('\n')
 			if readErr != nil {
 				_ = resp.Body.Close()
-				t.Fatalf("read SSE ready frame: %v", readErr)
+				t.Fatalf("read SSE connected comment: %v", readErr)
 			}
-			if strings.Contains(line, "event: ready") {
+			if strings.Contains(line, ":connected") || strings.Contains(line, ": connected") {
 				return resp, br
 			}
 		}
 		_ = resp.Body.Close()
-		t.Fatal("did not receive event: ready frame")
+		t.Fatal("did not receive :connected comment")
 		return nil, nil
 	}
 

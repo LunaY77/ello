@@ -1,14 +1,8 @@
 package realtime
 
-import (
-	"time"
-
-	"github.com/gorilla/websocket"
-)
-
 // CloseAllWS atomically marks the Hub as closing so any concurrent registerWS
 // rejects immediately with closeCode, clears all active WebSocket registrations,
-// and closes every active socket once without polling.
+// and closes every active socket once through its serialized write lock.
 func (h *Hub) CloseAllWS(closeCode int, reason string) int {
 	if h == nil {
 		return 0
@@ -23,11 +17,9 @@ func (h *Hub) CloseAllWS(closeCode int, reason string) int {
 	clear(h.wsByDev)
 	h.mu.Unlock()
 
-	msg := websocket.FormatCloseMessage(closeCode, reason)
 	for _, entry := range targets {
-		if entry != nil && entry.conn != nil {
-			_ = entry.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
-			_ = entry.conn.Close()
+		if entry != nil {
+			_ = entry.writeClose(closeCode, reason)
 		}
 	}
 	return len(targets)

@@ -729,17 +729,19 @@ type ExecCancelResult struct {
 
 // ExecOutcome aggregates the final redacted output of Bridge.ExecOnHost.
 type ExecOutcome struct {
-	CallID     string            `json:"call_id"`
-	HostID     string            `json:"host_id"`
-	LeaseEpoch int64             `json:"lease_epoch"`
-	Status     ExecStatus        `json:"status"`
-	ExitCode   *int              `json:"exit_code,omitempty"`
-	Result     json.RawMessage   `json:"result,omitempty"`
-	Artifacts  []ExecArtifactRef `json:"artifacts,omitempty"`
-	DurationMs int64             `json:"duration_ms"`
-	Chunks     []ExecChunkParams `json:"chunks,omitempty"`
-	Stdout     string            `json:"stdout"`
-	Stderr     string            `json:"stderr"`
+	CallID          string            `json:"call_id"`
+	HostID          string            `json:"host_id"`
+	LeaseEpoch      int64             `json:"lease_epoch"`
+	Status          ExecStatus        `json:"status"`
+	ExitCode        *int              `json:"exit_code,omitempty"`
+	Result          json.RawMessage   `json:"result,omitempty"`
+	Artifacts       []ExecArtifactRef `json:"artifacts,omitempty"`
+	DurationMs      int64             `json:"duration_ms"`
+	Chunks          []ExecChunkParams `json:"chunks,omitempty"`
+	Stdout          string            `json:"stdout"`
+	Stderr          string            `json:"stderr"`
+	OutputTruncated bool              `json:"output_truncated,omitempty"`
+	TruncatedBytes  int64             `json:"truncated_bytes,omitempty"`
 }
 
 // BrowserEventParams represents an inbound browser.event notification payload.
@@ -803,13 +805,14 @@ func DecodeRPCIDKey(raw json.RawMessage) (string, bool) {
 // HostDisconnectedError is returned when an execution host disconnects while
 // an RPC or streaming execution is in flight, preserving partial redacted output.
 type HostDisconnectedError struct {
-	Message       string
-	HostID        string
-	CallID        string
-	Method        string
-	PartialChunks []ExecChunkParams
-	PartialStdout string
-	PartialStderr string
+	Message          string
+	HostID           string
+	CallID           string
+	Method           string
+	PartialChunks    []ExecChunkParams
+	PartialStdout    string
+	PartialStderr    string
+	PartialTruncated bool
 }
 
 // Error implements error.

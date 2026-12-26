@@ -36,7 +36,6 @@ import (
 const (
 	DefaultAckWaitTimeout    = 1500 * time.Millisecond
 	DefaultProbeInterval     = 100 * time.Millisecond
-	MaxAckHistory            = 512
 	MaxTailErrorLines        = 40
 	DefaultTerminalReadLines = wsterm.DefaultReadTailLines
 	MaxTerminalReadLines     = wsterm.MaxReadTailLines
@@ -356,6 +355,11 @@ type workbenchTerminalMeta struct {
 	lastTail      string
 }
 
+type scopedOrigin struct {
+	ownerScope string
+	originKey  string
+}
+
 // Service orchestrates the Workbench ack and internal workbench control
 // endpoints with strict caller scope isolation, real TCP/HTTP/regex readiness
 // probing, atomic stage rollback, and 4-level process-tree leases.
@@ -381,17 +385,17 @@ type Service struct {
 
 	ackMu      sync.Mutex
 	ackWaiters map[string]chan AckRecord
-	ackHistory map[string]AckRecord
-	ackOrder   []string
 
-	metaMu        sync.Mutex
-	browserOpener ManagedBrowserOpener
-	browserTabs   map[string]int
-	namedTerms    map[string]reusableTerminalRef // key: ownerScope + "::" + name
-	termMeta      map[string]*workbenchTerminalMeta
-	termOrder     []string
-	probingTerms  map[string]int
-	openedOrigins map[string]map[string]struct{} // key: ownerScope -> origin -> struct{}
+	metaMu         sync.Mutex
+	browserOpener  ManagedBrowserOpener
+	browserTabs    map[string]int
+	activeLeaseIDs map[string]struct{}
+	namedTerms     map[string]reusableTerminalRef // key: ownerScope + "::" + name
+	termMeta       map[string]*workbenchTerminalMeta
+	termOrder      []string
+	probingTerms   map[string]int
+	openedOrigins  map[string]map[string]struct{} // key: ownerScope -> origin -> struct{}
+	leaseOrigins   map[string][]scopedOrigin      // key: leaseID -> origins opened under lease
 }
 
 // NewService creates a Workbench Service with safe production defaults,
@@ -455,12 +459,13 @@ func NewService(cfg ServiceConfig) *Service {
 		shellResolver:   shellResolver,
 		browserOpener:   cfg.BrowserOpener,
 		ackWaiters:      make(map[string]chan AckRecord),
-		ackHistory:      make(map[string]AckRecord),
 		browserTabs:     make(map[string]int),
+		activeLeaseIDs:  make(map[string]struct{}),
 		namedTerms:      make(map[string]reusableTerminalRef),
 		termMeta:        make(map[string]*workbenchTerminalMeta),
 		probingTerms:    make(map[string]int),
 		openedOrigins:   make(map[string]map[string]struct{}),
+		leaseOrigins:    make(map[string][]scopedOrigin),
 	}
 	if cfg.Terminals != nil {
 		cfg.Terminals.AddExitHook(svc.handleTerminalExited)
@@ -512,6 +517,44 @@ func (s *Service) LeaseManager() *proc.LeaseManager {
 	return s.leases
 }
 
+// ActiveLeaseCount reports the number of active leases tracked by the
+// workbench service in O(1) time without cloning lease snapshots.
+func (s *Service) ActiveLeaseCount() int {
+	if s == nil {
+		return 0
+	}
+	s.metaMu.Lock()
+	n := len(s.activeLeaseIDs)
+	s.metaMu.Unlock()
+	return n
+}
+
+// ReclaimAll reclaims every active lease during server shutdown and clears
+// tracked in-memory lease metadata.
+func (s *Service) ReclaimAll(ctx context.Context, reason string) proc.CleanupReport {
+	if s == nil || s.leases == nil {
+		return proc.CleanupReport{}
+	}
+	report := s.leases.ReclaimAll(ctx, reason)
+	s.metaMu.Lock()
+	clear(s.activeLeaseIDs)
+	clear(s.browserTabs)
+	clear(s.namedTerms)
+	clear(s.openedOrigins)
+	clear(s.leaseOrigins)
+	s.metaMu.Unlock()
+	return report
+}
+
+func (s *Service) trackActiveLease(leaseID string) {
+	if leaseID == "" {
+		return
+	}
+	s.metaMu.Lock()
+	s.activeLeaseIDs[leaseID] = struct{}{}
+	s.metaMu.Unlock()
+}
+
 // ScratchDirFor returns the isolated deterministic SHA-256 scratch directory
 // path for sessionID via pkg/safefs.ScratchDirFor, preventing path traversal
 // from untrusted session IDs and staying 1:1 aligned with session visuals.
@@ -548,15 +591,6 @@ func (s *Service) RecordAck(commandID, status string, detail *string) (AckRecord
 	rec := AckRecord{CommandID: cleaned, Status: status, Detail: detail}
 
 	s.ackMu.Lock()
-	if _, exists := s.ackHistory[cleaned]; !exists {
-		s.ackOrder = append(s.ackOrder, cleaned)
-	}
-	s.ackHistory[cleaned] = rec
-	for len(s.ackOrder) > MaxAckHistory {
-		oldest := s.ackOrder[0]
-		s.ackOrder = s.ackOrder[1:]
-		delete(s.ackHistory, oldest)
-	}
 	waiter, hasWaiter := s.ackWaiters[cleaned]
 	if hasWaiter {
 		delete(s.ackWaiters, cleaned)
@@ -807,11 +841,23 @@ func (s *Service) publishWorkbenchCommand(sessionID, harness, runID string, payl
 func (s *Service) purgeLeaseMetadata(leaseID string) {
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
+	delete(s.activeLeaseIDs, leaseID)
 	delete(s.browserTabs, leaseID)
 	for k, ref := range s.namedTerms {
 		if ref.leaseID == leaseID {
 			delete(s.namedTerms, k)
 		}
+	}
+	if refs, ok := s.leaseOrigins[leaseID]; ok {
+		for _, ref := range refs {
+			if origins := s.openedOrigins[ref.ownerScope]; origins != nil {
+				delete(origins, ref.originKey)
+				if len(origins) == 0 {
+					delete(s.openedOrigins, ref.ownerScope)
+				}
+			}
+		}
+		delete(s.leaseOrigins, leaseID)
 	}
 }
 
@@ -819,7 +865,9 @@ func (s *Service) purgeScopeMetadata(ownerScope string, leases []proc.LeaseSnaps
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
 	for _, sn := range leases {
+		delete(s.activeLeaseIDs, sn.LeaseID)
 		delete(s.browserTabs, sn.LeaseID)
+		delete(s.leaseOrigins, sn.LeaseID)
 	}
 	prefix := ownerScope + "::"
 	for k := range s.namedTerms {
@@ -846,7 +894,12 @@ func (s *Service) emitCommandAndAwaitAck(
 	if s.sessionPub == nil && s.globalPub == nil {
 		return cmdID, "headless_ready"
 	}
-	hasSub := s.sessionPub != nil && s.sessionPub.SubscriberCount(caller.SessionID) > 0
+	// A desktop GUI viewing another Bot Space or Mission Control subscribes to
+	// Global SSE (?client=gui) rather than this session's stream, so check both
+	// session subscribers and active GUI subscribers before falling back to
+	// headless_ready.
+	hasSub := (s.sessionPub != nil && s.sessionPub.SubscriberCount(caller.SessionID) > 0) ||
+		s.activeGUISubscriberCount() > 0
 	var waiter chan AckRecord
 	if hasSub && s.ackWait > 0 {
 		waiter = make(chan AckRecord, 1)
@@ -983,7 +1036,7 @@ func (s *Service) BrowserOpen(
 			safeURL = u
 		}
 	} else {
-		reused = s.trackOpenedOrigin(ownerScope, safeURL, req.ReuseOrigin)
+		reused = s.trackOpenedOrigin(ownerScope, strings.TrimSpace(req.LeaseID), safeURL, req.ReuseOrigin)
 	}
 
 	if leaseIDPtr != nil && !reused {
@@ -1453,6 +1506,7 @@ func (s *Service) tryReuseWorkbenchTerminal(
 	if err != nil {
 		return "", 0, proc.LeaseSnapshot{}, false
 	}
+	s.trackActiveLease(ls.LeaseID)
 	return ref.terminalID, snap.PGID, ls, true
 }
 
@@ -1485,6 +1539,7 @@ func (s *Service) acquireOrSpawnWorkbenchTerminal(
 		return "", 0, proc.LeaseSnapshot{}, false, errno.ValidationError.WithMessage(err.Error())
 	}
 	createdLeaseID := leaseSnap.LeaseID
+	s.trackActiveLease(createdLeaseID)
 	committed := false
 	defer func() {
 		if !committed && leaseCreated {

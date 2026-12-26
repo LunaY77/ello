@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/safefs"
@@ -80,19 +79,7 @@ func EnsureConnectorMasterKey(keyPath string) ([]byte, error) {
 }
 
 func readConcurrentConnectorKeyWinner(keyPath string) ([]byte, error) {
-	var lastErr error
-	for range 8 {
-		existing, found, err := readExistingConnectorKeyFile(keyPath)
-		if err == nil && found {
-			return existing, nil
-		}
-		lastErr = err
-		runtime.Gosched()
-	}
-	if lastErr != nil {
-		return nil, fmt.Errorf("read concurrent connector.key winner: %w", lastErr)
-	}
-	return nil, fmt.Errorf("concurrent connector.key disappeared after publish: %s", keyPath)
+	return retryReadSecretWinner("connector.key", keyPath, readExistingConnectorKeyFile)
 }
 
 func readExistingConnectorKeyFile(keyPath string) ([]byte, bool, error) {

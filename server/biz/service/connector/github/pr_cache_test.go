@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 )
 
@@ -86,6 +87,13 @@ func TestViewPRCacheHitDoesNotIncrementRateLimitUsed(t *testing.T) {
 	svc := github.NewGitHubService(pair, authSvc, ghClient, nil)
 
 	// 1. Cold fetch: 3 upstream GETs -> spend=3, not_modified=false, used=13.
+	var changeEvents atomic.Int32
+	pair.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev != nil && ev.Entity == "github_snapshot" {
+			changeEvents.Add(1)
+		}
+	})
+
 	res1, err := svc.ViewPR(ctx, "LunaY77/ello#99", "github.com", false)
 	if err != nil {
 		t.Fatalf("ViewPR #1: %v", err)
@@ -93,8 +101,15 @@ func TestViewPRCacheHitDoesNotIncrementRateLimitUsed(t *testing.T) {
 	if res1.NotModified || res1.Spend != 3 || res1.RateLimit.Used != 13 {
 		t.Fatalf("ViewPR #1 = not_modified=%v spend=%d used=%d, want false/3/13", res1.NotModified, res1.Spend, res1.RateLimit.Used)
 	}
+	if got := changeEvents.Load(); got != 1 {
+		t.Fatalf("changeEvents after cold fetch = %d, want 1", got)
+	}
+	snap1, err := pair.ReaderQuery.GitHubObjectSnapshot.WithContext(ctx).First()
+	if err != nil {
+		t.Fatalf("read snapshot #1: %v", err)
+	}
 
-	// 2. Full 3-way ETag hit: 0 upstream quota spent -> not_modified=true, spend=0, used stays 13.
+	// 2. Full 3-way ETag hit: 0 upstream quota spent AND 0 DB writes / 0 change_events.
 	res2, err := svc.ViewPR(ctx, "LunaY77/ello#99", "github.com", false)
 	if err != nil {
 		t.Fatalf("ViewPR #2: %v", err)
@@ -102,8 +117,19 @@ func TestViewPRCacheHitDoesNotIncrementRateLimitUsed(t *testing.T) {
 	if !res2.NotModified || res2.Spend != 0 || res2.RateLimit.Used != 13 {
 		t.Fatalf("ViewPR #2 = not_modified=%v spend=%d used=%d, want true/0/13", res2.NotModified, res2.Spend, res2.RateLimit.Used)
 	}
+	if got := changeEvents.Load(); got != 1 {
+		t.Fatalf("changeEvents after 3-way 304 = %d, want 1 (zero DB write/broadcast on 304)", got)
+	}
+	snap2, err := pair.ReaderQuery.GitHubObjectSnapshot.WithContext(ctx).First()
+	if err != nil {
+		t.Fatalf("read snapshot #2: %v", err)
+	}
+	if snap2.UpdatedAt != snap1.UpdatedAt || snap2.SyncedAt != snap1.SyncedAt {
+		t.Fatalf("3-way 304 unexpectedly rewrote snapshot timestamps: before=(%s,%s) after=(%s,%s)",
+			snap1.UpdatedAt, snap1.SyncedAt, snap2.UpdatedAt, snap2.SyncedAt)
+	}
 
-	// 3. Partial 200 (only check-runs changed): spend=1, not_modified=false, used=14.
+	// 3. Partial 200 (only check-runs changed): spend=1, not_modified=false, used=14, triggers 1 DB update.
 	checkRunsRevision.Store(2)
 	res3, err := svc.ViewPR(ctx, "LunaY77/ello#99", "github.com", false)
 	if err != nil {
@@ -111,5 +137,8 @@ func TestViewPRCacheHitDoesNotIncrementRateLimitUsed(t *testing.T) {
 	}
 	if res3.NotModified || res3.Spend != 1 || res3.RateLimit.Used != 14 {
 		t.Fatalf("ViewPR #3 = not_modified=%v spend=%d used=%d, want false/1/14", res3.NotModified, res3.Spend, res3.RateLimit.Used)
+	}
+	if got := changeEvents.Load(); got != 2 {
+		t.Fatalf("changeEvents after partial 200 update = %d, want 2", got)
 	}
 }

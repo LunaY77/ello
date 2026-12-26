@@ -32,16 +32,16 @@ import (
 // ELLO_URL + ELLO_RUN_TOKEN, never local_admin api.token) to verify:
 //  1. When zero browser profiles exist, `ello browser open <url> --json` without
 //     `--profile-id` returns actionable common.not_found (never auth.unauthenticated).
-//  2. `ello browser profiles` (JSON + --scope-kind + --text) routes over the
+//  2. `ello browser profiles` (JSON + --scope-kind) routes over the
 //     unified GET /v1/browser/profiles endpoint, returns only the 5 safe
 //     metadata fields (id, name, scope_kind, owner_id, partition_key), and
 //     hides profiles owned by other Bots.
 //  3. `ello browser open <url> --json` without `--profile-id` succeeds over
 //     POST /v1/browser/open with zero auth.unauthenticated errors and auto-resolves the Bot's
 //     own scoped profile ahead of the global default profile.
-//  4. `ello swarm status` (JSON + --text) and `ello mail ask --wait` (JSON +
-//     --text) expose redacted, length-bounded pending_approvals[].summary text
-//     for a worker blocked on a pending cmd approval without leaking secrets.
+//  4. `ello delegate status` and `ello mail ask --wait` expose redacted,
+//     length-bounded pending_approvals[].summary text for a worker blocked on
+//     a pending cmd approval without leaking secrets.
 func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 	ctx := t.Context()
 
@@ -83,66 +83,12 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 	}))
 	defer targetSite.Close()
 
+	const modelID = "local/live-browser-approval-check"
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-browser-approval-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0,
-						"id":    callID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "bash",
-							"arguments": string(args),
-						},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE(modelID, id, callID, cmd, 45)
 	}
-
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-browser-approval-check",
-			"choices": []map[string]any{{
-				"index":         0,
-				"delta":         map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
-			}},
-		})
-		return b
-	}
-
-	extractToolOutput := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
+		return mockStopSSE(modelID, id, text)
 	}
 
 	allowFailureCmd := func(cmd string) string {
@@ -153,34 +99,11 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"tool_call_id"`
-				Content    any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		var firstUserText string
-		for _, m := range reqPayload.Messages {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					firstUserText = s
-					break
-				}
-			}
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		firstUserText := req.FirstUser
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
+		extractToolOutput := func(_ []mockOpenAIMessage, callID string) string { return req.ToolOutput(callID) }
+		reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
 
 		switch {
 		case strings.Contains(firstUserText, "SCENARIO_BROWSER_BRIDGE"):
@@ -558,7 +481,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario B failed: unexpected swarm pending approval summary %q\nraw:\n%s", swarmSummary, gotSwarmJSON)
 	}
 	if !strings.Contains(gotSwarmText, "deploy-step") {
-		t.Fatalf("Scenario B failed: swarm status --text missing approval summary:\n%s", gotSwarmText)
+		t.Fatalf("Scenario B failed: delegate status missing approval summary:\n%s", gotSwarmText)
 	}
 
 	var askParsed struct {
@@ -582,7 +505,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario B failed: unexpected mail ask approval summary %q\nraw:\n%s", askSummary, gotAskJSON)
 	}
 	if !strings.Contains(gotAskText, "deploy-step") {
-		t.Fatalf("Scenario B failed: mail ask --text missing approval summary:\n%s", gotAskText)
+		t.Fatalf("Scenario B failed: mail ask missing approval summary:\n%s", gotAskText)
 	}
 
 	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified unified /v1/browser/profiles (safe scope-isolated), auto-default browser open (bprof_bot_live -> %s), and redacted approval summary on swarm status & mail ask", srv.PID, parsedOpen.BrowserTabID)
@@ -817,7 +740,7 @@ func resolveHighRiskInboxItem(
 
 // browserBatchCmd formats an `ello browser batch` shell command that passes
 // rawJSON cleanly across POSIX shells, PowerShell 7.3+ (Standard/Windows native
-// argument passing), and legacy Windows PowerShell 5.1 / 7.0-7.2 without
+// argument passing), and Windows PowerShell 5.1 / 7.0-7.2 without
 // embedding double quotes or backslashes inside PowerShell -Command text.
 func browserBatchCmd(tabID, rawJSON string) string {
 	if runtime.GOOS == "windows" {
@@ -991,52 +914,13 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 	}
 
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 60})
-		b, _ := json.Marshal(map[string]any{
-			"id": id, "object": "chat.completion.chunk", "created": 1, "model": "local/live-352-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0, "id": callID, "type": "function",
-						"function": map[string]any{"name": "bash", "arguments": string(args)},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE("local/live-352-check", id, callID, cmd, 60)
 	}
-
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id": id, "object": "chat.completion.chunk", "created": 1, "model": "local/live-352-check",
-			"choices": []map[string]any{{
-				"index": 0, "delta": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop",
-			}},
-		})
-		return b
+		return mockStopSSE("local/live-352-check", id, text)
 	}
-
-	extractToolOutput := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
+	extractToolOutput := func(msgs []mockOpenAIMessage, callID string) string {
+		return (mockOpenAIRequest{Messages: msgs}).ToolOutput(callID)
 	}
 
 	t.Run("inline_approve_deny_full_access_and_smart_auto", func(t *testing.T) {
@@ -1067,33 +951,10 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		)
 
 		llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body, _ := io.ReadAll(r.Body)
-			var reqPayload struct {
-				Messages []struct {
-					Role       string `json:"role"`
-					ToolCallID string `json:"tool_call_id"`
-					Content    any    `json:"content"`
-				} `json:"messages"`
-			}
-			_ = json.Unmarshal(body, &reqPayload)
-			var firstUser string
-			for _, m := range reqPayload.Messages {
-				if m.Role == "user" {
-					if s, ok := m.Content.(string); ok {
-						firstUser = s
-						break
-					}
-				}
-			}
-
-			w.Header().Set("Content-Type", "text/event-stream")
-			flusher, _ := w.(http.Flusher)
-			writeChunk := func(chunk []byte) {
-				_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-				if flusher != nil {
-					flusher.Flush()
-				}
-			}
+			req := parseMockOpenAIRequest(r)
+			firstUser := req.FirstUser
+			reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
+			writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
 
 			switch {
 			case strings.Contains(firstUser, "SCENARIO_ASK_AND_SMART_AUTO"):
@@ -1404,24 +1265,9 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		)
 
 		llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body, _ := io.ReadAll(r.Body)
-			var reqPayload struct {
-				Messages []struct {
-					Role       string `json:"role"`
-					ToolCallID string `json:"tool_call_id"`
-					Content    any    `json:"content"`
-				} `json:"messages"`
-			}
-			_ = json.Unmarshal(body, &reqPayload)
-
-			w.Header().Set("Content-Type", "text/event-stream")
-			flusher, _ := w.(http.Flusher)
-			writeChunk := func(chunk []byte) {
-				_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-				if flusher != nil {
-					flusher.Flush()
-				}
-			}
+			req := parseMockOpenAIRequest(r)
+			reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
+			writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
 
 			mu.Lock()
 			turnCount++
@@ -1727,7 +1573,7 @@ func main() {
 	return binPath
 }
 
-// TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases boots a real compiled
+// TestL1BrowserHandoffCLIAndWorkbenchLeases boots a real compiled
 // ello-server + ello CLI in an isolated temporary ELLO_HOME (zero host writes,
 // zero host browser popups, exact PID teardown) and verifies:
 //  1. Real headless Chromium screenshot --out across random-noise canvas pages:
@@ -1740,9 +1586,9 @@ func main() {
 //     without polluting tab.url; genuine payment page triggers handoff with full
 //     attribution and resumable control_epoch transition.
 //  5. Real PTY one-shot command auto-reconciles its lease on exit (0 zombie
-//     leases in space list) and real listening PTY server reports snake_case
+//     leases in workbench list) and real listening PTY server reports snake_case
 //     SpaceCleanupReport with real released_ports.
-func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
+func TestL1BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	ctx := t.Context()
 
 	// Local loopback site with random-noise canvas, attachment download, and checkout page.
@@ -1819,51 +1665,15 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		doneOnce        sync.Once
 	)
 
+	const handoffModelID = "local/live-browser-handoff-check"
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 60})
-		b, _ := json.Marshal(map[string]any{
-			"id": id, "object": "chat.completion.chunk", "created": 1, "model": "local/live-355-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0, "id": callID, "type": "function",
-						"function": map[string]any{"name": "bash", "arguments": string(args)},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE(handoffModelID, id, callID, cmd, 60)
 	}
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id": id, "object": "chat.completion.chunk", "created": 1, "model": "local/live-355-check",
-			"choices": []map[string]any{{
-				"index": 0, "delta": map[string]any{"role": "assistant", "content": text}, "finish_reason": "stop",
-			}},
-		})
-		return b
+		return mockStopSSE(handoffModelID, id, text)
 	}
-	extractToolOutput := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
+	extractToolOutput := func(msgs []mockOpenAIMessage, callID string) string {
+		return (mockOpenAIRequest{Messages: msgs}).ToolOutput(callID)
 	}
 	captureExitCmd := func(cmd string) string {
 		if runtime.GOOS == "windows" {
@@ -1876,24 +1686,9 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"tool_call_id"`
-				Content    any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
 
 		mu.Lock()
 		turn++
@@ -2070,13 +1865,13 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		t.Fatalf("mkdir elloHome: %v", err)
 	}
 	modelsJSON := fmt.Sprintf(`{
-  "default": "local/live-355-check",
+  "default": %q,
   "base_url": %q,
-  "api_key": "sk-local-live-355-key-123456",
+  "api_key": "sk-local-live-browser-handoff-key-123456",
   "models": [
-    {"id": "local/live-355-check", "name": "Local Live 355 Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
+    {"id": %q, "name": "Local Live Browser Handoff Check", "context": 128000, "output": 4096, "images": false, "efforts": []}
   ]
-}`, llmServer.URL+"/v1")
+}`, handoffModelID, llmServer.URL+"/v1", handoffModelID)
 	if err := os.WriteFile(filepath.Join(elloHome, "models.json"), []byte(modelsJSON), 0o600); err != nil {
 		t.Fatalf("write models.json: %v", err)
 	}
@@ -2097,14 +1892,14 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}
 
 	botResp, botBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/bots", srv.APIToken, map[string]any{
-		"name":                    "Issue355LiveBot",
-		"role":                    "Issue 355 L1 Verifier",
+		"name":                    "BrowserHandoffLiveBot",
+		"role":                    "Browser Handoff L1 Verifier",
 		"default_harness_id":      "native",
-		"default_model":           "local/live-355-check",
+		"default_model":           handoffModelID,
 		"default_permission_mode": "full_access",
 	})
 	if botResp.StatusCode != http.StatusCreated {
-		t.Fatalf("create Issue355LiveBot = %d (%s)", botResp.StatusCode, string(botBody))
+		t.Fatalf("create BrowserHandoffLiveBot = %d (%s)", botResp.StatusCode, string(botBody))
 	}
 	var createdBot struct {
 		ID            string  `json:"id"`
@@ -2115,16 +1910,16 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 	}
 
 	msgResp, msgBody := doJSONRequest(ctx, t, http.MethodPost, srv.BaseURL+"/v1/sessions/"+*createdBot.HomeSessionID+"/messages", srv.APIToken, map[string]any{
-		"parts": []map[string]any{{"type": "text", "text": "RUN_ISSUE_355_L1"}},
+		"parts": []map[string]any{{"type": "text", "text": "RUN_BROWSER_HANDOFF_L1"}},
 	})
 	if msgResp.StatusCode != http.StatusAccepted {
-		t.Fatalf("start Issue 355 L1 run = %d (%s)", msgResp.StatusCode, string(msgBody))
+		t.Fatalf("start browser handoff L1 run = %d (%s)", msgResp.StatusCode, string(msgBody))
 	}
 
 	select {
 	case <-doneCh:
 	case <-time.After(150 * time.Second):
-		t.Fatalf("timed out waiting for Issue 355 L1 verification\nlogs:\n%s", srv.CombinedLogs())
+		t.Fatalf("timed out waiting for browser handoff L1 verification\nlogs:\n%s", srv.CombinedLogs())
 	}
 
 	mu.Lock()
@@ -2236,8 +2031,8 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		}
 		if !dlEnv.OK || len(dlEnv.Effects.Downloads) == 0 ||
 			dlEnv.Effects.Downloads[0].Filename != "report.csv" ||
-			dlEnv.Effects.Downloads[0].InitiatedByBotName != "Issue355LiveBot" {
-			t.Fatalf("expected structured download attribution (report.csv + Issue355LiveBot), got %+v\nraw:\n%s", dlEnv, gotDownload)
+			dlEnv.Effects.Downloads[0].InitiatedByBotName != "BrowserHandoffLiveBot" {
+			t.Fatalf("expected structured download attribution (report.csv + BrowserHandoffLiveBot), got %+v\nraw:\n%s", dlEnv, gotDownload)
 		}
 		if strings.Contains(dlEnv.Effects.URL, "/download/report.csv") {
 			t.Fatalf("download navigation polluted tab URL: got %q", dlEnv.Effects.URL)
@@ -2245,14 +2040,14 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		// 5. Genuine /checkout triggered payment_checkout handoff with full attribution,
 		//    follow-up action returned 409 common.conflict (EXIT_CODE=5) with handoff
 		//    attribution, and handoff-resume succeeded.
-		if !strings.Contains(gotCheckout, "payment_checkout") || !strings.Contains(gotCheckout, "命中支付确认规则") || !strings.Contains(gotCheckout, "Issue355LiveBot") {
+		if !strings.Contains(gotCheckout, "payment_checkout") || !strings.Contains(gotCheckout, "命中支付确认规则") || !strings.Contains(gotCheckout, "BrowserHandoffLiveBot") {
 			t.Fatalf("expected payment_checkout handoff with attribution, got:\n%s", gotCheckout)
 		}
 		if !strings.Contains(gotBlocked, "common.conflict") ||
 			!strings.Contains(gotBlocked, "EXIT_CODE=5") ||
 			!strings.Contains(gotBlocked, "命中支付确认规则") ||
 			!strings.Contains(gotBlocked, "payment_checkout") ||
-			!strings.Contains(gotBlocked, "Issue355LiveBot") ||
+			!strings.Contains(gotBlocked, "BrowserHandoffLiveBot") ||
 			!strings.Contains(gotBlocked, "human handoff") {
 			t.Fatalf("expected blocked action common.conflict (EXIT_CODE=5) with handoff attribution, got:\n%s", gotBlocked)
 		}
@@ -2343,7 +2138,7 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		t.Fatalf("TCP port %d remained open after space cleanup", gotTCPPort)
 	}
 
-	t.Logf("L1 Issue #355 passed: server_pid=%d has_chrome=%v tab_id=%s tcp_port=%d released_ports=%v", srv.PID, hasChrome, gotTabID, gotTCPPort, cleanResp.Report.ReleasedPorts)
+	t.Logf("L1 browser handoff and workbench leases passed: server_pid=%d has_chrome=%v tab_id=%s tcp_port=%d released_ports=%v", srv.PID, hasChrome, gotTabID, gotTCPPort, cleanResp.Report.ReleasedPorts)
 }
 
 // TestL1BrowserOpenInitialNavHostActionAndActivityDedup boots a real compiled
@@ -2397,85 +2192,18 @@ ctx.fillRect(40, 40, 240, 120);
 		doneOnce     sync.Once
 		canvasURL    = canvasSrv.URL + "/canvas-safe.html"
 	)
-	extractToolOutput := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
-	}
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-browser-open-nav",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0,
-						"id":    callID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "bash",
-							"arguments": string(args),
-						},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE("local/live-browser-open-nav", id, callID, cmd, 45)
 	}
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-browser-open-nav",
-			"choices": []map[string]any{{
-				"index":         0,
-				"delta":         map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
-			}},
-		})
-		return b
+		return mockStopSSE("local/live-browser-open-nav", id, text)
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"tool_call_id"`
-				Content    any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
+		extractToolOutput := func(_ []mockOpenAIMessage, callID string) string { return req.ToolOutput(callID) }
 
 		mu.Lock()
 		if out := extractToolOutput(reqPayload.Messages, "call_open_canvas"); out != "" && openedTabID == "" {

@@ -634,6 +634,7 @@ func (s *Service) markTermMetaExited(terminalID string, pgid int, exitCode *int,
 	if tail != "" {
 		meta.lastTail = tail
 	}
+	s.evictExitedTermMetaLocked()
 }
 
 func (s *Service) recordTermMeta(meta *workbenchTerminalMeta) {
@@ -646,13 +647,33 @@ func (s *Service) recordTermMeta(meta *workbenchTerminalMeta) {
 		s.termOrder = append(s.termOrder, meta.terminalID)
 	}
 	s.termMeta[meta.terminalID] = meta
-	for len(s.termOrder) > maxRetainedTermMeta {
-		oldest := s.termOrder[0]
-		s.termOrder = s.termOrder[1:]
-		if oldestMeta, ok := s.termMeta[oldest]; ok && oldestMeta.exited {
-			delete(s.termMeta, oldest)
-		}
+	s.evictExitedTermMetaLocked()
+}
+
+// evictExitedTermMetaLocked bounds retained terminal metadata to
+// maxRetainedTermMeta by evicting only already-exited entries in FIFO order.
+// Active (non-exited) terminals remain in termOrder so long-lived processes
+// are never orphaned and become eligible for eviction as soon as they exit.
+func (s *Service) evictExitedTermMetaLocked() {
+	if len(s.termOrder) <= maxRetainedTermMeta {
+		return
 	}
+	excess := len(s.termOrder) - maxRetainedTermMeta
+	kept := s.termOrder[:0]
+	for _, id := range s.termOrder {
+		meta, ok := s.termMeta[id]
+		if !ok {
+			continue
+		}
+		if excess > 0 && meta.exited {
+			delete(s.termMeta, id)
+			excess--
+			continue
+		}
+		kept = append(kept, id)
+	}
+	clear(s.termOrder[len(kept):])
+	s.termOrder = kept
 }
 
 func (s *Service) beginTerminalProbe(terminalID string) {
@@ -1104,7 +1125,7 @@ func (s *Service) pruneExitedTerminals(ownerScope string) int {
 	return len(prunedIDs)
 }
 
-func (s *Service) trackOpenedOrigin(ownerScope, safeURL string, reuseOrigin bool) bool {
+func (s *Service) trackOpenedOrigin(ownerScope, leaseID, safeURL string, reuseOrigin bool) bool {
 	originKey := extractOriginKey(safeURL)
 	if originKey == "" {
 		return false
@@ -1118,6 +1139,12 @@ func (s *Service) trackOpenedOrigin(ownerScope, safeURL string, reuseOrigin bool
 	}
 	_, alreadyOpen := origins[originKey]
 	origins[originKey] = struct{}{}
+	if leaseID != "" {
+		s.leaseOrigins[leaseID] = append(s.leaseOrigins[leaseID], scopedOrigin{
+			ownerScope: ownerScope,
+			originKey:  originKey,
+		})
+	}
 	return reuseOrigin && alreadyOpen
 }
 

@@ -1,5 +1,3 @@
-// Package app wires the unified Hertz HTTP/SSE/WS control-plane server,
-// SQLite DAL, domain services, and lifecycle orchestration for ello-server.
 package app
 
 import (

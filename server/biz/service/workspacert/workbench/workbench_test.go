@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -792,5 +794,152 @@ func TestWorkbenchGlobalBroadcastAndFourTierLeaseCleanupEvents(t *testing.T) {
 		if !reclaimedOnGlobal[wantID] {
 			t.Fatalf("missing global cleanup_lease broadcast for %q (got %v)", wantID, reclaimedOnGlobal)
 		}
+	}
+}
+
+type staticGUICounter int
+
+func (c staticGUICounter) ActiveGUISubscriberCount() int { return int(c) }
+
+type notifyingGlobalPub struct {
+	cmdCh chan workbenchCommandPayload
+}
+
+func (n *notifyingGlobalPub) PublishNamed(eventName, _, _, _ string, _ *int64, payload any, _ map[string]string, _ int64) {
+	if eventName != "workbench.command" {
+		return
+	}
+	if p, ok := payload.(workbenchCommandPayload); ok {
+		n.cmdCh <- p
+	}
+}
+
+func TestWorkbenchAwaitsAckWithGlobalGUISubscriberAndEvictsExitedTermMeta(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	// Zero session subscribers, 1 active Global SSE GUI subscriber:
+	// emitCommandAndAwaitAck MUST wait for Ack instead of returning headless_ready.
+	globPub := &notifyingGlobalPub{cmdCh: make(chan workbenchCommandPayload, 4)}
+	svc := NewService(ServiceConfig{
+		ElloHome:        tmp,
+		GlobalPublisher: globPub,
+		GUICounter:      staticGUICounter(1),
+		AckWaitTimeout:  2 * time.Second,
+	})
+
+	caller := CallerScope{BotID: "bot_gui_ack", SessionID: "sess_gui_ack", RunID: "run_gui_ack"}
+	doneCh := make(chan *SpaceBrowserOpenResponse, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, err := svc.BrowserOpen(ctx, caller, SpaceBrowserOpenRequest{
+			URL: "http://127.0.0.1:8080/preview",
+		})
+		doneCh <- res
+		errCh <- err
+	}()
+
+	var cmdID string
+	select {
+	case ev := <-globPub.cmdCh:
+		cmdID = ev.CommandID
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for workbench.command on GlobalPublisher")
+	}
+	if _, err := svc.RecordAck(cmdID, "layout_applied", nil); err != nil {
+		t.Fatalf("RecordAck: %v", err)
+	}
+	if err := <-errCh; err != nil {
+		t.Fatalf("BrowserOpen: %v", err)
+	}
+	res := <-doneCh
+	if res.AckStatus != "layout_applied" {
+		t.Fatalf("AckStatus = %q, want layout_applied (must not return headless_ready when GUI subscriber is active)", res.AckStatus)
+	}
+
+	// Verify purgeLeaseMetadata cleans openedOrigins bound to the reclaimed lease.
+	ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
+	leaseSnap, err := svc.LeaseManager().CreateOrReuse(proc.LeaseSpec{
+		Level:      proc.LeaseLevelRun,
+		OwnerScope: ownerScope,
+		SessionID:  caller.SessionID,
+		RunID:      caller.RunID,
+	})
+	if err != nil {
+		t.Fatalf("CreateOrReuse: %v", err)
+	}
+	svc.trackActiveLease(leaseSnap.LeaseID)
+	if svc.ActiveLeaseCount() != 1 {
+		t.Fatalf("ActiveLeaseCount = %d, want 1", svc.ActiveLeaseCount())
+	}
+	if reused := svc.trackOpenedOrigin(ownerScope, leaseSnap.LeaseID, "http://127.0.0.1:9090/a", true); reused {
+		t.Fatal("first open should not be marked reused")
+	}
+	if reused := svc.trackOpenedOrigin(ownerScope, leaseSnap.LeaseID, "http://127.0.0.1:9090/b", true); !reused {
+		t.Fatal("second open on same origin should be marked reused")
+	}
+	svc.purgeLeaseMetadata(leaseSnap.LeaseID)
+	if svc.ActiveLeaseCount() != 0 {
+		t.Fatalf("ActiveLeaseCount after purge = %d, want 0", svc.ActiveLeaseCount())
+	}
+	if reused := svc.trackOpenedOrigin(ownerScope, "", "http://127.0.0.1:9090/c", true); reused {
+		t.Fatal("expected openedOrigins entry to be cleared after purgeLeaseMetadata")
+	}
+
+	// Verify long-lived active terminal stays tracked in termOrder across >256
+	// short-lived terminals and is evicted promptly once it finally exits.
+	svc.recordTermMeta(&workbenchTerminalMeta{terminalID: "term_long_lived", ownerScope: ownerScope})
+	for i := range maxRetainedTermMeta + 40 {
+		id := fmt.Sprintf("term_short_%03d", i)
+		svc.recordTermMeta(&workbenchTerminalMeta{terminalID: id, ownerScope: ownerScope, exited: true})
+	}
+	svc.metaMu.Lock()
+	_, longPresent := svc.termMeta["term_long_lived"]
+	inOrder := false
+	for _, id := range svc.termOrder {
+		if id == "term_long_lived" {
+			inOrder = true
+			break
+		}
+	}
+	metaCount := len(svc.termMeta)
+	svc.metaMu.Unlock()
+	if !longPresent || !inOrder {
+		t.Fatalf("active long-lived terminal dropped from tracking: present=%v inOrder=%v", longPresent, inOrder)
+	}
+	if metaCount > maxRetainedTermMeta {
+		t.Fatalf("termMeta grew beyond cap: %d > %d", metaCount, maxRetainedTermMeta)
+	}
+
+	// Once term_long_lived exits, recording one more terminal must evict it
+	// first because it remained at the front of termOrder (never orphaned).
+	svc.markTermMetaExited("term_long_lived", 0, nil, "")
+	svc.recordTermMeta(&workbenchTerminalMeta{terminalID: "term_after_long_exit", ownerScope: ownerScope})
+	svc.metaMu.Lock()
+	_, stillPresent := svc.termMeta["term_long_lived"]
+	svc.metaMu.Unlock()
+	if stillPresent {
+		t.Fatal("expected long-lived terminal to be evicted first from termMeta once it exited")
+	}
+
+	// When active entries exceed maxRetainedTermMeta, markTermMetaExited must
+	// immediately evict the exiting terminal without waiting for another insert.
+	svc2 := NewService(ServiceConfig{ElloHome: tmp})
+	for i := range maxRetainedTermMeta + 1 {
+		svc2.recordTermMeta(&workbenchTerminalMeta{
+			terminalID: fmt.Sprintf("term_active_%03d", i),
+			ownerScope: ownerScope,
+		})
+	}
+	svc2.markTermMetaExited("term_active_000", 0, nil, "")
+	svc2.metaMu.Lock()
+	_, activeStillPresent := svc2.termMeta["term_active_000"]
+	remainingActive := len(svc2.termMeta)
+	svc2.metaMu.Unlock()
+	if activeStillPresent || remainingActive != maxRetainedTermMeta {
+		t.Fatalf("expected immediate eviction on markTermMetaExited above cap: present=%v remaining=%d want=%d",
+			activeStillPresent, remainingActive, maxRetainedTermMeta)
 	}
 }

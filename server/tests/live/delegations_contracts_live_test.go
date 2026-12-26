@@ -19,7 +19,7 @@ import (
 
 // TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming boots real
 // compiled ello-server and ello binaries inside an isolated ELLO_HOME and
-// verifies all six backend + CLI-parity contracts end-to-end without mocks:
+// verifies all six backend + CLI contracts end-to-end without mocks:
 //  1. Atomic multi-select POST /v1/inbox/:id/resolve with attachments (plus 422
 //     rejection on path-traversal attachment refs) echoes attachments in the
 //     work item answer comment and unblocks live `ello ask --multi-select`.
@@ -55,97 +55,20 @@ func TestL1DelegationsResolveAttachmentsItemsGraphAndApprovalTiming(t *testing.T
 		spawnReadyOnce  sync.Once
 	)
 
+	const modelID = "local/live-delegations-check"
 	toolCallSSE := func(id, callID, cmd string) []byte {
-		args, _ := json.Marshal(map[string]any{"command": cmd, "timeout": 45})
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-delegations-check",
-			"choices": []map[string]any{{
-				"index": 0,
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{{
-						"index": 0,
-						"id":    callID,
-						"type":  "function",
-						"function": map[string]any{
-							"name":      "bash",
-							"arguments": string(args),
-						},
-					}},
-				},
-				"finish_reason": "tool_calls",
-			}},
-		})
-		return b
+		return mockBashToolCallSSE(modelID, id, callID, cmd, 45)
 	}
-
 	stopSSE := func(id, text string) []byte {
-		b, _ := json.Marshal(map[string]any{
-			"id":      id,
-			"object":  "chat.completion.chunk",
-			"created": 1,
-			"model":   "local/live-delegations-check",
-			"choices": []map[string]any{{
-				"index":         0,
-				"delta":         map[string]any{"role": "assistant", "content": text},
-				"finish_reason": "stop",
-			}},
-		})
-		return b
-	}
-
-	extractToolOutput := func(msgs []struct {
-		Role       string `json:"role"`
-		ToolCallID string `json:"tool_call_id"`
-		Content    any    `json:"content"`
-	}, callID string,
-	) string {
-		for _, m := range msgs {
-			if m.Role != "tool" || m.ToolCallID != callID {
-				continue
-			}
-			if s, ok := m.Content.(string); ok {
-				return s
-			}
-			if raw, err := json.Marshal(m.Content); err == nil {
-				return string(raw)
-			}
-		}
-		return ""
+		return mockStopSSE(modelID, id, text)
 	}
 
 	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		var reqPayload struct {
-			Messages []struct {
-				Role       string `json:"role"`
-				ToolCallID string `json:"tool_call_id"`
-				Content    any    `json:"content"`
-			} `json:"messages"`
-		}
-		_ = json.Unmarshal(body, &reqPayload)
-
-		var firstUserText string
-		for _, m := range reqPayload.Messages {
-			if m.Role == "user" {
-				if s, ok := m.Content.(string); ok {
-					firstUserText = s
-					break
-				}
-			}
-		}
-
-		w.Header().Set("Content-Type", "text/event-stream")
-		flusher, _ := w.(http.Flusher)
-		writeChunk := func(chunk []byte) {
-			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
+		req := parseMockOpenAIRequest(r)
+		firstUserText := req.FirstUser
+		writeChunk := func(chunk []byte) { writeMockOpenAISSE(w, chunk) }
+		extractToolOutput := func(_ []mockOpenAIMessage, callID string) string { return req.ToolOutput(callID) }
+		reqPayload := struct{ Messages []mockOpenAIMessage }{Messages: req.Messages}
 
 		switch {
 		case strings.Contains(firstUserText, "[delegate]") && strings.Contains(firstUserText, "Audit live approval"):

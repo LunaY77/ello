@@ -17,7 +17,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 )
+
+const outboxPersistTimeout = 5 * time.Second
 
 // OutboxConfig configures retry attempts, backoff delays, and chunk limits.
 type OutboxConfig struct {
@@ -80,6 +83,11 @@ type outboxEventPatch struct {
 // State-machine and safety invariants:
 //   - Every Enqueue scrubs text and metadata via SecretRedactor before writing
 //     to SQLite so plaintext secrets are never persisted in outbox_items.
+//   - DeliverItem serializes per outboxID via keylock.Map and atomically claims
+//     pending rows in SQLite (`WHERE id = ? AND status = 'pending'` -> 'sending')
+//     so concurrent callers never double-send and terminal/in-flight rows
+//     (sent, sending, cancelled, dead, uncertain) return idempotently without
+//     resurrection.
 //   - Before transmitting chunk i, SendingAt is durably written (status=sending).
 //     If transport fails with unknown outcome or the process crashes mid-send,
 //     retries remain bounded by the adapter's DedupeWindow; once expired, the
@@ -87,10 +95,11 @@ type outboxEventPatch struct {
 //   - Corrupt PayloadJSON fails closed to OutboxStatusDead without transmitting
 //     an empty message.
 type Outbox struct {
-	db       *dal.DBPair
-	lookup   OutboxAdapterLookup
-	cfg      OutboxConfig
-	redactor SecretRedactor
+	db        *dal.DBPair
+	lookup    OutboxAdapterLookup
+	cfg       OutboxConfig
+	redactor  SecretRedactor
+	itemLocks *keylock.Map[string]
 
 	hookMu                sync.RWMutex
 	onExternalMessageSent func(connectorID, peerID, sessionID, externalMsgID string)
@@ -120,7 +129,13 @@ func NewOutbox(db *dal.DBPair, lookup OutboxAdapterLookup, cfg OutboxConfig, red
 	if cfg.DefaultChunkLimit <= 0 {
 		cfg.DefaultChunkLimit = DefaultOutboxChunkLimit
 	}
-	return &Outbox{db: db, lookup: lookup, cfg: cfg, redactor: redactor}
+	return &Outbox{
+		db:        db,
+		lookup:    lookup,
+		cfg:       cfg,
+		redactor:  redactor,
+		itemLocks: keylock.New[string](),
+	}
 }
 
 // Enqueue scrubs text and metadata via SecretRedactor, chunks the text, and
@@ -199,13 +214,29 @@ func (o *Outbox) Enqueue(ctx context.Context, in OutboxEnqueueInput) (*model.Out
 
 // DeliverItem delivers remaining chunks of outboxID through its active adapter,
 // persisting chunk progress and returning errno.UpstreamError when terminal.
+// Concurrent deliveries for the same outboxID serialize on itemLocks and claim
+// pending rows atomically (`WHERE id = ? AND status = 'pending'` -> 'sending')
+// inside WriteTx; non-pending rows (sent, sending, cancelled, dead, uncertain)
+// return idempotently without resending or resurrecting terminal entries.
 // Corrupted PayloadJSON aborts delivery immediately as OutboxStatusDead without
 // emitting an empty outbound message.
 func (o *Outbox) DeliverItem(ctx context.Context, outboxID string) (OutboxDeliveryResult, error) {
-	row, err := o.getOutboxRow(ctx, outboxID)
+	unlock := o.itemLocks.Lock(outboxID)
+	defer unlock()
+
+	row, claimed, err := o.claimPendingRow(ctx, outboxID)
 	if err != nil {
 		return OutboxDeliveryResult{}, err
 	}
+	if !claimed {
+		var payload outboxStoredPayload
+		_ = json.Unmarshal([]byte(row.PayloadJSON), &payload)
+		if len(payload.Chunks) == 0 && payload.Text != "" {
+			payload.Chunks = SplitParagraphs(payload.Text, o.cfg.DefaultChunkLimit)
+		}
+		return buildOutboxResult(row, payload), nil
+	}
+
 	var payload outboxStoredPayload
 	if unmarshalErr := json.Unmarshal([]byte(row.PayloadJSON), &payload); unmarshalErr != nil {
 		slog.Error("outbox item payload JSON is corrupted; aborting delivery",
@@ -224,9 +255,6 @@ func (o *Outbox) DeliverItem(ctx context.Context, outboxID string) (OutboxDelive
 	}
 	if len(payload.Chunks) == 0 {
 		payload.Chunks = SplitParagraphs(payload.Text, o.cfg.DefaultChunkLimit)
-	}
-	if row.Status == string(OutboxStatusSent) || row.Status == string(OutboxStatusCancelled) {
-		return buildOutboxResult(row, payload), nil
 	}
 
 	var adapter Adapter
@@ -252,6 +280,193 @@ func (o *Outbox) DeliverItem(ctx context.Context, outboxID string) (OutboxDelive
 		return o.finalizeFailure(ctx, row, payload, OutboxStatusUncertain, row.Attempts+1, dErr)
 	}
 	return o.sendChunks(ctx, row, adapter, payload)
+}
+
+// claimPendingRow atomically transitions outboxID from pending to sending
+// inside a single WriteTx. If the row is already non-pending (sent, sending,
+// cancelled, dead, or uncertain), it returns (row, false, nil) without writing.
+func (o *Outbox) claimPendingRow(ctx context.Context, outboxID string) (*model.OutboxItem, bool, error) {
+	now := o.db.NowISO()
+	var (
+		result  *model.OutboxItem
+		claimed bool
+	)
+	err := o.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		tbl := tx.OutboxItem
+		cur, getErr := tbl.WithContext(ctx).Where(tbl.ID.Eq(outboxID)).First()
+		if getErr != nil {
+			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Outbox item %q was not found.", outboxID))
+			}
+			return nil, getErr
+		}
+		if cur.Status != string(OutboxStatusPending) {
+			result = cur
+			claimed = false
+			return nil, nil
+		}
+		res, updErr := tbl.WithContext(ctx).
+			Where(tbl.ID.Eq(outboxID), tbl.Status.Eq(string(OutboxStatusPending))).
+			UpdateSimple(
+				tbl.Status.Value(string(OutboxStatusSending)),
+				tbl.UpdatedAt.Value(now),
+			)
+		if updErr != nil {
+			return nil, updErr
+		}
+		if res.RowsAffected == 0 {
+			reloaded, rErr := tbl.WithContext(ctx).Where(tbl.ID.Eq(outboxID)).First()
+			if rErr != nil {
+				return nil, rErr
+			}
+			result = reloaded
+			claimed = false
+			return nil, nil
+		}
+		cur.Status = string(OutboxStatusSending)
+		cur.UpdatedAt = now
+		result = cur
+		claimed = true
+		return nil, nil
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	return result, claimed, nil
+}
+
+// outboxPersistCtx derives a bounded, cancellation-detached context for durable
+// state transitions after claimPendingRow has already moved a row into
+// status=sending. This guarantees caller cancellation or timeout during
+// adapter.Send cannot abort the terminal/retry write and leave the row stuck
+// permanently in status=sending with next_retry_at=NULL.
+func outboxPersistCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), outboxPersistTimeout)
+}
+
+// RecoverOrphanSending reconciles outbox_items left in status=sending after an
+// abrupt process crash or restart before the background retry loop begins:
+//   - Corrupt PayloadJSON transitions to OutboxStatusDead.
+//   - SendingAt == nil proves no adapter.Send call began for the current chunk,
+//     so the row safely returns to OutboxStatusPending with next_retry_at=now
+//     and unchanged attempt count.
+//   - SendingAt != nil means an outbound send may have executed before crash;
+//     it reverts to OutboxStatusPending (incrementing attempts and preserving
+//     SendingAt for dedupe enforcement) only when the active adapter exposes a
+//     positive DedupeWindow that has not expired and attempts remain below
+//     MaxAttempts, otherwise failing closed to OutboxStatusUncertain.
+func (o *Outbox) RecoverOrphanSending(ctx context.Context) (int, error) {
+	if o == nil || o.db == nil {
+		return 0, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	tbl := o.db.ReaderQuery.OutboxItem
+	rows, err := tbl.WithContext(ctx).
+		Where(tbl.Status.Eq(string(OutboxStatusSending))).
+		Order(tbl.CreatedAt.Asc()).
+		Find()
+	if err != nil {
+		return 0, fmt.Errorf("query orphan sending outbox items: %w", err)
+	}
+	recovered := 0
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return recovered, err
+		}
+		didRecover, recErr := o.recoverOneOrphanSending(ctx, row.ID)
+		if recErr != nil {
+			return recovered, recErr
+		}
+		if didRecover {
+			recovered++
+		}
+	}
+	return recovered, nil
+}
+
+func (o *Outbox) recoverOneOrphanSending(ctx context.Context, outboxID string) (bool, error) {
+	unlock := o.itemLocks.Lock(outboxID)
+	defer unlock()
+
+	pctx, cancel := outboxPersistCtx(ctx)
+	defer cancel()
+
+	now := o.db.NowISO()
+	var recovered bool
+	err := o.db.WriteTx(pctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		tbl := tx.OutboxItem
+		cur, getErr := tbl.WithContext(pctx).Where(tbl.ID.Eq(outboxID)).First()
+		if getErr != nil {
+			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+				return nil, nil
+			}
+			return nil, getErr
+		}
+		if cur.Status != string(OutboxStatusSending) {
+			return nil, nil
+		}
+
+		var (
+			nextStatus  OutboxStatus
+			nextAttempt = cur.Attempts
+			lastErr     *string
+			nextRetryAt *string
+		)
+		var payload outboxStoredPayload
+		if unmarshalErr := json.Unmarshal([]byte(cur.PayloadJSON), &payload); unmarshalErr != nil {
+			nextStatus = OutboxStatusDead
+			nextAttempt = cur.Attempts + 1
+			msg := "Stored outbox payload JSON is corrupted; aborted during startup recovery."
+			lastErr = &msg
+		} else if payload.SendingAt == nil {
+			nextStatus = OutboxStatusPending
+			nextRetryAt = &now
+		} else {
+			nextAttempt = cur.Attempts + 1
+			var window time.Duration
+			if o.lookup != nil {
+				if adapter := o.lookup.GetAdapter(cur.ConnectorID); adapter != nil {
+					window = adapter.DedupeWindow()
+				}
+			}
+			if int(nextAttempt) >= o.cfg.MaxAttempts || o.dedupeWindowExpired(payload, window) {
+				nextStatus = OutboxStatusUncertain
+				msg := "Recovered orphaned in-flight outbox delivery after restart; marked uncertain to prevent duplicate send."
+				lastErr = &msg
+			} else {
+				nextStatus = OutboxStatusPending
+				nextRetryAt = &now
+				msg := "Recovered orphaned in-flight outbox delivery after restart; scheduled retry within dedupe window."
+				lastErr = &msg
+			}
+		}
+
+		res, updErr := tbl.WithContext(pctx).
+			Where(tbl.ID.Eq(outboxID), tbl.Status.Eq(string(OutboxStatusSending))).
+			UpdateSimple(
+				tbl.Status.Value(string(nextStatus)),
+				tbl.Attempts.Value(nextAttempt),
+				NullableStringAssign(tbl.LastError, lastErr),
+				NullableStringAssign(tbl.NextRetryAt, nextRetryAt),
+				tbl.UpdatedAt.Value(now),
+			)
+		if updErr != nil {
+			return nil, updErr
+		}
+		if res.RowsAffected == 0 {
+			return nil, nil
+		}
+		recovered = true
+		return []dal.OutboxEvent{{
+			Entity:   "outbox_item",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: outboxID,
+			Patch:    outboxEventPatch{OutboxID: outboxID, Status: nextStatus, Attempts: nextAttempt},
+		}}, nil
+	})
+	return recovered, err
 }
 
 // ProcessDueRetries sweeps pending outbox items whose next_retry_at has elapsed
@@ -288,13 +503,16 @@ func (o *Outbox) ProcessDueRetries(ctx context.Context, limit int) (int, error) 
 }
 
 func (o *Outbox) finalizeCorruptPayload(ctx context.Context, row *model.OutboxItem, dErr *DeliveryError) (OutboxDeliveryResult, error) {
+	pctx, cancel := outboxPersistCtx(ctx)
+	defer cancel()
+
 	now := o.db.NowISO()
 	attempts := row.Attempts + 1
 	msg := dErr.Message
 	var updated *model.OutboxItem
-	err := o.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	err := o.db.WriteTx(pctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		tbl := tx.OutboxItem
-		if _, updErr := tbl.WithContext(ctx).Where(tbl.ID.Eq(row.ID)).UpdateSimple(
+		if _, updErr := tbl.WithContext(pctx).Where(tbl.ID.Eq(row.ID)).UpdateSimple(
 			tbl.Status.Value(string(OutboxStatusDead)),
 			tbl.Attempts.Value(attempts),
 			tbl.LastError.Value(msg),
@@ -303,7 +521,7 @@ func (o *Outbox) finalizeCorruptPayload(ctx context.Context, row *model.OutboxIt
 		); updErr != nil {
 			return nil, updErr
 		}
-		cur, getErr := tbl.WithContext(ctx).Where(tbl.ID.Eq(row.ID)).First()
+		cur, getErr := tbl.WithContext(pctx).Where(tbl.ID.Eq(row.ID)).First()
 		if getErr != nil {
 			return nil, getErr
 		}
@@ -329,6 +547,16 @@ func (o *Outbox) sendChunks(
 ) (OutboxDeliveryResult, error) {
 	priorSending := payload.SendingAt != nil
 	for idx := payload.SentCount; idx < len(payload.Chunks); idx++ {
+		if ctxErr := ctx.Err(); ctxErr != nil && !priorSending {
+			dErr := &DeliveryError{
+				Outcome:   DeliveryOutcomeRejected,
+				Retryable: true,
+				ErrorCode: "DELIVERY_CANCELLED",
+				Message:   o.redact(ctxErr.Error()),
+				Cause:     ctxErr,
+			}
+			return o.recordFailure(ctx, row, payload, dErr, false, adapter.DedupeWindow())
+		}
 		now := o.db.NowISO()
 		payload.SendingAt = &now
 		if _, err := o.persistProgress(ctx, row.ID, OutboxStatusSending, payload, row.Attempts, nil, nil); err != nil {
@@ -448,15 +676,18 @@ func (o *Outbox) persistProgress(
 	attempts int64,
 	lastErr, nextRetryAt *string,
 ) (*model.OutboxItem, error) {
+	pctx, cancel := outboxPersistCtx(ctx)
+	defer cancel()
+
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 	now := o.db.NowISO()
 	var updated *model.OutboxItem
-	err = o.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	err = o.db.WriteTx(pctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		tbl := tx.OutboxItem
-		if _, updErr := tbl.WithContext(ctx).Where(tbl.ID.Eq(outboxID)).UpdateSimple(
+		if _, updErr := tbl.WithContext(pctx).Where(tbl.ID.Eq(outboxID)).UpdateSimple(
 			tbl.Status.Value(string(status)),
 			tbl.PayloadJSON.Value(string(raw)),
 			tbl.Attempts.Value(attempts),
@@ -466,7 +697,7 @@ func (o *Outbox) persistProgress(
 		); updErr != nil {
 			return nil, updErr
 		}
-		row, getErr := tbl.WithContext(ctx).Where(tbl.ID.Eq(outboxID)).First()
+		row, getErr := tbl.WithContext(pctx).Where(tbl.ID.Eq(outboxID)).First()
 		if getErr != nil {
 			return nil, getErr
 		}
@@ -484,21 +715,12 @@ func (o *Outbox) persistProgress(
 	return updated, err
 }
 
-func (o *Outbox) getOutboxRow(ctx context.Context, outboxID string) (*model.OutboxItem, error) {
-	tbl := o.db.ReaderQuery.OutboxItem
-	row, err := tbl.WithContext(ctx).Where(tbl.ID.Eq(outboxID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Outbox item %q was not found.", outboxID))
-		}
-		return nil, err
-	}
-	return row, nil
-}
-
 func (o *Outbox) dedupeWindowExpired(payload outboxStoredPayload, window time.Duration) bool {
-	if window <= 0 || payload.SendingAt == nil {
+	if payload.SendingAt == nil {
 		return false
+	}
+	if window <= 0 {
+		return true
 	}
 	ts, err := dal.ParseISO(*payload.SendingAt)
 	if err != nil {

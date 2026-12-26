@@ -26,7 +26,13 @@ import (
 // connection immediately with that WebSocket close code (e.g. 4401 or 4403).
 type WSAuthenticator func(r *http.Request) (deviceID string, closeCode int, reason string)
 
+type streamKey struct {
+	deviceID string
+	streamID string
+}
+
 type streamEntry struct {
+	key      streamKey
 	deviceID string
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -35,12 +41,31 @@ type streamEntry struct {
 type wsEntry struct {
 	connID   string
 	deviceID string
+	writeMu  sync.Mutex
 	conn     *websocket.Conn
 }
 
+func (e *wsEntry) writeMessage(msgType int, payload []byte) error {
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	return e.conn.WriteMessage(msgType, payload)
+}
+
+func (e *wsEntry) writeClose(closeCode int, reason string) error {
+	if e == nil || e.conn == nil {
+		return nil
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	msg := websocket.FormatCloseMessage(closeCode, reason)
+	_ = e.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
+	return e.conn.Close()
+}
+
 // Hub tracks active WebSocket connections (indexed by connID and deviceID for
-// millisecond 4401 revocation kicks), active SSE streams (for explicit /cancel,
-// duplicate takeover, and device revocation), and the GlobalEventBus.
+// millisecond 4401 revocation kicks), active SSE streams (indexed by
+// (deviceID, streamID) for explicit /cancel, same-device takeover, cross-device
+// hijack prevention, and device revocation), and the GlobalEventBus.
 type Hub struct {
 	heartbeatInterval time.Duration
 	bus               *GlobalEventBus
@@ -51,7 +76,7 @@ type Hub struct {
 	wsClosing bool
 	wsConns   map[string]*wsEntry
 	wsByDev   map[string]map[string]*wsEntry
-	streams   map[string]*streamEntry
+	streams   map[streamKey]*streamEntry
 }
 
 // NewHub creates a realtime Hub with the given SSE heartbeat interval.
@@ -65,7 +90,7 @@ func NewHub(heartbeatInterval time.Duration) *Hub {
 		bus:               NewGlobalEventBus(defaultMaxReplay, defaultSubscriberQueueSize, nil),
 		wsConns:           make(map[string]*wsEntry),
 		wsByDev:           make(map[string]map[string]*wsEntry),
-		streams:           make(map[string]*streamEntry),
+		streams:           make(map[streamKey]*streamEntry),
 	}
 }
 
@@ -90,13 +115,6 @@ func newUpgrader() websocket.Upgrader {
 		WriteBufferSize: 64 * 1024,
 		CheckOrigin:     func(*http.Request) bool { return true },
 	}
-}
-
-// EchoWSHandler returns a Hertz handler backed by adaptor.HertzHandler and
-// gorilla/websocket that echoes text/binary frames (including >=64KB payloads),
-// optionally binds connections to device_id, and supports server-side 4401 kicks.
-func (h *Hub) EchoWSHandler() app.HandlerFunc {
-	return h.DeviceWSHandler(nil)
 }
 
 // DeviceWSHandler upgrades WebSocket connections via adaptor.HertzHandler +
@@ -156,7 +174,7 @@ func (h *Hub) serveEchoWSConn(connID, deviceID string, conn *websocket.Conn) {
 		if readErr != nil {
 			return
 		}
-		if writeErr := conn.WriteMessage(msgType, payload); writeErr != nil {
+		if writeErr := entry.writeMessage(msgType, payload); writeErr != nil {
 			return
 		}
 	}
@@ -219,9 +237,7 @@ func (h *Hub) KickWS(connID string, closeCode int, reason string) error {
 	if !ok || entry == nil || entry.conn == nil {
 		return errno.NotFound.WithMessage("websocket connection not found")
 	}
-	msg := websocket.FormatCloseMessage(closeCode, reason)
-	_ = entry.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
-	return entry.conn.Close()
+	return entry.writeClose(closeCode, reason)
 }
 
 // KickDevice immediately sends closeCode (typically 4401) to every active
@@ -251,10 +267,8 @@ func (h *Hub) KickDevice(deviceID string, closeCode int, reason string) int {
 	}
 	h.mu.Unlock()
 
-	msg := websocket.FormatCloseMessage(closeCode, reason)
 	for _, entry := range targets {
-		_ = entry.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
-		_ = entry.conn.Close()
+		_ = entry.writeClose(closeCode, reason)
 	}
 	for _, cancel := range streamCancels {
 		cancel()

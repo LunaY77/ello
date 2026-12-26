@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -103,6 +102,13 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 		if a.domains.connectorMgr != nil {
 			a.domains.connectorMgr.StartEnabled(ctx)
 		}
+		if a.domains.connectorOutbox != nil {
+			if recovered, err := a.domains.connectorOutbox.RecoverOrphanSending(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("connector outbox orphan sending recovery error", "err", err)
+			} else if recovered > 0 {
+				slog.Info("recovered orphaned sending outbox items on startup", "count", recovered)
+			}
+		}
 		if a.domains.localGHPoller != nil {
 			a.domains.localGHPoller.Start(ctx)
 		}
@@ -134,7 +140,7 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 					}
 				}
 			case <-leaseTicker.C:
-				if hasWB && a.domains.workbenchSvc.LeaseManager() != nil && len(a.domains.workbenchSvc.LeaseManager().List("", false)) > 0 {
+				if hasWB && a.domains.workbenchSvc.ActiveLeaseCount() > 0 {
 					a.domains.workbenchSvc.ReconcileExitedLeases(ctx, "")
 					a.domains.workbenchSvc.ReclaimExpired(ctx)
 				}
@@ -165,7 +171,10 @@ func (a *App) waitUntilAccepting(ctx context.Context, runErrCh <-chan error) err
 func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <-chan error) error {
 	dialTarget := dialAddrForListenerCheck(network, addr)
 	deadline := time.Now().Add(defaultReadyWaitTime)
-	for time.Now().Before(deadline) {
+	backoff := 5 * time.Millisecond
+	const maxBackoff = 50 * time.Millisecond
+
+	for {
 		select {
 		case err := <-runErrCh:
 			if err != nil {
@@ -181,7 +190,25 @@ func waitListenerAccepting(ctx context.Context, network, addr string, runErrCh <
 			_ = conn.Close()
 			return nil
 		}
-		runtime.Gosched()
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		wait := min(backoff, remaining)
+		timer := time.NewTimer(wait)
+		select {
+		case err := <-runErrCh:
+			timer.Stop()
+			if err != nil {
+				return fmt.Errorf("hertz exited before ready: %w", err)
+			}
+			return errors.New("hertz exited before becoming ready")
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		backoff = min(backoff*2, maxBackoff)
 	}
 	return fmt.Errorf("timed out waiting for ello-server listener %s (%s)", addr, network)
 }

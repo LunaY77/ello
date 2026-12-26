@@ -148,7 +148,7 @@ func (c *runSlotCoordinator) release(ctx context.Context, runID, waitStatus stri
 // reacquire restores the ConcurrencyGate permit and `runs.status = "running"`
 // for cleanRunID. Reacquisition is bound strictly to the active Run's lifetime
 // (`runDoneChannel`) rather than the ephemeral HTTP request ctx: if a single
-// `ello swarm wait` / `ello mail ask --wait` / `ello ask --wait` HTTP call is
+// `ello delegate wait` / `ello mail ask --wait` / `ello ask --wait` HTTP call is
 // cancelled (e.g. CLI timeout or SIGINT) while the Run itself keeps executing,
 // reacquire MUST still regain the slot permit and restore `running` status so
 // the Run never continues without a permit or stuck in `waiting_for_peer`.

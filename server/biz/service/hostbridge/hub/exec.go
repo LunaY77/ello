@@ -9,12 +9,21 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+)
+
+// Hard ceilings for in-memory remote execution output buffering so a chatty
+// remote process can never exhaust control-plane RAM.
+const (
+	DefaultMaxExecStreamBytes = 1 * 1024 * 1024 // 1 MiB per stdout / stderr buffer
+	DefaultMaxExecChunks      = 4096            // maximum retained ExecChunkParams records
+	execOutputTruncatedMarker = "\n...[output truncated]"
 )
 
 // ExecRequest describes a server-initiated remote execution call on a host.
@@ -42,37 +51,57 @@ type ExecRequest struct {
 // Concurrency and protocol invariants:
 //   - Immutable routing metadata (callID, hostID, connectionID, leaseEpoch, ...)
 //     is fixed before insertion into Bridge.activeExecs.
-//   - mu guards chunks, stdout, stderr, lastSeq, and done. Bridge.mu is never
-//     held while acquiring activeExecCall.mu.
+//   - mu guards chunks, stdout, stderr, truncation counters, lastSeq, and done.
+//     Bridge.mu is never held while acquiring activeExecCall.mu.
+//   - stdout, stderr, and chunks are strictly bounded by maxStreamBytes,
+//     maxChunksBytes (= 2*maxStreamBytes), and maxChunks so unbounded remote
+//     output never causes OOM; overflow sets truncated flags, records dropped
+//     bytes, and appends a single truncation marker per truncated stream.
 //   - resolve settles the execution at most once (guarded by done) and sends on
 //     buffered doneCh (capacity 1) without holding mu, so concurrent finish,
 //     timeout, and disconnect paths never block or deadlock.
 //   - lastSeq enforces strictly increasing sequence numbers per call to drop
 //     duplicate or out-of-order chunks.
 type activeExecCall struct {
-	callID       string
-	hostID       string
-	connectionID string
-	leaseEpoch   int64
-	capability   protocol.Capability
-	action       string
-	sessionID    string
-	runID        string
-	harness      string
-	onChunk      ExecChunkHook
+	callID         string
+	hostID         string
+	connectionID   string
+	leaseEpoch     int64
+	capability     protocol.Capability
+	action         string
+	sessionID      string
+	runID          string
+	harness        string
+	onChunk        ExecChunkHook
+	maxStreamBytes int
+	maxChunksBytes int
+	maxChunks      int
 
-	mu      sync.Mutex
-	chunks  []protocol.ExecChunkParams
-	stdout  strings.Builder
-	stderr  strings.Builder
-	lastSeq int
-	done    bool
-	doneCh  chan execWaitResult
+	mu              sync.Mutex
+	chunks          []protocol.ExecChunkParams
+	chunkBytes      int
+	chunksTruncated bool
+	stdout          strings.Builder
+	stderr          strings.Builder
+	stdoutTruncated bool
+	stderrTruncated bool
+	truncatedBytes  int64
+	lastSeq         int
+	done            bool
+	doneCh          chan execWaitResult
 }
 
 type execWaitResult struct {
 	outcome *protocol.ExecOutcome
 	err     error
+}
+
+type execOutputSnapshot struct {
+	chunks         []protocol.ExecChunkParams
+	stdout         string
+	stderr         string
+	truncated      bool
+	truncatedBytes int64
 }
 
 func (a *activeExecCall) resolve(res execWaitResult) bool {
@@ -87,12 +116,97 @@ func (a *activeExecCall) resolve(res execWaitResult) bool {
 	return true
 }
 
-func (a *activeExecCall) snapshotOutput() ([]protocol.ExecChunkParams, string, string) {
+func (a *activeExecCall) appendChunkLocked(chunk protocol.ExecChunkParams) {
+	// 1. Bound per-stream stdout / stderr accumulation.
+	switch chunk.Stream {
+	case protocol.ExecStreamStdout:
+		a.appendStreamLocked(&a.stdout, &a.stdoutTruncated, chunk.Data)
+	case protocol.ExecStreamStderr:
+		a.appendStreamLocked(&a.stderr, &a.stderrTruncated, chunk.Data)
+	}
+
+	// 2. Bound retained chunks slice by count and aggregate payload bytes.
+	if a.chunksTruncated {
+		return
+	}
+	if len(a.chunks) >= a.maxChunks {
+		a.chunksTruncated = true
+		return
+	}
+	remaining := a.maxChunksBytes - a.chunkBytes
+	if remaining <= 0 {
+		a.chunksTruncated = true
+		return
+	}
+	if len(chunk.Data) <= remaining {
+		a.chunks = append(a.chunks, chunk)
+		a.chunkBytes += len(chunk.Data)
+		return
+	}
+	clipped := truncateUTF8Bytes(chunk.Data, remaining)
+	if len(clipped) > 0 {
+		chunk.Data = clipped
+		a.chunks = append(a.chunks, chunk)
+		a.chunkBytes += len(clipped)
+	}
+	a.chunksTruncated = true
+}
+
+func (a *activeExecCall) appendStreamLocked(buf *strings.Builder, truncated *bool, data string) {
+	if len(data) == 0 {
+		return
+	}
+	if *truncated {
+		a.truncatedBytes += int64(len(data))
+		return
+	}
+	remaining := a.maxStreamBytes - buf.Len()
+	if len(data) <= remaining {
+		buf.WriteString(data)
+		return
+	}
+	clipped := truncateUTF8Bytes(data, remaining)
+	if len(clipped) > 0 {
+		buf.WriteString(clipped)
+	}
+	a.truncatedBytes += int64(len(data) - len(clipped))
+	*truncated = true
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) == 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func (a *activeExecCall) snapshotOutput() execOutputSnapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	chunks := make([]protocol.ExecChunkParams, len(a.chunks))
 	copy(chunks, a.chunks)
-	return chunks, a.stdout.String(), a.stderr.String()
+	stdout := a.stdout.String()
+	if a.stdoutTruncated {
+		stdout += execOutputTruncatedMarker
+	}
+	stderr := a.stderr.String()
+	if a.stderrTruncated {
+		stderr += execOutputTruncatedMarker
+	}
+	return execOutputSnapshot{
+		chunks:         chunks,
+		stdout:         stdout,
+		stderr:         stderr,
+		truncated:      a.stdoutTruncated || a.stderrTruncated || a.chunksTruncated,
+		truncatedBytes: a.truncatedBytes,
+	}
 }
 
 // CallHost invokes a JSON-RPC 2.0 method on hostID.
@@ -253,18 +367,25 @@ func (b *Bridge) ExecOnHost(ctx context.Context, req ExecRequest) (*protocol.Exe
 			WithDetails(map[string]string{"host_id": req.HostID, "required_capability": string(req.Capability)})
 	}
 
+	maxStreamBytes := b.maxExecStreamBytes
+	if maxStreamBytes <= 0 {
+		maxStreamBytes = DefaultMaxExecStreamBytes
+	}
 	active := &activeExecCall{
-		callID:       startParams.CallID,
-		hostID:       info.HostID,
-		connectionID: info.ConnectionID,
-		leaseEpoch:   info.LeaseEpoch,
-		capability:   startParams.Capability,
-		action:       startParams.Action,
-		sessionID:    req.SessionID,
-		runID:        req.RunID,
-		harness:      req.Harness,
-		onChunk:      req.OnChunk,
-		doneCh:       make(chan execWaitResult, 1),
+		callID:         startParams.CallID,
+		hostID:         info.HostID,
+		connectionID:   info.ConnectionID,
+		leaseEpoch:     info.LeaseEpoch,
+		capability:     startParams.Capability,
+		action:         startParams.Action,
+		sessionID:      req.SessionID,
+		runID:          req.RunID,
+		harness:        req.Harness,
+		onChunk:        req.OnChunk,
+		maxStreamBytes: maxStreamBytes,
+		maxChunksBytes: maxStreamBytes * 2,
+		maxChunks:      DefaultMaxExecChunks,
+		doneCh:         make(chan execWaitResult, 1),
 	}
 	b.registerActiveExec(active)
 	b.registry.AdjustActiveJobs(info.HostID, 1, info.LeaseEpoch)
@@ -296,15 +417,17 @@ func (b *Bridge) ExecOnHost(ctx context.Context, req ExecRequest) (*protocol.Exe
 		_, _ = b.CancelExec(cancelCtx, info.HostID, active.callID, "brain_timeout")
 		cancel()
 		b.popActiveExecAndDecrement(active.callID)
-		chunks, stdout, stderr := active.snapshotOutput()
+		snap := active.snapshotOutput()
 		return &protocol.ExecOutcome{
-			CallID:     active.callID,
-			HostID:     info.HostID,
-			LeaseEpoch: info.LeaseEpoch,
-			Status:     protocol.ExecStatusTimeout,
-			Chunks:     chunks,
-			Stdout:     stdout,
-			Stderr:     stderr,
+			CallID:          active.callID,
+			HostID:          info.HostID,
+			LeaseEpoch:      info.LeaseEpoch,
+			Status:          protocol.ExecStatusTimeout,
+			Chunks:          snap.chunks,
+			Stdout:          snap.stdout,
+			Stderr:          snap.stderr,
+			OutputTruncated: snap.truncated,
+			TruncatedBytes:  snap.truncatedBytes,
 		}, nil
 	case <-ctx.Done():
 		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -361,13 +484,7 @@ func (b *Bridge) handleExecChunk(ctx context.Context, bc *bridgeConn, raw json.R
 		return ackResult{OK: false, Ignored: true, Reason: "duplicate_seq"}, nil
 	}
 	active.lastSeq = safeChunk.Seq
-	active.chunks = append(active.chunks, safeChunk)
-	switch safeChunk.Stream {
-	case protocol.ExecStreamStdout:
-		active.stdout.WriteString(safeData)
-	case protocol.ExecStreamStderr:
-		active.stderr.WriteString(safeData)
-	}
+	active.appendChunkLocked(safeChunk)
 	active.mu.Unlock()
 
 	if b.publisher != nil && active.sessionID != "" {
@@ -412,19 +529,21 @@ func (b *Bridge) handleExecFinish(bc *bridgeConn, raw json.RawMessage) (ackResul
 		return ackResult{OK: false, Ignored: true, Reason: "unknown_or_finished_call"}, nil
 	}
 
-	chunks, stdout, stderr := popped.snapshotOutput()
+	snap := popped.snapshotOutput()
 	outcome := &protocol.ExecOutcome{
-		CallID:     popped.callID,
-		HostID:     popped.hostID,
-		LeaseEpoch: popped.leaseEpoch,
-		Status:     params.Status,
-		ExitCode:   params.ExitCode,
-		Result:     b.redactRawJSON(params.Result),
-		Artifacts:  params.Artifacts,
-		DurationMs: params.DurationMs,
-		Chunks:     chunks,
-		Stdout:     stdout,
-		Stderr:     stderr,
+		CallID:          popped.callID,
+		HostID:          popped.hostID,
+		LeaseEpoch:      popped.leaseEpoch,
+		Status:          params.Status,
+		ExitCode:        params.ExitCode,
+		Result:          b.redactRawJSON(params.Result),
+		Artifacts:       params.Artifacts,
+		DurationMs:      params.DurationMs,
+		Chunks:          snap.chunks,
+		Stdout:          snap.stdout,
+		Stderr:          snap.stderr,
+		OutputTruncated: snap.truncated,
+		TruncatedBytes:  snap.truncatedBytes,
 	}
 	popped.resolve(execWaitResult{outcome: outcome})
 	return ackResult{OK: true}, nil
@@ -490,14 +609,15 @@ func (b *Bridge) failActiveExecs(hostID, connID, reason string) int {
 	failed := 0
 	for _, active := range matched {
 		b.registry.AdjustActiveJobs(active.hostID, -1, active.leaseEpoch)
-		chunks, stdout, stderr := active.snapshotOutput()
+		snap := active.snapshotOutput()
 		discErr := &protocol.HostDisconnectedError{
-			Message:       reason,
-			HostID:        active.hostID,
-			CallID:        active.callID,
-			PartialChunks: chunks,
-			PartialStdout: stdout,
-			PartialStderr: stderr,
+			Message:          reason,
+			HostID:           active.hostID,
+			CallID:           active.callID,
+			PartialChunks:    snap.chunks,
+			PartialStdout:    snap.stdout,
+			PartialStderr:    snap.stderr,
+			PartialTruncated: snap.truncated,
 		}
 		if active.resolve(execWaitResult{err: discErr}) {
 			failed++
