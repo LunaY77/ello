@@ -49,68 +49,68 @@ func (h *Handler) GetWhoAmIAlias(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) serveWhoAmI(ctx context.Context, c *app.RequestContext) {
-	principal, ok := resolvePrincipal(ctx, c)
-	if !ok {
-		pack.Error(c, errno.MissingAuth)
-		return
-	}
-
-	scopes := make([]string, len(principal.Scopes))
-	copy(scopes, principal.Scopes)
-
-	resp := &authmodel.WhoAmIResponse{
-		Kind:          principal.Kind,
-		Role:          string(principal.Role),
-		Scopes:        scopes,
-		DesktopOnline: h.hub != nil && h.hub.ActiveGUISubscriberCount() > 0,
-	}
-	if id := strings.TrimSpace(principal.DeviceID); id != "" {
-		resp.DeviceId = &id
-	}
-	if hid := strings.TrimSpace(principal.HostID); hid != "" {
-		resp.HostId = &hid
-	}
-	if h.publicURLFn != nil {
-		if u := strings.TrimSpace(h.publicURLFn()); u != "" {
-			resp.ElloUrl = &u
+	pack.RunNoBody(ctx, c, func(ctx context.Context, c *app.RequestContext) (*authmodel.WhoAmIResponse, error) {
+		principal, ok := resolvePrincipal(ctx, c)
+		if !ok {
+			return nil, errno.MissingAuth
 		}
-	}
-	if h.bundledSkillPath != "" {
-		sp := h.bundledSkillPath
-		resp.BundledSkillPath = &sp
-	}
-
-	if principal.IsAgentRun() {
-		scope := principal.AgentScope
-		if scope == nil {
-			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
+		scopes := append([]string(nil), principal.Scopes...)
+		resp := &authmodel.WhoAmIResponse{
+			Kind:             principal.Kind,
+			Role:             string(principal.Role),
+			Scopes:           scopes,
+			DesktopOnline:    h.hub != nil && h.hub.ActiveGUISubscriberCount() > 0,
+			DeviceId:         trimmedNonEmptyPtr(principal.DeviceID),
+			HostId:           trimmedNonEmptyPtr(principal.HostID),
+			BundledSkillPath: trimmedNonEmptyPtr(h.bundledSkillPath),
 		}
-		if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is missing."))
-			return
+		if h.publicURLFn != nil {
+			resp.ElloUrl = trimmedNonEmptyPtr(h.publicURLFn())
 		}
-		runID := strings.TrimSpace(scope.RunID)
-		if runID != "" {
-			resp.RunId = &runID
-		}
-		if scope.SwarmID != nil && strings.TrimSpace(*scope.SwarmID) != "" {
-			v := strings.TrimSpace(*scope.SwarmID)
-			resp.SwarmId = &v
-		}
-		if scope.DispatchID != nil && strings.TrimSpace(*scope.DispatchID) != "" {
-			v := strings.TrimSpace(*scope.DispatchID)
-			resp.DispatchId = &v
-		}
-		if h.whoAmIResolver != nil {
-			botView, sessView, err := h.whoAmIResolver(ctx, scope)
-			if err != nil {
-				pack.Error(c, err)
-				return
+		if principal.IsAgentRun() {
+			if err := h.hydrateAgentWhoAmI(ctx, c, principal, resp); err != nil {
+				return nil, err
 			}
-			resp.Bot = botView
-			resp.Session = sessView
 		}
-	}
+		return resp, nil
+	})
+}
 
-	pack.OK(c, resp)
+func (h *Handler) hydrateAgentWhoAmI(
+	ctx context.Context,
+	c *app.RequestContext,
+	principal *middleware.Principal,
+	resp *authmodel.WhoAmIResponse,
+) error {
+	scope := principal.AgentScope
+	if scope == nil {
+		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
+	}
+	if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
+		return errno.Forbidden.WithMessage("Authenticated agent run scope is missing.")
+	}
+	resp.RunId = trimmedNonEmptyPtr(scope.RunID)
+	if scope.SwarmID != nil {
+		resp.SwarmId = trimmedNonEmptyPtr(*scope.SwarmID)
+	}
+	if scope.DispatchID != nil {
+		resp.DispatchId = trimmedNonEmptyPtr(*scope.DispatchID)
+	}
+	if h.whoAmIResolver != nil {
+		botView, sessView, err := h.whoAmIResolver(ctx, scope)
+		if err != nil {
+			return err
+		}
+		resp.Bot = botView
+		resp.Session = sessView
+	}
+	return nil
+}
+
+func trimmedNonEmptyPtr(raw string) *string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return nil
+	}
+	return &cleaned
 }

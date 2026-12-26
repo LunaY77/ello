@@ -16,44 +16,23 @@ import (
 
 // GetWorktree handles GET /v1/worktrees/:wid.
 func (h *Handler) GetWorktree(ctx context.Context, c *app.RequestContext) {
-	var req wsmodel.GetWorktreeRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resp, err := h.svc.GetWorktree(ctx, req.GetWid())
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+	pack.RunJSON(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *wsmodel.GetWorktreeRequest) (*wsmodel.WorktreeInfo, error) {
+		return h.svc.GetWorktree(ctx, req.GetWid())
+	})
 }
 
 // PatchWorktree handles PATCH /v1/worktrees/:wid.
 func (h *Handler) PatchWorktree(ctx context.Context, c *app.RequestContext) {
-	var req wsmodel.WorktreePatchRequest
-	fields, err := pack.BindPatch(c, &req)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	input, err := buildWorktreePatchInput(&req, fields)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resp, err := h.svc.UpdateWorktree(ctx, req.GetWid(), input)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *wsmodel.WorktreePatchRequest, fields pack.FieldSet) (*wsmodel.WorktreeInfo, error) {
+		input, err := buildWorktreePatchInput(req, fields)
+		if err != nil {
+			return nil, err
+		}
+		return h.svc.UpdateWorktree(ctx, req.GetWid(), input)
+	})
 }
 
 func buildWorktreePatchInput(req *wsmodel.WorktreePatchRequest, fields pack.FieldSet) (wssvc.WorktreePatchInput, error) {
-	if !fields.Has("expected_revision") || req.GetExpectedRevision() < 1 {
-		return wssvc.WorktreePatchInput{}, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
-	}
 	hasNotesMD := fields.Has("notes_md")
 	hasNotes := fields.Has("notes")
 	if hasNotesMD && hasNotes && !equalStrPtr(req.NotesMd, req.Notes) {
@@ -126,16 +105,9 @@ func normalizePRURL(raw string) (string, error) {
 
 // DeleteWorktree handles DELETE /v1/worktrees/:wid (HTTP 204 No Content).
 func (h *Handler) DeleteWorktree(ctx context.Context, c *app.RequestContext) {
-	var req wsmodel.DeleteWorktreeRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if err := h.svc.DeleteWorktree(ctx, req.GetWid(), req.GetForce(), req.GetDeleteBranch()); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.NoContent(c)
+	pack.RunVoid(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *wsmodel.DeleteWorktreeRequest) error {
+		return h.svc.DeleteWorktree(ctx, req.GetWid(), req.GetForce(), req.GetDeleteBranch())
+	})
 }
 
 // SleepWorktree handles POST /v1/worktrees/:wid/sleep.
@@ -149,29 +121,12 @@ func (h *Handler) WakeWorktree(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) handleWorktreeSleepState(ctx context.Context, c *app.RequestContext, sleep bool) {
-	var req wsmodel.WorktreeRevisionRequest
-	if _, err := pack.BindOptional(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
-		pack.Error(c, errno.ValidationError.WithMessage("expected_revision must be >= 1."))
-		return
-	}
-	var (
-		resp *wsmodel.WorktreeInfo
-		err  error
-	)
-	if sleep {
-		resp, err = h.svc.SleepWorktree(ctx, req.GetWid(), req.ExpectedRevision)
-	} else {
-		resp, err = h.svc.WakeWorktree(ctx, req.GetWid(), req.ExpectedRevision)
-	}
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+	pack.RunOptional(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *wsmodel.WorktreeRevisionRequest, _ pack.FieldSet) (*wsmodel.WorktreeInfo, error) {
+		if sleep {
+			return h.svc.SleepWorktree(ctx, req.GetWid(), req.ExpectedRevision)
+		}
+		return h.svc.WakeWorktree(ctx, req.GetWid(), req.ExpectedRevision)
+	})
 }
 
 // ListWorktreePs handles GET /v1/worktrees/ps.
@@ -182,81 +137,45 @@ func (h *Handler) ListWorktreePs(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Worktree overview service is not configured."))
 		return
 	}
-	var req wsmodel.ListWorktreePsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	limit, err := boundedLimit("limit", req.Limit, 20, 1, maxListLimit)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	var wtScope *workspacert.InternalWorktreeScope
-	if scope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
-		if scope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *wsmodel.ListWorktreePsRequest) (*workspacert.WorktreePsResponse, error) {
+		wtScope, _, err := callerAgentWorktreeScope(ctx, c, "Authenticated agent run scope is required.")
+		if err != nil {
+			return nil, err
 		}
-		wtScope = scope
-	}
-	resp, err := h.internalWorktrees.ListWorktreePs(ctx, workspacert.WorktreePsInput{
-		Project: strings.TrimSpace(req.GetProject()),
-		All:     req.GetAll(),
-		Limit:   limit,
-		Scope:   wtScope,
+		return h.internalWorktrees.ListWorktreePs(ctx, workspacert.WorktreePsInput{
+			Project: strings.TrimSpace(req.GetProject()),
+			All:     req.GetAll(),
+			Limit:   intOrDefault(req.Limit, 20),
+			Scope:   wtScope,
+		})
 	})
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
 }
 
 // HandoverWorktree handles POST /v1/worktrees/:wid/handover.
 func (h *Handler) HandoverWorktree(ctx context.Context, c *app.RequestContext) {
-	var req wsmodel.WorktreeHandoverRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if strings.TrimSpace(req.GetTargetBotId()) == "" {
-		pack.Error(c, errno.ValidationError.WithMessage("target_bot_id must not be blank."))
-		return
-	}
-	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
-		pack.Error(c, errno.ValidationError.WithMessage("expected_revision must be >= 1."))
-		return
-	}
-	policy := "keep_current"
-	if req.HarnessPolicy != nil {
-		policy = *req.HarnessPolicy
-	}
-	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
-		if wtScope == nil || h.internalWorktrees == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run worktree scope is unavailable."))
-			return
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *wsmodel.WorktreeHandoverRequest) (*wsmodel.WorktreeHandoverResult, error) {
+		policy := "keep_current"
+		if req.HarnessPolicy != nil {
+			policy = *req.HarnessPolicy
 		}
-		resp, err := h.internalWorktrees.HandoverWorktree(ctx, *wtScope, workspacert.InternalHandoverWorktreeInput{
-			WorktreeID:       req.GetWid(),
-			TargetBotID:      req.GetTargetBotId(),
-			Instruction:      req.Instruction,
-			HarnessPolicy:    policy,
-			ExpectedRevision: req.ExpectedRevision,
-		})
+		wtScope, _, err := callerAgentWorktreeScope(ctx, c, "Authenticated agent run worktree scope is unavailable.")
 		if err != nil {
-			pack.Error(c, err)
-			return
+			return nil, err
 		}
-		pack.OK(c, resp)
-		return
-	}
-	resp, err := h.svc.HandoverWorktree(ctx, req.GetWid(), req.GetTargetBotId(), req.Instruction, policy, req.ExpectedRevision)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+		if wtScope != nil {
+			if h.internalWorktrees == nil {
+				return nil, errno.Forbidden.WithMessage("Authenticated agent run worktree scope is unavailable.")
+			}
+			return h.internalWorktrees.HandoverWorktree(ctx, *wtScope, workspacert.InternalHandoverWorktreeInput{
+				WorktreeID:       req.GetWid(),
+				TargetBotID:      req.GetTargetBotId(),
+				Instruction:      req.Instruction,
+				HarnessPolicy:    policy,
+				ExpectedRevision: req.ExpectedRevision,
+			})
+		}
+		return h.svc.HandoverWorktree(ctx, req.GetWid(), req.GetTargetBotId(), req.Instruction, policy, req.ExpectedRevision)
+	})
 }
 
 // ReleaseWorktree handles POST /v1/worktrees/:wid/release.
@@ -265,47 +184,25 @@ func (h *Handler) ReleaseWorktree(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, errno.ServiceUnavailable.WithMessage("Worktree lease service is not configured."))
 		return
 	}
-	var req wsmodel.ReleaseWorktreeRequest
-	if _, err := pack.BindOptional(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
-		if wtScope == nil {
-			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run worktree scope is unavailable."))
-			return
-		}
-		resp, err := h.internalWorktrees.ReleaseWorktree(ctx, *wtScope, workspacert.InternalReleaseWorktreeInput{
-			WorktreeID:     req.GetWid(),
-			DeleteWorktree: req.GetDeleteWorktree(),
-			DeleteBranch:   req.GetDeleteBranch(),
-		})
+	pack.RunOptional(ctx, c, func(ctx context.Context, c *app.RequestContext, req *wsmodel.ReleaseWorktreeRequest, _ pack.FieldSet) (*workspacert.InternalReleaseWorktreeResponse, error) {
+		wtScope, _, err := callerAgentWorktreeScope(ctx, c, "Authenticated agent run worktree scope is unavailable.")
 		if err != nil {
-			pack.Error(c, err)
-			return
+			return nil, err
 		}
-		pack.OK(c, resp)
-		return
-	}
-	resp, err := h.internalWorktrees.ReleaseWorktreeAdmin(ctx, req.GetWid(), req.GetDeleteWorktree(), req.GetDeleteBranch())
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+		if wtScope != nil {
+			return h.internalWorktrees.ReleaseWorktree(ctx, *wtScope, workspacert.InternalReleaseWorktreeInput{
+				WorktreeID:     req.GetWid(),
+				DeleteWorktree: req.GetDeleteWorktree(),
+				DeleteBranch:   req.GetDeleteBranch(),
+			})
+		}
+		return h.internalWorktrees.ReleaseWorktreeAdmin(ctx, req.GetWid(), req.GetDeleteWorktree(), req.GetDeleteBranch())
+	})
 }
 
 // ListWorktreePRs handles GET /v1/worktrees/:wid/prs.
 func (h *Handler) ListWorktreePRs(ctx context.Context, c *app.RequestContext) {
-	var req wsmodel.ListWorktreePRsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resp, err := h.prs.ListPRs(ctx, req.GetWid(), nonEmptyPtr(req.GetRepoPath()), req.GetRefresh())
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+	pack.RunJSON(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *wsmodel.ListWorktreePRsRequest) (*wsmodel.PrListResult, error) {
+		return h.prs.ListPRs(ctx, req.GetWid(), nonEmptyPtr(req.GetRepoPath()), req.GetRefresh())
+	})
 }

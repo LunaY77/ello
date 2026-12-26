@@ -7,7 +7,7 @@ package bot
 
 import (
 	"context"
-	"fmt"
+	"encoding/base64"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
@@ -86,20 +86,20 @@ func NewHandler(
 	return h
 }
 
-// resolveAgentRunScope inspects the request Principal. When the caller is a
-// RoleAgentRun principal it returns (scope, true); for local_admin/ui_client
-// callers it returns (nil, false).
-func resolveAgentRunScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
+// callerAgentScope returns (scope, true, nil) when authenticated as a valid
+// RoleAgentRun principal, (nil, false, nil) for operator callers, or
+// (nil, true, 403 Forbidden) if a RoleAgentRun principal lacks a bound scope.
+func callerAgentScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool, error) {
 	principal, ok := middleware.PrincipalFromRequest(c)
 	if !ok || principal == nil || !principal.IsAgentRun() {
-		return nil, false
+		return nil, false, nil
 	}
 	scope := principal.AgentScope
 	if scope == nil {
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
-	if scope == nil || strings.TrimSpace(scope.BotID) == "" {
-		return nil, true
+	if scope == nil || trimmed(scope.BotID) == "" {
+		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
 	}
 	return &workitem.InternalCallerScope{
 		RunID:      scope.RunID,
@@ -109,12 +109,62 @@ func resolveAgentRunScope(ctx context.Context, c *app.RequestContext) (*workitem
 		WorktreeID: scope.WorktreeID,
 		SwarmID:    scope.SwarmID,
 		DispatchID: scope.DispatchID,
-	}, true
+	}, true, nil
+}
+
+// requireOwnBot enforces that RoleAgentRun callers may only target their own
+// Bot ID and returns (scope, true, nil) for agents or (nil, false, nil) for operators.
+func requireOwnBot(ctx context.Context, c *app.RequestContext, botID, deniedMsg string) (*workitem.InternalCallerScope, bool, error) {
+	scope, isAgent, err := callerAgentScope(ctx, c)
+	if err != nil {
+		return nil, true, errno.Forbidden.WithMessage(deniedMsg)
+	}
+	if isAgent && trimmed(botID) != scope.BotID {
+		return nil, true, errno.Forbidden.WithMessage(deniedMsg)
+	}
+	return scope, isAgent, nil
+}
+
+// requireProjectScope verifies 3-tier project visibility for RoleAgentRun
+// callers and returns (scope, true, nil) for agents or (nil, false, nil) for operators.
+func (h *Handler) requireProjectScope(ctx context.Context, c *app.RequestContext, projectID string) (*workitem.InternalCallerScope, bool, error) {
+	scope, isAgent, err := callerAgentScope(ctx, c)
+	if err != nil || !isAgent {
+		return nil, isAgent, err
+	}
+	if err := h.checkAgentProjectVisible(ctx, scope, projectID); err != nil {
+		return nil, true, err
+	}
+	return scope, true, nil
+}
+
+// requireItemWriteScope enforces work-item write scope when the caller is RoleAgentRun.
+func (h *Handler) requireItemWriteScope(ctx context.Context, c *app.RequestContext, itemID string) (*workitem.InternalCallerScope, bool, error) {
+	scope, isAgent, err := callerAgentScope(ctx, c)
+	if err != nil || !isAgent {
+		return nil, isAgent, err
+	}
+	if err := h.items.InternalCheckWriteScope(ctx, *scope, itemID); err != nil {
+		return nil, true, err
+	}
+	return scope, true, nil
+}
+
+// requireItemReadScope enforces work-item read scope when the caller is RoleAgentRun.
+func (h *Handler) requireItemReadScope(ctx context.Context, c *app.RequestContext, itemID string) (*workitem.InternalCallerScope, bool, error) {
+	scope, isAgent, err := callerAgentScope(ctx, c)
+	if err != nil || !isAgent {
+		return nil, isAgent, err
+	}
+	if err := h.items.InternalCheckReadScope(ctx, *scope, itemID); err != nil {
+		return nil, true, err
+	}
+	return scope, true, nil
 }
 
 func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.InternalCallerScope, projectID string) error {
-	pid := strings.TrimSpace(projectID)
-	if scope == nil || strings.TrimSpace(scope.BotID) == "" {
+	pid := trimmed(projectID)
+	if scope == nil || trimmed(scope.BotID) == "" {
 		return errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
 	}
 	if pid == "" {
@@ -122,7 +172,7 @@ func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.
 	}
 	boundPID := ""
 	if scope.ProjectID != nil {
-		boundPID = strings.TrimSpace(*scope.ProjectID)
+		boundPID = trimmed(*scope.ProjectID)
 	}
 	if boundPID != "" {
 		if boundPID != pid {
@@ -153,17 +203,15 @@ func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.
 	return errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
 }
 
-func boundedInt(name string, raw *int32, defaultVal, minVal, maxVal int) (int, error) {
+func trimmed(val string) string {
+	return strings.TrimSpace(val)
+}
+
+func intOrDefault(raw *int32, defaultVal int) int {
 	if raw == nil {
-		return defaultVal, nil
+		return defaultVal
 	}
-	v := int(*raw)
-	if v < minVal || v > maxVal {
-		return 0, errno.ValidationError.WithMessage(
-			fmt.Sprintf("%s must be an integer between %d and %d.", name, minVal, maxVal),
-		)
-	}
-	return v, nil
+	return int(*raw)
 }
 
 func nonEmptyPtr(val string) *string {
@@ -178,4 +226,17 @@ func boolOrDefault(val *bool, defaultVal bool) bool {
 		return defaultVal
 	}
 	return *val
+}
+
+// decodeBase64Payload strips an optional data URI prefix and decodes standard base64.
+func decodeBase64Payload(raw string) ([]byte, error) {
+	cleaned := trimmed(raw)
+	if idx := strings.Index(cleaned, ";base64,"); idx >= 0 && strings.HasPrefix(cleaned, "data:") {
+		cleaned = cleaned[idx+len(";base64,"):]
+	}
+	data, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		return nil, errno.ValidationError.WithMessage("data_base64 is not valid base64.")
+	}
+	return data, nil
 }

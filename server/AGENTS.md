@@ -30,8 +30,8 @@
 
 - **唯一调用方向**：`biz/app`（装配）→ `biz/router`（DI 路由）→ `biz/handler` → `biz/service` → `biz/dal` → `pkg/`。
 - **统一 HTTP 绑定与响应包 `server/biz/pack/`**：
-  - 提供 `pack.OK`、`pack.Created`、`pack.NoContent`、`pack.JSON`、`pack.Error`、`pack.ClientIP`、`pack.NewStrictBinder()`、`pack.Bind`、`pack.BindPatch` 与 `pack.BindOptional`（后两者返回 `pack.FieldSet` 以精确区分 PATCH 省略字段与显式 `null`）。
-  - 所有 Hertz 实例必须注册 `server.WithCustomBinder(pack.NewStrictBinder())`，通过 Hertz 原生 `c.BindAndValidate(&req)` 完成 path/query/header 绑定 + 严格 JSON 解码（`DisallowUnknownFields` + 尾随字节校验 + 禁止 path/query 字段经 body 覆盖，错误统一返回 `422 VALIDATION_ERROR`），完整保留标准 REST 状态码（`200/201/204/400/401/403/404/409/413/422/429/500/503`）。
+  - 提供 `pack.OK`、`pack.Created`、`pack.NoContent`、`pack.JSON`、`pack.Error`、`pack.ClientIP`、`pack.NewStrictBinder()`、`pack.Bind`、`pack.BindPatch`、`pack.BindOptional`（后两者返回 `pack.FieldSet` 以精确区分 PATCH 省略字段与显式 `null`）以及泛型处理器适配器 `pack.RunJSON`、`pack.RunCreated`、`pack.RunJSONPatch`、`pack.RunOptional`、`pack.RunVoid`、`pack.RunNoBody`。
+  - 所有 Hertz 实例必须注册 `server.WithCustomBinder(pack.NewStrictBinder())`，通过 Hertz 原生 `c.BindAndValidate(&req)` 完成 path/query/header 绑定、严格 JSON 解码（`DisallowUnknownFields` + 尾随字节校验 + 禁止 path/query 字段经 body 覆盖）以及 IDL `[(api.vd) = "..."]` 声明式字段校验，错误统一返回 `422 VALIDATION_ERROR`，完整保留标准 REST 状态码（`200/201/204/400/401/403/404/409/413/422/429/500/503`）。
   - 严禁在 `biz/pack/` 外重复定义私有 JSON 编解码、query 解析或响应封装辅助函数。
 - **强类型 DI 路由生成（`server/cmd/idlgen`）**：
   - 顶层 `idl/public/*.proto` 与 `idl/internal/*.proto` 经 `bash server/script/gen_idl.sh` 生成 `biz/model/.../*.pb.go` 以及全部 11 个领域（10 个公开域 + 1 个内部桥接域）的强类型 DI 路由 `biz/router/<domain>/routes_gen.go`（定义 `ServiceHandler` 接口 + `Register` / `RegisterProtected` 函数）。
@@ -46,7 +46,10 @@
   - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**。
   - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 FORBIDDEN`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
   - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`workflows:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
-- **Handler 瘦身**：`biz/handler/` 只负责 `pack.Bind`/`pack.BindPatch`、主体/作用域提取、调用 `service` 与 `pack.OK/Created/NoContent/Error`，严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
+- **Handler 瘦身与声明式校验约定**：
+  - 新增公开请求 DTO 的数值边界、必填非空、长度与枚举约束优先在 `idl/public/*.proto` 通过 `[(api.vd) = "@:...; msg:'...'"]` 声明，由 `c.BindAndValidate` 统一返回 `422 VALIDATION_ERROR`（需保留特定业务错误码如 `GITHUB_VALIDATION_ERROR` / `WORKFLOW_VALIDATION_ERROR` 的字段除外）。
+  - 公开 Handler 优先使用 `pack.RunJSON` / `pack.RunCreated` / `pack.RunJSONPatch` / `pack.RunOptional` / `pack.RunVoid` / `pack.RunNoBody` 消除重复绑定与错误写回样板，保持薄 HTTP 协议翻译层职责。
+  - 调用方身份解析、默认作用域推导与资源可见性判定下沉至对应 Service 方法或包内收口守卫函数（Service 保持与 `biz/middleware` 解耦），严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
 
 ---
 

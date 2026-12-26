@@ -325,7 +325,10 @@ message ListConnectorAuditLogsRequest {
   string bot_id = 3 [(api.query) = "bot_id"];
   string outcome = 4 [(api.query) = "outcome"];
   string cursor = 5 [(api.query) = "cursor"];
-  optional int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries.

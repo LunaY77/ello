@@ -61,9 +61,15 @@ message SwarmTaskView {
 // ListSwarmTasksRequest queries paginated tasks for a Swarm.
 message ListSwarmTasksRequest {
   string swarm_id = 1 [(api.path) = "swarm_id"];
-  optional string status = 2 [(api.query) = "status"];
+  optional string status = 2 [
+    (api.query) = "status",
+    (api.vd) = "@:$==nil || regexp('^\\s*(pending|running|blocked|completed|failed|cancelled)?\\s*$'); msg:'Invalid swarm task status.'"
+  ];
   string cursor = 3 [(api.query) = "cursor"];
-  optional int32 limit = 4 [(api.query) = "limit"];
+  optional int32 limit = 4 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // SwarmTaskListResponse returns paginated Swarm tasks.
@@ -105,7 +111,10 @@ message ListSwarmMessagesRequest {
   optional string kind = 3 [(api.query) = "kind"];
   optional string status = 4 [(api.query) = "status"];
   string cursor = 5 [(api.query) = "cursor"];
-  optional int32 limit = 6 [(api.query) = "limit"];
+  optional int32 limit = 6 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // SwarmMessageListResponse returns paginated Swarm mailbox messages.
@@ -203,7 +212,10 @@ message ListWorkflowsRequest {
   bool enabled_only = 2 [(api.query) = "enabled_only"];
   optional string trigger_kind = 3 [(api.query) = "trigger_kind"];
   string cursor = 4 [(api.query) = "cursor"];
-  optional int32 limit = 5 [(api.query) = "limit"];
+  optional int32 limit = 5 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // CreateWorkflowRequest creates a workflow definition via POST /v1/workflows.
@@ -270,7 +282,10 @@ message RunWorkflowRequest {
 message ListWorkflowRunsRequest {
   string wf_id = 1 [(api.path) = "wf_id"];
   string cursor = 2 [(api.query) = "cursor"];
-  optional int32 limit = 3 [(api.query) = "limit"];
+  optional int32 limit = 3 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
 }
 
 // GetWorkflowRunRequest fetches a single workflow run detail by workflow and run ID.
@@ -389,7 +404,10 @@ message StartDelegationRequest {
   optional string harness_id = 13 [(api.body) = "harness_id"];
   optional string model = 14 [(api.body) = "model"];
   optional string thinking_effort = 15 [(api.body) = "thinking_effort"];
-  optional double wait_timeout_seconds = 16 [(api.body) = "wait_timeout_seconds"];
+  optional double wait_timeout_seconds = 16 [
+    (api.body) = "wait_timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=86400); msg:'wait_timeout_seconds must be > 0 and <= 86400.'"
+  ];
   optional string wait_note = 17 [(api.body) = "wait_note"];
   optional string from_bot_id = 18 [(api.body) = "from_bot_id"];
   optional string from_session_id = 19 [(api.body) = "from_session_id"];
@@ -408,7 +426,10 @@ message StartDelegationResponse {
 
 // FollowupDelegationRequest binds POST /v1/delegate/followup.
 message FollowupDelegationRequest {
-  string task_id = 1 [(api.body) = "task_id"];
+  string task_id = 1 [
+    (api.body) = "task_id",
+    (api.vd) = "@:regexp('\\S'); msg:'task_id is required.'"
+  ];
   optional string to = 2 [(api.body) = "to"];
   optional string swarm_id = 3 [(api.body) = "swarm_id"];
   optional string worktree_id = 4 [(api.body) = "worktree_id"];
@@ -421,7 +442,10 @@ message FollowupDelegationRequest {
   optional string harness_id = 11 [(api.body) = "harness_id"];
   optional string model = 12 [(api.body) = "model"];
   optional string thinking_effort = 13 [(api.body) = "thinking_effort"];
-  optional double wait_timeout_seconds = 14 [(api.body) = "wait_timeout_seconds"];
+  optional double wait_timeout_seconds = 14 [
+    (api.body) = "wait_timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=86400); msg:'wait_timeout_seconds must be > 0 and <= 86400.'"
+  ];
   optional string wait_note = 15 [(api.body) = "wait_note"];
   optional string from_bot_id = 16 [(api.body) = "from_bot_id"];
   optional string from_session_id = 17 [(api.body) = "from_session_id"];
@@ -441,8 +465,14 @@ message FollowupDelegationResponse {
 // DelegationStatusRequest binds POST /v1/delegate/status.
 message DelegationStatusRequest {
   optional string swarm_id = 1 [(api.body) = "swarm_id"];
-  optional string status = 2 [(api.body) = "status"];
-  optional int32 limit = 3 [(api.body) = "limit"];
+  optional string status = 2 [
+    (api.body) = "status",
+    (api.vd) = "@:$==nil || regexp('^\\s*(pending|running|blocked|completed|failed|cancelled)?\\s*$'); msg:'Invalid task status.'"
+  ];
+  optional int32 limit = 3 [
+    (api.body) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
   optional string task_id = 4 [(api.body) = "task_id"];
   optional string caller_session_id = 5 [(api.body) = "caller_session_id"];
 }
@@ -458,9 +488,15 @@ message DelegationStatusResponse {
 
 // WaitDelegationRequest binds POST /v1/delegate/wait.
 message WaitDelegationRequest {
-  string task_id = 1 [(api.body) = "task_id"];
+  string task_id = 1 [
+    (api.body) = "task_id",
+    (api.vd) = "@:regexp('\\S'); msg:'task_id is required.'"
+  ];
   optional string until = 2 [(api.body) = "until"];
-  optional double timeout_seconds = 3 [(api.body) = "timeout_seconds"];
+  optional double timeout_seconds = 3 [
+    (api.body) = "timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=3600); msg:'timeout_seconds must be > 0 and <= 3600.'"
+  ];
   optional string swarm_id = 4 [(api.body) = "swarm_id"];
   optional string from_bot_id = 5 [(api.body) = "from_bot_id"];
   optional string from_session_id = 6 [(api.body) = "from_session_id"];
@@ -483,7 +519,10 @@ message WaitDelegationResponse {
 message CompleteDelegationRequest {
   string task_id = 1 [(api.body) = "task_id"];
   optional string dispatch_id = 2 [(api.body) = "dispatch_id"];
-  string status = 3 [(api.body) = "status"];
+  string status = 3 [
+    (api.body) = "status",
+    (api.vd) = "@:regexp('^\\s*(running|blocked|completed|failed)?\\s*$'); msg:'status must be one of running, blocked, completed, or failed.'"
+  ];
   google.protobuf.Struct result = 4 [(api.body) = "result"];
   optional string summary = 5 [(api.body) = "summary"];
   optional string swarm_id = 6 [(api.body) = "swarm_id"];
@@ -501,7 +540,10 @@ message CompleteDelegationResponse {
 
 // CancelDelegationRequest binds POST /v1/delegate/cancel.
 message CancelDelegationRequest {
-  string task_id = 1 [(api.body) = "task_id"];
+  string task_id = 1 [
+    (api.body) = "task_id",
+    (api.vd) = "@:regexp('\\S'); msg:'task_id is required.'"
+  ];
   optional string reason = 2 [(api.body) = "reason"];
   optional string swarm_id = 3 [(api.body) = "swarm_id"];
   optional string from_bot_id = 4 [(api.body) = "from_bot_id"];
@@ -560,13 +602,19 @@ message SendBotMailResponse {
 // AskBotMailRequest binds POST /v1/mail/ask.
 message AskBotMailRequest {
   string to = 1 [(api.body) = "to"];
-  string question = 2 [(api.body) = "question"];
+  string question = 2 [
+    (api.body) = "question",
+    (api.vd) = "@:regexp('\\S'); msg:'question is required.'"
+  ];
   google.protobuf.Struct payload = 3 [(api.body) = "payload"];
   optional string swarm_id = 4 [(api.body) = "swarm_id"];
   optional string thread_id = 5 [(api.body) = "thread_id"];
   optional string worktree_id = 6 [(api.body) = "worktree_id"];
   bool wait = 7 [(api.body) = "wait"];
-  optional double timeout_seconds = 8 [(api.body) = "timeout_seconds"];
+  optional double timeout_seconds = 8 [
+    (api.body) = "timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=3600); msg:'timeout_seconds must be > 0 and <= 3600.'"
+  ];
   optional string traceparent = 9 [(api.body) = "traceparent"];
   optional string tracestate = 10 [(api.body) = "tracestate"];
   optional string item_id = 11 [(api.body) = "item_id"];
@@ -597,7 +645,10 @@ message AskBotMailResponse {
 message ListBotMailInboxRequest {
   optional string swarm_id = 1 [(api.body) = "swarm_id"];
   bool mark_consumed = 2 [(api.body) = "mark_consumed"];
-  optional int32 limit = 3 [(api.body) = "limit"];
+  optional int32 limit = 3 [
+    (api.body) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
   optional bool include_queued = 4 [(api.body) = "include_queued"];
   optional string bot_id = 5 [(api.body) = "bot_id"];
   optional string session_id = 6 [(api.body) = "session_id"];
@@ -612,8 +663,14 @@ message ListBotMailInboxResponse {
 
 // ReplyBotMailRequest binds POST /v1/mail/reply.
 message ReplyBotMailRequest {
-  string reply_to_msg_id = 1 [(api.body) = "reply_to_msg_id"];
-  string body = 2 [(api.body) = "body"];
+  string reply_to_msg_id = 1 [
+    (api.body) = "reply_to_msg_id",
+    (api.vd) = "@:regexp('\\S'); msg:'reply_to_msg_id is required.'"
+  ];
+  string body = 2 [
+    (api.body) = "body",
+    (api.vd) = "@:regexp('\\S'); msg:'body is required.'"
+  ];
   google.protobuf.Struct payload = 3 [(api.body) = "payload"];
   optional string swarm_id = 4 [(api.body) = "swarm_id"];
   optional string traceparent = 5 [(api.body) = "traceparent"];
@@ -651,7 +708,10 @@ message CreateEventWaitRequest {
   string wait_kind = 1 [(api.body) = "wait_kind"];
   optional string match_ref_id = 2 [(api.body) = "match_ref_id"];
   optional string work_item_id = 3 [(api.body) = "work_item_id"];
-  optional double timeout_seconds = 4 [(api.body) = "timeout_seconds"];
+  optional double timeout_seconds = 4 [
+    (api.body) = "timeout_seconds",
+    (api.vd) = "@:$==nil || ($>0 && $<=604800); msg:'timeout_seconds must be > 0 and <= 604800.'"
+  ];
   optional string deadline_at = 5 [(api.body) = "deadline_at"];
   optional string prompt_note = 6 [(api.body) = "prompt_note"];
   optional string bot_id = 7 [(api.body) = "bot_id"];
@@ -670,7 +730,10 @@ message ListEventWaitsRequest {
   optional string match_ref_id = 2 [(api.query) = "match_ref_id"];
   optional string work_item_id = 3 [(api.query) = "work_item_id"];
   optional string state = 4 [(api.query) = "state"];
-  optional int32 limit = 5 [(api.query) = "limit"];
+  optional int32 limit = 5 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be between 1 and 200.'"
+  ];
   optional string bot_id = 6 [(api.query) = "bot_id"];
 }
 

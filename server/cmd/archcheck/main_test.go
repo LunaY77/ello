@@ -393,6 +393,23 @@ func TestArchcheckLegitimatePatternsPass(t *testing.T) {
 	largeService := "package demo\n\nfunc DynamicPayload() (map[string]any, map[string]interface{}) { return nil, nil }\n" +
 		strings.Repeat("// cohesive domain logic line\n", 600)
 	writeFixture(t, serverRoot, "biz/service/demo/large.go", largeService)
+	// DI handlers using generic pack.RunJSON* adapters satisfy di-handler-missing-bind.
+	writeFixture(t, serverRoot, "biz/handler/bot/handler.go", `package bot
+
+type Handler struct{}
+
+func (h *Handler) Ping(ctx, c any) {
+	pack.RunJSON[struct{}, struct{}](ctx, c, nil)
+}
+`)
+	writeFixture(t, serverRoot, "biz/handler/workspace/handler.go", `package workspace
+
+type Handler struct{}
+
+func (h *Handler) Ping(ctx, c any) {
+	pack.RunVoid(ctx, c, nil)
+}
+`)
 	// cmd/ello-node may import hostbridge/node and hostbridge/protocol without violating isolation.
 	writeFixture(t, serverRoot, "cmd/ello-node/allowed_bridge.go", "package main\n\nimport (\n\t_ \"github.com/LunaY77/ello/server/biz/service/hostbridge/node\"\n\t_ \"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol\"\n)\n")
 	writeFixture(t, serverRoot, "biz/service/hostbridge/node/agent.go", "package node\n\nimport _ \"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol\"\n")

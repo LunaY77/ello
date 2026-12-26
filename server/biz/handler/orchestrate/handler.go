@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -323,4 +324,70 @@ func validatePageLimit32(raw *int32, defaultVal, maxVal int) (int, error) {
 		return 0, errno.ValidationError.WithMessage(fmt.Sprintf("limit must be between 1 and %d.", maxVal))
 	}
 	return val, nil
+}
+
+func intOrDefault(raw *int32, defaultVal int) int {
+	if raw == nil {
+		return defaultVal
+	}
+	return int(*raw)
+}
+
+func boolOrDefault(raw *bool, defaultVal bool) bool {
+	if raw == nil {
+		return defaultVal
+	}
+	return *raw
+}
+
+func timeoutFromSeconds(raw *float64) time.Duration {
+	if raw == nil {
+		return 0
+	}
+	return time.Duration(*raw * float64(time.Second))
+}
+
+func rejectLiteralNullBody(c *app.RequestContext) error {
+	if bytes.Equal(bytes.TrimSpace(c.Request.Body()), []byte("null")) {
+		return errno.ValidationError.WithMessage("Request JSON body cannot be null.")
+	}
+	return nil
+}
+
+func (h *Handler) requireSwarm(msg string) error {
+	if h.swarm == nil {
+		return errno.ServiceUnavailable.WithMessage(msg)
+	}
+	return nil
+}
+
+func (h *Handler) requireMailbox() error {
+	if h.mailbox == nil {
+		return errno.ServiceUnavailable.WithMessage("Mailbox service is not configured.")
+	}
+	return nil
+}
+
+func (h *Handler) requireWorkflow() error {
+	if h.workflow == nil {
+		return errno.ServiceUnavailable.WithMessage("Workflow engine is not configured.")
+	}
+	return nil
+}
+
+func (h *Handler) requireWorkflowWritable() error {
+	if err := h.requireWorkflow(); err != nil {
+		return err
+	}
+	if h.checkDraining() {
+		return errno.ServerDraining
+	}
+	return nil
+}
+
+func (h *Handler) requireEventWaits() error {
+	if h.eventWaits == nil {
+		return errno.ServiceUnavailable.WithMessage("Event wait service is not configured.")
+	}
+	return nil
 }
