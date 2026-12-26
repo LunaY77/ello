@@ -888,12 +888,20 @@ describe('TerminalTab & C24 minimalist terminal', () => {
           if (streamTicketAttempts === 1) {
             return new Response(
               JSON.stringify({
-                error: {
-                  code: 'RESOURCE_NOT_FOUND',
-                  message: 'Terminal not found',
-                },
+                type: 'urn:ello:error:common.not_found',
+                title: 'Not Found',
+                status: 404,
+                code: 'common.not_found',
+                detail: 'Terminal not found',
+                origin: 'client',
+                retryable: false,
               }),
-              { status: 404, headers: { 'Content-Type': 'application/json' } },
+              {
+                status: 404,
+                headers: {
+                  'Content-Type': 'application/problem+json; charset=utf-8',
+                },
+              },
             );
           }
           return new Response(
@@ -964,12 +972,20 @@ describe('TerminalTab & C24 minimalist terminal', () => {
           createAttempts += 1;
           return new Response(
             JSON.stringify({
-              error: {
-                code: 'INTERNAL_ERROR',
-                message: 'ello-server PTY daemon unavailable',
-              },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'ello-server PTY daemon unavailable',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
         return baseFetch(input, init);
@@ -1031,12 +1047,20 @@ describe('TerminalTab & C24 minimalist terminal', () => {
           createAttempts += 1;
           return new Response(
             JSON.stringify({
-              error: {
-                code: 'INTERNAL_ERROR',
-                message: 'PTY backend unreachable',
-              },
+              type: 'urn:ello:error:common.service_unavailable',
+              title: 'Service Unavailable',
+              status: 503,
+              code: 'common.service_unavailable',
+              detail: 'PTY backend unreachable',
+              origin: 'system',
+              retryable: true,
             }),
-            { status: 503, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 503,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
         return baseFetch(input, init);

@@ -273,3 +273,224 @@ test('Go ello-server Reload Replay E2E: Native dialogue + tool call replays afte
     }
   }
 });
+
+test('Go ello-server Flat RFC 9457 E2E: real problem+json & X-Trace-ID parsing, non-retryable AsyncState, and zero 502 forced sign-out on upstream auth error', async ({
+  page,
+}) => {
+  const mockOpenAI = await startMockOpenAIServer(() => ({
+    httpError: {
+      status: 401,
+      body: {
+        error: {
+          message: 'Incorrect API key provided by upstream provider',
+          type: 'invalid_request_error',
+          code: 'invalid_api_key',
+        },
+      },
+    },
+  }));
+
+  try {
+    activeServer = await startGoServer({
+      extraEnv: {
+        OPENAI_API_KEY: 'sk-local-invalid-upstream-key',
+        OPENAI_BASE_URL: mockOpenAI.url,
+        ELLO_OPENAI_MODEL: 'gpt-5.2',
+      },
+    });
+
+    const botResp = await activeServer.apiJson('POST', '/v1/bots', {
+      name: 'Upstream Auth Bot',
+      role: 'Verifies flat RFC 9457 errors without 502 sign-out',
+      default_harness_id: 'native',
+      default_model: 'openai',
+      default_permission_mode: 'accept_edits',
+    });
+    expect(botResp.status).toBe(201);
+    const createdBot = botResp.data as BotCreatePayload;
+
+    const sessResp = await activeServer.apiJson('POST', '/v1/sessions', {
+      bot_id: createdBot.id,
+      session_kind: 'project',
+      harness_id: 'native',
+      title: 'RFC 9457 Upstream Auth Verification',
+    });
+    expect(sessResp.status).toBe(201);
+    const createdSession = sessResp.data as SessionCreatePayload;
+
+    const failures = trackBrowserErrors(page, activeServer.url, {
+      ignoreStatusPaths: [
+        /^\/v1\/sessions\/sess_missing_rfc9457/,
+        /^\/v1\/bots$/,
+        /^\/v1\/bots\/bot_upstream_502_probe/,
+      ],
+    });
+    await connectToShell(page, activeServer.url, activeServer.token);
+    await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+
+    // 1. Verify real Go ello-server emits flat RFC 9457 application/problem+json
+    // and propagates W3C traceparent into X-Trace-ID / trace_id + X-Request-ID
+    // on both 2xx and error responses (CORS-exposed to the browser).
+    const testTraceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const testTraceparent = `00-${testTraceId}-00f067aa0ba902b7-01`;
+    const rfcProbe = await page.evaluate(
+      async ({ baseUrl, bearer, traceparent }) => {
+        const headers = {
+          Authorization: `Bearer ${bearer}`,
+          traceparent,
+        };
+        const [okResp, notFoundResp, validationResp] = await Promise.all([
+          fetch(`${baseUrl}/v1/health`, { headers }),
+          fetch(`${baseUrl}/v1/sessions/sess_missing_rfc9457`, { headers }),
+          fetch(`${baseUrl}/v1/bots`, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: 'Bad Bot',
+              unknown_extra_field: true,
+            }),
+          }),
+        ]);
+        return {
+          okStatus: okResp.status,
+          okTraceHeader: okResp.headers.get('x-trace-id'),
+          okRequestHeader: okResp.headers.get('x-request-id'),
+          notFoundStatus: notFoundResp.status,
+          notFoundContentType: notFoundResp.headers.get('content-type'),
+          notFoundTraceHeader: notFoundResp.headers.get('x-trace-id'),
+          notFoundRequestHeader: notFoundResp.headers.get('x-request-id'),
+          notFoundBody: (await notFoundResp.json()) as Record<string, unknown>,
+          validationStatus: validationResp.status,
+          validationContentType: validationResp.headers.get('content-type'),
+          validationBody: (await validationResp.json()) as Record<
+            string,
+            unknown
+          >,
+        };
+      },
+      {
+        baseUrl: activeServer.url,
+        bearer: activeServer.token,
+        traceparent: testTraceparent,
+      },
+    );
+
+    expect(rfcProbe.okStatus).toBe(200);
+    expect(rfcProbe.okTraceHeader).toBe(testTraceId);
+    expect(rfcProbe.okRequestHeader).toBeTruthy();
+
+    expect(rfcProbe.notFoundStatus).toBe(404);
+    expect(rfcProbe.notFoundContentType).toContain('application/problem+json');
+    expect(rfcProbe.notFoundTraceHeader).toBe(testTraceId);
+    expect(rfcProbe.notFoundRequestHeader).toBeTruthy();
+    expect(rfcProbe.notFoundBody).toMatchObject({
+      type: 'urn:ello:error:common.not_found',
+      status: 404,
+      code: 'common.not_found',
+      origin: 'client',
+      retryable: false,
+      trace_id: testTraceId,
+    });
+    expect(rfcProbe.notFoundBody).not.toHaveProperty('error');
+    expect(typeof rfcProbe.notFoundBody.request_id).toBe('string');
+
+    expect(rfcProbe.validationStatus).toBe(422);
+    expect(rfcProbe.validationContentType).toContain(
+      'application/problem+json',
+    );
+    expect(rfcProbe.validationBody).toMatchObject({
+      type: 'urn:ello:error:common.validation_error',
+      status: 422,
+      code: 'common.validation_error',
+      origin: 'client',
+      retryable: false,
+      trace_id: testTraceId,
+    });
+    expect(rfcProbe.validationBody).not.toHaveProperty('error');
+
+    // 2. Navigating to a missing session cleanly parses real flat 404
+    // common.not_found and renders the missing-session state without retrying.
+    await page.goto('/#/s/sess_missing_rfc9457');
+    await expect(page.getByText('没有这个会话')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0);
+
+    // 3. Direct HTTP 502 flat RFC 9457 upstream auth error (connector.auth_error,
+    // origin='upstream', retryable=false) MUST NOT trigger 401 forced sign-out.
+    await page.route(
+      `${activeServer.url}/v1/bots/bot_upstream_502_probe*`,
+      async (route) => {
+        await route.fulfill({
+          status: 502,
+          headers: {
+            'Content-Type': 'application/problem+json; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers':
+              'X-Request-ID, X-Trace-ID, Retry-After',
+            'X-Request-ID': 'req_e2e_502_probe',
+            'X-Trace-ID': testTraceId,
+          },
+          body: JSON.stringify({
+            type: 'urn:ello:error:connector.auth_error',
+            title: 'Connector Auth Error',
+            status: 502,
+            detail: 'Upstream connector credentials rejected',
+            code: 'connector.auth_error',
+            origin: 'upstream',
+            retryable: false,
+            hint: 'Reconnect the upstream connector in settings.',
+            request_id: 'req_e2e_502_probe',
+            trace_id: testTraceId,
+          }),
+        });
+      },
+    );
+    await page.goto('/#/b/bot_upstream_502_probe');
+    await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+    await expect(page.getByTestId('connect-screen')).toHaveCount(0);
+    await expect(page.getByTestId('revoked-unauthorized-card')).toHaveCount(0);
+    await page.unroute(`${activeServer.url}/v1/bots/bot_upstream_502_probe*`);
+
+    // 4. Real upstream 401 from MockOpenAI -> real ello-server translates to
+    // harness.auth_required (502, origin='upstream') over SSE + persisted
+    // run.ended JSONL without kicking the user back to ConnectScreen.
+    await page.goto(`/#/s/${createdSession.id}`);
+    const composer = page.getByRole('textbox', { name: '消息' });
+    await expect(composer).toBeVisible({ timeout: 15_000 });
+    await composer.click();
+    await page.keyboard.type('Trigger upstream auth failure');
+    await page.keyboard.press('Enter');
+
+    await expect(
+      page
+        .getByTestId('resume-banner')
+        .or(page.getByTestId('run-error-card'))
+        .first(),
+    ).toBeVisible({ timeout: 25_000 });
+
+    // Confirm user remains authenticated inside the shell (zero 502 sign-out).
+    await expect(page.getByTestId('chrome-sidebar')).toBeVisible();
+    await expect(page.getByTestId('connect-screen')).toHaveCount(0);
+    await expect(page.getByTestId('revoked-unauthorized-card')).toHaveCount(0);
+
+    // Confirm control-plane session auth is still intact after the upstream failure.
+    const postHealth = await activeServer.apiJson('GET', '/v1/health');
+    expect(postHealth.status).toBe(200);
+    const unexpectedFailures = failures.filter(
+      (msg) =>
+        !/^console\.error: Failed to load resource: the server responded with a status of (404|422|502)\b/.test(
+          msg,
+        ),
+    );
+    expect(unexpectedFailures).toEqual([]);
+  } finally {
+    const srv = activeServer;
+    activeServer = null;
+    try {
+      await srv?.stop();
+    } finally {
+      await mockOpenAI.stop();
+    }
+  }
+});

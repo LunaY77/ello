@@ -14,10 +14,18 @@ export {
 } from './client';
 export {
   ApiError,
+  errorFromResponse,
+  extractProblemDetail,
   isAbort,
   NetworkError,
+  parseProblemDetail,
+  parseRetryAfterHeader,
   RequestTimeoutError,
   requestTimeoutMessage,
+  type ApiErrorMeta,
+  type ApiFieldError,
+  type ErrorOrigin,
+  type ParsedProblemDetail,
 } from './errors';
 export {
   decodeGlobalEvent,

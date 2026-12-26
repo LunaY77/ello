@@ -45,7 +45,7 @@
    - **首次建连失败**：尚未拿到首屏 `bootstrap` 时断网或遇 `503` 排水停机，`ConnectionGate` 展示单色离线重试页（显示当前重试轮次、倒计时秒数、「立即重试」与「更改连接」）。
    - **已连通后断线**：不切回 `ConnectScreen`，完整保留当前长对话、输入框草稿与分屏工作台现场；在会话视图顶部挂载单行 `ConnectionBanner`（首页 `AllBotsCanvas` 顶部挂载中性纸面 `all-bots-offline-banner`），按指数退避自动重连并支持一键「立即重试」，窗口切回前台时即时触发重连，恢复后通过 `GET /v1/events/changes?after=<last_seq>` 无损补齐增量。
 3. **`401` / `4401` 设备吊销即时拦截卡（`RevokedUnauthorizedCard`）**：
-   - 当某台设备在主脑被管理员吊销，在线 WebSocket 立即收到关闭码 **`4401`**、后续 HTTP 请求返回 **`401 UNAUTHORIZED`**。
+   - 当某台设备在主脑被管理员吊销，在线 WebSocket 立即收到关闭码 **`4401`**、后续 HTTP 请求返回 **`401 auth.unauthenticated`**。
    - 客户端立刻停掉自动重连，从主进程 `DesktopTokenStore`（或 Web `sessionStorage`）清除该主机失效令牌，并切换为纯单色 `.security-surface` 吊销卡（零大面积红/琥珀铺底），清晰列出主机地址与设备信息，提供 **「重新配对」**（携带 `replaceProfileId` 原位更新当前主机凭据）与 **「切换其他主机」/「返回连接页」** 出口。
 4. **健康诊断与桌面驻留开关**：
    - 客户端每 `15s` 轮询 `GET /v1/health` 同步健康快照，并在 `/settings/status` 呈现详细诊断。
@@ -194,7 +194,7 @@ erDiagram
 
 - **无鉴权探活与一次性换发**：
   - `GET /healthz`：极简存活探针（`200 OK`），供本机拉起就绪检测与侧栏主机切换器并发轻探使用。
-  - `POST /v1/pairing/exchange`：提交 `{ code, challenge, device_name, platform, host_id?, public_key? }` 换取 `{ device_id, device_token, role, scopes, server_id, server_name, server_public_key, server_fingerprint, challenge_signature }`（同 IP `60s` 超 `5` 次返 `429 RATE_LIMITED`）。
+  - `POST /v1/pairing/exchange`：提交 `{ code, challenge, device_name, platform, host_id?, public_key? }` 换取 `{ device_id, device_token, role, scopes, server_id, server_name, server_public_key, server_fingerprint, challenge_signature }`（同 IP `60s` 超 `5` 次返 `429 common.rate_limited`）。
 - **需鉴权控制面启动、配对与设备管理**：
   - `GET /v1/health`：返回完整子系统健康快照（`status`、`api_schema_version`、`version`、`draining`、`db_ok`、`active_runs`、`connectors_connected`、`desktop_host_online`、`observability`）。
   - `GET /v1/bootstrap`：首屏聚合快照，一次返回 `latest_change_seq`、`bots`、`bot_folders`、`projects`（含 `worktrees`）、`inbox_pending_count`、`settings`、`harnesses`、`observability`。

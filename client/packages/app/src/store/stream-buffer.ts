@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 
-import type { SessionStreamEvent, StreamKind } from '@/lib/api';
+import {
+  extractProblemDetail,
+  type ErrorOrigin,
+  type SessionStreamEvent,
+  type StreamKind,
+} from '@/lib/api';
 
 /** 流式工具调用状态。 */
 export type StreamToolOutcome =
@@ -28,11 +33,18 @@ export type StreamBufferItem =
     }
   | StreamToolItem;
 
-/** 单次运行通过 SSE 上报的失败记录（用于后端未落盘 `run.ended` 时在对话流显式呈现错误卡）。 */
+/** 单次运行通过 SSE 上报的失败记录（完整透传扁平 RFC 9457 `ProblemDetail` 字段）。 */
 export interface StreamRunError {
   runId: string;
   code: string | null;
   message: string;
+  origin?: ErrorOrigin | null;
+  retryable?: boolean | null;
+  retryAfterSeconds?: number | null;
+  hint?: string | null;
+  requestId?: string | null;
+  traceId?: string | null;
+  details?: Record<string, string> | null;
   at: string;
   seq: number;
 }
@@ -262,6 +274,14 @@ function upsertRunError(
     runId: incoming.runId,
     code: incoming.code ?? prev.code,
     message: incoming.message || prev.message,
+    origin: incoming.origin ?? prev.origin ?? null,
+    retryable: incoming.retryable ?? prev.retryable ?? null,
+    retryAfterSeconds:
+      incoming.retryAfterSeconds ?? prev.retryAfterSeconds ?? null,
+    hint: incoming.hint ?? prev.hint ?? null,
+    requestId: incoming.requestId ?? prev.requestId ?? null,
+    traceId: incoming.traceId ?? prev.traceId ?? null,
+    details: incoming.details ?? prev.details ?? null,
     at: incoming.at || prev.at,
     seq: Math.max(prev.seq, incoming.seq),
   };
@@ -482,21 +502,24 @@ function reduceStreamEventBatch(
             next = [...closed, { ...open, ended: true }];
           }
           if (status === 'failed') {
-            const code =
-              extractStringField(event.payload, ['error_code', 'code']) || null;
-            const message = extractStringField(event.payload, [
-              'error_message',
-              'message',
-              'error',
-            ]);
+            const problem = extractProblemDetail(event.payload);
             const alreadyRecorded = existingErrors.some(
               (entry) => entry.runId === runId,
             );
-            if (code || message || !alreadyRecorded) {
+            if (problem || !alreadyRecorded) {
               nextErrors = upsertRunError(existingErrors, {
                 runId,
-                code: code ?? (alreadyRecorded ? null : 'INTERNAL_ERROR'),
-                message,
+                code:
+                  problem?.code ??
+                  (alreadyRecorded ? null : 'common.internal_error'),
+                message: problem?.detail ?? '',
+                origin: problem?.origin ?? null,
+                retryable: problem?.retryable ?? null,
+                retryAfterSeconds: problem?.retryAfterSeconds ?? null,
+                hint: problem?.hint ?? null,
+                requestId: problem?.requestId ?? null,
+                traceId: problem?.traceId ?? null,
+                details: problem?.details ?? null,
                 at: event.at,
                 seq: event.seq,
               });
@@ -509,18 +532,18 @@ function reduceStreamEventBatch(
         if (open && (!event.run_id || open.runId === runId)) {
           next = [...closed, { ...open, ended: true }];
         }
-        const code =
-          extractStringField(event.payload, ['code', 'error_code']) ||
-          'INTERNAL_ERROR';
-        const message = extractStringField(event.payload, [
-          'message',
-          'error_message',
-          'error',
-        ]);
+        const problem = extractProblemDetail(event.payload);
         nextErrors = upsertRunError(existingErrors, {
           runId,
-          code,
-          message,
+          code: problem?.code ?? 'common.internal_error',
+          message: problem?.detail ?? '',
+          origin: problem?.origin ?? null,
+          retryable: problem?.retryable ?? null,
+          retryAfterSeconds: problem?.retryAfterSeconds ?? null,
+          hint: problem?.hint ?? null,
+          requestId: problem?.requestId ?? null,
+          traceId: problem?.traceId ?? null,
+          details: problem?.details ?? null,
           at: event.at,
           seq: event.seq,
         });

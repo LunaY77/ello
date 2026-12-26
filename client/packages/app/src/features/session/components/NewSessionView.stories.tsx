@@ -131,7 +131,13 @@ export const Error: Story = {
           attachments: [],
           status: 'failed',
           inputId: null,
-          error: { text: '与服务的连接断开', code: 'N0001', detail: null },
+          error: {
+            text: '与服务的连接断开',
+            code: 'common.service_unavailable',
+            detail: null,
+            origin: 'system',
+            retryable: true,
+          },
           createdAt: Date.parse('2026-11-23T08:00:10Z'),
         },
       }}
@@ -160,7 +166,13 @@ export const Overflow: Story = {
           attachments: [],
           status: 'failed',
           inputId: null,
-          error: { text: '请求超时', code: 'N0002', detail: null },
+          error: {
+            text: '请求超时',
+            code: 'common.timeout',
+            detail: null,
+            origin: 'system',
+            retryable: true,
+          },
           createdAt: Date.parse('2026-11-23T08:00:10Z'),
         },
         'c-2': {
@@ -170,7 +182,13 @@ export const Overflow: Story = {
           attachments: [],
           status: 'failed',
           inputId: null,
-          error: { text: '请求超时', code: 'N0002', detail: null },
+          error: {
+            text: '请求超时',
+            code: 'common.timeout',
+            detail: null,
+            origin: 'system',
+            retryable: true,
+          },
           createdAt: Date.parse('2026-11-23T08:00:20Z'),
         },
         'c-3': {

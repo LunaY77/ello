@@ -84,7 +84,7 @@ sequenceDiagram
     Server->>Server: 校验 topic 正则 ^[a-z0-9][a-z0-9_-]{0,63}$ 且非保留词 / 非 Windows 保留设备名
     Server->>FS: os.OpenRoot 锁定对应 bot 或 project 记忆目录，读取旧文件计算 12-hex revision
     alt expected_revision 不匹配
-        Server-->>Caller: 返回 409 CONFLICT (拒绝静默覆盖，返回最新 revision 与正文)
+        Server-->>Caller: 返回 409 common.revision_conflict (拒绝静默覆盖，返回最新 revision 与正文)
     else 新建或 revision 匹配
         Server->>FS: 原子写临时文件并 rename 替换 {topic}.md (含 YAML Frontmatter)
         Server->>FS: 扫描同目录全部 *.md Frontmatter，全量确定性重建只读 MEMORY.md 索引并重算 16-hex ETag

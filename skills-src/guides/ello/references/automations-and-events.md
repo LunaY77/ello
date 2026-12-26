@@ -70,7 +70,7 @@ ello wait cancel wait_01ABC
 <!-- capability: host-admin -->
 ## 3. Host-Only Real-Time Events, Devices & Token
 
-These commands require host operator credentials and fail with exit `3` (`HOST_TOKEN_REQUIRED`) inside Agent Runs:
+These commands require host operator credentials and fail with exit `3` (`auth.host_token_required`) inside Agent Runs:
 
 ### Real-Time Global Event Stream (`ello events watch`)
 

@@ -503,7 +503,7 @@ export interface HomeSessionResetResponse {
   archived_session_id: string;
 }
 
-/** `409 HOME_SESSION_BUSY` 错误详情载荷。 */
+/** `409 common.resource_busy` 主会话忙碌错误详情载荷。 */
 export interface HomeSessionBusyDetails {
   session_id: string;
   active_run_id: string | null;
@@ -986,6 +986,7 @@ export type RecordLine =
         usage?: unknown;
         error_code?: string | null;
         error_message?: string | null;
+        error?: components['schemas']['ProblemDetail'] | null;
         aborted_usage?: unknown;
       }
     >

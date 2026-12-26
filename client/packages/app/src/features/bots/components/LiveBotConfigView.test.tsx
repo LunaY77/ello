@@ -897,13 +897,20 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error: {
-                code: 'INTERNAL',
-                message: 'Temporary GitHub policy error',
-                retryable: true,
-              },
+              type: 'urn:ello:error:common.upstream_error',
+              title: 'Upstream Error',
+              status: 502,
+              code: 'common.upstream_error',
+              detail: 'Temporary GitHub policy error',
+              origin: 'upstream',
+              retryable: true,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 502,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           ),
         );
       }
@@ -1071,7 +1078,7 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     });
   });
 
-  it('P1-4: preserves rapid consecutive skill toggles, recomputes deltas on REVISION_CONFLICT, and never retries BOT_NAME_CONFLICT', async () => {
+  it('P1-4: preserves rapid consecutive skill toggles, recomputes deltas on common.revision_conflict, and never retries common.conflict', async () => {
     const backend = new FakeBackend();
     const targetBot = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
     if (targetBot) {
@@ -1101,13 +1108,20 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                error: {
-                  code: 'REVISION_CONFLICT',
-                  message: 'Resource was modified concurrently',
-                  retryable: true,
-                },
+                type: 'urn:ello:error:common.revision_conflict',
+                title: 'Revision Conflict',
+                status: 409,
+                code: 'common.revision_conflict',
+                detail: 'Resource was modified concurrently',
+                origin: 'client',
+                retryable: true,
               }),
-              { status: 409, headers: { 'Content-Type': 'application/json' } },
+              {
+                status: 409,
+                headers: {
+                  'Content-Type': 'application/problem+json; charset=utf-8',
+                },
+              },
             ),
           );
         }
@@ -1116,13 +1130,20 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                error: {
-                  code: 'BOT_NAME_CONFLICT',
-                  message: 'Bot name already exists',
-                  retryable: false,
-                },
+                type: 'urn:ello:error:common.conflict',
+                title: 'Conflict',
+                status: 409,
+                code: 'common.conflict',
+                detail: 'Bot name already exists',
+                origin: 'client',
+                retryable: false,
               }),
-              { status: 409, headers: { 'Content-Type': 'application/json' } },
+              {
+                status: 409,
+                headers: {
+                  'Content-Type': 'application/problem+json; charset=utf-8',
+                },
+              },
             ),
           );
         }
@@ -1141,7 +1162,7 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
     const switch1 = await screen.findByTestId(`skill-switch-${skill1.name}`);
     const switch2 = await screen.findByTestId(`skill-switch-${skill2.name}`);
 
-    // 快速连点两个技能（首包触发 REVISION_CONFLICT 并伴随远端并发变更）
+    // 快速连点两个技能（首包触发 common.revision_conflict 并伴随远端并发变更）
     fireEvent.click(switch1);
     fireEvent.click(switch2);
 
@@ -1209,15 +1230,19 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
             return Promise.resolve(
               new Response(
                 JSON.stringify({
-                  error: {
-                    code: 'INTERNAL',
-                    message: 'Disk write failed',
-                    retryable: false,
-                  },
+                  type: 'urn:ello:error:common.internal_error',
+                  title: 'Internal Server Error',
+                  status: 500,
+                  code: 'common.internal_error',
+                  detail: 'Disk write failed',
+                  origin: 'system',
+                  retryable: false,
                 }),
                 {
                   status: 500,
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: {
+                    'Content-Type': 'application/problem+json; charset=utf-8',
+                  },
                 },
               ),
             );
@@ -1234,15 +1259,19 @@ describe('LiveBotConfigView (real Go API contract wiring)', () => {
             return Promise.resolve(
               new Response(
                 JSON.stringify({
-                  error: {
-                    code: 'INTERNAL',
-                    message: 'Refetch failed',
-                    retryable: false,
-                  },
+                  type: 'urn:ello:error:common.internal_error',
+                  title: 'Internal Server Error',
+                  status: 500,
+                  code: 'common.internal_error',
+                  detail: 'Refetch failed',
+                  origin: 'system',
+                  retryable: false,
                 }),
                 {
                   status: 500,
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: {
+                    'Content-Type': 'application/problem+json; charset=utf-8',
+                  },
                 },
               ),
             );

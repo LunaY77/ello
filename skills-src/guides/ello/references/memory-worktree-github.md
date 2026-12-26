@@ -29,7 +29,7 @@ ello memory delete 'stale-notes' --expected-revision 2
 
 ## 2. Isolated Git Worktrees (`ello worktree`)
 
-Worktree commands resolve the target project automatically in three tiers: **(1) bound session project → (2) matching current working directory → (3) sole authorized project** (returns `AMBIGUOUS_PROJECT` exit `2` listing project names when multiple match none).
+Worktree commands resolve the target project automatically in three tiers: **(1) bound session project → (2) matching current working directory → (3) sole authorized project** (returns `common.validation_error` exit `2` listing project names when multiple match none).
 
 ```sh
 # Fast overview of active worktrees across projects (default --limit 20; --all includes >7d inactive)
@@ -70,7 +70,7 @@ ello github audit --outcome denied --limit 20
 <!-- capability: host-admin -->
 ### Host-Only GitHub Policy Management
 
-`ello github policy` is restricted to host operators (exit `3` `HOST_TOKEN_REQUIRED` in Agent Runs):
+`ello github policy` is restricted to host operators (exit `3` `auth.host_token_required` in Agent Runs):
 
 ```sh
 ello github policy show

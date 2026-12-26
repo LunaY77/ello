@@ -18,7 +18,7 @@
 1. **`cli/` → 二进制 `ello`**（纯控制面与 Agent CLI）
    - `cli/go.mod` 严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何大模型 SDK。
    - 仅依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq`（兼容 `go 1.25.0`、零 CGO）与 Go 标准库 `net/http`（支持回环 HTTP、HTTPS 与 `unix://` UDS）。
-   - 提供 **87 条**面向控制面与本机桥接（68 条内部路由）的可执行子命令（18 个顶层命令组），不包含 `serve` 与 `db migrate`；默认支持 `--json` 结构化输出，非 TTY 自动关闭终端装饰，错误遵循 `{ok: false, error_code, message, usage_hint}`。
+   - 提供 **24 个顶层命令组 / 108 条可执行子命令**统一面向控制面 `/v1/*`，不包含 `serve` 与 `db migrate`；默认输出紧凑单行确定性 JSON，非 TTY 洁净输出，错误采用顶层扁平 RFC 9457 `stderr` 信封（35 项 `domain.reason` 码与 7 档语义退出码）。
 2. **`server/cmd/ello-server/` → 二进制 `ello-server`**
    - `cmd/ello-server/main.go` 保持 **≤ 120 行薄入口**，Cobra 命令行定义位于 `cmd/ello-server/cli.go`（`serve`、`version`、`db migrate`、`devices list|revoke`、`telemetry export`）；所有运行时依赖注入装配、公开/内部双 Hertz 服务、优雅停机、`run/server.json` 发布与本地 `api.token` 管理集中在 **`server/biz/app/`**（`app.New(...) (*App, error)`，绝不在 `init()` 中 `panic`）。
 3. **`server/cmd/ello-node/` → 二进制 `ello-node`**
@@ -31,7 +31,7 @@
 - **唯一调用方向**：`biz/app`（装配）→ `biz/router`（DI 路由）→ `biz/handler` → `biz/service` → `biz/dal` → `pkg/`。
 - **统一 HTTP 绑定与响应包 `server/biz/pack/`**：
   - 提供 `pack.OK`、`pack.Created`、`pack.NoContent`、`pack.JSON`、`pack.Error`、`pack.ClientIP`、`pack.NewStrictBinder()`、`pack.Bind`、`pack.BindPatch`、`pack.BindOptional`（后两者返回 `pack.FieldSet` 以精确区分 PATCH 省略字段与显式 `null`）以及泛型处理器适配器 `pack.RunJSON`、`pack.RunCreated`、`pack.RunJSONPatch`、`pack.RunOptional`、`pack.RunVoid`、`pack.RunNoBody`。
-  - 所有 Hertz 实例必须注册 `server.WithCustomBinder(pack.NewStrictBinder())`，通过 Hertz 原生 `c.BindAndValidate(&req)` 完成 path/query/header 绑定、严格 JSON 解码（`DisallowUnknownFields` + 尾随字节校验 + 禁止 path/query 字段经 body 覆盖）以及 IDL `[(api.vd) = "..."]` 声明式字段校验，错误统一返回 `422 VALIDATION_ERROR`，完整保留标准 REST 状态码（`200/201/204/400/401/403/404/409/413/422/429/500/503`）。
+  - 所有 Hertz 实例必须注册 `server.WithCustomBinder(pack.NewStrictBinder())`，通过 Hertz 原生 `c.BindAndValidate(&req)` 完成 path/query/header 绑定、严格 JSON 解码（`DisallowUnknownFields` + 尾随字节校验 + 禁止 path/query 字段经 body 覆盖）以及 IDL `[(api.vd) = "..."]` 声明式字段校验，错误统一返回扁平 RFC 9457 `422 common.validation_error`，完整保留标准 REST 状态码（`200/201/204/400/401/403/404/405/409/413/415/422/429/500/502/503/504`）。
   - 严禁在 `biz/pack/` 外重复定义私有 JSON 编解码、query 解析或响应封装辅助函数。
 - **强类型 DI 路由生成与声明式路由鉴权（`server/cmd/idlgen`）**：
   - 顶层 `idl/public/*.proto` 经 `bash server/script/gen_idl.sh` 生成 `biz/model/.../*.pb.go` 以及全部 10 个控制面领域的强类型 DI 路由 `biz/router/<domain>/routes_gen.go`（定义 `ServiceHandler` 接口 + `Register` / `RegisterProtected` 函数）。
@@ -44,12 +44,12 @@
 - **`server/pkg/agent/` 领域无关**：作为通用 Agent 运行时工具箱，**严禁 import `server/biz/**`**（由 `.golangci.yml` `depguard` 强阻断）。`server/biz/service/harness/` 作为薄业务适配层向 `pkg/agent` 注入 Bot、Session、Permission 与 Inbox 回调。
 - **DTO 与实体隔离**：`biz/model/` 仅放从 `idl/` 生成的传输层 DTO，`biz/dal/model/` 仅放 GORM 持久化实体，两者不在层间混用，在 `service` 层显式转换。
 - **统一 `/v1/` 鉴权与 `RoleAgentRun` Token Scope 底座（`server/biz/middleware/`）**：
-  - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**；`middleware.BuildRouteMiddleware` 对 `!policy.Public && len(policy.Roles) == 0` 显式 fail-closed 返回 **`403 FORBIDDEN`**。
+  - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**；`middleware.BuildRouteMiddleware` 对 `!policy.Public && len(policy.Roles) == 0` 显式 fail-closed 返回 **`403 auth.forbidden`**。
   - **非回环监听启动告警与传输层 IP 提取（`client_ip.go`）**：控制面全部受保护路由统一依赖 Bearer Token 鉴权（不逐请求拦截经反向代理转发的合法来源 IP）；当监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址时，在启动期打印一次不泄 token 的结构化 `non_loopback_listen_warning` 告警。`middleware.ExtractRealClientIP` 严格从传输层 `c.RemoteAddr()` 提取对端 IP（无视 `X-Forwarded-For` / `X-Real-IP`），用于 `RoleAgentRun` 物理回环校验与本地焦点权限判定。
-  - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 FORBIDDEN`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
+  - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 auth.forbidden`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
   - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`bots:soul:propose`、`bots:offer`、`projects:read`、`sessions:read`、`items:{read,write}`、`ask:{read,write}`、`memory:{read,write}`、`automations:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`browser:{read,write}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围、受管浏览器租约与 8 处敏感上传路径拦截），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器配置档写路由。
 - **Handler 瘦身与声明式校验约定**：
-  - 新增公开请求 DTO 的数值边界、必填非空、长度与枚举约束优先在 `idl/public/*.proto` 通过 `[(api.vd) = "@:...; msg:'...'"]` 声明，由 `c.BindAndValidate` 统一返回 `422 VALIDATION_ERROR`（需保留特定业务错误码如 `GITHUB_VALIDATION_ERROR` / `WORKFLOW_VALIDATION_ERROR` 的字段除外）。
+  - 新增公开请求 DTO 的数值边界、必填非空、长度与枚举约束优先在 `idl/public/*.proto` 通过 `[(api.vd) = "@:...; msg:'...'"]` 声明，由 `c.BindAndValidate` 统一返回 `422 common.validation_error`。
   - 公开 Handler 优先使用 `pack.RunJSON` / `pack.RunCreated` / `pack.RunJSONPatch` / `pack.RunOptional` / `pack.RunVoid` / `pack.RunNoBody` 消除重复绑定与错误写回样板，保持薄 HTTP 协议翻译层职责。
   - 调用方身份解析、默认作用域推导与资源可见性判定下沉至对应 Service 方法或包内收口守卫函数（Service 保持与 `biz/middleware` 解耦），严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
 
@@ -98,7 +98,7 @@
    - `server/cmd/ello-server/main.go` 保持强制 **≤ 120 行**（`max-main-lines`）；其余生产 `.go` 文件不设硬行数上限（800–1,000 行软建议）。
    - 业务代码严禁残留 `TODO`、`FIXME`、`not implemented`、`ErrNotImplemented` 或空 handler 桩。
 2. **`server/cmd/archcheck` 全仓零豁免检查**：
-   - 由 `bash server/script/check_arch.sh` 统一调用，覆盖全部 11/11 Handler DI 路由校验（`di-handler-missing-bind`、`di-handler-private-body-struct`、`no-duplicate-handler-helper`、`no-fake-model-anchor`）、Handler 层 `handler-map-string-any` 硬拦截（放开 `biz/service/` 合法 `map[string]any`）、`cmd/ello-server/main.go` `<= 120` 行（`max-main-lines`）、`no-dal-adapters`、`no-internal-code-ids`、规范 `docs/openapi.json`（`openapi-public-contract`：合法 JSON、非空路径、0 `/internal/` 路径）、`cli/go.mod` 零 `server/` 依赖（`cli-module-isolation`）、`cmd/ello-node` 零 SQLite/Hertz/`biz/dal`（`node-stateless-isolation`）以及零桩检查（`no-stubs`）。
+   - 由 `bash server/script/check_arch.sh` 统一调用，覆盖全部 10 个控制面 Handler DI 路由校验（`di-handler-missing-bind`、`di-handler-private-body-struct`、`no-duplicate-handler-helper`、`no-fake-model-anchor`）、Handler 层 `handler-map-string-any` 硬拦截（放开 `biz/service/` 合法 `map[string]any`）、`cmd/ello-server/main.go` `<= 120` 行（`max-main-lines`）、`no-dal-adapters`、`no-internal-code-ids`、规范 `docs/openapi.json`（`openapi-public-contract`：合法 JSON、非空路径、0 `/internal/` 路径、校验 `ProblemDetail` 与 35 项 `ErrorCode` 枚举同步）、错误码治理防线（`no-unregistered-errno`、`errno-owner-boundary`、`no-raw-http-error-write`、`no-orphan-errno`、`errno-client-sync` 强制 `pkg/errno` 35 码 ↔ 前端双语词典 100% 同步）、`cli/go.mod` 零 `server/` 依赖（`cli-module-isolation`）、`cmd/ello-node` 零 SQLite/Hertz/`biz/dal`（`node-stateless-isolation`）以及零桩检查（`no-stubs`）。
 3. **`golangci-lint v2` 静态与格式门禁**：
    - `server/.golangci.yml` 与 `cli/.golangci.yml` 均使用 `version: "2"` 配置；已关闭 `funlen` 与 `gocognit`（消除机械切碎函数与一次性碎片辅助函数），保留全部纠错、格式与依赖边界规则（`depguard`、`dupl`、`errcheck`、`errorlint`、`contextcheck`、`govet`、`ineffassign`、`nakedret`、`nilnil`、`revive`、`staticcheck`、`unused`，其中 `dupl`、`nakedret`、`nilnil` 启用在 `server/`），以及 `gci`（三段式 import：`standard` > `default` > `prefix(github.com/LunaY77/ello)`）+ `gofumpt` 格式化，`golangci-lint fmt --diff ./...` 必须零差异。
 

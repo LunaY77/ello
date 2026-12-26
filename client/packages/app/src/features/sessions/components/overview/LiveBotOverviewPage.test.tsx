@@ -227,9 +227,20 @@ describe('LiveBotOverviewPage', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error: { code: 'E500', message: 'Archive failed temporarily' },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'Archive failed temporarily',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           ),
         );
       }
@@ -242,9 +253,20 @@ describe('LiveBotOverviewPage', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error: { code: 'E500', message: 'Delete failed temporarily' },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'Delete failed temporarily',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           ),
         );
       }
@@ -668,12 +690,20 @@ describe('LiveBotOverviewPage', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error: {
-                code: 'E503',
-                message: 'Backend temporarily unavailable',
-              },
+              type: 'urn:ello:error:common.service_unavailable',
+              title: 'Service Unavailable',
+              status: 503,
+              code: 'common.service_unavailable',
+              detail: 'Backend temporarily unavailable',
+              origin: 'system',
+              retryable: true,
             }),
-            { status: 503, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 503,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           ),
         );
       }
@@ -991,9 +1021,20 @@ describe('LiveBotOverviewPage', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error: { code: 'E500', message: 'Owned work items query failed' },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'Owned work items query failed',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           ),
         );
       }
@@ -1009,7 +1050,7 @@ describe('LiveBotOverviewPage', () => {
       expect(screen.getByTestId('bot-overview-error')).toBeInTheDocument();
     });
     expect(screen.getByTestId('bot-overview-error').textContent).toContain(
-      'Owned work items query failed',
+      '服务内部错误',
     );
 
     await user.click(screen.getByRole('button', { name: '重新连接' }));

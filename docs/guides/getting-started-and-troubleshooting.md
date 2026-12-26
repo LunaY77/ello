@@ -93,7 +93,7 @@ pnpm --dir client --filter @ello/app dev
 | `native` | `ello-server` 进程内 `server/pkg/agent/` | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY` 或 `$ELLO_HOME/models.json` | 官方一等 Go SDK 直连，支持配合 `integrations/magpie` 本地网关切换模型 |
 | `claude` | 本机 `claude` CLI 子进程 | 本机已完成 `claude` 登录或环境变量注入 | 双向 `stream-json` 管道，支持运行中转向、工具审批回调与线程续接 |
 | `codex` | 本机 `codex app-server` 子进程 | 本机已完成 `codex` 登录或 `OPENAI_API_KEY` | 标准输入输出 JSON-RPC 2.0 长会话协议（无 `codex exec` 降级分支），支持 `thread/rollback` |
-| `agy` | 本机 `agy acp` 子进程 | 设置页 Google OAuth 登录或本机 `agy` 凭据 | ACP JSON-RPC 协议，内置代理环境变量清洗与 `403 TOS_VIOLATION` 计费熔断保护 |
+| `agy` | 本机 `agy acp` 子进程 | 设置页 Google OAuth 登录或本机 `agy` 凭据 | ACP JSON-RPC 协议，内置代理环境变量清洗与 `403 harness.policy_violation` 合规熔断保护 |
 
 > 个人订阅制外部 CLI（`claude` / `codex` / `agy`）用于定时自动化时，受合规守卫限制：最小调度间隔须 `>= 15` 分钟且禁止 `parallel` 并发重叠，违规返回 `422`。四引擎底层握手细节见 [多引擎执行协议](../backend/harness-protocols.md)。
 
@@ -147,9 +147,9 @@ flowchart TD
 
     Q1 -- "已启动" --> Q2{"桌面端 / Web / CLI 请求异常?"}
     Q2 -- "Electron 报 app is undefined" --> F4["父 Shell 残留 ELECTRON_RUN_AS_NODE=1；执行 unset ELECTRON_RUN_AS_NODE 或走 pnpm desktop:dev"]
-    Q2 -- "401 UNAUTHORIZED" --> F5["确认地址形如 http://127.0.0.1:18421（末尾不带 /v1），运行 ello doctor 核对数据目录与 api.token"]
-    Q2 -- "409 冲突" --> F6["REVISION_CONFLICT / ETAG_CONFLICT / DIFF_STALE 重新拉取最新快照重试；STALE_DISPATCH 旧派发立即退场"]
-    Q2 -- "422 VALIDATION_ERROR" --> F7["StrictBinder 拦截未知 JSON 字段或参数覆盖，对照 docs/openapi.json 修正请求体"]
+    Q2 -- "401 auth.unauthenticated" --> F5["确认地址形如 http://127.0.0.1:18421（末尾不带 /v1），运行 ello doctor 核对数据目录与 api.token"]
+    Q2 -- "409 冲突" --> F6["common.revision_conflict 重新拉取最新快照重试；common.conflict（过期派发）旧派发立即退场"]
+    Q2 -- "422 common.validation_error" --> F7["StrictBinder 拦截未知 JSON 字段或参数覆盖，对照 docs/openapi.json 修正请求体"]
     Q2 -- "本地 HTML 预览被拒" --> F8["确认文件位于已授权项目工作区或 ~/.ello/worktrees/ 受管工作树下，且不含敏感凭据文件名"]
 ```
 
@@ -161,11 +161,11 @@ flowchart TD
 | :--- | :--- | :--- |
 | `database.writer_max_open_conns must be 1` | 配置把 SQLite 写连接池改为了大于 1 | 保持 `writer_max_open_conns: 1`、`reader_max_open_conns: 4` |
 | `agent_run_loopback_required` | `RoleAgentRun`（`ert_*`）令牌尝试经非回环地址访问 `/v1/*` | Agent Run 令牌物理限制仅允许本机回环或 UDS 访问，确保 `ELLO_URL` 指向 `127.0.0.1` / `unix://` |
-| `401 UNAUTHORIZED` / 连接页反复吊销 | 连接地址末尾误加 `/v1`，或目标 `ello-server` 使用了另一套 `--data-dir` | 去掉末尾 `/v1`；核对 `ello doctor --ping` 中的 `base_url` 与 `data_dir` |
+| `401 auth.unauthenticated` / 连接页反复吊销 | 连接地址末尾误加 `/v1`，或目标 `ello-server` 使用了另一套 `--data-dir` | 去掉末尾 `/v1`；核对 `ello doctor --ping` 中的 `base_url` 与 `data_dir` |
 | 需要随时查阅 CLI 命令或排障步骤 | 离线或需要按当前环境裁剪的命令手册 | 执行 `ello skills get ello`（主指南）、`ello skills get ello --reference <topic>` 或 `ello skills get ello-help`（默认原始 Markdown，详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） |
-| `422 VALIDATION_ERROR` | 请求 JSON 含 Proto 未声明字段、尾随字符，或企图在 Body 中覆写 Path/Query 同名字段 | `pack.NewStrictBinder()` 默认开启 `DisallowUnknownFields`，严格按 `docs/openapi.json` 传参 |
+| `422 common.validation_error` | 请求 JSON 含 Proto 未声明字段、尾随字符，或企图在 Body 中覆写 Path/Query 同名字段 | `pack.NewStrictBinder()` 默认开启 `DisallowUnknownFields`，严格按 `docs/openapi.json` 传参 |
 | 日志出现 `slow write tx (>100ms)` 告警 | 在 `DBPair.WriteTx` 事务闭包内执行了网络请求、文件扫描或子进程调用 | 将外部慢 IO 移出 `WriteTx`，写事务内仅执行纯 SQL 读写与组装 `[]dal.OutboxEvent` |
-| `409 STALE_DISPATCH` | Swarm 任务已被改派新 `dispatch_id`，旧 Worker 仍尝试写回状态 | 围栏令牌已失效，旧 Worker 必须立即终止当前派发，禁止重试 |
+| `409 common.conflict`（过期派发） | Swarm 任务已被改派新 `dispatch_id`，旧 Worker 仍尝试写回状态 | 围栏令牌已失效，旧 Worker 必须立即终止当前派发，禁止重试 |
 | `Refused to authorize sensitive local directory` | 内置浏览器尝试打开 `~/.ssh`、`~/.aws` 或 `$ELLO_HOME` 根目录下的敏感文件 | 仅允许预览用户授权项目工作区及 `~/.ello/worktrees/<project>/<wt>/` 下的静态 HTML |
 | SSE 频繁收到 `resync_required` | 断流时长超出 `change_events` 保留窗口，或反向代理开启了响应缓冲 | 反向代理配置 `proxy_buffering off`；客户端按协议执行 `/v1/events/changes` 追平或快照重载 |
 | macOS 开发版反复弹系统钥匙串授权框 | 未签名开发态 Electron 调用 `safeStorage` 读写远端主机加密凭据 | 本机连接直接走 `api.token` 免钥匙串；调试远端配对时可给 Electron 传 `--use-mock-keychain` |

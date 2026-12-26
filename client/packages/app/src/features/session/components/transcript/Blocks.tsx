@@ -225,8 +225,10 @@ export const RunStart = memo(function RunStart(_props: {
 /** 任务结束：失败显示错误卡；取消和中断用提示；完成时一行悬停才出现的耗时。 */
 export const RunEnd = memo(function RunEnd({
   step,
+  onRetryRun,
 }: {
   step: Extract<Step, { kind: 'run.ended' }>;
+  onRetryRun?: () => void;
 }) {
   const { locale, pick } = useI18n();
   if (step.status === 'failed') {
@@ -234,6 +236,13 @@ export const RunEnd = memo(function RunEnd({
       <RunErrorCard
         errorCode={step.errorCode}
         errorMessage={step.errorMessage}
+        origin={step.errorOrigin}
+        retryable={step.errorRetryable}
+        retryAfterSeconds={step.errorRetryAfterSeconds}
+        hint={step.errorHint}
+        requestId={step.errorRequestId}
+        traceId={step.errorTraceId}
+        onRetry={onRetryRun}
         at={step.at}
       />
     );

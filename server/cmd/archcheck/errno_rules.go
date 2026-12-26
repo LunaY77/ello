@@ -18,6 +18,7 @@ const (
 	ruleErrnoOwnerBoundary  = "errno-owner-boundary"
 	ruleNoRawHTTPErrorWrite = "no-raw-http-error-write"
 	ruleNoOrphanErrno       = "no-orphan-errno"
+	ruleErrnoClientSync     = "errno-client-sync"
 )
 
 type specOwnerRule struct {
@@ -596,4 +597,364 @@ func errnoImportAliases(f *ast.File) (aliases map[string]bool, hasDotImport bool
 		aliases["errno"] = true
 	}
 	return aliases, hasDotImport
+}
+
+const clientErrorsRelPath = "client/packages/app/src/lib/errors.ts"
+
+// allowedClientLocalErrorKeys lists the sole client-only computed constant key
+// permitted in MESSAGES / MESSAGES_EN alongside the 35 server errno codes.
+var allowedClientLocalErrorKeys = map[string]bool{
+	"DESKTOP_NOT_ELECTRON_CODE": true,
+}
+
+// checkErrnoClientSync enforces 100% bidirectional alignment between all
+// registered domain.reason codes in server/pkg/errno and both bilingual
+// dictionaries (MESSAGES and MESSAGES_EN) in client/packages/app/src/lib/errors.ts:
+//   - Every registered server code must appear in both MESSAGES and MESSAGES_EN.
+//   - No unregistered or retired error key may linger in either dictionary.
+func checkErrnoClientSync(repoRoot, serverRoot string) []Finding {
+	wantCodes, err := expectedErrnoCodes(serverRoot)
+	if err != nil {
+		return []Finding{{
+			Rule:   ruleErrnoClientSync,
+			File:   "pkg/errno/catalog.go",
+			Count:  1,
+			Detail: err.Error(),
+		}}
+	}
+
+	fullPath := filepath.Join(repoRoot, filepath.FromSlash(clientErrorsRelPath))
+	raw, err := os.ReadFile(fullPath)
+	if err != nil {
+		return []Finding{{
+			Rule:   ruleErrnoClientSync,
+			File:   clientErrorsRelPath,
+			Count:  1,
+			Detail: fmt.Sprintf("read %s: %v", clientErrorsRelPath, err),
+		}}
+	}
+
+	src := string(raw)
+	var findings []Finding
+	for _, dictName := range []string{"MESSAGES", "MESSAGES_EN"} {
+		body, ok := extractTSObjectLiteral(src, dictName)
+		if !ok {
+			findings = append(findings, Finding{
+				Rule:   ruleErrnoClientSync,
+				File:   clientErrorsRelPath,
+				Count:  1,
+				Detail: fmt.Sprintf("missing bilingual error catalog dictionary %s", dictName),
+			})
+			continue
+		}
+		entries, parseErr := parseTSObjectKeys(body)
+		if parseErr != nil {
+			findings = append(findings, Finding{
+				Rule:   ruleErrnoClientSync,
+				File:   clientErrorsRelPath,
+				Count:  1,
+				Detail: fmt.Sprintf("parse %s: %v", dictName, parseErr),
+			})
+			continue
+		}
+		findings = append(findings, diffClientErrorCatalog(dictName, wantCodes, entries)...)
+	}
+	return findings
+}
+
+func expectedErrnoCodes(serverRoot string) (map[string]bool, error) {
+	catalogSpecs, err := loadCatalogSpecs(serverRoot)
+	if err != nil {
+		return nil, err
+	}
+	want := make(map[string]bool)
+	if len(catalogSpecs) > 0 {
+		for _, cs := range catalogSpecs {
+			if cs.code != "" {
+				want[cs.code] = true
+			}
+		}
+	} else {
+		for _, sp := range errno.All() {
+			want[sp.Code] = true
+		}
+	}
+	return want, nil
+}
+
+type tsObjectKeyEntry struct {
+	key      string
+	computed bool
+}
+
+func diffClientErrorCatalog(dictName string, wantCodes map[string]bool, entries []tsObjectKeyEntry) []Finding {
+	seen := make(map[string]bool, len(entries))
+	var findings []Finding
+	for _, entry := range entries {
+		if entry.computed {
+			if !allowedClientLocalErrorKeys[entry.key] {
+				findings = append(findings, Finding{
+					Rule:   ruleErrnoClientSync,
+					File:   clientErrorsRelPath,
+					Count:  1,
+					Detail: fmt.Sprintf("%s contains disallowed computed error key [%s]", dictName, entry.key),
+				})
+			}
+			continue
+		}
+		if seen[entry.key] {
+			findings = append(findings, Finding{
+				Rule:   ruleErrnoClientSync,
+				File:   clientErrorsRelPath,
+				Count:  1,
+				Detail: fmt.Sprintf("%s contains duplicate error key %q", dictName, entry.key),
+			})
+			continue
+		}
+		seen[entry.key] = true
+		if !wantCodes[entry.key] {
+			findings = append(findings, Finding{
+				Rule:   ruleErrnoClientSync,
+				File:   clientErrorsRelPath,
+				Count:  1,
+				Detail: fmt.Sprintf("%s contains unregistered error key %q", dictName, entry.key),
+			})
+		}
+	}
+	for code := range wantCodes {
+		if !seen[code] {
+			findings = append(findings, Finding{
+				Rule:   ruleErrnoClientSync,
+				File:   clientErrorsRelPath,
+				Count:  1,
+				Detail: fmt.Sprintf("%s is missing registered errno code %q", dictName, code),
+			})
+		}
+	}
+	return findings
+}
+
+// extractTSObjectLiteral locates `const <name>... = { ... }` in TypeScript
+// source and returns the raw text inside its outer braces while respecting
+// string literals, template literals, and line/block comments.
+func extractTSObjectLiteral(src, constName string) (string, bool) {
+	declPrefix := "const " + constName
+	offset := 0
+	for {
+		idx := strings.Index(src[offset:], declPrefix)
+		if idx < 0 {
+			return "", false
+		}
+		pos := offset + idx
+		afterName := pos + len(declPrefix)
+		if afterName < len(src) && isTSIdentContinue(src[afterName]) {
+			offset = afterName
+			continue
+		}
+		eqRel := strings.IndexByte(src[afterName:], '=')
+		if eqRel < 0 {
+			return "", false
+		}
+		openPos := afterName + eqRel + 1
+		for openPos < len(src) && (src[openPos] == ' ' || src[openPos] == '\t' || src[openPos] == '\n' || src[openPos] == '\r') {
+			openPos++
+		}
+		if openPos >= len(src) || src[openPos] != '{' {
+			offset = afterName
+			continue
+		}
+		endPos := findMatchingTSBrace(src, openPos)
+		if endPos < 0 {
+			return "", false
+		}
+		return src[openPos+1 : endPos], true
+	}
+}
+
+func findMatchingTSBrace(src string, openPos int) int {
+	depth := 0
+	i := openPos
+	for i < len(src) {
+		ch := src[i]
+		if ch == '/' && i+1 < len(src) {
+			if src[i+1] == '/' {
+				i = skipToEndOfLine(src, i+2)
+				continue
+			}
+			if src[i+1] == '*' {
+				i = skipTSBlockComment(src, i+2)
+				continue
+			}
+		}
+		if ch == '\'' || ch == '"' || ch == '`' {
+			i = skipTSQuoted(src, i)
+			continue
+		}
+		switch ch {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+// parseTSObjectKeys scans top-level property keys inside a flat TypeScript
+// object literal body. It handles single-quoted, double-quoted, bare identifier,
+// and bracketed computed keys while skipping comments and property values.
+func parseTSObjectKeys(body string) ([]tsObjectKeyEntry, error) {
+	var out []tsObjectKeyEntry
+	i := 0
+	for i < len(body) {
+		i = skipTSWhitespaceAndComments(body, i)
+		if i >= len(body) {
+			break
+		}
+		if body[i] == ',' {
+			i++
+			continue
+		}
+
+		var entry tsObjectKeyEntry
+		switch body[i] {
+		case '\'', '"':
+			quote := body[i]
+			end := skipTSQuoted(body, i)
+			if end <= i+1 || end > len(body) || body[end-1] != quote {
+				return nil, fmt.Errorf("unterminated quoted key near offset %d", i)
+			}
+			entry = tsObjectKeyEntry{key: body[i+1 : end-1]}
+			i = end
+		case '[':
+			closeIdx := strings.IndexByte(body[i+1:], ']')
+			if closeIdx < 0 {
+				return nil, fmt.Errorf("unterminated computed key near offset %d", i)
+			}
+			entry = tsObjectKeyEntry{
+				key:      strings.TrimSpace(body[i+1 : i+1+closeIdx]),
+				computed: true,
+			}
+			i = i + 1 + closeIdx + 1
+		default:
+			start := i
+			for i < len(body) && isTSIdentContinue(body[i]) {
+				i++
+			}
+			if i == start {
+				return nil, fmt.Errorf("unexpected token %q near offset %d", string(body[i]), i)
+			}
+			entry = tsObjectKeyEntry{key: body[start:i]}
+		}
+
+		i = skipTSWhitespaceAndComments(body, i)
+		if i >= len(body) || body[i] != ':' {
+			return nil, fmt.Errorf("expected ':' after key %q", entry.key)
+		}
+		i++
+		out = append(out, entry)
+
+		// Advance past the property value to the next top-level comma.
+		i = skipTSPropertyValue(body, i)
+	}
+	return out, nil
+}
+
+func skipTSPropertyValue(s string, i int) int {
+	depth := 0
+	for i < len(s) {
+		ch := s[i]
+		if ch == '/' && i+1 < len(s) {
+			if s[i+1] == '/' {
+				i = skipToEndOfLine(s, i+2)
+				continue
+			}
+			if s[i+1] == '*' {
+				i = skipTSBlockComment(s, i+2)
+				continue
+			}
+		}
+		if ch == '\'' || ch == '"' || ch == '`' {
+			i = skipTSQuoted(s, i)
+			continue
+		}
+		switch ch {
+		case '(', '{', '[':
+			depth++
+		case ')', '}', ']':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				return i + 1
+			}
+		}
+		i++
+	}
+	return i
+}
+
+func skipTSWhitespaceAndComments(s string, i int) int {
+	for i < len(s) {
+		switch s[i] {
+		case ' ', '\t', '\n', '\r':
+			i++
+		case '/':
+			if i+1 < len(s) && s[i+1] == '/' {
+				i = skipToEndOfLine(s, i+2)
+			} else if i+1 < len(s) && s[i+1] == '*' {
+				i = skipTSBlockComment(s, i+2)
+			} else {
+				return i
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func skipToEndOfLine(s string, i int) int {
+	for i < len(s) && s[i] != '\n' {
+		i++
+	}
+	return i
+}
+
+func skipTSBlockComment(s string, i int) int {
+	for i+1 < len(s) {
+		if s[i] == '*' && s[i+1] == '/' {
+			return i + 2
+		}
+		i++
+	}
+	return len(s)
+}
+
+func skipTSQuoted(s string, start int) int {
+	quote := s[start]
+	i := start + 1
+	for i < len(s) {
+		if s[i] == '\\' {
+			i += 2
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+		i++
+	}
+	return len(s)
+}
+
+func isTSIdentContinue(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') ||
+		(ch >= 'A' && ch <= 'Z') ||
+		(ch >= '0' && ch <= '9') ||
+		ch == '_' || ch == '$'
 }

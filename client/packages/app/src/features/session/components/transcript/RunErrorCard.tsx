@@ -1,16 +1,31 @@
-import { ChevronRight, CircleAlert } from 'lucide-react';
-import { memo, useId, useState } from 'react';
+import { Check, ChevronRight, CircleAlert, Copy, RotateCw } from 'lucide-react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 
 import { useI18n } from '@/hooks/use-i18n';
-import { errorText } from '@/lib/errors';
+import type { ErrorOrigin } from '@/lib/api';
+import { defaultErrorHint, errorOriginLabel, errorText } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
 export interface RunErrorCardProps {
-  /** 结构化错误码（如 `INTERNAL_ERROR`、`PERMISSION_DENIED`）。 */
+  /** 结构化错误码（如 `common.internal_error`、`harness.context_overflow`）。 */
   errorCode: string | null;
   /** 原始错误消息（支持超长/无空格堆栈安全折行）。 */
   errorMessage: string | null;
+  /** 错误责任归属方（用户/配置、本机服务、上游引擎）。 */
+  origin?: ErrorOrigin | null;
+  /** 是否允许直接重试。 */
+  retryable?: boolean | null;
+  /** 建议退避等待秒数（来自 `retry_after_seconds`）。 */
+  retryAfterSeconds?: number | null;
+  /** 可执行的恢复提示（如引导 `/compact`）。 */
+  hint?: string | null;
+  /** 服务端请求关联 ID（`request_id`）。 */
+  requestId?: string | null;
+  /** OpenTelemetry 链路追踪 ID（`trace_id`）。 */
+  traceId?: string | null;
+  /** `retryable === true` 时触发的重试回调。 */
+  onRetry?: () => void;
   /** 失败时间戳（可选，用于行尾展示 `HH:MM`）。 */
   at?: string | null;
   className?: string;
@@ -19,19 +34,42 @@ export interface RunErrorCardProps {
 const LONG_DETAIL_CHARS = 360;
 const LONG_DETAIL_LINES = 5;
 
+function shortDiagnosticId(id: string): string {
+  const trimmed = id.trim();
+  return trimmed.length > 12 ? `${trimmed.slice(0, 12)}…` : trimmed;
+}
+
 /**
- * Run 失败显式状态卡片（遵守 DESIGN.md 中性单色面板 + 细危险描边/语义小圆点规范，严禁大面积底色填充）：
- * 统一用于已落盘的 `run.ended (failed)` 与 SSE `error` / `run.state (failed)` 事件。
+ * Run 失败显式状态卡片（遵守 DESIGN.md 中性单色面板 + 细危险描边规范，严禁大面积底色填充与原始 JSON 堆砌）：
+ * 统一用于已落盘的 `run.ended (failed)` 与 SSE `error` / `run.state (failed)` 事件，
+ * 展示归属方标签、可执行恢复提示、可重试入口以及可复制的 `trace_id`/`request_id` 排障锚点。
  */
 export const RunErrorCard = memo(function RunErrorCard({
   errorCode,
   errorMessage,
+  origin,
+  retryable,
+  retryAfterSeconds,
+  hint,
+  requestId,
+  traceId,
+  onRetry,
   at,
   className,
 }: RunErrorCardProps) {
   const { locale, pick } = useI18n();
   const detailId = useId();
   const [expanded, setExpanded] = useState(false);
+  const [copiedAnchor, setCopiedAnchor] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const normalizedCode = errorCode?.trim() || null;
   const rawMessage = errorMessage?.trim() || '';
@@ -44,12 +82,47 @@ export const RunErrorCard = memo(function RunErrorCard({
     rawMessage || fallbackSummary,
     locale,
   );
+  const effectiveHint =
+    hint?.trim() || defaultErrorHint(normalizedCode, locale) || null;
+  const showHint = Boolean(effectiveHint && effectiveHint !== localizedSummary);
   const showRawDetail = Boolean(rawMessage && rawMessage !== localizedSummary);
   const isLongText = (text: string) =>
     text.length > LONG_DETAIL_CHARS ||
     text.split('\n').length > LONG_DETAIL_LINES;
   const isLongDetail = showRawDetail && isLongText(rawMessage);
   const isLongPrimary = !showRawDetail && isLongText(localizedSummary);
+
+  const normalizedTraceId = traceId?.trim() || null;
+  const normalizedRequestId = requestId?.trim() || null;
+  const diagnosticAnchorKind = normalizedTraceId
+    ? ('trace' as const)
+    : normalizedRequestId
+      ? ('request' as const)
+      : null;
+  const diagnosticAnchorValue = normalizedTraceId ?? normalizedRequestId;
+  const diagnosticAnchor =
+    diagnosticAnchorKind && diagnosticAnchorValue
+      ? { kind: diagnosticAnchorKind, value: diagnosticAnchorValue }
+      : null;
+
+  const showRetryButton = retryable === true && Boolean(onRetry);
+  const showFooter = showRetryButton || diagnosticAnchor !== null;
+
+  const handleCopyAnchor = useCallback(() => {
+    if (!diagnosticAnchorValue) return;
+    if (typeof navigator !== 'undefined') {
+      const clipboard = navigator.clipboard as Clipboard | undefined;
+      void clipboard?.writeText(diagnosticAnchorValue).catch(() => {});
+    }
+    setCopiedAnchor(true);
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedAnchor(false);
+    }, 1500);
+  }, [diagnosticAnchorValue]);
 
   return (
     <div
@@ -73,6 +146,14 @@ export const RunErrorCard = memo(function RunErrorCard({
           <span className="font-medium text-foreground">
             {pick({ zh: '任务失败', en: 'Run failed' })}
           </span>
+          {origin && (
+            <span
+              data-testid="run-error-origin"
+              className="rounded-sm border border-border bg-muted/60 px-1.5 py-0.5 text-2xs text-muted-foreground"
+            >
+              {errorOriginLabel(origin, locale)}
+            </span>
+          )}
           {normalizedCode && (
             <code
               data-testid="run-error-code"
@@ -99,6 +180,15 @@ export const RunErrorCard = memo(function RunErrorCard({
       >
         {localizedSummary}
       </p>
+
+      {showHint && effectiveHint && (
+        <p
+          data-testid="run-error-hint"
+          className="mt-1.5 text-xs leading-[1.5] text-muted-foreground"
+        >
+          {effectiveHint}
+        </p>
+      )}
 
       {isLongPrimary && (
         <button
@@ -159,6 +249,67 @@ export const RunErrorCard = memo(function RunErrorCard({
                   ? pick({ zh: '收起详情', en: 'Hide details' })
                   : pick({ zh: '展开完整报错', en: 'Show full error' })}
               </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {showFooter && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
+          <div className="flex items-center gap-2">
+            {showRetryButton && onRetry && (
+              <button
+                type="button"
+                data-testid="run-error-retry"
+                onClick={onRetry}
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border border-border bg-background px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <RotateCw aria-hidden className="size-3 shrink-0" />
+                <span>
+                  {retryAfterSeconds && retryAfterSeconds > 0
+                    ? pick({
+                        zh: `重试（建议等待 ${retryAfterSeconds}s）`,
+                        en: `Retry (wait ${retryAfterSeconds}s)`,
+                      })
+                    : pick({ zh: '重试', en: 'Retry' })}
+                </span>
+              </button>
+            )}
+          </div>
+          {diagnosticAnchor && (
+            <button
+              type="button"
+              data-testid="run-error-trace-anchor"
+              title={diagnosticAnchor.value}
+              onClick={handleCopyAnchor}
+              className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {copiedAnchor ? (
+                <>
+                  <Check aria-hidden className="size-3 shrink-0" />
+                  <span>{pick({ zh: '已复制', en: 'Copied' })}</span>
+                  <span className="sr-only">
+                    {pick({
+                      zh: `排障标识 ${diagnosticAnchor.value}`,
+                      en: `diagnostic ID ${diagnosticAnchor.value}`,
+                    })}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Copy aria-hidden className="size-3 shrink-0" />
+                  <span>
+                    {diagnosticAnchor.kind === 'trace' ? 'trace ' : 'req '}
+                    {shortDiagnosticId(diagnosticAnchor.value)}
+                  </span>
+                  <span className="sr-only">
+                    {pick({
+                      zh: `，复制排障标识 ${diagnosticAnchor.value}`,
+                      en: `, copy diagnostic ID ${diagnosticAnchor.value}`,
+                    })}
+                  </span>
+                </>
+              )}
             </button>
           )}
         </div>

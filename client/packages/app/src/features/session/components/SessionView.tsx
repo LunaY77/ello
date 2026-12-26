@@ -1123,7 +1123,7 @@ function SessionPane({
     const isAuthRequired = authFailure !== null;
     const isModelUnavailable =
       lastEndedStep?.status === 'failed' &&
-      lastEndedStep.errorCode === 'MODEL_UNAVAILABLE';
+      lastEndedStep.errorCode === 'harness.model_unavailable';
     const isInterrupted =
       session?.active_run?.status === 'interrupted' ||
       lastEndedStep?.status === 'interrupted';
@@ -1239,6 +1239,26 @@ function SessionPane({
       t,
     ],
   );
+
+  const handleRetryFailedRun = useCallback(() => {
+    if (!shell || resuming) return;
+    setResuming(true);
+    void shell.api
+      .resumeSession(sessionId, {
+        fallback_model: null,
+        allow_in_place_handoff: false,
+      })
+      .then(async () => {
+        await refreshSession();
+        toast.success(t('resume.resumed'));
+      })
+      .catch((error: unknown) => {
+        toast.error(describeError(error, locale).text);
+      })
+      .finally(() => {
+        setResuming(false);
+      });
+  }, [locale, refreshSession, resuming, sessionId, shell, t]);
 
   if (transcript.status === 'missing') {
     return (
@@ -1456,6 +1476,9 @@ function SessionPane({
         sentReplies={sentReplies}
         onRequestRewind={shell ? handleRequestRewind : undefined}
         onEditAndFork={shell ? handleEditAndFork : undefined}
+        onRetryRun={
+          shell && activeRunId === null ? handleRetryFailedRun : undefined
+        }
         nativeRewindSupported={nativeRewindSupported}
         branchGroupsByNodeId={branchGroupsByNodeId}
         onSelectBranch={handleSelectBranch}

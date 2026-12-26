@@ -100,7 +100,7 @@ sequenceDiagram
 1. **诚实客户端身份**：ACP `initialize` 固定上报真实 Ello 客户端标识（`ClientName = "ello"`），代码级硬拦截冒充 `antigravity`、`antigravity-ide`、`agy`、`google-antigravity`、`cloudcode` 或 `gemini-code-assist`；
 2. **禁止无工具白嫖代理模式**：`AssertNotToollessProxyArgv` 在启动前校验参数，严禁将 `agy acp` 当作剥离工具层的纯文本第三方模型反代网关；
 3. **直连官方端点**：启动前强制剥离所有自定义 API Base URL、非官方反代与 `NODE_TLS_REJECT_UNAUTHORIZED` 证书绕过环境变量；
-4. **命中风控立即熔断（`CircuitBreaker`）**：使用官方 `SignInManager` 完成本机 OAuth 登录并用零计费 `/usage` 轮询配额；一旦响应命中条款违规特征，熔断器立即跳闸返回 **`403 TOS_VIOLATION`**（附官方申诉指引），停止一切自动重试直至人工核查重置。
+4. **命中风控立即熔断（`CircuitBreaker`）**：使用官方 `SignInManager` 完成本机 OAuth 登录并用零计费 `/usage` 轮询配额；一旦响应命中条款违规特征，熔断器立即跳闸返回 **`403 harness.policy_violation`**（附官方申诉指引），停止一切自动重试直至人工核查重置。
 
 ---
 

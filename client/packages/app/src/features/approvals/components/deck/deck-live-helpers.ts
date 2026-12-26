@@ -78,9 +78,11 @@ export function isCommandApprovalInboxKind(
   return typeof kind === 'string' && COMMAND_APPROVAL_INBOX_KINDS.has(kind);
 }
 
-/** 判断异常是否属于幂等键请求体不匹配（`409 IDEMPOTENCY_CONFLICT`），严禁误判为「他端已答」。 */
+/** 判断异常是否属于幂等键请求体不匹配（`409 common.idempotency_conflict`），严禁误判为「他端已答」。 */
 export function isIdempotencyConflictError(reason: unknown): boolean {
-  return reason instanceof ApiError && reason.code === 'IDEMPOTENCY_CONFLICT';
+  return (
+    reason instanceof ApiError && reason.code === 'common.idempotency_conflict'
+  );
 }
 
 /** 构造结构安全的幂等请求指纹（`JSON.stringify` 避免分隔符碰撞）。 */
@@ -90,17 +92,15 @@ export function buildDecisionIdempotencyFingerprint(
   return JSON.stringify(parts);
 }
 
-/** 判断异常是否属于业务 409 冲突（已被他端作答或乐观锁版本冲突；显式排除 `IDEMPOTENCY_CONFLICT`）。 */
+/** 判断异常是否属于业务 409 冲突（已被他端作答或乐观锁版本冲突；显式排除 `common.idempotency_conflict`）。 */
 export function isDeckConflictError(reason: unknown): boolean {
   if (isIdempotencyConflictError(reason)) return false;
   if (isConflict(reason)) return true;
   if (reason instanceof ApiError) {
     return (
       reason.status === 409 ||
-      reason.code === 'INBOX_ALREADY_RESOLVED' ||
-      reason.code === 'REVISION_CONFLICT' ||
-      reason.code === 'B2013' ||
-      reason.code === 'A0010'
+      reason.code === 'collab.already_resolved' ||
+      reason.code === 'common.revision_conflict'
     );
   }
   return false;

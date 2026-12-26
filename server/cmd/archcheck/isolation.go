@@ -74,6 +74,7 @@ func ScanIsolation(repoRoot, serverRoot string) ([]Finding, error) {
 	}
 	findings = append(findings, stubFindings...)
 	findings = append(findings, scanSkillDriftGates(repoRoot)...)
+	findings = append(findings, checkErrnoClientSync(repoRoot, serverRoot)...)
 	return findings, nil
 }
 

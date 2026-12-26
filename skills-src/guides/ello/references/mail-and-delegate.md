@@ -84,5 +84,5 @@ ello delegate done del_01ABC \
 ello delegate cancel del_01ABC --reason 'Superseded by new plan'
 ```
 
-- **Fencing guardrail**: If `ello delegate done` fails with exit `5` (`STALE_DISPATCH`), a newer dispatch has already replaced yours — stop immediately and do not retry.
+- **Fencing guardrail**: If `ello delegate done` fails with exit `5` (`common.conflict`), a newer dispatch has already replaced yours — stop immediately and do not retry.
 - **Anti-polling rule**: Never loop `ello delegate status` with `sleep`. Use `ello delegate wait <delegation_id>` for hot-path waiting, or pass `--wait-timeout` / `ello wait create --kind delegate_settled` for long-running background tasks.

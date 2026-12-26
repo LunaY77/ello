@@ -61,7 +61,7 @@ flowchart TB
 - [控制面与服务架构](backend/control-plane.md)：`cmd/ello-server` 薄入口、`biz/app` 显式构造函数 DI、单一 `/v1/*` 监听器与 `RoleAgentRun` 回环隔离、`(ello.auth.route_auth)` 声明式鉴权、10 域路由装配、`SlotReleaser` 并发槽让出协议与 `pack.NewStrictBinder()` 反走私绑定。
 - [控制面数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md)：`ncruces/go-sqlite3` WAL 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` + `SetOnCommittedChange` 单点有序 Outbox、`goose` 嵌入式迁移与 44 张表分域总表。
 - [实时流式同步协议](backend/realtime-streaming-protocols.md)：30s 一次性流票据、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE 事件帧、终端与宿主桥接 WebSocket 控制帧（含 `4401` 在线踢线）与 `SecretRedactor` 实时脱敏。
-- [AX-First CLI 与自包含技能分发架构](backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约（紧凑 JSON / 16 KiB 截断 / 6 档退出码 / RFC 7807 自愈 / 输入防线 / `--dry-run` 与幂等键 / Fail-Closed `ert_*` 与 `ELLO_RUN_AUTH_FILE`）、内嵌 `openapi.json.gz`（`ello schema` / `ello api --jq`）、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 300ms 能力门控与 6 条防漂移门禁。
+- [AX-First CLI 与自包含技能分发架构](backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约（紧凑 JSON / 16 KiB 截断 / 7 档退出码 / 扁平 RFC 9457 自愈 / 输入防线 / `--dry-run` 与幂等键 / Fail-Closed `ert_*` 与 `ELLO_RUN_AUTH_FILE`）、内嵌 `openapi.json.gz`（`ello schema` / `ello api --jq`）、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 300ms 能力门控与 6 条防漂移门禁。
 - [多引擎执行协议（Harness）](backend/harness-protocols.md)：`biz/service/harness/{core,native,claude,codex,agy,skills}` 四引擎子进程协议（`claude` `stream-json`、`codex app-server` JSON-RPC、`agy acp` ACP）与 `SessionHarnessThread` 增量同步。
 
 ### 3.5 前端与 Electron 桌面端基础设施（`docs/frontend/` · 3 篇）
@@ -70,7 +70,7 @@ flowchart TB
 - [前端数据流、强类型契约与双通道实时同步](frontend/data-flow-and-realtime-sync.md)：`idl -> openapi.json -> schema.d.ts -> openapi-fetch` 类型链、每主机独立 `QueryClient`、Global Delta SSE（含 `run.activity` 与 `workbench.command`）、按需单流围观 `LiveDelegationPeekPane`、`/btw` 旁问与 `inb_*` 审批、以及 `LiveDeckOverlay` `around_seq` 原话切片。
 
 ### 3.6 运维可观测性与研发测试 SOP（`docs/operations/` & `docs/sop/` · 3 篇）
-- [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md)：YAML/环境变量加载优先级、97 项 `pkg/errno` 五位错误码、结构化脱敏日志、OTel / Langfuse v4 追踪以及 Docker / launchd / systemd 部署模板。
+- [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md)：YAML/环境变量加载优先级、35 项 `pkg/errno` `domain.reason` 错误码与扁平 RFC 9457 契约、结构化脱敏日志、OTel / Langfuse v4 追踪以及 Docker / launchd / systemd 部署模板。
 - [研发流程、代码品质与三层真机验证 SOP](sop/development-and-qa.md)：独立 Worktree 分支流、Go 子包内聚与前端质量红线、测试卫生规范及 L1/L2/L3 三层真机验证标准。
 - [前端与桌面端测试、隔离联调与排障手册](sop/frontend-testing-and-debugging.md)：四层测试矩阵（4 项静态守卫 + 85 份 Storybook + 10 份编译版 Go E2E + 打包态 Electron 40 冒烟）、双进程隔离联调步骤及按症状直达根因的排障 Runbook。
 
@@ -110,5 +110,5 @@ flowchart TB
 | Native / Claude / Codex (`app-server`) / Antigravity (`agy acp`) 底层协议适配 | [多引擎执行协议（Harness）](backend/harness-protocols.md) |
 | 前端三包依赖边界、三层变焦路由、7 个 Zustand Store、Electron 沙箱 IPC 与冻结帧或 Query/SSE 对账 | [前端架构总览](frontend/client-architecture.md)、[Electron 40 桌面端实现](frontend/desktop-electron.md)、[前端数据流与实时同步](frontend/data-flow-and-realtime-sync.md) |
 | 底板纸面层次、亮/暗语义颜色 Token、`.security-surface`、6 条视觉硬禁令或动效曲线 | [桌面端设计规范 `DESIGN.md`](../DESIGN.md) |
-| YAML 配置、97 项 `pkg/errno` 错误码、Langfuse v4 追踪或系统服务部署 | [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md) |
+| YAML 配置、35 项 `pkg/errno` 错误码、Langfuse v4 追踪或系统服务部署 | [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md) |
 | 分支与 PR 纪律、代码品质红线、L1/L2/L3 真机测试或桌面双进程排障 | [研发流程与三层验证 SOP](sop/development-and-qa.md)、[前端测试与调试手册](sop/frontend-testing-and-debugging.md) |

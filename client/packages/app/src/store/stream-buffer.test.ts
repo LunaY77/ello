@@ -85,7 +85,7 @@ describe('stream-buffer', () => {
     ]);
   });
 
-  it('captures error and run.state(failed) even when no open stream buffer exists', () => {
+  it('captures flat RFC 9457 error and run.state(failed) even when no open stream buffer exists', () => {
     const actions = getStreamBufferActions();
     actions.applyStreamEvent(
       's-1',
@@ -93,8 +93,17 @@ describe('stream-buffer', () => {
         1,
         'error',
         {
-          code: 'PERMISSION_DENIED',
-          message: '403 PERMISSION_DENIED: allow_full_access is false',
+          type: 'urn:ello:error:common.policy_blocked',
+          title: 'Policy Blocked',
+          status: 403,
+          code: 'common.policy_blocked',
+          detail: 'allow_full_access is false',
+          origin: 'client',
+          retryable: false,
+          hint: 'Enable full access policy in Settings.',
+          request_id: 'req_policy_1',
+          trace_id: '4bf92f3577b34da6a3ce929d0e0e4736',
+          details: { policy: 'allow_full_access' },
         },
         'run-fail-1',
       ),
@@ -110,12 +119,18 @@ describe('stream-buffer', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject({
       runId: 'run-fail-1',
-      code: 'PERMISSION_DENIED',
-      message: '403 PERMISSION_DENIED: allow_full_access is false',
+      code: 'common.policy_blocked',
+      message: 'allow_full_access is false',
+      origin: 'client',
+      retryable: false,
+      hint: 'Enable full access policy in Settings.',
+      requestId: 'req_policy_1',
+      traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      details: { policy: 'allow_full_access' },
     });
   });
 
-  it('synthesizes an INTERNAL_ERROR runError when run.state(failed) arrives without a prior error event', () => {
+  it('extracts flat ProblemDetail from run.state(failed) when no prior error event arrived', () => {
     const actions = getStreamBufferActions();
     actions.applyStreamEvent(
       's-1',
@@ -124,9 +139,20 @@ describe('stream-buffer', () => {
         'run.state',
         {
           status: 'failed',
-          error_code: 'INTERNAL_ERROR',
+          error_code: 'common.internal_error',
           error_message:
             'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+          error: {
+            type: 'urn:ello:error:common.internal_error',
+            title: 'Internal Server Error',
+            status: 500,
+            code: 'common.internal_error',
+            detail:
+              'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+            origin: 'system',
+            retryable: false,
+            trace_id: '11112222333344445555666677778888',
+          },
         },
         'run-fail-2',
       ),
@@ -137,9 +163,12 @@ describe('stream-buffer', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject({
       runId: 'run-fail-2',
-      code: 'INTERNAL_ERROR',
+      code: 'common.internal_error',
       message:
         'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+      origin: 'system',
+      retryable: false,
+      traceId: '11112222333344445555666677778888',
     });
   });
 

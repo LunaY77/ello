@@ -81,7 +81,7 @@ sequenceDiagram
     Perm->>Gate: SlotReleaser.Release() 归还当前引擎并发槽，挂起 Waiter 等待裁决
 
     UI->>Perm: POST /v1/inbox/:item_id/resolve (kind="cmd", decision="allow", expected_args_hash, remember_scope?)
-    Perm->>DB: WriteTx 校验 state==pending 且 expected_args_hash == args_hash (已处理返 409 INBOX_ALREADY_RESOLVED，哈希不符返 409 INBOX_HASH_MISMATCH，缺哈希返 400 INVALID_REQUEST) -> 更新 state=resolved
+    Perm->>DB: WriteTx 校验 state==pending 且 expected_args_hash == args_hash (已处理返 409 collab.already_resolved，哈希不符返 409 common.conflict，缺哈希返 400 common.invalid_request) -> 更新 state=resolved
     opt remember_scope == "session"
         Perm->>Perm: 写入 SessionApprovalCache(session_id, tool, pattern) 供四引擎后续调用共享复用
     end
@@ -156,7 +156,7 @@ erDiagram
 
 1. **三层继承确定性不变量**：任意会话的生效权限恒由纯函数 `coalesce(session.permission_mode_override, nullIfInherit(bot.default_permission_mode), settings.default_permission_mode, 'accept_edits')` 唯一决定，前端展示与后端调度完全同源。
 2. **受控模式跨平台路径沙箱不变量**：在 `ask / accept_edits / smart_auto` 三档下，控制面为四引擎统一注入会话绑定项目与专属工作区的真实 `AllowedRoots`，先剥离 `\\?\` / `\\.\` / `\\?\UNC\` 前缀并拒绝驱动器相对路径、NTFS ADS（`::$DATA`）、尾部点空格及 Windows 保留设备名，再经 `os.Lstat` 重解析点检测与 `os.Root` 阻断符号链接/NTFS Junction 逃逸。
-3. **高危审批参数哈希绑定不变量**：任何 `kind IN ('cmd', 'browser_write', 'computer_foreground', 'soul_edit')` 的批准请求必须携带非空 `expected_args_hash` 且与入库 `args_hash` 字节级恒等，缺失返 `400 INVALID_REQUEST`，不匹配返 `409 INBOX_HASH_MISMATCH`（`40913`）。
+3. **高危审批参数哈希绑定不变量**：任何 `kind IN ('cmd', 'browser_write', 'computer_foreground', 'soul_edit')` 的批准请求必须携带非空 `expected_args_hash` 且与入库 `args_hash` 字节级恒等，缺失返 `400 common.invalid_request`，不匹配返 `409 common.conflict`。
 4. **拒绝后有界续跑防死循环不变量**：当工具被人类拒绝或受控 `L3` 拦截后，若外部引擎未生成文本回复即静默结束回合，控制面注入拒绝说明触发自动续跑的次数在单轮内严格不超过 **`2` 次**，超出即输出明确提示并终止。
 
 ---
@@ -172,7 +172,7 @@ erDiagram
 - **内联审批查询与防篡改裁决**：
   - `GET /v1/inbox`：支持 `state=pending|resolved|all`、`kind=cmd|browser_write|computer_foreground|browser_handoff|soul_edit`、`bot_id`、`session_id` 过滤。
   - `GET /v1/inbox/:item_id`：获取单条审批详情、`revision` 与 `args_hash`。
-  - `POST /v1/inbox/:item_id/resolve`：携带 `Idempotency-Key` 头，请求 `{ kind: "cmd" | "browser_write" | "computer_foreground", decision: "allow" | "deny", expected_args_hash: string, remember_scope?: "once" | "session", expected_revision?: number, decided_via?: string, note?: string }`；缺少哈希返 `400 INVALID_REQUEST`，哈希不匹配返 `409 INBOX_HASH_MISMATCH`（`40913`），已被他端处理返 `409 INBOX_ALREADY_RESOLVED`（`40912`）；响应 `{ item, outcome, resolution, resumed_via }` 标识热唤醒或重启冷恢复（`approval_resume`）路径。
+  - `POST /v1/inbox/:item_id/resolve`：携带 `Idempotency-Key` 头，请求 `{ kind: "cmd" | "browser_write" | "computer_foreground", decision: "allow" | "deny", expected_args_hash: string, remember_scope?: "once" | "session", expected_revision?: number, decided_via?: string, note?: string }`；缺少哈希返 `400 common.invalid_request`，哈希不匹配返 `409 common.conflict`，已被他端处理返 `409 collab.already_resolved`；响应 `{ item, outcome, resolution, resumed_via }` 标识热唤醒或重启冷恢复（`approval_resume`）路径。
 
 ### 5.2 实时同步事件
 

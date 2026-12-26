@@ -545,11 +545,15 @@ describe('lib/desktop bridge', () => {
       text: '当前不在 Electron 桌面环境中',
       code: DESKTOP_NOT_ELECTRON_CODE,
       detail: null,
+      origin: 'client',
+      retryable: false,
     });
     expect(describeError(notElectronErr, 'en')).toEqual({
       text: 'Not running in the Electron desktop app',
       code: DESKTOP_NOT_ELECTRON_CODE,
       detail: null,
+      origin: 'client',
+      retryable: false,
     });
     await expect(
       desktopSetUnreadBadge({ count: 4, hasNeedsYou: true }),

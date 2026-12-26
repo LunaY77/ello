@@ -35,7 +35,7 @@ export const ModelUnavailable: Story = {
   },
 };
 
-/** 未登录拦截态（折叠）：`-32000 / HARNESS_AUTH_REQUIRED` 展示一键展开 Google 登录按钮。 */
+/** 未登录拦截态（折叠）：`-32000 / harness.auth_required` 展示一键展开 Google 登录按钮。 */
 export const AuthRequired: Story = {
   args: {
     kind: 'auth_required',

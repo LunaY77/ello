@@ -175,7 +175,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
     expect(sentCard).toHaveTextContent('已移交给 代码审查员 接力处理');
   });
 
-  it('intercepts HARNESS_AUTH_REQUIRED with inline AgySignInCard and offers one-click retry after Google sign-in', async () => {
+  it('intercepts harness.auth_required with inline AgySignInCard and offers one-click retry after Google sign-in', async () => {
     const user = userEvent.setup();
     const onResume = vi.fn();
     const backend = new FakeBackend();
@@ -197,7 +197,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
 
     const banner = screen.getByTestId('resume-banner');
     expect(banner).toHaveAttribute('data-resume-kind', 'auth_required');
-    expect(banner).toHaveTextContent('HARNESS_AUTH_REQUIRED');
+    expect(banner).toHaveTextContent('harness.auth_required');
 
     await user.click(screen.getByTestId('resume-auth-signin-btn'));
     const codeInput = await screen.findByTestId('agy-signin-code-input');
@@ -214,7 +214,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
     const staleErrors = [
       {
         runId: 'run_auth_fail_1',
-        code: 'HARNESS_AUTH_REQUIRED',
+        code: 'harness.auth_required',
         message: 'Antigravity -32000',
       },
     ];
@@ -231,7 +231,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
         {
           status: 'failed',
           runId: 'run_auth_fail_1',
-          errorCode: 'HARNESS_AUTH_REQUIRED',
+          errorCode: 'harness.auth_required',
           errorMessage: 'Authentication required',
         },
         staleErrors,
@@ -241,7 +241,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
       reason: 'Authentication required',
     });
 
-    // Once a subsequent run completes, historical HARNESS_AUTH_REQUIRED MUST NOT reopen banner
+    // Once a subsequent run completes, historical harness.auth_required MUST NOT reopen banner
     expect(
       resolveAuthRequiredFailure(
         {
@@ -260,7 +260,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
         {
           status: 'failed',
           runId: 'run_other_fail_3',
-          errorCode: 'MODEL_UNAVAILABLE',
+          errorCode: 'harness.model_unavailable',
           errorMessage: 'Model offline',
         },
         staleErrors,

@@ -109,7 +109,7 @@ function formatConnectError(
     if (
       reason.status === 401 ||
       reason.status === 410 ||
-      reason.code === 'PAIRING_CODE_INVALID'
+      reason.code === 'auth.pairing_invalid'
     ) {
       return {
         text: pickText(locale, {

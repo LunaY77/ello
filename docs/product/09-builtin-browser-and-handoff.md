@@ -156,7 +156,7 @@ erDiagram
 | `browser_tab_id` | `btab_<id>` | 全链路唯一标签主键；请求体或查询参数仅接受 `browser_tab_id`，非法别名由路由中间件直接拒绝返回 `422` |
 | `partition_key` | `persist:ello-profile-<id>` | Electron `session.fromPartition` 与服务端 `browser_profiles` 严格使用同一命名格式；默认初始化 `persist:ello-profile-default` |
 | `action` | `goto`, `click`, `fill`, `type`, `select`, `press`, `scroll`, `hover`, `wait`, `upload`, `dialog`, `eval`, `read`, `screenshot`, `snapshot` | 桌面端统一经 `ElectronDebuggerLease`（CDP）串行执行并支持离屏默认 `1280×800` 视口度量与 DevTools detach 恢复：`scroll` 支持 `direction`/`amount`/`value`；`hover` 经 CDP `Input.dispatchMouseEvent` 触发原生 `:hover`；`press` 严格校验目标与焦点后经 `Input.dispatchKeyEvent` 发送按键；`select` 兼容 React 受控组件触发原生 setter 与 `input`/`change`；`dialog` 经 `Page.handleJavaScriptDialog` 支持 `accept`/`dismiss` 与 `extra_args.prompt_text`；`upload` 经 `DOM.setFileInputFiles` / `Page.setInterceptFileChooserDialog` 并执行 `realpath` 敏感路径黑名单校验；`fill`/`type` 支持 `--secret-ref` 仅在最终执行进程经 `stdin` 注入凭据；`screenshot` 支持 `--selector` 区域截图与 `--out <file>` 按扩展名真实编码落盘（`.png` 必写合法 PNG 字节，`0600` 权限）；任何动作或步骤失败均返回非 0 退出码与顶层 `ok: false` |
-| `expected_control_epoch` | `int64 >= 0` | `takeover` 与 `resume` 接口显式声明的乐观锁版本号（新建标签初始 `control_epoch = 0`）；与服务端当前 `control_epoch` 不一致时返回 `409 CONFLICT` |
+| `expected_control_epoch` | `int64 >= 0` | `takeover` 与 `resume` 接口显式声明的乐观锁版本号（新建标签初始 `control_epoch = 0`）；与服务端当前 `control_epoch` 不一致时返回 `409 common.revision_conflict` |
 
 ### 4.3 核心领域不变量
 

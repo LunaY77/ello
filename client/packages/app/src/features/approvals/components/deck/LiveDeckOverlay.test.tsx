@@ -308,7 +308,7 @@ describe('LiveDeckOverlay', () => {
     backend.failNext(
       (req) =>
         req.method === 'POST' && req.path === '/v1/inbox/inb_q_1/resolve',
-      { status: 500, code: 'A0001' },
+      { status: 500, code: 'common.internal_error' },
     );
     await user.click(within(dialog).getByTestId('decision-option-ship'));
     expect(
@@ -391,7 +391,7 @@ describe('LiveDeckOverlay', () => {
     backend.failNext(
       (req) =>
         req.method === 'POST' && req.path === '/v1/inbox/inb_409/resolve',
-      { status: 409, code: 'B2013' },
+      { status: 409, code: 'collab.already_resolved' },
     );
     await user.click(optionOk);
 
@@ -593,7 +593,7 @@ describe('LiveDeckOverlay', () => {
     releaseFirstInboxGet();
   });
 
-  it('P1-2: preserves user draft on 409 IDEMPOTENCY_CONFLICT and mints a fresh Idempotency-Key on retry', async () => {
+  it('P1-2: preserves user draft on 409 common.idempotency_conflict and mints a fresh Idempotency-Key on retry', async () => {
     const backend = new FakeBackend();
     backend.workItems = [
       makeWorkItem({
@@ -630,11 +630,11 @@ describe('LiveDeckOverlay', () => {
 
     backend.failNext(
       (r) => r.method === 'POST' && r.path === '/v1/inbox/inb_idem_409/resolve',
-      { status: 409, code: 'IDEMPOTENCY_CONFLICT' },
+      { status: 409, code: 'common.idempotency_conflict' },
     );
     await user.click(within(dialog).getByTestId('decision-submit-btn'));
 
-    // 409 IDEMPOTENCY_CONFLICT 绝不误判为他端已答，完整保留草稿并展示重试按钮
+    // 409 common.idempotency_conflict 绝不误判为他端已答，完整保留草稿并展示重试按钮
     expect(
       await within(dialog).findByTestId('decision-submit-error'),
     ).toBeInTheDocument();
@@ -1268,9 +1268,20 @@ describe('LiveDeckOverlay', () => {
         if (uploadCalls === 2) {
           return new Response(
             JSON.stringify({
-              error: { code: 'E500', message: 'storage error' },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'storage error',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
       }

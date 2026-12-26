@@ -20,11 +20,11 @@ flowchart LR
 
 **工程约束与确定性错误分流**：
 - **零手工漂移**：`src/lib/api/domains/*` 基于 `openapi-fetch` 与生成的 `paths` 类型封装领域接口，路径参数、Query 参数与请求/响应体在 `pnpm typecheck` 阶段全量校验；严禁手改 `schema.d.ts` 或用 `as any` 绕过契约。
-- **确定性错误处理**：
-  - `401 UNAUTHORIZED`：立即中止当前 `ConnectionSession` 的全部 SSE/WS 流并清理非本机失效凭据，展示单色 401 重新配对卡，绝不死循环重试；
-  - `409`（`REVISION_CONFLICT` / `ETAG_CONFLICT` / `DIFF_STALE` / `SESSION_BUSY`）：保留草稿并原地收敛（如他端已答复的决策卡自动收敛为已答回执，`/btw` 合并遇主会话忙碌展示双语温和阻断提示）；
-  - `422 VALIDATION_ERROR`：不可重试的字段校验错误，直接向用户展示友好提示；
-  - `503` 或网络抖动：进入 `1s -> 30s` 指数退避重连，切回前台窗口立即唤醒重试。
+- **确定性错误处理（扁平 RFC 9457 `ProblemDetail` + 35 码双语词典）**：
+  - `401`（`auth.unauthenticated` / `auth.pairing_invalid`）：立即中止当前 `ConnectionSession` 的全部 SSE/WS 流并清理非本机失效凭据，展示单色 401 重新配对卡，绝不死循环重试；上游引擎或连接器认证失败固定返回 `502`（`harness.auth_required` / `connector.auth_error`，`origin: 'upstream'`），绝不误触发控制面登出；
+  - `409`（`common.revision_conflict` / `common.resource_busy` / `common.conflict` / `collab.already_resolved` / `common.idempotency_conflict`）：保留草稿并原地收敛（如他端已答复的决策卡自动收敛为已答回执，`/btw` 合并遇主会话忙碌展示双语温和阻断提示；`common.idempotency_conflict` 保留草稿并重新签发 `Idempotency-Key`）；
+  - `422`（`common.validation_error` / `harness.context_overflow`）：由 `retryable: false` 判定不可重试，直接向用户展示友好提示与 `hint` 恢复建议；
+  - `503` / `504`（`common.service_unavailable` / `common.timeout`）或网络抖动：进入 `1s -> 30s` 指数退避重连，切回前台窗口立即唤醒重试。
 
 ---
 
@@ -128,7 +128,7 @@ sequenceDiagram
 
 1. **真实控制面全链路**：调用 `POST /v1/sessions/{sid}/fork`（`mode: 'btw'`）创建旁问会话，订阅 `GET /v1/sessions/{side_id}/stream` 实时接收回答（复开已有旁问时拉取 `GET /v1/sessions/{side_id}/records` 无损水合历史轮次与终态）；
 2. **真实 `inb_*` 审批消费**：当旁问线程运行工具触发 `approval.requested` 事件时，严格消费服务端推送的真实 `inbox_item_id`（`inb_*`）、`args_hash` 与 `revision`，并立即 `invalidateQueries(['inbox'])` 保持侧栏与通知同步，绝不伪造前端本地审批 ID；
-3. **合并与晋升**：支持 `POST /v1/sessions/{sid}/side-chats/{side_id}/merge`（将结论并回主对话并生成 `SideQuestionFoldRow`）与 `POST /v1/sessions/{side_id}/promote`（无损晋升为独立完整会话）；若合并时主会话正忙（`409` / `SESSION_BUSY`），界面展示温和双语提示并保留操作入口，绝不泄露原始错误码。
+3. **合并与晋升**：支持 `POST /v1/sessions/{sid}/side-chats/{side_id}/merge`（将结论并回主对话并生成 `SideQuestionFoldRow`）与 `POST /v1/sessions/{side_id}/promote`（无损晋升为独立完整会话）；若合并时主会话正忙（`409 common.resource_busy`），界面展示温和双语提示并保留操作入口，绝不泄露原始错误码。
 
 ---
 

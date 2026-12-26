@@ -200,7 +200,7 @@ sequenceDiagram
 | 16 | `workbench.command` | 工作台铺场 | 载荷结构为 `{command_id, action, bot_id, bot_name?, session_id?, tab_kind?, pane?, focus, terminal_id?, browser_tab_id?, lease_id?, url?, reuse_origin?, file_path?, view_mode?, line?, title?, summary?}`；服务端自动从 `caller.SessionID`（或租约元数据）透传 `session_id`，同步发布至单会话 SSE 与 Global SSE（`scope: {bot_id, session_id?}`），驱动每会话二叉树分屏工作台精准落位，前端完成后通过 `POST /v1/workbench/ack` 回执确认 |
 | 17 | `suggestion.generated` | 交互辅助 | 单轮完成后推送的后续快捷追问建议 |
 | 18 | `system.notice` | 系统时间线 | 时间线结构化通知（含 `session.activity` 统一活动流动词 `item_updated\|asked\|commented\|handed\|spawned\|watch_armed\|watch_over\|watch_cancelled`、`bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并）；工作项活动行与唤醒节点落盘后经不递增 `revision` 的小事务回写原话锚点并广播 `work_item` `entity.changed` 增量刷新 |
-| 19 | `error` | 异常上报 | `{"code": "<ERRNO_KEY>", "message": "<脱敏可读错误说明>"}` |
+| 19 | `error` | 异常上报 | 顶层扁平 RFC 9457 `ProblemDetail`（含 `code`、`detail`、`origin`、`retryable`、`hint`、`request_id`、`trace_id`、`details`） |
 | 20 | `resync_required` | 断线重同步 | 无 `id:` 行：`{event: "resync_required", session_id, reason: "cursor_evicted\|cursor_ahead\|invalid_cursor", requested_seq, oldest_available_seq, latest_seq, at}` |
 
 ### 3.3 CLI 纯标准库 `StreamSSE` 游标与断流消费规范
@@ -211,8 +211,8 @@ sequenceDiagram
 - **45 秒读空闲看门狗与首帧握手**：每条事件帧与注释行（`:connected`、`: ping`）均刷新 `45 秒` 读空闲计时器；收到首条 `:connected` 注释帧时触发 `OnConnected` 回调。`ello session send --stream` 严格先连 `GET /v1/sessions/:sid/stream` 并等到 `:connected` 后再发送 `POST /v1/sessions/:sid/messages`，同时在拿到 `202 Accepted` 的 `run_id` 前暂存早到帧，保证零漏首帧。
 - **游标保真与 `resync_required` / `slow_consumer` EOF 处理**：
   - 仅在事件帧携带非空 `id:` 时更新 `LastEventID`，无 `id:` 的 `resync_required` 帧绝不覆写已保存游标；
-  - `ello events watch` 走 `GET /v1/events/stream`（传 `Last-Event-ID` / `?after=<seq>`，绝不传 `client=gui`），`ello session stream` 走 `GET /v1/sessions/:sid/stream`（传 `Last-Event-ID` / `?last_event_id=<id>`）；两者均为宿主专属命令，在 Agent Run 下本地 Fail-Closed 返回退出码 `3` + `HOST_TOKEN_REQUIRED`；
-  - 收到 `resync_required` 时向 `stdout` 输出结构化提示并立即退出避免死循环；遇到 `slow_consumer` 导致的非预期 EOF 时通过 RFC 7807 `stderr` 错误信封回传 `STREAM_CLOSED` 与最后 `last_event_id` 续读命令提示并以退出码 `1` 退出。
+  - `ello events watch` 走 `GET /v1/events/stream`（传 `Last-Event-ID` / `?after=<seq>`，绝不传 `client=gui`），`ello session stream` 走 `GET /v1/sessions/:sid/stream`（传 `Last-Event-ID` / `?last_event_id=<id>`）；两者均为宿主专属命令，在 Agent Run 下本地 Fail-Closed 返回退出码 `3` + `auth.host_token_required`；
+  - 收到 `resync_required` 时向 `stdout` 输出结构化提示并立即退出避免死循环；遇到 `slow_consumer` 导致的非预期 EOF 时通过扁平 RFC 9457 `stderr` 错误信封回传 `common.service_unavailable` 与最后 `last_event_id` 续读命令提示并以退出码 `6` 退出。
 
 ---
 
@@ -290,7 +290,7 @@ sequenceDiagram
 | **服务端 → 远端节点** | `host.exec.start` | Request | `{call_id, idempotency_key, capability, action, args: {argv?, command?, path?}, cwd?, env_overrides?, timeout_sec (<=3600), stream?, max_inline_bytes?}` | `{accepted: true, pid_group?, deduplicated}`，按 `idempotency_key` 防网络抖动重复拉起命令 |
 | **远端节点 → 服务端** | `host.exec.chunk` | Notify | `{call_id, lease_epoch, seq (>=1), stream: "stdout\|stderr\|progress", data}` | 实时回传远端执行流式分片 |
 | **远端节点 → 服务端** | `host.exec.finish` | Notify | `{call_id, lease_epoch, status: "ok\|error\|cancelled\|timeout", exit_code?, result?, artifacts[]?, duration_ms}` | **大小分流产物机制**：`<= 256 KiB` 小产物以 Base64 + `SHA-256` 内联；`> 256 KiB`（上限 **`50 MiB`**）大产物先走 `POST /v1/hosts/:host_id/artifacts` 上传，仅在通知帧中回传 `artifact_id` |
-| **服务端 → 远端节点** | `host.exec.cancel` | Request | `{call_id, reason?}` | `{call_id, status: "cancelling\|ok\|cancelled\|not_found...", already_finished, exit_code?}`；若执行中途节点掉线，服务端保留已收到的脱敏分片并返回 `503 HOST_DISCONNECTED` |
+| **服务端 → 远端节点** | `host.exec.cancel` | Request | `{call_id, reason?}` | `{call_id, status: "cancelling\|ok\|cancelled\|not_found...", already_finished, exit_code?}`；若执行中途节点掉线，服务端保留已收到的脱敏分片并返回 `503 host.unavailable` |
 
 > 标准 JSON-RPC 2.0 错误帧：未知方法返回 `-32601`、参数校验失败返回 `-32602`、非法帧返回 `-32600`、宿主内部执行异常返回 `-32603`。
 

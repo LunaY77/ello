@@ -203,8 +203,8 @@ describe('Engines & Models section (merged Engines + Models + Global Skills)', (
             circuit_breaker: {
               state: 'open',
               blocked_attempts: 1,
-              error_code: 'HARNESS_TOS_SUSPENDED',
-              reason: '403 TOS_VIOLATION',
+              error_code: 'harness.policy_violation',
+              reason: '403 harness.policy_violation',
               tripped_at: '2026-12-12T09:50:00.000Z',
               appeal_url: null,
             },

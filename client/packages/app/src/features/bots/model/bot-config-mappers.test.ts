@@ -566,12 +566,12 @@ describe('bot-config-mappers (Node pure logic)', () => {
     ).toBeNull();
   });
 
-  it('P1-4: retries ONLY revision 409 conflicts and excludes BOT_NAME_CONFLICT / non-version 409s', () => {
+  it('retries ONLY common.revision_conflict 409s and excludes common.conflict / non-version 409s', () => {
     expect(
       isRetryableBotRevisionConflict(
         new ApiError(
           409,
-          'REVISION_CONFLICT',
+          'common.revision_conflict',
           'Revision mismatch',
           undefined,
           true,
@@ -580,26 +580,21 @@ describe('bot-config-mappers (Node pure logic)', () => {
     ).toBe(true);
     expect(
       isRetryableBotRevisionConflict(
-        new ApiError(409, 'B2013', 'Bot revision conflict', undefined, true),
-      ),
-    ).toBe(true);
-    expect(
-      isRetryableBotRevisionConflict(
         new ApiError(
           409,
-          'BOT_NAME_CONFLICT',
+          'common.conflict',
           'Bot name already exists',
           undefined,
           false,
         ),
       ),
     ).toBe(false);
-    // Even if a proxy omitted retryable (defaulting to true for 409), BOT_NAME_CONFLICT is never retried
+    // Even if retryable were true, non-version conflict is never retried blindly
     expect(
       isRetryableBotRevisionConflict(
         new ApiError(
           409,
-          'BOT_NAME_CONFLICT',
+          'common.conflict',
           'Bot name already exists',
           undefined,
           true,
@@ -608,17 +603,24 @@ describe('bot-config-mappers (Node pure logic)', () => {
     ).toBe(false);
     expect(
       isRetryableBotRevisionConflict(
-        new ApiError(409, 'B2009', 'Bot name already exists', undefined, false),
+        new ApiError(
+          409,
+          'common.idempotency_conflict',
+          'Idempotency key mismatch',
+          undefined,
+          false,
+        ),
       ),
     ).toBe(false);
     expect(
       isRetryableBotRevisionConflict(
-        new ApiError(409, 'BOT_ARCHIVED', 'Bot archived', undefined, false),
-      ),
-    ).toBe(false);
-    expect(
-      isRetryableBotRevisionConflict(
-        new ApiError(500, 'INTERNAL', 'Internal error', undefined, true),
+        new ApiError(
+          500,
+          'common.internal_error',
+          'Internal error',
+          undefined,
+          false,
+        ),
       ),
     ).toBe(false);
   });

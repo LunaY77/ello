@@ -177,7 +177,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     const { backend, session } = setup();
     backend.failNext((request) => request.path === '/v1/inbox', {
       status: 500,
-      code: 'A0001',
+      code: 'common.internal_error',
     });
     const user = userEvent.setup();
     open(backend, session.id);
@@ -205,7 +205,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     // Simulate another client resolving the item before this click -> 409 conflict
     backend.failNext((req) => req.path === `/v1/inbox/${approval.id}/resolve`, {
       status: 409,
-      code: 'B2013',
+      code: 'collab.already_resolved',
     });
     await user.click(
       within(card).getByRole('button', { name: '允许 #inb-cmd-1' }),
@@ -729,7 +729,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     // 显式点击触发 409：无缝收敛为安静回执，零红错
     backend2.failNext(
       (req) => req.path === '/v1/inbox/inb_coexist_choice/resolve',
-      { status: 409, code: 'B2013' },
+      { status: 409, code: 'collab.already_resolved' },
     );
     await user.click(within(coexistCard).getByTestId('decision-option-yes'));
     const conflictReceipt = await screen.findByTestId(
@@ -1253,14 +1253,14 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     // Failed submission renders localized English error alert via describeError(err, locale)
     backend.failNext((req) => req.path === '/v1/inbox/inb-en-1/resolve', {
       status: 403,
-      code: 'PERMISSION_DENIED',
+      code: 'auth.forbidden',
     });
     await user.click(
       within(card).getByRole('button', { name: 'Allow #inb-en-1' }),
     );
     const alert = await within(card).findByRole('alert');
     expect(alert).toHaveTextContent(
-      'Submission failed: Permission denied. Please try again.',
+      'Submission failed: Permission denied; this action is not allowed. Please try again.',
     );
     expect(alert.textContent).not.toMatch(cjk);
 
@@ -1527,7 +1527,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       (req) =>
         req.method === 'POST' &&
         req.path === `/v1/items/${workItemId}/attachments`,
-      { status: 500, code: 'A0001' },
+      { status: 500, code: 'common.internal_error' },
     );
     const badFile = new File(['broken'], 'broken.png', { type: 'image/png' });
     await user.upload(fileInput, badFile);
@@ -1561,7 +1561,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       (req) =>
         req.method === 'POST' &&
         req.path === '/v1/inbox/inb_att_retry_1/resolve',
-      { status: 500, code: 'A0001' },
+      { status: 500, code: 'common.internal_error' },
     );
     await user.click(within(card).getByTestId('decision-option-ship'));
     await waitFor(() => {
@@ -1620,7 +1620,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     ).toHaveLength(0);
   });
 
-  it('P1-2b: keeps draft and mints a fresh Idempotency-Key on 409 IDEMPOTENCY_CONFLICT instead of treating it as answered elsewhere', async () => {
+  it('P1-2b: keeps draft and mints a fresh Idempotency-Key on 409 common.idempotency_conflict instead of treating it as answered elsewhere', async () => {
     const backend = new FakeBackend();
     const session = backend.addSession({ title: '幂等冲突保稿回归' });
     backend.inbox.unshift({
@@ -1661,11 +1661,11 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       (req) =>
         req.method === 'POST' &&
         req.path === '/v1/inbox/inb_idem_card_1/resolve',
-      { status: 409, code: 'IDEMPOTENCY_CONFLICT' },
+      { status: 409, code: 'common.idempotency_conflict' },
     );
     await user.click(within(card).getByTestId('decision-submit-btn'));
 
-    // 409 IDEMPOTENCY_CONFLICT 保持可重试错误态与草稿，绝不误收敛为他端已答回执
+    // 409 common.idempotency_conflict 保持可重试错误态与草稿，绝不误收敛为他端已答回执
     expect(
       await within(card).findByTestId('decision-submit-error'),
     ).toBeInTheDocument();
@@ -1764,7 +1764,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     backend.failNext(
       (req) =>
         req.method === 'POST' && req.path === '/v1/inbox/inb_iso_1/resolve',
-      { status: 500, code: 'A0001' },
+      { status: 500, code: 'common.internal_error' },
     );
     await user.click(within(card1).getByTestId('decision-option-opt_a'));
     await waitFor(() => {
@@ -1794,7 +1794,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     backend.failNext(
       (req) =>
         req.method === 'POST' && req.path === '/v1/inbox/inb_iso_1/resolve',
-      { status: 500, code: 'A0001' },
+      { status: 500, code: 'common.internal_error' },
     );
     await user.click(within(card1Again).getByTestId('decision-option-opt_a'));
     await waitFor(() => {
@@ -1857,7 +1857,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       backendFailClosed.failNext(
         (req) =>
           req.path === '/v1/inbox' && req.query.get('state') === 'pending',
-        { status: 500, code: 'A0001' },
+        { status: 500, code: 'common.internal_error' },
       );
     }
     backendFailClosed.startRun(sFail.id, 'run-fc-1');

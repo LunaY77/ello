@@ -29,7 +29,7 @@ describe('LiveSideQuestionPane', () => {
     getSideChatState().reset();
   });
 
-  it('auto-sends pendingPrompt from side-chat-store, resolves real inb_* approval (never apr-*), and handles 409 SESSION_BUSY gracefully', async () => {
+  it('auto-sends pendingPrompt from side-chat-store, resolves real inb_* approval (never apr-*), and handles 409 common.resource_busy gracefully', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const sourceSession = backend.addSession({
@@ -177,14 +177,19 @@ describe('LiveSideQuestionPane', () => {
         mergeCalls.push(url.pathname);
         return new Response(
           JSON.stringify({
-            error: {
-              code: 'SESSION_BUSY',
-              message: 'Main session is currently busy',
-            },
+            type: 'urn:ello:error:common.resource_busy',
+            title: 'Resource Busy',
+            status: 409,
+            code: 'common.resource_busy',
+            detail: 'Main session is currently busy',
+            origin: 'client',
+            retryable: true,
           }),
           {
             status: 409,
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/problem+json; charset=utf-8',
+            },
           },
         );
       }
@@ -232,7 +237,7 @@ describe('LiveSideQuestionPane', () => {
     });
 
     // After stream completes, clicking merge opens editable confirmation modal;
-    // confirming against 409 SESSION_BUSY closes modal and displays natural-language hint
+    // confirming against 409 common.resource_busy closes modal and displays natural-language hint
     const mergeBtn = await screen.findByTestId('side-question-merge-btn');
     await waitFor(() => {
       expect(mergeBtn).toBeEnabled();
@@ -255,7 +260,7 @@ describe('LiveSideQuestionPane', () => {
     );
     expect(conflictHint).toBeInTheDocument();
     expect(conflictHint.textContent).not.toContain('409');
-    expect(conflictHint.textContent).not.toContain('SESSION_BUSY');
+    expect(conflictHint.textContent).not.toContain('common.resource_busy');
   });
 
   it('keeps active SSE alive across locale changes and immediately aborts side SSE when sendMessage fails', async () => {
@@ -317,9 +322,20 @@ describe('LiveSideQuestionPane', () => {
         });
         return new Response(
           JSON.stringify({
-            error: { code: 'INTERNAL', message: 'Send failed' },
+            type: 'urn:ello:error:common.internal_error',
+            title: 'Internal Server Error',
+            status: 500,
+            code: 'common.internal_error',
+            detail: 'Send failed',
+            origin: 'system',
+            retryable: false,
           }),
-          { status: 500, headers: { 'Content-Type': 'application/json' } },
+          {
+            status: 500,
+            headers: {
+              'Content-Type': 'application/problem+json; charset=utf-8',
+            },
+          },
         );
       }
 
@@ -1115,7 +1131,7 @@ describe('LiveSideQuestionPane', () => {
     expect(Object.keys(getSideChatState().threads)).toHaveLength(0);
   });
 
-  it('rolls back optimistic model selection on PATCH failure and safely retries once on 409 REVISION_CONFLICT', async () => {
+  it('rolls back optimistic model selection on PATCH failure and safely retries once on 409 common.revision_conflict', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const sourceSession = backend.addSession({
@@ -1157,12 +1173,20 @@ describe('LiveSideQuestionPane', () => {
         if (failMode === '500') {
           return new Response(
             JSON.stringify({
-              error: {
-                code: 'INTERNAL_ERROR',
-                message: 'Model switch failed',
-              },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'Model switch failed',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'content-type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'content-type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
         if (conflictCount === 0) {
@@ -1171,12 +1195,20 @@ describe('LiveSideQuestionPane', () => {
           sideSession.revision += 1;
           return new Response(
             JSON.stringify({
-              error: {
-                code: 'REVISION_CONFLICT',
-                message: 'Stale revision',
-              },
+              type: 'urn:ello:error:common.revision_conflict',
+              title: 'Revision Conflict',
+              status: 409,
+              code: 'common.revision_conflict',
+              detail: 'Stale revision',
+              origin: 'client',
+              retryable: true,
             }),
-            { status: 409, headers: { 'content-type': 'application/json' } },
+            {
+              status: 409,
+              headers: {
+                'content-type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
       }
@@ -1226,7 +1258,7 @@ describe('LiveSideQuestionPane', () => {
       );
     });
 
-    // 2. Trigger 409 REVISION_CONFLICT -> refreshes fresh revision and retries once to server truth
+    // 2. Trigger 409 common.revision_conflict -> refreshes fresh revision and retries once to server truth
     failMode = '409-then-ok';
     await user.click(screen.getByTestId('model-picker-trigger'));
     const menu2 = await screen.findByTestId('model-picker-menu');
@@ -1726,9 +1758,20 @@ describe('LiveSideQuestionPane', () => {
           failMergeOnce = false;
           return new Response(
             JSON.stringify({
-              error: { code: 'INTERNAL_ERROR', message: 'Temporary failure' },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'Temporary failure',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'content-type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'content-type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
         return new Response(

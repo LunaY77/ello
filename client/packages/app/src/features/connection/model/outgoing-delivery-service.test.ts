@@ -23,7 +23,7 @@ function makeHomeSession(botId: string, sessionId: string): Session {
   );
 }
 
-describe('OutgoingDeliveryService (P0-6 HOME_SESSION_EXISTS & bot_id isolation)', () => {
+describe('OutgoingDeliveryService (home session 409 recovery, retryable gating & bot_id isolation)', () => {
   beforeEach(() => {
     resetConnectionState();
   });
@@ -77,7 +77,7 @@ describe('OutgoingDeliveryService (P0-6 HOME_SESSION_EXISTS & bot_id isolation)'
     expect(res.session?.bot_id).toBe(SEED_BOT_IDS.researcher);
   });
 
-  it('recovers transparently when POST /v1/sessions returns 409 HOME_SESSION_EXISTS', async () => {
+  it('recovers transparently when POST /v1/sessions returns 409 common.conflict or common.resource_busy', async () => {
     const queryClient = new QueryClient();
     const existingHome = makeHomeSession(
       SEED_BOT_IDS.dailyBrief,
@@ -89,7 +89,7 @@ describe('OutgoingDeliveryService (P0-6 HOME_SESSION_EXISTS & bot_id isolation)'
       .mockRejectedValue(
         new ApiError(
           409,
-          'HOME_SESSION_EXISTS',
+          'common.conflict',
           `Bot '${SEED_BOT_IDS.dailyBrief}' already has an active home session '${existingHome.id}'.`,
         ),
       );
@@ -185,5 +185,53 @@ describe('OutgoingDeliveryService (P0-6 HOME_SESSION_EXISTS & bot_id isolation)'
     expect(resB.session?.bot_id).toBe(SEED_BOT_IDS.researcher);
     expect(sendMessage.mock.calls[0]?.[0]).toBe('home-dev-lead');
     expect(sendMessage.mock.calls[1]?.[0]).toBe('home-researcher');
+  });
+
+  it('uses error.retryable to classify outgoing failures as failed vs rejected', async () => {
+    const queryClient = new QueryClient();
+    const sendMessage = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiError(
+          429,
+          'common.rate_limited',
+          'Too many requests',
+          undefined,
+          true,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new ApiError(
+          500,
+          'common.internal_error',
+          'Unrecoverable internal error',
+          undefined,
+          false,
+        ),
+      );
+    const api = {
+      createSession: vi.fn(),
+      sendMessage,
+      getSession: vi.fn(),
+      getBot: vi.fn(),
+      listSessions: vi.fn(),
+    } as unknown as ApiClient;
+
+    const controller = new AbortController();
+    const service = new OutgoingDeliveryService({
+      api,
+      queryClient,
+      signal: controller.signal,
+      onUnauthorized: vi.fn(),
+    });
+
+    await service.send('sess-1', 'retryable turn', [], {}, 'cid-retryable');
+    await service.send('sess-1', 'fatal turn', [], {}, 'cid-rejected');
+
+    const outgoing = getConnectionState().outgoing;
+    expect(outgoing['cid-retryable']?.status).toBe('failed');
+    expect(outgoing['cid-retryable']?.error?.retryable).toBe(true);
+    expect(outgoing['cid-rejected']?.status).toBe('rejected');
+    expect(outgoing['cid-rejected']?.error?.retryable).toBe(false);
   });
 });

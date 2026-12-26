@@ -49,6 +49,7 @@ export const StepView = memo(function StepView({
   replyQuote,
   onRequestRewind,
   onEditAndFork,
+  onRetryRun,
   nativeRewindSupported = true,
   running = false,
   branchGroup,
@@ -67,6 +68,7 @@ export const StepView = memo(function StepView({
   replyQuote?: ReplyQuote;
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
   onEditAndFork?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  onRetryRun?: () => void;
   nativeRewindSupported?: boolean;
   running?: boolean;
   branchGroup?: SessionBranchGroup;
@@ -287,7 +289,7 @@ export const StepView = memo(function StepView({
       return null;
     case 'run.ended':
       if (noiseLevel === 'zen' && step.status === 'completed') return null;
-      return <RunEnd step={step} />;
+      return <RunEnd step={step} onRetryRun={onRetryRun} />;
     case 'compaction':
       return (
         <CompactionPill

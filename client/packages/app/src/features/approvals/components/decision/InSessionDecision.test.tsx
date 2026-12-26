@@ -1107,9 +1107,20 @@ describe('Approvals/InSessionDecision', () => {
         if (uploadCalls === 2) {
           return new Response(
             JSON.stringify({
-              error: { code: 'E500', message: 'disk full' },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'disk full',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           );
         }
       }

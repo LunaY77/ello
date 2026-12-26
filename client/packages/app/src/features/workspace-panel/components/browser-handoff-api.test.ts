@@ -69,10 +69,13 @@ describe('browser-handoff-api', () => {
       .mockResolvedValueOnce(
         jsonResponse(
           {
-            error: {
-              code: 'CONFLICT_EPOCH',
-              message: 'control_epoch mismatch',
-            },
+            type: 'urn:ello:error:common.revision_conflict',
+            title: 'Revision Conflict',
+            status: 409,
+            code: 'common.revision_conflict',
+            detail: 'control_epoch mismatch',
+            origin: 'client',
+            retryable: true,
           },
           409,
         ),
@@ -123,7 +126,20 @@ describe('browser-handoff-api', () => {
           resolved_inbox_item_id: 'inb_99',
         }),
       )
-      .mockResolvedValueOnce(jsonResponse({ error: { code: 'CONFLICT' } }, 409))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          {
+            type: 'urn:ello:error:common.conflict',
+            title: 'Conflict',
+            status: 409,
+            code: 'common.conflict',
+            detail: 'Conflict',
+            origin: 'client',
+            retryable: false,
+          },
+          409,
+        ),
+      )
       .mockResolvedValueOnce(
         jsonResponse({
           browser_tab_id: 'btab_02',
