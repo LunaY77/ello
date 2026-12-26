@@ -156,7 +156,7 @@ func WithStreamChannel(channel string) AuthOption {
 	}
 }
 
-// WithDrainChecker rejects mutating requests with 503 SERVER_DRAINING when
+// WithDrainChecker rejects mutating requests with 503 common.service_unavailable when
 // checker reports the server is shutting down.
 func WithDrainChecker(checker DrainChecker) AuthOption {
 	return func(cfg *authConfig) {

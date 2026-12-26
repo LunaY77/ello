@@ -46,7 +46,7 @@ func TestAutomationCRUDNullClearRevisionAndCursor(t *testing.T) {
 		ScheduleExpr: strPtr("5m"),
 		Prompt:       "Ping",
 	}); !errors.Is(cErr, errno.ValidationError) {
-		t.Fatalf("expected 422 WORKFLOW_CLI_COMPLIANCE_VIOLATION, got %v", cErr)
+		t.Fatalf("expected 422 common.validation_error, got %v", cErr)
 	}
 
 	autoView, err := eng.CreateAutomation(ctx, automation.CreateAutomationInput{
@@ -72,12 +72,12 @@ func TestAutomationCRUDNullClearRevisionAndCursor(t *testing.T) {
 		t.Fatalf("expected populated nullable columns, got %+v", autoView)
 	}
 
-	// Optimistic lock mismatch -> 409 REVISION_CONFLICT.
+	// Optimistic lock mismatch -> 409 common.revision_conflict.
 	if _, err := eng.UpdateAutomation(ctx, autoView.ID, automation.UpdateAutomationInput{
 		ExpectedRevision: 99,
 		Name:             strPtr("Stale"),
 	}); !errors.Is(err, errno.RevisionConflict) {
-		t.Fatalf("expected 409 REVISION_CONFLICT, got %v", err)
+		t.Fatalf("expected 409 common.revision_conflict, got %v", err)
 	}
 
 	// SQL NULL clearing regression: explicitly clear nullable fields via UpdateAutomation.
@@ -116,9 +116,9 @@ func TestAutomationCRUDNullClearRevisionAndCursor(t *testing.T) {
 		t.Fatalf("expected SQLite columns to be NULL after reload, got %+v", reloaded)
 	}
 
-	// Malformed cursor -> 400 WORKFLOW_INVALID_CURSOR.
+	// Malformed cursor -> 400 common.invalid_request.
 	if _, err := eng.ListAutomationRuns(ctx, autoView.ID, automation.ListAutomationRunsOptions{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.InvalidRequest) {
-		t.Fatalf("expected 400 WORKFLOW_INVALID_CURSOR, got %v", err)
+		t.Fatalf("expected 400 common.invalid_request, got %v", err)
 	}
 	if err := eng.DeleteAutomation(ctx, autoView.ID); err != nil {
 		t.Fatalf("DeleteAutomation: %v", err)
@@ -767,4 +767,119 @@ func TestTriggerEventResolvesExternalEventWaits(t *testing.T) {
 	if strings.Contains(wakeText, oversized) || !strings.Contains(wakeText, "...[truncated]") {
 		t.Fatalf("expected oversized untrusted event field to be truncated, got len=%d", len(wakeText))
 	}
+}
+
+func TestAutomationErrorPersistenceNeverLeaksCause(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	tmpRoot := t.TempDir()
+	projID, wtID, connID := seedProjectWorktreeConnector(t, db, tmpRoot)
+	bot := seedBotAndSession(t, db, "redact-auto-bot", "native", &projID, &wtID)
+
+	const secretCause = "secret-db-cause: sqlite table credentials"
+	const secretDeliveryCause = "secret-delivery-cause: Authorization Bearer tok_999"
+
+	var (
+		execErr  error
+		execOut  ports.AutomationExecutionOutcome
+		delivErr error
+	)
+	delivStub := &stubDelivery{}
+	eng, err := automation.NewAutomationEngine(
+		db,
+		automation.WithAutomationWorkspaceRoot(tmpRoot),
+		automation.WithAutomationSpawner(func(_ context.Context, fn func()) { fn() }),
+		automation.WithAutomationExecutor(stubExecutor{
+			fn: func(_ context.Context, _ ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
+				return execOut, execErr
+			},
+		}),
+		automation.WithAutomationDelivery(stubDeliveryFunc(func(req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error) {
+			if delivErr != nil {
+				return ports.AutomationDeliveryResult{}, delivErr
+			}
+			return delivStub.Deliver(ctx, req)
+		})),
+	)
+	if err != nil {
+		t.Fatalf("NewAutomationEngine: %v", err)
+	}
+	defer eng.Close()
+
+	peer := "chat_sec"
+	autoView, err := eng.CreateAutomation(ctx, automation.CreateAutomationInput{
+		Name:              "Cause Isolation Probe",
+		BotID:             bot.BotID,
+		TriggerKind:       automation.TriggerManual,
+		Prompt:            "Check status",
+		DeliveryPolicy:    automation.DeliveryAlways,
+		TargetConnectorID: &connID,
+		TargetPeerID:      &peer,
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation: %v", err)
+	}
+
+	// 1. Executor returns *errno.Error carrying internal cause -> persisted and projected detail excludes cause and [code].
+	execErr = errno.HarnessExecutionError.
+		WithMessage("Automation harness turn failed.").
+		WithCause(errors.New(secretCause))
+	tr1, err := eng.TriggerAutomation(ctx, autoView.ID, automation.TriggerAutomationInput{Source: ports.AutomationSourceManual})
+	if err != nil || tr1.AutomationRunID == nil {
+		t.Fatalf("TriggerAutomation(execErr): tr=%+v err=%v", tr1, err)
+	}
+	run1, err := eng.GetAutomationRun(ctx, autoView.ID, *tr1.AutomationRunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun(1): %v", err)
+	}
+	if run1.ErrorCode == nil || *run1.ErrorCode != errno.HarnessExecutionError.Code {
+		t.Fatalf("run1.ErrorCode = %v, want %q", run1.ErrorCode, errno.HarnessExecutionError.Code)
+	}
+	if run1.ErrorMessage == nil || *run1.ErrorMessage != "Automation harness turn failed." {
+		t.Fatalf("run1.ErrorMessage = %v, want safe detail only", run1.ErrorMessage)
+	}
+	if run1.Error == nil || run1.Error.Code != errno.HarnessExecutionError.Code || run1.Error.Detail != "Automation harness turn failed." {
+		t.Fatalf("run1.Error projection = %+v", run1.Error)
+	}
+	for _, forbidden := range []string{secretCause, "[harness.execution_error]"} {
+		if strings.Contains(*run1.ErrorMessage, forbidden) || strings.Contains(run1.Error.Detail, forbidden) {
+			t.Fatalf("automation run1 leaked %q: msg=%q detail=%q", forbidden, *run1.ErrorMessage, run1.Error.Detail)
+		}
+	}
+
+	// 2. Delivery returns *errno.Error carrying internal cause -> persisted and projected detail excludes cause and [code].
+	execErr = nil
+	execOut = ports.AutomationExecutionOutcome{Status: "completed", Summary: "healthy"}
+	delivErr = errno.UpstreamError.
+		WithMessage("Connector delivery failed.").
+		WithCause(errors.New(secretDeliveryCause))
+	tr2, err := eng.TriggerAutomation(ctx, autoView.ID, automation.TriggerAutomationInput{Source: ports.AutomationSourceManual})
+	if err != nil || tr2.AutomationRunID == nil {
+		t.Fatalf("TriggerAutomation(delivErr): tr=%+v err=%v", tr2, err)
+	}
+	run2, err := eng.GetAutomationRun(ctx, autoView.ID, *tr2.AutomationRunID)
+	if err != nil {
+		t.Fatalf("GetAutomationRun(2): %v", err)
+	}
+	if run2.ErrorCode == nil || *run2.ErrorCode != errno.UpstreamError.Code {
+		t.Fatalf("run2.ErrorCode = %v, want %q", run2.ErrorCode, errno.UpstreamError.Code)
+	}
+	if run2.ErrorMessage == nil || *run2.ErrorMessage != "Connector delivery failed." {
+		t.Fatalf("run2.ErrorMessage = %v, want safe detail only", run2.ErrorMessage)
+	}
+	if run2.Error == nil || run2.Error.Detail != "Connector delivery failed." {
+		t.Fatalf("run2.Error projection = %+v", run2.Error)
+	}
+	for _, forbidden := range []string{secretDeliveryCause, "[common.upstream_error]"} {
+		if strings.Contains(*run2.ErrorMessage, forbidden) || strings.Contains(run2.Error.Detail, forbidden) {
+			t.Fatalf("automation run2 leaked %q: msg=%q detail=%q", forbidden, *run2.ErrorMessage, run2.Error.Detail)
+		}
+	}
+}
+
+type stubDeliveryFunc func(req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error)
+
+func (f stubDeliveryFunc) Deliver(_ context.Context, req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error) {
+	return f(req)
 }

@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 const (
@@ -77,7 +79,7 @@ type scanState struct {
 	findings      []Finding
 	diBindCalls   map[string]int
 	diPkgSeen     map[string]bool
-	catalogSpecs  []string
+	catalogSpecs  []catalogSpec
 	errnoRefCount map[string]int
 }
 
@@ -95,6 +97,7 @@ func Scan(serverRoot string) ([]Finding, error) {
 		catalogSpecs:  catalogSpecs,
 		errnoRefCount: make(map[string]int, len(catalogSpecs)),
 	}
+	st.findings = append(st.findings, checkErrnoOwnerCompleteness(catalogSpecs, errno.All(), nonCommonSpecOwners)...)
 	if err := filepath.WalkDir(serverRoot, st.visit); err != nil {
 		return nil, err
 	}
@@ -147,13 +150,13 @@ func (st *scanState) visit(path string, d fs.DirEntry, walkErr error) error {
 }
 
 func (st *scanState) appendOrphanErrnoFindings() {
-	for _, specName := range st.catalogSpecs {
-		if st.errnoRefCount[specName] == 0 {
+	for _, spec := range st.catalogSpecs {
+		if st.errnoRefCount[spec.name] == 0 {
 			st.findings = append(st.findings, Finding{
 				Rule:   ruleNoOrphanErrno,
 				File:   "pkg/errno/catalog.go",
 				Count:  1,
-				Detail: fmt.Sprintf("registered errno.%s has zero production references", specName),
+				Detail: fmt.Sprintf("registered errno.%s has zero production references", spec.name),
 			})
 		}
 	}

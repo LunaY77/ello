@@ -71,14 +71,14 @@ func pairTestDevice(t *testing.T, baseURL, adminToken, role, name, platform stri
 }
 
 // TestHealthBootstrapAndSettingsOptimisticLock exercises GET /v1/health,
-// GET /v1/bootstrap, GET/PATCH /v1/settings (including 409 REVISION_CONFLICT
+// GET /v1/bootstrap, GET/PATCH /v1/settings (including 409 common.revision_conflict
 // and SQLite WAL persistence across a real ello-server restart).
 func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "settings.db")
 	srv := startRealElloServer(t, liveServerOpts{DataDir: dataDir, DBPath: dbPath})
 
-	// Missing auth -> 401 MISSING_AUTH; invalid token -> 401 UNAUTHORIZED.
+	// Missing auth -> 401 auth.unauthenticated; invalid token -> 401 auth.unauthenticated.
 	resp, raw := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/health", "", nil, nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated GET /v1/health = %d, want 401 (%s)", resp.StatusCode, string(raw))
@@ -144,7 +144,7 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 		t.Fatalf("unexpected bootstrap payload: %s (err=%v)", string(raw), err)
 	}
 
-	// GET /v1/settings -> PATCH rev 1->2 -> stale rev 1 returns 409 REVISION_CONFLICT.
+	// GET /v1/settings -> PATCH rev 1->2 -> stale rev 1 returns 409 common.revision_conflict.
 	resp, raw = doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/settings", srv.APIToken, nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/settings = %d %s", resp.StatusCode, string(raw))
@@ -188,8 +188,8 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 
 // TestPairingEd25519DevicesAndRoleIsolation exercises pairing code
 // creation/revocation, Ed25519 challenge verification, single-use 401
-// PAIRING_CODE_INVALID anti-enumeration, GET/PATCH /v1/devices (422 blank
-// name), and strict role isolation (403 FORBIDDEN).
+// auth.pairing_invalid anti-enumeration, GET/PATCH /v1/devices (422 blank
+// name), and strict role isolation (403 auth.forbidden).
 func TestPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{})
 
@@ -217,7 +217,7 @@ func TestPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	uiDev, usedCode := pairTestDevice(t, srv.BaseURL, srv.APIToken, "ui_client", "Pixel 9", "android")
 	nodeDev, _ := pairTestDevice(t, srv.BaseURL, srv.APIToken, "execution_node", "Build Node", "linux")
 
-	// Second consumption of the same code MUST uniformly return 401 PAIRING_CODE_INVALID.
+	// Second consumption of the same code MUST uniformly return 401 auth.pairing_invalid.
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/pairing/exchange", "", nil, map[string]any{
 		"code":        usedCode,
 		"challenge":   authsvc.B64URLEncodeNoPad([]byte("second-attempt-1")),
@@ -539,8 +539,8 @@ func TestChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 }
 
 // TestIdempotencyBodyLimitAndListenSecurity exercises SQLite-backed
-// Idempotency-Key canonical replay & cross-resource 409 IDEMPOTENCY_CONFLICT
-// (including persistence across restart), BodyLimit 413 PAYLOAD_TOO_LARGE,
+// Idempotency-Key canonical replay & cross-resource 409 common.idempotency_conflict
+// (including persistence across restart), BodyLimit 413 common.payload_too_large,
 // CLI public bind-host rejection, and the non-loopback startup security warning.
 func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 	dataDir := t.TempDir()
@@ -569,7 +569,7 @@ func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 		t.Fatalf("replayed body mismatch: got %s want %s", string(raw2), string(raw1))
 	}
 
-	// Cross-resource reuse of the same Idempotency-Key -> 409 IDEMPOTENCY_CONFLICT.
+	// Cross-resource reuse of the same Idempotency-Key -> 409 common.idempotency_conflict.
 	respConflict, rawConflict := doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/pairing/codes", srv.APIToken, idemHeaders, map[string]any{
 		"role": "ui_client",
 	})

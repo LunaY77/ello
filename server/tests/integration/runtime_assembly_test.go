@@ -524,7 +524,7 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 
 	// 5. GitHub over unified /v1/: ello github status under isolated offline gh config
 	// must route end-to-end through /v1/github/status and deterministically return
-	// structured JSON error code GITHUB_AUTH_ERROR without host gh login or network.
+	// structured JSON error code connector.auth_error without host gh login or network.
 	ghOut, ghErr := runCLIRaw("github", "status", "--json")
 	if ghErr == nil {
 		t.Fatalf("expected non-zero exit for isolated unauthenticated ello github status, got output: %s", string(ghOut))
@@ -857,7 +857,7 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s), want normalized [opt_1,opt_3]", multiRes.InboxItemID, resp.StatusCode, string(resolveBody))
 	}
 
-	// 3. `ello ask --wait --timeout 2` returns HTTP 200 status="timeout" without REQUEST_TIMEOUT, keeping card open.
+	// 3. `ello ask --wait --timeout 2` returns HTTP 200 status="timeout" without common.timeout, keeping card open.
 	waitOut := runCLI(
 		"ask",
 		"--question", "Keep open on wait timeout?",

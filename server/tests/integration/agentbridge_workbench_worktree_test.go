@@ -211,7 +211,7 @@ func TestUnifiedWorkbenchAndWorktreeAgentRoutesEndToEnd(t *testing.T) {
 		return ut.PerformRequest(srv.Engine, method, path, bodyOpt, hdrs...)
 	}
 
-	// Missing token -> 401; forged header -> 403 SWARM_SCOPE_FORBIDDEN.
+	// Missing token -> 401; forged header -> 403 auth.forbidden.
 	if rec := doReq(http.MethodGet, "/v1/workbench/list", "", nil, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth workbench/list = %d, want 401", rec.Code)
 	}

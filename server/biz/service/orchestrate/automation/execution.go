@@ -26,7 +26,8 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 	}
 	botRow, err := e.requireBot(ctx, auto.BotID)
 	if err != nil {
-		e.markRunFailed(ctx, auto, trig.automationRunID, "native", errno.NotFound.Code, err.Error(), started, nil, nil, nil, nil, nil)
+		errCode, errMsg := e.safeErrorSummary(err, errno.NotFound)
+		e.markRunFailed(ctx, auto, trig.automationRunID, "native", errCode, errMsg, started, nil, nil, nil, nil, nil)
 		return
 	}
 
@@ -63,8 +64,8 @@ func (e *Engine) executeRun(ctx context.Context, trig queuedAutomationTrigger) {
 
 	outcome, boundSID, boundRID, execErr := e.invokeAutomationExecutor(ctx, auto, botRow, trig, rendered, precheckOut)
 	if execErr != nil {
-		execCode := errno.FromError(execErr).Code()
-		e.markRunFailed(ctx, auto, trig.automationRunID, botRow.DefaultHarnessID, execCode, execErr.Error(), started, boundSID, boundRID, precheckExit, precheckOut, nil)
+		execCode, execMsg := e.safeErrorSummary(execErr, errno.HarnessExecutionError)
+		e.markRunFailed(ctx, auto, trig.automationRunID, botRow.DefaultHarnessID, execCode, execMsg, started, boundSID, boundRID, precheckExit, precheckOut, nil)
 		return
 	}
 	finalSID := coalescePtr(outcome.SessionID, boundSID)
@@ -249,11 +250,7 @@ func (e *Engine) dispatchDelivery(
 		IsAlert:         outcome.IsAlert,
 	})
 	if err != nil {
-		safeErr := e.redactText(err.Error())
-		code := errno.UpstreamError.Code
-		if appErr, ok := errno.AsError(err); ok {
-			code = appErr.Code()
-		}
+		code, safeErr := e.safeErrorSummary(err, errno.UpstreamError)
 		e.recordInboxFailure(ctx, auto, runID, botRow.DefaultHarnessID, code, safeErr, sid, rid, auto.TargetConnectorID, true)
 		reason := DeliveryReasonDeliveryError
 		return DeliveryStatusFailed, &reason, &code, &safeErr
@@ -390,12 +387,13 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 			e.logger.Error("automation: once_wait wake execution failed", "wait_id", wait.ID, "event_type", wait.EventType, "err", execErr)
 			if e.inboxRecorder != nil {
 				h := botRow.DefaultHarnessID
+				errCode, safeMsg := e.safeErrorSummary(execErr, errno.HarnessExecutionError)
 				_ = e.inboxRecorder.RecordFailure(context.WithoutCancel(runCtx), ports.InboxFailureInput{
 					BotID:        wait.OwnerBotID,
 					RefID:        wait.ID,
 					Title:        fmt.Sprintf("Once-wait %q execution failed", wait.EventType),
-					ErrorCode:    errno.FromError(execErr).Code(),
-					ErrorMessage: e.redactText(execErr.Error()),
+					ErrorCode:    errCode,
+					ErrorMessage: safeMsg,
 					HarnessID:    &h,
 					Retryable:    true,
 				})
@@ -427,6 +425,22 @@ func (e *Engine) formatPersistedOutputSummary(raw string) *string {
 	}
 	bounded := eventbus.TruncateRunesPreservingPlaceholder(redacted, MaxAutomationOutputSummaryRunes, placeholder)
 	return &bounded
+}
+
+// safeErrorSummary extracts a canonical domain.reason code and secret-redacted
+// public detail message without calling .Error() on *errno.Error values (which
+// would include "[code]" prefixes and internal causes). Unclassified bare
+// errors degrade to fallback.DefaultDetail so internal causes never persist to
+// automation_runs.error_message or inbox failure cards.
+func (e *Engine) safeErrorSummary(err error, fallback errno.Spec) (code, detail string) {
+	if appErr, ok := errno.AsError(err); ok {
+		d := strings.TrimSpace(e.redactText(appErr.Detail()))
+		if d == "" {
+			d = appErr.Spec().DefaultDetail
+		}
+		return appErr.Code(), d
+	}
+	return fallback.Code, fallback.DefaultDetail
 }
 
 func (e *Engine) redactText(s string) string {

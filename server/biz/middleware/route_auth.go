@@ -64,9 +64,9 @@ type RoutePolicy struct {
 //   - Public routes skip Bearer authentication and optionally attach
 //     RequireWriteNotDraining followed by a per-route BodyLimit cap.
 //   - Non-public routes with an empty Roles list fail closed with HTTP 403
-//     FORBIDDEN so manually constructed empty policies can never bypass RBAC.
+//     auth.forbidden so manually constructed empty policies can never bypass RBAC.
 //   - Non-public routes with a nil cfg.Verifier fail closed with HTTP 503
-//     SERVICE_UNAVAILABLE and never execute downstream handlers.
+//     common.service_unavailable and never execute downstream handlers.
 //   - Protected routes run Auth -> RequireRole -> RequireScope -> shared
 //     Idempotency (when enabled) -> BodyLimit (when configured).
 func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {

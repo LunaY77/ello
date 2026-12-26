@@ -559,6 +559,34 @@ func ExtractErrKey(err error) string {
 	return errno.HarnessExecutionError.Code
 }
 
+// SafeErrorDetail returns a secret-redacted public detail message for err.
+// For *errno.Error values it extracts Detail() exclusively (never .Error(),
+// which concatenates "[code]" prefixes and internal causes); for unclassified
+// bare errors it falls back to fallback.DefaultDetail so raw internal errors
+// never leak into persisted run outcomes or SSE error payloads.
+func SafeErrorDetail(redactor *eventbus.SecretRedactor, err error, fallback errno.Spec) string {
+	if err == nil {
+		return ""
+	}
+	redact := func(s string) string {
+		if s == "" {
+			return ""
+		}
+		if redactor != nil {
+			return redactor.RedactText(s)
+		}
+		return eventbus.NewSecretRedactor().RedactText(s)
+	}
+	if appErr, ok := errno.AsError(err); ok {
+		detail := strings.TrimSpace(redact(appErr.Detail()))
+		if detail != "" {
+			return detail
+		}
+		return appErr.Spec().DefaultDetail
+	}
+	return fallback.DefaultDetail
+}
+
 // CloneRawJSON returns a detached copy of trimmed raw JSON bytes.
 func CloneRawJSON(raw json.RawMessage) json.RawMessage {
 	trimmed := bytes.TrimSpace(raw)

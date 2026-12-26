@@ -169,7 +169,7 @@ func isWriteMethod(method string) bool {
 
 // Idempotency enforces Idempotency-Key binding to (method, route,
 // canonical_body_sha256) on mutating HTTP methods. Reusing the same key with a
-// different method, route, or canonical payload returns 409 IDEMPOTENCY_CONFLICT.
+// different method, route, or canonical payload returns 409 common.idempotency_conflict.
 func Idempotency(store IdempotencyStore) app.HandlerFunc {
 	if store == nil {
 		return func(ctx context.Context, c *app.RequestContext) {

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -803,4 +804,88 @@ func TestRecordRedactedErrorTypedAttributesAndUnwrapScrubbing(t *testing.T) {
 		"ello.error.reason": string(agent.ErrKindRateLimited),
 		"langfuse.observation.metadata.ello_error_code": errno.UpstreamRateLimited.Code,
 	})
+}
+
+type unhashableValueError struct {
+	tags  []string
+	meta  map[string]string
+	msg   string
+	cause error
+}
+
+func (e unhashableValueError) Error() string {
+	if e.cause != nil {
+		return e.msg + ": " + e.cause.Error()
+	}
+	return e.msg
+}
+
+func (e unhashableValueError) Unwrap() error { return e.cause }
+
+type cyclicError struct {
+	msg  string
+	next error
+}
+
+func (e *cyclicError) Error() string { return e.msg }
+func (e *cyclicError) Unwrap() error { return e.next }
+
+func TestRedactErrorMessageUnhashableAndMultiBranchJoin(t *testing.T) {
+	const (
+		secA = "sk-branch-alpha-secret-9988776655"
+		secB = "sk-branch-beta-secret-1122334455"
+		secU = "sk-unhashable-secret-abcdef123456"
+	)
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(
+		eventbus.NewInMemorySecretRegistry(16, 4, secA, secB, secU),
+	))
+	shutdown, err := tracer.Init(tracer.Config{
+		Exporter:      tracer.ExporterNone,
+		ContentPolicy: tracer.ContentPolicyFull,
+		Redactor:      redactor,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	// 1. Value-receiver unhashable error (contains slice + map) must NEVER panic.
+	unhashable := unhashableValueError{
+		tags:  []string{"db", "retry"},
+		meta:  map[string]string{"op": "query"},
+		msg:   "unhashable wrapper",
+		cause: errors.New("inner secret=" + secU),
+	}
+	gotUnhashable := tracer.RedactErrorMessage(unhashable)
+	if strings.Contains(gotUnhashable, secU) {
+		t.Fatalf("unhashable error leaked secret: %q", gotUnhashable)
+	}
+	if !strings.Contains(gotUnhashable, "unhashable wrapper") {
+		t.Fatalf("unexpected redacted unhashable message: %q", gotUnhashable)
+	}
+
+	// 2. errors.Join multi-branch error tree scrubs secrets across every branch.
+	joined := errors.Join(
+		unhashableValueError{tags: []string{"a"}, msg: "branch A token=" + secA},
+		errors.New("branch B token="+secB),
+	)
+	wrappedJoined := fmt.Errorf("aggregate failure: %w", joined)
+	gotJoined := tracer.RedactErrorMessage(wrappedJoined)
+	for _, sec := range []string{secA, secB} {
+		if strings.Contains(gotJoined, sec) {
+			t.Fatalf("errors.Join redaction leaked %q in %q", sec, gotJoined)
+		}
+	}
+	if !strings.Contains(gotJoined, "branch A") || !strings.Contains(gotJoined, "branch B") {
+		t.Fatalf("expected both branches preserved after scrubbing, got %q", gotJoined)
+	}
+
+	// 3. Cyclic unwrap chains terminate safely under the bounded depth guard.
+	c1 := &cyclicError{msg: "cycle leak=" + secA}
+	c2 := &cyclicError{msg: "cycle step", next: c1}
+	c1.next = c2
+	gotCycle := tracer.RedactErrorMessage(c1)
+	if strings.Contains(gotCycle, secA) {
+		t.Fatalf("cyclic error leaked secret: %q", gotCycle)
+	}
 }

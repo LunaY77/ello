@@ -586,12 +586,8 @@ func (s *RunScheduler) invokeRunner(
 			code := errno.SessionRunCancelled.Code
 			return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
 		}
-		appErr := errno.FromError(err)
-		code := appErr.Code()
-		if _, known := errno.AsError(err); !known {
-			code = errno.HarnessExecutionError.Code
-		}
-		msg := err.Error()
+		safeErr, code, msg := s.safeErrorForOutcome(err, errno.HarnessExecutionError)
+		s.publishError(ctx, sessRow.ID, active.harnessID, &active.runID, safeErr)
 		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
 	}
 
@@ -636,15 +632,11 @@ func (s *RunScheduler) invokeRunner(
 			return outcome
 		}
 		outcome.Status = RunStatusFailed
+		_, code, msg := s.safeErrorForOutcome(waitErr, errno.HarnessExecutionError)
 		if outcome.ErrorCode == nil {
-			code := errno.HarnessExecutionError.Code
-			if appErr, known := errno.AsError(waitErr); known {
-				code = appErr.Code()
-			}
 			outcome.ErrorCode = &code
 		}
 		if outcome.ErrorMessage == nil {
-			msg := waitErr.Error()
 			outcome.ErrorMessage = &msg
 		}
 		return outcome

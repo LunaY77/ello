@@ -809,3 +809,31 @@ func TestProcessJournalFlushTerminalSuppressesExactNoReplyOnly(t *testing.T) {
 		t.Fatalf("expected normal prose containing NO_REPLY to persist, got res=%+v ops=%+v", res3, w3.ops)
 	}
 }
+
+func TestSafeErrorDetailNeverLeaksCause(t *testing.T) {
+	const (
+		secretCause = "secret-db-cause: internal sql"
+		secretToken = "sk-live-harness-secret-abcdef123456"
+	)
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(
+		eventbus.NewInMemorySecretRegistry(16, 4, secretToken),
+	))
+
+	appErr := errno.HarnessExecutionError.
+		WithMessage("Harness failed with key " + secretToken).
+		WithCause(errors.New(secretCause))
+	got := core.SafeErrorDetail(redactor, appErr, errno.HarnessExecutionError)
+	if got != "Harness failed with key [REDACTED]" {
+		t.Fatalf("SafeErrorDetail(*errno.Error) = %q, want redacted detail without cause or code prefix", got)
+	}
+	for _, forbidden := range []string{secretCause, secretToken, "[harness.execution_error]"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("SafeErrorDetail leaked %q in %q", forbidden, got)
+		}
+	}
+
+	gotBare := core.SafeErrorDetail(redactor, errors.New("raw "+secretCause), errno.HarnessExecutionError)
+	if gotBare != errno.HarnessExecutionError.DefaultDetail {
+		t.Fatalf("SafeErrorDetail(bare) = %q, want %q", gotBare, errno.HarnessExecutionError.DefaultDetail)
+	}
+}

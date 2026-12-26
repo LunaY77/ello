@@ -19,6 +19,7 @@ import (
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
@@ -182,6 +183,14 @@ func (s *RunScheduler) persistTerminalOutcome(
 		} else {
 			fallback := errno.InternalError.Code
 			outcome.ErrorCode = &fallback
+		}
+	}
+	if outcome.ErrorMessage != nil {
+		redacted := strings.TrimSpace(s.redactText(*outcome.ErrorMessage))
+		if redacted == "" {
+			outcome.ErrorMessage = nil
+		} else {
+			outcome.ErrorMessage = &redacted
 		}
 	}
 
@@ -672,12 +681,43 @@ func (s *RunScheduler) publishRunState(sessionID string, harness sse.HarnessID, 
 	_, _ = s.bus.Publish(sessionID, sse.EventRunState, harness, &rid, sse.RunStateEventPayload{Status: string(status)})
 }
 
+func (s *RunScheduler) redactText(text string) string {
+	if text == "" {
+		return ""
+	}
+	if s != nil && s.redactor != nil {
+		return s.redactor.RedactText(text)
+	}
+	return eventbus.NewSecretRedactor().RedactText(text)
+}
+
+// safeErrorForOutcome maps err into a canonical domain.reason code and a
+// secret-redacted public detail message. For *errno.Error values it extracts
+// Detail() exclusively (never .Error(), which includes internal causes and
+// "[code]" prefixes); for unclassified bare errors it degrades to
+// fallbackSpec.DefaultDetail so raw internal errors never reach storage or SSE.
+func (s *RunScheduler) safeErrorForOutcome(err error, fallbackSpec errno.Spec) (*errno.Error, string, string) {
+	if appErr, ok := errno.AsError(err); ok {
+		detail := strings.TrimSpace(s.redactText(appErr.Detail()))
+		if detail == "" {
+			detail = appErr.Spec().DefaultDetail
+		}
+		return appErr.WithMessage(detail), appErr.Code(), detail
+	}
+	detail := fallbackSpec.DefaultDetail
+	return fallbackSpec.WithMessage(detail).WithCause(err), fallbackSpec.Code, detail
+}
+
 func (s *RunScheduler) publishError(ctx context.Context, sessionID string, harness sse.HarnessID, runID *string, err error) {
 	if s.bus == nil || s.bus.IsClosed() {
 		return
 	}
 	appErr := errno.FromError(err)
-	_, _ = s.bus.Publish(sessionID, sse.EventError, harness, runID, appErr.ToProblemDetail("", "", tracer.ActiveTraceID(ctx)))
+	detail := strings.TrimSpace(s.redactText(appErr.Detail()))
+	if detail == "" {
+		detail = appErr.Spec().DefaultDetail
+	}
+	_, _ = s.bus.Publish(sessionID, sse.EventError, harness, runID, appErr.WithMessage(detail).ToProblemDetail("", "", tracer.ActiveTraceID(ctx)))
 }
 
 func nullableStringAssign(col field.String, val *string) field.AssignExpr {

@@ -1420,3 +1420,18 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 		t.Fatalf("POST /v1/browser/handoff-resume expected 200 with handoff_active=false, got code=%d body=%s", wAlias.Code, wAlias.Body.String())
 	}
 }
+
+func TestHandoffActiveErrDefaultReasonWhenDetectionNil(t *testing.T) {
+	err := handoffActiveErr("btab_manual_1", nil, nil, nil)
+	appErr, ok := errno.AsError(err)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", err)
+	}
+	if appErr.Code() != errno.Conflict.Code {
+		t.Fatalf("code = %q, want %q", appErr.Code(), errno.Conflict.Code)
+	}
+	details := appErr.Details()
+	if details["browser_tab_id"] != "btab_manual_1" || details["reason"] != "browser_handoff_active" {
+		t.Fatalf("expected default reason browser_handoff_active when det==nil, got details=%+v", details)
+	}
+}

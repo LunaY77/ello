@@ -215,8 +215,16 @@ func RecordRedactedError(span trace.Span, err error) {
 	span.SetStatus(codes.Error, safeDesc)
 }
 
-// RedactErrorMessage scrubs err and every segment in its unwrap chain via the
-// active secret redactor before bounding UTF-8 byte length.
+const (
+	maxRedactErrorWalkDepth = 32
+	maxRedactErrorWalkNodes = 256
+)
+
+// RedactErrorMessage scrubs err and every branch in its single- or multi-error
+// unwrap tree via the active secret redactor before bounding UTF-8 byte length.
+// Traversal uses bounded recursion without hashing error values, so unhashable
+// value-receiver error types (such as structs containing slices or maps) never
+// panic and errors.Join trees are scrubbed across all branches.
 func RedactErrorMessage(err error, maxBytes ...int) string {
 	if err == nil {
 		return ""
@@ -225,24 +233,33 @@ func RedactErrorMessage(err error, maxBytes ...int) string {
 	if full == "" {
 		return ""
 	}
-	// Scrub full message and recursively replace any secret substrings found in
-	// wrapped causes to prevent partial leakage across fmt.Errorf formatting.
+	// Scrub full message and recursively replace secret substrings found across
+	// both single-cause (Unwrap() error) and multi-cause (Unwrap() []error) trees.
 	scrubbed := full
-	seen := make(map[error]struct{}, 4)
-	for cur := err; cur != nil; {
-		if _, dup := seen[cur]; dup {
-			break
+	remaining := maxRedactErrorWalkNodes
+	var walk func(cur error, depth int)
+	walk = func(cur error, depth int) {
+		if cur == nil || depth > maxRedactErrorWalkDepth || remaining <= 0 {
+			return
 		}
-		seen[cur] = struct{}{}
-		curMsg := strings.TrimSpace(cur.Error())
-		if curMsg != "" {
+		remaining--
+		if curMsg := strings.TrimSpace(cur.Error()); curMsg != "" {
 			cleanCur := redactFullUnbounded(curMsg)
 			if cleanCur != curMsg && strings.Contains(scrubbed, curMsg) {
 				scrubbed = strings.ReplaceAll(scrubbed, curMsg, cleanCur)
 			}
 		}
-		cur = errors.Unwrap(cur)
+		if next := errors.Unwrap(cur); next != nil {
+			walk(next, depth+1)
+			return
+		}
+		if multi, ok := any(cur).(interface{ Unwrap() []error }); ok {
+			for _, child := range multi.Unwrap() {
+				walk(child, depth+1)
+			}
+		}
 	}
+	walk(err, 0)
 	return RedactSpanText(scrubbed, maxBytes...)
 }
 

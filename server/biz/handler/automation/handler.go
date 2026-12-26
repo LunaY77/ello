@@ -346,5 +346,8 @@ func handoffActiveErr(tabID string, msg, inboxID *string, det *browser.HandoffDe
 			details["domain"] = det.Domain
 		}
 	}
+	if details["reason"] == "" {
+		details["reason"] = "browser_handoff_active"
+	}
 	return errno.Conflict.WithMessage(text).WithDetails(details)
 }

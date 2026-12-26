@@ -673,12 +673,8 @@ func Project(code, safeDetail string) ProblemDetail {
 		spec = InternalError
 	}
 	detail := strings.TrimSpace(safeDetail)
-	if detail == "" || !ok {
-		if !ok && detail == "" {
-			detail = InternalError.DefaultDetail
-		} else if detail == "" {
-			detail = spec.DefaultDetail
-		}
+	if detail == "" {
+		detail = spec.DefaultDetail
 	}
 	return ProblemDetail{
 		Type:      spec.TypeURI(),

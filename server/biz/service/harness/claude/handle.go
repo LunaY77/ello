@@ -277,7 +277,7 @@ func (h *claudeHandle) buildFinalOutcome(ctx context.Context, exitCode int, read
 	if h.state.terminalErr != nil {
 		outcome.Status = scheduler.RunStatusFailed
 		code := core.ExtractErrKey(h.state.terminalErr)
-		msg := h.redactor.RedactText(h.state.terminalErr.Error())
+		msg := core.SafeErrorDetail(h.redactor, h.state.terminalErr, errno.HarnessExecutionError)
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &msg
 		return outcome, nil

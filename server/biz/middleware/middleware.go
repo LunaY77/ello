@@ -29,6 +29,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -258,10 +259,23 @@ func sanitizeInstancePath(c *app.RequestContext, raw string) string {
 			}
 		}
 	}
-	if len(cleaned) > 256 {
-		return cleaned[:256]
+	return truncateUTF8Bytes(cleaned, 256)
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
 	}
-	return cleaned
+	cut := 0
+	for i := 0; i < len(s); {
+		_, size := utf8.DecodeRuneInString(s[i:])
+		if i+size > maxBytes {
+			break
+		}
+		i += size
+		cut = i
+	}
+	return s[:cut]
 }
 
 // RequestIDFromRequest returns the request ID assigned by the RequestID middleware.

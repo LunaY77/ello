@@ -105,6 +105,7 @@ type RunScheduler struct {
 	gate                    *ConcurrencyGate
 	gitCheckpoint           GitCheckpointPort
 	promptAssembler         *sessionprompt.Assembler
+	redactor                *eventbus.SecretRedactor
 	activity                *RunActivityTracker
 	onSessionStopped        func(sessionID string)
 	onWorkItemWakePersisted func(ctx context.Context, commentID, sessionID, nodeID string, runID *string)
@@ -162,7 +163,11 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 	if clk == nil {
 		clk = func() time.Time { return time.Now().UTC() }
 	}
-	tracker := NewRunActivityTracker(opts.Redactor, opts.GlobalActivity)
+	redactor := opts.Redactor
+	if redactor == nil {
+		redactor = eventbus.NewSecretRedactor()
+	}
+	tracker := NewRunActivityTracker(redactor, opts.GlobalActivity)
 	sched := &RunScheduler{
 		db:                      opts.DB,
 		journal:                 opts.Journal,
@@ -171,6 +176,7 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		gate:                    gate,
 		gitCheckpoint:           opts.GitCheckpoint,
 		promptAssembler:         opts.PromptAssembler,
+		redactor:                redactor,
 		activity:                tracker,
 		onSessionStopped:        opts.OnSessionStopped,
 		onWorkItemWakePersisted: opts.OnWorkItemWakePersisted,
@@ -894,7 +900,7 @@ type staleRunSnap struct {
 
 // RecoverOnStartup atomically marks leftover incomplete runs (queued, running,
 // waiting_for_user, waiting_for_peer) as interrupted with error_code
-// SERVER_RESTARTED, appends run.ended records to affected journals, resets
+// common.service_unavailable, appends run.ended records to affected journals, resets
 // stranded steering queue items back to queued, publishes run.state events,
 // registers a bounded self-terminating watcher for startup orphan approval
 // cards, optionally auto-resumes user sessions when continue_threads_after_restart

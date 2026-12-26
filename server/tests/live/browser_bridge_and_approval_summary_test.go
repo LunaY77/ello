@@ -31,13 +31,13 @@ import (
 // executes the real compiled ello CLI inside scoped Agent runs (holding ONLY
 // ELLO_URL + ELLO_RUN_TOKEN, never local_admin api.token) to verify:
 //  1. When zero browser profiles exist, `ello browser open <url> --json` without
-//     `--profile-id` returns actionable RESOURCE_NOT_FOUND (never MISSING_AUTH).
+//     `--profile-id` returns actionable common.not_found (never auth.unauthenticated).
 //  2. `ello browser profiles` (JSON + --scope-kind + --text) routes over the
 //     unified GET /v1/browser/profiles endpoint, returns only the 5 safe
 //     metadata fields (id, name, scope_kind, owner_id, partition_key), and
 //     hides profiles owned by other Bots.
 //  3. `ello browser open <url> --json` without `--profile-id` succeeds over
-//     POST /v1/browser/open with zero MISSING_AUTH and auto-resolves the Bot's
+//     POST /v1/browser/open with zero auth.unauthenticated errors and auto-resolves the Bot's
 //     own scoped profile ahead of the global default profile.
 //  4. `ello swarm status` (JSON + --text) and `ello mail ask --wait` (JSON +
 //     --text) expose redacted, length-bounded pending_approvals[].summary text
@@ -1718,7 +1718,7 @@ func main() {
 // zero host browser popups, exact PID teardown) and verifies:
 //  1. Real headless Chromium screenshot --out across random-noise canvas pages:
 //     compact metadata, valid PNG on disk, zero payment_checkout false positives.
-//  2. handoff-resume without active handoff returns 409 NO_ACTIVE_HANDOFF with
+//  2. handoff-resume without active handoff returns 409 common.conflict with
 //     non-zero CLI exit code and preserves control_epoch unchanged.
 //  3. eval JS exception returns non-zero CLI exit code, top-level ok=false,
 //     real JS ReferenceError detail, and populated effects.console_errors.

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
@@ -878,6 +879,28 @@ func TestPrincipalIsAgentRunCaseInsensitive(t *testing.T) {
 				t.Fatalf("IsAgentRun() = %v, want %v (principal=%+v)", got, tc.want, tc.principal)
 			}
 		})
+	}
+}
+
+func TestWriteErrorSanitizeInstancePathUTF8RuneSafe(t *testing.T) {
+	h := server.New(server.WithHostPorts("127.0.0.1:0"), server.WithTransport(standard.NewTransporter))
+	h.GET("/v1/*rest", func(ctx context.Context, c *app.RequestContext) {
+		middleware.WriteError(ctx, c, errno.NotFound.WithMessage("missing"))
+	})
+
+	// Construct a path >256 bytes using 3-byte UTF-8 runes so byte offset 256
+	// falls inside a multi-byte rune.
+	longUTF8Path := "/v1/a" + strings.Repeat("中", 100)
+	w := ut.PerformRequest(h.Engine, consts.MethodGet, longUTF8Path, nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body=%s)", w.Code, w.Body.String())
+	}
+	pd := decodeProblemDetail(t, w.Body.Bytes())
+	if !utf8.ValidString(pd.Instance) {
+		t.Fatalf("ProblemDetail.Instance split a multi-byte UTF-8 rune: %q", pd.Instance)
+	}
+	if len(pd.Instance) == 0 || len(pd.Instance) > 256 {
+		t.Fatalf("ProblemDetail.Instance byte len = %d, want in (0, 256]", len(pd.Instance))
 	}
 }
 

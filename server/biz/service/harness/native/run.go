@@ -186,11 +186,17 @@ func (a *Adapter) executeRun(
 	case errors.Is(err, context.Canceled) || agent.IsKind(err, agent.ErrKindCancelled):
 		outcome = buildCancelledOutcome(runState, forwarder, modelName, redactor, extraSecrets)
 	default:
-		safeMsg := redactor.RedactText(err.Error(), extraSecrets...)
+		rawErrMsg := err.Error()
+		if existing, ok := errno.AsError(err); ok {
+			rawErrMsg = existing.Detail()
+		}
+		safeMsg := redactor.RedactText(rawErrMsg, extraSecrets...)
 		appErr := classifyAgentError(err, safeMsg)
 		code := appErr.Code()
+		detail := redactor.RedactText(appErr.Detail(), extraSecrets...)
+		appErr = appErr.WithMessage(detail)
 		core.EmitErrorEvent(req, appErr)
-		outcome = buildFailedOutcome(runState, forwarder, modelName, redactor, extraSecrets, code, safeMsg)
+		outcome = buildFailedOutcome(runState, forwarder, modelName, redactor, extraSecrets, code, detail)
 	}
 
 	persisted, persistErr := a.persistRunJournalItems(
@@ -1586,7 +1592,11 @@ func (r *nativeSubagentRunner) finalizeSubagent(
 		} else {
 			status = "failed"
 		}
-		summary = r.redactor.RedactText(runErr.Error())
+		if appErr, ok := errno.AsError(runErr); ok {
+			summary = r.redactor.RedactText(appErr.Detail())
+		} else {
+			summary = r.redactor.RedactText(runErr.Error())
+		}
 	} else if res != nil {
 		summary = r.redactor.RedactText(res.Text)
 		turns = res.Turns

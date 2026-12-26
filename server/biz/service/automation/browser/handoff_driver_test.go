@@ -305,7 +305,7 @@ func TestBrowserServiceHandoffAttributionInboxPayloadAndResume409(t *testing.T) 
 		t.Fatalf("expected 0 inbox items after screenshot, got %d", len(inbox.recordedPayloads()))
 	}
 
-	// 2. ResumeHandoff when no handoff is active returns 409 NO_ACTIVE_HANDOFF
+	// 2. ResumeHandoff when no handoff is active returns 409 common.conflict
 	//    and MUST NOT increment control_epoch.
 	if _, err := svc.ResumeHandoff(ctx, tabID, "completed", nil, nil, "api", nil); !errors.Is(err, ErrNoActiveHandoff) {
 		t.Fatalf("expected ErrNoActiveHandoff (409), got %v", err)
@@ -388,26 +388,27 @@ func TestBrowserServiceHandoffAttributionInboxPayloadAndResume409(t *testing.T) 
 		t.Fatalf("control_epoch mutated after rejected duplicate resume: got %d, want 2", tabAfter.ControlEpoch)
 	}
 
-	// 6. Compatibility fallback: if an older inbox validator rejects the 12-field payload with
-	//    InboxInvalidPayload, browser retries once with the 4 base fields and succeeds.
-	legacyInbox := &recordingInboxStore{failOnceCode: errno.ValidationError}
-	svcLegacy, _, legacyTabID := setupTestBrowserService(t, runner, legacyInbox)
+	// 6. Payload fallback: when inbox creation rejects the full 12-field payload
+	//    with common.validation_error, browser retries once with the minimal
+	//    4-field base payload and succeeds.
+	fallbackInbox := &recordingInboxStore{failOnceCode: errno.ValidationError}
+	svcFallback, _, fallbackTabID := setupTestBrowserService(t, runner, fallbackInbox)
 	mode = "payment_click"
-	if _, err := svcLegacy.ExecuteAction(ctx, legacyTabID, ActionRequest{
+	if _, err := svcFallback.ExecuteAction(ctx, fallbackTabID, ActionRequest{
 		Action:   ActionClick,
 		Selector: ports.NonEmptyStrPtr("#pay"),
 	}, execCtx); err != nil {
-		t.Fatalf("legacy fallback action failed: %v", err)
+		t.Fatalf("minimal payload fallback action failed: %v", err)
 	}
-	legacyPayloads := legacyInbox.recordedPayloads()
-	if len(legacyPayloads) != 2 {
-		t.Fatalf("expected 2 CreateItem attempts (12-field then 4-field fallback), got %d", len(legacyPayloads))
+	fallbackPayloads := fallbackInbox.recordedPayloads()
+	if len(fallbackPayloads) != 2 {
+		t.Fatalf("expected 2 CreateItem attempts (12-field then 4-field fallback), got %d", len(fallbackPayloads))
 	}
-	if _, hasCat := legacyPayloads[0]["category"]; !hasCat {
-		t.Fatalf("first attempt must include full 12-field attribution: %+v", legacyPayloads[0])
+	if _, hasCat := fallbackPayloads[0]["category"]; !hasCat {
+		t.Fatalf("first attempt must include full 12-field attribution: %+v", fallbackPayloads[0])
 	}
-	if len(legacyPayloads[1]) != 4 {
-		t.Fatalf("fallback attempt must submit 4 legacy fields, got %+v", legacyPayloads[1])
+	if len(fallbackPayloads[1]) != 4 {
+		t.Fatalf("fallback attempt must submit 4 minimal base fields, got %+v", fallbackPayloads[1])
 	}
 }
 

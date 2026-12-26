@@ -448,6 +448,37 @@ func Bad() error { return errno.BrowserDriverError }
 			wantRule: ruleErrnoOwnerBoundary,
 		},
 		{
+			name: "errno_dot_import_rejected",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "biz/service/workspace/dot_import.go", `package workspace
+
+import . "github.com/LunaY77/ello/server/pkg/errno"
+
+func BadDot() error { return BrowserDriverError }
+`)
+			},
+			wantRule: ruleErrnoOwnerBoundary,
+		},
+		{
+			name: "errno_catalog_unmapped_non_common_spec",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "pkg/errno/catalog.go", `package errno
+
+var HostUnmappedDemo = register(Spec{
+	Code:  "host.unmapped_demo",
+	Owner: DomainHost,
+})
+`)
+				writeFixture(t, serverRoot, "biz/service/hostbridge/ref.go", `package hostbridge
+
+import "github.com/LunaY77/ello/server/pkg/errno"
+
+var _ = errno.HostUnmappedDemo
+`)
+			},
+			wantRule: ruleErrnoOwnerBoundary,
+		},
+		{
 			name: "raw_http_error_write_in_handler",
 			setup: func(t *testing.T, _, serverRoot string) {
 				writeFixture(t, serverRoot, "biz/handler/auth/raw_err.go", `package auth
@@ -605,5 +636,22 @@ func TestArchcheckReleasedDigestsMonotonicAgainstGitHead(t *testing.T) {
 	err = run([]string{"--root", serverRoot}, &out, &out)
 	if err == nil || !strings.Contains(err.Error(), "["+ruleReleasedDigests+"]") || !strings.Contains(err.Error(), histDigest) {
 		t.Fatalf("expected multi-commit PR deletion violation via origin/$GITHUB_BASE_REF mentioning %s, got: %v", histDigest, err)
+	}
+}
+
+func TestCheckErrnoOwnerCompletenessFailClosed(t *testing.T) {
+	// Live catalog must pass with zero findings.
+	if findings := checkErrnoOwnerCompleteness(nil, errno.All(), nonCommonSpecOwners); len(findings) != 0 {
+		t.Fatalf("expected real errno.All() to be 100%% mapped in nonCommonSpecOwners, got: %+v", findings)
+	}
+
+	// Any unmapped non-common spec in errno.All() must fail closed.
+	synthetic := append(errno.All(), errno.Spec{
+		Code:  "host.unmapped_runtime",
+		Owner: errno.DomainHost,
+	})
+	findings := checkErrnoOwnerCompleteness(nil, synthetic, nonCommonSpecOwners)
+	if len(findings) != 1 || findings[0].Rule != ruleErrnoOwnerBoundary || !strings.Contains(findings[0].Detail, "host.unmapped_runtime") {
+		t.Fatalf("expected fail-closed finding for host.unmapped_runtime, got: %+v", findings)
 	}
 }
