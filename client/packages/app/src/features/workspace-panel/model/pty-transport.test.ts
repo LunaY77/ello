@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createPtyTransport,
+  createTerminalLogMirror,
   createTerminalWriteBackpressure,
   registerOfflineMockShellFactory,
+  stripAnsiForLogMirror,
   utf8ByteLength,
   type PtyConnectionMode,
   type PtyExitInfo,
@@ -312,5 +314,57 @@ describe('createTerminalWriteBackpressure', () => {
     expect(pump.paused).toBe(false);
     staleAck?.();
     expect(pump.inFlightBytes).toBe(0);
+  });
+});
+
+describe('createTerminalLogMirror & stripAnsiForLogMirror', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('strips ANSI CSI/OSC escape sequences and control bytes while preserving readable text', () => {
+    const raw =
+      '\x1b]7;file://host/Users/dev\x07\x1b[1;32muser@mac\x1b[0m % echo hi\r\nELLO_PTY_42_PASSED\x07\r\n';
+    expect(stripAnsiForLogMirror(raw)).toBe(
+      'user@mac % echo hi\nELLO_PTY_42_PASSED\n',
+    );
+  });
+
+  it('coalesces high-frequency output bursts into throttled flushes, bounds maxChars, and clears cleanly', () => {
+    vi.useFakeTimers();
+    const flushed: string[] = [];
+
+    const mirror = createTerminalLogMirror({
+      maxChars: 256,
+      throttleMs: 64,
+      onFlush: (text) => {
+        flushed.push(text);
+      },
+    });
+
+    // Leading burst schedules one coalesced flush
+    mirror.append('\x1b[32mprompt %\x1b[0m ');
+    mirror.append('echo 1\r\n');
+    expect(flushed).toHaveLength(0);
+
+    vi.advanceTimersByTime(16);
+    expect(flushed).toEqual(['prompt % echo 1\n']);
+
+    // High-frequency burst within throttle window coalesces into a single trailing flush
+    for (let i = 0; i < 40; i += 1) {
+      mirror.append(`line-${i}\n`);
+    }
+    expect(flushed).toHaveLength(1);
+
+    vi.advanceTimersByTime(64);
+    expect(flushed).toHaveLength(2);
+    expect(flushed[1]?.length).toBeLessThanOrEqual(256);
+    expect(flushed[1]).toContain('line-39\n');
+
+    // Clear resets buffer and notifies empty text immediately
+    mirror.clear();
+    expect(mirror.getText()).toBe('');
+    expect(flushed.at(-1)).toBe('');
   });
 });

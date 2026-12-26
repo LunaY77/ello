@@ -12,6 +12,160 @@ export const PTY_WRITE_MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
 /** 背压解除恢复排空时的单次合并写入切片上限（字节）。 */
 export const PTY_WRITE_DRAIN_SLICE_BYTES = 32 * 1024;
 
+/** 无障碍 `[role="log"]` 文本镜像有界滚动窗口上限（字符数），防止大日志输出无限累积 DOM 文本。 */
+export const PTY_LOG_MIRROR_MAX_CHARS = 16 * 1024;
+
+/** 无障碍 `[role="log"]` 文本镜像节流刷盘间隔（毫秒），在保证屏幕阅读器/E2E 实时可读的同时避免每帧重排 DOM。 */
+export const PTY_LOG_MIRROR_THROTTLE_MS = 64;
+
+// 匹配常见终端转义序列：OSC（标题/工作目录/shell 集成）、CSI（颜色/光标/清行）及双字节 ESC 控制序列。
+const ANSI_ESCAPE_RE =
+  // eslint-disable-next-line no-control-regex
+  /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()#][0-9A-Za-z]|\x1b[@-Z\\-_]/g;
+
+// 剥离除 \n、\t 外的不可见 C0/DEL 控制字符（避免把退格/响铃等控制字节塞进无障碍日志文本）。
+// eslint-disable-next-line no-control-regex
+const NON_PRINTABLE_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g;
+
+/**
+ * 剥离 PTY 输出中的 ANSI/VT 转义与不可见控制字符，生成可供屏幕阅读器与 `[role="log"]` 镜像直接呈现的纯文本。
+ */
+export function stripAnsiForLogMirror(raw: string): string {
+  if (!raw) return '';
+  return raw
+    .replace(ANSI_ESCAPE_RE, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(NON_PRINTABLE_CTRL_RE, '');
+}
+
+export interface TerminalLogMirrorOptions {
+  /** 保留的纯文本最大字符窗口，超出时自动裁剪最旧前缀。 */
+  maxChars?: number;
+  /** 连续输出期间的最小 DOM 刷盘间隔（毫秒）。 */
+  throttleMs?: number;
+  /** 将最新纯文本命令式写入 `[role="log"]` 镜像 DOM 节点的回调（严禁触发 React setState）。 */
+  onFlush: (text: string) => void;
+}
+
+export interface TerminalLogMirror {
+  /** 追加原始终端输出分片（自动剥离 ANSI、维护有界窗口并节流触发命令式刷盘）。 */
+  append: (rawChunk: string) => void;
+  /** 读取当前窗口内的最新纯文本（用于宿主节点首次挂载或切回附着时立即同步）。 */
+  getText: () => string;
+  /** 立即冲刷尚未写入 DOM 的脏文本（若存在）。 */
+  flushNow: () => void;
+  /** 清空文本窗口、取消在途定时器并立即通知清空。 */
+  clear: () => void;
+  /** 取消在途调度句柄（不清空文本内容，便于常驻池 detach 后切回继续恢复）。 */
+  cancelPending: () => void;
+}
+
+/**
+ * 面向 xterm/WebGL 挂载态的零 React 重渲染 `[role="log"]` 纯文本镜像控制器：
+ * - 在 JS 侧维护 O(1) 有界纯文本滚动窗口（默认 16 KiB），剥离 ANSI 转义序列；
+ * - 首个分片在下一帧 `requestAnimationFrame` 内即时落 DOM，持续洪峰期按 `throttleMs` 合并刷盘，
+ *   直接命令式更新目标节点 `textContent`，实现 **0 次 React `setLogs` 重渲染** 且保持无障碍/E2E 实时可读。
+ */
+export function createTerminalLogMirror(
+  options: TerminalLogMirrorOptions,
+): TerminalLogMirror {
+  const maxChars = Math.max(256, options.maxChars ?? PTY_LOG_MIRROR_MAX_CHARS);
+  const throttleMs = Math.max(
+    0,
+    options.throttleMs ?? PTY_LOG_MIRROR_THROTTLE_MS,
+  );
+
+  let buffer = '';
+  let dirty = false;
+  let lastFlushedAt = -Infinity;
+  let rafId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const cancelPending = () => {
+    if (rafId !== null) {
+      const id = rafId;
+      rafId = null;
+      if (typeof globalThis.cancelAnimationFrame === 'function') {
+        globalThis.cancelAnimationFrame(id);
+      }
+    }
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const commitFlush = () => {
+    cancelPending();
+    if (!dirty) return;
+    dirty = false;
+    lastFlushedAt = Date.now();
+    options.onFlush(buffer);
+  };
+
+  const scheduleFlush = () => {
+    if (rafId !== null || timerId !== null) return;
+    const elapsed = Date.now() - lastFlushedAt;
+    if (elapsed >= throttleMs) {
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        rafId = globalThis.requestAnimationFrame(() => {
+          rafId = null;
+          commitFlush();
+        });
+      } else {
+        timerId = setTimeout(() => {
+          timerId = null;
+          commitFlush();
+        }, 0);
+      }
+      return;
+    }
+    const waitMs = Math.max(1, throttleMs - elapsed);
+    timerId = setTimeout(() => {
+      timerId = null;
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        rafId = globalThis.requestAnimationFrame(() => {
+          rafId = null;
+          commitFlush();
+        });
+      } else {
+        commitFlush();
+      }
+    }, waitMs);
+  };
+
+  return {
+    append: (rawChunk) => {
+      const clean = stripAnsiForLogMirror(rawChunk);
+      if (!clean) return;
+      if (clean.length >= maxChars) {
+        buffer = clean.slice(clean.length - maxChars);
+      } else {
+        const combined = buffer + clean;
+        buffer =
+          combined.length > maxChars
+            ? combined.slice(combined.length - maxChars)
+            : combined;
+      }
+      dirty = true;
+      scheduleFlush();
+    },
+    getText: () => buffer,
+    flushNow: () => {
+      commitFlush();
+    },
+    clear: () => {
+      cancelPending();
+      buffer = '';
+      dirty = false;
+      lastFlushedAt = -Infinity;
+      options.onFlush('');
+    },
+    cancelPending,
+  };
+}
+
 /** 无分配估算字符串的 UTF-8 字节长度（用于背压水位线记账）。 */
 export function utf8ByteLength(text: string): number {
   let bytes = 0;
@@ -462,10 +616,16 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       });
       ws.addEventListener('message', (event) => {
         if (isDisposed()) return;
-        if (event.data instanceof ArrayBuffer) {
-          const text = decoder.decode(new Uint8Array(event.data), {
-            stream: true,
-          });
+        if (
+          event.data instanceof ArrayBuffer ||
+          Object.prototype.toString.call(event.data) === '[object ArrayBuffer]'
+        ) {
+          const text = decoder.decode(
+            new Uint8Array(event.data as ArrayBuffer),
+            {
+              stream: true,
+            },
+          );
           if (text) {
             options.onOutput(text);
             emitLog('out', text);

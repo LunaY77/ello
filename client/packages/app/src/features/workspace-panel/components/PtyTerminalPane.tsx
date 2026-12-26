@@ -37,11 +37,13 @@ import {
 import { resolveXtermTheme } from '../model/pty-theme';
 import {
   createPtyTransport,
+  createTerminalLogMirror,
   createTerminalWriteBackpressure,
   type PtyConnectionMode,
   type PtyExitInfo,
   type PtyLogEntry,
   type PtyTransport,
+  type TerminalLogMirror,
 } from '../model/pty-transport';
 import {
   createXtermRendererAdapter,
@@ -392,6 +394,11 @@ export function PtyTerminalPane({
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
+  const logMirrorRef = useRef<HTMLDivElement>(null);
+  const logMirrorControllerRef = useRef<TerminalLogMirror | null>(null);
+  const hasOutputRef = useRef<boolean>(
+    Boolean(initialLogs && initialLogs.length > 0),
+  );
   const adapterRef = useRef<TerminalRendererAdapter | null>(null);
   const transportRef = useRef<PtyTransport | null>(null);
   const terminalIdRef = useRef<string | null>(null);
@@ -596,10 +603,19 @@ export function PtyTerminalPane({
       onLogsChange: (nextLogs) => {
         setLogs(nextLogs);
       },
-      onHasOutputChange: (nextHasOutput) => {
-        setHasOutput(nextHasOutput);
+      onLogMirrorText: (text) => {
+        if (logMirrorRef.current && logMirrorRef.current.textContent !== text) {
+          logMirrorRef.current.textContent = text;
+        }
       },
       onModeChange: (nextMode) => {
+        if (nextMode === 'error') {
+          const runtimeNow = getPtyEntryRuntime(poolKey);
+          if (runtimeNow?.hasOutput) {
+            hasOutputRef.current = true;
+            setHasOutput(true);
+          }
+        }
         setMode(nextMode);
       },
       onActiveProcessChange: (isActive, label) => {
@@ -607,6 +623,11 @@ export function PtyTerminalPane({
         notifyActiveProcess(isActive, label);
       },
       onExit: (info) => {
+        const runtimeNow = getPtyEntryRuntime(poolKey);
+        if (runtimeNow?.hasOutput) {
+          hasOutputRef.current = true;
+          setHasOutput(true);
+        }
         setExitState(info);
       },
       onSearchResults: (idx, count) => {
@@ -662,12 +683,16 @@ export function PtyTerminalPane({
 
     if (snap) {
       setLogs(snap.logs);
+      hasOutputRef.current = snap.hasOutput;
       setHasOutput(snap.hasOutput);
       setMode(snap.mode);
       setRunningProcess(snap.runningProcess);
       setExitState(snap.exitState);
       setXtermMounted(snap.xtermMounted);
       setActiveBackend(snap.activeBackend);
+      if (logMirrorRef.current) {
+        logMirrorRef.current.textContent = snap.logMirrorText;
+      }
       notifyActiveProcess(
         Boolean(snap.runningProcess),
         snap.runningProcess ?? undefined,
@@ -708,6 +733,17 @@ export function PtyTerminalPane({
     }
   }, [logs, xtermMounted]);
 
+  // xterm/WebGL 首次挂载（或切回常驻池标签）后，将既有纯文本镜像一次性命令式回填至 [role="log"] 节点
+  useEffect(() => {
+    if (!xtermMounted || !logMirrorRef.current) return;
+    const initialMirrorText = poolKey
+      ? (getPtyEntryRuntime(poolKey)?.logMirrorText ?? '')
+      : (logMirrorControllerRef.current?.getText() ?? '');
+    if (logMirrorRef.current.textContent !== initialMirrorText) {
+      logMirrorRef.current.textContent = initialMirrorText;
+    }
+  }, [poolKey, xtermMounted]);
+
   useEffect(() => {
     if (poolKey) return;
     // 严格校验 wsState.seq === reconnectSeq，彻底避免重连同 commit 用陈旧 wsUrl 建僵尸 WebSocket。
@@ -732,6 +768,18 @@ export function PtyTerminalPane({
         adapter?.write(chunk, onAck);
       },
     });
+    const logMirror = createTerminalLogMirror({
+      onFlush: (text) => {
+        if (
+          adapter &&
+          logMirrorRef.current &&
+          logMirrorRef.current.textContent !== text
+        ) {
+          logMirrorRef.current.textContent = text;
+        }
+      },
+    });
+    logMirrorControllerRef.current = logMirror;
 
     setExitState(null);
 
@@ -743,7 +791,8 @@ export function PtyTerminalPane({
       shouldEmitLog: () => adapter === null,
       onOutput: (chunk) => {
         if (chunk) {
-          setHasOutput((prev) => (prev ? prev : true));
+          hasOutputRef.current = true;
+          logMirror.append(chunk);
         }
         if (adapter) {
           writeBackpressure.write(chunk);
@@ -759,15 +808,20 @@ export function PtyTerminalPane({
         setLogs((prev) => [...prev.slice(-199), entry]);
       },
       onClear: () => {
+        hasOutputRef.current = false;
         setHasOutput(false);
         if (!adapter) {
           setLogs([]);
         }
         pendingOutputs.length = 0;
         writeBackpressure.reset();
+        logMirror.clear();
         adapter?.clear();
       },
       onModeChange: (nextMode) => {
+        if (nextMode === 'error' && hasOutputRef.current) {
+          setHasOutput(true);
+        }
         setMode(nextMode);
       },
       onActiveProcessChange: (isActive, label) => {
@@ -775,6 +829,9 @@ export function PtyTerminalPane({
         notifyActiveProcess(isActive, label);
       },
       onExit: (info) => {
+        if (hasOutputRef.current) {
+          setHasOutput(true);
+        }
         setExitState(info);
       },
     });
@@ -886,6 +943,8 @@ export function PtyTerminalPane({
       const seeded = readRuntimeState().initialLogs;
       if (seeded && seeded.length > 0) {
         const payload = `\r\n${formatInitialLogsForXterm(seeded)}\r\n`;
+        hasOutputRef.current = true;
+        logMirror.append(payload);
         writeBackpressure.write(payload, () => {
           setXtermContentSeq((seq) => seq + 1);
         });
@@ -936,6 +995,10 @@ export function PtyTerminalPane({
       resizeObserver?.disconnect();
       themeObserver?.disconnect();
       writeBackpressure.reset();
+      logMirror.cancelPending();
+      if (logMirrorControllerRef.current === logMirror) {
+        logMirrorControllerRef.current = null;
+      }
       transport.dispose();
       transportRef.current = null;
       adapterRef.current = null;
@@ -1055,7 +1118,11 @@ export function PtyTerminalPane({
     }
     const nextSeq = reconnectSeq + 1;
     setExitState(null);
+    hasOutputRef.current = false;
     setHasOutput(false);
+    if (logMirrorRef.current) {
+      logMirrorRef.current.textContent = '';
+    }
     setMode(offlineMock ? 'mock' : 'connecting');
     if (!poolKey) {
       if (offlineMock) {
@@ -1469,24 +1536,28 @@ export function PtyTerminalPane({
                     : 'grid h-full content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 text-term-fg',
               )}
             >
-              {logs.map((line) => (
-                <div
-                  key={line.id}
-                  className={cn(
-                    'break-words whitespace-pre-wrap',
-                    line.kind === 'cmd' && 'text-foreground',
-                    line.kind === 'ok' && 'text-success',
-                    line.kind === 'err' && 'text-destructive',
-                  )}
-                >
-                  {line.kind === 'cmd' ? (
-                    <span aria-hidden className="mr-1.5 text-link">
-                      %
-                    </span>
-                  ) : null}
-                  {renderLogLineWithLinks(line.text, onOpenFile)}
-                </div>
-              ))}
+              {xtermMounted ? (
+                <div ref={logMirrorRef} className="whitespace-pre-wrap" />
+              ) : (
+                logs.map((line) => (
+                  <div
+                    key={line.id}
+                    className={cn(
+                      'break-words whitespace-pre-wrap',
+                      line.kind === 'cmd' && 'text-foreground',
+                      line.kind === 'ok' && 'text-success',
+                      line.kind === 'err' && 'text-destructive',
+                    )}
+                  >
+                    {line.kind === 'cmd' ? (
+                      <span aria-hidden className="mr-1.5 text-link">
+                        %
+                      </span>
+                    ) : null}
+                    {renderLogLineWithLinks(line.text, onOpenFile)}
+                  </div>
+                ))
+              )}
             </div>
             {showFullSurfaceError ? (
               <div
