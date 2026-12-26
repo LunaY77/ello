@@ -31,7 +31,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyCancelCaller(taskRow, in.CallerSessionID, in.CallerDispatchID); err != nil {
+	if err := verifyTaskCoordinatorCaller(taskRow, in.CallerSessionID, in.CallerBotID, in.CallerDispatchID, in.ExpectedSwarmID); err != nil {
 		return nil, err
 	}
 	if isTerminalSwarmTaskStatus(TaskStatus(taskRow.Status)) {
@@ -222,22 +222,168 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 	}, nil
 }
 
-func verifyCancelCaller(task *model.SwarmTask, callerSID string, callerDispatchID *string) error {
+// verifyTaskCoordinatorCaller enforces coordinator ownership and optional
+// expectedSwarmID boundaries on mutating coordinator operations (Followup and
+// Cancel). When callerSID is populated (always true for RoleAgentRun and
+// internal agent callers), unrelated third-party sessions and assigned workers
+// are rejected with 403 SWARM_SCOPE_FORBIDDEN.
+func verifyTaskCoordinatorCaller(
+	task *model.SwarmTask,
+	callerSID, callerBotID string,
+	callerDispatchID, expectedSwarmID *string,
+) error {
+	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
+		strings.TrimSpace(*expectedSwarmID) != task.SwarmID {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", task.ID, task.SwarmID, strings.TrimSpace(*expectedSwarmID)),
+		)
+	}
 	cleanCaller := strings.TrimSpace(callerSID)
 	if callerDispatchID != nil && strings.TrimSpace(*callerDispatchID) != "" &&
 		task.ActiveDispatchID != nil && strings.TrimSpace(*task.ActiveDispatchID) == strings.TrimSpace(*callerDispatchID) {
 		return errno.SwarmScopeForbidden.WithMessage(
-			fmt.Sprintf("Assigned worker dispatch %q cannot cancel its own task %q.", *callerDispatchID, task.ID),
+			fmt.Sprintf("Assigned worker dispatch %q cannot control its own task %q.", *callerDispatchID, task.ID),
 		)
 	}
 	if cleanCaller != "" && task.AssignedSessionID != nil &&
 		strings.TrimSpace(*task.AssignedSessionID) == cleanCaller &&
 		strings.TrimSpace(task.CoordinatorSessionID) != cleanCaller {
 		return errno.SwarmScopeForbidden.WithMessage(
-			fmt.Sprintf("Assigned worker session %q cannot cancel its own task %q.", cleanCaller, task.ID),
+			fmt.Sprintf("Assigned worker session %q cannot control its own task %q.", cleanCaller, task.ID),
+		)
+	}
+	if cleanCaller == "" {
+		return nil
+	}
+	coordSID := strings.TrimSpace(task.CoordinatorSessionID)
+	if coordSID != "" {
+		if coordSID == cleanCaller {
+			return nil
+		}
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Caller session %q is not the coordinator of task %q.", cleanCaller, task.ID),
+		)
+	}
+	cleanBot := strings.TrimSpace(callerBotID)
+	if cleanBot != "" && task.OriginBotID != nil && strings.TrimSpace(*task.OriginBotID) == cleanBot {
+		return nil
+	}
+	return errno.SwarmScopeForbidden.WithMessage(
+		fmt.Sprintf("Caller session %q is not authorized to control task %q.", cleanCaller, task.ID),
+	)
+}
+
+// verifyTaskParticipantOrSwarmScope enforces read/wait visibility on task for
+// Status(task_id) and Wait(task_id). When callerSID is populated, only the
+// task's coordinator session, assigned worker session, or another session
+// belonging to task.SwarmID is permitted; unrelated callers receive 403
+// SWARM_SCOPE_FORBIDDEN.
+func (s *Service) verifyTaskParticipantOrSwarmScope(
+	ctx context.Context,
+	task *model.SwarmTask,
+	callerSID string,
+	expectedSwarmID *string,
+) error {
+	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
+		strings.TrimSpace(*expectedSwarmID) != task.SwarmID {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", task.ID, task.SwarmID, strings.TrimSpace(*expectedSwarmID)),
+		)
+	}
+	cleanCaller := strings.TrimSpace(callerSID)
+	if cleanCaller == "" {
+		return nil
+	}
+	if strings.TrimSpace(task.CoordinatorSessionID) == cleanCaller {
+		return nil
+	}
+	if task.AssignedSessionID != nil && strings.TrimSpace(*task.AssignedSessionID) == cleanCaller {
+		return nil
+	}
+	inSwarm, err := s.isSessionInSwarm(ctx, cleanCaller, task.SwarmID)
+	if err != nil {
+		return err
+	}
+	if !inSwarm {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Caller session %q is outside delegation scope for task %q.", cleanCaller, task.ID),
 		)
 	}
 	return nil
+}
+
+// verifySwarmReadCaller enforces swarm membership when Status queries a target
+// swarm_id on behalf of a scoped caller session.
+func (s *Service) verifySwarmReadCaller(
+	ctx context.Context,
+	targetSwarmID, callerSID string,
+	expectedSwarmID *string,
+) error {
+	cleanSwarm := strings.TrimSpace(targetSwarmID)
+	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
+		strings.TrimSpace(*expectedSwarmID) != cleanSwarm {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Swarm %q is outside expected swarm %q.", cleanSwarm, strings.TrimSpace(*expectedSwarmID)),
+		)
+	}
+	cleanCaller := strings.TrimSpace(callerSID)
+	if cleanCaller == "" || cleanSwarm == "" {
+		return nil
+	}
+	inSwarm, err := s.isSessionInSwarm(ctx, cleanCaller, cleanSwarm)
+	if err != nil {
+		return err
+	}
+	if !inSwarm {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Caller session %q is not a participant of swarm %q.", cleanCaller, cleanSwarm),
+		)
+	}
+	return nil
+}
+
+// isSessionInSwarm reports whether sessionID participates in swarmID via any
+// task (as coordinator or assigned session), dispatch, or delegation parent
+// call binding.
+func (s *Service) isSessionInSwarm(ctx context.Context, sessionID, swarmID string) (bool, error) {
+	var taskCnt int64
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Model(&model.SwarmTask{}).
+		Where("swarm_id = ? AND (coordinator_session_id = ? OR assigned_session_id = ?)", swarmID, sessionID, sessionID).
+		Count(&taskCnt).Error; err != nil {
+		return false, err
+	}
+	if taskCnt > 0 {
+		return true, nil
+	}
+
+	var dispCnt int64
+	if err := s.db.ReaderDB.WithContext(ctx).
+		Table("swarm_dispatches").
+		Joins("JOIN swarm_tasks ON swarm_tasks.id = swarm_dispatches.task_id").
+		Where("swarm_tasks.swarm_id = ? AND swarm_dispatches.session_id = ?", swarmID, sessionID).
+		Count(&dispCnt).Error; err != nil {
+		return false, err
+	}
+	if dispCnt > 0 {
+		return true, nil
+	}
+
+	sess, err := s.db.ReaderQuery.Session.WithContext(ctx).
+		Select(s.db.ReaderQuery.Session.ParentCallID).
+		Where(s.db.ReaderQuery.Session.ID.Eq(sessionID)).
+		First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if sess.ParentCallID == nil {
+		return false, nil
+	}
+	parent := strings.TrimSpace(*sess.ParentCallID)
+	return parent == "swarm:"+swarmID || strings.HasPrefix(parent, "swarm:"+swarmID+":"), nil
 }
 
 func (s *Service) resolveCancelTarget(ctx context.Context, task *model.SwarmTask) (sessionID, dispatchID, runID string) {

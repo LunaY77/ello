@@ -134,9 +134,15 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *core.Manager, *
 				}
 				return httpJSON(200, `{"number":221,"title":"Route Test","html_url":"https://github.com/LunaY77/ello/pull/221","state":"open","mergeable":true,"head":{"sha":"sha111"},"base":{"ref":"dev"}}`, [2]string{"ETag", `"etag-h-221"`}), nil
 			case "/repos/LunaY77/ello/commits/sha111/check-runs":
-				return httpJSON(200, `{"check_runs":[{"status":"completed","conclusion":"success"}]}`), nil
+				if req.Header.Get("If-None-Match") == `"etag-chk-221"` {
+					return &http.Response{StatusCode: 304, Header: http.Header{"ETag": []string{`"etag-chk-221"`}}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				return httpJSON(200, `{"check_runs":[{"status":"completed","conclusion":"success"}]}`, [2]string{"ETag", `"etag-chk-221"`}), nil
 			case "/repos/LunaY77/ello/pulls/221/reviews":
-				return httpJSON(200, `[]`), nil
+				if req.Header.Get("If-None-Match") == `"etag-rev-221"` {
+					return &http.Response{StatusCode: 304, Header: http.Header{"ETag": []string{`"etag-rev-221"`}}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				return httpJSON(200, `[]`, [2]string{"ETag", `"etag-rev-221"`}), nil
 			default:
 				return httpJSON(404, `{}`), nil
 			}
@@ -441,11 +447,11 @@ func TestAll4InternalGitHubRoutesScopeAndOwnership(t *testing.T) {
 		t.Fatalf("invalid PR ref = %d, want 400", w.Code)
 	}
 	wPR1 := doReq(engine, "GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", "", ut.Header{Key: "X-Test-Bot", Value: botA})
-	if wPR1.Code != 200 || !strings.Contains(wPR1.Body.String(), `"spend":1`) {
+	if wPR1.Code != 200 || !strings.Contains(wPR1.Body.String(), `"spend":3`) {
 		t.Fatalf("internal pr 1 = %d (%s)", wPR1.Code, wPR1.Body.String())
 	}
 	wPR2 := doReq(engine, "GET", "/internal/v1/github/pr?ref=LunaY77/ello%23221", "", ut.Header{Key: "X-Test-Bot", Value: botA})
-	if wPR2.Code != 200 || !strings.Contains(wPR2.Body.String(), `"not_modified":true`) {
+	if wPR2.Code != 200 || !strings.Contains(wPR2.Body.String(), `"not_modified":true`) || !strings.Contains(wPR2.Body.String(), `"spend":0`) {
 		t.Fatalf("internal pr 2 = %d (%s)", wPR2.Code, wPR2.Body.String())
 	}
 

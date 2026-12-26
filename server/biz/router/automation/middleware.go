@@ -21,19 +21,36 @@ type MiddlewareConfig struct {
 }
 
 // RegisterProtected mounts all 14 public browser automation routes onto r with
-// control-plane RBAC and forbidden browser_page_id rejection.
+// control-plane RBAC, API Scope enforcement, and forbidden browser_page_id rejection.
 func RegisterProtected(r route.IRouter, h ServiceHandler, cfg MiddlewareConfig, extraMW ...app.HandlerFunc) {
-	chain := make([]app.HandlerFunc, 0, len(extraMW)+3)
-	chain = append(chain, extraMW...)
+	RegisterWithMiddleware(r, h, cfg.routeMiddleware, extraMW...)
+}
+
+func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
+	chain := make([]app.HandlerFunc, 0, 4)
 	if cfg.Verifier != nil {
 		var opts []middleware.AuthOption
 		if cfg.DrainCheck != nil {
 			opts = append(opts, middleware.WithDrainChecker(cfg.DrainCheck))
 		}
-		chain = append(chain, middleware.Auth(cfg.Verifier, opts...))
+		scope := middleware.ScopeAPIWrite
+		switch op {
+		case "ListBrowserProfiles",
+			"GetBrowserProfile",
+			"ListBrowserTabs",
+			"GetBrowserTab",
+			"GetBrowserTabSnapshot":
+			scope = middleware.ScopeAPIRead
+		}
+		chain = append(
+			chain,
+			middleware.Auth(cfg.Verifier, opts...),
+			middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+			middleware.RequireScope(scope),
+		)
 	}
-	chain = append(chain, middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient), RejectForbiddenBrowserPageIDMiddleware())
-	Register(r, h, chain...)
+	chain = append(chain, RejectForbiddenBrowserPageIDMiddleware())
+	return chain
 }
 
 // RegisterInternalProtected mounts POST /internal/v1/browser/:action onto r

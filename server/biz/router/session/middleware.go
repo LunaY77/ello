@@ -2,35 +2,61 @@ package session
 
 import (
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/app/server"
+	"github.com/cloudwego/hertz/pkg/route"
 
 	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
-// MiddlewareConfig holds optional security middlewares mounted on the public
-// Session and Usage routes.
+// MiddlewareConfig holds security middlewares mounted on public Session and
+// Usage routes.
 type MiddlewareConfig struct {
 	Verifier    middleware.TokenVerifier
 	DrainCheck  middleware.DrainChecker
 	Idempotency middleware.IdempotencyStore
 }
 
-// RegisterProtected mounts all 27 Session and Usage routes onto r with explicit
-// dependency injection and per-route security middleware (no global state).
-func RegisterProtected(r *server.Hertz, h ServiceHandler, cfg MiddlewareConfig) {
+// RegisterProtected mounts all public SessionService routes onto r with
+// explicit dependency injection and per-route RBAC + Scope middleware.
+func RegisterProtected(r route.IRouter, h ServiceHandler, cfg MiddlewareConfig) {
 	RegisterWithMiddleware(r, h, cfg.routeMiddleware)
 }
 
 func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
-	if op == "StreamSession" {
+	switch op {
+	case "StreamSession":
 		return cfg.streamAuthMw()
+	case "GetSession", "ListSessionDelegations":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeSessionsRead,
+			false,
+		)
+	case "ListSessions",
+		"ListSessionRecords",
+		"ListSessionBranches",
+		"ListSessionQueue",
+		"GetSessionPromptPreview",
+		"GetBotPromptPreview",
+		"GetSessionVisual",
+		"GetSessionVisualImage",
+		"GetUsage":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIRead,
+			false,
+		)
+	default:
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient},
+			middleware.ScopeAPIWrite,
+			true,
+		)
 	}
-	return cfg.controlPlaneAuthMw()
 }
 
-func (cfg MiddlewareConfig) controlPlaneAuthMw() []app.HandlerFunc {
+func (cfg MiddlewareConfig) scopedAuthMw(roles []middleware.Role, scope string, withIdempotency bool) []app.HandlerFunc {
 	if cfg.Verifier == nil {
-		if cfg.Idempotency != nil {
+		if withIdempotency && cfg.Idempotency != nil {
 			return []app.HandlerFunc{middleware.Idempotency(cfg.Idempotency)}
 		}
 		return nil
@@ -41,9 +67,10 @@ func (cfg MiddlewareConfig) controlPlaneAuthMw() []app.HandlerFunc {
 	}
 	chain := []app.HandlerFunc{
 		middleware.Auth(cfg.Verifier, opts...),
-		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+		middleware.RequireRole(roles...),
+		middleware.RequireScope(scope),
 	}
-	if cfg.Idempotency != nil {
+	if withIdempotency && cfg.Idempotency != nil {
 		chain = append(chain, middleware.Idempotency(cfg.Idempotency))
 	}
 	return chain
@@ -56,5 +83,6 @@ func (cfg MiddlewareConfig) streamAuthMw() []app.HandlerFunc {
 	return []app.HandlerFunc{
 		middleware.Auth(cfg.Verifier, middleware.WithStreamChannel("session")),
 		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
+		middleware.RequireScope(middleware.ScopeAPIRead),
 	}
 }

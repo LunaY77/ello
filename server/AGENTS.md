@@ -42,7 +42,11 @@
   - `biz/service/**` 允许在外部动态 JSON 载荷等合法场景下使用 `map[string]any`（由人工与代码审查把关），但领域配置与核心业务模型仍应保持强类型 struct，避免无谓退化。
 - **`server/pkg/agent/` 领域无关**：作为通用 Agent 运行时工具箱，**严禁 import `server/biz/**`**（由 `.golangci.yml` `depguard` 强阻断）。`server/biz/service/harness/` 作为薄业务适配层向 `pkg/agent` 注入 Bot、Session、Permission 与 Inbox 回调。
 - **DTO 与实体隔离**：`biz/model/` 仅放从 `idl/` 生成的传输层 DTO，`biz/dal/model/` 仅放 GORM 持久化实体，两者不在层间混用，在 `service` 层显式转换。
-- **Handler 瘦身**：`biz/handler/` 只负责 `pack.Bind`/`pack.BindPatch`、调用 `service` 与 `pack.OK/Created/NoContent/Error`，严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
+- **统一 `/v1/` 鉴权与 `RoleAgentRun` Token Scope 底座（`server/biz/middleware/`）**：
+  - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**。
+  - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 FORBIDDEN`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
+  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`workflows:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
+- **Handler 瘦身**：`biz/handler/` 只负责 `pack.Bind`/`pack.BindPatch`、主体/作用域提取、调用 `service` 与 `pack.OK/Created/NoContent/Error`，严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
 
 ---
 
@@ -53,7 +57,7 @@
    - SSE 使用 Hertz 内置 `pkg/protocol/sse`，必须启用 **15 秒 `: ping\n\n` 心跳断连检测** + 显式 `/cancel` 路由（避免跨平台断连感知差异）。
    - WebSocket 统一采用 Hertz `pkg/common/adaptor.HertzHandler` + `github.com/gorilla/websocket`，优雅停机采用原子关闭标记 + 锁协调一次性踢出并等待 `wg`/`ctx` 完成；**严禁引入 `hertz-contrib/websocket` 或 `hertz-contrib/swagger`**。
 2. **IDL 驱动与 OpenAPI 零漂移**：
-   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（163 条路径 / 213 个操作）与 `cli/internal/api/`，连续运行两次必须 100% 幂等（零 `git diff`）。
+   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（199 条路径 / 251 个操作，100% 操作 `summary` 覆盖率）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
    - `idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端，**严禁泄漏任何 `/internal/` 路径到 `docs/openapi.json`**。
    - 严禁使用 `cloudwego/cwgo`。
 3. **透明可控的自研 Agent 工具箱**：

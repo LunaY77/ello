@@ -335,9 +335,102 @@ message ConnectorAuditLogListResponse {
   bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
 }
 
-// ConnectorService exposes all 21 public external connector management,
-// whitelist, Bot ACL, GitHub diagnostic, policy, audit, and HMAC webhook routes under /v1/connectors.
+// PublicGitHubStatusRequest queries local gh CLI authentication, scopes, and quota status.
+message PublicGitHubStatusRequest {
+  // Require the GitHub workflow token scope during scope validation.
+  bool require_workflow_scope = 1 [(api.query) = "require_workflow_scope"];
+}
+
+// PublicGitHubPRRequest queries a pull request snapshot via GET /v1/github/pr.
+message PublicGitHubPRRequest {
+  // Pull request reference (owner/repo#number or full GitHub PR URL).
+  string ref = 1 [(api.query) = "ref"];
+  // Optional GitHub Enterprise host (defaults to github.com).
+  string host = 2 [(api.query) = "host"];
+  // Bypass ETag conditional caching and force a fresh upstream fetch.
+  bool refresh = 3 [(api.query) = "refresh"];
+}
+
+// PublicGitHubPRSnapshotView represents a synced GitHub PR or Issue snapshot.
+message PublicGitHubPRSnapshotView {
+  string host = 1 [(api.go_tag) = 'json:"host"'];
+  string owner = 2 [(api.go_tag) = 'json:"owner"'];
+  string repo = 3 [(api.go_tag) = 'json:"repo"'];
+  string kind = 4 [(api.go_tag) = 'json:"kind"'];
+  int64 number = 5 [(api.go_tag) = 'json:"number"'];
+  string title = 6 [(api.go_tag) = 'json:"title"'];
+  string url = 7 [(api.go_tag) = 'json:"url"'];
+  string state = 8 [(api.go_tag) = 'json:"state"'];
+  string mergeable = 9 [(api.go_tag) = 'json:"mergeable"'];
+  string ci_status = 10 [(api.go_tag) = 'json:"ci_status"'];
+  string ci_summary = 11 [(api.go_tag) = 'json:"ci_summary"'];
+  int64 unresolved_threads = 12 [(api.go_tag) = 'json:"unresolved_threads"'];
+  optional string head_sha = 13;
+  optional string base_branch = 14;
+  string synced_at = 15 [(api.go_tag) = 'json:"synced_at"'];
+}
+
+// PublicGitHubPRViewResponse bundles a PR snapshot alongside conditional-request telemetry.
+message PublicGitHubPRViewResponse {
+  PublicGitHubPRSnapshotView snapshot = 1 [(api.go_tag) = 'json:"snapshot"'];
+  bool not_modified = 2 [(api.go_tag) = 'json:"not_modified"'];
+  int32 spend = 3 [(api.go_tag) = 'json:"spend"'];
+  ConnectorRateLimitSnapshot rate_limit = 4 [(api.go_tag) = 'json:"rate_limit"'];
+}
+
+// PublicGitHubWatchPRRequest registers a one-shot PR watch via POST /v1/github/watch-pr.
+message PublicGitHubWatchPRRequest {
+  string subject = 1 [(api.body) = "subject"];
+  optional string bot = 2 [(api.body) = "bot"];
+  optional string item_id = 3 [(api.body) = "item_id"];
+  optional int32 timeout_seconds = 4 [(api.body) = "timeout_seconds"];
+  optional int32 max_fix = 5 [(api.body) = "max_fix"];
+  optional int32 fix_attempt = 6 [(api.body) = "fix_attempt"];
+  optional string host = 7 [(api.body) = "host"];
+  optional string prompt = 8 [(api.body) = "prompt"];
+}
+
+// PublicGitHubWatchPRView represents an armed watch-pr record.
+message PublicGitHubWatchPRView {
+  string wait_id = 1 [(api.go_tag) = 'json:"wait_id"'];
+  string host = 2 [(api.go_tag) = 'json:"host"'];
+  string repo = 3 [(api.go_tag) = 'json:"repo"'];
+  int64 number = 4 [(api.go_tag) = 'json:"number"'];
+  string subject = 5 [(api.go_tag) = 'json:"subject"'];
+  string owner_bot_id = 6 [(api.go_tag) = 'json:"owner_bot_id"'];
+  optional string owner_session_id = 7;
+  optional string work_item_id = 8;
+  repeated string events = 9 [(api.go_tag) = 'json:"events"'];
+  string deadline_at = 10 [(api.go_tag) = 'json:"deadline_at"'];
+  int32 fix_attempt = 11 [(api.go_tag) = 'json:"fix_attempt"'];
+  int32 max_fix = 12 [(api.go_tag) = 'json:"max_fix"'];
+  string state = 13 [(api.go_tag) = 'json:"state"'];
+}
+
+// PublicGitHubCancelWatchPRRequest binds :wait_id for DELETE /v1/github/watch-pr/:wait_id.
+message PublicGitHubCancelWatchPRRequest {
+  // Unique watch wait identifier to cancel.
+  string wait_id = 1 [(api.path) = "wait_id"];
+}
+
+// PublicGitHubCancelWatchResponse is returned after cancelling a watch-pr record.
+message PublicGitHubCancelWatchResponse {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string owner_bot_id = 2 [(api.go_tag) = 'json:"owner_bot_id"'];
+  optional string owner_session_id = 3;
+  optional string work_item_id = 4;
+  string event_type = 5 [(api.go_tag) = 'json:"event_type"'];
+  google.protobuf.Struct event_filter = 6 [(api.go_tag) = 'json:"event_filter"'];
+  string deadline_at = 7 [(api.go_tag) = 'json:"deadline_at"'];
+  string state = 8 [(api.go_tag) = 'json:"state"'];
+  optional string consumed_at = 9;
+}
+
+// ConnectorService exposes public external connector management, whitelist,
+// Bot ACL, GitHub diagnostics, PR watch/view, policy, audit, and HMAC webhook
+// routes under /v1/connectors and /v1/github.
 service ConnectorService {
+  // List configured external connectors. Optionally filters by kind or enabled state with cursor pagination.
   rpc ListConnectors(ListConnectorsRequest) returns (ConnectorListResponse) {
     option (api.get) = "/v1/connectors";
     option (google.api.http) = {
@@ -345,6 +438,7 @@ service ConnectorService {
     };
   }
 
+  // Create an external connector. Registers a Feishu or GitHub connector with encrypted credential storage.
   rpc CreateConnector(CreateConnectorRequest) returns (ConnectorView) {
     option (api.post) = "/v1/connectors";
     option (google.api.http) = {
@@ -353,6 +447,7 @@ service ConnectorService {
     };
   }
 
+  // Get external connector details. Returns sanitized configuration, connection state, and Bot ACL for cid.
   rpc GetConnector(GetConnectorRequest) returns (ConnectorView) {
     option (api.get) = "/v1/connectors/:cid";
     option (google.api.http) = {
@@ -360,6 +455,7 @@ service ConnectorService {
     };
   }
 
+  // Update an external connector. Applies partial settings or credential changes under optimistic expected_revision.
   rpc UpdateConnector(UpdateConnectorRequest) returns (ConnectorView) {
     option (api.patch) = "/v1/connectors/:cid";
     option (google.api.http) = {
@@ -368,6 +464,7 @@ service ConnectorService {
     };
   }
 
+  // Delete an external connector. Stops the runtime adapter and removes connector metadata and credentials.
   rpc DeleteConnector(DeleteConnectorRequest) returns (ConnectorEmptyResponse) {
     option (api.delete) = "/v1/connectors/:cid";
     option (google.api.http) = {
@@ -375,6 +472,7 @@ service ConnectorService {
     };
   }
 
+  // Start a connector runtime adapter. Activates inbound/outbound message handling for connector cid.
   rpc StartConnector(StartConnectorRequest) returns (ConnectorView) {
     option (api.post) = "/v1/connectors/:cid/start";
     option (google.api.http) = {
@@ -382,6 +480,7 @@ service ConnectorService {
     };
   }
 
+  // Stop a connector runtime adapter. Gracefully disconnects the running adapter for connector cid.
   rpc StopConnector(StopConnectorRequest) returns (ConnectorView) {
     option (api.post) = "/v1/connectors/:cid/stop";
     option (google.api.http) = {
@@ -389,6 +488,7 @@ service ConnectorService {
     };
   }
 
+  // Reconnect a connector runtime adapter. Restarts the active adapter connection for connector cid.
   rpc ReconnectConnector(ReconnectConnectorRequest) returns (ConnectorView) {
     option (api.post) = "/v1/connectors/:cid/reconnect";
     option (google.api.http) = {
@@ -396,6 +496,7 @@ service ConnectorService {
     };
   }
 
+  // Probe connector connectivity. Runs a non-destructive reachability and credential check against the external provider.
   rpc ProbeConnector(ProbeConnectorRequest) returns (ConnectorProbeResult) {
     option (api.post) = "/v1/connectors/:cid/probe";
     option (google.api.http) = {
@@ -403,6 +504,7 @@ service ConnectorService {
     };
   }
 
+  // List connector peer whitelist entries. Returns external users or chats permitted to interact through connector cid.
   rpc ListConnectorWhitelist(ListConnectorWhitelistRequest) returns (ConnectorWhitelistListResponse) {
     option (api.get) = "/v1/connectors/:cid/whitelist";
     option (google.api.http) = {
@@ -410,6 +512,7 @@ service ConnectorService {
     };
   }
 
+  // Add or update a connector whitelist peer. Upserts an external peer authorization record on connector cid.
   rpc UpsertConnectorWhitelistMember(UpsertConnectorWhitelistRequest) returns (ConnectorWhitelistMemberView) {
     option (api.post) = "/v1/connectors/:cid/whitelist";
     option (google.api.http) = {
@@ -418,6 +521,7 @@ service ConnectorService {
     };
   }
 
+  // Remove a connector whitelist peer. Revokes external peer_id from connector cid.
   rpc RemoveConnectorWhitelistMember(RemoveConnectorWhitelistRequest) returns (ConnectorEmptyResponse) {
     option (api.delete) = "/v1/connectors/:cid/whitelist/:peer_id";
     option (google.api.http) = {
@@ -425,6 +529,7 @@ service ConnectorService {
     };
   }
 
+  // List connector Bot ACL entries. Returns Bots authorized to use connector cid.
   rpc ListConnectorBotACL(ListConnectorBotACLRequest) returns (ConnectorBotACLListResponse) {
     option (api.get) = "/v1/connectors/:cid/bot-acl";
     option (google.api.http) = {
@@ -432,6 +537,7 @@ service ConnectorService {
     };
   }
 
+  // Grant Bot access to a connector. Adds a Bot ACL binding on connector cid using request body bot_id.
   rpc GrantConnectorBotACLPost(GrantConnectorBotACLRequest) returns (ConnectorBotACLEntryView) {
     option (api.post) = "/v1/connectors/:cid/bot-acl";
     option (google.api.http) = {
@@ -440,6 +546,7 @@ service ConnectorService {
     };
   }
 
+  // Idempotently grant Bot access to a connector. Ensures bot_id is authorized to invoke connector cid.
   rpc GrantConnectorBotACLPut(PutConnectorBotACLRequest) returns (ConnectorBotACLEntryView) {
     option (api.put) = "/v1/connectors/:cid/bot-acl/:bot_id";
     option (google.api.http) = {
@@ -447,6 +554,7 @@ service ConnectorService {
     };
   }
 
+  // Revoke Bot access from a connector. Removes bot_id from connector cid's Bot ACL.
   rpc RevokeConnectorBotACL(RevokeConnectorBotACLRequest) returns (ConnectorEmptyResponse) {
     option (api.delete) = "/v1/connectors/:cid/bot-acl/:bot_id";
     option (google.api.http) = {
@@ -454,6 +562,7 @@ service ConnectorService {
     };
   }
 
+  // Get GitHub diagnostics for a specific connector. Reports gh auth accounts, scope checks, repo mappings, and rate limits for cid.
   rpc GetConnectorGitHubStatus(GetConnectorGitHubStatusRequest) returns (GitHubConnectorStatusView) {
     option (api.get) = "/v1/connectors/:cid/github/status";
     option (google.api.http) = {
@@ -461,6 +570,7 @@ service ConnectorService {
     };
   }
 
+  // Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching workflow events.
   rpc ReceiveGitHubWebhook(ReceiveGitHubWebhookRequest) returns (GitHubWebhookResponse) {
     option (api.post) = "/v1/connectors/:cid/webhooks/github";
     option (google.api.http) = {
@@ -468,6 +578,7 @@ service ConnectorService {
     };
   }
 
+  // Get global GitHub Bot access policy. Returns the current mode and allowed Bot IDs governing GitHub credential usage.
   rpc GetGitHubPolicy(GetGitHubPolicyRequest) returns (GitHubAccessPolicyView) {
     option (api.get) = "/v1/connectors/github/policy";
     option (google.api.http) = {
@@ -475,6 +586,7 @@ service ConnectorService {
     };
   }
 
+  // Update global GitHub Bot access policy. Sets the access mode and allowed Bot IDs for GitHub operations.
   rpc UpdateGitHubPolicy(UpdateGitHubPolicyRequest) returns (GitHubAccessPolicyView) {
     option (api.put) = "/v1/connectors/github/policy";
     option (google.api.http) = {
@@ -483,10 +595,44 @@ service ConnectorService {
     };
   }
 
+  // List connector invocation audit logs. Returns paginated audit entries; agent_run callers are scoped strictly to GitHub entries for their own Bot.
   rpc ListConnectorAuditLogs(ListConnectorAuditLogsRequest) returns (ConnectorAuditLogListResponse) {
     option (api.get) = "/v1/connectors/audit-logs";
     option (google.api.http) = {
       get: "/v1/connectors/audit-logs"
+    };
+  }
+
+  // Get local GitHub CLI authentication and quota status. Diagnoses active gh CLI accounts, required token scopes, repo mappings, and REST rate limits.
+  rpc GetGitHubStatus(PublicGitHubStatusRequest) returns (GitHubConnectorStatusView) {
+    option (api.get) = "/v1/github/status";
+    option (google.api.http) = {
+      get: "/v1/github/status"
+    };
+  }
+
+  // Get a GitHub pull request snapshot. Fetches PR state, CI checks, and unresolved reviews using conditional ETag caching and live rate-limit telemetry.
+  rpc GetGitHubPR(PublicGitHubPRRequest) returns (PublicGitHubPRViewResponse) {
+    option (api.get) = "/v1/github/pr";
+    option (google.api.http) = {
+      get: "/v1/github/pr"
+    };
+  }
+
+  // Register a one-shot GitHub pull request watch. Arms event-driven monitoring for CI, reviews, merges, and closes on the target PR.
+  rpc WatchGitHubPR(PublicGitHubWatchPRRequest) returns (PublicGitHubWatchPRView) {
+    option (api.post) = "/v1/github/watch-pr";
+    option (google.api.http) = {
+      post: "/v1/github/watch-pr"
+      body: "*"
+    };
+  }
+
+  // Cancel a GitHub pull request watch. Disarms an active watch-pr record by wait_id.
+  rpc CancelGitHubWatchPR(PublicGitHubCancelWatchPRRequest) returns (PublicGitHubCancelWatchResponse) {
+    option (api.delete) = "/v1/github/watch-pr/:wait_id";
+    option (google.api.http) = {
+      delete: "/v1/github/watch-pr/{wait_id}"
     };
   }
 }

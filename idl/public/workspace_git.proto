@@ -250,6 +250,10 @@ message WorktreeCreateRequest {
   optional string emoji = 8 [(api.body) = "emoji"];
   optional string owner_bot_id = 9 [(api.body) = "owner_bot_id"];
   optional string parent_worktree_id = 10 [(api.body) = "parent_worktree_id"];
+  // Acquire a worktree lease atomically upon creation (defaults to true for agent_run callers).
+  optional bool acquire_lease = 11 [(api.body) = "acquire_lease"];
+  // Lease mode when acquire_lease is true: exclusive or shared_readonly.
+  optional string lease_mode = 12 [(api.body) = "lease_mode"];
 }
 
 // WorktreeCreateResponse is returned by POST /v1/projects/:pid/worktrees.
@@ -626,15 +630,92 @@ message PrListResult {
   bool cached = 4 [(api.go_tag) = 'json:"cached"'];
 }
 
-// ============================================================================
-// WorkspaceGitService — 36 Public HTTP Control-Plane Routes
-// ============================================================================
+// WorktreeLeaseView describes an active non-expired worktree lease entry.
+message WorktreeLeaseView {
+  string mode = 1 [(api.go_tag) = 'json:"mode"'];
+  optional string holder_dispatch_id = 2;
+  optional string holder_session_id = 3;
+  string acquired_at = 4 [(api.go_tag) = 'json:"acquired_at"'];
+  optional string expires_at = 5;
+}
 
-// WorkspaceGitService exposes the 36 public routes covering local directory
-// browsing (/v1/fs/dirs), Projects (/v1/projects/*), and Git Worktrees,
-// 5-dim Diff, Hunks, Checkpoints, Commit/Merge/Push, and PRs (/v1/worktrees/*).
+// WorktreePsPortView describes one in-memory cached listening TCP port for a worktree.
+message WorktreePsPortView {
+  int32 port = 1 [(api.go_tag) = 'json:"port"'];
+  string host = 2 [(api.go_tag) = 'json:"host"'];
+  int32 pid = 3 [(api.go_tag) = 'json:"pid"'];
+  string process_name = 4 [(api.go_tag) = 'json:"process_name"'];
+  string url = 5 [(api.go_tag) = 'json:"url"'];
+  optional string terminal_id = 6;
+}
+
+// WorktreePsSessionView summarizes one active unarchived session attached to a worktree.
+message WorktreePsSessionView {
+  string session_id = 1 [(api.go_tag) = 'json:"session_id"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 3 [(api.go_tag) = 'json:"bot_name"'];
+  string session_kind = 4 [(api.go_tag) = 'json:"session_kind"'];
+  string title = 5 [(api.go_tag) = 'json:"title"'];
+  bool has_active_run = 6 [(api.go_tag) = 'json:"has_active_run"'];
+  string updated_at = 7 [(api.go_tag) = 'json:"updated_at"'];
+}
+
+// WorktreePsItemView combines SQLite worktree, project, lease, session, and cached port state.
+message WorktreePsItemView {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  string project_id = 2 [(api.go_tag) = 'json:"project_id"'];
+  string project_name = 3 [(api.go_tag) = 'json:"project_name"'];
+  string branch = 4 [(api.go_tag) = 'json:"branch"'];
+  string path = 5 [(api.go_tag) = 'json:"path"'];
+  optional string display_name = 6;
+  string status = 7 [(api.go_tag) = 'json:"status"'];
+  bool is_primary = 8 [(api.go_tag) = 'json:"is_primary"'];
+  optional string owner_bot_id = 9;
+  optional string owner_bot_name = 10;
+  bool active = 11 [(api.go_tag) = 'json:"active"'];
+  string updated_at = 12 [(api.go_tag) = 'json:"updated_at"'];
+  repeated WorktreeLeaseView active_leases = 13 [(api.go_tag) = 'json:"active_leases"'];
+  repeated WorktreePsSessionView active_sessions = 14 [(api.go_tag) = 'json:"active_sessions"'];
+  repeated WorktreePsPortView listening_ports = 15 [(api.go_tag) = 'json:"listening_ports"'];
+}
+
+// ListWorktreePsRequest queries pure-SQLite worktree activity without disk or git scans.
+message ListWorktreePsRequest {
+  // Optional project ID or case-insensitive project name filter.
+  optional string project = 1 [(api.query) = "project"];
+  // Include inactive worktrees older than 7 days without active leases or sessions.
+  bool all = 2 [(api.query) = "all"];
+  // Maximum entries to return (default 20, maximum 200).
+  optional int32 limit = 3 [(api.query) = "limit"];
+}
+
+// WorktreePsResponse returns active or all managed worktrees from SQLite plus cached listening ports.
+message WorktreePsResponse {
+  repeated WorktreePsItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  int32 total = 2 [(api.go_tag) = 'json:"total"'];
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// ReleaseWorktreeRequest releases caller leases on a worktree and optionally deletes a clean non-primary worktree.
+message ReleaseWorktreeRequest {
+  string wid = 1 [(api.path) = "wid"];
+  bool delete_worktree = 2 [(api.body) = "delete_worktree"];
+  bool delete_branch = 3 [(api.body) = "delete_branch"];
+}
+
+// ReleaseWorktreeResponse reports lease release and optional deletion outcome.
+message ReleaseWorktreeResponse {
+  string worktree_id = 1 [(api.go_tag) = 'json:"worktree_id"'];
+  bool lease_released = 2 [(api.go_tag) = 'json:"lease_released"'];
+  bool worktree_deleted = 3 [(api.go_tag) = 'json:"worktree_deleted"'];
+}
+
+// WorkspaceGitService exposes public routes covering local directory browsing
+// (/v1/fs/dirs), Projects (/v1/projects/*), pure-SQLite worktree process overview
+// (/v1/worktrees/ps), and Git Worktrees, 5-dim Diff, Hunks, Checkpoints,
+// Commit/Merge/Push, and PRs (/v1/worktrees/*).
 service WorkspaceGitService {
-  // --- Filesystem (1 route) ---
+  // List local directories. Browses allowed host filesystem directories for project registration.
   rpc ListDirs(ListDirsRequest) returns (DirectoryListing) {
     option (api.get) = "/v1/fs/dirs";
     option (google.api.http) = {
@@ -642,7 +723,7 @@ service WorkspaceGitService {
     };
   }
 
-  // --- Projects (14 routes) ---
+  // Clone a Git repository asynchronously. Starts a background clone job into parent_dir and returns HTTP 202 Accepted.
   rpc CloneProject(ProjectCloneRequest) returns (CloneJob) {
     option (api.post) = "/v1/projects/clone";
     option (google.api.http) = {
@@ -651,6 +732,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Get async Git clone job status. Returns progress, target path, or error state for job_id.
   rpc GetCloneJob(GetCloneJobRequest) returns (CloneJob) {
     option (api.get) = "/v1/projects/clone/:job_id";
     option (google.api.http) = {
@@ -658,6 +740,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Initialize a new local Git project. Creates a directory, initializes a Git repository, and registers the project.
   rpc InitProject(ProjectInitRequest) returns (ProjectInitResponse) {
     option (api.post) = "/v1/projects/init";
     option (google.api.http) = {
@@ -666,6 +749,7 @@ service WorkspaceGitService {
     };
   }
 
+  // List managed projects. Returns paginated projects; agent_run callers see only projects permitted by their three-tier visibility scope.
   rpc ListProjects(ListProjectsRequest) returns (ProjectListResponse) {
     option (api.get) = "/v1/projects";
     option (google.api.http) = {
@@ -673,6 +757,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Register an existing directory as a managed project. Scans Git metadata and creates the primary worktree entry.
   rpc CreateProject(ProjectCreateRequest) returns (ProjectInfo) {
     option (api.post) = "/v1/projects";
     option (google.api.http) = {
@@ -681,6 +766,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Get managed project details. Returns root path, Git provider, default branch, and revision for pid.
   rpc GetProject(GetProjectRequest) returns (ProjectInfo) {
     option (api.get) = "/v1/projects/:pid";
     option (google.api.http) = {
@@ -688,6 +774,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Update a managed project. Applies partial updates to name, default Bot, default branch, or GitHub account under expected_revision.
   rpc PatchProject(ProjectPatchRequest) returns (ProjectInfo) {
     option (api.patch) = "/v1/projects/:pid";
     option (google.api.http) = {
@@ -696,6 +783,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Delete a managed project. Unregisters project pid from control-plane management without deleting user files on disk.
   rpc DeleteProject(DeleteProjectRequest) returns (WorkspaceEmptyResponse) {
     option (api.delete) = "/v1/projects/:pid";
     option (google.api.http) = {
@@ -703,6 +791,7 @@ service WorkspaceGitService {
     };
   }
 
+  // List nested Git repositories in a project. Returns discovered sub-repositories under project pid.
   rpc ListProjectRepos(ListProjectReposRequest) returns (ProjectReposResponse) {
     option (api.get) = "/v1/projects/:pid/repos";
     option (google.api.http) = {
@@ -710,6 +799,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Rescan nested Git repositories in a project. Walks project pid to refresh discovered nested repositories.
   rpc RescanProjectRepos(RescanProjectReposRequest) returns (ProjectReposResponse) {
     option (api.post) = "/v1/projects/:pid/repos/rescan";
     option (google.api.http) = {
@@ -717,6 +807,7 @@ service WorkspaceGitService {
     };
   }
 
+  // List worktrees for a project. Returns paginated worktrees for pid; agent_run callers require visibility on pid.
   rpc ListProjectWorktrees(ListProjectWorktreesRequest) returns (WorktreeListResponse) {
     option (api.get) = "/v1/projects/:pid/worktrees";
     option (google.api.http) = {
@@ -724,6 +815,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Create a project worktree. Creates single-repo or multi-repo worktrees and optionally acquires leases atomically.
   rpc CreateProjectWorktree(WorktreeCreateRequest) returns (WorktreeCreateResponse) {
     option (api.post) = "/v1/projects/:pid/worktrees";
     option (google.api.http) = {
@@ -732,6 +824,7 @@ service WorkspaceGitService {
     };
   }
 
+  // List raw Git worktrees on disk. Executes git worktree list --porcelain for project pid.
   rpc ListGitWorktrees(ListGitWorktreesRequest) returns (GitWorktreeListResponse) {
     option (api.get) = "/v1/projects/:pid/worktrees/git";
     option (google.api.http) = {
@@ -739,6 +832,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Prune stale Git worktree references. Executes git worktree prune and reconciles stale project worktrees.
   rpc PruneProjectWorktrees(WorktreePruneRequest) returns (WorktreePruneResponse) {
     option (api.post) = "/v1/projects/:pid/worktrees/prune";
     option (google.api.http) = {
@@ -747,7 +841,15 @@ service WorkspaceGitService {
     };
   }
 
-  // --- Worktrees & Git Operations (21 routes) ---
+  // List active worktrees from SQLite and in-memory port cache. Queries worktrees, projects, active leases, active sessions, and cached listening ports without disk or git scans.
+  rpc ListWorktreePs(ListWorktreePsRequest) returns (WorktreePsResponse) {
+    option (api.get) = "/v1/worktrees/ps";
+    option (google.api.http) = {
+      get: "/v1/worktrees/ps"
+    };
+  }
+
+  // Get worktree details. Returns branch, path, owner Bot, kanban status, notes, and revision for wid.
   rpc GetWorktree(GetWorktreeRequest) returns (WorktreeInfo) {
     option (api.get) = "/v1/worktrees/:wid";
     option (google.api.http) = {
@@ -755,6 +857,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Update worktree metadata. Partially updates display name, emoji, kanban status, notes, PR URL, or linked refs under expected_revision.
   rpc PatchWorktree(WorktreePatchRequest) returns (WorktreeInfo) {
     option (api.patch) = "/v1/worktrees/:wid";
     option (google.api.http) = {
@@ -763,6 +866,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Delete a worktree. Removes a non-primary Git worktree and optionally deletes its local branch.
   rpc DeleteWorktree(DeleteWorktreeRequest) returns (WorkspaceEmptyResponse) {
     option (api.delete) = "/v1/worktrees/:wid";
     option (google.api.http) = {
@@ -770,6 +874,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Put a worktree to sleep. Stops idle terminals and file watchers on wid and marks its sleep state.
   rpc SleepWorktree(WorktreeRevisionRequest) returns (WorktreeInfo) {
     option (api.post) = "/v1/worktrees/:wid/sleep";
     option (google.api.http) = {
@@ -778,6 +883,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Wake a sleeping worktree. Restores worktree wid to active state under optional expected_revision.
   rpc WakeWorktree(WorktreeRevisionRequest) returns (WorktreeInfo) {
     option (api.post) = "/v1/worktrees/:wid/wake";
     option (google.api.http) = {
@@ -786,6 +892,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Hand over a worktree to another Bot. Accepts target Bot ID or Bot name and transfers worktree ownership and active sessions cleanly.
   rpc HandoverWorktree(WorktreeHandoverRequest) returns (WorktreeHandoverResult) {
     option (api.post) = "/v1/worktrees/:wid/handover";
     option (google.api.http) = {
@@ -794,6 +901,16 @@ service WorkspaceGitService {
     };
   }
 
+  // Release a worktree lease. Releases active leases held on wid and optionally deletes a clean non-primary worktree.
+  rpc ReleaseWorktree(ReleaseWorktreeRequest) returns (ReleaseWorktreeResponse) {
+    option (api.post) = "/v1/worktrees/:wid/release";
+    option (google.api.http) = {
+      post: "/v1/worktrees/{wid}/release"
+      body: "*"
+    };
+  }
+
+  // Get Git status for a worktree. Returns branch tracking state, staged, unstaged, untracked, and conflicted files.
   rpc GetGitStatus(GetGitStatusRequest) returns (GitStatusResult) {
     option (api.get) = "/v1/worktrees/:wid/git/status";
     option (google.api.http) = {
@@ -801,6 +918,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Get structured Git diff for a worktree. Computes 5-dimensional diffs (working, staged, branch, commit, range) with parsed hunks.
   rpc GetGitDiff(GetGitDiffRequest) returns (GitDiffResult) {
     option (api.get) = "/v1/worktrees/:wid/git/diff";
     option (google.api.http) = {
@@ -808,6 +926,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Stage files in a worktree. Stages specified relative paths or all working changes in wid.
   rpc GitStage(GitStageRequest) returns (GitStatusResult) {
     option (api.post) = "/v1/worktrees/:wid/git/stage";
     option (google.api.http) = {
@@ -816,6 +935,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Unstage files in a worktree. Removes specified paths from the Git index in wid.
   rpc GitUnstage(GitStageRequest) returns (GitStatusResult) {
     option (api.post) = "/v1/worktrees/:wid/git/unstage";
     option (google.api.http) = {
@@ -824,6 +944,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Commit staged changes in a worktree. Creates a Git commit on wid's branch with optional co-author stripping.
   rpc GitCommit(GitCommitRequest) returns (GitCommitResult) {
     option (api.post) = "/v1/worktrees/:wid/git/commit";
     option (google.api.http) = {
@@ -832,6 +953,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Merge a worktree branch. Merges wid's branch into target_branch using merge, squash, or rebase strategy.
   rpc GitMerge(GitMergeRequest) returns (GitMergeResult) {
     option (api.post) = "/v1/worktrees/:wid/git/merge";
     option (google.api.http) = {
@@ -840,6 +962,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Push a worktree branch to remote. Pushes commits from wid to the configured Git remote.
   rpc GitPush(GitPushRequest) returns (GitPushResult) {
     option (api.post) = "/v1/worktrees/:wid/git/push";
     option (google.api.http) = {
@@ -848,6 +971,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Create a Git checkpoint snapshot. Captures a restorable non-destructive snapshot of wid's working tree.
   rpc GitCreateCheckpoint(GitCheckpointCreateRequest) returns (GitCheckpointResult) {
     option (api.post) = "/v1/worktrees/:wid/git/checkpoints";
     option (google.api.http) = {
@@ -856,6 +980,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Restore a Git checkpoint snapshot. Restores wid's working tree to a previously captured checkpoint ref.
   rpc GitRestoreCheckpoint(GitCheckpointRestoreRequest) returns (GitCheckpointRestoreResult) {
     option (api.post) = "/v1/worktrees/:wid/git/restore";
     option (google.api.http) = {
@@ -864,6 +989,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Stage a single diff hunk. Applies a unified diff patch hunk to the Git index in wid.
   rpc GitStageHunk(GitHunkPatchRequest) returns (GitStatusResult) {
     option (api.post) = "/v1/worktrees/:wid/git/hunks/stage";
     option (google.api.http) = {
@@ -872,6 +998,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Unstage a single diff hunk. Reverses a unified diff patch hunk from the Git index in wid.
   rpc GitUnstageHunk(GitHunkPatchRequest) returns (GitStatusResult) {
     option (api.post) = "/v1/worktrees/:wid/git/hunks/unstage";
     option (google.api.http) = {
@@ -880,6 +1007,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Discard a single diff hunk. Reverts a unified diff patch hunk in wid's working tree.
   rpc GitDiscardHunk(GitHunkPatchRequest) returns (GitDiscardResult) {
     option (api.post) = "/v1/worktrees/:wid/git/hunks/discard";
     option (google.api.http) = {
@@ -888,6 +1016,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Discard working tree changes for files. Reverts modified or untracked files in wid.
   rpc GitDiscardFiles(GitDiscardRequest) returns (GitDiscardResult) {
     option (api.post) = "/v1/worktrees/:wid/git/discard";
     option (google.api.http) = {
@@ -896,6 +1025,7 @@ service WorkspaceGitService {
     };
   }
 
+  // Draft a commit message from staged diff. Summarizes staged changes in wid into a Conventional Commit draft.
   rpc GitDraftCommitMessage(GitCommitMessageDraftRequest) returns (GitCommitMessageDraftResult) {
     option (api.post) = "/v1/worktrees/:wid/git/commit-message";
     option (google.api.http) = {
@@ -904,6 +1034,7 @@ service WorkspaceGitService {
     };
   }
 
+  // List pull requests for a worktree branch. Queries GitHub PRs and CI check status associated with wid's branch.
   rpc ListWorktreePRs(ListWorktreePRsRequest) returns (PrListResult) {
     option (api.get) = "/v1/worktrees/:wid/prs";
     option (google.api.http) = {

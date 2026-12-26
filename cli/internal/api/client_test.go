@@ -234,3 +234,73 @@ func TestGeneratedCLIClientRenameDeviceExcludesPathParamFromJSONBody(t *testing.
 		t.Fatalf("unexpected DeviceView response: %+v", resp)
 	}
 }
+
+func TestGeneratedCLIDTOsPreserveEmptySlicesAndZeroCounters(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/items", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[],"has_more":false}`))
+	})
+	mux.HandleFunc("GET /v1/sessions/{sid}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"` + r.PathValue("sid") + `","session_kind":"home","bot_id":"bot_1","bot_name":"dev","harness_id":"claude","title":"Home","queued_count":0,"pending_inbox_count":0,"pending_ask_count":0,"work_item_count":0,"side_chats":[]}`))
+	})
+	mux.HandleFunc("GET /v1/worktrees/ps", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[],"total":0,"has_more":false}`))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tr, err := transport.NewClient(transport.Config{BaseURL: srv.URL, Token: "tok-admin"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client := NewClient(tr)
+
+	itemsResp, err := client.ListWorkItems(context.Background(), &ListWorkItemsRequest{})
+	if err != nil {
+		t.Fatalf("ListWorkItems: %v", err)
+	}
+	rawItems, err := json.Marshal(itemsResp)
+	if err != nil {
+		t.Fatalf("marshal WorkItemListResponse: %v", err)
+	}
+	if !strings.Contains(string(rawItems), `"items":[]`) || !strings.Contains(string(rawItems), `"has_more":false`) {
+		t.Fatalf("WorkItemListResponse lost empty slice or zero bool: %s", string(rawItems))
+	}
+
+	sessResp, err := client.GetSession(context.Background(), &GetSessionRequest{Sid: "sess_zero"})
+	if err != nil {
+		t.Fatalf("GetSession: %v", err)
+	}
+	rawSess, err := json.Marshal(sessResp)
+	if err != nil {
+		t.Fatalf("marshal SessionView: %v", err)
+	}
+	for _, want := range []string{`"queued_count":0`, `"pending_inbox_count":0`, `"pending_ask_count":0`, `"work_item_count":0`, `"side_chats":[]`} {
+		if !strings.Contains(string(rawSess), want) {
+			t.Fatalf("SessionView JSON missing %s: %s", want, string(rawSess))
+		}
+	}
+
+	psResp, err := client.ListWorktreePs(context.Background(), &ListWorktreePsRequest{})
+	if err != nil {
+		t.Fatalf("ListWorktreePs: %v", err)
+	}
+	rawPS, err := json.Marshal(psResp)
+	if err != nil {
+		t.Fatalf("marshal WorktreePsResponse: %v", err)
+	}
+	for _, want := range []string{`"items":[]`, `"total":0`, `"has_more":false`} {
+		if !strings.Contains(string(rawPS), want) {
+			t.Fatalf("WorktreePsResponse JSON missing %s: %s", want, string(rawPS))
+		}
+	}
+
+	progRaw, err := json.Marshal(&WorkItemProgressPayload{Percent: 0, Note: "init"})
+	if err != nil {
+		t.Fatalf("marshal WorkItemProgressPayload: %v", err)
+	}
+	if !strings.Contains(string(progRaw), `"percent":0`) {
+		t.Fatalf("WorkItemProgressPayload dropped percent=0: %s", string(progRaw))
+	}
+}

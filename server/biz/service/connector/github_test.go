@@ -257,9 +257,23 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 				resp.Header.Set("X-RateLimit-Remaining", "4989")
 				return resp, nil
 			case "/repos/LunaY77/ello/commits/sha999/check-runs":
-				return jsonHTTPResp(200, `{"check_runs":[{"status":"completed","conclusion":"success"}]}`), nil
+				if req.Header.Get("If-None-Match") == `"etag-checks-221"` {
+					return &http.Response{StatusCode: 304, Header: http.Header{"ETag": []string{`"etag-checks-221"`}}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				resp := jsonHTTPResp(200, `{"check_runs":[{"status":"completed","conclusion":"success"}]}`)
+				resp.Header.Set("ETag", `"etag-checks-221"`)
+				resp.Header.Set("X-RateLimit-Limit", "5000")
+				resp.Header.Set("X-RateLimit-Remaining", "4988")
+				return resp, nil
 			case "/repos/LunaY77/ello/pulls/221/reviews":
-				return jsonHTTPResp(200, `[{"state":"APPROVED","user":{"id":1,"login":"rev"}}]`), nil
+				if req.Header.Get("If-None-Match") == `"etag-reviews-221"` {
+					return &http.Response{StatusCode: 304, Header: http.Header{"ETag": []string{`"etag-reviews-221"`}}, Body: io.NopCloser(bytes.NewReader(nil))}, nil
+				}
+				resp := jsonHTTPResp(200, `[{"state":"APPROVED","user":{"id":1,"login":"rev"}}]`)
+				resp.Header.Set("ETag", `"etag-reviews-221"`)
+				resp.Header.Set("X-RateLimit-Limit", "5000")
+				resp.Header.Set("X-RateLimit-Remaining", "4987")
+				return resp, nil
 			default:
 				return jsonHTTPResp(404, `{}`), nil
 			}
@@ -276,14 +290,17 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 		t.Fatalf("BuildStatus = (%+v, %v), want OK with remaining=4990", status, err)
 	}
 
-	// ViewPR first call spend=1, second call ETag 304 spend=0.
+	// ViewPR first call aggregates all three upstream GETs (spend=3); second call hits 3-way ETag 304 (spend=0, rate_limit.used unchanged).
 	first, err := ghSvc.ViewPR(ctx, "LunaY77/ello#221", "github.com", false)
-	if err != nil || first.NotModified || first.Spend != 1 || first.Snapshot.CIStatus != "passed" {
+	if err != nil || first.NotModified || first.Spend != 3 || first.Snapshot.CIStatus != "passed" {
 		t.Fatalf("ViewPR first = (%+v, %v)", first, err)
 	}
 	second, err := ghSvc.ViewPR(ctx, "LunaY77/ello#221", "github.com", false)
 	if err != nil || !second.NotModified || second.Spend != 0 {
 		t.Fatalf("ViewPR second = (%+v, %v), want 304 not_modified=true spend=0", second, err)
+	}
+	if second.RateLimit.Used != first.RateLimit.Used {
+		t.Fatalf("304 ViewPR mutated rate_limit.used: first=%+v second=%+v", first.RateLimit, second.RateLimit)
 	}
 
 	// Rate limited response maps to GitHubRateLimited.
@@ -300,14 +317,28 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 		t.Fatalf("unauthenticated BuildStatus err = %v, want GitHubAuthError", err)
 	}
 
+	// Unrelated botB referencing botA's private work item with write-scope enforcement MUST be rejected with 403 WORK_ITEM_SCOPE_FORBIDDEN.
+	if _, err := ghSvc.WatchPR(ctx, github.WatchPRInput{
+		Subject:                   "LunaY77/ello#221",
+		BotID:                     botB.ID,
+		WorkItemID:                &itemID,
+		TimeoutSeconds:            600,
+		MaxFix:                    2,
+		FixAttempt:                1,
+		EnforceWorkItemWriteScope: true,
+	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+		t.Fatalf("unauthorized cross-bot WatchPR err = %v, want WorkItemScopeForbidden", err)
+	}
+
 	// WatchPR arms once_wait, auto-links work_item, and enforces owner bot on cancel.
 	watch, err := ghSvc.WatchPR(ctx, github.WatchPRInput{
-		Subject:        "LunaY77/ello#221",
-		BotID:          botA.ID,
-		WorkItemID:     &itemID,
-		TimeoutSeconds: 600,
-		MaxFix:         2,
-		FixAttempt:     1,
+		Subject:                   "LunaY77/ello#221",
+		BotID:                     botA.ID,
+		WorkItemID:                &itemID,
+		TimeoutSeconds:            600,
+		MaxFix:                    2,
+		FixAttempt:                1,
+		EnforceWorkItemWriteScope: true,
 	})
 	if err != nil || watch.State != "armed" {
 		t.Fatalf("WatchPR = (%+v, %v)", watch, err)

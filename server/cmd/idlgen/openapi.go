@@ -86,9 +86,29 @@ func validatePublicOpenAPIDoc(doc map[string]any) error {
 	if !ok || len(paths) == 0 {
 		return errors.New("generated docs/openapi.json contains no paths")
 	}
-	for p := range paths {
+	httpMethods := map[string]bool{
+		"get": true, "post": true, "put": true, "patch": true, "delete": true,
+	}
+	for p, rawOps := range paths {
 		if strings.Contains(p, "/internal/") {
 			return fmt.Errorf("internal route leaked into docs/openapi.json: %s", p)
+		}
+		ops, ok := rawOps.(map[string]any)
+		if !ok {
+			continue
+		}
+		for m, rawOp := range ops {
+			if !httpMethods[strings.ToLower(m)] {
+				continue
+			}
+			op, ok := rawOp.(map[string]any)
+			if !ok {
+				continue
+			}
+			summary, _ := op["summary"].(string)
+			if strings.TrimSpace(summary) == "" {
+				return fmt.Errorf("generated OpenAPI operation %s %s is missing a summary comment in idl/public/*.proto", strings.ToUpper(m), p)
+			}
 		}
 	}
 	return nil

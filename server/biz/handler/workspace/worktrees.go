@@ -10,6 +10,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
+	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -173,6 +174,45 @@ func (h *Handler) handleWorktreeSleepState(ctx context.Context, c *app.RequestCo
 	pack.OK(c, resp)
 }
 
+// ListWorktreePs handles GET /v1/worktrees/ps.
+// Performs a pure-SQLite join across worktrees, projects, active leases,
+// active sessions, and in-memory listening ports without touching disk or git.
+func (h *Handler) ListWorktreePs(ctx context.Context, c *app.RequestContext) {
+	if h.internalWorktrees == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Worktree overview service is not configured."))
+		return
+	}
+	var req wsmodel.ListWorktreePsRequest
+	if err := pack.Bind(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	limit, err := boundedLimit("limit", req.Limit, 20, 1, maxListLimit)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	var wtScope *workspacert.InternalWorktreeScope
+	if scope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
+		if scope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		wtScope = scope
+	}
+	resp, err := h.internalWorktrees.ListWorktreePs(ctx, workspacert.WorktreePsInput{
+		Project: strings.TrimSpace(req.GetProject()),
+		All:     req.GetAll(),
+		Limit:   limit,
+		Scope:   wtScope,
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
 // HandoverWorktree handles POST /v1/worktrees/:wid/handover.
 func (h *Handler) HandoverWorktree(ctx context.Context, c *app.RequestContext) {
 	var req wsmodel.WorktreeHandoverRequest
@@ -192,7 +232,62 @@ func (h *Handler) HandoverWorktree(ctx context.Context, c *app.RequestContext) {
 	if req.HarnessPolicy != nil {
 		policy = *req.HarnessPolicy
 	}
+	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
+		if wtScope == nil || h.internalWorktrees == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run worktree scope is unavailable."))
+			return
+		}
+		resp, err := h.internalWorktrees.HandoverWorktree(ctx, *wtScope, workspacert.InternalHandoverWorktreeInput{
+			WorktreeID:       req.GetWid(),
+			TargetBotID:      req.GetTargetBotId(),
+			Instruction:      req.Instruction,
+			HarnessPolicy:    policy,
+			ExpectedRevision: req.ExpectedRevision,
+		})
+		if err != nil {
+			pack.Error(c, err)
+			return
+		}
+		pack.OK(c, resp)
+		return
+	}
 	resp, err := h.svc.HandoverWorktree(ctx, req.GetWid(), req.GetTargetBotId(), req.Instruction, policy, req.ExpectedRevision)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, resp)
+}
+
+// ReleaseWorktree handles POST /v1/worktrees/:wid/release.
+func (h *Handler) ReleaseWorktree(ctx context.Context, c *app.RequestContext) {
+	if h.internalWorktrees == nil {
+		pack.Error(c, errno.ServiceUnavailable.WithMessage("Worktree lease service is not configured."))
+		return
+	}
+	var req wsmodel.ReleaseWorktreeRequest
+	if _, err := pack.BindOptional(c, &req); err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if wtScope, isAgent := resolveAgentWorktreeScope(ctx, c); isAgent {
+		if wtScope == nil {
+			pack.Error(c, errno.Forbidden.WithMessage("Authenticated agent run worktree scope is unavailable."))
+			return
+		}
+		resp, err := h.internalWorktrees.ReleaseWorktree(ctx, *wtScope, workspacert.InternalReleaseWorktreeInput{
+			WorktreeID:     req.GetWid(),
+			DeleteWorktree: req.GetDeleteWorktree(),
+			DeleteBranch:   req.GetDeleteBranch(),
+		})
+		if err != nil {
+			pack.Error(c, err)
+			return
+		}
+		pack.OK(c, resp)
+		return
+	}
+	resp, err := h.internalWorktrees.ReleaseWorktreeAdmin(ctx, req.GetWid(), req.GetDeleteWorktree(), req.GetDeleteBranch())
 	if err != nil {
 		pack.Error(c, err)
 		return

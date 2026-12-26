@@ -219,6 +219,7 @@ func initWorkspaceAndRuntime(
 	b.fileSvc = files.NewFileService(pair, files.FileServiceConfig{ElloHome: dataDir})
 	b.searchSvc = files.NewSearchService(pair, files.SearchServiceConfig{ElloHome: dataDir})
 	b.internalWorktree = wsrt.NewInternalWorktreeService(pair, b.workspaceSvc)
+	b.internalWorktree.SetPortCacheReader(b.portScanner.CachedPorts)
 	return nil
 }
 

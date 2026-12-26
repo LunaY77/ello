@@ -213,8 +213,8 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 	}
 
 	fullOps := loadSpecOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	if len(fullOps) != 218 {
-		t.Fatalf("expected 218 operations in docs/openapi.json, got %d", len(fullOps))
+	if len(fullOps) != 251 {
+		t.Fatalf("expected 251 operations in docs/openapi.json, got %d", len(fullOps))
 	}
 	for op := range fullOps {
 		if strings.Contains(op, "/internal/") {

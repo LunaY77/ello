@@ -64,6 +64,7 @@ message HostArtifactUploadResponse {
 // HostBridgeService exposes multi-host discovery and remote execution artifact
 // upload routes under /v1/hosts.
 service HostBridgeService {
+  // List online execution hosts. Returns connected desktop and remote execution nodes with capabilities and heartbeat state.
   rpc ListHosts(ListHostsRequest) returns (HostListResponse) {
     option (api.get) = "/v1/hosts";
     option (google.api.http) = {
@@ -71,6 +72,7 @@ service HostBridgeService {
     };
   }
 
+  // Upload a remote execution host artifact. Streams a binary artifact (up to 50 MiB) from an execution node bound to host_id.
   rpc UploadArtifact(UploadHostArtifactRequest) returns (HostArtifactUploadResponse) {
     option (api.post) = "/v1/hosts/:host_id/artifacts";
     option (google.api.http) = {

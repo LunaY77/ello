@@ -30,6 +30,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -55,6 +56,7 @@ var (
 // deletion policies.
 type Service struct {
 	db                 *dal.DBPair
+	homeDir            string
 	sandbox            *memory.RootSandbox
 	memory             *memory.Service
 	waiters            *inbox.AskWaiterRegistry
@@ -90,6 +92,7 @@ func NewService(db *dal.DBPair, homeDir string, memSvc *memory.Service, logger *
 	}
 	return &Service{
 		db:      db,
+		homeDir: strings.TrimSpace(homeDir),
 		sandbox: sandbox,
 		memory:  memSvc,
 		logger:  logger,
@@ -202,6 +205,7 @@ func (s *Service) Create(ctx context.Context, in CreateBotInput) (*View, error) 
 		}
 		return nil, mapBotWriteError(err, name, in.FolderID)
 	}
+	s.ensureSessionScratchDir(ctx, homeSessionID)
 
 	views, err := s.hydrateBots(ctx, []*model.Bot{row})
 	if err != nil {
@@ -836,6 +840,16 @@ func (s *Service) insertBotWithHomeTx(ctx context.Context, row *model.Bot, homeS
 			},
 		}, nil
 	})
+}
+
+func (s *Service) ensureSessionScratchDir(ctx context.Context, sessionID string) {
+	if s == nil || s.homeDir == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	if _, err := visuals.NewVisualScratchService(s.homeDir).EnsureScratchDir(sessionID); err != nil {
+		s.logger.WarnContext(ctx, "bot: failed to pre-create home session chat-scratch dir",
+			"session_id", sessionID, "error", err)
+	}
 }
 
 func (s *Service) getBotRow(ctx context.Context, botID string) (*model.Bot, error) {

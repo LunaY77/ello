@@ -17,6 +17,8 @@ type ServiceHandler interface {
 	GetGlobalRules(ctx context.Context, c *app.RequestContext)
 	GetHealth(ctx context.Context, c *app.RequestContext)
 	GetSettings(ctx context.Context, c *app.RequestContext)
+	GetWhoAmI(ctx context.Context, c *app.RequestContext)
+	GetWhoAmIAlias(ctx context.Context, c *app.RequestContext)
 	IssueStreamTicket(ctx context.Context, c *app.RequestContext)
 	ListChanges(ctx context.Context, c *app.RequestContext)
 	ListDevices(ctx context.Context, c *app.RequestContext)
@@ -51,6 +53,7 @@ func RegisterWithMiddleware(
 		r.Handle(httpMethod, routePath, chain...)
 	}
 	mount("POST", "/v1/auth/stream-ticket", "IssueStreamTicket", h.IssueStreamTicket)
+	mount("GET", "/v1/auth/whoami", "GetWhoAmI", h.GetWhoAmI)
 	mount("GET", "/v1/bootstrap", "GetBootstrap", h.GetBootstrap)
 	mount("GET", "/v1/devices", "ListDevices", h.ListDevices)
 	mount("DELETE", "/v1/devices/:device_id", "RevokeDevice", h.RevokeDevice)
@@ -65,4 +68,5 @@ func RegisterWithMiddleware(
 	mount("PATCH", "/v1/settings", "PatchSettings", h.PatchSettings)
 	mount("GET", "/v1/settings/global-rules", "GetGlobalRules", h.GetGlobalRules)
 	mount("PUT", "/v1/settings/global-rules", "PutGlobalRules", h.PutGlobalRules)
+	mount("GET", "/v1/whoami", "GetWhoAmIAlias", h.GetWhoAmIAlias)
 }

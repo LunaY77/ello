@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -190,6 +191,20 @@ func (s *Service) InternalAddComment(
 	itemID, body string,
 	attachments []string,
 ) (*CommentView, error) {
+	return s.InternalAddCommentWithOptions(ctx, caller, itemID, CreateCommentInput{
+		Body:        body,
+		Attachments: attachments,
+	})
+}
+
+// InternalAddCommentWithOptions appends a bot-authored comment or structured
+// progress checkpoint after verifying write scope.
+func (s *Service) InternalAddCommentWithOptions(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID string,
+	in CreateCommentInput,
+) (*CommentView, error) {
 	row, err := s.loadReadRow(ctx, itemID)
 	if err != nil {
 		return nil, err
@@ -198,12 +213,11 @@ func (s *Service) InternalAddComment(
 		return nil, err
 	}
 	botID := caller.BotID
-	cmtView, err := s.AddComment(ctx, itemID, CreateCommentInput{
-		AuthorKind:  CommentAuthorBot,
-		AuthorBotID: &botID,
-		Body:        body,
-		Attachments: attachments,
-	})
+	in.AuthorKind = CommentAuthorBot
+	in.AuthorBotID = &botID
+	in.ReplyToAskID = nil
+	in.SelectedOptionID = nil
+	cmtView, err := s.AddComment(ctx, itemID, in)
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +230,7 @@ func (s *Service) InternalAddComment(
 			row.ID,
 			row.Title,
 			Status(row.Status),
-			body,
+			cmtView.Body,
 		); node != nil {
 			if s.backfillCommentSource(ctx, row.ID, cmtView.ID, node.SessionID, node.NodeID, runIDPtr) {
 				cmtView.Source = sourceViewFromNode(node, runIDPtr)
@@ -275,6 +289,15 @@ func (s *Service) InternalCheckReadScope(ctx context.Context, caller InternalCal
 		return err
 	}
 	return s.assertInternalScope(ctx, row, caller, true)
+}
+
+// InternalCheckWriteScope verifies that caller has write visibility on itemID.
+func (s *Service) InternalCheckWriteScope(ctx context.Context, caller InternalCallerScope, itemID string) error {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	return s.assertInternalScope(ctx, row, caller, false)
 }
 
 // InternalDeleteItem deletes a work item strictly originated by caller.BotID.
@@ -365,15 +388,76 @@ func (s *Service) InternalGetArtifactMetadata(
 	return s.GetArtifactMetadata(ctx, itemID, relPath)
 }
 
+// CheckBotWriteScopeInTx verifies inside an open database query/transaction
+// whether (botID, sessionID) holds write scope on row: owner/origin Bot,
+// assigned/origin/coordinator of row.SwarmTaskID, or an explicit
+// work_item_shares row with access_level='write'. Unauthorized callers receive
+// 403 WORK_ITEM_SCOPE_FORBIDDEN.
+func CheckBotWriteScopeInTx(
+	ctx context.Context,
+	q *query.Query,
+	row *model.WorkItem,
+	botID, sessionID string,
+) error {
+	cleanBot := strings.TrimSpace(botID)
+	cleanSess := strings.TrimSpace(sessionID)
+	if row == nil || cleanBot == "" {
+		return errno.WorkItemScopeForbidden.WithMessage("Authenticated Bot write scope is required for this work item.")
+	}
+	if isBotOwnerOrOrigin(row, cleanBot) {
+		return nil
+	}
+	if row.SwarmTaskID != nil && strings.TrimSpace(*row.SwarmTaskID) != "" {
+		task, err := q.SwarmTask.WithContext(ctx).
+			Where(q.SwarmTask.ID.Eq(strings.TrimSpace(*row.SwarmTaskID))).
+			First()
+		if err == nil && task != nil {
+			if (task.AssignedBotID != nil && *task.AssignedBotID == cleanBot) ||
+				(task.OriginBotID != nil && *task.OriginBotID == cleanBot) ||
+				(cleanSess != "" && task.CoordinatorSessionID == cleanSess) {
+				return nil
+			}
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	shareWriteCnt, sErr := q.WorkItemShare.WithContext(ctx).
+		Where(
+			q.WorkItemShare.ItemID.Eq(row.ID),
+			q.WorkItemShare.BotID.Eq(cleanBot),
+			q.WorkItemShare.AccessLevel.Eq(string(ShareAccessWrite)),
+		).
+		Count()
+	if sErr != nil {
+		return sErr
+	}
+	if shareWriteCnt > 0 {
+		return nil
+	}
+	return errno.WorkItemScopeForbidden.WithMessage(
+		fmt.Sprintf("Bot %q is not authorized to modify work item %q.", cleanBot, row.ID),
+	).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": cleanBot})
+}
+
 // RecordBotStatusComment records a Bot-to-Bot status update directly on the
-// target work item's timeline without waking any peer Bot session.
+// target work item's timeline after verifying write scope for authorBotID.
 func (s *Service) RecordBotStatusComment(
 	ctx context.Context,
-	itemID, authorBotID, body string,
+	itemID, authorBotID, callerSessionID, body string,
 ) (string, error) {
 	botID := strings.TrimSpace(authorBotID)
 	if botID == "" {
 		return "", errno.ValidationError.WithMessage("author_bot_id is required to record a status comment.")
+	}
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return "", err
+	}
+	if err := s.assertInternalScope(ctx, row, InternalCallerScope{
+		BotID:     botID,
+		SessionID: strings.TrimSpace(callerSessionID),
+	}, false); err != nil {
+		return "", err
 	}
 	cmt, err := s.AddComment(ctx, itemID, CreateCommentInput{
 		AuthorKind:  CommentAuthorBot,

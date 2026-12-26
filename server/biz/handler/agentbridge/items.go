@@ -234,7 +234,20 @@ func (h *Handler) InternalAddWorkItemComment(ctx context.Context, c *app.Request
 		WriteDomainError(c, err)
 		return
 	}
-	resp, err := h.items.InternalAddComment(ctx, *scope, req.GetItemId(), req.GetBody(), req.GetAttachments())
+	var progress *workitem.ProgressPayload
+	if req.Progress != nil {
+		pct := int(req.Progress.GetPercent())
+		progress = &workitem.ProgressPayload{
+			Percent: &pct,
+			Note:    req.Progress.GetNote(),
+		}
+	}
+	resp, err := h.items.InternalAddCommentWithOptions(ctx, *scope, req.GetItemId(), workitem.CreateCommentInput{
+		Kind:        workitem.CommentKind(strings.TrimSpace(req.GetKind())),
+		Body:        req.GetBody(),
+		Attachments: req.GetAttachments(),
+		Progress:    progress,
+	})
 	if err != nil {
 		WriteDomainError(c, err)
 		return

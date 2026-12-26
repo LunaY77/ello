@@ -896,6 +896,7 @@ func newItemsProgressCmd(rt *cliRuntime) *cobra.Command {
 			var (
 				commentID string
 				createdAt string
+				kind      = "progress"
 			)
 			if rt.hasBridgeConfig(cmd) {
 				client, _, err := rt.bridgeClient(cmd, hint)
@@ -904,13 +905,21 @@ func newItemsProgressCmd(rt *cliRuntime) *cobra.Command {
 				}
 				resp, err := client.InternalAddWorkItemComment(cmd.Context(), &api.InternalAddWorkItemCommentRequest{
 					ItemId: itemID,
+					Kind:   "progress",
 					Body:   body,
+					Progress: &api.InternalWorkItemProgressPayload{
+						Percent: int32(percent),
+						Note:    cleanNote,
+					},
 				})
 				if err != nil {
 					return rt.failAPI(err, hint)
 				}
 				commentID = resp.Id
 				createdAt = resp.CreatedAt
+				if strings.TrimSpace(resp.Kind) != "" {
+					kind = resp.Kind
+				}
 			} else {
 				client, err := rt.publicClient(cmd, hint)
 				if err != nil {
@@ -919,19 +928,28 @@ func newItemsProgressCmd(rt *cliRuntime) *cobra.Command {
 				resp, err := client.AddWorkItemComment(cmd.Context(), &api.AddWorkItemCommentRequest{
 					ItemId:     itemID,
 					AuthorKind: "user",
+					Kind:       "progress",
 					Body:       body,
+					Progress: &api.WorkItemProgressPayload{
+						Percent: int32(percent),
+						Note:    cleanNote,
+					},
 				})
 				if err != nil {
 					return rt.failAPI(err, hint)
 				}
 				commentID = resp.Id
 				createdAt = resp.CreatedAt
+				if strings.TrimSpace(resp.Kind) != "" {
+					kind = resp.Kind
+				}
 			}
 			if rt.isJSON() {
 				out := map[string]any{
 					"ok":         true,
 					"item_id":    itemID,
 					"comment_id": commentID,
+					"kind":       kind,
 					"percent":    percent,
 					"body":       body,
 					"created_at": createdAt,

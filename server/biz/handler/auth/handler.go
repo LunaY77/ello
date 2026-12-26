@@ -20,19 +20,35 @@ import (
 
 const defaultChangesLimit = 200
 
-// Handler wires the 13 auth control-plane routes to domain services and the
+// Handler wires the auth control-plane routes to domain services and the
 // realtime Hub via explicit constructor injection.
 type Handler struct {
-	devices   *authsvc.DeviceAuthService
-	settings  *authsvc.SettingsService
-	events    *authsvc.EventsService
-	bootstrap *authsvc.BootstrapService
-	hub       *realtime.Hub
+	devices          *authsvc.DeviceAuthService
+	settings         *authsvc.SettingsService
+	events           *authsvc.EventsService
+	bootstrap        *authsvc.BootstrapService
+	hub              *realtime.Hub
+	whoAmIResolver   WhoAmIAgentContextResolver
+	publicURLFn      func() string
+	bundledSkillPath string
 }
 
 // NewHandler constructs a thin control-plane Handler.
-func NewHandler(devices *authsvc.DeviceAuthService, settings *authsvc.SettingsService, events *authsvc.EventsService, bootstrap *authsvc.BootstrapService, hub *realtime.Hub) *Handler {
-	return &Handler{devices: devices, settings: settings, events: events, bootstrap: bootstrap, hub: hub}
+func NewHandler(
+	devices *authsvc.DeviceAuthService,
+	settings *authsvc.SettingsService,
+	events *authsvc.EventsService,
+	bootstrap *authsvc.BootstrapService,
+	hub *realtime.Hub,
+	opts ...Option,
+) *Handler {
+	h := &Handler{devices: devices, settings: settings, events: events, bootstrap: bootstrap, hub: hub}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 // GetHealth handles GET /v1/health.

@@ -30,6 +30,8 @@ func postProcessPublicOpenAPI(doc map[string]any, fds *descriptorpb.FileDescript
 	applyOptionalRequestBodies(doc, schemas)
 	applyOpenAPIEnums(doc, schemas)
 	applyResponseStatusCodes(doc)
+	applyProtoCommentsToOpenAPI(doc, schemas, fds)
+	ensureSecuritySchemes(doc)
 	ensureErrorSchemas(schemas)
 }
 
@@ -370,7 +372,6 @@ func hasOmitEmptyGoTag(opts *descriptorpb.FieldOptions) bool {
 	if opts == nil {
 		return true
 	}
-	const extFieldGoTag uint64 = 51001
 	tag := readStringExt(opts, extFieldGoTag)
 	return tag == "" || strings.Contains(tag, ",omitempty")
 }

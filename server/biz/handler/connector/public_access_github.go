@@ -370,6 +370,8 @@ func (h *Handler) UpdateGitHubPolicy(ctx context.Context, c *app.RequestContext)
 }
 
 // ListConnectorAuditLogs handles GET /v1/connectors/audit-logs.
+// RoleAgentRun callers are strictly confined to GitHub audit entries belonging
+// to their own authenticated Bot ID.
 func (h *Handler) ListConnectorAuditLogs(ctx context.Context, c *app.RequestContext) {
 	var req connmodel.ListConnectorAuditLogsRequest
 	if err := pack.Bind(c, &req); err != nil {
@@ -381,14 +383,31 @@ func (h *Handler) ListConnectorAuditLogs(ctx context.Context, c *app.RequestCont
 		h.writeError(c, err)
 		return
 	}
-	page, err := h.listConnectorAuditLogs(ctx, conncore.AuditLogFilter{
-		Kind:        req.GetKind(),
-		ConnectorID: req.GetCid(),
-		BotID:       req.GetBotId(),
-		Outcome:     req.GetOutcome(),
+	filter := conncore.AuditLogFilter{
+		Kind:        strings.TrimSpace(req.GetKind()),
+		ConnectorID: strings.TrimSpace(req.GetCid()),
+		BotID:       strings.TrimSpace(req.GetBotId()),
+		Outcome:     strings.TrimSpace(req.GetOutcome()),
 		Cursor:      req.GetCursor(),
 		Limit:       limit,
-	})
+	}
+	if scope, isAgent := resolvePublicConnectorAgentScope(ctx, c); isAgent {
+		if scope == nil || strings.TrimSpace(scope.BotID) == "" {
+			h.writeError(c, errno.Forbidden.WithMessage("Authenticated agent run scope is required."))
+			return
+		}
+		if filter.Kind != "" && !strings.EqualFold(filter.Kind, conngh.KindGitHub) {
+			h.writeError(c, errno.Forbidden.WithMessage("Agent run callers may only query github connector audit logs."))
+			return
+		}
+		if filter.BotID != "" && filter.BotID != scope.BotID {
+			h.writeError(c, errno.Forbidden.WithMessage("Agent run callers may only query audit logs for their own Bot."))
+			return
+		}
+		filter.Kind = conngh.KindGitHub
+		filter.BotID = scope.BotID
+	}
+	page, err := h.listConnectorAuditLogs(ctx, filter)
 	if err != nil {
 		h.writeError(c, err)
 		return
