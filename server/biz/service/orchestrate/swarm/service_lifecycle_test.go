@@ -10,6 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/LunaY77/ello/server/biz/dal"
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -24,6 +28,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 type swarmTestActor struct {
@@ -1280,5 +1285,121 @@ func TestValidateSessionOverridesRejectsInvalidHarnessAndThinkingWithoutModel(t 
 		ThinkingEffort:  &badThinking,
 	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected Followup ValidationError for invalid thinking_effort without model, got %v", err)
+	}
+}
+
+func TestSwarmCompleteTraceparentFallbackWhenNoInboundHeader(t *testing.T) {
+	ctx := context.Background()
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	memExp := tracetest.NewInMemoryExporter()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	otel.SetTracerProvider(tp)
+	otel.SetTextMapPropagator(tracer.NewW3CPropagator())
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	db := openSwarmTestDB(t)
+	sched := &stubSwarmScheduler{}
+	lead := seedSwarmActor(t, db, "LeadTrace")
+	worker := seedSwarmActor(t, db, "WorkerTrace")
+
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// 1. Spawn task under Coordinator's trace so swarm_dispatches.traceparent is recorded.
+	coordCtx, coordSpan := tracer.StartSpan(ctx, "coordinator.root")
+	coordTP, _ := tracer.InjectTraceHeaders(coordCtx)
+	sp1, err := svc.Spawn(coordCtx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Traceparent:          &coordTP,
+		Spec: swarm.SpawnSpec{
+			To:    worker.BotName,
+			Title: "Trace fallback task",
+		},
+		DispatchRun: true,
+	})
+	coordSpan.End()
+	if err != nil {
+		t.Fatalf("Spawn #1: %v", err)
+	}
+
+	// Complete with a brand-new LOCAL root span (simulating an HTTP server span
+	// with NO inbound Traceparent header): MUST fall back to dispRow.Traceparent.
+	localHTTPCtx, localHTTPSpan := tracer.StartSpan(ctx, "http.no_inbound_traceparent")
+	summary1 := "done without inbound header"
+	if _, err := svc.Complete(localHTTPCtx, swarm.CompleteTaskInput{
+		TaskID:          sp1.Task.ID,
+		DispatchID:      sp1.Dispatch.ID,
+		CallerSessionID: sp1.Target.SessionID,
+		CallerBotID:     worker.BotID,
+		Status:          swarm.SwarmTaskCompleted,
+		Summary:         &summary1,
+	}); err != nil {
+		t.Fatalf("Complete #1: %v", err)
+	}
+	localHTTPSpan.End()
+
+	sub1 := sched.lastSubmission()
+	if sub1.Traceparent == nil || *sub1.Traceparent != coordTP {
+		got := "<nil>"
+		if sub1.Traceparent != nil {
+			got = *sub1.Traceparent
+		}
+		t.Fatalf("expected coordinator notification to fall back to dispatch traceparent %q, got %q", coordTP, got)
+	}
+
+	// 2. Spawn another task and complete WITH an inbound remote parent header:
+	// MUST prefer the inbound propagated span over dispRow.Traceparent.
+	coordCtx2, coordSpan2 := tracer.StartSpan(ctx, "coordinator.root.2")
+	coordTP2, _ := tracer.InjectTraceHeaders(coordCtx2)
+	sp2, err := svc.Spawn(coordCtx2, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Traceparent:          &coordTP2,
+		Spec: swarm.SpawnSpec{
+			To:    worker.BotName,
+			Title: "Trace inbound header task",
+		},
+		DispatchRun: true,
+	})
+	coordSpan2.End()
+	if err != nil {
+		t.Fatalf("Spawn #2: %v", err)
+	}
+
+	remoteParentCtx, remoteParentSpan := tracer.StartSpan(ctx, "worker.caller")
+	inboundHeaderTP, _ := tracer.InjectTraceHeaders(remoteParentCtx)
+	remoteParentSpan.End()
+
+	extractedCtx := tracer.ExtractTraceContext(ctx, inboundHeaderTP, "")
+	inboundHTTPCtx, inboundHTTPSpan := tracer.StartSpan(extractedCtx, "http.with_inbound_traceparent")
+	expectedInboundTP, _ := tracer.InjectTraceHeaders(inboundHTTPCtx)
+	summary2 := "done with inbound header"
+	if _, err := svc.Complete(inboundHTTPCtx, swarm.CompleteTaskInput{
+		TaskID:          sp2.Task.ID,
+		DispatchID:      sp2.Dispatch.ID,
+		CallerSessionID: sp2.Target.SessionID,
+		CallerBotID:     worker.BotID,
+		Status:          swarm.SwarmTaskCompleted,
+		Summary:         &summary2,
+	}); err != nil {
+		t.Fatalf("Complete #2: %v", err)
+	}
+	inboundHTTPSpan.End()
+
+	sub2 := sched.lastSubmission()
+	if sub2.Traceparent == nil || *sub2.Traceparent != expectedInboundTP {
+		got := "<nil>"
+		if sub2.Traceparent != nil {
+			got = *sub2.Traceparent
+		}
+		t.Fatalf("expected coordinator notification to prefer inbound traceparent %q, got %q", expectedInboundTP, got)
 	}
 }

@@ -181,6 +181,8 @@ type ResolvedEventWait struct {
 	WaitKind        string
 	MatchRefID      string
 	PromptNote      string
+	Traceparent     string
+	Tracestate      string
 }
 
 // ArmEventWaitParams describes a persistent event_wait row to create inside an
@@ -193,6 +195,8 @@ type ArmEventWaitParams struct {
 	MatchRefID      string
 	DeadlineISO     *string
 	PromptNote      string
+	Traceparent     *string
+	Tracestate      *string
 }
 
 // EventWaitResolver atomically arms and resolves matching active event_waits

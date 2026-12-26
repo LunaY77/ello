@@ -38,6 +38,8 @@ func newEventWait(db *gorm.DB, opts ...gen.DOOption) eventWait {
 	_eventWait.PromptNote = field.NewString(tableName, "prompt_note")
 	_eventWait.State = field.NewString(tableName, "state")
 	_eventWait.OutcomeJSON = field.NewString(tableName, "outcome_json")
+	_eventWait.Traceparent = field.NewString(tableName, "traceparent")
+	_eventWait.Tracestate = field.NewString(tableName, "tracestate")
 	_eventWait.CreatedAt = field.NewString(tableName, "created_at")
 	_eventWait.ResolvedAt = field.NewString(tableName, "resolved_at")
 
@@ -60,6 +62,8 @@ type eventWait struct {
 	PromptNote      field.String
 	State           field.String
 	OutcomeJSON     field.String
+	Traceparent     field.String
+	Tracestate      field.String
 	CreatedAt       field.String
 	ResolvedAt      field.String
 
@@ -88,6 +92,8 @@ func (e *eventWait) updateTableName(table string) *eventWait {
 	e.PromptNote = field.NewString(table, "prompt_note")
 	e.State = field.NewString(table, "state")
 	e.OutcomeJSON = field.NewString(table, "outcome_json")
+	e.Traceparent = field.NewString(table, "traceparent")
+	e.Tracestate = field.NewString(table, "tracestate")
 	e.CreatedAt = field.NewString(table, "created_at")
 	e.ResolvedAt = field.NewString(table, "resolved_at")
 
@@ -116,7 +122,7 @@ func (e *eventWait) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (e *eventWait) fillFieldMap() {
-	e.fieldMap = make(map[string]field.Expr, 12)
+	e.fieldMap = make(map[string]field.Expr, 14)
 	e.fieldMap["id"] = e.ID
 	e.fieldMap["target_bot_id"] = e.TargetBotID
 	e.fieldMap["target_session_id"] = e.TargetSessionID
@@ -127,6 +133,8 @@ func (e *eventWait) fillFieldMap() {
 	e.fieldMap["prompt_note"] = e.PromptNote
 	e.fieldMap["state"] = e.State
 	e.fieldMap["outcome_json"] = e.OutcomeJSON
+	e.fieldMap["traceparent"] = e.Traceparent
+	e.fieldMap["tracestate"] = e.Tracestate
 	e.fieldMap["created_at"] = e.CreatedAt
 	e.fieldMap["resolved_at"] = e.ResolvedAt
 }

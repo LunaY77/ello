@@ -70,6 +70,8 @@ type CreateInput struct {
 	Timeout         time.Duration
 	DeadlineAt      *time.Time
 	PromptNote      string
+	Traceparent     string
+	Tracestate      string
 }
 
 // ListInput filters persisted event_waits rows.

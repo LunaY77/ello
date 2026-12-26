@@ -24,6 +24,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -217,16 +218,25 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	}
 
 	redactor := NewSecretRedactorAdapter(apiToken)
+	for _, envKey := range []string{"LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"} {
+		if secret := strings.TrimSpace(os.Getenv(envKey)); secret != "" {
+			redactor.RegisterSecret(secret)
+		}
+	}
 	middleware.RegisterGoPoolPanicHandler(func(_ context.Context, r any, stack []byte) {
 		msg := redactor.RedactText(fmt.Sprintf("gopool panic recovered: %v\n%s\n", r, string(stack)))
 		_, _ = io.WriteString(errWriter, msg)
 	})
 
 	shutdownTracer, err := tracer.Init(tracer.Config{
-		ServiceName:  opts.Config.Telemetry.ServiceName,
-		OTLPEndpoint: opts.Config.Telemetry.OTLPEndpoint,
-		Health:       tracer.ProcessExportHealth(),
-		Redactor:     redactor.Redactor(),
+		ServiceName:    opts.Config.Telemetry.ServiceName,
+		Exporter:       tracer.ExporterKind(firstNonEmptyStr(strings.TrimSpace(os.Getenv("ELLO_TELEMETRY_EXPORTER")), strings.TrimSpace(opts.Config.Telemetry.Exporter))),
+		ContentPolicy:  tracer.ContentPolicy(firstNonEmptyStr(strings.TrimSpace(os.Getenv("ELLO_TELEMETRY_CONTENT_POLICY")), strings.TrimSpace(opts.Config.Telemetry.ContentPolicy))),
+		OTLPEndpoint:   opts.Config.Telemetry.OTLPEndpoint,
+		FileDir:        firstNonEmptyStr(strings.TrimSpace(os.Getenv("ELLO_TELEMETRY_FILE_DIR")), strings.TrimSpace(opts.Config.Telemetry.FileDir)),
+		DefaultFileDir: filepath.Join(dataDir, "traces"),
+		Health:         tracer.ProcessExportHealth(),
+		Redactor:       redactor.Redactor(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("init otel tracer: %w", err)

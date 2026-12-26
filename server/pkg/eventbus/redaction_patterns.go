@@ -45,8 +45,8 @@ var (
 	// Raw JSON sensitive headers/fields (deliberately excluding protocol fields code/key).
 	jsonHeaderSecretRe = regexp.MustCompile(
 		`(?i)("(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|` +
-			`api_key|apikey|access_token|refresh_token|id_token|auth_token|session_token|client_secret|` +
-			`private_key|secret_key|password|passwd)"[ \t]*:[ \t]*")([^"\\]*(?:\\.[^"\\]*)*)(")`,
+			`api_key|apikey|access_token|refresh_token|id_token|auth_token|session_token|run_token|device_token|` +
+			`client_secret|secret|private_key|secret_key|password|passwd|pwd)"[ \t]*:[ \t]*")([^"\\]*(?:\\.[^"\\]*)*)(")`,
 	)
 
 	// Full-line HTTP sensitive headers.
@@ -61,7 +61,7 @@ var (
 
 	// Environment or dotenv-style sensitive assignments.
 	envAssignmentRe = regexp.MustCompile(
-		`(?i)\b([A-Z0-9_]*(?:API_KEY|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|` +
+		`(?i)\b([A-Z0-9_]*(?:API_KEY|PUBLIC_KEY|ACCESS_TOKEN|REFRESH_TOKEN|RUN_TOKEN|SECRET_KEY|CLIENT_SECRET|` +
 			`AUTH_TOKEN|DEVICE_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD))[ \t]*=[ \t]*` +
 			`(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'"&;,)}\]]+))`,
 	)
@@ -75,6 +75,8 @@ var (
 	// High-confidence platform & LLM provider token patterns.
 	apiKeyPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`\bello_dev_[A-Za-z0-9._-]{8,}\b`),
+		regexp.MustCompile(`\bert_[A-Za-z0-9._-]{16,}\b`),
+		regexp.MustCompile(`\b(?:pk|sk)-lf-[A-Za-z0-9._-]{8,}\b`),
 		regexp.MustCompile(`\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{20,}\b`),
 		regexp.MustCompile(`\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}\b`),
 		regexp.MustCompile(`\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b`),
@@ -100,6 +102,7 @@ var (
 		"id_token":            {},
 		"auth_token":          {},
 		"session_token":       {},
+		"run_token":           {},
 		"device_token":        {},
 		"client_secret":       {},
 		"secret":              {},
@@ -132,6 +135,7 @@ var (
 		"id_token":            {},
 		"auth_token":          {},
 		"session_token":       {},
+		"run_token":           {},
 		"device_token":        {},
 		"client_secret":       {},
 		"secret":              {},

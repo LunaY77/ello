@@ -26,6 +26,7 @@ import (
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 // MintRunSubprocessEnv mints a single-run token and constructs the isolated
@@ -90,6 +91,14 @@ func MintRunSubprocessEnv(
 		applyBundledElloCLIEnv(env, cliPath, os.Environ(), runtime.GOOS)
 	}
 	extraPass := map[string]struct{}{"ELLO_RUN_TOKEN": {}}
+	if tp, ts := tracer.InjectTraceHeaders(ctx); tp != "" {
+		env["TRACEPARENT"] = tp
+		extraPass["TRACEPARENT"] = struct{}{}
+		if ts != "" {
+			env["TRACESTATE"] = ts
+			extraPass["TRACESTATE"] = struct{}{}
+		}
+	}
 	cleanup := func() { tokens.Revoke(tok) }
 	return env, extraPass, cleanup
 }
@@ -249,12 +258,14 @@ func buildInternalBridgeServer(
 	// Security invariant: the Internal Agent Bridge accepts callbacks exclusively
 	// from local agent subprocesses over loopback TCP or Unix domain sockets,
 	// rejecting LAN, Tailscale, and public transport peers even if exposed.
+	otelOpt, otelMw := middleware.NewOTelTracing()
 	ih := server.New(
 		server.WithListener(b.internalListener),
 		server.WithTransport(standard.NewTransporter),
 		server.WithCustomBinder(pack.NewStrictBinder()),
 		server.WithHandleMethodNotAllowed(true),
 		server.WithExitWaitTime(2*time.Second),
+		otelOpt,
 	)
 	ih.Use(
 		middleware.RecoveryWithHook(func(_ context.Context, _ *hertzapp.RequestContext, r any, stack []byte) {
@@ -262,6 +273,7 @@ func buildInternalBridgeServer(
 			_, _ = io.WriteString(errWriter, msg)
 		}),
 		middleware.RequestID(),
+		otelMw,
 		requireInternalLoopbackPeer(),
 		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)

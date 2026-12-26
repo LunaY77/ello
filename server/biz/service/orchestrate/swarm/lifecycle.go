@@ -19,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 // Cancel terminates any active or queued worker run FIRST via RunCancelPort
@@ -820,6 +821,28 @@ func (s *Service) deliverCoordinatorNotification(
 	if err != nil {
 		return err
 	}
+	var tpPtr, tsPtr *string
+	if tracer.HasRemoteParent(ctx) {
+		if tp, ts := tracer.InjectTraceHeaders(ctx); tp != "" {
+			tpPtr = optionalString(tp)
+			tsPtr = optionalString(ts)
+		}
+	}
+	if tpPtr == nil {
+		if dispRow, dErr := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
+			Select(s.db.ReaderQuery.SwarmDispatch.Traceparent, s.db.ReaderQuery.SwarmDispatch.Tracestate).
+			Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).First(); dErr == nil && dispRow != nil {
+			tpPtr = ports.CleanOptionalText(dispRow.Traceparent)
+			tsPtr = ports.CleanOptionalText(dispRow.Tracestate)
+		}
+	}
+	if tpPtr == nil {
+		if tp, ts := tracer.InjectTraceHeaders(ctx); tp != "" {
+			tpPtr = optionalString(tp)
+			tsPtr = optionalString(ts)
+		}
+	}
+
 	now := s.db.NowISO()
 	msgRow := &model.BotMessage{
 		ID:            msgID,
@@ -832,6 +855,8 @@ func (s *Service) deliverCoordinatorNotification(
 		PayloadJSON:   payloadJSON,
 		Status:        "pending",
 		DispatchID:    &dispatchID,
+		Traceparent:   tpPtr,
+		Tracestate:    tsPtr,
 		AwaitsAnswer:  0,
 		CreatedAt:     now,
 	}
@@ -875,6 +900,8 @@ func (s *Service) deliverCoordinatorNotification(
 		TriggerKind:  "swarm_critical_wake",
 		DeliveryMode: "auto",
 		SwarmID:      optionalString(task.SwarmID),
+		Traceparent:  tpPtr,
+		Tracestate:   tsPtr,
 	})
 	if subErr != nil {
 		if !errors.Is(subErr, errno.ServerDraining) {

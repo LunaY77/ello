@@ -302,14 +302,16 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	var (
 		authPayload    ACPSessionAuthPayload
 		hasSessionAuth bool
+		baseEnv        = core.BaseHostEnv()
 		procEnvMap     = req.Boundary.Env
 		procExtraPass  = req.Boundary.ExtraPass
 	)
 	if a.sessionAuth != nil {
 		authPayload, hasSessionAuth = ExtractSessionAuthPayload(req.Boundary.Env)
+		baseEnv = StripPerRunBridgeHostEnv(baseEnv)
 		procEnvMap, procExtraPass = StripPerRunBridgeEnv(req.Boundary.Env, req.Boundary.ExtraPass, a.sessionAuth.Dir())
 	}
-	env := SanitizeACPEnvWithExtraPass(core.BaseHostEnv(), procEnvMap, procExtraPass)
+	env := SanitizeACPEnvWithExtraPass(baseEnv, procEnvMap, procExtraPass)
 	key := a.buildPoolKey(env)
 	client, err := a.Pool.Acquire(ctx, key, req.Boundary.CWD, env)
 	if err != nil {

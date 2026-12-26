@@ -1,5 +1,5 @@
 # 本地开发专用 Langfuse v4 Docker Compose（全套组件，零公网暴露）
-# 安全边界：仅向宿主机暴露 127.0.0.1:3000；全部预置密钥与密码仅限 127.0.0.1 本地开发测试，切勿用于生产或公网环境。
+# 安全边界：仅向宿主机暴露 127.0.0.1:3000 与 MinIO 媒体端口 127.0.0.1:9090；全部预置密钥与密码仅限 127.0.0.1 本地开发测试，切勿用于生产或公网环境。
 
 name: ello-langfuse-local
 
@@ -117,10 +117,10 @@ services:
     logging: *logging-default
 
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8
+    image: clickhouse/clickhouse-server:26.3.62.3
     restart: unless-stopped
     # 保护 Mac 本地开发机内存，防止分析查询无限膨胀
-    mem_limit: 2g
+    mem_limit: 4g
     environment:
       CLICKHOUSE_DB: default
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-clickhouse}
@@ -157,6 +157,8 @@ services:
   minio:
     image: minio/minio
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9000"
     entrypoint: sh
     command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
     environment:
