@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 // HealthzResponse represents the payload returned by GET /healthz.
@@ -50,6 +51,28 @@ func (c *Client) WithIdempotencyKey(key string) *Client {
 		return c
 	}
 	return c.WithHeader("Idempotency-Key", strings.TrimSpace(key))
+}
+
+// DoRawJSON executes an arbitrary authenticated JSON HTTP request against the
+// control plane and returns the raw JSON response bytes (nil/empty on 204/HEAD).
+func (c *Client) DoRawJSON(ctx context.Context, method, reqPath string, query url.Values, body any) (json.RawMessage, error) {
+	var raw json.RawMessage
+	if err := c.tr.DoJSON(ctx, method, reqPath, query, body, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// StreamSSE subscribes to a control-plane Server-Sent Events stream using the
+// client's authenticated transport with Timeout: 0 and read-idle watchdog.
+func (c *Client) StreamSSE(
+	ctx context.Context,
+	reqPath string,
+	query url.Values,
+	opts transport.SSEOptions,
+	onEvent func(transport.SSEEvent) error,
+) error {
+	return c.tr.StreamSSE(ctx, reqPath, query, opts, onEvent)
 }
 
 // BrowserTabsRequest lists controlled browser tabs via POST /internal/v1/browser/tabs.

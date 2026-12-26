@@ -14654,6 +14654,92 @@
         ],
         "type": "object"
       },
+      "WorkbenchFocusRequest": {
+        "description": "WorkbenchFocusRequest requests desktop UI navigation to a target resource, file, URL, or view.",
+        "properties": {
+          "bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "file_path": {
+            "nullable": true,
+            "type": "string"
+          },
+          "focus": {
+            "nullable": true,
+            "type": "boolean"
+          },
+          "line": {
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "request_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "session_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "tab": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "url": {
+            "nullable": true,
+            "type": "string"
+          },
+          "worktree_id": {
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "WorkbenchFocusResponse": {
+        "description": "WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status.",
+        "properties": {
+          "ack_status": {
+            "type": "string"
+          },
+          "delivered_to_gui": {
+            "type": "boolean"
+          },
+          "focus": {
+            "type": "boolean"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "target_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "target_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ack_status",
+          "delivered_to_gui",
+          "focus",
+          "ok",
+          "request_id",
+          "target_type"
+        ],
+        "type": "object"
+      },
       "WorkbenchLeaseView": {
         "description": "WorkbenchLeaseView describes one active managed workbench lease.",
         "properties": {
@@ -19539,6 +19625,14 @@
               "nullable": true,
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "client",
+            "schema": {
+              "nullable": true,
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -24120,6 +24214,38 @@
           }
         },
         "summary": "Open a file in a Bot Space editor pane",
+        "tags": [
+          "WorkspaceRuntimeService"
+        ]
+      }
+    },
+    "/v1/workbench/focus": {
+      "post": {
+        "description": "Navigate desktop workbench to a target entity, file, URL, or view. Broadcasts a transient ui.navigate event to connected GUI clients and waits briefly for acknowledgement.",
+        "operationId": "WorkspaceRuntimeService_FocusWorkbench",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbenchFocusRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchFocusResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "summary": "Navigate desktop workbench to a target entity, file, URL, or view",
         "tags": [
           "WorkspaceRuntimeService"
         ]

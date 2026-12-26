@@ -17,7 +17,7 @@
 
 1. **`cli/` → 二进制 `ello`**（纯控制面与 Agent CLI）
    - `cli/go.mod` 严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何大模型 SDK。
-   - 仅依赖 `github.com/spf13/cobra` 与 Go 标准库 `net/http`（支持回环 HTTP、HTTPS 与 `unix://` UDS）。
+   - 仅依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq`（兼容 `go 1.25.0`、零 CGO）与 Go 标准库 `net/http`（支持回环 HTTP、HTTPS 与 `unix://` UDS）。
    - 提供 **87 条**面向控制面与本机桥接（68 条内部路由）的可执行子命令（18 个顶层命令组），不包含 `serve` 与 `db migrate`；默认支持 `--json` 结构化输出，非 TTY 自动关闭终端装饰，错误遵循 `{ok: false, error_code, message, usage_hint}`。
 2. **`server/cmd/ello-server/` → 二进制 `ello-server`**
    - `cmd/ello-server/main.go` 保持 **≤ 120 行薄入口**，Cobra 命令行定义位于 `cmd/ello-server/cli.go`（`serve`、`version`、`db migrate`、`devices list|revoke`、`telemetry export`）；所有运行时依赖注入装配、公开/内部双 Hertz 服务、优雅停机、`run/server.json` 发布与本地 `api.token` 管理集中在 **`server/biz/app/`**（`app.New(...) (*App, error)`，绝不在 `init()` 中 `panic`）。
@@ -45,7 +45,7 @@
 - **统一 `/v1/` 鉴权与 `RoleAgentRun` Token Scope 底座（`server/biz/middleware/`）**：
   - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**。
   - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 FORBIDDEN`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
-  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`workflows:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
+  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`workflows:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
 - **Handler 瘦身**：`biz/handler/` 只负责 `pack.Bind`/`pack.BindPatch`、主体/作用域提取、调用 `service` 与 `pack.OK/Created/NoContent/Error`，严禁 import `biz/dal/**` 或在 Handler 中编写业务状态机。
 
 ---
@@ -57,7 +57,7 @@
    - SSE 使用 Hertz 内置 `pkg/protocol/sse`，必须启用 **15 秒 `: ping\n\n` 心跳断连检测** + 显式 `/cancel` 路由（避免跨平台断连感知差异）。
    - WebSocket 统一采用 Hertz `pkg/common/adaptor.HertzHandler` + `github.com/gorilla/websocket`，优雅停机采用原子关闭标记 + 锁协调一次性踢出并等待 `wg`/`ctx` 完成；**严禁引入 `hertz-contrib/websocket` 或 `hertz-contrib/swagger`**。
 2. **IDL 驱动与 OpenAPI 零漂移**：
-   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（199 条路径 / 251 个操作，100% 操作 `summary` 覆盖率）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
+   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（200 条路径 / 252 个操作，100% 操作 `summary` 覆盖率）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
    - `idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端，**严禁泄漏任何 `/internal/` 路径到 `docs/openapi.json`**。
    - 严禁使用 `cloudwego/cwgo`。
 3. **透明可控的自研 Agent 工具箱**：

@@ -818,3 +818,38 @@ func TestGlobalEventBusRunActivityThrottlingAndBypass(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestGlobalEventBusActiveGUISubscriberCount(t *testing.T) {
+	bus := realtime.NewGlobalEventBus(32, 8, nil)
+	defer bus.Close()
+
+	if got := bus.ActiveGUISubscriberCount(); got != 0 {
+		t.Fatalf("initial ActiveGUISubscriberCount = %d, want 0", got)
+	}
+
+	// Non-GUI CLI subscribers MUST NOT increment ActiveGUISubscriberCount.
+	cliSub := bus.Subscribe("", "")
+	defer cliSub.Close("test_done")
+	cliSub2 := bus.SubscribeWithClient("", "", "cli")
+	defer cliSub2.Close("test_done")
+	if got := bus.ActiveGUISubscriberCount(); got != 0 {
+		t.Fatalf("ActiveGUISubscriberCount with CLI watchers = %d, want 0", got)
+	}
+
+	// GUI subscribers tagged with client=gui (case-insensitive) are counted accurately.
+	guiSub1 := bus.SubscribeWithClient("", "dev_desktop", "gui")
+	guiSub2 := bus.SubscribeWithClient("", "dev_mobile", " GUI ")
+	if got := bus.ActiveGUISubscriberCount(); got != 2 {
+		t.Fatalf("ActiveGUISubscriberCount with 2 GUI clients = %d, want 2", got)
+	}
+
+	guiSub1.Close("test_done")
+	if got := bus.ActiveGUISubscriberCount(); got != 1 {
+		t.Fatalf("ActiveGUISubscriberCount after closing 1 GUI client = %d, want 1", got)
+	}
+
+	guiSub2.Close("test_done")
+	if got := bus.ActiveGUISubscriberCount(); got != 0 {
+		t.Fatalf("ActiveGUISubscriberCount after closing all GUI clients = %d, want 0", got)
+	}
+}

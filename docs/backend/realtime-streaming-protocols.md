@@ -39,6 +39,7 @@
 ### 2.1 容量参数、心跳检测与慢消费者无死锁驱逐
 
 - **环形缓冲与队列**：内存重放环默认保留最新 **`1024` 帧**（`defaultMaxReplay`），单订阅者缓冲通道 **`256` 帧**（`defaultSubscriberQueueSize`）；启动时从 SQLite `change_events` 最大 `seq` 播种初始游标 `SeedSeq`。
+- **GUI 订阅者识别（`?client=gui`）**：桌面端/移动端 UI 建连 `GET /v1/events/stream?client=gui` 时，订阅条目会标记 `clientKind = "gui"` 并计入 `GlobalEventBus.ActiveGUISubscriberCount()`；无头 CLI 监听命令（如 `ello events watch`）绝不传 `client=gui`，不会被服务端误判为桌面端在线。
 - **跨平台 15 秒写错断连检测**：每隔 **`15 秒`** 写出标准 SSE 注释帧 `: ping\n\n`；底层 socket 一旦返回写错误立即感知半开连接并回收订阅协程。同时提供 `POST /v1/events/cancel`（返回 `{"cancelled":true,"stream_id":"..."}`）供客户端切主机或卸载时主动断流。
 - **非重入锁外驱逐不变量**：当某个慢客户端 `256` 帧缓冲满时，`PublishNamed` 先在 `b.mu` 锁内将其移出 `subscribers` 表，**释放 `b.mu` 后**再排空一格塞入 `resync_required(reason="slow_consumer")` 并调用 `sub.Close`，彻底杜绝 `Close -> removeSubscriber` 反向抢锁死锁。
 
@@ -96,6 +97,23 @@ sequenceDiagram
     Tracker->>GBus: PublishRunActivity(terminal) + ClearRunActivity(runID)
     Note over Tracker,GBus: 删除 byRun / bySession 与 runActivityState 条目，零内存泄漏
 ```
+
+**1.2 纯内存瞬态导航事件 `ui.navigate` 与 `POST /v1/workbench/focus`（不落 SQLite `change_events` 表）**：
+由 `POST /v1/workbench/focus`（放行 `RoleLocalAdmin`、`RoleUIClient` 与 `RoleAgentRun`，绑定 `workbench:focus` Scope）触发，用于从宿主机终端或受限 Agent Run 安全引导桌面端定位至 `session | bot | work_item | diff | terminal | file | browser | url | mission_control | workflows | settings`：
+
+```text
+id: 1054
+event: ui.navigate
+data: {"seq":1054,"event":"ui.navigate","entity":"workbench","entity_id":"nav_1","op":"navigate","payload":{"request_id":"nav_1","target_type":"work_item","target_id":"witem_01J...","bot_id":"bot_01J...","focus":false,"at":"2026-12-25T06:30:00.000Z"},"scope":{"bot_id":"bot_01J..."},"at":"2026-12-25T06:30:00.000Z"}
+```
+
+- **GUI 在线快路径与回执等待**：
+  - 当 `ActiveGUISubscriberCount() == 0` 时，服务端 0ms 立即返回 `{"ok":true,"request_id":"...","target_type":"...","focus":false,"delivered_to_gui":false,"ack_status":"no_gui_connected"}`，不阻塞也不拉起桌面端；
+  - 当 `ActiveGUISubscriberCount() > 0` 时，服务端先在 `workbench.Service.ackWaiters` 预注册 `request_id`，再经 `GlobalEventBus.PublishNamed("ui.navigate", "workbench", requestID, "navigate", nil, payload, scope, 0)` 广播纯内存瞬态帧，并等待 `POST /v1/workbench/ack`（兼容 `navigated`、`layout_applied`、`ignored`、`failed`）；超过 `1500ms` 未收到回执时返回 `delivered_to_gui: true, ack_status: "pending"`。
+- **防抢焦与范围隔离硬边界**：
+  - `RoleAgentRun` 请求无论请求体传何值，服务端一律强锁 `focus = false`；
+  - 仅本机回环/UDS 来源的 `RoleLocalAdmin` 允许 `focus = true`，其余（含 LAN/Tailscale `RoleUIClient`）一律强覆写为 `focus = false`；
+  - 服务端校验目标实体存在性（不存在返回 `404`），并对 `RoleAgentRun` 叠加归属与可见性隔离：`session` 限本人或可观测子会话、`work_item` 强制通过工作项读权限校验、`file`/`diff` 严格限定在可见工作树或受管目录内（拦截 `..` 与符号链接逃逸）、`terminal` 限本人租约或工作树范围、`url`/`browser` 仅放行 `http://`/`https://` 或受限目录内 `.html` 文件（严禁 `javascript:`、`data:` 及越界 `file://`）。
 
 **2. 游标失效重同步指令帧（严禁带 `id:` 行，防止污染客户端 `Last-Event-ID`）**：
 当重连携带的 `Last-Event-ID` 命中 `invalid_cursor`、`cursor_ahead`、`cursor_evicted` 或运行期触发 `slow_consumer` 时下发：
@@ -184,6 +202,17 @@ sequenceDiagram
 | 18 | `system.notice` | 系统时间线 | 时间线结构化通知（含 `session.activity` 统一活动流动词 `item_updated\|asked\|commented\|handed\|spawned\|watch_armed\|watch_over\|watch_cancelled`、`bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并）；工作项活动行与唤醒节点落盘后经不递增 `revision` 的小事务回写原话锚点并广播 `work_item` `entity.changed` 增量刷新 |
 | 19 | `error` | 异常上报 | `{"code": "<ERRNO_KEY>", "message": "<脱敏可读错误说明>"}` |
 | 20 | `resync_required` | 断线重同步 | 无 `id:` 行：`{event: "resync_required", session_id, reason: "cursor_evicted\|cursor_ahead\|invalid_cursor", requested_seq, oldest_available_seq, latest_seq, at}` |
+
+### 3.3 CLI 纯标准库 `StreamSSE` 游标与断流消费规范
+
+独立 `ello` CLI（`cli/internal/transport/sse.go`）基于 Go 标准库实现零第三方依赖的 SSE 消费器，支撑 `ello events watch`、`ello session stream` 与 `ello session send --stream`：
+
+- **独立零超时客户端与有界行读取**：共享基础 `http.Transport`（保留 UDS dialer 与非环回明文 HTTP 拒绝策略）构造专用 `Timeout: 0` 流客户端；严禁使用 64 KiB 上限的 `bufio.Scanner`，统一采用 `bufio.Reader.ReadSlice('\n')` 搭配 `8 MiB` 单行硬上限，严格按 WHATWG SSE 规范兼容 `\r\n`/`\n` 并以 `\n` 拼接多行 `data:`。
+- **45 秒读空闲看门狗与首帧握手**：每条事件帧与注释行（`:connected`、`: ping`）均刷新 `45 秒` 读空闲计时器；收到首条 `:connected` 注释帧时触发 `OnConnected` 回调。`ello session send --stream` 严格先连 `GET /v1/sessions/:sid/stream` 并等到 `:connected` 后再发送 `POST /v1/sessions/:sid/messages`，同时在拿到 `202 Accepted` 的 `run_id` 前暂存早到帧，保证零漏首帧。
+- **游标保真与 `resync_required` / `slow_consumer` EOF 处理**：
+  - 仅在事件帧携带非空 `id:` 时更新 `LastEventID`，无 `id:` 的 `resync_required` 帧绝不覆写已保存游标；
+  - `ello events watch` 走 `GET /v1/events/stream`（传 `Last-Event-ID` / `?after=<seq>`，绝不传 `client=gui`），`ello session stream` 走 `GET /v1/sessions/:sid/stream`（传 `Last-Event-ID` / `?last_event_id=<id>`）；两者均为宿主专属命令，在 Agent Run 下本地 Fail-Closed 返回退出码 `3` + `HOST_TOKEN_REQUIRED`；
+  - 收到 `resync_required` 时向 `stdout` 输出结构化提示并立即退出避免死循环；遇到 `slow_consumer` 导致的非预期 EOF 时通过 RFC 7807 `stderr` 错误信封回传 `STREAM_CLOSED` 与最后 `last_event_id` 续读命令提示并以退出码 `1` 退出。
 
 ---
 

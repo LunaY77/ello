@@ -648,6 +648,32 @@ message WorkbenchCleanupResponse {
   repeated int32 released_ports = 4 [(api.go_tag) = 'json:"released_ports"'];
 }
 
+// WorkbenchFocusRequest requests desktop UI navigation to a target resource, file, URL, or view.
+message WorkbenchFocusRequest {
+  string target_type = 1 [(api.body) = "target_type"];
+  optional string target_id = 2 [(api.body) = "target_id"];
+  optional string bot_id = 3 [(api.body) = "bot_id"];
+  optional string session_id = 4 [(api.body) = "session_id"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  optional string file_path = 6 [(api.body) = "file_path"];
+  optional int32 line = 7 [(api.body) = "line"];
+  optional string url = 8 [(api.body) = "url"];
+  optional string tab = 9 [(api.body) = "tab"];
+  optional bool focus = 10 [(api.body) = "focus"];
+  optional string request_id = 11 [(api.body) = "request_id"];
+}
+
+// WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status.
+message WorkbenchFocusResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string request_id = 2 [(api.go_tag) = 'json:"request_id"'];
+  string target_type = 3 [(api.go_tag) = 'json:"target_type"'];
+  optional string target_id = 4;
+  bool focus = 5 [(api.go_tag) = 'json:"focus"'];
+  bool delivered_to_gui = 6 [(api.go_tag) = 'json:"delivered_to_gui"'];
+  string ack_status = 7 [(api.go_tag) = 'json:"ack_status"'];
+}
+
 // WorkspaceRuntimeService exposes public Workspace Runtime control-plane routes:
 // line-level code comments, managed PTY terminals, listening ports, sandboxed
 // worktree files/search, and unified /v1/workbench/* orchestration.
@@ -906,6 +932,15 @@ service WorkspaceRuntimeService {
     option (api.post) = "/v1/workbench/cleanup";
     option (google.api.http) = {
       post: "/v1/workbench/cleanup"
+      body: "*"
+    };
+  }
+
+  // Navigate desktop workbench to a target entity, file, URL, or view. Broadcasts a transient ui.navigate event to connected GUI clients and waits briefly for acknowledgement.
+  rpc FocusWorkbench(WorkbenchFocusRequest) returns (WorkbenchFocusResponse) {
+    option (api.post) = "/v1/workbench/focus";
+    option (google.api.http) = {
+      post: "/v1/workbench/focus"
       body: "*"
     };
   }

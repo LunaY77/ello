@@ -3320,6 +3320,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/workbench/focus': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Navigate desktop workbench to a target entity, file, URL, or view
+     * @description Navigate desktop workbench to a target entity, file, URL, or view. Broadcasts a transient ui.navigate event to connected GUI clients and waits briefly for acknowledgement.
+     */
+    post: operations['WorkspaceRuntimeService_FocusWorkbench'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/workbench/list': {
     parameters: {
       query?: never;
@@ -8560,6 +8580,31 @@ export interface components {
       ok: boolean;
       path: string;
     };
+    /** @description WorkbenchFocusRequest requests desktop UI navigation to a target resource, file, URL, or view. */
+    WorkbenchFocusRequest: {
+      bot_id?: string | null;
+      file_path?: string | null;
+      focus?: boolean | null;
+      /** Format: int32 */
+      line?: number | null;
+      request_id?: string | null;
+      session_id?: string | null;
+      tab?: string | null;
+      target_id?: string | null;
+      target_type?: string;
+      url?: string | null;
+      worktree_id?: string | null;
+    };
+    /** @description WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status. */
+    WorkbenchFocusResponse: {
+      ack_status: string;
+      delivered_to_gui: boolean;
+      focus: boolean;
+      ok: boolean;
+      request_id: string;
+      target_id?: string | null;
+      target_type: string;
+    };
     /** @description WorkbenchLeaseView describes one active managed workbench lease. */
     WorkbenchLeaseView: {
       browser_tab_ids: string[];
@@ -11085,6 +11130,7 @@ export interface operations {
         after?: number | null;
         ticket?: string | null;
         last_event_id?: string | null;
+        client?: string | null;
       };
       header?: never;
       path?: never;
@@ -13845,6 +13891,30 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['WorkbenchFileOpenResponse'];
+        };
+      };
+    };
+  };
+  WorkspaceRuntimeService_FocusWorkbench: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['WorkbenchFocusRequest'];
+      };
+    };
+    responses: {
+      /** @description OK */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['WorkbenchFocusResponse'];
         };
       };
     };

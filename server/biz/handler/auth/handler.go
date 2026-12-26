@@ -226,7 +226,7 @@ func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 			cleanup = h.devices.TrackSSEConnection(deviceID)
 		}
 	}
-	h.hub.ServeGlobalSSE(ctx, c, cursor, deviceID, cleanup)
+	h.hub.ServeGlobalSSEWithClient(ctx, c, cursor, deviceID, req.GetClient(), cleanup)
 }
 
 // GetSettings handles GET /v1/settings.

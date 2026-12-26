@@ -50,9 +50,23 @@ type SessionEventPublisher interface {
 	PublishSessionEvent(sessionID, eventType, harness, runID string, payload any)
 }
 
-// GlobalEventPublisher broadcasts workbench.command frames onto the Global SSE
-// bus so UI clients viewing another Bot Space or Mission Control still receive
-// background staging and lease cleanup notifications.
+// GUISubscriberCounter reports the count of active Global SSE subscribers
+// registered with client=gui so workbench navigation avoids blocking when no
+// desktop UI is connected.
+type GUISubscriberCounter interface {
+	ActiveGUISubscriberCount() int
+}
+
+// WorkItemReadChecker enforces work-item read visibility for Agent Run callers.
+type WorkItemReadChecker func(ctx context.Context, botID, sessionID, swarmID, itemID string) error
+
+// ProjectVisibilityChecker reports whether targetProjectID is visible to an
+// Agent Run caller under three-tier project visibility rules.
+type ProjectVisibilityChecker func(ctx context.Context, botID, boundProjectID, targetProjectID string) (bool, error)
+
+// GlobalEventPublisher broadcasts workbench.command and ui.navigate frames onto
+// the Global SSE bus so UI clients viewing another Bot Space or Mission Control
+// still receive background staging, navigation, and lease cleanup notifications.
 type GlobalEventPublisher interface {
 	PublishNamed(
 		eventName string,
@@ -73,7 +87,9 @@ type CallerScope struct {
 	BotID      string
 	ProjectID  string
 	WorktreeID string
+	SwarmID    string
 	Harness    string
+	IsAgentRun bool
 }
 
 // AckRecord stores a frontend layout confirmation received on POST /v1/workbench/ack.
@@ -309,6 +325,9 @@ type ServiceConfig struct {
 	Leases           *proc.LeaseManager
 	SessionPublisher SessionEventPublisher
 	GlobalPublisher  GlobalEventPublisher
+	GUICounter       GUISubscriberCounter
+	WorkItemChecker  WorkItemReadChecker
+	ProjectVisible   ProjectVisibilityChecker
 	Redactor         *eventbus.SecretRedactor
 	AckWaitTimeout   time.Duration
 	ProbeInterval    time.Duration
@@ -341,21 +360,24 @@ type workbenchTerminalMeta struct {
 // endpoints with strict caller scope isolation, real TCP/HTTP/regex readiness
 // probing, atomic stage rollback, and 4-level process-tree leases.
 type Service struct {
-	db            *dal.DBPair
-	elloHome      string
-	scratchBase   string
-	customScratch bool
-	terminals     *wsterm.Service
-	portScanner   *wsports.Scanner
-	leases        *proc.LeaseManager
-	sessionPub    SessionEventPublisher
-	globalPub     GlobalEventPublisher
-	redactor      *eventbus.SecretRedactor
-	ackWait       time.Duration
-	probeInterval time.Duration
-	httpClient    *http.Client
-	shellResolver func(requestedShell, configDefault string) (string, error)
-	cmdSeq        atomic.Uint64
+	db              *dal.DBPair
+	elloHome        string
+	scratchBase     string
+	customScratch   bool
+	terminals       *wsterm.Service
+	portScanner     *wsports.Scanner
+	leases          *proc.LeaseManager
+	sessionPub      SessionEventPublisher
+	globalPub       GlobalEventPublisher
+	guiCounter      GUISubscriberCounter
+	workItemChecker WorkItemReadChecker
+	projectVisible  ProjectVisibilityChecker
+	redactor        *eventbus.SecretRedactor
+	ackWait         time.Duration
+	probeInterval   time.Duration
+	httpClient      *http.Client
+	shellResolver   func(requestedShell, configDefault string) (string, error)
+	cmdSeq          atomic.Uint64
 
 	ackMu      sync.Mutex
 	ackWaiters map[string]chan AckRecord
@@ -414,28 +436,31 @@ func NewService(cfg ServiceConfig) *Service {
 		portScanner = wsports.NewScanner(wsports.Config{CacheTTL: -1})
 	}
 	svc := &Service{
-		db:            cfg.DB,
-		elloHome:      elloHome,
-		scratchBase:   scratchBase,
-		customScratch: customScratch,
-		terminals:     cfg.Terminals,
-		portScanner:   portScanner,
-		leases:        leases,
-		sessionPub:    cfg.SessionPublisher,
-		globalPub:     cfg.GlobalPublisher,
-		redactor:      cfg.Redactor,
-		ackWait:       ackWait,
-		probeInterval: probeInt,
-		httpClient:    client,
-		shellResolver: shellResolver,
-		browserOpener: cfg.BrowserOpener,
-		ackWaiters:    make(map[string]chan AckRecord),
-		ackHistory:    make(map[string]AckRecord),
-		browserTabs:   make(map[string]int),
-		namedTerms:    make(map[string]reusableTerminalRef),
-		termMeta:      make(map[string]*workbenchTerminalMeta),
-		probingTerms:  make(map[string]int),
-		openedOrigins: make(map[string]map[string]struct{}),
+		db:              cfg.DB,
+		elloHome:        elloHome,
+		scratchBase:     scratchBase,
+		customScratch:   customScratch,
+		terminals:       cfg.Terminals,
+		portScanner:     portScanner,
+		leases:          leases,
+		sessionPub:      cfg.SessionPublisher,
+		globalPub:       cfg.GlobalPublisher,
+		guiCounter:      cfg.GUICounter,
+		workItemChecker: cfg.WorkItemChecker,
+		projectVisible:  cfg.ProjectVisible,
+		redactor:        cfg.Redactor,
+		ackWait:         ackWait,
+		probeInterval:   probeInt,
+		httpClient:      client,
+		shellResolver:   shellResolver,
+		browserOpener:   cfg.BrowserOpener,
+		ackWaiters:      make(map[string]chan AckRecord),
+		ackHistory:      make(map[string]AckRecord),
+		browserTabs:     make(map[string]int),
+		namedTerms:      make(map[string]reusableTerminalRef),
+		termMeta:        make(map[string]*workbenchTerminalMeta),
+		probingTerms:    make(map[string]int),
+		openedOrigins:   make(map[string]map[string]struct{}),
 	}
 	if cfg.Terminals != nil {
 		cfg.Terminals.AddExitHook(svc.handleTerminalExited)
@@ -517,7 +542,7 @@ func (s *Service) RecordAck(commandID, status string, detail *string) (AckRecord
 	if cleaned == "" || len(cleaned) > 128 {
 		return AckRecord{}, errno.ValidationError.WithMessage("command_id must be between 1 and 128 characters.")
 	}
-	if status != "layout_applied" && status != "ignored" && status != "failed" {
+	if status != "navigated" && status != "layout_applied" && status != "ignored" && status != "failed" {
 		return AckRecord{}, errno.ValidationError.WithMessage("Invalid workbench ack status.")
 	}
 	rec := AckRecord{CommandID: cleaned, Status: status, Detail: detail}
@@ -846,12 +871,16 @@ func (s *Service) emitCommandAndAwaitAck(
 		return cmdID, rec.Status
 	case <-timer.C:
 		s.ackMu.Lock()
-		delete(s.ackWaiters, cmdID)
+		if s.ackWaiters[cmdID] == waiter {
+			delete(s.ackWaiters, cmdID)
+		}
 		s.ackMu.Unlock()
 		return cmdID, "pending"
 	case <-ctx.Done():
 		s.ackMu.Lock()
-		delete(s.ackWaiters, cmdID)
+		if s.ackWaiters[cmdID] == waiter {
+			delete(s.ackWaiters, cmdID)
+		}
 		s.ackMu.Unlock()
 		return cmdID, "pending"
 	}

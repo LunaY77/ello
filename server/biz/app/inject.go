@@ -178,6 +178,15 @@ func (a globalEventBusAdapter) ClearRunActivity(runID string) {
 	}
 }
 
+// ActiveGUISubscriberCount reports the number of live Global SSE subscribers
+// connected with client=gui.
+func (a globalEventBusAdapter) ActiveGUISubscriberCount() int {
+	if a.bus == nil {
+		return 0
+	}
+	return a.bus.ActiveGUISubscriberCount()
+}
+
 // New assembles a real SQLite-backed ello-server App with Hertz
 // standard.NewTransporter, strict JSON binder, security middleware, Ed25519
 // ServerIdentity, all public and internal routes, Global SSE, and Device WS.

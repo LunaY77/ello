@@ -74,6 +74,15 @@ func (h *Hub) Bus() *GlobalEventBus {
 	return h.bus
 }
 
+// ActiveGUISubscriberCount returns the number of live Global SSE subscribers
+// explicitly registered with client=gui.
+func (h *Hub) ActiveGUISubscriberCount() int {
+	if h == nil || h.bus == nil {
+		return 0
+	}
+	return h.bus.ActiveGUISubscriberCount()
+}
+
 // newUpgrader configures gorilla/websocket for Hertz adaptor upgrades.
 func newUpgrader() websocket.Upgrader {
 	return websocket.Upgrader{

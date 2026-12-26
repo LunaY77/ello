@@ -48,6 +48,7 @@ func newSessionCmd(rt *cliRuntime) *cobra.Command {
 		newSessionListCmd(rt),
 		newSessionNewCmd(rt),
 		newSessionSendCmd(rt),
+		newSessionStreamCmd(rt),
 		newSessionStopCmd(rt),
 		newSessionDelegationsCmd(rt),
 	)
@@ -216,13 +217,15 @@ func newSessionSendCmd(rt *cliRuntime) *cobra.Command {
 		bodyFile       string
 		behavior       string
 		idempotencyKey string
+		stream         bool
+		timeoutSecs    float64
 	)
 	cmd := &cobra.Command{
 		Use:   "send <session_id>",
 		Short: "Send a message to a session (host-only)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			const hint = "ello session send <session_id> (--body '...' | --body-file <path>) [--behavior steer|queue|interrupt] [--idempotency-key <k>] [--dry-run]"
+			const hint = "ello session send <session_id> (--body '...' | --body-file <path>) [--behavior steer|queue|interrupt] [--stream] [--timeout <s>] [--idempotency-key <k>] [--dry-run]"
 			if rt.isHostRestricted(cmd) {
 				return rt.failHostOnly("ello session send", hint)
 			}
@@ -256,6 +259,9 @@ func newSessionSendCmd(rt *cliRuntime) *cobra.Command {
 			if err := validateIdempotencyKey(idempotencyKey); err != nil {
 				return rt.failValidation(err.Error(), hint)
 			}
+			if timeoutSecs < 0 {
+				return rt.failValidation("--timeout must be >= 0 seconds.", hint)
+			}
 
 			parts := []map[string]any{{"type": "text", "text": resolvedBody}}
 			if rt.isDryRun() {
@@ -274,6 +280,9 @@ func newSessionSendCmd(rt *cliRuntime) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if stream {
+				return runSessionSendStream(cmd, rt, client, sid, parts, cleanBehavior, idempotencyKey, timeoutSecs, hint)
+			}
 			resp, err := client.WithIdempotencyKey(idempotencyKey).SendSessionMessage(cmd.Context(), &api.SendSessionMessageRequest{
 				Sid:          sid,
 				Parts:        parts,
@@ -289,6 +298,8 @@ func newSessionSendCmd(rt *cliRuntime) *cobra.Command {
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "Path to a local file containing the message text")
 	cmd.Flags().StringVar(&behavior, "behavior", "", "Delivery behavior when session is busy: steer|queue|interrupt")
 	cmd.Flags().StringVar(&idempotencyKey, "idempotency-key", "", "Idempotency-Key header for safe retries")
+	cmd.Flags().BoolVar(&stream, "stream", false, "Connect session SSE first and stream events until run completion")
+	cmd.Flags().Float64Var(&timeoutSecs, "timeout", 0, "Optional stream timeout in seconds when --stream is enabled (0 = unlimited)")
 	return cmd
 }
 
