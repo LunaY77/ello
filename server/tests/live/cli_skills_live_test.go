@@ -190,8 +190,8 @@ func TestL1CLISkillsBundledAndCapabilityGate(t *testing.T) {
 		t.Fatalf("offline ello skills get ello-help = (exit=%d out=%s err=%s)", code, helpGuide, helpGuideErr)
 	}
 
-	if _, nfErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello", "--reference", "nonexistent_skills_ref"); c != 4 || !strings.Contains(nfErr, `"REFERENCE_NOT_FOUND"`) {
-		t.Fatalf("unknown reference expected exit 4 REFERENCE_NOT_FOUND, got (exit=%d err=%s)", c, nfErr)
+	if _, nfErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello", "--reference", "nonexistent_skills_ref"); c != 4 || !strings.Contains(nfErr, `"common.not_found"`) || !strings.Contains(nfErr, `"entity":"skill_reference"`) {
+		t.Fatalf("unknown reference expected exit 4 common.not_found (skill_reference), got (exit=%d err=%s)", c, nfErr)
 	}
 
 	// 2. Online probe: verify desktop_online=false initially, then true when ?client=gui SSE connects.

@@ -278,10 +278,10 @@ func newBotDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			if !yes {
 				return clictx.ConflictErr(
-					"CONFIRMATION_REQUIRED",
+					output.CodeConflict,
 					"Bot deletion requires explicit --yes confirmation.",
 					hint,
-					map[string]any{"required_flag": "--yes", "target": target},
+					map[string]any{"reason": "confirmation_required", "required_flag": "--yes", "target": target},
 				)
 			}
 			dryBody := map[string]any{"mode": cleanMode}
@@ -306,8 +306,8 @@ func newBotDeleteCmd(rt *clictx.Runtime) *cobra.Command {
 					reassignID, err = clictx.ResolveBotExact(cmd.Context(), client, strings.TrimSpace(reassignTo))
 					if err != nil {
 						var cliErr *clictx.CLIError
-						if errors.As(err, &cliErr) && cliErr.Detail.Code == "RESOURCE_NOT_FOUND" {
-							return nil, clictx.NotFoundErr("RESOURCE_NOT_FOUND", cliErr.Detail.Message, hint, map[string]any{"reassign_to": reassignTo})
+						if errors.As(err, &cliErr) && cliErr.Detail.Code == output.CodeNotFound {
+							return nil, clictx.NotFoundErr(output.CodeNotFound, cliErr.Detail.Detail, hint, map[string]any{"entity": "bot", "reassign_to": reassignTo})
 						}
 						return nil, err
 					}
@@ -363,10 +363,10 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 	inAgentRun := rt.IsAgentRunEnv(cmd)
 	if inAgentRun && !opts.offer {
 		return clictx.ConflictErr(
-			"OFFER_REQUIRED",
+			output.CodeConflict,
 			"Direct bot creation is not permitted inside an Agent Run. Pass --offer to propose a Bot for human approval.",
 			"ello bot create --offer --name '<name>' [--role '<role>'] [--harness native|claude|codex|agy]",
-			map[string]any{"required_flag": "--offer"},
+			map[string]any{"reason": "offer_required", "required_flag": "--offer"},
 		)
 	}
 	if !inAgentRun && !opts.offer && rt.IsHostRestricted(cmd) {

@@ -204,19 +204,32 @@ func setupHostEnv(t *testing.T, baseURL string) string {
 	return tmp
 }
 
-func decodeErrorEnvelope(t *testing.T, stderr string) output.ErrorEnvelope {
+func decodeProblemDetail(t *testing.T, stderr string) output.ProblemDetail {
 	t.Helper()
-	var env output.ErrorEnvelope
-	if err := json.Unmarshal([]byte(stderr), &env); err != nil {
-		t.Fatalf("expected RFC 7807 JSON error envelope on stderr, got err=%v raw=%q", err, stderr)
+	var rawMap map[string]any
+	if err := json.Unmarshal([]byte(stderr), &rawMap); err != nil {
+		t.Fatalf("expected flat RFC 9457 JSON on stderr, got err=%v raw=%q", err, stderr)
 	}
-	if env.OK {
-		t.Fatalf("expected ok=false in error envelope, got %q", stderr)
+	if _, hasNested := rawMap["error"]; hasNested {
+		t.Fatalf("stderr must be flat RFC 9457 without outer error wrapper: %q", stderr)
 	}
-	if env.Error.Code == "" || env.Error.Type == "" || env.Error.Message == "" {
-		t.Fatalf("incomplete RFC 7807 error detail: %+v", env)
+	if _, hasOK := rawMap["ok"]; hasOK {
+		t.Fatalf("stderr must be flat RFC 9457 without ok wrapper: %q", stderr)
 	}
-	return env
+	if _, hasRetryable := rawMap["retryable"]; !hasRetryable {
+		t.Fatalf("stderr flat RFC 9457 missing required retryable field: %q", stderr)
+	}
+	if _, hasOrigin := rawMap["origin"]; !hasOrigin {
+		t.Fatalf("stderr flat RFC 9457 missing required origin field: %q", stderr)
+	}
+	var problem output.ProblemDetail
+	if err := json.Unmarshal([]byte(stderr), &problem); err != nil {
+		t.Fatalf("expected RFC 9457 ProblemDetail on stderr, got err=%v raw=%q", err, stderr)
+	}
+	if problem.Code == "" || problem.Type == "" || problem.Detail == "" || problem.Title == "" || problem.Origin == "" {
+		t.Fatalf("incomplete RFC 9457 ProblemDetail: %+v", problem)
+	}
+	return problem
 }
 
 func TestRootHelpExcludesServerMaintenanceAndRemovedCommands(t *testing.T) {
@@ -229,7 +242,7 @@ func TestRootHelpExcludesServerMaintenanceAndRemovedCommands(t *testing.T) {
 			t.Fatalf("ello --help must not expose %q:\n%s", forbidden, out)
 		}
 	}
-	for _, group := range []string{"token", "doctor", "devices", "memory", "ask", "approvals", "automation", "browser", "bot", "github", "items", "terminal", "delegate", "wait", "mail", "worktree", "session", "whoami"} {
+	for _, group := range []string{"token", "doctor", "logs", "devices", "memory", "ask", "approvals", "automation", "browser", "bot", "github", "items", "terminal", "delegate", "wait", "mail", "worktree", "session", "whoami"} {
 		if !strings.Contains(out, group) {
 			t.Fatalf("expected %q in root --help:\n%s", group, out)
 		}
@@ -316,11 +329,11 @@ func TestMemoryAndAskSubcommands(t *testing.T) {
 		t.Fatalf("ask = (%q, %v)", out, err)
 	}
 	if _, errOut, err := runCLI([]string{"ask", "--question", "Bad?", "--option", "A", "--recommended", "Z"}, nil); err == nil {
-		t.Fatalf("expected VALIDATION_ERROR for invalid --recommended, got err=%v stderr=%q", err, errOut)
+		t.Fatalf("expected common.validation_error for invalid --recommended, got err=%v stderr=%q", err, errOut)
 	} else {
-		env := decodeErrorEnvelope(t, errOut)
-		if env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		prob := decodeProblemDetail(t, errOut)
+		if prob.Code != output.CodeValidationError {
+			t.Fatalf("expected %s, got %+v", output.CodeValidationError, prob)
 		}
 	}
 }
@@ -362,10 +375,10 @@ func TestBrowserAndBotAndGitHubSubcommands(t *testing.T) {
 	_, errOut, err := runCLI([]string{"bot", "create", "--name", "qa"}, nil)
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitConflict {
-		t.Fatalf("expected exit 5 OFFER_REQUIRED without --offer in Agent Run, got err=%v stderr=%q", err, errOut)
+		t.Fatalf("expected exit 5 common.conflict without --offer in Agent Run, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "OFFER_REQUIRED" {
-		t.Fatalf("expected OFFER_REQUIRED, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeConflict || prob.Details["reason"] != "offer_required" {
+		t.Fatalf("expected common.conflict with offer_required reason, got %+v", prob)
 	}
 	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "qa", "--role", "tester", "--engine", "native"}, nil); err != nil {
 		t.Fatalf("bot create --offer failed: %v", err)
@@ -528,9 +541,9 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected cleartext remote token request to fail")
 	}
-	env := decodeErrorEnvelope(t, errOut)
-	if env.Error.Code != "INVALID_BASE_URL" || env.Error.Hint == "" {
-		t.Fatalf("expected INVALID_BASE_URL RFC 7807 error, got %+v", env)
+	prob := decodeProblemDetail(t, errOut)
+	if prob.Code != output.CodeInvalidRequest || prob.Details["reason"] != "invalid_base_url" || prob.Hint == "" {
+		t.Fatalf("expected common.invalid_request (invalid_base_url) RFC 9457 error, got %+v", prob)
 	}
 
 	// 2. Refuse non-loopback Agent Run URL even over HTTPS.
@@ -540,18 +553,18 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected remote Agent Run endpoint to fail")
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "INVALID_AGENT_ENDPOINT" {
-		t.Fatalf("expected INVALID_AGENT_ENDPOINT, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthUnauthenticated || prob.Details["reason"] != "invalid_agent_endpoint" {
+		t.Fatalf("expected auth.unauthenticated (invalid_agent_endpoint), got %+v", prob)
 	}
 
-	// 3. Unknown flag yields RFC 7807 INVALID_ARGS JSON with exit code 2.
+	// 3. Unknown flag yields flat RFC 9457 common.invalid_request JSON with exit code 2.
 	_, errOut, err = runCLI([]string{"memory", "search", "--nonexistent-flag"}, nil)
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
-		t.Fatalf("expected exit 2 INVALID_ARGS, got err=%v stderr=%q", err, errOut)
+		t.Fatalf("expected exit 2 common.invalid_request, got err=%v stderr=%q", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "INVALID_ARGS" {
-		t.Fatalf("expected INVALID_ARGS, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeInvalidRequest || prob.Details["reason"] != "invalid_args" {
+		t.Fatalf("expected common.invalid_request (invalid_args), got %+v", prob)
 	}
 
 	// 4. UDS transport + ELLO_RUN_AUTH_FILE fallback for unified /v1/ endpoints.
@@ -615,8 +628,8 @@ func TestPathGuardBlocksUNCMixedSlashDotDotAndDoctorHardening(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected UNC ELLO_RUN_AUTH_FILE to fail")
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "AGENT_AUTH_INCOMPLETE" {
-		t.Fatalf("expected AGENT_AUTH_INCOMPLETE, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthUnauthenticated || prob.Details["reason"] != "agent_auth_incomplete" {
+		t.Fatalf("expected auth.unauthenticated (agent_auth_incomplete), got %+v", prob)
 	}
 	t.Setenv("ELLO_RUN_AUTH_FILE", "")
 
@@ -774,8 +787,8 @@ func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
 		t.Fatalf("expected exit code 2 for --status needs_you, got err=%v", err)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "INVALID_ARGS" || !strings.Contains(env.Error.Hint, "ello ask") {
-		t.Fatalf("expected INVALID_ARGS with ello ask hint, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeInvalidRequest || !strings.Contains(prob.Hint, "ello ask") {
+		t.Fatalf("expected common.invalid_request with ello ask hint, got %+v", prob)
 	}
 	mu.Lock()
 	if len(requests) != 0 {
@@ -888,9 +901,9 @@ func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 	mu.Unlock()
 
 	if _, errOut, err := runCLI([]string{"browser", "open", "https://a.test", "--url", "https://b.test"}, nil); err == nil {
-		t.Fatalf("expected VALIDATION_ERROR when both positional url and --url are set")
-	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatalf("expected common.validation_error when both positional url and --url are set")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 
 	// Part B: Standalone Host CLI mode uses the same unified /v1/browser/* endpoints.
@@ -952,8 +965,8 @@ func TestControlPlaneDiscoveryAndFailClosedBoundary(t *testing.T) {
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 			t.Fatalf("%v in Agent Run: expected exit 3, got err=%v stderr=%q", blocked, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "HOST_TOKEN_REQUIRED" {
-			t.Fatalf("%v in Agent Run: expected HOST_TOKEN_REQUIRED, got %+v", blocked, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthHostTokenRequired {
+			t.Fatalf("%v in Agent Run: expected auth.host_token_required, got %+v", blocked, prob)
 		}
 	}
 
@@ -975,8 +988,12 @@ func TestControlPlaneDiscoveryAndFailClosedBoundary(t *testing.T) {
 	if connErr == nil {
 		t.Fatal("expected connection refused error")
 	}
-	if env := decodeErrorEnvelope(t, connErrOut); env.Error.Code != "CONNECTION_REFUSED" || !strings.Contains(env.Error.Message, closedURL) || !strings.Contains(env.Error.Hint, "ello doctor") {
-		t.Fatalf("expected actionable CONNECTION_REFUSED error, got %+v", env)
+	var connExit *ExitError
+	if !errors.As(connErr, &connExit) || connExit.Code != output.ExitRetryable {
+		t.Fatalf("expected exit 6 (ExitRetryable) on connection refused, got err=%v stderr=%s", connErr, connErrOut)
+	}
+	if prob := decodeProblemDetail(t, connErrOut); prob.Code != output.CodeServiceUnavailable || !prob.Retryable || prob.Details["reason"] != "connection_refused" || !strings.Contains(prob.Detail, closedURL) || !strings.Contains(prob.Hint, "ello doctor") {
+		t.Fatalf("expected actionable common.service_unavailable (connection_refused) error, got %+v", prob)
 	}
 }
 

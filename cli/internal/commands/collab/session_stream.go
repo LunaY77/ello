@@ -98,36 +98,36 @@ func newSessionStreamCmd(rt *clictx.Runtime) *cobra.Command {
 				return nil
 			}
 			if timeoutSecs > 0 && errors.Is(streamErr, context.DeadlineExceeded) {
-				return clictx.DetailErr(output.ErrorDetail{
-					Type:      output.ErrorTypeURI("STREAM_TIMEOUT"),
-					Code:      "STREAM_TIMEOUT",
-					Message:   fmt.Sprintf("Session stream %s timed out after %.1fs.", sid, timeoutSecs),
-					Hint:      clictx.BuildStreamResumeHint("ello session stream "+sid, lastCursor),
-					Retryable: true,
-					Details: map[string]any{
-						"session_id":      sid,
-						"timeout_seconds": timeoutSecs,
-						"events_received": receivedCount,
-						"last_event_id":   lastCursor,
-					},
-				}, output.ExitRuntime)
+				problem, exitCode := output.NewProblem(
+					output.CodeTimeout,
+					fmt.Sprintf("Session stream %s timed out after %.1fs.", sid, timeoutSecs),
+				)
+				problem.Hint = clictx.BuildStreamResumeHint("ello session stream "+sid, lastCursor)
+				problem.Details = map[string]any{
+					"reason":          "stream_timeout",
+					"session_id":      sid,
+					"timeout_seconds": timeoutSecs,
+					"events_received": receivedCount,
+					"last_event_id":   lastCursor,
+				}
+				return clictx.DetailErr(problem, exitCode)
 			}
 			if errors.Is(streamErr, io.EOF) {
-				return clictx.DetailErr(output.ErrorDetail{
-					Type:      output.ErrorTypeURI("STREAM_CLOSED"),
-					Code:      "STREAM_CLOSED",
-					Message:   fmt.Sprintf("Session stream %s closed unexpectedly (slow_consumer eviction or disconnect).", sid),
-					Hint:      clictx.BuildStreamResumeHint("ello session stream "+sid, lastCursor),
-					Retryable: true,
-					Details: map[string]any{
-						"session_id":      sid,
-						"events_received": receivedCount,
-						"last_event_id":   lastCursor,
-					},
-					NextActions: []output.NextAction{
-						{Command: buildSessionStreamResumeCommand(sid, lastCursor), Description: "Resume session stream from last cursor"},
-					},
-				}, output.ExitRuntime)
+				problem, exitCode := output.NewProblem(
+					output.CodeServiceUnavailable,
+					fmt.Sprintf("Session stream %s closed unexpectedly (slow_consumer eviction or disconnect).", sid),
+				)
+				problem.Hint = clictx.BuildStreamResumeHint("ello session stream "+sid, lastCursor)
+				problem.Details = map[string]any{
+					"reason":          "stream_closed",
+					"session_id":      sid,
+					"events_received": receivedCount,
+					"last_event_id":   lastCursor,
+				}
+				problem.NextActions = []output.NextAction{
+					{Command: buildSessionStreamResumeCommand(sid, lastCursor), Description: "Resume session stream from last cursor"},
+				}
+				return clictx.DetailErr(problem, exitCode)
 			}
 			return streamErr
 		}),
@@ -147,8 +147,7 @@ func buildSessionStreamResumeCommand(sid, lastCursor string) string {
 
 type sendStreamOutcome struct {
 	terminalStatus string
-	errCode        string
-	errMessage     string
+	problem        *output.ProblemDetail
 	resynced       bool
 	lastCursor     string
 }
@@ -226,15 +225,17 @@ func runSessionSendStream(
 		}
 
 		if strings.EqualFold(ev.Event, "error") {
-			code, msg := extractSessionErrorPayload(obj)
-			outcome.errCode = clictx.FirstNonEmpty(code, "SESSION_RUN_ERROR")
-			outcome.errMessage = clictx.FirstNonEmpty(msg, "Session stream reported an error.")
+			problem := extractSessionErrorProblem(obj)
+			outcome.problem = &problem
 			return transport.ErrSSEStop
 		}
 		if strings.EqualFold(ev.Event, "run.state") {
 			status := extractRunStateStatus(obj)
 			if isTerminalSessionRunState(status) {
 				outcome.terminalStatus = status
+				if problem, ok := extractRunStateErrorProblem(obj); ok {
+					outcome.problem = &problem
+				}
 				return transport.ErrSSEStop
 			}
 		}
@@ -263,14 +264,24 @@ func runSessionSendStream(
 	case <-connectedCh:
 	case <-streamDone:
 		if streamRunErr == nil {
-			return clictx.RuntimeErr("STREAM_CLOSED", "Session stream closed before handshake completed.", hint, nil)
+			return clictx.RetryableErr(
+				output.CodeServiceUnavailable,
+				"Session stream closed before handshake completed.",
+				hint,
+				map[string]any{"reason": "stream_closed", "session_id": sid},
+			)
 		}
 		return streamRunErr
 	case <-streamCtx.Done():
 		cancelStream()
 		<-streamDone
 		if timeoutSecs > 0 && errors.Is(streamCtx.Err(), context.DeadlineExceeded) {
-			return clictx.RuntimeErr("STREAM_TIMEOUT", fmt.Sprintf("Timed out after %.1fs waiting for session stream handshake.", timeoutSecs), hint, nil)
+			return clictx.RetryableErr(
+				output.CodeTimeout,
+				fmt.Sprintf("Timed out after %.1fs waiting for session stream handshake.", timeoutSecs),
+				hint,
+				map[string]any{"reason": "stream_timeout", "session_id": sid, "timeout_seconds": timeoutSecs},
+			)
 		}
 		return streamCtx.Err()
 	}
@@ -316,80 +327,109 @@ func runSessionSendStream(
 	mu.Unlock()
 
 	if finalWriteErr != nil {
-		return clictx.RuntimeErr("WRITE_FAILED", finalWriteErr.Error(), hint, nil)
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			finalWriteErr.Error(),
+			hint,
+			map[string]any{"reason": "write_failed", "session_id": sid, "run_id": finalRunID},
+		)
 	}
 	if finalOutcome.terminalStatus == "completed" {
 		return nil
 	}
-	if finalOutcome.terminalStatus != "" {
-		code := "RUN_" + strings.ToUpper(finalOutcome.terminalStatus)
-		return clictx.DetailErr(output.ErrorDetail{
-			Type:    output.ErrorTypeURI(code),
-			Code:    code,
-			Message: fmt.Sprintf("Session run %s ended with status %q.", clictx.FirstNonEmpty(finalRunID, sid), finalOutcome.terminalStatus),
-			Hint:    hint,
-			Details: map[string]any{
-				"session_id": sid,
-				"run_id":     finalRunID,
-				"status":     finalOutcome.terminalStatus,
-			},
-		}, output.ExitRuntime)
+	if finalOutcome.problem != nil {
+		problem := *finalOutcome.problem
+		if problem.Details == nil {
+			problem.Details = make(map[string]any, 3)
+		}
+		if _, exists := problem.Details["session_id"]; !exists {
+			problem.Details["session_id"] = sid
+		}
+		if finalRunID != "" {
+			if _, exists := problem.Details["run_id"]; !exists {
+				problem.Details["run_id"] = finalRunID
+			}
+		}
+		if finalOutcome.terminalStatus != "" {
+			if _, exists := problem.Details["status"]; !exists {
+				problem.Details["status"] = finalOutcome.terminalStatus
+			}
+		}
+		if strings.TrimSpace(problem.Hint) == "" {
+			problem.Hint = hint
+		}
+		exitCode := clictx.ClassifyExitCode(problem.Code, problem.Status, problem.Retryable)
+		return clictx.DetailErr(problem, exitCode)
 	}
-	if finalOutcome.errCode != "" {
-		return clictx.DetailErr(output.ErrorDetail{
-			Type:    output.ErrorTypeURI(finalOutcome.errCode),
-			Code:    finalOutcome.errCode,
-			Message: finalOutcome.errMessage,
-			Hint:    hint,
-			Details: map[string]any{
-				"session_id": sid,
-				"run_id":     finalRunID,
-			},
-		}, output.ExitRuntime)
+	if finalOutcome.terminalStatus != "" {
+		code := canonicalCodeForRunTerminalStatus(finalOutcome.terminalStatus)
+		problem, exitCode := output.NewProblem(
+			code,
+			fmt.Sprintf("Session run %s ended with status %q.", clictx.FirstNonEmpty(finalRunID, sid), finalOutcome.terminalStatus),
+		)
+		problem.Hint = hint
+		problem.Details = map[string]any{
+			"session_id": sid,
+			"run_id":     finalRunID,
+			"status":     finalOutcome.terminalStatus,
+		}
+		return clictx.DetailErr(problem, exitCode)
 	}
 	if finalOutcome.resynced {
-		return clictx.DetailErr(output.ErrorDetail{
-			Type:      output.ErrorTypeURI("STREAM_RESYNC_REQUIRED"),
-			Code:      "STREAM_RESYNC_REQUIRED",
-			Message:   "Session stream required resync before run completion.",
-			Hint:      fmt.Sprintf("Inspect session status with: ello session show %s", sid),
-			Retryable: true,
-			Details: map[string]any{
-				"session_id":    sid,
-				"run_id":        finalRunID,
-				"last_event_id": finalOutcome.lastCursor,
-			},
-		}, output.ExitRuntime)
+		problem, exitCode := output.NewProblem(
+			output.CodeServiceUnavailable,
+			"Session stream required resync before run completion.",
+		)
+		problem.Hint = fmt.Sprintf("Inspect session status with: ello session show %s", sid)
+		problem.Details = map[string]any{
+			"reason":        "stream_resync_required",
+			"session_id":    sid,
+			"run_id":        finalRunID,
+			"last_event_id": finalOutcome.lastCursor,
+		}
+		return clictx.DetailErr(problem, exitCode)
 	}
 	if timeoutSecs > 0 && (errors.Is(streamErr, context.DeadlineExceeded) || errors.Is(streamCtx.Err(), context.DeadlineExceeded)) {
-		return clictx.DetailErr(output.ErrorDetail{
-			Type:      output.ErrorTypeURI("STREAM_TIMEOUT"),
-			Code:      "STREAM_TIMEOUT",
-			Message:   fmt.Sprintf("Timed out after %.1fs waiting for session run %s to finish.", timeoutSecs, clictx.FirstNonEmpty(finalRunID, sid)),
-			Hint:      clictx.BuildStreamResumeHint("ello session stream "+sid, finalOutcome.lastCursor),
-			Retryable: true,
-			Details: map[string]any{
-				"session_id":    sid,
-				"run_id":        finalRunID,
-				"last_event_id": finalOutcome.lastCursor,
-			},
-		}, output.ExitRuntime)
+		problem, exitCode := output.NewProblem(
+			output.CodeTimeout,
+			fmt.Sprintf("Timed out after %.1fs waiting for session run %s to finish.", timeoutSecs, clictx.FirstNonEmpty(finalRunID, sid)),
+		)
+		problem.Hint = clictx.BuildStreamResumeHint("ello session stream "+sid, finalOutcome.lastCursor)
+		problem.Details = map[string]any{
+			"reason":          "stream_timeout",
+			"session_id":      sid,
+			"run_id":          finalRunID,
+			"timeout_seconds": timeoutSecs,
+			"last_event_id":   finalOutcome.lastCursor,
+		}
+		return clictx.DetailErr(problem, exitCode)
 	}
 	if errors.Is(streamErr, io.EOF) {
-		return clictx.DetailErr(output.ErrorDetail{
-			Type:      output.ErrorTypeURI("STREAM_CLOSED"),
-			Code:      "STREAM_CLOSED",
-			Message:   fmt.Sprintf("Session stream %s closed before run %s reached a terminal state.", sid, clictx.FirstNonEmpty(finalRunID, "active")),
-			Hint:      clictx.BuildStreamResumeHint("ello session stream "+sid, finalOutcome.lastCursor),
-			Retryable: true,
-			Details: map[string]any{
-				"session_id":    sid,
-				"run_id":        finalRunID,
-				"last_event_id": finalOutcome.lastCursor,
-			},
-		}, output.ExitRuntime)
+		problem, exitCode := output.NewProblem(
+			output.CodeServiceUnavailable,
+			fmt.Sprintf("Session stream %s closed before run %s reached a terminal state.", sid, clictx.FirstNonEmpty(finalRunID, "active")),
+		)
+		problem.Hint = clictx.BuildStreamResumeHint("ello session stream "+sid, finalOutcome.lastCursor)
+		problem.Details = map[string]any{
+			"reason":        "stream_closed",
+			"session_id":    sid,
+			"run_id":        finalRunID,
+			"last_event_id": finalOutcome.lastCursor,
+		}
+		return clictx.DetailErr(problem, exitCode)
 	}
 	return streamErr
+}
+
+func canonicalCodeForRunTerminalStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "cancelled":
+		return output.CodeSessionRunCancelled
+	case "interrupted":
+		return output.CodeServiceUnavailable
+	default:
+		return output.CodeHarnessExecutionError
+	}
 }
 
 func extractRunStateStatus(obj map[string]any) string {
@@ -407,21 +447,151 @@ func extractRunStateStatus(obj map[string]any) string {
 	return strings.ToLower(clictx.MapString(obj, "status"))
 }
 
-func extractSessionErrorPayload(obj map[string]any) (code, msg string) {
+// extractRunStateErrorProblem extracts an optional embedded ProblemDetail from
+// terminal run.state / run.ended payloads when the server included one.
+func extractRunStateErrorProblem(obj map[string]any) (output.ProblemDetail, bool) {
 	if obj == nil {
-		return "", ""
+		return output.ProblemDetail{}, false
 	}
-	if payload, ok := obj["payload"].(map[string]any); ok {
-		code = clictx.MapString(payload, "code")
-		msg = clictx.MapString(payload, "message")
+	payload, _ := obj["payload"].(map[string]any)
+	if payload != nil {
+		if errObj, ok := payload["error"].(map[string]any); ok {
+			if pd, parsed := parseProblemDetailMap(errObj); parsed {
+				return pd, true
+			}
+		}
+		if code := clictx.MapString(payload, "error_code"); code != "" {
+			detail := clictx.FirstNonEmpty(clictx.MapString(payload, "error_detail"), clictx.MapString(payload, "error_message"), clictx.MapString(payload, "detail"))
+			pd, _ := output.NewProblem(code, detail)
+			pd.TraceID = clictx.MapString(payload, "trace_id")
+			pd.RequestID = clictx.MapString(payload, "request_id")
+			return pd, true
+		}
+	}
+	if errObj, ok := obj["error"].(map[string]any); ok {
+		if pd, parsed := parseProblemDetailMap(errObj); parsed {
+			return pd, true
+		}
+	}
+	return output.ProblemDetail{}, false
+}
+
+// extractSessionErrorProblem decodes a flat RFC 9457 ProblemDetail (including
+// trace_id, request_id, origin, retryable, retry_after_seconds, hint, fields,
+// and details) from an SSE `event: error` frame.
+func extractSessionErrorProblem(obj map[string]any) output.ProblemDetail {
+	if obj != nil {
+		if payload, ok := obj["payload"].(map[string]any); ok {
+			if pd, parsed := parseProblemDetailMap(payload); parsed {
+				if pd.TraceID == "" {
+					pd.TraceID = clictx.MapString(obj, "trace_id")
+				}
+				return pd
+			}
+		}
+		if pd, parsed := parseProblemDetailMap(obj); parsed {
+			return pd
+		}
+	}
+	pd, _ := output.NewProblem(output.CodeHarnessExecutionError, "Session stream reported an error.")
+	return pd
+}
+
+func parseProblemDetailMap(m map[string]any) (output.ProblemDetail, bool) {
+	if m == nil {
+		return output.ProblemDetail{}, false
+	}
+	code := clictx.MapString(m, "code")
+	detail := clictx.FirstNonEmpty(clictx.MapString(m, "detail"), clictx.MapString(m, "message"))
+	if code == "" && detail == "" {
+		return output.ProblemDetail{}, false
 	}
 	if code == "" {
-		code = clictx.MapString(obj, "code")
+		code = output.CodeHarnessExecutionError
 	}
-	if msg == "" {
-		msg = clictx.MapString(obj, "message")
+	spec, known := output.LookupErrorSpec(code)
+	pd := output.ProblemDetail{
+		Type:      clictx.FirstNonEmpty(clictx.MapString(m, "type"), output.ErrorTypeURI(code)),
+		Title:     clictx.MapString(m, "title"),
+		Detail:    detail,
+		Instance:  clictx.MapString(m, "instance"),
+		Code:      code,
+		Origin:    clictx.MapString(m, "origin"),
+		Hint:      clictx.MapString(m, "hint"),
+		RequestID: clictx.MapString(m, "request_id"),
+		TraceID:   clictx.MapString(m, "trace_id"),
 	}
-	return code, msg
+	if statusVal, ok := mapInt(m, "status"); ok && statusVal > 0 {
+		pd.Status = statusVal
+	} else if known {
+		pd.Status = spec.HTTPStatus
+	}
+	if pd.Title == "" && known {
+		pd.Title = spec.Title
+	}
+	if pd.Origin == "" && known {
+		pd.Origin = spec.Origin
+	}
+	if retryable, ok := m["retryable"].(bool); ok {
+		pd.Retryable = retryable
+	} else if known {
+		pd.Retryable = spec.Retryable
+	}
+	if retryAfter, ok := mapInt(m, "retry_after_seconds"); ok && retryAfter > 0 {
+		v := retryAfter
+		pd.RetryAfterSeconds = &v
+	}
+	if rawDetails, ok := m["details"].(map[string]any); ok && len(rawDetails) > 0 {
+		copied := make(map[string]any, len(rawDetails))
+		for k, v := range rawDetails {
+			copied[k] = v
+		}
+		pd.Details = copied
+	}
+	if rawFields, ok := m["fields"].([]any); ok && len(rawFields) > 0 {
+		fields := make([]output.FieldError, 0, len(rawFields))
+		for _, item := range rawFields {
+			fm, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			fields = append(fields, output.FieldError{
+				Path:    clictx.MapString(fm, "path"),
+				Reason:  clictx.MapString(fm, "reason"),
+				Message: clictx.MapString(fm, "message"),
+			})
+		}
+		if len(fields) > 0 {
+			pd.Fields = fields
+		}
+	}
+	if pd.Detail == "" {
+		pd.Detail = clictx.FirstNonEmpty(pd.Title, "Session stream reported an error.")
+	}
+	return pd, true
+}
+
+func mapInt(m map[string]any, key string) (int, bool) {
+	raw, ok := m[key]
+	if !ok || raw == nil {
+		return 0, false
+	}
+	switch v := raw.(type) {
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	default:
+		return 0, false
+	}
 }
 
 func isTerminalSessionRunState(status string) bool {

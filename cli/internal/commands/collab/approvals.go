@@ -11,6 +11,7 @@ import (
 
 	"github.com/LunaY77/ello/cli/internal/api"
 	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 var (
@@ -255,10 +256,10 @@ func showApprovalViaAgentScope(cmd *cobra.Command, rt *clictx.Runtime, approvalI
 		}
 	}
 	return clictx.NotFoundErr(
-		"RESOURCE_NOT_FOUND",
+		output.CodeNotFound,
 		fmt.Sprintf("Approval %q was not found in the active Agent Run scope.", approvalID),
 		hint,
-		map[string]any{"approval_id": approvalID},
+		map[string]any{"entity": "approval", "approval_id": approvalID},
 	)
 }
 

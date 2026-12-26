@@ -70,8 +70,8 @@ func TestCheckValidationRules(t *testing.T) {
 			if !errors.As(err, &cliErr) || cliErr.ExitCode != output.ExitValidation {
 				t.Fatalf("expected ValidationErr (exit 2), got %T: %v", err, err)
 			}
-			if !strings.Contains(cliErr.Detail.Message, tc.want) {
-				t.Fatalf("message %q does not contain %q", cliErr.Detail.Message, tc.want)
+			if !strings.Contains(cliErr.Detail.Detail, tc.want) {
+				t.Fatalf("detail %q does not contain %q", cliErr.Detail.Detail, tc.want)
 			}
 		})
 	}
@@ -79,19 +79,29 @@ func TestCheckValidationRules(t *testing.T) {
 
 func TestRuntimeRunErrorMapping(t *testing.T) {
 	cases := []struct {
-		name     string
-		err      error
-		wantExit int
-		wantCode string
+		name          string
+		err           error
+		wantExit      int
+		wantCode      string
+		wantOrigin    string
+		wantRetryable bool
 	}{
-		{"validation", ValidationErr("bad input"), output.ExitValidation, "VALIDATION_ERROR"},
-		{"auth", ForbiddenErr("denied"), output.ExitAuth, "FORBIDDEN"},
-		{"host only", HostOnlyErr("ello token"), output.ExitAuth, "HOST_TOKEN_REQUIRED"},
-		{"not found", NotFoundErr("SKILL_NOT_FOUND", "missing", "", nil), output.ExitNotFound, "SKILL_NOT_FOUND"},
-		{"conflict", ConflictErr("CONFIRMATION_REQUIRED", "need --yes", "", nil), output.ExitConflict, "CONFIRMATION_REQUIRED"},
-		{"runtime", RuntimeErr("BOOM", "failed", "", nil), output.ExitRuntime, "BOOM"},
-		{"api 404", &transport.APIError{StatusCode: http.StatusNotFound, Code: "RESOURCE_NOT_FOUND", Message: "missing"}, output.ExitNotFound, "RESOURCE_NOT_FOUND"},
-		{"api 409", APIErr(&transport.APIError{StatusCode: http.StatusConflict, Code: "REVISION_CONFLICT", Message: "stale"}), output.ExitConflict, "REVISION_CONFLICT"},
+		{"validation", ValidationErr("bad input"), output.ExitValidation, output.CodeValidationError, output.OriginClient, false},
+		{"invalid request", InvalidRequestErr("bad flag", "", nil), output.ExitValidation, output.CodeInvalidRequest, output.OriginClient, false},
+		{"auth", ForbiddenErr("denied"), output.ExitAuth, output.CodeAuthForbidden, output.OriginClient, false},
+		{"host only", HostOnlyErr("ello token"), output.ExitAuth, output.CodeAuthHostTokenRequired, output.OriginClient, false},
+		{"not found", NotFoundErr(output.CodeNotFound, "missing", "", map[string]any{"entity": "skill"}), output.ExitNotFound, output.CodeNotFound, output.OriginClient, false},
+		{"conflict", ConflictErr(output.CodeConflict, "need --yes", "", map[string]any{"reason": "confirmation_required"}), output.ExitConflict, output.CodeConflict, output.OriginClient, false},
+		{"retryable", RetryableErr(output.CodeTimeout, "timed out", "", nil), output.ExitRetryable, output.CodeTimeout, output.OriginSystem, true},
+		{"runtime", RuntimeErr(output.CodeInternalError, "failed", "", nil), output.ExitRuntime, output.CodeInternalError, output.OriginSystem, false},
+		{"api 404", &transport.APIError{StatusCode: http.StatusNotFound, Code: output.CodeNotFound, Message: "missing", Origin: output.OriginClient}, output.ExitNotFound, output.CodeNotFound, output.OriginClient, false},
+		{"api 405", &transport.APIError{StatusCode: http.StatusMethodNotAllowed, Code: output.CodeMethodNotAllowed, Message: "method not allowed", Origin: output.OriginClient}, output.ExitValidation, output.CodeMethodNotAllowed, output.OriginClient, false},
+		{"api 409 revision", APIErr(&transport.APIError{StatusCode: http.StatusConflict, Code: output.CodeRevisionConflict, Message: "stale", Origin: output.OriginClient, Retryable: true}), output.ExitConflict, output.CodeRevisionConflict, output.OriginClient, true},
+		{"api 409 cancelled", APIErr(&transport.APIError{StatusCode: http.StatusConflict, Code: output.CodeSessionRunCancelled, Message: "cancelled", Origin: output.OriginClient}), output.ExitRuntime, output.CodeSessionRunCancelled, output.OriginClient, false},
+		{"api 429 rate limited", APIErr(&transport.APIError{StatusCode: http.StatusTooManyRequests, Code: output.CodeRateLimited, Message: "slow down", Origin: output.OriginClient, Retryable: true}), output.ExitRetryable, output.CodeRateLimited, output.OriginClient, true},
+		{"api 502 harness auth", APIErr(&transport.APIError{StatusCode: http.StatusBadGateway, Code: output.CodeHarnessAuthRequired, Message: "sign in", Origin: output.OriginUpstream}), output.ExitAuth, output.CodeHarnessAuthRequired, output.OriginUpstream, false},
+		{"api 502 connector auth", APIErr(&transport.APIError{StatusCode: http.StatusBadGateway, Code: output.CodeConnectorAuthError, Message: "bad creds", Origin: output.OriginUpstream}), output.ExitAuth, output.CodeConnectorAuthError, output.OriginUpstream, false},
+		{"api 503 unavailable", APIErr(&transport.APIError{StatusCode: http.StatusServiceUnavailable, Code: output.CodeServiceUnavailable, Message: "draining", Origin: output.OriginSystem, Retryable: true}), output.ExitRetryable, output.CodeServiceUnavailable, output.OriginSystem, true},
 	}
 
 	for _, tc := range cases {
@@ -107,14 +117,57 @@ func TestRuntimeRunErrorMapping(t *testing.T) {
 			if !errors.As(got, &exitErr) || exitErr.Code != tc.wantExit || !exitErr.Reported {
 				t.Fatalf("expected ExitError(code=%d, Reported=true), got %v", tc.wantExit, got)
 			}
-			var env output.ErrorEnvelope
-			if err := json.Unmarshal(errBuf.Bytes(), &env); err != nil {
-				t.Fatalf("decode stderr envelope: %v (%q)", err, errBuf.String())
+			var rawMap map[string]any
+			if err := json.Unmarshal(errBuf.Bytes(), &rawMap); err != nil {
+				t.Fatalf("decode stderr map: %v (%q)", err, errBuf.String())
 			}
-			if env.OK || env.Error.Code != tc.wantCode || env.Error.Hint == "" {
-				t.Fatalf("unexpected envelope: %+v", env)
+			if _, wrapped := rawMap["error"]; wrapped {
+				t.Fatalf("stderr must be flat RFC 9457 without outer error wrapper: %s", errBuf.String())
+			}
+			var problem output.ProblemDetail
+			if err := json.Unmarshal(errBuf.Bytes(), &problem); err != nil {
+				t.Fatalf("decode stderr ProblemDetail: %v (%q)", err, errBuf.String())
+			}
+			if problem.Code != tc.wantCode || problem.Origin != tc.wantOrigin || problem.Retryable != tc.wantRetryable || problem.Hint == "" {
+				t.Fatalf("unexpected problem: %+v", problem)
 			}
 		})
+	}
+}
+
+func TestClassifyExitCodeAll35CodesAndFallbacks(t *testing.T) {
+	for _, spec := range output.AllErrorSpecs() {
+		if got := ClassifyExitCode(spec.Code, spec.HTTPStatus, spec.Retryable); got != spec.CLIExitCode {
+			t.Fatalf("ClassifyExitCode(%q, %d, %v) = %d, want %d", spec.Code, spec.HTTPStatus, spec.Retryable, got, spec.CLIExitCode)
+		}
+	}
+	fallbackCases := []struct {
+		code      string
+		status    int
+		retryable bool
+		want      int
+	}{
+		{"", http.StatusBadRequest, false, output.ExitValidation},
+		{"", http.StatusMethodNotAllowed, false, output.ExitValidation},
+		{"", http.StatusRequestEntityTooLarge, false, output.ExitValidation},
+		{"", http.StatusUnsupportedMediaType, false, output.ExitValidation},
+		{"", http.StatusUnprocessableEntity, false, output.ExitValidation},
+		{"", http.StatusUnauthorized, false, output.ExitAuth},
+		{"", http.StatusForbidden, false, output.ExitAuth},
+		{"", http.StatusNotFound, false, output.ExitNotFound},
+		{"", http.StatusConflict, true, output.ExitConflict},
+		{"", http.StatusTooManyRequests, true, output.ExitRetryable},
+		{"", http.StatusBadGateway, true, output.ExitRetryable},
+		{"", http.StatusServiceUnavailable, true, output.ExitRetryable},
+		{"", http.StatusGatewayTimeout, true, output.ExitRetryable},
+		{"", http.StatusInternalServerError, false, output.ExitRuntime},
+		{"unknown.transient", 0, true, output.ExitRetryable},
+		{"unknown.fatal", 0, false, output.ExitRuntime},
+	}
+	for _, tc := range fallbackCases {
+		if got := ClassifyExitCode(tc.code, tc.status, tc.retryable); got != tc.want {
+			t.Fatalf("ClassifyExitCode(%q, %d, %v) = %d, want %d", tc.code, tc.status, tc.retryable, got, tc.want)
+		}
 	}
 }
 

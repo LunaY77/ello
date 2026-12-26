@@ -241,9 +241,9 @@ func TestTerminalLifecycleUnifiedV1AndRemovedSpaceCommand(t *testing.T) {
 	}
 	for _, argv := range invalidCases {
 		if _, errOut, err := runCLI(argv, nil); err == nil {
-			t.Fatalf("expected VALIDATION_ERROR for %v", argv)
-		} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("expected VALIDATION_ERROR for %v, got %+v", argv, env)
+			t.Fatalf("expected common.validation_error for %v", argv)
+		} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+			t.Fatalf("expected common.validation_error for %v, got %+v", argv, prob)
 		}
 	}
 	_ = requests

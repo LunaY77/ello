@@ -30,17 +30,20 @@ func TestPrinterWriteJSONIsCompactAndDeterministic(t *testing.T) {
 	}
 }
 
-func TestPrinterWriteErrorRFC7807(t *testing.T) {
+func TestPrinterWriteErrorFlatRFC9457(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	p := NewPrinter(&out, &errBuf)
 
 	retryAfter := 15
-	err := p.WriteError(ErrorDetail{
-		Code:              "RATE_LIMITED",
-		Message:           "too many requests",
+	err := p.WriteError(ProblemDetail{
+		Code:              CodeRateLimited,
+		Detail:            "too many requests",
+		Instance:          "/v1/items",
 		Hint:              "retry after backoff",
 		Retryable:         true,
 		RetryAfterSeconds: &retryAfter,
+		RequestID:         "req_123",
+		TraceID:           "4bf92f3577b34da6a3ce929d0e0e4736",
 		Guidance:          "Wait before retrying.",
 		NextActions: []NextAction{
 			{Command: "ello doctor --ping", Description: "Check server health"},
@@ -52,24 +55,76 @@ func TestPrinterWriteErrorRFC7807(t *testing.T) {
 	if out.Len() != 0 {
 		t.Fatalf("expected empty stdout, got %q", out.String())
 	}
-	var env ErrorEnvelope
-	if err := json.Unmarshal(errBuf.Bytes(), &env); err != nil {
-		t.Fatalf("unmarshal RFC 7807 envelope: %v (%q)", err, errBuf.String())
+	rawStr := errBuf.String()
+	if strings.Count(rawStr, "\n") != 1 {
+		t.Fatalf("expected single-line compact JSON on stderr, got %q", rawStr)
 	}
-	if env.OK {
-		t.Fatal("expected ok=false")
+	var rawMap map[string]any
+	if err := json.Unmarshal(errBuf.Bytes(), &rawMap); err != nil {
+		t.Fatalf("unmarshal raw map: %v (%q)", err, rawStr)
 	}
-	if env.Error.Type != "urn:ello:error:rate_limited" {
-		t.Fatalf("unexpected type: %q", env.Error.Type)
+	if _, hasNested := rawMap["error"]; hasNested {
+		t.Fatalf("flat RFC 9457 stderr must not contain outer error wrapper: %s", rawStr)
 	}
-	if env.Error.Code != "RATE_LIMITED" || !env.Error.Retryable {
-		t.Fatalf("unexpected error detail: %+v", env.Error)
+	if _, hasOK := rawMap["ok"]; hasOK {
+		t.Fatalf("flat RFC 9457 stderr must not contain ok wrapper: %s", rawStr)
 	}
-	if env.Error.RetryAfterSeconds == nil || *env.Error.RetryAfterSeconds != 15 {
-		t.Fatalf("expected retry_after_seconds=15, got %v", env.Error.RetryAfterSeconds)
+	if _, hasRetryable := rawMap["retryable"]; !hasRetryable {
+		t.Fatalf("flat RFC 9457 stderr must always include retryable: %s", rawStr)
 	}
-	if len(env.Error.NextActions) != 1 || env.Error.NextActions[0].Command != "ello doctor --ping" {
-		t.Fatalf("unexpected next_actions: %+v", env.Error.NextActions)
+	if _, hasOrigin := rawMap["origin"]; !hasOrigin {
+		t.Fatalf("flat RFC 9457 stderr must always include origin: %s", rawStr)
+	}
+
+	var problem ProblemDetail
+	if err := json.Unmarshal(errBuf.Bytes(), &problem); err != nil {
+		t.Fatalf("unmarshal RFC 9457 problem: %v (%q)", err, rawStr)
+	}
+	if problem.Type != "urn:ello:error:common.rate_limited" {
+		t.Fatalf("unexpected type: %q", problem.Type)
+	}
+	if problem.Title != "Rate Limited" || problem.Status != 429 || problem.Origin != OriginClient {
+		t.Fatalf("unexpected catalog defaults: %+v", problem)
+	}
+	if problem.Code != CodeRateLimited || !problem.Retryable || problem.Detail != "too many requests" {
+		t.Fatalf("unexpected problem detail: %+v", problem)
+	}
+	if problem.Instance != "/v1/items" || problem.RequestID != "req_123" || problem.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" {
+		t.Fatalf("unexpected correlation fields: %+v", problem)
+	}
+	if problem.RetryAfterSeconds == nil || *problem.RetryAfterSeconds != 15 {
+		t.Fatalf("expected retry_after_seconds=15, got %v", problem.RetryAfterSeconds)
+	}
+	if len(problem.NextActions) != 1 || problem.NextActions[0].Command != "ello doctor --ping" {
+		t.Fatalf("unexpected next_actions: %+v", problem.NextActions)
+	}
+}
+
+func TestCanonical35ErrorCatalogAnd7TierExitCodes(t *testing.T) {
+	specs := AllErrorSpecs()
+	if len(specs) != 35 {
+		t.Fatalf("expected exactly 35 canonical error codes, got %d", len(specs))
+	}
+	seen := make(map[string]struct{}, len(specs))
+	for _, sp := range specs {
+		if _, dup := seen[sp.Code]; dup {
+			t.Fatalf("duplicate code %q", sp.Code)
+		}
+		seen[sp.Code] = struct{}{}
+		got, ok := LookupErrorSpec(sp.Code)
+		if !ok || got != sp {
+			t.Fatalf("LookupErrorSpec(%q) = (%+v, %v), want %+v", sp.Code, got, ok, sp)
+		}
+		if sp.CLIExitCode < ExitRuntime || sp.CLIExitCode > ExitRetryable {
+			t.Fatalf("code %q has out-of-range exit code %d", sp.Code, sp.CLIExitCode)
+		}
+		problem, exitCode := NewProblem(sp.Code, "sample")
+		if exitCode != sp.CLIExitCode || problem.Origin != sp.Origin || problem.Retryable != sp.Retryable || problem.Type != ErrorTypeURI(sp.Code) {
+			t.Fatalf("NewProblem(%q) mismatch: problem=%+v exit=%d spec=%+v", sp.Code, problem, exitCode, sp)
+		}
+	}
+	if ExitOK != 0 || ExitRuntime != 1 || ExitValidation != 2 || ExitAuth != 3 || ExitNotFound != 4 || ExitConflict != 5 || ExitRetryable != 6 {
+		t.Fatalf("unexpected 7-tier exit constants")
 	}
 }
 

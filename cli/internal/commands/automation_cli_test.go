@@ -138,8 +138,8 @@ func TestAutomationCLIAllSubcommands(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected 422 enum error")
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "WORKFLOW_VALIDATION_ERROR" || !strings.Contains(env.Error.Hint, "cron|interval|event|manual") {
-		t.Fatalf("unexpected 422 error envelope: %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != "WORKFLOW_VALIDATION_ERROR" || !strings.Contains(prob.Hint, "cron|interval|event|manual") {
+		t.Fatalf("unexpected 422 error problem: %+v", prob)
 	}
 
 	// 5. show
@@ -229,8 +229,8 @@ func TestAutomationCLIAllSubcommands(t *testing.T) {
 		if !errors.As(badErr, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("expected exit 2 for %v, got err=%v stderr=%s", badArgs, badErr, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("unexpected error envelope for %v: %+v", badArgs, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+			t.Fatalf("unexpected error problem for %v: %+v", badArgs, prob)
 		}
 	}
 	mu.Lock()
@@ -357,8 +357,8 @@ func TestAutomationCLIUnifiedV1WithAGYACPSessionAuth(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 		t.Fatalf("expected FORBIDDEN exit 3 for cross-Bot show, got err=%v stderr=%s", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "FORBIDDEN" {
-		t.Fatalf("expected FORBIDDEN error code, got %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != "FORBIDDEN" {
+		t.Fatalf("expected FORBIDDEN error code, got %+v", prob)
 	}
 
 	// Standalone host mode still requires --bot-id locally (exit code 2).

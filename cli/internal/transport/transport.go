@@ -57,12 +57,13 @@ type FieldError struct {
 }
 
 // APIError represents a structured control-plane error returned by ello-server
-// in flat RFC 9457 ProblemDetail format (with fallback decoding for nested
-// error envelopes).
+// in flat RFC 9457 ProblemDetail format.
 type APIError struct {
 	StatusCode        int            `json:"status_code"`
+	Title             string         `json:"title,omitempty"`
 	Code              string         `json:"code"`
 	Message           string         `json:"message"`
+	Instance          string         `json:"instance,omitempty"`
 	Origin            string         `json:"origin,omitempty"`
 	Retryable         bool           `json:"retryable"`
 	RetryAfterSeconds *int           `json:"retry_after_seconds,omitempty"`
@@ -525,6 +526,7 @@ func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.V
 			resp.Header.Get("Retry-After"),
 			resp.Header.Get("X-Request-ID"),
 			resp.Header.Get("X-Trace-ID"),
+			reqPath,
 		)
 		apiErr.Endpoint = c.endpoint
 		return apiErr
@@ -559,11 +561,15 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string, extraHeader
 	retryAfter := parseRetryAfterHeader(retryAfterHeader)
 	headerReqID := ""
 	headerTraceID := ""
+	fallbackInstance := ""
 	if len(extraHeaders) > 0 {
 		headerReqID = strings.TrimSpace(extraHeaders[0])
 	}
 	if len(extraHeaders) > 1 {
 		headerTraceID = strings.TrimSpace(extraHeaders[1])
+	}
+	if len(extraHeaders) > 2 {
+		fallbackInstance = strings.TrimSpace(extraHeaders[2])
 	}
 
 	var env apiErrorEnvelope
@@ -592,10 +598,20 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string, extraHeader
 			if traceID == "" {
 				traceID = headerTraceID
 			}
+			instance := strings.TrimSpace(env.Instance)
+			if instance == "" {
+				instance = fallbackInstance
+			}
+			effectiveStatus := status
+			if effectiveStatus == 0 && env.Status > 0 {
+				effectiveStatus = env.Status
+			}
 			return &APIError{
-				StatusCode:        status,
-				Code:              env.Code,
+				StatusCode:        effectiveStatus,
+				Title:             strings.TrimSpace(env.Title),
+				Code:              strings.TrimSpace(env.Code),
 				Message:           msg,
+				Instance:          instance,
 				Origin:            strings.TrimSpace(env.Origin),
 				Retryable:         env.Retryable,
 				RetryAfterSeconds: retryAfter,
@@ -613,8 +629,9 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string, extraHeader
 			}
 			return &APIError{
 				StatusCode:        status,
-				Code:              env.Error.Code,
-				Message:           env.Error.Message,
+				Code:              strings.TrimSpace(env.Error.Code),
+				Message:           strings.TrimSpace(env.Error.Message),
+				Instance:          fallbackInstance,
 				Retryable:         env.Error.Retryable,
 				RetryAfterSeconds: retryAfter,
 				RequestID:         headerReqID,
@@ -623,14 +640,15 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string, extraHeader
 			}
 		}
 		if env.ErrorCode != "" {
-			msg := env.Message
+			msg := strings.TrimSpace(env.Message)
 			if msg == "" {
 				msg = http.StatusText(status)
 			}
 			return &APIError{
 				StatusCode:        status,
-				Code:              env.ErrorCode,
+				Code:              strings.TrimSpace(env.ErrorCode),
 				Message:           msg,
+				Instance:          fallbackInstance,
 				Retryable:         env.Retryable,
 				RetryAfterSeconds: retryAfter,
 				RequestID:         headerReqID,
@@ -643,12 +661,50 @@ func decodeAPIError(status int, raw []byte, retryAfterHeader string, extraHeader
 	if msg == "" {
 		msg = http.StatusText(status)
 	}
+	code, origin, retryable := defaultContractForHTTPStatus(status)
 	return &APIError{
 		StatusCode:        status,
-		Code:              "HTTP_ERROR",
+		Title:             http.StatusText(status),
+		Code:              code,
 		Message:           msg,
+		Instance:          fallbackInstance,
+		Origin:            origin,
+		Retryable:         retryable,
 		RetryAfterSeconds: retryAfter,
 		RequestID:         headerReqID,
 		TraceID:           headerTraceID,
+	}
+}
+
+func defaultContractForHTTPStatus(status int) (code, origin string, retryable bool) {
+	switch status {
+	case http.StatusBadRequest:
+		return "common.invalid_request", "client", false
+	case http.StatusUnauthorized:
+		return "auth.unauthenticated", "client", false
+	case http.StatusForbidden:
+		return "auth.forbidden", "client", false
+	case http.StatusNotFound:
+		return "common.not_found", "client", false
+	case http.StatusMethodNotAllowed:
+		return "common.method_not_allowed", "client", false
+	case http.StatusConflict:
+		return "common.conflict", "client", false
+	case http.StatusRequestEntityTooLarge:
+		return "common.payload_too_large", "client", false
+	case http.StatusUnsupportedMediaType:
+		return "common.unsupported_media", "client", false
+	case http.StatusUnprocessableEntity:
+		return "common.validation_error", "client", false
+	case http.StatusTooManyRequests:
+		return "common.rate_limited", "client", true
+	case http.StatusInternalServerError:
+		return "common.internal_error", "system", false
+	case http.StatusServiceUnavailable:
+		return "common.service_unavailable", "system", true
+	case http.StatusGatewayTimeout:
+		return "common.timeout", "system", true
+	default:
+		return "common.upstream_error", "upstream", true
 	}
 }

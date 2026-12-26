@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
 	"github.com/LunaY77/ello/cli/internal/schemadata"
 )
 
@@ -33,7 +34,12 @@ func newSchemaCmd(rt *clictx.Runtime) *cobra.Command {
 
 			idx, err := schemadata.LoadIndex()
 			if err != nil {
-				return clictx.RuntimeErr("SCHEMA_LOAD_FAILED", err.Error(), hint, nil)
+				return clictx.RuntimeErr(
+					output.CodeInternalError,
+					err.Error(),
+					hint,
+					map[string]any{"reason": "schema_load_failed"},
+				)
 			}
 
 			if len(args) == 0 {
@@ -70,10 +76,10 @@ func newSchemaCmd(rt *clictx.Runtime) *cobra.Command {
 						notFoundHint = fmt.Sprintf("No matching route or schema for %q. Try 'ello schema' or search tags: %s", query, strings.Join(suggestions, ", "))
 					}
 					return clictx.NotFoundErr(
-						"SCHEMA_NOT_FOUND",
+						output.CodeNotFound,
 						fmt.Sprintf("No public /v1/ endpoint or schema matched %q.", query),
 						notFoundHint,
-						map[string]any{"query": query, "suggestions": suggestions},
+						map[string]any{"entity": "schema", "query": query, "suggestions": suggestions},
 					)
 				}
 				return clictx.ValidationErr(err.Error())

@@ -952,22 +952,36 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 
 	decodeBrowserEnvelope := func(t *testing.T, label, raw string) struct {
 		OK                  bool    `json:"ok"`
-		ErrorCode           string  `json:"error_code"`
+		Code                string  `json:"code"`
+		Detail              string  `json:"detail"`
 		Message             string  `json:"message"`
 		BrowserTabID        string  `json:"browser_tab_id"`
 		ApprovalRequired    bool    `json:"approval_required"`
 		ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
 		CompletedSteps      int     `json:"completed_steps"`
+		Details             struct {
+			Reason              string  `json:"reason"`
+			DOMReason           string  `json:"dom_reason"`
+			ApprovalRequired    bool    `json:"approval_required"`
+			ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
+		} `json:"details"`
 	} {
 		t.Helper()
 		var out struct {
 			OK                  bool    `json:"ok"`
-			ErrorCode           string  `json:"error_code"`
+			Code                string  `json:"code"`
+			Detail              string  `json:"detail"`
 			Message             string  `json:"message"`
 			BrowserTabID        string  `json:"browser_tab_id"`
 			ApprovalRequired    bool    `json:"approval_required"`
 			ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
 			CompletedSteps      int     `json:"completed_steps"`
+			Details             struct {
+				Reason              string  `json:"reason"`
+				DOMReason           string  `json:"dom_reason"`
+				ApprovalRequired    bool    `json:"approval_required"`
+				ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
+			} `json:"details"`
 		}
 		idx := strings.Index(raw, "{")
 		if idx < 0 || json.NewDecoder(strings.NewReader(raw[idx:])).Decode(&out) != nil {
@@ -1311,16 +1325,16 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 			t.Fatalf("ask inline approve must succeed directly in same call: %+v\nraw:\n%s", envApprove, gotApproveOut)
 		}
 		envDeny := decodeBrowserEnvelope(t, "ask inline deny", gotDenyOut)
-		if envDeny.OK || envDeny.ErrorCode != "PERMISSION_DENIED" || envDeny.ApprovalRequired {
-			t.Fatalf("ask inline deny must return top-level ok=false and PERMISSION_DENIED: %+v\nraw:\n%s", envDeny, gotDenyOut)
+		if envDeny.OK || envDeny.Code != "auth.forbidden" || envDeny.Details.Reason != "permission_denied" || envDeny.Details.ApprovalRequired {
+			t.Fatalf("ask inline deny must return flat RFC 9457 auth.forbidden (permission_denied): %+v\nraw:\n%s", envDeny, gotDenyOut)
 		}
 		envSmartLocal := decodeBrowserEnvelope(t, "smart_auto localhost fill", gotSmartLocal)
 		if !envSmartLocal.OK {
 			t.Fatalf("smart_auto localhost fill failed: %+v\nraw:\n%s", envSmartLocal, gotSmartLocal)
 		}
 		envSmartExt := decodeBrowserEnvelope(t, "smart_auto external goto deny", gotSmartExt)
-		if envSmartExt.OK || envSmartExt.ErrorCode != "PERMISSION_DENIED" {
-			t.Fatalf("smart_auto external goto deny must return top-level ok=false and PERMISSION_DENIED: %+v\nraw:\n%s", envSmartExt, gotSmartExt)
+		if envSmartExt.OK || envSmartExt.Code != "auth.forbidden" || envSmartExt.Details.Reason != "permission_denied" {
+			t.Fatalf("smart_auto external goto deny must return flat RFC 9457 auth.forbidden (permission_denied): %+v\nraw:\n%s", envSmartExt, gotSmartExt)
 		}
 
 		// 4) FullAccessBot: fill + batch + external goto succeed with ZERO browser_write inbox cards!
@@ -1519,10 +1533,10 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		gotTimedOut := timedOutOut
 		mu.Unlock()
 		envTO := decodeBrowserEnvelope(t, "timed out browser action", gotTimedOut)
-		if envTO.OK || envTO.ErrorCode != "APPROVAL_REQUIRED" || !envTO.ApprovalRequired || envTO.ApprovalInboxItemID == nil {
-			t.Fatalf("expected top-level ok=false with structured APPROVAL_REQUIRED after waiter timeout: %+v\nraw:\n%s", envTO, gotTimedOut)
+		if envTO.OK || envTO.Code != "common.conflict" || envTO.Details.Reason != "approval_required" || !envTO.Details.ApprovalRequired || envTO.Details.ApprovalInboxItemID == nil {
+			t.Fatalf("expected flat RFC 9457 common.conflict (approval_required) after waiter timeout: %+v\nraw:\n%s", envTO, gotTimedOut)
 		}
-		pendingID := *envTO.ApprovalInboxItemID
+		pendingID := *envTO.Details.ApprovalInboxItemID
 		if got := targetPage.fieldValue("#note"); got != "" {
 			t.Fatalf("targetPage must remain untouched after timeout, got %q", got)
 		}
@@ -2168,26 +2182,29 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			t.Fatalf("handoff-resume while idle expected non-zero exit + common.conflict, got:\n%s", gotResumeIdle)
 		}
 
-		// 3. eval JS exception returned non-zero exit code, top-level ok=false, real JS error detail, and console_errors.
+		// 3. eval JS exception returned exit code 6, flat RFC 9457 browser.driver_error, real JS error detail, and details.effects.console_errors.
 		if strings.Contains(gotEvalErr, "EXIT_CODE=0") {
 			t.Fatalf("failed eval action must exit non-zero, got:\n%s", gotEvalErr)
 		}
-		var evalEnv struct {
-			OK        bool   `json:"ok"`
-			ErrorCode string `json:"error_code"`
-			Message   string `json:"message"`
-			Effects   struct {
-				ConsoleErrors []string `json:"console_errors"`
-			} `json:"effects"`
+		var evalProblem struct {
+			Code      string `json:"code"`
+			Detail    string `json:"detail"`
+			Retryable bool   `json:"retryable"`
+			Details   struct {
+				DOMReason string `json:"dom_reason"`
+				Effects   struct {
+					ConsoleErrors []string `json:"console_errors"`
+				} `json:"effects"`
+			} `json:"details"`
 		}
-		if idx := strings.Index(gotEvalErr, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotEvalErr[idx:])).Decode(&evalEnv) != nil {
+		if idx := strings.Index(gotEvalErr, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotEvalErr[idx:])).Decode(&evalProblem) != nil {
 			t.Fatalf("decode failed eval JSON: %q", gotEvalErr)
 		}
-		if evalEnv.OK || !strings.Contains(evalEnv.Message, "nonExistentFn355") {
-			t.Fatalf("expected real JS ReferenceError in top-level ok=false envelope, got %+v\nraw:\n%s", evalEnv, gotEvalErr)
+		if evalProblem.Code != "browser.driver_error" || !evalProblem.Retryable || !strings.Contains(evalProblem.Detail, "nonExistentFn355") {
+			t.Fatalf("expected flat RFC 9457 browser.driver_error with JS ReferenceError detail, got %+v\nraw:\n%s", evalProblem, gotEvalErr)
 		}
-		if len(evalEnv.Effects.ConsoleErrors) == 0 {
-			t.Fatalf("expected non-empty effects.console_errors, got %+v", evalEnv)
+		if len(evalProblem.Details.Effects.ConsoleErrors) == 0 {
+			t.Fatalf("expected non-empty details.effects.console_errors, got %+v", evalProblem)
 		}
 
 		// 3b. Clicking an alert() button must short-circuit with effects.dialogs without

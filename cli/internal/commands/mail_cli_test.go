@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 func TestMailSendValidationHintListsAllFiveKinds(t *testing.T) {
@@ -21,16 +23,16 @@ func TestMailSendValidationHintListsAllFiveKinds(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected VALIDATION_ERROR for invalid --kind")
 	}
-	env := decodeErrorEnvelope(t, errOut)
-	if env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("unexpected error envelope: %+v", env)
+	prob := decodeProblemDetail(t, errOut)
+	if prob.Code != output.CodeValidationError {
+		t.Fatalf("unexpected error problem: %+v", prob)
 	}
 	const wantKinds = "status|broadcast|handoff|task|question"
-	if !strings.Contains(env.Error.Hint, wantKinds) {
-		t.Fatalf("hint missing all 5 kinds %q: %q", wantKinds, env.Error.Hint)
+	if !strings.Contains(prob.Hint, wantKinds) {
+		t.Fatalf("hint missing all 5 kinds %q: %q", wantKinds, prob.Hint)
 	}
-	if !strings.Contains(env.Error.Message, wantKinds) {
-		t.Fatalf("error message missing all 5 kinds %q: %q", wantKinds, env.Error.Message)
+	if !strings.Contains(prob.Detail, wantKinds) {
+		t.Fatalf("error detail missing all 5 kinds %q: %q", wantKinds, prob.Detail)
 	}
 }
 

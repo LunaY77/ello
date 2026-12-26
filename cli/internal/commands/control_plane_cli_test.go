@@ -142,8 +142,8 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 			t.Fatalf("%v in Agent Run: want exit 3, got err=%v stderr=%s", hostCmd, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "HOST_TOKEN_REQUIRED" {
-			t.Fatalf("%v in Agent Run: want HOST_TOKEN_REQUIRED, got %+v", hostCmd, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeAuthHostTokenRequired {
+			t.Fatalf("%v in Agent Run: want auth.host_token_required, got %+v", hostCmd, prob)
 		}
 	}
 
@@ -376,11 +376,12 @@ func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *tes
 			failCode := failSecondWith
 			mu.Unlock()
 			if callNum == 2 && failCode != 0 {
+				w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
 				w.WriteHeader(failCode)
 				if failCode == http.StatusForbidden {
-					_, _ = w.Write([]byte(`{"error":{"code":"FORBIDDEN","message":"scope denied"}}`))
+					_, _ = w.Write([]byte(`{"type":"urn:ello:error:auth.forbidden","title":"Forbidden","status":403,"detail":"scope denied","code":"auth.forbidden","origin":"client","retryable":false}`))
 				} else {
-					_, _ = w.Write([]byte(`{"error":{"code":"INTERNAL_ERROR","message":"boom"}}`))
+					_, _ = w.Write([]byte(`{"type":"urn:ello:error:common.internal_error","title":"Internal Server Error","status":500,"detail":"boom","code":"common.internal_error","origin":"system","retryable":false}`))
 				}
 				return
 			}
@@ -422,8 +423,8 @@ func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *tes
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitNotFound {
 		t.Fatalf("missing --reassign-to: want exit 4, got err=%v stderr=%s", err, errOut)
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "RESOURCE_NOT_FOUND" || env.Error.Details["reassign_to"] != "missing_bot" {
-		t.Fatalf("missing --reassign-to envelope mismatch: %+v", env)
+	if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeNotFound || prob.Details["reassign_to"] != "missing_bot" {
+		t.Fatalf("missing --reassign-to problem mismatch: %+v", prob)
 	}
 
 	for _, tc := range []struct {
@@ -431,8 +432,8 @@ func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *tes
 		wantExit   int
 		wantCode   string
 	}{
-		{http.StatusForbidden, output.ExitAuth, "FORBIDDEN"},
-		{http.StatusInternalServerError, output.ExitRuntime, "INTERNAL_ERROR"},
+		{http.StatusForbidden, output.ExitAuth, output.CodeAuthForbidden},
+		{http.StatusInternalServerError, output.ExitRuntime, output.CodeInternalError},
 	} {
 		mu.Lock()
 		botListCalls = 0
@@ -443,8 +444,8 @@ func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *tes
 		if !errors.As(err, &exitErr) || exitErr.Code != tc.wantExit {
 			t.Fatalf("reassign-to HTTP %d: want exit %d, got err=%v stderr=%s", tc.httpStatus, tc.wantExit, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != tc.wantCode {
-			t.Fatalf("reassign-to HTTP %d: want code %s, got %+v", tc.httpStatus, tc.wantCode, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != tc.wantCode {
+			t.Fatalf("reassign-to HTTP %d: want code %s, got %+v", tc.httpStatus, tc.wantCode, prob)
 		}
 	}
 

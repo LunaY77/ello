@@ -170,7 +170,7 @@ func TestL1CLIHybridSchemaAPISSEOpen(t *testing.T) {
 	if code != 0 || !strings.Contains(schemaTreeOut, `"$cycle":true`) {
 		t.Fatalf("offline ello schema TreeNodeView = (exit=%d out=%s err=%s)", code, schemaTreeOut, schemaTreeErr)
 	}
-	if _, nfErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "schema", "nonexistent_hybrid_xyz"); c != 4 || !strings.Contains(nfErr, `"SCHEMA_NOT_FOUND"`) {
+	if _, nfErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "schema", "nonexistent_hybrid_xyz"); c != 4 || !strings.Contains(nfErr, `"common.not_found"`) || !strings.Contains(nfErr, `"entity":"schema"`) {
 		t.Fatalf("offline ello schema nonexistent = (exit=%d err=%s)", c, nfErr)
 	}
 
@@ -521,11 +521,11 @@ $r1 = Invoke-ElloRaw @('api', 'GET', '/v1/devices')
 
 $r2 = Invoke-ElloRaw @('events', 'watch', '--once')
 [Console]::WriteLine("EVENTS_WATCH_EXIT=$($r2.Code)")
-if ($r2.Err -like '*HOST_TOKEN_REQUIRED*') { [Console]::WriteLine('EVENTS_WATCH_HOST_REQ=1') }
+if ($r2.Err -like '*auth.host_token_required*') { [Console]::WriteLine('EVENTS_WATCH_HOST_REQ=1') }
 
 $r3 = Invoke-ElloRaw @('session', 'stream', %s)
 [Console]::WriteLine("SESSION_STREAM_EXIT=$($r3.Code)")
-if ($r3.Err -like '*HOST_TOKEN_REQUIRED*') { [Console]::WriteLine('SESSION_STREAM_HOST_REQ=1') }
+if ($r3.Err -like '*auth.host_token_required*') { [Console]::WriteLine('SESSION_STREAM_HOST_REQ=1') }
 
 $r4 = Invoke-ElloRaw @('open', 'item', %s, '--focus')
 [Console]::WriteLine("OPEN_OWN_EXIT=$($r4.Code)")
@@ -545,11 +545,11 @@ printf 'API_DEVICES_EXIT=%%s\n' "$EC"
 
 "$CLI" events watch --once >"$OUT" 2>"$ERR"; EC=$?
 printf 'EVENTS_WATCH_EXIT=%%s\n' "$EC"
-case "$(cat "$ERR")" in *HOST_TOKEN_REQUIRED*) printf 'EVENTS_WATCH_HOST_REQ=1\n' ;; esac
+case "$(cat "$ERR")" in *auth.host_token_required*) printf 'EVENTS_WATCH_HOST_REQ=1\n' ;; esac
 
 "$CLI" session stream %s >"$OUT" 2>"$ERR"; EC=$?
 printf 'SESSION_STREAM_EXIT=%%s\n' "$EC"
-case "$(cat "$ERR")" in *HOST_TOKEN_REQUIRED*) printf 'SESSION_STREAM_HOST_REQ=1\n' ;; esac
+case "$(cat "$ERR")" in *auth.host_token_required*) printf 'SESSION_STREAM_HOST_REQ=1\n' ;; esac
 
 "$CLI" open item %s --focus >"$OUT" 2>"$ERR"; EC=$?
 printf 'OPEN_OWN_EXIT=%%s\n' "$EC"

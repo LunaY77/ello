@@ -144,7 +144,12 @@ func newAPICmd(rt *clictx.Runtime) *cobra.Command {
 			dec := json.NewDecoder(bytes.NewReader(rawResp))
 			dec.UseNumber()
 			if err := dec.Decode(&decoded); err != nil {
-				return clictx.RuntimeErr("INVALID_RESPONSE_JSON", fmt.Sprintf("Failed to decode response JSON: %v", err), hint, nil)
+				return clictx.RetryableErr(
+					output.CodeUpstreamError,
+					fmt.Sprintf("Failed to decode response JSON: %v", err),
+					hint,
+					map[string]any{"reason": "invalid_response_json"},
+				)
 			}
 			return rt.WriteResult(cmd, decoded)
 		}),
@@ -339,7 +344,12 @@ func emitJQFilteredResult(ctx context.Context, rt *clictx.Runtime, code *gojq.Co
 	if len(bytes.TrimSpace(rawResp)) == 0 {
 		input = map[string]any{"ok": true}
 	} else if err := json.Unmarshal(rawResp, &input); err != nil {
-		return clictx.RuntimeErr("INVALID_RESPONSE_JSON", fmt.Sprintf("Failed to decode response JSON for --jq: %v", err), hint, nil)
+		return clictx.RetryableErr(
+			output.CodeUpstreamError,
+			fmt.Sprintf("Failed to decode response JSON for --jq: %v", err),
+			hint,
+			map[string]any{"reason": "invalid_response_json"},
+		)
 	}
 
 	jqCtx, cancel := context.WithTimeout(ctx, jqEvalTimeout)
@@ -358,7 +368,12 @@ func emitJQFilteredResult(ctx context.Context, rt *clictx.Runtime, code *gojq.Co
 				break
 			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(jqCtx.Err(), context.DeadlineExceeded) {
-				return clictx.RuntimeErr("JQ_TIMEOUT", "The --jq expression timed out.", hint, nil)
+				return clictx.RetryableErr(
+					output.CodeTimeout,
+					"The --jq expression timed out.",
+					hint,
+					map[string]any{"reason": "jq_timeout"},
+				)
 			}
 			return clictx.ValidationErr(fmt.Sprintf("Failed to evaluate --jq expression: %v", err))
 		}

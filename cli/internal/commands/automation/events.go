@@ -110,31 +110,31 @@ func newEventsWatchCmd(rt *clictx.Runtime) *cobra.Command {
 				return nil
 			}
 			if timeoutSecs > 0 && errors.Is(streamErr, context.DeadlineExceeded) {
-				return clictx.DetailErr(output.ErrorDetail{
-					Type:      output.ErrorTypeURI("STREAM_TIMEOUT"),
-					Code:      "STREAM_TIMEOUT",
-					Message:   fmt.Sprintf("Global event stream timed out after %.1fs.", timeoutSecs),
-					Hint:      hint,
-					Retryable: true,
-					Details: map[string]any{
-						"timeout_seconds": timeoutSecs,
-						"events_received": receivedCount,
-						"last_event_id":   lastCursor,
-					},
-				}, output.ExitRuntime)
+				problem, exitCode := output.NewProblem(
+					output.CodeTimeout,
+					fmt.Sprintf("Global event stream timed out after %.1fs.", timeoutSecs),
+				)
+				problem.Hint = hint
+				problem.Details = map[string]any{
+					"reason":          "stream_timeout",
+					"timeout_seconds": timeoutSecs,
+					"events_received": receivedCount,
+					"last_event_id":   lastCursor,
+				}
+				return clictx.DetailErr(problem, exitCode)
 			}
 			if errors.Is(streamErr, io.EOF) {
-				return clictx.DetailErr(output.ErrorDetail{
-					Type:      output.ErrorTypeURI("STREAM_CLOSED"),
-					Code:      "STREAM_CLOSED",
-					Message:   "Global event stream closed unexpectedly by server.",
-					Hint:      clictx.BuildStreamResumeHint("ello events watch", lastCursor),
-					Retryable: true,
-					Details: map[string]any{
-						"events_received": receivedCount,
-						"last_event_id":   lastCursor,
-					},
-				}, output.ExitRuntime)
+				problem, exitCode := output.NewProblem(
+					output.CodeServiceUnavailable,
+					"Global event stream closed unexpectedly by server.",
+				)
+				problem.Hint = clictx.BuildStreamResumeHint("ello events watch", lastCursor)
+				problem.Details = map[string]any{
+					"reason":          "stream_closed",
+					"events_received": receivedCount,
+					"last_event_id":   lastCursor,
+				}
+				return clictx.DetailErr(problem, exitCode)
 			}
 			return clictx.APIErr(streamErr)
 		}),

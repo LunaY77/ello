@@ -30,8 +30,8 @@ type ExitError = clictx.ExitError
 type GlobalFlags = clictx.GlobalFlags
 
 // Execute runs the ello CLI with explicit arguments and I/O streams, emitting
-// compact deterministic JSON to stdout and RFC 7807 error envelopes to stderr
-// with global 6-tier semantic exit codes.
+// compact deterministic JSON to stdout and flat RFC 9457 ProblemDetail payloads
+// to stderr with global 7-tier semantic exit codes.
 func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	root, rt := newRootCmdWithRuntime(out, errOut)
 	if in != nil {
@@ -46,14 +46,11 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	if errors.As(err, &exitErr) && exitErr.Reported {
 		return err
 	}
-	_ = rt.Printer().WriteError(output.ErrorDetail{
-		Type:      output.ErrorTypeURI("INVALID_ARGS"),
-		Code:      "INVALID_ARGS",
-		Message:   err.Error(),
-		Hint:      "Run 'ello --help' or 'ello <command> --help' to inspect valid commands and flags.",
-		Retryable: false,
-	})
-	return &ExitError{Code: output.ExitValidation, Err: err, Reported: true}
+	problem, exitCode := output.NewProblem(output.CodeInvalidRequest, err.Error())
+	problem.Hint = "Run 'ello --help' or 'ello <command> --help' to inspect valid commands and flags."
+	problem.Details = map[string]any{"reason": "invalid_args"}
+	_ = rt.Printer().WriteError(problem)
+	return &ExitError{Code: exitCode, Err: err, Reported: true}
 }
 
 // NewRootCmd constructs the standalone ello control-plane CLI command tree.

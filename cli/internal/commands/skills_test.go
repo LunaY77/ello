@@ -342,8 +342,8 @@ func TestSkillsInstallUpdateDryRunBackupAndSymlinkGuard(t *testing.T) {
 		if !errors.As(runErr, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("%v: expected exit 2, got err=%v stderr=%q", argv, runErr, badErrOut)
 		}
-		if env := decodeErrorEnvelope(t, badErrOut); env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("%v: expected VALIDATION_ERROR envelope, got %+v", argv, env)
+		if prob := decodeProblemDetail(t, badErrOut); prob.Code != output.CodeValidationError {
+			t.Fatalf("%v: expected common.validation_error problem, got %+v", argv, prob)
 		}
 	}
 	if _, statErr := os.Stat(defaultAgentsSkillsDir); !errors.Is(statErr, os.ErrNotExist) {

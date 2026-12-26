@@ -13,8 +13,8 @@ import (
 	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
-// ExitError carries an explicit semantic process exit code for a command
-// failure that has already been rendered through output.Printer.
+// ExitError carries an explicit 7-tier semantic process exit code for a
+// command failure that has already been rendered through output.Printer.
 type ExitError struct {
 	Code     int
 	Err      error
@@ -38,10 +38,10 @@ func (e *ExitError) Unwrap() error {
 }
 
 // CLIError represents a structured domain or validation error returned by a
-// command handler before the central Runtime.Run wrapper formats it into an
-// RFC 7807 stderr envelope and semantic exit code.
+// command handler before the central Runtime.Run wrapper formats it into a
+// flat RFC 9457 ProblemDetail stderr payload and 7-tier semantic exit code.
 type CLIError struct {
-	Detail   output.ErrorDetail
+	Detail   output.ProblemDetail
 	ExitCode int
 	Cause    error
 }
@@ -51,11 +51,11 @@ func (e *CLIError) Error() string {
 	if e == nil {
 		return ""
 	}
-	if e.Detail.Code != "" && e.Detail.Message != "" {
-		return fmt.Sprintf("%s: %s", e.Detail.Code, e.Detail.Message)
+	if e.Detail.Code != "" && e.Detail.Detail != "" {
+		return fmt.Sprintf("%s: %s", e.Detail.Code, e.Detail.Detail)
 	}
-	if e.Detail.Message != "" {
-		return e.Detail.Message
+	if e.Detail.Detail != "" {
+		return e.Detail.Detail
 	}
 	if e.Cause != nil {
 		return e.Cause.Error()
@@ -90,117 +90,138 @@ func (w *apiErrorWrapper) Unwrap() error {
 	return w.err
 }
 
-// ValidationErr creates a VALIDATION_ERROR mapped to semantic exit code 2.
+// ValidationErr creates a common.validation_error mapped to semantic exit code 2.
 func ValidationErr(message string) error {
+	problem, exitCode := output.NewProblem(output.CodeValidationError, message)
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:    output.ErrorTypeURI("VALIDATION_ERROR"),
-			Code:    "VALIDATION_ERROR",
-			Message: message,
-		},
-		ExitCode: output.ExitValidation,
+		Detail:   problem,
+		ExitCode: exitCode,
 	}
 }
 
-// ValidationCodeErr creates a custom-code validation error mapped to exit code 2.
-func ValidationCodeErr(code, message, hint string, details map[string]any) error {
+// InvalidRequestErr creates a common.invalid_request error mapped to semantic exit code 2.
+func InvalidRequestErr(message, hint string, details map[string]any) error {
+	problem, exitCode := output.NewProblem(output.CodeInvalidRequest, message)
+	problem.Hint = hint
+	problem.Details = details
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:    output.ErrorTypeURI(code),
-			Code:    code,
-			Message: message,
-			Hint:    hint,
-			Details: details,
-		},
+		Detail:   problem,
+		ExitCode: exitCode,
+	}
+}
+
+// ValidationCodeErr creates a validation-class canonical error mapped to exit code 2.
+func ValidationCodeErr(code, message, hint string, details map[string]any) error {
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeValidationError
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
+	return &CLIError{
+		Detail:   problem,
 		ExitCode: output.ExitValidation,
 	}
 }
 
 // AuthErr creates an authentication or scope error mapped to semantic exit code 3.
 func AuthErr(code, message, hint string, details map[string]any) error {
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeAuthUnauthenticated
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
+	problem.NextActions = []output.NextAction{
+		{Command: "ello doctor --ping", Description: "Inspect credentials and live server connectivity"},
+	}
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:    output.ErrorTypeURI(code),
-			Code:    code,
-			Message: message,
-			Hint:    hint,
-			Details: details,
-			NextActions: []output.NextAction{
-				{Command: "ello doctor --ping", Description: "Inspect credentials and live server connectivity"},
-			},
-		},
+		Detail:   problem,
 		ExitCode: output.ExitAuth,
 	}
 }
 
-// ForbiddenErr creates a FORBIDDEN error mapped to semantic exit code 3.
+// ForbiddenErr creates an auth.forbidden error mapped to semantic exit code 3.
 func ForbiddenErr(message string) error {
-	return AuthErr("FORBIDDEN", message, "", nil)
+	return AuthErr(output.CodeAuthForbidden, message, "", nil)
 }
 
-// HostOnlyErr creates a HOST_TOKEN_REQUIRED error mapped to semantic exit code 3.
+// HostOnlyErr creates an auth.host_token_required error mapped to semantic exit code 3.
 func HostOnlyErr(cmdName string) error {
+	problem, exitCode := output.NewProblem(
+		output.CodeAuthHostTokenRequired,
+		fmt.Sprintf("%s requires host control-plane credentials and cannot run with a scoped Agent Run token.", cmdName),
+	)
+	problem.Guidance = "This command is restricted to host operators. Inside an Agent Run, use scoped commands such as 'ello whoami', 'ello items', 'ello delegate', 'ello terminal', or 'ello approvals'."
+	problem.NextActions = []output.NextAction{
+		{Command: "ello whoami", Description: "Inspect current Agent Run identity and allowed scopes"},
+	}
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:     output.ErrorTypeURI("HOST_TOKEN_REQUIRED"),
-			Code:     "HOST_TOKEN_REQUIRED",
-			Message:  fmt.Sprintf("%s requires host control-plane credentials and cannot run with a scoped Agent Run token.", cmdName),
-			Guidance: "This command is restricted to host operators. Inside an Agent Run, use scoped commands such as 'ello whoami', 'ello items', 'ello delegate', 'ello terminal', or 'ello approvals'.",
-			NextActions: []output.NextAction{
-				{Command: "ello whoami", Description: "Inspect current Agent Run identity and allowed scopes"},
-			},
-		},
-		ExitCode: output.ExitAuth,
+		Detail:   problem,
+		ExitCode: exitCode,
 	}
 }
 
-// NotFoundErr creates a missing-resource error mapped to semantic exit code 4.
+// NotFoundErr creates a common.not_found error mapped to semantic exit code 4.
 func NotFoundErr(code, message, hint string, details map[string]any) error {
 	if strings.TrimSpace(code) == "" {
-		code = "RESOURCE_NOT_FOUND"
+		code = output.CodeNotFound
 	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:    output.ErrorTypeURI(code),
-			Code:    code,
-			Message: message,
-			Hint:    hint,
-			Details: details,
-		},
+		Detail:   problem,
 		ExitCode: output.ExitNotFound,
 	}
 }
 
 // ConflictErr creates a conflict or missing-confirmation error mapped to exit code 5.
 func ConflictErr(code, message, hint string, details map[string]any) error {
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeConflict
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:    output.ErrorTypeURI(code),
-			Code:    code,
-			Message: message,
-			Hint:    hint,
-			Details: details,
-		},
+		Detail:   problem,
 		ExitCode: output.ExitConflict,
 	}
 }
 
-// RuntimeErr creates a runtime failure mapped to semantic exit code 1.
-func RuntimeErr(code, message, hint string, details map[string]any) error {
+// RetryableErr creates a non-409 retryable fault mapped to semantic exit code 6.
+func RetryableErr(code, message, hint string, details map[string]any) error {
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeUpstreamError
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Retryable = true
+	problem.Hint = hint
+	problem.Details = details
 	return &CLIError{
-		Detail: output.ErrorDetail{
-			Type:    output.ErrorTypeURI(code),
-			Code:    code,
-			Message: message,
-			Hint:    hint,
-			Details: details,
-		},
+		Detail:   problem,
+		ExitCode: output.ExitRetryable,
+	}
+}
+
+// RuntimeErr creates a non-retryable internal/runtime failure mapped to exit code 1.
+func RuntimeErr(code, message, hint string, details map[string]any) error {
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeInternalError
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Retryable = false
+	problem.Hint = hint
+	problem.Details = details
+	return &CLIError{
+		Detail:   problem,
 		ExitCode: output.ExitRuntime,
 	}
 }
 
-// DetailErr creates a semantic error from a fully populated RFC 7807 detail.
-func DetailErr(detail output.ErrorDetail, exitCode int) error {
+// DetailErr creates a semantic error from a populated flat RFC 9457 ProblemDetail.
+func DetailErr(detail output.ProblemDetail, exitCode int) error {
 	return &CLIError{
 		Detail:   detail,
 		ExitCode: exitCode,
@@ -217,15 +238,15 @@ func APIErr(err error) error {
 
 // Run wraps a Cobra RunE command handler so returning any plain Go error
 // (validation, semantic CLIError, or transport/API error) is uniformly mapped
-// to an RFC 7807 stderr envelope and semantic exit code 0..5.
+// to a flat RFC 9457 stderr payload and 7-tier semantic exit code (0..6).
 func (r *Runtime) Run(hint string, fn func(cmd *cobra.Command, args []string) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, args []string) error {
 		return r.HandleError(fn(cmd, args), hint)
 	}
 }
 
-// HandleError renders err onto stderr as an RFC 7807 envelope and returns an
-// ExitError with Reported=true unless err is nil or already reported.
+// HandleError renders err onto stderr as a flat RFC 9457 ProblemDetail and
+// returns an ExitError with Reported=true unless err is nil or already reported.
 func (r *Runtime) HandleError(err error, hint string) error {
 	if err == nil {
 		return nil
@@ -252,89 +273,84 @@ func (r *Runtime) HandleError(err error, hint string) error {
 	return r.FailAPI(err, hint)
 }
 
-// FailDetail emits detail to stderr and returns a reported ExitError.
-func (r *Runtime) FailDetail(detail output.ErrorDetail, exitCode int) error {
-	_ = r.Printer().WriteError(detail)
+// FailDetail emits problem to stderr and returns a reported ExitError.
+func (r *Runtime) FailDetail(problem output.ProblemDetail, exitCode int) error {
+	_ = r.Printer().WriteError(problem)
 	return &ExitError{
 		Code:     exitCode,
-		Err:      fmt.Errorf("%s: %s", detail.Code, detail.Message),
+		Err:      fmt.Errorf("%s: %s", problem.Code, problem.Detail),
 		Reported: true,
 	}
 }
 
-// Fail emits an RFC 7807 error envelope with the given code and exit code.
+// Fail emits a flat RFC 9457 error payload with the given canonical code and exit code.
 func (r *Runtime) Fail(code, message, hint string, exitCode int, details map[string]any) error {
-	return r.FailDetail(output.ErrorDetail{
-		Type:      output.ErrorTypeURI(code),
-		Code:      code,
-		Message:   message,
-		Hint:      hint,
-		Retryable: false,
-		Details:   details,
-	}, exitCode)
+	problem, defaultExit := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
+	if exitCode <= 0 {
+		exitCode = defaultExit
+	}
+	return r.FailDetail(problem, exitCode)
 }
 
-// FailValidation emits a VALIDATION_ERROR envelope with exit code 2.
+// FailValidation emits a common.validation_error payload with exit code 2.
 func (r *Runtime) FailValidation(message, hint string) error {
-	return r.Fail("VALIDATION_ERROR", message, hint, output.ExitValidation, nil)
+	return r.Fail(output.CodeValidationError, message, hint, output.ExitValidation, nil)
 }
 
-// FailAuth emits an authentication/authorization error envelope with exit code 3.
+// FailAuth emits an authentication/authorization error payload with exit code 3.
 func (r *Runtime) FailAuth(code, message, hint string, details map[string]any) error {
-	return r.FailDetail(output.ErrorDetail{
-		Type:      output.ErrorTypeURI(code),
-		Code:      code,
-		Message:   message,
-		Hint:      hint,
-		Retryable: false,
-		Details:   details,
-		NextActions: []output.NextAction{
-			{Command: "ello doctor --ping", Description: "Inspect credentials and live server connectivity"},
-		},
-	}, output.ExitAuth)
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeAuthUnauthenticated
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
+	problem.NextActions = []output.NextAction{
+		{Command: "ello doctor --ping", Description: "Inspect credentials and live server connectivity"},
+	}
+	return r.FailDetail(problem, output.ExitAuth)
 }
 
-// FailHostOnly emits HOST_TOKEN_REQUIRED with exit code 3.
+// FailHostOnly emits auth.host_token_required with exit code 3.
 func (r *Runtime) FailHostOnly(cmdName, hint string) error {
-	return r.FailDetail(output.ErrorDetail{
-		Type:      output.ErrorTypeURI("HOST_TOKEN_REQUIRED"),
-		Code:      "HOST_TOKEN_REQUIRED",
-		Message:   fmt.Sprintf("%s requires host control-plane credentials and cannot run with a scoped Agent Run token.", cmdName),
-		Hint:      hint,
-		Retryable: false,
-		Guidance:  "This command is restricted to host operators. Inside an Agent Run, use scoped commands such as 'ello whoami', 'ello items', 'ello delegate', 'ello terminal', or 'ello approvals'.",
-		NextActions: []output.NextAction{
-			{Command: "ello whoami", Description: "Inspect current Agent Run identity and allowed scopes"},
-		},
-	}, output.ExitAuth)
+	problem, exitCode := output.NewProblem(
+		output.CodeAuthHostTokenRequired,
+		fmt.Sprintf("%s requires host control-plane credentials and cannot run with a scoped Agent Run token.", cmdName),
+	)
+	problem.Hint = hint
+	problem.Guidance = "This command is restricted to host operators. Inside an Agent Run, use scoped commands such as 'ello whoami', 'ello items', 'ello delegate', 'ello terminal', or 'ello approvals'."
+	problem.NextActions = []output.NextAction{
+		{Command: "ello whoami", Description: "Inspect current Agent Run identity and allowed scopes"},
+	}
+	return r.FailDetail(problem, exitCode)
 }
 
-// FailConflict emits a conflict error envelope with exit code 5.
+// FailConflict emits a conflict error payload with exit code 5.
 func (r *Runtime) FailConflict(code, message, hint string, details map[string]any) error {
-	return r.FailDetail(output.ErrorDetail{
-		Type:      output.ErrorTypeURI(code),
-		Code:      code,
-		Message:   message,
-		Hint:      hint,
-		Retryable: false,
-		Details:   details,
-	}, output.ExitConflict)
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeConflict
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
+	return r.FailDetail(problem, output.ExitConflict)
 }
 
-// FailNotFound emits a missing-resource error envelope with exit code 4.
+// FailNotFound emits a missing-resource error payload with exit code 4.
 func (r *Runtime) FailNotFound(code, message, hint string, details map[string]any) error {
-	return r.FailDetail(output.ErrorDetail{
-		Type:      output.ErrorTypeURI(code),
-		Code:      code,
-		Message:   message,
-		Hint:      hint,
-		Retryable: false,
-		Details:   details,
-	}, output.ExitNotFound)
+	if strings.TrimSpace(code) == "" {
+		code = output.CodeNotFound
+	}
+	problem, _ := output.NewProblem(code, message)
+	problem.Hint = hint
+	problem.Details = details
+	return r.FailDetail(problem, output.ExitNotFound)
 }
 
-// FailAPI translates transport/API errors into semantic exit codes and RFC 7807
-// stderr envelopes with actionable next-step hints.
+// FailAPI translates transport/API errors into 7-tier semantic exit codes and
+// flat RFC 9457 stderr payloads with actionable next-step guidance.
 func (r *Runtime) FailAPI(err error, hint string) error {
 	var valErr *transport.InputValidationError
 	if errors.As(err, &valErr) {
@@ -353,17 +369,37 @@ func (r *Runtime) FailAPI(err error, hint string) error {
 		if len(details) == 0 {
 			details = nil
 		}
+
+		var fields []output.FieldError
+		if len(apiErr.Fields) > 0 {
+			fields = make([]output.FieldError, len(apiErr.Fields))
+			for i, f := range apiErr.Fields {
+				fields[i] = output.FieldError{
+					Path:    f.Path,
+					Reason:  f.Reason,
+					Message: f.Message,
+				}
+			}
+		}
+
 		inAgentRun := r.IsAgentRunEnv(nil)
 		resolvedHint := buildAPIErrorHint(apiErr, hint, inAgentRun)
-		exitCode := classifyAPIExitCode(apiErr)
-		guidance, actions := buildAPIErrorGuidance(apiErr, inAgentRun)
-		return r.FailDetail(output.ErrorDetail{
+		exitCode := ClassifyExitCode(apiErr.Code, apiErr.StatusCode, apiErr.Retryable)
+		guidance, actions := buildAPIErrorGuidance(apiErr, exitCode, inAgentRun)
+		return r.FailDetail(output.ProblemDetail{
 			Type:              output.ErrorTypeURI(apiErr.Code),
+			Title:             apiErr.Title,
+			Status:            apiErr.StatusCode,
+			Detail:            apiErr.Message,
+			Instance:          apiErr.Instance,
 			Code:              apiErr.Code,
-			Message:           apiErr.Message,
-			Hint:              resolvedHint,
+			Origin:            apiErr.Origin,
 			Retryable:         apiErr.Retryable,
 			RetryAfterSeconds: apiErr.RetryAfterSeconds,
+			Hint:              resolvedHint,
+			RequestID:         apiErr.RequestID,
+			TraceID:           apiErr.TraceID,
+			Fields:            fields,
 			Details:           details,
 			Guidance:          guidance,
 			NextActions:       actions,
@@ -385,46 +421,62 @@ func (r *Runtime) FailAPI(err error, hint string) error {
 		}
 		switch trErr.Kind {
 		case "connection_refused":
-			return r.FailDetail(output.ErrorDetail{
-				Type:        output.ErrorTypeURI("CONNECTION_REFUSED"),
-				Code:        "CONNECTION_REFUSED",
-				Message:     fmt.Sprintf("Could not connect to %s (%s %s): connection refused.", trErr.Endpoint, trErr.Method, trErr.Path),
-				Hint:        fmt.Sprintf("Verify ello-server is running, run 'ello doctor --ping', or set ELLO_URL / --base-url. Usage: %s", hint),
-				Retryable:   true,
-				Details:     details,
-				NextActions: actions,
-			}, output.ExitRuntime)
+			details["reason"] = "connection_refused"
+			problem, exitCode := output.NewProblem(
+				output.CodeServiceUnavailable,
+				fmt.Sprintf("Could not connect to %s (%s %s): connection refused.", trErr.Endpoint, trErr.Method, trErr.Path),
+			)
+			problem.Hint = fmt.Sprintf("Verify ello-server is running, run 'ello doctor --ping', or set ELLO_URL / --base-url. Usage: %s", hint)
+			problem.Details = details
+			problem.NextActions = actions
+			return r.FailDetail(problem, exitCode)
 		case "timeout":
-			return r.FailDetail(output.ErrorDetail{
-				Type:        output.ErrorTypeURI("REQUEST_TIMEOUT"),
-				Code:        "REQUEST_TIMEOUT",
-				Message:     fmt.Sprintf("Request to %s (%s %s) timed out.", trErr.Endpoint, trErr.Method, trErr.Path),
-				Hint:        fmt.Sprintf("Check server responsiveness with 'ello doctor --ping' or verify ELLO_URL / --base-url. Usage: %s", hint),
-				Retryable:   true,
-				Details:     details,
-				NextActions: actions,
-			}, output.ExitRuntime)
+			details["reason"] = "request_timeout"
+			problem, exitCode := output.NewProblem(
+				output.CodeTimeout,
+				fmt.Sprintf("Request to %s (%s %s) timed out.", trErr.Endpoint, trErr.Method, trErr.Path),
+			)
+			problem.Hint = fmt.Sprintf("Check server responsiveness with 'ello doctor --ping' or verify ELLO_URL / --base-url. Usage: %s", hint)
+			problem.Details = details
+			problem.NextActions = actions
+			return r.FailDetail(problem, exitCode)
 		default:
-			return r.FailDetail(output.ErrorDetail{
-				Type:        output.ErrorTypeURI("REQUEST_FAILED"),
-				Code:        "REQUEST_FAILED",
-				Message:     trErr.Error(),
-				Hint:        fmt.Sprintf("Failed to reach %s. Run 'ello doctor --ping' and verify ELLO_URL / --base-url. Usage: %s", trErr.Endpoint, hint),
-				Retryable:   true,
-				Details:     details,
-				NextActions: actions,
-			}, output.ExitRuntime)
+			details["reason"] = "request_failed"
+			problem, exitCode := output.NewProblem(output.CodeUpstreamError, trErr.Error())
+			problem.Hint = fmt.Sprintf("Failed to reach %s. Run 'ello doctor --ping' and verify ELLO_URL / --base-url. Usage: %s", trErr.Endpoint, hint)
+			problem.Details = details
+			problem.NextActions = actions
+			return r.FailDetail(problem, exitCode)
 		}
 	}
-	return r.Fail("REQUEST_FAILED", err.Error(), hint, output.ExitRuntime, nil)
+
+	problem, exitCode := output.NewProblem(output.CodeUpstreamError, err.Error())
+	problem.Hint = hint
+	problem.Details = map[string]any{"reason": "request_failed"}
+	return r.FailDetail(problem, exitCode)
 }
 
-func classifyAPIExitCode(apiErr *transport.APIError) int {
-	if apiErr == nil {
-		return output.ExitRuntime
+// ClassifyExitCode maps a canonical domain.reason code, HTTP status code, and
+// retryable flag to the frozen 7-tier CLI exit code table (1..6).
+//
+// Resolution order:
+//  1. Canonical 35-code catalog binding (ensures codes like session.run_cancelled
+//     [409 -> 1], connector.auth_error [502 -> 3], and harness.auth_required
+//     [502 -> 3] retain their exact domain semantics over raw HTTP status).
+//  2. HTTP status code class (400/405/413/415/422 -> 2, 401/403 -> 3, 404 -> 4,
+//     409 -> 5, 429/502/503/504 -> 6).
+//  3. Any remaining non-409 retryable fault -> ExitRetryable (6).
+//  4. Non-retryable fallback -> ExitRuntime (1).
+func ClassifyExitCode(code string, status int, retryable bool) int {
+	if spec, ok := output.LookupErrorSpec(code); ok {
+		return spec.CLIExitCode
 	}
-	switch apiErr.StatusCode {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+	switch status {
+	case http.StatusBadRequest,
+		http.StatusMethodNotAllowed,
+		http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType,
+		http.StatusUnprocessableEntity:
 		return output.ExitValidation
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return output.ExitAuth
@@ -432,34 +484,31 @@ func classifyAPIExitCode(apiErr *transport.APIError) int {
 		return output.ExitNotFound
 	case http.StatusConflict:
 		return output.ExitConflict
+	case http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return output.ExitRetryable
 	default:
-		switch apiErr.Code {
-		case "HOST_TOKEN_REQUIRED", "MISSING_AUTH", "UNAUTHORIZED", "FORBIDDEN", "INVALID_RUN_TOKEN", "SWARM_SCOPE_FORBIDDEN",
-			"auth.unauthenticated", "auth.pairing_invalid", "auth.forbidden", "auth.host_token_required",
-			"workspace.path_forbidden", "common.policy_blocked", "connector.auth_error", "harness.auth_required", "harness.policy_violation":
-			return output.ExitAuth
-		case "RESOURCE_NOT_FOUND", "MEMORY_NOT_FOUND", "common.not_found":
-			return output.ExitNotFound
-		case "REVISION_CONFLICT", "ETAG_CONFLICT", "CONFLICT", "STALE_DISPATCH", "IDEMPOTENCY_CONFLICT",
-			"common.conflict", "common.revision_conflict", "common.resource_busy", "common.idempotency_conflict", "collab.already_resolved":
-			return output.ExitConflict
-		case "VALIDATION_ERROR", "INVALID_REQUEST", "INVALID_ARGS",
-			"common.invalid_request", "common.validation_error", "common.method_not_allowed",
-			"common.payload_too_large", "common.unsupported_media", "workspace.invalid_path",
-			"workspace.git_error", "harness.context_overflow":
-			return output.ExitValidation
-		default:
-			return output.ExitRuntime
+		if retryable {
+			return output.ExitRetryable
 		}
+		return output.ExitRuntime
 	}
 }
 
-func buildAPIErrorGuidance(apiErr *transport.APIError, inAgentRun bool) (string, []output.NextAction) {
+func buildAPIErrorGuidance(apiErr *transport.APIError, exitCode int, inAgentRun bool) (string, []output.NextAction) {
 	if apiErr == nil {
 		return "", nil
 	}
-	switch apiErr.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	switch exitCode {
+	case output.ExitAuth:
+		if apiErr.Code == output.CodeHarnessAuthRequired {
+			return "Upstream harness authentication is required. Sign in to the provider or configure a valid API key.", nil
+		}
+		if apiErr.Code == output.CodeConnectorAuthError {
+			return "Upstream connector credentials were rejected. Reconnect or refresh the connector credentials.", nil
+		}
 		if inAgentRun {
 			return "Request denied for the active Agent Run scope. Inspect your allowed scopes with 'ello whoami'.", []output.NextAction{
 				{Command: "ello whoami", Description: "Inspect current Agent Run identity and scopes"},
@@ -468,8 +517,13 @@ func buildAPIErrorGuidance(apiErr *transport.APIError, inAgentRun bool) (string,
 		return "Authentication or authorization failed. Verify credentials with 'ello doctor --ping'.", []output.NextAction{
 			{Command: "ello doctor --ping", Description: "Check credentials and endpoint reachability"},
 		}
-	case http.StatusConflict:
+	case output.ExitConflict:
 		return "Resource state changed concurrently or conflicted with a safety fence. Re-read the latest resource state before retrying.", nil
+	case output.ExitRetryable:
+		if apiErr.RetryAfterSeconds != nil && *apiErr.RetryAfterSeconds > 0 {
+			return "Transient or rate-limited failure; wait retry_after_seconds before retrying.", nil
+		}
+		return "Transient upstream or service failure; retry with exponential backoff.", nil
 	default:
 		return "", nil
 	}
@@ -479,19 +533,19 @@ func buildAPIErrorHint(apiErr *transport.APIError, baseHint string, inAgentRun b
 	if apiErr == nil {
 		return baseHint
 	}
-	if apiErr.Code == "INVALID_RUN_TOKEN" {
-		return fmt.Sprintf("Verify ELLO_RUN_TOKEN with 'ello doctor --ping' or re-run inside an active Ello Agent run. Usage: %s", baseHint)
+	if strings.TrimSpace(apiErr.Hint) != "" {
+		return strings.TrimSpace(apiErr.Hint)
+	}
+	if apiErr.Details != nil {
+		if srvHint, ok := apiErr.Details["usage_hint"].(string); ok && strings.TrimSpace(srvHint) != "" {
+			return strings.TrimSpace(srvHint)
+		}
 	}
 	if apiErr.StatusCode == http.StatusUnauthorized || apiErr.StatusCode == http.StatusForbidden {
 		if inAgentRun {
 			return fmt.Sprintf("Scoped Agent runs hold least-privilege /v1/ tokens; check allowed scopes with 'ello whoami' or 'ello doctor --ping'. Usage: %s", baseHint)
 		}
 		return fmt.Sprintf("Authentication failed for %s. Run 'ello doctor --ping' to inspect token status, or pass --token / set ELLO_API_TOKEN. Usage: %s", FirstNonEmpty(apiErr.Endpoint, "control plane"), baseHint)
-	}
-	if apiErr.Details != nil {
-		if srvHint, ok := apiErr.Details["usage_hint"].(string); ok && strings.TrimSpace(srvHint) != "" {
-			return strings.TrimSpace(srvHint)
-		}
 	}
 	return baseHint
 }

@@ -9,6 +9,7 @@ import (
 
 	"github.com/LunaY77/ello/cli/internal/api"
 	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 var (
@@ -96,7 +97,12 @@ func newWorktreeShowCmd(rt *clictx.Runtime) *cobra.Command {
 						return rt.WriteResult(cmd, item)
 					}
 				}
-				return clictx.NotFoundErr("RESOURCE_NOT_FOUND", fmt.Sprintf("Worktree %q was not found in caller scope.", wtID), hint, map[string]any{"worktree_id": wtID})
+				return clictx.NotFoundErr(
+					output.CodeNotFound,
+					fmt.Sprintf("Worktree %q was not found in caller scope.", wtID),
+					hint,
+					map[string]any{"entity": "worktree", "worktree_id": wtID},
+				)
 			}
 			resp, err := client.GetWorktree(cmd.Context(), &api.GetWorktreeRequest{Wid: wtID})
 			if err != nil {

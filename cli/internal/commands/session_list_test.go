@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 func TestSessionStandaloneLifecycleAndDelegations(t *testing.T) {
@@ -163,8 +165,8 @@ func TestSessionStandaloneLifecycleAndDelegations(t *testing.T) {
 
 	// Missing session_id on host returns validation error.
 	if _, errOut, err := runCLI([]string{"session", "delegations"}, nil); err == nil {
-		t.Fatal("expected VALIDATION_ERROR when session_id is omitted outside Agent Run")
-	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatal("expected common.validation_error when session_id is omitted outside Agent Run")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 }

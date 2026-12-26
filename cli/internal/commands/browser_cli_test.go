@@ -20,7 +20,7 @@ import (
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
-func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
+func TestBrowserCLIFailureEmitsFlatRFC9457AndExit6(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -53,38 +53,36 @@ func TestBrowserCLIFailureExitsNonZeroWithTopLevelOKFalse(t *testing.T) {
 		"browser", "action", "--tab-id", "btab_1", "--action", "eval", "--value", "boom()",
 	}, nil)
 	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime || !exitErr.Reported {
-		t.Fatalf("expected ExitError(code=1, Reported=true) for failed browser action, got err=%v stderr=%q", err, stderr)
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRetryable || !exitErr.Reported {
+		t.Fatalf("expected ExitError(code=6, Reported=true) for failed browser action, got err=%v stdout=%q stderr=%q", err, stdout, stderr)
 	}
-	var actionEnv struct {
-		OK        bool   `json:"ok"`
-		ErrorCode string `json:"error_code"`
-		Message   string `json:"message"`
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("expected empty stdout on browser action failure, got %q", stdout)
 	}
-	if decErr := json.Unmarshal([]byte(stdout), &actionEnv); decErr != nil {
-		t.Fatalf("decode failed action JSON: %v\nstdout=%q", decErr, stdout)
+	if strings.Contains(stderr, `"error_code"`) {
+		t.Fatalf("browser failure stderr must not contain top-level error_code: %q", stderr)
 	}
-	if actionEnv.OK || actionEnv.ErrorCode != "EVAL_ERROR" || !strings.Contains(actionEnv.Message, "ReferenceError: boom is not defined") {
-		t.Fatalf("unexpected failed action envelope: %+v", actionEnv)
+	prob := decodeProblemDetail(t, stderr)
+	if prob.Code != output.CodeBrowserDriverError || !prob.Retryable || prob.Origin != output.OriginUpstream || !strings.Contains(prob.Detail, "ReferenceError: boom is not defined") {
+		t.Fatalf("unexpected failed action ProblemDetail: %+v", prob)
+	}
+	if prob.Details["dom_reason"] != "EVAL_ERROR" || prob.Details["browser_tab_id"] != "btab_1" {
+		t.Fatalf("expected dom_reason and browser_tab_id in details: %+v", prob.Details)
 	}
 
 	stdout, stderr, err = runCLI([]string{
 		"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","selector":"#a"},{"action":"eval","script":"("}]`,
 	}, nil)
 	exitErr = nil
-	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRuntime {
-		t.Fatalf("expected exit 1 for failed browser batch, got err=%v stderr=%q", err, stderr)
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitRetryable {
+		t.Fatalf("expected exit 6 for failed browser batch, got err=%v stdout=%q stderr=%q", err, stdout, stderr)
 	}
-	var batchEnv struct {
-		OK        bool   `json:"ok"`
-		ErrorCode string `json:"error_code"`
-		Message   string `json:"message"`
+	if strings.TrimSpace(stdout) != "" {
+		t.Fatalf("expected empty stdout on browser batch failure, got %q", stdout)
 	}
-	if decErr := json.Unmarshal([]byte(stdout), &batchEnv); decErr != nil {
-		t.Fatalf("decode failed batch JSON: %v\nstdout=%q", decErr, stdout)
-	}
-	if batchEnv.OK || batchEnv.ErrorCode != "EVAL_ERROR" || !strings.Contains(batchEnv.Message, "SyntaxError: unexpected token") {
-		t.Fatalf("unexpected failed batch envelope: %+v", batchEnv)
+	prob = decodeProblemDetail(t, stderr)
+	if prob.Code != output.CodeBrowserDriverError || !prob.Retryable || prob.Details["dom_reason"] != "EVAL_ERROR" || !strings.Contains(prob.Detail, "SyntaxError: unexpected token") {
+		t.Fatalf("unexpected failed batch ProblemDetail: %+v", prob)
 	}
 }
 
@@ -198,9 +196,9 @@ func TestBrowserActionScreenshotOutWritesDecodedPNGAndValidatesPathSafety(t *tes
 	if _, errOut, err := runCLI([]string{
 		"browser", "action", "--tab-id", "btab_shot", "--action", "click", "--selector", "#btn", "--out", shotPath,
 	}, nil); err == nil {
-		t.Fatal("expected VALIDATION_ERROR for --out with non-screenshot action")
-	} else if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatal("expected common.validation_error for --out with non-screenshot action")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 
 	for _, badPath := range []string{
@@ -251,15 +249,17 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 			})
 			_, _ = w.Write(resp)
 		case "/v1/browser/open":
+			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{
-				"error": {
-					"code": "PATH_ACCESS_DENIED",
-					"message": "Local file:// navigation requires configured workspace roots.",
-					"details": {
-						"usage_hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead."
-					}
-				}
+				"type": "urn:ello:error:workspace.path_forbidden",
+				"title": "Workspace Path Forbidden",
+				"status": 403,
+				"detail": "Local file:// navigation requires configured workspace roots.",
+				"code": "workspace.path_forbidden",
+				"origin": "client",
+				"retryable": false,
+				"hint": "Start a local HTTP server bound to 127.0.0.1 (e.g. python3 -m http.server --bind 127.0.0.1 0) and open http://127.0.0.1:<port>/... instead."
 			}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -286,9 +286,9 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 		t.Fatalf("browser action --action screenshot without --tab-id failed: %v", err)
 	}
 	if _, clickErr, err := runCLI([]string{"browser", "action", "--action", "click", "--selector", "#go"}, nil); err == nil {
-		t.Fatal("expected VALIDATION_ERROR when click omits --tab-id")
-	} else if env := decodeErrorEnvelope(t, clickErr); env.Error.Code != "VALIDATION_ERROR" {
-		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
+		t.Fatal("expected common.validation_error when click omits --tab-id")
+	} else if prob := decodeProblemDetail(t, clickErr); prob.Code != output.CodeValidationError {
+		t.Fatalf("expected common.validation_error, got %+v", prob)
 	}
 
 	// file:// 403 maps to exit 3 and preserves server hint.
@@ -297,8 +297,8 @@ func TestBrowserDefaultActiveTabAndFileURLHint(t *testing.T) {
 	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
 		t.Fatalf("expected exit 3 for 403 file:// open, got err=%v stderr=%q", err, fileErrOut)
 	}
-	if env := decodeErrorEnvelope(t, fileErrOut); env.Error.Code != "PATH_ACCESS_DENIED" {
-		t.Fatalf("expected PATH_ACCESS_DENIED, got %+v", env)
+	if prob := decodeProblemDetail(t, fileErrOut); prob.Code != output.CodeWorkspacePathForbidden || !strings.Contains(prob.Hint, "127.0.0.1") {
+		t.Fatalf("expected workspace.path_forbidden with hint, got %+v", prob)
 	}
 }
 
@@ -364,8 +364,8 @@ func TestBrowserActionExtraArgsHandoffEpochAndScreenshotOutFormatIntegrity(t *te
 	// Invalid --direction fails validation before HTTP call
 	if _, errOut, err := runCLI([]string{
 		"browser", "action", "--tab-id", "btab_fmt", "--action", "scroll", "--direction", "sideways", "--json",
-	}, nil); err == nil || !strings.Contains(errOut, "VALIDATION_ERROR") {
-		t.Fatalf("expected VALIDATION_ERROR for invalid --direction, got err=%v stderr=%q", err, errOut)
+	}, nil); err == nil || !strings.Contains(errOut, output.CodeValidationError) {
+		t.Fatalf("expected common.validation_error for invalid --direction, got err=%v stderr=%q", err, errOut)
 	}
 
 	// 2. dialog --prompt-text populates extra_args.prompt_text
@@ -444,8 +444,10 @@ func TestBrowserActionExtraArgsHandoffEpochAndScreenshotOutFormatIntegrity(t *te
 	shotPayload = "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("not-an-image"))
 	if _, errOut, err := runCLI([]string{
 		"browser", "screenshot", "--tab-id", "btab_fmt", "--out", badPngOut, "--json",
-	}, nil); err == nil || !strings.Contains(errOut, "INVALID_SCREENSHOT_DATA") {
-		t.Fatalf("expected INVALID_SCREENSHOT_DATA for non-image bytes to .png, got err=%v stderr=%q", err, errOut)
+	}, nil); err == nil {
+		t.Fatalf("expected common.internal_error for non-image bytes to .png, got nil")
+	} else if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeInternalError || prob.Details["reason"] != "invalid_screenshot_data" {
+		t.Fatalf("expected common.internal_error (invalid_screenshot_data), got %+v", prob)
 	}
 }
 
@@ -487,8 +489,8 @@ func TestBrowserOpenFailClosedAndValidationBoundaries(t *testing.T) {
 		if !errors.As(vErr, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("%v: expected exit 2, got err=%v stderr=%q", argv, vErr, vErrOut)
 		}
-		if env := decodeErrorEnvelope(t, vErrOut); env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("%v: expected VALIDATION_ERROR, got %+v", argv, env)
+		if prob := decodeProblemDetail(t, vErrOut); prob.Code != output.CodeValidationError {
+			t.Fatalf("%v: expected common.validation_error, got %+v", argv, prob)
 		}
 	}
 	if hits != 0 {

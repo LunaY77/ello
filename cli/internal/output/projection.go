@@ -24,12 +24,13 @@ type TruncateOptions struct {
 }
 
 var (
-	primaryCollectionKeys = []string{"items", "tasks", "terminals", "leases", "worktrees", "hits", "checks"}
+	primaryCollectionKeys = []string{"items", "entries", "tasks", "terminals", "leases", "worktrees", "hits", "checks"}
 	envelopeMetaKeys      = map[string]struct{}{
 		"ok":             {},
 		"next_cursor":    {},
 		"has_more":       {},
 		"total":          {},
+		"total_matched":  {},
 		"count":          {},
 		"truncated":      {},
 		"total_items":    {},
@@ -44,6 +45,11 @@ var (
 		"project_id":     {},
 		"session_id":     {},
 		"worktree_id":    {},
+		"log_dir":        {},
+		"stream":         {},
+		"files_scanned":  {},
+		"corrupt_lines":  {},
+		"warnings":       {},
 	}
 	preferredTextTruncateKeys = []string{
 		"output",

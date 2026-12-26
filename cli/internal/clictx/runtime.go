@@ -524,18 +524,18 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 		creds, err := r.ResolveAgentCredentials(cmd)
 		if err != nil {
 			return nil, CallerContext{}, r.FailAuth(
-				"AGENT_AUTH_INCOMPLETE",
+				output.CodeAuthUnauthenticated,
 				fmt.Sprintf("Incomplete Agent Run credentials: %v", err),
 				fmt.Sprintf("Agent Run environments never fall back to host api.token. Verify ELLO_RUN_TOKEN or run 'ello doctor --ping'. Usage: %s", hint),
-				map[string]any{"required_env": []string{"ELLO_RUN_TOKEN", "ELLO_URL"}},
+				map[string]any{"reason": "agent_auth_incomplete", "required_env": []string{"ELLO_RUN_TOKEN", "ELLO_URL"}},
 			)
 		}
 		if creds.Token == "" {
 			return nil, CallerContext{}, r.FailAuth(
-				"MISSING_AUTH",
+				output.CodeAuthUnauthenticated,
 				"Agent Run environment detected (e.g. ELLO_SESSION_ID / ELLO_BOT_ID / ELLO_RUN_ID) without ELLO_RUN_TOKEN; refusing to read host api.token.",
 				fmt.Sprintf("Provide a valid ELLO_RUN_TOKEN (ert_*) inside an active Agent Run, or clear Agent Run env vars for standalone host usage. Usage: %s", hint),
-				map[string]any{"missing": "ELLO_RUN_TOKEN", "fail_closed": true},
+				map[string]any{"reason": "missing_auth", "missing": "ELLO_RUN_TOKEN", "fail_closed": true},
 			)
 		}
 		targetURL := baseURL
@@ -551,10 +551,10 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 		})
 		if err != nil {
 			return nil, CallerContext{}, r.FailAuth(
-				"INVALID_AGENT_ENDPOINT",
+				output.CodeAuthUnauthenticated,
 				err.Error(),
 				fmt.Sprintf("Agent Run tokens (ert_*) are restricted to local loopback HTTP or UDS endpoints. Usage: %s", hint),
-				nil,
+				map[string]any{"reason": "invalid_agent_endpoint"},
 			)
 		}
 		return api.NewClient(tr), CallerContext{
@@ -572,7 +572,7 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 	if explicitToken != "" {
 		if IsAgentRunToken(explicitToken) {
 			return nil, CallerContext{}, r.FailAuth(
-				"HOST_TOKEN_REQUIRED",
+				output.CodeAuthHostTokenRequired,
 				"Scoped Agent Run tokens (ert_*) cannot be used as host control-plane tokens.",
 				fmt.Sprintf("Pass a host operator token via --token / ELLO_API_TOKEN, or set ELLO_RUN_TOKEN for Agent Run commands. Usage: %s", hint),
 				map[string]any{"token_prefix": "ert_"},
@@ -584,7 +584,7 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 			Timeout: timeout,
 		})
 		if err != nil {
-			return nil, CallerContext{}, r.Fail("INVALID_BASE_URL", err.Error(), hint, output.ExitValidation, nil)
+			return nil, CallerContext{}, r.Fail(output.CodeInvalidRequest, err.Error(), hint, output.ExitValidation, map[string]any{"reason": "invalid_base_url"})
 		}
 		return api.NewClient(tr), CallerContext{IsAgentRun: false, BaseURL: baseURL}, nil
 	}
@@ -594,19 +594,19 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 		diskTok, tokPath, err := r.ReadLocalToken()
 		if err != nil {
 			return nil, CallerContext{}, r.FailAuth(
-				"MISSING_AUTH",
+				output.CodeAuthUnauthenticated,
 				fmt.Sprintf("Local control-plane token unavailable at %s: %v", tokPath, err),
 				fmt.Sprintf("Start ello-server first, or pass --token / set ELLO_API_TOKEN. Usage: %s", hint),
-				map[string]any{"token_path": tokPath},
+				map[string]any{"reason": "missing_auth", "token_path": tokPath},
 			)
 		}
 		token = diskTok
 	} else {
 		return nil, CallerContext{}, r.FailAuth(
-			"MISSING_AUTH",
+			output.CodeAuthUnauthenticated,
 			fmt.Sprintf("Remote control-plane endpoint %s requires explicit --token or ELLO_API_TOKEN.", baseURL),
 			fmt.Sprintf("Pass --token <bearer> or set ELLO_API_TOKEN. Usage: %s", hint),
-			map[string]any{"endpoint": baseURL},
+			map[string]any{"reason": "missing_auth", "endpoint": baseURL},
 		)
 	}
 
@@ -616,7 +616,7 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 		Timeout: timeout,
 	})
 	if err != nil {
-		return nil, CallerContext{}, r.Fail("INVALID_BASE_URL", err.Error(), hint, output.ExitValidation, nil)
+		return nil, CallerContext{}, r.Fail(output.CodeInvalidRequest, err.Error(), hint, output.ExitValidation, map[string]any{"reason": "invalid_base_url"})
 	}
 	return api.NewClient(tr), CallerContext{IsAgentRun: false, BaseURL: baseURL}, nil
 }
@@ -712,10 +712,10 @@ func (r *Runtime) RequireAgentV1Client(cmd *cobra.Command, hint string) (*api.Cl
 func (r *Runtime) RequireAgentV1ClientWithTimeout(cmd *cobra.Command, hint string, timeout time.Duration) (*api.Client, CallerContext, error) {
 	if !r.IsAgentRunEnv(cmd) {
 		return nil, CallerContext{}, r.FailAuth(
-			"MISSING_AGENT_CREDENTIALS",
+			output.CodeAuthUnauthenticated,
 			"ELLO_RUN_TOKEN is not configured in the current environment.",
 			fmt.Sprintf("This command requires an active Ello Agent Run token. Run 'ello doctor --ping' or pass --run-token / set ELLO_RUN_TOKEN. Usage: %s", hint),
-			map[string]any{"missing": "ELLO_RUN_TOKEN"},
+			map[string]any{"reason": "missing_agent_credentials", "missing": "ELLO_RUN_TOKEN"},
 		)
 	}
 	return r.V1ClientWithTimeout(cmd, hint, timeout)

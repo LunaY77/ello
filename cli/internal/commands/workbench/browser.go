@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"image/jpeg"
 	"image/png"
-	"maps"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -250,7 +249,7 @@ func newBrowserScreenshotCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			if failed, errCode, errMsg := inspectBrowserActionFailure(resp); failed {
-				return renderBrowserFailureResult(cmd, rt, resp, errCode, errMsg)
+				return renderBrowserFailureResult(rt, resp, errCode, errMsg, hint)
 			}
 			if trimmedOut != "" {
 				return writeBrowserScreenshotOut(cmd, rt, resp, trimmedOut, hint)
@@ -361,7 +360,7 @@ func newBrowserActionCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			if failed, errCode, errMsg := inspectBrowserActionFailure(resp); failed {
-				return renderBrowserFailureResult(cmd, rt, resp, errCode, errMsg)
+				return renderBrowserFailureResult(rt, resp, errCode, errMsg, hint)
 			}
 			if trimmedOut != "" {
 				return writeBrowserScreenshotOut(cmd, rt, resp, trimmedOut, hint)
@@ -427,7 +426,7 @@ func newBrowserBatchCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			if failed, errCode, errMsg := inspectBrowserBatchFailure(resp); failed {
-				return renderBrowserFailureResult(cmd, rt, resp, errCode, errMsg)
+				return renderBrowserFailureResult(rt, resp, errCode, errMsg, hint)
 			}
 			return rt.WriteResult(cmd, clictx.EnsureSuccessOK(resp))
 		}),
@@ -542,10 +541,12 @@ func inspectBrowserActionFailure(resp map[string]any) (bool, string, string) {
 	if !topFailed && !dataFailed {
 		return false, "", ""
 	}
-	errCode := clictx.FirstNonEmpty(clictx.MapString(data, "error_code"), clictx.MapString(resp, "error_code"), "BROWSER_ACTION_FAILED")
+	errCode := clictx.FirstNonEmpty(clictx.MapString(data, "code"), clictx.MapString(data, "error_code"), clictx.MapString(resp, "code"), clictx.MapString(resp, "error_code"))
 	errMsg := clictx.FirstNonEmpty(
+		clictx.MapString(data, "detail"),
 		clictx.MapString(data, "error_message"),
 		clictx.MapString(data, "message"),
+		clictx.MapString(resp, "detail"),
 		clictx.MapString(resp, "error_message"),
 		clictx.MapString(resp, "message"),
 		"Browser action failed.",
@@ -588,8 +589,8 @@ func inspectBrowserBatchFailure(resp map[string]any) (bool, string, string) {
 			}
 			if sOK, hasOK := stepMap["ok"].(bool); hasOK && !sOK {
 				stepFailed = true
-				stepCode = clictx.FirstNonEmpty(stepCode, clictx.MapString(stepMap, "error_code"))
-				stepMsg = clictx.FirstNonEmpty(stepMsg, clictx.MapString(stepMap, "error_message"), clictx.MapString(stepMap, "message"))
+				stepCode = clictx.FirstNonEmpty(stepCode, clictx.MapString(stepMap, "code"), clictx.MapString(stepMap, "error_code"))
+				stepMsg = clictx.FirstNonEmpty(stepMsg, clictx.MapString(stepMap, "detail"), clictx.MapString(stepMap, "error_message"), clictx.MapString(stepMap, "message"))
 				break
 			}
 		}
@@ -597,11 +598,13 @@ func inspectBrowserBatchFailure(resp map[string]any) (bool, string, string) {
 	if !topFailed && !dataFailed && !stepFailed {
 		return false, "", ""
 	}
-	errCode := clictx.FirstNonEmpty(clictx.MapString(data, "error_code"), stepCode, clictx.MapString(resp, "error_code"), "BROWSER_BATCH_FAILED")
+	errCode := clictx.FirstNonEmpty(clictx.MapString(data, "code"), clictx.MapString(data, "error_code"), stepCode, clictx.MapString(resp, "code"), clictx.MapString(resp, "error_code"))
 	errMsg := clictx.FirstNonEmpty(
+		clictx.MapString(data, "detail"),
 		clictx.MapString(data, "error_message"),
 		stepMsg,
 		clictx.MapString(data, "message"),
+		clictx.MapString(resp, "detail"),
 		clictx.MapString(resp, "error_message"),
 		clictx.MapString(resp, "message"),
 		"Browser batch failed.",
@@ -609,19 +612,48 @@ func inspectBrowserBatchFailure(resp map[string]any) (bool, string, string) {
 	return true, errCode, errMsg
 }
 
-func renderBrowserFailureResult(cmd *cobra.Command, rt *clictx.Runtime, resp map[string]any, errCode, errMsg string) error {
-	out := make(map[string]any, len(resp)+3)
-	maps.Copy(out, resp)
-	out["ok"] = false
-	out["error_code"] = errCode
-	out["message"] = errMsg
-	if err := rt.WriteResult(cmd, out); err != nil {
-		return err
+// renderBrowserFailureResult translates failed browser action/batch payloads
+// into a standard flat RFC 9457 ProblemDetail on stderr with a 7-tier exit code,
+// preserving structured DOM diagnostics (dom_reason, effects, results, approval
+// card metadata) inside details instead of emitting a non-standard stdout error.
+func renderBrowserFailureResult(rt *clictx.Runtime, resp map[string]any, rawCode, errMsg, hint string) error {
+	canonicalCode, reasonKey, reasonVal := classifyBrowserFailureCode(rawCode)
+	problem, exitCode := output.NewProblem(canonicalCode, errMsg)
+	if hint != "" {
+		problem.Hint = hint
 	}
-	return &clictx.ExitError{
-		Code:     output.ExitRuntime,
-		Err:      fmt.Errorf("%s: %s", errCode, errMsg),
-		Reported: true,
+	details := make(map[string]any, len(resp)+2)
+	for k, v := range resp {
+		switch k {
+		case "ok", "error_code", "error_message", "message", "code", "detail", "type", "title", "status", "origin", "retryable":
+			continue
+		default:
+			details[k] = v
+		}
+	}
+	if reasonKey != "" && reasonVal != "" {
+		details[reasonKey] = reasonVal
+	}
+	if len(details) > 0 {
+		problem.Details = details
+	}
+	return rt.FailDetail(problem, exitCode)
+}
+
+func classifyBrowserFailureCode(rawCode string) (canonicalCode, detailKey, detailVal string) {
+	trimmed := strings.TrimSpace(rawCode)
+	if _, known := output.LookupErrorSpec(trimmed); known {
+		return trimmed, "", ""
+	}
+	switch strings.ToUpper(trimmed) {
+	case "PERMISSION_DENIED":
+		return output.CodeAuthForbidden, "reason", "permission_denied"
+	case "APPROVAL_REQUIRED":
+		return output.CodeConflict, "reason", "approval_required"
+	case "":
+		return output.CodeBrowserDriverError, "", ""
+	default:
+		return output.CodeBrowserDriverError, "dom_reason", trimmed
 	}
 }
 
@@ -696,15 +728,30 @@ func writeBrowserScreenshotOut(cmd *cobra.Command, rt *clictx.Runtime, resp map[
 	)
 	decoded, err := decodeScreenshotBase64(rawOutput)
 	if err != nil {
-		return clictx.RuntimeErr("INVALID_SCREENSHOT_DATA", err.Error(), hint, nil)
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			err.Error(),
+			hint,
+			map[string]any{"reason": "invalid_screenshot_data"},
+		)
 	}
 	encoded, format, err := encodeScreenshotForTargetPath(outPath, decoded)
 	if err != nil {
-		return clictx.RuntimeErr("INVALID_SCREENSHOT_DATA", err.Error(), hint, nil)
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			err.Error(),
+			hint,
+			map[string]any{"reason": "invalid_screenshot_data"},
+		)
 	}
 	savedPath, err := clictx.WriteSafeLocalFileMode(outPath, encoded, 0o600)
 	if err != nil {
-		return clictx.RuntimeErr("SCREENSHOT_WRITE_FAILED", err.Error(), hint, nil)
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			err.Error(),
+			hint,
+			map[string]any{"reason": "screenshot_write_failed"},
+		)
 	}
 	return rt.WriteResult(cmd, map[string]any{
 		"ok":         true,

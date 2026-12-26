@@ -174,8 +174,8 @@ func TestWindowsNTFSJunctionRejectedByDoctorTokenAndFileReads(t *testing.T) {
 		if strings.Contains(tokOut, "secret-outside-token") || strings.Contains(tokErr, "secret-outside-token") {
 			t.Fatalf("token leaked secret-outside-token through junction %q", junc)
 		}
-		if env := decodeErrorEnvelope(t, tokErr); env.Error.Code != "TOKEN_UNAVAILABLE" {
-			t.Fatalf("expected TOKEN_UNAVAILABLE for junction %q, got %+v", junc, env)
+		if prob := decodeProblemDetail(t, tokErr); prob.Code != output.CodeAuthUnauthenticated || prob.Details["reason"] != "token_unavailable" {
+			t.Fatalf("expected auth.unauthenticated (token_unavailable) for junction %q, got %+v", junc, prob)
 		}
 	}
 
@@ -189,8 +189,8 @@ func TestWindowsNTFSJunctionRejectedByDoctorTokenAndFileReads(t *testing.T) {
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("%v: expected exit 2 VALIDATION_ERROR through junction, got err=%v stderr=%q", argv, err, errOut)
 		}
-		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "VALIDATION_ERROR" {
-			t.Fatalf("%v: expected VALIDATION_ERROR, got %+v", argv, env)
+		if prob := decodeProblemDetail(t, errOut); prob.Code != output.CodeValidationError {
+			t.Fatalf("%v: expected common.validation_error, got %+v", argv, prob)
 		}
 	}
 }
