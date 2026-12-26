@@ -109,6 +109,7 @@ const (
 // browser.tab_updated notifications.
 type TabUpdatedEvent struct {
 	BrowserTabID string       `json:"browser_tab_id"`
+	BotID        *string      `json:"bot_id,omitempty"`
 	SessionID    *string      `json:"session_id,omitempty"`
 	ProjectID    *string      `json:"project_id,omitempty"`
 	ProfileID    string       `json:"profile_id"`
@@ -234,10 +235,11 @@ type CursorPosition struct {
 
 // ActionExtraArgs carries strongly typed action-specific extra options.
 type ActionExtraArgs struct {
-	Annotate  bool   `json:"annotate,omitempty"`
-	Direction string `json:"direction,omitempty"`
-	Amount    int    `json:"amount,omitempty"`
-	MS        int    `json:"ms,omitempty"`
+	Annotate   bool   `json:"annotate,omitempty"`
+	Direction  string `json:"direction,omitempty"`
+	Amount     int    `json:"amount,omitempty"`
+	MS         int    `json:"ms,omitempty"`
+	PromptText string `json:"prompt_text,omitempty"`
 }
 
 // ActionRequest specifies a single controlled browser action.
@@ -548,8 +550,8 @@ var (
 	nonNullSecretRefKeys = map[string]struct{}{"secret_ref": {}}
 	allowedCursorKeys    = map[string]struct{}{"x": {}, "y": {}, "label": {}}
 	nonNullCursorKeys    = map[string]struct{}{"x": {}, "y": {}}
-	allowedExtraArgsKeys = map[string]struct{}{"annotate": {}, "direction": {}, "amount": {}, "ms": {}}
-	nonNullExtraArgsKeys = map[string]struct{}{"annotate": {}, "direction": {}, "amount": {}, "ms": {}}
+	allowedExtraArgsKeys = map[string]struct{}{"annotate": {}, "direction": {}, "amount": {}, "ms": {}, "prompt_text": {}}
+	nonNullExtraArgsKeys = map[string]struct{}{"annotate": {}, "direction": {}, "amount": {}, "ms": {}, "prompt_text": {}}
 	allowedBatchStepKeys = map[string]struct{}{
 		"action": {}, "url": {}, "selector": {}, "ref": {}, "value": {},
 		"secret_ref": {}, "key": {}, "expect_url": {}, "delta": {},

@@ -39,6 +39,7 @@ message InternalBrowserActionExtraArgs {
   string direction = 2 [(api.body) = "direction", (api.go_tag) = 'json:"direction,omitempty"'];
   int32 amount = 3 [(api.body) = "amount", (api.go_tag) = 'json:"amount,omitempty"'];
   int32 ms = 4 [(api.body) = "ms", (api.go_tag) = 'json:"ms,omitempty"'];
+  string prompt_text = 5 [(api.body) = "prompt_text", (api.go_tag) = 'json:"prompt_text,omitempty"'];
 }
 
 // InternalBrowserActionStep describes one step inside POST /internal/v1/browser/batch.
@@ -135,7 +136,8 @@ message InternalBrowserClosePayload {
   bool force = 2 [(api.body) = "force"];
 }
 
-// InternalBrowserHandoffResumePayload binds the JSON body for POST /internal/v1/browser/handoff_resume.
+// InternalBrowserHandoffResumePayload binds the JSON body for
+// POST /internal/v1/browser/handoff_resume (and alias handoff-resume).
 message InternalBrowserHandoffResumePayload {
   string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
   string action = 2 [(api.body) = "action"];

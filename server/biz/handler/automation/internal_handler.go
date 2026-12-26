@@ -55,6 +55,9 @@ func (h *Handler) HandleInternalBrowser(ctx context.Context, c *app.RequestConte
 	}
 
 	action := strings.TrimSpace(pathReq.GetAction())
+	if action == "handoff-resume" {
+		action = "handoff_resume"
+	}
 	data, err := h.dispatchInternalAction(ctx, c, action, scope)
 	if err != nil {
 		pack.Error(c, err)
@@ -105,7 +108,7 @@ func (h *Handler) dispatchInternalAction(
 		return h.internalBatch(ctx, c, scope)
 	case "close":
 		return h.internalClose(ctx, c, scope)
-	case "handoff_resume":
+	case "handoff_resume", "handoff-resume":
 		return h.internalHandoffResume(ctx, c)
 	default:
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Unsupported internal browser action %q.", action))
@@ -481,10 +484,11 @@ func internalExtraArgsToDomain(ex *bridgemodel.InternalBrowserActionExtraArgs) *
 		return nil
 	}
 	return &browser.ActionExtraArgs{
-		Annotate:  ex.GetAnnotate(),
-		Direction: ex.GetDirection(),
-		Amount:    int(ex.GetAmount()),
-		MS:        int(ex.GetMs()),
+		Annotate:   ex.GetAnnotate(),
+		Direction:  ex.GetDirection(),
+		Amount:     int(ex.GetAmount()),
+		MS:         int(ex.GetMs()),
+		PromptText: ex.GetPromptText(),
 	}
 }
 

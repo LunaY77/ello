@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/automation/ports"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
+	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
 	"github.com/LunaY77/ello/server/biz/service/permission"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -349,9 +350,22 @@ func (s *Service) DeleteProfile(ctx context.Context, profileID string) error {
 // --- Tabs ---
 
 type browserTabOutboxScope struct {
+	BotID     *string `json:"bot_id,omitempty"`
 	SessionID *string `json:"session_id,omitempty"`
 	ProjectID *string `json:"project_id,omitempty"`
 }
+
+type browserTabCreateRPCParams struct {
+	BrowserTabID string `json:"browser_tab_id"`
+	ProfileID    string `json:"profile_id"`
+	URL          string `json:"url,omitempty"`
+}
+
+type browserTabCloseRPCParams struct {
+	BrowserTabID string `json:"browser_tab_id"`
+}
+
+const desktopTabLifecycleRPCTimeout = 5 * time.Second
 
 type browserTabOutboxPatch struct {
 	BrowserTabID string `json:"browser_tab_id"`
@@ -465,6 +479,7 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 		CreatedAt:    now,
 	}
 
+	botIDPtr := s.resolveTabBotID(ctx, validOwner, row.SessionID)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if _, pErr := tx.BrowserProfile.WithContext(ctx).Where(tx.BrowserProfile.ID.Eq(row.ProfileID)).First(); pErr != nil {
 			if errors.Is(pErr, gorm.ErrRecordNotFound) {
@@ -482,7 +497,7 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 			Entity:   "browser",
 			Action:   dal.ChangeActionCreated,
 			EntityID: row.ID,
-			Scope:    browserTabOutboxScope{SessionID: row.SessionID, ProjectID: row.ProjectID},
+			Scope:    browserTabOutboxScope{BotID: botIDPtr, SessionID: row.SessionID, ProjectID: row.ProjectID},
 			Patch:    browserTabOutboxPatch{BrowserTabID: row.ID, URL: row.URL, Title: row.Title},
 		}}, nil
 	})
@@ -510,6 +525,9 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 	}
 	if !isBlankPageURL(safeURL) {
 		s.markPendingInitialNav(tabID, safeURL)
+	}
+	if route.Target == protocol.BrowserTargetDesktop && route.HostID != "" && route.CDPWSURL == "" {
+		s.notifyDesktopTabCreate(ctx, route.HostID, tabID, profileID, safeURL)
 	}
 	return tabRowToView(row, &entry), nil
 }
@@ -566,6 +584,10 @@ func (s *Service) UpdateTab(ctx context.Context, browserTabID string, in UpdateT
 	}
 
 	now := s.db.NowISO()
+	existingOwner := ""
+	if le, ok := s.ledger.Get(validID); ok {
+		existingOwner = le.OpenedBy
+	}
 	var updatedRow *model.BrowserTab
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		existing, gErr := tx.BrowserTab.WithContext(ctx).Where(tx.BrowserTab.ID.Eq(validID)).First()
@@ -584,11 +606,12 @@ func (s *Service) UpdateTab(ctx context.Context, browserTabID string, in UpdateT
 			return nil, rErr
 		}
 		updatedRow = reloaded
+		botIDPtr := resolveTabBotIDWithQuery(ctx, tx, existingOwner, reloaded.SessionID)
 		return []dal.OutboxEvent{{
 			Entity:   "browser",
 			Action:   dal.ChangeActionUpdated,
 			EntityID: validID,
-			Scope:    browserTabOutboxScope{SessionID: reloaded.SessionID, ProjectID: reloaded.ProjectID},
+			Scope:    browserTabOutboxScope{BotID: botIDPtr, SessionID: reloaded.SessionID, ProjectID: reloaded.ProjectID},
 			Patch:    browserTabOutboxPatch{BrowserTabID: validID, URL: reloaded.URL, Title: reloaded.Title},
 		}}, nil
 	})
@@ -663,9 +686,11 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 	if _, err := s.ensureLedgerEntry(row, "user"); err != nil {
 		return err
 	}
-	if _, err := s.ledger.AssertCanClose(validID, actor, force); err != nil {
+	closeEntry, err := s.ledger.AssertCanClose(validID, actor, force)
+	if err != nil {
 		return err
 	}
+	botIDPtr := s.resolveTabBotID(ctx, closeEntry.OpenedBy, row.SessionID)
 
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		res, dErr := tx.BrowserTab.WithContext(ctx).Where(tx.BrowserTab.ID.Eq(validID)).Delete()
@@ -679,7 +704,7 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 			Entity:   "browser",
 			Action:   dal.ChangeActionDeleted,
 			EntityID: validID,
-			Scope:    browserTabOutboxScope{SessionID: row.SessionID, ProjectID: row.ProjectID},
+			Scope:    browserTabOutboxScope{BotID: botIDPtr, SessionID: row.SessionID, ProjectID: row.ProjectID},
 		}}, nil
 	})
 	if err != nil {
@@ -690,6 +715,9 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 	}
 	s.clearPendingInitialNav(validID)
 	s.snapshots.Clear(validID)
+	if route := ports.ResolveBrowserRoute(s.dispatcher, "", false, ""); route.Target == protocol.BrowserTargetDesktop && route.HostID != "" && route.CDPWSURL == "" {
+		s.notifyDesktopTabClose(ctx, route.HostID, validID)
+	}
 	return nil
 }
 
@@ -1028,6 +1056,7 @@ func (s *Service) broadcastTabUpdated(ctx context.Context, op string, view TabVi
 	}
 	s.realtime.PublishBrowserTabUpdated(ctx, op, TabUpdatedEvent{
 		BrowserTabID: view.BrowserTabID,
+		BotID:        s.resolveTabBotID(ctx, view.OpenedBy, view.SessionID),
 		SessionID:    ports.CloneStrPtr(view.SessionID),
 		ProjectID:    ports.CloneStrPtr(view.ProjectID),
 		ProfileID:    view.ProfileID,
@@ -1039,6 +1068,77 @@ func (s *Service) broadcastTabUpdated(ctx context.Context, op string, view TabVi
 		ControlEpoch: view.ControlEpoch,
 		Status:       status,
 	})
+}
+
+// resolveTabBotID derives the owning Bot ID for Global SSE workbench routing
+// from opened_by ("bot:<id>") or the linked Session row so ChangeSyncBridge
+// always mounts and closes managed browser tabs inside the exact Bot Space.
+func (s *Service) resolveTabBotID(ctx context.Context, openedBy string, sessionID *string) *string {
+	var q *query.Query
+	if s != nil && s.db != nil {
+		q = s.db.ReaderQuery
+	}
+	return resolveTabBotIDWithQuery(ctx, q, openedBy, sessionID)
+}
+
+func resolveTabBotIDWithQuery(ctx context.Context, q *query.Query, openedBy string, sessionID *string) *string {
+	if strings.HasPrefix(openedBy, "bot:") {
+		if id := strings.TrimSpace(strings.TrimPrefix(openedBy, "bot:")); id != "" {
+			return &id
+		}
+	}
+	if q != nil && sessionID != nil && strings.TrimSpace(*sessionID) != "" {
+		row, err := q.Session.WithContext(ctx).
+			Select(q.Session.BotID).
+			Where(q.Session.ID.Eq(strings.TrimSpace(*sessionID))).
+			First()
+		if err == nil && row != nil && strings.TrimSpace(row.BotID) != "" {
+			id := strings.TrimSpace(row.BotID)
+			return &id
+		}
+	}
+	return nil
+}
+
+// notifyDesktopTabCreate best-effort materializes a newly opened managed tab
+// on the online desktop HostBridge so co-screen actions and the workbench
+// BrowserTab bind to the same live WebContentsView immediately.
+func (s *Service) notifyDesktopTabCreate(ctx context.Context, hostID, tabID, profileID, safeURL string) {
+	if s == nil || s.dispatcher == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	params := browserTabCreateRPCParams{
+		BrowserTabID: tabID,
+		ProfileID:    profileID,
+	}
+	if !isBlankPageURL(safeURL) {
+		params.URL = safeURL
+	}
+	if _, err := s.dispatcher.CallHost(ctx, hostID, "browser.tabs.create", params, desktopTabLifecycleRPCTimeout); err != nil {
+		s.logger.WarnContext(ctx, "desktop host browser.tabs.create notification failed",
+			"event_name", "browser_desktop_tab_create_warn",
+			"browser_tab_id", tabID,
+			"host_id", hostID,
+			"err", err,
+		)
+	}
+}
+
+// notifyDesktopTabClose best-effort tears down a closed managed tab on the
+// online desktop HostBridge so its WebContentsView and CDP proxy detach cleanly.
+func (s *Service) notifyDesktopTabClose(ctx context.Context, hostID, tabID string) {
+	if s == nil || s.dispatcher == nil || strings.TrimSpace(hostID) == "" {
+		return
+	}
+	params := browserTabCloseRPCParams{BrowserTabID: tabID}
+	if _, err := s.dispatcher.CallHost(ctx, hostID, "browser.tabs.close", params, desktopTabLifecycleRPCTimeout); err != nil {
+		s.logger.WarnContext(ctx, "desktop host browser.tabs.close notification failed",
+			"event_name", "browser_desktop_tab_close_warn",
+			"browser_tab_id", tabID,
+			"host_id", hostID,
+			"err", err,
+		)
+	}
 }
 
 func resolveNewProfileID(override *string) (string, error) {
@@ -1054,7 +1154,7 @@ func resolveNewProfileID(override *string) (string, error) {
 
 func resolvePartitionKey(profileID string, override *string) (string, error) {
 	if override == nil {
-		return "persist:" + profileID, nil
+		return "persist:ello-profile-" + profileID, nil
 	}
 	trimmed := strings.TrimSpace(*override)
 	if trimmed == "" {

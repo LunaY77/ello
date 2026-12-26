@@ -1958,7 +1958,7 @@
           },
           "downloads": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/BrowserDownloadEffect"
             },
             "type": "array"
           },
@@ -2014,6 +2014,9 @@
           "ms": {
             "format": "int32",
             "type": "integer"
+          },
+          "prompt_text": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -2303,16 +2306,65 @@
         },
         "type": "object"
       },
+      "BrowserDownloadEffect": {
+        "description": "BrowserDownloadEffect describes a browser file download triggered during an\n action along with its initiating Bot attribution metadata.",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "initiated_by_bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "initiated_by_bot_name": {
+            "nullable": true,
+            "type": "string"
+          },
+          "mime_type": {
+            "nullable": true,
+            "type": "string"
+          },
+          "size_bytes": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "url"
+        ],
+        "type": "object"
+      },
       "BrowserHandoffDetection": {
         "description": "BrowserHandoffDetection describes a matched human-handoff boundary event.",
         "properties": {
           "category": {
             "type": "string"
           },
+          "domain": {
+            "nullable": true,
+            "type": "string"
+          },
           "inbox_reason": {
             "type": "string"
           },
+          "initiated_by_bot_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "initiated_by_bot_name": {
+            "nullable": true,
+            "type": "string"
+          },
           "instruction": {
+            "type": "string"
+          },
+          "matched_rule": {
+            "nullable": true,
             "type": "string"
           },
           "matched_signal": {
@@ -2323,6 +2375,20 @@
           },
           "realtime_reason": {
             "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_label": {
+            "type": "string"
+          },
+          "trigger_action": {
+            "nullable": true,
+            "type": "string"
+          },
+          "trigger_selector": {
+            "nullable": true,
+            "type": "string"
           }
         },
         "required": [
@@ -2331,7 +2397,9 @@
           "instruction",
           "matched_signal",
           "origin",
-          "realtime_reason"
+          "realtime_reason",
+          "reason",
+          "reason_label"
         ],
         "type": "object"
       },
@@ -2546,6 +2614,14 @@
           },
           "handoff_active": {
             "type": "boolean"
+          },
+          "handoff_detection": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BrowserHandoffDetection"
+              }
+            ],
+            "nullable": true
           },
           "handoff_inbox_item_id": {
             "nullable": true,

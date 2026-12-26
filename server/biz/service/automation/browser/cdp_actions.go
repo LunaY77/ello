@@ -135,7 +135,7 @@ func (s *cdpSession) executeActionWithInitialNav(
 	case ActionGoto:
 		return s.execGoto(runCtx, req, prevURL, prevTitle, ch, extraSecrets)
 	case ActionScreenshot:
-		return s.execScreenshot(runCtx, prevURL, prevTitle, extraSecrets)
+		return s.execScreenshot(runCtx, req, prevURL, prevTitle, extraSecrets)
 	case ActionEval:
 		return s.execEval(runCtx, req, prevURL, prevTitle, ch, extraSecrets)
 	case ActionSnapshot:
@@ -278,10 +278,64 @@ func (s *cdpSession) execGoto(
 
 func (s *cdpSession) execScreenshot(
 	ctx context.Context,
+	req ActionRequest,
 	prevURL, prevTitle string,
 	extraSecrets []string,
 ) (DriverOutput, error) {
-	raw, err := s.call(ctx, "Page.captureScreenshot", map[string]any{"format": "png"})
+	shotParams := map[string]any{"format": "png"}
+	if targetRef := strings.TrimSpace(ports.DerefStr(req.Ref)); targetRef != "" || strings.TrimSpace(ports.DerefStr(req.Selector)) != "" {
+		boundsArgs, _ := json.Marshal(map[string]any{
+			"ref":      targetRef,
+			"selector": strings.TrimSpace(ports.DerefStr(req.Selector)),
+		})
+		boundsRaw, err := s.call(ctx, "Runtime.evaluate", map[string]any{
+			"expression":    buildCDPElementClipScript(string(boundsArgs)),
+			"returnByValue": true,
+		})
+		if err != nil {
+			return DriverOutput{}, errno.BrowserDriverError.WithMessage(fmt.Sprintf("CDP resolve screenshot selector failed: %v", err))
+		}
+		var boundsOut struct {
+			Result struct {
+				Value struct {
+					OK           bool    `json:"ok"`
+					X            float64 `json:"x"`
+					Y            float64 `json:"y"`
+					Width        float64 `json:"width"`
+					Height       float64 `json:"height"`
+					ErrorCode    string  `json:"error_code"`
+					ErrorMessage string  `json:"error_message"`
+				} `json:"value"`
+			} `json:"result"`
+		}
+		_ = json.Unmarshal(boundsRaw, &boundsOut)
+		val := boundsOut.Result.Value
+		if !val.OK || val.Width <= 0 || val.Height <= 0 {
+			code := ports.FirstNonEmpty(val.ErrorCode, "ELEMENT_NOT_FOUND")
+			msg := ports.SanitizeText(s.redactor, ports.FirstNonEmpty(val.ErrorMessage, "Screenshot target element not found or has zero size"), extraSecrets)
+			consoleErrs, dialogs, dls := s.drainActionEvents(extraSecrets)
+			return DriverOutput{
+				OK:            false,
+				URL:           ports.SanitizeText(s.redactor, prevURL, extraSecrets),
+				Title:         ports.SanitizeText(s.redactor, prevTitle, extraSecrets),
+				Navigated:     false,
+				ConsoleErrors: consoleErrs,
+				Dialogs:       dialogs,
+				Downloads:     dls,
+				NewTabIDs:     []string{},
+				ErrorCode:     &code,
+				ErrorMessage:  &msg,
+			}, nil
+		}
+		shotParams["clip"] = map[string]any{
+			"x":      val.X,
+			"y":      val.Y,
+			"width":  val.Width,
+			"height": val.Height,
+			"scale":  1,
+		}
+	}
+	raw, err := s.call(ctx, "Page.captureScreenshot", shotParams)
 	if err != nil {
 		return DriverOutput{}, errno.BrowserDriverError.WithMessage(fmt.Sprintf("CDP Page.captureScreenshot failed: %v", err))
 	}
@@ -303,6 +357,40 @@ func (s *cdpSession) execScreenshot(
 		Downloads:     dls,
 		NewTabIDs:     []string{},
 	}, nil
+}
+
+func buildCDPElementClipScript(serializedArgs string) string {
+	return `(function(args) {
+		var REG_SYM = Symbol.for('ello.cdpRefs');
+		var refMap = window[REG_SYM] instanceof Map ? window[REG_SYM] : null;
+		var el = null;
+		if (args.ref && refMap) {
+			var found = refMap.get(args.ref);
+			if (found && found.isConnected) el = found;
+		}
+		if (!el && args.selector) {
+			try { el = document.querySelector(args.selector); } catch (e) {
+				return { ok: false, error_code: 'INVALID_SELECTOR', error_message: String(e) };
+			}
+		}
+		if (!el) {
+			return { ok: false, error_code: 'ELEMENT_NOT_FOUND', error_message: 'Target element not found: ' + (args.ref || args.selector || '(none)') };
+		}
+		if (typeof el.scrollIntoView === 'function') {
+			el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+		}
+		var rect = el.getBoundingClientRect();
+		if (!rect || rect.width <= 0 || rect.height <= 0) {
+			return { ok: false, error_code: 'EMPTY_ELEMENT_RECT', error_message: 'Target element has zero visible area' };
+		}
+		return {
+			ok: true,
+			x: Math.max(0, rect.left + (window.scrollX || 0)),
+			y: Math.max(0, rect.top + (window.scrollY || 0)),
+			width: rect.width,
+			height: rect.height
+		};
+	})(` + serializedArgs + `)`
 }
 
 func (s *cdpSession) execEval(
@@ -483,7 +571,11 @@ func (s *cdpSession) execDialog(
 		return DriverOutput{}, err
 	}
 	accept := act == "accept"
-	if _, err := s.call(ctx, "Page.handleJavaScriptDialog", map[string]any{"accept": accept}); err != nil {
+	dialogParams := map[string]any{"accept": accept}
+	if accept && req.ExtraArgs != nil && req.ExtraArgs.PromptText != "" {
+		dialogParams["promptText"] = req.ExtraArgs.PromptText
+	}
+	if _, err := s.call(ctx, "Page.handleJavaScriptDialog", dialogParams); err != nil {
 		code := "DIALOG_FAILED"
 		msg := ports.SanitizeText(s.redactor, err.Error(), extraSecrets)
 		return DriverOutput{
@@ -571,7 +663,13 @@ func (s *cdpSession) execDOMAction(
 
 	dir := "down"
 	amt := 400
-	if req.ExtraArgs != nil {
+	if req.Action == ActionScroll {
+		var sErr error
+		dir, amt, sErr = resolveScrollArgs(req)
+		if sErr != nil {
+			return DriverOutput{}, sErr
+		}
+	} else if req.ExtraArgs != nil {
 		if req.ExtraArgs.Direction != "" {
 			dir = req.ExtraArgs.Direction
 		}
@@ -764,14 +862,49 @@ func buildCDPDOMActionScript(serializedArgs string) string {
 			else if (args.direction === 'left') dx = -args.amount;
 			else if (args.direction === 'right') dx = args.amount;
 			else dy = args.amount;
+			if (args.ref || args.selector) {
+				var st = findTarget();
+				if (st && st.__err) return { ok: false, error_code: 'INVALID_SELECTOR', error_message: st.__err };
+				if (!st) return { ok: false, error_code: 'ELEMENT_NOT_FOUND', error_message: 'Target element not found: ' + (args.ref || args.selector) };
+				if (typeof st.scrollBy === 'function' && (st.scrollHeight > st.clientHeight || st.scrollWidth > st.clientWidth)) {
+					st.scrollBy(dx, dy);
+					return { ok: true, output: 'Scrolled ' + (args.ref || args.selector) + ' ' + args.direction + ' ' + args.amount + 'px' };
+				}
+				if (typeof st.scrollIntoView === 'function') st.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+				window.scrollBy(dx, dy);
+				return { ok: true, output: 'Scrolled ' + (args.ref || args.selector) + ' ' + args.direction + ' ' + args.amount + 'px' };
+			}
 			window.scrollBy(dx, dy);
-			return { ok: true, output: 'Scrolled ' + args.direction + ' ' + args.amount };
+			return { ok: true, output: 'Scrolled ' + args.direction + ' ' + args.amount + 'px' };
 		}
 		if (args.action === 'press') {
-			var pe = findTarget() || document.activeElement || document.body;
-			if (pe && pe.__err) return { ok: false, error_code: 'INVALID_SELECTOR', error_message: pe.__err };
-			pe.dispatchEvent(new KeyboardEvent('keydown', { key: args.key, bubbles: true }));
-			pe.dispatchEvent(new KeyboardEvent('keyup', { key: args.key, bubbles: true }));
+			var pe = null;
+			if (args.ref || args.selector) {
+				pe = findTarget();
+				if (pe && pe.__err) return { ok: false, error_code: 'INVALID_SELECTOR', error_message: pe.__err };
+				if (!pe) return { ok: false, error_code: 'ELEMENT_NOT_FOUND', error_message: 'Target element not found: ' + (args.ref || args.selector) };
+				if (pe.disabled || pe.getAttribute('aria-disabled') === 'true') {
+					return { ok: false, error_code: 'ELEMENT_DISABLED', error_message: 'Target element is disabled' };
+				}
+				if (typeof pe.focus !== 'function') {
+					return { ok: false, error_code: 'ELEMENT_NOT_FOCUSABLE', error_message: 'Target element does not support focus()' };
+				}
+				pe.focus();
+				var activeAfter = document.activeElement;
+				if (!activeAfter || (activeAfter !== pe && !pe.contains(activeAfter))) {
+					return { ok: false, error_code: 'ELEMENT_NOT_FOCUSABLE', error_message: 'Target element refused keyboard focus' };
+				}
+			} else {
+				pe = document.activeElement;
+				if (!pe || pe === document.body || pe === document.documentElement) {
+					return { ok: false, error_code: 'FOCUS_TARGET_MISSING', error_message: 'No focused element for press action' };
+				}
+				if (pe.disabled || pe.getAttribute('aria-disabled') === 'true') {
+					return { ok: false, error_code: 'ELEMENT_DISABLED', error_message: 'Currently focused element is disabled' };
+				}
+			}
+			pe.dispatchEvent(new KeyboardEvent('keydown', { key: args.key, bubbles: true, cancelable: true }));
+			pe.dispatchEvent(new KeyboardEvent('keyup', { key: args.key, bubbles: true, cancelable: true }));
 			return { ok: true, output: 'Pressed ' + args.key };
 		}
 		var target = findTarget();
@@ -789,7 +922,11 @@ func buildCDPDOMActionScript(serializedArgs string) string {
 		}
 		if (args.action === 'fill' || args.action === 'type') {
 			if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
-				target.value = args.action === 'type' ? (target.value + args.value) : args.value;
+				var proto = target instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+				var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+				var nextVal = args.action === 'type' ? (target.value + args.value) : args.value;
+				if (desc && typeof desc.set === 'function') desc.set.call(target, nextVal);
+				else target.value = nextVal;
 				target.dispatchEvent(new Event('input', { bubbles: true }));
 				target.dispatchEvent(new Event('change', { bubbles: true }));
 				return { ok: true, output: (args.action === 'fill' ? 'Filled ' : 'Typed ') + (args.ref || args.selector) };
@@ -798,9 +935,22 @@ func buildCDPDOMActionScript(serializedArgs string) string {
 		}
 		if (args.action === 'select') {
 			if (!(target instanceof HTMLSelectElement)) return { ok: false, error_code: 'ELEMENT_NOT_SELECT', error_message: 'Target is not a <select>' };
-			target.value = args.value;
+			var desired = String(args.value == null ? '' : args.value);
+			var matched = Array.from(target.options).find(function(opt) {
+				return opt.value === desired || String(opt.textContent || '').trim() === desired;
+			});
+			if (!matched) {
+				return { ok: false, error_code: 'OPTION_NOT_FOUND', error_message: 'Option not found: ' + desired };
+			}
+			if (matched.disabled) {
+				return { ok: false, error_code: 'OPTION_DISABLED', error_message: 'Option is disabled: ' + desired };
+			}
+			var selDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+			if (selDesc && typeof selDesc.set === 'function') selDesc.set.call(target, matched.value);
+			else target.value = matched.value;
+			target.dispatchEvent(new Event('input', { bubbles: true }));
 			target.dispatchEvent(new Event('change', { bubbles: true }));
-			return { ok: true, output: 'Selected ' + args.value };
+			return { ok: true, output: 'Selected ' + matched.value };
 		}
 		return { ok: false, error_code: 'UNSUPPORTED_ACTION', error_message: 'Unsupported action: ' + args.action };
 	})(` + serializedArgs + `)`

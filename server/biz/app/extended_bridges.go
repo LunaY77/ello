@@ -72,6 +72,9 @@ func (b *browserRealtimeBridge) PublishBrowserTabUpdated(_ context.Context, op s
 		return
 	}
 	scope := map[string]string{"browser_tab_id": payload.BrowserTabID}
+	if payload.BotID != nil && *payload.BotID != "" {
+		scope["bot_id"] = *payload.BotID
+	}
 	if payload.SessionID != nil && *payload.SessionID != "" {
 		scope["session_id"] = *payload.SessionID
 	}
