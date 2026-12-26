@@ -8,7 +8,8 @@
 
 - **独立模块与零服务端依赖**：`cli/go.mod` 独立维护，仅允许依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq`（锁定兼容 `go 1.25.0`、零 CGO）与 Go 标准库，**严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何模型 SDK、`coder/websocket`、`golang.org/x/term`、`golang.org/x/sys` 或其他未批准的第三方库**（由 `bash server/script/check_arch.sh` 机械守卫）。
 - **纯 Go 零 CGO 交叉编译**：`CGO_ENABLED=0` 在 macOS、Linux 与 Windows (`GOOS=windows GOARCH=amd64`) 上必须均可零报错编译，不嵌入任何数据库迁移或服务端维护命令（严禁暴露 `serve` 或 `db`）。
-- **契约与内嵌 OpenAPI 自动生成**：`cli/internal/api/client_gen.go` 与确定性 gzip 压缩内嵌资产 `cli/internal/schemadata/openapi.json.gz`（固定清空头部时间戳 `ModTime = time.Time{}` 与 `OS = 255`，保证两次运行零 diff 且零 `/internal/` 路径泄漏）均由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成产物；手写端点封装统一放入 `cli/internal/api/endpoints*.go`。
+- **契约与内嵌 OpenAPI 自动生成**：`cli/internal/api/client_gen.go` 与确定性 gzip 压缩内嵌资产 `cli/internal/schemadata/openapi.json.gz`（固定清空头部时间戳 `ModTime = time.Time{}` 与 `OS = 255`，保证两次运行零 diff 且零 `/internal/` 路径泄漏）均由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成产物；极少量需要保留显式零值/空切片/传输扩展的手写端点封装统一收口在单文件 `cli/internal/api/endpoints.go`。
+- **目录分层与开发期工具隔离**：`cli/cmd/` 下仅保留可发布产品二进制入口 `cli/cmd/ello/`；开发期技能生成与防漂移校验器放在 `cli/tools/skillgen/`（`go run ./tools/skillgen --write|--check`）；公共运行时、语义错误包装、声明式校验链、写操作执行器与本地路径沙箱集中在 `cli/internal/clictx/`；`cli/internal/commands/` 仅保留极简顶层装配 `root.go` 与端到端命令测试，具体业务命令按 4 个领域子包组织：`collab/`（`bot`/`session`/`items`/`ask`/`approvals`/`mail`/`delegate`/`wait`）、`workbench/`（`terminal`/`open`/`browser`/`worktree`/`memory`）、`automation/`（`workflow`/`github`/`events`）与 `system/`（`diagnostics`/`schema`/`api`/`skills`）。
 
 ---
 
@@ -45,5 +46,5 @@
 ## 3. 编码规范与本地验证门禁
 
 - **格式与静态检查**：遵循 3 段导入分组（`standard` → 第三方 → `github.com/LunaY77/ello`）与 `gofumpt`，并在 macOS 与 `GOOS=windows GOARCH=amd64` 下通过 `cd cli && golangci-lint run ./...`（0 issues）。
-- **测试卫生**：单测集中在 `cli/internal/{output,transport,commands}/` 按业务域组织，使用 `httptest.NewServer`（`127.0.0.1:0`）与 `go test -race -count=1 ./...`，严禁在测试中引入固定 `time.Sleep` 或污染宿主机 `~/.ello`。
+- **测试卫生**：单测集中在 `cli/internal/{output,transport,clictx,commands}/` 按业务域组织，使用 `httptest.NewServer`（`127.0.0.1:0`）与 `go test -race -count=1 ./...`，严禁在测试中引入固定 `time.Sleep` 或污染宿主机 `~/.ello`。
 - **L1 双二进制无 Mock 回归**：改动 CLI 路由、认证边界或命令行为时，必须编译真实 `ello-server` 与 `ello` 并在隔离临时 `ELLO_HOME` 下执行 `server/tests/live/` 的 L1 实测，核验退出码、输出契约与精确 PID 清场。

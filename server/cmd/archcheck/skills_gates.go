@@ -205,7 +205,7 @@ func checkBundledStubParity(repoRoot string) []Finding {
 				Rule:   ruleGeneratedArtifactsSync,
 				File:   "server/biz/service/session/prompt/bundled/" + rel,
 				Count:  1,
-				Detail: fmt.Sprintf("bundled stub drifted from skills/%s (run 'cd cli && go run ./cmd/skillgen --write')", rel),
+				Detail: fmt.Sprintf("bundled stub drifted from skills/%s (run 'cd cli && go run ./tools/skillgen --write')", rel),
 			})
 		}
 	}
@@ -231,7 +231,7 @@ func checkBundledStubParity(repoRoot string) []Finding {
 					Rule:   ruleGeneratedArtifactsSync,
 					File:   checkDir.display + "/" + relSlash,
 					Count:  1,
-					Detail: "unexpected static skill artifact outside generated minimal stubs (run 'cd cli && go run ./cmd/skillgen --write')",
+					Detail: "unexpected static skill artifact outside generated minimal stubs (run 'cd cli && go run ./tools/skillgen --write')",
 				})
 			}
 			return nil

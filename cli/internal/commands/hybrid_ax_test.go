@@ -373,20 +373,7 @@ func TestOpenCommandValidationDryRunAndGuidance(t *testing.T) {
 	defer srv.Close()
 	setupHostEnv(t, srv.URL)
 
-	// 1. Windows drive-letter-safe parsePathAndLine tests.
-	p, ln, err := parsePathAndLine(`C:\repo\main.go:42`, 0, false)
-	if err != nil || p != `C:\repo\main.go` || ln != 42 {
-		t.Fatalf("parsePathAndLine Windows :42 = (%q, %d, %v)", p, ln, err)
-	}
-	p, ln, err = parsePathAndLine(`C:\repo\main.go`, 0, false)
-	if err != nil || p != `C:\repo\main.go` || ln != 0 {
-		t.Fatalf("parsePathAndLine Windows no line = (%q, %d, %v)", p, ln, err)
-	}
-	if _, _, err := parsePathAndLine("foo.go:10", 20, true); err == nil {
-		t.Fatal("expected error for conflicting :10 and --line 20")
-	}
-
-	// 2. Invalid inputs rejected locally with exit 2 and ZERO network calls.
+	// 1. Invalid inputs rejected locally with exit 2 and ZERO network calls.
 	badOpen := [][]string{
 		{"open", "url", "javascript:alert(1)"},
 		{"open", "url", "data:text/html,<h1>x</h1>"},

@@ -317,3 +317,113 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 	}
 	_ = requests
 }
+
+func TestBotSoulRejectedDeleteReassignErrorsAndGitHubPolicyEmptyAllowlist(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		botListCalls   int
+		failSecondWith int
+		policyPutBody  string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/propose":
+			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_rej","status":"rejected","approved":false,"bot_id":"bot_100","added_lines":0,"removed_lines":0}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
+			mu.Lock()
+			botListCalls++
+			callNum := botListCalls
+			failCode := failSecondWith
+			mu.Unlock()
+			if callNum == 2 && failCode != 0 {
+				w.WriteHeader(failCode)
+				if failCode == http.StatusForbidden {
+					_, _ = w.Write([]byte(`{"error":{"code":"FORBIDDEN","message":"scope denied"}}`))
+				} else {
+					_, _ = w.Write([]byte(`{"error":{"code":"INTERNAL_ERROR","message":"boom"}}`))
+				}
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[{"id":"bot_src","name":"source","role":"Source"}],"has_more":false}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/connectors/github/policy":
+			mu.Lock()
+			policyPutBody = string(raw)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"mode":"allowlist","allowed_bot_ids":[],"connector_id":"conn_gh","revision":2}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. P1-3: `bot soul propose-edit --wait` preserves `"approved":false` on rejection.
+	setupBridgeEnv(t, srv.URL)
+	out, errOut, err := runCLI([]string{"bot", "soul", "propose-edit", "--content", "# Rejected\n", "--wait"}, nil)
+	if err != nil {
+		t.Fatalf("bot soul propose-edit --wait failed: err=%v stderr=%s", err, errOut)
+	}
+	for _, want := range []string{`"status":"rejected"`, `"approved":false`, `"added_lines":0`, `"removed_lines":0`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("bot soul propose-edit output dropped %q: %s", want, out)
+		}
+	}
+
+	// 2. P2-1: `bot delete --reassign-to` wraps only RESOURCE_NOT_FOUND (exit 4)
+	//    and preserves non-404 API errors (403 -> exit 3, 500 -> exit 1).
+	setupHostEnv(t, srv.URL)
+	t.Setenv("ELLO_TOKEN", "admin-tok")
+
+	mu.Lock()
+	botListCalls = 0
+	failSecondWith = 0
+	mu.Unlock()
+	_, errOut, err = runCLI([]string{"bot", "delete", "source", "--yes", "--mode", "hard", "--reassign-to", "missing_bot"}, nil)
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitNotFound {
+		t.Fatalf("missing --reassign-to: want exit 4, got err=%v stderr=%s", err, errOut)
+	}
+	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "RESOURCE_NOT_FOUND" || env.Error.Details["reassign_to"] != "missing_bot" {
+		t.Fatalf("missing --reassign-to envelope mismatch: %+v", env)
+	}
+
+	for _, tc := range []struct {
+		httpStatus int
+		wantExit   int
+		wantCode   string
+	}{
+		{http.StatusForbidden, output.ExitAuth, "FORBIDDEN"},
+		{http.StatusInternalServerError, output.ExitRuntime, "INTERNAL_ERROR"},
+	} {
+		mu.Lock()
+		botListCalls = 0
+		failSecondWith = tc.httpStatus
+		mu.Unlock()
+		_, errOut, err = runCLI([]string{"bot", "delete", "source", "--yes", "--mode", "hard", "--reassign-to", "target_bot"}, nil)
+		exitErr = nil
+		if !errors.As(err, &exitErr) || exitErr.Code != tc.wantExit {
+			t.Fatalf("reassign-to HTTP %d: want exit %d, got err=%v stderr=%s", tc.httpStatus, tc.wantExit, err, errOut)
+		}
+		if env := decodeErrorEnvelope(t, errOut); env.Error.Code != tc.wantCode {
+			t.Fatalf("reassign-to HTTP %d: want code %s, got %+v", tc.httpStatus, tc.wantCode, env)
+		}
+	}
+
+	// 3. P2-2: `github policy set --mode allowlist` (no --allow-bot) preserves
+	//    explicit `"allowed_bot_ids":[]` in both --dry-run and live PUT body.
+	dryOut, dryErr, err := runCLI([]string{"github", "policy", "set", "--mode", "allowlist", "--dry-run"}, nil)
+	if err != nil || !strings.Contains(dryOut, `"allowed_bot_ids":[]`) {
+		t.Fatalf("github policy set --dry-run dropped empty allowed_bot_ids: err=%v stderr=%s out=%s", err, dryErr, dryOut)
+	}
+	liveOut, liveErr, err := runCLI([]string{"github", "policy", "set", "--mode", "allowlist"}, nil)
+	if err != nil || !strings.Contains(liveOut, `"allowed_bot_ids":[]`) {
+		t.Fatalf("github policy set live failed: err=%v stderr=%s out=%s", err, liveErr, liveOut)
+	}
+	mu.Lock()
+	gotPolicyBody := policyPutBody
+	mu.Unlock()
+	if !strings.Contains(gotPolicyBody, `"allowed_bot_ids":[]`) {
+		t.Fatalf("github policy set PUT wire body dropped empty allowed_bot_ids: %s", gotPolicyBody)
+	}
+}

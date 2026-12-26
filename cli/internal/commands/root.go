@@ -1,6 +1,8 @@
-// Package commands wires the Cobra command tree for the standalone ello CLI.
-// It deliberately excludes daemon and SQLite operations (serve, db migrate)
-// which belong exclusively to ello-server.
+// Package commands wires the Cobra command tree for the standalone ello CLI
+// by assembling the four domain subpackages (collab, workbench, automation,
+// and system) on top of the shared clictx runtime. It deliberately excludes
+// daemon and SQLite operations (serve, db migrate) which belong exclusively
+// to ello-server.
 package commands
 
 import (
@@ -9,11 +11,23 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/commands/automation"
+	"github.com/LunaY77/ello/cli/internal/commands/collab"
+	"github.com/LunaY77/ello/cli/internal/commands/system"
+	"github.com/LunaY77/ello/cli/internal/commands/workbench"
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 // Version is overridden via ldflags at release build time.
 var Version = "0.1.0"
+
+// ExitError re-exports clictx.ExitError so cli/cmd/ello and callers can inspect
+// semantic exit codes from commands.Execute without changing import paths.
+type ExitError = clictx.ExitError
+
+// GlobalFlags re-exports clictx.GlobalFlags for callers inspecting root flags.
+type GlobalFlags = clictx.GlobalFlags
 
 // Execute runs the ello CLI with explicit arguments and I/O streams, emitting
 // compact deterministic JSON to stdout and RFC 7807 error envelopes to stderr
@@ -32,7 +46,7 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	if errors.As(err, &exitErr) && exitErr.Reported {
 		return err
 	}
-	_ = rt.printer().WriteError(output.ErrorDetail{
+	_ = rt.Printer().WriteError(output.ErrorDetail{
 		Type:      output.ErrorTypeURI("INVALID_ARGS"),
 		Code:      "INVALID_ARGS",
 		Message:   err.Error(),
@@ -48,20 +62,16 @@ func NewRootCmd(out, errOut io.Writer) *cobra.Command {
 	return root
 }
 
-func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) {
+func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *clictx.Runtime) {
 	// Security invariant: never populate credential flags from environment
 	// variables before Cobra flag registration. Cobra prints non-empty flag
 	// defaults in `--help`, which would leak bearer tokens into stdout/logs.
-	// All environment variables are resolved lazily in cliRuntime.
-	flags := &GlobalFlags{
-		BaseURL:  defaultControlPlaneURL,
+	// All environment variables are resolved lazily in clictx.Runtime.
+	flags := &clictx.GlobalFlags{
+		BaseURL:  clictx.DefaultControlPlaneURL,
 		JSONMode: true,
 	}
-	rt := &cliRuntime{
-		out:    out,
-		errOut: errOut,
-		flags:  flags,
-	}
+	rt := clictx.NewRuntime(out, errOut, flags, Version)
 
 	root := &cobra.Command{
 		Use:           "ello",
@@ -74,7 +84,7 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 	root.CompletionOptions.DisableDefaultCmd = true
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&flags.BaseURL, "base-url", defaultControlPlaneURL, "Control-plane URL [ELLO_URL]")
+	pf.StringVar(&flags.BaseURL, "base-url", clictx.DefaultControlPlaneURL, "Control-plane URL [ELLO_URL]")
 	pf.StringVar(&flags.URL, "url", "", "Alias for --base-url")
 	_ = pf.MarkHidden("url")
 	pf.StringVar(&flags.Token, "token", "", "Host Bearer token [ELLO_API_TOKEN]")
@@ -88,32 +98,11 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 	pf.BoolVar(&flags.JSONMode, "json", true, "Emit compact JSON (default)")
 	_ = pf.MarkHidden("json")
 
-	root.AddCommand(
-		newAPICmd(rt),
-		newApprovalsCmd(rt),
-		newAskCmd(rt),
-		newBotCmd(rt),
-		newBrowserCmd(rt),
-		newDelegateCmd(rt),
-		newDevicesCmd(rt),
-		newDoctorCmd(rt),
-		newEventsCmd(rt),
-		newGitHubCmd(rt),
-		newItemsCmd(rt),
-		newMailCmd(rt),
-		newMemoryCmd(rt),
-		newOpenCmd(rt),
-		newSchemaCmd(rt),
-		newSessionCmd(rt),
-		newSkillsCmd(rt),
-		newTerminalCmd(rt),
-		newTokenCmd(rt),
-		newVersionCmd(rt),
-		newWaitCmd(rt),
-		newWhoAmICmd(rt),
-		newWorkflowCmd(rt),
-		newWorktreeCmd(rt),
-	)
+	collab.Register(root, rt)
+	workbench.Register(root, rt)
+	automation.Register(root, rt)
+	system.Register(root, rt)
+
 	enforceStrictSubcommandGroups(root)
 	return root, rt
 }
@@ -130,20 +119,5 @@ func enforceStrictSubcommandGroups(cmd *cobra.Command) {
 			}
 		}
 		enforceStrictSubcommandGroups(sub)
-	}
-}
-
-func newVersionCmd(rt *cliRuntime) *cobra.Command {
-	return &cobra.Command{
-		Use:   "version",
-		Short: "Print CLI version metadata",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return rt.writeResult(cmd, map[string]any{
-				"ok":      true,
-				"binary":  "ello",
-				"version": Version,
-			})
-		},
 	}
 }

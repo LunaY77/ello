@@ -38,7 +38,8 @@ ello browser screenshot --out '/tmp/page.png' --expect-url 'http://127.0.0.1:517
 Reference interactive elements using snapshot handles (`@e1`, `@e2`, ...) or CSS `--selector`:
 
 ```sh
-# Single actions: goto | click | fill | type | press | scroll | screenshot | dialog | ...
+# Single actions: goto | click | fill | type | press | scroll | screenshot | ...
+# (Native dialog prompts and file uploads hand off to desktop human takeover; see Section 4)
 ello browser action --tab-id btab_01ABC --action click --ref '@e12' --timeout-ms 15000
 ello browser action --tab-id btab_01ABC --action fill --ref '@e4' --value 'search term'
 ello browser action --tab-id btab_01ABC --action press --key 'Enter'

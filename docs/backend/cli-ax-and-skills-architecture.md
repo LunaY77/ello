@@ -1,6 +1,6 @@
 # AX-First CLI 与自包含技能分发架构
 
-本篇沉淀独立 `ello` 命令行工具（`cli/`）的 AX-First 架构设计、7 项硬契约、离线 OpenAPI 自省与实时 SSE 流引擎、桌面后台导航安全模型，以及从唯一真源 `skills-src/**` 经 `cli/cmd/skillgen` 到 `ello skills` 能力门控与 6 条机械防漂移门禁的完整闭环。核心源码位于 `cli/`、`skills-src/`、`skills/`、`resources/skills/`、`server/biz/service/session/prompt/` 与 `server/cmd/archcheck/`。关联阅读：[独立 Go CLI 规范](../../cli/AGENTS.md) · [本机 Internal Agent Bridge](internal-agent-bridge.md) · [工程规范与门禁](../architecture/engineering.md) · [研发与测试 SOP](../sop/development-and-qa.md)。
+本篇沉淀独立 `ello` 命令行工具（`cli/`）的 AX-First 架构设计、7 项硬契约、离线 OpenAPI 自省与实时 SSE 流引擎、桌面后台导航安全模型，以及从唯一真源 `skills-src/**` 经 `cli/tools/skillgen` 到 `ello skills` 能力门控与 6 条机械防漂移门禁的完整闭环。核心源码位于 `cli/`、`skills-src/`、`skills/`、`resources/skills/`、`server/biz/service/session/prompt/` 与 `server/cmd/archcheck/`。关联阅读：[独立 Go CLI 规范](../../cli/AGENTS.md) · [本机 Internal Agent Bridge](internal-agent-bridge.md) · [工程规范与门禁](../architecture/engineering.md) · [研发与测试 SOP](../sop/development-and-qa.md)。
 
 ---
 
@@ -17,7 +17,7 @@ flowchart TB
 
     subgraph Codegen["确定性离线生成器（二次运行 0 diff）"]
         IDLGen["server/cmd/idlgen\n(gen_idl.sh)"]
-        SkillGen["cli/cmd/skillgen\n(--write / --check)"]
+        SkillGen["cli/tools/skillgen\n(--write / --check)"]
     end
 
     subgraph Embedded["内嵌进 ello 二进制的纯离线资产（CGO_ENABLED=0）"]
@@ -62,15 +62,16 @@ flowchart TB
     Domain -. "Agent Run 受限回调" .-> IntAPI
 ```
 
-**模块物理隔离红线**：
-- `cli/go.mod` 独立于 `server/go.mod`，仅依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq` 与 Go 标准库；`cli/cmd/skillgen` 与 `ello skills` 100% 仅用 Go 标准库，零新增第三方依赖。
+**模块物理隔离与目录分层**：
+- `cli/go.mod` 独立于 `server/go.mod`，仅依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq` 与 Go 标准库；`cli/tools/skillgen` 与 `ello skills` 100% 仅用 Go 标准库，零新增第三方依赖。
 - 严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何 LLM SDK，全程支持 macOS / Linux / Windows `CGO_ENABLED=0` 交叉编译。
+- **清晰分层结构**：`cli/cmd/ello/` 为唯一产品二进制入口，`cli/tools/skillgen/` 隔离开发期生成器；`cli/internal/api/` 以生成客户端 `client_gen.go` 为主、极少量零值敏感或传输扩展方法统一收敛在单文件 `endpoints.go`；`cli/internal/clictx/` 提供共享运行时、语义错误包装器、声明式校验链、写操作执行器与本地路径沙箱；`cli/internal/commands/` 通过极简 `root.go` 装配 `collab/`、`workbench/`、`automation/` 与 `system/` 四个业务域子包。
 
 ---
 
 ## 2. 7 项 AX-First 硬契约
 
-为了让任意外部或内置 Agent 在零人类干预下可靠调用 `ello`，所有命令统一遵守以下 7 项契约（由 `cli/internal/output/`、`cli/internal/transport/` 与 `cli/internal/commands/` 统一强制执行）：
+为了让任意外部或内置 Agent 在零人类干预下可靠调用 `ello`，所有命令统一遵守以下 7 项契约（由 `cli/internal/output/`、`cli/internal/transport/`、`cli/internal/clictx/` 与 `cli/internal/commands/` 统一强制执行）：
 
 | 编号 | 契约维度 | 运行时行为与工程不变量 |
 | :-: | :--- | :--- |
@@ -108,7 +109,7 @@ flowchart TB
 传统在仓库和服务端双份维护几十 KB 静态参考手册的做法极易漂移，且每次会话提示词白白消耗大量固定上下文。Ello 将所有 CLI 手册收口到唯一手写真源 **`skills-src/**`**：
 
 - `skills-src/stubs/_shared/cli-resolution.md`：共享存根安全块（可执行名解析梯 `ELLO_CLI_COMMAND` → `ELLO_DEV_REPO_ROOT` → `ello`、`ello skills get` 禁 `--json`、单引号与 `--*-file` 禁 heredoc、错误自愈与禁擅自抢焦点）。
-- `skills-src/stubs/{ello,ello-help}.md`：通过唯一指令 `<!-- include: _shared/cli-resolution.md -->` 引入共享块，经 `cli/cmd/skillgen --write` 生成两份极简存根（~5.4 KB 总计）同步写入 `skills/{ello,ello-help}/SKILL.md` 与 `server/biz/service/session/prompt/bundled/{ello,ello-help}/SKILL.md`。
+- `skills-src/stubs/{ello,ello-help}.md`：通过唯一指令 `<!-- include: _shared/cli-resolution.md -->` 引入共享块，经 `cli/tools/skillgen --write` 生成两份极简存根（~5.4 KB 总计）同步写入 `skills/{ello,ello-help}/SKILL.md` 与 `server/biz/service/session/prompt/bundled/{ello,ello-help}/SKILL.md`。
 - `skills-src/guides/{ello.md, ello-help.md, ello/references/*.md}`（主指南 + 排障指南 + 7 篇按需主题参考册）连同历史指纹表 `resources/skills/released-digests.json` 打包进 `cli/internal/skillsdata/bundle.json.gz`（~18 KB），随 `ello` 二进制原子交付。
 - 服务端 Bot 宿主提示词 `## Tools` 同步瘦身至 **~330 tokens**，直接引导 Bot 按需执行 `ello skills get ello [--reference <topic>]` 与 `ello schema`，不再读取庞大静态参考册。
 
@@ -133,7 +134,7 @@ flowchart TB
 
 ## 5. 6 条机械防漂移门禁
 
-由 `.github/workflows/go-server.yml`、`bash server/script/check_arch.sh`（驱动 `server/cmd/archcheck` 与 `cli/cmd/skillgen --check`）以及 `cli` 单测共同形成 6 道零豁免自动化防线：
+由 `.github/workflows/go-server.yml`、`bash server/script/check_arch.sh`（驱动 `server/cmd/archcheck` 与 `cli/tools/skillgen --check`）以及 `cli` 单测共同形成 6 道零豁免自动化防线：
 
 | 门禁 | 规则与执行位置 | 拦截目标 |
 | :-: | :--- | :--- |

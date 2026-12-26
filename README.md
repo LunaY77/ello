@@ -37,7 +37,7 @@ ello/
 ├── go.work         # Go 1.25 顶层工作区，统一编排 ./server 与 ./cli
 ├── idl/            # 顶层 Protobuf 契约：public/（11 份公开契约 /v1/*）与 internal/（4 份内部桥接 /internal/v1/*）
 ├── server/         # 控制面与执行节点：cmd/{ello-server,ello-node,idlgen,gen,archcheck}、biz/、pkg/agent/、script/、tests/
-├── cli/            # 独立 CLI 模块（零 server/ 依赖）：cmd/{ello,skillgen}、internal/{api,commands,output,schemadata,skillsdata,transport}
+├── cli/            # 独立 CLI 模块（零 server/ 依赖）：cmd/ello、tools/skillgen、internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}
 ├── client/         # 前端 pnpm workspace：@ello/desktop-contract、@ello/desktop-electron、@ello/app
 ├── skills-src/     # 唯一手写技能真源（存根共享块、主指南、排障指南与 7 篇按需主题参考册）
 ├── skills/         # 由 skillgen 生成的极简官方技能存根（ello 与 ello-help，与 server/.../bundled/ 字节同步）

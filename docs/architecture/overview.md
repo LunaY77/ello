@@ -209,7 +209,7 @@ erDiagram
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
 | **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、97 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
-| **独立 CLI** | `cli/` | `cmd/{ello,skillgen}` 与 `internal/{api,commands,output,schemadata,skillsdata,transport}`（24 命令组 / 108 条子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
+| **独立 CLI** | `cli/` | `cmd/ello`、`tools/skillgen` 与 `internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}`（24 命令组 / 108 条子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
 | **无状态节点** | `server/cmd/ello-node/` | `join` / `start` / `status` / `doctor` / `probe` / `version` | 依赖图传递闭包严禁引入 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz |
 | **薄图形客户端与桌面壳** | `client/packages/{app,desktop-contract,desktop-electron}/` | 根壳层（`LiveAppSidebar` / `LiveTopBar` / `LiveProviderQuota` / `LiveDeckOverlay`）、三层变焦路由（`/` `LiveAllBotsCanvas`、`/b/:botId` `LiveBotOverviewPage`、`/s/:sessionId` `SessionWorkbench` + `SplitWorkbenchCanvas`）、`/settings/usage` `LiveUsageSection` 与 Electron 40 冻结帧生产链路 | 仅消费 `docs/openapi.json` 生成的 `schema.d.ts` 与 SSE/WS 流；严禁在 React/Zustand 中复刻后端状态机或绕过控制面直写本地状态 |
 
