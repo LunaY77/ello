@@ -96,20 +96,20 @@ func (h *Handler) SendBotMail(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.SendBotMailRequest, fields pack.FieldSet) (InternalMailSendResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.SendBotMailRequest, fields pack.FieldSet) (MailSendResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError, "to", "body", "kind", "payload", "wake_target", "new_session"); err != nil {
-			return InternalMailSendResponse{}, err
+			return MailSendResponse{}, err
 		}
 		if strings.TrimSpace(req.GetTo()) == "" && req.SessionId == nil {
-			return InternalMailSendResponse{}, errno.ValidationError.WithMessage("to or session_id is required.")
+			return MailSendResponse{}, errno.ValidationError.WithMessage("to or session_id is required.")
 		}
 		scope, scopedSwarm, callerRunPtr, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalMailSendResponse{}, err
+			return MailSendResponse{}, err
 		}
 		payloadRaw, err := structToRawJSON(req.GetPayload())
 		if err != nil {
-			return InternalMailSendResponse{}, err
+			return MailSendResponse{}, err
 		}
 		tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 		res, err := h.mailbox.Send(ctx, mailbox.MailSendInput{
@@ -132,14 +132,14 @@ func (h *Handler) SendBotMail(ctx context.Context, c *app.RequestContext) {
 			WakeTarget:    boolOrDefault(req.WakeTarget, true),
 		})
 		if err != nil {
-			return InternalMailSendResponse{}, err
+			return MailSendResponse{}, err
 		}
 		var msgPtr *mailbox.BotMessageView
 		if strings.TrimSpace(res.Message.ID) != "" {
 			mCopy := res.Message
 			msgPtr = &mCopy
 		}
-		return InternalMailSendResponse{
+		return MailSendResponse{
 			OK:                  true,
 			Message:             msgPtr,
 			Recorded:            res.Recorded,
@@ -164,20 +164,20 @@ func (h *Handler) AskBotMail(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.AskBotMailRequest, fields pack.FieldSet) (InternalMailAskResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.AskBotMailRequest, fields pack.FieldSet) (MailAskResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError, "to", "payload", "wait", "new_session"); err != nil {
-			return InternalMailAskResponse{}, err
+			return MailAskResponse{}, err
 		}
 		if strings.TrimSpace(req.GetTo()) == "" && req.SessionId == nil {
-			return InternalMailAskResponse{}, errno.ValidationError.WithMessage("to (or session_id) and question are required.")
+			return MailAskResponse{}, errno.ValidationError.WithMessage("to (or session_id) and question are required.")
 		}
 		scope, scopedSwarm, callerRunPtr, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalMailAskResponse{}, err
+			return MailAskResponse{}, err
 		}
 		payloadRaw, err := structToRawJSON(req.GetPayload())
 		if err != nil {
-			return InternalMailAskResponse{}, err
+			return MailAskResponse{}, err
 		}
 		tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 		res, err := h.mailbox.Ask(ctx, mailbox.MailAskInput{
@@ -200,9 +200,9 @@ func (h *Handler) AskBotMail(ctx context.Context, c *app.RequestContext) {
 			Tracestate:    ts,
 		})
 		if err != nil {
-			return InternalMailAskResponse{}, err
+			return MailAskResponse{}, err
 		}
-		return InternalMailAskResponse{
+		return MailAskResponse{
 			OK:                         true,
 			Status:                     res.Status,
 			WakeMode:                   res.WakeMode,
@@ -226,16 +226,16 @@ func (h *Handler) ListBotMailInbox(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunOptional(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ListBotMailInboxRequest, fields pack.FieldSet) (InternalMailInboxResponse, error) {
+	pack.RunOptional(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ListBotMailInboxRequest, fields pack.FieldSet) (MailInboxResponse, error) {
 		if err := rejectLiteralNullBody(c); err != nil {
-			return InternalMailInboxResponse{}, err
+			return MailInboxResponse{}, err
 		}
 		if err := rejectNullFields(fields, errno.ValidationError, "mark_consumed", "include_queued", "limit"); err != nil {
-			return InternalMailInboxResponse{}, err
+			return MailInboxResponse{}, err
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.BotId, req.SessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalMailInboxResponse{}, err
+			return MailInboxResponse{}, err
 		}
 		items, err := h.mailbox.Inbox(ctx, mailbox.MailInboxInput{
 			SessionID:     scope.SessionID,
@@ -246,10 +246,10 @@ func (h *Handler) ListBotMailInbox(ctx context.Context, c *app.RequestContext) {
 			Limit:         intOrDefault(req.Limit, 50),
 		})
 		if err != nil {
-			return InternalMailInboxResponse{}, err
+			return MailInboxResponse{}, err
 		}
 		unreadCnt, _ := h.mailbox.CountUnreadMail(ctx, scope.SessionID, scope.BotID)
-		return InternalMailInboxResponse{
+		return MailInboxResponse{
 			OK:              true,
 			Items:           items,
 			MailUnreadCount: unreadCnt,
@@ -263,17 +263,17 @@ func (h *Handler) ReplyBotMail(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ReplyBotMailRequest, fields pack.FieldSet) (InternalMailReplyResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ReplyBotMailRequest, fields pack.FieldSet) (MailReplyResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError, "payload"); err != nil {
-			return InternalMailReplyResponse{}, err
+			return MailReplyResponse{}, err
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalMailReplyResponse{}, err
+			return MailReplyResponse{}, err
 		}
 		payloadRaw, err := structToRawJSON(req.GetPayload())
 		if err != nil {
-			return InternalMailReplyResponse{}, err
+			return MailReplyResponse{}, err
 		}
 		tp, ts := extractTraceHeaders(c, req.Traceparent, req.Tracestate)
 		res, err := h.mailbox.Reply(ctx, mailbox.MailReplyInput{
@@ -288,9 +288,9 @@ func (h *Handler) ReplyBotMail(ctx context.Context, c *app.RequestContext) {
 			Tracestate:      ts,
 		})
 		if err != nil {
-			return InternalMailReplyResponse{}, err
+			return MailReplyResponse{}, err
 		}
-		return InternalMailReplyResponse{
+		return MailReplyResponse{
 			OK:                  true,
 			Message:             res.Message,
 			WokeSessionID:       res.WokeSessionID,
@@ -307,17 +307,17 @@ func (h *Handler) CreateEventWait(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CreateEventWaitRequest) (InternalEventWaitResponse, error) {
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CreateEventWaitRequest) (EventWaitResponse, error) {
 		scope, _, err := resolvePublicCollabCaller(ctx, c, req.BotId, req.SessionId, true, true)
 		if err != nil {
-			return InternalEventWaitResponse{}, err
+			return EventWaitResponse{}, err
 		}
 		if req.TimeoutSeconds != nil && (*req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 7*86400) {
-			return InternalEventWaitResponse{}, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 604800.")
+			return EventWaitResponse{}, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 604800.")
 		}
 		var deadline *time.Time
 		if parsed, ok, err := parseOptionalRFC3339(req.DeadlineAt); err != nil {
-			return InternalEventWaitResponse{}, err
+			return EventWaitResponse{}, err
 		} else if ok {
 			deadline = &parsed
 		}
@@ -335,9 +335,9 @@ func (h *Handler) CreateEventWait(ctx context.Context, c *app.RequestContext) {
 			Tracestate:      derefTrimmed(ts),
 		})
 		if err != nil {
-			return InternalEventWaitResponse{}, err
+			return EventWaitResponse{}, err
 		}
-		return InternalEventWaitResponse{OK: true, Wait: *view}, nil
+		return EventWaitResponse{OK: true, Wait: *view}, nil
 	})
 }
 
@@ -362,10 +362,10 @@ func (h *Handler) ListEventWaits(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ListEventWaitsRequest) (InternalEventWaitListResponse, error) {
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.ListEventWaitsRequest) (EventWaitListResponse, error) {
 		scope, isAgent, err := resolvePublicCollabCaller(ctx, c, req.BotId, nil, false, false)
 		if err != nil {
-			return InternalEventWaitListResponse{}, err
+			return EventWaitListResponse{}, err
 		}
 		var kindPtr *eventwait.WaitKind
 		if k := strings.TrimSpace(req.GetWaitKind()); k != "" {
@@ -391,9 +391,9 @@ func (h *Handler) ListEventWaits(ctx context.Context, c *app.RequestContext) {
 			Limit:       intOrDefault(req.Limit, 50),
 		})
 		if err != nil {
-			return InternalEventWaitListResponse{}, err
+			return EventWaitListResponse{}, err
 		}
-		return InternalEventWaitListResponse{OK: true, Items: items}, nil
+		return EventWaitListResponse{OK: true, Items: items}, nil
 	})
 }
 
@@ -403,10 +403,10 @@ func (h *Handler) CancelEventWait(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelEventWaitRequest) (InternalEventWaitResponse, error) {
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelEventWaitRequest) (EventWaitResponse, error) {
 		scope, _, err := callerPublicAgentScope(ctx, c)
 		if err != nil {
-			return InternalEventWaitResponse{}, err
+			return EventWaitResponse{}, err
 		}
 		callerBotID := ""
 		if scope != nil {
@@ -414,8 +414,8 @@ func (h *Handler) CancelEventWait(ctx context.Context, c *app.RequestContext) {
 		}
 		view, err := h.eventWaits.Cancel(ctx, req.GetWaitId(), callerBotID)
 		if err != nil {
-			return InternalEventWaitResponse{}, err
+			return EventWaitResponse{}, err
 		}
-		return InternalEventWaitResponse{OK: true, Wait: *view}, nil
+		return EventWaitResponse{OK: true, Wait: *view}, nil
 	})
 }

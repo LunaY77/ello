@@ -23,26 +23,26 @@ func (h *Handler) StartDelegation(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.StartDelegationRequest, fields pack.FieldSet) (InternalSwarmSpawnResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.StartDelegationRequest, fields pack.FieldSet) (DelegateStartResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError,
 			"spec", "worktree_mode", "max_attempts", "items", "dispatch_run",
 		); err != nil {
-			return InternalSwarmSpawnResponse{}, err
+			return DelegateStartResponse{}, err
 		}
 		if err := validateStrictSwarmSpawnItems(fields); err != nil {
-			return InternalSwarmSpawnResponse{}, err
+			return DelegateStartResponse{}, err
 		}
 		hasBatch := len(req.GetItems()) > 0
 		hasSingle := req.To != nil || req.Title != nil
 		if hasBatch && hasSingle {
-			return InternalSwarmSpawnResponse{}, errno.ValidationError.WithMessage("Provide either single ('to'+'title') or batch 'items', not both.")
+			return DelegateStartResponse{}, errno.ValidationError.WithMessage("Provide either single ('to'+'title') or batch 'items', not both.")
 		}
 		if !hasBatch && (req.To == nil || req.Title == nil) {
-			return InternalSwarmSpawnResponse{}, errno.ValidationError.WithMessage("Single delegation requires both 'to' and 'title', or provide non-empty 'items'.")
+			return DelegateStartResponse{}, errno.ValidationError.WithMessage("Single delegation requires both 'to' and 'title', or provide non-empty 'items'.")
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalSwarmSpawnResponse{}, err
+			return DelegateStartResponse{}, err
 		}
 		req.SwarmId = scopedSwarm
 		waitTimeout := timeoutFromSeconds(req.WaitTimeoutSeconds)
@@ -62,20 +62,20 @@ func (h *Handler) execPublicDelegateBatch(
 	waitTimeout time.Duration,
 	tp, ts *string,
 	dispatchRun bool,
-) (InternalSwarmSpawnResponse, error) {
+) (DelegateStartResponse, error) {
 	items := req.GetItems()
 	specs := make([]swarm.SpawnSpec, len(items))
 	for i, item := range items {
 		if item == nil {
-			return InternalSwarmSpawnResponse{}, errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", i))
+			return DelegateStartResponse{}, errno.ValidationError.WithMessage(fmt.Sprintf("items[%d] must be a non-null JSON object.", i))
 		}
 		wtMode, err := parseWorktreeMode(item.GetWorktreeMode())
 		if err != nil {
-			return InternalSwarmSpawnResponse{}, err
+			return DelegateStartResponse{}, err
 		}
 		specRaw, err := structToRawJSON(item.GetSpec())
 		if err != nil {
-			return InternalSwarmSpawnResponse{}, err
+			return DelegateStartResponse{}, err
 		}
 		specs[i] = swarm.SpawnSpec{
 			To:             item.GetTo(),
@@ -102,13 +102,13 @@ func (h *Handler) execPublicDelegateBatch(
 		DispatchRun:          dispatchRun,
 	})
 	if err != nil {
-		return InternalSwarmSpawnResponse{}, err
+		return DelegateStartResponse{}, err
 	}
 	resolvedSwarm := derefTrimmed(req.SwarmId)
 	if len(results) > 0 {
 		resolvedSwarm = results[0].Task.SwarmID
 	}
-	return InternalSwarmSpawnResponse{OK: true, SwarmID: resolvedSwarm, Items: results}, nil
+	return DelegateStartResponse{OK: true, SwarmID: resolvedSwarm, Items: results}, nil
 }
 
 func (h *Handler) execPublicDelegateSingle(
@@ -118,14 +118,14 @@ func (h *Handler) execPublicDelegateSingle(
 	waitTimeout time.Duration,
 	tp, ts *string,
 	dispatchRun bool,
-) (InternalSwarmSpawnResponse, error) {
+) (DelegateStartResponse, error) {
 	wtMode, err := parseWorktreeMode(req.GetWorktreeMode())
 	if err != nil {
-		return InternalSwarmSpawnResponse{}, err
+		return DelegateStartResponse{}, err
 	}
 	specRaw, err := structToRawJSON(req.GetSpec())
 	if err != nil {
-		return InternalSwarmSpawnResponse{}, err
+		return DelegateStartResponse{}, err
 	}
 	res, err := h.swarm.Spawn(ctx, swarm.SpawnTaskInput{
 		CoordinatorSessionID: scope.SessionID,
@@ -150,11 +150,11 @@ func (h *Handler) execPublicDelegateSingle(
 		DispatchRun: dispatchRun,
 	})
 	if err != nil {
-		return InternalSwarmSpawnResponse{}, err
+		return DelegateStartResponse{}, err
 	}
 	taskCopy := res.Task
 	dispCopy := res.Dispatch
-	return InternalSwarmSpawnResponse{
+	return DelegateStartResponse{
 		OK:               true,
 		SwarmID:          res.Task.SwarmID,
 		Items:            []swarm.SpawnResult{*res},
@@ -171,13 +171,13 @@ func (h *Handler) FollowupDelegation(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.FollowupDelegationRequest, fields pack.FieldSet) (InternalSwarmReassignResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.FollowupDelegationRequest, fields pack.FieldSet) (DelegateFollowupResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError, "dispatch_run", "fresh"); err != nil {
-			return InternalSwarmReassignResponse{}, err
+			return DelegateFollowupResponse{}, err
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalSwarmReassignResponse{}, err
+			return DelegateFollowupResponse{}, err
 		}
 		instruction := req.Instruction
 		if instruction == nil {
@@ -203,9 +203,9 @@ func (h *Handler) FollowupDelegation(ctx context.Context, c *app.RequestContext)
 			DispatchRun:     boolOrDefault(req.DispatchRun, true),
 		})
 		if err != nil {
-			return InternalSwarmReassignResponse{}, err
+			return DelegateFollowupResponse{}, err
 		}
-		return InternalSwarmReassignResponse{
+		return DelegateFollowupResponse{
 			OK:                  true,
 			Task:                res.Task,
 			Dispatch:            res.Dispatch,
@@ -223,12 +223,12 @@ func (h *Handler) GetDelegationStatus(ctx context.Context, c *app.RequestContext
 		pack.Error(c, err)
 		return
 	}
-	pack.RunOptional(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.DelegationStatusRequest, fields pack.FieldSet) (InternalSwarmStatusResponse, error) {
+	pack.RunOptional(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.DelegationStatusRequest, fields pack.FieldSet) (DelegateStatusResponse, error) {
 		if err := rejectLiteralNullBody(c); err != nil {
-			return InternalSwarmStatusResponse{}, err
+			return DelegateStatusResponse{}, err
 		}
 		if err := rejectNullFields(fields, errno.ValidationError, "limit"); err != nil {
-			return InternalSwarmStatusResponse{}, err
+			return DelegateStatusResponse{}, err
 		}
 		var statusPtr *swarm.TaskStatus
 		if s := strings.TrimSpace(req.GetStatus()); s != "" {
@@ -237,7 +237,7 @@ func (h *Handler) GetDelegationStatus(ctx context.Context, c *app.RequestContext
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, nil, req.CallerSessionId, req.SwarmId, false, false)
 		if err != nil {
-			return InternalSwarmStatusResponse{}, err
+			return DelegateStatusResponse{}, err
 		}
 		snap, err := h.swarm.Status(ctx, swarm.StatusInput{
 			SwarmID:         scopedSwarm,
@@ -249,9 +249,9 @@ func (h *Handler) GetDelegationStatus(ctx context.Context, c *app.RequestContext
 			Limit:           intOrDefault(req.Limit, 100),
 		})
 		if err != nil {
-			return InternalSwarmStatusResponse{}, err
+			return DelegateStatusResponse{}, err
 		}
-		return InternalSwarmStatusResponse{
+		return DelegateStatusResponse{
 			OK:             true,
 			SwarmID:        snap.SwarmID,
 			Tasks:          snap.Tasks,
@@ -267,17 +267,17 @@ func (h *Handler) WaitDelegation(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.WaitDelegationRequest, fields pack.FieldSet) (InternalSwarmWaitResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.WaitDelegationRequest, fields pack.FieldSet) (DelegateWaitResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError, "until", "timeout_seconds"); err != nil {
-			return InternalSwarmWaitResponse{}, err
+			return DelegateWaitResponse{}, err
 		}
 		until, err := swarm.ParseWaitUntilMode(strings.TrimSpace(req.GetUntil()))
 		if err != nil {
-			return InternalSwarmWaitResponse{}, err
+			return DelegateWaitResponse{}, err
 		}
 		scope, scopedSwarm, callerRunPtr, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalSwarmWaitResponse{}, err
+			return DelegateWaitResponse{}, err
 		}
 		res, err := h.swarm.Wait(ctx, swarm.WaitTaskInput{
 			TaskID:          strings.TrimSpace(req.GetTaskId()),
@@ -289,9 +289,9 @@ func (h *Handler) WaitDelegation(ctx context.Context, c *app.RequestContext) {
 			ExpectedSwarmID: scopedSwarm,
 		})
 		if err != nil {
-			return InternalSwarmWaitResponse{}, err
+			return DelegateWaitResponse{}, err
 		}
-		return InternalSwarmWaitResponse{
+		return DelegateWaitResponse{
 			OK:                      true,
 			TaskID:                  res.TaskID,
 			Status:                  res.Status,
@@ -311,20 +311,20 @@ func (h *Handler) CompleteDelegation(ctx context.Context, c *app.RequestContext)
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CompleteDelegationRequest, fields pack.FieldSet) (InternalSwarmCompleteResponse, error) {
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CompleteDelegationRequest, fields pack.FieldSet) (DelegateCompleteResponse, error) {
 		if err := rejectNullFields(fields, errno.ValidationError, "task_id", "status"); err != nil {
-			return InternalSwarmCompleteResponse{}, err
+			return DelegateCompleteResponse{}, err
 		}
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalSwarmCompleteResponse{}, err
+			return DelegateCompleteResponse{}, err
 		}
 		dispatchID := strings.TrimSpace(req.GetDispatchId())
 		if dispatchID == "" {
 			dispatchID = derefTrimmed(scope.DispatchID)
 		}
 		if strings.TrimSpace(req.GetTaskId()) == "" || dispatchID == "" {
-			return InternalSwarmCompleteResponse{}, errno.ValidationError.WithMessage("task_id and dispatch_id are required.")
+			return DelegateCompleteResponse{}, errno.ValidationError.WithMessage("task_id and dispatch_id are required.")
 		}
 		status := swarm.SwarmTaskCompleted
 		if s := strings.TrimSpace(req.GetStatus()); s != "" {
@@ -332,7 +332,7 @@ func (h *Handler) CompleteDelegation(ctx context.Context, c *app.RequestContext)
 		}
 		resultRaw, err := structToRawJSON(req.GetResult())
 		if err != nil {
-			return InternalSwarmCompleteResponse{}, err
+			return DelegateCompleteResponse{}, err
 		}
 		artifacts := make([]swarm.ArtifactHandle, 0, len(req.GetArtifacts()))
 		for _, a := range req.GetArtifacts() {
@@ -358,9 +358,9 @@ func (h *Handler) CompleteDelegation(ctx context.Context, c *app.RequestContext)
 			ExpectedSwarmID:  scopedSwarm,
 		})
 		if err != nil {
-			return InternalSwarmCompleteResponse{}, err
+			return DelegateCompleteResponse{}, err
 		}
-		return InternalSwarmCompleteResponse{OK: true, Task: res.Task, Dispatch: res.Dispatch}, nil
+		return DelegateCompleteResponse{OK: true, Task: res.Task, Dispatch: res.Dispatch}, nil
 	})
 }
 
@@ -370,10 +370,10 @@ func (h *Handler) CancelDelegation(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelDelegationRequest) (InternalSwarmCancelResponse, error) {
+	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *orchmodel.CancelDelegationRequest) (DelegateCancelResponse, error) {
 		scope, scopedSwarm, _, err := resolvePublicCollabRequest(ctx, c, req.FromBotId, req.FromSessionId, req.SwarmId, true, true)
 		if err != nil {
-			return InternalSwarmCancelResponse{}, err
+			return DelegateCancelResponse{}, err
 		}
 		res, err := h.swarm.Cancel(ctx, swarm.CancelTaskInput{
 			TaskID:           strings.TrimSpace(req.GetTaskId()),
@@ -384,9 +384,9 @@ func (h *Handler) CancelDelegation(ctx context.Context, c *app.RequestContext) {
 			Reason:           req.Reason,
 		})
 		if err != nil {
-			return InternalSwarmCancelResponse{}, err
+			return DelegateCancelResponse{}, err
 		}
-		return InternalSwarmCancelResponse{
+		return DelegateCancelResponse{
 			OK:           true,
 			TaskID:       res.TaskID,
 			DispatchID:   res.DispatchID,

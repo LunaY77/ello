@@ -133,10 +133,23 @@ func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload jso
 		if auto.EventFilterJSON != nil && !MatchesEventFilter(ports.ParseStoredJSONObject(*auto.EventFilterJSON), normPayload, normalized) {
 			continue
 		}
+		// Check Bot eligibility BEFORE claiming a one-shot automation so a
+		// temporarily paused Bot never silently consumes and disables it.
+		botRow, bErr := e.requireBot(ctx, auto.BotID)
+		if bErr != nil {
+			e.logger.Warn("automation: skipping event trigger for unavailable bot",
+				"automation_id", auto.ID, "bot_id", auto.BotID, "event_name", normalized, "err", bErr)
+			continue
+		}
+		if botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
+			continue
+		}
 		if auto.Once != 0 {
 			claimed, cErr := e.claimOnceAutomation(ctx, auto)
 			if cErr != nil {
-				return nil, cErr
+				e.logger.Warn("automation: failed to claim once event automation",
+					"automation_id", auto.ID, "event_name", normalized, "err", cErr)
+				continue
 			}
 			if !claimed {
 				continue
@@ -149,7 +162,9 @@ func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload jso
 			EventTrust:   verifiedTrust,
 		})
 		if tErr != nil {
-			return nil, tErr
+			e.logger.Warn("automation: event trigger failed; continuing remaining matched automations",
+				"automation_id", auto.ID, "event_name", normalized, "err", tErr)
+			continue
 		}
 		triggered = append(triggered, *res)
 	}
@@ -209,16 +224,16 @@ func (e *Engine) evaluateDueAutomation(ctx context.Context, auto *model.Automati
 }
 
 func (e *Engine) fireOnceDeadlineAutomation(ctx context.Context, auto *model.Automation) (TriggerAutomationResponse, bool) {
+	botRow, err := e.requireBot(ctx, auto.BotID)
+	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
+		return TriggerAutomationResponse{}, false
+	}
 	claimed, err := e.claimOnceAutomation(ctx, auto)
 	if err != nil {
 		e.logger.Warn("automation: failed to claim once-deadline automation", "automation_id", auto.ID, "err", err)
 		return TriggerAutomationResponse{}, false
 	}
 	if !claimed {
-		return TriggerAutomationResponse{}, false
-	}
-	botRow, err := e.requireBot(ctx, auto.BotID)
-	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
 		return TriggerAutomationResponse{}, false
 	}
 	res, err := e.TriggerAutomation(ctx, auto.ID, TriggerAutomationInput{Source: SourceSchedule})
@@ -230,7 +245,13 @@ func (e *Engine) fireOnceDeadlineAutomation(ctx context.Context, auto *model.Aut
 }
 
 func (e *Engine) fireScheduledAutomation(ctx context.Context, auto *model.Automation, now time.Time) (TriggerAutomationResponse, bool) {
+	botRow, botErr := e.requireBot(ctx, auto.BotID)
+	botActive := botErr == nil && botRow.Enabled != 0 && botRow.Paused == 0 && botRow.ArchivedAt == nil
+
 	if auto.Once != 0 {
+		if !botActive {
+			return TriggerAutomationResponse{}, false
+		}
 		claimed, err := e.claimOnceAutomation(ctx, auto)
 		if err != nil {
 			e.logger.Warn("automation: failed to claim once scheduled automation", "automation_id", auto.ID, "err", err)
@@ -259,11 +280,9 @@ func (e *Engine) fireScheduledAutomation(ctx context.Context, auto *model.Automa
 				"automation_id", auto.ID, "err", uErr)
 			return TriggerAutomationResponse{}, false
 		}
-	}
-
-	botRow, err := e.requireBot(ctx, auto.BotID)
-	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
-		return TriggerAutomationResponse{}, false
+		if !botActive {
+			return TriggerAutomationResponse{}, false
+		}
 	}
 	res, err := e.TriggerAutomation(ctx, auto.ID, TriggerAutomationInput{Source: SourceSchedule})
 	if err != nil {

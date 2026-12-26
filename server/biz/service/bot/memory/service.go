@@ -396,7 +396,8 @@ func (s *Service) writeSoulLocked(rootRel, content, expectedETag string) (newETa
 }
 
 // GetMemoryStats collects lightweight topic, manual, problem, inferred, and
-// latest tidy run statistics without loading topic bodies.
+// latest tidy run statistics by inspecting bounded YAML frontmatter headers
+// without loading topic bodies.
 func (s *Service) GetMemoryStats(ctx context.Context, botID string) (Stats, error) {
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return Stats{}, err
@@ -405,15 +406,9 @@ func (s *Service) GetMemoryStats(ctx context.Context, botID string) (Stats, erro
 	if err != nil {
 		return Stats{}, err
 	}
-	topics, problems, err := listTopicsInSandboxDir(s.sandbox, rootRel+"/memory", true)
+	topicCount, manualCount, problemCount, err := collectTopicStatsInSandboxDir(s.sandbox, rootRel+"/memory")
 	if err != nil {
 		return Stats{}, err
-	}
-	manualCount := 0
-	for _, t := range topics {
-		if t.Maintenance == MaintenanceManual {
-			manualCount++
-		}
 	}
 	inferredCount, err := countInferredFilesInSandbox(s.sandbox, rootRel+"/memory/inferred")
 	if err != nil {
@@ -428,9 +423,9 @@ func (s *Service) GetMemoryStats(ctx context.Context, botID string) (Stats, erro
 		latest = &latestRun
 	}
 	return Stats{
-		TopicCount:       len(topics),
+		TopicCount:       topicCount,
 		ManualTopicCount: manualCount,
-		ProblemCount:     len(problems),
+		ProblemCount:     problemCount,
 		InferredCount:    inferredCount,
 		LastTidyRun:      latest,
 	}, nil

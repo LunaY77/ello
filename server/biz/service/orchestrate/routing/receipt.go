@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
@@ -90,43 +91,24 @@ func PersistSubmittedBotMessageReceipt(
 
 	err := db.WriteTx(persistCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		upsertDeliveries := func(operationID string) error {
-			if strings.TrimSpace(targetSID) == "" {
+			if strings.TrimSpace(targetSID) == "" || len(msgIDs) == 0 {
 				return nil
 			}
-			for _, id := range msgIDs {
-				_, qErr := tx.MailboxDelivery.WithContext(persistCtx).
-					Where(
-						tx.MailboxDelivery.SessionID.Eq(targetSID),
-						tx.MailboxDelivery.MessageID.Eq(id),
-					).
-					First()
-				if errors.Is(qErr, gorm.ErrRecordNotFound) {
-					if cErr := tx.MailboxDelivery.WithContext(persistCtx).Create(&model.MailboxDelivery{
-						SessionID:   targetSID,
-						MessageID:   id,
-						OperationID: operationID,
-						DeliveredAt: now,
-					}); cErr != nil {
-						return cErr
-					}
-					continue
-				}
-				if qErr != nil {
-					return qErr
-				}
-				if _, uErr := tx.MailboxDelivery.WithContext(persistCtx).
-					Where(
-						tx.MailboxDelivery.SessionID.Eq(targetSID),
-						tx.MailboxDelivery.MessageID.Eq(id),
-					).
-					UpdateSimple(
-						tx.MailboxDelivery.OperationID.Value(operationID),
-						tx.MailboxDelivery.DeliveredAt.Value(now),
-					); uErr != nil {
-					return uErr
+			rows := make([]*model.MailboxDelivery, len(msgIDs))
+			for i, id := range msgIDs {
+				rows[i] = &model.MailboxDelivery{
+					SessionID:   targetSID,
+					MessageID:   id,
+					OperationID: operationID,
+					DeliveredAt: now,
 				}
 			}
-			return nil
+			return tx.MailboxDelivery.WithContext(persistCtx).
+				Clauses(clause.OnConflict{
+					Columns:   []clause.Column{{Name: "session_id"}, {Name: "message_id"}},
+					DoUpdates: clause.AssignmentColumns([]string{"operation_id", "delivered_at"}),
+				}).
+				Create(rows...)
 		}
 
 		if isQueued && sub.QueueItemID != nil && strings.TrimSpace(*sub.QueueItemID) != "" {

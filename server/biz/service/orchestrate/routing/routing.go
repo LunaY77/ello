@@ -116,8 +116,12 @@ func NewScopedBotRouter(db *dal.DBPair) *ScopedBotRouter {
 //  1. Explicit SessionID (--session <sid>) or sess_* target -> that session.
 //  2. NewSession (--new-session) -> fresh delegation session on target Bot.
 //  3. ItemID (--item <id>) -> target Bot's linked session for that WorkItem,
-//     falling back to the target Bot's active home session.
-//  4. Default (--to bot:<name>) -> target Bot's active home session.
+//     falling back through steps 4–6 when no linked session exists.
+//  4. Target Bot's active home session (`session_kind = 'home'`).
+//  5. Fallback for minimal setups where no home session exists yet: target
+//     Bot's latest active non-ephemeral, non-btw session.
+//  6. Lazy home-session creation via ensureHomeSession when the target Bot has
+//     no active session at all (e.g. after reset or direct seeding).
 func (r *ScopedBotRouter) ResolveMailTarget(ctx context.Context, opts ResolveMailTargetOptions) (ResolvedPeerTarget, error) {
 	explicitSID := ports.CleanOptionalText(opts.SessionID)
 	cleanedTarget := strings.TrimSpace(opts.Target)
@@ -313,6 +317,8 @@ func (r *ScopedBotRouter) findLatestActiveSession(ctx context.Context, botID str
 		Select(sessQ.ID).
 		Where(
 			sessQ.BotID.Eq(botID),
+			sessQ.SessionKind.Neq("btw"),
+			sessQ.Ephemeral.Eq(0),
 			sessQ.ArchivedAt.IsNull(),
 		).
 		Order(sessQ.UpdatedAt.Desc(), sessQ.ID.Desc()).
@@ -595,14 +601,8 @@ func (r *ScopedBotRouter) findExistingSessionWithoutCreate(ctx context.Context, 
 	if err != nil {
 		return "", err
 	}
-	for _, cand := range homeRows {
-		bound, bErr := FindSwarmIDForSession(ctx, r.db, cand.ID)
-		if bErr != nil {
-			return "", bErr
-		}
-		if bound == "" || bound == swarmID {
-			return cand.ID, nil
-		}
+	if sid, err := r.pickSwarmCompatibleSession(ctx, homeRows, swarmID); err != nil || sid != "" {
+		return sid, err
 	}
 
 	otherRows, err := sessQ.WithContext(ctx).
@@ -618,16 +618,7 @@ func (r *ScopedBotRouter) findExistingSessionWithoutCreate(ctx context.Context, 
 	if err != nil {
 		return "", err
 	}
-	for _, cand := range otherRows {
-		bound, bErr := FindSwarmIDForSession(ctx, r.db, cand.ID)
-		if bErr != nil {
-			return "", bErr
-		}
-		if bound == "" || bound == swarmID {
-			return cand.ID, nil
-		}
-	}
-	return "", nil
+	return r.pickSwarmCompatibleSession(ctx, otherRows, swarmID)
 }
 
 func (r *ScopedBotRouter) resolveEffectiveContext(ctx context.Context, opts ResolvePeerOptions) (worktreeID, projectID *string, err error) {
@@ -670,16 +661,144 @@ func (r *ScopedBotRouter) findUnboundWorktreeSession(ctx context.Context, swarmI
 	if err != nil {
 		return "", err
 	}
-	for _, cand := range rows {
-		bound, bErr := FindSwarmIDForSession(ctx, r.db, cand.ID)
-		if bErr != nil {
-			return "", bErr
-		}
+	return r.pickSwarmCompatibleSession(ctx, rows, swarmID)
+}
+
+// pickSwarmCompatibleSession returns the first session in candidates that is
+// unbound or already bound to swarmID, resolving all candidates' swarm bindings
+// in at most two batched SQL queries plus the already-loaded parent_call_id.
+func (r *ScopedBotRouter) pickSwarmCompatibleSession(
+	ctx context.Context,
+	candidates []*model.Session,
+	swarmID string,
+) (string, error) {
+	if len(candidates) == 0 {
+		return "", nil
+	}
+	boundBySession, err := findSwarmIDsForSessions(ctx, r.db, candidates)
+	if err != nil {
+		return "", err
+	}
+	for _, cand := range candidates {
+		bound := boundBySession[cand.ID]
 		if bound == "" || bound == swarmID {
 			return cand.ID, nil
 		}
 	}
 	return "", nil
+}
+
+func findSwarmIDsForSessions(
+	ctx context.Context,
+	db *dal.DBPair,
+	sessions []*model.Session,
+) (map[string]string, error) {
+	out := make(map[string]string, len(sessions))
+	if len(sessions) == 0 {
+		return out, nil
+	}
+	ids := make([]string, 0, len(sessions))
+	idSet := make(map[string]struct{}, len(sessions))
+	for _, s := range sessions {
+		if s == nil || s.ID == "" {
+			continue
+		}
+		if _, dup := idSet[s.ID]; !dup {
+			idSet[s.ID] = struct{}{}
+			ids = append(ids, s.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+
+	// 1. Batch lookup from delegation_tasks ordered newest first.
+	var taskRows []struct {
+		SwarmID              string  `gorm:"column:swarm_id"`
+		CoordinatorSessionID string  `gorm:"column:coordinator_session_id"`
+		AssignedSessionID    *string `gorm:"column:assigned_session_id"`
+	}
+	if err := db.ReaderDB.WithContext(ctx).
+		Table("delegation_tasks").
+		Select("swarm_id, coordinator_session_id, assigned_session_id").
+		Where("coordinator_session_id IN ? OR assigned_session_id IN ?", ids, ids).
+		Order("updated_at DESC, id DESC").
+		Find(&taskRows).Error; err != nil {
+		return nil, err
+	}
+	for _, tr := range taskRows {
+		if tr.SwarmID == "" {
+			continue
+		}
+		if _, want := idSet[tr.CoordinatorSessionID]; want {
+			if _, ok := out[tr.CoordinatorSessionID]; !ok {
+				out[tr.CoordinatorSessionID] = tr.SwarmID
+			}
+		}
+		if tr.AssignedSessionID != nil {
+			if _, want := idSet[*tr.AssignedSessionID]; want {
+				if _, ok := out[*tr.AssignedSessionID]; !ok {
+					out[*tr.AssignedSessionID] = tr.SwarmID
+				}
+			}
+		}
+	}
+
+	// 2. Batch lookup from delegation_dispatches for remaining unresolved sessions.
+	unresolved := make([]string, 0, len(ids)-len(out))
+	for _, id := range ids {
+		if _, ok := out[id]; !ok {
+			unresolved = append(unresolved, id)
+		}
+	}
+	if len(unresolved) > 0 {
+		var dispRows []struct {
+			SessionID string `gorm:"column:session_id"`
+			SwarmID   string `gorm:"column:swarm_id"`
+		}
+		if err := db.ReaderDB.WithContext(ctx).
+			Table("delegation_dispatches").
+			Select("delegation_dispatches.session_id, delegation_tasks.swarm_id").
+			Joins("JOIN delegation_tasks ON delegation_tasks.id = delegation_dispatches.task_id").
+			Where("delegation_dispatches.session_id IN ?", unresolved).
+			Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
+			Find(&dispRows).Error; err != nil {
+			return nil, err
+		}
+		for _, dr := range dispRows {
+			if dr.SwarmID == "" {
+				continue
+			}
+			if _, ok := out[dr.SessionID]; !ok {
+				out[dr.SessionID] = dr.SwarmID
+			}
+		}
+	}
+
+	// 3. Inspect already-loaded sessions.parent_call_id in memory (zero extra SQL).
+	for _, s := range sessions {
+		if s == nil {
+			continue
+		}
+		if _, ok := out[s.ID]; ok {
+			continue
+		}
+		if sw := extractSwarmFromParentCall(s.ParentCallID); sw != "" {
+			out[s.ID] = sw
+		}
+	}
+	return out, nil
+}
+
+func extractSwarmFromParentCall(parentCallID *string) string {
+	if parentCallID == nil || !strings.HasPrefix(*parentCallID, "swarm:") {
+		return ""
+	}
+	parts := strings.SplitN(*parentCallID, ":", 3)
+	if len(parts) >= 2 && parts[1] != "" {
+		return parts[1]
+	}
+	return ""
 }
 
 func (r *ScopedBotRouter) createDelegationSession(

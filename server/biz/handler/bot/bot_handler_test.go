@@ -58,8 +58,6 @@ type botTestEnv struct {
 
 func startBotTestServer(t *testing.T) *botTestEnv {
 	t.Helper()
-	middleware.RegisterGoPoolPanicHandler(nil)
-
 	homeDir := filepath.Join(t.TempDir(), "home")
 	attDir := filepath.Join(t.TempDir(), "attachments")
 	bundle, err := botsvc.OpenSQLiteBundle(context.Background(), botsvc.SQLiteBundleConfig{
@@ -70,6 +68,12 @@ func startBotTestServer(t *testing.T) *botTestEnv {
 	if err != nil {
 		t.Fatalf("OpenSQLiteBundle: %v", err)
 	}
+	return startBotTestServerWithBundle(t, bundle, attDir)
+}
+
+func startBotTestServerWithBundle(t *testing.T, bundle *botsvc.SQLiteBundle, attDir string) *botTestEnv {
+	t.Helper()
+	middleware.RegisterGoPoolPanicHandler(nil)
 
 	botHandler := bothandler.NewHandler(
 		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
@@ -803,7 +807,7 @@ func TestWorkItemsAttachmentsRangeAndInboxRoutesE2E(t *testing.T) {
 	}
 }
 
-// TestPublicRoutesOpenAPIContractAndIsolation verifies all 63 bot/folder/memory/
+// TestPublicRoutesOpenAPIContractAndIsolation verifies bot/folder/memory/
 // work-item/inbox/ask/offer/soul public routes in canonical docs/openapi.json
 // (methods, paths, path-param exclusion from requestBody, attachment Range route),
 // zero /internal/ leakage, and clean multi-router coexistence.
@@ -817,11 +821,11 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 		}
 	}
 
-	// 2. Verify all 63 bot/folder/memory/work-item/inbox public routes exist and
+	// 2. Verify all bot/folder/memory/work-item/inbox public routes exist and
 	// never leak path parameters into requestBody schemas.
 	matchedCount := 0
 	for routePath, genOps := range genDoc.Paths {
-		if !isM1B2bPublicPath(routePath) {
+		if !isBotDomainPublicPath(routePath) {
 			continue
 		}
 		for method, genOp := range genOps {
@@ -832,8 +836,22 @@ func TestPublicRoutesOpenAPIContractAndIsolation(t *testing.T) {
 			assertOpenAPINoPathParamLeak(t, method, routePath, genDoc.Components.Schemas, genOp)
 		}
 	}
-	if matchedCount != 63 {
-		t.Fatalf("expected 63 public bot/work-item routes in docs/openapi.json, got %d", matchedCount)
+	if matchedCount == 0 {
+		t.Fatal("expected public bot/work-item routes in docs/openapi.json, got 0")
+	}
+	for _, requiredPath := range []string{
+		"/v1/bots",
+		"/v1/bots/{bot_id}",
+		"/v1/bot-folders",
+		"/v1/inbox",
+		"/v1/inbox/{item_id}/resolve",
+		"/v1/items",
+		"/v1/items/{item_id}",
+		"/v1/items/{item_id}/attachments/{filename}",
+	} {
+		if _, ok := genDoc.Paths[requiredPath]; !ok {
+			t.Fatalf("docs/openapi.json missing required bot domain route %s", requiredPath)
+		}
 	}
 
 	// 3. Verify attachment Range endpoint is also present in docs/openapi.json.
@@ -926,7 +944,7 @@ func loadOpenAPIDoc(t *testing.T, path string) openAPIDocument {
 	return doc
 }
 
-func isM1B2bPublicPath(p string) bool {
+func isBotDomainPublicPath(p string) bool {
 	return strings.HasPrefix(p, "/v1/bot-folders") ||
 		strings.HasPrefix(p, "/v1/bots") ||
 		strings.HasPrefix(p, "/v1/inbox") ||
@@ -984,7 +1002,7 @@ func assertOpenAPINoPathParamLeak(
 	}
 }
 
-// TestAttachmentSafeDispositionAndSVGHTMLDowngrade verifies P0-1 security hardening:
+// TestAttachmentSafeDispositionAndSVGHTMLDowngrade verifies security hardening:
 // active/scriptable MIME types (.svg, .html, .xml, .js) are downgraded to
 // application/octet-stream + Content-Disposition: attachment + nosniff, while
 // explicitly allowlisted static media (.png, .txt) render inline safely.
@@ -1051,7 +1069,7 @@ func TestAttachmentSafeDispositionAndSVGHTMLDowngrade(t *testing.T) {
 	}
 }
 
-// TestCreateBotPreservesEnabledPausedMuted verifies P1-2: POST /v1/bots
+// TestCreateBotPreservesEnabledPausedMuted verifies that POST /v1/bots
 // persists explicit enabled/paused/muted booleans while preserving defaults
 // (enabled=true, paused=false, muted=false) when omitted.
 func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {

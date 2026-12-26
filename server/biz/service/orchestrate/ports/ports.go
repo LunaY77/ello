@@ -1,11 +1,12 @@
 // Package ports defines the leaf domain contracts, port interfaces, and shared
-// JSON/redaction/pagination utilities consumed by the orchestrate subpackages
-// (routing, swarm, mailbox, and automation).
+// JSON/redaction utilities consumed by the orchestrate subpackages (routing,
+// swarm, mailbox, eventwait, and automation).
 //
 // Architectural invariant: ports MUST NEVER import any sibling orchestrate
 // subpackage so the dependency DAG remains strictly acyclic:
 //
 //	ports <- routing <- {swarm, mailbox}
+//	ports <- eventwait
 //	ports <- automation
 package ports
 
@@ -13,13 +14,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"time"
-
-	"gorm.io/gen/field"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/query"
@@ -372,15 +369,6 @@ type InboxFailureRecorder interface {
 	RecordFailure(ctx context.Context, in InboxFailureInput) error
 }
 
-// NullableStringAssign converts a nullable *string pointer into a GORM Gen
-// assignment that explicitly writes SQL NULL when val is nil.
-func NullableStringAssign(col field.String, val *string) field.AssignExpr {
-	if val == nil {
-		return col.Null()
-	}
-	return col.Value(*val)
-}
-
 // CleanOptionalText trims whitespace and normalizes empty strings to nil.
 func CleanOptionalText(val *string) *string {
 	if val == nil {
@@ -573,36 +561,4 @@ func TruncateRunes(s string, maxLen int) string {
 		return s
 	}
 	return string(runes[:maxLen])
-}
-
-// ClampLimit normalizes a page limit into [1, maxVal] using defaultVal when raw <= 0.
-func ClampLimit(raw, defaultVal, maxVal int) int {
-	if raw <= 0 {
-		return defaultVal
-	}
-	if raw > maxVal {
-		return maxVal
-	}
-	return raw
-}
-
-// ParseOffsetCursor parses a non-negative integer offset pagination cursor.
-func ParseOffsetCursor(cursor string) (int, error) {
-	trimmed := strings.TrimSpace(cursor)
-	if trimmed == "" {
-		return 0, nil
-	}
-	offset, err := strconv.Atoi(trimmed)
-	if err != nil || offset < 0 {
-		return 0, errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid pagination cursor: %q.", cursor))
-	}
-	return offset, nil
-}
-
-// BoolToInt64 encodes a Go boolean into SQLite's 0/1 integer convention.
-func BoolToInt64(b bool) int64 {
-	if b {
-		return 1
-	}
-	return 0
 }

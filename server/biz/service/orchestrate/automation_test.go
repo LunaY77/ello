@@ -14,6 +14,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
@@ -84,20 +85,14 @@ func TestAutomationCRUDNullClearRevisionAndCursor(t *testing.T) {
 	// SQL NULL clearing regression: explicitly clear nullable fields via UpdateAutomation.
 	manual := automation.TriggerManual
 	updated, err := eng.UpdateAutomation(ctx, autoView.ID, automation.UpdateAutomationInput{
-		ExpectedRevision:     1,
-		TriggerKind:          &manual,
-		SetProjectID:         true,
-		ProjectID:            nil,
-		SetWorktreeID:        true,
-		WorktreeID:           nil,
-		SetScheduleExpr:      true,
-		ScheduleExpr:         nil,
-		SetPrecheckCmd:       true,
-		PrecheckCmd:          nil,
-		SetTargetConnectorID: true,
-		TargetConnectorID:    nil,
-		SetTargetPeerID:      true,
-		TargetPeerID:         nil,
+		ExpectedRevision:  1,
+		TriggerKind:       &manual,
+		ProjectID:         pack.PatchNull[string](),
+		WorktreeID:        pack.PatchNull[string](),
+		ScheduleExpr:      pack.PatchNull[string](),
+		PrecheckCmd:       pack.PatchNull[string](),
+		TargetConnectorID: pack.PatchNull[string](),
+		TargetPeerID:      pack.PatchNull[string](),
 	})
 	if err != nil {
 		t.Fatalf("UpdateAutomation SQL NULL clear: %v", err)
@@ -470,7 +465,6 @@ func TestAutomationOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 	db := openTestDB(t)
 	tmpRoot := t.TempDir()
 	bot := seedBotAndSession(t, db, "outbox-bot", "native", nil, nil)
-	pub := &recordingEventPublisher{}
 
 	var committedCount int
 	var lastSeq int64
@@ -484,7 +478,7 @@ func TestAutomationOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 		}
 	})
 
-	eng, err := automation.NewAutomationEngine(db, automation.WithAutomationWorkspaceRoot(tmpRoot), automation.WithAutomationEvents(pub))
+	eng, err := automation.NewAutomationEngine(db, automation.WithAutomationWorkspaceRoot(tmpRoot))
 	if err != nil {
 		t.Fatalf("NewAutomationEngine: %v", err)
 	}
@@ -499,8 +493,8 @@ func TestAutomationOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAutomation: %v", err)
 	}
-	if committedCount != 1 || len(pub.events) != 0 {
-		t.Fatalf("expected 1 SetOnCommittedChange and 0 manual PublishNamed, got committed=%d manual=%d", committedCount, len(pub.events))
+	if committedCount != 1 {
+		t.Fatalf("expected 1 SetOnCommittedChange emit, got committed=%d", committedCount)
 	}
 	if _, err := eng.UpdateAutomation(ctx, autoView.ID, automation.UpdateAutomationInput{ExpectedRevision: 1, Name: strPtr("Renamed")}); err != nil {
 		t.Fatalf("UpdateAutomation: %v", err)
@@ -508,8 +502,8 @@ func TestAutomationOutboxSingleEmitAndPromptBoundary(t *testing.T) {
 	if err := eng.DeleteAutomation(ctx, autoView.ID); err != nil {
 		t.Fatalf("DeleteAutomation: %v", err)
 	}
-	if committedCount != 3 || len(pub.events) != 0 {
-		t.Fatalf("expected 3 total single-emitted Outbox events and 0 manual double emits, got committed=%d manual=%d", committedCount, len(pub.events))
+	if committedCount != 3 {
+		t.Fatalf("expected 3 total single-emitted Outbox events, got committed=%d", committedCount)
 	}
 
 	// RenderAutomationPrompt trust header outside fence + 8192-char recursive truncation.
@@ -920,5 +914,130 @@ func TestOnceWaitCancelRejectsOrdinaryEventWaitIDs(t *testing.T) {
 	row, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(ewaitID)).First()
 	if err != nil || row.State != "active" || row.ResolvedAt != nil || row.OutcomeJSON != nil {
 		t.Fatalf("expected ordinary ewait row untouched after rejected OnceWait cancel, got (%+v, %v)", row, err)
+	}
+}
+
+func TestAutomationStartRecoversOrphanRunsAndTriggerEventPreservesPausedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	pausedBot := seedBotAndSession(t, db, "paused-auto-bot", "native", nil, nil)
+	healthyBot := seedBotAndSession(t, db, "healthy-auto-bot", "native", nil, nil)
+
+	var execCount atomic.Int32
+	execDone := make(chan struct{}, 2)
+	eng, err := automation.NewAutomationEngine(
+		db,
+		automation.WithAutomationWorkspaceRoot(t.TempDir()),
+		automation.WithAutomationExecutor(stubExecutor{
+			fn: func(_ context.Context, _ ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
+				execCount.Add(1)
+				execDone <- struct{}{}
+				return ports.AutomationExecutionOutcome{Status: "completed", Summary: "ok"}, nil
+			},
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewAutomationEngine: %v", err)
+	}
+	defer eng.Close()
+
+	// 1. Seed a stuck 'running' automation with orphaned 'queued' and 'running' automation_runs.
+	//    Create pausedOnceAuto BEFORE healthyAuto so TriggerEvent encounters the
+	//    paused bot first and proves it continues to the remaining automations.
+	evPattern := "deploy.done"
+	pausedOnceAuto, err := eng.CreateAutomation(ctx, automation.CreateAutomationInput{
+		Name:         "Paused Once Auto",
+		BotID:        pausedBot.BotID,
+		TriggerKind:  automation.TriggerEvent,
+		ScheduleExpr: &evPattern,
+		Once:         true,
+		Prompt:       "Should not be consumed while paused",
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation paused once: %v", err)
+	}
+	healthyAuto, err := eng.CreateAutomation(ctx, automation.CreateAutomationInput{
+		Name:         "Healthy Event Auto",
+		BotID:        healthyBot.BotID,
+		TriggerKind:  automation.TriggerEvent,
+		ScheduleExpr: &evPattern,
+		Prompt:       "Handle deploy.done",
+	})
+	if err != nil {
+		t.Fatalf("CreateAutomation healthy: %v", err)
+	}
+
+	now := db.NowISO()
+	orphanQueuedID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
+	orphanRunningID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
+	for _, seed := range []struct {
+		id     string
+		status string
+	}{
+		{orphanQueuedID, string(automation.RunQueued)},
+		{orphanRunningID, string(automation.RunRunning)},
+	} {
+		if cErr := db.WriterQuery.AutomationRun.WithContext(ctx).Create(&model.AutomationRun{
+			ID:            seed.id,
+			AutomationID:  healthyAuto.ID,
+			TriggerSource: string(automation.SourceManual),
+			Status:        seed.status,
+			StartedAt:     now,
+		}); cErr != nil {
+			t.Fatalf("seed orphan run %s: %v", seed.status, cErr)
+		}
+	}
+	if _, uErr := db.WriterQuery.Automation.WithContext(ctx).
+		Where(db.WriterQuery.Automation.ID.Eq(healthyAuto.ID)).
+		UpdateSimple(db.WriterQuery.Automation.LastStatus.Value(string(automation.LastRunning))); uErr != nil {
+		t.Fatalf("mark healthyAuto running: %v", uErr)
+	}
+
+	// Engine.Start must recover both orphaned non-terminal runs and flip parent last_status to failed.
+	if err := eng.Start(ctx); err != nil {
+		t.Fatalf("Engine.Start: %v", err)
+	}
+	for _, rid := range []string{orphanQueuedID, orphanRunningID} {
+		runRow, qErr := db.ReaderQuery.AutomationRun.WithContext(ctx).Where(db.ReaderQuery.AutomationRun.ID.Eq(rid)).First()
+		if qErr != nil {
+			t.Fatalf("load recovered run %s: %v", rid, qErr)
+		}
+		if runRow.Status != string(automation.RunFailed) || runRow.EndedAt == nil {
+			t.Fatalf("expected orphan run %s recovered to failed with ended_at, got status=%s ended=%v", rid, runRow.Status, runRow.EndedAt)
+		}
+	}
+	autoAfterStart, err := eng.GetAutomation(ctx, healthyAuto.ID)
+	if err != nil || autoAfterStart.LastStatus != automation.LastFailed {
+		t.Fatalf("expected stuck automation last_status=failed after Start recovery, got %+v err=%v", autoAfterStart, err)
+	}
+
+	// 2. Pause pausedBot; TriggerEvent("deploy.done") must NOT consume pausedOnceAuto
+	//    AND must still continue to trigger healthyAuto without aborting the loop.
+	if _, uErr := db.WriterQuery.Bot.WithContext(ctx).
+		Where(db.WriterQuery.Bot.ID.Eq(pausedBot.BotID)).
+		UpdateSimple(db.WriterQuery.Bot.Paused.Value(1)); uErr != nil {
+		t.Fatalf("pause bot: %v", uErr)
+	}
+	evRes, err := eng.TriggerEvent(ctx, "deploy.done", json.RawMessage(`{"sha":"abc123"}`))
+	if err != nil {
+		t.Fatalf("TriggerEvent should continue past paused bot error, got err=%v", err)
+	}
+	if evRes.MatchedCount != 1 || len(evRes.Triggered) != 1 || evRes.Triggered[0].AutomationID != healthyAuto.ID {
+		t.Fatalf("expected 1 healthy triggered (%s) after skipping paused bot, got %+v", healthyAuto.ID, evRes)
+	}
+	select {
+	case <-execDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for healthy automation execution")
+	}
+	if execCount.Load() != 1 {
+		t.Fatalf("expected 1 executor call for healthy automation, got %d", execCount.Load())
+	}
+
+	stillEnabled, err := eng.GetAutomation(ctx, pausedOnceAuto.ID)
+	if err != nil || !stillEnabled.Enabled {
+		t.Fatalf("paused bot must NOT consume once automation: got enabled=%v err=%v", stillEnabled.Enabled, err)
 	}
 }

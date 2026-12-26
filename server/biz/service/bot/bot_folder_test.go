@@ -9,6 +9,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -393,14 +394,10 @@ func TestUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 		Role:             strPtr(""),
 		Enabled:          boolPtr(false),
 		DefaultFast:      boolPtr(false),
-		SetAvatarRef:     true,
-		AvatarRef:        nil,
-		SetDefaultModel:  true,
-		DefaultModel:     nil,
-		SetFallbackModel: true,
-		FallbackModel:    nil,
-		SetFolderID:      true,
-		FolderID:         nil,
+		AvatarRef:        pack.PatchNull[string](),
+		DefaultModel:     pack.PatchNull[string](),
+		FallbackModel:    pack.PatchNull[string](),
+		FolderID:         pack.PatchNull[string](),
 	})
 	if err != nil {
 		t.Fatalf("Update bot clear nulls & zeros: %v", err)

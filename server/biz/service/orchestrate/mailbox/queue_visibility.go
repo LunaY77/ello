@@ -26,7 +26,7 @@ import (
 
 const queuedReasonSessionBusy = "session_busy"
 
-// lookupQueueItemIDsForMessages batch-loads bound `rqi_...` queue item IDs from
+// lookupQueueItemIDsForMessages batch-loads bound `rq_...` queue item IDs from
 // mailbox_deliveries for the supplied bot_messages rows in a single query.
 func (s *Service) lookupQueueItemIDsForMessages(ctx context.Context, rows []*model.BotMessage) map[string]string {
 	if s == nil || s.db == nil || len(rows) == 0 {

@@ -34,10 +34,11 @@ type deliveryBatchCycle struct {
 	res     deliveryBatchResult
 }
 
-// deliverViaScheduler coalesces concurrent wakeable mailbox arrivals targeting
-// the same to_session_id within the service's short batching window and claims
-// all pending unclaimed messages atomically in mailbox_deliveries before waking
-// the target session once via RunSchedulerPort.
+// deliverViaScheduler delivers the first arrival on an idle target session
+// immediately (zero upfront coalesce delay) while keeping a per-session
+// delivery cycle active for the duration of the in-flight submission. Any
+// concurrent messages arriving while that submission is in flight wait for the
+// cycle to finish and are then claimed together in a single coalesced batch.
 func (s *Service) deliverViaScheduler(ctx context.Context, row *model.BotMessage) (*string, *string, *string, *model.BotMessage) {
 	if s.scheduler == nil || row.ToSessionID == nil || *row.ToSessionID == "" {
 		return nil, nil, nil, row
@@ -110,12 +111,9 @@ func (s *Service) runDeliveryBatchLeader(
 			close(cycle.done)
 			return deliveryBatchResult{}, triggerRow, true, true
 		}
-		timer.Stop()
 	}
-
-	s.detachBatchCycle(targetSID, cycle)
-
 	res, outRow, leaderCancelled, doneForTrigger := s.executeDeliveryBatch(ctx, targetSID, triggerRow)
+	s.detachBatchCycle(targetSID, cycle)
 	if leaderCancelled {
 		cycle.aborted = true
 		close(cycle.done)
@@ -177,9 +175,20 @@ func (s *Service) executeDeliveryBatch(
 			break
 		}
 	}
+	// Preserve any non-empty DispatchID present in the coalesced batch
+	// (preferring task messages) so batching never drops dispatch attribution.
 	var submitDispatchID *string
-	if BotMessageKind(first.Kind) == BotMessageKindTask {
-		submitDispatchID = first.DispatchID
+	for _, m := range batch {
+		if m.DispatchID == nil || strings.TrimSpace(*m.DispatchID) == "" {
+			continue
+		}
+		if BotMessageKind(m.Kind) == BotMessageKindTask {
+			submitDispatchID = m.DispatchID
+			break
+		}
+		if submitDispatchID == nil {
+			submitDispatchID = m.DispatchID
+		}
 	}
 
 	sub, err := s.scheduler.SubmitMessage(ctx, ports.RunSubmissionRequest{

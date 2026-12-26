@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 // Option customizes optional dependencies on Service.
@@ -29,11 +30,6 @@ type Option func(*Service)
 // observing target run termination.
 func WithMailboxScheduler(sched ports.RunSchedulerPort) Option {
 	return func(s *Service) { s.scheduler = sched }
-}
-
-// WithMailboxEvents attaches an EventPublisher for bot.message_* broadcasts.
-func WithMailboxEvents(pub ports.EventPublisher) Option {
-	return func(s *Service) { s.events = pub }
 }
 
 // WithMailboxRedactor overrides the default SecretRedactor on Service.
@@ -118,7 +114,6 @@ type Service struct {
 	db                *dal.DBPair
 	router            *routing.ScopedBotRouter
 	scheduler         ports.RunSchedulerPort
-	events            ports.EventPublisher
 	redactor          ports.SecretRedactor
 	workItemStatus    ports.WorkItemStatusRecorder
 	eventWaits        ports.EventWaitResolver
@@ -736,7 +731,7 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 	if in.IncludeQueued != nil {
 		includeQueued = *in.IncludeQueued
 	}
-	limit := ports.ClampLimit(in.Limit, 50, 200)
+	limit := page.ClampLimit(in.Limit, 50, 200)
 
 	db := s.db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
 		Where("status IN ?", statusStrs).
@@ -797,11 +792,11 @@ func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (
 	if swarmID == "" {
 		return nil, errno.InvalidRequest.WithMessage("swarm_id must not be empty.")
 	}
-	offset, err := ports.ParseOffsetCursor(in.Cursor)
+	offset, err := page.ParseOffsetCursor(in.Cursor)
 	if err != nil {
 		return nil, err
 	}
-	limit := ports.ClampLimit(in.Limit, 50, 200)
+	limit := page.ClampLimit(in.Limit, 50, 200)
 
 	sessIDs, dispIDs, sErr := s.collectSwarmScopeIDs(ctx, swarmID)
 	if sErr != nil {
@@ -893,6 +888,7 @@ type mailboxWaitState struct {
 	mu           sync.Mutex
 	waiters      map[string]*peerWaiter
 	waitingEdges map[string]map[string]int
+	edgesByMsg   map[string][2]string
 	closed       bool
 	closedCh     chan struct{}
 }
@@ -901,6 +897,7 @@ func newMailboxWaitState() mailboxWaitState {
 	return mailboxWaitState{
 		waiters:      make(map[string]*peerWaiter),
 		waitingEdges: make(map[string]map[string]int),
+		edgesByMsg:   make(map[string][2]string),
 		closedCh:     make(chan struct{}),
 	}
 }
@@ -920,6 +917,7 @@ func (w *mailboxWaitState) close() {
 	w.closed = true
 	clear(w.waiters)
 	clear(w.waitingEdges)
+	clear(w.edgesByMsg)
 	close(w.closedCh)
 	w.mu.Unlock()
 }
@@ -947,6 +945,7 @@ func (w *mailboxWaitState) register(
 		ch:              make(chan *model.BotMessage, 1),
 	}
 	w.waiters[questionMsgID] = pw
+	w.edgesByMsg[questionMsgID] = [2]string{fromSID, targetSID}
 	edges, ok := w.waitingEdges[fromSID]
 	if !ok {
 		edges = make(map[string]int)
@@ -956,10 +955,14 @@ func (w *mailboxWaitState) register(
 	return pw, false, false, nil
 }
 
-func (w *mailboxWaitState) unregister(questionMsgID, fromSID, targetSID string) {
-	w.mu.Lock()
-	delete(w.waiters, questionMsgID)
-	if edges, ok := w.waitingEdges[fromSID]; ok {
+func (w *mailboxWaitState) removeEdgeLocked(questionMsgID string) {
+	pair, ok := w.edgesByMsg[questionMsgID]
+	if !ok {
+		return
+	}
+	delete(w.edgesByMsg, questionMsgID)
+	fromSID, targetSID := pair[0], pair[1]
+	if edges, exists := w.waitingEdges[fromSID]; exists {
 		edges[targetSID]--
 		if edges[targetSID] <= 0 {
 			delete(edges, targetSID)
@@ -968,19 +971,44 @@ func (w *mailboxWaitState) unregister(questionMsgID, fromSID, targetSID string) 
 			delete(w.waitingEdges, fromSID)
 		}
 	}
+}
+
+func (w *mailboxWaitState) unregister(questionMsgID, _, _ string) {
+	w.mu.Lock()
+	delete(w.waiters, questionMsgID)
+	w.removeEdgeLocked(questionMsgID)
 	w.mu.Unlock()
+}
+
+// unregisterAndDrain atomically detaches waiter under w.mu and drains any reply
+// already buffered in waiter.ch. Because wake() sends into pw.ch while holding
+// w.mu, every concurrent Reply either hands its message to Ask here (hot path)
+// or observes the waiter already removed and falls back to cold scheduler wake.
+func (w *mailboxWaitState) unregisterAndDrain(waiter *peerWaiter) *model.BotMessage {
+	if waiter == nil {
+		return nil
+	}
+	w.mu.Lock()
+	delete(w.waiters, waiter.questionMsgID)
+	w.removeEdgeLocked(waiter.questionMsgID)
+	w.mu.Unlock()
+	select {
+	case reply := <-waiter.ch:
+		return reply
+	default:
+		return nil
+	}
 }
 
 func (w *mailboxWaitState) wake(originalMsgID string, reply *model.BotMessage) (*string, bool) {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	pw, ok := w.waiters[originalMsgID]
-	if ok {
-		delete(w.waiters, originalMsgID)
-	}
-	w.mu.Unlock()
 	if !ok {
 		return nil, false
 	}
+	delete(w.waiters, originalMsgID)
+	w.removeEdgeLocked(originalMsgID)
 	select {
 	case pw.ch <- reply:
 		return pw.callerRunID, true
@@ -1018,6 +1046,16 @@ func (w *mailboxWaitState) wouldCreateCycleLocked(callerSID, targetSID string) b
 // woken target run's RunDoneChannel so if the target run finishes without
 // calling `ello mail reply`, the caller returns immediately with diagnostics
 // instead of hanging until the 180s timeout expires.
+//
+// Concurrency & LLM-slot invariants:
+//   - Every non-reply exit path MUST call waitMu.unregisterAndDrain(waiter)
+//     BEFORE returning so the waiter is detached prior to the deferred
+//     ReacquireLLMSlot wait. Otherwise a concurrent Reply arriving while Ask
+//     waits for an LLM slot would push into waiter.ch, observe hot=true, skip
+//     cold delivery, and be silently discarded.
+//   - ReacquireLLMSlot runs under context.WithTimeout(context.WithoutCancel(ctx), 30s)
+//     so an HTTP client disconnect never leaves the caller's Agent run executing
+//     without its LLM concurrency permit.
 func (s *Service) awaitHotReply(
 	ctx context.Context,
 	questionRow *model.BotMessage,
@@ -1035,6 +1073,7 @@ func (s *Service) awaitHotReply(
 	if s.scheduler != nil && waiter.callerRunID != nil && *waiter.callerRunID != "" && s.scheduler.IsRunActive(*waiter.callerRunID) {
 		select {
 		case reply := <-waiter.ch:
+			s.waitMu.unregister(questionRow.ID, waiter.callerSessionID, targetSessionID)
 			return s.consumeAndReturnHotReply(ctx, questionRow, reply)
 		default:
 			if err := s.scheduler.ReleaseLLMSlot(ctx, *waiter.callerRunID, "waiting_for_peer", questionRow.ID, questionRow.ToBotID); err == nil {
@@ -1045,8 +1084,9 @@ func (s *Service) awaitHotReply(
 	reacquireCount := 0
 	defer func() {
 		if slotReleased && s.scheduler != nil && waiter.callerRunID != nil {
-			if err := s.scheduler.ReacquireLLMSlot(ctx, *waiter.callerRunID, questionRow.ID, reacquireCount); err != nil &&
-				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			slotCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if err := s.scheduler.ReacquireLLMSlot(slotCtx, *waiter.callerRunID, questionRow.ID, reacquireCount); err != nil {
 				s.logger.Warn("mailbox: failed to reacquire LLM slot after hot wait", "run_id", *waiter.callerRunID, "err", err)
 			}
 		}
@@ -1063,7 +1103,11 @@ func (s *Service) awaitHotReply(
 		// channel, verify terminal status in SQLite to trigger instant early-exit.
 		if targetDoneCh == nil {
 			if status, finished := s.lookupTerminalRunStatus(ctx, wokeRID); finished {
-				return s.buildEarlyExitOrRepliedResult(ctx, questionRow, waiter, targetSessionID, wokeRID, status)
+				res, err := s.buildEarlyExitOrRepliedResult(ctx, questionRow, waiter, targetSessionID, wokeRID, status)
+				if res != nil && res.Status == MailAskReplied {
+					reacquireCount = 1
+				}
+				return res, err
 			}
 		}
 	}
@@ -1073,6 +1117,7 @@ func (s *Service) awaitHotReply(
 
 	select {
 	case reply := <-waiter.ch:
+		s.waitMu.unregister(questionRow.ID, waiter.callerSessionID, targetSessionID)
 		reacquireCount = 1
 		return s.consumeAndReturnHotReply(ctx, questionRow, reply)
 	case <-targetDoneCh:
@@ -1086,18 +1131,30 @@ func (s *Service) awaitHotReply(
 		}
 		return res, err
 	case <-timer.C:
+		if lateReply := s.waitMu.unregisterAndDrain(waiter); lateReply != nil {
+			reacquireCount = 1
+			return s.consumeAndReturnHotReply(context.WithoutCancel(ctx), questionRow, lateReply)
+		}
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskTimeout,
 			WakeMode: MailWakeHot,
 		}, nil
 	case <-ctx.Done():
+		if lateReply := s.waitMu.unregisterAndDrain(waiter); lateReply != nil {
+			reacquireCount = 1
+			return s.consumeAndReturnHotReply(context.WithoutCancel(ctx), questionRow, lateReply)
+		}
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskCancelled,
 			WakeMode: MailWakeHot,
 		}, nil
 	case <-s.waitMu.closedCh:
+		if lateReply := s.waitMu.unregisterAndDrain(waiter); lateReply != nil {
+			reacquireCount = 1
+			return s.consumeAndReturnHotReply(context.WithoutCancel(ctx), questionRow, lateReply)
+		}
 		return &MailAskResult{
 			Message:  rowToBotMessageView(questionRow, s.redactor),
 			Status:   MailAskCancelled,
@@ -1112,12 +1169,10 @@ func (s *Service) buildEarlyExitOrRepliedResult(
 	waiter *peerWaiter,
 	targetSessionID, wokeRunID, runStatus string,
 ) (*MailAskResult, error) {
-	// Eliminate the micro-race where the target called `mail reply` immediately
-	// before its Run exited and closed RunDoneChannel.
-	select {
-	case reply := <-waiter.ch:
-		return s.consumeAndReturnHotReply(ctx, questionRow, reply)
-	default:
+	// Detach the hot waiter atomically before returning so any Reply racing
+	// with RunDoneChannel closure either returns inline here or triggers cold wake.
+	if lateReply := s.waitMu.unregisterAndDrain(waiter); lateReply != nil {
+		return s.consumeAndReturnHotReply(context.WithoutCancel(ctx), questionRow, lateReply)
 	}
 	if persistedReply, found, err := s.findExistingReplyForMessage(context.WithoutCancel(ctx), questionRow.ID); err == nil && found && persistedReply != nil {
 		return s.consumeAndReturnHotReply(ctx, questionRow, persistedReply)

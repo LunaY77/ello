@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"path"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 )
 
 const (
@@ -118,46 +120,6 @@ func marshalCanonicalJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-// keyLocker provides per-Idempotency-Key mutual exclusion so concurrent retries
-// of the same key wait for the first execution to finish and replay its cached
-// response instead of double-executing side effects. Reference counting removes
-// map entries as soon as the last waiter unlocks, keeping memory bounded.
-type keyLocker struct {
-	mu    sync.Mutex
-	locks map[string]*keyLockEntry
-}
-
-type keyLockEntry struct {
-	mu   sync.Mutex
-	refs int
-}
-
-func newKeyLocker() *keyLocker {
-	return &keyLocker{locks: make(map[string]*keyLockEntry)}
-}
-
-func (kl *keyLocker) lock(key string) func() {
-	kl.mu.Lock()
-	entry, ok := kl.locks[key]
-	if !ok {
-		entry = &keyLockEntry{}
-		kl.locks[key] = entry
-	}
-	entry.refs++
-	kl.mu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		kl.mu.Lock()
-		entry.refs--
-		if entry.refs == 0 {
-			delete(kl.locks, key)
-		}
-		kl.mu.Unlock()
-	}
-}
-
 func isWriteMethod(method string) bool {
 	switch method {
 	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -176,13 +138,13 @@ func Idempotency(store IdempotencyStore) app.HandlerFunc {
 			c.Next(ctx)
 		}
 	}
-	locker := newKeyLocker()
+	locker := keylock.New[string]()
 	return func(ctx context.Context, c *app.RequestContext) {
 		handleIdempotentRequest(ctx, c, store, locker)
 	}
 }
 
-func handleIdempotentRequest(ctx context.Context, c *app.RequestContext, store IdempotencyStore, locker *keyLocker) {
+func handleIdempotentRequest(ctx context.Context, c *app.RequestContext, store IdempotencyStore, locker *keylock.Map[string]) {
 	method := strings.ToUpper(string(c.Request.Header.Method()))
 	if !isWriteMethod(method) {
 		c.Next(ctx)
@@ -203,7 +165,7 @@ func handleIdempotentRequest(ctx context.Context, c *app.RequestContext, store I
 	route := resolveIdempotencyRoute(c)
 	bodyHash := CanonicalBodySHA256(c.Request.Body())
 
-	unlock := locker.lock(idemKey)
+	unlock := locker.Lock(idemKey)
 	defer unlock()
 
 	if handled := tryReplayIdempotent(ctx, c, store, idemKey, method, route, bodyHash); handled {
@@ -270,7 +232,15 @@ func saveIdempotentResponse(
 		ContentType: string(c.Response.Header.ContentType()),
 		Response:    append([]byte(nil), c.Response.Body()...),
 	}
-	_ = store.Save(ctx, rec)
+	if err := store.Save(ctx, rec); err != nil {
+		slog.WarnContext(ctx, "middleware: failed to save idempotency record",
+			"idem_key", idemKey,
+			"method", method,
+			"route", route,
+			"status", status,
+			"error", err,
+		)
+	}
 }
 
 func replayIdempotentResponse(c *app.RequestContext, rec *IdempotencyRecord) {

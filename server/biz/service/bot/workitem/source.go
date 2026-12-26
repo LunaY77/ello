@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 )
@@ -137,7 +138,7 @@ func (s *Service) backfillCommentSource(
 			UpdateSimple(
 				tx.WorkItemComment.SourceSessionID.Value(cleanSID),
 				tx.WorkItemComment.SourceNodeID.Value(cleanNID),
-				nullableStringAssign(tx.WorkItemComment.SourceRunID, cleanRunID),
+				dalfield.NullableString(tx.WorkItemComment.SourceRunID, cleanRunID),
 			); err != nil {
 			return nil, err
 		}
@@ -211,7 +212,7 @@ func (s *Service) backfillItemAndCommentSource(
 			UpdateSimple(
 				tx.WorkItemComment.SourceSessionID.Value(cleanSID),
 				tx.WorkItemComment.SourceNodeID.Value(cleanNID),
-				nullableStringAssign(tx.WorkItemComment.SourceRunID, cleanRunID),
+				dalfield.NullableString(tx.WorkItemComment.SourceRunID, cleanRunID),
 			); err != nil {
 			return nil, err
 		}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -599,10 +600,8 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 		DoneMeans:        strPtr(""),
 		Status:           &inProg,
 		Force:            true,
-		SetParentItemID:  true,
-		ParentItemID:     nil,
-		SetProjectID:     true,
-		ProjectID:        nil,
+		ParentItemID:     pack.PatchNull[string](),
+		ProjectID:        pack.PatchNull[string](),
 		SetWaitingNote:   true,
 		WaitingNote:      nil,
 	})
@@ -1530,5 +1529,75 @@ func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
 	}
 	if string(afterVictimBytes) != string(victimOrigBytes) {
 		t.Fatalf("victimBot SOUL.md mutated after cross-bot rejection")
+	}
+}
+
+func TestChoiceInboxResolveRejectsCrossWorkItemAttachmentURI(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	memSvc, err := memory.NewService(db, home, nil)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+	botSvc, err := NewService(db, home, memSvc, nil)
+	if err != nil {
+		t.Fatalf("bot.NewService: %v", err)
+	}
+	wiSvc, err := workitem.NewService(db, filepath.Join(home, "attachments"), nil)
+	if err != nil {
+		t.Fatalf("workitem.NewService: %v", err)
+	}
+	inboxSvc, err := inbox.NewService(db, nil)
+	if err != nil {
+		t.Fatalf("inbox.NewService: %v", err)
+	}
+
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "ChoiceAttGuardBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+	itemA, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Bound Item A"})
+	if err != nil {
+		t.Fatalf("CreateItem A: %v", err)
+	}
+	itemB, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Foreign Item B"})
+	if err != nil {
+		t.Fatalf("CreateItem B: %v", err)
+	}
+	askRes, err := wiSvc.AskNeedsYou(ctx, itemA.ID, workitem.AskNeedsYouInput{
+		ExpectedRevision: itemA.Revision,
+		Question:         "Pick deployment target?",
+		Options:          []inbox.ChoiceOption{{ID: "opt_1", Label: "Canary", Recommended: true}},
+	})
+	if err != nil {
+		t.Fatalf("AskNeedsYou: %v", err)
+	}
+
+	// Direct service-level Resolve MUST reject cross-WorkItem attachment URI.
+	if _, err := inboxSvc.Resolve(ctx, askRes.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"opt_1"},
+			Attachments:       []string{"/v1/items/" + itemB.ID + "/attachments/secret.png"},
+		},
+		DecidedVia: "app",
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected 422 ValidationError for cross-item attachment URI, got %v", err)
+	}
+
+	// Same-WorkItem attachment URI succeeds.
+	if _, err := inboxSvc.Resolve(ctx, askRes.InboxItem.ID, inbox.ResolveInput{
+		Decision: inbox.ChoiceResolutionDecision{
+			Kind:              string(inbox.KindChoice),
+			SelectedOptionIDs: []string{"opt_1"},
+			Attachments:       []string{"/v1/items/" + itemA.ID + "/attachments/ok.png"},
+		},
+		DecidedVia: "app",
+	}); err != nil {
+		t.Fatalf("expected same-item attachment URI to succeed, got %v", err)
 	}
 }

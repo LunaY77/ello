@@ -19,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 const (
@@ -237,8 +238,8 @@ func (s *Service) ListTidyRuns(ctx context.Context, botID, cursor string, limit 
 	if _, err := s.requireBot(ctx, botID); err != nil {
 		return nil, err
 	}
-	clamped := clampLimit(limit, 20, 200)
-	curCreatedAt, curID, hasCursor, err := decodePairCursor(cursor)
+	clamped := page.ClampLimit(limit, 20, 200)
+	curCreatedAt, curID, hasCursor, err := page.DecodePairCursor(cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -261,7 +262,7 @@ func (s *Service) ListTidyRuns(ctx context.Context, botID, cursor string, limit 
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		enc := encodeCursor(last.CreatedAt, last.ID)
+		enc := page.EncodeCursor(last.CreatedAt, last.ID)
 		nextCursor = &enc
 	}
 	return &TidyRunPage{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil

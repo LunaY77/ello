@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 
-	"github.com/bytedance/sonic"
-	"gorm.io/gen/field"
-
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -169,36 +167,32 @@ type CreateBotInput struct {
 }
 
 // UpdateBotInput captures partial optimistic-locked Bot mutations.
-// Nil pointer fields are omitted; SetFolderID explicitly distinguishes clearing
-// folder_id to nil from leaving folder_id untouched.
+// Pointer fields distinguish omitted keys when nil; pack.Patch fields
+// additionally distinguish omitted keys from explicit JSON null clears.
 type UpdateBotInput struct {
 	ExpectedRevision      int64
 	Name                  *string
 	Role                  *string
 	Icon                  *string
 	Color                 *string
-	SetAvatarRef          bool
-	AvatarRef             *string
+	AvatarRef             pack.Patch[string]
 	Enabled               *bool
 	Paused                *bool
 	Muted                 *bool
 	DefaultHarnessID      *string
-	SetDefaultModel       bool
-	DefaultModel          *string
-	SetFallbackModel      bool
-	FallbackModel         *string
+	DefaultModel          pack.Patch[string]
+	FallbackModel         pack.Patch[string]
 	DefaultEffort         *string
 	DefaultFast           *bool
 	DefaultPermissionMode *string
 	ComputerTarget        *string
 	WhoCanAsk             *string
-	AllowedSkills         *[]string
+	AllowedSkills         pack.Patch[[]string]
 	PatrolConfig          *PatrolConfig
 	MemTidyConfig         *MemoryTidyConfig
 	NotifyPrefs           *NotifyPrefs
-	ProjectIDs            *[]string
-	SetFolderID           bool
-	FolderID              *string
+	ProjectIDs            pack.Patch[[]string]
+	FolderID              pack.Patch[string]
 	FolderPosition        *int64
 }
 
@@ -626,13 +620,6 @@ type folderMarkReadPatch struct {
 	MarkedSessionCount int `json:"marked_session_count"`
 }
 
-func nullableStringAssign(col field.String, val *string) field.AssignExpr {
-	if val == nil {
-		return col.Null()
-	}
-	return col.Value(*val)
-}
-
 func marshalOptionalJSON[T any](v *T, fallback string) string {
 	if v == nil {
 		return fallback
@@ -644,12 +631,14 @@ func marshalJSONOrDefault(v any, fallback string) string {
 	if v == nil {
 		return fallback
 	}
-	raw, err := sonic.MarshalString(v)
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
 		slog.Warn("bot: failed to marshal JSON field; falling back to default", "error", err)
 		return fallback
 	}
-	return raw
+	return string(bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}))
 }
 
 func parseJSONStructWithDefaults[T any](raw string, defaults T) T {
@@ -678,11 +667,4 @@ func parseJSONStringSlice(raw string) []string {
 		return []string{}
 	}
 	return out
-}
-
-func boolToInt64(v bool) int64 {
-	if v {
-		return 1
-	}
-	return 0
 }

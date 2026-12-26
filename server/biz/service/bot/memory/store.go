@@ -1,14 +1,16 @@
 package memory
 
 import (
-	"encoding/base64"
+	"bufio"
+	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/page"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
@@ -509,24 +512,11 @@ func renderTopicMarkdown(draft TopicDraft) ([]byte, error) {
 	return []byte(rendered), nil
 }
 
-func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*parsedTopicFile, error) {
-	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	if !strings.HasPrefix(text, "---\n") {
-		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
-	}
-	rest := text[4:]
-	endIdx := strings.Index(rest, "\n---\n")
-	bodyStart := endIdx + 5
-	if endIdx == -1 {
-		if strings.HasSuffix(rest, "\n---") {
-			endIdx = len(rest) - 4
-			bodyStart = len(rest)
-		} else {
-			return nil, errno.ValidationError.WithMessage("Topic file missing closing YAML frontmatter delimiter.")
-		}
-	}
+const maxTopicFrontmatterBytes = 16 * 1024
+
+func parseTopicFrontmatterBlock(expectedName string, frontYAML []byte) (*topicFrontmatter, error) {
 	var fm topicFrontmatter
-	if err := yaml.Unmarshal([]byte(rest[:endIdx]), &fm); err != nil {
+	if err := yaml.Unmarshal(frontYAML, &fm); err != nil {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid topic frontmatter YAML: %v", err))
 	}
 	name := strings.TrimSpace(fm.Name)
@@ -546,20 +536,163 @@ func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*par
 	if maint != MaintenanceAuto && maint != MaintenanceManual {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid maintenance mode %q.", maint))
 	}
+	fm.Name = name
+	fm.Description = strings.TrimSpace(fm.Description)
+	fm.Maintenance = maint
+	return &fm, nil
+}
+
+// readTopicFrontmatterOnly reads ONLY the bounded YAML frontmatter block from
+// r, stopping immediately at the closing "---" line without reading the topic
+// Markdown body.
+func readTopicFrontmatterOnly(expectedName string, r io.Reader) (*topicFrontmatter, error) {
+	br := bufio.NewReaderSize(io.LimitReader(r, maxTopicFrontmatterBytes), 4096)
+	firstLine, err := br.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("read topic header: %w", err)
+	}
+	if strings.TrimSuffix(strings.TrimSuffix(firstLine, "\n"), "\r") != "---" {
+		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
+	}
+	var yamlBuf bytes.Buffer
+	foundClose := false
+	for {
+		line, lErr := br.ReadString('\n')
+		trimmed := strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
+		if trimmed == "---" {
+			foundClose = true
+			break
+		}
+		yamlBuf.WriteString(line)
+		if errors.Is(lErr, io.EOF) {
+			break
+		}
+		if lErr != nil {
+			return nil, fmt.Errorf("read topic frontmatter: %w", lErr)
+		}
+	}
+	if !foundClose {
+		return nil, errno.ValidationError.WithMessage("Topic file missing closing YAML frontmatter delimiter.")
+	}
+	return parseTopicFrontmatterBlock(expectedName, yamlBuf.Bytes())
+}
+
+func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*parsedTopicFile, error) {
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
+	}
+	rest := text[4:]
+	endIdx := strings.Index(rest, "\n---\n")
+	bodyStart := endIdx + 5
+	if endIdx == -1 {
+		if strings.HasSuffix(rest, "\n---") {
+			endIdx = len(rest) - 4
+			bodyStart = len(rest)
+		} else {
+			return nil, errno.ValidationError.WithMessage("Topic file missing closing YAML frontmatter delimiter.")
+		}
+	}
+	fm, err := parseTopicFrontmatterBlock(expectedName, []byte(rest[:endIdx]))
+	if err != nil {
+		return nil, err
+	}
 	body := ""
 	if bodyStart < len(rest) {
 		body = strings.TrimSpace(rest[bodyStart:])
 	}
 	return &parsedTopicFile{
-		Name:        name,
-		Description: strings.TrimSpace(fm.Description),
+		Name:        fm.Name,
+		Description: fm.Description,
 		Type:        fm.Type,
-		Maintenance: maint,
+		Maintenance: fm.Maintenance,
 		Body:        body,
 		Revision:    ComputeTopicRevision(raw),
 		UpdatedAt:   updatedAt,
 		RawBytes:    raw,
 	}, nil
+}
+
+// collectTopicStatsInSandboxDir computes lightweight topic, manual-topic, and
+// malformed-frontmatter counts inside relMemDir using a single os.OpenRoot
+// handle and bounded frontmatter header reads (never loading topic bodies).
+func collectTopicStatsInSandboxDir(sandbox *RootSandbox, relMemDir string) (topicCount, manualCount, problemCount int, err error) {
+	rel, err := validateRelativeSandboxPath(relMemDir)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if err := sandbox.assertNoLinksAlong(rel); err != nil {
+		return 0, 0, 0, err
+	}
+	root, err := sandbox.openRoot()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, 0, 0, nil
+		}
+		return 0, 0, 0, err
+	}
+	defer func() { _ = root.Close() }()
+
+	dirFile, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, 0, 0, nil
+		}
+		return 0, 0, 0, mapRootError(err, rel)
+	}
+	entries, readErr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if readErr != nil {
+		return 0, 0, 0, fmt.Errorf("read dir %q: %w", rel, readErr)
+	}
+
+	dirHostPath := filepath.Join(sandbox.baseDir, filepath.FromSlash(rel))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".md") || name == MemoryIndexFilename {
+			continue
+		}
+		fileRel := rel + "/" + name
+		if _, vErr := validateRelativeSandboxPath(fileRel); vErr != nil {
+			return 0, 0, 0, vErr
+		}
+		if isLink, lErr := safefs.IsSymlinkOrReparsePoint(filepath.Join(dirHostPath, name)); lErr == nil && isLink {
+			return 0, 0, 0, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Symbolic link or NTFS junction is not allowed at %s", fileRel))
+		}
+		lfi, lErr := root.Lstat(fileRel)
+		if lErr != nil {
+			if errors.Is(lErr, os.ErrNotExist) {
+				continue
+			}
+			if mapped := mapRootError(lErr, fileRel); errors.Is(mapped, errno.WorkspaceInvalidPath) {
+				return 0, 0, 0, mapped
+			}
+			problemCount++
+			continue
+		}
+		if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
+			return 0, 0, 0, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", fileRel))
+		}
+		f, oErr := root.Open(fileRel)
+		if oErr != nil {
+			if mapped := mapRootError(oErr, fileRel); errors.Is(mapped, errno.WorkspaceInvalidPath) {
+				return 0, 0, 0, mapped
+			}
+			problemCount++
+			continue
+		}
+		fm, pErr := readTopicFrontmatterOnly(strings.TrimSuffix(name, ".md"), f)
+		_ = f.Close()
+		if pErr != nil {
+			problemCount++
+			continue
+		}
+		topicCount++
+		if fm.Maintenance == MaintenanceManual {
+			manualCount++
+		}
+	}
+	return topicCount, manualCount, problemCount, nil
 }
 
 func renderMemoryIndex(topics []*parsedTopicFile) string {
@@ -578,10 +711,36 @@ func renderMemoryIndex(topics []*parsedTopicFile) string {
 }
 
 func listTopicsInSandboxDir(sandbox *RootSandbox, relMemDir string, includeManual bool) ([]*parsedTopicFile, []ProblemItem, error) {
-	entries, err := sandbox.ListDirEntries(relMemDir)
+	rel, err := validateRelativeSandboxPath(relMemDir)
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := sandbox.assertNoLinksAlong(rel); err != nil {
+		return nil, nil, err
+	}
+	root, err := sandbox.openRoot()
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
+	}
+	defer func() { _ = root.Close() }()
+
+	dirFile, err := root.Open(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, mapRootError(err, rel)
+	}
+	entries, readErr := dirFile.ReadDir(-1)
+	_ = dirFile.Close()
+	if readErr != nil {
+		return nil, nil, fmt.Errorf("read dir %q: %w", rel, readErr)
+	}
+
+	dirHostPath := filepath.Join(sandbox.baseDir, filepath.FromSlash(rel))
 	var topics []*parsedTopicFile
 	var problems []ProblemItem
 	for _, entry := range entries {
@@ -590,19 +749,49 @@ func listTopicsInSandboxDir(sandbox *RootSandbox, relMemDir string, includeManua
 			continue
 		}
 		topicSlug := strings.TrimSuffix(name, ".md")
-		fileRel := relMemDir + "/" + name
-		raw, updatedAt, exists, rErr := sandbox.ReadRegularFile(fileRel)
-		if rErr != nil {
-			if errors.Is(rErr, errno.WorkspaceInvalidPath) {
-				return nil, nil, rErr
+		fileRel := rel + "/" + name
+		if _, vErr := validateRelativeSandboxPath(fileRel); vErr != nil {
+			return nil, nil, vErr
+		}
+		if isLink, lErr := safefs.IsSymlinkOrReparsePoint(filepath.Join(dirHostPath, name)); lErr == nil && isLink {
+			return nil, nil, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Symbolic link or NTFS junction is not allowed at %s", fileRel))
+		}
+		lfi, lErr := root.Lstat(fileRel)
+		if lErr != nil {
+			if errors.Is(lErr, os.ErrNotExist) {
+				continue
 			}
-			problems = append(problems, ProblemItem{File: name, Message: rErr.Error()})
+			mapped := mapRootError(lErr, fileRel)
+			if errors.Is(mapped, errno.WorkspaceInvalidPath) {
+				return nil, nil, mapped
+			}
+			problems = append(problems, ProblemItem{File: name, Message: mapped.Error()})
 			continue
 		}
-		if !exists {
+		if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
+			return nil, nil, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", fileRel))
+		}
+		f, oErr := root.Open(fileRel)
+		if oErr != nil {
+			mapped := mapRootError(oErr, fileRel)
+			if errors.Is(mapped, errno.WorkspaceInvalidPath) {
+				return nil, nil, mapped
+			}
+			problems = append(problems, ProblemItem{File: name, Message: mapped.Error()})
 			continue
 		}
-		parsed, pErr := parseTopicMarkdown(topicSlug, raw, updatedAt)
+		fi, sErr := f.Stat()
+		if sErr != nil || !fi.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, nil, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", fileRel))
+		}
+		raw, rErr := io.ReadAll(f)
+		_ = f.Close()
+		if rErr != nil {
+			problems = append(problems, ProblemItem{File: name, Message: fmt.Errorf("read file %q: %w", fileRel, rErr).Error()})
+			continue
+		}
+		parsed, pErr := parseTopicMarkdown(topicSlug, raw, dal.FormatISO(fi.ModTime().UTC()))
 		if pErr != nil {
 			problems = append(problems, ProblemItem{
 				File:     name,
@@ -616,11 +805,11 @@ func listTopicsInSandboxDir(sandbox *RootSandbox, relMemDir string, includeManua
 		}
 		topics = append(topics, parsed)
 	}
-	sort.Slice(topics, func(i, j int) bool {
-		return topics[i].Name < topics[j].Name
+	slices.SortFunc(topics, func(a, b *parsedTopicFile) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
-	sort.Slice(problems, func(i, j int) bool {
-		return problems[i].File < problems[j].File
+	slices.SortFunc(problems, func(a, b ProblemItem) int {
+		return cmp.Compare(a.File, b.File)
 	})
 	return topics, problems, nil
 }
@@ -764,11 +953,11 @@ func countInferredFilesInSandbox(sandbox *RootSandbox, relInferredDir string) (i
 	return count, nil
 }
 
-func paginateTopicItems(items []TopicItem, cursor string, limit int) (page []TopicItem, nextCursor *string, hasMore bool, err error) {
-	clamped := clampLimit(limit, 50, 200)
+func paginateTopicItems(items []TopicItem, cursor string, limit int) (itemsPage []TopicItem, nextCursor *string, hasMore bool, err error) {
+	clamped := page.ClampLimit(limit, 50, 200)
 	startIdx := 0
 	if cursor != "" {
-		parts, dErr := decodeCursor(cursor, 1)
+		parts, dErr := page.DecodeCursor(cursor, 1)
 		if dErr != nil {
 			return nil, nil, false, dErr
 		}
@@ -785,10 +974,10 @@ func paginateTopicItems(items []TopicItem, cursor string, limit int) (page []Top
 	}
 	remaining := items[startIdx:]
 	if len(remaining) > clamped {
-		page = append([]TopicItem(nil), remaining[:clamped]...)
-		enc := encodeCursor(page[len(page)-1].Name)
+		itemsPage = append([]TopicItem(nil), remaining[:clamped]...)
+		enc := page.EncodeCursor(itemsPage[len(itemsPage)-1].Name)
 		nextCursor = &enc
-		return page, nextCursor, true, nil
+		return itemsPage, nextCursor, true, nil
 	}
 	return append([]TopicItem(nil), remaining...), nil, false, nil
 }
@@ -821,49 +1010,4 @@ func BuildUnifiedDiffWithStats(oldLabel, newLabel, beforeText, afterText string)
 		}
 	}
 	return diff, addedLines, removedLines
-}
-
-func encodeCursor(parts ...string) string {
-	return base64.URLEncoding.EncodeToString([]byte(strings.Join(parts, "|")))
-}
-
-func decodeCursor(cursor string, expectedParts int) ([]string, error) {
-	if cursor == "" {
-		return nil, nil
-	}
-	raw, err := base64.URLEncoding.DecodeString(cursor)
-	if err != nil {
-		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-	}
-	parts := strings.Split(string(raw), "|")
-	if len(parts) != expectedParts {
-		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-	}
-	for _, p := range parts {
-		if p == "" {
-			return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-		}
-	}
-	return parts, nil
-}
-
-func decodePairCursor(cursor string) (first, second string, present bool, err error) {
-	if cursor == "" {
-		return "", "", false, nil
-	}
-	parts, err := decodeCursor(cursor, 2)
-	if err != nil {
-		return "", "", false, err
-	}
-	return parts[0], parts[1], true, nil
-}
-
-func clampLimit(limit, def, max int) int {
-	if limit <= 0 {
-		return def
-	}
-	if limit > max {
-		return max
-	}
-	return limit
 }

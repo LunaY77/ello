@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 // DefaultSchedulerPollInterval is the upper sleep bound for the background
@@ -51,11 +52,6 @@ func WithAutomationPrecheck(runner PrecheckRunner) Option {
 // WithAutomationAuthResolver attaches an AuthModeResolver for CLI compliance.
 func WithAutomationAuthResolver(resolver ports.AuthModeResolver) Option {
 	return func(e *Engine) { e.authResolver = resolver }
-}
-
-// WithAutomationEvents attaches a real-time EventPublisher for automation SSE events.
-func WithAutomationEvents(pub ports.EventPublisher) Option {
-	return func(e *Engine) { e.events = pub }
 }
 
 // WithAutomationInboxRecorder attaches an InboxFailureRecorder for run failures.
@@ -160,7 +156,6 @@ type Engine struct {
 	delivery             ports.DeliveryPort
 	precheck             PrecheckRunner
 	authResolver         ports.AuthModeResolver
-	events               ports.EventPublisher
 	inboxRecorder        ports.InboxFailureRecorder
 	redactor             ports.SecretRedactor
 	drainChecker         ports.DrainChecker
@@ -322,8 +317,8 @@ func (e *Engine) GetAutomation(ctx context.Context, automationID string) (*View,
 
 // ListAutomations returns cursor-paginated automations ordered by (updated_at DESC, id DESC).
 func (e *Engine) ListAutomations(ctx context.Context, opts ListAutomationsOptions) (*Page, error) {
-	limit := ports.ClampLimit(opts.Limit, 50, 200)
-	curTS, curID, hasCursor, err := DecodePairCursor(opts.Cursor)
+	limit := page.ClampLimit(opts.Limit, 50, 200)
+	curTS, curID, hasCursor, err := page.DecodePairCursor(opts.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +353,7 @@ func (e *Engine) ListAutomations(ctx context.Context, opts ListAutomationsOption
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		nc := EncodePairCursor(last.UpdatedAt, last.ID)
+		nc := page.EncodePairCursor(last.UpdatedAt, last.ID)
 		nextCursor = &nc
 	}
 	return &Page{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
@@ -499,8 +494,8 @@ func (e *Engine) ListAutomationRuns(ctx context.Context, automationID string, op
 	if _, err := e.getAutomationRow(ctx, automationID); err != nil {
 		return nil, err
 	}
-	limit := ports.ClampLimit(opts.Limit, 50, 200)
-	curTS, curID, hasCursor, err := DecodePairCursor(opts.Cursor)
+	limit := page.ClampLimit(opts.Limit, 50, 200)
+	curTS, curID, hasCursor, err := page.DecodePairCursor(opts.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -528,7 +523,7 @@ func (e *Engine) ListAutomationRuns(ctx context.Context, automationID string, op
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		nc := EncodePairCursor(last.StartedAt, last.ID)
+		nc := page.EncodePairCursor(last.StartedAt, last.ID)
 		nextCursor = &nc
 	}
 	return &RunPage{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil

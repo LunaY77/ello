@@ -368,24 +368,18 @@ func (h *Handler) toggleAutomation(ctx context.Context, c *app.RequestContext, e
 
 func buildUpdateAutomationInput(req *orchmodel.UpdateAutomationRequest, fields pack.FieldSet) automation.UpdateAutomationInput {
 	in := automation.UpdateAutomationInput{
-		ExpectedRevision:     req.GetExpectedRevision(),
-		Name:                 req.Name,
-		SetProjectID:         fields.Has("project_id"),
-		ProjectID:            req.ProjectId,
-		SetWorktreeID:        fields.Has("worktree_id"),
-		WorktreeID:           req.WorktreeId,
-		SetScheduleExpr:      fields.Has("schedule_expr"),
-		ScheduleExpr:         req.ScheduleExpr,
-		Timezone:             req.Timezone,
-		SetPrecheckCmd:       fields.Has("precheck_cmd"),
-		PrecheckCmd:          req.PrecheckCmd,
-		PrecheckTimeoutS:     req.PrecheckTimeoutS,
-		Prompt:               req.Prompt,
-		SetTargetConnectorID: fields.Has("target_connector_id"),
-		TargetConnectorID:    req.TargetConnectorId,
-		SetTargetPeerID:      fields.Has("target_peer_id"),
-		TargetPeerID:         req.TargetPeerId,
-		Enabled:              req.Enabled,
+		ExpectedRevision:  req.GetExpectedRevision(),
+		Name:              req.Name,
+		ProjectID:         pack.PatchPtr(fields, "project_id", req.ProjectId),
+		WorktreeID:        pack.PatchPtr(fields, "worktree_id", req.WorktreeId),
+		ScheduleExpr:      pack.PatchPtr(fields, "schedule_expr", req.ScheduleExpr),
+		Timezone:          req.Timezone,
+		PrecheckCmd:       pack.PatchPtr(fields, "precheck_cmd", req.PrecheckCmd),
+		PrecheckTimeoutS:  req.PrecheckTimeoutS,
+		Prompt:            req.Prompt,
+		TargetConnectorID: pack.PatchPtr(fields, "target_connector_id", req.TargetConnectorId),
+		TargetPeerID:      pack.PatchPtr(fields, "target_peer_id", req.TargetPeerId),
+		Enabled:           req.Enabled,
 	}
 	if req.TriggerKind != nil {
 		tk := automation.TriggerKind(strings.TrimSpace(*req.TriggerKind))

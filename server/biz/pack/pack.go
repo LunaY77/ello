@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server/binding"
@@ -86,6 +87,77 @@ func (f FieldSet) Nested(key string) FieldSet {
 
 type strictBinder struct{ binding.Binder }
 
+// structBindMeta caches reflection metadata per request DTO reflect.Type so
+// hot-path HTTP requests avoid per-call recursive struct traversal and map
+// allocations.
+type structBindMeta struct {
+	hasHeader   bool
+	allOptional bool
+	allowed     map[string]struct{}
+	forbidden   map[string]struct{}
+	tagFields   map[string]struct{}
+	fieldIndex  map[string][]int
+}
+
+var (
+	bindMetaCache sync.Map // map[reflect.Type]*structBindMeta
+	emptyBindMeta = &structBindMeta{}
+)
+
+func metaFor(v any) *structBindMeta {
+	if v == nil {
+		return emptyBindMeta
+	}
+	t := reflect.TypeOf(v)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct {
+		return emptyBindMeta
+	}
+	if cached, ok := bindMetaCache.Load(t); ok {
+		return cached.(*structBindMeta)
+	}
+	built := buildStructBindMeta(t)
+	actual, _ := bindMetaCache.LoadOrStore(t, built)
+	return actual.(*structBindMeta)
+}
+
+func buildStructBindMeta(t reflect.Type) *structBindMeta {
+	meta := &structBindMeta{
+		hasHeader:   typeHasHeaderTag(t, make(map[reflect.Type]bool)),
+		allOptional: true,
+		allowed:     make(map[string]struct{}),
+		forbidden:   make(map[string]struct{}),
+		tagFields:   make(map[string]struct{}),
+		fieldIndex:  make(map[string][]int),
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if tagName := wireTagName(f); tagName != "" {
+			meta.tagFields[tagName] = struct{}{}
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !f.IsExported() || name == "" || name == "-" {
+			continue
+		}
+		if f.Tag.Get("form") == "" && (f.Tag.Get("path") != "" || f.Tag.Get("query") != "" || f.Tag.Get("header") != "") {
+			meta.forbidden[strings.ToLower(name)] = struct{}{}
+		} else {
+			meta.allowed[name] = struct{}{}
+			meta.fieldIndex[name] = append([]int(nil), f.Index...)
+			isProtoOptional := f.Type.Kind() == reflect.Pointer && strings.Contains(f.Tag.Get("protobuf"), ",oneof")
+			if !isProtoOptional {
+				meta.allOptional = false
+			}
+		}
+	}
+	if len(meta.allowed) == 0 {
+		meta.allOptional = false
+	}
+	return meta
+}
+
 // NewStrictBinder returns a Hertz binder enforcing strict JSON body decoding.
 func NewStrictBinder() binding.Binder {
 	cfg := binding.NewBindConfig()
@@ -99,18 +171,20 @@ func NewStrictBinder() binding.Binder {
 // has no `header:"..."` tags, which would let HTTP headers silently overwrite query/body fields.
 // Therefore BindHeader is invoked only when v recursively declares an explicit header tag.
 func (b *strictBinder) Bind(req *protocol.Request, v any, params param.Params) error {
+	meta := metaFor(v)
 	bindErrs := []error{b.BindPath(req, v, params), b.BindQuery(req, v)}
-	if hasHeaderTag(v) {
+	if meta.hasHeader {
 		bindErrs = append(bindErrs, b.BindHeader(req, v))
 	}
 	if err := errors.Join(bindErrs...); err != nil {
 		return err
 	}
-	if allowed, forbidden, allOptional := inspectBodyFields(v); len(allowed) > 0 {
-		if allOptional && len(bytes.TrimSpace(req.Body())) == 0 {
+	if len(meta.allowed) > 0 {
+		if meta.allOptional && len(bytes.TrimSpace(req.Body())) == 0 {
 			return nil
 		}
-		return decodeStrictJSON(req.Body(), v, allowed, forbidden)
+		_, err := decodeStrictJSONWithFields(req.Body(), v, meta)
+		return err
 	}
 	return nil
 }
@@ -124,12 +198,41 @@ func Bind(c *app.RequestContext, req any) error {
 	return nil
 }
 
-// BindPatch invokes Bind and returns the explicit top-level JSON key set.
+// BindPatch binds path, query, explicit headers, and a strict JSON body in a
+// single JSON parse pass, runs struct validation, and returns the explicit
+// top-level JSON key set without re-parsing the request body.
 func BindPatch(c *app.RequestContext, req any) (FieldSet, error) {
-	if err := Bind(c, req); err != nil {
-		return nil, err
+	meta := metaFor(req)
+	bindErrs := []error{c.BindPath(req), c.BindQuery(req)}
+	if meta.hasHeader {
+		bindErrs = append(bindErrs, c.BindHeader(req))
 	}
-	return parseFieldSet(c.Request.Body())
+	if err := errors.Join(bindErrs...); err != nil {
+		return nil, normalizeBindErr(err, req)
+	}
+	var fields FieldSet
+	if len(meta.allowed) > 0 {
+		trimmed := bytes.TrimSpace(c.Request.Body())
+		if meta.allOptional && len(trimmed) == 0 {
+			fields = FieldSet{}
+		} else {
+			var err error
+			fields, err = decodeStrictJSONWithFields(trimmed, req, meta)
+			if err != nil {
+				return nil, normalizeBindErr(err, req)
+			}
+		}
+	} else {
+		var err error
+		fields, err = parseFieldSet(c.Request.Body())
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := c.Validate(req); err != nil {
+		return nil, normalizeBindErr(err, req)
+	}
+	return fields, nil
 }
 
 // BindOptional binds path, query, and explicit header fields and, when a non-empty JSON
@@ -139,7 +242,7 @@ func BindOptional(c *app.RequestContext, req any) (FieldSet, error) {
 	trimmed := bytes.TrimSpace(c.Request.Body())
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		bindErrs := []error{c.BindPath(req), c.BindQuery(req)}
-		if hasHeaderTag(req) {
+		if metaFor(req).hasHeader {
 			bindErrs = append(bindErrs, c.BindHeader(req))
 		}
 		if err := errors.Join(bindErrs...); err != nil {
@@ -151,15 +254,6 @@ func BindOptional(c *app.RequestContext, req any) (FieldSet, error) {
 		return FieldSet{}, nil
 	}
 	return BindPatch(c, req)
-}
-
-// hasHeaderTag reports whether v (or any nested/embedded struct reachable from v)
-// declares at least one exported field with an explicit non-ignored `header:"..."` tag.
-func hasHeaderTag(v any) bool {
-	if v == nil {
-		return false
-	}
-	return typeHasHeaderTag(reflect.TypeOf(v), make(map[reflect.Type]bool))
 }
 
 func typeHasHeaderTag(t reflect.Type, visited map[reflect.Type]bool) bool {
@@ -501,40 +595,42 @@ func structHasTagField(req any, fieldName string) bool {
 	if req == nil || fieldName == "" {
 		return false
 	}
-	t := reflect.TypeOf(req)
-	for t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t == nil || t.Kind() != reflect.Struct {
-		return false
-	}
-	for i := range t.NumField() {
-		if wireTagName(t.Field(i)) == fieldName {
-			return true
-		}
-	}
-	return false
+	_, ok := metaFor(req).tagFields[fieldName]
+	return ok
 }
 
-func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
+func decodeStrictJSONWithFields(raw []byte, dst any, meta *structBindMeta) (FieldSet, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return errno.InvalidRequest.
+		return nil, errno.InvalidRequest.
 			WithMessage("Request JSON body is required.").
 			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "empty_body")
 	}
-	keys, err := parseFieldSet(trimmed)
-	if err != nil {
-		return err
+
+	// Single top-level pass: decode object keys into FieldSet and verify no
+	// trailing JSON tokens exist after the root object.
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	var keys FieldSet
+	if err := dec.Decode(&keys); err != nil || keys == nil {
+		return nil, errno.InvalidRequest.
+			WithMessage("Request body must be a valid JSON object.").
+			WithCause(err).
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "malformed_json")
 	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, errno.InvalidRequest.
+			WithMessage("Unexpected trailing tokens in JSON body.").
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "trailing_json_tokens")
+	}
+
 	// Enforce exact case-sensitive top-level key membership against allowed body
 	// fields (and case-insensitive rejection against path/query/header fields)
-	// before handing off to encoding/json, whose struct tag matcher is
+	// before decoding values, since encoding/json struct tag matching is
 	// case-insensitive even with DisallowUnknownFields enabled.
 	for k := range keys {
-		if forbidden.Has(strings.ToLower(k)) {
+		if _, isForbidden := meta.forbidden[strings.ToLower(k)]; isForbidden {
 			msg := fmt.Sprintf("Field %q cannot be provided in the JSON body.", k)
-			return errno.ValidationError.
+			return nil, errno.ValidationError.
 				WithMessage(msg).
 				WithFields(errno.FieldError{
 					Path:    "/" + escapeJSONPointer(k),
@@ -543,9 +639,9 @@ func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
 				}).
 				WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "forbidden_body_field")
 		}
-		if !allowed.Has(k) {
+		if _, isAllowed := meta.allowed[k]; !isAllowed {
 			msg := fmt.Sprintf("Unknown field %q.", k)
-			return errno.ValidationError.
+			return nil, errno.ValidationError.
 				WithMessage(msg).
 				WithFields(errno.FieldError{
 					Path:    "/" + escapeJSONPointer(k),
@@ -555,61 +651,63 @@ func decodeStrictJSON(raw []byte, dst any, allowed, forbidden FieldSet) error {
 				WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "unknown_field")
 		}
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return normalizeBindErr(err, dst)
+
+	if _, custom := dst.(json.Unmarshaler); custom {
+		fullDec := json.NewDecoder(bytes.NewReader(trimmed))
+		fullDec.DisallowUnknownFields()
+		if err := fullDec.Decode(dst); err != nil {
+			return nil, normalizeBindErr(err, dst)
+		}
+		return keys, nil
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return errno.InvalidRequest.
-			WithMessage("Unexpected trailing tokens in JSON body.").
-			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "trailing_json_tokens")
+
+	rv := reflect.ValueOf(dst)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return nil, errno.InvalidRequest.WithMessage("Request destination must be non-nil.")
+		}
+		rv = rv.Elem()
 	}
-	return nil
+	if rv.Kind() != reflect.Struct {
+		return nil, errno.InvalidRequest.WithMessage("Request destination must be a struct pointer.")
+	}
+
+	for k, rawVal := range keys {
+		idx, ok := meta.fieldIndex[k]
+		if !ok {
+			continue
+		}
+		fieldPtr := rv.FieldByIndex(idx).Addr().Interface()
+		fieldDec := json.NewDecoder(bytes.NewReader(rawVal))
+		fieldDec.DisallowUnknownFields()
+		if err := fieldDec.Decode(fieldPtr); err != nil {
+			var typeErr *json.UnmarshalTypeError
+			if errors.As(err, &typeErr) {
+				if typeErr.Field == "" {
+					typeErr.Field = k
+				} else {
+					typeErr.Field = k + "." + typeErr.Field
+				}
+			}
+			return nil, normalizeBindErr(err, dst)
+		}
+	}
+	return keys, nil
 }
 
 func parseFieldSet(raw []byte) (FieldSet, error) {
+	trimmed := bytes.TrimSpace(raw)
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	var fields FieldSet
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &fields); err != nil || fields == nil {
+	if err := dec.Decode(&fields); err != nil || fields == nil {
 		return nil, errno.InvalidRequest.
 			WithMessage("Request body must be a valid JSON object.").
 			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "malformed_json")
 	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return nil, errno.InvalidRequest.
+			WithMessage("Unexpected trailing tokens in JSON body.").
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "trailing_json_tokens")
+	}
 	return fields, nil
-}
-
-// inspectBodyFields returns the exact allowed top-level JSON body field names,
-// the lowercased forbidden (path/query/header-only) field names for v, and
-// whether every allowed body field is declared as a proto3 optional pointer.
-func inspectBodyFields(v any) (allowed, forbidden FieldSet, allOptional bool) {
-	t := reflect.TypeOf(v)
-	for t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t == nil || t.Kind() != reflect.Struct {
-		return nil, nil, false
-	}
-	allowed = FieldSet{}
-	forbidden = FieldSet{}
-	allOptional = true
-	for i := range t.NumField() {
-		f := t.Field(i)
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if !f.IsExported() || name == "" || name == "-" {
-			continue
-		}
-		if f.Tag.Get("form") == "" && (f.Tag.Get("path") != "" || f.Tag.Get("query") != "" || f.Tag.Get("header") != "") {
-			forbidden[strings.ToLower(name)] = nil
-		} else {
-			allowed[name] = nil
-			isProtoOptional := f.Type.Kind() == reflect.Pointer && strings.Contains(f.Tag.Get("protobuf"), ",oneof")
-			if !isProtoOptional {
-				allOptional = false
-			}
-		}
-	}
-	if len(allowed) == 0 {
-		allOptional = false
-	}
-	return allowed, forbidden, allOptional
 }

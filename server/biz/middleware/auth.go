@@ -195,10 +195,10 @@ func PrincipalFromRequest(c *app.RequestContext) (*Principal, bool) {
 	return p, ok && p != nil
 }
 
-// Auth verifies Authorization: Bearer tokens (and optional one-time
-// stream_ticket query params when WithStreamChannel is configured), injects the
-// authenticated Principal into both Hertz RequestContext and context.Context,
-// and optionally enforces write-path drain gating.
+// Auth verifies Authorization: Bearer tokens (and optional one-time ?ticket=
+// query params when WithStreamChannel is configured), injects the authenticated
+// Principal into both Hertz RequestContext and context.Context, and optionally
+// enforces write-path drain gating.
 func Auth(verifier TokenVerifier, opts ...AuthOption) app.HandlerFunc {
 	var cfg authConfig
 	for _, opt := range opts {

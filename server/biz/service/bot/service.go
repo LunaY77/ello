@@ -1,21 +1,20 @@
 // Package bot implements Ello's first-class Bot lifecycle, single-name
 // uniqueness, @mention longest-prefix matching, Home Chat rotation, Bot-Project
-// authorization, safe deletion/reassignment policies, Bot creation offers, and
-// single-level sidebar BotFolders.
+// authorization, safe deletion/reassignment policies, and single-level sidebar
+// BotFolders.
 //
 // Cohesive subdomains live in dedicated zero-cycle subpackages:
-//   - bot/inbox: 7-kind approval/intervention cards, SHA-256 args_hash
+//   - bot/inbox: 9-kind approval/intervention cards, SHA-256 args_hash
 //     verification, and inline AskWaiterRegistry.
 //   - bot/memory: os.OpenRoot-confined SOUL.md, Bot/Project Markdown topic
 //     memory, and snapshot-backed Memory Tidy with unified diff & rollback.
-//   - bot/workitem: WorkItem hierarchy (depth <= 3), bounded-BFS DAG
-//     dependencies, 5-gate done closing verification, internal agent bridge
-//     scoping, and Range-streaming attachment store.
+//   - bot/workitem: flat WorkItem lifecycle, 2-gate done closing checks,
+//     shared artifacts & Range-streaming attachments, interactive needs_you
+//     asks, and internal agent bridge scoping.
 package bot
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,14 +24,15 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
-	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/session/visuals"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 var (
@@ -365,8 +365,8 @@ func (s *Service) GetDetail(ctx context.Context, botID string) (*DetailView, err
 
 // List returns a cursor-paginated page of Bots with batched runtime hydration.
 func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error) {
-	limit := inbox.ClampPageLimit(opts.Limit, 50, 200)
-	curCreatedAt, curID, hasCursor, err := inbox.DecodePairCursor(opts.Cursor)
+	limit := page.ClampLimit(opts.Limit, 50, 200)
+	curCreatedAt, curID, hasCursor, err := page.DecodePairCursor(opts.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +404,7 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		encoded := inbox.EncodeCursor(last.CreatedAt, last.ID)
+		encoded := page.EncodeCursor(last.CreatedAt, last.ID)
 		nextCursor = &encoded
 	}
 	return &Page{
@@ -423,13 +423,13 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 	if err != nil {
 		return nil, err
 	}
-	if in.ProjectIDs != nil {
-		if err := s.ensureProjectsExist(ctx, dedupeIDs(*in.ProjectIDs)); err != nil {
+	if in.ProjectIDs.Set && !in.ProjectIDs.Null {
+		if err := s.ensureProjectsExist(ctx, dedupeIDs(in.ProjectIDs.Value)); err != nil {
 			return nil, err
 		}
 	}
-	if in.SetFolderID {
-		if err := s.ensureFolderExists(ctx, in.FolderID); err != nil {
+	if in.FolderID.Set {
+		if err := s.ensureFolderExists(ctx, in.FolderID.Ptr()); err != nil {
 			return nil, err
 		}
 	}
@@ -461,10 +461,10 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 				fmt.Sprintf("Bot %q revision mismatch: expected %d, current %d.", botID, in.ExpectedRevision, existing.Revision),
 			)
 		}
-		if in.SetFolderID && in.FolderID != nil {
-			if _, fErr := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(*in.FolderID)).First(); fErr != nil {
+		if in.FolderID.Set && !in.FolderID.Null {
+			if _, fErr := tx.BotFolder.WithContext(ctx).Where(tx.BotFolder.ID.Eq(in.FolderID.Value)).First(); fErr != nil {
 				if errors.Is(fErr, gorm.ErrRecordNotFound) {
-					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", *in.FolderID))
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot folder %q was not found.", in.FolderID.Value))
 				}
 				return nil, fmt.Errorf("check folder: %w", fErr)
 			}
@@ -480,8 +480,8 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 		if res.RowsAffected == 0 {
 			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on bot %q.", botID))
 		}
-		if in.ProjectIDs != nil {
-			unique := dedupeIDs(*in.ProjectIDs)
+		if in.ProjectIDs.Set && !in.ProjectIDs.Null {
+			unique := dedupeIDs(in.ProjectIDs.Value)
 			if err := reconcileBotProjectsInTx(ctx, tx, botID, unique, now); err != nil {
 				return nil, err
 			}
@@ -503,7 +503,7 @@ func (s *Service) Update(ctx context.Context, botID string, in UpdateBotInput) (
 		}}, nil
 	})
 	if err != nil {
-		return nil, mapBotWriteError(err, newName, in.FolderID)
+		return nil, mapBotWriteError(err, newName, in.FolderID.Ptr())
 	}
 	if newName != "" && updatedRow != nil {
 		if syncErr := s.SyncBotHomeGuidance(ctx, updatedRow.ID, updatedRow.Name); syncErr != nil {
@@ -570,14 +570,14 @@ func (s *Service) setToggleFlag(ctx context.Context, botID, flagName string, val
 		patch := botTogglePatch{field: flagName, value: value}
 		if flagName == "paused" {
 			assigns = append(assigns,
-				tx.Bot.Paused.Value(boolToInt64(value)),
-				tx.Bot.Enabled.Value(boolToInt64(!value)),
+				tx.Bot.Paused.Value(dalfield.BoolToInt64(value)),
+				tx.Bot.Enabled.Value(dalfield.BoolToInt64(!value)),
 			)
 			patch.syncCompanion = true
 			patch.companionKey = "enabled"
 			patch.companionVal = !value
 		} else {
-			assigns = append(assigns, tx.Bot.Muted.Value(boolToInt64(value)))
+			assigns = append(assigns, tx.Bot.Muted.Value(dalfield.BoolToInt64(value)))
 		}
 		res, err := tx.Bot.WithContext(ctx).
 			Where(tx.Bot.ID.Eq(botID), tx.Bot.Revision.Eq(targetRev)).
@@ -868,14 +868,14 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 		Icon:                  d.icon,
 		Color:                 d.color,
 		AvatarRef:             in.AvatarRef,
-		Enabled:               boolToInt64(enabled),
-		Paused:                boolToInt64(paused),
-		Muted:                 boolToInt64(muted),
+		Enabled:               dalfield.BoolToInt64(enabled),
+		Paused:                dalfield.BoolToInt64(paused),
+		Muted:                 dalfield.BoolToInt64(muted),
 		DefaultHarnessID:      d.harnessID,
 		DefaultModel:          in.DefaultModel,
 		FallbackModel:         in.FallbackModel,
 		DefaultEffort:         d.effort,
-		DefaultFast:           boolToInt64(in.DefaultFast),
+		DefaultFast:           dalfield.BoolToInt64(in.DefaultFast),
 		DefaultPermissionMode: d.permMode,
 		ComputerTarget:        d.computerTarget,
 		WhoCanAsk:             d.whoCanAsk,
@@ -984,25 +984,33 @@ func mapBotWriteError(err error, name string, folderID *string) error {
 }
 
 func buildBotUpdatePlan(in UpdateBotInput) (botUpdatePlan, string, error) {
+	var allowedSkillsPtr *[]string
+	if in.AllowedSkills.Set && !in.AllowedSkills.Null {
+		skills := in.AllowedSkills.Value
+		if skills == nil {
+			skills = []string{}
+		}
+		allowedSkillsPtr = &skills
+	}
 	plan := botUpdatePlan{
 		role:             in.Role,
 		icon:             in.Icon,
 		color:            in.Color,
-		setAvatarRef:     in.SetAvatarRef,
-		avatarRef:        in.AvatarRef,
+		setAvatarRef:     in.AvatarRef.Set,
+		avatarRef:        in.AvatarRef.Ptr(),
 		defaultHarnessID: in.DefaultHarnessID,
-		setDefaultModel:  in.SetDefaultModel,
-		defaultModel:     in.DefaultModel,
-		setFallbackModel: in.SetFallbackModel,
-		fallbackModel:    in.FallbackModel,
+		setDefaultModel:  in.DefaultModel.Set,
+		defaultModel:     in.DefaultModel.Ptr(),
+		setFallbackModel: in.FallbackModel.Set,
+		fallbackModel:    in.FallbackModel.Ptr(),
 		defaultEffort:    in.DefaultEffort,
-		setFolderID:      in.SetFolderID,
-		folderID:         in.FolderID,
+		setFolderID:      in.FolderID.Set,
+		folderID:         in.FolderID.Ptr(),
 		enabled:          in.Enabled,
 		paused:           in.Paused,
 		muted:            in.Muted,
 		defaultFast:      in.DefaultFast,
-		allowedSkills:    in.AllowedSkills,
+		allowedSkills:    allowedSkillsPtr,
 		memTidyConfig:    in.MemTidyConfig,
 		notifyPrefs:      in.NotifyPrefs,
 	}
@@ -1045,7 +1053,7 @@ func buildBotUpdatePlan(in UpdateBotInput) (botUpdatePlan, string, error) {
 		plan.enabled = in.Enabled
 		plan.paused = &syncedPaused
 	}
-	if in.SetFolderID && in.FolderID == nil && in.FolderPosition == nil {
+	if in.FolderID.Set && in.FolderID.Ptr() == nil && in.FolderPosition == nil {
 		zero := int64(0)
 		plan.folderPosition = &zero
 	}
@@ -1080,31 +1088,31 @@ func buildBotUpdateAssigns(tx *query.Query, p botUpdatePlan, nextRev int64, now 
 	appendStr(b.ComputerTarget, p.computerTarget)
 	appendStr(b.WhoCanAsk, p.whoCanAsk)
 	if p.setAvatarRef {
-		assigns = append(assigns, nullableStringAssign(b.AvatarRef, p.avatarRef))
+		assigns = append(assigns, dalfield.NullableString(b.AvatarRef, p.avatarRef))
 	}
 	if p.setDefaultModel {
-		assigns = append(assigns, nullableStringAssign(b.DefaultModel, p.defaultModel))
+		assigns = append(assigns, dalfield.NullableString(b.DefaultModel, p.defaultModel))
 	}
 	if p.setFallbackModel {
-		assigns = append(assigns, nullableStringAssign(b.FallbackModel, p.fallbackModel))
+		assigns = append(assigns, dalfield.NullableString(b.FallbackModel, p.fallbackModel))
 	}
 	if p.setFolderID {
-		assigns = append(assigns, nullableStringAssign(b.FolderID, p.folderID))
+		assigns = append(assigns, dalfield.NullableString(b.FolderID, p.folderID))
 	}
 	if p.folderPosition != nil {
 		assigns = append(assigns, b.FolderPosition.Value(*p.folderPosition))
 	}
 	if p.enabled != nil {
-		assigns = append(assigns, b.Enabled.Value(boolToInt64(*p.enabled)))
+		assigns = append(assigns, b.Enabled.Value(dalfield.BoolToInt64(*p.enabled)))
 	}
 	if p.paused != nil {
-		assigns = append(assigns, b.Paused.Value(boolToInt64(*p.paused)))
+		assigns = append(assigns, b.Paused.Value(dalfield.BoolToInt64(*p.paused)))
 	}
 	if p.muted != nil {
-		assigns = append(assigns, b.Muted.Value(boolToInt64(*p.muted)))
+		assigns = append(assigns, b.Muted.Value(dalfield.BoolToInt64(*p.muted)))
 	}
 	if p.defaultFast != nil {
-		assigns = append(assigns, b.DefaultFast.Value(boolToInt64(*p.defaultFast)))
+		assigns = append(assigns, b.DefaultFast.Value(dalfield.BoolToInt64(*p.defaultFast)))
 	}
 	if p.allowedSkills != nil {
 		assigns = append(assigns, b.AllowedSkillsJSON.Value(marshalJSONOrDefault(*p.allowedSkills, "[]")))
@@ -1346,147 +1354,6 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 			SessionCount:       m.sessionCount[row.ID],
 		},
 	}
-}
-
-// ---- SQLite Service Bundle ----
-
-// SQLiteBundleConfig configures a self-contained SQLite-backed Bot domain bundle.
-type SQLiteBundleConfig struct {
-	DBPath         string
-	HomeDir        string
-	AttachmentsDir string
-	Logger         *slog.Logger
-}
-
-// SQLiteBundle groups the SQLite DBPair and all Bot domain services so HTTP
-// handlers and integration tests can wire them cleanly.
-type SQLiteBundle struct {
-	db      *dal.DBPair
-	Bots    *Service
-	Folders *FolderService
-	Memory  *memory.Service
-	Items   *workitem.Service
-	Inbox   *inbox.Service
-	Waiters *inbox.AskWaiterRegistry
-}
-
-// OpenSQLiteBundle opens a real SQLite WAL DBPair (supporting ":memory:") and
-// constructs the full Bot/Folder/Memory/WorkItem/Inbox domain service set.
-func OpenSQLiteBundle(ctx context.Context, cfg SQLiteBundleConfig) (*SQLiteBundle, error) {
-	dbPath := cfg.DBPath
-	if dbPath == "" {
-		dbPath = ":memory:"
-	}
-	pair, err := dal.Open(ctx, dal.Options{Path: dbPath})
-	if err != nil {
-		return nil, fmt.Errorf("open bot sqlite db: %w", err)
-	}
-	inboxSvc, err := inbox.NewService(pair, cfg.Logger)
-	if err != nil {
-		_ = pair.Close()
-		return nil, err
-	}
-	memSvc, err := memory.NewService(pair, cfg.HomeDir, cfg.Logger,
-		memory.WithCandidatePublisher(&inboxCandidatePublisher{inbox: inboxSvc}),
-	)
-	if err != nil {
-		_ = pair.Close()
-		return nil, err
-	}
-	botSvc, err := NewService(pair, cfg.HomeDir, memSvc, cfg.Logger)
-	if err != nil {
-		_ = pair.Close()
-		return nil, err
-	}
-	folderSvc, err := NewFolderService(pair)
-	if err != nil {
-		_ = pair.Close()
-		return nil, err
-	}
-	itemSvc, err := workitem.NewService(pair, cfg.AttachmentsDir, cfg.Logger)
-	if err != nil {
-		_ = pair.Close()
-		return nil, err
-	}
-	waiters := inbox.NewAskWaiterRegistry()
-	botSvc.SetAskWaiters(waiters)
-	itemSvc.SetAskWaiters(waiters)
-	return &SQLiteBundle{
-		db:      pair,
-		Bots:    botSvc,
-		Folders: folderSvc,
-		Memory:  memSvc,
-		Items:   itemSvc,
-		Inbox:   inboxSvc,
-		Waiters: waiters,
-	}, nil
-}
-
-// DB exposes the underlying SQLite DBPair for composition and test fixture setup.
-func (b *SQLiteBundle) DB() *dal.DBPair {
-	if b == nil {
-		return nil
-	}
-	return b.db
-}
-
-// Close closes the underlying SQLite WriterDB/ReaderDB pools.
-func (b *SQLiteBundle) Close() error {
-	if b == nil || b.db == nil {
-		return nil
-	}
-	return b.db.Close()
-}
-
-// NewInboxCandidatePublisher returns a memory.CandidatePublisher that creates
-// pending memory_candidate approval cards in inboxSvc without introducing a
-// direct package dependency from bot/memory to bot/inbox.
-func NewInboxCandidatePublisher(inboxSvc *inbox.Service) memory.CandidatePublisher {
-	return &inboxCandidatePublisher{inbox: inboxSvc}
-}
-
-type inboxCandidatePublisher struct {
-	inbox *inbox.Service
-}
-
-// PublishMemoryCandidate implements memory.CandidatePublisher by creating a
-// pending memory_candidate Inbox approval card.
-func (p *inboxCandidatePublisher) PublishMemoryCandidate(
-	ctx context.Context,
-	botID string,
-	sessionID *string,
-	c memory.InferredCandidate,
-) error {
-	sessID := c.SourceSessionID
-	if sessID == nil {
-		sessID = sessionID
-	}
-	conf := c.Confidence
-	payloadBytes, err := inbox.MarshalCanonicalJSON(struct {
-		BotID           string   `json:"bot_id"`
-		TopicName       string   `json:"topic_name"`
-		ProposedDiff    string   `json:"proposed_diff"`
-		SourceSessionID *string  `json:"source_session_id,omitempty"`
-		Confidence      *float64 `json:"confidence"`
-	}{
-		BotID:           botID,
-		TopicName:       c.TopicName,
-		ProposedDiff:    c.Body,
-		SourceSessionID: sessID,
-		Confidence:      &conf,
-	})
-	if err != nil {
-		return err
-	}
-	_, err = p.inbox.CreateItem(ctx, inbox.CreateItemInput{
-		Kind:      inbox.KindMemoryCandidate,
-		BotID:     botID,
-		SessionID: sessID,
-		Title:     fmt.Sprintf("Review inferred memory: %s", c.TopicName),
-		Summary:   c.Description,
-		Payload:   json.RawMessage(payloadBytes),
-	})
-	return err
 }
 
 func dedupeIDs(in []string) []string {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1271,6 +1272,88 @@ func TestSharedArtifactsStoreRegisterListMetadataAndCompatibility(t *testing.T) 
 			Data: []byte("bad"),
 		}); !errors.Is(err, errno.WorkspaceInvalidPath) {
 			t.Errorf("RegisterArtifact(%q): expected InvalidPathSegment, got %v", bad, err)
+		}
+	}
+}
+
+func TestArtifactStoreConcurrentRegisterManifestRaceFree(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	t.Setenv("HOME", dataDir)
+	t.Setenv("USERPROFILE", dataDir)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := db.NowISO()
+	if err := db.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID:                    "bot_art_race",
+		Name:                  "RaceArtBot",
+		NameKey:               "raceartbot",
+		Role:                  "Engineer",
+		DefaultHarnessID:      "native",
+		DefaultEffort:         "medium",
+		DefaultPermissionMode: "accept_edits",
+		ComputerTarget:        "local",
+		WhoCanAsk:             "owner_only",
+		Enabled:               1,
+		Revision:              1,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	svc, err := workitem.NewService(db, filepath.Join(dataDir, "attachments"), nil)
+	if err != nil {
+		t.Fatalf("workitem.NewService: %v", err)
+	}
+	item, err := svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: "bot_art_race",
+		Title:      "Concurrent manifest write guard",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	const workers = 12
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, errs[idx] = svc.RegisterArtifact(ctx, item.ID, workitem.RegisterArtifactInput{
+				Path:  fmt.Sprintf("part-%02d.txt", idx),
+				Label: fmt.Sprintf("Artifact %02d", idx),
+				Kind:  "report",
+				Data:  []byte(fmt.Sprintf("payload-%02d", idx)),
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, rErr := range errs {
+		if rErr != nil {
+			t.Fatalf("worker %d RegisterArtifact failed: %v", i, rErr)
+		}
+	}
+	listed, err := svc.ListArtifacts(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ListArtifacts: %v", err)
+	}
+	if len(listed.Artifacts) != workers {
+		t.Fatalf("expected %d artifacts preserved in .manifest.json, got %d", workers, len(listed.Artifacts))
+	}
+	for _, a := range listed.Artifacts {
+		if a.Label == "" || a.Kind != "report" {
+			t.Fatalf("manifest metadata lost for %s: %+v", a.Path, a)
 		}
 	}
 }

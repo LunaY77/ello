@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -249,11 +252,7 @@ func (s *Service) persistSpawnedTask(
 	}
 
 	if p.worktreeID != nil && s.worktrees != nil {
-		leaseMode := "exclusive"
-		if p.worktreeMode == WorktreeModeExistingSharedReadonly {
-			leaseMode = "shared_readonly"
-		}
-		if leaseErr := s.worktrees.AcquireLease(ctx, *p.worktreeID, dispID, p.assignedSID, leaseMode); leaseErr != nil {
+		if leaseErr := s.worktrees.AcquireLease(ctx, *p.worktreeID, dispID, p.assignedSID, worktreeModeToLeaseMode(p.worktreeMode)); leaseErr != nil {
 			s.compensateFailedSpawnLease(ctx, taskID, dispID, p.swarmID, p.assignedBotID, p.assignedSID, p.workItemID, p.title, eventWaitID)
 			return nil, nil, nil, nil, leaseErr
 		}
@@ -266,6 +265,7 @@ func (s *Service) persistFollowup(
 	existing *model.DelegationTask,
 	target routing.ResolvedPeerTarget,
 	effWT *string,
+	leaseMode WorktreeMode,
 	in FollowupTaskInput,
 ) (*model.DelegationTask, *model.DelegationDispatch, *model.DelegationDispatch, *model.BotMessage, *string, error) {
 	newDispID, err := constants.NewPrefixedID(constants.PrefixSwarmDispatch)
@@ -355,7 +355,7 @@ func (s *Service) persistFollowup(
 				tx.DelegationTask.ActiveDispatchID.Value(newDispID),
 				tx.DelegationTask.AssignedBotID.Value(target.BotID),
 				tx.DelegationTask.AssignedSessionID.Value(target.SessionID),
-				ports.NullableStringAssign(tx.DelegationTask.WorktreeID, effWT),
+				dalfield.NullableString(tx.DelegationTask.WorktreeID, effWT),
 				tx.DelegationTask.Status.Value(string(nextStatus)),
 				tx.DelegationTask.Revision.Value(nextRev),
 				tx.DelegationTask.UpdatedAt.Value(now),
@@ -363,7 +363,7 @@ func (s *Service) persistFollowup(
 			return nil, err
 		}
 		if effWT != nil {
-			if err := upsertWorktreeLeaseInTx(ctx, tx, *effWT, newDispID, target.SessionID, WorktreeModeExistingExclusive, now); err != nil {
+			if err := upsertWorktreeLeaseInTx(ctx, tx, *effWT, newDispID, target.SessionID, leaseMode, now); err != nil {
 				return nil, err
 			}
 		}
@@ -655,11 +655,15 @@ func applyFencedTaskAndDispatchInTx(
 	return nil
 }
 
-func upsertWorktreeLeaseInTx(ctx context.Context, tx *query.Query, worktreeID, dispatchID, sessionID string, mode WorktreeMode, now string) error {
-	leaseMode := "exclusive"
+func worktreeModeToLeaseMode(mode WorktreeMode) string {
 	if mode == WorktreeModeExistingSharedReadonly {
-		leaseMode = "shared_readonly"
+		return "shared_readonly"
 	}
+	return "exclusive"
+}
+
+func upsertWorktreeLeaseInTx(ctx context.Context, tx *query.Query, worktreeID, dispatchID, sessionID string, mode WorktreeMode, now string) error {
+	leaseMode := worktreeModeToLeaseMode(mode)
 	holderKey := "dispatch:" + strings.TrimSpace(dispatchID)
 	l := tx.WorktreeLease
 	existing, err := l.WithContext(ctx).Where(l.WorktreeID.Eq(worktreeID)).Find()
@@ -824,6 +828,7 @@ func (s *Service) compensateFailedReassignLease(
 	prevDispatch *model.DelegationDispatch,
 	msgID string,
 	eventWaitID *string,
+	leaseMode WorktreeMode,
 ) {
 	if priorTask == nil {
 		return
@@ -858,7 +863,7 @@ func (s *Service) compensateFailedReassignLease(
 				return nil, err
 			}
 			if priorTask.WorktreeID != nil && *priorTask.WorktreeID != "" {
-				if err := upsertWorktreeLeaseInTx(compCtx, tx, *priorTask.WorktreeID, prevDispatch.ID, prevDispatch.SessionID, WorktreeModeExistingExclusive, now); err != nil {
+				if err := upsertWorktreeLeaseInTx(compCtx, tx, *priorTask.WorktreeID, prevDispatch.ID, prevDispatch.SessionID, leaseMode, now); err != nil {
 					return nil, err
 				}
 			}
@@ -867,10 +872,10 @@ func (s *Service) compensateFailedReassignLease(
 		if _, err := tx.DelegationTask.WithContext(compCtx).
 			Where(tx.DelegationTask.ID.Eq(priorTask.ID)).
 			UpdateSimple(
-				ports.NullableStringAssign(tx.DelegationTask.ActiveDispatchID, priorTask.ActiveDispatchID),
-				ports.NullableStringAssign(tx.DelegationTask.AssignedBotID, priorTask.AssignedBotID),
-				ports.NullableStringAssign(tx.DelegationTask.AssignedSessionID, priorTask.AssignedSessionID),
-				ports.NullableStringAssign(tx.DelegationTask.WorktreeID, priorTask.WorktreeID),
+				dalfield.NullableString(tx.DelegationTask.ActiveDispatchID, priorTask.ActiveDispatchID),
+				dalfield.NullableString(tx.DelegationTask.AssignedBotID, priorTask.AssignedBotID),
+				dalfield.NullableString(tx.DelegationTask.AssignedSessionID, priorTask.AssignedSessionID),
+				dalfield.NullableString(tx.DelegationTask.WorktreeID, priorTask.WorktreeID),
 				tx.DelegationTask.Status.Value(priorTask.Status),
 				tx.DelegationTask.Revision.Value(restoredRev),
 				tx.DelegationTask.UpdatedAt.Value(now),
@@ -1093,11 +1098,7 @@ func optionalString(s string) *string {
 }
 
 func mapKeys(set map[string]struct{}) []string {
-	keys := make([]string, 0, len(set))
-	for k := range set {
-		keys = append(keys, k)
-	}
-	return keys
+	return slices.Collect(maps.Keys(set))
 }
 
 func slugifyTitle(title string) string {

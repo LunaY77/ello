@@ -3,79 +3,18 @@ package bot_test
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/app/server"
-	"github.com/cloudwego/hertz/pkg/network/standard"
-
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
-	"github.com/LunaY77/ello/server/biz/middleware"
-	"github.com/LunaY77/ello/server/biz/pack"
-	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 )
-
-func startMemoryTidyTestServer(t *testing.T, bundle *botsvc.SQLiteBundle) *botTestEnv {
-	t.Helper()
-	middleware.RegisterGoPoolPanicHandler(nil)
-
-	botHandler := bothandler.NewHandler(
-		bundle.Bots, bundle.Folders, bundle.Memory, bundle.Items, bundle.Inbox, bundle.Waiters,
-	)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen 127.0.0.1:0: %v", err)
-	}
-	addr := ln.Addr().String()
-	h := server.New(
-		server.WithListener(ln),
-		server.WithTransport(standard.NewTransporter),
-		server.WithCustomBinder(pack.NewStrictBinder()),
-		server.WithStreamBody(true),
-		server.WithExitWaitTime(500*time.Millisecond),
-	)
-	h.Use(middleware.Recovery(), middleware.RequestID())
-	botrouter.RegisterWithMiddleware(
-		h,
-		botHandler,
-		nil,
-		middleware.Auth(staticVerifier{token: "bot-admin-token"}),
-		middleware.RequireRole(middleware.RoleLocalAdmin, middleware.RoleUIClient),
-		middleware.Idempotency(middleware.NewMemoryIdempotencyStore()),
-	)
-
-	go func() { _ = h.Run() }()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, dErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if dErr == nil {
-			_ = conn.Close()
-			break
-		}
-		runtime.Gosched()
-	}
-
-	return &botTestEnv{
-		baseURL: "http://" + addr,
-		token:   "bot-admin-token",
-		bundle:  bundle,
-		cleanup: func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = h.Shutdown(ctx)
-			_ = bundle.Close()
-		},
-	}
-}
 
 func TestTriggerBotMemoryTidyHTTPScansSessionsAndSupportsUndo(t *testing.T) {
 	tmp := t.TempDir()
@@ -92,7 +31,7 @@ func TestTriggerBotMemoryTidyHTTPScansSessionsAndSupportsUndo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenSQLiteBundle: %v", err)
 	}
-	env := startMemoryTidyTestServer(t, bundle)
+	env := startBotTestServerWithBundle(t, bundle, attDir)
 	defer env.cleanup()
 
 	// 1. Create Bot via HTTP.

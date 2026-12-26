@@ -3,6 +3,7 @@ package workitem
 import (
 	"context"
 
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 )
 
@@ -400,16 +401,11 @@ type UpdateInput struct {
 	WaitingNote      *string
 	Priority         *Priority
 	OwnerBotID       *string
-	SetParentItemID  bool
-	ParentItemID     *string
-	SetProjectID     bool
-	ProjectID        *string
-	SetWorktreeID    bool
-	WorktreeID       *string
-	SetSessionID     bool
-	SessionID        *string
-	SetSwarmTaskID   bool
-	SwarmTaskID      *string
+	ParentItemID     pack.Patch[string]
+	ProjectID        pack.Patch[string]
+	WorktreeID       pack.Patch[string]
+	SessionID        pack.Patch[string]
+	SwarmTaskID      pack.Patch[string]
 	Force            bool
 	ForceReason      *string
 	CancelReason     *string

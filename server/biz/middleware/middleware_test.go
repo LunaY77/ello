@@ -918,3 +918,34 @@ type fakeAddr struct {
 
 func (a fakeAddr) Network() string { return a.netName }
 func (a fakeAddr) String() string  { return a.value }
+
+type failingSaveIdempotencyStore struct {
+	middleware.IdempotencyStore
+	saveCalls atomic.Int32
+}
+
+func (s *failingSaveIdempotencyStore) Save(_ context.Context, _ middleware.IdempotencyRecord) error {
+	s.saveCalls.Add(1)
+	return errors.New("simulated sqlite disk full")
+}
+
+func TestIdempotencySaveErrorDoesNotDropResponse(t *testing.T) {
+	store := &failingSaveIdempotencyStore{IdempotencyStore: middleware.NewMemoryIdempotencyStore()}
+	h := server.New(server.WithTransport(standard.NewTransporter))
+	h.Use(middleware.Idempotency(store))
+	h.POST("/v1/save-err", func(_ context.Context, c *app.RequestContext) {
+		c.JSON(consts.StatusCreated, map[string]string{"status": "created"})
+	})
+
+	body := `{"name":"x"}`
+	w := ut.PerformRequest(h.Engine, consts.MethodPost, "/v1/save-err",
+		&ut.Body{Body: strings.NewReader(body), Len: len(body)},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "idem-save-err-1"},
+	)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 even when store.Save fails", w.Code)
+	}
+	if store.saveCalls.Load() != 1 {
+		t.Fatalf("expected 1 store.Save call, got %d", store.saveCalls.Load())
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/page"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
@@ -382,7 +383,7 @@ func (s *Service) checkAlreadySettledInTx(
 // List returns persisted event_waits matching filters, ordered newest first.
 // Always returns a non-nil slice.
 func (s *Service) List(ctx context.Context, in ListInput) ([]View, error) {
-	limit := ports.ClampLimit(in.Limit, 50, 200)
+	limit := page.ClampLimit(in.Limit, 50, 200)
 	db := s.db.ReaderDB.WithContext(ctx).Model(&model.EventWait{})
 	if in.TargetBotID != nil && strings.TrimSpace(*in.TargetBotID) != "" {
 		db = db.Where("target_bot_id = ?", strings.TrimSpace(*in.TargetBotID))
