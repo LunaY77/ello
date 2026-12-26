@@ -319,15 +319,15 @@ func (e *Engine) markRunFailed(
 	e.recordInboxFailure(ctx, auto, runID, harnessID, stableCode, safeMsg, sid, rid, nil, true)
 }
 
-func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, state OnceWaitState, outcome json.RawMessage, trust ...*EventTrustContext) {
-	if strings.TrimSpace(wait.Prompt) == "" || e.IsDraining() {
+func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.EventWait, state OnceWaitState, outcome json.RawMessage, trust ...*EventTrustContext) {
+	if strings.TrimSpace(wait.PromptNote) == "" || e.IsDraining() {
 		return
 	}
 	if e.executor == nil {
 		e.logger.Error("automation: once_wait wake dropped because automation executor is not configured", "wait_id", wait.ID)
 		return
 	}
-	botRow, err := e.requireBot(ctx, wait.OwnerBotID)
+	botRow, err := e.requireBot(ctx, wait.TargetBotID)
 	if err != nil || botRow.Enabled == 0 || botRow.Paused != 0 || botRow.ArchivedAt != nil {
 		return
 	}
@@ -339,8 +339,8 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 		projectID  *string
 		worktreeID *string
 	)
-	if wait.OwnerSessionID != nil && strings.TrimSpace(*wait.OwnerSessionID) != "" {
-		ownerSID := strings.TrimSpace(*wait.OwnerSessionID)
+	if wait.TargetSessionID != nil && strings.TrimSpace(*wait.TargetSessionID) != "" {
+		ownerSID := strings.TrimSpace(*wait.TargetSessionID)
 		if sessRow, sErr := e.db.ReaderQuery.Session.WithContext(ctx).
 			Where(e.db.ReaderQuery.Session.ID.Eq(ownerSID)).
 			First(); sErr == nil && sessRow != nil && sessRow.ArchivedAt == nil {
@@ -349,21 +349,25 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 			worktreeID = ports.CleanOptionalText(sessRow.WorktreeID)
 		}
 	}
+	deadlineStr := ""
+	if wait.DeadlineAt != nil {
+		deadlineStr = *wait.DeadlineAt
+	}
 	if state == OnceWaitExpired {
 		src = SourceSchedule
 		rendered = fmt.Sprintf(
 			"[Ello once-wait deadline reached (%s)]\nNo matching event arrived before the deadline; inspect current state now.\n\n%s",
-			wait.DeadlineAt, wait.Prompt,
+			deadlineStr, wait.PromptNote,
 		)
 	} else {
 		src = SourceEvent
-		et := wait.EventType
+		et := wait.MatchRefID
 		evName = &et
 		var verifiedTrust *EventTrustContext
 		if len(trust) > 0 {
 			verifiedTrust = trust[0]
 		}
-		rendered = RenderAutomationPrompt(wait.Prompt, nil, evName, outcome, verifiedTrust)
+		rendered = RenderAutomationPrompt(wait.PromptNote, nil, evName, outcome, verifiedTrust)
 	}
 	runCtx, cleanup := e.registerAsyncRun(ctx)
 	e.spawn(runCtx, func() {
@@ -371,27 +375,27 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 		execOutcome, execErr := e.executor.Execute(runCtx, ports.AutomationExecutionRequest{
 			AutomationID:    wait.ID,
 			AutomationRunID: wait.ID,
-			BotID:           wait.OwnerBotID,
+			BotID:           wait.TargetBotID,
 			HarnessID:       botRow.DefaultHarnessID,
 			SessionID:       sessionID,
 			ProjectID:       projectID,
 			WorktreeID:      worktreeID,
 			Prompt:          rendered,
 			TriggerSource:   src,
-			AutomationName:  "once-wait:" + wait.EventType,
+			AutomationName:  "once-wait:" + wait.MatchRefID,
 			IsOnceWait:      true,
 			EventName:       evName,
 			EventPayload:    outcome,
 		})
 		if execErr != nil {
-			e.logger.Error("automation: once_wait wake execution failed", "wait_id", wait.ID, "event_type", wait.EventType, "err", execErr)
+			e.logger.Error("automation: once_wait wake execution failed", "wait_id", wait.ID, "event_type", wait.MatchRefID, "err", execErr)
 			if e.inboxRecorder != nil {
 				h := botRow.DefaultHarnessID
 				errCode, safeMsg := e.safeErrorSummary(execErr, errno.HarnessExecutionError)
 				_ = e.inboxRecorder.RecordFailure(context.WithoutCancel(runCtx), ports.InboxFailureInput{
-					BotID:        wait.OwnerBotID,
+					BotID:        wait.TargetBotID,
 					RefID:        wait.ID,
-					Title:        fmt.Sprintf("Once-wait %q execution failed", wait.EventType),
+					Title:        fmt.Sprintf("Once-wait %q execution failed", wait.MatchRefID),
 					ErrorCode:    errCode,
 					ErrorMessage: safeMsg,
 					HarnessID:    &h,

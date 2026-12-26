@@ -45,16 +45,12 @@ func isWakeTriggerKind(triggerKind string) bool {
 	return triggerKind == "mailbox_wake" || triggerKind == "swarm_critical_wake"
 }
 
-// persistedRunTriggerKind maps logical scheduling trigger kinds onto the
-// canonical `ck_runs_trigger_kind` enum persisted in `runs.trigger_kind`.
-// `swarm_critical_wake` persists as `mailbox_wake` while preserving its
-// higher PrioritySwarmCritical (90) priority on both `runs` and `run_queue_items`.
+// persistedRunTriggerKind validates and normalizes scheduling trigger kinds onto
+// the canonical `ck_runs_trigger_kind` enum persisted in `runs.trigger_kind`.
 func persistedRunTriggerKind(triggerKind string) string {
 	switch strings.TrimSpace(triggerKind) {
-	case "user", "automation", "delegation", "connector", "approval_resume", "mailbox_wake", "memory_tidy":
+	case "user", "automation", "delegation", "connector", "approval_resume", "mailbox_wake", "swarm_critical_wake", "memory_tidy":
 		return strings.TrimSpace(triggerKind)
-	case "swarm_critical_wake":
-		return "mailbox_wake"
 	default:
 		return "user"
 	}
@@ -271,9 +267,6 @@ func (s *RunScheduler) markLinkedBotMessagesConsumed(
 				return nil, uErr
 			}
 			scope := map[string]string{"bot_id": m.ToBotID}
-			if m.SwarmID != nil && *m.SwarmID != "" {
-				scope["swarm_id"] = *m.SwarmID
-			}
 			if m.ToSessionID != nil {
 				scope["session_id"] = *m.ToSessionID
 			}
@@ -347,9 +340,6 @@ func releaseCancelledQueueMailboxClaimsInTx(
 			return nil, err
 		}
 		scope := map[string]string{"bot_id": m.ToBotID}
-		if m.SwarmID != nil && *m.SwarmID != "" {
-			scope["swarm_id"] = *m.SwarmID
-		}
 		if m.ToSessionID != nil {
 			scope["session_id"] = *m.ToSessionID
 		}
@@ -463,9 +453,9 @@ func (s *RunScheduler) resolveWakeDelayMetadata(ctx context.Context, row *model.
 		}
 	}
 	if dispatchID != "" {
-		if disp, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Select(s.db.ReaderQuery.SwarmDispatch.TaskID).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).
+		if disp, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Select(s.db.ReaderQuery.DelegationDispatch.TaskID).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).
 			First(); err == nil && disp != nil {
 			taskID = strings.TrimSpace(disp.TaskID)
 		}

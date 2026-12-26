@@ -193,7 +193,7 @@ func TestSessionDelegationsAggregationLiveActivityAndSubWorkerCount(t *testing.T
 		t.Fatalf("seed run1: %v", err)
 	}
 	devBot := "bot_dev"
-	if err := db.WriterDB.WithContext(ctx).Create(&model.SwarmTask{
+	if err := db.WriterDB.WithContext(ctx).Create(&model.DelegationTask{
 		ID: task1ID, SwarmID: "swarm_del_1", CoordinatorSessionID: parentSess.ID,
 		OriginBotID: &originLead, Title: "Implement LiveDelegation API",
 		SpecJSON: `{"brief":"Deliver endpoints without exposing ` + leakSecret + `"}`,

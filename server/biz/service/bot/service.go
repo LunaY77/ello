@@ -880,7 +880,6 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 		ComputerTarget:        d.computerTarget,
 		WhoCanAsk:             d.whoCanAsk,
 		AllowedSkillsJSON:     marshalJSONOrDefault(skills, "[]"),
-		PatrolConfigJSON:      marshalOptionalJSON(in.PatrolConfig, "{}"),
 		MemTidyConfigJSON:     marshalOptionalJSON(in.MemTidyConfig, "{}"),
 		NotifyPrefsJSON:       marshalOptionalJSON(in.NotifyPrefs, "{}"),
 		SoulRevision:          soulETag,
@@ -920,7 +919,8 @@ func (s *Service) getBotRow(ctx context.Context, botID string) (*model.Bot, erro
 }
 
 func (s *Service) findBotByNameKey(ctx context.Context, nameKey string) (*model.Bot, bool, error) {
-	row, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.NameKey.Eq(nameKey)).First()
+	b := s.db.ReaderQuery.Bot
+	row, err := b.WithContext(ctx).Where(b.NameKey.Eq(nameKey), b.ArchivedAt.IsNull()).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, nil
@@ -972,7 +972,9 @@ func mapBotWriteError(err error, name string, folderID *string) error {
 		return nil
 	}
 	lower := strings.ToLower(err.Error())
-	if errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(lower, "uq_bots_name_key") || strings.Contains(lower, "bots.name_key") {
+	if errors.Is(err, gorm.ErrDuplicatedKey) ||
+		strings.Contains(lower, "uq_bots_active_name_key") ||
+		strings.Contains(lower, "bots.name_key") {
 		return errno.Conflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", name)).WithCause(err)
 	}
 	if folderID != nil && (errors.Is(err, gorm.ErrForeignKeyViolated) || strings.Contains(lower, "foreign key")) {
@@ -1001,7 +1003,6 @@ func buildBotUpdatePlan(in UpdateBotInput) (botUpdatePlan, string, error) {
 		muted:            in.Muted,
 		defaultFast:      in.DefaultFast,
 		allowedSkills:    in.AllowedSkills,
-		patrolConfig:     in.PatrolConfig,
 		memTidyConfig:    in.MemTidyConfig,
 		notifyPrefs:      in.NotifyPrefs,
 	}
@@ -1107,9 +1108,6 @@ func buildBotUpdateAssigns(tx *query.Query, p botUpdatePlan, nextRev int64, now 
 	}
 	if p.allowedSkills != nil {
 		assigns = append(assigns, b.AllowedSkillsJSON.Value(marshalJSONOrDefault(*p.allowedSkills, "[]")))
-	}
-	if p.patrolConfig != nil {
-		assigns = append(assigns, b.PatrolConfigJSON.Value(marshalJSONOrDefault(p.patrolConfig, "{}")))
 	}
 	if p.memTidyConfig != nil {
 		assigns = append(assigns, b.MemTidyConfigJSON.Value(marshalJSONOrDefault(p.memTidyConfig, "{}")))
@@ -1327,7 +1325,7 @@ func assembleBotView(row *model.Bot, m *botHydrationMaps) View {
 		ComputerTarget:        row.ComputerTarget,
 		WhoCanAsk:             row.WhoCanAsk,
 		AllowedSkills:         parseJSONStringSlice(row.AllowedSkillsJSON),
-		PatrolConfig:          parseJSONStructWithDefaults(row.PatrolConfigJSON, DefaultPatrolConfig()),
+		PatrolConfig:          DefaultPatrolConfig(),
 		MemTidyConfig:         parseJSONStructWithDefaults(row.MemTidyConfigJSON, DefaultMemoryTidyConfig()),
 		NotifyPrefs:           parseJSONStructWithDefaults(row.NotifyPrefsJSON, DefaultNotifyPrefs()),
 		ProjectIDs:            projectIDs,

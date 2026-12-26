@@ -128,7 +128,6 @@ func TestHTTPPromoteSessionQueueItemInterruptAndQueryValidation(t *testing.T) {
 			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
-			PatrolConfigJSON:      "{}",
 			MemTidyConfigJSON:     "{}",
 			NotifyPrefsJSON:       "{}",
 			Revision:              1,

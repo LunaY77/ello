@@ -2,16 +2,16 @@
 // event and one-shot deadline wait engine (`event_waits`).
 //
 // Concurrency & atomicity invariants:
-//   - Early event resolution (delegate settlement, mail reply, approval
-//     resolution, external event) executes inside the same SQLite BEGIN
-//     IMMEDIATE WriteTx as the domain state change (`ResolveMatchingInTx`),
-//     transitioning `state = 'active'` -> `'resolved_by_event'` atomically.
-//     This immediately voids any armed `deadline_at` timer so the target
-//     session is NEVER woken twice.
+//   - Early event resolution (delegate settlement, mail reply, external event)
+//     executes inside the same SQLite BEGIN IMMEDIATE WriteTx as the domain
+//     state change (`ResolveMatchingInTx`), transitioning `state = 'active'` ->
+//     `'resolved_by_event'` atomically and persisting `outcome_json`. This
+//     immediately voids any armed `deadline_at` timer so the target session is
+//     never woken twice.
 //   - Timeout sweeps (`SweepDueTimeouts`) claim due rows via an atomic
 //     compare-and-swap `WHERE id = ? AND state = 'active'` update to
-//     `'timed_out'` before delivering a structured wake carrying live target
-//     diagnostics.
+//     `'timed_out'` with structured `outcome_json` before delivering a wake
+//     carrying live target diagnostics.
 //   - Active waits persist in SQLite across server restarts and resume
 //     scanning automatically when the automation scheduler starts.
 package eventwait
@@ -27,11 +27,10 @@ type WaitKind string
 
 // Canonical event_waits.wait_kind values enforced by ck_event_waits_kind.
 const (
-	WaitKindDelegateSettled  WaitKind = "delegate_settled"
-	WaitKindMailReply        WaitKind = "mail_reply"
-	WaitKindApprovalResolved WaitKind = "approval_resolved"
-	WaitKindTimer            WaitKind = "timer"
-	WaitKindExternalEvent    WaitKind = "external_event"
+	WaitKindDelegateSettled WaitKind = "delegate_settled"
+	WaitKindMailReply       WaitKind = "mail_reply"
+	WaitKindTimer           WaitKind = "timer"
+	WaitKindExternalEvent   WaitKind = "external_event"
 )
 
 // WaitState represents the lifecycle state of an event_waits row.
@@ -93,19 +92,9 @@ type eventWaitOutboxPatch struct {
 	ResolvedAt *string `json:"resolved_at,omitempty"`
 }
 
-func isCreatableWaitKind(k WaitKind) bool {
-	switch k {
-	case WaitKindDelegateSettled, WaitKindMailReply, WaitKindTimer, WaitKindExternalEvent:
-		return true
-	default:
-		return false
-	}
-}
-
 func isValidWaitKind(k WaitKind) bool {
 	switch k {
-	case WaitKindDelegateSettled, WaitKindMailReply, WaitKindApprovalResolved,
-		WaitKindTimer, WaitKindExternalEvent:
+	case WaitKindDelegateSettled, WaitKindMailReply, WaitKindTimer, WaitKindExternalEvent:
 		return true
 	default:
 		return false
@@ -121,11 +110,18 @@ func isValidWaitState(st WaitState) bool {
 	}
 }
 
+func derefSessionID(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 func rowToView(r *model.EventWait) View {
 	return View{
 		ID:              r.ID,
 		TargetBotID:     r.TargetBotID,
-		TargetSessionID: r.TargetSessionID,
+		TargetSessionID: derefSessionID(r.TargetSessionID),
 		WorkItemID:      r.WorkItemID,
 		WaitKind:        WaitKind(r.WaitKind),
 		MatchRefID:      r.MatchRefID,

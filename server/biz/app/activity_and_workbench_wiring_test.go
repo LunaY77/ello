@@ -88,14 +88,21 @@ func TestAppFourDomainSessionActivityOfferSilenceAndWorkbenchWiring(t *testing.T
 	if err := rt.DB.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).Count(&msgCnt).Error; err != nil {
 		t.Fatalf("count bot_messages: %v", err)
 	}
-	if err := rt.DB.ReaderDB.WithContext(ctx).Model(&model.SwarmTask{}).Count(&taskCnt).Error; err != nil {
-		t.Fatalf("count swarm_tasks: %v", err)
+	if err := rt.DB.ReaderDB.WithContext(ctx).Model(&model.DelegationTask{}).Count(&taskCnt).Error; err != nil {
+		t.Fatalf("count delegation_tasks: %v", err)
 	}
 	if msgCnt != 0 || taskCnt != 0 {
-		t.Fatalf("ResolveBotOffer polluted mailbox/swarms: bot_messages=%d swarm_tasks=%d, want 0/0", msgCnt, taskCnt)
+		t.Fatalf("ResolveBotOffer polluted mailbox/swarms: bot_messages=%d delegation_tasks=%d, want 0/0", msgCnt, taskCnt)
 	}
 
 	// 2. Domain 1: work_item create + status transition -> session.activity.
+	nowISO := rt.DB.NowISO()
+	if err := rt.DB.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: "run_act_1", SessionID: leadSID, BotID: leadBot.ID, HarnessID: "native",
+		Status: "running", TriggerKind: "user", CreatedAt: nowISO,
+	}); err != nil {
+		t.Fatalf("seed run_act_1: %v", err)
+	}
 	caller := workitem.InternalCallerScope{RunID: "run_act_1", SessionID: leadSID, BotID: leadBot.ID}
 	originID := leadBot.ID
 	sidPtr := leadSID
@@ -359,7 +366,7 @@ func TestDescribeOnceWaitActivityTarget(t *testing.T) {
 	wiID := "  wi_362_target  "
 	cases := []struct {
 		name      string
-		row       *model.OnceWait
+		row       *model.EventWait
 		wantLabel string
 		wantKind  sessjournal.ActivityTargetKind
 		wantID    string
@@ -373,7 +380,7 @@ func TestDescribeOnceWaitActivityTarget(t *testing.T) {
 		},
 		{
 			name: "github PR subject takes precedence over work_item_id",
-			row: &model.OnceWait{
+			row: &model.EventWait{
 				EventFilterJSON: `{"host":"github.com","subject":"LunaY77/ello#362"}`,
 				WorkItemID:      &wiID,
 			},
@@ -383,7 +390,7 @@ func TestDescribeOnceWaitActivityTarget(t *testing.T) {
 		},
 		{
 			name: "empty event filter still resolves linked work_item_id",
-			row: &model.OnceWait{
+			row: &model.EventWait{
 				EventFilterJSON: "",
 				WorkItemID:      &wiID,
 			},
@@ -393,7 +400,7 @@ func TestDescribeOnceWaitActivityTarget(t *testing.T) {
 		},
 		{
 			name: "event filter without subject resolves linked work_item_id",
-			row: &model.OnceWait{
+			row: &model.EventWait{
 				EventFilterJSON: `{"host":"github.com"}`,
 				WorkItemID:      &wiID,
 			},

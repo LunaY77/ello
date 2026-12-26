@@ -219,9 +219,8 @@ func TestSwarmWaitFastPathConsumesCoordinatorWakeAndCancelsQueueItem(t *testing.
 	dispID := spawnRes.Dispatch.ID
 	workerSessID := *spawnRes.Task.AssignedSessionID
 
-	swarmPtr := spawnRes.Task.SwarmID
 	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
-		ID: "bmsg_unrelated_fast_1", SwarmID: &swarmPtr, FromBotID: worker.BotID,
+		ID: "bmsg_unrelated_fast_1", FromBotID: worker.BotID,
 		ToBotID: coord.BotID, ToSessionID: &coord.SessionID, Kind: "handoff",
 		PayloadJSON: `{"body":"unrelated"}`, Status: "pending", CreatedAt: now,
 	}); err != nil {

@@ -17,7 +17,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-func TestChangeEventOutboxAtomicityAndPagination(t *testing.T) {
+func TestChangeEventOutboxAtomicityPaginationAndBatchedPrune(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
@@ -25,62 +25,53 @@ func TestChangeEventOutboxAtomicityAndPagination(t *testing.T) {
 		Clock: func() time.Time { return now },
 	})
 
-	latest, err := pair.LatestChangeEventSeq(ctx)
+	latest, err := pair.ChangeEvents().LatestSeq(ctx)
 	if err != nil || latest != 0 {
-		t.Fatalf("expected empty LatestChangeEventSeq == 0, got seq=%d err=%v", latest, err)
+		t.Fatalf("expected empty LatestSeq == 0, got seq=%d err=%v", latest, err)
 	}
 
 	// Rolled-back transaction must NOT commit its change_events row.
 	sentinelErr := errors.New("force rollback")
-	err = pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if _, appendErr := pair.AppendChangeEvent(ctx, tx, dal.OutboxEvent{
+	err = pair.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		return []dal.OutboxEvent{{
 			Entity:   "bot",
 			Action:   dal.ChangeActionCreated,
 			EntityID: "bot_rolled_back",
-		}); appendErr != nil {
-			return nil, appendErr
-		}
-		return nil, sentinelErr
+		}}, sentinelErr
 	})
 	if !errors.Is(err, sentinelErr) {
 		t.Fatalf("expected sentinelErr, got %v", err)
 	}
-	latest, err = pair.LatestChangeEventSeq(ctx)
+	latest, err = pair.ChangeEvents().LatestSeq(ctx)
 	if err != nil || latest != 0 {
 		t.Fatalf("expected 0 committed events after rollback, got seq=%d err=%v", latest, err)
 	}
 
-	// Commit 5 events across 2 timestamps so we can test PruneBefore + ResyncRequired.
+	// Commit 5 events across 5 minutes so we can test ListPage + PruneBefore + ResyncRequired.
 	for i := 1; i <= 5; i++ {
-		ev, appendErr := pair.ChangeEvents().Append(ctx, dal.OutboxEvent{
-			Entity:   "bot",
-			Action:   dal.ChangeActionUpdated,
-			EntityID: fmt.Sprintf("bot_%d", i),
-			Scope:    map[string]any{"index": i},
-			Patch:    map[string]any{"step": i},
+		rows, appendErr := pair.WriteTxWithEvents(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+			return []dal.OutboxEvent{{
+				Entity:   "bot",
+				Action:   dal.ChangeActionUpdated,
+				EntityID: fmt.Sprintf("bot_%d", i),
+				Scope:    map[string]any{"index": i},
+				Patch:    map[string]any{"step": i},
+			}}, nil
 		})
-		if appendErr != nil {
-			t.Fatalf("append event %d failed: %v", i, appendErr)
+		if appendErr != nil || len(rows) != 1 {
+			t.Fatalf("append event %d failed: rows=%d err=%v", i, len(rows), appendErr)
 		}
-		if ev.Seq != int64(i) {
-			t.Fatalf("expected seq=%d, got %d", i, ev.Seq)
+		if rows[0].Seq != int64(i) {
+			t.Fatalf("expected seq=%d, got %d", i, rows[0].Seq)
 		}
 		now = now.Add(time.Minute)
-	}
-
-	after2, err := pair.ListChangeEventsAfter(ctx, 2, 2)
-	if err != nil {
-		t.Fatalf("ListChangeEventsAfter failed: %v", err)
-	}
-	if len(after2) != 2 || after2[0].Seq != 3 || after2[1].Seq != 4 {
-		t.Fatalf("unexpected ListChangeEventsAfter(2, 2): %+v", after2)
 	}
 
 	page, err := pair.ChangeEvents().ListPage(ctx, 1, 2)
 	if err != nil {
 		t.Fatalf("ListPage failed: %v", err)
 	}
-	if !page.HasMore || page.ResyncRequired || page.LatestSeq != 5 || len(page.Items) != 2 {
+	if !page.HasMore || page.ResyncRequired || page.LatestSeq != 5 || len(page.Items) != 2 || page.Items[0].Seq != 2 {
 		t.Fatalf("unexpected ListPage result: %+v", page)
 	}
 
@@ -130,8 +121,12 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	if !errors.Is(dupErr, errno.Conflict) {
 		t.Fatalf("expected errno.Conflict on duplicate code_hash, got: %v", dupErr)
 	}
+	lookedUp, err := pairRepo.GetByCodeHash(ctx, "sha256_unique_code_1")
+	if err != nil || lookedUp.ID != ps.ID {
+		t.Fatalf("GetByCodeHash failed: row=%+v err=%v", lookedUp, err)
+	}
 
-	// Race 10 goroutines trying to consume the exact same one-time pairing code:
+	// Race 10 goroutines trying to consume the exact same one-time pairing session:
 	// strictly 1 must succeed and 9 must fail with errno.AuthPairingInvalid.
 	var wins atomic.Int64
 	var invalidCount atomic.Int64
@@ -149,7 +144,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 				TokenPrefix: "dev_01",
 				Platform:    "android",
 			}
-			_, created, consumeErr := pairRepo.ConsumeAndCreateDevice(ctx, "sha256_unique_code_1", dev)
+			_, created, consumeErr := pairRepo.ConsumeByIDAndCreateDevice(ctx, ps.ID, now, dev)
 			switch {
 			case consumeErr == nil:
 				wins.Add(1)
@@ -163,7 +158,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	}
 	wg.Wait()
 	if wins.Load() != 1 || invalidCount.Load() != 9 {
-		t.Fatalf("expected strictly 1 win and 9 PairingCodeInvalid, got wins=%d invalid=%d", wins.Load(), invalidCount.Load())
+		t.Fatalf("expected strictly 1 win and 9 AuthPairingInvalid, got wins=%d invalid=%d", wins.Load(), invalidCount.Load())
 	}
 
 	devID := winningDevID.Load().(string)
@@ -193,11 +188,11 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	if err != nil || revoked.RevokedAt == nil {
 		t.Fatalf("Revoke failed: row=%+v err=%v", revoked, err)
 	}
-	// Verify Outbox events for Rename (updated + role) and Revoke (deleted + name/role/revoked_at).
-	devEvents, err := pair.ListChangeEventsAfter(ctx, 0, 10)
-	if err != nil || len(devEvents) != 3 {
-		t.Fatalf("expected 3 device change_events (created, updated, deleted), got len=%d err=%v", len(devEvents), err)
+	page, err := pair.ChangeEvents().ListPage(ctx, 0, 10)
+	if err != nil || len(page.Items) != 3 {
+		t.Fatalf("expected 3 device change_events (created, updated, deleted), got len=%d err=%v", len(page.Items), err)
 	}
+	devEvents := page.Items
 	if devEvents[1].Action != dal.ChangeActionUpdated || devEvents[1].PatchJSON == nil {
 		t.Fatalf("expected rename event action=updated with patch, got %+v", devEvents[1])
 	}
@@ -209,7 +204,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 		t.Fatalf("unexpected rename patch: %+v", renamePatch)
 	}
 	if devEvents[2].Action != dal.ChangeActionDeleted || devEvents[2].PatchJSON == nil {
-		t.Fatalf("expected revoke event action=deleted (for device.revoked SSE) with patch, got %+v", devEvents[2])
+		t.Fatalf("expected revoke event action=deleted with patch, got %+v", devEvents[2])
 	}
 	var revokePatch map[string]any
 	if err := json.Unmarshal([]byte(*devEvents[2].PatchJSON), &revokePatch); err != nil {
@@ -228,21 +223,19 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 		t.Fatalf("expected 1 device with IncludeRevoked=true, got %d err=%v", len(allAfter), err)
 	}
 
-	// Expired pairing session must fail with errno.AuthPairingInvalid, including
-	// when expires_at omits fractional seconds ("...T10:00:00Z") while clock has
-	// milliseconds ("...T10:00:00.500Z"), where raw string compare ('Z' > '.')
-	// previously bypassed expiration.
+	// Expired pairing session must fail with errno.AuthPairingInvalid.
 	now = time.Date(2026, 12, 15, 10, 0, 0, 500*int(time.Millisecond), time.UTC)
+	expPSID := constants.MustNewPrefixedID(constants.PrefixPairingSession)
 	if err := pair.WriterQuery.PairingSession.WithContext(ctx).Create(&model.PairingSession{
-		ID:        constants.MustNewPrefixedID(constants.PrefixPairingSession),
+		ID:        expPSID,
 		CodeHash:  "sha256_expired_rfc3339_no_millis",
 		Role:      "execution_node",
 		ExpiresAt: "2026-12-15T10:00:00Z",
 		CreatedAt: "2026-12-15T09:55:00Z",
 	}); err != nil {
-		t.Fatalf("insert non-millis expired pairing session failed: %v", err)
+		t.Fatalf("insert expired pairing session failed: %v", err)
 	}
-	_, _, noMillisErr := pairRepo.ConsumeAndCreateDevice(ctx, "sha256_expired_rfc3339_no_millis", &model.PairedDevice{
+	_, _, noMillisErr := pairRepo.ConsumeByIDAndCreateDevice(ctx, expPSID, now, &model.PairedDevice{
 		ID:          constants.MustNewPrefixedID(constants.PrefixDevice),
 		Name:        "NodeNoMillis",
 		TokenHash:   "hmac_exp_nm",
@@ -250,7 +243,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 		Platform:    "linux",
 	})
 	if !errors.Is(noMillisErr, errno.AuthPairingInvalid) {
-		t.Fatalf("expected errno.AuthPairingInvalid for 500ms-expired non-millis RFC3339 code, got: %v", noMillisErr)
+		t.Fatalf("expected errno.AuthPairingInvalid for 500ms-expired RFC3339 code, got: %v", noMillisErr)
 	}
 
 	// PairingSessionRepo.Create must normalize RFC3339 offsets to canonical UTC
@@ -267,6 +260,9 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	if normPS.ExpiresAt != "2026-12-15T10:05:00.000Z" {
 		t.Fatalf("expected normalized ExpiresAt, got %q", normPS.ExpiresAt)
 	}
+	if err := pairRepo.Revoke(ctx, normPS.ID); err != nil {
+		t.Fatalf("Revoke pairing session failed: %v", err)
+	}
 	if err := pairRepo.Create(ctx, &model.PairingSession{
 		ID:        constants.MustNewPrefixedID(constants.PrefixPairingSession),
 		CodeHash:  "sha256_bad_ts",
@@ -277,7 +273,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	}
 }
 
-func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
+func TestAppSettingRepoGet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pair := dal.OpenMigratedMemoryDB(t)
@@ -286,62 +282,21 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 	if _, err := repo.Get(ctx, "missing"); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected errno.NotFound for missing setting, got: %v", err)
 	}
-
-	if _, err := repo.Set(ctx, "ui.bad", "{not-valid-json", nil); !errors.Is(err, errno.ValidationError) {
-		t.Fatalf("expected errno.ValidationError for invalid value_json, got: %v", err)
+	if err := pair.WriterQuery.AppSetting.WithContext(ctx).Create(&model.AppSetting{
+		Key:       "ui.theme",
+		ValueJSON: `"dark"`,
+		Revision:  1,
+		UpdatedAt: pair.NowISO(),
+	}); err != nil {
+		t.Fatalf("seed app_setting: %v", err)
 	}
-
-	created, err := repo.Set(ctx, "ui.theme", `"dark"`, nil)
-	if err != nil || created.Revision != 1 {
-		t.Fatalf("Set create failed: row=%+v err=%v", created, err)
-	}
-
-	rev1 := int64(1)
-	updated, err := repo.Set(ctx, "ui.theme", `{"mode":"light"}`, &rev1)
-	if err != nil || updated.Revision != 2 || updated.ValueJSON != `{"mode":"light"}` {
-		t.Fatalf("optimistic Set failed: row=%+v err=%v", updated, err)
-	}
-
-	// Stale revision 1 must now return errno.RevisionConflict.
-	if _, err := repo.Set(ctx, "ui.theme", `"system"`, &rev1); !errors.Is(err, errno.RevisionConflict) {
-		t.Fatalf("expected errno.RevisionConflict on stale revision, got: %v", err)
-	}
-
-	// Expected revision on non-existent key must return errno.NotFound.
-	if _, err := repo.Set(ctx, "ui.nonexistent", `"x"`, &rev1); !errors.Is(err, errno.NotFound) {
-		t.Fatalf("expected errno.NotFound on missing optimistic key, got: %v", err)
-	}
-
-	if err := repo.Delete(ctx, "ui.theme"); err != nil {
-		t.Fatalf("Delete failed: %v", err)
-	}
-	if err := repo.Delete(ctx, "ui.theme"); !errors.Is(err, errno.NotFound) {
-		t.Fatalf("expected errno.NotFound on double Delete, got: %v", err)
-	}
-
-	events, err := pair.ListChangeEventsAfter(ctx, 0, 10)
-	if err != nil || len(events) != 3 {
-		t.Fatalf("expected 3 change_events (created, updated, deleted), got len=%d err=%v", len(events), err)
-	}
-	// Verify Outbox patch uses the canonical "value" field name (not "value_json").
-	var createdPatch map[string]any
-	if events[0].PatchJSON == nil || json.Unmarshal([]byte(*events[0].PatchJSON), &createdPatch) != nil {
-		t.Fatalf("expected valid created patch_json, got %+v", events[0])
-	}
-	if createdPatch["key"] != "ui.theme" || createdPatch["value"] != "dark" {
-		t.Fatalf("unexpected settings created patch: %+v", createdPatch)
-	}
-	var updatedPatch map[string]any
-	if events[1].PatchJSON == nil || json.Unmarshal([]byte(*events[1].PatchJSON), &updatedPatch) != nil {
-		t.Fatalf("expected valid updated patch_json, got %+v", events[1])
-	}
-	valObj, ok := updatedPatch["value"].(map[string]any)
-	if !ok || valObj["mode"] != "light" {
-		t.Fatalf("expected decoded JSON object under patch.value, got %+v", updatedPatch)
+	row, err := repo.Get(ctx, "ui.theme")
+	if err != nil || row.ValueJSON != `"dark"` || row.Revision != 1 {
+		t.Fatalf("Get failed: row=%+v err=%v", row, err)
 	}
 }
 
-func TestIdempotencyKeyRepoConflictReservationAndExpiry(t *testing.T) {
+func TestIdempotencyKeyRepoConflictReservationAndBatchedPurge(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
@@ -400,34 +355,51 @@ func TestIdempotencyKeyRepoConflictReservationAndExpiry(t *testing.T) {
 		t.Fatalf("expected strictly 1 TryReserve winner, got %d", won.Load())
 	}
 
-	// Advance clock past TTL and verify Lookup treats entry as expired and PurgeExpired removes both.
-	now = now.Add(2 * time.Hour)
-	// Also seed a non-millisecond RFC3339 row expired by 500ms to verify parsed comparison.
-	nowWithMillis := now.Add(500 * time.Millisecond)
-	now = nowWithMillis
-	if err := pair.WriterQuery.IdempotencyKey.WithContext(ctx).Create(&model.IdempotencyKey{
-		IdemKey:      "req-nomillis",
-		Method:       "POST",
-		Route:        "/v1/bots",
-		RequestHash:  "hash-nm",
-		StatusCode:   200,
-		ResponseJSON: `{}`,
-		CreatedAt:    "2026-12-15T11:00:00Z",
-		ExpiresAt:    nowWithMillis.Truncate(time.Second).Format(time.RFC3339),
-	}); err != nil {
-		t.Fatalf("seed non-millis idempotency_key failed: %v", err)
+	// Seed 1,050 additional expired entries + 2 active entries to exercise multi-batch index-backed purge.
+	expiredISO := dal.FormatISO(now.Add(30 * time.Minute))
+	activeISO := dal.FormatISO(now.Add(4 * time.Hour))
+	batchRows := make([]*model.IdempotencyKey, 0, 1052)
+	for i := 0; i < 1050; i++ {
+		batchRows = append(batchRows, &model.IdempotencyKey{
+			IdemKey:      fmt.Sprintf("expired-%04d", i),
+			Method:       "POST",
+			Route:        "/v1/bots",
+			RequestHash:  "h",
+			StatusCode:   200,
+			ResponseJSON: `{}`,
+			CreatedAt:    dal.FormatISO(now),
+			ExpiresAt:    expiredISO,
+		})
 	}
-	missNM, foundNM, err := repo.Lookup(ctx, "req-nomillis", "POST", "/v1/bots", "hash-nm")
-	if err != nil || foundNM || missNM != nil {
-		t.Fatalf("expected nil lookup for 500ms-expired non-millis key, got row=%+v found=%v err=%v", missNM, foundNM, err)
+	for i := 0; i < 2; i++ {
+		batchRows = append(batchRows, &model.IdempotencyKey{
+			IdemKey:      fmt.Sprintf("active-%d", i),
+			Method:       "POST",
+			Route:        "/v1/bots",
+			RequestHash:  "h",
+			StatusCode:   200,
+			ResponseJSON: `{}`,
+			CreatedAt:    dal.FormatISO(now),
+			ExpiresAt:    activeISO,
+		})
+	}
+	if err := pair.WriterQuery.IdempotencyKey.WithContext(ctx).CreateInBatches(batchRows, 200); err != nil {
+		t.Fatalf("seed batch idempotency_keys: %v", err)
 	}
 
+	// Advance clock past 2h so req-1, reserve-1, and all 1,050 expired-* entries expire,
+	// while the 2 active-* entries remain valid.
+	now = now.Add(2 * time.Hour)
 	miss, found, err := repo.Lookup(ctx, "req-1", "POST", "/v1/bots", "hash-a")
 	if err != nil || found || miss != nil {
 		t.Fatalf("expected nil lookup after expiry, got row=%+v found=%v err=%v", miss, found, err)
 	}
 	purged, err := repo.PurgeExpired(ctx)
-	if err != nil || purged != 3 {
-		t.Fatalf("expected 3 purged keys, got purged=%d err=%v", purged, err)
+	if err != nil || purged != 1052 {
+		t.Fatalf("expected 1052 purged keys across batches, got purged=%d err=%v", purged, err)
+	}
+	remaining, err := pair.ReaderQuery.IdempotencyKey.WithContext(ctx).Count()
+	if err != nil || remaining != 2 {
+		t.Fatalf("expected 2 active keys remaining after purge, got %d err=%v", remaining, err)
 	}
 }

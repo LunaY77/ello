@@ -1099,10 +1099,10 @@ func (a *automationExecutorAdapter) handleOnceWaitTriggeredNotices(
 	if waitID == "" {
 		return
 	}
-	var waitRow *model.OnceWait
+	var waitRow *model.EventWait
 	if a.db != nil {
-		if row, err := a.db.ReaderQuery.OnceWait.WithContext(ctx).
-			Where(a.db.ReaderQuery.OnceWait.ID.Eq(waitID)).
+		if row, err := a.db.ReaderQuery.EventWait.WithContext(ctx).
+			Where(a.db.ReaderQuery.EventWait.ID.Eq(waitID)).
 			First(); err == nil && row != nil {
 			waitRow = row
 		}
@@ -1117,7 +1117,7 @@ func (a *automationExecutorAdapter) handleOnceWaitTriggeredNotices(
 func (a *automationExecutorAdapter) emitOnceWaitOverActivity(
 	ctx context.Context,
 	sessionID, waitID string,
-	waitRow *model.OnceWait,
+	waitRow *model.EventWait,
 	req ports.AutomationExecutionRequest,
 ) {
 	if a == nil || a.activity == nil {
@@ -1148,7 +1148,7 @@ func (a *automationExecutorAdapter) emitOnceWaitOverActivity(
 func (a *automationExecutorAdapter) recordOnceWaitWorkItemEvent(
 	ctx context.Context,
 	waitID string,
-	waitRow *model.OnceWait,
+	waitRow *model.EventWait,
 	req ports.AutomationExecutionRequest,
 ) {
 	if a == nil || waitRow == nil || waitRow.WorkItemID == nil || strings.TrimSpace(*waitRow.WorkItemID) == "" {
@@ -1171,7 +1171,7 @@ func (a *automationExecutorAdapter) recordOnceWaitWorkItemEvent(
 	}
 }
 
-func extractOnceWaitPRSubject(row *model.OnceWait) string {
+func extractOnceWaitPRSubject(row *model.EventWait) string {
 	if row == nil || strings.TrimSpace(row.EventFilterJSON) == "" {
 		return ""
 	}
@@ -1192,7 +1192,7 @@ func extractOnceWaitPRSubject(row *model.OnceWait) string {
 	return subj
 }
 
-func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.AutomationExecutionRequest) string {
+func formatOnceWaitTriggerSummaryZH(row *model.EventWait, req ports.AutomationExecutionRequest) string {
 	raw := strings.ToLower(strings.TrimSpace(resolveOnceWaitTriggerSummary(row, req)))
 	switch raw {
 	case "github.ci_passed":
@@ -1223,7 +1223,7 @@ func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.AutomationExe
 	case "deadline_expired":
 		return "到达等待截止时间"
 	default:
-		if row != nil && strings.TrimSpace(row.State) == "expired" {
+		if row != nil && strings.TrimSpace(row.State) == "timed_out" {
 			return "到达等待截止时间"
 		}
 		if raw == "" || raw == "triggered" {
@@ -1233,7 +1233,7 @@ func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.AutomationExe
 	}
 }
 
-func extractOnceWaitReviewState(row *model.OnceWait, req ports.AutomationExecutionRequest) string {
+func extractOnceWaitReviewState(row *model.EventWait, req ports.AutomationExecutionRequest) string {
 	parseState := func(raw []byte) string {
 		if len(raw) == 0 {
 			return ""
@@ -1266,7 +1266,7 @@ func extractOnceWaitReviewState(row *model.OnceWait, req ports.AutomationExecuti
 }
 
 func describeOnceWaitActivityTarget(
-	row *model.OnceWait,
+	row *model.EventWait,
 	fallbackID, sessionID string,
 ) (subjectLabel string, targetKind sessionjournal.ActivityTargetKind, targetID string) {
 	if row != nil {
@@ -1292,7 +1292,7 @@ func describeOnceWaitActivityTarget(
 	return fallbackID, sessionjournal.ActivityTargetSession, sessionID
 }
 
-func resolveOnceWaitTriggerSummary(row *model.OnceWait, req ports.AutomationExecutionRequest) string {
+func resolveOnceWaitTriggerSummary(row *model.EventWait, req ports.AutomationExecutionRequest) string {
 	if row != nil && row.OutcomeJSON != nil && strings.TrimSpace(*row.OutcomeJSON) != "" {
 		var outcome struct {
 			EventType string `json:"event_type"`
@@ -1324,7 +1324,7 @@ func resolveOnceWaitTriggerSummary(row *model.OnceWait, req ports.AutomationExec
 	if req.EventName != nil && strings.TrimSpace(*req.EventName) != "" {
 		return strings.TrimSpace(*req.EventName)
 	}
-	if row != nil && strings.TrimSpace(row.State) == "expired" {
+	if row != nil && strings.TrimSpace(row.State) == "timed_out" {
 		return "deadline_expired"
 	}
 	return "triggered"

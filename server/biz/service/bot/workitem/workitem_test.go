@@ -105,7 +105,7 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 	scopeB := workitem.InternalCallerScope{RunID: "run_b", SessionID: fx.sessB, BotID: fx.botB}
 	scopeC := workitem.InternalCallerScope{RunID: "run_c", SessionID: fx.sessC, BotID: fx.botC}
 
-	// 1. Alpha creates two items: itemShared (explicit share test) and itemSwarm (reverse swarm_tasks.work_item_id test).
+	// 1. Alpha creates two items: itemShared (explicit share test) and itemSwarm (reverse delegation_tasks.work_item_id test).
 	itemShared, err := fx.svc.InternalCreateItem(ctx, scopeA, workitem.CreateInput{
 		OwnerBotID: fx.botA,
 		Title:      "Shared Deliverable",
@@ -123,9 +123,9 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 		t.Fatalf("create itemSwarm: %v", err)
 	}
 
-	// Seed a reverse swarm_tasks row pointing work_item_id -> itemSwarm assigned to Beta (forward work_items.swarm_task_id remains NULL).
+	// Seed a reverse delegation_tasks row pointing work_item_id -> itemSwarm assigned to Beta (forward work_items.swarm_task_id remains NULL).
 	now := fx.db.NowISO()
-	if err := fx.db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+	if err := fx.db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
 		ID:                   "stask_rev_1",
 		SwarmID:              "swm_rev_1",
 		CoordinatorSessionID: fx.sessA,
@@ -145,10 +145,10 @@ func TestWorkItemCrossBotSharingAndReverseSwarmVisibility(t *testing.T) {
 		t.Fatalf("seed reverse swarm_task: %v", err)
 	}
 
-	// 2. Beta can READ itemSwarm via reverse swarm_tasks.work_item_id, appears in InternalListItems,
+	// 2. Beta can READ itemSwarm via reverse delegation_tasks.work_item_id, appears in InternalListItems,
 	//    but CANNOT write (update/comment/link) to itemSwarm.
 	if detail, err := fx.svc.InternalGetItem(ctx, scopeB, itemSwarm.ID); err != nil || detail.ID != itemSwarm.ID {
-		t.Fatalf("reverse swarm_tasks.work_item_id read failed: detail=%+v err=%v", detail, err)
+		t.Fatalf("reverse delegation_tasks.work_item_id read failed: detail=%+v err=%v", detail, err)
 	}
 	listB, err := fx.svc.InternalListItems(ctx, scopeB, workitem.ListOptions{})
 	if err != nil || len(listB.Items) != 1 || listB.Items[0].ID != itemSwarm.ID {

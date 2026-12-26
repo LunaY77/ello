@@ -1,6 +1,6 @@
 package model
 
-// ChangeEvent represents a row in the change_events Outbox table (DB-008).
+// ChangeEvent represents a row in the change_events Outbox table.
 type ChangeEvent struct {
 	Seq       int64   `gorm:"column:seq;primaryKey;autoIncrement"`
 	Entity    string  `gorm:"column:entity;not null"`
@@ -17,7 +17,7 @@ func (ChangeEvent) TableName() string {
 	return "change_events"
 }
 
-// IdempotencyKey represents a row in the idempotency_keys table (DB-015).
+// IdempotencyKey represents a row in the idempotency_keys table.
 type IdempotencyKey struct {
 	IdemKey      string `gorm:"column:idem_key;primaryKey"`
 	Method       string `gorm:"column:method;not null"`
@@ -34,7 +34,7 @@ func (IdempotencyKey) TableName() string {
 	return "idempotency_keys"
 }
 
-// AppSetting represents a row in the app_settings table (DB-001).
+// AppSetting represents a row in the app_settings table.
 type AppSetting struct {
 	Key       string `gorm:"column:key;primaryKey"`
 	ValueJSON string `gorm:"column:value_json;not null"`

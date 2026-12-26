@@ -6154,7 +6154,6 @@
         "enum": [
           "delegate_settled",
           "mail_reply",
-          "approval_resolved",
           "timer",
           "external_event"
         ],

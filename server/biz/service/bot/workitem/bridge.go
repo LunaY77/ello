@@ -64,8 +64,8 @@ func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerSc
 	if callerSwarmID != "" {
 		db = db.Where(
 			"(owner_bot_id = ? OR origin_bot_id = ?"+
-				" OR swarm_task_id IN (SELECT id FROM swarm_tasks WHERE swarm_id = ?)"+
-				" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?))"+
+				" OR swarm_task_id IN (SELECT id FROM delegation_tasks WHERE swarm_id = ?)"+
+				" OR id IN (SELECT work_item_id FROM delegation_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?))"+
 				" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
 			caller.BotID, caller.BotID,
 			callerSwarmID,
@@ -75,7 +75,7 @@ func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerSc
 	} else {
 		db = db.Where(
 			"(owner_bot_id = ? OR origin_bot_id = ?"+
-				" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ?))"+
+				" OR id IN (SELECT work_item_id FROM delegation_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ?))"+
 				" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
 			caller.BotID, caller.BotID,
 			caller.BotID, caller.BotID,
@@ -408,8 +408,8 @@ func CheckBotWriteScopeInTx(
 		return nil
 	}
 	if row.SwarmTaskID != nil && strings.TrimSpace(*row.SwarmTaskID) != "" {
-		task, err := q.SwarmTask.WithContext(ctx).
-			Where(q.SwarmTask.ID.Eq(strings.TrimSpace(*row.SwarmTaskID))).
+		task, err := q.DelegationTask.WithContext(ctx).
+			Where(q.DelegationTask.ID.Eq(strings.TrimSpace(*row.SwarmTaskID))).
 			First()
 		if err == nil && task != nil {
 			if (task.AssignedBotID != nil && *task.AssignedBotID == cleanBot) ||
@@ -488,8 +488,8 @@ func (s *Service) resolveCallerSwarmID(ctx context.Context, caller InternalCalle
 	if caller.SessionID == "" {
 		return "", nil
 	}
-	task, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID.Eq(caller.SessionID)).
+	task, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID.Eq(caller.SessionID)).
 		First()
 	if err == nil {
 		return task.SwarmID, nil
@@ -497,8 +497,8 @@ func (s *Service) resolveCallerSwarmID(ctx context.Context, caller InternalCalle
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
 	}
-	task2, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.SwarmTask.AssignedSessionID.Eq(caller.SessionID)).
+	task2, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(caller.SessionID)).
 		First()
 	if err == nil {
 		return task2.SwarmID, nil
@@ -514,7 +514,7 @@ func (s *Service) assertSwarmTaskInScope(ctx context.Context, swarmTaskID string
 	if err != nil {
 		return err
 	}
-	task, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).Where(s.db.ReaderQuery.SwarmTask.ID.Eq(swarmTaskID)).First()
+	task, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).Where(s.db.ReaderQuery.DelegationTask.ID.Eq(swarmTaskID)).First()
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -542,8 +542,8 @@ func (s *Service) hasInternalWriteScope(
 		}
 	}
 	if row.SwarmTaskID != nil {
-		if task, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-			Where(s.db.ReaderQuery.SwarmTask.ID.Eq(*row.SwarmTaskID)).First(); err == nil {
+		if task, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+			Where(s.db.ReaderQuery.DelegationTask.ID.Eq(*row.SwarmTaskID)).First(); err == nil {
 			if (task.AssignedBotID != nil && *task.AssignedBotID == caller.BotID) ||
 				(task.OriginBotID != nil && *task.OriginBotID == caller.BotID) ||
 				(caller.SessionID != "" && task.CoordinatorSessionID == caller.SessionID) {
@@ -597,12 +597,12 @@ func (s *Service) assertInternalScope(
 		}
 		// 2. Forward swarm_task_id peer visibility within the same scope (read-only).
 		if row.SwarmTaskID != nil && callerSwarm != "" {
-			if task, tErr := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-				Where(s.db.ReaderQuery.SwarmTask.ID.Eq(*row.SwarmTaskID)).First(); tErr == nil && task.SwarmID == callerSwarm {
+			if task, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+				Where(s.db.ReaderQuery.DelegationTask.ID.Eq(*row.SwarmTaskID)).First(); tErr == nil && task.SwarmID == callerSwarm {
 				return nil
 			}
 		}
-		// 3. Reverse swarm_tasks.work_item_id link for assigned/origin Bot or same scope.
+		// 3. Reverse delegation_tasks.work_item_id link for assigned/origin Bot or same scope.
 		if ok, rErr := s.hasReverseSwarmTaskReadScope(ctx, row.ID, caller.BotID, callerSwarm); rErr != nil {
 			return rErr
 		} else if ok {
@@ -618,7 +618,7 @@ func (s *Service) hasReverseSwarmTaskReadScope(
 	ctx context.Context,
 	itemID, callerBotID, callerSwarmID string,
 ) (bool, error) {
-	q := s.db.ReaderDB.WithContext(ctx).Model(&model.SwarmTask{}).Where("work_item_id = ?", itemID)
+	q := s.db.ReaderDB.WithContext(ctx).Model(&model.DelegationTask{}).Where("work_item_id = ?", itemID)
 	if callerSwarmID != "" {
 		q = q.Where("(assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?)", callerBotID, callerBotID, callerSwarmID)
 	} else {

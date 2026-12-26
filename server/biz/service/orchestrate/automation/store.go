@@ -124,9 +124,12 @@ func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationI
 	}
 	deadlineAt := ports.CleanOptionalText(in.DeadlineAt)
 	if deadlineAt != nil {
-		if _, pErr := dal.ParseISO(*deadlineAt); pErr != nil {
+		parsedDL, pErr := dal.ParseISO(*deadlineAt)
+		if pErr != nil {
 			return nil, false, errno.ValidationError.WithMessage("deadline_at must be a valid RFC3339 timestamp.")
 		}
+		normDL := dal.FormatISO(parsedDL)
+		deadlineAt = &normDL
 	}
 	normFilter, fErr := ports.NormalizeJSONObject(in.EventFilter, true)
 	if fErr != nil {

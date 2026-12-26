@@ -207,7 +207,7 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 	now := db.NowISO()
 	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		return nil, tx.WorkItem.WithContext(ctx).Create(&model.WorkItem{
-			ID: itemID, Depth: 1, OwnerBotID: botA.ID, Title: "Track PR",
+			ID: itemID, OwnerBotID: botA.ID, Title: "Track PR",
 			Status: "in_progress", Priority: "p1", Revision: 1, CreatedAt: now, UpdatedAt: now,
 		})
 	}); err != nil {

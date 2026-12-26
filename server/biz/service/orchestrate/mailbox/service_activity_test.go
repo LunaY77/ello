@@ -175,6 +175,22 @@ func TestMailboxSchedulerInjectionAutoConsumesAndDeduplicatesInbox(t *testing.T)
 	defer svc.Close()
 
 	swarmID := "swm_dedupe_inbox"
+	now := db.NowISO()
+	if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+		ID:                   "stask_dedupe_inbox_1",
+		SwarmID:              swarmID,
+		CoordinatorSessionID: alice.SessionID,
+		Title:                "Dedupe inbox swarm scope",
+		Status:               "running",
+		AssignedBotID:        &bob.BotID,
+		AssignedSessionID:    &bob.SessionID,
+		OriginBotID:          &alice.BotID,
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}); err != nil {
+		t.Fatalf("seed delegation_task for swarm scope: %v", err)
+	}
 
 	// 1. Wake-injected handoff -> delivered via scheduler -> auto-marked consumed with delivered_at + consumed_at.
 	wokeHandoff, err := svc.Send(ctx, mailbox.MailSendInput{

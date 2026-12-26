@@ -377,11 +377,11 @@ func TestResolveInboxChoiceAttachmentsSessionFilterAndDetailGraph(t *testing.T) 
 		t.Fatalf("add dep middle->upstream = %d, want 422 (%s)", depResp.StatusCode, string(depBody))
 	}
 
-	// Link a Swarm task to middleID via swarm_tasks.work_item_id so detail resolves swarm_id.
+	// Link a Swarm task to middleID via delegation_tasks.work_item_id so detail resolves swarm_id.
 	const wantSwarmID = "swarm_detail_graph_1"
 	const swarmTaskID = "stask_detail_graph_1"
 	if err := env.bundle.DB().WriterDB.WithContext(ctx).Exec(
-		`INSERT INTO swarm_tasks (id, swarm_id, coordinator_session_id, title, spec_json, status, assigned_bot_id, work_item_id, revision, created_at, updated_at)
+		`INSERT INTO delegation_tasks (id, swarm_id, coordinator_session_id, title, spec_json, status, assigned_bot_id, work_item_id, revision, created_at, updated_at)
 		 VALUES (?, ?, ?, 'Swarm Task for Middle', '{}', 'running', ?, ?, 1, '2026-12-23T00:00:00Z', '2026-12-23T00:01:00Z')`,
 		swarmTaskID, wantSwarmID, sessA, botA.ID, middleID,
 	).Error; err != nil {

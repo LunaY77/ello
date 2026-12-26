@@ -1,6 +1,6 @@
 package model
 
-// InboxItem represents a row in the inbox_items table (DB-016).
+// InboxItem represents a row in the inbox_items table.
 type InboxItem struct {
 	ID             string  `gorm:"column:id;primaryKey"`
 	Kind           string  `gorm:"column:kind;not null"`

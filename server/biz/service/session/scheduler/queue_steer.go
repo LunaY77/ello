@@ -263,6 +263,7 @@ func (s *RunScheduler) PromoteQueueItemWithOptions(
 		return nil, err
 	}
 	if err := s.spawnManagedRunLocked(ctx, sessRow, []RunInputItem{inputItem}, promoted.TriggerKind, promoted.Priority, runID, promoted.DispatchID); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		s.rollbackConsumedQueueItemLocked(ctx, sessRow, consumed.ID, err)
 		return nil, err
 	}

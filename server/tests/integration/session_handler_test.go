@@ -114,9 +114,16 @@ func (f *controllableRunHandle) Wait(ctx context.Context) (scheduler.RunOutcome,
 }
 
 func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *controllableRunnerPort, string, string, string) {
+	h, svc, _, runner, b1, b2, tmp := setupSessionHandlerEnvWithDB(t)
+	return h, svc, runner, b1, b2, tmp
+}
+
+func setupSessionHandlerEnvWithDB(t *testing.T) (*server.Hertz, *sessionsvc.Service, *dal.DBPair, *controllableRunnerPort, string, string, string) {
 	t.Helper()
 	ctx := context.Background()
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	db, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "sess.db")})
 	if err != nil {
 		t.Fatalf("dal.Open: %v", err)
@@ -155,7 +162,7 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *
 	sh := sessionhandler.NewHandler(svc)
 	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
 	sessionrouter.Register(h, sh)
-	return h, svc, runner, b1, b2, tmp
+	return h, svc, db, runner, b1, b2, tmp
 }
 
 func performSess(h *server.Hertz, method, path string, body any) *ut.ResponseRecorder {
@@ -465,7 +472,7 @@ func (staticAgentRunVerifier) VerifyStreamTicket(_ context.Context, _, _ string)
 
 func TestUnifiedV1BotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
 	ctx := context.Background()
-	h, svc, _, bot1, _, _ := setupSessionHandlerEnv(t)
+	h, svc, db, _, bot1, _, _ := setupSessionHandlerEnvWithDB(t)
 
 	rec := performSess(h, http.MethodPost, "/v1/sessions", map[string]any{
 		"bot_id":     bot1,
@@ -478,6 +485,12 @@ func TestUnifiedV1BotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
 	var created sessionsvc.Response
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal session: %v", err)
+	}
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: "run_offer_e2e", SessionID: created.ID, BotID: bot1, HarnessID: "agy",
+		Status: "running", TriggerKind: "user", CreatedAt: db.NowISO(),
+	}); err != nil {
+		t.Fatalf("seed run_offer_e2e: %v", err)
 	}
 
 	// Mount unified /v1/bots/offer protected by RoleAgentRun loopback auth backed by session.Service.

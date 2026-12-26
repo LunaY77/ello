@@ -91,25 +91,25 @@ func populateRunSwarmAndDispatchScope(ctx context.Context, pair *dal.DBPair, sco
 	if pair == nil || scope == nil {
 		return
 	}
-	var dispRow *model.SwarmDispatch
+	var dispRow *model.DelegationDispatch
 	if runRow, err := pair.ReaderQuery.Run.WithContext(ctx).
 		Select(pair.ReaderQuery.Run.DispatchID).
 		Where(pair.ReaderQuery.Run.ID.Eq(scope.RunID)).
 		First(); err == nil && runRow != nil && runRow.DispatchID != nil && strings.TrimSpace(*runRow.DispatchID) != "" {
 		dispID := strings.TrimSpace(*runRow.DispatchID)
-		if d, dErr := pair.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Where(pair.ReaderQuery.SwarmDispatch.ID.Eq(dispID)).
+		if d, dErr := pair.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Where(pair.ReaderQuery.DelegationDispatch.ID.Eq(dispID)).
 			First(); dErr == nil && d != nil {
 			dispRow = d
 		}
 	}
 	if dispRow == nil {
-		var candidates []*model.SwarmDispatch
+		var candidates []*model.DelegationDispatch
 		if err := pair.ReaderDB.WithContext(ctx).
-			Table("swarm_dispatches").
-			Joins("JOIN swarm_tasks ON swarm_tasks.id = swarm_dispatches.task_id AND swarm_tasks.active_dispatch_id = swarm_dispatches.id").
-			Where("swarm_dispatches.session_id = ? AND swarm_dispatches.status = ?", scope.SessionID, "running").
-			Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
+			Table("delegation_dispatches").
+			Joins("JOIN delegation_tasks ON delegation_tasks.id = delegation_dispatches.task_id AND delegation_tasks.active_dispatch_id = delegation_dispatches.id").
+			Where("delegation_dispatches.session_id = ? AND delegation_dispatches.status = ?", scope.SessionID, "running").
+			Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
 			Limit(1).
 			Find(&candidates).Error; err == nil && len(candidates) > 0 {
 			dispRow = candidates[0]
@@ -118,9 +118,9 @@ func populateRunSwarmAndDispatchScope(ctx context.Context, pair *dal.DBPair, sco
 	if dispRow != nil {
 		dID := dispRow.ID
 		scope.DispatchID = &dID
-		if taskRow, err := pair.ReaderQuery.SwarmTask.WithContext(ctx).
-			Select(pair.ReaderQuery.SwarmTask.SwarmID).
-			Where(pair.ReaderQuery.SwarmTask.ID.Eq(dispRow.TaskID)).
+		if taskRow, err := pair.ReaderQuery.DelegationTask.WithContext(ctx).
+			Select(pair.ReaderQuery.DelegationTask.SwarmID).
+			Where(pair.ReaderQuery.DelegationTask.ID.Eq(dispRow.TaskID)).
 			First(); err == nil && taskRow != nil && strings.TrimSpace(taskRow.SwarmID) != "" {
 			swID := strings.TrimSpace(taskRow.SwarmID)
 			scope.SwarmID = &swID

@@ -201,7 +201,7 @@ func readTelemetrySQLite(ctx context.Context, dbPath string, window timeWindow, 
 	if err := queryTelemetryRuns(ctx, db, window, redactor, bundle); err != nil {
 		return err
 	}
-	return queryReceiptScores(ctx, db, window, redactor, bundle)
+	return nil
 }
 
 func tableExists(ctx context.Context, db *gorm.DB, name string) bool {
@@ -224,35 +224,10 @@ func queryTelemetryRuns(ctx context.Context, db *gorm.DB, window timeWindow, red
 		bundle.Runs = append(bundle.Runs, telemetryRunRecord{
 			RecordType: "run", ID: row.ID, SessionID: row.SessionID, BotID: row.BotID,
 			HarnessID: row.HarnessID, Status: row.Status, TriggerKind: row.TriggerKind,
-			TraceID: redactOptional(redactor, row.TraceID), SwarmID: redactOptional(redactor, row.SwarmID),
-			Usage: parseTelemetryUsage(row.UsageJSON), CostUSDEst: row.CostUSDEst,
+			TraceID: redactOptional(redactor, row.TraceID),
+			Usage:   parseTelemetryUsage(row.UsageJSON), CostUSDEst: row.CostUSDEst,
 			CacheSavingsUSDEst: row.CacheSavingsUSDEst, ErrorCode: redactOptional(redactor, row.ErrorCode),
 			ErrorMessage: redactOptional(redactor, row.ErrorMessage), CreatedAt: row.CreatedAt,
-		})
-	}
-	return nil
-}
-
-func queryReceiptScores(ctx context.Context, db *gorm.DB, window timeWindow, redactor *eventbus.SecretRedactor, bundle *telemetryExportBundle) error {
-	if !tableExists(ctx, db, "verification_receipts") {
-		return nil
-	}
-	var rows []model.VerificationReceipt
-	if err := db.WithContext(ctx).Order("verified_at ASC, id ASC").Find(&rows).Error; err != nil {
-		return fmt.Errorf("query verification receipt scores: %w", err)
-	}
-	for _, row := range rows {
-		if !window.matches(row.VerifiedAt) {
-			continue
-		}
-		val := fmt.Sprintf("exit_code=%d", row.ExitCode)
-		if row.ReviewVerdict != nil && strings.TrimSpace(*row.ReviewVerdict) != "" {
-			val = redactor.RedactText(*row.ReviewVerdict)
-		}
-		bundle.Scores = append(bundle.Scores, telemetryScoreRecord{
-			RecordType: "score", ScoreID: row.ID, TaskID: row.TaskID, Name: "verification_receipt",
-			Value: val, DataType: "CATEGORICAL", Source: "verifier",
-			Comment: redactOptional(redactor, row.ReviewNotes), RecordedAt: row.VerifiedAt,
 		})
 	}
 	return nil

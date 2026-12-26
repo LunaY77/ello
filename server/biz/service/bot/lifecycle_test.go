@@ -10,6 +10,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func newTempElloHome(t *testing.T) string {
@@ -41,7 +42,7 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 
 	now := db.NowISO()
 	taskID := constants.MustNewPrefixedID(constants.PrefixSwarmTask)
-	if err := db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+	if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
 		ID:                   taskID,
 		SwarmID:              "swm_test_01",
 		CoordinatorSessionID: *botB.HomeSessionID,
@@ -57,7 +58,7 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 	}
 
 	dispatchID := constants.MustNewPrefixedID(constants.PrefixSwarmDispatch)
-	if err := db.WriterQuery.SwarmDispatch.WithContext(ctx).Create(&model.SwarmDispatch{
+	if err := db.WriterQuery.DelegationDispatch.WithContext(ctx).Create(&model.DelegationDispatch{
 		ID:        dispatchID,
 		TaskID:    taskID,
 		SessionID: *botA.HomeSessionID,
@@ -73,7 +74,6 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 	msgOutID := constants.MustNewPrefixedID(constants.PrefixBotMessage)
 	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 		ID:            msgOutID,
-		SwarmID:       strPtr("swm_test_01"),
 		FromSessionID: botA.HomeSessionID,
 		FromBotID:     botA.ID,
 		ToSessionID:   botB.HomeSessionID,
@@ -89,7 +89,6 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 	msgInID := constants.MustNewPrefixedID(constants.PrefixBotMessage)
 	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 		ID:            msgInID,
-		SwarmID:       strPtr("swm_test_01"),
 		FromSessionID: botB.HomeSessionID,
 		FromBotID:     botB.ID,
 		ToSessionID:   botA.HomeSessionID,
@@ -114,7 +113,7 @@ func TestHardDeleteBotHandlesSwarmDispatchesAndMailboxMessagesWithoutFKError(t *
 		t.Fatalf("expected HardDeleted=true, got %+v", delRes)
 	}
 
-	dispRow, err := db.ReaderQuery.SwarmDispatch.WithContext(ctx).Where(db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).First()
+	dispRow, err := db.ReaderQuery.DelegationDispatch.WithContext(ctx).Where(db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).First()
 	if err != nil || dispRow.BotID != botB.ID {
 		t.Fatalf("expected swarm_dispatch reassigned to botB, got %+v err=%v", dispRow, err)
 	}
@@ -299,7 +298,6 @@ func TestResetHomeSessionForceStopCancelsRunsClearsQueueArchivesBtwAndRevertsNee
 	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
 	if err := db.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
 		ID:         itemID,
-		Depth:      1,
 		OwnerBotID: b.ID,
 		SessionID:  &oldHomeID,
 		Title:      "Deploy service",
@@ -555,5 +553,144 @@ func TestResetHomeSessionContextBreakdownSerializesNull(t *testing.T) {
 	}
 	if got := string(decoded.Session.Context["breakdown"]); got != "null" {
 		t.Fatalf("expected session.context.breakdown JSON to be null, got %s", got)
+	}
+}
+
+func TestHardDeleteReassignsEventWaitsAndConnectorRoutes(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := newTempElloHome(t)
+
+	svc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	botA, err := svc.Create(ctx, CreateBotInput{Name: "reassign-src"})
+	if err != nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	botB, err := svc.Create(ctx, CreateBotInput{Name: "reassign-dst"})
+	if err != nil {
+		t.Fatalf("Create botB: %v", err)
+	}
+	now := db.NowISO()
+	connID := constants.MustNewPrefixedID(constants.PrefixConnector)
+	if err := db.WriterQuery.Connector.WithContext(ctx).Create(&model.Connector{
+		ID: connID, Kind: "feishu", Name: "Feishu Test", Enabled: 1,
+		ConfigJSON: "{}", ConnectionState: "connected", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+	sessA1 := constants.MustNewPrefixedID(constants.PrefixSession)
+	sessA2 := constants.MustNewPrefixedID(constants.PrefixSession)
+	sessB1 := constants.MustNewPrefixedID(constants.PrefixSession)
+	for _, s := range []*model.Session{
+		{ID: sessA1, SessionKind: "project", BotID: botA.ID, HarnessID: "native", Title: "A1", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: sessA2, SessionKind: "project", BotID: botA.ID, HarnessID: "native", Title: "A2", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: sessB1, SessionKind: "project", BotID: botB.ID, HarnessID: "native", Title: "B1", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.WriterQuery.Session.WithContext(ctx).Create(s); err != nil {
+			t.Fatalf("seed session %s: %v", s.ID, err)
+		}
+	}
+
+	waitID := constants.MustNewPrefixedID(constants.PrefixEventWait)
+	if err := db.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
+		ID: waitID, WaitKind: "timer", TargetBotID: botA.ID, TargetSessionID: &sessA1,
+		State: "active", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed event_wait: %v", err)
+	}
+	for _, r := range []*model.ConnectorRoute{
+		{ConnectorID: connID, PeerID: "peer_unique", BotID: botA.ID, ActiveSessionID: sessA1, UpdatedAt: now},
+		{ConnectorID: connID, PeerID: "peer_shared", BotID: botA.ID, ActiveSessionID: sessA2, UpdatedAt: now},
+		{ConnectorID: connID, PeerID: "peer_shared", BotID: botB.ID, ActiveSessionID: sessB1, UpdatedAt: now},
+	} {
+		if err := db.WriterQuery.ConnectorRoute.WithContext(ctx).Create(r); err != nil {
+			t.Fatalf("seed connector_route %s/%s: %v", r.PeerID, r.BotID, err)
+		}
+	}
+
+	delRes, err := svc.Delete(ctx, botA.ID, DeleteBotOptions{
+		Mode:            DeleteHard,
+		ReassignToBotID: strPtr(botB.ID),
+	})
+	if err != nil || !delRes.HardDeleted {
+		t.Fatalf("hard delete botA with reassign: (%+v, %v)", delRes, err)
+	}
+
+	ewRow, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(waitID)).First()
+	if err != nil || ewRow.TargetBotID != botB.ID {
+		t.Fatalf("expected event_wait reassigned to %s, got (%+v, %v)", botB.ID, ewRow, err)
+	}
+	cr := db.ReaderQuery.ConnectorRoute
+	uniqueRoute, err := cr.WithContext(ctx).Where(cr.ConnectorID.Eq(connID), cr.PeerID.Eq("peer_unique"), cr.BotID.Eq(botB.ID)).First()
+	if err != nil || uniqueRoute.ActiveSessionID != sessA1 {
+		t.Fatalf("expected non-colliding connector_route transferred to botB -> %s, got (%+v, %v)", sessA1, uniqueRoute, err)
+	}
+	sharedRoute, err := cr.WithContext(ctx).Where(cr.ConnectorID.Eq(connID), cr.PeerID.Eq("peer_shared"), cr.BotID.Eq(botB.ID)).First()
+	if err != nil || sharedRoute.ActiveSessionID != sessB1 {
+		t.Fatalf("expected existing botB connector_route preserved -> %s, got (%+v, %v)", sessB1, sharedRoute, err)
+	}
+}
+
+func TestArchivedBotNameReuseUnarchiveConflictAndPreservedOrphanName(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	homeDir := newTempElloHome(t)
+
+	svc, err := NewService(db, homeDir, nil, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	bot1, err := svc.Create(ctx, CreateBotInput{Name: "ReusableBot"})
+	if err != nil {
+		t.Fatalf("Create bot1: %v", err)
+	}
+	if _, err := svc.Delete(ctx, bot1.ID, DeleteBotOptions{Mode: DeleteArchive}); err != nil {
+		t.Fatalf("archive bot1: %v", err)
+	}
+
+	// Active partial unique index releases name_key immediately upon archive.
+	bot2, err := svc.Create(ctx, CreateBotInput{Name: "reusablebot"})
+	if err != nil || bot2.ID == bot1.ID {
+		t.Fatalf("expected archived bot name immediately reusable, got (%+v, %v)", bot2, err)
+	}
+
+	// Unarchiving bot1 while bot2 owns the active name_key must return errno.Conflict.
+	if _, err := svc.Unarchive(ctx, bot1.ID, nil); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected errno.Conflict on Unarchive collision, got %v", err)
+	}
+
+	// Once bot2 is archived, unarchiving bot1 succeeds cleanly.
+	if _, err := svc.Delete(ctx, bot2.ID, DeleteBotOptions{Mode: DeleteArchive}); err != nil {
+		t.Fatalf("archive bot2: %v", err)
+	}
+	restored, err := svc.Unarchive(ctx, bot1.ID, nil)
+	if err != nil || restored.ArchivedAt != nil || restored.Name != "ReusableBot" {
+		t.Fatalf("expected bot1 restored with original name, got (%+v, %v)", restored, err)
+	}
+
+	// Orphan-archiving a bot with historical runs preserves its original Name/NameKey
+	// without renaming to "deleted-..." and still allows reusing the same name.
+	now := db.NowISO()
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: constants.MustNewPrefixedID(constants.PrefixRun), SessionID: *bot1.HomeSessionID,
+		BotID: bot1.ID, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed audit run: %v", err)
+	}
+	orphanRes, err := svc.Delete(ctx, bot1.ID, DeleteBotOptions{Mode: DeleteHard, AllowOrphanArchive: true})
+	if err != nil || !orphanRes.OrphanArchived {
+		t.Fatalf("orphan archive bot1: (%+v, %v)", orphanRes, err)
+	}
+	rawBot1, err := db.ReaderQuery.Bot.WithContext(ctx).Where(db.ReaderQuery.Bot.ID.Eq(bot1.ID)).First()
+	if err != nil || rawBot1.Name != "ReusableBot" || rawBot1.NameKey != "reusablebot" {
+		t.Fatalf("expected orphan-archived bot to retain original name/name_key, got (%+v, %v)", rawBot1, err)
+	}
+	bot3, err := svc.Create(ctx, CreateBotInput{Name: "ReusableBot"})
+	if err != nil || bot3.ID == bot1.ID {
+		t.Fatalf("expected name reusable after orphan archive, got (%+v, %v)", bot3, err)
 	}
 }

@@ -1186,9 +1186,9 @@ func TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan(t *testing.
 		t.Fatalf("Spawn orphan: %v", err)
 	}
 	if err := rt1.DB.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		_, err := tx.SwarmTask.WithContext(ctx).
-			Where(tx.SwarmTask.ID.Eq(spOrphan.Task.ID)).
-			UpdateSimple(tx.SwarmTask.Status.Value(string(swarm.SwarmTaskRunning)))
+		_, err := tx.DelegationTask.WithContext(ctx).
+			Where(tx.DelegationTask.ID.Eq(spOrphan.Task.ID)).
+			UpdateSimple(tx.DelegationTask.Status.Value(string(swarm.SwarmTaskRunning)))
 		return nil, err
 	}); err != nil {
 		t.Fatalf("mark orphan task running: %v", err)
@@ -1625,5 +1625,160 @@ func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testi
 	}
 	if waitSess.SessionKind != sessionsvc.KindProject {
 		t.Fatalf("expected once_wait fallback session_kind=%q, got %q", sessionsvc.KindProject, waitSess.SessionKind)
+	}
+}
+
+func TestConnectorRoutesPersistenceAcrossRenameRestartArchiveAndDelete(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	cfg, err := LoadEffectiveConfig("", filepath.Join(tmp, "connector-routes.db"), tmp, false)
+	if err != nil {
+		t.Fatalf("LoadEffectiveConfig: %v", err)
+	}
+	rt, err := New(ctx, Options{
+		Config:       cfg,
+		DataDir:      tmp,
+		RefusePublic: true,
+	})
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	t.Cleanup(func() { _ = rt.Shutdown(context.Background()) })
+
+	now := rt.DB.NowISO()
+	botRow := &model.Bot{
+		ID: constants.MustNewPrefixedID(constants.PrefixBot), Name: "RouteBot", NameKey: "routebot",
+		DefaultHarnessID: "native", WhoCanAsk: "owner_only",
+		Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := rt.DB.WriterQuery.Bot.WithContext(ctx).Create(botRow); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	connRow := &model.Connector{
+		ID: constants.MustNewPrefixedID(constants.PrefixConnector), Kind: "feishu", Name: "Feishu Route",
+		Enabled: 1, ConfigJSON: "{}", ConnectionState: "connected", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := rt.DB.WriterQuery.Connector.WithContext(ctx).Create(connRow); err != nil {
+		t.Fatalf("seed connector: %v", err)
+	}
+
+	bridge := rt.domains.inboundBridge
+	msg := conncore.InboundMessage{PeerID: "ou_route_peer_1", MessageID: "om_1", Text: "hello"}
+
+	// 1. Initial inbound creates session and persists connector_routes row;
+	// renaming sessions.title must still route subsequent messages to sess1.
+	sess1, err := bridge.resolveOrCreateConnectorSession(ctx, connRow, msg, botRow, "")
+	if err != nil || sess1 == "" {
+		t.Fatalf("initial resolveOrCreateConnectorSession: (%q, %v)", sess1, err)
+	}
+	cr := rt.DB.ReaderQuery.ConnectorRoute
+	route1, err := cr.WithContext(ctx).
+		Where(cr.ConnectorID.Eq(connRow.ID), cr.PeerID.Eq(msg.PeerID), cr.BotID.Eq(botRow.ID)).
+		First()
+	if err != nil || route1.ActiveSessionID != sess1 {
+		t.Fatalf("expected persisted connector_routes -> %s, got (%+v, %v)", sess1, route1, err)
+	}
+	if _, err := rt.DB.WriterQuery.Session.WithContext(ctx).
+		Where(rt.DB.WriterQuery.Session.ID.Eq(sess1)).
+		Update(rt.DB.WriterQuery.Session.Title, "Custom Renamed Title"); err != nil {
+		t.Fatalf("rename session title: %v", err)
+	}
+	gotAfterRename, err := bridge.resolveOrCreateConnectorSession(ctx, connRow, msg, botRow, "")
+	if err != nil || gotAfterRename != sess1 {
+		t.Fatalf("expected renamed session %s still matched, got (%q, %v)", sess1, gotAfterRename, err)
+	}
+
+	// 2. Simulating process restart by purging the memory LRU must still hit sess1
+	// via persisted connector_routes (even with the renamed title!).
+	bridge.mu.Lock()
+	bridge.peerBotToSession.Purge()
+	bridge.mu.Unlock()
+	gotAfterRestart, err := bridge.resolveOrCreateConnectorSession(ctx, connRow, msg, botRow, "")
+	if err != nil || gotAfterRestart != sess1 {
+		t.Fatalf("expected restart/LRU-cleared lookup to hit %s via connector_routes, got (%q, %v)", sess1, gotAfterRestart, err)
+	}
+
+	// 3. Archiving sess1 must automatically create and rebind a fresh session in connector_routes.
+	if _, err := rt.DB.WriterQuery.Session.WithContext(ctx).
+		Where(rt.DB.WriterQuery.Session.ID.Eq(sess1)).
+		Update(rt.DB.WriterQuery.Session.ArchivedAt, now); err != nil {
+		t.Fatalf("archive sess1: %v", err)
+	}
+	sess2, err := bridge.resolveOrCreateConnectorSession(ctx, connRow, msg, botRow, "")
+	if err != nil || sess2 == "" || sess2 == sess1 {
+		t.Fatalf("expected archived session to rebind new session != %s, got (%q, %v)", sess1, sess2, err)
+	}
+	route2, err := cr.WithContext(ctx).
+		Where(cr.ConnectorID.Eq(connRow.ID), cr.PeerID.Eq(msg.PeerID), cr.BotID.Eq(botRow.ID)).
+		First()
+	if err != nil || route2.ActiveSessionID != sess2 {
+		t.Fatalf("expected connector_routes updated to %s, got (%+v, %v)", sess2, route2, err)
+	}
+
+	// 4. Hard-deleting sess2 cascades connector_routes and next inbound rebinds cleanly.
+	if _, err := rt.DB.WriterQuery.Session.WithContext(ctx).
+		Where(rt.DB.WriterQuery.Session.ID.Eq(sess2)).
+		Delete(); err != nil {
+		t.Fatalf("delete sess2: %v", err)
+	}
+	sess3, err := bridge.resolveOrCreateConnectorSession(ctx, connRow, msg, botRow, "")
+	if err != nil || sess3 == "" || sess3 == sess2 || sess3 == sess1 {
+		t.Fatalf("expected deleted session to rebind new session, got (%q, %v)", sess3, err)
+	}
+	route3, err := cr.WithContext(ctx).
+		Where(cr.ConnectorID.Eq(connRow.ID), cr.PeerID.Eq(msg.PeerID), cr.BotID.Eq(botRow.ID)).
+		First()
+	if err != nil || route3.ActiveSessionID != sess3 {
+		t.Fatalf("expected connector_routes re-inserted for %s, got (%+v, %v)", sess3, route3, err)
+	}
+}
+
+func TestRunDBMaintenanceSweepPurgesExpiredIdempotencyAndOldChangeEvents(t *testing.T) {
+	ctx := context.Background()
+	fixedNow := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	db, err := dal.Open(ctx, dal.Options{
+		Path:  ":memory:",
+		Clock: func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	expiredAt := dal.FormatISO(fixedNow.Add(-time.Hour))
+	activeAt := dal.FormatISO(fixedNow.Add(time.Hour))
+	oldEventAt := dal.FormatISO(fixedNow.Add(-8 * 24 * time.Hour))
+	freshEventAt := dal.FormatISO(fixedNow.Add(-time.Hour))
+
+	for _, row := range []*model.IdempotencyKey{
+		{IdemKey: "idem_expired_1", Method: "POST", Route: "/v1/sessions", RequestHash: "h1", StatusCode: 201, ResponseJSON: "{}", CreatedAt: expiredAt, ExpiresAt: expiredAt},
+		{IdemKey: "idem_active_1", Method: "POST", Route: "/v1/sessions", RequestHash: "h2", StatusCode: 201, ResponseJSON: "{}", CreatedAt: freshEventAt, ExpiresAt: activeAt},
+	} {
+		if err := db.WriterQuery.IdempotencyKey.WithContext(ctx).Create(row); err != nil {
+			t.Fatalf("seed idempotency_key %s: %v", row.IdemKey, err)
+		}
+	}
+	for _, ev := range []*model.ChangeEvent{
+		{Entity: "bot", Action: "created", EntityID: "bot_old", ScopeJSON: "{}", CreatedAt: oldEventAt},
+		{Entity: "bot", Action: "created", EntityID: "bot_fresh", ScopeJSON: "{}", CreatedAt: freshEventAt},
+	} {
+		if err := db.WriterQuery.ChangeEvent.WithContext(ctx).Create(ev); err != nil {
+			t.Fatalf("seed change_event %s: %v", ev.EntityID, err)
+		}
+	}
+
+	rt := &App{DB: db}
+	rt.runDBMaintenanceSweep(ctx)
+
+	idemRows, err := db.ReaderQuery.IdempotencyKey.WithContext(ctx).Find()
+	if err != nil || len(idemRows) != 1 || idemRows[0].IdemKey != "idem_active_1" {
+		t.Fatalf("expected only idem_active_1 remaining after sweep, got (%+v, %v)", idemRows, err)
+	}
+	evRows, err := db.ReaderQuery.ChangeEvent.WithContext(ctx).Find()
+	if err != nil || len(evRows) != 1 || evRows[0].EntityID != "bot_fresh" {
+		t.Fatalf("expected only bot_fresh remaining after sweep, got (%+v, %v)", evRows, err)
 	}
 }

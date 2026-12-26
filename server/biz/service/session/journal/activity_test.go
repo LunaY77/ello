@@ -65,6 +65,12 @@ func TestSessionActivityPublisherPersistsJournalAndBroadcastsSSE(t *testing.T) {
 
 	pub := sessjournal.NewActivityPublisher(coord, bus)
 	runID := "run_act_1"
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: runID, SessionID: sessID, BotID: botID, HarnessID: string(sse.HarnessCodex),
+		Status: "running", TriggerKind: "user", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
 	node, err := pub.PublishActivity(ctx, sessID, sessjournal.SessionActivityEvent{
 		ActivityID:   "mail:bmsg_100",
 		Domain:       sessjournal.ActivityDomainMail,

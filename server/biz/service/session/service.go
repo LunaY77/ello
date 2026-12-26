@@ -17,6 +17,7 @@ import (
 
 	"gorm.io/gen/field"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
@@ -324,6 +325,27 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if cErr := tx.Session.WithContext(ctx).Create(row); cErr != nil {
 			return nil, fmt.Errorf("create session %q: %w", sid, cErr)
+		}
+		if req.ConnectorRoute != nil {
+			connID := strings.TrimSpace(req.ConnectorRoute.ConnectorID)
+			peerID := strings.TrimSpace(req.ConnectorRoute.PeerID)
+			if connID != "" && peerID != "" {
+				route := &model.ConnectorRoute{
+					ConnectorID:     connID,
+					PeerID:          peerID,
+					BotID:           bot.ID,
+					ActiveSessionID: sid,
+					UpdatedAt:       now,
+				}
+				if rErr := tx.ConnectorRoute.WithContext(ctx).
+					Clauses(clause.OnConflict{
+						Columns:   []clause.Column{{Name: "connector_id"}, {Name: "peer_id"}, {Name: "bot_id"}},
+						DoUpdates: clause.AssignmentColumns([]string{"active_session_id", "updated_at"}),
+					}).
+					Create(route); rErr != nil {
+					return nil, fmt.Errorf("upsert connector route for session %q: %w", sid, rErr)
+				}
+			}
 		}
 		rev := int64(1)
 		return []dal.OutboxEvent{{
@@ -1239,7 +1261,7 @@ func (s *Service) collectLinkedWorkItemIDs(ctx context.Context, sessionID string
 			add(r.ID)
 		}
 	}
-	st := s.db.ReaderQuery.SwarmTask
+	st := s.db.ReaderQuery.DelegationTask
 	if tasks, err := st.WithContext(ctx).
 		Select(st.WorkItemID).
 		Where(st.WorkItemID.IsNotNull()).

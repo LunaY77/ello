@@ -346,16 +346,19 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 		if wakeCount.Load() != 2 {
 			t.Fatalf("expected exactly 2 total wakes (1 event + 1 deadline), got %d", wakeCount.Load())
 		}
-		row1, err := db.ReaderQuery.OnceWait.WithContext(ctx).Where(db.ReaderQuery.OnceWait.ID.Eq(w1.ID)).First()
+		row1, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(w1.ID)).First()
 		if err != nil {
 			t.Fatalf("read w1: %v", err)
 		}
-		row2, err := db.ReaderQuery.OnceWait.WithContext(ctx).Where(db.ReaderQuery.OnceWait.ID.Eq(w2.ID)).First()
+		row2, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(w2.ID)).First()
 		if err != nil {
 			t.Fatalf("read w2: %v", err)
 		}
-		if row1.State != string(automation.OnceWaitFired) || row2.State != string(automation.OnceWaitExpired) {
-			t.Fatalf("expected w1=fired w2=expired, got w1=%s w2=%s", row1.State, row2.State)
+		if row1.State != "resolved_by_event" || row2.State != "timed_out" {
+			t.Fatalf("expected w1=resolved_by_event w2=timed_out, got w1=%s w2=%s", row1.State, row2.State)
+		}
+		if row1.OutcomeJSON == nil || *row1.OutcomeJSON == "" || row2.OutcomeJSON == nil || *row2.OutcomeJSON == "" {
+			t.Fatalf("expected outcome_json populated on resolved/timed_out rows, got row1=%v row2=%v", row1.OutcomeJSON, row2.OutcomeJSON)
 		}
 	})
 }

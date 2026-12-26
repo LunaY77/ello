@@ -395,11 +395,16 @@ func (s *RunScheduler) SubmitMessage(
 	}
 
 	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := s.createQueuedRunRowLocked(ctx, sessRow, triggerKind, priority, runID, dispatchID); err != nil {
+		return RunSubmissionResult{}, err
+	}
 	node, err := s.appendUserTurnNode(ctx, sessRow, item, &runID)
 	if err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		return RunSubmissionResult{}, err
 	}
 	if err := s.spawnManagedRunLocked(ctx, sessRow, []RunInputItem{item}, triggerKind, priority, runID, dispatchID); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		return RunSubmissionResult{}, err
 	}
 	return RunSubmissionResult{
@@ -510,6 +515,7 @@ func (s *RunScheduler) ResumeSession(
 		return nil, err
 	}
 	if err := s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, PriorityInteractive, runID, dispatchID, handoffContext); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		for _, row := range consumedRows {
 			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
 		}
@@ -570,38 +576,34 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 	pendingItems []*model.RunQueueItem,
 ) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedRows []*model.RunQueueItem, consumedNodes []*model.SessionNode, claimedApprovalID string, err error) {
 	if len(pendingItems) > 0 {
-		now := s.db.NowISO()
-		dueItems := make([]*model.RunQueueItem, 0, len(pendingItems))
-		for _, row := range pendingItems {
-			if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
-				continue
-			}
-			dueItems = append(dueItems, row)
+		dueItems := append([]*model.RunQueueItem(nil), pendingItems...)
+		slices.SortStableFunc(dueItems, compareQueueItems)
+		batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
+		consumed, nodes, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
+		if cErr != nil {
+			return "", nil, "", nil, nil, nil, "", cErr
 		}
-		if len(dueItems) > 0 {
-			slices.SortStableFunc(dueItems, compareQueueItems)
-			batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
-			consumed, nodes, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
-			if cErr != nil {
-				return "", nil, "", nil, nil, nil, "", cErr
-			}
-			lead := consumed[0]
-			trigger := lead.TriggerKind
-			if trigger == "" {
-				trigger = "user"
-			}
-			if lead.DispatchID != nil && trigger == "user" {
-				trigger = "delegation"
-			}
-			return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, nodes, "", nil
+		lead := consumed[0]
+		trigger := lead.TriggerKind
+		if trigger == "" {
+			trigger = "user"
 		}
+		if lead.DispatchID != nil && trigger == "user" {
+			trigger = "delegation"
+		}
+		return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, nodes, "", nil
 	}
 	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {
 		if s.tryClaimOrphanApprovalLocked(ctx, sessRow.ID, approvedItem) {
 			s.preApproveRunnerForInboxItem(ctx, sessRow, approvedItem)
 			runID = constants.MustNewPrefixedID(constants.PrefixRun)
+			if cErr := s.createQueuedRunRowLocked(ctx, sessRow, "approval_resume", PriorityInteractive, runID, nil); cErr != nil {
+				s.unclaimOrphanApproval(approvedItem.ID)
+				return "", nil, "", nil, nil, nil, "", cErr
+			}
 			contInput := buildApprovalResumeInput(approvedItem)
 			if _, aErr := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); aErr != nil {
+				s.deleteQueuedRunRowLocked(ctx, runID)
 				s.unclaimOrphanApproval(approvedItem.ID)
 				return "", nil, "", nil, nil, nil, "", aErr
 			}
@@ -1327,8 +1329,13 @@ func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.
 	s.preApproveRunnerForInboxItem(ctx, sessRow, inboxRow)
 
 	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := s.createQueuedRunRowLocked(ctx, sessRow, "approval_resume", DefaultPriorityForTrigger("approval_resume"), runID, nil); err != nil {
+		s.unclaimOrphanApproval(inboxRow.ID)
+		return nil, err
+	}
 	contInput := buildApprovalResumeInput(inboxRow)
 	if _, err := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		s.unclaimOrphanApproval(inboxRow.ID)
 		return nil, err
 	}
@@ -1341,6 +1348,7 @@ func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.
 		runID,
 		nil,
 	); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		s.unclaimOrphanApproval(inboxRow.ID)
 		return nil, err
 	}
@@ -1612,8 +1620,8 @@ func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunS
 // listInterruptedDispatches reports active delegation dispatches whose process
 // was interrupted by server restart without blindly re-running them.
 func (s *RunScheduler) listInterruptedDispatches(ctx context.Context) ([]string, map[string]struct{}, error) {
-	sd := s.db.ReaderQuery.SwarmDispatch
-	st := s.db.ReaderQuery.SwarmTask
+	sd := s.db.ReaderQuery.DelegationDispatch
+	st := s.db.ReaderQuery.DelegationTask
 	rows, err := sd.WithContext(ctx).
 		Join(st, sd.TaskID.EqCol(st.ID)).
 		Where(
@@ -1636,7 +1644,6 @@ func (s *RunScheduler) listInterruptedDispatches(ctx context.Context) ([]string,
 }
 
 func (s *RunScheduler) drainIdleQueuedSessions(ctx context.Context, alreadyResumed map[string]struct{}) ([]string, error) {
-	now := s.db.NowISO()
 	rq := s.db.ReaderQuery.RunQueueItem
 	qRows, err := rq.WithContext(ctx).
 		Where(rq.Status.Eq(string(QueueStatusQueued))).
@@ -1671,9 +1678,6 @@ func (s *RunScheduler) drainIdleQueuedSessions(ctx context.Context, alreadyResum
 
 	drained := make([]string, 0)
 	for _, item := range qRows {
-		if item.NotBeforeAt != nil && *item.NotBeforeAt > now {
-			continue
-		}
 		if _, skip := busy[item.SessionID]; skip {
 			continue
 		}

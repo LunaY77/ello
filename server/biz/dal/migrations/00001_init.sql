@@ -1,5 +1,5 @@
 -- +goose Up
--- Canonical Ello control-plane SQLite schema (43 tables).
+-- Canonical Ello control-plane SQLite schema.
 
 -- ============================================================================
 -- 1. Bot & Bot Folder Domain (bot_folders, bots)
@@ -21,7 +21,7 @@ CREATE INDEX IF NOT EXISTS idx_bot_folders_position
 CREATE TABLE IF NOT EXISTS bots (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    name_key TEXT NOT NULL CONSTRAINT uq_bots_name_key UNIQUE,
+    name_key TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT '',
     icon TEXT NOT NULL DEFAULT 'code',
     color TEXT NOT NULL DEFAULT 'indigo',
@@ -45,9 +45,7 @@ CREATE TABLE IF NOT EXISTS bots (
         CONSTRAINT ck_bots_who_can_ask CHECK (
             who_can_ask IN ('owner_only', 'whitelist', 'any_connector_peer')
         ),
-    tools_config_json TEXT NOT NULL DEFAULT '{}',
     allowed_skills_json TEXT NOT NULL DEFAULT '[]',
-    patrol_config_json TEXT NOT NULL DEFAULT '{}',
     mem_tidy_config_json TEXT NOT NULL DEFAULT '{}',
     notify_prefs_json TEXT NOT NULL DEFAULT '{}',
     soul_revision TEXT NOT NULL DEFAULT '',
@@ -59,6 +57,10 @@ CREATE TABLE IF NOT EXISTS bots (
     updated_at TEXT NOT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_bots_active_name_key
+    ON bots (name_key)
+    WHERE archived_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS idx_bots_folder
     ON bots (folder_id, folder_position ASC);
 
@@ -69,7 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_bots_folder
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    root_path TEXT NOT NULL UNIQUE,
+    root_path TEXT NOT NULL,
     host_id TEXT NOT NULL DEFAULT 'local',
     is_git_repo INTEGER NOT NULL DEFAULT 0,
     nested_repos_json TEXT NOT NULL DEFAULT '[]',
@@ -84,6 +86,10 @@ CREATE TABLE IF NOT EXISTS projects (
     gh_account_json TEXT
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_projects_active_root_path
+    ON projects (root_path)
+    WHERE archived_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS bot_projects (
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
@@ -93,11 +99,14 @@ CREATE TABLE IF NOT EXISTS bot_projects (
     PRIMARY KEY (bot_id, project_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_bot_projects_project
+    ON bot_projects (project_id);
+
 CREATE TABLE IF NOT EXISTS worktrees (
     id TEXT PRIMARY KEY NOT NULL,
     project_id TEXT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
     repo_rel_path TEXT NOT NULL DEFAULT '',
-    path TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
     branch TEXT NOT NULL DEFAULT '',
     base_branch TEXT,
     is_primary INTEGER NOT NULL DEFAULT 0,
@@ -115,11 +124,16 @@ CREATE TABLE IF NOT EXISTS worktrees (
     linked_refs_json TEXT NOT NULL DEFAULT '[]',
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    CONSTRAINT uq_worktrees_project_path UNIQUE (project_id, path)
 );
 
-CREATE INDEX IF NOT EXISTS idx_worktrees_project
-    ON worktrees (project_id, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_worktrees_primary_per_repo
+    ON worktrees (project_id, repo_rel_path)
+    WHERE is_primary = 1;
+
+CREATE INDEX IF NOT EXISTS idx_worktrees_project_primary_updated
+    ON worktrees (project_id, is_primary DESC, updated_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_worktrees_owner_bot
     ON worktrees (owner_bot_id)
@@ -141,7 +155,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY NOT NULL,
     session_kind TEXT NOT NULL
         CONSTRAINT ck_sessions_kind CHECK (
-            session_kind IN ('home', 'project', 'btw', 'delegation', 'workflow')
+            session_kind IN ('home', 'project', 'btw', 'delegation', 'automation')
         ),
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
     project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
@@ -184,6 +198,9 @@ CREATE TABLE IF NOT EXISTS sessions (
         CONSTRAINT ck_sessions_context_window_nonneg CHECK (context_window >= 0),
     context_breakdown_json TEXT,
     last_suggestion TEXT,
+    last_message_preview TEXT NOT NULL DEFAULT '',
+    origin_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
+    origin_automation_id TEXT REFERENCES automations (id) ON DELETE SET NULL,
     revision INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -193,24 +210,39 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_sessions_bot_home
     ON sessions (bot_id)
     WHERE session_kind = 'home' AND archived_at IS NULL;
 
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_active_list
+    ON sessions (bot_id, ephemeral, pinned DESC, updated_at DESC, id DESC)
+    WHERE archived_at IS NULL;
+
 CREATE INDEX IF NOT EXISTS idx_sessions_bot_updated
     ON sessions (bot_id, ephemeral, updated_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_sessions_project_wt
     ON sessions (project_id, worktree_id, updated_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_sessions_worktree_updated
+    ON sessions (worktree_id, updated_at DESC)
+    WHERE worktree_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_sessions_parent
+    ON sessions (parent_session_id)
+    WHERE parent_session_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_sessions_fork_origin
     ON sessions (forked_from_session_id, forked_at_node_id);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_origin
+    ON sessions (bot_id, origin_bot_id);
 
 CREATE TABLE IF NOT EXISTS session_nodes (
     node_id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
-    parent_node_id TEXT,
+    parent_node_id TEXT REFERENCES session_nodes (node_id) ON DELETE SET NULL,
     seq INTEGER NOT NULL,
     kind TEXT NOT NULL,
     role TEXT,
-    reply_to_node_id TEXT,
-    run_id TEXT,
+    reply_to_node_id TEXT REFERENCES session_nodes (node_id) ON DELETE SET NULL,
+    run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
     input_id TEXT,
     source_kind TEXT,
     source_connector_id TEXT,
@@ -228,8 +260,9 @@ CREATE TABLE IF NOT EXISTS session_nodes (
 CREATE INDEX IF NOT EXISTS idx_nodes_session_active_seq
     ON session_nodes (session_id, is_on_active_branch, seq);
 
-CREATE INDEX IF NOT EXISTS idx_nodes_session_parent
-    ON session_nodes (session_id, parent_node_id);
+CREATE INDEX IF NOT EXISTS idx_session_nodes_session_input
+    ON session_nodes (session_id, input_id)
+    WHERE input_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS session_rewinds (
     rewind_id TEXT PRIMARY KEY NOT NULL,
@@ -256,9 +289,6 @@ CREATE TABLE IF NOT EXISTS session_harness_threads (
     PRIMARY KEY (session_id, harness_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_session_harness_threads_updated
-    ON session_harness_threads (session_id, updated_at DESC);
-
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY NOT NULL,
     session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
@@ -274,8 +304,8 @@ CREATE TABLE IF NOT EXISTS runs (
     trigger_kind TEXT NOT NULL
         CONSTRAINT ck_runs_trigger_kind CHECK (
             trigger_kind IN (
-                'user', 'workflow', 'delegation', 'connector',
-                'approval_resume', 'mailbox_wake', 'memory_tidy'
+                'user', 'automation', 'delegation', 'connector',
+                'approval_resume', 'mailbox_wake', 'swarm_critical_wake', 'memory_tidy'
             )
         ),
     priority INTEGER NOT NULL DEFAULT 100,
@@ -290,21 +320,29 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at TEXT NOT NULL,
     started_at TEXT,
     ended_at TEXT,
-    swarm_id TEXT,
-    dispatch_id TEXT,
-    timeout_seconds REAL,
-    infra_retry_count INTEGER NOT NULL DEFAULT 0
+    dispatch_id TEXT REFERENCES delegation_dispatches (id) ON DELETE SET NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_runs_one_active_per_session
     ON runs (session_id)
     WHERE status IN ('running', 'waiting_for_user', 'waiting_for_peer');
 
+CREATE INDEX IF NOT EXISTS idx_runs_session_active
+    ON runs (session_id)
+    WHERE status IN ('queued', 'running', 'waiting_for_user', 'waiting_for_peer');
+
 CREATE INDEX IF NOT EXISTS idx_runs_scheduler
     ON runs (status, priority DESC, created_at ASC);
 
 CREATE INDEX IF NOT EXISTS idx_runs_session_created
     ON runs (session_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_runs_bot_created
+    ON runs (bot_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_runs_dispatch
+    ON runs (dispatch_id)
+    WHERE dispatch_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_runs_usage_agg
     ON runs (created_at DESC, harness_id, bot_id);
@@ -323,17 +361,24 @@ CREATE TABLE IF NOT EXISTS run_queue_items (
     position INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    trigger_kind TEXT NOT NULL DEFAULT 'user',
+    trigger_kind TEXT NOT NULL DEFAULT 'user'
+        CONSTRAINT ck_run_queue_trigger_kind CHECK (
+            trigger_kind IN (
+                'user', 'automation', 'delegation', 'connector',
+                'approval_resume', 'mailbox_wake', 'swarm_critical_wake', 'memory_tidy'
+            )
+        ),
     priority INTEGER NOT NULL DEFAULT 100,
-    swarm_id TEXT,
-    dispatch_id TEXT,
+    dispatch_id TEXT REFERENCES delegation_dispatches (id) ON DELETE SET NULL,
     traceparent TEXT,
-    tracestate TEXT,
-    not_before_at TEXT
+    tracestate TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_run_queue_session
     ON run_queue_items (session_id, status, position ASC);
+
+CREATE INDEX IF NOT EXISTS idx_run_queue_session_pos_desc
+    ON run_queue_items (session_id, position DESC);
 
 CREATE TABLE IF NOT EXISTS memory_tidy_runs (
     id TEXT PRIMARY KEY NOT NULL,
@@ -377,6 +422,9 @@ CREATE TABLE IF NOT EXISTS code_comments (
 CREATE INDEX IF NOT EXISTS idx_code_comments_session
     ON code_comments (session_id, status);
 
+CREATE INDEX IF NOT EXISTS idx_code_comments_worktree_created
+    ON code_comments (worktree_id, created_at ASC);
+
 -- ============================================================================
 -- 4. Inbox Domain (inbox_items)
 -- ============================================================================
@@ -387,12 +435,16 @@ CREATE TABLE IF NOT EXISTS inbox_items (
         CONSTRAINT ck_inbox_items_kind CHECK (
             kind IN (
                 'cmd', 'choice', 'fail', 'memory_candidate',
-                'browser_handoff', 'browser_write', 'computer_foreground'
+                'browser_handoff', 'browser_write', 'computer_foreground',
+                'soul_edit', 'bot_offer'
             )
         ),
     state TEXT NOT NULL DEFAULT 'pending'
         CONSTRAINT ck_inbox_items_state CHECK (
-            state IN ('pending', 'resolved', 'rejected', 'ignored', 'expired')
+            state IN (
+                'pending', 'resolved', 'approved', 'rejected',
+                'cancelled', 'superseded', 'ignored', 'expired'
+            )
         ),
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     session_id TEXT REFERENCES sessions (id) ON DELETE CASCADE,
@@ -413,30 +465,38 @@ CREATE TABLE IF NOT EXISTS inbox_items (
 CREATE INDEX IF NOT EXISTS idx_inbox_state_created
     ON inbox_items (state, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_inbox_bot_state_created
+    ON inbox_items (bot_id, state, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_inbox_session_state
+    ON inbox_items (session_id, state)
+    WHERE session_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_inbox_session_call
     ON inbox_items (session_id, call_id)
     WHERE call_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_inbox_session_kind_state
+    ON inbox_items (session_id, kind, state);
+
 -- ============================================================================
--- 5. Swarm & Work Item Domains (swarm_tasks, work_items, work_item_comments,
---    work_item_links, item_dependencies, swarm_dispatches, worktree_leases,
---    verification_receipts, swarm_telemetry_summaries, bot_messages, mailbox_deliveries)
+-- 5. Delegation, Work Item, Mailbox & Wait Domains (delegation_tasks,
+--    delegation_dispatches, work_items, work_item_comments, work_item_links,
+--    work_item_shares, worktree_leases, bot_messages, mailbox_deliveries,
+--    event_waits)
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS swarm_tasks (
+CREATE TABLE IF NOT EXISTS delegation_tasks (
     id TEXT PRIMARY KEY NOT NULL,
     swarm_id TEXT NOT NULL,
     coordinator_session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
     title TEXT NOT NULL,
     spec_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'pending'
-        CONSTRAINT ck_swarm_tasks_status CHECK (
-            status IN (
-                'pending', 'ready', 'running', 'awaiting_verification',
-                'blocked', 'completed', 'failed', 'cancelled'
-            )
+        CONSTRAINT ck_delegation_tasks_status CHECK (
+            status IN ('pending', 'running', 'blocked', 'completed', 'failed', 'cancelled')
         ),
-    active_dispatch_id TEXT,
+    active_dispatch_id TEXT REFERENCES delegation_dispatches (id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED,
     assigned_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
     assigned_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     worktree_id TEXT REFERENCES worktrees (id) ON DELETE SET NULL,
@@ -446,35 +506,57 @@ CREATE TABLE IF NOT EXISTS swarm_tasks (
     updated_at TEXT NOT NULL,
     origin_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
     work_item_id TEXT REFERENCES work_items (id) ON DELETE SET NULL,
-    depends_on_task_ids_json TEXT NOT NULL DEFAULT '[]',
-    verification_policy_json TEXT,
-    handoff_payload_json TEXT,
-    failure_count INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
     depth INTEGER NOT NULL DEFAULT 1
 );
 
-CREATE INDEX IF NOT EXISTS idx_swarm_tasks_swarm_status
-    ON swarm_tasks (swarm_id, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delegation_tasks_swarm_status
+    ON delegation_tasks (swarm_id, status, updated_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_swarm_tasks_coordinator
-    ON swarm_tasks (coordinator_session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delegation_tasks_coordinator
+    ON delegation_tasks (coordinator_session_id, created_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_swarm_tasks_assigned_session
-    ON swarm_tasks (assigned_session_id)
+CREATE INDEX IF NOT EXISTS idx_delegation_tasks_assigned_session
+    ON delegation_tasks (assigned_session_id)
     WHERE assigned_session_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_delegation_tasks_work_item
+    ON delegation_tasks (work_item_id)
+    WHERE work_item_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS delegation_dispatches (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL REFERENCES delegation_tasks (id) ON DELETE CASCADE,
+    run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
+    session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'running'
+        CONSTRAINT ck_delegation_dispatches_status CHECK (
+            status IN ('running', 'completed', 'failed', 'stale', 'cancelled')
+        ),
+    traceparent TEXT,
+    tracestate TEXT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    progress_note TEXT,
+    CONSTRAINT uq_delegation_dispatches_task_attempt UNIQUE (task_id, attempt)
+);
+
+CREATE INDEX IF NOT EXISTS idx_delegation_dispatches_task_status
+    ON delegation_dispatches (task_id, status, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_delegation_dispatches_session
+    ON delegation_dispatches (session_id, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS work_items (
     id TEXT PRIMARY KEY NOT NULL,
-    parent_item_id TEXT REFERENCES work_items (id) ON DELETE RESTRICT,
-    depth INTEGER NOT NULL DEFAULT 1
-        CONSTRAINT ck_work_items_depth CHECK (depth >= 1 AND depth <= 3),
     owner_bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
     origin_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
     project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
     worktree_id TEXT REFERENCES worktrees (id) ON DELETE SET NULL,
     session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
-    swarm_task_id TEXT REFERENCES swarm_tasks (id) ON DELETE SET NULL,
+    swarm_task_id TEXT REFERENCES delegation_tasks (id) ON DELETE SET NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     done_means TEXT NOT NULL DEFAULT '',
@@ -489,8 +571,8 @@ CREATE TABLE IF NOT EXISTS work_items (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     closed_at TEXT,
-    verification_policy_json TEXT,
-    latest_receipt_id TEXT
+    source_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
+    source_node_id TEXT REFERENCES session_nodes (node_id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_work_items_keyset
@@ -499,8 +581,17 @@ CREATE INDEX IF NOT EXISTS idx_work_items_keyset
 CREATE INDEX IF NOT EXISTS idx_work_items_owner_status
     ON work_items (owner_bot_id, status, updated_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_work_items_parent
-    ON work_items (parent_item_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_work_items_session_status
+    ON work_items (session_id, status)
+    WHERE session_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_work_items_source_session
+    ON work_items (source_session_id)
+    WHERE source_session_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_work_items_project_updated
+    ON work_items (project_id, updated_at DESC)
+    WHERE project_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_work_items_swarm_task
     ON work_items (swarm_task_id)
@@ -514,11 +605,25 @@ CREATE TABLE IF NOT EXISTS work_item_comments (
     author_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
     body TEXT NOT NULL,
     attachments_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'comment'
+        CONSTRAINT ck_work_item_comments_kind CHECK (
+            kind IN ('comment', 'ask', 'answer', 'status_change', 'progress')
+        ),
+    ask_json TEXT,
+    progress_json TEXT,
+    reply_to_comment_id TEXT REFERENCES work_item_comments (id) ON DELETE SET NULL,
+    reply_to_question TEXT,
+    source_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
+    source_node_id TEXT REFERENCES session_nodes (node_id) ON DELETE SET NULL,
+    source_run_id TEXT REFERENCES runs (id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_work_item_comments_item_created
     ON work_item_comments (item_id, created_at ASC, id ASC);
+
+CREATE INDEX IF NOT EXISTS idx_work_item_comments_item_kind
+    ON work_item_comments (item_id, kind, created_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS work_item_links (
     id TEXT PRIMARY KEY NOT NULL,
@@ -536,54 +641,36 @@ CREATE TABLE IF NOT EXISTS work_item_links (
     created_at TEXT NOT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_work_item_links_item_kind_target
+    ON work_item_links (item_id, link_kind, target_ref);
+
 CREATE INDEX IF NOT EXISTS idx_work_item_links_item_created
     ON work_item_links (item_id, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_work_item_links_kind_target
+    ON work_item_links (link_kind, target_ref);
 
 CREATE INDEX IF NOT EXISTS idx_work_item_links_inbox_item
     ON work_item_links (inbox_item_id)
     WHERE inbox_item_id IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS item_dependencies (
+CREATE TABLE IF NOT EXISTS work_item_shares (
     item_id TEXT NOT NULL REFERENCES work_items (id) ON DELETE CASCADE,
-    depends_on_item_id TEXT NOT NULL REFERENCES work_items (id) ON DELETE CASCADE,
+    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    access_level TEXT NOT NULL DEFAULT 'read'
+        CONSTRAINT ck_work_item_shares_access_level CHECK (access_level IN ('read', 'write')),
+    granted_by_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
     created_at TEXT NOT NULL,
-    CONSTRAINT ck_item_dependencies_no_self CHECK (item_id <> depends_on_item_id),
-    PRIMARY KEY (item_id, depends_on_item_id)
+    PRIMARY KEY (item_id, bot_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_item_dependencies_depends_on
-    ON item_dependencies (depends_on_item_id);
-
-CREATE TABLE IF NOT EXISTS swarm_dispatches (
-    id TEXT PRIMARY KEY NOT NULL,
-    task_id TEXT NOT NULL REFERENCES swarm_tasks (id) ON DELETE CASCADE,
-    run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
-    session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
-    bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
-    attempt INTEGER NOT NULL DEFAULT 1,
-    status TEXT NOT NULL DEFAULT 'running'
-        CONSTRAINT ck_swarm_dispatches_status CHECK (
-            status IN ('running', 'completed', 'failed', 'stale', 'cancelled', 'circuit_broken')
-        ),
-    traceparent TEXT,
-    tracestate TEXT,
-    started_at TEXT NOT NULL,
-    ended_at TEXT,
-    progress_note TEXT,
-    infra_retry_count INTEGER NOT NULL DEFAULT 0,
-    CONSTRAINT uq_swarm_dispatches_task_attempt UNIQUE (task_id, attempt)
-);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_dispatches_task_status
-    ON swarm_dispatches (task_id, status, started_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_swarm_dispatches_session
-    ON swarm_dispatches (session_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_work_item_shares_bot_item
+    ON work_item_shares (bot_id, item_id);
 
 CREATE TABLE IF NOT EXISTS worktree_leases (
     worktree_id TEXT NOT NULL REFERENCES worktrees (id) ON DELETE CASCADE,
     holder_key TEXT NOT NULL,
-    holder_dispatch_id TEXT REFERENCES swarm_dispatches (id) ON DELETE SET NULL,
+    holder_dispatch_id TEXT REFERENCES delegation_dispatches (id) ON DELETE SET NULL,
     holder_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     mode TEXT NOT NULL DEFAULT 'exclusive'
         CONSTRAINT ck_worktree_leases_mode CHECK (mode IN ('exclusive', 'shared_readonly')),
@@ -596,6 +683,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_worktree_leases_exclusive
     ON worktree_leases (worktree_id)
     WHERE mode = 'exclusive';
 
+CREATE INDEX IF NOT EXISTS idx_worktree_leases_holder_key
+    ON worktree_leases (holder_key);
+
 CREATE INDEX IF NOT EXISTS idx_worktree_leases_dispatch
     ON worktree_leases (holder_dispatch_id)
     WHERE holder_dispatch_id IS NOT NULL;
@@ -604,55 +694,8 @@ CREATE INDEX IF NOT EXISTS idx_worktree_leases_session
     ON worktree_leases (holder_session_id)
     WHERE holder_session_id IS NOT NULL;
 
-CREATE TABLE IF NOT EXISTS verification_receipts (
-    id TEXT PRIMARY KEY NOT NULL,
-    task_id TEXT NOT NULL REFERENCES swarm_tasks (id) ON DELETE CASCADE,
-    dispatch_id TEXT NOT NULL REFERENCES swarm_dispatches (id) ON DELETE CASCADE,
-    head_sha TEXT NOT NULL,
-    command TEXT NOT NULL,
-    exit_code INTEGER NOT NULL,
-    stdout_tail TEXT NOT NULL DEFAULT '',
-    reviewer_bot_id TEXT REFERENCES bots (id) ON DELETE SET NULL,
-    review_verdict TEXT
-        CONSTRAINT ck_verification_receipts_verdict CHECK (
-            review_verdict IS NULL OR review_verdict IN ('approved', 'changes_requested')
-        ),
-    review_notes TEXT,
-    verified_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_verification_receipts_task
-    ON verification_receipts (task_id, verified_at DESC);
-
-CREATE INDEX IF NOT EXISTS idx_verification_receipts_dispatch
-    ON verification_receipts (dispatch_id);
-
-CREATE TABLE IF NOT EXISTS swarm_telemetry_summaries (
-    swarm_id TEXT PRIMARY KEY NOT NULL,
-    schema_version TEXT NOT NULL DEFAULT 'telemetry.v1',
-    server_version TEXT NOT NULL,
-    server_git_sha TEXT NOT NULL,
-    config_hash TEXT NOT NULL,
-    plan_hash TEXT NOT NULL,
-    summary_json TEXT NOT NULL DEFAULT '{}',
-    wall_clock_ms INTEGER NOT NULL DEFAULT 0,
-    sum_worker_active_ms INTEGER NOT NULL DEFAULT 0,
-    critical_path_ms INTEGER NOT NULL DEFAULT 0,
-    parallel_speedup REAL NOT NULL DEFAULT 0.0,
-    total_tokens INTEGER NOT NULL DEFAULT 0,
-    coordination_overhead_ratio REAL NOT NULL DEFAULT 0.0,
-    coordinator_peak_context_tokens INTEGER NOT NULL DEFAULT 0,
-    submit_count INTEGER NOT NULL DEFAULT 0,
-    verifier_reject_count INTEGER NOT NULL DEFAULT 0,
-    false_completion_rate REAL NOT NULL DEFAULT 0.0,
-    ping_pong_blocked_count INTEGER NOT NULL DEFAULT 0,
-    final_pass INTEGER,
-    updated_at TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS bot_messages (
     id TEXT PRIMARY KEY NOT NULL,
-    swarm_id TEXT NOT NULL,
     from_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     from_bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE RESTRICT,
     to_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
@@ -668,16 +711,15 @@ CREATE TABLE IF NOT EXISTS bot_messages (
         CONSTRAINT ck_bot_messages_status CHECK (
             status IN ('pending', 'delivered', 'consumed', 'expired')
         ),
-    dispatch_id TEXT REFERENCES swarm_dispatches (id) ON DELETE SET NULL,
+    dispatch_id TEXT REFERENCES delegation_dispatches (id) ON DELETE SET NULL,
     traceparent TEXT,
     tracestate TEXT,
     created_at TEXT NOT NULL,
+    queued_at TEXT,
     delivered_at TEXT,
     consumed_at TEXT,
     hop_count INTEGER NOT NULL DEFAULT 0,
-    dedupe_key TEXT,
-    awaits_answer INTEGER NOT NULL DEFAULT 0,
-    expires_at TEXT
+    awaits_answer INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_bot_messages_to_session_status
@@ -687,8 +729,8 @@ CREATE INDEX IF NOT EXISTS idx_bot_messages_to_session_status
 CREATE INDEX IF NOT EXISTS idx_bot_messages_to_bot_status
     ON bot_messages (to_bot_id, status, created_at ASC);
 
-CREATE INDEX IF NOT EXISTS idx_bot_messages_swarm_created
-    ON bot_messages (swarm_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bot_messages_from_bot
+    ON bot_messages (from_bot_id);
 
 CREATE INDEX IF NOT EXISTS idx_bot_messages_thread
     ON bot_messages (thread_id, created_at ASC)
@@ -709,9 +751,52 @@ CREATE TABLE IF NOT EXISTS mailbox_deliveries (
 CREATE INDEX IF NOT EXISTS idx_mailbox_deliveries_message
     ON mailbox_deliveries (message_id);
 
+CREATE TABLE IF NOT EXISTS event_waits (
+    id TEXT PRIMARY KEY NOT NULL,
+    target_bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
+    target_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
+    work_item_id TEXT REFERENCES work_items (id) ON DELETE SET NULL,
+    wait_kind TEXT NOT NULL
+        CONSTRAINT ck_event_waits_kind CHECK (
+            wait_kind IN ('delegate_settled', 'mail_reply', 'timer', 'external_event')
+        ),
+    match_ref_id TEXT NOT NULL DEFAULT '',
+    event_filter_json TEXT NOT NULL DEFAULT '{}',
+    deadline_at TEXT,
+    prompt_note TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'active'
+        CONSTRAINT ck_event_waits_state CHECK (
+            state IN ('active', 'resolved_by_event', 'timed_out', 'cancelled')
+        ),
+    outcome_json TEXT,
+    traceparent TEXT NOT NULL DEFAULT '',
+    tracestate TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_event_waits_active_deadline
+    ON event_waits (state, deadline_at)
+    WHERE state = 'active' AND deadline_at IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_event_waits_active_match
+    ON event_waits (state, wait_kind, match_ref_id)
+    WHERE state = 'active';
+
+CREATE INDEX IF NOT EXISTS idx_event_waits_target_session
+    ON event_waits (target_session_id, state, created_at DESC)
+    WHERE target_session_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_event_waits_target_bot_created
+    ON event_waits (target_bot_id, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_event_waits_work_item
+    ON event_waits (work_item_id)
+    WHERE work_item_id IS NOT NULL;
+
 -- ============================================================================
 -- 6. Connector & Outbound Delivery Domain (connectors, connector_whitelist,
---    connector_bot_acl, connector_routes, outbox_items)
+--    connector_bot_acl, connector_routes, connector_audit_logs, outbox_items)
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS connectors (
@@ -741,6 +826,10 @@ CREATE TABLE IF NOT EXISTS connectors (
     updated_at TEXT NOT NULL
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_connectors_singleton_github
+    ON connectors (kind)
+    WHERE kind = 'github';
+
 CREATE TABLE IF NOT EXISTS connector_whitelist (
     connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
     peer_id TEXT NOT NULL,
@@ -757,6 +846,9 @@ CREATE TABLE IF NOT EXISTS connector_bot_acl (
     PRIMARY KEY (connector_id, bot_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_connector_bot_acl_bot
+    ON connector_bot_acl (bot_id);
+
 CREATE TABLE IF NOT EXISTS connector_routes (
     connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
     peer_id TEXT NOT NULL,
@@ -766,6 +858,37 @@ CREATE TABLE IF NOT EXISTS connector_routes (
     PRIMARY KEY (connector_id, peer_id, bot_id)
 );
 
+CREATE TABLE IF NOT EXISTS connector_audit_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    connector_id TEXT REFERENCES connectors (id) ON DELETE SET NULL,
+    connector_kind TEXT NOT NULL,
+    bot_id TEXT NOT NULL,
+    bot_name TEXT NOT NULL DEFAULT '',
+    session_id TEXT,
+    run_id TEXT,
+    operation TEXT NOT NULL,
+    target_ref TEXT,
+    outcome TEXT NOT NULL
+        CONSTRAINT ck_connector_audit_logs_outcome CHECK (
+            outcome IN ('allowed', 'denied', 'error')
+        ),
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_connector_audit_logs_created
+    ON connector_audit_logs (created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_connector_audit_logs_bot_created
+    ON connector_audit_logs (bot_id, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_connector_audit_logs_kind_outcome
+    ON connector_audit_logs (connector_kind, outcome, created_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_connector_audit_logs_connector
+    ON connector_audit_logs (connector_id, created_at DESC, id DESC)
+    WHERE connector_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS outbox_items (
     id TEXT PRIMARY KEY NOT NULL,
     connector_id TEXT NOT NULL REFERENCES connectors (id) ON DELETE CASCADE,
@@ -774,7 +897,7 @@ CREATE TABLE IF NOT EXISTS outbox_items (
     run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
     kind TEXT NOT NULL
         CONSTRAINT ck_outbox_items_kind CHECK (
-            kind IN ('reply', 'proactive', 'inbox_prompt', 'workflow')
+            kind IN ('reply', 'proactive', 'inbox_prompt', 'automation')
         ),
     idem_key TEXT NOT NULL UNIQUE,
     payload_json TEXT NOT NULL,
@@ -792,40 +915,45 @@ CREATE TABLE IF NOT EXISTS outbox_items (
 CREATE INDEX IF NOT EXISTS idx_outbox_status_retry
     ON outbox_items (status, next_retry_at);
 
+CREATE INDEX IF NOT EXISTS idx_outbox_connector_peer_created
+    ON outbox_items (connector_id, peer_id, created_at DESC, id DESC)
+    WHERE session_id IS NOT NULL;
+
 -- ============================================================================
--- 7. Workflow & OnceWait Domain (workflows, workflow_runs, once_waits)
+-- 7. Automation Domain (automations, automation_runs)
 -- ============================================================================
 
-CREATE TABLE IF NOT EXISTS workflows (
+CREATE TABLE IF NOT EXISTS automations (
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
     bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
     project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
     worktree_id TEXT REFERENCES worktrees (id) ON DELETE SET NULL,
     trigger_kind TEXT NOT NULL
-        CONSTRAINT ck_workflows_trigger_kind CHECK (
+        CONSTRAINT ck_automations_trigger_kind CHECK (
             trigger_kind IN ('cron', 'interval', 'event', 'manual')
         ),
     schedule_expr TEXT,
     timezone TEXT NOT NULL DEFAULT 'UTC',
     overlap_policy TEXT NOT NULL DEFAULT 'skip'
-        CONSTRAINT ck_workflows_overlap_policy CHECK (
+        CONSTRAINT ck_automations_overlap_policy CHECK (
             overlap_policy IN ('skip', 'queue', 'parallel')
         ),
     precheck_cmd TEXT,
     precheck_timeout_s INTEGER NOT NULL DEFAULT 15,
     prompt TEXT NOT NULL,
     delivery_policy TEXT NOT NULL DEFAULT 'on_non_empty'
-        CONSTRAINT ck_workflows_delivery_policy CHECK (
+        CONSTRAINT ck_automations_delivery_policy CHECK (
             delivery_policy IN ('always', 'on_non_empty', 'on_alert', 'never')
         ),
     target_connector_id TEXT REFERENCES connectors (id) ON DELETE SET NULL,
     target_peer_id TEXT,
     enabled INTEGER NOT NULL DEFAULT 1,
     next_fire_at TEXT,
-    last_run_id TEXT,
+    last_run_id TEXT REFERENCES automation_runs (id) ON DELETE SET NULL,
+    last_run_at TEXT,
     last_status TEXT NOT NULL DEFAULT 'idle'
-        CONSTRAINT ck_workflows_last_status CHECK (
+        CONSTRAINT ck_automations_last_status CHECK (
             last_status IN ('idle', 'running', 'completed', 'failed', 'skipped_precheck')
         ),
     revision INTEGER NOT NULL DEFAULT 1,
@@ -837,64 +965,49 @@ CREATE TABLE IF NOT EXISTS workflows (
     work_item_id TEXT REFERENCES work_items (id) ON DELETE SET NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_workflows_next_fire
-    ON workflows (enabled, next_fire_at)
+CREATE INDEX IF NOT EXISTS idx_automations_next_fire
+    ON automations (enabled, next_fire_at)
     WHERE enabled = 1;
 
-CREATE TABLE IF NOT EXISTS workflow_runs (
+CREATE INDEX IF NOT EXISTS idx_automations_bot_updated
+    ON automations (bot_id, updated_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS automation_runs (
     id TEXT PRIMARY KEY NOT NULL,
-    workflow_id TEXT NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+    automation_id TEXT NOT NULL REFERENCES automations (id) ON DELETE CASCADE,
     session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
     run_id TEXT REFERENCES runs (id) ON DELETE SET NULL,
     trigger_source TEXT NOT NULL
-        CONSTRAINT ck_workflow_runs_trigger_source CHECK (
+        CONSTRAINT ck_automation_runs_trigger_source CHECK (
             trigger_source IN ('schedule', 'manual', 'event')
         ),
     status TEXT NOT NULL
-        CONSTRAINT ck_workflow_runs_status CHECK (
+        CONSTRAINT ck_automation_runs_status CHECK (
             status IN ('queued', 'prechecking', 'skipped_precheck', 'running', 'completed', 'failed')
         ),
     precheck_exit INTEGER,
     precheck_output TEXT,
     delivery_status TEXT
-        CONSTRAINT ck_workflow_runs_delivery_status CHECK (
+        CONSTRAINT ck_automation_runs_delivery_status CHECK (
             delivery_status IS NULL OR delivery_status IN ('pending', 'sent', 'failed', 'skipped')
         ),
+    delivery_reason TEXT,
+    output_summary TEXT,
     duration_ms INTEGER,
+    error_code TEXT,
     error_message TEXT,
     started_at TEXT NOT NULL,
     ended_at TEXT
 );
 
-CREATE INDEX IF NOT EXISTS idx_wf_runs_wf_started
-    ON workflow_runs (workflow_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_started
+    ON automation_runs (automation_id, started_at DESC);
 
-CREATE TABLE IF NOT EXISTS once_waits (
-    id TEXT PRIMARY KEY NOT NULL,
-    owner_bot_id TEXT NOT NULL REFERENCES bots (id) ON DELETE CASCADE,
-    owner_session_id TEXT REFERENCES sessions (id) ON DELETE SET NULL,
-    work_item_id TEXT REFERENCES work_items (id) ON DELETE SET NULL,
-    event_type TEXT NOT NULL,
-    event_filter_json TEXT NOT NULL DEFAULT '{}',
-    prompt TEXT NOT NULL DEFAULT '',
-    deadline_at TEXT NOT NULL,
-    state TEXT NOT NULL DEFAULT 'armed'
-        CONSTRAINT ck_once_waits_state CHECK (
-            state IN ('armed', 'fired', 'expired', 'cancelled')
-        ),
-    outcome_json TEXT,
-    created_at TEXT NOT NULL,
-    consumed_at TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_once_waits_state_event
-    ON once_waits (state, event_type);
-
-CREATE INDEX IF NOT EXISTS idx_once_waits_state_deadline
-    ON once_waits (state, deadline_at);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_session_id
+    ON automation_runs (session_id);
 
 -- ============================================================================
--- 8. Browser Domain (browser_profiles, browser_tabs, page_annotations)
+-- 8. Browser Domain (browser_profiles, browser_tabs)
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS browser_profiles (
@@ -923,25 +1036,6 @@ CREATE TABLE IF NOT EXISTS browser_tabs (
 
 CREATE INDEX IF NOT EXISTS idx_browser_tabs_session
     ON browser_tabs (session_id, last_active_at DESC);
-
-CREATE TABLE IF NOT EXISTS page_annotations (
-    id TEXT PRIMARY KEY NOT NULL,
-    session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
-    browser_tab_id TEXT REFERENCES browser_tabs (id) ON DELETE SET NULL,
-    intent TEXT NOT NULL DEFAULT 'change'
-        CONSTRAINT ck_page_annotations_intent CHECK (intent IN ('change', 'question')),
-    priority TEXT NOT NULL DEFAULT 'normal'
-        CONSTRAINT ck_page_annotations_priority CHECK (priority IN ('low', 'normal', 'high')),
-    payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'draft'
-        CONSTRAINT ck_page_annotations_status CHECK (status IN ('draft', 'sent', 'resolved')),
-    revision INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_page_annotations_session
-    ON page_annotations (session_id, status);
 
 -- ============================================================================
 -- 9. GitHub Snapshot Domain (github_object_snapshots)
@@ -981,9 +1075,6 @@ CREATE TABLE IF NOT EXISTS github_object_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_github_snapshots_repo_number
     ON github_object_snapshots (owner, repo, number);
-
-CREATE INDEX IF NOT EXISTS idx_github_snapshots_synced_at
-    ON github_object_snapshots (synced_at);
 
 -- ============================================================================
 -- 10. Device Pairing & Auth Domain (paired_devices, pairing_sessions)
@@ -1034,12 +1125,6 @@ CREATE TABLE IF NOT EXISTS pairing_sessions (
     CONSTRAINT uq_pairing_sessions_code_hash UNIQUE (code_hash)
 );
 
-CREATE INDEX IF NOT EXISTS idx_pairing_sessions_expires_at
-    ON pairing_sessions (expires_at);
-
-CREATE INDEX IF NOT EXISTS idx_pairing_sessions_consumed_at
-    ON pairing_sessions (consumed_at);
-
 -- ============================================================================
 -- 11. System Domain (change_events, idempotency_keys, app_settings)
 -- ============================================================================
@@ -1057,6 +1142,9 @@ CREATE TABLE IF NOT EXISTS change_events (
     patch_json TEXT,
     created_at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_change_events_created_at
+    ON change_events (created_at);
 
 CREATE TABLE IF NOT EXISTS idempotency_keys (
     idem_key TEXT PRIMARY KEY NOT NULL,
@@ -1091,31 +1179,29 @@ DROP TABLE IF EXISTS paired_devices;
 
 DROP TABLE IF EXISTS github_object_snapshots;
 
-DROP TABLE IF EXISTS page_annotations;
 DROP TABLE IF EXISTS browser_tabs;
 DROP TABLE IF EXISTS browser_profiles;
 
-DROP TABLE IF EXISTS once_waits;
-DROP TABLE IF EXISTS workflow_runs;
-DROP TABLE IF EXISTS workflows;
+DROP TABLE IF EXISTS automation_runs;
+DROP TABLE IF EXISTS automations;
 
 DROP TABLE IF EXISTS outbox_items;
+DROP TABLE IF EXISTS connector_audit_logs;
 DROP TABLE IF EXISTS connector_routes;
 DROP TABLE IF EXISTS connector_bot_acl;
 DROP TABLE IF EXISTS connector_whitelist;
 DROP TABLE IF EXISTS connectors;
 
+DROP TABLE IF EXISTS event_waits;
 DROP TABLE IF EXISTS mailbox_deliveries;
 DROP TABLE IF EXISTS bot_messages;
-DROP TABLE IF EXISTS swarm_telemetry_summaries;
-DROP TABLE IF EXISTS verification_receipts;
 DROP TABLE IF EXISTS worktree_leases;
-DROP TABLE IF EXISTS swarm_dispatches;
-DROP TABLE IF EXISTS item_dependencies;
+DROP TABLE IF EXISTS work_item_shares;
 DROP TABLE IF EXISTS work_item_links;
 DROP TABLE IF EXISTS work_item_comments;
 DROP TABLE IF EXISTS work_items;
-DROP TABLE IF EXISTS swarm_tasks;
+DROP TABLE IF EXISTS delegation_dispatches;
+DROP TABLE IF EXISTS delegation_tasks;
 
 DROP TABLE IF EXISTS inbox_items;
 

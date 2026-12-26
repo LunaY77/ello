@@ -224,10 +224,10 @@ func collectLinkedSwarmTasksInTx(
 	itemID string,
 	effectiveSwarmTaskID *string,
 	failed *[]string,
-) ([]*model.SwarmTask, int, error) {
-	byID := make(map[string]*model.SwarmTask)
+) ([]*model.DelegationTask, int, error) {
+	byID := make(map[string]*model.DelegationTask)
 	cancelled := make(map[string]struct{})
-	reverseRows, err := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.WorkItemID.Eq(itemID)).Find()
+	reverseRows, err := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.WorkItemID.Eq(itemID)).Find()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -240,7 +240,7 @@ func collectLinkedSwarmTasksInTx(
 	}
 	if effectiveSwarmTaskID != nil {
 		if _, exists := byID[*effectiveSwarmTaskID]; !exists {
-			direct, dErr := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(*effectiveSwarmTaskID)).First()
+			direct, dErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(*effectiveSwarmTaskID)).First()
 			if errors.Is(dErr, gorm.ErrRecordNotFound) {
 				*failed = append(*failed, fmt.Sprintf("linked delegation %q is 'missing', not 'completed'", *effectiveSwarmTaskID))
 			} else if dErr != nil {
@@ -252,7 +252,7 @@ func collectLinkedSwarmTasksInTx(
 			}
 		}
 	}
-	tasks := make([]*model.SwarmTask, 0, len(byID))
+	tasks := make([]*model.DelegationTask, 0, len(byID))
 	for _, t := range byID {
 		tasks = append(tasks, t)
 	}

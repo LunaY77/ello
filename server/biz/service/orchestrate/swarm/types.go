@@ -38,10 +38,10 @@ var (
 		WithDiagnosis(errno.CategoryConflict, errno.StageService, "task_already_terminal")
 )
 
-// TaskStatus represents the persisted lifecycle state of a swarm_tasks row.
+// TaskStatus represents the persisted lifecycle state of a delegation_tasks row.
 type TaskStatus string
 
-// Canonical swarm_tasks status values.
+// Canonical delegation_tasks status values.
 const (
 	SwarmTaskPending   TaskStatus = "pending"
 	SwarmTaskRunning   TaskStatus = "running"
@@ -51,10 +51,10 @@ const (
 	SwarmTaskCancelled TaskStatus = "cancelled"
 )
 
-// DispatchStatus represents the lifecycle state of a swarm_dispatches row.
+// DispatchStatus represents the lifecycle state of a delegation_dispatches row.
 type DispatchStatus string
 
-// Canonical swarm_dispatches status values.
+// Canonical delegation_dispatches status values.
 const (
 	SwarmDispatchPending   DispatchStatus = "pending"
 	SwarmDispatchRunning   DispatchStatus = "running"
@@ -118,7 +118,7 @@ type CoordinatorWakeView struct {
 	DeliveredAt *string `json:"delivered_at"`
 }
 
-// TaskView is the redacted read-only projection of a swarm_tasks record.
+// TaskView is the redacted read-only projection of a delegation_tasks record.
 type TaskView struct {
 	ID                   string                   `json:"id"`
 	SwarmID              string                   `json:"swarm_id"`
@@ -148,7 +148,7 @@ type TaskView struct {
 	CoordinatorWake      *CoordinatorWakeView     `json:"coordinator_wake,omitempty"`
 }
 
-// DispatchView is the read-only projection of a swarm_dispatches record.
+// DispatchView is the read-only projection of a delegation_dispatches record.
 type DispatchView struct {
 	ID           string         `json:"id"`
 	TaskID       string         `json:"task_id"`
@@ -426,7 +426,7 @@ type taskHydrationMaps struct {
 	coordinatorWakes      map[string]*CoordinatorWakeView
 }
 
-func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originName, assignedName, wtBranch *string) {
+func (m taskHydrationMaps) resolve(row *model.DelegationTask) (originBotID, originName, assignedName, wtBranch *string) {
 	if row.OriginBotID != nil {
 		originBotID = row.OriginBotID
 	} else if bid, ok := m.sessionBotIDs[row.CoordinatorSessionID]; ok {
@@ -454,7 +454,7 @@ func (m taskHydrationMaps) resolve(row *model.SwarmTask) (originBotID, originNam
 	return originBotID, originName, assignedName, wtBranch
 }
 
-func (m taskHydrationMaps) resolveRuntime(row *model.SwarmTask) taskRuntimeDiagnostics {
+func (m taskHydrationMaps) resolveRuntime(row *model.DelegationTask) taskRuntimeDiagnostics {
 	var diag taskRuntimeDiagnostics
 	lastTS := row.UpdatedAt
 	isTerminal := isTerminalSwarmTaskStatus(TaskStatus(row.Status))
@@ -503,7 +503,7 @@ func (m taskHydrationMaps) resolveRuntime(row *model.SwarmTask) taskRuntimeDiagn
 }
 
 func rowToSwarmTaskView(
-	row *model.SwarmTask,
+	row *model.DelegationTask,
 	redactor ports.SecretRedactor,
 	originBotID, originName, assignedName, wtBranch, dispatchProgress *string,
 	runtimeDiag taskRuntimeDiagnostics,
@@ -575,7 +575,7 @@ func resolveTaskProgressSummary(dispatchProgress *string, redactedResult json.Ra
 	return nil
 }
 
-func rowToSwarmDispatchView(row *model.SwarmDispatch, redactor ports.SecretRedactor, taskStatus ...TaskStatus) DispatchView {
+func rowToSwarmDispatchView(row *model.DelegationDispatch, redactor ports.SecretRedactor, taskStatus ...TaskStatus) DispatchView {
 	st := DispatchStatus(row.Status)
 	if st == SwarmDispatchRunning && row.RunID == nil && len(taskStatus) > 0 && taskStatus[0] == SwarmTaskPending {
 		st = SwarmDispatchPending

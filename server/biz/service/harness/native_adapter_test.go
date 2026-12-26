@@ -939,8 +939,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: "bot_hist", Name: "HistBot", NameKey: "histbot", Enabled: 1,
 			DefaultHarnessID: "native", DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
-			ComputerTarget: "local", WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]",
-			PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
+			ComputerTarget: "local", WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -1019,6 +1018,15 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 	// Persist Turn 1 user message as RunScheduler does.
 	inp1 := "in_hist_1"
 	run1 := "run_hist_1"
+	nowRun := pair.NowISO()
+	for _, rid := range []string{"run_hist_1", "run_hist_2"} {
+		if err := pair.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+			ID: rid, SessionID: "sess_hist", BotID: "bot_hist", HarnessID: string(sse.HarnessNative),
+			Status: "completed", TriggerKind: "user", CreatedAt: nowRun,
+		}); err != nil {
+			t.Fatalf("seed run %s: %v", rid, err)
+		}
+	}
 	if _, err := jCoord.AppendItem(ctx, sessjournal.AppendItemParams{
 		SessionID: "sess_hist",
 		Role:      "user",
@@ -1525,7 +1533,7 @@ func TestNativeAdapterMultimodalCompactionNoticesProjectMemoryAndSkills(t *testi
 			DefaultHarnessID: "native", DefaultEffort: "medium",
 			DefaultPermissionMode: "full_access", AllowedSkillsJSON: `["allowed-skill"]`,
 			ComputerTarget: "local",
-			WhoCanAsk:      "owner_only", PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
+			WhoCanAsk:      "owner_only", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -1540,6 +1548,12 @@ func TestNativeAdapterMultimodalCompactionNoticesProjectMemoryAndSkills(t *testi
 			ID: sessID, SessionKind: "project", BotID: botID, ProjectID: &projID,
 			HarnessID: "native", ContextWindow: 128000,
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: "run_native_326", SessionID: sessID, BotID: botID, HarnessID: "native",
+			Status: "running", TriggerKind: "user", CreatedAt: now,
 		}); err != nil {
 			return nil, err
 		}

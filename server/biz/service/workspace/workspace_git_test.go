@@ -102,7 +102,6 @@ func seedBot(t *testing.T, db *dal.DBPair, botID, name, harness string, archived
 			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
-			PatrolConfigJSON:      "{}",
 			MemTidyConfigJSON:     "{}",
 			NotifyPrefsJSON:       "{}",
 			Revision:              1,
@@ -1261,3 +1260,65 @@ func TestWorkspaceLifecycleErrorGuards(t *testing.T) {
 }
 
 func ptrString(s string) *string { return &s }
+
+func TestProjectArchiveRootPathReuseAndUnarchiveConflict(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	rootReal, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	projDir := filepath.Join(rootReal, "reusable-proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	browser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	if err != nil {
+		t.Fatalf("NewDirectoryBrowser: %v", err)
+	}
+	defer browser.Close()
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+	})
+
+	proj1, err := svc.RegisterProject(ctx, projDir, ptrString("First"), nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject proj1: %v", err)
+	}
+	if _, err := svc.RegisterProject(ctx, projDir, ptrString("Dup"), nil, "local"); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected errno.Conflict for duplicate active root_path, got %v", err)
+	}
+
+	if _, err := svc.ArchiveProject(ctx, proj1.Id, nil); err != nil {
+		t.Fatalf("ArchiveProject proj1: %v", err)
+	}
+
+	// Archived project's root_path can be immediately re-registered with a new primary worktree.
+	proj2, err := svc.RegisterProject(ctx, projDir, ptrString("Second"), nil, "local")
+	if err != nil || proj2.Id == proj1.Id {
+		t.Fatalf("expected root_path reusable after ArchiveProject, got (%+v, %v)", proj2, err)
+	}
+
+	// Unarchiving proj1 while proj2 holds the active root_path must return errno.Conflict.
+	if _, err := svc.UnarchiveProject(ctx, proj1.Id, nil); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected errno.Conflict on UnarchiveProject collision, got %v", err)
+	}
+
+	// Once proj2 is archived, unarchiving proj1 restores cleanly.
+	if _, err := svc.ArchiveProject(ctx, proj2.Id, nil); err != nil {
+		t.Fatalf("ArchiveProject proj2: %v", err)
+	}
+	restored, err := svc.UnarchiveProject(ctx, proj1.Id, nil)
+	if err != nil || restored.Id != proj1.Id {
+		t.Fatalf("UnarchiveProject proj1 after proj2 archived: (%+v, %v)", restored, err)
+	}
+}

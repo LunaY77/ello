@@ -31,29 +31,6 @@ func NewPairedDeviceRepo(pair *DBPair) *PairedDeviceRepo {
 	return &PairedDeviceRepo{pair: pair}
 }
 
-// Create inserts a new paired_devices row and atomically records a device
-// creation event in change_events.
-func (r *PairedDeviceRepo) Create(ctx context.Context, device *model.PairedDevice) error {
-	if device == nil {
-		return errno.InvalidRequest.WithMessage("paired device must not be nil")
-	}
-	if device.CreatedAt == "" {
-		device.CreatedAt = r.pair.NowISO()
-	}
-	if device.ScopesJSON == "" {
-		device.ScopesJSON = "[]"
-	}
-	return r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		if err := tx.PairedDevice.WithContext(ctx).Create(device); err != nil {
-			if errors.Is(err, gorm.ErrDuplicatedKey) {
-				return nil, errno.Conflict.WithMessage("paired device already exists").WithCause(err)
-			}
-			return nil, fmt.Errorf("create paired_device: %w", err)
-		}
-		return []OutboxEvent{deviceCreatedOutbox(device)}, nil
-	})
-}
-
 // GetByID fetches a single paired_devices row by ID via ReaderDB.
 func (r *PairedDeviceRepo) GetByID(ctx context.Context, id string) (*model.PairedDevice, error) {
 	d := r.pair.ReaderQuery.PairedDevice

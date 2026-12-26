@@ -17,6 +17,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
@@ -24,6 +25,8 @@ const (
 	outboxRetrySweepInterval     = 5 * time.Second
 	outboxRetrySweepBatchLimit   = 32
 	acceptanceLeaseSweepInterval = 30 * time.Second
+	dbMaintenanceSweepInterval   = 15 * time.Minute
+	changeEventRetentionWindow   = 7 * 24 * time.Hour
 )
 
 // serverDiscoveryFile is atomically published to $ELLO_DATA_DIR/run/server.json
@@ -93,19 +96,21 @@ func (a *App) Serve(ctx context.Context) error {
 }
 
 func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup) {
-	if a == nil || a.domains == nil {
+	if a == nil {
 		return
 	}
-	if a.domains.connectorMgr != nil {
-		a.domains.connectorMgr.StartEnabled(ctx)
-	}
-	if a.domains.localGHPoller != nil {
-		a.domains.localGHPoller.Start(ctx)
+	if a.domains != nil {
+		if a.domains.connectorMgr != nil {
+			a.domains.connectorMgr.StartEnabled(ctx)
+		}
+		if a.domains.localGHPoller != nil {
+			a.domains.localGHPoller.Start(ctx)
+		}
 	}
 
-	outbox := a.domains.connectorOutbox
-	wb := a.domains.workbenchSvc
-	if outbox == nil && wb == nil {
+	hasOutbox := a.domains != nil && a.domains.connectorOutbox != nil
+	hasWB := a.domains != nil && a.domains.workbenchSvc != nil
+	if !hasOutbox && !hasWB && a.DB == nil {
 		return
 	}
 	wg.Add(1)
@@ -115,25 +120,42 @@ func (a *App) startBackgroundMaintenance(ctx context.Context, wg *sync.WaitGroup
 		defer retryTicker.Stop()
 		leaseTicker := time.NewTicker(acceptanceLeaseSweepInterval)
 		defer leaseTicker.Stop()
+		maintenanceTicker := time.NewTicker(dbMaintenanceSweepInterval)
+		defer maintenanceTicker.Stop()
 
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-retryTicker.C:
-				if outbox != nil && (a.Drain == nil || !a.Drain.IsDraining()) {
-					if _, err := outbox.ProcessDueRetries(ctx, outboxRetrySweepBatchLimit); err != nil && ctx.Err() == nil {
+				if hasOutbox && (a.Drain == nil || !a.Drain.IsDraining()) {
+					if _, err := a.domains.connectorOutbox.ProcessDueRetries(ctx, outboxRetrySweepBatchLimit); err != nil && ctx.Err() == nil {
 						slog.Warn("connector outbox retry sweep error", "err", err)
 					}
 				}
 			case <-leaseTicker.C:
-				if wb != nil && wb.LeaseManager() != nil && len(wb.LeaseManager().List("", false)) > 0 {
-					wb.ReconcileExitedLeases(ctx, "")
-					wb.ReclaimExpired(ctx)
+				if hasWB && a.domains.workbenchSvc.LeaseManager() != nil && len(a.domains.workbenchSvc.LeaseManager().List("", false)) > 0 {
+					a.domains.workbenchSvc.ReconcileExitedLeases(ctx, "")
+					a.domains.workbenchSvc.ReclaimExpired(ctx)
 				}
+			case <-maintenanceTicker.C:
+				a.runDBMaintenanceSweep(ctx)
 			}
 		}
 	})
+}
+
+func (a *App) runDBMaintenanceSweep(ctx context.Context) {
+	if a == nil || a.DB == nil || (a.Drain != nil && a.Drain.IsDraining()) {
+		return
+	}
+	if _, err := a.DB.Idempotency().PurgeExpired(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("idempotency key purge sweep error", "err", err)
+	}
+	cutoffISO := dal.FormatISO(a.DB.Now().Add(-changeEventRetentionWindow))
+	if _, err := a.DB.ChangeEvents().PruneBefore(ctx, cutoffISO); err != nil && ctx.Err() == nil {
+		slog.Warn("change event prune sweep error", "err", err)
+	}
 }
 
 func (a *App) waitUntilAccepting(ctx context.Context, runErrCh <-chan error) error {
@@ -245,7 +267,7 @@ func (a *App) writeServerDiscoveryFile() error {
 	payload := serverDiscoveryFile{
 		URL:       publicURL,
 		PID:       os.Getpid(),
-		StartedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		StartedAt: dal.FormatISO(time.Now()),
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {

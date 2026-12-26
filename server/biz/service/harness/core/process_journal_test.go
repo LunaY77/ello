@@ -86,6 +86,22 @@ func newJournalTestFixture(t *testing.T, sessionID string) *journalTestFixture {
 	}
 }
 
+func (fx *journalTestFixture) seedRun(t *testing.T, runID string, harnessID sse.HarnessID) {
+	t.Helper()
+	now := fx.pair.NowISO()
+	if err := fx.pair.WriterDB.Create(&model.Run{
+		ID:          runID,
+		SessionID:   fx.sessionID,
+		BotID:       "bot_pj_1",
+		HarnessID:   string(harnessID),
+		Status:      "running",
+		TriggerKind: "user",
+		CreatedAt:   now,
+	}).Error; err != nil {
+		t.Fatalf("seed run %s: %v", runID, err)
+	}
+}
+
 type decodedJournalRecord struct {
 	Seq            int64
 	Role           string
@@ -167,6 +183,7 @@ func readActiveDecodedItems(t *testing.T, coord *sessjournal.Coordinator, sessio
 
 func TestProcessJournalRecorderChronologicalTimelineAndRedaction(t *testing.T) {
 	fx := newJournalTestFixture(t, "sess_pj_chrono")
+	fx.seedRun(t, "run_chrono_1", sse.HarnessClaude)
 	secretVal := "sk-proj-secret1234567890abcdef"
 	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(8, 4, secretVal)))
 
@@ -280,6 +297,7 @@ func TestProcessJournalRecorderChronologicalTimelineAndRedaction(t *testing.T) {
 
 func TestProcessJournalRecorderCancelFlushesWithCancelledContext(t *testing.T) {
 	fx := newJournalTestFixture(t, "sess_pj_cancel")
+	fx.seedRun(t, "run_cancel_1", sse.HarnessAgy)
 	rec := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
 		Coordinator: fx.coord,
 		SessionID:   fx.sessionID,
@@ -313,6 +331,7 @@ func TestProcessJournalRecorderCancelFlushesWithCancelledContext(t *testing.T) {
 func TestProcessJournalRecorderCommentaryOnlyNoDuplicateAndFallbackText(t *testing.T) {
 	t.Run("commentary_only_marks_persisted_without_duplicate", func(t *testing.T) {
 		fx := newJournalTestFixture(t, "sess_pj_comm_only")
+		fx.seedRun(t, "run_comm_only", sse.HarnessCodex)
 		rec := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
 			Coordinator: fx.coord,
 			SessionID:   fx.sessionID,
@@ -339,6 +358,7 @@ func TestProcessJournalRecorderCommentaryOnlyNoDuplicateAndFallbackText(t *testi
 
 	t.Run("fallback_text_used_when_no_streamed_text", func(t *testing.T) {
 		fx := newJournalTestFixture(t, "sess_pj_fallback")
+		fx.seedRun(t, "run_fallback", sse.HarnessAgy)
 		rec := core.NewProcessJournalRecorder(context.Background(), core.ProcessJournalConfig{
 			Coordinator: fx.coord,
 			SessionID:   fx.sessionID,

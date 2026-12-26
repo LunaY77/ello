@@ -1,16 +1,17 @@
 package model
 
 // EventWait represents a durable one-shot event or timeout wait entry stored
-// in SQLite. Arriving collaboration events and deadline sweeps resolve an
-// active row inside a single IMMEDIATE write transaction so alarms never
-// double-fire after an early event match.
+// in SQLite. Arriving collaboration or external events and deadline sweeps
+// resolve an active row inside a single IMMEDIATE write transaction so alarms
+// never double-fire after an early event match.
 type EventWait struct {
 	ID              string  `gorm:"column:id;primaryKey"`
 	TargetBotID     string  `gorm:"column:target_bot_id;not null"`
-	TargetSessionID string  `gorm:"column:target_session_id;not null"`
+	TargetSessionID *string `gorm:"column:target_session_id"`
 	WorkItemID      *string `gorm:"column:work_item_id"`
 	WaitKind        string  `gorm:"column:wait_kind;not null"`
 	MatchRefID      string  `gorm:"column:match_ref_id;not null;default:''"`
+	EventFilterJSON string  `gorm:"column:event_filter_json;not null;default:'{}'"`
 	DeadlineAt      *string `gorm:"column:deadline_at"`
 	PromptNote      string  `gorm:"column:prompt_note;not null;default:''"`
 	State           string  `gorm:"column:state;not null;default:'active'"`

@@ -159,11 +159,13 @@ func (u *UsageService) loadRunsBotsAndSessions(
 		}
 	}
 	sessionsByID := make(map[string]*model.Session, len(sessIDs))
-	if len(sessIDs) > 0 {
-		sq := u.db.ReaderQuery.Session
+	const sessionLookupBatchSize = 500
+	sq := u.db.ReaderQuery.Session
+	for start := 0; start < len(sessIDs); start += sessionLookupBatchSize {
+		end := min(start+sessionLookupBatchSize, len(sessIDs))
 		sessRows, sErr := sq.WithContext(ctx).
 			Select(sq.ID, sq.ModelOverride).
-			Where(sq.ID.In(sessIDs...)).
+			Where(sq.ID.In(sessIDs[start:end]...)).
 			Find()
 		if sErr != nil {
 			return nil, nil, nil, fmt.Errorf("query sessions for usage: %w", sErr)

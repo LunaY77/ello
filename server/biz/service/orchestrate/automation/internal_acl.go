@@ -15,10 +15,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// maxWorkItemAncestorDepth bounds ancestor walks when checking Bot visibility
-// on a work item hierarchy (work items are capped at depth 3).
-const maxWorkItemAncestorDepth = 4
-
 // validateInternalResourceACLs enforces Bot-level authorization for every
 // associated resource referenced by an Internal Agent Bridge automation creation
 // (project, worktree, work item, and outbound connector/peer).
@@ -216,12 +212,6 @@ func (e *Engine) isWorkItemVisibleToCallerOnQuery(
 	if isWorkItemBotOwnerOrOrigin(item, callerBotID) {
 		return true, nil
 	}
-	if ok, err := e.hasWorkItemAncestorOwnedByBotOnQuery(ctx, q, item, callerBotID); err != nil || ok {
-		return ok, err
-	}
-	if ok, err := e.hasWorkItemDescendantOwnedByBotOnQuery(ctx, q, item.ID, callerBotID); err != nil || ok {
-		return ok, err
-	}
 	shareCnt, err := q.WorkItemShare.WithContext(ctx).
 		Where(q.WorkItemShare.ItemID.Eq(item.ID), q.WorkItemShare.BotID.Eq(callerBotID)).
 		Count()
@@ -236,7 +226,7 @@ func (e *Engine) isWorkItemVisibleToCallerOnQuery(
 		return false, err
 	}
 	if item.SwarmTaskID != nil {
-		task, tErr := q.SwarmTask.WithContext(ctx).Where(q.SwarmTask.ID.Eq(*item.SwarmTaskID)).First()
+		task, tErr := q.DelegationTask.WithContext(ctx).Where(q.DelegationTask.ID.Eq(*item.SwarmTaskID)).First()
 		if tErr == nil && task != nil {
 			if (task.AssignedBotID != nil && *task.AssignedBotID == callerBotID) ||
 				(task.OriginBotID != nil && *task.OriginBotID == callerBotID) ||
@@ -248,7 +238,7 @@ func (e *Engine) isWorkItemVisibleToCallerOnQuery(
 			return false, tErr
 		}
 	}
-	stQuery := q.UnderlyingDB().WithContext(ctx).Model(&model.SwarmTask{}).Where("work_item_id = ?", item.ID)
+	stQuery := q.UnderlyingDB().WithContext(ctx).Model(&model.DelegationTask{}).Where("work_item_id = ?", item.ID)
 	if callerSwarm != "" {
 		stQuery = stQuery.Where("(assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?)", callerBotID, callerBotID, callerSwarm)
 	} else {
@@ -265,64 +255,6 @@ func isWorkItemBotOwnerOrOrigin(item *model.WorkItem, botID string) bool {
 	return item.OwnerBotID == botID || (item.OriginBotID != nil && *item.OriginBotID == botID)
 }
 
-func (e *Engine) hasWorkItemAncestorOwnedByBotOnQuery(ctx context.Context, q *query.Query, item *model.WorkItem, botID string) (bool, error) {
-	if item == nil || item.ParentItemID == nil {
-		return false, nil
-	}
-	visited := map[string]struct{}{item.ID: {}}
-	cur := item.ParentItemID
-	for range maxWorkItemAncestorDepth {
-		if cur == nil {
-			break
-		}
-		pid := strings.TrimSpace(*cur)
-		if pid == "" {
-			break
-		}
-		if _, seen := visited[pid]; seen {
-			break
-		}
-		visited[pid] = struct{}{}
-		parent, err := q.WorkItem.WithContext(ctx).Where(q.WorkItem.ID.Eq(pid)).First()
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		if isWorkItemBotOwnerOrOrigin(parent, botID) {
-			return true, nil
-		}
-		cur = parent.ParentItemID
-	}
-	return false, nil
-}
-
-func (e *Engine) hasWorkItemDescendantOwnedByBotOnQuery(ctx context.Context, q *query.Query, rootID, botID string) (bool, error) {
-	wi := q.WorkItem
-	children, err := wi.WithContext(ctx).
-		Select(wi.ID, wi.OwnerBotID).
-		Where(wi.ParentItemID.Eq(rootID)).
-		Find()
-	if err != nil || len(children) == 0 {
-		return false, err
-	}
-	childIDs := make([]string, 0, len(children))
-	for _, c := range children {
-		if c.OwnerBotID == botID {
-			return true, nil
-		}
-		childIDs = append(childIDs, c.ID)
-	}
-	grandCnt, err := wi.WithContext(ctx).
-		Where(wi.ParentItemID.In(childIDs...), wi.OwnerBotID.Eq(botID)).
-		Count()
-	if err != nil {
-		return false, err
-	}
-	return grandCnt > 0, nil
-}
-
 func (e *Engine) resolveCallerSwarmIDOnQuery(ctx context.Context, q *query.Query, scope ports.CallerScope) (string, error) {
 	if sw := cleanOptionalTrimmed(scope.SwarmID); sw != "" {
 		return sw, nil
@@ -330,7 +262,7 @@ func (e *Engine) resolveCallerSwarmIDOnQuery(ctx context.Context, q *query.Query
 	if strings.TrimSpace(scope.SessionID) == "" {
 		return "", nil
 	}
-	st := q.SwarmTask
+	st := q.DelegationTask
 	if task, err := st.WithContext(ctx).Where(st.CoordinatorSessionID.Eq(scope.SessionID)).First(); err == nil && task != nil {
 		return task.SwarmID, nil
 	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

@@ -29,7 +29,6 @@ func newBotMessage(db *gorm.DB, opts ...gen.DOOption) botMessage {
 	tableName := _botMessage.botMessageDo.TableName()
 	_botMessage.ALL = field.NewAsterisk(tableName)
 	_botMessage.ID = field.NewString(tableName, "id")
-	_botMessage.SwarmID = field.NewString(tableName, "swarm_id")
 	_botMessage.FromSessionID = field.NewString(tableName, "from_session_id")
 	_botMessage.FromBotID = field.NewString(tableName, "from_bot_id")
 	_botMessage.ToSessionID = field.NewString(tableName, "to_session_id")
@@ -47,9 +46,7 @@ func newBotMessage(db *gorm.DB, opts ...gen.DOOption) botMessage {
 	_botMessage.DeliveredAt = field.NewString(tableName, "delivered_at")
 	_botMessage.ConsumedAt = field.NewString(tableName, "consumed_at")
 	_botMessage.HopCount = field.NewInt64(tableName, "hop_count")
-	_botMessage.DedupeKey = field.NewString(tableName, "dedupe_key")
 	_botMessage.AwaitsAnswer = field.NewInt64(tableName, "awaits_answer")
-	_botMessage.ExpiresAt = field.NewString(tableName, "expires_at")
 
 	_botMessage.fillFieldMap()
 
@@ -61,7 +58,6 @@ type botMessage struct {
 
 	ALL           field.Asterisk
 	ID            field.String
-	SwarmID       field.String
 	FromSessionID field.String
 	FromBotID     field.String
 	ToSessionID   field.String
@@ -79,9 +75,7 @@ type botMessage struct {
 	DeliveredAt   field.String
 	ConsumedAt    field.String
 	HopCount      field.Int64
-	DedupeKey     field.String
 	AwaitsAnswer  field.Int64
-	ExpiresAt     field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -99,7 +93,6 @@ func (b botMessage) As(alias string) *botMessage {
 func (b *botMessage) updateTableName(table string) *botMessage {
 	b.ALL = field.NewAsterisk(table)
 	b.ID = field.NewString(table, "id")
-	b.SwarmID = field.NewString(table, "swarm_id")
 	b.FromSessionID = field.NewString(table, "from_session_id")
 	b.FromBotID = field.NewString(table, "from_bot_id")
 	b.ToSessionID = field.NewString(table, "to_session_id")
@@ -117,9 +110,7 @@ func (b *botMessage) updateTableName(table string) *botMessage {
 	b.DeliveredAt = field.NewString(table, "delivered_at")
 	b.ConsumedAt = field.NewString(table, "consumed_at")
 	b.HopCount = field.NewInt64(table, "hop_count")
-	b.DedupeKey = field.NewString(table, "dedupe_key")
 	b.AwaitsAnswer = field.NewInt64(table, "awaits_answer")
-	b.ExpiresAt = field.NewString(table, "expires_at")
 
 	b.fillFieldMap()
 
@@ -146,9 +137,8 @@ func (b *botMessage) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (b *botMessage) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 22)
+	b.fieldMap = make(map[string]field.Expr, 19)
 	b.fieldMap["id"] = b.ID
-	b.fieldMap["swarm_id"] = b.SwarmID
 	b.fieldMap["from_session_id"] = b.FromSessionID
 	b.fieldMap["from_bot_id"] = b.FromBotID
 	b.fieldMap["to_session_id"] = b.ToSessionID
@@ -166,9 +156,7 @@ func (b *botMessage) fillFieldMap() {
 	b.fieldMap["delivered_at"] = b.DeliveredAt
 	b.fieldMap["consumed_at"] = b.ConsumedAt
 	b.fieldMap["hop_count"] = b.HopCount
-	b.fieldMap["dedupe_key"] = b.DedupeKey
 	b.fieldMap["awaits_answer"] = b.AwaitsAnswer
-	b.fieldMap["expires_at"] = b.ExpiresAt
 }
 
 func (b botMessage) clone(db *gorm.DB) botMessage {

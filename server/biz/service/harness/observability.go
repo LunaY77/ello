@@ -354,7 +354,7 @@ func (s *ObservabilityService) CreateRunScore(ctx context.Context, in RunScoreIn
 		Source:        in.Source,
 		Comment:       safeComment,
 		Metadata:      safeMeta,
-		RecordedAt:    s.clock().UTC().Format("2006-01-02T15:04:05.000000Z"),
+		RecordedAt:    dal.FormatISO(s.clock()),
 	}
 	if err := s.persistAuditRecord(record); err != nil {
 		return RunScoreResponse{}, fmt.Errorf("persist run score audit record: %w", err)

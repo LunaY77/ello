@@ -6416,11 +6416,7 @@ export interface components {
     ErrorResponse: components['schemas']['ProblemDetail'];
     /** @enum {string} */
     EventWaitKind:
-      | 'delegate_settled'
-      | 'mail_reply'
-      | 'approval_resolved'
-      | 'timer'
-      | 'external_event';
+      'delegate_settled' | 'mail_reply' | 'timer' | 'external_event';
     /** @description EventWaitListResponse wraps listed persistent event waits. */
     EventWaitListResponse: {
       items: components['schemas']['EventWaitView'][];

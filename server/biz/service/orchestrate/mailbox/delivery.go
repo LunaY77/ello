@@ -189,7 +189,6 @@ func (s *Service) executeDeliveryBatch(
 		SourceKind:   "mailbox",
 		TriggerKind:  triggerKind,
 		DeliveryMode: "auto",
-		SwarmID:      first.SwarmID,
 		DispatchID:   submitDispatchID,
 		Traceparent:  first.Traceparent,
 		Tracestate:   first.Tracestate,
@@ -241,14 +240,10 @@ func isLeaderContextCanceled(ctx context.Context, err error) bool {
 }
 
 // formatDeliveryText renders the `[mail:<kind>]` wakeup prompt submitted to
-// the target session scheduler, omitting swarm_id for pure point-to-point mail.
+// the target session scheduler.
 func formatDeliveryText(row *model.BotMessage) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[mail:%s] from=%s msg_id=%s", row.Kind, row.FromBotID, row.ID)
-	if row.SwarmID != nil && strings.TrimSpace(*row.SwarmID) != "" {
-		b.WriteString(" swarm_id=")
-		b.WriteString(strings.TrimSpace(*row.SwarmID))
-	}
 	if row.FromSessionID != nil {
 		if fromSID := strings.TrimSpace(*row.FromSessionID); fromSID != "" {
 			b.WriteString(" from_session_id=")

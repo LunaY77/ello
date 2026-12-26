@@ -1,6 +1,6 @@
 package model
 
-// Session represents a row in the sessions table (DB-032).
+// Session represents a row in the sessions table.
 type Session struct {
 	ID                     string  `gorm:"column:id;primaryKey"`
 	SessionKind            string  `gorm:"column:session_kind;not null"`
@@ -47,7 +47,7 @@ func (Session) TableName() string {
 	return "sessions"
 }
 
-// SessionNode represents a row in the session_nodes table (DB-030).
+// SessionNode represents a row in the session_nodes table.
 type SessionNode struct {
 	NodeID            string  `gorm:"column:node_id;primaryKey"`
 	SessionID         string  `gorm:"column:session_id;not null;uniqueIndex:uq_session_nodes_session_seq"`
@@ -75,7 +75,7 @@ func (SessionNode) TableName() string {
 	return "session_nodes"
 }
 
-// SessionRewind represents a row in the session_rewinds table (DB-031).
+// SessionRewind represents a row in the session_rewinds table.
 type SessionRewind struct {
 	RewindID         string  `gorm:"column:rewind_id;primaryKey"`
 	SessionID        string  `gorm:"column:session_id;not null"`
@@ -94,7 +94,7 @@ func (SessionRewind) TableName() string {
 	return "session_rewinds"
 }
 
-// SessionHarnessThread represents a row in the session_harness_threads table (DB-029).
+// SessionHarnessThread represents a row in the session_harness_threads table.
 type SessionHarnessThread struct {
 	SessionID        string  `gorm:"column:session_id;primaryKey"`
 	HarnessID        string  `gorm:"column:harness_id;primaryKey"`
@@ -108,30 +108,27 @@ func (SessionHarnessThread) TableName() string {
 	return "session_harness_threads"
 }
 
-// Run represents a row in the runs table (DB-028).
+// Run represents a row in the runs table.
 type Run struct {
-	ID                 string   `gorm:"column:id;primaryKey"`
-	SessionID          string   `gorm:"column:session_id;not null"`
-	BotID              string   `gorm:"column:bot_id;not null"`
-	HarnessID          string   `gorm:"column:harness_id;not null"`
-	Status             string   `gorm:"column:status;not null"`
-	TriggerKind        string   `gorm:"column:trigger_kind;not null"`
-	Priority           int64    `gorm:"column:priority;not null"`
-	HarnessPID         *int64   `gorm:"column:harness_pid"`
-	TraceID            *string  `gorm:"column:trace_id"`
-	ParentSpanID       *string  `gorm:"column:parent_span_id"`
-	UsageJSON          *string  `gorm:"column:usage_json"`
-	CostUSDEst         float64  `gorm:"column:cost_usd_est;not null"`
-	CacheSavingsUSDEst float64  `gorm:"column:cache_savings_usd_est;not null"`
-	ErrorCode          *string  `gorm:"column:error_code"`
-	ErrorMessage       *string  `gorm:"column:error_message"`
-	CreatedAt          string   `gorm:"column:created_at;not null"`
-	StartedAt          *string  `gorm:"column:started_at"`
-	EndedAt            *string  `gorm:"column:ended_at"`
-	SwarmID            *string  `gorm:"column:swarm_id"`
-	DispatchID         *string  `gorm:"column:dispatch_id"`
-	TimeoutSeconds     *float64 `gorm:"column:timeout_seconds"`
-	InfraRetryCount    int64    `gorm:"column:infra_retry_count;not null"`
+	ID                 string  `gorm:"column:id;primaryKey"`
+	SessionID          string  `gorm:"column:session_id;not null"`
+	BotID              string  `gorm:"column:bot_id;not null"`
+	HarnessID          string  `gorm:"column:harness_id;not null"`
+	Status             string  `gorm:"column:status;not null"`
+	TriggerKind        string  `gorm:"column:trigger_kind;not null"`
+	Priority           int64   `gorm:"column:priority;not null"`
+	HarnessPID         *int64  `gorm:"column:harness_pid"`
+	TraceID            *string `gorm:"column:trace_id"`
+	ParentSpanID       *string `gorm:"column:parent_span_id"`
+	UsageJSON          *string `gorm:"column:usage_json"`
+	CostUSDEst         float64 `gorm:"column:cost_usd_est;not null"`
+	CacheSavingsUSDEst float64 `gorm:"column:cache_savings_usd_est;not null"`
+	ErrorCode          *string `gorm:"column:error_code"`
+	ErrorMessage       *string `gorm:"column:error_message"`
+	CreatedAt          string  `gorm:"column:created_at;not null"`
+	StartedAt          *string `gorm:"column:started_at"`
+	EndedAt            *string `gorm:"column:ended_at"`
+	DispatchID         *string `gorm:"column:dispatch_id"`
 }
 
 // TableName returns the SQLite table name for Run.
@@ -139,7 +136,7 @@ func (Run) TableName() string {
 	return "runs"
 }
 
-// RunQueueItem represents a row in the run_queue_items table (DB-027).
+// RunQueueItem represents a row in the run_queue_items table.
 type RunQueueItem struct {
 	ID           string  `gorm:"column:id;primaryKey"`
 	SessionID    string  `gorm:"column:session_id;not null"`
@@ -152,11 +149,9 @@ type RunQueueItem struct {
 	UpdatedAt    string  `gorm:"column:updated_at;not null"`
 	TriggerKind  string  `gorm:"column:trigger_kind;not null;default:'user'"`
 	Priority     int64   `gorm:"column:priority;not null"`
-	SwarmID      *string `gorm:"column:swarm_id"`
 	DispatchID   *string `gorm:"column:dispatch_id"`
 	Traceparent  *string `gorm:"column:traceparent"`
 	Tracestate   *string `gorm:"column:tracestate"`
-	NotBeforeAt  *string `gorm:"column:not_before_at"`
 }
 
 // TableName returns the SQLite table name for RunQueueItem.

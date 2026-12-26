@@ -275,7 +275,6 @@ func (s *Service) Send(ctx context.Context, in MailSendInput) (*MailSendResult, 
 		awaits = 1
 	}
 	row, err := s.createMessageRow(ctx, createMessageParams{
-		swarmID:       ports.CleanOptionalText(in.SwarmID),
 		fromSessionID: &in.FromSessionID,
 		fromBotID:     in.FromBotID,
 		toSessionID:   resolvedToSIDPtr,
@@ -483,7 +482,6 @@ func (s *Service) Ask(ctx context.Context, in MailAskInput) (*MailAskResult, err
 	}
 	questionRow, err := s.createMessageRow(ctx, createMessageParams{
 		messageID:     preMsgID,
-		swarmID:       ports.CleanOptionalText(in.SwarmID),
 		fromSessionID: &in.FromSessionID,
 		fromBotID:     in.FromBotID,
 		toSessionID:   targetSIDPtr,
@@ -629,7 +627,7 @@ func (s *Service) Reply(ctx context.Context, in MailReplyInput) (*MailSendResult
 		}
 		return nil, err
 	}
-	if err := verifyReplyScope(original, in.FromBotID, in.FromSessionID, in.ExpectedSwarmID); err != nil {
+	if err := s.verifyReplyScope(ctx, original, in.FromBotID, in.FromSessionID, in.ExpectedSwarmID); err != nil {
 		return nil, err
 	}
 	if isNonReplyableKind(BotMessageKind(original.Kind)) {
@@ -747,7 +745,14 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 		db = db.Where("queued_at IS NULL")
 	}
 	if in.SwarmID != nil && strings.TrimSpace(*in.SwarmID) != "" {
-		db = db.Where("swarm_id = ?", strings.TrimSpace(*in.SwarmID))
+		sessIDs, dispIDs, sErr := s.collectSwarmScopeIDs(ctx, *in.SwarmID)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if len(sessIDs) == 0 && len(dispIDs) == 0 {
+			return []BotMessageView{}, nil
+		}
+		db = applySwarmScopeMessageFilter(db, sessIDs, dispIDs)
 	}
 	var rows []*model.BotMessage
 	if err := db.Order("created_at ASC, id ASC").Limit(limit).Find(&rows).Error; err != nil {
@@ -785,7 +790,8 @@ func (s *Service) Inbox(ctx context.Context, in MailInboxInput) ([]BotMessageVie
 	return views, nil
 }
 
-// ListMessages returns an offset-paginated, redacted list of messages matching swarmID.
+// ListMessages returns an offset-paginated, redacted list of messages belonging
+// to delegation sessions or dispatches under swarmID.
 func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (*SwarmMessageListResponse, error) {
 	swarmID := strings.TrimSpace(in.SwarmID)
 	if swarmID == "" {
@@ -797,10 +803,16 @@ func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (
 	}
 	limit := ports.ClampLimit(in.Limit, 50, 200)
 
-	q := s.db.ReaderQuery.BotMessage.WithContext(ctx).
-		Where(s.db.ReaderQuery.BotMessage.SwarmID.Eq(swarmID))
+	sessIDs, dispIDs, sErr := s.collectSwarmScopeIDs(ctx, swarmID)
+	if sErr != nil {
+		return nil, sErr
+	}
+	if len(sessIDs) == 0 && len(dispIDs) == 0 {
+		return &SwarmMessageListResponse{Items: []BotMessageView{}, HasMore: false}, nil
+	}
+	db := applySwarmScopeMessageFilter(s.db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}), sessIDs, dispIDs)
 	if in.ThreadID != nil && strings.TrimSpace(*in.ThreadID) != "" {
-		q = q.Where(s.db.ReaderQuery.BotMessage.ThreadID.Eq(strings.TrimSpace(*in.ThreadID)))
+		db = db.Where("thread_id = ?", strings.TrimSpace(*in.ThreadID))
 	}
 	if in.Kind != nil && *in.Kind != "" {
 		if !isValidBotMessageKind(*in.Kind) {
@@ -808,19 +820,16 @@ func (s *Service) ListMessages(ctx context.Context, in ListSwarmMessagesInput) (
 				fmt.Sprintf("Invalid message kind %q (allowed: status|broadcast|handoff|task|question|reply).", *in.Kind),
 			)
 		}
-		q = q.Where(s.db.ReaderQuery.BotMessage.Kind.Eq(string(*in.Kind)))
+		db = db.Where("kind = ?", string(*in.Kind))
 	}
 	if in.Status != nil && *in.Status != "" {
 		if !isValidBotMessageStatus(*in.Status) {
 			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid message status %q.", *in.Status))
 		}
-		q = q.Where(s.db.ReaderQuery.BotMessage.Status.Eq(string(*in.Status)))
+		db = db.Where("status = ?", string(*in.Status))
 	}
-	rows, err := q.Order(
-		s.db.ReaderQuery.BotMessage.CreatedAt.Desc(),
-		s.db.ReaderQuery.BotMessage.ID.Desc(),
-	).Offset(offset).Limit(limit + 1).Find()
-	if err != nil {
+	var rows []*model.BotMessage
+	if err := db.Order("created_at DESC, id DESC").Offset(offset).Limit(limit + 1).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	hasMore := len(rows) > limit

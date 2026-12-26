@@ -516,7 +516,6 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	if _, err := db.WriterQuery.Bot.WithContext(ctx).
 		Where(db.WriterQuery.Bot.ID.Eq(def.ID)).
 		UpdateSimple(
-			db.WriterQuery.Bot.PatrolConfigJSON.Value(`{"enabled":true}`),
 			db.WriterQuery.Bot.MemTidyConfigJSON.Value(`{"enabled":false}`),
 			db.WriterQuery.Bot.NotifyPrefsJSON.Value(`{"ask":false,"done":true}`),
 		); err != nil {
@@ -527,8 +526,8 @@ func TestBotViewConfigDefaultsAndPartialOverrideHydration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get bot after partial JSON: %v", err)
 	}
-	if !hydrated.PatrolConfig.Enabled || hydrated.PatrolConfig.EverySec != 14400 {
-		t.Fatalf("partial PatrolConfig mismatch: %+v", hydrated.PatrolConfig)
+	if hydrated.PatrolConfig.Enabled || hydrated.PatrolConfig.EverySec != 14400 {
+		t.Fatalf("default PatrolConfig mismatch: %+v", hydrated.PatrolConfig)
 	}
 	if hydrated.MemTidyConfig.Enabled || hydrated.MemTidyConfig.Cron != "0 4 * * *" || hydrated.MemTidyConfig.StaleDays != 30 {
 		t.Fatalf("partial MemTidyConfig mismatch: %+v", hydrated.MemTidyConfig)

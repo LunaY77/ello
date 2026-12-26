@@ -38,19 +38,17 @@ func TestFormatDeliveryText(t *testing.T) {
 			name: "includes from_session_id when present",
 			row: &model.BotMessage{
 				ID:            "bmsg_1",
-				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("sess_origin_1"),
 				Kind:          "task",
 				PayloadJSON:   `{"body":"hello"}`,
 			},
-			want: "[mail:task] from=bot_sender msg_id=bmsg_1 swarm_id=swm_1 from_session_id=sess_origin_1\n{\"body\":\"hello\"}",
+			want: "[mail:task] from=bot_sender msg_id=bmsg_1 from_session_id=sess_origin_1\n{\"body\":\"hello\"}",
 		},
 		{
-			name: "omits swarm_id for pure point-to-point mail",
+			name: "formats point-to-point mail header cleanly",
 			row: &model.BotMessage{
 				ID:            "bmsg_p2p",
-				SwarmID:       nil,
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("sess_origin_p2p"),
 				Kind:          "question",
@@ -62,37 +60,34 @@ func TestFormatDeliveryText(t *testing.T) {
 			name: "trims surrounding whitespace on from_session_id",
 			row: &model.BotMessage{
 				ID:            "bmsg_2",
-				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("  sess_origin_2  "),
 				Kind:          "reply",
 				PayloadJSON:   `{"body":"done"}`,
 			},
-			want: "[mail:reply] from=bot_sender msg_id=bmsg_2 swarm_id=swm_1 from_session_id=sess_origin_2\n{\"body\":\"done\"}",
+			want: "[mail:reply] from=bot_sender msg_id=bmsg_2 from_session_id=sess_origin_2\n{\"body\":\"done\"}",
 		},
 		{
 			name: "omits from_session_id when nil",
 			row: &model.BotMessage{
 				ID:            "bmsg_3",
-				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: nil,
 				Kind:          "handoff",
 				PayloadJSON:   `{"body":"without-origin"}`,
 			},
-			want: "[mail:handoff] from=bot_sender msg_id=bmsg_3 swarm_id=swm_1\n{\"body\":\"without-origin\"}",
+			want: "[mail:handoff] from=bot_sender msg_id=bmsg_3\n{\"body\":\"without-origin\"}",
 		},
 		{
 			name: "omits from_session_id when blank",
 			row: &model.BotMessage{
 				ID:            "bmsg_4",
-				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("   \t  "),
 				Kind:          "question",
 				PayloadJSON:   `{"question":"status?"}`,
 			},
-			want: "[mail:question] from=bot_sender msg_id=bmsg_4 swarm_id=swm_1\n{\"question\":\"status?\"}",
+			want: "[mail:question] from=bot_sender msg_id=bmsg_4\n{\"question\":\"status?\"}",
 		},
 	}
 
@@ -112,7 +107,6 @@ func TestFormatBatchDeliveryText(t *testing.T) {
 	strPtr := func(s string) *string { return &s }
 	m1 := &model.BotMessage{
 		ID:            "bmsg_1",
-		SwarmID:       strPtr("swm_1"),
 		FromBotID:     "bot_1",
 		FromSessionID: strPtr("sess_1"),
 		Kind:          "reply",
@@ -120,7 +114,6 @@ func TestFormatBatchDeliveryText(t *testing.T) {
 	}
 	m2 := &model.BotMessage{
 		ID:            "bmsg_2",
-		SwarmID:       strPtr("swm_1"),
 		FromBotID:     "bot_2",
 		FromSessionID: strPtr("sess_2"),
 		Kind:          "reply",
@@ -134,8 +127,8 @@ func TestFormatBatchDeliveryText(t *testing.T) {
 
 	gotMulti := formatBatchDeliveryText([]*model.BotMessage{m1, m2})
 	wantMulti := "[mail:batch count=2]\n" +
-		"[mail:reply] from=bot_1 msg_id=bmsg_1 swarm_id=swm_1 from_session_id=sess_1\n{\"body\":\"first\"}\n---\n" +
-		"[mail:reply] from=bot_2 msg_id=bmsg_2 swarm_id=swm_1 from_session_id=sess_2\n{\"body\":\"second\"}"
+		"[mail:reply] from=bot_1 msg_id=bmsg_1 from_session_id=sess_1\n{\"body\":\"first\"}\n---\n" +
+		"[mail:reply] from=bot_2 msg_id=bmsg_2 from_session_id=sess_2\n{\"body\":\"second\"}"
 	if gotMulti != wantMulti {
 		t.Fatalf("multi-item batch =\n%s\nwant:\n%s", gotMulti, wantMulti)
 	}
@@ -664,7 +657,7 @@ func TestPureP2PMailRoutingStatusRedirectAndEventWaitResolution(t *testing.T) {
 	now := db.NowISO()
 	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
 	if err := db.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
-		ID: itemID, Depth: 1, OwnerBotID: leadBot, Title: "P2P Status Target",
+		ID: itemID, OwnerBotID: leadBot, Title: "P2P Status Target",
 		Status: "in_progress", Priority: "p2", Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatalf("seed work item: %v", err)
@@ -948,17 +941,6 @@ func TestMailSendStatusAllowedWhenIncomingQuestionExpired(t *testing.T) {
 			AwaitsAnswer: 1,
 			CreatedAt:    pastISO,
 		},
-		{
-			ID:           "bmsg_expired_time_2",
-			FromBotID:    aliceBot,
-			ToBotID:      bobBot,
-			Kind:         string(BotMessageKindQuestion),
-			PayloadJSON:  `{"body":"old past expires_at question"}`,
-			Status:       string(BotMessageStatusDelivered),
-			AwaitsAnswer: 1,
-			ExpiresAt:    &pastISO,
-			CreatedAt:    nowISO,
-		},
 	} {
 		if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(row); err != nil {
 			t.Fatalf("seed expired question %s: %v", row.ID, err)
@@ -980,8 +962,7 @@ func TestMailSendStatusAllowedWhenIncomingQuestionExpired(t *testing.T) {
 		t.Fatalf("expected non-waking status send result, got %+v", res)
 	}
 
-	// Contrast: an active unexpired incoming question MUST still block --kind status with Conflict.
-	futureISO := dal.FormatISO(now.Add(10 * time.Minute))
+	// Contrast: an active incoming question MUST still block --kind status with Conflict.
 	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 		ID:           "bmsg_active_unexpired_3",
 		FromBotID:    aliceBot,
@@ -990,7 +971,6 @@ func TestMailSendStatusAllowedWhenIncomingQuestionExpired(t *testing.T) {
 		PayloadJSON:  `{"body":"active question"}`,
 		Status:       string(BotMessageStatusDelivered),
 		AwaitsAnswer: 1,
-		ExpiresAt:    &futureISO,
 		CreatedAt:    nowISO,
 	}); err != nil {
 		t.Fatalf("seed active question: %v", err)

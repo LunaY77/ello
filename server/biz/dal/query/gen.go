@@ -16,52 +16,48 @@ import (
 )
 
 var (
-	Q                     = new(Query)
-	AppSetting            *appSetting
-	Automation            *automation
-	AutomationRun         *automationRun
-	Bot                   *bot
-	BotFolder             *botFolder
-	BotMessage            *botMessage
-	BotProject            *botProject
-	BrowserProfile        *browserProfile
-	BrowserTab            *browserTab
-	ChangeEvent           *changeEvent
-	CodeComment           *codeComment
-	Connector             *connector
-	ConnectorAuditLog     *connectorAuditLog
-	ConnectorBotACL       *connectorBotACL
-	ConnectorRoute        *connectorRoute
-	ConnectorWhitelist    *connectorWhitelist
-	EventWait             *eventWait
-	GitHubObjectSnapshot  *gitHubObjectSnapshot
-	IdempotencyKey        *idempotencyKey
-	InboxItem             *inboxItem
-	ItemDependency        *itemDependency
-	MailboxDelivery       *mailboxDelivery
-	MemoryTidyRun         *memoryTidyRun
-	OnceWait              *onceWait
-	OutboxItem            *outboxItem
-	PairedDevice          *pairedDevice
-	PairingSession        *pairingSession
-	Project               *project
-	RetiredWorktreeName   *retiredWorktreeName
-	Run                   *run
-	RunQueueItem          *runQueueItem
-	Session               *session
-	SessionHarnessThread  *sessionHarnessThread
-	SessionNode           *sessionNode
-	SessionRewind         *sessionRewind
-	SwarmDispatch         *swarmDispatch
-	SwarmTask             *swarmTask
-	SwarmTelemetrySummary *swarmTelemetrySummary
-	VerificationReceipt   *verificationReceipt
-	WorkItem              *workItem
-	WorkItemComment       *workItemComment
-	WorkItemLink          *workItemLink
-	WorkItemShare         *workItemShare
-	Worktree              *worktree
-	WorktreeLease         *worktreeLease
+	Q                    = new(Query)
+	AppSetting           *appSetting
+	Automation           *automation
+	AutomationRun        *automationRun
+	Bot                  *bot
+	BotFolder            *botFolder
+	BotMessage           *botMessage
+	BotProject           *botProject
+	BrowserProfile       *browserProfile
+	BrowserTab           *browserTab
+	ChangeEvent          *changeEvent
+	CodeComment          *codeComment
+	Connector            *connector
+	ConnectorAuditLog    *connectorAuditLog
+	ConnectorBotACL      *connectorBotACL
+	ConnectorRoute       *connectorRoute
+	ConnectorWhitelist   *connectorWhitelist
+	DelegationDispatch   *delegationDispatch
+	DelegationTask       *delegationTask
+	EventWait            *eventWait
+	GitHubObjectSnapshot *gitHubObjectSnapshot
+	IdempotencyKey       *idempotencyKey
+	InboxItem            *inboxItem
+	MailboxDelivery      *mailboxDelivery
+	MemoryTidyRun        *memoryTidyRun
+	OutboxItem           *outboxItem
+	PairedDevice         *pairedDevice
+	PairingSession       *pairingSession
+	Project              *project
+	RetiredWorktreeName  *retiredWorktreeName
+	Run                  *run
+	RunQueueItem         *runQueueItem
+	Session              *session
+	SessionHarnessThread *sessionHarnessThread
+	SessionNode          *sessionNode
+	SessionRewind        *sessionRewind
+	WorkItem             *workItem
+	WorkItemComment      *workItemComment
+	WorkItemLink         *workItemLink
+	WorkItemShare        *workItemShare
+	Worktree             *worktree
+	WorktreeLease        *worktreeLease
 )
 
 func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
@@ -82,14 +78,14 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	ConnectorBotACL = &Q.ConnectorBotACL
 	ConnectorRoute = &Q.ConnectorRoute
 	ConnectorWhitelist = &Q.ConnectorWhitelist
+	DelegationDispatch = &Q.DelegationDispatch
+	DelegationTask = &Q.DelegationTask
 	EventWait = &Q.EventWait
 	GitHubObjectSnapshot = &Q.GitHubObjectSnapshot
 	IdempotencyKey = &Q.IdempotencyKey
 	InboxItem = &Q.InboxItem
-	ItemDependency = &Q.ItemDependency
 	MailboxDelivery = &Q.MailboxDelivery
 	MemoryTidyRun = &Q.MemoryTidyRun
-	OnceWait = &Q.OnceWait
 	OutboxItem = &Q.OutboxItem
 	PairedDevice = &Q.PairedDevice
 	PairingSession = &Q.PairingSession
@@ -101,10 +97,6 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	SessionHarnessThread = &Q.SessionHarnessThread
 	SessionNode = &Q.SessionNode
 	SessionRewind = &Q.SessionRewind
-	SwarmDispatch = &Q.SwarmDispatch
-	SwarmTask = &Q.SwarmTask
-	SwarmTelemetrySummary = &Q.SwarmTelemetrySummary
-	VerificationReceipt = &Q.VerificationReceipt
 	WorkItem = &Q.WorkItem
 	WorkItemComment = &Q.WorkItemComment
 	WorkItemLink = &Q.WorkItemLink
@@ -115,103 +107,95 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 
 func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 	return &Query{
-		db:                    db,
-		AppSetting:            newAppSetting(db, opts...),
-		Automation:            newAutomation(db, opts...),
-		AutomationRun:         newAutomationRun(db, opts...),
-		Bot:                   newBot(db, opts...),
-		BotFolder:             newBotFolder(db, opts...),
-		BotMessage:            newBotMessage(db, opts...),
-		BotProject:            newBotProject(db, opts...),
-		BrowserProfile:        newBrowserProfile(db, opts...),
-		BrowserTab:            newBrowserTab(db, opts...),
-		ChangeEvent:           newChangeEvent(db, opts...),
-		CodeComment:           newCodeComment(db, opts...),
-		Connector:             newConnector(db, opts...),
-		ConnectorAuditLog:     newConnectorAuditLog(db, opts...),
-		ConnectorBotACL:       newConnectorBotACL(db, opts...),
-		ConnectorRoute:        newConnectorRoute(db, opts...),
-		ConnectorWhitelist:    newConnectorWhitelist(db, opts...),
-		EventWait:             newEventWait(db, opts...),
-		GitHubObjectSnapshot:  newGitHubObjectSnapshot(db, opts...),
-		IdempotencyKey:        newIdempotencyKey(db, opts...),
-		InboxItem:             newInboxItem(db, opts...),
-		ItemDependency:        newItemDependency(db, opts...),
-		MailboxDelivery:       newMailboxDelivery(db, opts...),
-		MemoryTidyRun:         newMemoryTidyRun(db, opts...),
-		OnceWait:              newOnceWait(db, opts...),
-		OutboxItem:            newOutboxItem(db, opts...),
-		PairedDevice:          newPairedDevice(db, opts...),
-		PairingSession:        newPairingSession(db, opts...),
-		Project:               newProject(db, opts...),
-		RetiredWorktreeName:   newRetiredWorktreeName(db, opts...),
-		Run:                   newRun(db, opts...),
-		RunQueueItem:          newRunQueueItem(db, opts...),
-		Session:               newSession(db, opts...),
-		SessionHarnessThread:  newSessionHarnessThread(db, opts...),
-		SessionNode:           newSessionNode(db, opts...),
-		SessionRewind:         newSessionRewind(db, opts...),
-		SwarmDispatch:         newSwarmDispatch(db, opts...),
-		SwarmTask:             newSwarmTask(db, opts...),
-		SwarmTelemetrySummary: newSwarmTelemetrySummary(db, opts...),
-		VerificationReceipt:   newVerificationReceipt(db, opts...),
-		WorkItem:              newWorkItem(db, opts...),
-		WorkItemComment:       newWorkItemComment(db, opts...),
-		WorkItemLink:          newWorkItemLink(db, opts...),
-		WorkItemShare:         newWorkItemShare(db, opts...),
-		Worktree:              newWorktree(db, opts...),
-		WorktreeLease:         newWorktreeLease(db, opts...),
+		db:                   db,
+		AppSetting:           newAppSetting(db, opts...),
+		Automation:           newAutomation(db, opts...),
+		AutomationRun:        newAutomationRun(db, opts...),
+		Bot:                  newBot(db, opts...),
+		BotFolder:            newBotFolder(db, opts...),
+		BotMessage:           newBotMessage(db, opts...),
+		BotProject:           newBotProject(db, opts...),
+		BrowserProfile:       newBrowserProfile(db, opts...),
+		BrowserTab:           newBrowserTab(db, opts...),
+		ChangeEvent:          newChangeEvent(db, opts...),
+		CodeComment:          newCodeComment(db, opts...),
+		Connector:            newConnector(db, opts...),
+		ConnectorAuditLog:    newConnectorAuditLog(db, opts...),
+		ConnectorBotACL:      newConnectorBotACL(db, opts...),
+		ConnectorRoute:       newConnectorRoute(db, opts...),
+		ConnectorWhitelist:   newConnectorWhitelist(db, opts...),
+		DelegationDispatch:   newDelegationDispatch(db, opts...),
+		DelegationTask:       newDelegationTask(db, opts...),
+		EventWait:            newEventWait(db, opts...),
+		GitHubObjectSnapshot: newGitHubObjectSnapshot(db, opts...),
+		IdempotencyKey:       newIdempotencyKey(db, opts...),
+		InboxItem:            newInboxItem(db, opts...),
+		MailboxDelivery:      newMailboxDelivery(db, opts...),
+		MemoryTidyRun:        newMemoryTidyRun(db, opts...),
+		OutboxItem:           newOutboxItem(db, opts...),
+		PairedDevice:         newPairedDevice(db, opts...),
+		PairingSession:       newPairingSession(db, opts...),
+		Project:              newProject(db, opts...),
+		RetiredWorktreeName:  newRetiredWorktreeName(db, opts...),
+		Run:                  newRun(db, opts...),
+		RunQueueItem:         newRunQueueItem(db, opts...),
+		Session:              newSession(db, opts...),
+		SessionHarnessThread: newSessionHarnessThread(db, opts...),
+		SessionNode:          newSessionNode(db, opts...),
+		SessionRewind:        newSessionRewind(db, opts...),
+		WorkItem:             newWorkItem(db, opts...),
+		WorkItemComment:      newWorkItemComment(db, opts...),
+		WorkItemLink:         newWorkItemLink(db, opts...),
+		WorkItemShare:        newWorkItemShare(db, opts...),
+		Worktree:             newWorktree(db, opts...),
+		WorktreeLease:        newWorktreeLease(db, opts...),
 	}
 }
 
 type Query struct {
 	db *gorm.DB
 
-	AppSetting            appSetting
-	Automation            automation
-	AutomationRun         automationRun
-	Bot                   bot
-	BotFolder             botFolder
-	BotMessage            botMessage
-	BotProject            botProject
-	BrowserProfile        browserProfile
-	BrowserTab            browserTab
-	ChangeEvent           changeEvent
-	CodeComment           codeComment
-	Connector             connector
-	ConnectorAuditLog     connectorAuditLog
-	ConnectorBotACL       connectorBotACL
-	ConnectorRoute        connectorRoute
-	ConnectorWhitelist    connectorWhitelist
-	EventWait             eventWait
-	GitHubObjectSnapshot  gitHubObjectSnapshot
-	IdempotencyKey        idempotencyKey
-	InboxItem             inboxItem
-	ItemDependency        itemDependency
-	MailboxDelivery       mailboxDelivery
-	MemoryTidyRun         memoryTidyRun
-	OnceWait              onceWait
-	OutboxItem            outboxItem
-	PairedDevice          pairedDevice
-	PairingSession        pairingSession
-	Project               project
-	RetiredWorktreeName   retiredWorktreeName
-	Run                   run
-	RunQueueItem          runQueueItem
-	Session               session
-	SessionHarnessThread  sessionHarnessThread
-	SessionNode           sessionNode
-	SessionRewind         sessionRewind
-	SwarmDispatch         swarmDispatch
-	SwarmTask             swarmTask
-	SwarmTelemetrySummary swarmTelemetrySummary
-	VerificationReceipt   verificationReceipt
-	WorkItem              workItem
-	WorkItemComment       workItemComment
-	WorkItemLink          workItemLink
-	WorkItemShare         workItemShare
-	Worktree              worktree
-	WorktreeLease         worktreeLease
+	AppSetting           appSetting
+	Automation           automation
+	AutomationRun        automationRun
+	Bot                  bot
+	BotFolder            botFolder
+	BotMessage           botMessage
+	BotProject           botProject
+	BrowserProfile       browserProfile
+	BrowserTab           browserTab
+	ChangeEvent          changeEvent
+	CodeComment          codeComment
+	Connector            connector
+	ConnectorAuditLog    connectorAuditLog
+	ConnectorBotACL      connectorBotACL
+	ConnectorRoute       connectorRoute
+	ConnectorWhitelist   connectorWhitelist
+	DelegationDispatch   delegationDispatch
+	DelegationTask       delegationTask
+	EventWait            eventWait
+	GitHubObjectSnapshot gitHubObjectSnapshot
+	IdempotencyKey       idempotencyKey
+	InboxItem            inboxItem
+	MailboxDelivery      mailboxDelivery
+	MemoryTidyRun        memoryTidyRun
+	OutboxItem           outboxItem
+	PairedDevice         pairedDevice
+	PairingSession       pairingSession
+	Project              project
+	RetiredWorktreeName  retiredWorktreeName
+	Run                  run
+	RunQueueItem         runQueueItem
+	Session              session
+	SessionHarnessThread sessionHarnessThread
+	SessionNode          sessionNode
+	SessionRewind        sessionRewind
+	WorkItem             workItem
+	WorkItemComment      workItemComment
+	WorkItemLink         workItemLink
+	WorkItemShare        workItemShare
+	Worktree             worktree
+	WorktreeLease        worktreeLease
 }
 
 func (q *Query) Available() bool { return q.db != nil }
@@ -220,52 +204,48 @@ func (q *Query) UnderlyingDB() *gorm.DB { return q.db }
 
 func (q *Query) clone(db *gorm.DB) *Query {
 	return &Query{
-		db:                    db,
-		AppSetting:            q.AppSetting.clone(db),
-		Automation:            q.Automation.clone(db),
-		AutomationRun:         q.AutomationRun.clone(db),
-		Bot:                   q.Bot.clone(db),
-		BotFolder:             q.BotFolder.clone(db),
-		BotMessage:            q.BotMessage.clone(db),
-		BotProject:            q.BotProject.clone(db),
-		BrowserProfile:        q.BrowserProfile.clone(db),
-		BrowserTab:            q.BrowserTab.clone(db),
-		ChangeEvent:           q.ChangeEvent.clone(db),
-		CodeComment:           q.CodeComment.clone(db),
-		Connector:             q.Connector.clone(db),
-		ConnectorAuditLog:     q.ConnectorAuditLog.clone(db),
-		ConnectorBotACL:       q.ConnectorBotACL.clone(db),
-		ConnectorRoute:        q.ConnectorRoute.clone(db),
-		ConnectorWhitelist:    q.ConnectorWhitelist.clone(db),
-		EventWait:             q.EventWait.clone(db),
-		GitHubObjectSnapshot:  q.GitHubObjectSnapshot.clone(db),
-		IdempotencyKey:        q.IdempotencyKey.clone(db),
-		InboxItem:             q.InboxItem.clone(db),
-		ItemDependency:        q.ItemDependency.clone(db),
-		MailboxDelivery:       q.MailboxDelivery.clone(db),
-		MemoryTidyRun:         q.MemoryTidyRun.clone(db),
-		OnceWait:              q.OnceWait.clone(db),
-		OutboxItem:            q.OutboxItem.clone(db),
-		PairedDevice:          q.PairedDevice.clone(db),
-		PairingSession:        q.PairingSession.clone(db),
-		Project:               q.Project.clone(db),
-		RetiredWorktreeName:   q.RetiredWorktreeName.clone(db),
-		Run:                   q.Run.clone(db),
-		RunQueueItem:          q.RunQueueItem.clone(db),
-		Session:               q.Session.clone(db),
-		SessionHarnessThread:  q.SessionHarnessThread.clone(db),
-		SessionNode:           q.SessionNode.clone(db),
-		SessionRewind:         q.SessionRewind.clone(db),
-		SwarmDispatch:         q.SwarmDispatch.clone(db),
-		SwarmTask:             q.SwarmTask.clone(db),
-		SwarmTelemetrySummary: q.SwarmTelemetrySummary.clone(db),
-		VerificationReceipt:   q.VerificationReceipt.clone(db),
-		WorkItem:              q.WorkItem.clone(db),
-		WorkItemComment:       q.WorkItemComment.clone(db),
-		WorkItemLink:          q.WorkItemLink.clone(db),
-		WorkItemShare:         q.WorkItemShare.clone(db),
-		Worktree:              q.Worktree.clone(db),
-		WorktreeLease:         q.WorktreeLease.clone(db),
+		db:                   db,
+		AppSetting:           q.AppSetting.clone(db),
+		Automation:           q.Automation.clone(db),
+		AutomationRun:        q.AutomationRun.clone(db),
+		Bot:                  q.Bot.clone(db),
+		BotFolder:            q.BotFolder.clone(db),
+		BotMessage:           q.BotMessage.clone(db),
+		BotProject:           q.BotProject.clone(db),
+		BrowserProfile:       q.BrowserProfile.clone(db),
+		BrowserTab:           q.BrowserTab.clone(db),
+		ChangeEvent:          q.ChangeEvent.clone(db),
+		CodeComment:          q.CodeComment.clone(db),
+		Connector:            q.Connector.clone(db),
+		ConnectorAuditLog:    q.ConnectorAuditLog.clone(db),
+		ConnectorBotACL:      q.ConnectorBotACL.clone(db),
+		ConnectorRoute:       q.ConnectorRoute.clone(db),
+		ConnectorWhitelist:   q.ConnectorWhitelist.clone(db),
+		DelegationDispatch:   q.DelegationDispatch.clone(db),
+		DelegationTask:       q.DelegationTask.clone(db),
+		EventWait:            q.EventWait.clone(db),
+		GitHubObjectSnapshot: q.GitHubObjectSnapshot.clone(db),
+		IdempotencyKey:       q.IdempotencyKey.clone(db),
+		InboxItem:            q.InboxItem.clone(db),
+		MailboxDelivery:      q.MailboxDelivery.clone(db),
+		MemoryTidyRun:        q.MemoryTidyRun.clone(db),
+		OutboxItem:           q.OutboxItem.clone(db),
+		PairedDevice:         q.PairedDevice.clone(db),
+		PairingSession:       q.PairingSession.clone(db),
+		Project:              q.Project.clone(db),
+		RetiredWorktreeName:  q.RetiredWorktreeName.clone(db),
+		Run:                  q.Run.clone(db),
+		RunQueueItem:         q.RunQueueItem.clone(db),
+		Session:              q.Session.clone(db),
+		SessionHarnessThread: q.SessionHarnessThread.clone(db),
+		SessionNode:          q.SessionNode.clone(db),
+		SessionRewind:        q.SessionRewind.clone(db),
+		WorkItem:             q.WorkItem.clone(db),
+		WorkItemComment:      q.WorkItemComment.clone(db),
+		WorkItemLink:         q.WorkItemLink.clone(db),
+		WorkItemShare:        q.WorkItemShare.clone(db),
+		Worktree:             q.Worktree.clone(db),
+		WorktreeLease:        q.WorktreeLease.clone(db),
 	}
 }
 
@@ -279,150 +259,138 @@ func (q *Query) WriteDB() *Query {
 
 func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 	return &Query{
-		db:                    db,
-		AppSetting:            q.AppSetting.replaceDB(db),
-		Automation:            q.Automation.replaceDB(db),
-		AutomationRun:         q.AutomationRun.replaceDB(db),
-		Bot:                   q.Bot.replaceDB(db),
-		BotFolder:             q.BotFolder.replaceDB(db),
-		BotMessage:            q.BotMessage.replaceDB(db),
-		BotProject:            q.BotProject.replaceDB(db),
-		BrowserProfile:        q.BrowserProfile.replaceDB(db),
-		BrowserTab:            q.BrowserTab.replaceDB(db),
-		ChangeEvent:           q.ChangeEvent.replaceDB(db),
-		CodeComment:           q.CodeComment.replaceDB(db),
-		Connector:             q.Connector.replaceDB(db),
-		ConnectorAuditLog:     q.ConnectorAuditLog.replaceDB(db),
-		ConnectorBotACL:       q.ConnectorBotACL.replaceDB(db),
-		ConnectorRoute:        q.ConnectorRoute.replaceDB(db),
-		ConnectorWhitelist:    q.ConnectorWhitelist.replaceDB(db),
-		EventWait:             q.EventWait.replaceDB(db),
-		GitHubObjectSnapshot:  q.GitHubObjectSnapshot.replaceDB(db),
-		IdempotencyKey:        q.IdempotencyKey.replaceDB(db),
-		InboxItem:             q.InboxItem.replaceDB(db),
-		ItemDependency:        q.ItemDependency.replaceDB(db),
-		MailboxDelivery:       q.MailboxDelivery.replaceDB(db),
-		MemoryTidyRun:         q.MemoryTidyRun.replaceDB(db),
-		OnceWait:              q.OnceWait.replaceDB(db),
-		OutboxItem:            q.OutboxItem.replaceDB(db),
-		PairedDevice:          q.PairedDevice.replaceDB(db),
-		PairingSession:        q.PairingSession.replaceDB(db),
-		Project:               q.Project.replaceDB(db),
-		RetiredWorktreeName:   q.RetiredWorktreeName.replaceDB(db),
-		Run:                   q.Run.replaceDB(db),
-		RunQueueItem:          q.RunQueueItem.replaceDB(db),
-		Session:               q.Session.replaceDB(db),
-		SessionHarnessThread:  q.SessionHarnessThread.replaceDB(db),
-		SessionNode:           q.SessionNode.replaceDB(db),
-		SessionRewind:         q.SessionRewind.replaceDB(db),
-		SwarmDispatch:         q.SwarmDispatch.replaceDB(db),
-		SwarmTask:             q.SwarmTask.replaceDB(db),
-		SwarmTelemetrySummary: q.SwarmTelemetrySummary.replaceDB(db),
-		VerificationReceipt:   q.VerificationReceipt.replaceDB(db),
-		WorkItem:              q.WorkItem.replaceDB(db),
-		WorkItemComment:       q.WorkItemComment.replaceDB(db),
-		WorkItemLink:          q.WorkItemLink.replaceDB(db),
-		WorkItemShare:         q.WorkItemShare.replaceDB(db),
-		Worktree:              q.Worktree.replaceDB(db),
-		WorktreeLease:         q.WorktreeLease.replaceDB(db),
+		db:                   db,
+		AppSetting:           q.AppSetting.replaceDB(db),
+		Automation:           q.Automation.replaceDB(db),
+		AutomationRun:        q.AutomationRun.replaceDB(db),
+		Bot:                  q.Bot.replaceDB(db),
+		BotFolder:            q.BotFolder.replaceDB(db),
+		BotMessage:           q.BotMessage.replaceDB(db),
+		BotProject:           q.BotProject.replaceDB(db),
+		BrowserProfile:       q.BrowserProfile.replaceDB(db),
+		BrowserTab:           q.BrowserTab.replaceDB(db),
+		ChangeEvent:          q.ChangeEvent.replaceDB(db),
+		CodeComment:          q.CodeComment.replaceDB(db),
+		Connector:            q.Connector.replaceDB(db),
+		ConnectorAuditLog:    q.ConnectorAuditLog.replaceDB(db),
+		ConnectorBotACL:      q.ConnectorBotACL.replaceDB(db),
+		ConnectorRoute:       q.ConnectorRoute.replaceDB(db),
+		ConnectorWhitelist:   q.ConnectorWhitelist.replaceDB(db),
+		DelegationDispatch:   q.DelegationDispatch.replaceDB(db),
+		DelegationTask:       q.DelegationTask.replaceDB(db),
+		EventWait:            q.EventWait.replaceDB(db),
+		GitHubObjectSnapshot: q.GitHubObjectSnapshot.replaceDB(db),
+		IdempotencyKey:       q.IdempotencyKey.replaceDB(db),
+		InboxItem:            q.InboxItem.replaceDB(db),
+		MailboxDelivery:      q.MailboxDelivery.replaceDB(db),
+		MemoryTidyRun:        q.MemoryTidyRun.replaceDB(db),
+		OutboxItem:           q.OutboxItem.replaceDB(db),
+		PairedDevice:         q.PairedDevice.replaceDB(db),
+		PairingSession:       q.PairingSession.replaceDB(db),
+		Project:              q.Project.replaceDB(db),
+		RetiredWorktreeName:  q.RetiredWorktreeName.replaceDB(db),
+		Run:                  q.Run.replaceDB(db),
+		RunQueueItem:         q.RunQueueItem.replaceDB(db),
+		Session:              q.Session.replaceDB(db),
+		SessionHarnessThread: q.SessionHarnessThread.replaceDB(db),
+		SessionNode:          q.SessionNode.replaceDB(db),
+		SessionRewind:        q.SessionRewind.replaceDB(db),
+		WorkItem:             q.WorkItem.replaceDB(db),
+		WorkItemComment:      q.WorkItemComment.replaceDB(db),
+		WorkItemLink:         q.WorkItemLink.replaceDB(db),
+		WorkItemShare:        q.WorkItemShare.replaceDB(db),
+		Worktree:             q.Worktree.replaceDB(db),
+		WorktreeLease:        q.WorktreeLease.replaceDB(db),
 	}
 }
 
 type queryCtx struct {
-	AppSetting            IAppSettingDo
-	Automation            IAutomationDo
-	AutomationRun         IAutomationRunDo
-	Bot                   IBotDo
-	BotFolder             IBotFolderDo
-	BotMessage            IBotMessageDo
-	BotProject            IBotProjectDo
-	BrowserProfile        IBrowserProfileDo
-	BrowserTab            IBrowserTabDo
-	ChangeEvent           IChangeEventDo
-	CodeComment           ICodeCommentDo
-	Connector             IConnectorDo
-	ConnectorAuditLog     IConnectorAuditLogDo
-	ConnectorBotACL       IConnectorBotACLDo
-	ConnectorRoute        IConnectorRouteDo
-	ConnectorWhitelist    IConnectorWhitelistDo
-	EventWait             IEventWaitDo
-	GitHubObjectSnapshot  IGitHubObjectSnapshotDo
-	IdempotencyKey        IIdempotencyKeyDo
-	InboxItem             IInboxItemDo
-	ItemDependency        IItemDependencyDo
-	MailboxDelivery       IMailboxDeliveryDo
-	MemoryTidyRun         IMemoryTidyRunDo
-	OnceWait              IOnceWaitDo
-	OutboxItem            IOutboxItemDo
-	PairedDevice          IPairedDeviceDo
-	PairingSession        IPairingSessionDo
-	Project               IProjectDo
-	RetiredWorktreeName   IRetiredWorktreeNameDo
-	Run                   IRunDo
-	RunQueueItem          IRunQueueItemDo
-	Session               ISessionDo
-	SessionHarnessThread  ISessionHarnessThreadDo
-	SessionNode           ISessionNodeDo
-	SessionRewind         ISessionRewindDo
-	SwarmDispatch         ISwarmDispatchDo
-	SwarmTask             ISwarmTaskDo
-	SwarmTelemetrySummary ISwarmTelemetrySummaryDo
-	VerificationReceipt   IVerificationReceiptDo
-	WorkItem              IWorkItemDo
-	WorkItemComment       IWorkItemCommentDo
-	WorkItemLink          IWorkItemLinkDo
-	WorkItemShare         IWorkItemShareDo
-	Worktree              IWorktreeDo
-	WorktreeLease         IWorktreeLeaseDo
+	AppSetting           IAppSettingDo
+	Automation           IAutomationDo
+	AutomationRun        IAutomationRunDo
+	Bot                  IBotDo
+	BotFolder            IBotFolderDo
+	BotMessage           IBotMessageDo
+	BotProject           IBotProjectDo
+	BrowserProfile       IBrowserProfileDo
+	BrowserTab           IBrowserTabDo
+	ChangeEvent          IChangeEventDo
+	CodeComment          ICodeCommentDo
+	Connector            IConnectorDo
+	ConnectorAuditLog    IConnectorAuditLogDo
+	ConnectorBotACL      IConnectorBotACLDo
+	ConnectorRoute       IConnectorRouteDo
+	ConnectorWhitelist   IConnectorWhitelistDo
+	DelegationDispatch   IDelegationDispatchDo
+	DelegationTask       IDelegationTaskDo
+	EventWait            IEventWaitDo
+	GitHubObjectSnapshot IGitHubObjectSnapshotDo
+	IdempotencyKey       IIdempotencyKeyDo
+	InboxItem            IInboxItemDo
+	MailboxDelivery      IMailboxDeliveryDo
+	MemoryTidyRun        IMemoryTidyRunDo
+	OutboxItem           IOutboxItemDo
+	PairedDevice         IPairedDeviceDo
+	PairingSession       IPairingSessionDo
+	Project              IProjectDo
+	RetiredWorktreeName  IRetiredWorktreeNameDo
+	Run                  IRunDo
+	RunQueueItem         IRunQueueItemDo
+	Session              ISessionDo
+	SessionHarnessThread ISessionHarnessThreadDo
+	SessionNode          ISessionNodeDo
+	SessionRewind        ISessionRewindDo
+	WorkItem             IWorkItemDo
+	WorkItemComment      IWorkItemCommentDo
+	WorkItemLink         IWorkItemLinkDo
+	WorkItemShare        IWorkItemShareDo
+	Worktree             IWorktreeDo
+	WorktreeLease        IWorktreeLeaseDo
 }
 
 func (q *Query) WithContext(ctx context.Context) *queryCtx {
 	return &queryCtx{
-		AppSetting:            q.AppSetting.WithContext(ctx),
-		Automation:            q.Automation.WithContext(ctx),
-		AutomationRun:         q.AutomationRun.WithContext(ctx),
-		Bot:                   q.Bot.WithContext(ctx),
-		BotFolder:             q.BotFolder.WithContext(ctx),
-		BotMessage:            q.BotMessage.WithContext(ctx),
-		BotProject:            q.BotProject.WithContext(ctx),
-		BrowserProfile:        q.BrowserProfile.WithContext(ctx),
-		BrowserTab:            q.BrowserTab.WithContext(ctx),
-		ChangeEvent:           q.ChangeEvent.WithContext(ctx),
-		CodeComment:           q.CodeComment.WithContext(ctx),
-		Connector:             q.Connector.WithContext(ctx),
-		ConnectorAuditLog:     q.ConnectorAuditLog.WithContext(ctx),
-		ConnectorBotACL:       q.ConnectorBotACL.WithContext(ctx),
-		ConnectorRoute:        q.ConnectorRoute.WithContext(ctx),
-		ConnectorWhitelist:    q.ConnectorWhitelist.WithContext(ctx),
-		EventWait:             q.EventWait.WithContext(ctx),
-		GitHubObjectSnapshot:  q.GitHubObjectSnapshot.WithContext(ctx),
-		IdempotencyKey:        q.IdempotencyKey.WithContext(ctx),
-		InboxItem:             q.InboxItem.WithContext(ctx),
-		ItemDependency:        q.ItemDependency.WithContext(ctx),
-		MailboxDelivery:       q.MailboxDelivery.WithContext(ctx),
-		MemoryTidyRun:         q.MemoryTidyRun.WithContext(ctx),
-		OnceWait:              q.OnceWait.WithContext(ctx),
-		OutboxItem:            q.OutboxItem.WithContext(ctx),
-		PairedDevice:          q.PairedDevice.WithContext(ctx),
-		PairingSession:        q.PairingSession.WithContext(ctx),
-		Project:               q.Project.WithContext(ctx),
-		RetiredWorktreeName:   q.RetiredWorktreeName.WithContext(ctx),
-		Run:                   q.Run.WithContext(ctx),
-		RunQueueItem:          q.RunQueueItem.WithContext(ctx),
-		Session:               q.Session.WithContext(ctx),
-		SessionHarnessThread:  q.SessionHarnessThread.WithContext(ctx),
-		SessionNode:           q.SessionNode.WithContext(ctx),
-		SessionRewind:         q.SessionRewind.WithContext(ctx),
-		SwarmDispatch:         q.SwarmDispatch.WithContext(ctx),
-		SwarmTask:             q.SwarmTask.WithContext(ctx),
-		SwarmTelemetrySummary: q.SwarmTelemetrySummary.WithContext(ctx),
-		VerificationReceipt:   q.VerificationReceipt.WithContext(ctx),
-		WorkItem:              q.WorkItem.WithContext(ctx),
-		WorkItemComment:       q.WorkItemComment.WithContext(ctx),
-		WorkItemLink:          q.WorkItemLink.WithContext(ctx),
-		WorkItemShare:         q.WorkItemShare.WithContext(ctx),
-		Worktree:              q.Worktree.WithContext(ctx),
-		WorktreeLease:         q.WorktreeLease.WithContext(ctx),
+		AppSetting:           q.AppSetting.WithContext(ctx),
+		Automation:           q.Automation.WithContext(ctx),
+		AutomationRun:        q.AutomationRun.WithContext(ctx),
+		Bot:                  q.Bot.WithContext(ctx),
+		BotFolder:            q.BotFolder.WithContext(ctx),
+		BotMessage:           q.BotMessage.WithContext(ctx),
+		BotProject:           q.BotProject.WithContext(ctx),
+		BrowserProfile:       q.BrowserProfile.WithContext(ctx),
+		BrowserTab:           q.BrowserTab.WithContext(ctx),
+		ChangeEvent:          q.ChangeEvent.WithContext(ctx),
+		CodeComment:          q.CodeComment.WithContext(ctx),
+		Connector:            q.Connector.WithContext(ctx),
+		ConnectorAuditLog:    q.ConnectorAuditLog.WithContext(ctx),
+		ConnectorBotACL:      q.ConnectorBotACL.WithContext(ctx),
+		ConnectorRoute:       q.ConnectorRoute.WithContext(ctx),
+		ConnectorWhitelist:   q.ConnectorWhitelist.WithContext(ctx),
+		DelegationDispatch:   q.DelegationDispatch.WithContext(ctx),
+		DelegationTask:       q.DelegationTask.WithContext(ctx),
+		EventWait:            q.EventWait.WithContext(ctx),
+		GitHubObjectSnapshot: q.GitHubObjectSnapshot.WithContext(ctx),
+		IdempotencyKey:       q.IdempotencyKey.WithContext(ctx),
+		InboxItem:            q.InboxItem.WithContext(ctx),
+		MailboxDelivery:      q.MailboxDelivery.WithContext(ctx),
+		MemoryTidyRun:        q.MemoryTidyRun.WithContext(ctx),
+		OutboxItem:           q.OutboxItem.WithContext(ctx),
+		PairedDevice:         q.PairedDevice.WithContext(ctx),
+		PairingSession:       q.PairingSession.WithContext(ctx),
+		Project:              q.Project.WithContext(ctx),
+		RetiredWorktreeName:  q.RetiredWorktreeName.WithContext(ctx),
+		Run:                  q.Run.WithContext(ctx),
+		RunQueueItem:         q.RunQueueItem.WithContext(ctx),
+		Session:              q.Session.WithContext(ctx),
+		SessionHarnessThread: q.SessionHarnessThread.WithContext(ctx),
+		SessionNode:          q.SessionNode.WithContext(ctx),
+		SessionRewind:        q.SessionRewind.WithContext(ctx),
+		WorkItem:             q.WorkItem.WithContext(ctx),
+		WorkItemComment:      q.WorkItemComment.WithContext(ctx),
+		WorkItemLink:         q.WorkItemLink.WithContext(ctx),
+		WorkItemShare:        q.WorkItemShare.WithContext(ctx),
+		Worktree:             q.Worktree.WithContext(ctx),
+		WorktreeLease:        q.WorktreeLease.WithContext(ctx),
 	}
 }
 

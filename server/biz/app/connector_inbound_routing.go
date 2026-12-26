@@ -206,7 +206,8 @@ func (b *connectorInboundAutomationBridge) resolveOrCreateConnectorSession(
 	if quotedSID != "" {
 		return quotedSID, nil
 	}
-	peerKey := peerBotCacheKey(connRow.ID, msg.PeerID, targetBot.ID)
+	cleanPeerID := strings.TrimSpace(msg.PeerID)
+	peerKey := peerBotCacheKey(connRow.ID, cleanPeerID, targetBot.ID)
 	b.mu.Lock()
 	var cachedSID string
 	if b.peerBotToSession != nil {
@@ -218,23 +219,43 @@ func (b *connectorInboundAutomationBridge) resolveOrCreateConnectorSession(
 		if row, err := s.WithContext(ctx).Where(s.ID.Eq(cachedSID)).First(); err == nil && row != nil && row.ArchivedAt == nil && row.BotID == targetBot.ID {
 			return row.ID, nil
 		}
+		b.mu.Lock()
+		if b.peerBotToSession != nil {
+			b.peerBotToSession.Remove(peerKey)
+		}
+		b.mu.Unlock()
 	}
-	title := connectorConversationTitle(connRow.Kind, connRow.ID, msg.PeerID)
-	if existing, err := s.WithContext(ctx).
-		Where(s.BotID.Eq(targetBot.ID), s.Title.Eq(title), s.ArchivedAt.IsNull()).
-		Order(s.UpdatedAt.Desc(), s.ID.Desc()).
-		First(); err == nil && existing != nil {
-		return existing.ID, nil
+
+	// Authoritative lookup via persisted connector_routes so renamed titles and
+	// process restarts continue routing inbound traffic to the exact same session.
+	cr := b.db.ReaderQuery.ConnectorRoute
+	if route, err := cr.WithContext(ctx).
+		Where(
+			cr.ConnectorID.Eq(connRow.ID),
+			cr.PeerID.Eq(cleanPeerID),
+			cr.BotID.Eq(targetBot.ID),
+		).
+		First(); err == nil && route != nil {
+		if row, sErr := s.WithContext(ctx).Where(s.ID.Eq(route.ActiveSessionID)).First(); sErr == nil && row != nil && row.ArchivedAt == nil && row.BotID == targetBot.ID {
+			b.recordSessionMapping(connRow.ID, cleanPeerID, targetBot.ID, "", row.ID)
+			return row.ID, nil
+		}
 	}
+
 	hid := sse.NormalizeHarnessID(targetBot.DefaultHarnessID)
 	created, err := b.sessions.CreateSession(ctx, sessionsvc.CreateRequest{
 		BotID:     targetBot.ID,
 		HarnessID: &hid,
-		Title:     title,
+		Title:     connectorConversationTitle(connRow.Kind, connRow.ID, cleanPeerID),
+		ConnectorRoute: &sessionsvc.ConnectorRouteBinding{
+			ConnectorID: connRow.ID,
+			PeerID:      cleanPeerID,
+		},
 	}, "")
 	if err != nil {
 		return "", err
 	}
+	b.recordSessionMapping(connRow.ID, cleanPeerID, targetBot.ID, "", created.ID)
 	return created.ID, nil
 }
 

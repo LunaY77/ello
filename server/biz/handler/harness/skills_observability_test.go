@@ -199,8 +199,7 @@ func TestListSkillsResolvesBotIDAndProjectIDQueryParams(t *testing.T) {
 			ID: "bot_sk_1", Name: "SkillBot", NameKey: "skillbot",
 			DefaultHarnessID: "native", DefaultEffort: "medium",
 			DefaultPermissionMode: "accept_edits", ComputerTarget: "local",
-			WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]",
-			PatrolConfigJSON: "{}", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
+			WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err

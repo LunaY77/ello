@@ -434,7 +434,7 @@ func (s *Service) Status(ctx context.Context, in StatusInput) (*StatusSnapshot, 
 		if err != nil {
 			return nil, err
 		}
-		return s.buildStatusSnapshot(ctx, row.SwarmID, []*model.SwarmTask{row}, limit)
+		return s.buildStatusSnapshot(ctx, row.SwarmID, []*model.DelegationTask{row}, limit)
 	}
 
 	resolvedSwarm := ""
@@ -615,7 +615,7 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 
 func (s *Service) resolveFollowupSession(
 	ctx context.Context,
-	existing *model.SwarmTask,
+	existing *model.DelegationTask,
 	targetBot *model.Bot,
 	effWorktree *string,
 	overrides *routing.SessionOverrides,
@@ -737,7 +737,7 @@ func formatFollowupInstruction(instruction *string) string {
 	return "Follow-up Instruction:\n" + *clean
 }
 
-func formatPriorDeliveryHandoff(task *model.SwarmTask, instruction *string) string {
+func formatPriorDeliveryHandoff(task *model.DelegationTask, instruction *string) string {
 	var b strings.Builder
 	b.WriteString("Prior Delivery Handoff (fresh session fallback):")
 	if task != nil && task.ResultJSON != nil && strings.TrimSpace(*task.ResultJSON) != "" {
@@ -805,8 +805,8 @@ func (s *Service) verifyDispatchReportCaller(
 			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", taskRow.ID, taskRow.SwarmID, strings.TrimSpace(*expectedSwarmID)),
 		)
 	}
-	dispRow, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-		Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).
+	dispRow, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).
 		First()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil
@@ -827,7 +827,7 @@ func (s *Service) verifyDispatchReportCaller(
 	return nil
 }
 
-func (s *Service) buildStatusSnapshot(ctx context.Context, swarmID string, taskRows []*model.SwarmTask, limit int) (*StatusSnapshot, error) {
+func (s *Service) buildStatusSnapshot(ctx context.Context, swarmID string, taskRows []*model.DelegationTask, limit int) (*StatusSnapshot, error) {
 	dispatchRows, err := s.queryDispatchesBySwarm(ctx, swarmID, limit)
 	if err != nil {
 		return nil, err
@@ -899,10 +899,10 @@ func (s *Service) resolveSpawnWorkItem(
 	if item.OwnerBotID == coordinatorBotID || (item.OriginBotID != nil && *item.OriginBotID == coordinatorBotID) {
 		return *resolved, nil
 	}
-	cnt, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
+	cnt, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
 		Where(
-			s.db.ReaderQuery.SwarmTask.WorkItemID.Eq(item.ID),
-			s.db.ReaderQuery.SwarmTask.SwarmID.Eq(swarmID),
+			s.db.ReaderQuery.DelegationTask.WorkItemID.Eq(item.ID),
+			s.db.ReaderQuery.DelegationTask.SwarmID.Eq(swarmID),
 		).
 		Count()
 	if err != nil {

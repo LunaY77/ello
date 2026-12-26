@@ -61,6 +61,22 @@ func TestMailboxSendScopeAndInbox(t *testing.T) {
 
 	// 2. Explicit swarm_id handoffs persist distinct messages (no silent SHA-256 deduplication).
 	swarmID := "swm_p2p_scope_1"
+	now := db.NowISO()
+	if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+		ID:                   "stask_mail_scope_1",
+		SwarmID:              swarmID,
+		CoordinatorSessionID: alice.SessionID,
+		Title:                "Scope binding for mailbox test",
+		Status:               "running",
+		AssignedBotID:        &bob.BotID,
+		AssignedSessionID:    &bob.SessionID,
+		OriginBotID:          &alice.BotID,
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}); err != nil {
+		t.Fatalf("seed delegation_task for swarm scope: %v", err)
+	}
 	runID := "run_same_turn_1"
 	first, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
@@ -1052,14 +1068,12 @@ func TestMailboxDeliveryFortyStaleClaimedRowsDoNotStarveFreshMessage(t *testing.
 	receiver := seedBotAndSession(t, db, "stale-receiver", "native", nil, nil)
 
 	// Seed 40 historical pending+claimed rows (matching the old Limit(maxBatch*2)=40 boundary).
-	swarmID := "swm_stale_40"
 	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for i := 1; i <= 40; i++ {
 		msgID := fmt.Sprintf("bmsg_stale_%03d", i)
 		ts := baseTime.Add(time.Duration(i) * time.Second).Format(time.RFC3339Nano)
 		if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
 			ID:            msgID,
-			SwarmID:       &swarmID,
 			FromSessionID: &sender.SessionID,
 			FromBotID:     sender.BotID,
 			ToSessionID:   &receiver.SessionID,
@@ -1096,7 +1110,6 @@ func TestMailboxDeliveryFortyStaleClaimedRowsDoNotStarveFreshMessage(t *testing.
 		FromSessionID: sender.SessionID,
 		FromBotID:     sender.BotID,
 		To:            receiver.SessionID,
-		SwarmID:       &swarmID,
 		Kind:          mailbox.BotMessageKindQuestion,
 		Body:          "fresh-msg-41",
 		WakeTarget:    true,

@@ -164,13 +164,13 @@ func TestEventWaitDeadlineTimeoutWakeAndRestartRecovery(t *testing.T) {
 		seedBotAndSession(t, db, "bot_lead", "sess_lead")
 
 		now := db.NowISO()
-		if err := db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+		if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
 			ID: "stask_slow_1", SwarmID: "swm_slow_1", CoordinatorSessionID: "sess_lead",
 			Title: "Long task", Status: "running", Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			t.Fatalf("seed task: %v", err)
 		}
-		if err := db.WriterQuery.SwarmDispatch.WithContext(ctx).Create(&model.SwarmDispatch{
+		if err := db.WriterQuery.DelegationDispatch.WithContext(ctx).Create(&model.DelegationDispatch{
 			ID: "sdisp_slow_1", TaskID: "stask_slow_1", SessionID: "sess_lead",
 			BotID: "bot_lead", Attempt: 1, Status: "running", StartedAt: now,
 		}); err != nil {
@@ -294,10 +294,70 @@ func TestEventWaitCreateRejectsUnsupportedApprovalResolved(t *testing.T) {
 	_, err = svc.Create(ctx, eventwait.CreateInput{
 		TargetBotID:     "bot_wait_rej",
 		TargetSessionID: "sess_wait_rej",
-		WaitKind:        eventwait.WaitKindApprovalResolved,
+		WaitKind:        eventwait.WaitKind("approval_resolved"),
 		MatchRefID:      "inb_1",
 	})
 	if !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected ValidationError for approval_resolved wait creation, got %v", err)
+	}
+}
+
+func TestEventWaitPersistsOutcomeJSONOnResolveTimeoutAndCancel(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	seedBotAndSession(t, db, "bot_outcome", "sess_outcome")
+
+	svc, err := eventwait.NewService(db)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	wResolve, err := svc.Create(ctx, eventwait.CreateInput{
+		TargetBotID: "bot_outcome", TargetSessionID: "sess_outcome",
+		WaitKind: eventwait.WaitKindExternalEvent, MatchRefID: "ci.green",
+	})
+	if err != nil {
+		t.Fatalf("Create resolve wait: %v", err)
+	}
+	if _, err := svc.ResolveExternalEvent(ctx, []string{"ci.green"}, "all checks passed"); err != nil {
+		t.Fatalf("ResolveExternalEvent: %v", err)
+	}
+	rowR, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(wResolve.ID)).First()
+	if err != nil || rowR.OutcomeJSON == nil || !strings.Contains(*rowR.OutcomeJSON, "all checks passed") {
+		t.Fatalf("expected resolved outcome_json with summary, got %+v err=%v", rowR, err)
+	}
+
+	wCancel, err := svc.Create(ctx, eventwait.CreateInput{
+		TargetBotID: "bot_outcome", TargetSessionID: "sess_outcome",
+		WaitKind: eventwait.WaitKindTimer, Timeout: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("Create cancel wait: %v", err)
+	}
+	if _, err := svc.Cancel(ctx, wCancel.ID, "bot_outcome"); err != nil {
+		t.Fatalf("Cancel: %v", err)
+	}
+	rowC, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(wCancel.ID)).First()
+	if err != nil || rowC.OutcomeJSON == nil || !strings.Contains(*rowC.OutcomeJSON, `"cancelled"`) {
+		t.Fatalf("expected cancelled outcome_json, got %+v err=%v", rowC, err)
+	}
+
+	wTimeout, err := svc.Create(ctx, eventwait.CreateInput{
+		TargetBotID: "bot_outcome", TargetSessionID: "sess_outcome",
+		WaitKind: eventwait.WaitKindTimer, Timeout: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("Create timeout wait: %v", err)
+	}
+	if fired, err := svc.SweepDueTimeouts(ctx, db.Now().Add(time.Second)); err != nil || fired != 1 {
+		t.Fatalf("SweepDueTimeouts: fired=%d err=%v", fired, err)
+	}
+	rowT, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(wTimeout.ID)).First()
+	if err != nil || rowT.OutcomeJSON == nil || !strings.Contains(*rowT.OutcomeJSON, `"timed_out"`) {
+		t.Fatalf("expected timed_out outcome_json, got %+v err=%v", rowT, err)
 	}
 }

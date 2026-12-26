@@ -1,6 +1,6 @@
 package model
 
-// Connector represents a row in the connectors table (DB-013).
+// Connector represents a row in the connectors table.
 type Connector struct {
 	ID              string  `gorm:"column:id;primaryKey"`
 	Kind            string  `gorm:"column:kind;not null"`
@@ -26,7 +26,7 @@ func (Connector) TableName() string {
 	return "connectors"
 }
 
-// ConnectorWhitelist represents a row in the connector_whitelist table (DB-012).
+// ConnectorWhitelist represents a row in the connector_whitelist table.
 type ConnectorWhitelist struct {
 	ConnectorID string `gorm:"column:connector_id;primaryKey"`
 	PeerID      string `gorm:"column:peer_id;primaryKey"`
@@ -41,7 +41,7 @@ func (ConnectorWhitelist) TableName() string {
 	return "connector_whitelist"
 }
 
-// ConnectorBotACL represents a row in the connector_bot_acl table (DB-010).
+// ConnectorBotACL represents a row in the connector_bot_acl table.
 type ConnectorBotACL struct {
 	ConnectorID string `gorm:"column:connector_id;primaryKey"`
 	BotID       string `gorm:"column:bot_id;primaryKey"`
@@ -52,7 +52,7 @@ func (ConnectorBotACL) TableName() string {
 	return "connector_bot_acl"
 }
 
-// ConnectorRoute represents a row in the connector_routes table (DB-011).
+// ConnectorRoute represents a row in the connector_routes table.
 type ConnectorRoute struct {
 	ConnectorID     string `gorm:"column:connector_id;primaryKey"`
 	PeerID          string `gorm:"column:peer_id;primaryKey"`
@@ -66,7 +66,7 @@ func (ConnectorRoute) TableName() string {
 	return "connector_routes"
 }
 
-// OutboxItem represents a row in the outbox_items table (DB-021).
+// OutboxItem represents a row in the outbox_items table.
 type OutboxItem struct {
 	ID          string  `gorm:"column:id;primaryKey"`
 	ConnectorID string  `gorm:"column:connector_id;not null"`

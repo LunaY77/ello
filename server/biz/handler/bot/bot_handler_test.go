@@ -1113,8 +1113,9 @@ func TestCreateBotPreservesEnabledPausedMuted(t *testing.T) {
 	}
 	var typed botsvc.View
 	mustUnmarshal(t, b, &typed)
-	if typed.PatrolConfig.PrecheckCmd == nil || *typed.PatrolConfig.PrecheckCmd != "git status -s" ||
+	if typed.PatrolConfig != botsvc.DefaultPatrolConfig() ||
 		typed.MemTidyConfig.Cron != "0 3 * * *" ||
+		typed.NotifyPrefs.Done ||
 		!typed.NotifyPrefs.Fail {
 		t.Fatalf("typed config roundtrip mismatch: patrol=%+v tidy=%+v notify=%+v",
 			typed.PatrolConfig, typed.MemTidyConfig, typed.NotifyPrefs)

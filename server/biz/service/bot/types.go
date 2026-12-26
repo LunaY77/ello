@@ -444,7 +444,6 @@ type botUpdatePlan struct {
 	muted                 *bool
 	defaultFast           *bool
 	allowedSkills         *[]string
-	patrolConfig          *PatrolConfig
 	memTidyConfig         *MemoryTidyConfig
 	notifyPrefs           *NotifyPrefs
 	projectIDs            *[]string
@@ -477,7 +476,6 @@ func (p botUpdatePlan) MarshalJSON() ([]byte, error) {
 		{p.muted != nil, "muted", p.muted},
 		{p.defaultFast != nil, "default_fast", p.defaultFast},
 		{p.allowedSkills != nil, "allowed_skills", p.allowedSkills},
-		{p.patrolConfig != nil, "patrol_config", p.patrolConfig},
 		{p.memTidyConfig != nil, "mem_tidy_config", p.memTidyConfig},
 		{p.notifyPrefs != nil, "notify_prefs", p.notifyPrefs},
 		{p.projectIDs != nil, "project_ids", p.projectIDs},
@@ -562,6 +560,10 @@ type botArchivedPatch struct {
 	ArchivedAt string `json:"archived_at"`
 	Enabled    bool   `json:"enabled"`
 	Paused     bool   `json:"paused"`
+}
+
+type botUnarchivedPatch struct {
+	ArchivedAt *string `json:"archived_at"`
 }
 
 type botDeletedPatch struct {

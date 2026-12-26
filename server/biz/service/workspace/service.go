@@ -541,7 +541,7 @@ func (s *Service) RegisterProject(
 		return nil, err
 	}
 	p := s.db.ReaderQuery.Project
-	if existing, gErr := p.WithContext(ctx).Where(p.RootPath.Eq(realRoot)).First(); gErr == nil && existing != nil {
+	if existing, gErr := p.WithContext(ctx).Where(p.RootPath.Eq(realRoot), p.ArchivedAt.IsNull()).First(); gErr == nil && existing != nil {
 		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Project already registered for path: %s", realRoot),
 		).WithDetails(map[string]string{"project_id": existing.ID, "root_path": realRoot})
@@ -857,6 +857,145 @@ func validateGHAccountBinding(b *wsmodel.GitHubAccountBinding) error {
 	b.Host = host
 	b.User = user
 	return nil
+}
+
+// ArchiveProject soft-archives a managed Project so its root_path becomes
+// available for active re-registration while preserving historical records.
+func (s *Service) ArchiveProject(ctx context.Context, projectID string, expectedRev *int64) (*wsmodel.ProjectInfo, error) {
+	nowISO := s.db.NowISO()
+	var archived *model.Project
+	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		p := tx.Project
+		existing, err := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage("Project not found.").
+					WithDetails(map[string]string{"entity": "project", "entity_id": projectID})
+			}
+			return nil, fmt.Errorf("load project %q for archive: %w", projectID, err)
+		}
+		targetRev := existing.Revision
+		if expectedRev != nil {
+			targetRev = *expectedRev
+			if existing.Revision != targetRev {
+				return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Project %q revision conflict.", projectID))
+			}
+		}
+		archivedAt := nowISO
+		if existing.ArchivedAt != nil {
+			archivedAt = *existing.ArchivedAt
+		}
+		nextRev := targetRev + 1
+		res, uErr := p.WithContext(ctx).
+			Where(p.ID.Eq(projectID), p.Revision.Eq(targetRev)).
+			UpdateSimple(
+				p.ArchivedAt.Value(archivedAt),
+				p.Revision.Value(nextRev),
+				p.UpdatedAt.Value(nowISO),
+			)
+		if uErr != nil {
+			return nil, fmt.Errorf("archive project %q: %w", projectID, uErr)
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on project %q.", projectID))
+		}
+		row, fErr := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
+		if fErr != nil {
+			return nil, fmt.Errorf("reload archived project %q: %w", projectID, fErr)
+		}
+		archived = row
+		return []dal.OutboxEvent{{
+			Entity:   "project",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: projectID,
+			Scope:    map[string]string{"project_id": projectID},
+			Revision: &row.Revision,
+			Patch:    projectArchivedPatch{ArchivedAt: archivedAt},
+		}}, nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	s.NotifyCommittedEvents(committed)
+	return ProjectRowToInfo(archived), nil
+}
+
+// UnarchiveProject restores an archived Project to active status. When another
+// active Project already owns the same root_path, UnarchiveProject returns
+// errno.Conflict without mutating the archived Project.
+func (s *Service) UnarchiveProject(ctx context.Context, projectID string, expectedRev *int64) (*wsmodel.ProjectInfo, error) {
+	nowISO := s.db.NowISO()
+	var restored *model.Project
+	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		p := tx.Project
+		existing, err := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage("Project not found.").
+					WithDetails(map[string]string{"entity": "project", "entity_id": projectID})
+			}
+			return nil, fmt.Errorf("load project %q for unarchive: %w", projectID, err)
+		}
+		targetRev := existing.Revision
+		if expectedRev != nil {
+			targetRev = *expectedRev
+			if existing.Revision != targetRev {
+				return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Project %q revision conflict.", projectID))
+			}
+		}
+		if existing.ArchivedAt == nil {
+			restored = existing
+			return nil, nil
+		}
+		conflict, cErr := p.WithContext(ctx).
+			Where(p.RootPath.Eq(existing.RootPath), p.ArchivedAt.IsNull(), p.ID.Neq(existing.ID)).
+			First()
+		if cErr == nil && conflict != nil {
+			return nil, errno.Conflict.WithMessage(
+				fmt.Sprintf("Project already registered for path: %s", existing.RootPath),
+			).WithDetails(map[string]string{"project_id": conflict.ID, "root_path": existing.RootPath})
+		}
+		if cErr != nil && !errors.Is(cErr, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("check active project root_path collision: %w", cErr)
+		}
+		nextRev := targetRev + 1
+		res, uErr := p.WithContext(ctx).
+			Where(p.ID.Eq(projectID), p.Revision.Eq(targetRev)).
+			UpdateSimple(
+				p.ArchivedAt.Null(),
+				p.Revision.Value(nextRev),
+				p.UpdatedAt.Value(nowISO),
+			)
+		if uErr != nil {
+			if errors.Is(uErr, gorm.ErrDuplicatedKey) || strings.Contains(strings.ToLower(uErr.Error()), "projects.root_path") {
+				return nil, errno.Conflict.WithMessage(
+					fmt.Sprintf("Project already registered for path: %s", existing.RootPath),
+				).WithDetails(map[string]string{"root_path": existing.RootPath})
+			}
+			return nil, fmt.Errorf("unarchive project %q: %w", projectID, uErr)
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on project %q.", projectID))
+		}
+		row, fErr := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
+		if fErr != nil {
+			return nil, fmt.Errorf("reload unarchived project %q: %w", projectID, fErr)
+		}
+		restored = row
+		return []dal.OutboxEvent{{
+			Entity:   "project",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: projectID,
+			Scope:    map[string]string{"project_id": projectID},
+			Revision: &row.Revision,
+			Patch:    projectUnarchivedPatch{ArchivedAt: nil},
+		}}, nil
+	})
+	if txErr != nil {
+		return nil, txErr
+	}
+	s.NotifyCommittedEvents(committed)
+	return ProjectRowToInfo(restored), nil
 }
 
 // DeleteProject unregisters a managed Project without touching disk files.

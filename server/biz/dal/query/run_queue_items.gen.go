@@ -39,11 +39,9 @@ func newRunQueueItem(db *gorm.DB, opts ...gen.DOOption) runQueueItem {
 	_runQueueItem.UpdatedAt = field.NewString(tableName, "updated_at")
 	_runQueueItem.TriggerKind = field.NewString(tableName, "trigger_kind")
 	_runQueueItem.Priority = field.NewInt64(tableName, "priority")
-	_runQueueItem.SwarmID = field.NewString(tableName, "swarm_id")
 	_runQueueItem.DispatchID = field.NewString(tableName, "dispatch_id")
 	_runQueueItem.Traceparent = field.NewString(tableName, "traceparent")
 	_runQueueItem.Tracestate = field.NewString(tableName, "tracestate")
-	_runQueueItem.NotBeforeAt = field.NewString(tableName, "not_before_at")
 
 	_runQueueItem.fillFieldMap()
 
@@ -65,11 +63,9 @@ type runQueueItem struct {
 	UpdatedAt    field.String
 	TriggerKind  field.String
 	Priority     field.Int64
-	SwarmID      field.String
 	DispatchID   field.String
 	Traceparent  field.String
 	Tracestate   field.String
-	NotBeforeAt  field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -97,11 +93,9 @@ func (r *runQueueItem) updateTableName(table string) *runQueueItem {
 	r.UpdatedAt = field.NewString(table, "updated_at")
 	r.TriggerKind = field.NewString(table, "trigger_kind")
 	r.Priority = field.NewInt64(table, "priority")
-	r.SwarmID = field.NewString(table, "swarm_id")
 	r.DispatchID = field.NewString(table, "dispatch_id")
 	r.Traceparent = field.NewString(table, "traceparent")
 	r.Tracestate = field.NewString(table, "tracestate")
-	r.NotBeforeAt = field.NewString(table, "not_before_at")
 
 	r.fillFieldMap()
 
@@ -130,7 +124,7 @@ func (r *runQueueItem) GetFieldByName(fieldName string) (field.OrderExpr, bool) 
 }
 
 func (r *runQueueItem) fillFieldMap() {
-	r.fieldMap = make(map[string]field.Expr, 16)
+	r.fieldMap = make(map[string]field.Expr, 14)
 	r.fieldMap["id"] = r.ID
 	r.fieldMap["session_id"] = r.SessionID
 	r.fieldMap["delivery_mode"] = r.DeliveryMode
@@ -142,11 +136,9 @@ func (r *runQueueItem) fillFieldMap() {
 	r.fieldMap["updated_at"] = r.UpdatedAt
 	r.fieldMap["trigger_kind"] = r.TriggerKind
 	r.fieldMap["priority"] = r.Priority
-	r.fieldMap["swarm_id"] = r.SwarmID
 	r.fieldMap["dispatch_id"] = r.DispatchID
 	r.fieldMap["traceparent"] = r.Traceparent
 	r.fieldMap["tracestate"] = r.Tracestate
-	r.fieldMap["not_before_at"] = r.NotBeforeAt
 }
 
 func (r runQueueItem) clone(db *gorm.DB) runQueueItem {

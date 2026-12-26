@@ -1,6 +1,6 @@
 package model
 
-// BrowserProfile represents a row in the browser_profiles table (DB-006).
+// BrowserProfile represents a row in the browser_profiles table.
 type BrowserProfile struct {
 	ID           string  `gorm:"column:id;primaryKey"`
 	Name         string  `gorm:"column:name;not null"`
@@ -15,7 +15,7 @@ func (BrowserProfile) TableName() string {
 	return "browser_profiles"
 }
 
-// BrowserTab represents a row in the browser_tabs table (DB-007).
+// BrowserTab represents a row in the browser_tabs table.
 type BrowserTab struct {
 	ID           string  `gorm:"column:id;primaryKey"`
 	SessionID    *string `gorm:"column:session_id"`
