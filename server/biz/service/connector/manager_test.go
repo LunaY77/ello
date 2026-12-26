@@ -464,3 +464,70 @@ type testRegistrar struct {
 func (r *testRegistrar) RegisterSecret(secret string) {
 	r.reg.Register(secret)
 }
+
+func TestManagerCreateDuplicateGitHubReturnsConflict(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	adapters := core.NewAdapterRegistry()
+	if err := adapters.Register(&stubFactory{
+		kind: "github",
+		build: func(_ core.RuntimeConfig, _ core.SecretStore) *stubAdapter {
+			return &stubAdapter{kind: "github", state: core.StateDisconnected}
+		},
+	}, false); err != nil {
+		t.Fatalf("register github adapter: %v", err)
+	}
+	mgr, err := core.NewManager(db, adapters, core.WithMasterKey([]byte("unit-test-key")))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close(ctx) })
+
+	first, err := mgr.Create(ctx, core.CreateInput{
+		Kind:      "github",
+		Name:      "Primary GitHub",
+		Enabled:   true,
+		AppSecret: strPtr("ghs_first_secret_value"),
+		Config:    json.RawMessage(`{"account":"LunaY77"}`),
+	})
+	if err != nil {
+		t.Fatalf("Create first github connector: %v", err)
+	}
+
+	// Duplicate kind="github" must map uq_connectors_singleton_github to 409 errno.Conflict
+	// and must not persist extra connector rows or leak secrets.
+	_, dupErr := mgr.Create(ctx, core.CreateInput{
+		Kind:      "github",
+		Name:      "Duplicate GitHub",
+		Enabled:   true,
+		AppSecret: strPtr("ghs_second_secret_value"),
+		Config:    json.RawMessage(`{"account":"Other"}`),
+	})
+	if !errors.Is(dupErr, errno.Conflict) {
+		t.Fatalf("duplicate github Create err = %v, want errno.Conflict (409)", dupErr)
+	}
+	cnt, err := db.ReaderQuery.Connector.WithContext(ctx).Where(db.ReaderQuery.Connector.Kind.Eq("github")).Count()
+	if err != nil || cnt != 1 {
+		t.Fatalf("expected 1 github connector row after rejected duplicate, got count=%d err=%v", cnt, err)
+	}
+	secretCnt, err := db.ReaderQuery.AppSetting.WithContext(ctx).
+		Where(db.ReaderQuery.AppSetting.Key.Like("connector_secret:%")).
+		Count()
+	if err != nil || secretCnt != 1 {
+		t.Fatalf("expected failed duplicate create not to leak secrets, got count=%d err=%v", secretCnt, err)
+	}
+
+	// Deleting the singleton allows recreating a new GitHub connector cleanly.
+	if err := mgr.Delete(ctx, first.ID); err != nil {
+		t.Fatalf("Delete first github connector: %v", err)
+	}
+	recreated, err := mgr.Create(ctx, core.CreateInput{
+		Kind:    "github",
+		Name:    "Recreated GitHub",
+		Enabled: true,
+		Config:  json.RawMessage(`{"account":"LunaY77"}`),
+	})
+	if err != nil || recreated.ID == first.ID {
+		t.Fatalf("expected recreating github connector after delete to succeed, got (%+v, %v)", recreated, err)
+	}
+}

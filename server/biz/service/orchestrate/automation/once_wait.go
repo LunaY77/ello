@@ -260,11 +260,11 @@ func (s *OnceWaitService) DispatchEvent(ctx context.Context, eventType string, p
 		if !MatchesEventFilter(ports.ParseStoredJSONObject(cand.EventFilterJSON), normPayload, eventType) {
 			continue
 		}
-		claimed, cErr := s.claimWait(ctx, cand.ID, OnceWaitFired, json.RawMessage(outcomeBytes))
+		claimed, ok, cErr := s.claimWait(ctx, cand.ID, OnceWaitFired, json.RawMessage(outcomeBytes))
 		if cErr != nil {
 			return nil, cErr
 		}
-		if claimed == nil {
+		if !ok || claimed == nil {
 			continue
 		}
 		fired = append(fired, rowToOnceWaitView(claimed))
@@ -283,6 +283,7 @@ func (s *OnceWaitService) SweepExpired(ctx context.Context, now time.Time) ([]On
 	candidates, err := ew.WithContext(ctx).
 		Where(
 			ew.State.Eq(eventWaitStateActive),
+			ew.WaitKind.Eq(eventWaitKindExternal),
 			ew.ID.Like(constants.PrefixOnceWait+"%"),
 			ew.DeadlineAt.IsNotNull(),
 			ew.DeadlineAt.Lte(cutoffISO),
@@ -308,11 +309,11 @@ func (s *OnceWaitService) SweepExpired(ctx context.Context, now time.Time) ([]On
 		if mErr != nil {
 			return nil, mErr
 		}
-		claimed, cErr := s.claimWait(ctx, cand.ID, OnceWaitExpired, json.RawMessage(outcomeBytes))
+		claimed, ok, cErr := s.claimWait(ctx, cand.ID, OnceWaitExpired, json.RawMessage(outcomeBytes))
 		if cErr != nil {
 			return nil, cErr
 		}
-		if claimed == nil {
+		if !ok || claimed == nil {
 			continue
 		}
 		expired = append(expired, rowToOnceWaitView(claimed))
@@ -324,20 +325,32 @@ func (s *OnceWaitService) SweepExpired(ctx context.Context, now time.Time) ([]On
 }
 
 // CancelWait cancels an active wait or returns the existing wait if already terminal.
+// Only one-shot filtered external_event rows (PrefixOnceWait) are eligible;
+// ordinary orchestration event_waits (PrefixEventWait) return errno.NotFound.
 func (s *OnceWaitService) CancelWait(ctx context.Context, waitID string) (*OnceWaitView, error) {
+	cleanID := strings.TrimSpace(waitID)
+	if !strings.HasPrefix(cleanID, constants.PrefixOnceWait) {
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Once wait %q was not found.", waitID))
+	}
 	outcomeBytes, _ := ports.MarshalJSONNoEscape(struct {
 		Reason string `json:"reason"`
 	}{Reason: "cancelled"})
-	claimed, err := s.claimWait(ctx, waitID, OnceWaitCancelled, json.RawMessage(outcomeBytes))
+	claimed, ok, err := s.claimWait(ctx, cleanID, OnceWaitCancelled, json.RawMessage(outcomeBytes))
 	if err != nil {
 		return nil, err
 	}
-	if claimed != nil {
+	if ok && claimed != nil {
 		v := rowToOnceWaitView(claimed)
 		return &v, nil
 	}
 	ew := s.db.ReaderQuery.EventWait
-	existing, err := ew.WithContext(ctx).Where(ew.ID.Eq(waitID)).First()
+	existing, err := ew.WithContext(ctx).
+		Where(
+			ew.ID.Eq(cleanID),
+			ew.ID.Like(constants.PrefixOnceWait+"%"),
+			ew.WaitKind.Eq(eventWaitKindExternal),
+		).
+		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Once wait %q was not found.", waitID))
@@ -356,6 +369,7 @@ func (s *OnceWaitService) EarliestDeadline(ctx context.Context) (time.Time, bool
 		Select(ew.DeadlineAt).
 		Where(
 			ew.State.Eq(eventWaitStateActive),
+			ew.WaitKind.Eq(eventWaitKindExternal),
 			ew.ID.Like(constants.PrefixOnceWait+"%"),
 			ew.DeadlineAt.IsNotNull(),
 		).
@@ -377,7 +391,11 @@ func (s *OnceWaitService) EarliestDeadline(ctx context.Context) (time.Time, bool
 	return t, true, nil
 }
 
-func (s *OnceWaitService) claimWait(ctx context.Context, waitID string, newState OnceWaitState, outcome json.RawMessage) (*model.EventWait, error) {
+func (s *OnceWaitService) claimWait(ctx context.Context, waitID string, newState OnceWaitState, outcome json.RawMessage) (*model.EventWait, bool, error) {
+	cleanID := strings.TrimSpace(waitID)
+	if !strings.HasPrefix(cleanID, constants.PrefixOnceWait) {
+		return nil, false, nil
+	}
 	now := s.db.NowISO()
 	outcomeStr := string(outcome)
 	dbState := onceWaitStateToEventWaitState(newState)
@@ -385,7 +403,12 @@ func (s *OnceWaitService) claimWait(ctx context.Context, waitID string, newState
 	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		ew := tx.EventWait
 		upd, uErr := ew.WithContext(ctx).
-			Where(ew.ID.Eq(waitID), ew.State.Eq(eventWaitStateActive)).
+			Where(
+				ew.ID.Eq(cleanID),
+				ew.ID.Like(constants.PrefixOnceWait+"%"),
+				ew.WaitKind.Eq(eventWaitKindExternal),
+				ew.State.Eq(eventWaitStateActive),
+			).
 			UpdateSimple(
 				ew.State.Value(dbState),
 				ew.OutcomeJSON.Value(outcomeStr),
@@ -397,7 +420,13 @@ func (s *OnceWaitService) claimWait(ctx context.Context, waitID string, newState
 		if upd.RowsAffected == 0 {
 			return nil, nil
 		}
-		row, qErr := ew.WithContext(ctx).Where(ew.ID.Eq(waitID)).First()
+		row, qErr := ew.WithContext(ctx).
+			Where(
+				ew.ID.Eq(cleanID),
+				ew.ID.Like(constants.PrefixOnceWait+"%"),
+				ew.WaitKind.Eq(eventWaitKindExternal),
+			).
+			First()
 		if qErr != nil {
 			return nil, qErr
 		}
@@ -410,7 +439,7 @@ func (s *OnceWaitService) claimWait(ctx context.Context, waitID string, newState
 			Patch:    onceWaitOutboxPatch{WaitID: row.ID, State: string(newState), EventType: row.MatchRefID, WorkItemID: row.WorkItemID},
 		}}, nil
 	})
-	return claimed, err
+	return claimed, claimed != nil, err
 }
 
 func matchesWaitEventType(pattern, eventType string) bool {

@@ -17,6 +17,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -885,4 +886,39 @@ type stubDeliveryFunc func(req ports.AutomationDeliveryRequest) (ports.Automatio
 
 func (f stubDeliveryFunc) Deliver(_ context.Context, req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error) {
 	return f(req)
+}
+
+func TestOnceWaitCancelRejectsOrdinaryEventWaitIDs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	actor := seedBotAndSession(t, db, "once-wait-iso", "native", nil, nil)
+	eng, err := automation.NewAutomationEngine(db, automation.WithAutomationWorkspaceRoot(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewAutomationEngine: %v", err)
+	}
+	defer eng.Close()
+
+	now := db.NowISO()
+	ewaitID := constants.MustNewPrefixedID(constants.PrefixEventWait)
+	if err := db.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
+		ID:              ewaitID,
+		TargetBotID:     actor.BotID,
+		TargetSessionID: &actor.SessionID,
+		WaitKind:        "external_event",
+		MatchRefID:      "github.ci_passed",
+		EventFilterJSON: "{}",
+		State:           "active",
+		CreatedAt:       now,
+	}); err != nil {
+		t.Fatalf("seed ewait row: %v", err)
+	}
+
+	if _, err := eng.OnceWaits().CancelWait(ctx, ewaitID); !errors.Is(err, errno.NotFound) {
+		t.Fatalf("OnceWaits.CancelWait(%s) err = %v, want errno.NotFound", ewaitID, err)
+	}
+	row, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(ewaitID)).First()
+	if err != nil || row.State != "active" || row.ResolvedAt != nil || row.OutcomeJSON != nil {
+		t.Fatalf("expected ordinary ewait row untouched after rejected OnceWait cancel, got (%+v, %v)", row, err)
+	}
 }

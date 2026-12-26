@@ -438,13 +438,45 @@ func (s *RunScheduler) createQueuedRunRowLocked(
 	})
 }
 
+// deleteQueuedRunRowLocked rolls back a pre-created queued run row inside
+// WriteTx and emits a compensating run deletion change_event so Global SSE
+// subscribers never observe a dangling queued run.
 func (s *RunScheduler) deleteQueuedRunRowLocked(ctx context.Context, runID string) {
-	if s == nil || s.db == nil || strings.TrimSpace(runID) == "" {
+	cleanID := strings.TrimSpace(runID)
+	if s == nil || s.db == nil || cleanID == "" {
 		return
 	}
-	_, _ = s.db.WriterQuery.Run.WithContext(context.WithoutCancel(ctx)).
-		Where(s.db.WriterQuery.Run.ID.Eq(runID), s.db.WriterQuery.Run.Status.Eq(string(RunStatusQueued))).
-		Delete()
+	cleanupCtx := context.WithoutCancel(ctx)
+	if err := s.db.WriteTx(cleanupCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		r := tx.Run
+		row, fErr := r.WithContext(cleanupCtx).
+			Where(r.ID.Eq(cleanID), r.Status.Eq(string(RunStatusQueued))).
+			First()
+		if fErr != nil {
+			if errors.Is(fErr, gorm.ErrRecordNotFound) {
+				return nil, nil
+			}
+			return nil, fErr
+		}
+		res, dErr := r.WithContext(cleanupCtx).
+			Where(r.ID.Eq(cleanID), r.Status.Eq(string(RunStatusQueued))).
+			Delete()
+		if dErr != nil {
+			return nil, dErr
+		}
+		if res.RowsAffected == 0 {
+			return nil, nil
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "run",
+			Action:   dal.ChangeActionDeleted,
+			EntityID: row.ID,
+			Scope:    map[string]string{"bot_id": row.BotID, "session_id": row.SessionID, "run_id": row.ID},
+		}}, nil
+	}); err != nil {
+		s.logger.WarnContext(cleanupCtx, "scheduler: failed to roll back pre-created queued run",
+			"run_id", cleanID, "error", err)
+	}
 }
 
 func (s *RunScheduler) spawnManagedRunWithHandoffLocked(

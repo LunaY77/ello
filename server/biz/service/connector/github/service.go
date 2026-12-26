@@ -931,18 +931,40 @@ func (s *Service) CancelWatchPRAdmin(ctx context.Context, waitID string) (Cancel
 	return s.cancelWatchPR(ctx, waitID, "", false)
 }
 
+func isGitHubWatchPRRow(row *model.EventWait) bool {
+	if row == nil {
+		return false
+	}
+	return strings.HasPrefix(row.ID, constants.PrefixOnceWait) &&
+		row.WaitKind == "external_event" &&
+		strings.HasPrefix(strings.TrimSpace(row.MatchRefID), "github.")
+}
+
 func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string, enforceOwner bool) (CancelWatchResult, error) {
 	cleanID := strings.TrimSpace(waitID)
 	if cleanID == "" {
 		return CancelWatchResult{}, errno.ValidationError.WithMessage("wait_id is required.")
 	}
+	if !strings.HasPrefix(cleanID, constants.PrefixOnceWait) {
+		return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
+	}
 	tbl := s.db.ReaderQuery.EventWait
-	existing, err := tbl.WithContext(ctx).Where(tbl.ID.Eq(cleanID)).First()
+	existing, err := tbl.WithContext(ctx).
+		Where(
+			tbl.ID.Eq(cleanID),
+			tbl.ID.Like(constants.PrefixOnceWait+"%"),
+			tbl.WaitKind.Eq("external_event"),
+			tbl.MatchRefID.Like("github.%"),
+		).
+		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
 		}
 		return CancelWatchResult{}, err
+	}
+	if !isGitHubWatchPRRow(existing) {
+		return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
 	}
 	if enforceOwner {
 		cleanCaller := strings.TrimSpace(callerBotID)
@@ -962,7 +984,13 @@ func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string,
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		w := tx.EventWait
 		res, updErr := w.WithContext(ctx).
-			Where(w.ID.Eq(cleanID), w.State.Eq("active")).
+			Where(
+				w.ID.Eq(cleanID),
+				w.ID.Like(constants.PrefixOnceWait+"%"),
+				w.WaitKind.Eq("external_event"),
+				w.MatchRefID.Like("github.%"),
+				w.State.Eq("active"),
+			).
 			UpdateSimple(
 				w.State.Value("cancelled"),
 				w.OutcomeJSON.Value(outcomeJSON),
@@ -971,8 +999,18 @@ func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string,
 		if updErr != nil {
 			return nil, updErr
 		}
-		cur, getErr := w.WithContext(ctx).Where(w.ID.Eq(cleanID)).First()
+		cur, getErr := w.WithContext(ctx).
+			Where(
+				w.ID.Eq(cleanID),
+				w.ID.Like(constants.PrefixOnceWait+"%"),
+				w.WaitKind.Eq("external_event"),
+				w.MatchRefID.Like("github.%"),
+			).
+			First()
 		if getErr != nil {
+			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
+			}
 			return nil, getErr
 		}
 		finalRow = cur

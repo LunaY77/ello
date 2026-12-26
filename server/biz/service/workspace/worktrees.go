@@ -473,7 +473,11 @@ func (s *Service) CreateWorktree(
 	if err != nil {
 		return nil, err
 	}
-	createdDisk, err := s.createDiskWorktrees(ctx, project, targets, safeBranch, safeBase, in.CreateBranch, in.StartFromRemote, retired)
+	occupiedPaths, err := s.listOccupiedWorktreePaths(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	createdDisk, err := s.createDiskWorktrees(ctx, project, targets, safeBranch, safeBase, in.CreateBranch, in.StartFromRemote, retired, occupiedPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -530,10 +534,28 @@ func (s *Service) listRetiredNames(ctx context.Context, projectID string) (map[s
 	return set, nil
 }
 
+func (s *Service) listOccupiedWorktreePaths(ctx context.Context, projectID string) (map[string]struct{}, error) {
+	w := s.db.ReaderQuery.Worktree
+	rows, err := w.WithContext(ctx).Select(w.Path).Where(w.ProjectID.Eq(projectID)).Find()
+	if err != nil {
+		return nil, fmt.Errorf("list existing worktree paths: %w", err)
+	}
+	set := make(map[string]struct{}, len(rows)*2)
+	for _, row := range rows {
+		if cleaned := filepath.Clean(strings.TrimSpace(row.Path)); cleaned != "" && cleaned != "." {
+			set[cleaned] = struct{}{}
+			if realPath, cErr := wsgit.CanonicalizePath(cleaned); cErr == nil && realPath != "" {
+				set[filepath.Clean(realPath)] = struct{}{}
+			}
+		}
+	}
+	return set, nil
+}
+
 func (s *Service) allocateWorktreePath(
 	project *model.Project,
 	repoRelPath, branch string,
-	retired map[string]struct{},
+	retired, occupiedPaths map[string]struct{},
 ) (string, error) {
 	baseRoot := s.worktreesBaseDir
 	if baseRoot == "" {
@@ -548,13 +570,17 @@ func (s *Service) allocateWorktreePath(
 	if err := os.MkdirAll(parentDir, 0o755); err != nil {
 		return "", fmt.Errorf("mkdir worktree parent: %w", err)
 	}
+	if realParent, cErr := wsgit.CanonicalizePath(parentDir); cErr == nil && realParent != "" {
+		parentDir = realParent
+	}
 	baseName := branchSlug + "-" + repoSlug
 	candidate := filepath.Join(parentDir, baseName)
 	for suffix := 2; ; suffix++ {
 		name := filepath.Base(candidate)
 		_, isRetired := retired[name]
+		_, isOccupied := occupiedPaths[filepath.Clean(candidate)]
 		_, statErr := os.Lstat(candidate)
-		if !isRetired && errors.Is(statErr, os.ErrNotExist) {
+		if !isRetired && !isOccupied && errors.Is(statErr, os.ErrNotExist) {
 			return candidate, nil
 		}
 		candidate = filepath.Join(parentDir, fmt.Sprintf("%s-%d", baseName, suffix))
@@ -568,7 +594,7 @@ func (s *Service) createDiskWorktrees(
 	branch string,
 	baseBranch *string,
 	createBranch, startFromRemote bool,
-	retired map[string]struct{},
+	retired, occupiedPaths map[string]struct{},
 ) ([]diskWorktreeCreated, error) {
 	created := make([]diskWorktreeCreated, 0, len(targets))
 	for _, rel := range targets {
@@ -577,10 +603,13 @@ func (s *Service) createDiskWorktrees(
 			s.rollbackDiskWorktrees(ctx, created)
 			return nil, err
 		}
-		item, addErr := s.createSingleDiskWorktree(ctx, project, repoDir, rel, branch, baseBranch, createBranch, startFromRemote, retired)
+		item, addErr := s.createSingleDiskWorktree(ctx, project, repoDir, rel, branch, baseBranch, createBranch, startFromRemote, retired, occupiedPaths)
 		if addErr != nil {
 			s.rollbackDiskWorktrees(ctx, created)
 			return nil, addErr
+		}
+		if occupiedPaths != nil {
+			occupiedPaths[filepath.Clean(item.realWTPath)] = struct{}{}
 		}
 		created = append(created, item)
 	}
@@ -593,12 +622,12 @@ func (s *Service) createSingleDiskWorktree(
 	repoDir, rel, branch string,
 	baseBranch *string,
 	createBranch, startFromRemote bool,
-	retired map[string]struct{},
+	retired, occupiedPaths map[string]struct{},
 ) (diskWorktreeCreated, error) {
 	unlock := s.git.LockRepo(repoDir)
 	defer unlock()
 
-	wtPath, err := s.allocateWorktreePath(project, rel, branch, retired)
+	wtPath, err := s.allocateWorktreePath(project, rel, branch, retired, occupiedPaths)
 	if err != nil {
 		return diskWorktreeCreated{}, err
 	}
@@ -708,6 +737,10 @@ func (s *Service) persistCreatedWorktrees(
 				UpdatedAt:        now,
 			}
 			if cErr := tx.Worktree.WithContext(ctx).Create(row); cErr != nil {
+				if isWorktreePathConflictError(cErr) {
+					return nil, errno.Conflict.WithMessage("Worktree path already exists in project.").
+						WithDetails(map[string]string{"project_id": projectID, "path": row.Path})
+				}
 				return nil, fmt.Errorf("insert worktree: %w", cErr)
 			}
 			rows = append(rows, row)
@@ -735,6 +768,19 @@ func (s *Service) persistCreatedWorktrees(
 		infos = append(infos, WorktreeRowToInfo(r))
 	}
 	return infos, nil
+}
+
+func isWorktreePathConflictError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "uq_worktrees_project_path") ||
+		strings.Contains(lower, "uq_worktrees_primary_per_repo") ||
+		strings.Contains(lower, "worktrees.project_id, worktrees.path")
 }
 
 // --- Delete, Sleep/Wake, and Handover Lifecycle ---

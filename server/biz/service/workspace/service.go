@@ -679,6 +679,10 @@ func (s *Service) persistRegisteredProject(
 			return nil, fmt.Errorf("insert project: %w", err)
 		}
 		if err := tx.Worktree.WithContext(ctx).Create(wtRow); err != nil {
+			if isWorktreePathConflictError(err) {
+				return nil, errno.Conflict.WithMessage("Worktree path already exists in project.").
+					WithDetails(map[string]string{"project_id": pid, "path": wtRow.Path})
+			}
 			return nil, fmt.Errorf("insert primary worktree: %w", err)
 		}
 		return []dal.OutboxEvent{

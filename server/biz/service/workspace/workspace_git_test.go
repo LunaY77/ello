@@ -1322,3 +1322,69 @@ func TestProjectArchiveRootPathReuseAndUnarchiveConflict(t *testing.T) {
 		t.Fatalf("UnarchiveProject proj1 after proj2 archived: (%+v, %v)", restored, err)
 	}
 }
+
+func TestCreateWorktreesAvoidsExistingDBPathWhenDiskDirRemoved(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+	rootReal, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	repoDir := filepath.Join(rootReal, "wt-collision-repo")
+	initTestRepo(t, repoDir)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	browser, err := wssvc.NewDirectoryBrowser(wssvc.DirectoryBrowserConfig{AllowedBrowseRoots: []string{rootReal}})
+	if err != nil {
+		t.Fatalf("NewDirectoryBrowser: %v", err)
+	}
+	defer browser.Close()
+
+	svc := wssvc.NewService(wssvc.ServiceConfig{
+		DB:               db,
+		Browser:          browser,
+		WorktreesBaseDir: filepath.Join(rootReal, ".wt-store"),
+	})
+	proj, err := svc.RegisterProject(ctx, repoDir, ptrString("WT Collision Repo"), nil, "local")
+	if err != nil {
+		t.Fatalf("RegisterProject: %v", err)
+	}
+
+	first, err := svc.CreateWorktree(ctx, proj.Id, wssvc.WorktreeCreateInput{
+		Branch:       "feat/stale-dir",
+		CreateBranch: true,
+	})
+	if err != nil || len(first.Items) != 1 {
+		t.Fatalf("CreateWorktree #1: (%+v, %v)", first, err)
+	}
+	firstPath := first.Items[0].Path
+
+	// Simulate an out-of-band disk deletion + git worktree prune while the DB
+	// row still holds firstPath under UNIQUE(project_id, path).
+	if err := os.RemoveAll(firstPath); err != nil {
+		t.Fatalf("RemoveAll(%s): %v", firstPath, err)
+	}
+	runGitTest(t, repoDir, "worktree", "prune")
+
+	// Reopening the same branch must skip the DB-occupied path and allocate a
+	// fresh suffixed directory instead of failing with a 500 UNIQUE constraint error.
+	second, err := svc.CreateWorktree(ctx, proj.Id, wssvc.WorktreeCreateInput{
+		Branch:       "feat/stale-dir",
+		CreateBranch: false,
+	})
+	if err != nil || len(second.Items) != 1 {
+		t.Fatalf("CreateWorktree #2 after disk removal: (%+v, %v)", second, err)
+	}
+	if second.Items[0].Path == firstPath {
+		t.Fatalf("expected second worktree path != occupied DB path %q", firstPath)
+	}
+	if !strings.HasSuffix(filepath.Base(second.Items[0].Path), "-2") {
+		t.Fatalf("expected suffixed worktree basename ending in -2, got %q", second.Items[0].Path)
+	}
+}
