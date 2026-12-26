@@ -179,7 +179,7 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 				offerWakeOnce.Do(func() { close(offerWakeDone) })
 				return
 			}
-			// Extract offer_id from system receipt and run `ello bot offer status <offer_id> --json`.
+			// Extract offer_id from system receipt and run `ello approvals show <offer_id>`.
 			var offerID string
 			for _, tok := range strings.Fields(latestUserText) {
 				if strings.HasPrefix(tok, "offer_") {
@@ -187,7 +187,7 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 					break
 				}
 			}
-			cmd := fmt.Sprintf("ello bot offer status %s --json", offerID)
+			cmd := fmt.Sprintf("ello approvals show %s", offerID)
 			writeChunk(toolCallSSE("cmpl-offer-status", "call_offer_status", cmd))
 			return
 
@@ -243,26 +243,28 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 	// 1. CLI auto-discovery via ELLO_HOME/run/server.json (no --base-url / ELLO_URL)
 	//    and default 18421 fallback when run/server.json is absent.
 	discEnv := isolatedEnvMap(srv.HomeDir, srv.ElloHome)
-	cfgOut, cfgErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, discEnv, "config", "check", "--ping", "--json")
+	cfgOut, cfgErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, srv.ElloHome, discEnv, "doctor", "--ping")
 	if err != nil {
-		t.Fatalf("ello config check --ping via server.json failed: %v (stdout=%s stderr=%s)", err, cfgOut, cfgErr)
+		t.Fatalf("ello doctor --ping via server.json failed: %v (stdout=%s stderr=%s)", err, cfgOut, cfgErr)
 	}
 	var cfgResp struct {
-		OK              bool   `json:"ok"`
-		BaseURL         string `json:"base_url"`
-		ServerReachable bool   `json:"server_reachable"`
+		OK      bool   `json:"ok"`
+		BaseURL string `json:"base_url"`
+		Server  struct {
+			Reachable bool `json:"reachable"`
+		} `json:"server"`
 	}
-	if uErr := json.Unmarshal([]byte(cfgOut), &cfgResp); uErr != nil || !cfgResp.OK || !cfgResp.ServerReachable || cfgResp.BaseURL != srv.BaseURL {
+	if uErr := json.Unmarshal([]byte(cfgOut), &cfgResp); uErr != nil || !cfgResp.OK || !cfgResp.Server.Reachable || cfgResp.BaseURL != srv.BaseURL {
 		t.Fatalf("expected CLI discovery to find %q, got err=%v out=%s", srv.BaseURL, uErr, cfgOut)
 	}
 
 	emptyHome := t.TempDir()
 	fallbackEnv := isolatedEnvMap(emptyHome, filepath.Join(emptyHome, "no-server"))
-	fbOut, fbErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, emptyHome, fallbackEnv, "config", "check", "--json")
+	fbOut, fbErr, err := runBinaryCmd(ctx, t, srv.Bins.CLI, emptyHome, fallbackEnv, "doctor")
 	if err != nil {
-		t.Fatalf("ello config check fallback failed: %v (stdout=%s stderr=%s)", err, fbOut, fbErr)
+		t.Fatalf("ello doctor fallback failed: %v (stdout=%s stderr=%s)", err, fbOut, fbErr)
 	}
-	if !strings.Contains(fbOut, `"base_url": "http://127.0.0.1:18421"`) {
+	if !strings.Contains(fbOut, `"base_url":"http://127.0.0.1:18421"`) {
 		t.Fatalf("expected default fallback http://127.0.0.1:18421, got %s", fbOut)
 	}
 
@@ -393,14 +395,14 @@ func TestL1OfferUsageHandoffDiscoveryAndForceStop(t *testing.T) {
 		t.Fatalf("expected connector allowed_bot_ids to include %s, got %d (%s)", *accResult.CreatedBotID, connGetResp.StatusCode, string(connGetBody))
 	}
 
-	// Confirm originating session automatically woke and verified `ello bot offer status`.
+	// Confirm originating session automatically woke and verified `ello approvals show`.
 	waitSignal(offerWakeDone, "idle session wake after atomic bot offer accept")
 	waitIdle(homeSID)
 	mu.Lock()
 	gotOfferStatus := offerStatusOut
 	mu.Unlock()
 	if !strings.Contains(gotOfferStatus, `"accepted"`) || !strings.Contains(gotOfferStatus, *accResult.CreatedBotID) || !strings.Contains(gotOfferStatus, createdConn.ID) {
-		t.Fatalf("unexpected ello bot offer status after atomic accept: %s", gotOfferStatus)
+		t.Fatalf("unexpected ello approvals show after atomic accept: %s", gotOfferStatus)
 	}
 
 	// 3. Verify GET /v1/usage returns real by_model aggregation for local/live-offer-usage-model.

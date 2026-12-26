@@ -18,6 +18,11 @@ import { cn } from '@/utils/cn';
 export interface SessionTasksBarProps {
   /** 当前会话关联的全部任务；为空数组时不渲染任何 DOM。 */
   tasks: readonly SessionTaskEntry[];
+  /**
+   * 单任务为 `needs_you` 时是否已在对话流中呈现内联待决决策卡（默认 `true`）。
+   * 为 `true` 且会话仅关联这 1 个待决任务时返回 `null`，避免顶栏浮条与对话内决策卡重复刷屏。
+   */
+  hasInlineDecisionCard?: boolean;
   /** 顶栏直接铺出的未完成任务胶囊上限（默认 `3`，其余收拢入「还有 N 个」弹出列表）。 */
   maxVisibleActive?: number;
   /** 点击任意任务胶囊或弹出列表中的任务条目时的回调（滚动定位待决决策卡或打开详情/一叠）。 */
@@ -43,14 +48,15 @@ function ActiveStatusDot({ status }: { status: SessionTaskStatus }) {
 
 /**
  * 会话顶部任务胶囊条：
- * - 无任何任务时返回 `null`，保持零占位、零噪音；
- * - 未完成任务按 `needs_you` -> `in_progress` -> `waiting` 优先展示最多 3 个描边胶囊，
+ * - 无任务或仅关联 1 个正在对话流内呈现内联待决决策卡的 `needs_you` 任务时返回 `null`，保持零占位、零噪音；
+ * - 存在 `>= 2` 个任务、或存在后台/已完成单任务需要快捷进 Deck 时按 `needs_you` -> `in_progress` -> `waiting` 展示最多 3 个描边胶囊，
  *   超出部分折叠为「还有 N 个」弹出列表；
  * - 已完成 / 已取消任务收敛为末尾安静的「已完成 N」弹出列表；
  * - 点击任意胶囊或弹出条目即触发 `onSelectTask`（定位当前会话内待决决策卡或打开工作项详情）。
  */
 export function SessionTasksBar({
   tasks,
+  hasInlineDecisionCard = true,
   maxVisibleActive = 3,
   onSelectTask,
   className,
@@ -60,6 +66,13 @@ export function SessionTasksBar({
   const [doneOpen, setDoneOpen] = useState(false);
 
   if (tasks.length === 0) return null;
+  if (
+    tasks.length === 1 &&
+    tasks[0]?.status === 'needs_you' &&
+    hasInlineDecisionCard
+  ) {
+    return null;
+  }
 
   const { active, completed } = partitionSessionTasks(tasks);
   const limit = Math.max(0, maxVisibleActive);

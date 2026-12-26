@@ -23,14 +23,16 @@ type cliMethod struct {
 }
 
 type cliField struct {
-	GoName         string
-	JSONName       string
-	ParamName      string
-	GoType         string
-	IsInt          bool
-	IsBool         bool
-	IsOptionalBool bool
-	IsNonBody      bool
+	GoName          string
+	JSONName        string
+	JSONTag         string
+	ParamName       string
+	GoType          string
+	IsInt           bool
+	IsBool          bool
+	IsOptionalBool  bool
+	IsNonBody       bool
+	NeedsEmptySlice bool
 }
 
 type cliMessage struct {
@@ -84,7 +86,7 @@ func collectElloMessages(fds *descriptorpb.FileDescriptorSet) (map[string]*descr
 	msgByFullName := make(map[string]*descriptorpb.DescriptorProto)
 	for _, f := range fds.GetFile() {
 		pkg := f.GetPackage()
-		if !strings.HasPrefix(pkg, "ello.") {
+		if !strings.HasPrefix(pkg, "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {
@@ -94,7 +96,7 @@ func collectElloMessages(fds *descriptorpb.FileDescriptorSet) (map[string]*descr
 
 	var messages []cliMessage
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {
@@ -116,7 +118,7 @@ func indexDescriptorTree(prefix string, m *descriptorpb.DescriptorProto, dst map
 func collectElloMethods(fds *descriptorpb.FileDescriptorSet, msgByFullName map[string]*descriptorpb.DescriptorProto) []cliMethod {
 	var methods []cliMethod
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, svc := range f.GetService() {
@@ -188,15 +190,52 @@ func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*
 	if isOptionalBool {
 		goType = "*bool"
 	}
+	nonBody := isNonBodyField(f.GetOptions())
+	jsonTag := resolveCLIJSONTag(f, nonBody)
+	needsEmptySlice := !nonBody &&
+		f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED &&
+		strings.HasPrefix(goType, "[]") &&
+		!strings.Contains(jsonTag, ",omitempty")
 	return cliField{
-		GoName:         goName,
-		JSONName:       f.GetName(),
-		GoType:         goType,
-		IsInt:          isInt,
-		IsBool:         isBool,
-		IsOptionalBool: isOptionalBool,
-		IsNonBody:      isNonBodyField(f.GetOptions()),
+		GoName:          goName,
+		JSONName:        f.GetName(),
+		JSONTag:         jsonTag,
+		GoType:          goType,
+		IsInt:           isInt,
+		IsBool:          isBool,
+		IsOptionalBool:  isOptionalBool,
+		IsNonBody:       nonBody,
+		NeedsEmptySlice: needsEmptySlice,
 	}
+}
+
+// resolveCLIJSONTag respects explicit proto [(api.go_tag) = 'json:"..."']
+// directives and proto3 optional semantics so required response slices and
+// zero-valued counts/booleans retain their JSON keys when re-serialized by the CLI.
+func resolveCLIJSONTag(f *descriptorpb.FieldDescriptorProto, nonBody bool) string {
+	if nonBody {
+		return "-"
+	}
+	if !f.GetProto3Optional() {
+		if explicit, ok := extractJSONTagFromGoTag(readStringExt(f.GetOptions(), extFieldGoTag)); ok {
+			return explicit
+		}
+	}
+	return f.GetName() + ",omitempty"
+}
+
+func extractJSONTagFromGoTag(rawGoTag string) (string, bool) {
+	const prefix = `json:"`
+	idx := strings.Index(rawGoTag, prefix)
+	if idx < 0 {
+		return "", false
+	}
+	rest := rawGoTag[idx+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return "", false
+	}
+	return rest[:end], true
 }
 
 func protoToGoType(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) (string, bool, bool) {
@@ -264,10 +303,27 @@ func mapEntryGoType(desc *descriptorpb.DescriptorProto, msgByFullName map[string
 }
 
 func renderCLIClientGo(messages []cliMessage, methods []cliMethod) ([]byte, error) {
+	respTypes := make(map[string]struct{}, len(methods))
+	for _, m := range methods {
+		respTypes[m.RespType] = struct{}{}
+	}
+	sliceInitTypes := make(map[string]struct{}, len(messages))
+	for _, msg := range messages {
+		if _, isResp := respTypes[msg.GoName]; !isResp {
+			continue
+		}
+		if messageNeedsEmptySliceInit(msg) {
+			sliceInitTypes[msg.GoName] = struct{}{}
+		}
+	}
+
 	var b strings.Builder
 	writeCLIHeader(&b)
 	for _, msg := range messages {
 		writeCLIMessage(&b, msg)
+		if _, needs := sliceInitTypes[msg.GoName]; needs {
+			writeCLIEnsureSlicesMethod(&b, msg)
+		}
 	}
 	b.WriteString("// Client invokes Ello public and internal HTTP/UDS endpoints using pure stdlib.\n")
 	b.WriteString("type Client struct {\n\ttr *transport.Client\n}\n\n")
@@ -275,13 +331,34 @@ func renderCLIClientGo(messages []cliMessage, methods []cliMethod) ([]byte, erro
 	b.WriteString("func NewClient(tr *transport.Client) *Client {\n\treturn &Client{tr: tr}\n}\n\n")
 	writeCLIPathParamHelper(&b)
 	for _, m := range methods {
-		writeCLIMethod(&b, m)
+		_, initSlices := sliceInitTypes[m.RespType]
+		writeCLIMethod(&b, m, initSlices)
 	}
 	formatted, err := format.Source([]byte(b.String()))
 	if err != nil {
 		return nil, fmt.Errorf("gofmt generated client_gen.go: %w\n%s", err, b.String())
 	}
 	return formatted, nil
+}
+
+func messageNeedsEmptySliceInit(msg cliMessage) bool {
+	for _, f := range msg.Fields {
+		if f.NeedsEmptySlice {
+			return true
+		}
+	}
+	return false
+}
+
+func writeCLIEnsureSlicesMethod(b *strings.Builder, msg cliMessage) {
+	fmt.Fprintf(b, "func (m *%s) ensureNonNilSlices() {\n", msg.GoName)
+	for _, f := range msg.Fields {
+		if !f.NeedsEmptySlice {
+			continue
+		}
+		fmt.Fprintf(b, "\tif m.%s == nil {\n\t\tm.%s = %s{}\n\t}\n", f.GoName, f.GoName, f.GoType)
+	}
+	b.WriteString("}\n\n")
 }
 
 func writeCLIHeader(b *strings.Builder) {
@@ -301,16 +378,12 @@ func writeCLIMessage(b *strings.Builder, msg cliMessage) {
 	fmt.Fprintf(b, "// %s is an IDL-generated DTO for the Ello CLI.\n", msg.GoName)
 	fmt.Fprintf(b, "type %s struct {\n", msg.GoName)
 	for _, f := range msg.Fields {
-		if f.IsNonBody {
-			fmt.Fprintf(b, "\t%s %s `json:\"-\"`\n", f.GoName, f.GoType)
-			continue
-		}
-		fmt.Fprintf(b, "\t%s %s `json:\"%s,omitempty\"`\n", f.GoName, f.GoType, f.JSONName)
+		fmt.Fprintf(b, "\t%s %s `json:\"%s\"`\n", f.GoName, f.GoType, f.JSONTag)
 	}
 	b.WriteString("}\n\n")
 }
 
-func writeCLIMethod(b *strings.Builder, m cliMethod) {
+func writeCLIMethod(b *strings.Builder, m cliMethod, initSlices bool) {
 	fmt.Fprintf(b, "// %s calls %s %s.\n", m.Name, m.HTTPMethod, m.Path)
 	fmt.Fprintf(b, "func (c *Client) %s(ctx context.Context, req *%s) (*%s, error) {\n", m.Name, m.ReqType, m.RespType)
 	fmt.Fprintf(b, "\troutePath := %q\n", m.Path)
@@ -325,6 +398,9 @@ func writeCLIMethod(b *strings.Builder, m cliMethod) {
 	fmt.Fprintf(b, "\tif err := c.tr.DoJSON(ctx, %q, routePath, query, body, &resp); err != nil {\n", m.HTTPMethod)
 	fmt.Fprintf(b, "\t\treturn nil, fmt.Errorf(\"%s: %%w\", err)\n", m.Name)
 	b.WriteString("\t}\n")
+	if initSlices {
+		b.WriteString("\tresp.ensureNonNilSlices()\n")
+	}
 	b.WriteString("\treturn &resp, nil\n")
 	b.WriteString("}\n\n")
 }

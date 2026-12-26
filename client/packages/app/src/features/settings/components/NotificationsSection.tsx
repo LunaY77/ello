@@ -1,9 +1,9 @@
 import type { InfiniteData } from '@tanstack/react-query';
-import { BellOff, Moon, ShieldAlert } from 'lucide-react';
+import { BellOff, ExternalLink, Moon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
-import { DENIED_HOW, NOT_READABLE } from '../model/notification-text';
+import { DENIED_HOW } from '../model/notification-text';
 
 import {
   isInDndSchedule,
@@ -18,8 +18,6 @@ import {
   SettingsRow,
   SettingsSectionHeader,
   SettingsStatusBadge,
-  WhereToChange,
-  type SettingsStatusTone,
 } from './SettingsParts';
 import { TimePickerInput } from './TimePickerInput';
 
@@ -32,11 +30,16 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { queryKeys, useBots, useShell } from '@/features/connection';
+import {
+  queryKeys,
+  useBots,
+  useSettings,
+  useShell,
+} from '@/features/connection';
 import { useNotificationPermission } from '@/features/notifications';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, BotPage } from '@/lib/api';
-import { describeError } from '@/lib/errors';
+import type { AppSettings, AppSettingsPatch, Bot, BotPage } from '@/lib/api';
+import { describeError, isConflict } from '@/lib/errors';
 import { isDesktop } from '@/lib/platform';
 import {
   type NotificationPreset,
@@ -77,7 +80,7 @@ function patchBotsMutedByMap(
   };
 }
 
-/** C32 · Q8 分级通知与免打扰矩阵：Radix Switch + 4 档预设联动 + 跨午夜 DND + Bot 真实服务端静音。 */
+/** 通知与免打扰设置（全站唯一通知开关真源）：系统权限、总开关、前台静默、分级预设、免打扰时段与单 Bot 静音。 */
 export function NotificationsSection() {
   const { locale, pick } = useI18n();
   const shell = useShell();
@@ -89,8 +92,10 @@ export function NotificationsSection() {
   const setNotificationTier = usePrefsActions().setNotificationTier;
 
   const { permission, ask } = useNotificationPermission();
+  const { data: settings, refetch: refetchSettings } = useSettings();
   const { bots, refetch: refetchBots } = useBots();
 
+  const [savingSettings, setSavingSettings] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState({
     start: prefs.dnd.schedule.start,
     end: prefs.dnd.schedule.end,
@@ -105,6 +110,9 @@ export function NotificationsSection() {
   );
   const [muteError, setMuteError] = useState<string | null>(null);
 
+  const suppressFocused =
+    settings?.suppress_notifications_while_focused ?? true;
+
   useEffect(() => {
     setScheduleDraft({
       start: prefs.dnd.schedule.start,
@@ -113,7 +121,42 @@ export function NotificationsSection() {
     setScheduleError(null);
   }, [prefs.dnd.schedule.start, prefs.dnd.schedule.end]);
 
-  const syncLegacyKinds = (tiers: NotificationTiers) => {
+  const patchServerSettings = async (
+    patch: Omit<AppSettingsPatch, 'expected_revision'>,
+  ): Promise<AppSettings | null> => {
+    if (!shell || savingSettings) return null;
+    setSavingSettings(true);
+    try {
+      const rev =
+        settings?.revision ?? (await shell.api.getSettings()).revision;
+      const updated = await shell.api.patchSettings({
+        ...patch,
+        expected_revision: rev,
+      });
+      shell.queryClient.setQueryData(queryKeys.settings(), updated);
+      void shell.queryClient.invalidateQueries({
+        queryKey: queryKeys.bootstrap(),
+      });
+      return updated;
+    } catch (error) {
+      if (isConflict(error)) {
+        await refetchSettings();
+        toast.error(
+          pick({
+            zh: '全局设置已被其他端修改，已刷新最新值',
+            en: 'Settings changed concurrently; refreshed latest values',
+          }),
+        );
+      } else {
+        toast.error(describeError(error).text);
+      }
+      return null;
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const syncNotificationKinds = (tiers: NotificationTiers) => {
     setNotification('approval', tiers.p0);
     setNotification('degraded', tiers.p0);
     setNotification('answer', tiers.p1);
@@ -127,14 +170,14 @@ export function NotificationsSection() {
     setNotificationTier('p0', nextTiers.p0);
     setNotificationTier('p1', nextTiers.p1);
     setNotificationTier('p2', nextTiers.p2);
-    syncLegacyKinds(nextTiers);
+    syncNotificationKinds(nextTiers);
   };
 
   const handleToggleTier = (tier: keyof NotificationTiers, value: boolean) => {
     const nextTiers: NotificationTiers = { ...prefs.tiers, [tier]: value };
     setNotificationTier(tier, value);
     setNotificationPreset('custom');
-    syncLegacyKinds(nextTiers);
+    syncNotificationKinds(nextTiers);
   };
 
   const hasScheduleFormatError =
@@ -188,6 +231,12 @@ export function NotificationsSection() {
     setDnd({ enabled: true, untilIso: untilTomorrowMorningIso() });
   };
 
+  const handleOpenSystemSettings = () => {
+    toast.info(
+      isDesktop() ? pick(DENIED_HOW.desktop) : pick(DENIED_HOW.browser),
+    );
+  };
+
   const applyBotsMuteOptimistic = (
     targetBots: readonly Bot[],
     muted: boolean,
@@ -233,8 +282,8 @@ export function NotificationsSection() {
     if (!shell) {
       toast.error(
         pick({
-          zh: '尚未连接控制面服务',
-          en: 'Not connected to control plane',
+          zh: '尚未连接服务',
+          en: 'Not connected to service',
         }),
       );
       return;
@@ -269,7 +318,7 @@ export function NotificationsSection() {
     label: string;
   }[] = [
     { id: 'all', label: pick({ zh: '全部', en: 'All' }) },
-    { id: 'p0-only', label: pick({ zh: '仅紧急', en: 'P0 Only' }) },
+    { id: 'p0-only', label: pick({ zh: '仅紧急', en: 'Urgent only' }) },
     { id: 'custom', label: pick({ zh: '自定义', en: 'Custom' }) },
   ];
 
@@ -285,55 +334,37 @@ export function NotificationsSection() {
     ? formatUntilLabel(prefs.dnd.untilIso)
     : null;
 
-  const dndDescription = manualDndActive
-    ? untilLabel
-      ? pick({
-          zh: `免打扰已开启，将在 ${untilLabel} 自动结束`,
-          en: `DND active until ${untilLabel}`,
-        })
-      : pick({
-          zh: '免打扰已开启，持续至手动关闭',
-          en: 'DND active until turned off manually',
-        })
-    : dndActive && scheduleActiveNow
-      ? pick({
-          zh: '当前处于定时免打扰时段内',
-          en: 'Currently inside scheduled DND window',
-        })
-      : pick({
-          zh: '开启后将静默非紧急通知，并同步降噪侧栏未读与底栏 DND 状态',
-          en: 'Silences non-urgent alerts and syncs sidebar unread dimming & status bar DND',
-        });
-
   return (
     <div className="flex flex-col gap-5">
       <SettingsSectionHeader
-        title={pick({ zh: '通知与免打扰', en: 'Notifications & DND' })}
-        description={pick({
-          zh: '配置分级通知预设、跨午夜定时免打扰（DND）以及单个 Bot 的独立静音策略。',
-          en: 'Configure tiered notification presets, overnight Do Not Disturb schedules, and per-bot mutes.',
-        })}
+        title={pick({ zh: '通知', en: 'Notifications' })}
       />
 
       <SettingsGroup
-        title={pick({ zh: '通知总览与系统权限', en: 'Overview & permission' })}
+        title={pick({ zh: '系统通知与权限', en: 'System notifications' })}
       >
         <PermissionRow
           permission={permission}
           onAsk={() => {
             void ask();
           }}
+          onOpenSystemSettings={handleOpenSystemSettings}
         />
+
         <SettingsRow
-          title={pick({ zh: '允许通知', en: 'Enable notifications' })}
-          description={pick({
-            zh: '关闭后所有分级的系统通知均暂停发送，窗口在前台时默认不打扰',
-            en: 'Master toggle for OS notifications; foreground windows stay quiet by default',
+          data-testid="notify-enabled-row"
+          title={pick({
+            zh: '允许系统通知',
+            en: 'Enable system notifications',
           })}
+          searchText="notifications 系统通知 允许通知"
           control={
             <Switch
               id="notify-enabled"
-              aria-label={pick({ zh: '允许通知', en: 'Enable notifications' })}
+              aria-label={pick({
+                zh: '允许系统通知',
+                en: 'Enable system notifications',
+              })}
               checked={prefs.enabled}
               onCheckedChange={(checked) => {
                 setNotification('enabled', checked);
@@ -341,23 +372,43 @@ export function NotificationsSection() {
             />
           }
         />
+
+        <SettingsRow
+          data-testid="notify-suppress-focused-row"
+          title={pick({
+            zh: '窗口在前台时不弹系统通知',
+            en: 'Mute system notifications while window is focused',
+          })}
+          searchText="suppress_notifications_while_focused focus 前台 静默 窗口"
+          control={
+            <Switch
+              id="notify-suppress-focused"
+              checked={suppressFocused}
+              disabled={savingSettings || !prefs.enabled}
+              aria-label={pick({
+                zh: '窗口在前台时不弹系统通知',
+                en: 'Mute system notifications while window is focused',
+              })}
+              onCheckedChange={(checked) => {
+                void patchServerSettings({
+                  suppress_notifications_while_focused: checked,
+                });
+              }}
+            />
+          }
+        />
       </SettingsGroup>
 
-      <SettingsGroup
-        title={pick({ zh: '分级通知矩阵', en: 'Tiered notification matrix' })}
-      >
-        <div
-          className="flex flex-col gap-2 px-4 py-3"
+      <SettingsGroup title={pick({ zh: '提醒范围', en: 'Notification scope' })}>
+        <SettingsRow
           data-testid="notification-preset-row"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-foreground">
-              {pick({ zh: '通知预设', en: 'Notification preset' })}
-            </span>
+          title={pick({ zh: '通知预设', en: 'Notification preset' })}
+          searchText="preset 预设 全部 仅紧急 自定义"
+          control={
             <div
               role="group"
               aria-label={pick({ zh: '通知预设', en: 'Notification preset' })}
-              className="inline-flex flex-wrap items-center rounded-[7px] border border-border bg-muted/50 p-0.5"
+              className="inline-flex flex-wrap items-center rounded-[var(--radius-sm)] border border-border bg-muted/50 p-0.5"
             >
               {presetOptions.map((opt) => {
                 const active = prefs.preset === opt.id;
@@ -371,7 +422,7 @@ export function NotificationsSection() {
                       handleSelectPreset(opt.id);
                     }}
                     className={cn(
-                      'h-6 rounded-[5px] px-2 text-[11px] font-medium transition-[background-color,color] duration-[120ms] outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40',
+                      'h-6 rounded-[var(--radius-xs)] px-2 text-2xs font-medium transition-[background-color,color] duration-[120ms] outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40',
                       active
                         ? 'bg-background text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground',
@@ -382,41 +433,22 @@ export function NotificationsSection() {
                 );
               })}
             </div>
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            {pick({
-              zh: '选择预设可一键套用三级策略；手动拨动下方任一开关将自动切换为「自定义」。',
-              en: 'Choose a preset to apply all tiers at once; toggling any tier below switches to Custom.',
-            })}
-          </p>
-        </div>
+          }
+        />
 
         <SettingsRow
           data-testid="notify-tier-p0-row"
-          title={
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              <span>
-                {pick({
-                  zh: 'P0 · Needs you / 审批与报错',
-                  en: 'P0 · Needs you / approvals & errors',
-                })}
-              </span>
-              <span className="inline-flex h-4 items-center gap-1 rounded-[4px] bg-warning/15 px-1.5 text-[10px] font-medium text-warning">
-                <ShieldAlert aria-hidden="true" className="size-3" />
-                <span>P0</span>
-              </span>
-            </span>
-          }
-          description={pick({
-            zh: '需要人工决策的审批请求、Needs you 阻塞与控制面异常告警',
-            en: 'Approval requests, Needs you blockers, and degraded service alerts',
+          title={pick({
+            zh: '待处理决策、审批与异常提醒',
+            en: 'Decisions, approvals & errors',
           })}
+          searchText="p0 needs you approval error 审批 报错 待处理 紧急"
           control={
             <Switch
               id="notify-tier-p0"
               aria-label={pick({
-                zh: 'P0 · Needs you / 审批与报错',
-                en: 'P0 · Needs you / Approvals & errors',
+                zh: '待处理决策、审批与异常提醒',
+                en: 'Decisions, approvals & errors',
               })}
               checked={prefs.tiers.p0}
               disabled={!prefs.enabled}
@@ -430,19 +462,16 @@ export function NotificationsSection() {
         <SettingsRow
           data-testid="notify-tier-p1-row"
           title={pick({
-            zh: 'P1 · 常规完成与 @ 提及',
-            en: 'P1 · Completions & @mentions',
+            zh: '常规任务完成与提及提醒',
+            en: 'Completions & mentions',
           })}
-          description={pick({
-            zh: '你在对话中发起的任务完成回复以及跨 Bot 传递消息',
-            en: 'Completed runs you initiated and cross-bot messages',
-          })}
+          searchText="p1 completion mention 任务完成 提及"
           control={
             <Switch
               id="notify-tier-p1"
               aria-label={pick({
-                zh: 'P1 · 常规完成与 @ 提及',
-                en: 'P1 · Completions & @mentions',
+                zh: '常规任务完成与提及提醒',
+                en: 'Completions & mentions',
               })}
               checked={prefs.tiers.p1}
               disabled={!prefs.enabled}
@@ -454,9 +483,7 @@ export function NotificationsSection() {
         />
       </SettingsGroup>
 
-      <SettingsGroup
-        title={pick({ zh: '免打扰（DND）与定时', en: 'Do Not Disturb (DND)' })}
-      >
+      <SettingsGroup title={pick({ zh: '免打扰', en: 'Do Not Disturb' })}>
         <SettingsRow
           data-testid="dnd-immediate-row"
           title={
@@ -470,9 +497,14 @@ export function NotificationsSection() {
               </span>
             </span>
           }
-          description={dndDescription}
+          searchText="dnd 免打扰 立即"
           control={
             <div className="flex items-center gap-2">
+              {dndActive && !manualDndActive && scheduleActiveNow && (
+                <SettingsStatusBadge tone="neutral">
+                  {pick({ zh: '定时生效中', en: 'Scheduled' })}
+                </SettingsStatusBadge>
+              )}
               {prefs.dnd.enabled && (
                 <Select
                   value={prefs.dnd.untilIso ? 'timed' : 'manual'}
@@ -532,19 +564,16 @@ export function NotificationsSection() {
         <SettingsRow
           data-testid="dnd-p0-bypass-row"
           title={pick({
-            zh: 'P0 Needs you 穿透',
-            en: 'Allow P0 Needs you bypass',
+            zh: '免打扰期间仍显示紧急审批与报错提醒',
+            en: 'Allow urgent approvals & errors during Do Not Disturb',
           })}
-          description={pick({
-            zh: '开启免打扰时，P0 审批与报错仍穿透保持暖琥珀提示（同步影响侧栏未读与 Tasks 徽标）',
-            en: 'Keep warm-amber P0 approvals & errors visible during DND across sidebar unread and Tasks indicator',
-          })}
+          searchText="bypass urgent p0 穿透 紧急 免打扰"
           control={
             <Switch
               id="dnd-p0-bypass"
               aria-label={pick({
-                zh: 'P0 Needs you 穿透',
-                en: 'Allow P0 Needs you bypass',
+                zh: '免打扰期间仍显示紧急审批与报错提醒',
+                en: 'Allow urgent approvals & errors during Do Not Disturb',
               })}
               checked={prefs.dnd.allowP0Bypass}
               onCheckedChange={(checked) => {
@@ -559,30 +588,15 @@ export function NotificationsSection() {
           data-testid="dnd-schedule-row"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-medium text-foreground">
-                {pick({ zh: '定时免打扰', en: 'Scheduled DND' })}
-              </div>
-              <div className="mt-0.5 text-[12px] text-muted-foreground">
-                {displayedScheduleError
-                  ? pick({
-                      zh: '请选择不同的有效起止时间以启用定时免打扰',
-                      en: 'Choose different valid start and end times for scheduled DND',
-                    })
-                  : overnight
-                    ? pick({
-                        zh: `每天 ${scheduleDraft.start} 至 次日 ${scheduleDraft.end} 自动进入免打扰`,
-                        en: `Daily from ${scheduleDraft.start} to Next day ${scheduleDraft.end}`,
-                      })
-                    : pick({
-                        zh: `每天 ${scheduleDraft.start} 至 ${scheduleDraft.end} 自动进入免打扰`,
-                        en: `Daily from ${scheduleDraft.start} to ${scheduleDraft.end}`,
-                      })}
-              </div>
+            <div className="min-w-0 flex-1 text-sm font-medium text-foreground">
+              {pick({ zh: '定时免打扰', en: 'Scheduled Do Not Disturb' })}
             </div>
             <Switch
               id="dnd-schedule-enabled"
-              aria-label={pick({ zh: '定时免打扰', en: 'Scheduled DND' })}
+              aria-label={pick({
+                zh: '定时免打扰',
+                en: 'Scheduled Do Not Disturb',
+              })}
               checked={prefs.dnd.schedule.enabled}
               onCheckedChange={(checked) => {
                 setDnd({
@@ -593,7 +607,7 @@ export function NotificationsSection() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               {pick({ zh: '开始', en: 'Start' })}
             </span>
             <TimePickerInput
@@ -616,9 +630,9 @@ export function NotificationsSection() {
               }}
             />
 
-            <span className="text-[12px] text-muted-foreground">–</span>
+            <span className="text-xs text-muted-foreground">–</span>
 
-            <span className="text-[12px] text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               {pick({ zh: '结束', en: 'End' })}
             </span>
             <TimePickerInput
@@ -641,7 +655,7 @@ export function NotificationsSection() {
             {overnight && !displayedScheduleError && (
               <span
                 data-testid="dnd-overnight-hint"
-                className="text-[11px] font-medium text-muted-foreground tabular-nums"
+                className="text-2xs font-medium text-muted-foreground tabular-nums"
               >
                 {pick({
                   zh: `次日 ${scheduleDraft.end}`,
@@ -655,7 +669,7 @@ export function NotificationsSection() {
             <p
               role="alert"
               data-testid="dnd-schedule-error"
-              className="text-[11px] text-[var(--destructive)]"
+              className="text-2xs text-[var(--destructive)]"
             >
               {displayedScheduleError}
             </p>
@@ -684,7 +698,7 @@ export function NotificationsSection() {
         title={
           <span className="inline-flex items-center gap-1.5">
             <span>{pick({ zh: '按 Bot 独立静音', en: 'Mute by bot' })}</span>
-            <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
+            <span className="font-mono text-2xs font-normal text-muted-foreground tabular-nums">
               {bots.length}
             </span>
           </span>
@@ -720,11 +734,9 @@ export function NotificationsSection() {
                       )}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline gap-2">
-                        <span className="truncate font-sans text-[13px] font-medium text-foreground">
-                          {bot.name}
-                        </span>
-                      </div>
+                      <span className="truncate font-sans text-sm font-medium text-foreground">
+                        {bot.name}
+                      </span>
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2.5">
@@ -750,21 +762,14 @@ export function NotificationsSection() {
             }}
           />
         ) : (
-          <div className="px-4 py-3 text-[12px] text-muted-foreground">
+          <div className="px-4 py-3 text-xs text-muted-foreground">
             {pick({
-              zh: '控制面尚未创建任何 Bot。',
-              en: 'No bots registered on the control plane.',
+              zh: '尚未创建任何 Bot。',
+              en: 'No bots registered yet.',
             })}
           </div>
         )}
       </SettingsGroup>
-
-      <WhereToChange>
-        {pick({
-          zh: `分级通知与免打扰偏好实时联动侧栏、底栏与系统通知；单个 Bot 的静音状态持久化在控制面服务端。系统通知权限由${isDesktop() ? '系统设置' : '浏览器'}决定。`,
-          en: `Notification tiers and DND sync immediately across the sidebar, status bar, and OS alerts; per-bot mute states persist on the control plane. OS notification permission is managed by ${isDesktop() ? 'System Settings' : 'the browser'}.`,
-        })}
-      </WhereToChange>
     </div>
   );
 }
@@ -772,9 +777,11 @@ export function NotificationsSection() {
 function PermissionRow({
   permission,
   onAsk,
+  onOpenSystemSettings,
 }: {
   permission: ReturnType<typeof useNotificationPermission>['permission'];
   onAsk: () => void;
+  onOpenSystemSettings: () => void;
 }) {
   const { pick } = useI18n();
   if (permission === null) return null;
@@ -782,19 +789,14 @@ function PermissionRow({
   if (permission === 'granted') {
     return (
       <SettingsRow
+        data-testid="notification-permission-row"
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
-        description={
-          <span role="status">
-            {pick({
-              zh: '系统允许通知。',
-              en: 'System notifications are allowed.',
-            })}
-          </span>
-        }
         control={
-          <SettingsStatusBadge tone="ready">
-            {pick({ zh: '已授权', en: 'Granted' })}
-          </SettingsStatusBadge>
+          <span role="status">
+            <SettingsStatusBadge tone="ready">
+              {pick({ zh: '已授权', en: 'Granted' })}
+            </SettingsStatusBadge>
+          </span>
         }
       />
     );
@@ -803,19 +805,29 @@ function PermissionRow({
   if (permission === 'unknown') {
     return (
       <SettingsRow
+        data-testid="notification-permission-row"
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
-        description={
-          <span role="status">
-            {pick({
-              zh: `无法确认系统是否允许通知，请到系统设置里查看。${NOT_READABLE.zh}`,
-              en: `Unable to verify system notification permission. ${NOT_READABLE.en}`,
-            })}
-          </span>
-        }
         control={
-          <SettingsStatusBadge tone="neutral">
-            {pick({ zh: '未确认', en: 'Unknown' })}
-          </SettingsStatusBadge>
+          <div className="flex items-center gap-2">
+            <span role="status">
+              <SettingsStatusBadge tone="neutral">
+                {pick({ zh: '未确认', en: 'Unknown' })}
+              </SettingsStatusBadge>
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="notification-open-system-settings"
+              onClick={onOpenSystemSettings}
+              className="gap-1.5"
+            >
+              <span>
+                {pick({ zh: '打开系统设置', en: 'Open System Settings' })}
+              </span>
+              <ExternalLink aria-hidden="true" className="size-3" />
+            </Button>
+          </div>
         }
       />
     );
@@ -824,19 +836,14 @@ function PermissionRow({
   if (permission === 'unsupported') {
     return (
       <SettingsRow
+        data-testid="notification-permission-row"
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
-        description={
-          <span role="status" className="text-[var(--destructive)]">
-            {pick({
-              zh: '这个浏览器不支持系统通知。',
-              en: 'This browser does not support system notifications.',
-            })}
-          </span>
-        }
         control={
-          <SettingsStatusBadge tone="error">
-            {pick({ zh: '不支持', en: 'Unsupported' })}
-          </SettingsStatusBadge>
+          <span role="status">
+            <SettingsStatusBadge tone="error">
+              {pick({ zh: '当前环境不支持', en: 'Unsupported' })}
+            </SettingsStatusBadge>
+          </span>
         }
       />
     );
@@ -845,21 +852,16 @@ function PermissionRow({
   if (permission === 'default') {
     return (
       <SettingsRow
+        data-testid="notification-permission-row"
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
-        description={
-          <span role="status">
-            {pick({
-              zh: '还没有向系统申请通知的权限。第一次要发通知时会申请，也可以现在申请。',
-              en: 'Notification permission has not been requested yet.',
-            })}
-          </span>
-        }
         control={
           <div className="flex items-center gap-2">
-            <SettingsStatusBadge tone="neutral">
-              {pick({ zh: '未申请', en: 'Not requested' })}
-            </SettingsStatusBadge>
-            <Button variant="outline" size="sm" onClick={onAsk}>
+            <span role="status">
+              <SettingsStatusBadge tone="neutral">
+                {pick({ zh: '未申请', en: 'Not requested' })}
+              </SettingsStatusBadge>
+            </span>
+            <Button type="button" variant="outline" size="sm" onClick={onAsk}>
               {pick({ zh: '申请通知权限', en: 'Request permission' })}
             </Button>
           </div>
@@ -868,26 +870,33 @@ function PermissionRow({
     );
   }
 
-  const tone: SettingsStatusTone = 'error';
   return (
-    <div
-      role="alert"
-      className="flex flex-wrap items-start justify-between gap-3 px-4 py-3"
-    >
-      <div className="min-w-0 flex-1">
-        <p className="text-[13px] font-medium text-[var(--destructive)]">
-          {pick({
-            zh: '系统没有允许通知',
-            en: 'System notifications are blocked',
-          })}
-        </p>
-        <p className="mt-0.5 text-[12px] text-muted-foreground">
-          {isDesktop() ? pick(DENIED_HOW.desktop) : pick(DENIED_HOW.browser)}
-        </p>
-      </div>
-      <SettingsStatusBadge tone={tone}>
-        {pick({ zh: '已拒绝', en: 'Denied' })}
-      </SettingsStatusBadge>
-    </div>
+    <SettingsRow
+      data-testid="notification-permission-row"
+      title={pick({ zh: '系统通知权限', en: 'System permission' })}
+      tooltip={
+        isDesktop() ? pick(DENIED_HOW.desktop) : pick(DENIED_HOW.browser)
+      }
+      control={
+        <div role="alert" className="flex items-center gap-2">
+          <SettingsStatusBadge tone="error">
+            {pick({ zh: '已拒绝', en: 'Denied' })}
+          </SettingsStatusBadge>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="notification-open-system-settings"
+            onClick={onOpenSystemSettings}
+            className="gap-1.5"
+          >
+            <span>
+              {pick({ zh: '打开系统设置', en: 'Open System Settings' })}
+            </span>
+            <ExternalLink aria-hidden="true" className="size-3" />
+          </Button>
+        </div>
+      }
+    />
   );
 }

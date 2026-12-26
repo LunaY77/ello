@@ -36,6 +36,8 @@ export interface BotConfigPermissionsSectionProps {
   readonly profile: BotConfigProfile;
   readonly projects: readonly BotConfigProjectItem[];
   readonly savedVisible?: boolean;
+  readonly embedded?: boolean;
+  readonly sectionId?: string;
   readonly onUpdateProfile: (patch: BotConfigProfilePatch) => void;
   readonly onToggleProjectGrant?: (projectId: string, linked: boolean) => void;
   readonly onChangeProjectAccessRole?: (
@@ -54,6 +56,8 @@ export function BotConfigPermissionsSection({
   profile,
   projects,
   savedVisible = false,
+  embedded = false,
+  sectionId,
   onUpdateProfile,
   onToggleProjectGrant,
   onChangeProjectAccessRole,
@@ -142,24 +146,42 @@ export function BotConfigPermissionsSection({
 
   return (
     <div
+      id={sectionId}
       data-testid="bot-config-section-permissions"
-      className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14"
+      className={
+        embedded
+          ? 'scroll-mt-14 border-b border-border-subtle py-8'
+          : 'min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-10 @[840px]:px-9 @[840px]:pt-8 @[840px]:pb-14'
+      }
     >
-      <div className="mx-auto w-full max-w-[680px]">
-        <div className="flex items-center justify-between gap-3 border-b border-border-subtle pb-[18px]">
-          <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
-            {pick({ zh: '权限与工作区', en: 'Permissions & Workspace' })}
-          </h1>
-          <span
-            aria-live="polite"
-            className={cn(
-              'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
-              savedVisible ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
-            <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
-          </span>
+      <div className={embedded ? 'w-full' : 'mx-auto w-full max-w-[680px]'}>
+        <div
+          className={cn(
+            'flex items-center justify-between gap-3 border-b border-border-subtle',
+            embedded ? 'pb-3' : 'pb-[18px]',
+          )}
+        >
+          {embedded ? (
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-foreground">
+              {pick({ zh: '权限与工作区', en: 'Permissions & Workspace' })}
+            </h2>
+          ) : (
+            <h1 className="text-lg font-semibold tracking-[-0.02em] text-foreground">
+              {pick({ zh: '权限与工作区', en: 'Permissions & Workspace' })}
+            </h1>
+          )}
+          {embedded ? null : (
+            <span
+              aria-live="polite"
+              className={cn(
+                'inline-flex items-center gap-1.5 text-2xs font-medium text-success transition-[opacity] duration-[160ms] ease-[var(--ease-out)]',
+                savedVisible ? 'opacity-100' : 'opacity-0',
+              )}
+            >
+              <Check aria-hidden="true" className="size-3.5 stroke-[2.2]" />
+              <span>{pick({ zh: '已保存', en: 'Saved' })}</span>
+            </span>
+          )}
         </div>
 
         {/* 权限模式 3 档单选块（零灰色解释小字、零 >20px 琥珀铺底） */}

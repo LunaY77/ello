@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Info } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import {
@@ -11,6 +11,11 @@ import {
 import { AsyncState } from '@/components/async-state';
 import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
@@ -123,6 +128,7 @@ export function SettingsGroup({
 export function SettingsRow({
   title,
   description,
+  tooltip,
   control,
   searchText,
   children,
@@ -131,6 +137,7 @@ export function SettingsRow({
 }: {
   title: ReactNode;
   description?: ReactNode;
+  tooltip?: ReactNode;
   control?: ReactNode;
   searchText?: string;
   children?: ReactNode;
@@ -138,6 +145,7 @@ export function SettingsRow({
   'data-testid'?: string;
 }) {
   const { query, sectionMatched } = useSettingsSearch();
+  const { pick } = useI18n();
 
   if (
     query.trim().length > 0 &&
@@ -146,6 +154,7 @@ export function SettingsRow({
       query,
       extractNodeText(title),
       extractNodeText(description),
+      extractNodeText(tooltip),
       searchText,
     )
   ) {
@@ -162,9 +171,27 @@ export function SettingsRow({
       )}
     >
       <div className="min-w-[96px] flex-1">
-        <div className="text-[13px] font-medium text-foreground">{title}</div>
+        <div className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+          <span>{title}</span>
+          {tooltip ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={pick({ zh: '详细说明', en: 'Details' })}
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <Info aria-hidden="true" className="size-3" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="max-w-64">
+                {tooltip}
+              </TooltipContent>
+            </Tooltip>
+          ) : null}
+        </div>
         {description && (
-          <div className="mt-0.5 text-[12px] text-muted-foreground">
+          <div className="mt-0.5 text-xs text-muted-foreground">
             {description}
           </div>
         )}

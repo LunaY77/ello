@@ -14,15 +14,12 @@ export {
   type ModelSelection,
 } from './components/composer/ModelPickerPopover';
 export {
-  DelegatedSessionPeekPane,
-  LiveDelegationPeekPane,
   LiveDelegationPill,
   LiveDelegationPopover,
   mapApiDelegationToLiveItem,
-  type DelegatedSessionPeekPaneProps,
   type LiveDelegationItem,
-  type LiveDelegationPeekPaneProps,
   type LiveDelegationPillProps,
+  type LiveDelegationPopoverProps,
 } from './components/delegation';
 export {
   NewSessionView,

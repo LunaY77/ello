@@ -23,6 +23,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -46,6 +47,7 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 	var openAPISpec struct {
 		OpenAPI string `json:"openapi"`
 		Paths   map[string]map[string]struct {
+			Summary    string `json:"summary"`
 			Parameters []struct {
 				In   string `json:"in"`
 				Name string `json:"name"`
@@ -64,15 +66,18 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 		if strings.Contains(p, "/internal/") {
 			t.Fatalf("internal route leaked into docs/openapi.json: %s", p)
 		}
-		for m := range methods {
+		for m, op := range methods {
 			lm := strings.ToLower(m)
 			if lm == "get" || lm == "post" || lm == "put" || lm == "patch" || lm == "delete" {
 				opCount++
+				if strings.TrimSpace(op.Summary) == "" {
+					t.Errorf("missing OpenAPI summary on %s %s", strings.ToUpper(lm), p)
+				}
 			}
 		}
 	}
-	if opCount != 218 {
-		t.Fatalf("expected 218 public operations in docs/openapi.json, got %d", opCount)
+	if opCount != 252 {
+		t.Fatalf("expected 252 public operations in docs/openapi.json, got %d", opCount)
 	}
 
 	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json
@@ -554,7 +559,7 @@ func TestSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 		server.WithTransport(standard.NewTransporter),
 		server.WithCustomBinder(pack.NewStrictBinder()),
 	)
-	sessionrouter.RegisterProtected(h, sh, sessionrouter.MiddlewareConfig{})
+	sessionrouter.RegisterProtected(h, sh, middleware.RouteMiddlewareConfig{})
 	go func() { _ = h.Run() }()
 	t.Cleanup(func() {
 		sh.CancelAllStreams(context.Background())

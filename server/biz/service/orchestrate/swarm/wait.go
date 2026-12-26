@@ -105,6 +105,9 @@ func (s *Service) Wait(ctx context.Context, in WaitTaskInput) (*WaitTaskResult, 
 	if err != nil {
 		return nil, err
 	}
+	if err := s.verifyTaskParticipantOrSwarmScope(ctx, taskRow, in.CallerSessionID, in.ExpectedSwarmID); err != nil {
+		return nil, err
+	}
 
 	callerRunID := ""
 	if in.CallerRunID != nil {

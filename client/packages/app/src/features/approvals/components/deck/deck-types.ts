@@ -56,9 +56,10 @@ export type DeckActivityKind =
   | 'system';
 
 /**
- * 经过（Activity）时间线单条记录。
+ * 动态（Activity）时间线单条记录。
  * - 带 `source` 时允许点击，点击后右栏平滑滚动并触发 1.6s `.ello-source-hit` 高亮；
- * - 无 `source` 的系统记录不可点击。
+ * - 无 `source` 的系统记录不可点击；
+ * - 历史已答复提问设置 `foldedAskQuestion` 后默认折叠为安静单行，点击原地展开。
  */
 export interface DeckActivityEntry {
   id: string;
@@ -72,32 +73,14 @@ export interface DeckActivityEntry {
   source?: DeckSourceAnchor | null;
   /** 可选紧凑标签（如 `watch-pr`、`Swarm`、`CI`）。 */
   metaBadge?: string | null;
-}
-
-/** 子工作项 / 清单条目（点击后无缝切换至该子任务卡）。 */
-export interface DeckSubtask {
-  id: string;
-  title: string;
-  status: DeckItemStatus;
-  ownerBotName?: string | null;
-  /** 若该子项对应另一张可打开的任务卡，则指向其 `itemId`；缺省回退至 `id`。 */
-  targetItemId?: string | null;
-}
-
-/** 父级/祖先任务导航节点（按根任务 → 直接父任务顺序排列，用于 Deck 顶部面包屑返父）。 */
-export interface DeckAncestorRef {
-  id: string;
-  title: string;
-}
-
-/** 前置或后置阻塞依赖条目（点击后无缝切换至目标任务卡）。 */
-export interface DeckDependency {
-  id: string;
-  title: string;
-  status: DeckItemStatus;
-  relation: 'blocked_by' | 'blocks';
-  ownerBotName?: string | null;
-  targetItemId?: string | null;
+  /** 已答复的历史提问标题：非空时默认折叠为安静单行，点击就地展开答复内容。 */
+  foldedAskQuestion?: string | null;
+  /** 折叠已答复提问展开后展示的答复正文（省略时回退至 `text`）。 */
+  foldedAnswerText?: string | null;
+  /** 安静状态事件卡中内联展示的目标状态几何图标。 */
+  statusTarget?: DeckItemStatus | null;
+  /** 显式指定动态卡视觉层级：`'quiet'` 为安静事件卡，`'substantive'` 为正文汇报/留言卡。 */
+  cardTone?: 'quiet' | 'substantive';
 }
 
 /** 左栏紧凑相关资源芯片（文件 / PR / 链接 / Swarm / Honest Relay）。 */
@@ -121,20 +104,22 @@ export interface DeckSwarmLink {
   sessionId?: string | null;
 }
 
-/** 右栏只读原话窗口渲染的单条会话记录片段。 */
+/** 右栏只读原话窗口渲染的单条会话记录片段（纯净对话 + 可折叠过程摘要 + 待决锚点条）。 */
 export interface DeckTranscriptMessage {
   id: string;
   nodeId: string;
   seq: number;
   runId?: string | null;
-  role: 'user' | 'assistant' | 'activity';
+  role: 'user' | 'assistant' | 'process' | 'needs_you_anchor';
   authorName?: string;
   content: string;
   timestampLabel?: string;
   attachments?: readonly DecisionAttachment[];
+  /** `role === 'process'` 展开后展示的细粒度步骤列表。 */
+  processDetails?: readonly string[];
 }
 
-/** 右栏只读原话窗口的受控切片数据（供 Phase 2 对接 `ReadonlyTranscriptWindow`）。 */
+/** 右栏只读原话窗口的受控切片数据。 */
 export interface DeckSourceExcerpt {
   sessionId?: string | null;
   sessionTitle?: string | null;
@@ -152,6 +137,8 @@ export interface DeckSourceExcerpt {
 export interface DeckDecisionQuestion {
   askId: string;
   prompt: string;
+  /** 可选背景权衡说明，展示在提问标题正下方。 */
+  description?: string | null;
   options?: readonly DecisionOption[];
   multiSelect?: boolean;
   shortcutsEnabled?: boolean;
@@ -164,7 +151,7 @@ export interface DeckDecisionQuestion {
   resolvedAnswer?: string | null;
 }
 
-/** 一叠（Deck）审阅的单个完整工作项模型。 */
+/** 一叠（Deck）审阅的单个扁平工作项模型。 */
 export interface DeckItem {
   id: string;
   /**
@@ -177,13 +164,11 @@ export interface DeckItem {
   status: DeckItemStatus;
   /** 进入 `needs_you` 等待状态的 Unix 毫秒时间戳，用于跨 Bot 队列按最久等待排序。 */
   waitStartedAt?: number | null;
-  /** 相对等待时长短标签（如 `40 分钟` / `40m`），等宽数字展示。 */
+  /** 相对等待时长或紧凑更新时间标签（如 `6 分钟` / `更新于 09:24`），等宽数字展示。 */
   waitLabel?: string | null;
   bot: DeckBotRef;
   sessionId?: string | null;
   sessionTitle?: string | null;
-  subtasks?: readonly DeckSubtask[];
-  dependencies?: readonly DeckDependency[];
   attachments?: readonly DeckAttachment[];
   swarmLinks?: readonly DeckSwarmLink[];
   activities: readonly DeckActivityEntry[];
@@ -633,9 +618,9 @@ export function sliceDeckActivities<T = DeckActivityEntry>(
  * 计算右栏只读原话窗口中应当用细框标出并参与 `.ello-source-hit` 高亮的消息 ID 集合：
  * 1. 若锚点不可达（`reachable === false`）或为空，不标任何框；
  * 2. 精确命中 `nodeId === anchor.nodeId` 或 `seq === anchor.seq` 的记录；
- * 3. 若命中的是 `activity` 记录且携带 `runId`，同时标出同 `runId` 中位于该记录之前最近的一段 `assistant` 回复
- *    （对齐设计规范 C1：「标出这条记录之前、同一个 `run_id` 里最近的一段 Bot 回复；用户说的话就标那句本身」）；
- * 4. 若该 `activity` 记录本身未出现在精简片段中，则直接标出同 `runId` 且 `seq <= anchor.seq` 的最近一条 `assistant` 回复。
+ * 3. 若命中的是 `needs_you_anchor` / `process` 记录或被过滤的节点且携带 `runId`，
+ *    同时标出同 `runId` 中位于该记录之前最近的一段 `assistant` 回复；
+ * 4. 若命中节点未出现在精简片段中，直接标出同 `runId` 且 `seq <= anchor.seq` 的最近一条 `assistant` 回复。
  */
 export function resolveAnchoredTranscriptMessageIds(
   messages: readonly DeckTranscriptMessage[],
@@ -654,9 +639,13 @@ export function resolveAnchoredTranscriptMessageIds(
     anchoredIds.add(matched.id);
   }
 
-  // 仅当目标为 activity 或目标节点未直接渲染为对话正文时，关联同 run_id 中最近的一条 assistant 回复
   const anchorRunId = anchor.runId ?? matched?.runId ?? null;
-  if (anchorRunId && (!matched || matched.role === 'activity')) {
+  if (
+    anchorRunId &&
+    (!matched ||
+      matched.role === 'needs_you_anchor' ||
+      matched.role === 'process')
+  ) {
     const cutoffSeq = matched ? matched.seq : anchor.seq;
     let nearestAssistant: DeckTranscriptMessage | null = null;
     for (const msg of messages) {

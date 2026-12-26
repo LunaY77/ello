@@ -8,9 +8,9 @@ export interface DeckItemStatusIconProps {
 }
 
 /**
- * 一叠（Deck）专用 `10×10px` 五态几何状态图标（用于子任务、依赖项与右上角 `⋯` 状态菜单）：
- * - 严格遵守新版桌面视觉色相分工：琥珀（`--warning-dot`）仅表示 `needs_you`，
- *   冷蓝（`--running`）表示 `in_progress`，避免同屏出现「顶栏蓝 + 子任务/菜单琥珀」语义分裂。
+ * 一叠（Deck）专用 `10×10px` 五态几何状态图标（用于顶头内联状态选择器、动态事件卡与 `⋯` 状态菜单）：
+ * - 琥珀实心圆点（`--warning-dot`）表示 `needs_you`，冷蓝半填充环（`--running`）表示 `in_progress`，
+ *   灰环下半填充表示 `waiting`，绿勾圆环表示 `done`，斜杠灰环表示 `cancelled`；
  * - SVG 本体恒设 `aria-hidden="true"`，语义由邻近文本承载。
  */
 export function DeckItemStatusIcon({

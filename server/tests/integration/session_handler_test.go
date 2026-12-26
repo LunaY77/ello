@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	bridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
@@ -152,7 +153,7 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *
 
 	sh := sessionhandler.NewHandler(svc)
 	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
-	sessionrouter.RegisterProtected(h, sh, sessionrouter.MiddlewareConfig{})
+	sessionrouter.RegisterProtected(h, sh, middleware.RouteMiddlewareConfig{})
 	return h, svc, runner, b1, b2, tmp
 }
 

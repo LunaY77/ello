@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	botmemory "github.com/LunaY77/ello/server/biz/service/bot/memory"
@@ -27,7 +28,6 @@ import (
 
 const (
 	utf8JSONContentType = "application/json; charset=utf-8"
-	callerScopeReqKey   = "ello.internal_caller_scope"
 )
 
 type callerScopeCtxKey int
@@ -215,7 +215,7 @@ func NewHandler(
 // SetCallerScope attaches the authenticated Run token scope to c.
 func SetCallerScope(c *app.RequestContext, scope *workitem.InternalCallerScope) {
 	if c != nil && scope != nil {
-		c.Set(callerScopeReqKey, scope)
+		c.Set(middleware.AgentScopeReqKey, scope)
 	}
 }
 
@@ -226,11 +226,17 @@ func WithCallerScope(ctx context.Context, scope *workitem.InternalCallerScope) c
 
 func callerScopeFromRequest(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
 	if c != nil {
-		if v, ok := c.Get(callerScopeReqKey); ok {
+		if v, ok := c.Get(middleware.AgentScopeReqKey); ok {
 			if s, ok2 := v.(*workitem.InternalCallerScope); ok2 && s != nil {
 				return s, true
 			}
+			if a, ok2 := v.(*middleware.AgentScope); ok2 && a != nil {
+				return workItemScopeFromAgentScope(a), true
+			}
 		}
+	}
+	if a, ok := middleware.AgentScopeFromRequest(ctx, c); ok && a != nil {
+		return workItemScopeFromAgentScope(a), true
 	}
 	if ctx != nil {
 		if s, ok := ctx.Value(callerScopeKey).(*workitem.InternalCallerScope); ok && s != nil {
@@ -238,6 +244,36 @@ func callerScopeFromRequest(ctx context.Context, c *app.RequestContext) (*workit
 		}
 	}
 	return nil, false
+}
+
+func workItemScopeFromAgentScope(a *middleware.AgentScope) *workitem.InternalCallerScope {
+	if a == nil {
+		return nil
+	}
+	return &workitem.InternalCallerScope{
+		RunID:      a.RunID,
+		SessionID:  a.SessionID,
+		BotID:      a.BotID,
+		ProjectID:  a.ProjectID,
+		WorktreeID: a.WorktreeID,
+		SwarmID:    a.SwarmID,
+		DispatchID: a.DispatchID,
+	}
+}
+
+func agentScopeFromWorkItemScope(s *workitem.InternalCallerScope) *middleware.AgentScope {
+	if s == nil {
+		return nil
+	}
+	return &middleware.AgentScope{
+		RunID:      s.RunID,
+		SessionID:  s.SessionID,
+		BotID:      s.BotID,
+		ProjectID:  s.ProjectID,
+		WorktreeID: s.WorktreeID,
+		SwarmID:    s.SwarmID,
+		DispatchID: s.DispatchID,
+	}
 }
 
 // InternalErrorResponse matches the canonical Internal Agent Bridge error envelope.
@@ -299,28 +335,9 @@ func derefScopeStr(p *string) string {
 
 // AssertScopeHeadersMatch verifies that any caller-supplied X-Ello-* scope
 // headers match the authenticated run token scope, rejecting forged headers
-// with HTTP 403 SWARM_SCOPE_FORBIDDEN across all /internal/v1/* routes.
+// with HTTP 403 SWARM_SCOPE_FORBIDDEN.
 func AssertScopeHeadersMatch(c *app.RequestContext, scope *workitem.InternalCallerScope) error {
-	checks := [][2]string{
-		{"X-Ello-Run-Id", scope.RunID},
-		{"X-Ello-Session-Id", scope.SessionID},
-		{"X-Ello-Bot-Id", scope.BotID},
-		{"X-Ello-Swarm-Id", derefScopeStr(scope.SwarmID)},
-		{"X-Ello-Dispatch-Id", derefScopeStr(scope.DispatchID)},
-		{"X-Ello-Project-Id", derefScopeStr(scope.ProjectID)},
-	}
-	for _, pair := range checks {
-		provided := strings.TrimSpace(string(c.Request.Header.Peek(pair[0])))
-		if provided != "" && provided != pair[1] {
-			return errno.SwarmScopeForbidden.WithMessage(
-				fmt.Sprintf("Header %q does not match the authenticated run token scope.", strings.ToLower(pair[0])),
-			).WithDetails(map[string]string{
-				"header":   strings.ToLower(pair[0]),
-				"expected": pair[1],
-			})
-		}
-	}
-	return nil
+	return middleware.AssertAgentScopeHeadersMatch(c, agentScopeFromWorkItemScope(scope))
 }
 
 func boundedInt(name string, raw *int32, defaultVal, minVal, maxVal int) (int, error) {

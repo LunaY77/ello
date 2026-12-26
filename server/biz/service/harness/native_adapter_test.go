@@ -123,11 +123,7 @@ func TestNativeAdapterProbeAndStreamingWithToolsAndSubagents(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "native.db")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 	seedBotAndSession(ctx, t, pair, "bot_nat", "sess_nat", "run_nat_1")
 
 	inboxSvc, err := inbox.NewService(pair, nil)
@@ -384,11 +380,7 @@ func TestNativeAdapterL3CaseShadowingBlockedAndInboxHITLApproval(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "hitl.db")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 	seedBotAndSession(ctx, t, pair, "bot_hitl", "sess_hitl", "run_hitl_1")
 
 	inboxSvc, err := inbox.NewService(pair, nil)
@@ -538,11 +530,7 @@ func TestNativeAdapterAskUserSuspendResumeAndFailClosedDenial(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "ask.db")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 	seedBotAndSession(ctx, t, pair, "bot_ask", "sess_ask", "run_ask_1")
 
 	inboxSvc, err := inbox.NewService(pair, nil)
@@ -812,11 +800,7 @@ func TestNativeAdapterInboxPreRegisteredWaiterZeroLostWakeup(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	pair, err := dal.Open(setupCtx, dal.Options{Path: filepath.Join(tmp, "race.db")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 	seedBotAndSession(setupCtx, t, pair, "bot_race", "sess_race", "run_race_1")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -940,13 +924,10 @@ func (t secretEchoTool) Execute(_ context.Context, _ json.RawMessage) (tool.Resu
 }
 
 func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
-	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 
 	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmp, "sessions")})
 	if err != nil {
@@ -1190,6 +1171,7 @@ func (p *blockingPartialProvider) Stream(ctx context.Context, _ agent.StreamRequ
 }
 
 func TestNativeCancelPreservesPartialTextAndPhasedItemIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
 
@@ -1319,6 +1301,7 @@ deltasObserved:
 }
 
 func TestNativeAdapterBashAndSubagentReceiveRunEnvAndRedactToken(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	tmp := t.TempDir()
 	binDir := filepath.Join(tmp, "bundled-bin")

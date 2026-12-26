@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/safefs/safefstest"
 )
 
 func TestWindowsNTFSJunctionAndDanglingJunctionBlocked(t *testing.T) {
@@ -28,10 +28,7 @@ func TestWindowsNTFSJunctionAndDanglingJunctionBlocked(t *testing.T) {
 	}
 
 	junctionPath := filepath.Join(workspace, "junc_escape")
-	cmd := exec.Command("cmd.exe", "/C", "mklink", "/J", junctionPath, outside)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("mklink /J failed: %v (%s)", err, out)
-	}
+	safefstest.CreateNTFSJunction(t, junctionPath, outside)
 
 	readT := NewReadTool(workspace, tool.NewFileState())
 	writeT := NewWriteTool(workspace, tool.NewFileState())

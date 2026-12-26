@@ -102,6 +102,8 @@ function buildSession(
     overrides: {},
     parent_call_id: null,
     parent_session_id: null,
+    pending_ask_count: 0,
+    pending_inbox_count: 0,
     pinned: false,
     project_id: null,
     queued_count: 0,
@@ -110,6 +112,7 @@ function buildSession(
     side_chats: [],
     unread_count: 0,
     updated_at: stamp,
+    work_item_count: 0,
     worktree_id: null,
     ...overrides,
   };
@@ -353,6 +356,42 @@ describe('chrome-live-mappers (Node pure logic)', () => {
         locale: 'en',
       }).zoomLevel,
     ).toBe('all-bots');
+
+    const tasksPage = projectTopBarRoute({
+      route: { kind: 'mission-control', botId: null, sessionId: null },
+      bots: [bot],
+      sessions: [session],
+      locale: 'zh-CN',
+    });
+    expect(tasksPage.zoomLevel).toBe('global-page');
+    expect(tasksPage.globalPage).toEqual({
+      id: 'tasks',
+      title: { zh: '任务', en: 'Tasks' },
+    });
+
+    const automationsPage = projectTopBarRoute({
+      route: { kind: 'workflows', botId: null, sessionId: null },
+      bots: [bot],
+      sessions: [session],
+      locale: 'zh-CN',
+    });
+    expect(automationsPage.zoomLevel).toBe('global-page');
+    expect(automationsPage.globalPage).toEqual({
+      id: 'automations',
+      title: { zh: '自动化', en: 'Automations' },
+    });
+
+    const connectorsPage = projectTopBarRoute({
+      route: { kind: 'connectors', botId: null, sessionId: null },
+      bots: [bot],
+      sessions: [session],
+      locale: 'zh-CN',
+    });
+    expect(connectorsPage.zoomLevel).toBe('global-page');
+    expect(connectorsPage.globalPage).toEqual({
+      id: 'connectors',
+      title: { zh: '连接器', en: 'Connectors' },
+    });
 
     const botLevel = projectTopBarRoute({
       route: { kind: 'bot', botId: 'b1', sessionId: null },

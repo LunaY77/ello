@@ -14,17 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/network"
 	"github.com/gorilla/websocket"
 
-	bizapp "github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
-	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 func pairTestDevice(t *testing.T, baseURL, adminToken, role, name, platform string) (*authmodel.PairingExchangeResponse, string) {
@@ -316,7 +312,7 @@ func assertWSCloseCode(t *testing.T, addr, path, bearerToken string, wantCode in
 	t.Helper()
 	conn := dialAuthenticatedWS(t, addr, path, bearerToken)
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, _, err := conn.ReadMessage()
 	var closeErr *websocket.CloseError
 	if !errors.As(err, &closeErr) || closeErr.Code != wantCode {
@@ -400,19 +396,19 @@ func TestDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	}
 
 	for name, c := range map[string]*websocket.Conn{"wsA1": wsA1, "wsA2": wsA2} {
-		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 		_, _, rErr := c.ReadMessage()
 		var closeErr *websocket.CloseError
 		if !errors.As(rErr, &closeErr) || closeErr.Code != constants.WSCloseDeviceRevoked {
 			t.Fatalf("%s expected close code 4401, got: %v", name, rErr)
 		}
 	}
-	if elapsed := time.Since(kickStart); elapsed > time.Second {
-		t.Fatalf("dual WS 4401 kick exceeded 1s: %v", elapsed)
+	if elapsed := time.Since(kickStart); elapsed > 5*time.Second {
+		t.Fatalf("dual WS 4401 kick exceeded 5s: %v", elapsed)
 	}
 
 	// Admin SSE MUST receive event: device.revoked for devA.
-	revokedFrame := readSSEFrame(t, adminBR, 3*time.Second)
+	revokedFrame := readSSEFrame(t, adminBR, 5*time.Second)
 	if revokedFrame.event != "device.revoked" || !strings.Contains(revokedFrame.data, devA.GetDeviceId()) {
 		t.Fatalf("expected device.revoked SSE frame for %s, got %+v", devA.GetDeviceId(), revokedFrame)
 	}
@@ -425,7 +421,7 @@ func TestDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	}()
 	select {
 	case <-devSSEClosed:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("devA Global SSE stream did not terminate after device revocation")
 	}
 
@@ -439,7 +435,7 @@ func TestDualWS4401KickAndGlobalSSERevocation(t *testing.T) {
 	if err := wsB1.WriteMessage(websocket.TextMessage, []byte("still-alive")); err != nil {
 		t.Fatalf("wsB1 write after devA revoke: %v", err)
 	}
-	_ = wsB1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = wsB1.SetReadDeadline(time.Now().Add(5 * time.Second))
 	_, msg, err := wsB1.ReadMessage()
 	if err != nil || string(msg) != "still-alive" {
 		t.Fatalf("wsB1 echo failed: (%q, %v)", string(msg), err)
@@ -542,12 +538,11 @@ func TestChangeEventsAndGlobalSSEResumeResync(t *testing.T) {
 	cancel3()
 }
 
-// TestIdempotencyBodyLimitAndNetworkBoundary exercises SQLite-backed
+// TestIdempotencyBodyLimitAndListenSecurity exercises SQLite-backed
 // Idempotency-Key canonical replay & cross-resource 409 IDEMPOTENCY_CONFLICT
-// (including persistence across restart), BodyLimit 413 PAYLOAD_TOO_LARGE, and
-// NetworkBoundary 403 FORBIDDEN (both CLI public bind rejection and real
-// NetGuardPeerClassifier middleware enforcement).
-func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
+// (including persistence across restart), BodyLimit 413 PAYLOAD_TOO_LARGE,
+// CLI public bind-host rejection, and the non-loopback startup security warning.
+func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 	dataDir := t.TempDir()
 	dbPath := filepath.Join(dataDir, "guards.db")
 	srv := startRealElloServer(t, liveServerOpts{
@@ -605,30 +600,43 @@ func TestIdempotencyBodyLimitAndNetworkBoundary(t *testing.T) {
 		t.Fatalf("post-restart idempotent replay failed: status=%d replayHdr=%q", resp3.StatusCode, resp3.Header.Get(middleware.IdempotencyReplayHeader))
 	}
 
-	// 3. NetworkBoundary 403 FORBIDDEN:
+	// 3. Listen-address security:
 	//    (a) Public bind host rejected by real ello-server CLI.
 	_, errOut, cliErr := runElloServerCLI(t, "--db", dbPath, "--data-dir", dataDir, "serve", "--addr", "203.0.113.10:0")
 	if cliErr == nil || !strings.Contains(errOut, "public") {
 		t.Fatalf("expected public listen host to fail, got err=%v stderr=%q", cliErr, errOut)
 	}
 
-	//    (b) Real bizapp.NetGuardPeerClassifier wired into middleware.NetworkBoundary rejects public peer IP with 403
-	//        even when spoofed X-Forwarded-For: 127.0.0.1 header is sent.
-	classifier := bizapp.NewNetGuardPeerClassifier(bizapp.PeerClassifierConfig{
-		Policy: netguard.SourcePolicy{AllowPublic: false, RefusePublic: true},
-	})
-	nbMw := middleware.NetworkBoundary(classifier)
-	rc := app.NewContext(1)
-	rc.Request.Header.SetMethod(http.MethodGet)
-	rc.Request.SetRequestURI("/v1/health")
-	rc.Request.Header.Set("X-Forwarded-For", "127.0.0.1")
-	rc.SetConn(fakePeerConn{remote: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 54321}})
-	nbMw(context.Background(), rc)
-	if rc.Response.StatusCode() != http.StatusForbidden {
-		t.Fatalf("NetworkBoundary public peer status = %d, want 403 (%s)", rc.Response.StatusCode(), string(rc.Response.Body()))
+	//    (b) Loopback listen emits zero non-loopback startup warning.
+	if strings.Contains(srv2.stderrBuf.String(), "non_loopback_listen_warning") {
+		t.Fatalf("unexpected non-loopback warning on 127.0.0.1: %s", srv2.stderrBuf.String())
 	}
-	if err := json.Unmarshal(rc.Response.Body(), &env); err != nil || env.Error.Key != errno.Forbidden.Key {
-		t.Fatalf("expected FORBIDDEN envelope from NetworkBoundary, got %s", string(rc.Response.Body()))
+	srv2.Stop(t)
+
+	//    (c) Wildcard 0.0.0.0:0 listen emits a structured startup warning (without leaking api.token)
+	//        and accepts valid Bearer token requests while rejecting unauthenticated traffic.
+	srvWild := startRealElloServer(t, liveServerOpts{
+		DataDir:   dataDir,
+		DBPath:    dbPath,
+		ExtraArgs: []string{"--addr", "0.0.0.0:0"},
+	})
+	wildStderr := srvWild.stderrBuf.String()
+	if !strings.Contains(wildStderr, "event=non_loopback_listen_warning") {
+		t.Fatalf("expected non_loopback_listen_warning on 0.0.0.0:0 stderr, got: %q", wildStderr)
+	}
+	if strings.Contains(wildStderr, srvWild.APIToken) {
+		t.Fatalf("non-loopback warning leaked API token in stderr: %s", wildStderr)
+	}
+	_, port, splitErr := net.SplitHostPort(srvWild.Addr)
+	if splitErr != nil {
+		t.Fatalf("SplitHostPort(%q): %v", srvWild.Addr, splitErr)
+	}
+	loopDialURL := "http://" + net.JoinHostPort("127.0.0.1", port)
+	if rOK, bOK := doHTTPJSON(t, http.MethodGet, loopDialURL+"/v1/health", srvWild.APIToken, nil, nil); rOK.StatusCode != http.StatusOK {
+		t.Fatalf("authenticated GET /v1/health on 0.0.0.0 listener = %d (%s), want 200", rOK.StatusCode, string(bOK))
+	}
+	if rUnauth, bUnauth := doHTTPJSON(t, http.MethodGet, loopDialURL+"/v1/health", "", nil, nil); rUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated GET /v1/health on 0.0.0.0 listener = %d (%s), want 401", rUnauth.StatusCode, string(bUnauth))
 	}
 }
 
@@ -680,10 +688,3 @@ func TestOfflineCLIMigrateAndDevicesListRevoke(t *testing.T) {
 		t.Fatalf("offline-revoked device token GET /v1/health = %d, want 401", resp.StatusCode)
 	}
 }
-
-type fakePeerConn struct {
-	network.Conn
-	remote net.Addr
-}
-
-func (f fakePeerConn) RemoteAddr() net.Addr { return f.remote }

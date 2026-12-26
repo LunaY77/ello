@@ -18,18 +18,12 @@ import (
 )
 
 func TestChangeEventOutboxAtomicityAndPagination(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
-	pair, err := dal.Open(ctx, dal.Options{
-		Path:  ":memory:",
+	pair := dal.OpenMigratedMemoryDB(t, dal.Options{
 		Clock: func() time.Time { return now },
 	})
-	if err != nil {
-		t.Fatalf("dal.Open failed: %v", err)
-	}
-	defer func() {
-		_ = pair.Close()
-	}()
 
 	latest, err := pair.LatestChangeEventSeq(ctx)
 	if err != nil || latest != 0 {
@@ -106,18 +100,12 @@ func TestChangeEventOutboxAtomicityAndPagination(t *testing.T) {
 }
 
 func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	pair, err := dal.Open(ctx, dal.Options{
-		Path:  ":memory:",
+	pair := dal.OpenMigratedMemoryDB(t, dal.Options{
 		Clock: func() time.Time { return now },
 	})
-	if err != nil {
-		t.Fatalf("dal.Open failed: %v", err)
-	}
-	defer func() {
-		_ = pair.Close()
-	}()
 
 	devRepo := pair.Devices()
 	pairRepo := pair.PairingSessions()
@@ -290,14 +278,9 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 }
 
 func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open failed: %v", err)
-	}
-	defer func() {
-		_ = pair.Close()
-	}()
+	pair := dal.OpenMigratedMemoryDB(t)
 
 	repo := pair.Settings()
 	if _, err := repo.Get(ctx, "missing"); !errors.Is(err, errno.ResourceNotFound) {
@@ -359,18 +342,12 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 }
 
 func TestIdempotencyKeyRepoConflictReservationAndExpiry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 12, 15, 11, 0, 0, 0, time.UTC)
-	pair, err := dal.Open(ctx, dal.Options{
-		Path:  ":memory:",
+	pair := dal.OpenMigratedMemoryDB(t, dal.Options{
 		Clock: func() time.Time { return now },
 	})
-	if err != nil {
-		t.Fatalf("dal.Open failed: %v", err)
-	}
-	defer func() {
-		_ = pair.Close()
-	}()
 
 	repo := pair.Idempotency()
 	saved, err := repo.Save(ctx, &model.IdempotencyKey{

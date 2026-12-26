@@ -1,26 +1,21 @@
-export { DelegatedSessionPeekPane } from './DelegatedSessionPeekPane';
-export {
-  enrichDelegationItemWithLiveStream,
-  mapApiDelegationToLiveItem,
-} from './live-delegation-adapter';
-export {
-  LiveDelegationPeekPane,
-  type LiveDelegationPeekPaneProps,
-} from './LiveDelegationPeekPane';
+export { mapApiDelegationToLiveItem } from './live-delegation-adapter';
 export {
   MAX_STACKED_AVATARS,
+  MAX_VISIBLE_COMPLETED_DEFAULT,
   buildDelegationIndexMap,
+  focusSessionComposer,
   formatDelegationElapsed,
-  formatDiffStatBadge,
   formatSubWorkerCount,
   hasAnyKeyboardModifier,
   hasVisibleExternalOverlay,
   isAllDelegationsCompleted,
+  isDismissibleDelegation,
   isEditableKeyboardTarget,
   isElementInertOrHidden,
   isImeComposingKeyboardEvent,
   isToggleDelegationShortcutEvent,
   normalizeDelegationStatus,
+  partitionDelegations,
   selectStackedDelegationAvatars,
   shouldShowLiveDelegationPill,
   sortDelegations,
@@ -30,16 +25,12 @@ export {
 export { LiveDelegationPill } from './LiveDelegationPill';
 export { LiveDelegationPopover } from './LiveDelegationPopover';
 export type {
-  DelegatedSessionPeekPaneProps,
   DelegationCounts,
   DelegationDecisionOption,
-  DelegationDiffStats,
-  DelegationLiveOutputLine,
   DelegationPendingDecision,
   DelegationStatus,
-  DelegationSteerMessage,
-  DelegationToolStep,
   LiveDelegationItem,
   LiveDelegationPillProps,
   LiveDelegationPopoverProps,
+  PartitionedDelegations,
 } from './live-delegation-types';

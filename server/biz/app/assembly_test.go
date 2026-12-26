@@ -519,8 +519,8 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 			}
 		}
 	}
-	if expectedPublic != 218 {
-		t.Fatalf("expected 218 public routes in docs/openapi.json, got %d", expectedPublic)
+	if expectedPublic != 252 {
+		t.Fatalf("expected 252 public routes in docs/openapi.json, got %d", expectedPublic)
 	}
 	for _, wsRoute := range []string{"GET /v1/ws", "GET /v1/hosts/bridge", "GET /v1/terminals/{param}/ws"} {
 		if _, ok := pubRoutes[wsRoute]; !ok {

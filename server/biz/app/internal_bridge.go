@@ -23,8 +23,9 @@ import (
 	"github.com/LunaY77/ello/server/biz/pack"
 	agentbridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
-	"github.com/LunaY77/ello/server/pkg/netguard"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
@@ -54,6 +55,7 @@ func MintRunSubprocessEnv(
 		if sRow, err := pair.ReaderQuery.Session.WithContext(ctx).
 			Where(pair.ReaderQuery.Session.ID.Eq(req.SessionID)).First(); err == nil && sRow != nil {
 			scope.ProjectID = sRow.ProjectID
+			scope.WorktreeID = sRow.WorktreeID
 		}
 		populateRunSwarmAndDispatchScope(ctx, pair, &scope)
 	}
@@ -81,6 +83,9 @@ func MintRunSubprocessEnv(
 	}
 	if scope.DispatchID != nil && *scope.DispatchID != "" {
 		env["ELLO_DISPATCH_ID"] = *scope.DispatchID
+	}
+	if strings.TrimSpace(req.ScratchDir) != "" {
+		env["ELLO_CHAT_SCRATCH_DIR"] = strings.TrimSpace(req.ScratchDir)
 	}
 	if cliPath, ok := resolveBundledElloCLI(os.Getenv, os.Executable, runtime.GOOS); ok {
 		applyBundledElloCLIEnv(env, cliPath, os.Environ(), runtime.GOOS)
@@ -190,33 +195,19 @@ func isLoopbackBindHost(host string) bool {
 }
 
 func resolveBundledSkillPath(dataDir string) string {
-	candidates := make([]string, 0, 8)
 	if envPath := strings.TrimSpace(os.Getenv("ELLO_BUNDLED_SKILL_PATH")); envPath != "" {
-		candidates = append(candidates, envPath)
-	}
-	if d := strings.TrimSpace(dataDir); d != "" {
-		candidates = append(candidates, filepath.Join(d, "skills", "ello", "SKILL.md"))
-	}
-	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-		exeDir := filepath.Dir(exe)
-		candidates = append(candidates,
-			filepath.Join(exeDir, "skills", "ello", "SKILL.md"),
-			filepath.Join(exeDir, "..", "skills", "ello", "SKILL.md"),
-			filepath.Join(exeDir, "..", "Resources", "skills", "ello", "SKILL.md"),
-			filepath.Join(exeDir, "..", "resources", "skills", "ello", "SKILL.md"),
-		)
-	}
-	if cwd, err := os.Getwd(); err == nil && strings.TrimSpace(cwd) != "" {
-		candidates = append(candidates, filepath.Join(cwd, "skills", "ello", "SKILL.md"))
-	}
-	for _, cand := range candidates {
-		abs, err := filepath.Abs(cand)
-		if err != nil {
-			continue
+		if abs, err := filepath.Abs(envPath); err == nil {
+			if fi, statErr := os.Stat(abs); statErr == nil && fi.Mode().IsRegular() {
+				return abs
+			}
 		}
-		if fi, statErr := os.Stat(abs); statErr == nil && fi.Mode().IsRegular() {
-			return abs
-		}
+	}
+	cand := sessionprompt.BundledSkillPath(dataDir)
+	if cand == "" || cand == sessionprompt.FallbackBundledSkillPath {
+		return ""
+	}
+	if fi, statErr := os.Lstat(cand); statErr == nil && fi.Mode().IsRegular() {
+		return cand
 	}
 	return ""
 }
@@ -265,17 +256,8 @@ func buildInternalBridgeServer(
 		maxBody = middleware.DefaultMaxBodyBytes
 	}
 	// Security invariant: the Internal Agent Bridge accepts callbacks exclusively
-	// from local agent subprocesses over loopback TCP or Unix domain sockets.
-	// BindMode: netguard.BindModeLoopback ensures LAN and Tailscale peers are
-	// unconditionally rejected even if a socket is ever exposed beyond loopback.
-	loopbackOnly := NewNetGuardPeerClassifier(PeerClassifierConfig{
-		BindMode: netguard.BindModeLoopback,
-		Policy: netguard.SourcePolicy{
-			AllowPublic:  false,
-			RefusePublic: true,
-		},
-	})
-
+	// from local agent subprocesses over loopback TCP or Unix domain sockets,
+	// rejecting LAN, Tailscale, and public transport peers even if exposed.
 	otelOpt, otelMw := middleware.NewOTelTracing()
 	ih := server.New(
 		server.WithListener(b.internalListener),
@@ -292,7 +274,7 @@ func buildInternalBridgeServer(
 		}),
 		middleware.RequestID(),
 		otelMw,
-		middleware.NetworkBoundary(loopbackOnly),
+		requireInternalLoopbackPeer(),
 		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 	bridgeMWCfg := agentbridgerouter.MiddlewareConfig{
@@ -303,4 +285,19 @@ func buildInternalBridgeServer(
 	mountExtendedInternalRouters(ih, pair, b, drain, redactor, agentbridgerouter.AuthMiddleware(bridgeMWCfg))
 	registerJSONRouteErrorHandlers(ih)
 	return ih
+}
+
+// requireInternalLoopbackPeer rejects requests to the Internal Agent Bridge
+// whose transport peer is neither loopback (127.0.0.1 / ::1) nor a Unix domain
+// socket, strictly ignoring spoofable proxy headers.
+func requireInternalLoopbackPeer() hertzapp.HandlerFunc {
+	return func(ctx context.Context, c *hertzapp.RequestContext) {
+		if !middleware.IsLoopbackOrUnixPeer(c) {
+			middleware.WriteError(c, errno.Forbidden.
+				WithMessage("Internal Agent Bridge only accepts loopback or Unix domain socket connections.").
+				WithDetails(map[string]string{"reason": "internal_bridge_loopback_required"}))
+			return
+		}
+		c.Next(ctx)
+	}
 }

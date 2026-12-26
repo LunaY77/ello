@@ -53,3 +53,18 @@ func TightenExistingSecretPermissions(path string, fi os.FileInfo) error {
 	}
 	return nil
 }
+
+// OpenReadShared opens path for reading with share flags that allow concurrent
+// atomic replacement on platforms where plain readers block renames. On POSIX
+// systems os.Open already allows concurrent rename.
+func OpenReadShared(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
+func renameReplaceAtomic(src, dst string) error {
+	return os.Rename(src, dst)
+}
+
+func isTransientRenameError(_ error) bool {
+	return false
+}

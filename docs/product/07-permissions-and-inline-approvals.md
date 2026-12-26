@@ -182,15 +182,20 @@ erDiagram
 ### 5.3 `ello` CLI 契约
 
 ```bash
-# 1. 运行期 Agent 自省当前生效权限档位与当前会话挂起审批数（Internal Bridge）
-ello whoami [--json|--text]        # 输出含 PERMISSION_MODE
-ello session show [--json|--text]  # 输出含 PENDING_INBOX
+# 1. 运行期 Agent 自省当前生效权限档位与当前会话挂起审批数（统一 /v1/，紧凑 JSON 输出）
+ello whoami [--fields <cols>]
+ello session show [session_id] [--fields <cols>]
 
-# 2. Agent 提议新建 Bot 时声明建议默认权限档位
-ello bot create --offer --name '...' --perm <ask|accept_edits|smart_auto|full_access> [--json|--text]
+# 2. 统一查询、查看与撤回待决审批卡（覆盖 tool_approval / choice_ask / bot_offer / soul_edit）
+ello approvals list [--kind bot_offer|choice_ask|soul_edit|tool_approval] [--state pending|all] [--limit 50] [--cursor <cur>] [--fields <cols>]
+ello approvals show <approval_id> [--fields <cols>]
+ello approvals cancel <approval_id> [--reason '<why>'] [--dry-run]
+
+# 3. 提议新建 Bot 时声明建议默认权限档位（Agent Run 内缺少 --offer 返回语义退出码 5）
+ello bot create --offer --name '...' --perm <ask|accept_edits|smart_auto|full_access> [--dry-run]
 ```
 
-> 全局/Bot/会话权限档位调整（`PATCH /v1/settings`、`PATCH /v1/bots/:bot_id`、`PATCH /v1/sessions/:sid`）以及携带 `expected_args_hash` 的安全审批裁决（`POST /v1/inbox/:item_id/resolve`）通过 Public Control Plane API 与桌面界面（`BotConfigPermissionsSection`、`PermissionPopover`、`ApprovalCallCard`）操作。
+> 全局/Bot/会话权限档位调整（`PATCH /v1/settings`、`PATCH /v1/bots/:bot_id`、`PATCH /v1/sessions/:sid`）以及携带 `expected_args_hash` 的安全审批放行（`POST /v1/inbox/:item_id/resolve`）通过 Public Control Plane API 与桌面界面（`BotConfigPermissionsSection`、`PermissionPopover`、`ApprovalCallCard`）操作。
 
 ---
 

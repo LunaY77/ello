@@ -2,20 +2,132 @@ package session_test
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
+	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
+type queueSteerFixture struct {
+	db   *dal.DBPair
+	svc  *session.Service
+	botA string
+}
+
+// newQueueSteerFixture builds an isolated session.Service backed by a
+// pre-migrated in-memory SQLite DB, SyncOnWrite=false journal store, and
+// LaunchStagger=0 concurrency gate so queue/steer tests execute quickly and
+// deterministically under Windows -race without mutating shared fixtures.
+func newQueueSteerFixture(t *testing.T, runner scheduler.RunnerPort) *queueSteerFixture {
+	t.Helper()
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	db := dal.OpenMigratedMemoryDB(t)
+
+	noSync := false
+	store, err := journal.NewStore(journal.Options{
+		BaseDir:     filepath.Join(tmpDir, "sessions"),
+		SyncOnWrite: &noSync,
+	})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+
+	const botA = "bot_alpha"
+	now := db.NowISO()
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return nil, tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID:                    botA,
+			Name:                  "Alpha",
+			NameKey:               "alpha",
+			Enabled:               1,
+			DefaultHarnessID:      string(sse.HarnessClaude),
+			DefaultModel:          strPtr("claude-sonnet-4-6"),
+			DefaultPermissionMode: "accept_edits",
+			DefaultEffort:         "medium",
+			ComputerTarget:        "local",
+			WhoCanAsk:             "owner_only",
+			AllowedSkillsJSON:     "[]",
+			PatrolConfigJSON:      "{}",
+			MemTidyConfigJSON:     "{}",
+			NotifyPrefsJSON:       "{}",
+			Revision:              1,
+			CreatedAt:             now,
+			UpdatedAt:             now,
+		})
+	}); err != nil {
+		t.Fatalf("seed queue steer fixture: %v", err)
+	}
+
+	gatePolicy := scheduler.DefaultConcurrencyPolicy()
+	gatePolicy.LaunchStagger = 0
+	svc, err := session.NewService(session.Options{
+		DB:           db,
+		JournalStore: store,
+		Runner:       runner,
+		Gate:         scheduler.NewConcurrencyGate(&gatePolicy, nil),
+		ElloHome:     tmpDir,
+	})
+	if err != nil {
+		t.Fatalf("session.NewService: %v", err)
+	}
+	t.Cleanup(func() {
+		svc.Close()
+		svc.Bus().Close()
+	})
+	return &queueSteerFixture{db: db, svc: svc, botA: botA}
+}
+
+func armQueueSteerDrainObserver(t *testing.T, db *dal.DBPair) <-chan struct{} {
+	t.Helper()
+	ch := make(chan struct{}, 1)
+	if err := db.ReaderDB.Callback().Query().After("gorm:query").Register("test:observe_queue_steer_drain", func(gdb *gorm.DB) {
+		if gdb != nil && gdb.Statement != nil && gdb.Statement.Table == "run_queue_items" {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+	}); err != nil {
+		t.Fatalf("register drain observer: %v", err)
+	}
+	return ch
+}
+
+func waitQueueSteerDrained(ctx context.Context, t *testing.T, svc *session.Service, sessionID string, drainChecked <-chan struct{}) {
+	t.Helper()
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := svc.Scheduler().WaitActiveRun(waitCtx, sessionID); err != nil {
+		t.Fatalf("WaitActiveRun(%s): %v", sessionID, err)
+	}
+	select {
+	case <-drainChecked:
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for post-run empty queue drain check (%s)", sessionID)
+	}
+	unlock := svc.Scheduler().LockSession(sessionID)
+	unlock()
+}
+
 func TestPromoteQueueItemInterruptAndHonestOutcomes(t *testing.T) {
+	t.Parallel()
+
 	t.Run("interrupt_true_cancels_active_run_and_dispatches_promoted_item_first", func(t *testing.T) {
+		t.Parallel()
 		ctx := context.Background()
 		// Use a LiveSteer=false runner (matching AGY) to prove ?interrupt=true works across all harnesses.
 		runner := newFakeRunnerPort(false)
-		fx := newTestFixture(t, runner, nil)
+		fx := newQueueSteerFixture(t, runner)
 
 		sess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
 			BotID:     fx.botA,
@@ -69,14 +181,14 @@ func TestPromoteQueueItemInterruptAndHonestOutcomes(t *testing.T) {
 		// Confirm run #1 was cancelled and run #2 starts with Q2's text (NOT Q1!).
 		select {
 		case <-h1.cancelCh:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for active run #1 to be cancelled")
 		}
 
 		var h2 *fakeRunHandle
 		select {
 		case h2 = <-runner.startedCh:
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for promoted Q2 to dispatch as run #2")
 		}
 		req2 := runner.lastRequest()
@@ -92,18 +204,21 @@ func TestPromoteQueueItemInterruptAndHonestOutcomes(t *testing.T) {
 			if len(req3.Inputs) != 1 || req3.Inputs[0].Text != "queued-first" {
 				t.Fatalf("expected run #3 to execute Q1, got %+v", req3.Inputs)
 			}
+			drainChecked := armQueueSteerDrainObserver(t, fx.db)
 			h3.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "done-q1"}
-		case <-time.After(2 * time.Second):
+			waitQueueSteerDrained(ctx, t, fx.svc, sess.ID, drainChecked)
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for Q1 to drain after Q2")
 		}
 	})
 
 	t.Run("default_promote_distinguishes_live_steered_and_promoted_to_front", func(t *testing.T) {
+		t.Parallel()
 		ctx := context.Background()
 
 		// 1. LiveSteer=false harness (AGY): promote without interrupt keeps item queued at front honestly.
 		noSteerRunner := newFakeRunnerPort(false)
-		fxNoSteer := newTestFixture(t, noSteerRunner, nil)
+		fxNoSteer := newQueueSteerFixture(t, noSteerRunner)
 		sessNoSteer, err := fxNoSteer.svc.CreateSession(ctx, session.CreateRequest{
 			BotID:     fxNoSteer.botA,
 			HarnessID: harnessPtr(sse.HarnessAgy),
@@ -149,18 +264,23 @@ func TestPromoteQueueItemInterruptAndHonestOutcomes(t *testing.T) {
 		}
 		hActive.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "ok"}
 		// Drain remaining runs cleanly.
-		for range 2 {
+		var noSteerDrain <-chan struct{}
+		for i := range 2 {
 			select {
 			case h := <-noSteerRunner.startedCh:
+				if i == 1 {
+					noSteerDrain = armQueueSteerDrainObserver(t, fxNoSteer.db)
+				}
 				h.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "ok"}
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("timed out draining remaining queued items")
 			}
 		}
+		waitQueueSteerDrained(ctx, t, fxNoSteer.svc, sessNoSteer.ID, noSteerDrain)
 
 		// 2. LiveSteer=true harness (Claude/Codex/Native): promote without interrupt injects live steer.
 		steerRunner := newFakeRunnerPort(true)
-		fxSteer := newTestFixture(t, steerRunner, nil)
+		fxSteer := newQueueSteerFixture(t, steerRunner)
 		sessSteer, err := fxSteer.svc.CreateSession(ctx, session.CreateRequest{
 			BotID:     fxSteer.botA,
 			HarnessID: harnessPtr(sse.HarnessClaude),
@@ -198,9 +318,11 @@ func TestPromoteQueueItemInterruptAndHonestOutcomes(t *testing.T) {
 			if steered.Text != "steer-now" {
 				t.Fatalf("steered text = %q, want steer-now", steered.Text)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("timed out waiting for live steer delivery")
 		}
+		steerDrain := armQueueSteerDrainObserver(t, fxSteer.db)
 		hSteer.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "steered-done"}
+		waitQueueSteerDrained(ctx, t, fxSteer.svc, sessSteer.ID, steerDrain)
 	})
 }

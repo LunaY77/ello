@@ -188,7 +188,7 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 	engine := route.NewEngine(opt)
 
 	h := NewHandler(Config{Browser: browserSvc})
-	autorouter.RegisterProtected(engine, h, autorouter.MiddlewareConfig{Verifier: verifier})
+	autorouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{Verifier: verifier}, autorouter.RejectForbiddenBrowserPageIDMiddleware())
 	autorouter.RegisterInternalProtected(engine, h, func(ctx context.Context, c *app.RequestContext) {
 		if string(c.Request.Header.Peek("X-Test-Run-Token")) == "valid-run" {
 			pid := projectID

@@ -182,6 +182,20 @@ func (s *Scanner) Invalidate(worktreeID string) {
 	delete(s.cache, worktreeID)
 }
 
+// CachedPorts returns a defensive copy of the in-memory listening ports table
+// currently cached for worktreeID without spawning external socket scanners or
+// touching the filesystem.
+func (s *Scanner) CachedPorts(worktreeID string) []ListeningPort {
+	if s == nil || strings.TrimSpace(worktreeID) == "" {
+		return nil
+	}
+	items, ok := s.readFreshCache(worktreeID)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	return items
+}
+
 // ListWorktreePorts returns listening TCP ports owned by worktreeID.
 func (s *Scanner) ListWorktreePorts(
 	ctx context.Context,

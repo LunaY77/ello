@@ -3,11 +3,11 @@ package skill
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/LunaY77/ello/server/pkg/safefs/safefstest"
 )
 
 func writeSkill(t *testing.T, root, name, body string) {
@@ -72,16 +72,7 @@ func TestSkillRejectsSymlinkOrWindowsJunctionAndDanglingJunction(t *testing.T) {
 	writeSkill(t, outside, "evil", "---\nname: evil\ndescription: Escaped\n---\nSecret")
 
 	linkDir := filepath.Join(skillsRoot, "evil")
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("cmd.exe", "/C", "mklink", "/J", linkDir, filepath.Join(outside, "evil"))
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("mklink /J failed: %v (%s)", err, out)
-		}
-	} else {
-		if err := os.Symlink(filepath.Join(outside, "evil"), linkDir); err != nil {
-			t.Fatalf("symlink failed: %v", err)
-		}
-	}
+	safefstest.CreateDirLink(t, linkDir, filepath.Join(outside, "evil"))
 
 	loader := NewLoader([]SourceDir{{Level: LevelProject, Dir: skillsRoot}}, nil)
 	loaded, prob, err := loader.Load(context.Background(), "evil")
@@ -129,16 +120,7 @@ func TestLoaderRejectsOversizedSkillAndAncestorLink(t *testing.T) {
 	writeSkill(t, outsideSub, "escaped", "---\nname: escaped\ndescription: Escaped\n---\nbody")
 
 	linkAncestor := filepath.Join(base, "link_ancestor")
-	if runtime.GOOS == "windows" {
-		cmd := exec.Command("cmd.exe", "/c", "mklink", "/J", linkAncestor, outside)
-		if out, mErr := cmd.CombinedOutput(); mErr != nil {
-			t.Fatalf("mklink /J failed: %v: %s", mErr, out)
-		}
-	} else {
-		if sErr := os.Symlink(outside, linkAncestor); sErr != nil {
-			t.Fatalf("os.Symlink failed: %v", sErr)
-		}
-	}
+	safefstest.CreateDirLink(t, linkAncestor, outside)
 
 	ancLoader := NewLoader([]SourceDir{{Level: LevelProject, Dir: filepath.Join(linkAncestor, "nested_skills")}}, nil)
 	listRes, lErr := ancLoader.List(context.Background())

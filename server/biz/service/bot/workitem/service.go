@@ -1292,20 +1292,9 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	if attachments == nil {
 		attachments = []string{}
 	}
-	bodyRunes := utf8.RuneCountInString(in.Body)
-	if bodyRunes > MaxCommentBodyRunes {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
-		).WithDetails(map[string]string{
-			"field":     "body",
-			"max_runes": strconv.Itoa(MaxCommentBodyRunes),
-			"got_runes": strconv.Itoa(bodyRunes),
-		})
-	}
-	if strings.TrimSpace(in.Body) == "" && len(attachments) == 0 {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Comment body length must be between 1 and %d characters (or include attachments).", MaxCommentBodyRunes),
-		)
+	commentKind, body, progressPayload, progressJSON, err := normalizeCommentKindAndProgress(in.Kind, in.Body, in.Progress, len(attachments))
+	if err != nil {
+		return nil, err
 	}
 	attBytes, err := json.Marshal(attachments)
 	if err != nil {
@@ -1330,9 +1319,10 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 			ItemID:          itemID,
 			AuthorKind:      string(authorKind),
 			AuthorBotID:     in.AuthorBotID,
-			Kind:            string(CommentKindComment),
-			Body:            in.Body,
+			Kind:            string(commentKind),
+			Body:            body,
 			AttachmentsJSON: string(attBytes),
+			ProgressJSON:    progressJSON,
 			CreatedAt:       now,
 		}); err != nil {
 			return nil, err
@@ -1343,24 +1333,107 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	}); err != nil {
 		return nil, err
 	}
-	// Plain supplementary comments or comments posted while the item is suspended
-	// in needs_you never prematurely wake the Bot; they are delivered together
-	// with the user's formal decision and intentionally leave source nil.
+	// Plain supplementary comments, progress checkpoints, or comments posted
+	// while the item is suspended in needs_you never prematurely wake the Bot.
 	var commentSource *SourceView
-	if authorKind == CommentAuthorUser && !in.Plain && s.commentWake != nil && itemSnapshot != nil && itemSnapshot.Status != string(StatusNeedsYou) {
-		commentSource = s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body, attachments)
+	if commentKind == CommentKindComment && authorKind == CommentAuthorUser && !in.Plain && s.commentWake != nil && itemSnapshot != nil && itemSnapshot.Status != string(StatusNeedsYou) {
+		commentSource = s.wakeSessionForUserComment(ctx, itemSnapshot, cid, body, attachments)
 	}
 	return &CommentView{
 		ID:          cid,
 		ItemID:      itemID,
 		AuthorKind:  authorKind,
 		AuthorBotID: in.AuthorBotID,
-		Kind:        CommentKindComment,
-		Body:        in.Body,
+		Kind:        commentKind,
+		Body:        body,
 		Attachments: attachments,
+		Progress:    progressPayload,
 		CreatedAt:   now,
 		Source:      commentSource,
 	}, nil
+}
+
+func normalizeCommentKindAndProgress(
+	rawKind CommentKind,
+	rawBody string,
+	rawProgress *ProgressPayload,
+	attachmentCount int,
+) (CommentKind, string, *ProgressPayload, *string, error) {
+	kind := CommentKind(strings.TrimSpace(string(rawKind)))
+	if kind == "" {
+		if rawProgress != nil {
+			kind = CommentKindProgress
+		} else {
+			kind = CommentKindComment
+		}
+	}
+	if kind != CommentKindComment && kind != CommentKindProgress {
+		return "", "", nil, nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Comment kind must be 'comment' or 'progress' (got %q).", kind),
+		)
+	}
+	if kind == CommentKindComment {
+		bodyRunes := utf8.RuneCountInString(rawBody)
+		if bodyRunes > MaxCommentBodyRunes {
+			return "", "", nil, nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
+			).WithDetails(map[string]string{
+				"field":     "body",
+				"max_runes": strconv.Itoa(MaxCommentBodyRunes),
+				"got_runes": strconv.Itoa(bodyRunes),
+			})
+		}
+		if strings.TrimSpace(rawBody) == "" && attachmentCount == 0 {
+			return "", "", nil, nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Comment body length must be between 1 and %d characters (or include attachments).", MaxCommentBodyRunes),
+			)
+		}
+		return CommentKindComment, rawBody, nil, nil, nil
+	}
+
+	var pctPtr *int
+	note := strings.TrimSpace(rawBody)
+	if rawProgress != nil {
+		if rawProgress.Percent != nil {
+			pct := *rawProgress.Percent
+			if pct < 0 || pct > 100 {
+				return "", "", nil, nil, errno.ValidationError.WithMessage("progress.percent must be an integer between 0 and 100.")
+			}
+			pctPtr = &pct
+		}
+		if strings.TrimSpace(rawProgress.Note) != "" {
+			note = strings.TrimSpace(rawProgress.Note)
+		}
+	}
+	if pctPtr == nil && note == "" {
+		return "", "", nil, nil, errno.ValidationError.WithMessage("Progress comment requires progress.percent (0-100) or non-empty note/body.")
+	}
+	body := strings.TrimSpace(rawBody)
+	if body == "" {
+		if pctPtr != nil && note != "" {
+			body = fmt.Sprintf("[progress: %d%%] %s", *pctPtr, note)
+		} else if pctPtr != nil {
+			body = fmt.Sprintf("[progress: %d%%]", *pctPtr)
+		} else {
+			body = note
+		}
+	}
+	bodyRunes := utf8.RuneCountInString(body)
+	if bodyRunes > MaxCommentBodyRunes {
+		return "", "", nil, nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Progress comment exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
+		)
+	}
+	payload := &ProgressPayload{
+		Percent: pctPtr,
+		Note:    note,
+	}
+	rawJSONBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", nil, nil, fmt.Errorf("marshal progress payload: %w", err)
+	}
+	rawJSONStr := string(rawJSONBytes)
+	return CommentKindProgress, body, payload, &rawJSONStr, nil
 }
 
 func (s *Service) wakeSessionForUserComment(

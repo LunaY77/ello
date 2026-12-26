@@ -196,15 +196,13 @@ export function matchesWorkItemSearchQuery(
 }
 
 /**
- * 在关键词搜索态下过滤父子工作项集合：
- * - 命中根项或子项均返回（子项作为孤儿/搜索结果保留 `parent_title` 供 `↳` 面包屑显示）；
- * - 按 `item.id` 去重，确保同一子项不因既在 `childrenByParent` 又在 `needsYouChildren` 中而重复渲染。
+ * 在关键词搜索态下过滤扁平工作项集合，并按 `item.id` 严格去重。
  */
 export function collectSearchMatchedItems(
   rootItems: readonly MissionControlItem[],
-  childrenByParent: Readonly<Record<string, readonly MissionControlItem[]>>,
+  _childrenByParent: Readonly<Record<string, readonly MissionControlItem[]>>,
   doneRootItems: readonly MissionControlItem[],
-  needsYouChildren: readonly MissionControlItem[],
+  _needsYouChildren: readonly MissionControlItem[],
   query: string,
 ): MissionControlItem[] {
   const seen = new Set<string>();
@@ -218,10 +216,6 @@ export function collectSearchMatchedItems(
   };
 
   for (const item of rootItems) visit(item);
-  for (const children of Object.values(childrenByParent)) {
-    for (const child of children) visit(child);
-  }
-  for (const child of needsYouChildren) visit(child);
   for (const item of doneRootItems) visit(item);
 
   return matched;
@@ -245,7 +239,7 @@ export function toDeckItemStatus(
 }
 
 /**
- * 将 `MissionControlItem` 无损转换为真实 `DeckDialog` 所需的 `DeckItem`：
+ * 将 `MissionControlItem` 无损转换为真实 `DeckDialog` 所需的扁平 `DeckItem`：
  * 若外部已提供富 `DeckItem`（含完整只读原话、时间线、提问选项等），优先合并实时状态/标题，否则生成完备默认卡。
  */
 export function resolveDeckItemForWorkItem(
@@ -253,11 +247,11 @@ export function resolveDeckItemForWorkItem(
   options: {
     deckItemsById?: Readonly<Record<string, DeckItem>>;
     botsById: ReadonlyMap<string, MissionControlBot>;
-    childrenByParent: Readonly<Record<string, readonly MissionControlItem[]>>;
+    childrenByParent?: Readonly<Record<string, readonly MissionControlItem[]>>;
     locale: Locale;
   },
 ): DeckItem {
-  const { deckItemsById, botsById, childrenByParent, locale } = options;
+  const { deckItemsById, botsById, locale } = options;
   const provided =
     deckItemsById && Object.hasOwn(deckItemsById, item.id)
       ? deckItemsById[item.id]
@@ -284,7 +278,6 @@ export function resolveDeckItemForWorkItem(
     ? Date.parse(item.waiting_since)
     : Date.parse(item.updated_at);
   const status = toDeckItemStatus(item);
-  const children = getOwnChildren(childrenByParent, item.id);
   const prSnapshot = item.github_pr_snapshot;
 
   const attachments = prSnapshot
@@ -343,18 +336,6 @@ export function resolveDeckItemForWorkItem(
     bot: botRef,
     sessionId: item.session_id ?? null,
     sessionTitle: locale === 'en' ? 'Main chat' : '主对话',
-    subtasks:
-      children.length > 0
-        ? children.map((child) => ({
-            id: child.id,
-            title: child.title,
-            status: toDeckItemStatus(child),
-            ownerBotName: stripLeadingAtPrefix(
-              child.owner_bot_name || child.owner_bot_id,
-            ),
-            targetItemId: child.id,
-          }))
-        : undefined,
     attachments,
     activities: [
       {
@@ -589,9 +570,7 @@ export function findMostUrgentNeedsYouTarget(
 
   return {
     urgentItem: first.item,
-    rowKey: first.item.parent_item_id
-      ? `projected:${first.item.id}`
-      : `item:${first.item.id}`,
+    rowKey: `item:${first.item.id}`,
     orderedActionableIds: candidates.map((c) => c.item.id),
   };
 }

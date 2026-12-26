@@ -1,6 +1,7 @@
 import {
   ArrowUpRight,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Compass,
   CornerUpLeft,
@@ -23,7 +24,6 @@ import type { DecisionAttachment } from '../decision/decision-types';
 
 import {
   resolveAnchoredTranscriptMessageIds,
-  stripLeadingAtPrefix,
   type DeckSourceAnchor,
   type DeckSourceExcerpt,
   type DeckSourceState,
@@ -37,14 +37,16 @@ import { cn } from '@/utils/cn';
 export interface DeckReadonlyTranscriptProps {
   /** 服务端切片返回的只读原话数据（纯受控展示）。 */
   excerpt: DeckSourceExcerpt;
-  /** 当前高亮目标锚点；点击左栏「经过」时动态更新，缺省沿用 `excerpt.anchor`。 */
+  /** 当前高亮目标锚点；点击左栏动态卡时动态更新，缺省沿用 `excerpt.anchor`。 */
   activeAnchor?: DeckSourceAnchor | null;
-  /** 每次点击左栏「经过」递增的正整数；变化时平滑滚动并重放 1.6s `.ello-source-hit`。 */
+  /** 每次点击左栏动态卡递增的正整数；变化时平滑滚动并重放 1.6s `.ello-source-hit`。 */
   highlightNonce?: number;
   /** 桌面双栏态下由 `DeckDialog` 注入的顶栏右侧关闭按钮，保证与标题及操作钮 0px 垂直居中对齐。 */
   headerCloseSlot?: ReactNode;
   /** 点击「回到原话 / 打开会话」的回调（由宿主负责关闭一叠并跳转定位）。 */
   onJumpToSource?: (sessionId: string, anchor: DeckSourceAnchor | null) => void;
+  /** 点击右栏待决态 `needs_you_anchor` 锚点条时的回调（聚焦左栏决策卡）。 */
+  onFocusDecisionCard?: () => void;
   /** 点击顶部「加载更早」的回调。 */
   onLoadEarlier?: (sessionId: string) => void;
   /** 点击底部「加载后续」的回调。 */
@@ -75,6 +77,7 @@ function TranscriptMessageRow({
   hitCycle,
   onNodeRef,
   onOpenAttachment,
+  onFocusDecisionCard,
 }: {
   message: DeckTranscriptMessage;
   isAnchored: boolean;
@@ -82,9 +85,14 @@ function TranscriptMessageRow({
   hitCycle: 'odd' | 'even';
   onNodeRef: (id: string, node: HTMLDivElement | null) => void;
   onOpenAttachment?: (attachment: DecisionAttachment) => void;
+  onFocusDecisionCard?: () => void;
 }) {
+  const { pick } = useI18n();
+  const [processExpanded, setProcessExpanded] = useState(false);
   const isUser = message.role === 'user';
-  const isActivity = message.role === 'activity';
+  const isProcess = message.role === 'process';
+  const isNeedsYouAnchor = message.role === 'needs_you_anchor';
+  const showAnchoredCardFrame = isAnchored && !isNeedsYouAnchor && !isProcess;
 
   return (
     <div
@@ -99,7 +107,7 @@ function TranscriptMessageRow({
       data-hit-cycle={isHitActive ? hitCycle : undefined}
       className={cn(
         'min-w-0 transition-colors duration-[140ms]',
-        isAnchored &&
+        showAnchoredCardFrame &&
           '-mx-2 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper px-3 py-2.5 shadow-sm',
         isHitActive && 'ello-source-hit',
       )}
@@ -115,27 +123,79 @@ function TranscriptMessageRow({
             </span>
           )}
         </div>
-      ) : isActivity ? (
-        <div className="flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
-            {message.authorName && (
-              <span className="mr-1.5 font-medium text-foreground">
-                {stripLeadingAtPrefix(message.authorName)}
-              </span>
-            )}
-            {message.content}
+      ) : isProcess ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          {message.processDetails && message.processDetails.length > 0 ? (
+            <>
+              <button
+                type="button"
+                aria-expanded={processExpanded}
+                data-testid={`deck-transcript-process-${message.id}`}
+                onClick={() => {
+                  setProcessExpanded((prev) => !prev);
+                }}
+                className="inline-flex w-fit max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] py-0.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <ChevronRight
+                  aria-hidden
+                  className={cn(
+                    'size-3 shrink-0 transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                    processExpanded && 'rotate-90',
+                  )}
+                />
+                <span className="min-w-0 truncate">{message.content}</span>
+              </button>
+              {processExpanded && (
+                <div className="ml-4 flex flex-wrap items-center gap-1.5 border-l border-[var(--deck-inset-border)] pl-2.5 text-2xs text-muted-foreground">
+                  {message.processDetails.map((detail, idx) => (
+                    <span
+                      key={`${detail}-${idx}`}
+                      className="rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper px-1.5 py-0.5 font-mono"
+                    >
+                      {detail}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div
+              data-testid={`deck-transcript-process-${message.id}`}
+              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <ChevronRight aria-hidden className="size-3 shrink-0" />
+              <span className="min-w-0 truncate">{message.content}</span>
+            </div>
+          )}
+        </div>
+      ) : isNeedsYouAnchor ? (
+        <button
+          type="button"
+          data-testid={`deck-transcript-needs-you-anchor-${message.id}`}
+          onClick={() => {
+            onFocusDecisionCard?.();
+          }}
+          className="ello-press-subtle flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-lg)] border border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--deck-inset-border))] bg-paper px-3 py-2 text-left text-xs text-foreground transition-colors hover:bg-foreground/[0.03] focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <span
+            aria-hidden
+            className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+          />
+          <span className="shrink-0 font-medium whitespace-nowrap text-warning">
+            {pick({ zh: '等你处理', en: 'Needs you' })}
           </span>
+          <span className="min-w-0 flex-1 truncate">{message.content}</span>
           {message.timestampLabel && (
-            <span className="shrink-0 font-mono text-2xs tabular-nums">
+            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
               {message.timestampLabel}
             </span>
           )}
-        </div>
+        </button>
       ) : (
         <div className="flex min-w-0 flex-col gap-2">
           <DeckMarkdown
             content={message.content}
-            surface={isAnchored ? 'paper' : 'inset'}
+            surface={showAnchoredCardFrame ? 'paper' : 'inset'}
           />
           {message.attachments && message.attachments.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -180,6 +240,7 @@ export function DeckReadonlyTranscript({
   highlightNonce = 0,
   headerCloseSlot,
   onJumpToSource,
+  onFocusDecisionCard,
   onLoadEarlier,
   onLoadLater,
   onOpenAttachment,
@@ -430,6 +491,7 @@ export function DeckReadonlyTranscript({
                     hitCycle={hitCycle}
                     onNodeRef={registerMessageNode}
                     onOpenAttachment={onOpenAttachment}
+                    onFocusDecisionCard={onFocusDecisionCard}
                   />
                 );
               })}

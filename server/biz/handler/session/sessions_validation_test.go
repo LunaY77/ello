@@ -28,13 +28,10 @@ func TestCreateSessionRejectsInvalidSessionKindWith422(t *testing.T) {
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("USERPROFILE", tmpDir)
 
-	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
-	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	noSync := false
+	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions"), SyncOnWrite: &noSync})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
@@ -110,13 +107,10 @@ func TestCreateAndPatchSessionRejectInvalidPermissionModeOverrideWith422(t *test
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("USERPROFILE", tmpDir)
 
-	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
-	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	noSync := false
+	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions"), SyncOnWrite: &noSync})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}
@@ -232,13 +226,10 @@ func TestHTTPPreviewSideChatMergeEndpointAndValidation(t *testing.T) {
 	t.Setenv("HOME", tmpDir)
 	t.Setenv("USERPROFILE", tmpDir)
 
-	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = db.Close() }()
+	db := dal.OpenMigratedMemoryDB(t)
 
-	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions")})
+	noSync := false
+	store, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(tmpDir, "sessions"), SyncOnWrite: &noSync})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)
 	}

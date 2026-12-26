@@ -49,13 +49,25 @@ telemetry:
 | `--internal-addr` | `ELLO_INTERNAL_ADDR` | 覆盖本机 Internal Agent Bridge 地址（非回环地址启动即拒） |
 | `--token` | `ELLO_API_TOKEN`（CLI 另兼容 `ELLO_TOKEN`） | 覆盖本机 `local_admin` Bearer Token |
 | `--pairing-endpoint` | `ELLO_PAIRING_ENDPOINT` | 覆盖生成 `ello://pair?v=1...` 二维码/配对链接时内嵌的可达地址（如 Tailscale MagicDNS 地址） |
-| `--allow-public` / `--refuse-public` | — | 控制是否允许非私网/非回环 IP 访问（`--refuse-public` 默认 `true` 且优先级高于 `--allow-public`） |
+| `--allow-public` / `--refuse-public` | — | 控制启动期是否允许直接绑定公网 IP 监听地址（`--refuse-public` 默认 `true` 且优先级高于 `--allow-public`；绑定任何非回环监听地址时均会输出一次结构化启动安全告警） |
 | `--ready-file` | — | 双监听均进入可连接态后，以临时文件 rename 方式原子写入 `ReadyEvent` JSON |
 | —（仅环境变量） | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_BASE_URL` | 上游模型与追踪密钥**严禁写入 YAML 配置文件**；仅通过进程环境或加密凭据库按需读取 |
 
+- **同账号本机 `api.token` 信任边界与 Fail-Closed Agent 隔离**：
+  - `ello-server` 启动时在 `$ELLO_HOME/api.token` 以仅当前操作系统账号可读权限（`0600`）生成本机 `local_admin` 凭据；本机同 OS 账号下的独立终端与桌面应用可自动读取该凭据访问回环控制面（即**同账号本机信任边界**）。
+  - 凡处于 Agent Run 上下文（存在 `ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话凭据文件），`ello` CLI 严格执行 **Fail-Closed**：仅使用受限 `ert_*` 令牌访问 `/v1/`，**严禁静默回退读取宿主机 `api.token`**，对 `ello token`、`ello devices` 等宿主专用命令直接本地阻断并返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
+
+### 1.4 `ello doctor [--ping]` 固定诊断 Schema
+
+`ello doctor [--ping]` 统一合并配置检查、数据目录路径安全校验、`$ELLO_DATA_DIR/run/server.json` 活体 PID 发现、凭据信任边界核验与可选 `/healthz` 连通性探测，输出固定结构单行 JSON（全部检查通过返退出码 `0`，任一检查失败返 `1`）：
+
+```json
+{"ok":true,"mode":"host","data_dir":"/Users/me/.ello","base_url":"http://127.0.0.1:18421","local_endpoint":true,"discovery":{"found":true,"path":"/Users/me/.ello/run/server.json","url":"http://127.0.0.1:18421","pid":12345,"alive":true},"credentials":{"source":"local_api_token","present":true,"token_path":"/Users/me/.ello/api.token","boundary":"same_os_uid_local_trust"},"server":{"checked":true,"reachable":true,"version":"0.1.0"},"checks":[{"name":"data_dir","ok":true,"detail":"..."}]}
+```
+
 ---
 
-## 2. `pkg/errno` 五位结构化错误码体系（共 97 项）
+## 2. `pkg/errno` 五位结构化错误码与 CLI RFC 7807 信封 / 6 档语义退出码
 
 控制面严禁向 HTTP 客户端裸抛 Go 原始 `error.Error()` 或内部 SQL 报错文本。所有业务与协议异常（含公开与内部双 Hertz 实例的全局 `404` / `405` 路由错误）统一收敛为 `server/pkg/errno/` 中的 **97 项强类型 `errno.ErrNo`**（每项绑定唯一 5 位数字编号、稳定字符串 `code`、标准 HTTP 状态码与布尔 `retryable` 属性），由 `middleware.WriteError` / `pack.Error` 序列化为统一信封：
 
@@ -88,6 +100,25 @@ telemetry:
 | **`500xx / 502xx`<br>非瞬态内部异常与外部子进程崩溃** | `INTERNAL_ERROR`（`50001`）、`HARNESS_PROCESS_ERROR`（`50203`） | `500` / `502` | `false` | 服务端未预期内部错误或外部 CLI 子进程异常非零退出；不自动盲目重放，保留脱敏诊断信息供用户或编排器决策 |
 
 > **领域局部扩展错误码说明**：除 `server/pkg/errno/codes.go` 集中注册的 97 项主表错误码外，个别领域子包定义了相同 `errno.ErrNo` 结构的协议专有错误码——例如会话崩溃恢复无挂起任务时的 `NO_RECOVERABLE_RUN`（`biz/service/session/scheduler`，HTTP `409`，`retryable: false`），以及远端执行中途节点断连时的 `HOST_DISCONNECTED`（`50305`，`biz/service/hostbridge/protocol`，HTTP `503`，`retryable: true`，保留已回传的脱敏流分片）。
+
+### 2.1 `ello` CLI RFC 7807 错误信封与 6 档语义退出码
+
+`ello` CLI 在任何本地校验失败或控制面错误响应时，均向 `stderr` 输出单行 RFC 7807 自愈错误信封（绝不混入 `stdout`）：
+
+```json
+{"ok":false,"error":{"type":"urn:ello:error:host_token_required","code":"HOST_TOKEN_REQUIRED","message":"ello devices list requires host control-plane credentials and cannot run inside an Agent Run.","hint":"Run from a standalone host terminal outside an Agent Run.","retryable":false,"guidance":"Request denied for the active Agent Run scope. Inspect your allowed scopes with 'ello whoami'."}}
+```
+
+服务端附带 `Retry-After` 头（如 `429 RATE_LIMITED`）时，信封同步包含 `error.retry_after_seconds`。全 CLI 统一固化 6 档语义退出码：
+
+| 退出码 | 语义类别 | 典型触发场景 |
+| :-: | :--- | :--- |
+| **`0`** | 成功 | 请求成功或 `--dry-run` 预演通过 |
+| **`1`** | 运行时 / 服务端 / 子命令失败 | HTTP `5xx` / `429`、连接拒绝、`ello doctor` 体检不通过、`ello terminal run --wait-exit` 托管子命令非零退出（`command_ok:false`）、`ello browser action\|batch` 执行失败 |
+| **`2`** | 参数与不可信输入校验失败 | 缺失必填参数、未知命令/标志（含已移除命令或标志）、路径穿越 `..`、ASCII 控制字符、资源 ID 夹带 `?`/`#`/`%` 双重编码、`memory --scope` 非法值、多项目歧义 |
+| **`3`** | 鉴权与作用域拒绝 | HTTP `401`/`403`、`MISSING_AUTH`、Agent Run Fail-Closed 缺 `ELLO_RUN_TOKEN`、在 Agent Run 内调用 `ello token` / `ello devices` / `ello github policy` / `ello bot delete` 等宿主专用命令返回 `HOST_TOKEN_REQUIRED` |
+| **`4`** | 资源或路由不存在 | HTTP `404`、`RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND` |
+| **`5`** | 乐观锁冲突或安全护栏拦截 | HTTP `409`（`REVISION_CONFLICT`、`ETAG_CONFLICT`、`WORK_ITEM_GATE_FAILED`）、缺失显式确认标志（如 `bot delete` 缺 `--yes`、Agent Run 中 `bot create` 缺 `--offer`） |
 
 ---
 

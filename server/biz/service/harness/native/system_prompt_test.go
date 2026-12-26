@@ -26,11 +26,7 @@ func TestNativeBuildSystemMessagesSingleSoulInjectionAndRedaction(t *testing.T) 
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	pair, err := dal.Open(ctx, dal.Options{Path: filepath.Join(tmp, "ello.sqlite")})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
+	pair := dal.OpenMigratedMemoryDB(t)
 
 	memSvc, err := memory.NewService(pair, tmp, nil)
 	if err != nil {
@@ -133,6 +129,7 @@ func TestNativeBuildSystemMessagesSingleSoulInjectionAndRedaction(t *testing.T) 
 }
 
 func TestNativeRecordsToAgentMessagesInjectsBtwBranchBoundary(t *testing.T) {
+	t.Parallel()
 	boundaryText := sessjournal.FormatBtwBranchBoundary("sess_parent_1", 4, "Review backoff formula")
 	boundaryRaw, err := json.Marshal(map[string]any{
 		"code": sessjournal.BtwBranchBoundaryNoticeCode,
@@ -186,6 +183,7 @@ func TestNativeRecordsToAgentMessagesInjectsBtwBranchBoundary(t *testing.T) {
 }
 
 func TestNativeFormatContextNoticeDeduplicatesSideChatMergedXML(t *testing.T) {
+	t.Parallel()
 	conclusion := "- **Core decision**: Separate writer and reader pools."
 	wrappedXML := sessjournal.FormatSideChatConclusionXML("sess_side_dedup", conclusion)
 	rawNotice, err := json.Marshal(map[string]any{

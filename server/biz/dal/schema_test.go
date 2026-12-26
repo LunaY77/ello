@@ -527,72 +527,6 @@ func TestMigration00011MultiBotCollabAndEventWaitsRoundTrip(t *testing.T) {
 	}
 }
 
-// TestMigration00012EventWaitsTraceparentRoundTrip validates migration 00012
-// Up -> DownTo(11) -> Up(12) reversibility and event_waits traceparent/tracestate
-// column persistence.
-func TestMigration00012EventWaitsTraceparentRoundTrip(t *testing.T) {
-	ctx := context.Background()
-	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	defer func() { _ = pair.Close() }()
-
-	now := pair.NowISO()
-	botID := constants.MustNewPrefixedID(constants.PrefixBot)
-	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
-	ewID := constants.MustNewPrefixedID(constants.PrefixEventWait)
-	wantTP := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	wantTS := "vendor=ello"
-
-	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
-		ID: botID, Name: "M012", NameKey: "m012", Enabled: 1, CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("seed bot: %v", err)
-	}
-	if err := pair.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
-		ID: sessID, SessionKind: "home", BotID: botID, HarnessID: "native", CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		t.Fatalf("seed session: %v", err)
-	}
-	if err := pair.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
-		ID: ewID, TargetBotID: botID, TargetSessionID: sessID,
-		WaitKind: "mail_reply", MatchRefID: "bmsg_012",
-		PromptNote: "check reply", State: "active",
-		Traceparent: wantTP, Tracestate: wantTS, CreatedAt: now,
-	}); err != nil {
-		t.Fatalf("seed event_wait with traceparent: %v", err)
-	}
-
-	got, err := pair.ReaderQuery.EventWait.WithContext(ctx).Where(pair.ReaderQuery.EventWait.ID.Eq(ewID)).First()
-	if err != nil || got.Traceparent != wantTP || got.Tracestate != wantTS {
-		t.Fatalf("read event_wait trace columns: got=%+v err=%v", got, err)
-	}
-
-	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
-	if err != nil {
-		t.Fatalf("goose.NewProvider: %v", err)
-	}
-	if _, err := provider.DownTo(ctx, 11); err != nil {
-		t.Fatalf("goose DownTo(11): %v", err)
-	}
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up back to 12: %v", err)
-	}
-	ewID2 := constants.MustNewPrefixedID(constants.PrefixEventWait)
-	if err := pair.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
-		ID: ewID2, TargetBotID: botID, TargetSessionID: sessID,
-		WaitKind: "timer", MatchRefID: ewID2,
-		PromptNote: "re-up check", State: "active",
-		Traceparent: wantTP, Tracestate: wantTS, CreatedAt: now,
-	}); err != nil {
-		t.Fatalf("insert event_wait after 00012 round-trip: %v", err)
-	}
-	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
-		t.Fatalf("VerifyForeignKeys after 00012 round-trip: %v", err)
-	}
-}
-
 // TestAll44TablesCRUDAndConstraints inserts valid rows into all 44 tables via
 // generated gorm/gen DAOs, checks PRAGMA foreign_key_check == 0, and verifies
 // critical CHECK, UNIQUE, partial unique index, and FK ON DELETE constraints.
@@ -1191,5 +1125,148 @@ func TestOutOfOrderMigrationGap00010After00011(t *testing.T) {
 	}
 	if err := dal.MigrateUp(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("dal.MigrateUp on DB with applied 00010+00011 failed: %v", err)
+	}
+}
+
+// TestMigration00012WorkItemProgressCommentsRoundTrip verifies that migration
+// 00012 adds progress_json and permits kind='progress' in work_item_comments,
+// rolls back cleanly to version 11, and re-applies cleanly with intact FK checks.
+func TestMigration00012WorkItemProgressCommentsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	hasCol := func(colName string) bool {
+		for _, col := range listTableColumns(ctx, t, pair.WriterSQL(), "work_item_comments") {
+			if col == colName {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json after initial Up")
+	}
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	commentID := constants.MustNewPrefixedID(constants.PrefixWorkItemComment)
+	progJSON := `{"percent":45,"note":"midway"}`
+
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "ProgBot", NameKey: "progbot", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+		ID: itemID, Depth: 1, OwnerBotID: botID, Title: "Track progress",
+		Status: "in_progress", Priority: "p2", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed work item: %v", err)
+	}
+	if err := pair.WriterQuery.WorkItemComment.WithContext(ctx).Create(&model.WorkItemComment{
+		ID: commentID, ItemID: itemID, AuthorKind: "bot", AuthorBotID: &botID,
+		Kind: "progress", Body: "[progress: 45%] midway", AttachmentsJSON: "[]",
+		ProgressJSON: &progJSON, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert kind='progress' comment: %v", err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 11); err != nil {
+		t.Fatalf("goose DownTo(11): %v", err)
+	}
+	if hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json dropped after DownTo(11)")
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 12: %v", err)
+	}
+	if !hasCol("progress_json") {
+		t.Fatal("expected work_item_comments.progress_json restored after re-Up")
+	}
+	row, err := pair.ReaderQuery.WorkItemComment.WithContext(ctx).
+		Where(pair.ReaderQuery.WorkItemComment.ID.Eq(commentID)).First()
+	if err != nil {
+		t.Fatalf("read surviving comment after 00012 Down->Up: %v", err)
+	}
+	if row.Kind != "comment" {
+		t.Fatalf("expected rolled-back progress comment downgraded to 'comment', got %q", row.Kind)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00012 round-trip: %v", err)
+	}
+}
+
+// TestMigration00013EventWaitsTraceparentRoundTrip validates migration 00013
+// Up -> DownTo(12) -> Up(13) reversibility and event_waits traceparent/tracestate
+// column persistence.
+func TestMigration00013EventWaitsTraceparentRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	pair, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = pair.Close() }()
+
+	now := pair.NowISO()
+	botID := constants.MustNewPrefixedID(constants.PrefixBot)
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	ewID := constants.MustNewPrefixedID(constants.PrefixEventWait)
+	wantTP := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	wantTS := "vendor=ello"
+
+	if err := pair.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID: botID, Name: "M013", NameKey: "m013", Enabled: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+	if err := pair.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID: sessID, SessionKind: "home", BotID: botID, HarnessID: "native", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed session: %v", err)
+	}
+	if err := pair.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
+		ID: ewID, TargetBotID: botID, TargetSessionID: sessID,
+		WaitKind: "mail_reply", MatchRefID: "bmsg_013",
+		PromptNote: "check reply", State: "active",
+		Traceparent: wantTP, Tracestate: wantTS, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed event_wait with traceparent: %v", err)
+	}
+
+	got, err := pair.ReaderQuery.EventWait.WithContext(ctx).Where(pair.ReaderQuery.EventWait.ID.Eq(ewID)).First()
+	if err != nil || got.Traceparent != wantTP || got.Tracestate != wantTS {
+		t.Fatalf("read event_wait trace columns: got=%+v err=%v", got, err)
+	}
+
+	provider, err := goose.NewProvider(goose.DialectSQLite3, pair.WriterSQL(), migrations.FS, goose.WithAllowOutofOrder(true))
+	if err != nil {
+		t.Fatalf("goose.NewProvider: %v", err)
+	}
+	if _, err := provider.DownTo(ctx, 12); err != nil {
+		t.Fatalf("goose DownTo(12): %v", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up back to 13: %v", err)
+	}
+	ewID2 := constants.MustNewPrefixedID(constants.PrefixEventWait)
+	if err := pair.WriterQuery.EventWait.WithContext(ctx).Create(&model.EventWait{
+		ID: ewID2, TargetBotID: botID, TargetSessionID: sessID,
+		WaitKind: "timer", MatchRefID: ewID2,
+		PromptNote: "re-up check", State: "active",
+		Traceparent: wantTP, Tracestate: wantTS, CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("insert event_wait after 00013 round-trip: %v", err)
+	}
+	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
+		t.Fatalf("VerifyForeignKeys after 00013 round-trip: %v", err)
 	}
 }

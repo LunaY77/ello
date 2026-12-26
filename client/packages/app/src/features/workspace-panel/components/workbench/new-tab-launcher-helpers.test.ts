@@ -150,6 +150,11 @@ describe('new-tab-launcher-helpers (Node pure logic)', () => {
     expect(formatShortWorktreePath('/opt/workspaces/team/ello')).toBe(
       'team/ello',
     );
+    expect(
+      formatShortWorktreePath(
+        '/private/tmp/oacp-502/run-abc/user-home/repos/nebula-core',
+      ),
+    ).toBe('nebula-core');
     expect(formatShortWorktreePath(null)).toBe('');
   });
 
@@ -248,8 +253,8 @@ describe('new-tab-launcher-helpers (Node pure logic)', () => {
     ]);
   });
 
-  it('filters actions/recents/files, injects dynamic Open URL row at index 0, and caps files at 3 in compact mode', () => {
-    // Full width: caps recents at 4 and files at 4
+  it('prioritizes workspace actions and changed files, caps full-width recents at 2, and hides recents in compact split mode when idle', () => {
+    // Full width: actions (4) -> workspace files (4) -> compact bot recents (2)
     const full = filterLauncherEntries({
       query: '',
       openUrlLabel: 'Open URL',
@@ -259,11 +264,13 @@ describe('new-tab-launcher-helpers (Node pure logic)', () => {
       isCompact: false,
     });
     expect(full.actions).toHaveLength(4);
-    expect(full.recents).toHaveLength(4);
     expect(full.files).toHaveLength(4);
-    expect(full.flat).toHaveLength(12);
+    expect(full.recents).toHaveLength(2);
+    expect(full.flat).toHaveLength(10);
+    expect(full.flat[4]?.section).toBe('file');
+    expect(full.flat[8]?.section).toBe('recent');
 
-    // Compact split pane: caps files at 3
+    // Compact split pane: focuses purely on actions + 3 changed files (hides idle recent sessions)
     const compact = filterLauncherEntries({
       query: '',
       openUrlLabel: 'Open URL',
@@ -273,6 +280,7 @@ describe('new-tab-launcher-helpers (Node pure logic)', () => {
       isCompact: true,
     });
     expect(compact.files).toHaveLength(3);
+    expect(compact.recents).toHaveLength(0);
 
     // URL query dynamically prepends open-url row at flat[0]
     const urlFiltered = filterLauncherEntries({

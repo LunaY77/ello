@@ -57,6 +57,12 @@ type OnlineHostProvider interface {
 	ListOnlineHosts() []OnlineHostInfo
 }
 
+// GUISubscriberCounter reports the number of live Global SSE subscribers
+// connected with client=gui so health endpoints can report desktop_online.
+type GUISubscriberCounter interface {
+	ActiveGUISubscriberCount() int
+}
+
 // ObservabilityStatusProvider exposes live tracer/exporter configuration for
 // GET /v1/health and GET /v1/bootstrap.
 type ObservabilityStatusProvider interface {

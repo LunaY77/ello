@@ -78,6 +78,21 @@ import {
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
+/** 将工作树绝对路径格式化为终端顶栏短目录名（如 `/private/tmp/.../repos/nebula-core` → `nebula-core`、`~/code/ello` → `ello`、`/` → `/`、`C:\` → `C:/`）。 */
+function formatTerminalShortDir(rawCwd: string): string {
+  const trimmed = rawCwd.trim();
+  if (!trimmed) return '';
+  const slashNormalized = trimmed.replace(/\\/g, '/');
+  if (slashNormalized === '~') return '~';
+  if (/^\/+$/.test(slashNormalized)) return '/';
+  const windowsDriveRoot = /^([A-Za-z]:)\/+$/.exec(slashNormalized);
+  if (windowsDriveRoot?.[1]) return `${windowsDriveRoot[1]}/`;
+  const normalized = slashNormalized.replace(/\/+$/, '');
+  if (!normalized) return '/';
+  const parts = normalized.split('/').filter(Boolean);
+  return parts.at(-1) ?? normalized;
+}
+
 function fitAndResizeAdapter(
   adapter: TerminalRendererAdapter,
   transport: PtyTransport | null,
@@ -1070,19 +1085,27 @@ export function PtyTerminalPane({
     });
   }, []);
 
+  const getActiveTransport = useCallback(
+    (): PtyTransport | null =>
+      poolKey
+        ? (getPtyEntryRuntime(poolKey)?.transport ?? null)
+        : transportRef.current,
+    [poolKey],
+  );
+
   const handlePasteClipboard = useCallback(() => {
     if (typeof navigator === 'undefined') return;
     void navigator.clipboard
       .readText()
       .then((text) => {
         if (text) {
-          transportRef.current?.sendInput(text);
+          getActiveTransport()?.sendInput(text);
         }
       })
       .catch(() => {
         // Ignore clipboard permission denials in non-secure contexts
       });
-  }, []);
+  }, [getActiveTransport]);
 
   const handleSurfaceContextMenu = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
@@ -1152,28 +1175,37 @@ export function PtyTerminalPane({
     if (event.ctrlKey) {
       if (event.key.toLowerCase() === 'c') {
         event.preventDefault();
-        transportRef.current?.interrupt();
+        getActiveTransport()?.interrupt();
       } else if (event.key.toLowerCase() === 'l') {
         event.preventDefault();
-        transportRef.current?.clear();
+        getActiveTransport()?.clear();
       }
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
-      transportRef.current?.sendInput('\r');
+      getActiveTransport()?.sendInput('\r');
     } else if (event.key === 'Backspace') {
       event.preventDefault();
-      transportRef.current?.sendInput('\x7f');
+      getActiveTransport()?.sendInput('\x7f');
     } else if (event.key.length === 1) {
       event.preventDefault();
-      transportRef.current?.sendInput(event.key);
+      getActiveTransport()?.sendInput(event.key);
     }
   };
 
   const modPrefix = isMac() ? '⌘' : 'Ctrl+';
   const showAbnormalStatus =
     effectiveMode === 'connecting' || effectiveMode === 'error';
+  const shortDir = formatTerminalShortDir(cwd);
+  const cleanBranch = branch.trim();
+  const headerPathLabel = cleanBranch
+    ? isSplit
+      ? `zsh · ${shortDir} · ${cleanBranch}`
+      : `${shortDir} · ${cleanBranch}`
+    : isSplit
+      ? `zsh · ${shortDir}`
+      : shortDir;
 
   return (
     <div
@@ -1198,9 +1230,24 @@ export function PtyTerminalPane({
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          <span className="min-w-0 truncate font-mono">
-            {isSplit ? `zsh · ${cwd} (${branch})` : `${cwd} (${branch})`}
-          </span>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                data-testid="terminal-header-path"
+                data-full-path={cwd}
+                className="min-w-0 truncate font-mono"
+              >
+                {headerPathLabel}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent
+              side="bottom"
+              align="start"
+              className="max-w-md font-mono text-2xs break-all"
+            >
+              {cwd}
+            </TooltipContent>
+          </Tooltip>
           {showAbnormalStatus ? (
             <span className="inline-flex shrink-0 items-center gap-1 text-2xs">
               <span
@@ -1246,7 +1293,7 @@ export function PtyTerminalPane({
                   size="icon-xs"
                   aria-label="Ctrl+C"
                   onClick={() => {
-                    transportRef.current?.interrupt();
+                    getActiveTransport()?.interrupt();
                   }}
                 >
                   <CircleStop
@@ -1486,7 +1533,7 @@ export function PtyTerminalPane({
           <ContextMenuSeparator />
           <ContextMenuItem
             onSelect={() => {
-              transportRef.current?.clear();
+              getActiveTransport()?.clear();
             }}
           >
             <Trash2 aria-hidden className="size-3.5" />

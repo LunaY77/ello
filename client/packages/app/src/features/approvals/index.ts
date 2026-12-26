@@ -72,7 +72,6 @@ export {
   type DeckAttachment,
   type DeckBotRef,
   type DeckDecisionQuestion,
-  type DeckDependency,
   type DeckDialogProps,
   type DeckDraftRecord,
   type DeckItem,
@@ -83,7 +82,6 @@ export {
   type DeckSourceAnchor,
   type DeckSourceExcerpt,
   type DeckSourceState,
-  type DeckSubtask,
   type DeckSwarmLink,
   type DeckTranscriptMessage,
 } from './components/deck';

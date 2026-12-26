@@ -400,15 +400,14 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       screen.getByTestId('bot-overview-session-row-q-1').textContent,
     ).toContain('主控 交代');
 
-    // 默认不包含已归档；勾选「包含已归档」后显现
+    // 默认不包含已归档，且无孤立复选框；在顶部筛选下拉内开启「包含已归档」后显现
+    expect(screen.queryByRole('checkbox')).toBeNull();
     expect(screen.queryByText('历史归档会话')).not.toBeInTheDocument();
-    await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
-    expect(screen.getByText('历史归档会话')).toBeInTheDocument();
 
-    // 打开轻量「来源筛选」下拉菜单（对称维护原生浏览器遮挡计数、menuitemradio 选中态、零别家 Bot 头像）
+    // 打开轻量「筛选」下拉菜单（对称维护原生浏览器遮挡计数、包含已归档与来源过滤、零别家 Bot 头像）
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     const originTrigger = screen.getByTestId('bot-overview-origin-filter');
-    expect(originTrigger).toHaveTextContent('来源：全部');
+    expect(originTrigger).toHaveTextContent('筛选');
     await user.click(originTrigger);
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     const menuContent = document.querySelector(
@@ -428,11 +427,16 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
     ).toHaveAttribute('aria-checked', 'false');
 
+    await user.click(screen.getByTestId('bot-overview-archived-toggle'));
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
+    expect(screen.getByText('历史归档会话')).toBeInTheDocument();
+
+    await user.click(originTrigger);
     await user.click(
       screen.getByTestId('bot-overview-origin-option-workflow:每日巡检'),
     );
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
-    expect(originTrigger).toHaveTextContent('来源：每日巡检');
+    expect(originTrigger).toHaveTextContent('来源：每日巡检 · 含归档');
     expect(
       originTrigger.closest('[data-slot="bot-overview-origin-filter-group"]'),
     ).toHaveAttribute('data-active', 'true');
@@ -459,9 +463,9 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     await user.keyboard('{Escape}');
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    // 点击一键清除来源筛选按钮后焦点安全归还给触发器，不跌回 document.body
+    // 点击一键清除筛选按钮后焦点安全归还给触发器，不跌回 document.body
     await user.click(screen.getByTestId('bot-overview-origin-filter-clear'));
-    expect(originTrigger).toHaveTextContent('来源：全部');
+    expect(originTrigger).toHaveTextContent('筛选');
     expect(originTrigger).toHaveFocus();
     await user.click(originTrigger);
     await user.click(
@@ -483,7 +487,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     );
 
     // 清除筛选后测试搜索与「放到旁边」回调
-    await user.click(screen.getByRole('button', { name: '清除筛选' }));
+    await user.click(screen.getByTestId('bot-overview-origin-filter-clear'));
     const searchInput = screen.getByRole('searchbox', { name: '搜索会话' });
     await user.type(searchInput, '权限按模式');
     expect(screen.getByText('权限按模式过滤')).toBeInTheDocument();
@@ -516,7 +520,8 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByTestId('bot-overview-load-earlier'));
-    await user.click(screen.getByRole('checkbox', { name: /包含已归档/ }));
+    await user.click(screen.getByTestId('bot-overview-origin-filter'));
+    await user.click(screen.getByTestId('bot-overview-archived-toggle'));
     await user.type(
       screen.getByRole('searchbox', { name: '搜索会话' }),
       '权限按模式',
@@ -534,38 +539,28 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     );
 
     expect(screen.getByRole('searchbox', { name: '搜索会话' })).toHaveValue('');
-    expect(
-      screen.getByRole('checkbox', { name: /包含已归档/ }),
-    ).not.toBeChecked();
+    expect(screen.getByTestId('bot-overview-origin-filter')).toHaveTextContent(
+      '筛选',
+    );
     expect(
       within(screen.getByTestId('bot-overview-quiet-list')).getAllByTestId(
         /^bot-overview-session-row-/,
       ),
     ).toHaveLength(6);
 
-    // 切到资料页：未传 onOpenMemoryTopic 时单篇记忆行降级为非交互 div
-    await user.click(screen.getByRole('tab', { name: '资料' }));
+    // 切到配置页：未传 onOpenMemoryTopic 时单篇记忆行降级为非交互 div
+    await user.click(screen.getByTestId('bot-overview-tab-about'));
     const topicNode = screen.getByTestId(
       'bot-overview-memory-topic-sqlite-write-discipline',
     );
     expect(topicNode.tagName).toBe('DIV');
   });
 
-  it('resets native browser occlusion count to 0 when origin options disappear or page unmounts while dropdown is open', async () => {
+  it('resets native browser occlusion count to 0 when sessions become empty or page unmounts while filter dropdown is open', async () => {
     const user = userEvent.setup();
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     const sessionsWithOrigin = buildSampleSessions();
-    const sessionsWithoutOrigin: SessionThumbnailItem[] = [
-      {
-        id: 's-home-only',
-        title: '主对话',
-        kind: 'home',
-        lastMessagePreview: '仅主对话。',
-        state: 'quiet',
-        updatedAt: minutesAgo(1),
-      },
-    ];
 
     const { rerender, unmount } = render(
       <BotOverviewPage
@@ -580,11 +575,11 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     await user.click(screen.getByTestId('bot-overview-origin-filter'));
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
-    // 选项归零卸载下拉菜单时，遮挡计数必须立刻归零防泄漏
+    // 会话归零卸载下拉菜单时，遮挡计数必须立刻归零防泄漏
     rerender(
       <BotOverviewPage
         bot={SAMPLE_BOT}
-        sessions={sessionsWithoutOrigin}
+        sessions={[]}
         items={SAMPLE_ITEMS}
         about={SAMPLE_ABOUT}
         now={FIXED_NOW}
@@ -592,7 +587,7 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     );
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
-    // 重新有选项并打开菜单后直接卸载页面，遮挡计数同样归零
+    // 重新有会话并打开菜单后直接卸载页面，遮挡计数同样归零
     rerender(
       <BotOverviewPage
         bot={SAMPLE_BOT}
@@ -651,8 +646,8 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       'needs_you',
     );
 
-    // 切到「资料」切页
-    await user.click(screen.getByRole('tab', { name: '资料' }));
+    // 切到「配置」切页
+    await user.click(screen.getByTestId('bot-overview-tab-about'));
     const aboutPanel = screen.getByTestId('bot-overview-about');
 
     // 确认展示真实 Ello Bot 属性：模型、思考深度、权限档位、项目目录、连接器/技能、SOUL.md、MEMORY.md、单篇记忆、手动整理
@@ -744,12 +739,15 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     const root = screen.getByTestId('bot-overview-page');
     expect(screen.getByRole('tab', { name: /Chats/ })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /Items/ })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'About' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('tab', { name: 'Persona & Memory' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Config' })).toBeInTheDocument();
     expect(screen.getByTestId('bot-overview-load-earlier')).toHaveTextContent(
       '1 earlier',
     );
     expect(screen.getByTestId('bot-overview-origin-filter')).toHaveTextContent(
-      'Origin: All',
+      'Filter',
     );
     expect(
       screen.getByTestId('bot-overview-session-row-en-q-0').textContent,
@@ -765,14 +763,21 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
     );
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 
-    await user.click(screen.getByRole('tab', { name: 'About' }));
+    await user.click(screen.getByRole('tab', { name: 'Persona & Memory' }));
+    const staticMemory = screen.getByTestId('bot-overview-memory-static');
+    expect(staticMemory).toBeInTheDocument();
+    // 未提供交互回调时，静态记忆摘要降级为非交互只读块（零死按钮）
+    expect(within(staticMemory).queryAllByRole('button')).toHaveLength(0);
+    expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    await user.click(screen.getByRole('tab', { name: 'Config' }));
     expect(screen.getByText('Reasoning effort')).toBeInTheDocument();
     expect(screen.getByText('Read-only index')).toBeInTheDocument();
     expect(root.textContent).not.toContain('Tools');
     expect(root.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
 
-  it('isolates active-strip card menu from filtered-row menu without duplicate testids or overlapping popups', async () => {
+  it('renders pinned single-row home card and unified vertical session list with top toolbar filtering across all rows', async () => {
     const user = userEvent.setup();
     const onRenameSession = vi.fn();
     const onArchiveSession = vi.fn();
@@ -789,44 +794,29 @@ describe('SessionThumbnailCard & BotOverviewPage', () => {
       />,
     );
 
-    // 触发搜索筛选，使活跃会话 s-asking 同时出现在顶部活跃条与下方筛选列表
+    // 顶部统一工具栏位于主对话紧凑卡与纵向列表之上，且零横向活跃卡片条；默认标题「主对话」不重复渲染右侧徽标
+    expect(
+      screen.getByTestId('bot-overview-chats-toolbar'),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('bot-overview-home-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-overview-home-badge')).toBeNull();
+    expect(screen.getByTestId('bot-overview-active-list')).toBeInTheDocument();
+    expect(screen.queryByTestId('bot-overview-active-strip')).toBeNull();
+
+    // 搜索即时过滤整份列表，活跃会话仅以唯一纵向行呈现，绝不重复弹出双菜单
     await user.type(
       screen.getByRole('searchbox', { name: '搜索会话' }),
       'OneBot',
     );
-
-    // 顶部卡片菜单与列表行菜单拥有独立 data-testid，零重复
-    const cardMenus = screen.getAllByTestId(
-      'bot-overview-card-session-menu-s-asking',
-    );
     const rowMenus = screen.getAllByTestId(
       'bot-overview-session-menu-s-asking',
     );
-    expect(cardMenus).toHaveLength(1);
     expect(rowMenus).toHaveLength(1);
-    const cardMenu = cardMenus[0];
     const rowMenu = rowMenus[0];
-    if (!cardMenu || !rowMenu) {
-      throw new Error('Expected card and row menu triggers');
+    if (!rowMenu) {
+      throw new Error('Expected row menu trigger');
     }
 
-    // 打开顶部卡片菜单：DOM 中只弹出 1 个 dropdown-menu-content，绝不双弹窗重叠
-    await user.click(cardMenu);
-    expect(
-      document.querySelectorAll('[data-slot="dropdown-menu-content"]'),
-    ).toHaveLength(1);
-    expect(
-      screen.getByTestId('bot-overview-card-session-rename-s-asking'),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByTestId('bot-overview-session-rename-s-asking'),
-    ).not.toBeInTheDocument();
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
-
-    await user.keyboard('{Escape}');
-    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
-
-    // 打开筛选行菜单：同样只弹出 1 个 dropdown-menu-content
     await user.click(rowMenu);
     expect(
       document.querySelectorAll('[data-slot="dropdown-menu-content"]'),

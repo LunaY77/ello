@@ -249,6 +249,8 @@ func (h *Handler) InternalSwarmStatus(ctx context.Context, c *app.RequestContext
 		SwarmID:         optionalStringPtr(scopedSwarm),
 		TaskID:          req.TaskId,
 		CallerSessionID: scope.SessionID,
+		CallerBotID:     scope.BotID,
+		ExpectedSwarmID: scope.SwarmID,
 		Status:          statusPtr,
 		Limit:           limit,
 	})

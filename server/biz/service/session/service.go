@@ -344,6 +344,12 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 	if _, err := s.journal.InitSession(ctx, sid, cwd, bot.Name, effModel, nil, nil); err != nil {
 		return nil, err
 	}
+	if s.visuals != nil {
+		if _, scErr := s.visuals.EnsureScratchDir(sid); scErr != nil {
+			s.logger.WarnContext(ctx, "failed to pre-create session scratch directory",
+				"session_id", sid, "error", scErr)
+		}
+	}
 	return s.GetSession(ctx, sid)
 }
 

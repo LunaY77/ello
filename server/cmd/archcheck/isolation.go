@@ -70,6 +70,7 @@ func ScanIsolation(repoRoot, serverRoot string) ([]Finding, error) {
 		return nil, err
 	}
 	findings = append(findings, stubFindings...)
+	findings = append(findings, scanSkillDriftGates(repoRoot)...)
 	return findings, nil
 }
 

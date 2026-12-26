@@ -120,7 +120,7 @@ describe('LiveDeckOverlay', () => {
     resetPersistedDeckDrafts();
   });
 
-  it('hydrates work item detail, bidirectional dependencies, anchored transcript with Load earlier/later, and jumps back to source session', async () => {
+  it('hydrates flat work item detail, anchored transcript with Load earlier/later, and jumps back to source session', async () => {
     const backend = new FakeBackend();
     backend.workItems = [];
     backend.inbox = [];
@@ -152,25 +152,9 @@ describe('LiveDeckOverlay', () => {
       );
     if (!anchorRec) throw new Error('missing anchor record');
 
-    const upstream = makeWorkItem({
-      id: 'wi_up',
-      title: '后端原子附件落地',
-      status: 'done',
-      pending_inbox_count: 0,
-      pending_inbox_ids: [],
-    });
-    const downstream = makeWorkItem({
-      id: 'wi_down',
-      title: 'Bot 空间右侧栏收口',
-      status: 'waiting',
-      pending_inbox_count: 0,
-      pending_inbox_ids: [],
-      blocked_by_item_ids: ['wi_deck_1'],
-    });
     const main = makeWorkItem({
       id: 'wi_deck_1',
       session_id: session.id,
-      blocked_by_item_ids: ['wi_up'],
       source: {
         session_id: session.id,
         node_id: anchorRec.node_id ?? `seq-${anchorRec.seq}`,
@@ -178,25 +162,7 @@ describe('LiveDeckOverlay', () => {
         reachable: true,
       },
     });
-    backend.workItems.push(upstream, main, downstream);
-    backend.workItemDependencies.wi_deck_1 = [
-      {
-        item_id: 'wi_deck_1',
-        depends_on_item_id: 'wi_up',
-        created_at: '2026-12-22T07:50:00.000Z',
-        title: upstream.title,
-        status: 'done',
-      },
-    ];
-    backend.workItemDependencies.wi_down = [
-      {
-        item_id: 'wi_down',
-        depends_on_item_id: 'wi_deck_1',
-        created_at: '2026-12-22T07:55:00.000Z',
-        title: main.title,
-        status: 'needs_you',
-      },
-    ];
+    backend.workItems.push(main);
     backend.inbox.push(makeChoiceInbox({ session_id: session.id }));
 
     const user = userEvent.setup();
@@ -217,11 +183,6 @@ describe('LiveDeckOverlay', () => {
     expect(screen.getByTestId('location-probe')).toHaveTextContent(
       '/mission-control',
     );
-
-    // Bidirectional dependencies render both blocked_by & blocks
-    expect(
-      await within(dialog).findByTestId('deck-dependency-dep-wi_up'),
-    ).toHaveTextContent('后端原子附件落地');
 
     // Right pane loads real around_seq slice & supports Jump to source
     const transcript = within(dialog).getByTestId('deck-readonly-transcript');
@@ -1065,25 +1026,16 @@ describe('LiveDeckOverlay', () => {
     ).toBeNull();
   });
 
-  it('pushes navStack on subtask drill-down, pops back to parent on back shortcut before closing, and resolves ancestor breadcrumb on cold-open', async () => {
+  it('renders flat Deck without parent breadcrumb or subtask tree and closes directly on back shortcut without changing URL', async () => {
     const backend = new FakeBackend();
     backend.workItems = [];
     backend.inbox = [];
 
-    const rootItem = makeWorkItem({
-      id: 'wi_root_nav',
-      parent_item_id: null,
-      depth: 0,
-      title: '根任务：全仓体验优化',
-      status: 'in_progress',
-      pending_inbox_count: 0,
-      pending_inbox_ids: [],
-    });
     const parentItem = makeWorkItem({
       id: 'wi_parent_nav',
-      parent_item_id: 'wi_root_nav',
-      depth: 1,
-      title: '父任务：一叠导航与贴图',
+      parent_item_id: null,
+      depth: 0,
+      title: '父任务：一叠交互优化',
       status: 'in_progress',
       pending_inbox_count: 0,
       pending_inbox_ids: [],
@@ -1091,74 +1043,35 @@ describe('LiveDeckOverlay', () => {
     const childItem = makeWorkItem({
       id: 'wi_child_nav',
       parent_item_id: 'wi_parent_nav',
-      depth: 2,
-      title: '子任务：补齐返父按钮',
+      depth: 1,
+      title: '子任务：扁平展示校验',
       status: 'in_progress',
       pending_inbox_count: 0,
       pending_inbox_ids: [],
     });
-    backend.workItems.push(rootItem, parentItem, childItem);
+    backend.workItems.push(parentItem, childItem);
 
-    const user = userEvent.setup();
     mountLiveDeck(backend, '/mission-control');
 
-    // 1. 打开父任务并下钻到子任务 -> 栈中压入父任务
     act(() => {
-      getOverlaysActions().openDeckItem('wi_parent_nav');
+      getOverlaysActions().openDeckItem('wi_child_nav');
     });
 
     const dialog = await screen.findByTestId('deck-dialog');
     await waitFor(() => {
       expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-        '父任务：一叠导航与贴图',
+        '子任务：扁平展示校验',
       );
     });
+    // Zero parent breadcrumb, zero subtask list, zero extra parent detail fetch
+    expect(within(dialog).queryByTestId('deck-parent-breadcrumb')).toBeNull();
+    expect(
+      backend.requests.some(
+        (r) => r.method === 'GET' && r.path === '/v1/items/wi_parent_nav',
+      ),
+    ).toBe(false);
 
-    await user.click(
-      await within(dialog).findByTestId('deck-subtask-wi_child_nav'),
-    );
-    await waitFor(() => {
-      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-        '子任务：补齐返父按钮',
-      );
-    });
-
-    // 顶部面包屑应展示「根任务 › 父任务」
-    const breadcrumb = await within(dialog).findByTestId(
-      'deck-parent-breadcrumb',
-    );
-    await waitFor(() => {
-      expect(breadcrumb).toHaveTextContent('根任务：全仓体验优化');
-      expect(breadcrumb).toHaveTextContent('父任务：一叠导航与贴图');
-    });
-
-    // 2. 首次按返回快捷键（Alt+← / ⌘[）：优先弹出栈退回父任务，绝不关闭 Deck
-    const backKeyEvent = new KeyboardEvent('keydown', {
-      key: 'ArrowLeft',
-      code: 'ArrowLeft',
-      altKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    const macBackEvent = new KeyboardEvent('keydown', {
-      key: '[',
-      code: 'BracketLeft',
-      metaKey: true,
-      bubbles: true,
-      cancelable: true,
-    });
-    act(() => {
-      window.dispatchEvent(isMac() ? macBackEvent : backKeyEvent);
-    });
-
-    await waitFor(() => {
-      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-        '父任务：一叠导航与贴图',
-      );
-    });
-    expect(getOverlaysState().deck).not.toBeNull();
-
-    // 3. 栈空后再按一次返回快捷键：关闭 Deck 且不改 URL
+    // Back shortcut (Cmd+[ / Alt+ArrowLeft) closes Deck cleanly without mutating route URL
     act(() => {
       window.dispatchEvent(
         new KeyboardEvent(
@@ -1188,41 +1101,15 @@ describe('LiveDeckOverlay', () => {
     expect(screen.getByTestId('location-probe')).toHaveTextContent(
       '/mission-control',
     );
-
-    // 4. 冷打开孙任务（未经过父任务下钻）：仍通过 parent_item_id 解析出祖先面包屑并可一键跳转根任务
-    act(() => {
-      getOverlaysActions().openDeckItem('wi_child_nav');
-    });
-    const coldDialog = await screen.findByTestId('deck-dialog');
-    await waitFor(() => {
-      expect(
-        within(coldDialog).getByTestId('deck-item-title'),
-      ).toHaveTextContent('子任务：补齐返父按钮');
-    });
-    const coldBreadcrumb = await within(coldDialog).findByTestId(
-      'deck-parent-breadcrumb',
-    );
-    await waitFor(() => {
-      expect(coldBreadcrumb).toHaveTextContent('根任务：全仓体验优化');
-      expect(coldBreadcrumb).toHaveTextContent('父任务：一叠导航与贴图');
-    });
-
-    await user.click(
-      within(coldDialog).getByTestId('deck-ancestor-wi_root_nav'),
-    );
-    await waitFor(() => {
-      expect(
-        within(coldDialog).getByTestId('deck-item-title'),
-      ).toHaveTextContent('根任务：全仓体验优化');
-    });
   });
 
-  it('uploads pasted screenshots via POST /v1/items/{id}/attachments and localizes session.activity notices in Deck transcript', async () => {
+  it('uploads pasted screenshots via POST /v1/items/{id}/attachments and filters work-item lifecycle noise from Deck transcript', async () => {
     const backend = new FakeBackend();
     backend.workItems = [];
     backend.inbox = [];
 
     const session = backend.addSession({ title: 'UAT 专项排查' });
+    backend.startRun(session.id, 'run_paste_act');
     backend.appendRecord(session.id, {
       kind: 'system.notice',
       data: {
@@ -1238,6 +1125,36 @@ describe('LiveDeckOverlay', () => {
         },
       },
     });
+    backend.appendRecord(session.id, {
+      kind: 'item',
+      source_kind: 'work_item_comment',
+      data: {
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: '[work_item_comment] item=wi_paste_act comment_id=cmt_wake_1\n协议唤醒头不应出现在右栏',
+            },
+          ],
+        },
+        meta: { run_id: 'run_paste_act', at: '2026-12-24T03:01:00.000Z' },
+      },
+    });
+    backend.appendItem(session.id, {
+      type: 'function_call',
+      call_id: 'call_item_update',
+      name: 'item_set_status',
+      arguments: '{"status":"needs_you"}',
+    });
+    backend.appendOwnerMessage(session.id, '帮我排查长会话滚动位置');
+    backend.appendItem(session.id, {
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'output_text', text: '已复现问题，请补充现场截图。' }],
+    });
+    backend.endRun(session.id);
 
     const item = makeWorkItem({
       id: 'wi_paste_act',
@@ -1270,11 +1187,12 @@ describe('LiveDeckOverlay', () => {
       'deck-readonly-transcript',
     );
     await waitFor(() => {
-      expect(transcript).toHaveTextContent(
-        '[UAT 专项] 长会话默认落底 · 已创建（已规划）',
-      );
+      expect(transcript).toHaveTextContent('已复现问题，请补充现场截图。');
     });
+    expect(transcript).toHaveTextContent('帮我排查长会话滚动位置');
     expect(transcript.textContent).not.toContain('Created (Planned)');
+    expect(transcript.textContent).not.toContain('[work_item_comment]');
+    expect(transcript.textContent).not.toContain('item_set_status');
 
     // 在决策开放式输入框直接 Cmd+V 粘贴无文件名截图
     const input = await within(dialog).findByTestId('decision-reply-input');
@@ -1306,30 +1224,21 @@ describe('LiveDeckOverlay', () => {
     ).toBe(true);
   });
 
-  it('guards Deck back shortcuts while a foreground dialog is open, skips redundant parent detail fetches when cached, and retains succeeded attachments on partial multi-file failure', async () => {
+  it('guards Deck back shortcuts while a foreground dialog is open and retains succeeded attachments on partial multi-file failure', async () => {
     const backend = new FakeBackend();
     backend.workItems = [];
     backend.inbox = [];
 
-    const parentItem = makeWorkItem({
-      id: 'wi_p_cache',
+    const item = makeWorkItem({
+      id: 'wi_c_cache',
       parent_item_id: null,
       depth: 0,
-      title: '父任务：缓存命中验证',
-      status: 'in_progress',
-      pending_inbox_count: 0,
-      pending_inbox_ids: [],
-    });
-    const childItem = makeWorkItem({
-      id: 'wi_c_cache',
-      parent_item_id: 'wi_p_cache',
-      depth: 1,
-      title: '子任务：多文件上传校验',
+      title: '多文件上传校验',
       status: 'needs_you',
       pending_inbox_count: 1,
       pending_inbox_ids: ['inb_c_cache'],
     });
-    backend.workItems.push(parentItem, childItem);
+    backend.workItems.push(item);
     backend.inbox.push(
       makeChoiceInbox({
         id: 'inb_c_cache',
@@ -1368,7 +1277,6 @@ describe('LiveDeckOverlay', () => {
       return baseFetch(input, init);
     };
 
-    const user = userEvent.setup();
     renderWithProviders(
       <>
         <LocationProbe />
@@ -1378,35 +1286,17 @@ describe('LiveDeckOverlay', () => {
     );
 
     act(() => {
-      getOverlaysActions().openDeckItem('wi_p_cache');
+      getOverlaysActions().openDeckItem('wi_c_cache');
     });
 
     const dialog = await screen.findByTestId('deck-dialog');
     await waitFor(() => {
       expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-        '父任务：缓存命中验证',
+        '多文件上传校验',
       );
     });
-    const parentFetchesBeforeDrill = backend.requests.filter(
-      (r) => r.method === 'GET' && r.path === '/v1/items/wi_p_cache',
-    ).length;
 
-    // 1. 下钻到子任务：父任务已在缓存中，绝不再发多余 GET /v1/items/wi_p_cache
-    await user.click(
-      await within(dialog).findByTestId('deck-subtask-wi_c_cache'),
-    );
-    await waitFor(() => {
-      expect(within(dialog).getByTestId('deck-item-title')).toHaveTextContent(
-        '子任务：多文件上传校验',
-      );
-    });
-    expect(
-      backend.requests.filter(
-        (r) => r.method === 'GET' && r.path === '/v1/items/wi_p_cache',
-      ),
-    ).toHaveLength(parentFetchesBeforeDrill);
-
-    // 2. 前景模态（dialog !== null）打开时，按返回快捷键绝不弹栈或关闭一叠
+    // 1. 前景模态（dialog !== null）打开时，按返回快捷键绝不关闭一叠
     act(() => {
       getOverlaysActions().openDialog('palette');
     });
@@ -1437,7 +1327,7 @@ describe('LiveDeckOverlay', () => {
       getOverlaysActions().openDialog(null);
     });
 
-    // 3. 空文件与超限文件在 Base64 编码前即被拒绝，0 次上传请求
+    // 2. 空文件与超限文件在 Base64 编码前即被拒绝，0 次上传请求
     const input = await within(dialog).findByTestId('decision-reply-input');
     const hugeFile = new File(['x'], 'too-big.bin', {
       type: 'application/octet-stream',
@@ -1457,7 +1347,7 @@ describe('LiveDeckOverlay', () => {
       backend.requests.filter((r) => r.path.endsWith('/attachments')),
     ).toHaveLength(0);
 
-    // 4. 多文件上传：第 1 个成功、第 2 个服务端 500 -> 保留已成功的第 1 个附件
+    // 3. 多文件上传：第 1 个成功、第 2 个服务端 500 -> 保留已成功的第 1 个附件
     const okFile = new File(['img-1'], 'kept-shot.png', { type: 'image/png' });
     const failFile = new File(['img-2'], 'bad-shot.png', { type: 'image/png' });
     const dropEvt = new Event('drop', { bubbles: true, cancelable: true });

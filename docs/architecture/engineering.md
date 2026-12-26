@@ -15,7 +15,7 @@ ello/
 ├── AGENTS.md                       # 全仓架构红线、编码准则与提交流程
 ├── DESIGN.md                       # 全局视觉灰阶原则、Light/Dark Token 与动效曲线真值表
 ├── idl/                            # 唯一契约源（Protobuf）
-│   ├── public/                     # 11 份公开控制面契约 -> 生成 Go 路由/DTO、docs/openapi.json、cli/internal/api
+│   ├── public/                     # 公开控制面契约（含 auth_options.proto 路由鉴权选项）-> 生成 Go 路由/DTO、docs/openapi.json、cli/internal/api
 │   ├── internal/                   # 4 份本机内部桥接契约 -> 仅生成本机 /internal/v1/* 路由与 CLI 客户端
 │   └── third_party/                # google/api 与 Hertz api.proto 注解
 ├── server/                         # 控制面与执行节点模块（github.com/LunaY77/ello/server）
@@ -25,7 +25,7 @@ ello/
 │   │   ├── app/                    # 组合根构造器 DI、双 Hertz 装配、单 Run 令牌与优雅停机
 │   │   ├── router/                 # 11 个强类型生成式 DI 路由域（10 公开 + 1 agentbridge）
 │   │   ├── handler/                # 11 个协议绑定处理器域 + realtime（SSE/WS 网关）
-│   │   ├── middleware/             # Recovery、RequestID、OTel、NetworkBoundary、Auth、BodyLimit、Idempotency
+│   │   ├── middleware/             # Recovery、RequestID、OTel、ExtractRealClientIP、Auth、BodyLimit、Idempotency
 │   │   ├── pack/                   # StrictBinder 反走私绑定、FieldSet 补丁追踪与标准响应封装
 │   │   ├── service/                # 按业务子域内聚拆分的 11 个领域服务层（见下表）
 │   │   ├── dal/                    # SQLite WAL 显式双池、WriteTx Outbox、goose 迁移、gorm/gen、journal
@@ -36,18 +36,21 @@ ello/
 │   └── tests/                      # 跨模块集成测试（integration/）与真机实测套件（live/）
 ├── cli/                            # 独立命令行模块（github.com/LunaY77/ello/cli，零 server/ 依赖）
 │   ├── .golangci.yml               # CLI 模块独立 golangci-lint 2.x 配置
-│   ├── cmd/ello/                   # ello 二进制薄入口
-│   └── internal/                   # api（生成客户端）、commands（89 条可执行子命令）、output、transport（HTTP/UDS）
+│   ├── cmd/ello/                   # 独立 ello 二进制薄入口（唯一可发布二进制）
+│   ├── tools/skillgen/             # 纯标准库开发期技能生成与防漂移校验器
+│   └── internal/                   # api（client_gen.go + 单文件 endpoints.go）、clictx（共享运行时/错误包装/组合校验/路径沙箱）、commands（root.go + collab/workbench/automation/system 四域子包）、output、schemadata（openapi.json.gz）、skillsdata（bundle.json.gz）、transport（HTTP/SSE/UDS）
 ├── client/                         # 前端 pnpm 10 工作区（Node >= 22.18.0，推荐 Node 24 LTS）
 │   └── packages/
 │       ├── app/                    # @ello/app：React 19 + Compiler 1.0（三层变焦壳层 LiveAppSidebar/LiveTopBar/LiveProviderQuota、LiveAllBotsCanvas/LiveBotOverviewPage/SessionWorkbench、全局一叠 LiveDeckOverlay、/settings/usage LiveUsageSection、14 个 Feature 与 7 个扁平 Store）
 │       ├── desktop-contract/       # @ello/desktop-contract：Electron 主进程与渲染层共享 IPC 契约（含冻结帧捕获通道）
 │       └── desktop-electron/       # @ello/desktop-electron：Electron 40 主进程壳、自动拉起守护进程、44px 红绿灯校准、6-LRU 原生视口池与冻结帧生产接线
-├── skills/ello/                    # 官方 ello CLI 技能手册（与 server/biz/service/session/prompt/bundled/ello/ 镜像同步）
+├── skills-src/                     # 唯一手写技能真源（存根共享块、主指南、排障指南与 7 篇按需主题参考册）
+├── skills/                         # 由 skillgen 生成的极简官方存根（ello 与 ello-help，与 server/.../bundled/ 字节同步）
+├── resources/skills/               # 只增不减官方技能存根 SHA-256 发布指纹清单（released-digests.json）
 ├── integrations/magpie/            # Magpie 模型清单联动 ESM 插件
 ├── deploy/                         # Docker（含本地 Langfuse v4）、macOS launchd、Linux systemd 部署模板
 ├── scripts/                        # 离线冒烟、编译版 Go 全栈冒烟、Electron 40 冒烟与真模型验收脚本
-└── docs/                           # 横向 19 篇技术基础设施文档 + 纵向 13 篇 product/ 业务定稿规范 + openapi.json
+└── docs/                           # 横向 20 篇技术基础设施文档 + 纵向 13 篇 product/ 业务定稿规范 + openapi.json
 ```
 
 ### Go 服务层子包内聚与文件组织准则
@@ -122,6 +125,7 @@ flowchart LR
 | `cli-module-isolation` | `cmd/archcheck` | `cli/go.mod` 严禁引用 `server`、Hertz、`eino`、`cwgo`、GORM、`go-sqlite3` 或三大模型 SDK | 防止 `ello` CLI 膨胀或混入直连数据库逻辑 |
 | `node-stateless-isolation` | `cmd/archcheck` | 递归扫描 `cmd/ello-node` 全部本地传递导入，严禁触碰 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz | 保证跨主机执行节点绝对无状态、可独立轻量分发 |
 | `openapi-public-contract` | `cmd/archcheck` | 校验 `docs/openapi.json` 为合法 OpenAPI 3.x、操作数非空，且**包含 `0` 条 `/internal/` 路径** | 杜绝本机 Agent 内部桥接接口泄漏到公开契约 |
+| `ello.auth.route_auth` 声明式鉴权 | `cmd/idlgen` | 公开路由鉴权在 `idl/public/*.proto` 通过 `option (ello.auth.route_auth)` 唯一声明；生成期强制校验全部公开 RPC 显式配置合法角色/Scope 或 `public: true`，由 `middleware.BuildRouteMiddleware` 统一生成 `RegisterProtected` | 消除手写路由策略表漂移与漏配鉴权风险 |
 | `pkg/agent` 领域隔离 | `depguard` | `server/pkg/agent/**` 严禁 import `github.com/LunaY77/ello/server/biz/**` | 保持 Agent 内核领域无关、可零数据库毫秒级单测 |
 | `biz/handler` 分层隔离 | `depguard` | `server/biz/handler/**` 严禁直接 import `server/biz/dal/**` | 强制 HTTP 处理器通过构造器注入的 Service 接口读写状态 |
 | `handler-map-string-any` | `cmd/archcheck` | `server/biz/handler/**` 严禁出现 `map[string]any`（注：`biz/service/**` 合法的动态 JSON 载荷不作机械阻断，由代码审查把关可读性） | 确保 HTTP 协议边界 100% 绑定 `idl/` 生成的强类型 Proto DTO |
@@ -129,6 +133,7 @@ flowchart LR
 | `no-duplicate-handler-helper` / `no-fake-model-anchor` / `no-dal-adapters` | `cmd/archcheck` | 禁止在 `biz/pack` 外重复手写 JSON 解码/响应辅助函数、禁止伪造空引用锚点、禁止 `biz/dal/adapters/` 二次包装 | 统一错误处理信封，消除冗余胶水层 |
 | `no-stubs` / `no-internal-code-ids` | `cmd/archcheck` | `server/` 与 `cli/` 非生成生产源码严禁残留未实现占位标记（如待办注释、`not implemented`、`ErrNotImplemented`）及内部跟踪编号 | 杜绝半截空壳接口合入主干 |
 | `max-main-lines` | `cmd/archcheck` | 仅限制 `server/cmd/ello-server/main.go <= 120` 行 | 保持二进制入口极薄，防止业务逻辑倒灌进 `main` |
+| `ci-skills-paths` / `skills-generated-sync` / `skills-shared-stub-include` / `skills-token-budget` / `skills-released-digests` + `skillgen --check` | `cmd/archcheck` + `cli/tools/skillgen` + `cli` 单测 | 6 条技能与契约防漂移门禁：校验 CI 触发路径覆盖 `skills/**` / `skills-src/**` / `resources/skills/**`、`skills-src` 产物与 `openapi.json.gz` 字节零漂移、存根唯一共享块引用、Token 预算硬上限（存根 `<= 1,000` / `<= 800`、主指南 `<= 2,800`、参考册 `<= 3,200`）、命令树与引用交叉完整性，以及 `released-digests.json` 只增不减单调性（详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） | 彻底消灭手写手册、内嵌 OpenAPI 与真实 CLI 命令树之间的漂移 |
 | `golangci-lint fmt --diff` | `check_arch.sh` | 双 Go 模块（`server/` 与 `cli/`）格式与导入分组（标准库 / 第三方 / 本模块三段式）必须零差异 | 保证全仓代码排版统一 |
 
 ---
@@ -141,14 +146,15 @@ flowchart LR
 | :--- | :--- | :--- |
 | `make check` | 串行执行 `go-check` + `client-check` + `magpie-check` | 全栈或跨模块改动提交前离线总门禁 |
 | `make go-check` | `bash server/script/check_arch.sh` + 双模块 `golangci-lint run ./...` + `CGO_ENABLED=0 go test -count=1 ./...` | 纯 Go 后端与 CLI 架构、静态分析与全量单测门禁 |
-| `make openapi` | `bash server/script/gen_idl.sh` | 修改 `idl/{public,internal}/*.proto` 后幂等重生成 Go 路由/DTO、`docs/openapi.json` 与 `cli/internal/api/` |
+| `make openapi` | `bash server/script/gen_idl.sh` | 修改 `idl/{public,internal}/*.proto` 后幂等重生成 Go 路由/DTO、`docs/openapi.json`、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/` |
+| `cd cli && go run ./tools/skillgen --write` / `--check` | `cli/tools/skillgen` | 修改 `skills-src/**` 后确定性重生成 `skills/` 存根、`cli/internal/skillsdata/bundle.json.gz`、`server/.../bundled/` 存根与 `resources/skills/released-digests.json`，并校验零漂移 |
 | `bash server/script/gen_dal.sh` | 运行 `server/cmd/gen` | 手工更新 `server/biz/dal/model/*.go` 并注册至 `model.AllModels()` 后，重新生成 `server/biz/dal/query/` 强类型查询代码 |
 | `pnpm --dir client --filter @ello/app gen:api` | `openapi-typescript` + Prettier | `docs/openapi.json` 更新后同步生成前端 `src/lib/api/schema.d.ts` |
 | `make build` | `bash server/script/build.sh`（支持 `--stage-electron`） | `CGO_ENABLED=0` 编译 `ello-server`、`ello`、`ello-node`；传 `--stage-electron` 同步内置二进制到 Electron 资源目录 |
 | `make client-check` | `pnpm --dir client` 依次跑 `typecheck`、`lint`、`test`（含 4 项静态 UI 守卫与 WCAG 对比度门禁）及 `@ello/desktop-electron`、`@ello/app` 生产构建 | 纯前端与桌面壳层质量门禁 |
 | `make storybook-check` | `build-storybook` + `verify-storybook` | 构建 Storybook 10 并自动巡检全部 85 份 Story 的亮/暗双主题渲染与 `axe-core` 无障碍规则 |
 | `make magpie-check` | `cd integrations/magpie && node --test` | Magpie 模型清单插件单测 |
-| `./scripts/run-smoke.sh` / `make app-go-e2e` / `./scripts/run-live.sh go-e2e` | 隔离临时 `ELLO_HOME` + 动态端口 + 编译版 `ello-server` + 本地 `MockOpenAIServer` + Playwright | **L1 级全栈实测**：零外部模型费用验证真实 Go 控制面 + HTTP/SSE/WS 全链路（全部 10 份 `e2e/*.spec.ts` 套件） |
+| `./scripts/run-smoke.sh` / `make app-go-e2e` | 隔离临时 `ELLO_HOME` + 动态端口 + 编译版 `ello-server` + 本地 `MockOpenAIServer` + Playwright | **L1 级全栈实测**：零外部模型费用验证真实 Go 控制面 + HTTP/SSE/WS 全链路（全部 10 份 `e2e/*.spec.ts` 套件） |
 | `./scripts/run-electron-smoke.sh` | 构建桌面壳与生产打包产物（`file://.../app/dist/index.html`，零 Vite）+ 编译版 `ello-server` + Playwright Electron | **L3 级真机冒烟**：验证打包态 Electron 40 主进程托管、非 `18421` 端口发现、`DesktopApiProxy` 无 CORS 代理与实时同步（`e2e/live/electron-smoke.spec.ts`） |
 | `make langfuse-up` / `make langfuse-down` | `docker compose -f deploy/docker/compose.langfuse.yaml up -d / down` | 一键启停本机 `127.0.0.1:3000` Langfuse v4 可观测后台 |
 

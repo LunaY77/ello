@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -28,8 +29,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
-
-const callerScopeReqKey = "ello.internal_caller_scope"
 
 type callerScopeCtxKey int
 
@@ -72,7 +71,7 @@ func NewHandler(cfg Config) *Handler {
 // SetCallerScope attaches the authenticated run token scope to c.
 func SetCallerScope(c *app.RequestContext, scope *orchports.CallerScope) {
 	if c != nil && scope != nil {
-		c.Set(callerScopeReqKey, scope)
+		c.Set(middleware.AgentScopeReqKey, scope)
 	}
 }
 
@@ -83,9 +82,12 @@ func WithCallerScope(ctx context.Context, scope *orchports.CallerScope) context.
 
 func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*orchports.CallerScope, bool) {
 	if c != nil {
-		if v, ok := c.Get(callerScopeReqKey); ok {
+		if v, ok := c.Get(middleware.AgentScopeReqKey); ok {
 			if s, ok2 := v.(*orchports.CallerScope); ok2 && s != nil {
 				return s, true
+			}
+			if a, ok2 := v.(*middleware.AgentScope); ok2 && a != nil {
+				return orchScopeFromAgentScope(a), true
 			}
 			if b, ok2 := v.(*workitem.InternalCallerScope); ok2 && b != nil {
 				return &orchports.CallerScope{
@@ -99,12 +101,29 @@ func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*orchports.
 			}
 		}
 	}
+	if a, ok := middleware.AgentScopeFromRequest(ctx, c); ok && a != nil {
+		return orchScopeFromAgentScope(a), true
+	}
 	if ctx != nil {
 		if s, ok := ctx.Value(callerScopeKey).(*orchports.CallerScope); ok && s != nil {
 			return s, true
 		}
 	}
 	return nil, false
+}
+
+func orchScopeFromAgentScope(a *middleware.AgentScope) *orchports.CallerScope {
+	if a == nil {
+		return nil
+	}
+	return &orchports.CallerScope{
+		RunID:      a.RunID,
+		SessionID:  a.SessionID,
+		BotID:      a.BotID,
+		ProjectID:  a.ProjectID,
+		SwarmID:    a.SwarmID,
+		DispatchID: a.DispatchID,
+	}
 }
 
 // InternalErrorResponse matches the canonical Internal Agent Bridge error envelope.
@@ -181,26 +200,17 @@ func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContex
 }
 
 func assertScopeHeadersMatch(c *app.RequestContext, scope *orchports.CallerScope) error {
-	checks := [][2]string{
-		{"X-Ello-Run-Id", scope.RunID},
-		{"X-Ello-Session-Id", scope.SessionID},
-		{"X-Ello-Bot-Id", scope.BotID},
-		{"X-Ello-Swarm-Id", derefTrimmed(scope.SwarmID)},
-		{"X-Ello-Dispatch-Id", derefTrimmed(scope.DispatchID)},
-		{"X-Ello-Project-Id", derefTrimmed(scope.ProjectID)},
+	if scope == nil {
+		return nil
 	}
-	for _, pair := range checks {
-		provided := strings.TrimSpace(string(c.Request.Header.Peek(pair[0])))
-		if provided != "" && provided != pair[1] {
-			return errno.SwarmScopeForbidden.WithMessage(
-				fmt.Sprintf("Header %q does not match the authenticated run token scope.", strings.ToLower(pair[0])),
-			).WithDetails(map[string]string{
-				"header":   strings.ToLower(pair[0]),
-				"expected": pair[1],
-			})
-		}
-	}
-	return nil
+	return middleware.AssertAgentScopeHeadersMatch(c, &middleware.AgentScope{
+		RunID:      scope.RunID,
+		SessionID:  scope.SessionID,
+		BotID:      scope.BotID,
+		ProjectID:  scope.ProjectID,
+		SwarmID:    scope.SwarmID,
+		DispatchID: scope.DispatchID,
+	})
 }
 
 func derefTrimmed(p *string) string {
@@ -314,4 +324,70 @@ func validatePageLimit32(raw *int32, defaultVal, maxVal int) (int, error) {
 		return 0, errno.ValidationError.WithMessage(fmt.Sprintf("limit must be between 1 and %d.", maxVal))
 	}
 	return val, nil
+}
+
+func intOrDefault(raw *int32, defaultVal int) int {
+	if raw == nil {
+		return defaultVal
+	}
+	return int(*raw)
+}
+
+func boolOrDefault(raw *bool, defaultVal bool) bool {
+	if raw == nil {
+		return defaultVal
+	}
+	return *raw
+}
+
+func timeoutFromSeconds(raw *float64) time.Duration {
+	if raw == nil {
+		return 0
+	}
+	return time.Duration(*raw * float64(time.Second))
+}
+
+func rejectLiteralNullBody(c *app.RequestContext) error {
+	if bytes.Equal(bytes.TrimSpace(c.Request.Body()), []byte("null")) {
+		return errno.ValidationError.WithMessage("Request JSON body cannot be null.")
+	}
+	return nil
+}
+
+func (h *Handler) requireSwarm(msg string) error {
+	if h.swarm == nil {
+		return errno.ServiceUnavailable.WithMessage(msg)
+	}
+	return nil
+}
+
+func (h *Handler) requireMailbox() error {
+	if h.mailbox == nil {
+		return errno.ServiceUnavailable.WithMessage("Mailbox service is not configured.")
+	}
+	return nil
+}
+
+func (h *Handler) requireWorkflow() error {
+	if h.workflow == nil {
+		return errno.ServiceUnavailable.WithMessage("Workflow engine is not configured.")
+	}
+	return nil
+}
+
+func (h *Handler) requireWorkflowWritable() error {
+	if err := h.requireWorkflow(); err != nil {
+		return err
+	}
+	if h.checkDraining() {
+		return errno.ServerDraining
+	}
+	return nil
+}
+
+func (h *Handler) requireEventWaits() error {
+	if h.eventWaits == nil {
+		return errno.ServiceUnavailable.WithMessage("Event wait service is not configured.")
+	}
+	return nil
 }

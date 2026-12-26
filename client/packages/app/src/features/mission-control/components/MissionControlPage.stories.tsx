@@ -106,30 +106,9 @@ function createBaseBots(
       paused: false,
     },
     {
-      id: 'bot-researcher',
-      name: pick({ zh: '调研', en: 'Researcher' }),
-      avatar_ref: 'preset:researcher',
-      enabled: true,
-      paused: false,
-    },
-    {
       id: 'bot-docs',
       name: pick({ zh: '文档', en: 'Docs' }),
       avatar_ref: 'preset:studio',
-      enabled: true,
-      paused: false,
-    },
-    {
-      id: 'bot-qa',
-      name: pick({ zh: '验收', en: 'QA' }),
-      avatar_ref: 'preset:acceptance',
-      enabled: true,
-      paused: false,
-    },
-    {
-      id: 'bot-reviewer',
-      name: pick({ zh: '审查', en: 'Reviewer' }),
-      avatar_ref: 'preset:backend-reviewer',
       enabled: true,
       paused: false,
     },
@@ -139,15 +118,13 @@ function createBaseBots(
 function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
   bots: MissionControlBot[];
   items: MissionControlItem[];
-  childrenByParent: Record<string, MissionControlItem[]>;
-  needsYouChildren: MissionControlItem[];
   doneRootItems: MissionControlItem[];
   deckItemsById: Record<string, DeckItem>;
 } {
   const bots = createBaseBots(pick);
   const nameOf = (id: string) => bots.find((b) => b.id === id)?.name ?? id;
 
-  const child112 = makeWorkItem({
+  const item112 = makeWorkItem({
     id: 'wi-112',
     title: pick({
       zh: 'OneBot 默认用哪种连接？',
@@ -158,11 +135,6 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       en: 'Lock default reverse WS or HTTP transport mode and update docs',
     }),
     status: 'needs_you',
-    parent_item_id: 'wi-101',
-    parent_title: pick({
-      zh: '连接器适配器拆分与窄屏适配',
-      en: 'Connector split & narrow layout',
-    }),
     owner_bot_id: 'bot-backend',
     owner_bot_name: nameOf('bot-backend'),
     origin_bot_id: 'bot-lead',
@@ -185,84 +157,6 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       unresolved_threads: 0,
       url: 'https://github.com/LunaY77/ello/pull/402',
     },
-  });
-
-  const child113 = makeWorkItem({
-    id: 'wi-113',
-    title: pick({
-      zh: '调整 layout-math.ts 720px 窄屏断点',
-      en: 'Refactor layout-math.ts 720px breakpoint',
-    }),
-    done_means: pick({
-      zh: '在 720px 下保证零横向滚动条并通过全部响应式单测',
-      en: 'Ensure zero horizontal overflow at 720px and pass responsive tests',
-    }),
-    status: 'in_progress',
-    parent_item_id: 'wi-101',
-    parent_title: pick({
-      zh: '连接器适配器拆分与窄屏适配',
-      en: 'Connector split & narrow layout',
-    }),
-    owner_bot_id: 'bot-frontend',
-    owner_bot_name: nameOf('bot-frontend'),
-    origin_bot_id: 'bot-designer',
-    origin_bot_name: nameOf('bot-designer'),
-    session_id: 'sess-fe-layout',
-    updated_at: minutesAgo(2),
-  });
-
-  const child114 = makeWorkItem({
-    id: 'wi-114',
-    title: pick({
-      zh: '补齐 scoped token 按 Bot 过滤与回归单测',
-      en: 'Add scoped token per-bot filter and regression tests',
-    }),
-    done_means: pick({
-      zh: 'CLI 与控制面均按 bot_id 隔离连接器凭证读取',
-      en: 'Scope connector credentials by bot_id across CLI and server',
-    }),
-    status: 'done',
-    parent_item_id: 'wi-101',
-    parent_title: pick({
-      zh: '连接器适配器拆分与窄屏适配',
-      en: 'Connector split & narrow layout',
-    }),
-    owner_bot_id: 'bot-backend',
-    owner_bot_name: nameOf('bot-backend'),
-    origin_bot_id: 'bot-lead',
-    origin_bot_name: nameOf('bot-lead'),
-    session_id: 'sess-be-scope',
-    updated_at: minutesAgo(18),
-  });
-
-  const child120 = makeWorkItem({
-    id: 'wi-120',
-    title: pick({
-      zh: '暗色对比度矩阵 88 组回归',
-      en: 'Run 88-pair dark mode contrast matrix',
-    }),
-    status: 'done',
-    parent_item_id: 'wi-106',
-    owner_bot_id: 'bot-frontend',
-    owner_bot_name: nameOf('bot-frontend'),
-    origin_bot_id: 'bot-qa',
-    origin_bot_name: nameOf('bot-qa'),
-    updated_at: minutesAgo(15),
-  });
-
-  const child121 = makeWorkItem({
-    id: 'wi-121',
-    title: pick({
-      zh: '补齐 DeckDialog 焦点陷阱回归用例',
-      en: 'Add DeckDialog focus-trap regression spec',
-    }),
-    status: 'in_progress',
-    parent_item_id: 'wi-106',
-    owner_bot_id: 'bot-frontend',
-    owner_bot_name: nameOf('bot-frontend'),
-    origin_bot_id: 'bot-lead',
-    origin_bot_name: nameOf('bot-lead'),
-    updated_at: minutesAgo(6),
   });
 
   const item104 = makeWorkItem({
@@ -328,14 +222,6 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     owner_bot_name: nameOf('bot-lead'),
     session_id: 'sess-lead-connectors',
     updated_at: minutesAgo(12),
-    progress: {
-      total: 3,
-      done: 2,
-      cancelled: 0,
-      needs_you: 1,
-      in_progress: 1,
-      waiting: 0,
-    },
   });
 
   const item106 = makeWorkItem({
@@ -353,14 +239,6 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     owner_bot_name: nameOf('bot-frontend'),
     session_id: 'sess-fe-sb',
     updated_at: minutesAgo(8),
-    progress: {
-      total: 5,
-      done: 4,
-      cancelled: 0,
-      needs_you: 0,
-      in_progress: 1,
-      waiting: 0,
-    },
   });
 
   const item108 = makeWorkItem({
@@ -375,7 +253,6 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     }),
     status: 'waiting',
     waiting_note: pick({ zh: '苹果审核队列', en: 'App Review queue' }),
-    blocked_by_item_ids: ['wi-104'],
     owner_bot_id: 'bot-ops',
     owner_bot_name: nameOf('bot-ops'),
     session_id: 'sess-ops-tf',
@@ -393,8 +270,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
       en: 'Draft mobile change-seq catch-up and reconnect backoff spec',
     }),
     status: 'planned',
-    owner_bot_id: 'bot-researcher',
-    owner_bot_name: nameOf('bot-researcher'),
+    owner_bot_id: 'bot-backend',
+    owner_bot_name: nameOf('bot-backend'),
     session_id: 'sess-res-android',
     updated_at: hoursAgo(3),
   });
@@ -403,8 +280,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     makeWorkItem({
       id: 'wi-098',
       title: pick({
-        zh: '迁移 Playwright E2E 至真实编译版 Go ello-server',
-        en: 'Migrate Playwright E2E to compiled Go ello-server',
+        zh: 'Playwright E2E 接入真实编译版 Go ello-server',
+        en: 'Run Playwright E2E against compiled Go ello-server',
       }),
       status: 'done',
       owner_bot_id: 'bot-backend',
@@ -462,25 +339,6 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
           name: 'PR #396',
           kind: 'pr',
           statusLabel: pick({ zh: '已合入', en: 'Merged' }),
-        },
-      ],
-      subtasks: [
-        {
-          id: 'sub-pr-396',
-          title: pick({
-            zh: '合入连接器拆分 PR #396 与单测',
-            en: 'Merge connector split PR #396 & tests',
-          }),
-          status: 'done',
-          ownerBotName: nameOf('bot-backend'),
-          targetItemId: 'wi-114',
-        },
-        {
-          id: 'sub-onebot',
-          title: child112.title,
-          status: 'needs_you',
-          ownerBotName: nameOf('bot-backend'),
-          targetItemId: 'wi-112',
         },
       ],
       activities: [
@@ -594,8 +452,8 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
     },
     'wi-112': {
       id: 'wi-112',
-      title: child112.title,
-      doneMeans: child112.done_means,
+      title: item112.title,
+      doneMeans: item112.done_means,
       status: 'needs_you',
       waitStartedAt: Date.parse(minutesAgo(4)),
       waitLabel: pick({ zh: '4 分钟', en: '4m' }),
@@ -778,12 +636,7 @@ function createRichDataset(pick: (v: { zh: string; en: string }) => string): {
 
   return {
     bots,
-    items: [item104, item109, item101, item106, item108, item115],
-    childrenByParent: {
-      'wi-101': [child112, child113, child114],
-      'wi-106': [child120, child121],
-    },
-    needsYouChildren: [child112],
+    items: [item104, item109, item112, item101, item106, item108, item115],
     doneRootItems,
     deckItemsById,
   };
@@ -960,12 +813,6 @@ function InteractiveMissionControlStory({
   const { locale, pick } = useI18n();
   const initialData = useMemo(() => createRichDataset(pick), [pick]);
   const [items, setItems] = useState(initialData.items);
-  const [childrenByParent, setChildrenByParent] = useState(
-    initialData.childrenByParent,
-  );
-  const [needsYouChildren, setNeedsYouChildren] = useState(
-    initialData.needsYouChildren,
-  );
   const [deckItemsById, setDeckItemsById] = useState(initialData.deckItemsById);
 
   const handleDecisionSubmit = useCallback(
@@ -995,23 +842,6 @@ function InteractiveMissionControlStory({
             : it,
         ),
       );
-      setChildrenByParent((prev) => {
-        const next: Record<string, MissionControlItem[]> = {};
-        for (const [parentId, children] of Object.entries(prev)) {
-          next[parentId] = children.map((child) =>
-            child.id === itemId
-              ? {
-                  ...child,
-                  status: 'in_progress',
-                  pending_inbox_count: 0,
-                  pending_inbox_ids: [],
-                }
-              : child,
-          );
-        }
-        return next;
-      });
-      setNeedsYouChildren((prev) => prev.filter((c) => c.id !== itemId));
       setDeckItemsById((prev) => {
         const existing = prev[itemId];
         if (!existing) return prev;
@@ -1031,10 +861,7 @@ function InteractiveMissionControlStory({
   );
 
   const sidebarNeedsYou = useMemo<NeedsYouItem[]>(() => {
-    const allNeeds = [
-      ...items.filter((i) => i.status === 'needs_you'),
-      ...needsYouChildren.filter((c) => c.status === 'needs_you'),
-    ];
+    const allNeeds = items.filter((i) => i.status === 'needs_you');
     return allNeeds.map((it) => ({
       id: it.id,
       title: it.title,
@@ -1045,14 +872,12 @@ function InteractiveMissionControlStory({
         null,
       waitingDuration: '12m',
     }));
-  }, [initialData.bots, items, needsYouChildren]);
+  }, [initialData.bots, items]);
 
   return (
     <DesktopChromeFrame needsYouItems={sidebarNeedsYou}>
       <MissionControlPage
         items={items}
-        childrenByParent={childrenByParent}
-        needsYouChildren={needsYouChildren}
         doneRootItems={initialData.doneRootItems}
         bots={initialData.bots}
         deckItemsById={deckItemsById}
@@ -1074,40 +899,8 @@ function AllClearQuietStory() {
   const [globalEmpty, setGlobalEmpty] = useState(false);
 
   const quietItems = useMemo(
-    () =>
-      data.items
-        .filter((it) => it.status !== 'needs_you')
-        .map((it) =>
-          it.id === 'wi-101'
-            ? {
-                ...it,
-                progress: {
-                  ...it.progress,
-                  needs_you: 0,
-                  done: 2,
-                  in_progress: 1,
-                },
-              }
-            : it,
-        ),
+    () => data.items.filter((it) => it.status !== 'needs_you'),
     [data.items],
-  );
-
-  const quietChildren = useMemo(
-    () => ({
-      'wi-101': (data.childrenByParent['wi-101'] ?? []).map((c) =>
-        c.status === 'needs_you'
-          ? {
-              ...c,
-              status: 'in_progress' as const,
-              pending_inbox_count: 0,
-              pending_inbox_ids: [],
-            }
-          : c,
-      ),
-      'wi-106': data.childrenByParent['wi-106'] ?? [],
-    }),
-    [data.childrenByParent],
   );
 
   return (
@@ -1135,7 +928,6 @@ function AllClearQuietStory() {
       <DesktopChromeFrame height={560}>
         <MissionControlPage
           items={globalEmpty ? [] : quietItems}
-          childrenByParent={globalEmpty ? {} : quietChildren}
           doneRootItems={globalEmpty ? [] : data.doneRootItems}
           bots={data.bots}
           deckPresentation="contained"
@@ -1156,8 +948,6 @@ function IdleAndFilteredEmptyStory() {
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
         <MissionControlPage
           items={data.items}
-          childrenByParent={data.childrenByParent}
-          needsYouChildren={data.needsYouChildren}
           bots={data.bots}
           initialSelectedBotIds={['bot-docs']}
           headingLevel="h2"
@@ -1173,8 +963,6 @@ function IdleAndFilteredEmptyStory() {
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
         <MissionControlPage
           items={data.items}
-          childrenByParent={data.childrenByParent}
-          needsYouChildren={data.needsYouChildren}
           bots={data.bots}
           initialSearchText="nonexistent-pr-999"
           headingLevel="h2"
@@ -1215,8 +1003,6 @@ function LoadingAndErrorStory() {
       <div className="h-[340px] w-[960px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-md">
         <MissionControlPage
           items={recovered ? data.items : []}
-          childrenByParent={recovered ? data.childrenByParent : {}}
-          needsYouChildren={recovered ? data.needsYouChildren : []}
           bots={data.bots}
           error={
             recovered
@@ -1264,41 +1050,37 @@ function Narrow720pxStory() {
     },
   ];
 
-  const longChild = makeWorkItem({
-    id: 'wi-902',
-    title:
-      'InvestigateUnbreakableTokenOverflowInVeryLongRepositoryIdentifierhttps://github.com/org/super-long-repository-name/pull/99999',
-    done_means:
-      'Verify zero horizontal scrollbars across 720px container and stacked Deck dialog',
-    status: 'needs_you',
-    parent_item_id: 'wi-901',
-    parent_title:
-      'CrossPlatformDesktopLayoutHardeningAndNarrowViewportVerificationSuite',
-    owner_bot_id: 'bot-dist',
-    owner_bot_name: 'DistributedSystemsVerificationSpecialist',
-    origin_bot_id: 'bot-arch',
-    origin_bot_name: 'PrincipalArchitectureCoordinatorWithoutSpaces',
-    session_id: 'sess-narrow-902',
-    waiting_since: minutesAgo(14),
-    updated_at: minutesAgo(14),
-    github_pr_snapshot: {
-      ci_status: 'passed',
-      ci_summary: 'Checks green',
-      host: 'github.com',
-      kind: 'pr',
-      mergeable: 'mergeable',
-      number: 9999,
-      owner: 'LunaY77',
-      repo: 'ello',
-      state: 'open',
-      synced_at: minutesAgo(3),
-      title: 'fix(layout): eliminate horizontal overflow at 720px',
-      unresolved_threads: 1,
-      url: 'https://github.com/LunaY77/ello/pull/9999',
-    },
-  });
-
   const longItems: MissionControlItem[] = [
+    makeWorkItem({
+      id: 'wi-902',
+      title:
+        'InvestigateUnbreakableTokenOverflowInVeryLongRepositoryIdentifierhttps://github.com/org/super-long-repository-name/pull/99999',
+      done_means:
+        'Verify zero horizontal scrollbars across 720px container and stacked Deck dialog',
+      status: 'needs_you',
+      owner_bot_id: 'bot-dist',
+      owner_bot_name: 'DistributedSystemsVerificationSpecialist',
+      origin_bot_id: 'bot-arch',
+      origin_bot_name: 'PrincipalArchitectureCoordinatorWithoutSpaces',
+      session_id: 'sess-narrow-902',
+      waiting_since: minutesAgo(14),
+      updated_at: minutesAgo(14),
+      github_pr_snapshot: {
+        ci_status: 'passed',
+        ci_summary: 'Checks green',
+        host: 'github.com',
+        kind: 'pr',
+        mergeable: 'mergeable',
+        number: 9999,
+        owner: 'LunaY77',
+        repo: 'ello',
+        state: 'open',
+        synced_at: minutesAgo(3),
+        title: 'fix(layout): eliminate horizontal overflow at 720px',
+        unresolved_threads: 1,
+        url: 'https://github.com/LunaY77/ello/pull/9999',
+      },
+    }),
     makeWorkItem({
       id: 'wi-901',
       title:
@@ -1310,14 +1092,6 @@ function Narrow720pxStory() {
       owner_bot_name: 'PrincipalArchitectureCoordinatorWithoutSpaces',
       session_id: 'sess-narrow-901',
       updated_at: minutesAgo(9),
-      progress: {
-        total: 2,
-        done: 1,
-        cancelled: 0,
-        needs_you: 1,
-        in_progress: 0,
-        waiting: 0,
-      },
     }),
     makeWorkItem({
       id: 'wi-904',
@@ -1326,7 +1100,6 @@ function Narrow720pxStory() {
       done_means: 'Receive sign-off before enabling automatic region failover',
       status: 'waiting',
       waiting_note: 'External security architecture review board queue',
-      blocked_by_item_ids: ['wi-901', 'wi-902'],
       owner_bot_id: 'bot-ui',
       owner_bot_name: 'DesktopAccessibilityDesignEngineer',
       session_id: 'sess-narrow-904',
@@ -1334,30 +1107,10 @@ function Narrow720pxStory() {
     }),
   ];
 
-  const longChildren: Record<string, MissionControlItem[]> = {
-    'wi-901': [
-      longChild,
-      makeWorkItem({
-        id: 'wi-903',
-        title:
-          'VerifyKeyboardFocusRestorationAfterClosingStackedDeckOverlayAt720px',
-        status: 'done',
-        parent_item_id: 'wi-901',
-        owner_bot_id: 'bot-ui',
-        owner_bot_name: 'DesktopAccessibilityDesignEngineer',
-        origin_bot_id: 'bot-arch',
-        origin_bot_name: 'PrincipalArchitectureCoordinatorWithoutSpaces',
-        updated_at: minutesAgo(22),
-      }),
-    ],
-  };
-
   return (
     <DesktopChromeFrame width={720} height={680}>
       <MissionControlPage
         items={longItems}
-        childrenByParent={longChildren}
-        needsYouChildren={[longChild]}
         bots={longBots}
         deckPresentation="contained"
       />
@@ -1365,7 +1118,7 @@ function Narrow720pxStory() {
   );
 }
 
-/** 12+ 常驻 Bot 多选 Popover 搜索与活态条 +{K} 活跃动态折叠态。 */
+/** 14 个常驻 Bot：统一单下拉多选器按活跃中 / 其余常驻分组并支持按名搜索。 */
 function ManyBotsOverflowStory() {
   const { pick } = useI18n();
   const manyBots: MissionControlBot[] = useMemo(

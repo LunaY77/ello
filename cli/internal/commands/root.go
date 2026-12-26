@@ -1,6 +1,8 @@
-// Package commands wires the Cobra command tree for the standalone ello CLI.
-// It deliberately excludes daemon and SQLite operations (serve, db migrate)
-// which belong exclusively to ello-server.
+// Package commands wires the Cobra command tree for the standalone ello CLI
+// by assembling the four domain subpackages (collab, workbench, automation,
+// and system) on top of the shared clictx runtime. It deliberately excludes
+// daemon and SQLite operations (serve, db migrate) which belong exclusively
+// to ello-server.
 package commands
 
 import (
@@ -8,13 +10,28 @@ import (
 	"io"
 
 	"github.com/spf13/cobra"
+
+	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/commands/automation"
+	"github.com/LunaY77/ello/cli/internal/commands/collab"
+	"github.com/LunaY77/ello/cli/internal/commands/system"
+	"github.com/LunaY77/ello/cli/internal/commands/workbench"
+	"github.com/LunaY77/ello/cli/internal/output"
 )
 
 // Version is overridden via ldflags at release build time.
 var Version = "0.1.0"
 
+// ExitError re-exports clictx.ExitError so cli/cmd/ello and callers can inspect
+// semantic exit codes from commands.Execute without changing import paths.
+type ExitError = clictx.ExitError
+
+// GlobalFlags re-exports clictx.GlobalFlags for callers inspecting root flags.
+type GlobalFlags = clictx.GlobalFlags
+
 // Execute runs the ello CLI with explicit arguments and I/O streams, emitting
-// structured JSON or text errors for flag and command parsing failures.
+// compact deterministic JSON to stdout and RFC 7807 error envelopes to stderr
+// with global 6-tier semantic exit codes.
 func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	root, rt := newRootCmdWithRuntime(out, errOut)
 	if in != nil {
@@ -29,9 +46,14 @@ func Execute(args []string, in io.Reader, out, errOut io.Writer) error {
 	if errors.As(err, &exitErr) && exitErr.Reported {
 		return err
 	}
-	hint := "Run 'ello --help' to inspect available commands and flags."
-	_ = rt.printer().WriteError("INVALID_ARGS", err.Error(), hint)
-	return &ExitError{Code: 2, Err: err, Reported: true}
+	_ = rt.Printer().WriteError(output.ErrorDetail{
+		Type:      output.ErrorTypeURI("INVALID_ARGS"),
+		Code:      "INVALID_ARGS",
+		Message:   err.Error(),
+		Hint:      "Run 'ello --help' or 'ello <command> --help' to inspect valid commands and flags.",
+		Retryable: false,
+	})
+	return &ExitError{Code: output.ExitValidation, Err: err, Reported: true}
 }
 
 // NewRootCmd constructs the standalone ello control-plane CLI command tree.
@@ -40,80 +62,62 @@ func NewRootCmd(out, errOut io.Writer) *cobra.Command {
 	return root
 }
 
-func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) {
+func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *clictx.Runtime) {
 	// Security invariant: never populate credential flags from environment
 	// variables before Cobra flag registration. Cobra prints non-empty flag
 	// defaults in `--help`, which would leak bearer tokens into stdout/logs.
-	// All environment variables are resolved lazily in cliRuntime.
-	flags := &GlobalFlags{
-		BaseURL:  defaultControlPlaneURL,
+	// All environment variables are resolved lazily in clictx.Runtime.
+	flags := &clictx.GlobalFlags{
+		BaseURL:  clictx.DefaultControlPlaneURL,
 		JSONMode: true,
 	}
-	rt := &cliRuntime{
-		out:    out,
-		errOut: errOut,
-		flags:  flags,
-	}
+	rt := clictx.NewRuntime(out, errOut, flags, Version)
 
 	root := &cobra.Command{
 		Use:           "ello",
-		Short:         "Ello lightweight control-plane and Agent CLI",
-		Long:          "Ello lightweight control-plane and Agent CLI.",
+		Short:         "Ello AX-First control-plane CLI (compact JSON)",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	root.SetOut(out)
 	root.SetErr(errOut)
+	root.CompletionOptions.DisableDefaultCmd = true
 
 	pf := root.PersistentFlags()
-	pf.StringVar(&flags.BaseURL, "base-url", defaultControlPlaneURL, "Control-plane HTTP, HTTPS, or unix:// endpoint [env: ELLO_URL, ELLO_BASE_URL]")
-	pf.StringVar(&flags.URL, "url", "", "Alias for --base-url when not shadowed by a subcommand-local --url flag")
+	pf.StringVar(&flags.BaseURL, "base-url", clictx.DefaultControlPlaneURL, "Control-plane URL [ELLO_URL]")
+	pf.StringVar(&flags.URL, "url", "", "Alias for --base-url")
 	_ = pf.MarkHidden("url")
-	pf.StringVar(&flags.Token, "token", "", "Bearer token for control-plane authentication [env: ELLO_API_TOKEN]")
-	pf.StringVar(&flags.InternalURL, "internal-url", "", "Local-only Agent Bridge loopback HTTP or unix:// endpoint [env: ELLO_INTERNAL_URL]")
-	pf.StringVar(&flags.InternalToken, "internal-token", "", "Bearer token for Agent Bridge authentication [env: ELLO_RUN_TOKEN]")
-	pf.StringVar(&flags.DataDir, "data-dir", "", "Local Ello data directory for api.token and config [env: ELLO_DATA_DIR, ELLO_HOME]")
-	pf.BoolVar(&flags.JSONMode, "json", flags.JSONMode, "Emit machine-readable JSON output")
-	pf.BoolVar(&flags.TextMode, "text", false, "Emit plain tabular text output")
+	pf.StringVar(&flags.Token, "token", "", "Host Bearer token [ELLO_API_TOKEN]")
+	pf.StringVar(&flags.InternalURL, "internal-url", "", "Local bridge URL [ELLO_INTERNAL_URL]")
+	_ = pf.MarkHidden("internal-url")
+	pf.StringVar(&flags.InternalToken, "internal-token", "", "Agent Run token [ELLO_RUN_TOKEN]")
+	_ = pf.MarkHidden("internal-token")
+	pf.StringVar(&flags.DataDir, "data-dir", "", "Ello data directory [ELLO_DATA_DIR]")
+	pf.StringVar(&flags.Fields, "fields", "", "Project comma-separated JSON fields (e.g. id,title)")
+	pf.BoolVar(&flags.DryRun, "dry-run", false, "Validate locally and print planned request JSON")
+	pf.BoolVar(&flags.JSONMode, "json", true, "Emit compact JSON (default)")
+	_ = pf.MarkHidden("json")
 
-	root.AddCommand(
-		newVersionCmd(rt),
-		newTokenCmd(rt),
-		newConfigCmd(rt),
-		newDoctorCmd(rt),
-		newDevicesCmd(rt),
-		newMemoryCmd(rt),
-		newAskCmd(rt),
-		newBrowserCmd(rt),
-		newBotCmd(rt),
-		newGitHubCmd(rt),
-		newItemsCmd(rt),
-		newSpaceCmd(rt),
-		newDelegateCmd(rt),
-		newWaitCmd(rt),
-		newSwarmCmd(rt),
-		newMailCmd(rt),
-		newWorkflowCmd(rt),
-		newWorktreeCmd(rt),
-		newWhoAmICmd(rt),
-		newSessionCmd(rt),
-	)
+	collab.Register(root, rt)
+	workbench.Register(root, rt)
+	automation.Register(root, rt)
+	system.Register(root, rt)
+
+	enforceStrictSubcommandGroups(root)
 	return root, rt
 }
 
-func newVersionCmd(rt *cliRuntime) *cobra.Command {
-	return &cobra.Command{
-		Use:   "version",
-		Short: "Print ello CLI version metadata",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			p := rt.printer()
-			if rt.isJSON() {
-				return p.WriteJSON(map[string]any{
-					"binary":  "ello",
-					"version": Version,
-				})
+// enforceStrictSubcommandGroups ensures every non-runnable command group
+// rejects unknown subcommands with a Cobra argument error (exit code 2)
+// rather than silently printing help and exiting 0.
+func enforceStrictSubcommandGroups(cmd *cobra.Command) {
+	for _, sub := range cmd.Commands() {
+		if sub.HasSubCommands() && sub.RunE == nil && sub.Run == nil {
+			sub.Args = cobra.NoArgs
+			sub.RunE = func(c *cobra.Command, _ []string) error {
+				return c.Help()
 			}
-			return p.WriteLine("ello " + Version)
-		},
+		}
+		enforceStrictSubcommandGroups(sub)
 	}
 }

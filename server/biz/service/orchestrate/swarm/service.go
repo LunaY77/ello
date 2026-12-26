@@ -248,6 +248,9 @@ func (s *Service) Followup(ctx context.Context, in FollowupTaskInput) (*SpawnRes
 	if err != nil {
 		return nil, err
 	}
+	if err := verifyTaskCoordinatorCaller(existing, in.CallerSessionID, in.CallerBotID, nil, in.ExpectedSwarmID); err != nil {
+		return nil, err
+	}
 	if existing.Status == string(SwarmTaskCancelled) {
 		return nil, errno.SwarmInvalidState.WithMessage(
 			fmt.Sprintf("Task %q is cancelled and cannot be followed up.", existing.ID),
@@ -360,7 +363,7 @@ func (s *Service) Complete(ctx context.Context, in CompleteTaskInput) (*Complete
 	if dispatchID == "" && in.CallerDispatchID != nil {
 		dispatchID = strings.TrimSpace(*in.CallerDispatchID)
 	}
-	if err := s.verifyDispatchReportCaller(ctx, in.TaskID, dispatchID, in.CallerSessionID, in.CallerBotID, in.CallerDispatchID); err != nil {
+	if err := s.verifyDispatchReportCaller(ctx, in.TaskID, dispatchID, in.CallerSessionID, in.CallerBotID, in.CallerDispatchID, in.ExpectedSwarmID); err != nil {
 		return nil, err
 	}
 
@@ -421,6 +424,9 @@ func (s *Service) Status(ctx context.Context, in StatusInput) (*StatusSnapshot, 
 		if err != nil {
 			return nil, err
 		}
+		if err := s.verifyTaskParticipantOrSwarmScope(ctx, row, in.CallerSessionID, in.ExpectedSwarmID); err != nil {
+			return nil, err
+		}
 		if _, recErr := s.reconcileOrphanRunningTasksForSwarm(ctx, row.SwarmID); recErr != nil {
 			s.logger.Warn("swarm: runtime orphan task reconciliation failed", "swarm_id", row.SwarmID, "err", recErr)
 		}
@@ -449,6 +455,9 @@ func (s *Service) Status(ctx context.Context, in StatusInput) (*StatusSnapshot, 
 			Dispatches:     []DispatchView{},
 			CountsByStatus: map[string]int{},
 		}, nil
+	}
+	if err := s.verifySwarmReadCaller(ctx, resolvedSwarm, in.CallerSessionID, in.ExpectedSwarmID); err != nil {
+		return nil, err
 	}
 
 	if _, recErr := s.reconcileOrphanRunningTasksForSwarm(ctx, resolvedSwarm); recErr != nil {
@@ -779,7 +788,7 @@ func (s *Service) dispatchNonDuplicateEventWaits(
 func (s *Service) verifyDispatchReportCaller(
 	ctx context.Context,
 	taskID, dispatchID, callerSID, callerBotID string,
-	callerDispatchID *string,
+	callerDispatchID, expectedSwarmID *string,
 ) error {
 	if callerDispatchID != nil && strings.TrimSpace(*callerDispatchID) != "" && strings.TrimSpace(*callerDispatchID) != dispatchID {
 		return errno.SwarmScopeForbidden.WithMessage(
@@ -789,6 +798,12 @@ func (s *Service) verifyDispatchReportCaller(
 	taskRow, err := s.getTaskRow(ctx, taskID)
 	if err != nil {
 		return err
+	}
+	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
+		strings.TrimSpace(*expectedSwarmID) != taskRow.SwarmID {
+		return errno.SwarmScopeForbidden.WithMessage(
+			fmt.Sprintf("Task %q belongs to swarm %q, outside expected swarm %q.", taskRow.ID, taskRow.SwarmID, strings.TrimSpace(*expectedSwarmID)),
+		)
 	}
 	dispRow, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
 		Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).

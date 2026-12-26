@@ -7,6 +7,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
+)
+
+const (
+	atomicRenameMaxAttempts = 8
+	atomicRenameBaseDelay   = 5 * time.Millisecond
+	atomicRenameMaxDelay    = 100 * time.Millisecond
 )
 
 // ValidateSecretFilePath checks that path is a safe local destination for a
@@ -173,7 +180,7 @@ func ReplaceFileAtomic(dst string, content []byte, perm fs.FileMode, restrictSec
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, dst); err != nil {
+	if err := retryAtomicRename(tmpPath, dst, renameReplaceAtomic, isTransientRenameError, time.Sleep); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("atomic rename %s: %w", dst, err)
 	}
@@ -250,4 +257,30 @@ func publishExclusive(tmpPath, dst string, content []byte) (bool, error) {
 		return false, fmt.Errorf("close exclusive secret file: %w", err)
 	}
 	return true, nil
+}
+
+// retryAtomicRename performs renameFn with bounded exponential backoff only
+// when shouldRetry classifies the failure as transient (such as Windows
+// ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION during concurrent access).
+func retryAtomicRename(
+	src, dst string,
+	renameFn func(string, string) error,
+	shouldRetry func(error) bool,
+	sleepFn func(time.Duration),
+) error {
+	delay := atomicRenameBaseDelay
+	var lastErr error
+	for attempt := 0; attempt < atomicRenameMaxAttempts; attempt++ {
+		err := renameFn(src, dst)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		if !shouldRetry(err) || attempt == atomicRenameMaxAttempts-1 {
+			return err
+		}
+		sleepFn(delay)
+		delay = min(delay*2, atomicRenameMaxDelay)
+	}
+	return lastErr
 }

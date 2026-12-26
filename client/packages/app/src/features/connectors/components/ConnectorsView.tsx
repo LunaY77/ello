@@ -186,11 +186,11 @@ export function ConnectorsView({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-paper">
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-6 py-3">
-        <h1 className="text-sm font-semibold text-foreground">
-          {t('nav.connectors')}
-        </h1>
-        <div className="ml-auto flex shrink-0 items-center">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-6 py-5">
+        <div
+          data-testid="connectors-action-bar"
+          className="flex items-center justify-end gap-2"
+        >
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -218,8 +218,7 @@ export function ConnectorsView({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </header>
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
+
         {isLoading && visibleConnectors.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
             {pick({ zh: '正在加载连接器…', en: 'Loading connectors…' })}
@@ -257,10 +256,6 @@ export function ConnectorsView({
             ))}
           </div>
         )}
-
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          {t('conn.foot')}
-        </p>
       </div>
     </div>
   );

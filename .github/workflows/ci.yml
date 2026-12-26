@@ -115,7 +115,6 @@ jobs:
             (f) =>
               f.startsWith('client/packages/app/e2e/') ||
               f === 'client/packages/app/playwright.config.ts' ||
-              f === 'client/packages/app/playwright.go-server.config.ts' ||
               f === 'client/packages/app/package.json' ||
               f === 'client/packages/app/index.html' ||
               f === 'client/packages/app/vite.config.ts' ||
@@ -231,19 +230,72 @@ jobs:
           pnpm --dir client --filter @ello/app gen:api
           git diff --exit-code client/packages/app/src/lib/api/schema.d.ts
 
-      - name: Typecheck
-        run: pnpm --dir client typecheck
-
-      - name: Lint and format check
+      - name: Restore Prettier cache
         if: >-
           needs.changes.outputs.ci == 'true' ||
           needs.changes.outputs.client_app == 'true' ||
           needs.changes.outputs.client_desktop == 'true' ||
           needs.changes.outputs.e2e == 'true' ||
           needs.changes.outputs.magpie == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            client/packages/app/.prettiercache
+            client/packages/desktop-contract/.prettiercache
+            client/packages/desktop-electron/.prettiercache
+          key: client-prettier-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/.prettierrc*', 'client/packages/*/.prettierignore') }}-${{ github.sha }}
+          restore-keys: |
+            client-prettier-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/.prettierrc*', 'client/packages/*/.prettierignore') }}-
+
+      - name: Typecheck, lint, and format check (parallel)
+        env:
+          RUN_LINT_FORMAT: >-
+            ${{ needs.changes.outputs.ci == 'true' ||
+            needs.changes.outputs.client_app == 'true' ||
+            needs.changes.outputs.client_desktop == 'true' ||
+            needs.changes.outputs.e2e == 'true' ||
+            needs.changes.outputs.magpie == 'true' }}
         run: |
-          pnpm --dir client -r --if-present lint --no-cache
-          pnpm --dir client -r --if-present format:check
+          set -euo pipefail
+          LOG_DIR="${RUNNER_TEMP}/client-checks"
+          mkdir -p "${LOG_DIR}"
+
+          pnpm --dir client typecheck >"${LOG_DIR}/typecheck.log" 2>&1 &
+          PID_TSC=$!
+
+          PID_LINT=""
+          PID_FMT=""
+          if [ "${RUN_LINT_FORMAT}" = "true" ]; then
+            pnpm --dir client -r --if-present lint --no-cache >"${LOG_DIR}/lint.log" 2>&1 &
+            PID_LINT=$!
+            pnpm --dir client -r --if-present format:check >"${LOG_DIR}/format.log" 2>&1 &
+            PID_FMT=$!
+          fi
+
+          FAIL=0
+          wait_and_report() {
+            local label="$1"
+            local pid="$2"
+            local log_file="$3"
+            local rc=0
+            wait "${pid}" || rc=$?
+            echo "::group::${label} (exit ${rc})"
+            cat "${log_file}"
+            echo "::endgroup::"
+            if [ "${rc}" -ne 0 ]; then
+              echo "::error::${label} failed with exit code ${rc}"
+              FAIL=1
+            fi
+          }
+
+          wait_and_report "Typecheck" "${PID_TSC}" "${LOG_DIR}/typecheck.log"
+          if [ -n "${PID_LINT}" ]; then
+            wait_and_report "ESLint" "${PID_LINT}" "${LOG_DIR}/lint.log"
+          fi
+          if [ -n "${PID_FMT}" ]; then
+            wait_and_report "Prettier format check" "${PID_FMT}" "${LOG_DIR}/format.log"
+          fi
+          exit "${FAIL}"
 
       - name: Unit tests and slowest test summary
         if: >-
@@ -475,9 +527,10 @@ jobs:
       - name: Build Go ello-server binary (CGO_ENABLED=0)
         run: |
           set -euo pipefail
-          OUT_ROOT="${RUNNER_TEMP}/ello-go-e2e-bin"
-          bash server/script/build.sh --out-dir "${OUT_ROOT}"
-          echo "ELLO_GO_SERVER_BIN=${OUT_ROOT}/linux-amd64/ello-server" >> "$GITHUB_ENV"
+          OUT_BIN="${RUNNER_TEMP}/ello-go-e2e-bin/ello-server"
+          mkdir -p "$(dirname "${OUT_BIN}")"
+          (cd server && CGO_ENABLED=0 go build -trimpath -o "${OUT_BIN}" ./cmd/ello-server)
+          echo "ELLO_GO_SERVER_BIN=${OUT_BIN}" >> "$GITHUB_ENV"
 
       - name: Run unified compiled Go ello-server Playwright E2E
         run: ./scripts/run-smoke.sh

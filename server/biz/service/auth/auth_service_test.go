@@ -912,3 +912,43 @@ func TestDeviceAuthBoundedCachesRespectCapacity(t *testing.T) {
 		}
 	}
 }
+
+type stubGUISubscriberCounter struct {
+	count int
+}
+
+func (s *stubGUISubscriberCounter) ActiveGUISubscriberCount() int {
+	return s.count
+}
+
+func TestBootstrapGetHealthDesktopOnline(t *testing.T) {
+	ctx := context.Background()
+	pair := openAuthTestDB(t, func() time.Time { return time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC) })
+	counter := &stubGUISubscriberCounter{count: 0}
+	bootSvc := authsvc.NewBootstrapService(
+		"1.0.0",
+		pair,
+		authsvc.NewSettingsService(pair, nil),
+		nil,
+		nil,
+		nil,
+		authsvc.WithGUISubscriberCounter(counter),
+	)
+
+	h0, err := bootSvc.GetHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetHealth(0): %v", err)
+	}
+	if h0.GetDesktopOnline() {
+		t.Fatalf("expected desktop_online=false with 0 GUI subscribers, got true")
+	}
+
+	counter.count = 2
+	h1, err := bootSvc.GetHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetHealth(2): %v", err)
+	}
+	if !h1.GetDesktopOnline() {
+		t.Fatalf("expected desktop_online=true with 2 GUI subscribers, got false")
+	}
+}

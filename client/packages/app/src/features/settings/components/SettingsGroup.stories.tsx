@@ -32,11 +32,6 @@ function SettingsGroupDemo({
                 ? '超长设置项标题用于验证在窄屏或长文案情况下不会把右侧控件挤出卡片边界导致横向溢出'
                 : '默认权限模式'
             }
-            description={
-              worstCase
-                ? '超长副文案说明：包含路径 /Users/developer/enterprise/monorepo/packages/core 与连续标识 very_long_identifier_without_spaces_1234567890。'
-                : '使用 Batch 1 标准 28px ui/select 下拉控件'
-            }
             control={
               <Select defaultValue="accept_edits">
                 <SelectTrigger
@@ -55,16 +50,16 @@ function SettingsGroupDemo({
             }
           />
           <SettingsRow
-            title="窗口聚焦时静默通知"
-            description="应用处于前台时不重复弹出系统通知"
-            control={<Switch defaultChecked aria-label="窗口聚焦时静默通知" />}
+            title="窗口在前台时不弹系统通知"
+            control={
+              <Switch defaultChecked aria-label="窗口在前台时不弹系统通知" />
+            }
           />
         </SettingsGroup>
 
         <SettingsGroup title="空组自动隐藏测试组">
           <SettingsRow
             title="仅匹配特定关键词的行"
-            description="当搜索词为「权限」时本行不渲染，整组连同外置标题自动隐藏"
             searchText="only-special-token"
             control={<Switch aria-label="仅匹配特定关键词的行" />}
           />

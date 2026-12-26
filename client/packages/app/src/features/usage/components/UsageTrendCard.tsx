@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import type {
   UsageProviderItem,
@@ -6,7 +6,7 @@ import type {
   UsageTrendMetric,
 } from './usage-section-types';
 import {
-  buildTrendChartGeometry,
+  buildDailyBarChartGeometry,
   findPeakDayIndex,
   formatReadableDayLabel,
   formatTokenCount,
@@ -27,10 +27,9 @@ export interface UsageTrendCardProps {
 }
 
 /**
- * 每日趋势折线/面积图卡片。
- *
- * - 支持在卡头微切换 `费用 | Tokens`；
- * - 悬停任意日期列显示垂直准星线、各引擎节点与单日精确明细（日期 · 费用 · Tokens）；
+ * 诚实的按日堆叠柱状图卡片（无平滑插值假峰）：
+ * - 支持在卡头切换 `费用 | Tokens`；
+ * - 按日绘制真实比例垂直柱（多引擎由底向上堆叠），悬停任意日期列显示淡底高亮与单日精确明细（日期 · 费用 · Tokens）；
  * - 纯 SVG + 语义 CSS 变量绘制，零硬编码颜色字面量，亮暗双主题自动适配。
  */
 export function UsageTrendCard({
@@ -40,8 +39,6 @@ export function UsageTrendCard({
   onMetricChange,
 }: UsageTrendCardProps) {
   const { locale, t, pick } = useChromeI18n();
-  const rawId = useId();
-  const gradPrefix = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
 
   const sortedProviders = useMemo(
@@ -53,7 +50,7 @@ export function UsageTrendCard({
   );
 
   const geometry = useMemo(
-    () => buildTrendChartGeometry(daily, sortedProviders, metric),
+    () => buildDailyBarChartGeometry(daily, sortedProviders, metric),
     [daily, sortedProviders, metric],
   );
 
@@ -67,10 +64,6 @@ export function UsageTrendCard({
       ? hoveredDayIdx
       : peakDayIdx;
   const readoutDay = readoutIdx !== null ? (daily[readoutIdx] ?? null) : null;
-  const crosshairDay =
-    hoveredDayIdx !== null && hoveredDayIdx < daily.length
-      ? (daily[hoveredDayIdx] ?? null)
-      : null;
 
   const cardTitle = pick({ zh: '每日趋势', en: 'Daily trend' });
   const chartAriaLabel =
@@ -140,7 +133,7 @@ export function UsageTrendCard({
       </div>
 
       {daily.length === 0 ? (
-        <div className="flex h-[156px] items-center justify-center text-xs text-muted-foreground">
+        <div className="flex h-[160px] items-center justify-center text-xs text-muted-foreground">
           {pick({ zh: '暂无每日趋势数据', en: 'No daily trend data' })}
         </div>
       ) : (
@@ -153,33 +146,10 @@ export function UsageTrendCard({
           <svg
             role="img"
             aria-label={chartAriaLabel}
+            data-chart-type="bar"
             viewBox={`0 0 ${geometry.width} ${geometry.height}`}
-            className="block h-[156px] w-full overflow-visible"
+            className="block h-[160px] w-full overflow-visible"
           >
-            <defs>
-              {geometry.series.map((s) => (
-                <linearGradient
-                  key={s.id}
-                  id={`${gradPrefix}-${s.id}`}
-                  x1="0"
-                  y1="0"
-                  x2="0"
-                  y2="1"
-                >
-                  <stop
-                    offset="0%"
-                    stopColor={s.colorCssVar}
-                    stopOpacity={0.22}
-                  />
-                  <stop
-                    offset="100%"
-                    stopColor={s.colorCssVar}
-                    stopOpacity={0}
-                  />
-                </linearGradient>
-              ))}
-            </defs>
-
             {/* 水平辅助网格线与 Y 轴刻度 */}
             {geometry.yTicks.map((tick, idx) => (
               <g key={idx}>
@@ -205,99 +175,76 @@ export function UsageTrendCard({
               </g>
             ))}
 
-            {/* 各引擎面积填充与平滑曲线 */}
-            {geometry.series.map((s) => (
-              <g key={s.id}>
-                <path d={s.areaPath} fill={`url(#${gradPrefix}-${s.id})`} />
-                <path
-                  d={s.linePath}
-                  fill="none"
-                  stroke={s.colorCssVar}
-                  strokeWidth={1.65}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </g>
-            ))}
-
-            {/* 悬停垂直准星与高亮点 */}
-            {hoveredDayIdx !== null && crosshairDay ? (
-              <g>
-                <line
-                  x1={
-                    daily.length === 1
-                      ? geometry.padLeft + geometry.usableWidth / 2
-                      : geometry.padLeft + hoveredDayIdx * geometry.stepX
-                  }
-                  x2={
-                    daily.length === 1
-                      ? geometry.padLeft + geometry.usableWidth / 2
-                      : geometry.padLeft + hoveredDayIdx * geometry.stepX
-                  }
-                  y1={geometry.padTop}
-                  y2={geometry.height - geometry.padBottom}
-                  stroke="var(--ring)"
-                  strokeDasharray="2.5 2.5"
-                  strokeWidth={1}
-                  strokeOpacity={0.7}
-                />
-                {geometry.series.map((s) => {
-                  const pt = s.points[hoveredDayIdx];
-                  if (!pt) return null;
-                  return (
-                    <circle
-                      key={s.id}
-                      cx={pt.x}
-                      cy={pt.y}
-                      r={3.1}
-                      fill={s.colorCssVar}
-                      stroke="var(--paper)"
-                      strokeWidth={1.5}
-                    />
-                  );
-                })}
-              </g>
-            ) : null}
-
-            {/* 不可见悬停命中列（严格钳制于 [padLeft, width - padRight] 内，绝不向右越界侵入相邻卡片） */}
-            {geometry.hitZones.map((zone) => {
-              const day = daily[zone.index];
-              if (!day) return null;
+            {/* 每日垂直柱（按引擎由底向上堆叠） */}
+            {geometry.columns.map((col) => {
+              const isHovered = hoveredDayIdx === col.index;
               return (
-                <rect
-                  key={day.date}
-                  data-testid={`usage-trend-col-${zone.index}`}
-                  x={zone.x}
-                  y={geometry.padTop}
-                  width={zone.width}
-                  height={geometry.usableHeight}
-                  fill="transparent"
-                  onMouseEnter={() => {
-                    setHoveredDayIdx(zone.index);
-                  }}
-                />
+                <g key={col.date}>
+                  {isHovered ? (
+                    <rect
+                      x={col.slotX}
+                      y={geometry.padTop}
+                      width={col.slotWidth}
+                      height={geometry.usableHeight}
+                      fill="var(--foreground)"
+                      fillOpacity={0.045}
+                      rx={3}
+                    />
+                  ) : null}
+
+                  {col.segments.map((seg) => (
+                    <rect
+                      key={`${col.date}-${seg.id}`}
+                      data-testid={`usage-trend-bar-${col.index}-${seg.id}`}
+                      x={col.barX}
+                      y={seg.y}
+                      width={col.barWidth}
+                      height={seg.height}
+                      rx={seg.isTop ? 2 : 0}
+                      fill={seg.colorCssVar}
+                      fillOpacity={
+                        hoveredDayIdx === null || isHovered ? 0.9 : 0.45
+                      }
+                    />
+                  ))}
+
+                  {/* 整列悬停命中热区 */}
+                  <rect
+                    data-testid={`usage-trend-col-${col.index}`}
+                    x={col.slotX}
+                    y={geometry.padTop}
+                    width={col.slotWidth}
+                    height={geometry.usableHeight}
+                    fill="transparent"
+                    onMouseEnter={() => {
+                      setHoveredDayIdx(col.index);
+                    }}
+                  />
+                </g>
               );
             })}
 
             {/* X 轴起止与中点刻度 */}
             {geometry.xTickIndices.map((idx) => {
-              const day = daily[idx];
-              if (!day) return null;
-              const x =
-                daily.length === 1
-                  ? geometry.padLeft + geometry.usableWidth / 2
-                  : geometry.padLeft + idx * geometry.stepX;
+              const col = geometry.columns[idx];
+              if (!col) return null;
               const anchor =
-                daily.length === 1
+                geometry.columns.length === 1
                   ? 'middle'
                   : idx === 0
                     ? 'start'
-                    : idx === daily.length - 1
+                    : idx === geometry.columns.length - 1
                       ? 'end'
                       : 'middle';
+              const x =
+                anchor === 'start'
+                  ? col.barX
+                  : anchor === 'end'
+                    ? col.barX + col.barWidth
+                    : col.centerX;
               return (
                 <text
-                  key={`${day.date}-${idx}`}
+                  key={`${col.date}-${idx}`}
                   x={x}
                   y={geometry.height - 5}
                   textAnchor={anchor}
@@ -305,7 +252,7 @@ export function UsageTrendCard({
                   fontSize={9.5}
                   fontFamily="var(--font-mono)"
                 >
-                  {day.label}
+                  {col.label}
                 </text>
               );
             })}

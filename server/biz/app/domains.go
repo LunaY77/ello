@@ -219,6 +219,7 @@ func initWorkspaceAndRuntime(
 	b.fileSvc = files.NewFileService(pair, files.FileServiceConfig{ElloHome: dataDir})
 	b.searchSvc = files.NewSearchService(pair, files.SearchServiceConfig{ElloHome: dataDir})
 	b.internalWorktree = wsrt.NewInternalWorktreeService(pair, b.workspaceSvc)
+	b.internalWorktree.SetPortCacheReader(b.portScanner.CachedPorts)
 	return nil
 }
 
@@ -272,9 +273,14 @@ func initBotAndSessionAndHarness(
 		HeartbeatInterval: opts.Config.Server.SSEHeartbeatInterval(),
 		Redactor:          redactor.Redactor(),
 	})
-	var globalPub workbench.GlobalEventPublisher
+	var (
+		globalPub  workbench.GlobalEventPublisher
+		guiCounter workbench.GUISubscriberCounter
+	)
 	if hub != nil && hub.Bus() != nil {
-		globalPub = globalEventBusAdapter{bus: hub.Bus()}
+		adapter := globalEventBusAdapter{bus: hub.Bus()}
+		globalPub = adapter
+		guiCounter = adapter
 	}
 	b.workbenchSvc = workbench.NewService(workbench.ServiceConfig{
 		DB:               pair,
@@ -283,7 +289,32 @@ func initBotAndSessionAndHarness(
 		Leases:           proc.NewLeaseManager(),
 		SessionPublisher: &SessionEventBusBridge{Bus: sessBus},
 		GlobalPublisher:  globalPub,
-		Redactor:         redactor.Redactor(),
+		GUICounter:       guiCounter,
+		WorkItemChecker: func(checkCtx context.Context, botID, sessionID, swarmID, itemID string) error {
+			if b.workItemSvc == nil {
+				return nil
+			}
+			var swarmPtr *string
+			if trimmed := strings.TrimSpace(swarmID); trimmed != "" {
+				swarmPtr = &trimmed
+			}
+			_, err := b.workItemSvc.InternalGetItem(checkCtx, workitem.InternalCallerScope{
+				BotID:     strings.TrimSpace(botID),
+				SessionID: strings.TrimSpace(sessionID),
+				SwarmID:   swarmPtr,
+			}, itemID)
+			return err
+		},
+		ProjectVisible: func(checkCtx context.Context, botID, boundProjectID, targetProjectID string) (bool, error) {
+			if b.internalWorktree == nil {
+				return false, nil
+			}
+			return b.internalWorktree.IsProjectVisible(checkCtx, wsrt.InternalWorktreeScope{
+				BotID:     strings.TrimSpace(botID),
+				ProjectID: strings.TrimSpace(boundProjectID),
+			}, targetProjectID)
+		},
+		Redactor: redactor.Redactor(),
 	})
 
 	var globalActivity scheduler.GlobalRunActivityPublisher

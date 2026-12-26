@@ -349,7 +349,34 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
       screen.getByTestId('provider-quota-trigger-collapsed'),
     ).toHaveTextContent('100%');
 
-    // 收起态无窗口（未登录）补齐清晰读屏语义
+    // 收起态按量/24h 计量供应商：显示紧凑金额且不渲染 0% 细灰杠，绝不展示 --
+    rerender(
+      <ProviderQuotaTrigger
+        variant="collapsed"
+        providers={[
+          {
+            providerId: 'claude',
+            displayName: 'Claude',
+            iconKey: 'claude',
+            billingKind: 'metered',
+            meteredSummary: {
+              todayTokens: 98_000,
+              todayCostText: '$0.75',
+            },
+          },
+        ]}
+        host={{ name: 'macbook-pro', status: 'online' }}
+        nowMsOverride={NOW_MS}
+      />,
+    );
+    const meteredCollapsed = screen.getByTestId(
+      'provider-quota-trigger-collapsed',
+    );
+    expect(meteredCollapsed).toHaveTextContent('$0.75');
+    expect(meteredCollapsed.textContent).not.toContain('--');
+    expect(screen.queryByTestId('provider-quota-collapsed-bar')).toBeNull();
+
+    // 收起态无窗口（未登录）：显示单色供应商图标与读屏语义，不渲染 -- 与 0% 空条
     rerender(
       <ProviderQuotaTrigger
         variant="collapsed"
@@ -365,9 +392,15 @@ describe('ProviderQuotaTrigger & ProviderQuotaPopoverPanel', () => {
         nowMsOverride={NOW_MS}
       />,
     );
+    const signedOutCollapsed = screen.getByTestId(
+      'provider-quota-trigger-collapsed',
+    );
+    expect(signedOutCollapsed).toHaveAccessibleName(/Codex.*未登录/);
+    expect(signedOutCollapsed.textContent).not.toContain('--');
     expect(
-      screen.getByTestId('provider-quota-trigger-collapsed'),
-    ).toHaveAccessibleName(/Codex.*--.*未登录/);
+      screen.getByTestId('provider-quota-collapsed-icon'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('provider-quota-collapsed-bar')).toBeNull();
   });
 
   it('opens accessible Radix Popover dialog, symmetrically updates native browser occlusion, and releases on unmount', async () => {

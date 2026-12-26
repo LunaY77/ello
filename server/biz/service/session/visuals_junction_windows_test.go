@@ -81,6 +81,9 @@ func TestVisualsRejectsWindowsNTFSJunctionAndDanglingJunction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScratchDirFor sess2: %v", err)
 	}
+	if err := os.RemoveAll(scratch2); err != nil {
+		t.Fatalf("remove pre-created scratch2: %v", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(scratch2), 0o755); err != nil {
 		t.Fatalf("MkdirAll parent: %v", err)
 	}

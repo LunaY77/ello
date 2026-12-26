@@ -234,12 +234,12 @@ describe('Approvals/Deck pure queue, draft, and anchor logic', () => {
         nodeId: 'n4',
         seq: 5,
         runId: 'run-2',
-        role: 'activity',
+        role: 'needs_you_anchor',
         content: 'asked question',
       },
     ];
 
-    // Activity anchor with runId highlights both the activity and nearest preceding assistant reply in same run
+    // Needs-you anchor with runId highlights both the anchor strip and nearest preceding assistant reply in same run
     expect(
       resolveAnchoredTranscriptMessageIds(messages, {
         sessionId: 's1',
