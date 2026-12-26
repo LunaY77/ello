@@ -848,6 +848,8 @@ describe('Transcript', () => {
 
     const anchor = screen.getByTestId('run-error-trace-anchor');
     expect(anchor).toHaveAttribute('title', '4bf92f3577b34da6a3ce929d0e0e4736');
+    expect(anchor).not.toHaveAttribute('aria-label');
+    expect(anchor).toHaveTextContent('trace 4bf92f3577b3…');
     await user.click(anchor);
     expect(anchor).toHaveTextContent('已复制');
   });

@@ -120,7 +120,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `cli-module-isolation` | `cmd/archcheck` | `cli/go.mod` 严禁引用 `server`、Hertz、`eino`、`cwgo`、GORM、`go-sqlite3` 或三大模型 SDK | 防止 `ello` CLI 膨胀或混入直连数据库逻辑 |
 | `node-stateless-isolation` | `cmd/archcheck` | 递归扫描 `cmd/ello-node` 全部本地传递导入，严禁触碰 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz | 保证跨主机执行节点绝对无状态、可独立轻量分发 |
-| `openapi-public-contract` | `cmd/archcheck` | 校验 `docs/openapi.json` 为合法 OpenAPI 3.x、操作数非空，且**包含 `0` 条 `/internal/` 路径** | 保证全仓单一 `/v1/*` 控制面契约纯净无分叉 |
+| `openapi-public-contract` | `cmd/archcheck` | 校验 `docs/openapi.json` 为合法 OpenAPI 3.x、操作数非空、包含 `0` 条 `/internal/` 路径，并校验 `DefaultError`、`ProblemDetail`（含 `trace_id`）及 `ErrorCode` 35 项枚举与 `pkg/errno` 同步 | 保证全仓单一 `/v1/*` 控制面与错误契约纯净无漂移 |
 | `ello.auth.route_auth` 声明式鉴权 | `cmd/idlgen` | 公开路由鉴权在 `idl/public/*.proto` 通过 `option (ello.auth.route_auth)` 唯一声明；生成期强制校验全部公开 RPC 显式配置合法角色/Scope 或 `public: true`，由 `middleware.BuildRouteMiddleware` 统一生成 `RegisterProtected` | 消除手写路由策略表漂移与漏配鉴权风险 |
 | `pkg/agent` 领域隔离 | `depguard` | `server/pkg/agent/**` 严禁 import `github.com/LunaY77/ello/server/biz/**` | 保持 Agent 内核领域无关、可零数据库毫秒级单测 |
 | `biz/handler` 分层隔离 | `depguard` | `server/biz/handler/**` 严禁直接 import `server/biz/dal/**` | 强制 HTTP 处理器通过构造器注入的 Service 接口读写状态 |
@@ -129,7 +129,7 @@ flowchart LR
 | `no-duplicate-handler-helper` / `no-fake-model-anchor` / `no-dal-adapters` | `cmd/archcheck` | 禁止在 `biz/pack` 外重复手写 JSON 解码/响应辅助函数、禁止伪造空引用锚点、禁止 `biz/dal/adapters/` 二次包装 | 统一错误处理信封，消除冗余胶水层 |
 | `no-stubs` / `no-internal-code-ids` | `cmd/archcheck` | `server/` 与 `cli/` 非生成生产源码严禁残留未实现占位标记（如待办注释、`not implemented`、`ErrNotImplemented`）及内部跟踪编号 | 杜绝半截空壳接口合入主干 |
 | `max-main-lines` | `cmd/archcheck` | 仅限制 `server/cmd/ello-server/main.go <= 120` 行 | 保持二进制入口极薄，防止业务逻辑倒灌进 `main` |
-| `errno-no-inline-spec` / `errno-domain-owner` / `errno-openapi-sync` / `errno-client-sync` | `cmd/archcheck` | 禁止在 `pkg/errno` 外内联构造 `errno.Spec`、校验领域归属边界、校验 `server/pkg/errno` 35 项规范码与 `docs/openapi.json` `ErrorCode` 及前端 `client/packages/app/src/lib/errors.ts` 中英双语词典 100% 同步零残留 | 保证前后端错误码唯一真源、零私自造码与零漏译漂移 |
+| `no-unregistered-errno` / `errno-owner-boundary` / `no-raw-http-error-write` / `no-orphan-errno` / `errno-client-sync` | `cmd/archcheck` | 禁止在 `pkg/errno` 外构造未注册错误、校验非 `common` 错误码领域归属、禁止 Handler/Router 绕过 `pack.Error` 裸写 4xx/5xx、禁止孤儿错误码，并强制 `server/pkg/errno` 35 项规范码与 `client/packages/app/src/lib/errors.ts` 中英双语词典 100% 同步零残留 | 保证前后端错误码唯一真源、零私自造码与零漏译漂移 |
 | `ci-skills-paths` / `skills-generated-sync` / `skills-shared-stub-include` / `skills-token-budget` / `skills-released-digests` + `skillgen --check` | `cmd/archcheck` + `cli/tools/skillgen` + `cli` 单测 | 6 条技能与契约防漂移门禁：校验 CI 触发路径覆盖 `skills/**` / `skills-src/**` / `resources/skills/**`、`skills-src` 产物与 `openapi.json.gz` 字节零漂移、存根唯一共享块引用、Token 预算硬上限（存根 `<= 1,000` / `<= 800`、主指南 `<= 2,800`、参考册 `<= 3,200`）、命令树与引用交叉完整性，以及 `released-digests.json` 只增不减单调性（详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） | 彻底消灭手写手册、内嵌 OpenAPI 与真实 CLI 命令树之间的漂移 |
 | `golangci-lint fmt --diff` | `check_arch.sh` | 双 Go 模块（`server/` 与 `cli/`）格式与导入分组（标准库 / 第三方 / 本模块三段式）必须零差异 | 保证全仓代码排版统一 |
 

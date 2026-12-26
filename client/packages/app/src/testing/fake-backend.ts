@@ -220,7 +220,7 @@ function inferProblemOrigin(
 }
 
 function inferProblemRetryable(status: number, code: string): boolean {
-  if (RETRYABLE_CODES.has(code)) return true;
+  if (code.includes('.')) return RETRYABLE_CODES.has(code);
   return status === 429 || status === 502 || status === 503 || status === 504;
 }
 

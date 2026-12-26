@@ -387,9 +387,11 @@ export async function errorFromResponse(
 }
 
 const FALLBACK_CODES: Record<number, string> = {
+  400: 'common.invalid_request',
   401: 'auth.unauthenticated',
   403: 'auth.forbidden',
   404: 'common.not_found',
+  405: 'common.method_not_allowed',
   409: 'common.conflict',
   413: 'common.payload_too_large',
   415: 'common.unsupported_media',

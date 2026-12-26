@@ -198,9 +198,11 @@ describe('errorFromResponse flat RFC 9457 parser', () => {
 
   it('maps non-JSON fallback HTTP statuses to canonical domain.reason codes', async () => {
     const cases: readonly [number, string, boolean][] = [
+      [400, 'common.invalid_request', false],
       [401, 'auth.unauthenticated', false],
       [403, 'auth.forbidden', false],
       [404, 'common.not_found', false],
+      [405, 'common.method_not_allowed', false],
       [409, 'common.conflict', false],
       [413, 'common.payload_too_large', false],
       [415, 'common.unsupported_media', false],

@@ -281,10 +281,6 @@ export const RunErrorCard = memo(function RunErrorCard({
               type="button"
               data-testid="run-error-trace-anchor"
               title={diagnosticAnchor.value}
-              aria-label={pick({
-                zh: `复制排障标识 ${diagnosticAnchor.value}`,
-                en: `Copy diagnostic ID ${diagnosticAnchor.value}`,
-              })}
               onClick={handleCopyAnchor}
               className="ml-auto inline-flex cursor-pointer items-center gap-1 rounded-sm px-1.5 py-0.5 font-mono text-2xs text-muted-foreground transition-colors duration-[120ms] hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
@@ -292,6 +288,12 @@ export const RunErrorCard = memo(function RunErrorCard({
                 <>
                   <Check aria-hidden className="size-3 shrink-0" />
                   <span>{pick({ zh: '已复制', en: 'Copied' })}</span>
+                  <span className="sr-only">
+                    {pick({
+                      zh: `排障标识 ${diagnosticAnchor.value}`,
+                      en: `diagnostic ID ${diagnosticAnchor.value}`,
+                    })}
+                  </span>
                 </>
               ) : (
                 <>
@@ -299,6 +301,12 @@ export const RunErrorCard = memo(function RunErrorCard({
                   <span>
                     {diagnosticAnchor.kind === 'trace' ? 'trace ' : 'req '}
                     {shortDiagnosticId(diagnosticAnchor.value)}
+                  </span>
+                  <span className="sr-only">
+                    {pick({
+                      zh: `，复制排障标识 ${diagnosticAnchor.value}`,
+                      en: `, copy diagnostic ID ${diagnosticAnchor.value}`,
+                    })}
                   </span>
                 </>
               )}
