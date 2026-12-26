@@ -52,9 +52,9 @@ type DoctorLogHealthReport struct {
 	Hint            string              `json:"hint,omitempty"`
 }
 
-func evaluateDoctorLogHealth(dataDir string, inAgentRun bool, now time.Time) (DoctorLogHealthReport, DiagnosticCheck) {
+func evaluateDoctorLogHealth(dataDir string, hostRestricted bool, now time.Time) (DoctorLogHealthReport, DiagnosticCheck) {
 	otlpReport := inspectDoctorOTLPLogConfig()
-	if inAgentRun {
+	if hostRestricted {
 		report := DoctorLogHealthReport{
 			Status:    "skipped",
 			DirModeOK: true,
@@ -64,7 +64,7 @@ func evaluateDoctorLogHealth(dataDir string, inAgentRun bool, now time.Time) (Do
 			Name:   "log_health",
 			OK:     true,
 			Status: "skipped",
-			Detail: "skipped in scoped agent_run mode (host logs require host credentials)",
+			Detail: "skipped in host-restricted scope (host logs require host credentials)",
 		}
 	}
 

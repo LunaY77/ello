@@ -172,7 +172,7 @@ func collectDoctorReport(ctx context.Context, cmd *cobra.Command, rt *clictx.Run
 	credsReport, credCheck := evaluateDoctorCredentials(cmd, rt, baseURL, explicitToken, inAgentRun)
 	checks = append(checks, credCheck)
 
-	logHealthReport, logHealthCheck := evaluateDoctorLogHealth(dataDir, inAgentRun, time.Now().UTC())
+	logHealthReport, logHealthCheck := evaluateDoctorLogHealth(dataDir, rt.IsHostRestricted(cmd), time.Now().UTC())
 	checks = append(checks, logHealthCheck)
 
 	srvReport := DoctorServerReport{Checked: false}

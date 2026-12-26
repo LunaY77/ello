@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -524,19 +525,31 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 
 	// 5. GitHub over unified /v1/: ello github status under isolated offline gh config
 	// must route end-to-end through /v1/github/status and deterministically return
-	// structured JSON error code connector.auth_error without host gh login or network.
+	// flat RFC 9457 ProblemDetail connector.auth_error (exit 3) without host gh login or network.
 	ghOut, ghErr := runCLIRaw("github", "status", "--json")
 	if ghErr == nil {
 		t.Fatalf("expected non-zero exit for isolated unauthenticated ello github status, got output: %s", string(ghOut))
 	}
-	var ghErrEnv struct {
-		OK    bool `json:"ok"`
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
+	var exitErr *exec.ExitError
+	if !errors.As(ghErr, &exitErr) || exitErr.ExitCode() != 3 {
+		t.Fatalf("expected exit code 3 for connector.auth_error, got err=%v output=%s", ghErr, string(ghOut))
 	}
-	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghErrEnv); uErr != nil || ghErrEnv.OK || ghErrEnv.Error.Code != "connector.auth_error" {
-		t.Fatalf("unexpected isolated ello github status error payload: err=%v output=%s", uErr, string(ghOut))
+	var ghProblem struct {
+		Type      string `json:"type"`
+		Title     string `json:"title"`
+		Status    int    `json:"status"`
+		Detail    string `json:"detail"`
+		Code      string `json:"code"`
+		Origin    string `json:"origin"`
+		Retryable bool   `json:"retryable"`
+	}
+	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghProblem); uErr != nil ||
+		ghProblem.Code != "connector.auth_error" ||
+		ghProblem.Status != http.StatusBadGateway ||
+		ghProblem.Origin != "upstream" ||
+		ghProblem.Retryable ||
+		strings.TrimSpace(ghProblem.Detail) == "" {
+		t.Fatalf("unexpected isolated ello github status RFC 9457 payload: err=%v parsed=%+v output=%s", uErr, ghProblem, string(ghOut))
 	}
 }
 

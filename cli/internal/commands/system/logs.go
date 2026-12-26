@@ -379,7 +379,54 @@ func scanLogFiles(files []string, filter logFilter) logScanResult {
 	return res
 }
 
+// boundedGzipReader caps decompressed bytes delivered to the JSONL scanner at
+// limit and probes one extra byte past limit (reading at most limit+1 bytes
+// total via io.LimitReader) so exact-fit archives pass cleanly while oversized
+// archives surface an explicit truncation warning instead of silent EOF.
+type boundedGzipReader struct {
+	limited   io.Reader
+	limit     int64
+	delivered int64
+	truncated bool
+}
+
+func newBoundedGzipReader(r io.Reader, limit int64) *boundedGzipReader {
+	return &boundedGzipReader{
+		limited: io.LimitReader(r, limit+1),
+		limit:   limit,
+	}
+}
+
+func (b *boundedGzipReader) Read(p []byte) (int, error) {
+	if b.truncated {
+		return 0, io.EOF
+	}
+	remaining := b.limit - b.delivered
+	if remaining <= 0 {
+		var probe [1]byte
+		n, err := io.ReadFull(b.limited, probe[:])
+		if n > 0 {
+			b.truncated = true
+			return 0, io.EOF
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
+	}
+	n, err := b.limited.Read(p)
+	b.delivered += int64(n)
+	return n, err
+}
+
 func scanSingleLogFile(path string, onRecord func(map[string]any)) (corruptLines int, warning string) {
+	return scanSingleLogFileWithGzipLimit(path, maxGzipDecompressedBytes, onRecord)
+}
+
+func scanSingleLogFileWithGzipLimit(path string, maxGzipBytes int64, onRecord func(map[string]any)) (corruptLines int, warning string) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Sprintf("open %s: %v", filepath.Base(path), err)
@@ -388,7 +435,10 @@ func scanSingleLogFile(path string, onRecord func(map[string]any)) (corruptLines
 		_ = f.Close()
 	}()
 
-	var reader io.Reader = f
+	var (
+		reader    io.Reader = f
+		gzBounded *boundedGzipReader
+	)
 	if strings.HasSuffix(strings.ToLower(path), ".gz") {
 		gz, gzErr := gzip.NewReader(f)
 		if gzErr != nil {
@@ -397,7 +447,8 @@ func scanSingleLogFile(path string, onRecord func(map[string]any)) (corruptLines
 		defer func() {
 			_ = gz.Close()
 		}()
-		reader = io.LimitReader(gz, maxGzipDecompressedBytes)
+		gzBounded = newBoundedGzipReader(gz, maxGzipBytes)
+		reader = gzBounded
 	}
 
 	br := bufio.NewReaderSize(reader, logReadBufSize)
@@ -417,6 +468,9 @@ func scanSingleLogFile(path string, onRecord func(map[string]any)) (corruptLines
 			}
 			return corruptLines, fmt.Sprintf("read %s: %v", filepath.Base(path), readErr)
 		}
+	}
+	if gzBounded != nil && gzBounded.truncated {
+		return corruptLines, fmt.Sprintf("gzip archive %s exceeded %d-byte decompression limit; truncated", filepath.Base(path), maxGzipBytes)
 	}
 	return corruptLines, ""
 }

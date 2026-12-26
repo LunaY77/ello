@@ -435,6 +435,23 @@ func TestDoctorLogHealthFreshWarnPanicOTLPAndSecurity(t *testing.T) {
 		t.Fatalf("expected log_health.status=skipped in Agent Run, got %+v err=%v", agentDoc.LogHealth, uErr)
 	}
 
+	// 3b. Explicit --token ert_* without Agent Run env vars must also skip host
+	// log metadata scanning to match ello logs host-restricted boundaries.
+	t.Setenv("ELLO_RUN_TOKEN", "")
+	t.Setenv("ELLO_URL", "")
+	ertOut, _, ertErr := runCLI([]string{"doctor", "--data-dir", freshTmp, "--token", "ert_explicit_scoped_token"}, nil)
+	var ertExitErr *ExitError
+	if !errors.As(ertErr, &ertExitErr) || ertExitErr.Code != output.ExitRuntime {
+		t.Fatalf("expected doctor exit 1 for explicit ert_* host token, got err=%v out=%s", ertErr, ertOut)
+	}
+	var ertDoc system.DoctorReport
+	if uErr := json.Unmarshal([]byte(ertOut), &ertDoc); uErr != nil {
+		t.Fatalf("decode explicit ert_* doctor report: %v (%s)", uErr, ertOut)
+	}
+	if ertDoc.LogHealth.Status != "skipped" || ertDoc.LogHealth.LogDir != "" || ertDoc.LogHealth.DirExists || ertDoc.LogHealth.TotalBytes != 0 {
+		t.Fatalf("expected log_health skipped with zero host metadata for explicit --token ert_*, got %+v", ertDoc.LogHealth)
+	}
+
 	// 4. Symlink ELLO_LOG_DIR causes doctor log_health to fail closed (exit 1).
 	if runtime.GOOS != "windows" {
 		t.Setenv("ELLO_RUN_TOKEN", "")
