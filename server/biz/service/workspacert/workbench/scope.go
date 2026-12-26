@@ -696,7 +696,7 @@ func (s *Service) resolveExplicitScopeCandidates(
 		}}, nil
 
 	case wsfiles.FileScopeRootItemArtifacts:
-		if err := s.verifyManagedWorkItemExists(ctx, scopeRoot.ID); err != nil {
+		if err := s.assertManagedWorkItemReadable(ctx, caller, scopeRoot.ID); err != nil {
 			return nil, err
 		}
 		artDir, err := s.resolveManagedElloSubdir("items", scopeRoot.ID, "artifacts", false)
@@ -774,6 +774,46 @@ func (s *Service) verifyManagedWorkItemExists(ctx context.Context, itemID string
 				WithDetails(map[string]string{"entity": "work_item", "entity_id": itemID})
 		}
 		return fmt.Errorf("lookup work item %q: %w", itemID, err)
+	}
+	return nil
+}
+
+// assertManagedWorkItemReadable verifies work item existence and, for Agent Run
+// callers, enforces the canonical work-item read scope so private work-item
+// artifacts and attachments cannot be read across bots.
+func (s *Service) assertManagedWorkItemReadable(ctx context.Context, caller CallerScope, itemID string) error {
+	if err := s.verifyManagedWorkItemExists(ctx, itemID); err != nil {
+		return err
+	}
+	if !caller.IsAgentRun {
+		return nil
+	}
+	if s.workItemChecker != nil {
+		if err := s.workItemChecker(ctx, caller.BotID, caller.SessionID, caller.SwarmID, itemID); err != nil {
+			if errors.Is(err, errno.ResourceNotFound) {
+				return err
+			}
+			return errno.WorkbenchScopeForbidden.WithMessage(
+				fmt.Sprintf("Work item %q artifacts are outside caller read scope.", itemID),
+			)
+		}
+		return nil
+	}
+	if s.db != nil {
+		row, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
+			Where(s.db.ReaderQuery.WorkItem.ID.Eq(itemID)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.ResourceNotFound.WithMessage("Work item artifacts not found.").
+					WithDetails(map[string]string{"entity": "work_item", "entity_id": itemID})
+			}
+			return fmt.Errorf("lookup work item %q: %w", itemID, err)
+		}
+		if row.OwnerBotID != caller.BotID && (row.OriginBotID == nil || *row.OriginBotID != caller.BotID) {
+			return errno.WorkbenchScopeForbidden.WithMessage(
+				fmt.Sprintf("Work item %q artifacts are outside caller read scope.", itemID),
+			)
+		}
 	}
 	return nil
 }
@@ -1045,7 +1085,7 @@ func (s *Service) matchManagedCollabAbsPath(
 		if vErr != nil {
 			return workbenchFileRoot{}, "", false, errno.WorkbenchPathForbidden.WithMessage(vErr.Error())
 		}
-		if iErr := s.verifyManagedWorkItemExists(ctx, itemID); iErr != nil {
+		if iErr := s.assertManagedWorkItemReadable(ctx, caller, itemID); iErr != nil {
 			return workbenchFileRoot{}, "", false, iErr
 		}
 		artDir, dErr := s.resolveManagedElloSubdir("items", itemID, "artifacts", false)
@@ -1071,7 +1111,7 @@ func (s *Service) matchManagedCollabAbsPath(
 		if vErr != nil {
 			return workbenchFileRoot{}, "", false, errno.WorkbenchPathForbidden.WithMessage(vErr.Error())
 		}
-		if iErr := s.verifyManagedWorkItemExists(ctx, itemID); iErr != nil {
+		if iErr := s.assertManagedWorkItemReadable(ctx, caller, itemID); iErr != nil {
 			return workbenchFileRoot{}, "", false, iErr
 		}
 		attDir, dErr := s.resolveManagedElloSubdir("attachments", itemID, "", false)

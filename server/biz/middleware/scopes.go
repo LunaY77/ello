@@ -25,6 +25,7 @@ const (
 	ScopeWorktreesWrite = "worktrees:write"
 	ScopeWorkbenchRead  = "workbench:read"
 	ScopeWorkbenchWrite = "workbench:write"
+	ScopeWorkbenchFocus = "workbench:focus"
 	ScopeGitHubRead     = "github:read"
 	ScopeGitHubWrite    = "github:write"
 	ScopeMailAccess     = "collab:mail"
@@ -57,6 +58,7 @@ var apiWriteImpliedScopes = map[string]struct{}{
 	ScopeWorkflowsWrite: {},
 	ScopeWorktreesWrite: {},
 	ScopeWorkbenchWrite: {},
+	ScopeWorkbenchFocus: {},
 	ScopeGitHubWrite:    {},
 	ScopeMailAccess:     {},
 	ScopeDelegateAccess: {},
@@ -84,6 +86,7 @@ func DefaultAgentRunScopes() []string {
 		ScopeWorktreesWrite,
 		ScopeWorkbenchRead,
 		ScopeWorkbenchWrite,
+		ScopeWorkbenchFocus,
 		ScopeGitHubRead,
 		ScopeGitHubWrite,
 		ScopeMailAccess,

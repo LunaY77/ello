@@ -6,9 +6,9 @@
 
 ## 1. 模块物理隔离与编译红线
 
-- **独立模块与零服务端依赖**：`cli/go.mod` 独立维护，仅依赖 `github.com/spf13/cobra` 与 Go 标准库，**严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何模型 SDK 或未批准的第三方库**（由 `bash server/script/check_arch.sh` 机械守卫）。
+- **独立模块与零服务端依赖**：`cli/go.mod` 独立维护，仅允许依赖 `github.com/spf13/cobra`、纯 Go `github.com/itchyny/gojq`（锁定兼容 `go 1.25.0`、零 CGO）与 Go 标准库，**严禁引入 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite、任何模型 SDK、`coder/websocket`、`golang.org/x/term`、`golang.org/x/sys` 或其他未批准的第三方库**（由 `bash server/script/check_arch.sh` 机械守卫）。
 - **纯 Go 零 CGO 交叉编译**：`CGO_ENABLED=0` 在 macOS、Linux 与 Windows (`GOOS=windows GOARCH=amd64`) 上必须均可零报错编译，不嵌入任何数据库迁移或服务端维护命令（严禁暴露 `serve` 或 `db`）。
-- **契约自动生成**：`cli/internal/api/client_gen.go` 由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成代码；手写端点封装统一放入 `cli/internal/api/endpoints*.go`。
+- **契约与内嵌 OpenAPI 自动生成**：`cli/internal/api/client_gen.go` 与确定性 gzip 压缩内嵌资产 `cli/internal/schemadata/openapi.json.gz`（固定清空头部时间戳 `ModTime = time.Time{}` 与 `OS = 255`，保证两次运行零 diff 且零 `/internal/` 路径泄漏）均由 `make openapi`（`bash server/script/gen_idl.sh`）从顶层 `idl/` 自动生成，严禁手工篡改生成产物；手写端点封装统一放入 `cli/internal/api/endpoints*.go`。
 
 ---
 
@@ -32,12 +32,12 @@
 5. **统一 `/v1/` 客户端与 Fail-Closed 凭据边界**：
    - 控制面命令统一调用 `/v1/` 接口：Agent Run 环境使用受限 `ELLO_RUN_TOKEN`（`ert_*`）访问本机回环/UDS `/v1/`；宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并读取本机 `api.token`（或使用显式 `--token` / `ELLO_API_TOKEN`）。
    - **Fail-Closed 硬铁律**：只要环境中检测到任意 Agent Run 标记（`ELLO_RUN_TOKEN`、`ELLO_INTERNAL_URL`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话文件），**严禁静默回退读取宿主机 `api.token`**；凭据不完整时立即以退出码 `3` 报错。
-   - `ello token`、`ello devices list|revoke`、`ello github policy`、`ello bot delete`、`ello session list|new|send|stop` 等宿主专用命令在 Agent Run 上下文中本地预检直接返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
+   - `ello token`、`ello devices list|revoke`、`ello github policy`、`ello bot delete`、`ello events watch`、`ello session list|new|send|stream|stop` 等宿主专用命令在 Agent Run 上下文中本地预检直接返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
 6. **子命令退出码忠实传递**：
    - `ello terminal run --wait-exit` 与 `ello terminal wait --wait-exit` 在托管子命令返回 `command_ok:false` 或 `exit_code != 0` 时，必须完整输出含 `command_ok` 与 `exit_code` 的 JSON 并返回进程退出码 **`1`**，绝不假成功返回 `0`；`ello browser action|batch` 执行失败同理返回退出码 `1`。
    - 顶层 `ello --help` 保持极薄清晰（`< 500 tokens`），任何未注册的命令或子命令直接返回退出码 `2`。
 7. **无 GUI 独立完整可用**：
-   - 宿主机独立终端无需打开桌面 GUI 即可完成建 Bot（`ello bot create`）、建/发/停会话（`ello session new|send|stop`）、总览与管理工作树（`ello worktree ps|list|show|create|handover|release`）、受管终端与铺场（`ello terminal run|read|wait|kill|list|cleanup|stage`）、审批查撤（`ello approvals list|show|cancel`）、跨 Bot 委派与邮箱（`ello delegate *` / `ello mail *` / `ello wait *`）及健康体检（`ello doctor [--ping]`）。
+   - 宿主机独立终端无需打开桌面 GUI 即可完成离线契约自省与通用 `/v1/` 调用（`ello schema [query]`、`ello api <METHOD> <PATH> [--jq]`）、实时流式订阅（`ello events watch`、`ello session stream`、`ello session send --stream`）、无阻塞桌面导航（`ello open file|url|session|item|diff|bot|terminal`）、建 Bot（`ello bot create`）、建/发/停会话（`ello session new|send|stop`）、总览与管理工作树（`ello worktree ps|list|show|create|handover|release`）、受管终端与铺场（`ello terminal run|read|wait|kill|list|cleanup|stage`）、审批查撤（`ello approvals list|show|cancel`）、跨 Bot 委派与邮箱（`ello delegate *` / `ello mail *` / `ello wait *`）及健康体检（`ello doctor [--ping]`）。
    - 严禁引入人类向交互式 TTY 附着命令（如 `terminal attach`）。
 
 ---

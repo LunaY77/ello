@@ -23,6 +23,14 @@ type SSECommentWriter interface {
 // ServeGlobalSSE streams GlobalEventBus delta events, resync_required frames,
 // and 15s ": ping\n\n" heartbeats over Hertz pkg/protocol/sse.
 func (h *Hub) ServeGlobalSSE(ctx context.Context, c *app.RequestContext, lastEventID string, deviceID string, onClose func()) {
+	clientKind := string(c.QueryArgs().Peek("client"))
+	h.ServeGlobalSSEWithClient(ctx, c, lastEventID, deviceID, clientKind, onClose)
+}
+
+// ServeGlobalSSEWithClient streams GlobalEventBus events while tagging the
+// subscription with clientKind (e.g. "gui" for desktop/UI clients so
+// ActiveGUISubscriberCount distinguishes GUI windows from headless CLI watchers).
+func (h *Hub) ServeGlobalSSEWithClient(ctx context.Context, c *app.RequestContext, lastEventID, deviceID, clientKind string, onClose func()) {
 	streamID := string(c.QueryArgs().Peek("stream_id"))
 	if streamID == "" {
 		streamID = "gsse_" + strconv.FormatUint(h.streamSeq.Add(1), 10)
@@ -36,7 +44,7 @@ func (h *Hub) ServeGlobalSSE(ctx context.Context, c *app.RequestContext, lastEve
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	entry := h.registerStream(streamID, deviceID, cancel)
-	sub := h.bus.Subscribe(lastEventID, deviceID)
+	sub := h.bus.SubscribeWithClient(lastEventID, deviceID, clientKind)
 	writer := sse.NewWriter(c)
 
 	// Flush HTTP 200 OK headers and an initial ":connected\n" comment frame

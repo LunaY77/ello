@@ -43,12 +43,15 @@ func resolveWorkbenchCaller(
 		if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
 			return wswb.CallerScope{}, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
 		}
-		var projID, wtID string
+		var projID, wtID, swarmID string
 		if scope.ProjectID != nil {
 			projID = strings.TrimSpace(*scope.ProjectID)
 		}
 		if scope.WorktreeID != nil {
 			wtID = strings.TrimSpace(*scope.WorktreeID)
+		}
+		if scope.SwarmID != nil {
+			swarmID = strings.TrimSpace(*scope.SwarmID)
 		}
 		return wswb.CallerScope{
 			RunID:      strings.TrimSpace(scope.RunID),
@@ -56,6 +59,8 @@ func resolveWorkbenchCaller(
 			BotID:      strings.TrimSpace(scope.BotID),
 			ProjectID:  projID,
 			WorktreeID: wtID,
+			SwarmID:    swarmID,
+			IsAgentRun: true,
 		}, nil
 	}
 
@@ -479,6 +484,102 @@ func (h *Handler) WorkbenchCleanup(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pack.OK(c, resp)
+}
+
+// FocusWorkbench handles POST /v1/workbench/focus.
+// It enforces anti-focus-hijack boundaries (RoleAgentRun and non-local/non-admin
+// callers are locked to focus=false), validates target existence and scope
+// isolation, broadcasts a transient ui.navigate Global SSE event when a GUI
+// subscriber is online, and awaits optional acknowledgement.
+func (h *Handler) FocusWorkbench(ctx context.Context, c *app.RequestContext) {
+	svc, ok := h.requireWorkbench(c)
+	if !ok {
+		return
+	}
+	var req wsrtmodel.WorkbenchFocusRequest
+	fields, err := pack.BindPatch(c, &req)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	if !fields.Has("target_type") || strings.TrimSpace(req.GetTargetType()) == "" {
+		pack.Error(c, errno.ValidationError.WithMessage("target_type is required."))
+		return
+	}
+
+	caller, err := resolveFocusCaller(ctx, c)
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+
+	resp, err := svc.Focus(ctx, caller, wswb.FocusRequest{
+		TargetType: req.GetTargetType(),
+		TargetID:   req.GetTargetId(),
+		BotID:      req.GetBotId(),
+		SessionID:  req.GetSessionId(),
+		WorktreeID: req.GetWorktreeId(),
+		FilePath:   req.GetFilePath(),
+		Line:       intPtrFromInt32(req.Line),
+		URL:        req.GetUrl(),
+		Tab:        req.GetTab(),
+		Focus:      boolOrDefault(req.Focus, false),
+		RequestID:  req.GetRequestId(),
+	})
+	if err != nil {
+		pack.Error(c, err)
+		return
+	}
+	pack.OK(c, &wsrtmodel.WorkbenchFocusResponse{
+		Ok:             resp.OK,
+		RequestId:      resp.RequestID,
+		TargetType:     resp.TargetType,
+		TargetId:       resp.TargetID,
+		Focus:          resp.Focus,
+		DeliveredToGui: resp.DeliveredToGUI,
+		AckStatus:      resp.AckStatus,
+	})
+}
+
+func resolveFocusCaller(ctx context.Context, c *app.RequestContext) (wswb.FocusCaller, error) {
+	principal, ok := middleware.PrincipalFromRequest(c)
+	if ok && principal != nil && principal.IsAgentRun() {
+		scope := principal.AgentScope
+		if scope == nil {
+			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
+		}
+		if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
+			return wswb.FocusCaller{}, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+		}
+		var projID, wtID, swarmID string
+		if scope.ProjectID != nil {
+			projID = strings.TrimSpace(*scope.ProjectID)
+		}
+		if scope.WorktreeID != nil {
+			wtID = strings.TrimSpace(*scope.WorktreeID)
+		}
+		if scope.SwarmID != nil {
+			swarmID = strings.TrimSpace(*scope.SwarmID)
+		}
+		return wswb.FocusCaller{
+			IsAgentRun: true,
+			AllowFocus: false,
+			BotID:      strings.TrimSpace(scope.BotID),
+			SessionID:  strings.TrimSpace(scope.SessionID),
+			RunID:      strings.TrimSpace(scope.RunID),
+			ProjectID:  projID,
+			WorktreeID: wtID,
+			SwarmID:    swarmID,
+		}, nil
+	}
+
+	addr, isUnix, peerOK := middleware.ExtractRealClientIP(c)
+	isLocalPeer := isUnix || (peerOK && addr.IsLoopback())
+	allowFocus := ok && principal != nil && principal.Role == middleware.RoleLocalAdmin && isLocalPeer
+	return wswb.FocusCaller{
+		IsAgentRun: false,
+		AllowFocus: allowFocus,
+	}, nil
 }
 
 func parseWorkbenchBoolQuery(c *app.RequestContext, keys ...string) (bool, error) {

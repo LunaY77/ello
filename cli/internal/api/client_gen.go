@@ -6710,6 +6710,7 @@ type StreamEventsRequest struct {
 	After       int32  `json:"-"`
 	Ticket      string `json:"-"`
 	LastEventId string `json:"-"`
+	Client      string `json:"-"`
 }
 
 // StreamEventsResponse is an IDL-generated DTO for the Ello CLI.
@@ -7655,6 +7656,32 @@ type WorkbenchFileOpenResponse struct {
 	Line      int32  `json:"line,omitempty"`
 	Mode      string `json:"mode"`
 	AckStatus string `json:"ack_status"`
+}
+
+// WorkbenchFocusRequest is an IDL-generated DTO for the Ello CLI.
+type WorkbenchFocusRequest struct {
+	TargetType string `json:"target_type,omitempty"`
+	TargetId   string `json:"target_id,omitempty"`
+	BotId      string `json:"bot_id,omitempty"`
+	SessionId  string `json:"session_id,omitempty"`
+	WorktreeId string `json:"worktree_id,omitempty"`
+	FilePath   string `json:"file_path,omitempty"`
+	Line       int32  `json:"line,omitempty"`
+	Url        string `json:"url,omitempty"`
+	Tab        string `json:"tab,omitempty"`
+	Focus      bool   `json:"focus,omitempty"`
+	RequestId  string `json:"request_id,omitempty"`
+}
+
+// WorkbenchFocusResponse is an IDL-generated DTO for the Ello CLI.
+type WorkbenchFocusResponse struct {
+	Ok             bool   `json:"ok"`
+	RequestId      string `json:"request_id"`
+	TargetType     string `json:"target_type"`
+	TargetId       string `json:"target_id,omitempty"`
+	Focus          bool   `json:"focus"`
+	DeliveredToGui bool   `json:"delivered_to_gui"`
+	AckStatus      string `json:"ack_status"`
 }
 
 // WorkbenchLeaseView is an IDL-generated DTO for the Ello CLI.
@@ -9379,6 +9406,21 @@ func (c *Client) ExecuteBrowserTabBatch(ctx context.Context, req *ExecuteBrowser
 		return nil, fmt.Errorf("ExecuteBrowserTabBatch: %w", err)
 	}
 	resp.ensureNonNilSlices()
+	return &resp, nil
+}
+
+// FocusWorkbench calls POST /v1/workbench/focus.
+func (c *Client) FocusWorkbench(ctx context.Context, req *WorkbenchFocusRequest) (*WorkbenchFocusResponse, error) {
+	routePath := "/v1/workbench/focus"
+	var query url.Values
+	var body any
+	if req != nil {
+		body = req
+	}
+	var resp WorkbenchFocusResponse
+	if err := c.tr.DoJSON(ctx, "POST", routePath, query, body, &resp); err != nil {
+		return nil, fmt.Errorf("FocusWorkbench: %w", err)
+	}
 	return &resp, nil
 }
 
@@ -14979,6 +15021,9 @@ func (c *Client) StreamEvents(ctx context.Context, req *StreamEventsRequest) (*S
 		}
 		if req.Ticket != "" {
 			query.Set("ticket", req.Ticket)
+		}
+		if req.Client != "" {
+			query.Set("client", req.Client)
 		}
 	}
 	var body any

@@ -63,7 +63,7 @@ func run() error {
 	if err := generateCLIClient(repoRoot, idlDir, thirdPartyDir, allProtos); err != nil {
 		return err
 	}
-	fmt.Println("idlgen completed successfully (server/biz, docs/openapi.json, cli/internal/api/client_gen.go)")
+	fmt.Println("idlgen completed successfully (server/biz, docs/openapi.json, cli/internal/schemadata/openapi.json.gz, cli/internal/api/client_gen.go)")
 	return nil
 }
 

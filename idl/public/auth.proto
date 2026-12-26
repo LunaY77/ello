@@ -310,6 +310,7 @@ message StreamEventsRequest {
   int32 after = 1 [(api.query) = "after"];
   string ticket = 2 [(api.query) = "ticket"];
   string last_event_id = 3 [(api.header) = "Last-Event-ID"];
+  string client = 4 [(api.query) = "client"];
 }
 
 // StreamEventsResponse represents the text/event-stream response body of GET /v1/events/stream.

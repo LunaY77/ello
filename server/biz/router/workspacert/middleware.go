@@ -30,6 +30,12 @@ func (cfg MiddlewareConfig) routeMiddleware(op string) []app.HandlerFunc {
 			middleware.ScopeWorkbenchRead,
 			false,
 		)
+	case "FocusWorkbench":
+		return cfg.scopedAuthMw(
+			[]middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun},
+			middleware.ScopeWorkbenchFocus,
+			true,
+		)
 	case "WorkbenchTerminalRun",
 		"WorkbenchTerminalWait",
 		"WorkbenchTerminalKill",

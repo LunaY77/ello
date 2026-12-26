@@ -89,6 +89,7 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 	_ = pf.MarkHidden("json")
 
 	root.AddCommand(
+		newAPICmd(rt),
 		newApprovalsCmd(rt),
 		newAskCmd(rt),
 		newBotCmd(rt),
@@ -96,10 +97,13 @@ func newRootCmdWithRuntime(out, errOut io.Writer) (*cobra.Command, *cliRuntime) 
 		newDelegateCmd(rt),
 		newDevicesCmd(rt),
 		newDoctorCmd(rt),
+		newEventsCmd(rt),
 		newGitHubCmd(rt),
 		newItemsCmd(rt),
 		newMailCmd(rt),
 		newMemoryCmd(rt),
+		newOpenCmd(rt),
+		newSchemaCmd(rt),
 		newSessionCmd(rt),
 		newTerminalCmd(rt),
 		newTokenCmd(rt),
