@@ -724,7 +724,7 @@ func (a *automationExecutorAdapter) Execute(ctx context.Context, req ports.Autom
 	if err != nil {
 		return ports.AutomationExecutionOutcome{}, err
 	}
-	if strings.HasPrefix(req.AutomationName, "once-wait:") {
+	if req.IsOnceWait || strings.HasPrefix(strings.TrimSpace(req.AutomationName), "once-wait:") {
 		a.handleOnceWaitTriggeredNotices(ctx, sessID, req)
 	}
 	if req.OnSessionCreated != nil {
@@ -807,9 +807,17 @@ func (a *automationExecutorAdapter) Execute(ctx context.Context, req ports.Autom
 	}, nil
 }
 
+// isRealAutomationExecution reports whether req originates from a stored
+// automations row rather than a one-shot once_wait wake. Classification relies
+// on the explicit IsOnceWait flag and defensive once-wait guards instead of
+// requiring a specific automation ID prefix, so existing records with arbitrary
+// primary keys still create automation sessions linked via origin_automation_id.
 func isRealAutomationExecution(req ports.AutomationExecutionRequest) bool {
 	autoID := strings.TrimSpace(req.AutomationID)
-	if autoID == "" || !strings.HasPrefix(autoID, constants.PrefixAutomation) {
+	if autoID == "" || req.IsOnceWait {
+		return false
+	}
+	if strings.HasPrefix(autoID, constants.PrefixOnceWait) {
 		return false
 	}
 	return !strings.HasPrefix(strings.TrimSpace(req.AutomationName), "once-wait:")

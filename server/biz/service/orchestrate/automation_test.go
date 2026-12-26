@@ -281,6 +281,9 @@ func TestOnceWaitEventVsDeadlineSynctest(t *testing.T) {
 
 		eng, err := automation.NewAutomationEngine(
 			db, automation.WithAutomationWorkspaceRoot(tmpRoot), automation.WithAutomationPollInterval(5*time.Second), automation.WithAutomationSpawner(func(_ context.Context, fn func()) { go fn() }), automation.WithAutomationExecutor(stubExecutor{fn: func(_ context.Context, req ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
+				if !req.IsOnceWait {
+					t.Errorf("expected IsOnceWait=true for once_wait wake %q, got false", req.AutomationID)
+				}
 				wakeCount.Add(1)
 				wokeCh <- req.TriggerSource
 				return ports.AutomationExecutionOutcome{Status: "completed"}, nil
@@ -367,6 +370,9 @@ func TestOnceAutomationAtomicCASConcurrency(t *testing.T) {
 	var eventExecs, deadlineExecs atomic.Int32
 	eng, err := automation.NewAutomationEngine(
 		db, automation.WithAutomationWorkspaceRoot(tmpRoot), automation.WithAutomationExecutor(stubExecutor{fn: func(_ context.Context, req ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
+			if req.IsOnceWait {
+				t.Errorf("expected IsOnceWait=false for automation execution %q, got true", req.AutomationID)
+			}
 			if req.TriggerSource == ports.AutomationSourceEvent {
 				eventExecs.Add(1)
 			} else {

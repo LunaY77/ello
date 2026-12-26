@@ -1417,6 +1417,12 @@ func TestMigration00014AutomationsSchemaRoundTrip(t *testing.T) {
 	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
 	arunID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
 	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	// Seed a second pre-00014 record whose primary key does not use the auto_
+	// prefix to assert 00013 -> 00014 preserves arbitrary existing primary keys
+	// and keeps all linked session / run / change_event references intact.
+	retainedID := "patrol_01J_existing_014"
+	retainedRunID := "patrol_run_01J_existing_014"
+	retainedSessID := constants.MustNewPrefixedID(constants.PrefixSession)
 	runID := constants.MustNewPrefixedID(constants.PrefixRun)
 	rqID := constants.MustNewPrefixedID(constants.PrefixRunQueue)
 	obxID := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
@@ -1430,12 +1436,64 @@ func TestMigration00014AutomationsSchemaRoundTrip(t *testing.T) {
 	execSQL(`INSERT INTO bots (id, name, name_key, enabled, revision, created_at, updated_at) VALUES (?, 'M014', 'm014', 1, 1, ?, ?)`, botID, now, now)
 	execSQL(`INSERT INTO connectors (id, kind, name, enabled, revision, created_at, updated_at) VALUES (?, 'feishu', 'Feishu014', 1, 1, ?, ?)`, connID, now, now)
 	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, prompt, enabled, revision, created_at, updated_at) VALUES (?, 'Patrol 014', ?, 'manual', 'check', 1, 1, ?, ?)`, autoID, botID, now, now)
+	execSQL(`INSERT INTO workflows (id, name, bot_id, trigger_kind, schedule_expr, timezone, overlap_policy, prompt, delivery_policy, enabled, revision, created_at, updated_at) VALUES (?, 'Retained Patrol 014', ?, 'cron', '*/15 * * * *', 'Asia/Shanghai', 'queue', 'retained check', 'on_alert', 1, 3, ?, ?)`, retainedID, botID, now, now)
 	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, origin_workflow_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', ?, 'Auto Session', 1, ?, ?)`, sessID, botID, autoID, now, now)
+	execSQL(`INSERT INTO sessions (id, session_kind, bot_id, harness_id, origin_workflow_id, title, revision, created_at, updated_at) VALUES (?, 'workflow', ?, 'native', ?, 'Retained Session', 2, ?, ?)`, retainedSessID, botID, retainedID, now, now)
 	execSQL(`INSERT INTO runs (id, session_id, bot_id, harness_id, status, trigger_kind, priority, created_at) VALUES (?, ?, ?, 'native', 'completed', 'workflow', 10, ?)`, runID, sessID, botID, now)
 	execSQL(`INSERT INTO run_queue_items (id, session_id, input_id, payload_json, position, priority, trigger_kind, created_at, updated_at) VALUES (?, ?, 'inp_014', '{}', 0, 10, 'workflow', ?, ?)`, rqID, sessID, now, now)
 	execSQL(`INSERT INTO outbox_items (id, connector_id, peer_id, session_id, run_id, kind, idem_key, payload_json, created_at, updated_at) VALUES (?, ?, 'ou_1', ?, ?, 'workflow', 'idem_014', '{}', ?, ?)`, obxID, connID, sessID, runID, now, now)
 	execSQL(`INSERT INTO workflow_runs (id, workflow_id, session_id, run_id, trigger_source, status, started_at) VALUES (?, ?, ?, ?, 'manual', 'completed', ?)`, arunID, autoID, sessID, runID, now)
-	execSQL(`INSERT INTO change_events (entity, action, entity_id, created_at) VALUES ('workflow', 'created', ?, ?), ('workflow_run', 'created', ?, ?)`, autoID, now, arunID, now)
+	execSQL(`INSERT INTO workflow_runs (id, workflow_id, session_id, trigger_source, status, started_at) VALUES (?, ?, ?, 'schedule', 'completed', ?)`, retainedRunID, retainedID, retainedSessID, now)
+	execSQL(`INSERT INTO change_events (entity, action, entity_id, created_at) VALUES ('workflow', 'created', ?, ?), ('workflow_run', 'created', ?, ?), ('workflow', 'updated', ?, ?), ('workflow_run', 'created', ?, ?)`, autoID, now, arunID, now, retainedID, now, retainedRunID, now)
+
+	assertMigratedState := func(phaseLabel string) {
+		t.Helper()
+		autoRow, err := pair.ReaderQuery.Automation.WithContext(ctx).Where(pair.ReaderQuery.Automation.ID.Eq(autoID)).First()
+		if err != nil || autoRow.Name != "Patrol 014" {
+			t.Fatalf("%s: read migrated automation: row=%+v err=%v", phaseLabel, autoRow, err)
+		}
+		retainedRow, err := pair.ReaderQuery.Automation.WithContext(ctx).Where(pair.ReaderQuery.Automation.ID.Eq(retainedID)).First()
+		if err != nil || retainedRow.ID != retainedID || retainedRow.Name != "Retained Patrol 014" || retainedRow.BotID != botID || retainedRow.TriggerKind != "cron" || retainedRow.Timezone != "Asia/Shanghai" || retainedRow.OverlapPolicy != "queue" || retainedRow.DeliveryPolicy != "on_alert" || retainedRow.Revision != 3 {
+			t.Fatalf("%s: read retained primary-key automation: row=%+v err=%v", phaseLabel, retainedRow, err)
+		}
+		arunRow, err := pair.ReaderQuery.AutomationRun.WithContext(ctx).Where(pair.ReaderQuery.AutomationRun.ID.Eq(arunID)).First()
+		if err != nil || arunRow.AutomationID != autoID {
+			t.Fatalf("%s: read migrated automation_run: row=%+v err=%v", phaseLabel, arunRow, err)
+		}
+		retainedRunRow, err := pair.ReaderQuery.AutomationRun.WithContext(ctx).Where(pair.ReaderQuery.AutomationRun.ID.Eq(retainedRunID)).First()
+		if err != nil || retainedRunRow.AutomationID != retainedID || retainedRunRow.SessionID == nil || *retainedRunRow.SessionID != retainedSessID {
+			t.Fatalf("%s: read retained automation_run: row=%+v err=%v", phaseLabel, retainedRunRow, err)
+		}
+		sessRow, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessID)).First()
+		if err != nil || sessRow.SessionKind != "automation" || sessRow.OriginAutomationID == nil || *sessRow.OriginAutomationID != autoID {
+			t.Fatalf("%s: read migrated session: row=%+v err=%v", phaseLabel, sessRow, err)
+		}
+		retainedSessRow, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(retainedSessID)).First()
+		if err != nil || retainedSessRow.SessionKind != "automation" || retainedSessRow.OriginAutomationID == nil || *retainedSessRow.OriginAutomationID != retainedID || retainedSessRow.Title != "Retained Session" || retainedSessRow.Revision != 2 {
+			t.Fatalf("%s: read retained linked session: row=%+v err=%v", phaseLabel, retainedSessRow, err)
+		}
+		runRow, err := pair.ReaderQuery.Run.WithContext(ctx).Where(pair.ReaderQuery.Run.ID.Eq(runID)).First()
+		if err != nil || runRow.TriggerKind != "automation" {
+			t.Fatalf("%s: read migrated run: row=%+v err=%v", phaseLabel, runRow, err)
+		}
+		rqRow, err := pair.ReaderQuery.RunQueueItem.WithContext(ctx).Where(pair.ReaderQuery.RunQueueItem.ID.Eq(rqID)).First()
+		if err != nil || rqRow.TriggerKind != "automation" {
+			t.Fatalf("%s: read migrated run_queue_item: row=%+v err=%v", phaseLabel, rqRow, err)
+		}
+		obxRow, err := pair.ReaderQuery.OutboxItem.WithContext(ctx).Where(pair.ReaderQuery.OutboxItem.ID.Eq(obxID)).First()
+		if err != nil || obxRow.Kind != "automation" {
+			t.Fatalf("%s: read migrated outbox_item: row=%+v err=%v", phaseLabel, obxRow, err)
+		}
+		evRows, err := pair.ReaderQuery.ChangeEvent.WithContext(ctx).Where(pair.ReaderQuery.ChangeEvent.EntityID.In(autoID, arunID, retainedID, retainedRunID)).Find()
+		if err != nil || len(evRows) != 4 {
+			t.Fatalf("%s: read migrated change_events: len=%d err=%v", phaseLabel, len(evRows), err)
+		}
+		for _, ev := range evRows {
+			if ev.Entity != "automation" && ev.Entity != "automation_run" {
+				t.Fatalf("%s: unexpected migrated change_event entity %q", phaseLabel, ev.Entity)
+			}
+		}
+	}
 
 	// Migrate Up to 14 and verify all tables & values migrated cleanly.
 	if _, err := provider.Up(ctx); err != nil {
@@ -1444,40 +1502,7 @@ func TestMigration00014AutomationsSchemaRoundTrip(t *testing.T) {
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("VerifyForeignKeys after Up to 14: %v", err)
 	}
-
-	autoRow, err := pair.ReaderQuery.Automation.WithContext(ctx).Where(pair.ReaderQuery.Automation.ID.Eq(autoID)).First()
-	if err != nil || autoRow.Name != "Patrol 014" {
-		t.Fatalf("read migrated automation: row=%+v err=%v", autoRow, err)
-	}
-	arunRow, err := pair.ReaderQuery.AutomationRun.WithContext(ctx).Where(pair.ReaderQuery.AutomationRun.ID.Eq(arunID)).First()
-	if err != nil || arunRow.AutomationID != autoID {
-		t.Fatalf("read migrated automation_run: row=%+v err=%v", arunRow, err)
-	}
-	sessRow, err := pair.ReaderQuery.Session.WithContext(ctx).Where(pair.ReaderQuery.Session.ID.Eq(sessID)).First()
-	if err != nil || sessRow.SessionKind != "automation" || sessRow.OriginAutomationID == nil || *sessRow.OriginAutomationID != autoID {
-		t.Fatalf("read migrated session: row=%+v err=%v", sessRow, err)
-	}
-	runRow, err := pair.ReaderQuery.Run.WithContext(ctx).Where(pair.ReaderQuery.Run.ID.Eq(runID)).First()
-	if err != nil || runRow.TriggerKind != "automation" {
-		t.Fatalf("read migrated run: row=%+v err=%v", runRow, err)
-	}
-	rqRow, err := pair.ReaderQuery.RunQueueItem.WithContext(ctx).Where(pair.ReaderQuery.RunQueueItem.ID.Eq(rqID)).First()
-	if err != nil || rqRow.TriggerKind != "automation" {
-		t.Fatalf("read migrated run_queue_item: row=%+v err=%v", rqRow, err)
-	}
-	obxRow, err := pair.ReaderQuery.OutboxItem.WithContext(ctx).Where(pair.ReaderQuery.OutboxItem.ID.Eq(obxID)).First()
-	if err != nil || obxRow.Kind != "automation" {
-		t.Fatalf("read migrated outbox_item: row=%+v err=%v", obxRow, err)
-	}
-	evRows, err := pair.ReaderQuery.ChangeEvent.WithContext(ctx).Where(pair.ReaderQuery.ChangeEvent.EntityID.In(autoID, arunID)).Find()
-	if err != nil || len(evRows) != 2 {
-		t.Fatalf("read migrated change_events: len=%d err=%v", len(evRows), err)
-	}
-	for _, ev := range evRows {
-		if ev.Entity != "automation" && ev.Entity != "automation_run" {
-			t.Fatalf("unexpected migrated change_event entity %q", ev.Entity)
-		}
-	}
+	assertMigratedState("up-14")
 
 	// Verify DownTo(13) -> Up(14) reversibility preserves all rows and FK integrity.
 	if _, err := provider.DownTo(ctx, 13); err != nil {
@@ -1489,4 +1514,5 @@ func TestMigration00014AutomationsSchemaRoundTrip(t *testing.T) {
 	if err := dal.VerifyForeignKeys(ctx, pair.WriterSQL()); err != nil {
 		t.Fatalf("VerifyForeignKeys after 00014 round-trip: %v", err)
 	}
+	assertMigratedState("round-trip-14")
 }

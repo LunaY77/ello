@@ -366,6 +366,7 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.OnceWait, s
 			Prompt:          rendered,
 			TriggerSource:   src,
 			AutomationName:  "once-wait:" + wait.EventType,
+			IsOnceWait:      true,
 			EventName:       evName,
 			EventPayload:    outcome,
 		})

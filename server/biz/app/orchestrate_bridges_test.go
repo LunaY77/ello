@@ -1520,10 +1520,18 @@ func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testi
 	}).Error; err != nil {
 		t.Fatalf("seed automation: %v", err)
 	}
+	customAutoID := "custom_01J_patrol"
+	if err := rt.DB.WriterDB.Create(&model.Automation{
+		ID: customAutoID, Name: "Nightly Patrol", BotID: botID, TriggerKind: "manual",
+		Prompt: "patrol", Enabled: 1, Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatalf("seed non-auto-prefixed automation: %v", err)
+	}
 
 	adapter := &automationExecutorAdapter{db: rt.DB, sessions: rt.Sessions}
 
-	// 1. Genuine automation execution sets session_kind="automation" and origin_automation_id=auto_*.
+	// 1. Standard auto_* automation execution sets session_kind="automation",
+	//    origin_automation_id=auto_*, and title="Automation: <name>".
 	autoSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.AutomationExecutionRequest{
 		AutomationID:   autoID,
 		AutomationName: "Daily Audit",
@@ -1540,6 +1548,9 @@ func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testi
 	if autoSess.SessionKind != sessionsvc.KindAutomation {
 		t.Fatalf("expected automation session_kind=%q, got %q", sessionsvc.KindAutomation, autoSess.SessionKind)
 	}
+	if autoSess.Title != "Automation: Daily Audit" {
+		t.Fatalf("expected automation title=%q, got %q", "Automation: Daily Audit", autoSess.Title)
+	}
 	if autoSess.OriginAutomationID == nil || *autoSess.OriginAutomationID != autoID {
 		t.Fatalf("expected automation origin_automation_id=%q, got %v", autoID, autoSess.OriginAutomationID)
 	}
@@ -1547,8 +1558,63 @@ func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testi
 		t.Fatalf("expected automation origin_automation_name='Daily Audit', got %v", autoSess.OriginAutomationName)
 	}
 
-	// 2. once_wait fallback execution (AutomationID="wait_*", AutomationName="once-wait:*")
-	//    MUST NOT pollute sessions.origin_automation_id with wait_*.
+	// 2. Non-auto_ primary key with IsOnceWait=false MUST still classify as an
+	//    automation session and preserve origin_automation_id and title.
+	customSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.AutomationExecutionRequest{
+		AutomationID:   customAutoID,
+		AutomationName: "Nightly Patrol",
+		BotID:          botID,
+		HarnessID:      "native",
+		IsOnceWait:     false,
+	})
+	if err != nil {
+		t.Fatalf("resolveOrCreateExecutionSession non-auto prefix: %v", err)
+	}
+	customSess, err := rt.Sessions.GetSession(ctx, customSessID)
+	if err != nil {
+		t.Fatalf("GetSession non-auto prefix: %v", err)
+	}
+	if customSess.SessionKind != sessionsvc.KindAutomation {
+		t.Fatalf("expected non-auto prefix session_kind=%q, got %q", sessionsvc.KindAutomation, customSess.SessionKind)
+	}
+	if customSess.Title != "Automation: Nightly Patrol" {
+		t.Fatalf("expected non-auto prefix title=%q, got %q", "Automation: Nightly Patrol", customSess.Title)
+	}
+	if customSess.OriginAutomationID == nil || *customSess.OriginAutomationID != customAutoID {
+		t.Fatalf("expected non-auto prefix origin_automation_id=%q, got %v", customAutoID, customSess.OriginAutomationID)
+	}
+	if customSess.OriginAutomationName == nil || *customSess.OriginAutomationName != "Nightly Patrol" {
+		t.Fatalf("expected non-auto prefix origin_automation_name='Nightly Patrol', got %v", customSess.OriginAutomationName)
+	}
+
+	// 3. Explicit IsOnceWait=true MUST always take the once_wait branch even
+	//    when AutomationID and AutomationName do not carry once-wait prefixes.
+	explicitWaitSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.AutomationExecutionRequest{
+		AutomationID:   autoID,
+		AutomationName: "PR status check",
+		BotID:          botID,
+		HarnessID:      "native",
+		IsOnceWait:     true,
+	})
+	if err != nil {
+		t.Fatalf("resolveOrCreateExecutionSession explicit IsOnceWait: %v", err)
+	}
+	explicitWaitSess, err := rt.Sessions.GetSession(ctx, explicitWaitSessID)
+	if err != nil {
+		t.Fatalf("GetSession explicit IsOnceWait: %v", err)
+	}
+	if explicitWaitSess.SessionKind != sessionsvc.KindProject {
+		t.Fatalf("expected explicit once_wait session_kind=%q, got %q", sessionsvc.KindProject, explicitWaitSess.SessionKind)
+	}
+	if explicitWaitSess.OriginAutomationID != nil {
+		t.Fatalf("expected explicit once_wait origin_automation_id=nil, got %q", *explicitWaitSess.OriginAutomationID)
+	}
+	if explicitWaitSess.Title != "PR status check" {
+		t.Fatalf("expected explicit once_wait title=%q, got %q", "PR status check", explicitWaitSess.Title)
+	}
+
+	// 4. Defensive guard: wait_* / once-wait:* execution with zero-value IsOnceWait
+	//    MUST still avoid polluting sessions.origin_automation_id.
 	waitID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
 	waitSessID, err := adapter.resolveOrCreateExecutionSession(ctx, ports.AutomationExecutionRequest{
 		AutomationID:   waitID,
@@ -1566,7 +1632,7 @@ func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testi
 	if waitSess.OriginAutomationID != nil {
 		t.Fatalf("expected once_wait fallback session origin_automation_id=nil, got %q", *waitSess.OriginAutomationID)
 	}
-	if waitSess.SessionKind == sessionsvc.KindAutomation {
-		t.Fatalf("expected once_wait fallback session_kind != automation, got %q", waitSess.SessionKind)
+	if waitSess.SessionKind != sessionsvc.KindProject {
+		t.Fatalf("expected once_wait fallback session_kind=%q, got %q", sessionsvc.KindProject, waitSess.SessionKind)
 	}
 }

@@ -287,6 +287,8 @@ type AuthModeResolver interface {
 }
 
 // AutomationExecutionRequest carries parameters for running an automation turn.
+// IsOnceWait explicitly marks one-shot once_wait wake executions so session
+// creation and notice dispatch do not rely on automation ID string prefixes.
 type AutomationExecutionRequest struct {
 	AutomationID     string
 	AutomationRunID  string
@@ -296,6 +298,7 @@ type AutomationExecutionRequest struct {
 	Prompt           string
 	TriggerSource    AutomationRunSource
 	AutomationName   string
+	IsOnceWait       bool
 	ProjectID        *string
 	WorktreeID       *string
 	PrecheckOutput   *string
