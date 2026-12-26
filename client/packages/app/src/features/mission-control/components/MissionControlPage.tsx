@@ -32,7 +32,6 @@ import {
   filterBotsForMissionControl,
   findMostUrgentNeedsYouTarget,
   getMissionControlDeckDisplayProgress,
-  getOwnChildren,
   hasVisibleForegroundOverlay,
   isInteractiveControlTarget,
   resolveDeckItemForWorkItem,
@@ -74,11 +73,12 @@ const NEUTRAL_FLOOR_STYLE: CSSProperties = {
 } as CSSProperties;
 
 /**
- * 全局任务页 `MissionControlPage`（居中宽列表 + 全局唯一「一叠 Deck」联动）：
- * - 中性 `--floor`（`--bot-chroma: 0`）+ 居中 `max-w-[1000px]` 分组 `--paper` 卡片列表，彻底无右侧推挤抽屉与拖拽把手；
- * - 单层主筛选栏（零 `+ New Item`）+ 按需活态 Bot 快捷信号条（零 idle、零横滑）；
- * - 完整保留 `等你处理 -> 进行中 -> 等待中 -> 已规划 -> 折叠已完成` 分组顺序、depth 2/3 `needs_you` 跨层置顶投影、
- *   1px L 形树状导轨（0px 共轴、末子项无悬尾）及「头像只表归属」铁律；
+ * 全局任务页 `MissionControlPage`（单层扁平居中宽列表 + 全局唯一「一叠 Deck」联动）：
+ * - 中性 `--floor`（`--bot-chroma: 0`）+ 居中 `max-w-[1000px]` 分组 `--paper` 卡片列表；
+ * - 统一采用单个紧凑 Bot 多选下拉筛选器（`B` 键呼出，零重复第二排芯片）；
+ * - 严格单层扁平分组（`等你处理 -> 进行中 -> 等待中 -> 已规划 -> 折叠已完成`），对任何传入的
+ *   `items` / `childrenByParent` / `needsYouChildren` 按 `item.id` 去重拍平（零遗漏、零跨层双重投影、零父子树导轨），
+ *   页头任务计数与实际活跃行数 1:1 严格一致；
  * - 生产路由通过 `onOpenDeckItem` 统一路由至 `Root.tsx` 全局唯一 `LiveDeckOverlay`，
  *   独立预览/测试省略 `onOpenDeckItem` 时原地挂载 `DeckDialog`；开启期间后台列表置 `inert` 防穿透，
  *   关闭后精准将 `selectedRowKey` 与键盘焦点恢复到一叠最后停留的工作项对应行。
@@ -96,7 +96,6 @@ export function MissionControlPage({
   externalLastClosedDeckItemId = null,
   onScopeChange: onScopeChangeProp,
   onDebouncedQueryChange,
-  onExpandedParentIdsChange,
   loading = false,
   error = null,
   onRetry,
@@ -108,7 +107,6 @@ export function MissionControlPage({
   initialSelectedBotIds,
   initialSearchText = '',
   initialScope = 'active',
-  initialExpandedParentIds,
   initialDoneExpanded = false,
   initialBotPickerOpen = false,
   initialOpenDeckItemId = null,
@@ -129,7 +127,7 @@ export function MissionControlPage({
 }: MissionControlPageProps) {
   const { locale, pick } = useI18n();
 
-  // ---- 筛选与展开状态 ----
+  // ---- 筛选状态 ----
   const [searchText, setSearchText] = useState(initialSearchText);
   const [debouncedQuery, setDebouncedQuery] = useState(
     initialSearchText.trim(),
@@ -140,18 +138,6 @@ export function MissionControlPage({
   const [scope, setScope] = useState<MissionControlScope>(initialScope);
   const [botPickerOpen, setBotPickerOpen] = useState(initialBotPickerOpen);
   const [doneExpanded, setDoneExpanded] = useState(initialDoneExpanded);
-
-  const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(
-    () => {
-      const set = new Set(initialExpandedParentIds ?? []);
-      for (const item of items) {
-        if (item.progress.needs_you > 0) {
-          set.add(item.id);
-        }
-      }
-      return set;
-    },
-  );
 
   // 150ms 防抖搜索（初始一致时不启动定时器，杜绝测试异步副作用）
   useEffect(() => {
@@ -173,23 +159,6 @@ export function MissionControlPage({
     onScopeChangeProp?.(scope);
   }, [onScopeChangeProp, scope]);
 
-  // 服务端后续加载出含 needs_you 子项的父节点时自动展开
-  useEffect(() => {
-    const needing = items.filter((item) => item.progress.needs_you > 0);
-    if (needing.length === 0) return;
-    setExpandedParentIds((prev) => {
-      let changed = false;
-      const next = new Set(prev);
-      for (const item of needing) {
-        if (!next.has(item.id)) {
-          next.add(item.id);
-          changed = true;
-        }
-      }
-      return changed ? next : prev;
-    });
-  }, [items]);
-
   const isSearchMode = debouncedQuery.length > 0;
   const selectedBotSet = useMemo(
     () => new Set(selectedBotIds),
@@ -204,114 +173,66 @@ export function MissionControlPage({
     return map;
   }, [allBots]);
 
-  // 汇总全部已加载工作项（用于活态统计、Bot 可见性与全局急跳）
+  // 按 item.id 去重拍平 items / childrenByParent / needsYouChildren，确保历史带 parent_item_id 的工作项零丢弃、零重复投影
+  const flattenedItems = useMemo(() => {
+    const map = new Map<string, MissionControlItem>();
+    for (const item of items) {
+      map.set(item.id, item);
+    }
+    for (const childList of Object.values(childrenByParent)) {
+      for (const child of childList) {
+        if (!map.has(child.id)) {
+          map.set(child.id, child);
+        }
+      }
+    }
+    for (const urgentChild of needsYouChildren) {
+      if (!map.has(urgentChild.id)) {
+        map.set(urgentChild.id, urgentChild);
+      }
+    }
+    return Array.from(map.values());
+  }, [childrenByParent, items, needsYouChildren]);
+
+  // 汇总全部已加载扁平工作项（用于活态统计、Bot 可见性与全局急跳）
   const allLoadedItems = useMemo(() => {
     const map = new Map<string, MissionControlItem>();
-    for (const item of items) map.set(item.id, item);
+    for (const item of flattenedItems) map.set(item.id, item);
     for (const item of doneRootItems) {
       if (!map.has(item.id)) map.set(item.id, item);
     }
-    for (const list of Object.values(childrenByParent)) {
-      for (const child of list) {
-        if (!map.has(child.id)) map.set(child.id, child);
-      }
-    }
-    for (const child of needsYouChildren) {
-      if (!map.has(child.id)) map.set(child.id, child);
-    }
     return Array.from(map.values());
-  }, [childrenByParent, doneRootItems, items, needsYouChildren]);
+  }, [doneRootItems, flattenedItems]);
 
   const visibleBots = useMemo(
     () => filterBotsForMissionControl(allBots, allLoadedItems, selectedBotSet),
     [allBots, allLoadedItems, selectedBotSet],
   );
 
-  // 使用无原型对象存储动态 ID 索引，避免传入 `constructor` / `hasOwnProperty` / `__proto__` 触发原型链碰撞
-  const mutableChildrenByParent = useMemo(() => {
-    const record = Object.create(null) as Record<string, MissionControlItem[]>;
-    for (const [parentId, list] of Object.entries(childrenByParent)) {
-      record[parentId] = [...list];
-    }
-    return record;
-  }, [childrenByParent]);
-
-  const parentTitleById = useMemo(() => {
-    const map = Object.create(null) as Record<string, string>;
-    for (const item of allLoadedItems) {
-      map[item.id] = item.title;
-    }
-    return map;
-  }, [allLoadedItems]);
-
   // 关键词搜索与多选 Bot 联合过滤
   const baseRootItems = useMemo(() => {
     if (!isSearchMode) {
-      return [...items];
+      return flattenedItems;
     }
     return collectSearchMatchedItems(
-      items,
-      childrenByParent,
+      flattenedItems,
+      EMPTY_CHILDREN,
       doneRootItems,
-      needsYouChildren,
+      EMPTY_ITEMS,
       debouncedQuery,
     );
-  }, [
-    childrenByParent,
-    debouncedQuery,
-    doneRootItems,
-    isSearchMode,
-    items,
-    needsYouChildren,
-  ]);
+  }, [debouncedQuery, doneRootItems, flattenedItems, isSearchMode]);
 
-  const { matchedRoots, autoExpandParentIds } = useMemo(
-    () =>
-      filterWorkItemTreeByBots(
-        baseRootItems,
-        mutableChildrenByParent,
-        selectedBotSet,
-      ),
-    [baseRootItems, mutableChildrenByParent, selectedBotSet],
+  const { matchedRoots } = useMemo(
+    () => filterWorkItemTreeByBots(baseRootItems, {}, selectedBotSet),
+    [baseRootItems, selectedBotSet],
   );
-
-  const effectiveExpandedParentIds = useMemo(() => {
-    if (autoExpandParentIds.size === 0) return expandedParentIds;
-    const merged = new Set(expandedParentIds);
-    for (const id of autoExpandParentIds) {
-      merged.add(id);
-    }
-    return merged;
-  }, [autoExpandParentIds, expandedParentIds]);
-
-  const expandedParentIdsKey = useMemo(
-    () => Array.from(effectiveExpandedParentIds).sort().join(','),
-    [effectiveExpandedParentIds],
-  );
-  useEffect(() => {
-    onExpandedParentIdsChange?.(
-      expandedParentIdsKey ? expandedParentIdsKey.split(',') : [],
-    );
-  }, [expandedParentIdsKey, onExpandedParentIdsChange]);
 
   const filteredDoneRoots = useMemo(() => {
     if (selectedBotSet.size === 0) return [...doneRootItems];
-    return filterWorkItemTreeByBots(
-      doneRootItems,
-      mutableChildrenByParent,
-      selectedBotSet,
-    ).matchedRoots;
-  }, [doneRootItems, mutableChildrenByParent, selectedBotSet]);
-
-  const filteredNeedsYouChildren = useMemo(() => {
-    if (isSearchMode) return [];
-    if (selectedBotSet.size === 0) return [...needsYouChildren];
-    return needsYouChildren.filter(
-      (child) =>
-        selectedBotSet.has(child.owner_bot_id) ||
-        Boolean(child.origin_bot_id && selectedBotSet.has(child.origin_bot_id)),
-    );
-  }, [isSearchMode, needsYouChildren, selectedBotSet]);
+    return filterWorkItemTreeByBots(doneRootItems, {}, selectedBotSet)
+      .matchedRoots;
+  }, [doneRootItems, selectedBotSet]);
 
   const effectiveDoneExpanded = doneExpanded || isSearchMode;
 
@@ -319,24 +240,16 @@ export function MissionControlPage({
     () =>
       buildMissionControlSections({
         rootItems: matchedRoots,
-        expandedParentIds: effectiveExpandedParentIds,
-        childrenByParent: mutableChildrenByParent,
         doneExpanded: effectiveDoneExpanded,
         doneRootItems: filteredDoneRoots,
         scope,
         isSearchMode,
-        needsYouChildren: filteredNeedsYouChildren,
-        parentTitleById,
       }),
     [
       effectiveDoneExpanded,
-      effectiveExpandedParentIds,
       filteredDoneRoots,
-      filteredNeedsYouChildren,
       isSearchMode,
       matchedRoots,
-      mutableChildrenByParent,
-      parentTitleById,
       scope,
     ],
   );
@@ -352,7 +265,6 @@ export function MissionControlPage({
       const resolved = resolveDeckItemForWorkItem(item, {
         deckItemsById,
         botsById,
-        childrenByParent,
         locale,
       });
       const localAnswer = localResolvedAnswers.get(item.id);
@@ -380,14 +292,7 @@ export function MissionControlPage({
       }
     }
     return map;
-  }, [
-    allLoadedItems,
-    botsById,
-    childrenByParent,
-    deckItemsById,
-    localResolvedAnswers,
-    locale,
-  ]);
+  }, [allLoadedItems, botsById, deckItemsById, localResolvedAnswers, locale]);
 
   const deckAvailableBots = useMemo<DeckBotRef[]>(
     () =>
@@ -755,18 +660,6 @@ export function MissionControlPage({
     setDebouncedQuery('');
   }, []);
 
-  const handleToggleExpand = useCallback((parentId: string) => {
-    setExpandedParentIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(parentId)) {
-        next.delete(parentId);
-      } else {
-        next.add(parentId);
-      }
-      return next;
-    });
-  }, []);
-
   // ---- 严格守卫的全局键盘 Triage（j/k/Enter/B///⌘⇧U，严禁 C/e） ----
   useEffect(() => {
     const handleWindowKeyDown = (event: KeyboardEvent) => {
@@ -928,7 +821,7 @@ export function MissionControlPage({
         className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto overscroll-contain px-[14px] pt-2 pb-6 @[780px]/mc-stage:px-6"
       >
         <div className="@container/mc-list mx-auto flex w-full max-w-[1000px] flex-1 flex-col gap-3">
-          {/* 单层主筛选栏 + 按需活态 Bot 信号条 */}
+          {/* 单一 Bot 筛选入口 + 搜索与范围切换 */}
           <MissionControlFilterBar
             activeRootCount={activeRootCount}
             bots={visibleBots}
@@ -1195,15 +1088,8 @@ export function MissionControlPage({
                         className="flex flex-col overflow-hidden rounded-[var(--radius-paper)] bg-paper py-1 shadow-[var(--paper-lift)]"
                       >
                         {section.rows.map((entry, idx) => {
-                          const nextEntry = section.rows[idx + 1];
                           const showBottomDivider =
-                            nextEntry !== undefined &&
-                            nextEntry.variant !== 'child';
-                          const hasChildren =
-                            entry.variant === 'parent' &&
-                            (entry.item.progress.total > 0 ||
-                              getOwnChildren(childrenByParent, entry.item.id)
-                                .length > 0);
+                            idx < section.rows.length - 1;
 
                           return (
                             <MissionControlRow
@@ -1213,13 +1099,8 @@ export function MissionControlPage({
                               isSelected={
                                 effectiveSelectedRowKey === entry.rowKey
                               }
-                              isExpanded={effectiveExpandedParentIds.has(
-                                entry.item.id,
-                              )}
-                              hasChildren={hasChildren}
                               showBottomDivider={showBottomDivider}
                               mutedAttention={dndSuppressed}
-                              onToggleExpand={handleToggleExpand}
                               onSelect={openDeckForRow}
                               rowRef={(el) => {
                                 if (el) {

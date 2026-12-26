@@ -619,6 +619,50 @@ describe('Approvals/InSessionDecision', () => {
     expect(onJump).toHaveBeenCalledTimes(1);
   });
 
+  it('hides SessionTasksBar when only a single needs_you task is shown inline, while rendering single background/completed tasks and multi-task lists', () => {
+    const { rerender, container } = render(
+      <SessionTasksBar
+        tasks={[
+          { id: 'only-needs', title: '唯一待决任务', status: 'needs_you' },
+        ]}
+      />,
+    );
+    expect(container).toBeEmptyDOMElement();
+
+    // Explicitly opting out of inline decision card renders the single needs_you pill
+    rerender(
+      <SessionTasksBar
+        tasks={[
+          { id: 'only-needs', title: '唯一待决任务', status: 'needs_you' },
+        ]}
+        hasInlineDecisionCard={false}
+      />,
+    );
+    expect(
+      screen.getByTestId('session-task-pill-only-needs'),
+    ).toBeInTheDocument();
+
+    // Single background in_progress task still renders for quick Deck access
+    rerender(
+      <SessionTasksBar
+        tasks={[
+          { id: 'only-bg', title: '后台执行中任务', status: 'in_progress' },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('session-task-pill-only-bg')).toBeInTheDocument();
+
+    // Single completed task still renders Completed trigger for quick Deck access
+    rerender(
+      <SessionTasksBar
+        tasks={[{ id: 'only-done', title: '已完成任务', status: 'done' }]}
+      />,
+    );
+    expect(
+      screen.getByTestId('session-tasks-completed-trigger'),
+    ).toBeInTheDocument();
+  });
+
   it('truncates SessionTasksBar to 3 active pills with overflow and completed popovers, and returns null when empty', async () => {
     const user = userEvent.setup();
     const onSelectTask = vi.fn();

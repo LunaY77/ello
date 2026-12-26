@@ -1,10 +1,11 @@
 /*
  * 「一叠（Deck）」全局决策与任务审阅台局部样式：
  * 1. `--deck-inset-border`：落在 `bg-paper-inset` 表面内的可辨识细边，杜绝暗/亮色融边；
- * 2. Owner 特批 1.6s `.ello-source-hit` 原话定位瞬时高亮（终帧平滑回落 `var(--paper)` 防闪烁，
+ * 2. 连续竖轨与安静/正文动态卡片语义变量（纯 `color-mix` 派生，零颜色字面量）；
+ * 3. 1.6s `.ello-source-hit` 原话定位瞬时高亮（终帧平滑回落 `var(--paper)` 防闪烁，
  *    并在 `prefers-reduced-motion: reduce` 下覆盖双选择器特异度降级为静态细框）；
- * 3. 克制的发牌入场动效（220ms var(--ease-out)，遵守减动效归零护栏）；
- * 4. 基于 `@container` 与 `@media` 双保险的 720–959px 窄屏上下排布响应式切换。
+ * 4. 克制的发牌入场动效（220ms var(--ease-out)，遵守减动效归零护栏）；
+ * 5. 基于 `@container` 与 `@media` 双保险的 720–959px 窄屏上下排布响应式切换。
  *
  * 严格约束：零颜色字面量、零 `transition: all`、零 `ease-in`、零裸 `cubic-bezier()`。
  */
@@ -36,7 +37,7 @@
 }
 
 .ello-source-hit {
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   animation: ello-source-hit-a 1.6s var(--ease-out);
 }
 
@@ -59,11 +60,28 @@
   animation: ello-deck-deal 220ms var(--ease-out);
 }
 
-/* 一叠容器查询宿主与 inset 表面内部细边变量（兼容真实 720–959px 窗口与 Storybook 定宽窄屏壳） */
+/* 一叠容器查询宿主与语义表面变量（兼容真实 720–959px 窗口与 Storybook 定宽窄屏壳） */
 .ello-deck-stage {
   container-type: inline-size;
   container-name: ello-deck-stage;
-  --deck-inset-border: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --deck-inset-border: color-mix(in srgb, var(--foreground) 11%, transparent);
+  --deck-activity-rail: color-mix(in srgb, var(--foreground) 16%, transparent);
+  --deck-card-quiet: color-mix(in srgb, var(--foreground) 3%, var(--paper));
+  --deck-card-quiet-ring: color-mix(in srgb, var(--foreground) 6%, transparent);
+  --deck-card-body: color-mix(in srgb, var(--foreground) 3.4%, var(--paper));
+  --deck-card-body-ring: var(--border);
+}
+
+.dark .ello-deck-stage {
+  --deck-inset-border: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --deck-card-quiet: color-mix(in srgb, var(--foreground) 3.2%, var(--paper));
+  --deck-card-quiet-ring: color-mix(
+    in srgb,
+    var(--foreground) 5.5%,
+    transparent
+  );
+  --deck-card-body: color-mix(in srgb, var(--foreground) 4.4%, var(--paper));
+  --deck-card-body-ring: color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
 .ello-deck-card-grid {
@@ -74,7 +92,7 @@
 }
 
 .ello-deck-left-pane {
-  width: 464px;
+  width: 484px;
   flex: none;
   min-width: 0;
   min-height: 0;
@@ -106,33 +124,48 @@
   );
 }
 
-/* 桌面贴底决策区放宽至 69%，确保 3–4 项多选+补充+草稿附件 100% 完整无滚条；超高决策卡仅内滚选项列表，保底边与提交栏完整 */
+/* 连续竖轨：1px 垂直导轨穿过 20px 头像中心线（14px 左内边距 + 10px 半径 - 0.5px = 23.5px） */
+.ello-deck-activity-rail {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.ello-deck-activity-rail::before {
+  content: '';
+  position: absolute;
+  top: 14px;
+  bottom: 14px;
+  left: 23.5px;
+  width: 1px;
+  background: var(--deck-activity-rail);
+  pointer-events: none;
+}
+
+.ello-deck-activity-card {
+  border-radius: var(--radius-xl);
+  transition-property: background-color, box-shadow;
+  transition-duration: var(--duration-press);
+  transition-timing-function: var(--ease-out);
+}
+
+.ello-deck-activity-card-quiet {
+  background: var(--deck-card-quiet);
+  box-shadow: inset 0 0 0 1px var(--deck-card-quiet-ring);
+}
+
+.ello-deck-activity-card-body {
+  background: var(--deck-card-body);
+  box-shadow: inset 0 0 0 1px var(--deck-card-body-ring);
+}
+
+.ello-deck-activity-card-clickable:hover {
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--foreground) 22%, transparent);
+}
+
 .ello-deck-left-pinned-bottom {
   flex: 0 0 auto;
-  max-height: 69%;
-}
-
-.ello-deck-decision-zone [data-testid='decision-input-block'] {
-  min-height: 0;
-  flex: 1 1 auto;
-}
-
-.ello-deck-decision-zone
-  [data-testid='decision-input-block']
-  > :has(
-    [data-testid='decision-options-list'],
-    [data-testid='decision-notes-list'],
-    [data-testid='decision-context-attachments']
-  ) {
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow-y: auto;
-  padding-right: 2px;
-}
-
-.ello-deck-decision-zone [data-testid='decision-input-block'] > :last-child,
-.ello-deck-decision-zone [data-testid='decision-submit-error'] {
-  flex-shrink: 0;
 }
 
 .ello-deck-right-pane {
@@ -173,25 +206,8 @@
   .ello-deck-left-pane:not([data-single-column='true'])
     .ello-deck-left-scroll-body {
     flex: 0 1 auto;
-    max-height: 260px;
+    max-height: 360px;
     overflow-y: auto;
-  }
-
-  .ello-deck-left-pane:not([data-single-column='true'])
-    .ello-deck-left-pinned-bottom {
-    max-height: none;
-  }
-
-  .ello-deck-left-pane:not([data-single-column='true'])
-    .ello-deck-decision-zone
-    [data-testid='decision-input-block']
-    > :has(
-      [data-testid='decision-options-list'],
-      [data-testid='decision-notes-list'],
-      [data-testid='decision-context-attachments']
-    ) {
-    overflow-y: visible;
-    padding-right: 0;
   }
 
   .ello-deck-right-pane {
@@ -234,25 +250,8 @@
   .ello-deck-left-pane:not([data-single-column='true'])
     .ello-deck-left-scroll-body {
     flex: 0 1 auto;
-    max-height: 260px;
+    max-height: 360px;
     overflow-y: auto;
-  }
-
-  .ello-deck-left-pane:not([data-single-column='true'])
-    .ello-deck-left-pinned-bottom {
-    max-height: none;
-  }
-
-  .ello-deck-left-pane:not([data-single-column='true'])
-    .ello-deck-decision-zone
-    [data-testid='decision-input-block']
-    > :has(
-      [data-testid='decision-options-list'],
-      [data-testid='decision-notes-list'],
-      [data-testid='decision-context-attachments']
-    ) {
-    overflow-y: visible;
-    padding-right: 0;
   }
 
   .ello-deck-right-pane {

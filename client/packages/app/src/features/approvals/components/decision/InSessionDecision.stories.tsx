@@ -823,7 +823,10 @@ export const SessionTasksBarStates: Story = {
       },
       {
         id: 't4',
-        title: pick({ zh: '清理旧配置迁移脚本', en: 'Prune legacy migration' }),
+        title: pick({
+          zh: '清理过期配置脚本',
+          en: 'Prune stale config script',
+        }),
         status: 'done',
         ageLabel: '2h',
       },
@@ -903,6 +906,31 @@ export const SessionTasksBarStates: Story = {
             {pick({
               zh: '对话内容直接顶格展示',
               en: 'Transcript starts immediately with zero bar height',
+            })}
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-[var(--radius-xl)] border border-border bg-paper">
+          <div className="border-b border-border-subtle px-4 py-2 text-xs font-medium text-muted-foreground">
+            {pick({
+              zh: '仅 1 个内联待决任务（自动隐藏顶部浮条）',
+              en: 'Single inline needs_you task (auto-hidden)',
+            })}
+          </div>
+          <SessionTasksBar
+            tasks={[
+              {
+                id: 'single-needs-you',
+                title: pick({ zh: '12 月发布范围', en: 'Dec release scope' }),
+                status: 'needs_you',
+                ageLabel: '6m',
+              },
+            ]}
+          />
+          <div className="px-4 py-3 text-xs text-muted-foreground">
+            {pick({
+              zh: '对话内决策卡已承载该任务，顶部零重复浮条',
+              en: 'Decision card in transcript handles this task; top bar stays hidden',
             })}
           </div>
         </div>

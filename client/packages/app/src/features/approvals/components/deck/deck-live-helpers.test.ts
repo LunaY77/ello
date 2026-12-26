@@ -13,7 +13,6 @@ import {
   mapAttentionItemToDeckSummary,
   mapCommentsToDeckActivities,
   mapRecordLinesToDeckMessages,
-  mapWorkItemDependencies,
   mapWorkItemResources,
   removePersistedDeckDraft,
   resetPersistedDeckDrafts,
@@ -156,26 +155,6 @@ function makeDetail(
 }
 
 describe('deck-live-helpers', () => {
-  it('maps bidirectional dependencies (blocked_by + blocks) with server titles and statuses', () => {
-    const deps = mapWorkItemDependencies(makeDetail());
-    expect(deps).toEqual([
-      {
-        id: 'dep-wi_upstream',
-        title: '后端原子附件契约',
-        status: 'done',
-        relation: 'blocked_by',
-        targetItemId: 'wi_upstream',
-      },
-      {
-        id: 'dep-blocks-wi_downstream',
-        title: 'Bot 空间集成收口',
-        status: 'waiting',
-        relation: 'blocks',
-        targetItemId: 'wi_downstream',
-      },
-    ]);
-  });
-
   it('maps PR snapshot, safe external URL, and swarm_id fallback chip cleanly', () => {
     const res = mapWorkItemResources(makeDetail(), 'zh-CN');
     expect(res.swarmLinks).toEqual([]);
@@ -253,7 +232,7 @@ describe('deck-live-helpers', () => {
     expect(mapAttentionItemToDeckSummary(cmdOnlyEntry, botsById)).toBeNull();
   });
 
-  it('maps session records to ordered Deck transcript messages and preserves anchored tool calls', () => {
+  it('maps session records to pure Deck transcript messages with folded process summary and clickable needs_you_anchor', () => {
     const records: RecordLine[] = [
       {
         seq: 12,
@@ -286,6 +265,22 @@ describe('deck-live-helpers', () => {
         },
       },
       {
+        seq: 10.5,
+        node_id: 'nd_read',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-22T08:10:30.000Z',
+        data: {
+          item: {
+            type: 'function_call',
+            call_id: 'c_read',
+            name: 'read_file',
+            arguments: '{"path":"README.md"}',
+          },
+          meta: { run_id: 'run_1', at: '2026-12-22T08:10:30.000Z' },
+        },
+      },
+      {
         seq: 11,
         node_id: 'nd_11',
         kind: 'item',
@@ -296,29 +291,126 @@ describe('deck-live-helpers', () => {
             type: 'function_call',
             call_id: 'c_1',
             name: 'ask_user',
-            arguments: '{}',
+            arguments: JSON.stringify({ question: '是否立即切流？' }),
           },
           meta: { run_id: 'run_1', at: '2026-12-22T08:11:00.000Z' },
         },
       },
     ];
 
-    const msgs = mapRecordLinesToDeckMessages(records, 'zh-CN', {
-      sessionId: 'sess_1',
-      nodeId: 'nd_11',
-      seq: 11,
-      reachable: true,
-    });
+    const msgs = mapRecordLinesToDeckMessages(
+      records,
+      'zh-CN',
+      {
+        sessionId: 'sess_1',
+        nodeId: 'nd_11',
+        seq: 11,
+        reachable: true,
+      },
+      '是否立即切流？',
+    );
     expect(msgs.map((m) => [m.seq, m.role])).toEqual([
       [10, 'user'],
-      [11, 'activity'],
+      [10.5, 'process'],
+      [11, 'needs_you_anchor'],
       [12, 'assistant'],
     ]);
+    expect(msgs[1]?.content).toBe('读取了 1 个文件');
+    expect(msgs[2]?.content).toBe('是否立即切流？');
+
+    // Completed / non-pending task (pendingQuestionPrompt = null) must NEVER render a dead needs_you_anchor
+    const doneMsgs = mapRecordLinesToDeckMessages(
+      records,
+      'zh-CN',
+      {
+        sessionId: 'sess_1',
+        nodeId: 'nd_11',
+        seq: 11,
+        reachable: true,
+      },
+      null,
+    );
+    expect(doneMsgs.some((m) => m.role === 'needs_you_anchor')).toBe(false);
+
+    // Multi-round ask_user in a pending task: only the single active/latest ask_user renders needs_you_anchor
+    const multiAskRecords: RecordLine[] = [
+      ...records,
+      {
+        seq: 15,
+        node_id: 'nd_15',
+        kind: 'item',
+        run_id: 'run_2',
+        created_at: '2026-12-22T08:15:00.000Z',
+        data: {
+          item: {
+            type: 'function_call',
+            call_id: 'c_2',
+            name: 'ask_user',
+            arguments: JSON.stringify({ question: '确认第二轮灰度比例？' }),
+          },
+          meta: { run_id: 'run_2', at: '2026-12-22T08:15:00.000Z' },
+        },
+      },
+    ];
+    const multiPendingMsgs = mapRecordLinesToDeckMessages(
+      multiAskRecords,
+      'zh-CN',
+      null,
+      '确认第二轮灰度比例？',
+    );
+    const anchorStrips = multiPendingMsgs.filter(
+      (m) => m.role === 'needs_you_anchor',
+    );
+    expect(anchorStrips).toHaveLength(1);
+    expect(anchorStrips[0]?.seq).toBe(15);
+    expect(anchorStrips[0]?.content).toBe('确认第二轮灰度比例？');
   });
 
-  it('builds complete live DeckItem stripping @ prefix and omitting decision form for command-only approvals', () => {
+  it('builds flat live DeckItem stripping @ prefix, folding answered historical asks without duplicating replies, handling attachment-only replies, and omitting decision form for command-only approvals', () => {
     const botsById = new Map([[BOT_ALPHA.id, BOT_ALPHA]]);
     const comments: WorkItemCommentView[] = [
+      {
+        id: 'cmt_old_ask',
+        item_id: 'wi_main',
+        author_kind: 'bot',
+        author_bot_id: BOT_ALPHA.id,
+        kind: 'ask',
+        body: '先确认打包平台？',
+        attachments: [],
+        created_at: '2026-12-22T08:15:00.000Z',
+      },
+      {
+        id: 'cmt_old_reply',
+        item_id: 'wi_main',
+        author_kind: 'user',
+        author_bot_id: null,
+        kind: 'comment',
+        reply_to_comment_id: 'cmt_old_ask',
+        body: '先打 macOS arm64',
+        attachments: [],
+        created_at: '2026-12-22T08:20:00.000Z',
+      },
+      {
+        id: 'cmt_att_ask',
+        item_id: 'wi_main',
+        author_kind: 'bot',
+        author_bot_id: BOT_ALPHA.id,
+        kind: 'ask',
+        body: '请上传验收截图',
+        attachments: [],
+        created_at: '2026-12-22T08:22:00.000Z',
+      },
+      {
+        id: 'cmt_att_reply',
+        item_id: 'wi_main',
+        author_kind: 'user',
+        author_bot_id: null,
+        kind: 'comment',
+        reply_to_comment_id: 'cmt_att_ask',
+        body: '',
+        attachments: ['/v1/items/wi_main/attachments/confirm-shot.png'],
+        created_at: '2026-12-22T08:25:00.000Z',
+      },
       {
         id: 'cmt_1',
         item_id: 'wi_main',
@@ -363,10 +455,30 @@ describe('deck-live-helpers', () => {
       revision: 1,
     };
 
-    const activities = mapCommentsToDeckActivities(comments, botsById, 'zh-CN');
-    expect(activities).toHaveLength(2);
-    expect(activities[0]?.authorName).toBe('Dev Lead');
-    expect(activities[1]?.text).toContain('proof.png');
+    const activities = mapCommentsToDeckActivities(
+      comments,
+      botsById,
+      'zh-CN',
+      'cmt_1',
+    );
+    // Consumed replies (cmt_old_reply, cmt_att_reply) are folded into their asks and NOT rendered twice
+    expect(activities.map((a) => a.id)).toEqual([
+      'cmt_old_ask',
+      'cmt_att_ask',
+      'cmt_1',
+      'cmt_2',
+    ]);
+    expect(activities[0]?.foldedAskQuestion).toBe('先确认打包平台？');
+    expect(activities[0]?.foldedAnswerText).toBe('先打 macOS arm64');
+    expect(activities[0]?.cardTone).toBe('quiet');
+    // Attachment-only reply falls back cleanly to attachment filename (never repeating the question text)
+    expect(activities[1]?.foldedAskQuestion).toBe('请上传验收截图');
+    expect(activities[1]?.foldedAnswerText).toBe('confirm-shot.png');
+    expect(activities[1]?.cardTone).toBe('quiet');
+    expect(activities[2]?.authorName).toBe('Dev Lead');
+    expect(activities[2]?.foldedAskQuestion).toBeNull();
+    expect(activities[2]?.cardTone).toBe('substantive');
+    expect(activities[3]?.text).toContain('proof.png');
 
     const deckItem = buildLiveDeckItem({
       item: makeDetail(),
@@ -379,8 +491,6 @@ describe('deck-live-helpers', () => {
       clockNow: Date.parse('2026-12-22T09:00:00.000Z'),
     });
     expect(deckItem.bot.name).toBe('Dev Lead');
-    expect(deckItem.subtasks).toHaveLength(1);
-    expect(deckItem.dependencies).toHaveLength(2);
     expect(deckItem.question?.options?.map((o) => o.id)).toEqual([
       'opt_a',
       'opt_b',
@@ -638,7 +748,7 @@ describe('deck-live-helpers', () => {
     ).toBe('now');
   });
 
-  it('localizes session.activity system notices in Deck readonly transcript instead of exposing raw English Created (Planned)', () => {
+  it('filters work-item lifecycle notices and wake headers by source_kind/structured meta without swallowing normal user messages, and strips <event> protocol extra lines', () => {
     const records: RecordLine[] = [
       {
         seq: 1,
@@ -660,40 +770,161 @@ describe('deck-live-helpers', () => {
       },
       {
         seq: 2,
-        node_id: 'nd_act_2',
-        kind: 'system.notice',
+        node_id: 'nd_tool_item',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:00:30.000Z',
+        data: {
+          item: {
+            type: 'function_call',
+            call_id: 'call_item_set',
+            name: 'item_set_status',
+            arguments: '{"status":"in_progress"}',
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:00:30.000Z' },
+        },
+      },
+      {
+        seq: 3,
+        node_id: 'nd_wake_1',
+        kind: 'item',
+        run_id: 'run_1',
+        source_kind: 'work_item_comment',
         created_at: '2026-12-24T03:01:00.000Z',
         data: {
-          code: 'session.activity',
-          text: '[UAT 专项] 长会话默认落底: Planned -> In progress',
-          metadata: {
-            domain: 'work_item',
-            verb: 'item_updated',
-            entity_id: 'wi_uat_1',
-            state: 'in_progress',
-            subject_label: '[UAT 专项] 长会话默认落底',
-            summary: 'Planned -> In progress',
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_comment] item=wi_uat_1 comment_id=cmt_1\n请继续推进',
+              },
+            ],
           },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:00.000Z' },
+        },
+      },
+      {
+        seq: 4,
+        node_id: 'nd_wake_2',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:01:10.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] item=wi_uat_1 comment_id=cmt_2 status=in_progress\nQuestion: 选哪版？',
+              },
+            ],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:10.000Z' },
+        },
+      },
+      {
+        seq: 5,
+        node_id: 'nd_real_user',
+        kind: 'item',
+        run_id: 'run_1',
+        source_kind: 'app',
+        created_at: '2026-12-24T03:01:20.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: [
+                  '<event kind="owner.message" channel="app" time="2026-12-24T03:01:20Z" reply="expected">',
+                  '把真实原话展示出来',
+                  '[file] /tmp/report.png (report.png, 2048 bytes)',
+                  '[earlier message from you, sent 03:00] 之前的背景',
+                  '</event>',
+                ].join('\n'),
+              },
+            ],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:20.000Z' },
+        },
+      },
+      {
+        seq: 5.5,
+        node_id: 'nd_user_typed_bracket',
+        kind: 'item',
+        run_id: 'run_1',
+        source_kind: 'app',
+        created_at: '2026-12-24T03:01:25.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '<event kind="owner.message" channel="app">\n[work_item_comment] 用户手打协议示例不应被误吞\n</event>',
+              },
+            ],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:25.000Z' },
+        },
+      },
+      {
+        seq: 5.6,
+        node_id: 'nd_user_unstructured_bracket',
+        kind: 'item',
+        run_id: 'run_1',
+        source_kind: null,
+        created_at: '2026-12-24T03:01:26.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [
+              {
+                type: 'input_text',
+                text: '[work_item_ask_answered] 无协议元字段的普通文本',
+              },
+            ],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:26.000Z' },
+        },
+      },
+      {
+        seq: 6,
+        node_id: 'nd_real_assistant',
+        kind: 'item',
+        run_id: 'run_1',
+        created_at: '2026-12-24T03:01:30.000Z',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '好的，已整理完成。' }],
+          },
+          meta: { run_id: 'run_1', at: '2026-12-24T03:01:30.000Z' },
         },
       },
     ];
 
     const zhMessages = mapRecordLinesToDeckMessages(records, 'zh-CN');
-    expect(zhMessages).toHaveLength(2);
-    expect(zhMessages[0]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · 已创建（已规划）',
-    );
-    expect(zhMessages[0]?.content).not.toContain('Created (Planned)');
-    expect(zhMessages[1]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · 已规划 → 进行中',
-    );
+    expect(zhMessages.map((m) => [m.seq, m.role, m.content])).toEqual([
+      [5, 'user', '把真实原话展示出来'],
+      [5.5, 'user', '[work_item_comment] 用户手打协议示例不应被误吞'],
+      [5.6, 'user', '[work_item_ask_answered] 无协议元字段的普通文本'],
+      [6, 'assistant', '好的，已整理完成。'],
+    ]);
 
     const enMessages = mapRecordLinesToDeckMessages(records, 'en');
-    expect(enMessages[0]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · Created (Planned)',
-    );
-    expect(enMessages[1]?.content).toBe(
-      '[UAT 专项] 长会话默认落底 · Planned → In progress',
-    );
+    expect(enMessages.map((m) => [m.seq, m.role])).toEqual([
+      [5, 'user'],
+      [5.5, 'user'],
+      [5.6, 'user'],
+      [6, 'assistant'],
+    ]);
   });
 });

@@ -303,6 +303,30 @@ function buildFixture(lang: 'zh' | 'en' = 'zh') {
   };
 }
 
+function buildManyBots(
+  baseBots: readonly MissionControlBot[],
+  lang: 'zh' | 'en' = 'zh',
+): MissionControlBot[] {
+  const isEn = lang === 'en';
+  return [
+    ...baseBots,
+    {
+      id: 'bot-qa',
+      name: isEn ? 'QA' : '验收',
+      avatar_ref: 'preset:acceptance',
+      enabled: true,
+      paused: false,
+    },
+    {
+      id: 'bot-reviewer',
+      name: isEn ? 'Reviewer' : '审查',
+      avatar_ref: 'preset:backend-reviewer',
+      enabled: true,
+      paused: false,
+    },
+  ];
+}
+
 function renderWithTooltip(ui: React.ReactElement) {
   return render(<TooltipProvider>{ui}</TooltipProvider>);
 }
@@ -320,11 +344,11 @@ describe('MissionControlPage', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders without right drawer, enforces owner-only avatars, zero @ prefix, and 2-level tree stems', async () => {
+  it('renders flat list with flattened historical children, exact header-to-row count match, zero short-id hash codes, zero tree stems/progress rings, unified breathing dot, and single compact Bot dropdown', async () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
 
-    renderWithTooltip(
+    const { rerender } = renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
         childrenByParent={fixture.childrenByParent}
@@ -350,57 +374,43 @@ describe('MissionControlPage', () => {
     ).map((el) => el.dataset.bucket);
     expect(groups).toEqual(['needs_you', 'in_progress', 'waiting', 'planned']);
 
-    // 4. Zero '@' prefix anywhere in rendered text
+    // 4. Zero '@' prefix, zero 4-char random short codes, zero Braille spinner characters
     expect(root.textContent).not.toContain('@主控');
     expect(root.textContent).not.toContain('@Lead');
+    expect(root.textContent).not.toMatch(/#[A-Z0-9]{4}\b/);
+    expect(root.textContent).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
 
-    // 5. Projected child row carries parent breadcrumb; child rows keep last-child stem cutoff and single owner avatar
-    const projectedRow = root.querySelector<HTMLElement>(
-      '[data-row-key="projected:wi-112"]',
+    // 5. Flat list: historical item with parent_item_id (wi-112) is flattened (NOT dropped and NOT double-projected),
+    // zero tree stems, zero expand chevrons, zero ProgressRing
+    expect(root.querySelectorAll('[data-slot="mc-tree-stem"]')).toHaveLength(0);
+    expect(root.querySelectorAll('[data-slot="mc-expand-btn"]')).toHaveLength(
+      0,
     );
-    expect(projectedRow).not.toBeNull();
     expect(
-      projectedRow?.querySelector('[data-slot="mc-parent-breadcrumb"]')
-        ?.textContent,
-    ).toContain('连接器适配器拆分');
-
-    const childRows = Array.from(
-      root.querySelectorAll<HTMLElement>('[data-row-variant="child"]'),
-    );
-    expect(childRows).toHaveLength(2);
-    expect(
-      childRows[0]
-        ?.querySelector('[data-slot="mc-tree-stem"]')
-        ?.getAttribute('data-last'),
-    ).toBe('false');
-    expect(
-      childRows[1]
-        ?.querySelector('[data-slot="mc-tree-stem"]')
-        ?.getAttribute('data-last'),
-    ).toBe('true');
-
-    // Avatar only means owner: cross-Bot relay shows plain origin text + 1 avatar for owner
-    const relayCell = childRows[0]?.querySelector(
-      '[data-slot="mc-child-relay"]',
-    );
-    expect(relayCell?.textContent).toContain('主控');
-    expect(relayCell?.textContent).toContain('后端');
-    expect(
-      relayCell?.querySelectorAll('[data-slot="bot-avatar"]'),
-    ).toHaveLength(1);
-
-    // 6. Clicking expand chevron collapses children without opening DeckDialog
-    const expandBtn = root.querySelector<HTMLButtonElement>(
-      '[data-slot="mc-expand-btn"]',
-    );
-    expect(expandBtn).not.toBeNull();
-    if (expandBtn) {
-      await user.click(expandBtn);
-    }
-    expect(screen.queryByTestId('deck-dialog')).toBeNull();
+      root.querySelectorAll('[data-slot="work-item-progress"]'),
+    ).toHaveLength(0);
     expect(root.querySelectorAll('[data-row-variant="child"]')).toHaveLength(0);
 
-    // 7. Switching to All keeps Done collapsed by default, clicking expands it
+    const flatChildRows = root.querySelectorAll('[data-item-id="wi-112"]');
+    expect(flatChildRows).toHaveLength(1);
+    expect(flatChildRows[0]).toHaveAttribute('data-row-key', 'item:wi-112');
+    expect(flatChildRows[0]).toHaveAttribute('data-row-variant', 'flat');
+
+    // Header count strictly equals exact rendered row count (5 roots + 1 active flattened child wi-112 = 6)
+    const renderedRows = root.querySelectorAll('[data-slot="mc-row"]');
+    expect(renderedRows).toHaveLength(6);
+    expect(screen.getByTestId('mc-active-count')).toHaveTextContent('6 项任务');
+
+    // Running row renders cool-blue running status glyph
+    expect(
+      root.querySelectorAll('[data-slot="mc-status-running"]').length,
+    ).toBeGreaterThan(0);
+
+    // 6. Single compact Bot dropdown always used (even for <= 6 bots), zero duplicate second-row chip strip
+    expect(screen.getByTestId('mc-bot-trigger')).toBeInTheDocument();
+    expect(screen.queryByTestId('mc-live-strip')).toBeNull();
+
+    // 7. Switching to All keeps Done collapsed by default; expanding shows both done root and flattened done child
     await user.click(screen.getByTestId('mc-scope-all'));
     const doneToggle = screen.getByTestId('mc-done-toggle');
     expect(doneToggle).toHaveAttribute('aria-expanded', 'false');
@@ -409,6 +419,30 @@ describe('MissionControlPage', () => {
     await user.click(doneToggle);
     expect(doneToggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText('已完成冒烟迁移')).toBeInTheDocument();
+    expect(screen.getByText('720px 窄屏断点适配')).toBeInTheDocument();
+
+    // 8. Opening Bot Popover with a purely running bot renders unified cool-blue breathing dot (> 0)
+    const runningOnlyItems = fixture.items.filter(
+      (it) => it.status !== 'needs_you',
+    );
+    rerender(
+      <TooltipProvider>
+        <MissionControlPage
+          key="running-breath-dot"
+          items={runningOnlyItems}
+          doneRootItems={fixture.doneRootItems}
+          bots={buildManyBots(fixture.bots, 'zh')}
+          deckItemsById={fixture.deckItemsById}
+        />
+      </TooltipProvider>,
+    );
+    expect(screen.getByTestId('mc-bot-trigger')).toBeInTheDocument();
+    expect(screen.queryByTestId('mc-live-strip')).toBeNull();
+    await user.click(screen.getByTestId('mc-bot-trigger'));
+    const popover = screen.getByTestId('mc-bot-popover');
+    expect(
+      popover.querySelectorAll('[data-slot="mc-running-breath-dot"]').length,
+    ).toBeGreaterThan(0);
   });
 
   it('opens real DeckDialog on click, sets inert on background list, submits & advances to next, and restores exact focus on Esc', async () => {
@@ -419,8 +453,6 @@ describe('MissionControlPage', () => {
     renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        childrenByParent={fixture.childrenByParent}
-        needsYouChildren={fixture.needsYouChildren}
         bots={fixture.bots}
         deckItemsById={fixture.deckItemsById}
         onDecisionSubmit={onDecisionSubmit}
@@ -430,7 +462,7 @@ describe('MissionControlPage', () => {
     const listSurface = screen.getByTestId('mc-list-surface');
     expect(listSurface).not.toHaveAttribute('inert');
 
-    // Click #104 row to open real DeckDialog
+    // Click wi-104 row to open real DeckDialog (2 needs_you items -> stack depth 1, queue 1 / 2)
     const row104 = document.querySelector<HTMLElement>(
       '[data-row-key="item:wi-104"]',
     );
@@ -441,8 +473,8 @@ describe('MissionControlPage', () => {
 
     const deck = screen.getByTestId('deck-dialog');
     expect(deck).toHaveAttribute('data-item-id', 'wi-104');
-    expect(deck).toHaveAttribute('data-stack-depth', '2');
-    expect(screen.getByTestId('deck-queue-counter')).toHaveTextContent('2 / 3');
+    expect(deck).toHaveAttribute('data-stack-depth', '1');
+    expect(screen.getByTestId('deck-queue-counter')).toHaveTextContent('1 / 2');
     expect(listSurface).toHaveAttribute('inert');
     expect(listSurface).toHaveAttribute('aria-hidden', 'true');
 
@@ -495,8 +527,6 @@ describe('MissionControlPage', () => {
     renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        childrenByParent={fixture.childrenByParent}
-        needsYouChildren={fixture.needsYouChildren}
         bots={fixture.bots}
         deckItemsById={fixture.deckItemsById}
       />,
@@ -504,12 +534,16 @@ describe('MissionControlPage', () => {
 
     // Initial selection rests gently on first Needs you row without auto-opening Deck
     const firstRow = document.querySelector<HTMLElement>(
-      '[data-row-key="projected:wi-112"]',
+      '[data-row-key="item:wi-104"]',
     );
     expect(firstRow).toHaveAttribute('data-selected', 'true');
 
-    // j moves down to wi-104, k moves back up, j moves to wi-104, Enter opens Deck
+    // j moves down to wi-109, k moves back up to wi-104
     await user.keyboard('j');
+    expect(
+      document.querySelector('[data-row-key="item:wi-109"]'),
+    ).toHaveAttribute('data-selected', 'true');
+    await user.keyboard('k');
     expect(
       document.querySelector('[data-row-key="item:wi-104"]'),
     ).toHaveAttribute('data-selected', 'true');
@@ -547,11 +581,13 @@ describe('MissionControlPage', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
-    // B opens searchable multi-select Bot Popover with paused active Bot preserved
+    // B always opens searchable multi-select Bot Popover regardless of bot count (<= 6 included),
+    // preserving paused active Bot & zero Braille spinner characters
     await user.keyboard('b');
     const popover = screen.getByTestId('mc-bot-popover');
     expect(within(popover).getByText(/归档运维/)).toBeInTheDocument();
     expect(within(popover).getByText(/已暂停/)).toBeInTheDocument();
+    expect(popover.textContent).not.toMatch(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/);
 
     // Clicking option keeps Popover open for multi-select
     await user.click(screen.getByTestId('mc-bot-option-bot-docs'));
@@ -717,10 +753,8 @@ describe('MissionControlPage', () => {
     renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        childrenByParent={fixture.childrenByParent}
-        needsYouChildren={fixture.needsYouChildren}
         doneRootItems={fixture.doneRootItems}
-        bots={fixture.bots}
+        bots={buildManyBots(fixture.bots, 'en')}
         deckItemsById={fixture.deckItemsById}
       />,
     );
@@ -728,7 +762,7 @@ describe('MissionControlPage', () => {
     const cjkRe = /[\u4e00-\u9fff]/;
     expect(document.body.textContent).not.toMatch(cjkRe);
 
-    // Open Bot Popover in en locale
+    // Open Bot Popover in en locale (> 6 bots)
     await user.click(screen.getByTestId('mc-bot-trigger'));
     expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(cjkRe);
@@ -752,8 +786,6 @@ describe('MissionControlPage', () => {
     renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        childrenByParent={fixture.childrenByParent}
-        needsYouChildren={fixture.needsYouChildren}
         bots={fixture.bots}
         deckItemsById={fixture.deckItemsById}
         initialSelectedBotIds={['bot-paused']}
@@ -772,24 +804,23 @@ describe('MissionControlPage', () => {
     const deck = screen.getByTestId('deck-dialog');
     expect(deck).toHaveAttribute('data-item-id', 'wi-109');
     expect(deck).toHaveAttribute('data-stack-depth', '0');
-    expect(screen.getByTestId('deck-queue-counter')).toHaveTextContent('1 / 1');
+    // Single item in queue hides queue counter pill (only shown for multi-item queues)
+    expect(screen.queryByTestId('deck-queue-counter')).toBeNull();
 
-    // Submit decision -> must NOT leak filtered-out wi-104 or wi-112 as "next"
+    // Submit decision -> must NOT leak filtered-out wi-104 as "next"
     await user.click(screen.getByText('归档'));
     expect(screen.queryByTestId('deck-next-primary-btn')).toBeNull();
     expect(screen.getByTestId('deck-done-close-btn')).toBeInTheDocument();
   });
 
-  it('manages native browser occlusion for Bot Popover, closes Popover before opening Deck, and restores focus on clear buttons', async () => {
+  it('manages native browser occlusion for Bot Popover (> 6 bots), closes Popover before opening Deck, and restores focus on clear buttons', async () => {
     const user = userEvent.setup();
     const fixture = buildFixture('zh');
 
     const { unmount } = renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        childrenByParent={fixture.childrenByParent}
-        needsYouChildren={fixture.needsYouChildren}
-        bots={fixture.bots}
+        bots={buildManyBots(fixture.bots, 'zh')}
         deckItemsById={fixture.deckItemsById}
         initialSelectedBotIds={['bot-lead']}
         initialSearchText="发布"
@@ -848,8 +879,6 @@ describe('MissionControlPage', () => {
     renderWithTooltip(
       <MissionControlPage
         items={fixture.items}
-        childrenByParent={fixture.childrenByParent}
-        needsYouChildren={fixture.needsYouChildren}
         doneRootItems={fixture.doneRootItems}
         bots={fixture.bots}
         deckItemsById={fixture.deckItemsById}
@@ -863,27 +892,16 @@ describe('MissionControlPage', () => {
     expect(scopeAllBtn).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
 
-    // 2. Pressing Enter on focused expand chevron collapses subtree without opening DeckDialog
-    const expandBtn = document.querySelector<HTMLButtonElement>(
-      '[data-slot="mc-expand-btn"]',
-    );
-    expect(expandBtn).not.toBeNull();
-    if (expandBtn) {
-      expandBtn.focus();
-      await user.keyboard('{Enter}');
-      expect(expandBtn).toHaveAttribute('aria-expanded', 'false');
-    }
-    expect(screen.queryByTestId('deck-dialog')).toBeNull();
-
-    // 3. Pressing Enter on focused live Bot chip toggles filter without opening DeckDialog
-    const liveChip = screen.getByTestId('mc-live-chip-bot-lead');
-    liveChip.focus();
+    // 2. Pressing Enter on focused Bot dropdown trigger opens Popover without opening DeckDialog
+    const botTrigger = screen.getByTestId('mc-bot-trigger');
+    botTrigger.focus();
     await user.keyboard('{Enter}');
-    expect(liveChip).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('mc-bot-popover')).toBeInTheDocument();
     expect(screen.queryByTestId('deck-dialog')).toBeNull();
-    await user.keyboard('{Enter}');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('mc-bot-popover')).toBeNull();
 
-    // 4. Search input Escape respects IME composing & repeat, plain Escape blurs cleanly
+    // 3. Search input Escape respects IME composing & repeat, plain Escape blurs cleanly
     const searchInput = screen.getByTestId('mc-search-input');
     searchInput.focus();
     fireEvent.keyDown(searchInput, { key: 'Escape', isComposing: true });
@@ -895,7 +913,7 @@ describe('MissionControlPage', () => {
     fireEvent.keyDown(searchInput, { key: 'Escape' });
     expect(searchInput).not.toHaveFocus();
 
-    // 5. Bot Popover Escape respects IME composing & repeat
+    // 4. Bot Popover Escape respects IME composing & repeat
     await user.click(screen.getByTestId('mc-bot-trigger'));
     const popoverSearch = screen.getByTestId('mc-bot-popover-search');
     fireEvent.keyDown(popoverSearch, { key: 'Escape', isComposing: true });

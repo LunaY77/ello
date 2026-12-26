@@ -142,29 +142,24 @@ describe('mission-control-helpers (pure Node)', () => {
       waiting_since: '2026-12-23T09:10:00.000Z',
     });
 
-    const childrenByParent = { 'wi-101': [child112] };
-    const { sections, visibleRows } = buildMissionControlSections({
-      rootItems: [item104, cmdApproval, item109, item101],
-      expandedParentIds: new Set(['wi-101']),
-      childrenByParent,
-      doneExpanded: false,
-      doneRootItems: [],
-      scope: 'active',
-      isSearchMode: false,
-      needsYouChildren: [child112],
-    });
+    const { sections, visibleRows, activeRootCount } =
+      buildMissionControlSections({
+        rootItems: [item104, cmdApproval, item109, item101, child112],
+        doneExpanded: false,
+        doneRootItems: [],
+        scope: 'active',
+        isSearchMode: false,
+      });
 
-    // Confirm child112 appears both as projected (needs_you) and as child (under wi-101)
+    // Flat model: every item renders once in its own status bucket (no projected/child duplication)
     expect(sections.map((s) => s.bucket)).toEqual([
       'needs_you',
       'in_progress',
       'waiting',
       'planned',
     ]);
-    expect(visibleRows.filter((r) => r.item.id === 'wi-112')).toHaveLength(2);
-    expect(
-      visibleRows.find((r) => r.rowKey === 'projected:wi-112')?.parentTitle,
-    ).toBe('连接器适配器拆分');
+    expect(visibleRows.filter((r) => r.item.id === 'wi-112')).toHaveLength(1);
+    expect(activeRootCount).toBe(visibleRows.length);
 
     const botsById = new Map(BOTS.map((b) => [b.id, b]));
     const deckMap = new Map<string, DeckItem>();
@@ -173,15 +168,14 @@ describe('mission-control-helpers (pure Node)', () => {
         it.id,
         resolveDeckItemForWorkItem(it, {
           botsById,
-          childrenByParent,
           locale: 'zh-CN',
         }),
       );
     }
 
-    // 1. Clicking needs_you locks visible needs_you order, deduplicates wi-112, excludes command_approval
+    // 1. Clicking needs_you locks visible needs_you order and excludes command_approval
     const queue = buildMissionControlDeckQueue(visibleRows, deckMap, 'wi-104');
-    expect(queue.lockedOrder).toEqual(['wi-112', 'wi-104', 'wi-109']);
+    expect(queue.lockedOrder).toEqual(['wi-104', 'wi-109', 'wi-112']);
     expect(queue.currentItemId).toBe('wi-104');
 
     // 2. Clicking command_approval never opens Deck
@@ -201,9 +195,9 @@ describe('mission-control-helpers (pure Node)', () => {
     );
     expect(nonUrgentQueue.lockedOrder).toEqual([
       'wi-101',
-      'wi-112',
       'wi-104',
       'wi-109',
+      'wi-112',
     ]);
     expect(nonUrgentQueue.currentItemId).toBe('wi-101');
 
@@ -323,12 +317,12 @@ describe('mission-control-helpers (pure Node)', () => {
     expect(matchesWorkItemSearchQuery(child, '#402 后端')).toBe(true);
     expect(matchesWorkItemSearchQuery(child, 'nonexistent')).toBe(false);
 
-    // Child appears in both childrenByParent and needsYouChildren -> deduplicated
+    // Flat search matches items across rootItems + doneRootItems with dedup
     const matched = collectSearchMatchedItems(
-      [root],
-      { 'wi-101': [child] },
-      [done],
-      [child],
+      [root, child],
+      {},
+      [done, child],
+      [],
       'OneBot',
     );
     expect(matched.map((m) => m.id)).toEqual(['wi-112']);
@@ -367,7 +361,7 @@ describe('mission-control-helpers (pure Node)', () => {
       new Map(),
     );
     expect(target?.urgentItem.id).toBe('wi-112');
-    expect(target?.rowKey).toBe('projected:wi-112');
+    expect(target?.rowKey).toBe('item:wi-112');
     expect(target?.orderedActionableIds).toEqual(['wi-112', 'wi-109']);
   });
 
@@ -386,44 +380,33 @@ describe('mission-control-helpers (pure Node)', () => {
       owner_bot_id: 'bot-be',
       owner_bot_name: '后端',
     });
-    const childB = makeItem({
-      id: 'wi-b',
-      title: 'Item B',
-      status: 'needs_you',
-      parent_item_id: 'wi-a',
-      owner_bot_id: 'bot-be',
-      owner_bot_name: '后端',
-    });
 
     const { visibleRows } = buildMissionControlSections({
-      rootItems: [itemA],
-      expandedParentIds: new Set(['wi-a']),
-      childrenByParent: { 'wi-a': [childB] },
+      rootItems: [itemA, itemB],
       doneExpanded: false,
       doneRootItems: [],
       scope: 'active',
       isSearchMode: false,
-      needsYouChildren: [childB],
     });
 
-    // 1. Clicking child row and closing immediately keeps exact child rowKey
-    expect(
-      resolveRestoreRowKey(visibleRows, 'wi-b', 'child:wi-a:wi-b', 2),
-    ).toBe('child:wi-a:wi-b');
+    // 1. Clicking item row and closing immediately keeps exact rowKey
+    expect(resolveRestoreRowKey(visibleRows, 'wi-b', 'item:wi-b', 0)).toBe(
+      'item:wi-b',
+    );
 
-    // 2. Advancing to wi-b from wi-a resolves to wi-b's top visible row
+    // 2. Advancing to wi-b from wi-a resolves to wi-b's flat rowKey
     expect(resolveRestoreRowKey(visibleRows, 'wi-b', 'item:wi-a', 1)).toBe(
-      'projected:wi-b',
+      'item:wi-b',
     );
 
     // 3. When wi-b is answered and removed from visibleRows, falls back to clamped neighbor index
     const afterFiltered = visibleRows.filter((r) => r.item.id !== itemB.id);
-    expect(
-      resolveRestoreRowKey(afterFiltered, 'wi-b', 'projected:wi-b', 5),
-    ).toBe('item:wi-a');
+    expect(resolveRestoreRowKey(afterFiltered, 'wi-b', 'item:wi-b', 5)).toBe(
+      'item:wi-a',
+    );
   });
 
-  it('maps planned status cleanly for Deck and preserves multi-select union tree filtering', () => {
+  it('maps planned status cleanly for flat Deck and filters flat items by owner/origin bot', () => {
     const planned = makeItem({
       id: 'wi-plan',
       title: 'Planned task',
@@ -431,11 +414,10 @@ describe('mission-control-helpers (pure Node)', () => {
       owner_bot_id: 'bot-lead',
       owner_bot_name: '@主控',
     });
-    const child = makeItem({
-      id: 'wi-sub',
-      title: 'Delegated subtask',
+    const other = makeItem({
+      id: 'wi-be-only',
+      title: 'Backend task',
       status: 'in_progress',
-      parent_item_id: 'wi-plan',
       owner_bot_id: 'bot-be',
       owner_bot_name: '后端',
     });
@@ -443,20 +425,18 @@ describe('mission-control-helpers (pure Node)', () => {
     expect(toDeckItemStatus(planned)).toBe('waiting');
     const resolved = resolveDeckItemForWorkItem(planned, {
       botsById: new Map(BOTS.map((b) => [b.id, b])),
-      childrenByParent: { 'wi-plan': [child] },
       locale: 'en',
     });
     expect(resolved.bot.name).toBe('主控');
     expect(resolved.status).toBe('waiting');
-    expect(resolved.subtasks).toHaveLength(1);
 
     const { matchedRoots, autoExpandParentIds } = filterWorkItemTreeByBots(
-      [planned],
-      { 'wi-plan': [child] },
+      [planned, other],
+      {},
       new Set(['bot-be']),
     );
-    expect(matchedRoots.map((r) => r.id)).toEqual(['wi-plan']);
-    expect(autoExpandParentIds.has('wi-plan')).toBe(true);
+    expect(matchedRoots.map((r) => r.id)).toEqual(['wi-be-only']);
+    expect(autoExpandParentIds.size).toBe(0);
   });
 
   it('scopes Deck reconciliation strictly to filtered visible rows without leaking filtered-out bots', () => {
@@ -538,11 +518,9 @@ describe('mission-control-helpers (pure Node)', () => {
       const resolved = resolveDeckItemForWorkItem(item, {
         deckItemsById: {},
         botsById,
-        childrenByParent: {},
         locale: 'en',
       });
       expect(resolved.id).toBe(id);
-      expect(resolved.subtasks).toBeUndefined();
     }
   });
 });
