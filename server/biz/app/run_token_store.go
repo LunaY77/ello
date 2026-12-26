@@ -11,13 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 const (
-	// RunTokenPrefix prefixes all single-run internal Agent Bridge tokens.
-	RunTokenPrefix = "ert_"
+	// RunTokenPrefix prefixes all single-run agent bearer tokens.
+	RunTokenPrefix = middleware.AgentRunTokenPrefix
 	// DefaultRunTokenTTL is the default validity window for a single-run token.
 	DefaultRunTokenTTL = 6 * time.Hour
 )

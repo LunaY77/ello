@@ -8,9 +8,9 @@
 // Security and concurrency invariants:
 //   - All HTTP handlers and services are constructed and wired explicitly via
 //     constructor injection with zero global mutable handler singletons.
-//   - The Internal Agent Bridge listener and middleware enforce BindModeLoopback
-//     (loopback TCP or Unix domain socket only) and never mount /internal/v1/*
-//     routes on the public Hertz engine.
+//   - The Internal Agent Bridge listener and middleware enforce loopback TCP
+//     or Unix domain socket peers only and never mount /internal/v1/* routes on
+//     the public Hertz engine.
 //   - Secret files (api.token, connector.key) use pkg/safefs ancestor
 //     reparse/symlink checks, os.OpenRoot confinement, and fail-closed owner-only
 //     permissions (0600 / Windows protected user-SID DACL).

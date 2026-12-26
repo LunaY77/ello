@@ -2,10 +2,12 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -17,15 +19,19 @@ import (
 	"testing"
 	"time"
 
+	hertzapp "github.com/cloudwego/hertz/pkg/app"
 	"github.com/gorilla/websocket"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/middleware"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/configs"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func TestEnsureAPITokenSecurityAndPersistence(t *testing.T) {
@@ -124,6 +130,148 @@ func TestValidateListenAddressRefusesPublicByDefault(t *testing.T) {
 	}
 	if err := ValidateListenAddress("203.0.113.10:18421", true, false); err != nil {
 		t.Fatalf("expected explicit allowPublic=true && refusePublic=false to pass: %v", err)
+	}
+}
+
+type stubListenAddr struct {
+	network string
+	value   string
+}
+
+func (a stubListenAddr) Network() string { return a.network }
+func (a stubListenAddr) String() string  { return a.value }
+
+func TestIsLoopbackOrUnixListenAddr(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		addr net.Addr
+		want bool
+	}{
+		{name: "ipv4_loopback", addr: &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 18421}, want: true},
+		{name: "ipv6_loopback", addr: &net.TCPAddr{IP: net.ParseIP("::1"), Port: 18421}, want: true},
+		{name: "ipv4_mapped_loopback", addr: &net.TCPAddr{IP: net.ParseIP("::ffff:127.0.0.1"), Port: 18421}, want: true},
+		{name: "unix_socket", addr: &net.UnixAddr{Name: "/tmp/ello.sock", Net: "unix"}, want: true},
+		{name: "custom_unix", addr: stubListenAddr{network: "unix", value: "/tmp/ello.sock"}, want: true},
+		{name: "wildcard_ipv4", addr: &net.TCPAddr{IP: net.IPv4zero, Port: 18421}, want: false},
+		{name: "wildcard_ipv6", addr: &net.TCPAddr{IP: net.IPv6zero, Port: 18421}, want: false},
+		{name: "lan_ipv4", addr: &net.TCPAddr{IP: net.ParseIP("192.168.1.10"), Port: 18421}, want: false},
+		{name: "tailscale_ipv4", addr: &net.TCPAddr{IP: net.ParseIP("100.64.1.10"), Port: 18421}, want: false},
+		{name: "public_ipv4", addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 18421}, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isLoopbackOrUnixListenAddr(tc.addr); got != tc.want {
+				t.Fatalf("isLoopbackOrUnixListenAddr(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNonLoopbackStartupWarningAndAuthenticatedRequests(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Listening on 127.0.0.1 emits zero non-loopback warnings.
+	loopDir := t.TempDir()
+	loopCfg := DefaultConfig()
+	loopCfg.Server.Addr = "127.0.0.1:0"
+	loopCfg.Database.Path = filepath.Join(loopDir, "loop.db")
+	var loopErrBuf bytes.Buffer
+	loopApp, err := New(ctx, Options{
+		Config:        loopCfg,
+		DataDir:       loopDir,
+		TokenOverride: "loopback-secret-token-value",
+		RefusePublic:  true,
+		ErrorWriter:   &loopErrBuf,
+	})
+	if err != nil {
+		t.Fatalf("app.New (loopback): %v", err)
+	}
+	t.Cleanup(func() { _ = loopApp.Shutdown(context.Background()) })
+	if strings.Contains(loopErrBuf.String(), "non_loopback_listen_warning") {
+		t.Fatalf("expected zero non-loopback warnings on 127.0.0.1, got: %s", loopErrBuf.String())
+	}
+
+	// 2. Listening on 0.0.0.0 emits one structured warning without leaking the API token,
+	//    while allowing authenticated Bearer requests (including from non-loopback peers)
+	//    and continuing to restrict RoleAgentRun ert_ tokens to loopback/UDS.
+	wildDir := t.TempDir()
+	wildCfg := DefaultConfig()
+	wildCfg.Server.Addr = "0.0.0.0:0"
+	wildCfg.Database.Path = filepath.Join(wildDir, "wild.db")
+	const secretToken = "nonloop-secret-admin-token-987654"
+	var wildErrBuf bytes.Buffer
+	wildApp, err := New(ctx, Options{
+		Config:        wildCfg,
+		DataDir:       wildDir,
+		TokenOverride: secretToken,
+		RefusePublic:  true,
+		ErrorWriter:   &wildErrBuf,
+	})
+	if err != nil {
+		t.Fatalf("app.New (0.0.0.0): %v", err)
+	}
+	t.Cleanup(func() { _ = wildApp.Shutdown(context.Background()) })
+
+	warnOut := wildErrBuf.String()
+	if !strings.Contains(warnOut, "level=WARN") || !strings.Contains(warnOut, "event=non_loopback_listen_warning") || !strings.Contains(warnOut, "listen_addr=") {
+		t.Fatalf("expected structured non-loopback startup warning, got: %q", warnOut)
+	}
+	if strings.Contains(warnOut, secretToken) {
+		t.Fatalf("startup warning leaked API token: %s", warnOut)
+	}
+
+	// Non-loopback peer carrying a valid admin Bearer token succeeds (supports reverse proxies).
+	rcOK := hertzapp.NewContext(0)
+	rcOK.Request.SetMethod(http.MethodGet)
+	rcOK.Request.SetRequestURI("/v1/health")
+	rcOK.Request.Header.Set("Authorization", "Bearer "+secretToken)
+	rcOK.SetConn(fakeVerifierPeerConn{remote: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 54321}})
+	wildApp.Hertz.ServeHTTP(ctx, rcOK)
+	if rcOK.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("authenticated non-loopback GET /v1/health = %d, want 200 (body=%s)", rcOK.Response.StatusCode(), string(rcOK.Response.Body()))
+	}
+
+	// Missing Bearer token is still rejected with 401 MISSING_AUTH.
+	rcUnauth := hertzapp.NewContext(0)
+	rcUnauth.Request.SetMethod(http.MethodGet)
+	rcUnauth.Request.SetRequestURI("/v1/health")
+	rcUnauth.SetConn(fakeVerifierPeerConn{remote: &net.TCPAddr{IP: net.ParseIP("203.0.113.10"), Port: 54321}})
+	wildApp.Hertz.ServeHTTP(ctx, rcUnauth)
+	if rcUnauth.Response.StatusCode() != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated non-loopback GET /v1/health = %d, want 401 (body=%s)", rcUnauth.Response.StatusCode(), string(rcUnauth.Response.Body()))
+	}
+
+	// RoleAgentRun ert_ token from non-loopback peer remains strictly locked to loopback/UDS (403).
+	runTok, err := wildApp.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_nonloop_1",
+		SessionID: "sess_nonloop_1",
+		BotID:     "bot_nonloop_1",
+	}, 5*time.Minute)
+	if err != nil {
+		t.Fatalf("Issue run token: %v", err)
+	}
+	defer wildApp.RunTokens.Revoke(runTok)
+
+	rcAgent := hertzapp.NewContext(0)
+	rcAgent.Request.SetMethod(http.MethodGet)
+	rcAgent.Request.SetRequestURI("/v1/whoami")
+	rcAgent.Request.Header.Set("Authorization", "Bearer "+runTok)
+	rcAgent.Request.Header.Set("X-Forwarded-For", "127.0.0.1")
+	rcAgent.SetConn(fakeVerifierPeerConn{remote: &net.TCPAddr{IP: net.ParseIP("192.168.1.50"), Port: 54321}})
+	wildApp.Hertz.ServeHTTP(ctx, rcAgent)
+	if rcAgent.Response.StatusCode() != http.StatusForbidden {
+		t.Fatalf("non-loopback ert_ GET /v1/whoami = %d, want 403 (body=%s)", rcAgent.Response.StatusCode(), string(rcAgent.Response.Body()))
+	}
+	var env errno.Envelope
+	if err := json.Unmarshal(rcAgent.Response.Body(), &env); err != nil || env.Error.Details["reason"] != "agent_run_loopback_required" {
+		t.Fatalf("expected agent_run_loopback_required 403 envelope, got: %s", string(rcAgent.Response.Body()))
+	}
+	if !strings.HasPrefix(runTok, middleware.AgentRunTokenPrefix) {
+		t.Fatalf("expected run token prefix %q, got %q", middleware.AgentRunTokenPrefix, runTok)
 	}
 }
 

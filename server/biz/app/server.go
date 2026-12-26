@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -37,7 +39,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/workspacert"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
-	"github.com/LunaY77/ello/server/pkg/netguard"
 )
 
 const (
@@ -70,15 +71,7 @@ func buildPublicServer(
 	if domains != nil && ln != nil {
 		domains.setPublicURL("http://" + ln.Addr().String())
 	}
-
-	peerClassifier := NewNetGuardPeerClassifier(PeerClassifierConfig{
-		Policy: netguard.SourcePolicy{
-			AllowPublic:  opts.AllowPublic,
-			RefusePublic: opts.RefusePublic,
-		},
-		TailscaleClient:       opts.TailscaleClient,
-		RequireTailscaleWhoIs: opts.RequireTailscaleWhoIs,
-	})
+	warnIfNonLoopbackListen(ln, errWriter)
 
 	maxBody := opts.Config.Server.MaxBodyBytes
 	if maxBody <= 0 {
@@ -102,7 +95,6 @@ func buildPublicServer(
 		}),
 		middleware.RequestID(),
 		otelMw,
-		middleware.NetworkBoundary(peerClassifier),
 		loopbackCORSMiddleware(),
 		middleware.BodyLimit(middleware.BodyLimitConfig{
 			DefaultMaxBytes: maxBody,
@@ -419,4 +411,74 @@ func extractHTTPPeerIP(remoteAddr string) string {
 		return trimmed
 	}
 	return "127.0.0.1"
+}
+
+// warnIfNonLoopbackListen emits a single structured startup warning when the
+// public HTTP listener binds beyond local loopback (127.0.0.1 / ::1) or Unix
+// domain sockets. It never logs credentials or token values.
+func warnIfNonLoopbackListen(ln net.Listener, errWriter io.Writer) {
+	if ln == nil {
+		return
+	}
+	addr := ln.Addr()
+	if addr == nil || isLoopbackOrUnixListenAddr(addr) {
+		return
+	}
+	const warnMsg = "public HTTP listener is bound to a non-loopback address; ensure a host firewall or TLS reverse proxy is in place; all protected endpoints enforce Bearer token authentication"
+	if errWriter != nil {
+		logger := slog.New(slog.NewTextHandler(errWriter, &slog.HandlerOptions{Level: slog.LevelWarn}))
+		logger.Warn(warnMsg,
+			"event", "non_loopback_listen_warning",
+			"listen_addr", addr.String(),
+			"network", addr.Network(),
+		)
+		return
+	}
+	slog.Warn(warnMsg,
+		"event", "non_loopback_listen_warning",
+		"listen_addr", addr.String(),
+		"network", addr.Network(),
+	)
+}
+
+func isLoopbackOrUnixListenAddr(addr net.Addr) bool {
+	if addr == nil {
+		return false
+	}
+	if unixAddr, ok := addr.(*net.UnixAddr); ok {
+		return unixAddr != nil
+	}
+	netName := strings.ToLower(strings.TrimSpace(addr.Network()))
+	if netName == "unix" || netName == "unixpacket" {
+		return true
+	}
+	if tcpAddr, ok := addr.(*net.TCPAddr); ok {
+		if tcpAddr == nil {
+			return false
+		}
+		if parsed, valid := netip.AddrFromSlice(tcpAddr.IP); valid {
+			return parsed.Unmap().IsLoopback()
+		}
+		return false
+	}
+	raw := strings.TrimSpace(addr.String())
+	if raw == "" {
+		return false
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.TrimPrefix(raw, "[")
+	raw = strings.TrimSuffix(raw, "]")
+	if idx := strings.IndexByte(raw, '%'); idx >= 0 {
+		raw = raw[:idx]
+	}
+	if strings.EqualFold(raw, "localhost") {
+		return true
+	}
+	parsed, err := netip.ParseAddr(raw)
+	if err != nil {
+		return false
+	}
+	return parsed.Unmap().IsLoopback()
 }

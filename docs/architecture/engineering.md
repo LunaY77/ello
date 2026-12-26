@@ -25,7 +25,7 @@ ello/
 │   │   ├── app/                    # 组合根构造器 DI、双 Hertz 装配、单 Run 令牌与优雅停机
 │   │   ├── router/                 # 11 个强类型生成式 DI 路由域（10 公开 + 1 agentbridge）
 │   │   ├── handler/                # 11 个协议绑定处理器域 + realtime（SSE/WS 网关）
-│   │   ├── middleware/             # Recovery、RequestID、OTel、NetworkBoundary、Auth、BodyLimit、Idempotency
+│   │   ├── middleware/             # Recovery、RequestID、OTel、ExtractRealClientIP、Auth、BodyLimit、Idempotency
 │   │   ├── pack/                   # StrictBinder 反走私绑定、FieldSet 补丁追踪与标准响应封装
 │   │   ├── service/                # 按业务子域内聚拆分的 11 个领域服务层（见下表）
 │   │   ├── dal/                    # SQLite WAL 显式双池、WriteTx Outbox、goose 迁移、gorm/gen、journal
