@@ -2,12 +2,11 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { fn } from 'storybook/test';
 
 import { MemoryTidyReceipt } from './MemoryTidyReceipt';
-import {
-  defaultMemoryTidyForBot,
-  type MemoryTidyRun,
-} from './transcript-state';
+import type { MemoryTidyRun } from './transcript-state';
 
-const baseRun = defaultMemoryTidyForBot('dev-lead');
+import { createSampleMemoryTidyRun } from '@/testing/memory-tidy-fixture';
+
+const baseRun: MemoryTidyRun = createSampleMemoryTidyRun('dev-lead');
 
 const emptyRun: MemoryTidyRun = {
   id: 'tidy_empty_1',
@@ -68,8 +67,8 @@ const overflowRun: MemoryTidyRun = {
     ],
     deletes: [
       {
-        uri: 'ello://bots/dev-lead/memory/deprecated-v1-polling',
-        summary: '移除已淘汰的旧版巨石快照刷新策略。',
+        uri: 'ello://bots/dev-lead/memory/expired-polling-draft',
+        summary: '移除已过期的轮询草稿策略。',
       },
     ],
     skipped: [

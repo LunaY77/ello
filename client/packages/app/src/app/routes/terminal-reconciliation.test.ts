@@ -9,6 +9,7 @@ import {
 } from './terminal-reconciliation';
 
 import type { ListeningPort, TerminalSnapshot } from '@/lib/api';
+import { createHomeTab, type BotSpace } from '@/store/workbench';
 
 function makeTerm(overrides: Partial<TerminalSnapshot> = {}): TerminalSnapshot {
   return {
@@ -52,25 +53,31 @@ function makePort(overrides: Partial<ListeningPort> = {}): ListeningPort {
 
 describe('terminal-reconciliation', () => {
   it('resolves worktreeId prioritizing terminal tab, then session, then bot primary worktree', () => {
+    const homeTab = createHomeTab('b1');
+    const spaceWithTerminal: BotSpace = {
+      activeSessionId: 'home:b1',
+      layoutsBySessionId: {
+        'home:b1': {
+          type: 'group',
+          id: 'g-primary',
+          tabs: ['home:b1', 'term:1'],
+          active: 'home:b1',
+        },
+      },
+      tabsById: {
+        [homeTab.id]: homeTab,
+        'term:1': {
+          id: 'term:1',
+          kind: 'terminal',
+          title: 'zsh',
+          worktreeId: 'wt_term',
+        },
+      },
+      focusedGroupIdBySessionId: { 'home:b1': 'g-primary' },
+    };
     expect(
       resolveActiveSpaceWorktreeId({
-        layout: {
-          primary: {
-            tabs: [
-              { id: 'home:b1', kind: 'home', title: 'Home', pinned: true },
-              {
-                id: 'term:1',
-                kind: 'terminal',
-                title: 'zsh',
-                worktreeId: 'wt_term',
-              },
-            ],
-            activeTabId: 'home:b1',
-          },
-          secondary: null,
-          splitRatio: 0.5,
-          focusedPane: 'primary',
-        },
+        space: spaceWithTerminal,
         routeSessionWorktreeId: 'wt_ses',
         bot: { id: 'b1', project_ids: ['p1'] },
         bootstrapWorktrees: [
@@ -81,7 +88,7 @@ describe('terminal-reconciliation', () => {
 
     expect(
       resolveActiveSpaceWorktreeId({
-        layout: null,
+        space: null,
         routeSessionWorktreeId: null,
         bot: { id: 'b1', project_ids: ['p1'] },
         bootstrapWorktrees: [
@@ -149,7 +156,6 @@ describe('terminal-reconciliation', () => {
     const reconciled = reconcileBackgroundProcesses({
       openActiveTabs: [
         {
-          pane: 'primary',
           tab: {
             id: 'tab_term_open',
             kind: 'terminal',
@@ -191,7 +197,6 @@ describe('terminal-reconciliation', () => {
         id: 'tab_term_open',
         terminalId: 'term_open_1',
         tabId: 'tab_term_open',
-        pane: 'primary',
         label: 'vite dev',
         pid: 1011,
         ports: [5173],

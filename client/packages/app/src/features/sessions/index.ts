@@ -48,16 +48,7 @@ export {
   CreateWorktreeDialog,
   type CreateWorktreeDialogProps,
 } from './components/CreateWorktreeDialog';
-export {
-  DeleteBotDialog,
-  type DeleteBotDialogProps,
-} from './components/DeleteBotDialog';
 export { SESSIONS_COPY } from './components/sessions-copy';
-export {
-  deleteBotWithPolicy,
-  markBotUnreadSessionsRead,
-  teardownBotSpaceResources,
-} from './model/bot-delete';
 export {
   buildBotOverviewDeckQueueOrder,
   filterOverviewWorkItems,
@@ -83,10 +74,6 @@ export {
   type SessionHandoverPayload,
   type SessionHandoverStrategy,
 } from './components/SessionHandoverDialog';
-export {
-  ResetHomeChatDialog,
-  type ResetHomeChatDialogProps,
-} from './components/ResetHomeChatDialog';
 export {
   useWorkbenchWorktreesStore,
   type CreateWorktreesInput,

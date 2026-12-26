@@ -78,10 +78,10 @@ import {
   homeTabId,
   invokeSpaceTabCloseBridge,
   registerWorkbenchTabDisposer,
+  selectSpaceAllTabs,
   useCloseSplitTabRequest,
   useLauncherFocusSeq,
-  useSpaceV3,
-  type BotSpaceLayout,
+  useSpace,
   type SpaceKey,
   type SpacePaneKey,
   type SpaceTab,
@@ -126,8 +126,6 @@ export interface SessionWorkbenchProps {
   spaceKey: SpaceKey;
   botId: string | null;
   sessionId?: string | null;
-  layout: BotSpaceLayout;
-  onFocusPane: (pane: SpacePaneKey) => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
 }
 
@@ -817,13 +815,13 @@ function SessionWorkbenchPaneContent({
           );
         } else {
           const normalizedTarget = normalizeEntityFilePath(nextPath);
-          const currentSpaceV3 = getWorkbenchState().spacesV3ByKey[spaceKey];
-          const currentLayout = currentSpaceV3?.layoutsBySessionId[sessionKey];
+          const currentSpace = getWorkbenchState().spacesByKey[spaceKey];
+          const currentLayout = currentSpace?.layoutsBySessionId[sessionKey];
           const existingOtherFileTab =
-            botId && currentSpaceV3 && currentLayout && normalizedTarget
+            botId && currentSpace && currentLayout && normalizedTarget
               ? listGroups(currentLayout)
                   .flatMap((group) => group.tabs)
-                  .map((tid) => currentSpaceV3.tabsById[tid])
+                  .map((tid) => currentSpace.tabsById[tid])
                   .find(
                     (candidate): candidate is SpaceTab =>
                       candidate !== undefined &&
@@ -966,14 +964,12 @@ export function SessionWorkbench({
   spaceKey,
   botId,
   sessionId: explicitSessionId,
-  layout,
-  onFocusPane,
   onCreateTab,
 }: SessionWorkbenchProps) {
   const { pick, t } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
-  const spaceV3 = useSpaceV3(spaceKey);
+  const space = useSpace(spaceKey);
   const closeSplitTabRequest = useCloseSplitTabRequest();
   const sideChatThreads = useSideChatStore((state) => state.threads);
   const [lastActiveSessionBySpace, setLastActiveSessionBySpace] = useState<
@@ -1014,43 +1010,121 @@ export function SessionWorkbench({
     getWorkbenchActions().bindBotHomeSession(botId, homeSessionId);
   }, [botId, homeSessionId]);
 
-  const primaryActiveTab =
-    layout.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
-    layout.primary.tabs[0] ??
-    null;
-  const secondaryActiveTab = layout.secondary
-    ? (layout.secondary.tabs.find(
-        (t) => t.id === layout.secondary?.activeTabId,
-      ) ??
-      layout.secondary.tabs[0] ??
-      null)
-    : null;
-
   const activeSessionKey = useMemo(() => {
-    if (primaryActiveTab?.kind === 'draft') {
-      return primaryActiveTab.id;
+    if (space?.activeSessionId?.startsWith('draft:')) {
+      return space.activeSessionId;
     }
     if (explicitSessionId) {
       return explicitSessionId;
     }
-    if (primaryActiveTab?.kind === 'session' && primaryActiveTab.sessionId) {
-      return primaryActiveTab.sessionId;
+    if (space?.activeSessionId) {
+      return space.activeSessionId;
     }
     if (homeSessionId) return homeSessionId;
     if (botId) return homeTabId(botId);
-    return spaceV3?.activeSessionId ?? 'home:default';
-  }, [
-    botId,
-    explicitSessionId,
-    homeSessionId,
-    primaryActiveTab,
-    spaceV3?.activeSessionId,
-  ]);
+    return 'home:default';
+  }, [botId, explicitSessionId, homeSessionId, space?.activeSessionId]);
 
   const protectedSessionTabId = useMemo(
     () => protectedMainTabIdForSessionKey(activeSessionKey),
     [activeSessionKey],
   );
+
+  const activeSessionLayout = useMemo<LayoutNode>(() => {
+    return (
+      space?.layoutsBySessionId[activeSessionKey] ??
+      createSinglePaneLayout(protectedSessionTabId)
+    );
+  }, [activeSessionKey, protectedSessionTabId, space?.layoutsBySessionId]);
+
+  const allSpaceTabs = useMemo(() => selectSpaceAllTabs(space), [space]);
+
+  const resolvedSpaceTabsById = useMemo(() => {
+    const map: Record<string, SpaceTab> = { ...(space?.tabsById ?? {}) };
+    if (!map[protectedSessionTabId]) {
+      if (activeSessionKey.startsWith('draft:')) {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'draft',
+          title: pick({ zh: '新子会话', en: 'New sub-session' }),
+          botId: botId ?? undefined,
+        };
+      } else if (explicitSessionId) {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'session',
+          title:
+            botDetail?.name.trim().replace(/^@+/, '') ||
+            pick({ zh: '会话', en: 'Conversation' }),
+          botId: botId ?? undefined,
+          sessionId: explicitSessionId,
+        };
+      } else if (homeSessionId) {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'session',
+          title:
+            botDetail?.name.trim().replace(/^@+/, '') ||
+            pick({ zh: '主对话', en: 'Home' }),
+          botId: botId ?? undefined,
+          sessionId: homeSessionId,
+        };
+      } else {
+        map[protectedSessionTabId] = {
+          id: protectedSessionTabId,
+          kind: 'home',
+          pinned: true,
+          title:
+            botDetail?.name.trim().replace(/^@+/, '') ||
+            pick({ zh: '主对话', en: 'Home' }),
+          botId: botId ?? undefined,
+        };
+      }
+    }
+    return map;
+  }, [
+    activeSessionKey,
+    botDetail?.name,
+    botId,
+    explicitSessionId,
+    homeSessionId,
+    pick,
+    protectedSessionTabId,
+    space?.tabsById,
+  ]);
+
+  const { primaryActiveTab, secondaryActiveTab, focusedActiveTab } =
+    useMemo(() => {
+      const groups = listGroups(activeSessionLayout);
+      const mainGroup =
+        findGroupByTab(activeSessionLayout, protectedSessionTabId) ?? groups[0];
+      const partnerGroup =
+        groups.find((group) => group.id !== mainGroup?.id) ?? null;
+      const focusedGroupId =
+        space?.focusedGroupIdBySessionId[activeSessionKey] ?? mainGroup?.id;
+      const focusedGroup =
+        groups.find((group) => group.id === focusedGroupId) ?? mainGroup;
+      const primary = mainGroup
+        ? (resolvedSpaceTabsById[mainGroup.active] ?? null)
+        : null;
+      const secondary = partnerGroup
+        ? (resolvedSpaceTabsById[partnerGroup.active] ?? null)
+        : null;
+      const focused = focusedGroup
+        ? (resolvedSpaceTabsById[focusedGroup.active] ?? null)
+        : primary;
+      return {
+        primaryActiveTab: primary,
+        secondaryActiveTab: secondary,
+        focusedActiveTab: focused,
+      };
+    }, [
+      activeSessionKey,
+      activeSessionLayout,
+      protectedSessionTabId,
+      resolvedSpaceTabsById,
+      space?.focusedGroupIdBySessionId,
+    ]);
 
   const activeFocusedSessionId =
     explicitSessionId ??
@@ -1083,10 +1157,7 @@ export function SessionWorkbench({
     const candidateIds = new Set<string>();
     if (explicitSessionId) candidateIds.add(explicitSessionId);
     if (homeSessionId) candidateIds.add(homeSessionId);
-    for (const tab of layout.primary.tabs) {
-      if (tab.sessionId) candidateIds.add(tab.sessionId);
-    }
-    for (const tab of layout.secondary?.tabs ?? []) {
+    for (const tab of allSpaceTabs) {
       if (tab.sessionId) candidateIds.add(tab.sessionId);
     }
     for (const sid of candidateIds) {
@@ -1097,39 +1168,35 @@ export function SessionWorkbench({
     }
     return [...byId.values()];
   }, [
+    allSpaceTabs,
     botSessionsQuery.sessions,
     explicitSessionId,
     homeSessionId,
     homeSessionsQuery.sessions,
-    layout.primary.tabs,
-    layout.secondary?.tabs,
     queryClient,
   ]);
 
   const contextSessionId = useMemo(
     () =>
       resolveWorkspaceContextSessionId({
-        layout,
+        focusedTab: focusedActiveTab,
         primaryActiveTab,
-        secondaryActiveTab,
+        partnerActiveTab: secondaryActiveTab,
+        allTabs: allSpaceTabs,
         lastActiveSessionId: lastActiveSessionBySpace[spaceKey] ?? null,
         homeSessionId,
         cachedSessions,
       }),
     [
+      allSpaceTabs,
       cachedSessions,
+      focusedActiveTab,
       homeSessionId,
       lastActiveSessionBySpace,
-      layout,
       primaryActiveTab,
       secondaryActiveTab,
       spaceKey,
     ],
-  );
-
-  const allSpaceTabs = useMemo(
-    () => [...layout.primary.tabs, ...(layout.secondary?.tabs ?? [])],
-    [layout.primary.tabs, layout.secondary?.tabs],
   );
 
   const companionDraftKey = useMemo(
@@ -1223,100 +1290,6 @@ export function SessionWorkbench({
     }
     getOverlaysActions().requestOpenWorktreePicker();
   }, []);
-
-  const activeSessionLayout = useMemo<LayoutNode>(() => {
-    const stored = spaceV3?.layoutsBySessionId[activeSessionKey];
-    if (stored) return stored;
-    if (layout.secondary && layout.secondary.tabs.length > 0) {
-      const secTabs = layout.secondary.tabs.map((t) => t.id);
-      return {
-        type: 'split',
-        id: 's-1',
-        dir: 'row',
-        ratio: layout.splitRatio,
-        a: createSinglePaneLayout(protectedSessionTabId),
-        b: {
-          type: 'group',
-          id: 'g-2',
-          tabs: secTabs,
-          active: layout.secondary.activeTabId || (secTabs[0] ?? ''),
-        },
-      };
-    }
-    return createSinglePaneLayout(protectedSessionTabId);
-  }, [
-    activeSessionKey,
-    layout.secondary,
-    layout.splitRatio,
-    protectedSessionTabId,
-    spaceV3?.layoutsBySessionId,
-  ]);
-
-  const resolvedSpaceTabsById = useMemo(() => {
-    const map: Record<string, SpaceTab> = {};
-    for (const tab of allSpaceTabs) {
-      map[tab.id] = tab;
-    }
-    if (spaceV3) {
-      for (const [id, tab] of Object.entries(spaceV3.tabsById)) {
-        map[id] = tab;
-      }
-    }
-    if (!map[protectedSessionTabId]) {
-      if (primaryActiveTab?.kind === 'draft') {
-        map[protectedSessionTabId] = primaryActiveTab;
-      } else if (explicitSessionId) {
-        map[protectedSessionTabId] = {
-          id: protectedSessionTabId,
-          kind: 'session',
-          title:
-            (primaryActiveTab?.sessionId === explicitSessionId
-              ? primaryActiveTab.title
-              : '') ||
-            botDetail?.name.trim().replace(/^@+/, '') ||
-            pick({ zh: '会话', en: 'Conversation' }),
-          botId: botId ?? undefined,
-          sessionId: explicitSessionId,
-        };
-      } else if (
-        primaryActiveTab?.kind === 'session' &&
-        primaryActiveTab.sessionId
-      ) {
-        map[protectedSessionTabId] = primaryActiveTab;
-      } else if (homeSessionId) {
-        map[protectedSessionTabId] = {
-          id: protectedSessionTabId,
-          kind: 'session',
-          title:
-            botDetail?.name.trim().replace(/^@+/, '') ||
-            pick({ zh: '主对话', en: 'Home' }),
-          botId: botId ?? undefined,
-          sessionId: homeSessionId,
-        };
-      } else {
-        map[protectedSessionTabId] = {
-          id: protectedSessionTabId,
-          kind: 'home',
-          pinned: true,
-          title:
-            botDetail?.name.trim().replace(/^@+/, '') ||
-            pick({ zh: '主对话', en: 'Home' }),
-          botId: botId ?? undefined,
-        };
-      }
-    }
-    return map;
-  }, [
-    allSpaceTabs,
-    botDetail?.name,
-    botId,
-    explicitSessionId,
-    homeSessionId,
-    pick,
-    primaryActiveTab,
-    protectedSessionTabId,
-    spaceV3,
-  ]);
 
   const splitTabs = useMemo(() => {
     const result: Record<string, SplitWorkbenchTab> = {};
@@ -1461,8 +1434,7 @@ export function SessionWorkbench({
         }
       }
       const wbActions = getWorkbenchActions();
-      wbActions.closeSpaceTab(spaceKey, 'secondary', closedTabId);
-      wbActions.closeSpaceTab(spaceKey, 'primary', closedTabId);
+      wbActions.closeSpaceTab(spaceKey, closedTabId);
     },
     [botId, resolvedSpaceTabsById, shell, spaceKey],
   );
@@ -1475,18 +1447,7 @@ export function SessionWorkbench({
         return true;
       }
 
-      const compatLayout = getWorkbenchState().spacesByKey[spaceKey];
-      const compatPane: SpacePaneKey | null =
-        compatLayout?.secondary?.tabs.some((item) => item.id === tabId)
-          ? 'secondary'
-          : compatLayout?.primary.tabs.some((item) => item.id === tabId)
-            ? 'primary'
-            : null;
-
-      if (
-        compatPane &&
-        invokeSpaceTabCloseBridge(spaceKey, compatPane, tabId)
-      ) {
+      if (invokeSpaceTabCloseBridge(spaceKey, tabId)) {
         return false;
       }
 
@@ -1585,9 +1546,8 @@ export function SessionWorkbench({
         activeSessionKey,
         groupId,
       );
-      onFocusPane(groupId === 'g-1' ? 'primary' : 'secondary');
     },
-    [activeSessionKey, onFocusPane, spaceKey],
+    [activeSessionKey, spaceKey],
   );
 
   const handleOpenNewTabInGroup = useCallback(
@@ -1655,7 +1615,7 @@ export function SessionWorkbench({
 
   const isSplit = countPanes(activeSessionLayout) > 1;
   const initialFocusedGroupId =
-    spaceV3?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
+    space?.focusedGroupIdBySessionId[activeSessionKey] ?? null;
   const launcherFocusSeq = useLauncherFocusSeq();
 
   return (

@@ -1,7 +1,5 @@
 import { create } from 'zustand';
 
-import { translate, type Locale } from '@/lib/i18n';
-
 /** 过程降噪三档：显示全部 / 隐藏成功步骤 / 专注模式（待处理审批与报错永不隐藏）。 */
 export type ProcessNoiseLevel = 'show_all' | 'hide_successful' | 'zen';
 
@@ -25,7 +23,7 @@ export interface ReplyQuote {
   authorLabel?: string;
 }
 
-/** 跨 Harness 移交策略（对齐 D3 & RFC §2.4）。 */
+/** 跨 Harness 移交策略。 */
 export type HandoffStrategy =
   'latest_status' | 'recent_turns' | 'full_transcript';
 
@@ -41,7 +39,7 @@ export interface HandoffOrigin {
   handedOffAt: string;
 }
 
-/** `memory_tidy_runs.diff_summary_json` 对齐结构（RFC §3.3 & §6.4 #6）。 */
+/** `memory_tidy_runs.diff_summary_json` 对齐结构。 */
 export interface MemoryTidyDiffAdd {
   uri: string;
   summary: string;
@@ -106,7 +104,6 @@ interface TranscriptState {
   /** 按 sessionId + 发送顺序/文本记录用户附带 reply_to_node_id 的引用锚点，支持回跳。 */
   sentReplies: Record<string, Record<string, ReplyQuote>>;
   handoffOrigins: Record<string, HandoffOrigin | undefined>;
-  memoryTidyByBot: Record<string, MemoryTidyRun | undefined>;
   resumeOverrides: Record<string, ResumeBannerOverride | undefined>;
   /** 会话级已恢复/忽略的中断 run 标记，避免同一中断 run 重复提示。 */
   dismissedResumeRuns: Record<string, string | undefined>;
@@ -119,13 +116,6 @@ interface TranscriptState {
     quote: ReplyQuote,
   ) => void;
   setHandoffOrigin: (sessionId: string, origin: HandoffOrigin) => void;
-  setMemoryTidyRun: (botId: string, run: MemoryTidyRun) => void;
-  undoMemoryTidy: (
-    botId: string,
-    tidyId: string,
-    scope: MemoryTidyUndoScope,
-    locale?: Locale,
-  ) => Promise<{ skippedModifiedTopics: string[] }>;
   setResumeOverride: (
     sessionId: string,
     override: ResumeBannerOverride | null,
@@ -134,87 +124,17 @@ interface TranscriptState {
   reset: () => void;
 }
 
-/** 为开启记忆整理的 Bot Home Chat 提供可审计的默认夜间整理记录（模拟后端接入前的真实契约）。 */
-export function defaultMemoryTidyForBot(
-  botId: string,
-  locale: Locale = 'zh-CN',
-): MemoryTidyRun {
-  const isEn = locale === 'en';
-  const baseDiff = isEn
-    ? [
-        '@@ -3,5 +3,7 @@',
-        ' - [owner-role](memory/owner-role.md): Backend engineer working primarily in Python and Go',
-        '-- [legacy-auth](memory/legacy-auth.md): Legacy session authentication convention',
-        '+- [commit-prefix](memory/commit-prefix.md): Use Conventional Commits without Co-Authored-By trailers',
-        '+- [sqlite-wal-uow](memory/sqlite-wal-uow.md): Always use BEGIN IMMEDIATE for write transactions to avoid SQLITE_BUSY',
-      ].join('\n')
-    : [
-        '@@ -3,5 +3,7 @@',
-        ' - [owner-role](memory/owner-role.md): 后端工程师，主要写 Python 和 Go',
-        '-- [legacy-auth](memory/legacy-auth.md): 旧版会话鉴权约定',
-        '+- [commit-prefix](memory/commit-prefix.md): 提交信息用中文，使用 Conventional Commits 且不加署名行',
-        '+- [sqlite-wal-uow](memory/sqlite-wal-uow.md): 写事务统一使用 BEGIN IMMEDIATE，避免 SQLITE_BUSY',
-      ].join('\n');
-
-  return {
-    id: `tidy_${botId}_20261201`,
-    botId,
-    createdAt: '2026-12-01T02:15:00.000Z',
-    sessionsScanned: 9,
-    durationMs: 3840,
-    changesCount: 3,
-    status: 'completed',
-    diffSummary: {
-      adds: [
-        {
-          uri: `ello://bots/${botId}/memory/sqlite-wal-uow`,
-          summary: isEn
-            ? 'Recorded SQLite WAL write rule: always use BEGIN IMMEDIATE and keep write transactions under 10ms.'
-            : '记录了 SQLite WAL 写入规范：统一使用 BEGIN IMMEDIATE 并控制短事务 < 10ms。',
-        },
-      ],
-      updates: [
-        {
-          uri: `ello://bots/${botId}/memory/commit-prefix`,
-          before_rev: 'sha256:9a41c0',
-          after_rev: 'sha256:e71b2f',
-          summary: isEn
-            ? 'Updated Conventional Commits prefix guideline and no-Co-Authored-By rule.'
-            : '补充了 Conventional Commits 前缀与禁止 Co-Authored-By 约定。',
-        },
-      ],
-      deletes: [
-        {
-          uri: `ello://bots/${botId}/memory/legacy-auth`,
-          summary: isEn
-            ? 'Archived expired legacy token authentication draft entry.'
-            : '归档已过期的旧版 Token 鉴权草稿条目。',
-        },
-      ],
-      skipped: [
-        {
-          uri: `ello://bots/${botId}/memory/no-mock-db`,
-          reason_code: 'manual_maintenance',
-          detail: 'frontmatter maintenance: manual',
-        },
-      ],
-      memory_md_diff: baseDiff,
-    },
-  };
-}
-
 const initialState = {
   noiseLevel: 'show_all' as ProcessNoiseLevel,
   rewindReceipts: {} as Record<string, RewindReceipt | undefined>,
   replyQuotes: {} as Record<string, ReplyQuote | undefined>,
   sentReplies: {} as Record<string, Record<string, ReplyQuote>>,
   handoffOrigins: {} as Record<string, HandoffOrigin | undefined>,
-  memoryTidyByBot: {} as Record<string, MemoryTidyRun | undefined>,
   resumeOverrides: {} as Record<string, ResumeBannerOverride | undefined>,
   dismissedResumeRuns: {} as Record<string, string | undefined>,
 };
 
-export const useTranscriptStore = create<TranscriptState>((set, get) => ({
+export const useTranscriptStore = create<TranscriptState>((set) => ({
   ...initialState,
 
   setNoiseLevel: (noiseLevel) => {
@@ -262,40 +182,6 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => ({
     }));
   },
 
-  setMemoryTidyRun: (botId, run) => {
-    set((state) => ({
-      memoryTidyByBot: {
-        ...state.memoryTidyByBot,
-        [botId]: run,
-      },
-    }));
-  },
-
-  undoMemoryTidy: async (botId, tidyId, scope, locale = 'zh-CN') => {
-    const current =
-      get().memoryTidyByBot[botId] ?? defaultMemoryTidyForBot(botId, locale);
-    if (current.id !== tidyId) {
-      throw new Error(translate(locale, 'tidy.snapshotMissing'));
-    }
-    const skippedModifiedTopics =
-      scope === 'full'
-        ? current.diffSummary.skipped.map((item) => item.uri)
-        : [];
-    const updated: MemoryTidyRun = {
-      ...current,
-      status: 'undone',
-      undoneScope: scope,
-      skippedModifiedTopics,
-    };
-    set((state) => ({
-      memoryTidyByBot: {
-        ...state.memoryTidyByBot,
-        [botId]: updated,
-      },
-    }));
-    return Promise.resolve({ skippedModifiedTopics });
-  },
-
   setResumeOverride: (sessionId, override) => {
     set((state) => ({
       resumeOverrides: {
@@ -321,7 +207,6 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => ({
       replyQuotes: {},
       sentReplies: {},
       handoffOrigins: {},
-      memoryTidyByBot: {},
       resumeOverrides: {},
       dismissedResumeRuns: {},
     });

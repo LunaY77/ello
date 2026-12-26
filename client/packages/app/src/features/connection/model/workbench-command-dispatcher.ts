@@ -12,9 +12,11 @@ import {
   extractBotIdFromSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  selectSpaceAllTabs,
   type SpaceFileViewMode,
   type SpaceKey,
   type SpacePaneKey,
+  type SpaceTab,
 } from '@/store/workbench';
 
 const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
@@ -28,6 +30,19 @@ function cleanupLeasedTerminalResources(tid: string): void {
   );
   if (typeof handler === 'function') {
     (handler as (terminalId: string) => void)(tid);
+  }
+}
+
+/** 释放服务端指令关闭的工具标签底层资源（PTY 池/Store 与桌面原生浏览器视图），不误杀后端受管终端进程。 */
+function cleanupClosedToolTabResources(
+  tab: Pick<SpaceTab, 'kind' | 'id' | 'terminalId' | 'browserTabId'>,
+): void {
+  if (tab.kind === 'terminal') {
+    const tid = tab.terminalId ?? tab.id;
+    cleanupLeasedTerminalResources(tid);
+  } else if (tab.kind === 'browser' && isElectronDesktop()) {
+    const btabId = tab.browserTabId ?? tab.id;
+    void closeDesktopBrowserTab(btabId).catch(() => undefined);
   }
 }
 
@@ -282,24 +297,12 @@ export function dispatchWorkbenchCommand(
 
     let closedAny = false;
     for (const spaceKey of candidateSpaceKeys) {
-      const layout = state.spacesByKey[spaceKey];
-      if (layout) {
-        const allTabs = [
-          ...layout.primary.tabs,
-          ...(layout.secondary?.tabs ?? []),
-        ];
-        for (const tab of allTabs) {
-          if (tab.leaseId === leaseId) {
-            closedAny = true;
-            if (tab.kind === 'terminal') {
-              const tid = tab.terminalId ?? tab.id;
-              cleanupLeasedTerminalResources(tid);
-            } else if (tab.kind === 'browser' && isElectronDesktop()) {
-              const btabId = tab.browserTabId ?? tab.id;
-              void closeDesktopBrowserTab(btabId).catch(() => undefined);
-            }
-            context.onBeforeCloseLeaseTab?.(tab);
-          }
+      const space = state.spacesByKey[spaceKey];
+      for (const tab of selectSpaceAllTabs(space)) {
+        if (tab.leaseId === leaseId) {
+          closedAny = true;
+          cleanupClosedToolTabResources(tab);
+          context.onBeforeCloseLeaseTab?.(tab);
         }
       }
       actions.closeTabsByLease(spaceKey, leaseId);
@@ -338,7 +341,11 @@ export function dispatchWorkbenchCommand(
     if (!tabId) {
       return { applied: false, backgroundStaged: false, tabId: null };
     }
-    actions.closeSpaceTab(targetSpaceKey, parsePane(payload.pane), tabId);
+    const closedTab = actions.closeSpaceTab(targetSpaceKey, tabId);
+    if (closedTab) {
+      cleanupClosedToolTabResources(closedTab);
+      context.onBeforeCloseLeaseTab?.(closedTab);
+    }
     return rememberCommandResult(commandId, {
       applied: true,
       backgroundStaged: !userInTargetSpace,
@@ -369,7 +376,7 @@ export function dispatchWorkbenchCommand(
     }
     const pane = parsePane(payload.pane);
     if (userInTargetSpace) {
-      actions.selectSpaceTab(targetSpaceKey, pane, tabId);
+      actions.selectSpaceTab(targetSpaceKey, tabId);
       return rememberCommandResult(commandId, {
         applied: true,
         backgroundStaged: false,

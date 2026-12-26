@@ -39,6 +39,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectSpaceAllTabs,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { createTestShell } from '@/testing/RenderWithProviders';
 
@@ -369,10 +371,10 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       const firstPill = screen.getAllByTestId('deliverable-pill')[0];
       expect(firstPill).toBeDefined();
       if (firstPill) fireEvent.click(firstPill);
-      const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_1')];
+      const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_1')];
       expect(
-        layout?.secondary?.tabs.some(
-          (t) => t.kind === 'browser' && t.filePath === 'a.html',
+        selectSpaceTabsByKind(space, 'browser').some(
+          (t) => t.filePath === 'a.html',
         ),
       ).toBe(true);
 
@@ -569,7 +571,9 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       fireEvent.click(screen.getByRole('button', { name: 'stage-card.html' }));
       expect(scrollSpy).toHaveBeenCalledTimes(1);
       const space = getWorkbenchState().spacesByKey[botSpaceKey('bot-wire')];
-      expect(space?.secondary?.tabs ?? []).toHaveLength(0);
+      expect(
+        selectSpaceAllTabs(space).filter((t) => t.kind !== 'home'),
+      ).toHaveLength(0);
 
       // 2. CleanupReceipt 挂载在对话流中并渲染已释放端口信息
       const receipt = screen.getByTestId('cleanup-receipt');

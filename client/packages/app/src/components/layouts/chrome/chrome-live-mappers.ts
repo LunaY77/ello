@@ -24,7 +24,6 @@ import type {
 } from '@/lib/api';
 import type { Locale } from '@/lib/i18n';
 import type { ConnectionPhase } from '@/store/connection';
-import type { BotSpaceLayout, SpaceKey } from '@/store/workbench';
 import { elapsed, relativeTime } from '@/utils/format';
 
 const INBOX_ID_PREFIX_RE = /^inb[_-]/i;
@@ -549,13 +548,12 @@ export function projectBotLiveSessions(params: {
   };
 }
 
-/** 兼容封装：返回单 Bot 在左侧栏露出展示的活态会话列表（硬上限 3 条）。 */
+/** 返回单 Bot 在左侧栏露出展示的活态会话列表（硬上限 3 条）。 */
 export function projectActiveBotSessions(params: {
   botId: string;
   sessions: readonly Session[];
   sessionsById: ReadonlyMap<string, Session>;
   botsById: ReadonlyMap<string, Pick<Bot, 'id' | 'name'>>;
-  spaceLayout?: BotSpaceLayout;
   activeSessionId: string | null;
   attentionSessionIds: ReadonlySet<string>;
   locale: Locale;
@@ -572,7 +570,6 @@ export function projectSidebarWorkspace(params: {
   sessions: readonly Session[];
   attention: ProjectedAttentionSummary;
   collapsedFolderIds: readonly string[];
-  spacesByKey: Readonly<Partial<Record<SpaceKey, BotSpaceLayout>>>;
   activeSessionId: string | null;
   nowMs: number;
   locale: Locale;

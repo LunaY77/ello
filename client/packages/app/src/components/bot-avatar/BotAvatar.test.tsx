@@ -1,6 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { render } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
 
 import {
   BOT_AVATAR_PRESETS,
@@ -10,12 +9,9 @@ import {
   resolveBotAvatarWithFallback,
 } from './avatar-presets';
 import { BotAvatar } from './BotAvatar';
-import { BotAvatarPicker } from './BotAvatarPicker';
 
-import { renderWithProviders } from '@/testing/RenderWithProviders';
-
-describe('C04 bot avatar system', () => {
-  it('provides 9 presets with 100% legacy key compatibility and semantic aliases', () => {
+describe('bot avatar system', () => {
+  it('provides 9 presets with semantic key aliases', () => {
     expect(BOT_AVATAR_PRESETS).toHaveLength(9);
 
     const pairs: readonly (readonly [string, string])[] = [
@@ -89,23 +85,6 @@ describe('C04 bot avatar system', () => {
     rerender(<BotAvatar avatar="preset:missing" icon="code" size="md" />);
     const defaultImg = container.querySelector('[data-slot="bot-avatar"] img');
     expect(defaultImg).toHaveAttribute('src', fallbackDefault);
-  });
-
-  it('renders 3x3 BotAvatarPicker and emits preset selection and reset', async () => {
-    const user = userEvent.setup();
-    const onChange = vi.fn();
-    renderWithProviders(
-      <BotAvatarPicker avatar="preset:lead" onChange={onChange} />,
-    );
-
-    const leadBtn = screen.getByRole('button', { name: '领航员' });
-    expect(leadBtn).toHaveAttribute('aria-pressed', 'true');
-
-    await user.click(screen.getByRole('button', { name: '前端守门' }));
-    expect(onChange).toHaveBeenCalledWith({ avatar: 'preset:studio' });
-
-    await user.click(screen.getByRole('button', { name: '恢复默认' }));
-    expect(onChange).toHaveBeenCalledWith({ avatar: '' });
   });
 
   it('enforces strict resolveBotAvatarSrc whitelist and blocks SVG XSS, javascript:, public HTTP, credentials, traversal, and oversized data URLs', () => {

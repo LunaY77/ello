@@ -6,9 +6,9 @@ import type { TranscriptState as TranscriptData } from '../../model/use-transcri
 import { MemoryTidyReceipt } from './MemoryTidyReceipt';
 import { RewindRestoreBanner } from './RewindRestoreBanner';
 import { Transcript } from './Transcript';
-import { defaultMemoryTidyForBot } from './transcript-state';
 
 import type { Outgoing } from '@/store/connection';
+import { createSampleMemoryTidyRun } from '@/testing/memory-tidy-fixture';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 
 function loaded(records: TranscriptData['records']): TranscriptData {
@@ -128,7 +128,7 @@ export const Default: Story = {
     transcript: loaded(multiCommandRecords()),
     topNotice: (
       <MemoryTidyReceipt
-        run={defaultMemoryTidyForBot('dev-lead')}
+        run={createSampleMemoryTidyRun('dev-lead')}
         onUndo={fn()}
       />
     ),

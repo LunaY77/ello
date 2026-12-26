@@ -46,6 +46,12 @@ export { encodeQrMatrix, type QrMatrix } from './model/qr-svg';
 export type { OutgoingMessageOptions } from './model/outgoing-body';
 export { queryKeys } from './model/query-keys';
 export {
+  clearTranscriptFullResync,
+  getTranscriptResyncEpoch,
+  markAllTranscriptsFullResync,
+  markTranscriptFullResync,
+} from './model/transcript-resync';
+export {
   useAgyAuthStatus,
   useAgyQuota,
   useBootstrap,

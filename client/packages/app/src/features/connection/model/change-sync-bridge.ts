@@ -1,6 +1,7 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
+import { markAllTranscriptsFullResync } from './transcript-resync';
 import { workItemQueryKeys } from './work-item-queries';
 import {
   dispatchUINavigate,
@@ -37,6 +38,7 @@ import {
   extractBotIdFromSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  selectSpaceTabsByKind,
   type SpaceKey,
 } from '@/store/workbench';
 
@@ -332,9 +334,13 @@ export class ChangeSyncBridge {
       },
       onReset: () => {
         if (this.#opts.signal.aborted) return;
-        // 仅在服务端明确发出 resync_required 时定向刷新活跃查询，并失效共享 WorkItem 缓存防失步
+        // 仅在服务端明确发出 resync_required 时定向刷新活跃查询，重置所有已缓存 Transcript 的增量基线，并失效共享 WorkItem 缓存防失步
+        markAllTranscriptsFullResync(this.#opts.queryClient);
         void this.#opts.queryClient.invalidateQueries({
           queryKey: workItemQueryKeys.all(),
+        });
+        void this.#opts.queryClient.invalidateQueries({
+          queryKey: ['transcript'],
         });
         void this.#opts.queryClient.refetchQueries({ type: 'active' });
         void this.refreshHealth();
@@ -1160,22 +1166,10 @@ export class ChangeSyncBridge {
             for (const spaceKey of Object.keys(
               wbState.spacesByKey,
             ) as SpaceKey[]) {
-              const layout = wbState.spacesByKey[spaceKey];
-              if (!layout) continue;
-              for (const tab of layout.primary.tabs) {
-                if (
-                  tab.kind === 'browser' &&
-                  tab.browserTabId === browserTabId
-                ) {
-                  wbActions.closeSpaceTab(spaceKey, 'primary', tab.id);
-                }
-              }
-              for (const tab of layout.secondary?.tabs ?? []) {
-                if (
-                  tab.kind === 'browser' &&
-                  tab.browserTabId === browserTabId
-                ) {
-                  wbActions.closeSpaceTab(spaceKey, 'secondary', tab.id);
+              const space = wbState.spacesByKey[spaceKey];
+              for (const tab of selectSpaceTabsByKind(space, 'browser')) {
+                if (tab.browserTabId === browserTabId) {
+                  wbActions.closeSpaceTab(spaceKey, tab.id);
                 }
               }
             }
@@ -1193,14 +1187,9 @@ export class ChangeSyncBridge {
           for (const spaceKey of Object.keys(
             wbState.spacesByKey,
           ) as SpaceKey[]) {
-            const layout = wbState.spacesByKey[spaceKey];
-            if (!layout) continue;
-            const existingTab = [
-              ...layout.primary.tabs,
-              ...(layout.secondary?.tabs ?? []),
-            ].find(
-              (tab) =>
-                tab.kind === 'browser' && tab.browserTabId === browserTabId,
+            const space = wbState.spacesByKey[spaceKey];
+            const existingTab = selectSpaceTabsByKind(space, 'browser').find(
+              (tab) => tab.browserTabId === browserTabId,
             );
             if (existingTab) {
               wbActions.updateSpaceTab(spaceKey, existingTab.id, {

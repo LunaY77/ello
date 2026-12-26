@@ -15,6 +15,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import {
   FakeBackend,
@@ -334,12 +336,12 @@ describe('PromptContextTab & dual entry points', () => {
       title: '提示词与上下文',
     });
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey(bot.id)];
-    expect(layout?.secondary?.activeTabId).toBe(
+    const space = getWorkbenchState().spacesByKey[botSpaceKey(bot.id)];
+    expect(selectFocusedGroupAndTab(space)?.tab?.id).toBe(
       'context:session:sess_active_9',
     );
     expect(
-      layout?.secondary?.tabs.filter(
+      selectSpaceTabsByKind(space, 'context').filter(
         (tab) => tab.id === 'context:session:sess_active_9',
       ),
     ).toHaveLength(1);
@@ -378,9 +380,8 @@ describe('PromptContextTab & dual entry points', () => {
           sessionId: 'sess_child_follow',
           title: '提示词与上下文',
         });
-        const layout = getWorkbenchState().spacesByKey[botSpaceKey(bot.id)];
-        const contextTabs =
-          layout?.secondary?.tabs.filter((tab) => tab.kind === 'context') ?? [];
+        const space = getWorkbenchState().spacesByKey[botSpaceKey(bot.id)];
+        const contextTabs = selectSpaceTabsByKind(space, 'context');
         expect(contextTabs).toHaveLength(1);
         expect(contextTabs[0]?.id).toBe('context:session:sess_child_follow');
 

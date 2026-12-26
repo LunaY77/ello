@@ -23,9 +23,7 @@ const RAW_FONT_OR_RADIUS_RE =
 /** 全仓存量裸像素字号/圆角精确上限清单（只减不增，零目录豁免）。 */
 const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'components/bot-avatar/BotAvatar.tsx': 8,
-  'components/bot-avatar/BotAvatarPicker.tsx': 2,
   'components/diff/PierreDiffViewer.tsx': 5,
-  'components/status/UnreadIndicator.tsx': 3,
   'features/approvals/components/ActionPrimitives.tsx': 4,
   'features/approvals/components/AnswerButtons.tsx': 5,
   'features/approvals/components/ApprovalCallCard.tsx': 11,

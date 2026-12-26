@@ -17,6 +17,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
@@ -252,8 +253,9 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
       await user.click(permBtn);
       await waitFor(() => {
         expect(
-          getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
-            ?.secondary?.activeTabId,
+          selectFocusedGroupAndTab(
+            getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)],
+          )?.tab?.id,
         ).toBe('file:python/ello/agents/permissions.py');
         expect(getWorkbenchState().codeFlash).toEqual({
           file: 'python/ello/agents/permissions.py',

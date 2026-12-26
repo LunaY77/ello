@@ -11,7 +11,7 @@ import {
   sortSessions,
 } from './workbench-sessions';
 
-import { createDefaultBotSpaceLayout } from '@/store/workbench';
+import { createHomeTab, type BotSpace } from '@/store/workbench';
 import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
 
@@ -113,31 +113,63 @@ describe('workbench-sessions', () => {
       updated_at: '2026-11-23T09:00:00.000Z',
     });
 
-    const baseLayout = createDefaultBotSpaceLayout(SEED_BOT_IDS.devLead);
-    const spaceLayout = {
-      ...baseLayout,
-      primary: {
-        ...baseLayout.primary,
-        tabs: [
-          ...baseLayout.primary.tabs,
-          {
-            id: `session:${openPrimary.id}`,
-            kind: 'session' as const,
-            sessionId: openPrimary.id,
-            title: openPrimary.title,
-          },
-        ],
+    const homeTab = createHomeTab(SEED_BOT_IDS.devLead);
+    const homeKey = homeTab.id;
+    const baseSpace: BotSpace = {
+      activeSessionId: homeKey,
+      layoutsBySessionId: {
+        [homeKey]: {
+          type: 'group',
+          id: 'g-home',
+          tabs: [homeKey],
+          active: homeKey,
+        },
       },
-      secondary: {
-        tabs: [
-          {
-            id: `session:${openSecondary.id}`,
-            kind: 'session' as const,
-            sessionId: openSecondary.id,
-            title: openSecondary.title,
+      tabsById: { [homeKey]: homeTab },
+      focusedGroupIdBySessionId: { [homeKey]: 'g-home' },
+    };
+    const space: BotSpace = {
+      ...baseSpace,
+      activeSessionId: openPrimary.id,
+      layoutsBySessionId: {
+        ...baseSpace.layoutsBySessionId,
+        [openPrimary.id]: {
+          type: 'split',
+          id: 'split-1',
+          dir: 'row',
+          ratio: 0.5,
+          a: {
+            type: 'group',
+            id: 'g-primary',
+            tabs: [`session:${openPrimary.id}`],
+            active: `session:${openPrimary.id}`,
           },
-        ],
-        activeTabId: `session:${openSecondary.id}`,
+          b: {
+            type: 'group',
+            id: 'g-secondary',
+            tabs: [`session:${openSecondary.id}`],
+            active: `session:${openSecondary.id}`,
+          },
+        },
+      },
+      tabsById: {
+        ...baseSpace.tabsById,
+        [`session:${openPrimary.id}`]: {
+          id: `session:${openPrimary.id}`,
+          kind: 'session',
+          sessionId: openPrimary.id,
+          title: openPrimary.title,
+        },
+        [`session:${openSecondary.id}`]: {
+          id: `session:${openSecondary.id}`,
+          kind: 'session',
+          sessionId: openSecondary.id,
+          title: openSecondary.title,
+        },
+      },
+      focusedGroupIdBySessionId: {
+        ...baseSpace.focusedGroupIdBySessionId,
+        [openPrimary.id]: 'g-primary',
       },
     };
 
@@ -150,11 +182,11 @@ describe('workbench-sessions', () => {
       closedInactiveDelegation,
     ];
 
-    expect(Array.from(collectOpenBotSessionIds(spaceLayout))).toEqual([
+    expect(Array.from(collectOpenBotSessionIds(space))).toEqual([
       openPrimary.id,
       openSecondary.id,
     ]);
-    expect(Array.from(collectSecondaryBotSessionIds(spaceLayout))).toEqual([
+    expect(Array.from(collectSecondaryBotSessionIds(space))).toEqual([
       openSecondary.id,
     ]);
 
@@ -162,7 +194,7 @@ describe('workbench-sessions', () => {
       SEED_BOT_IDS.devLead,
       allSessions,
       {
-        spaceLayout,
+        space,
         pendingInboxSessionIds: new Set([activeDelegationPendingInbox.id]),
       },
     );
@@ -174,20 +206,32 @@ describe('workbench-sessions', () => {
     ]);
 
     // Simulate clicking × to close `openPrimary` tab -> retreats to right-panel Chats immediately
-    const layoutAfterClose = {
-      ...spaceLayout,
-      primary: {
-        ...spaceLayout.primary,
-        tabs: spaceLayout.primary.tabs.filter(
-          (t) => t.sessionId !== openPrimary.id,
-        ),
+    const spaceAfterClose: BotSpace = {
+      ...space,
+      layoutsBySessionId: {
+        ...baseSpace.layoutsBySessionId,
+        [openSecondary.id]: {
+          type: 'group',
+          id: 'g-secondary',
+          tabs: [`session:${openSecondary.id}`],
+          active: `session:${openSecondary.id}`,
+        },
+      },
+      tabsById: {
+        ...baseSpace.tabsById,
+        [`session:${openSecondary.id}`]: {
+          id: `session:${openSecondary.id}`,
+          kind: 'session',
+          sessionId: openSecondary.id,
+          title: openSecondary.title,
+        },
       },
     };
     const visibleAfterClose = getBotSidebarSessions(
       SEED_BOT_IDS.devLead,
       allSessions,
       {
-        spaceLayout: layoutAfterClose,
+        space: spaceAfterClose,
         pendingInboxSessionIds: new Set([activeDelegationPendingInbox.id]),
       },
     );
@@ -197,28 +241,34 @@ describe('workbench-sessions', () => {
       activeDelegationPendingInbox.id,
     ]);
 
-    // Regression: when spaceLayout exists (e.g. a non-session Draft/Terminal tab is open so URL stays on `/#/s/<sid>`),
+    // Regression: when space exists (e.g. a non-session Draft/Terminal tab is open so URL stays on `/#/s/<sid>`),
     // closing an inactive session tab MUST remove it from the left sidebar even if activeSessionId still matches it
-    const layoutWithNonSessionTab = {
-      ...layoutAfterClose,
-      primary: {
-        tabs: [
-          ...layoutAfterClose.primary.tabs,
-          {
-            id: 'term:term-1',
-            kind: 'terminal' as const,
-            terminalId: 'term-1',
-            title: 'Terminal',
-          },
-        ],
-        activeTabId: 'term:term-1',
+    const spaceWithNonSessionTab: BotSpace = {
+      ...spaceAfterClose,
+      layoutsBySessionId: {
+        ...spaceAfterClose.layoutsBySessionId,
+        [homeKey]: {
+          type: 'group',
+          id: 'g-home',
+          tabs: [homeKey, 'term:term-1'],
+          active: 'term:term-1',
+        },
+      },
+      tabsById: {
+        ...spaceAfterClose.tabsById,
+        'term:term-1': {
+          id: 'term:term-1',
+          kind: 'terminal',
+          terminalId: 'term-1',
+          title: 'Terminal',
+        },
       },
     };
     const visibleWithStaleRoute = getBotSidebarSessions(
       SEED_BOT_IDS.devLead,
       allSessions,
       {
-        spaceLayout: layoutWithNonSessionTab,
+        space: spaceWithNonSessionTab,
         activeSessionId: openPrimary.id,
         pendingInboxSessionIds: new Set([activeDelegationPendingInbox.id]),
       },
@@ -227,12 +277,12 @@ describe('workbench-sessions', () => {
       openPrimary.id,
     );
 
-    // Cold-start fallback: when spaceLayout does not exist yet, activeSessionId still surfaces the current route session
+    // Cold-start fallback: when space does not exist yet, activeSessionId still surfaces the current route session
     const visibleColdStart = getBotSidebarSessions(
       SEED_BOT_IDS.devLead,
       [openPrimary, closedInactive],
       {
-        spaceLayout: null,
+        space: null,
         activeSessionId: openPrimary.id,
       },
     );

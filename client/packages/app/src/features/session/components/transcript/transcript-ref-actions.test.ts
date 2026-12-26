@@ -7,6 +7,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 
 describe('transcript-ref-actions openInternalResource worktreeId & sessionId propagation', () => {
@@ -28,9 +29,9 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
       },
     );
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_docs')];
-    const mdTab = layout?.secondary?.tabs.find(
-      (t) => t.kind === 'file' && t.filePath === 'AGENTS.md',
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_docs')];
+    const mdTab = selectSpaceTabsByKind(space, 'file').find(
+      (t) => t.filePath === 'AGENTS.md',
     );
     expect(mdTab).toBeDefined();
     expect(mdTab?.viewMode).toBe('preview');
@@ -47,10 +48,10 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
       },
     );
 
-    const updatedLayout =
+    const updatedSpace =
       getWorkbenchState().spacesByKey[botSpaceKey('bot_docs')];
-    const codeTab = updatedLayout?.secondary?.tabs.find(
-      (t) => t.kind === 'file' && t.filePath === 'src/index.ts',
+    const codeTab = selectSpaceTabsByKind(updatedSpace, 'file').find(
+      (t) => t.filePath === 'src/index.ts',
     );
     expect(codeTab?.viewMode).toBe('source');
     expect(codeTab?.revealLine).toBe(42);
@@ -72,9 +73,9 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
       },
     );
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_multi')];
-    const fileTab = layout?.secondary?.tabs.find(
-      (t) => t.kind === 'file' && t.filePath === 'docs/AGENTS.md',
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_multi')];
+    const fileTab = selectSpaceTabsByKind(space, 'file').find(
+      (t) => t.filePath === 'docs/AGENTS.md',
     );
     expect(fileTab?.worktreeId).toBe('wt_b');
     expect(fileTab?.sessionId).toBe('sess_child_2');
@@ -99,11 +100,11 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
 
     const afterBrowser =
       getWorkbenchState().spacesByKey[botSpaceKey('bot_multi')];
-    const htmlTab = afterBrowser?.secondary?.tabs.find(
-      (t) => t.kind === 'browser' && t.filePath === 'preview.html',
+    const htmlTab = selectSpaceTabsByKind(afterBrowser, 'browser').find(
+      (t) => t.filePath === 'preview.html',
     );
-    const localhostTab = afterBrowser?.secondary?.tabs.find(
-      (t) => t.kind === 'browser' && t.url === 'http://localhost:5173',
+    const localhostTab = selectSpaceTabsByKind(afterBrowser, 'browser').find(
+      (t) => t.url === 'http://localhost:5173',
     );
     expect(htmlTab?.worktreeId).toBe('wt_b');
     expect(htmlTab?.sessionId).toBe('sess_child_2');
@@ -124,9 +125,9 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
       },
     );
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
-    const mdTab = layout?.secondary?.tabs.find(
-      (t) => t.kind === 'file' && t.filePath === 'AGENTS.md',
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
+    const mdTab = selectSpaceTabsByKind(space, 'file').find(
+      (t) => t.filePath === 'AGENTS.md',
     );
     expect(mdTab).toBeDefined();
     expect(mdTab?.worktreeId).toBeUndefined();
@@ -144,8 +145,8 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
     );
     const afterHtml =
       getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
-    const htmlTab = afterHtml?.secondary?.tabs.find(
-      (t) => t.kind === 'browser' && t.filePath === 'preview.html',
+    const htmlTab = selectSpaceTabsByKind(afterHtml, 'browser').find(
+      (t) => t.filePath === 'preview.html',
     );
     expect(htmlTab?.worktreeId).toBeUndefined();
     expect(htmlTab?.allowedLocalRoot).toBeUndefined();
@@ -162,8 +163,8 @@ describe('transcript-ref-actions openInternalResource worktreeId & sessionId pro
     );
     const afterAbs =
       getWorkbenchState().spacesByKey[botSpaceKey('bot_unbound')];
-    const absTab = afterAbs?.secondary?.tabs.find(
-      (t) => t.kind === 'file' && t.filePath === 'README.md',
+    const absTab = selectSpaceTabsByKind(afterAbs, 'file').find(
+      (t) => t.filePath === 'README.md',
     );
     expect(absTab?.worktreeId).toBe('wt_unrelated');
   });

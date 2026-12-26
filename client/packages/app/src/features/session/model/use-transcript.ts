@@ -1,10 +1,20 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { queryKeys, useShell } from '@/features/connection';
+import {
+  clearTranscriptFullResync,
+  getTranscriptResyncEpoch,
+  queryKeys,
+  useShell,
+} from '@/features/connection';
 import {
   ApiError,
   isAbort,
+  type ApiClient,
   type RecordLine,
   type RecordsPage,
 } from '@/lib/api';
@@ -27,6 +37,103 @@ export interface TranscriptState {
 
 const MAX_OLDER_PAGES = 50;
 
+/** 增量 `after_seq` 分页追平的安全上限（单页 200 条，最多连续追平 20 页），防止异常响应触发死循环。 */
+export const MAX_CATCHUP_AFTER_PAGES = 20;
+
+/**
+ * 拉取会话 Transcript 记录页：
+ * - 若收到过 `resync_required`（resync 纪元 > 0），强制跳过增量游标拉取最新全量基线页并替换缓存；
+ * - 常规刷新时从 `existing.last_seq` 增量追平，并在 `has_more_after === true` 时有界循环翻页直到追齐，
+ *   防止断网重连期间新增超过单页 200 条记录时产生中间断层丢失。
+ */
+export async function fetchTranscriptRecords(
+  api: Pick<ApiClient, 'records'>,
+  queryClient: QueryClient,
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<RecordsPage> {
+  const resyncEpoch = getTranscriptResyncEpoch(queryClient, sessionId);
+  const existing = queryClient.getQueryData<RecordsPage>(
+    queryKeys.transcript(sessionId),
+  );
+
+  if (resyncEpoch === 0 && existing && existing.last_seq !== null) {
+    let cursor = existing.last_seq;
+    let firstSeq = existing.first_seq;
+    let lastSeq = existing.last_seq;
+    let hasMoreAfter = false;
+    let nextCursor = existing.next_cursor;
+    let appendedAny = false;
+    let merged = existing.records;
+    let mergedItems = existing.items;
+    const seen = new Set(existing.records.map((r) => r.seq));
+    const seenItems = new Set(existing.items.map((r) => r.seq));
+
+    for (let page = 0; page < MAX_CATCHUP_AFTER_PAGES; page += 1) {
+      const nextPage = await api.records(
+        sessionId,
+        { after_seq: cursor, limit: 200 },
+        signal,
+      );
+      if (nextPage.records.length === 0) {
+        hasMoreAfter = false;
+        nextCursor = nextPage.next_cursor;
+        break;
+      }
+      const freshRecords = nextPage.records.filter((r) => !seen.has(r.seq));
+      for (const r of freshRecords) seen.add(r.seq);
+      const freshItems = nextPage.items.filter((r) => !seenItems.has(r.seq));
+      for (const r of freshItems) seenItems.add(r.seq);
+
+      if (freshRecords.length > 0 || freshItems.length > 0) {
+        if (!appendedAny) {
+          merged = [...existing.records, ...freshRecords];
+          mergedItems = [...existing.items, ...freshItems];
+          appendedAny = true;
+        } else {
+          merged.push(...freshRecords);
+          mergedItems.push(...freshItems);
+        }
+      }
+
+      firstSeq = firstSeq ?? nextPage.first_seq;
+      nextCursor = nextPage.next_cursor;
+      const candidateLastSeq =
+        nextPage.last_seq ??
+        nextPage.records[nextPage.records.length - 1]?.seq ??
+        cursor;
+      if (candidateLastSeq <= cursor) {
+        // 游标未前进：立即终止追平翻页，防止服务端异常响应触发死循环。
+        hasMoreAfter = false;
+        break;
+      }
+      lastSeq = candidateLastSeq;
+      cursor = candidateLastSeq;
+      hasMoreAfter = nextPage.has_more_after;
+      if (!nextPage.has_more_after) {
+        break;
+      }
+    }
+
+    if (!appendedAny) return existing;
+    return {
+      records: merged,
+      items: mergedItems,
+      first_seq: firstSeq,
+      last_seq: lastSeq,
+      has_more_before: existing.has_more_before,
+      has_more_after: hasMoreAfter,
+      next_cursor: nextCursor,
+    };
+  }
+
+  const freshPage = await api.records(sessionId, { limit: 200 }, signal);
+  if (resyncEpoch > 0) {
+    clearTranscriptFullResync(queryClient, sessionId, resyncEpoch);
+  }
+  return freshPage;
+}
+
 export function useTranscript(sessionId: string): TranscriptState {
   const locale = useLocale();
   const shell = useShell();
@@ -43,39 +150,9 @@ export function useTranscript(sessionId: string): TranscriptState {
 
   const query = useQuery({
     queryKey: queryKeys.transcript(sessionId),
-    queryFn: async ({ signal }) => {
+    queryFn: ({ signal }) => {
       if (!shell) throw new Error('Not connected');
-      const existing = queryClient.getQueryData<RecordsPage>(
-        queryKeys.transcript(sessionId),
-      );
-      if (existing && existing.last_seq !== null) {
-        const nextPage = await shell.api.records(
-          sessionId,
-          { after_seq: existing.last_seq, limit: 200 },
-          signal,
-        );
-        if (nextPage.records.length === 0) return existing;
-        const seen = new Set(existing.records.map((r) => r.seq));
-        const merged = [
-          ...existing.records,
-          ...nextPage.records.filter((r) => !seen.has(r.seq)),
-        ];
-        const seenItems = new Set(existing.items.map((r) => r.seq));
-        const mergedItems = [
-          ...existing.items,
-          ...nextPage.items.filter((r) => !seenItems.has(r.seq)),
-        ];
-        return {
-          records: merged,
-          items: mergedItems,
-          first_seq: existing.first_seq ?? nextPage.first_seq,
-          last_seq: nextPage.last_seq ?? existing.last_seq,
-          has_more_before: existing.has_more_before,
-          has_more_after: nextPage.has_more_after,
-          next_cursor: nextPage.next_cursor,
-        };
-      }
-      return shell.api.records(sessionId, { limit: 200 }, signal);
+      return fetchTranscriptRecords(shell.api, queryClient, sessionId, signal);
     },
     enabled: shell !== null,
   });

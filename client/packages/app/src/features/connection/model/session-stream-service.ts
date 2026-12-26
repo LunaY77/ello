@@ -1,6 +1,7 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
+import { markTranscriptFullResync } from './transcript-resync';
 import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
 
 import {
@@ -175,6 +176,7 @@ export class SessionStreamService {
                 if (frame.kind === 'resync') {
                   this.#cursors.set(sessionId, frame.data.latest_seq);
                   getStreamBufferActions().dropOpenBuffer(sessionId);
+                  markTranscriptFullResync(this.#opts.queryClient, sessionId);
                   void this.#opts.queryClient.invalidateQueries({
                     queryKey: queryKeys.transcript(sessionId),
                   });
@@ -235,9 +237,8 @@ export class SessionStreamService {
         break;
       }
       case 'tool.finished': {
-        void qc.invalidateQueries({
-          queryKey: queryKeys.transcript(sessionId),
-        });
+        // 流式运行期间草稿与工具执行结果已由 stream-buffer 实时消费，待终态/通知事件统一拉取落盘记录，
+        // 避免单轮连续多工具调用触发 N 次 `records` 重拉风暴。
         break;
       }
       case 'system.notice': {

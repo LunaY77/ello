@@ -34,6 +34,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { RecordsPage } from '@/lib/api';
 import {
   extractBotIdFromSpaceKey,
+  selectActiveMaterializedSessionId,
   useActiveSpaceKey,
   useLastBotSpaceKey,
   useSpacesByKey,
@@ -137,18 +138,11 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
   const effectiveSessionId = useMemo(() => {
     if (sessionIdProp) return sessionIdProp;
     const spaceKey = activeSpaceKey ?? lastBotSpaceKey;
-    const layout = spaceKey ? spacesByKey[spaceKey] : undefined;
-    const primaryActive =
-      layout?.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
-      layout?.primary.tabs[0];
-    if (primaryActive?.kind === 'session' && primaryActive.sessionId) {
-      return primaryActive.sessionId;
-    }
-    if (effectiveBotId) {
-      const bot = bots.find((b) => b.id === effectiveBotId);
-      if (bot?.home_session_id) return bot.home_session_id;
-    }
-    return null;
+    const space = spaceKey ? spacesByKey[spaceKey] : undefined;
+    const bot = effectiveBotId
+      ? bots.find((b) => b.id === effectiveBotId)
+      : undefined;
+    return selectActiveMaterializedSessionId(space, bot?.home_session_id);
   }, [
     activeSpaceKey,
     bots,

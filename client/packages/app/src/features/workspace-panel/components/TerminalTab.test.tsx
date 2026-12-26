@@ -33,6 +33,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
@@ -502,8 +503,9 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     await user.click(linkBtn);
 
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
-        ?.secondary?.activeTabId,
+      selectFocusedGroupAndTab(
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)],
+      )?.tab?.id,
     ).toBe('file:src/features/demo/App.tsx');
     expect(getWorkbenchState().codeFlash).toEqual({
       file: 'src/features/demo/App.tsx',

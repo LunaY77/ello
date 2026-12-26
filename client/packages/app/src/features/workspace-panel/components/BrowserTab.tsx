@@ -84,16 +84,12 @@ import {
   useNativeBrowserOccludedCount,
   useOverlaysActions,
 } from '@/store/overlays';
-import {
-  useFontSize,
-  useRightPanelPrefs,
-  useSidebarPrefs,
-} from '@/store/prefs';
+import { useFontSize, useSidebarPrefs } from '@/store/prefs';
 import {
   getWorkbenchActions,
+  selectActiveSessionLayout,
   useActiveSpaceKey,
-  useSpaceLayout,
-  useSpaceV3,
+  useSpace,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -383,20 +379,12 @@ export function BrowserTab({
   const sessionComments =
     sessionDraft.browserComments ?? EMPTY_BROWSER_COMMENTS;
 
-  // 订阅影响浏览器绝对坐标的布局状态（侧栏折叠/宽度、字号缩放、分屏比例与激活标签）
+  // 订阅影响浏览器绝对坐标的布局状态（侧栏折叠/宽度、字号缩放、当前会话分屏树）
   const sidebarPrefs = useSidebarPrefs();
-  const rightPanelPrefs = useRightPanelPrefs();
   const fontSize = useFontSize();
   const activeSpaceKey = useActiveSpaceKey();
-  const activeSpaceLayout = useSpaceLayout(activeSpaceKey);
-  const activeSpaceV3 = useSpaceV3(activeSpaceKey);
-  const activeSplitRatio = activeSpaceLayout?.splitRatio ?? null;
-  const activeHasSecondary = Boolean(activeSpaceLayout?.secondary);
-  const activePrimaryTabId = activeSpaceLayout?.primary.activeTabId ?? '';
-  const activeSecondaryTabId = activeSpaceLayout?.secondary?.activeTabId ?? '';
-  const activeV3SessionLayout = activeSpaceV3?.activeSessionId
-    ? activeSpaceV3.layoutsBySessionId[activeSpaceV3.activeSessionId]
-    : null;
+  const activeSpace = useSpace(activeSpaceKey);
+  const activeSessionLayout = selectActiveSessionLayout(activeSpace);
 
   useEffect(() => {
     if (initialTabs && initialTabs.length > 0) return;
@@ -1076,7 +1064,7 @@ export function BrowserTab({
     scheduler.scheduleSettle({ minFrames: 6, stableFrames: 4 });
   }, [fontSize, mode]);
 
-  // 布局 store 状态变化（左侧栏折叠/宽、右侧栏开关/宽、分屏比例、激活标签、子标签条或接管横幅显隐）时主动启动帧同步
+  // 布局 store 状态变化（左侧栏折叠/宽、当前会话分屏树、子标签条或接管横幅显隐）时主动启动帧同步
   useEffect(() => {
     if (mode !== 'desktop' || !nativeViewVisibleRef.current) return;
     boundsSchedulerRef.current?.scheduleSettle({
@@ -1087,14 +1075,8 @@ export function BrowserTab({
     mode,
     sidebarPrefs.collapsed,
     sidebarPrefs.width,
-    rightPanelPrefs.open,
-    rightPanelPrefs.width,
     activeSpaceKey,
-    activeSplitRatio,
-    activeHasSecondary,
-    activePrimaryTabId,
-    activeSecondaryTabId,
-    activeV3SessionLayout,
+    activeSessionLayout,
     subTabs.length,
     showControlBanner,
   ]);

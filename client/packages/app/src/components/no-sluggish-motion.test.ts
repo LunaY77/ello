@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
  * 2. 全仓零 UI `ease-in`（排除 `ease-in-out` 与注释）；
  * 3. 除 `src/index.css` 统一 Token 定义外，业务源码严禁裸写 `cubic-bezier(...)`；
  * 4. 全仓零 `transition-[max-height]` hack；
- * 5. 除授权的抽屉/侧栏外，严禁超预算慢速过渡（`duration-500/700/1000`）；
+ * 5. 严禁超预算慢速过渡（`duration-500/700/1000`）；
  * 6. 校验 `src/index.css` 动效语义 Token 与 `prefers-reduced-motion: reduce` 原子归零护栏。
  */
 const SRC_ROOT = resolve(__dirname, '..');
@@ -57,11 +57,6 @@ const sources: Record<string, string> = {
   ),
 };
 
-/** 抽屉开合 500ms ease-in-out 白名单。 */
-const OWNER_APPROVED_DRAWER_500MS_FILES = new Set([
-  '/src/components/ui/sheet/Sheet.tsx',
-]);
-
 function stripComments(source: string): string {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -96,14 +91,8 @@ describe('motion hygiene & CSS token gates', () => {
       if (/transition-\[max-height\]/.test(code)) {
         violations.push(`${path}: banned transition-[max-height]`);
       }
-      if (/\bduration-(?:700|1000)\b/.test(code)) {
-        violations.push(`${path}: banned duration-700/1000`);
-      }
-      if (
-        !OWNER_APPROVED_DRAWER_500MS_FILES.has(path) &&
-        /\bduration-500\b/.test(code)
-      ) {
-        violations.push(`${path}: unapproved duration-500`);
+      if (/\bduration-(?:500|700|1000)\b/.test(code)) {
+        violations.push(`${path}: banned duration-500/700/1000`);
       }
     }
 

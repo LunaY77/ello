@@ -44,13 +44,14 @@ import {
   getDelegationVisibilityState,
   resetDelegationVisibilityState,
 } from '@/store/delegation-visibility';
-import { getPrefsActions } from '@/store/prefs';
 import { flushStreamBufferQueue } from '@/store/stream-buffer';
 import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { listGroups } from '@/store/workbench-layout';
 import { FakeBackend, type FakeRequest } from '@/testing/fake-backend';
@@ -563,7 +564,6 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     });
     backend.endRun(session.id);
 
-    getPrefsActions().setRightPanelOpen(false);
     const user = userEvent.setup();
     renderWithProviders(<WorkbenchRoutedApp />, {
       route: `/s/${session.id}`,
@@ -595,16 +595,13 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     await user.click(forkBtn);
     await waitFor(() => {
       const spaceKey = botSpaceKey(session.bot_id);
-      const secondaryTabs =
-        getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs ?? [];
-      const forkTab = secondaryTabs.find((tab) => tab.kind === 'fork');
+      const space = getWorkbenchState().spacesByKey[spaceKey];
+      const forkTab = selectSpaceTabsByKind(space, 'fork')[0];
       expect(forkTab).toBeDefined();
       expect(forkTab?.forkTab?.sourceSessionId ?? forkTab?.sessionId).toBe(
         session.id,
       );
-      expect(
-        getWorkbenchState().spacesByKey[spaceKey]?.secondary?.activeTabId,
-      ).toBe(forkTab?.id);
+      expect(selectFocusedGroupAndTab(space)?.tab?.id).toBe(forkTab?.id);
     });
     expect(
       await waitFor(() => {
@@ -774,14 +771,14 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     // Clicking teammate opens a first-class kind: 'session' split tab (zero delegation_peek)
     await waitFor(() => {
-      const spaceV3 =
-        getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
-      const sessionTab = spaceV3?.tabsById['session:sess_live_del_child_1'];
+      const space =
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
+      const sessionTab = space?.tabsById['session:sess_live_del_child_1'];
       expect(sessionTab?.kind).toBe('session');
       expect(sessionTab?.sessionId).toBe('sess_live_del_child_1');
       expect(sessionTab?.botId).toBe(SEED_BOT_IDS.researcher);
       expect(sessionTab?.botName).toBe('Researcher');
-      expect(spaceV3?.layoutsBySessionId[parentSession.id]?.type).toBe('split');
+      expect(space?.layoutsBySessionId[parentSession.id]?.type).toBe('split');
     });
 
     // Reopening popover marks the opened delegation row with the subtle Open badge
@@ -796,9 +793,9 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     await user.click(btwBtn);
 
     await waitFor(() => {
-      const spaceV3 =
-        getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
-      const hasForkTab = Object.values(spaceV3?.tabsById ?? {}).some(
+      const space =
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)];
+      const hasForkTab = Object.values(space?.tabsById ?? {}).some(
         (tab) => tab.kind === 'fork',
       );
       expect(hasForkTab).toBe(true);
@@ -1023,7 +1020,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     const fgSpaceKey = botSpaceKey(SEED_BOT_IDS.devLead);
     await waitFor(() => {
-      const fgSpace = getWorkbenchState().spacesV3ByKey[fgSpaceKey];
+      const fgSpace = getWorkbenchState().spacesByKey[fgSpaceKey];
       const fgLayout = fgSpace?.layoutsBySessionId[fgParent.id];
       const fgTabIds = fgLayout
         ? listGroups(fgLayout).flatMap((group) => group.tabs)
@@ -1036,7 +1033,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     // Background researcher space must remain untouched
     expect(
-      getWorkbenchState().spacesV3ByKey[botSpaceKey(SEED_BOT_IDS.researcher)],
+      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.researcher)],
     ).toBeUndefined();
 
     // Reopening popover in the split pane reflects Open badge from the foreground workbench layout

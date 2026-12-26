@@ -53,6 +53,7 @@ import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -243,11 +244,8 @@ export const UserMessage = memo(function UserMessage({
         ? activeSpace.slice(4)
         : null;
     if (activeBotId) {
-      const layout = wb.spacesByKey[botSpaceKey(activeBotId)];
-      const existingBrowser = [
-        ...(layout?.secondary?.tabs ?? []),
-        ...(layout?.primary.tabs ?? []),
-      ].find((item) => item.kind === 'browser');
+      const space = wb.spacesByKey[botSpaceKey(activeBotId)];
+      const existingBrowser = selectSpaceTabsByKind(space, 'browser')[0];
       getWorkbenchActions().openToolTab(
         activeBotId,
         {

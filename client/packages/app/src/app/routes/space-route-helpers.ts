@@ -1,11 +1,6 @@
 import type { Bot, Session, Worktree } from '@/lib/api';
 import { draftKey } from '@/store/composer-drafts';
-import type {
-  BotSpaceLayout,
-  SpacePaneKey,
-  SpaceTab,
-  SpaceTabKind,
-} from '@/store/workbench';
+import type { SpacePaneKey, SpaceTab, SpaceTabKind } from '@/store/workbench';
 
 const TOOL_TAB_KINDS: ReadonlySet<SpaceTabKind> = new Set([
   'launcher',
@@ -38,9 +33,10 @@ function hasBoundWorkspace(
  * 4. 最终回退 `homeSessionId`。
  */
 export function resolveWorkspaceContextSessionId(params: {
-  layout: BotSpaceLayout;
+  focusedTab: SpaceTab | null;
   primaryActiveTab: SpaceTab | null;
-  secondaryActiveTab: SpaceTab | null;
+  partnerActiveTab?: SpaceTab | null;
+  allTabs: readonly SpaceTab[];
   lastActiveSessionId: string | null;
   homeSessionId: string | null;
   cachedSessions?: readonly Pick<
@@ -49,20 +45,18 @@ export function resolveWorkspaceContextSessionId(params: {
   >[];
 }): string | null {
   const {
-    layout,
+    focusedTab,
     primaryActiveTab,
-    secondaryActiveTab,
+    partnerActiveTab = null,
+    allTabs,
     lastActiveSessionId,
     homeSessionId,
     cachedSessions = [],
   } = params;
 
-  const isSecondaryFocused =
-    layout.focusedPane === 'secondary' && secondaryActiveTab !== null;
-  const focused = isSecondaryFocused ? secondaryActiveTab : primaryActiveTab;
-  const otherActive = isSecondaryFocused
-    ? primaryActiveTab
-    : secondaryActiveTab;
+  const focused = focusedTab ?? primaryActiveTab;
+  const otherActive =
+    focused === primaryActiveTab ? partnerActiveTab : primaryActiveTab;
 
   if (focused?.kind === 'session' && focused.sessionId) {
     return focused.sessionId;
@@ -92,9 +86,6 @@ export function resolveWorkspaceContextSessionId(params: {
     }
 
     const sessionById = new Map(cachedSessions.map((s) => [s.id, s]));
-    const primaryTabs = layout.primary.tabs;
-    const secondaryTabs = layout.secondary?.tabs ?? [];
-    const allTabs = [...primaryTabs, ...secondaryTabs];
     const tabById = new Map(allTabs.map((tab) => [tab.id, tab]));
 
     // Follow returnTabId chain (up to 4 hops) back to the originating session tab
@@ -135,10 +126,8 @@ export function resolveWorkspaceContextSessionId(params: {
     }
 
     // Most recently active open session tab in this space
-    const openSessionTabsCurrentFirst = isSecondaryFocused
-      ? [...[...secondaryTabs].reverse(), ...[...primaryTabs].reverse()]
-      : [...[...primaryTabs].reverse(), ...[...secondaryTabs].reverse()];
-    const openSessionIds = openSessionTabsCurrentFirst
+    const openSessionIds = [...allTabs]
+      .reverse()
       .filter((tab): tab is SpaceTab & { sessionId: string } =>
         Boolean(tab.kind === 'session' && tab.sessionId),
       )

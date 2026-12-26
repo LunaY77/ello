@@ -18,6 +18,7 @@ import type { RecordsPage } from '@/lib/api';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import {
   extractBotIdFromSpaceKey,
+  selectActiveMaterializedSessionId,
   useActiveSpaceKey,
   useLastBotSpaceKey,
   useSpacesByKey,
@@ -50,31 +51,11 @@ export function useScopedWorkspaceRefContext(): {
 
   const effectiveSessionId = useMemo(() => {
     const spaceKey = activeSpaceKey ?? lastBotSpaceKey;
-    const layout = spaceKey ? spacesByKey[spaceKey] : undefined;
-    const primaryActive =
-      layout?.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
-      layout?.primary.tabs[0];
-    const secondaryActive = layout?.secondary
-      ? (layout.secondary.tabs.find(
-          (t) => t.id === layout.secondary?.activeTabId,
-        ) ?? layout.secondary.tabs[0])
+    const space = spaceKey ? spacesByKey[spaceKey] : undefined;
+    const bot = effectiveBotId
+      ? bots.find((b) => b.id === effectiveBotId)
       : undefined;
-    const focused =
-      layout?.focusedPane === 'secondary' && secondaryActive
-        ? secondaryActive
-        : primaryActive;
-
-    if (focused?.kind === 'session' && focused.sessionId) {
-      return focused.sessionId;
-    }
-    if (primaryActive?.kind === 'session' && primaryActive.sessionId) {
-      return primaryActive.sessionId;
-    }
-    if (effectiveBotId) {
-      const bot = bots.find((b) => b.id === effectiveBotId);
-      if (bot?.home_session_id) return bot.home_session_id;
-    }
-    return null;
+    return selectActiveMaterializedSessionId(space, bot?.home_session_id);
   }, [activeSpaceKey, bots, effectiveBotId, lastBotSpaceKey, spacesByKey]);
 
   const { data: activeSession } = useSession(effectiveSessionId);

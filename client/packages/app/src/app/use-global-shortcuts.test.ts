@@ -17,6 +17,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 
 describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J returnTabId)', () => {
@@ -26,7 +28,6 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
     resetWorkbenchState();
     getOverlaysActions().openDialog(null);
     getPrefsActions().setSidebarCollapsed(false);
-    getPrefsActions().setRightPanelOpen(false);
     document.body.innerHTML = '';
   });
 
@@ -156,13 +157,14 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       });
 
       const afterOpen = getWorkbenchState();
-      const termTab = afterOpen.spacesByKey[spaceKey]?.secondary?.tabs.find(
-        (t) => t.kind === 'terminal',
-      );
+      const termTab = selectSpaceTabsByKind(
+        afterOpen.spacesByKey[spaceKey],
+        'terminal',
+      )[0];
       expect(termTab?.kind).toBe('terminal');
-      const v3AfterOpen = afterOpen.spacesV3ByKey[spaceKey];
+      const spaceAfterOpen = afterOpen.spacesByKey[spaceKey];
       const focusedAfterOpen =
-        v3AfterOpen?.focusedGroupIdBySessionId.sess_child_1;
+        spaceAfterOpen?.focusedGroupIdBySessionId.sess_child_1;
       expect(focusedAfterOpen).toBe('g-2');
 
       // 2. Second ⌘J returns focus symmetrically to the session group ('g-1')
@@ -179,10 +181,21 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
         );
       });
 
-      const v3AfterReturn = getWorkbenchState().spacesV3ByKey[spaceKey];
-      expect(v3AfterReturn?.focusedGroupIdBySessionId.sess_child_1).toBe('g-1');
+      const spaceAfterReturn = getWorkbenchState().spacesByKey[spaceKey];
+      expect(spaceAfterReturn?.focusedGroupIdBySessionId.sess_child_1).toBe(
+        'g-1',
+      );
 
-      // 3. Ctrl+1 (macOS) / Alt+1 (non-macOS) switches to tab 0 (Home) and syncs URL via syncRouteToTab
+      // 3. Ctrl+1 / Ctrl+2 (macOS) / Alt+1 / Alt+2 (non-macOS) switches tabs inside the focused split pane
+      act(() => {
+        wb.openSessionLauncherTab('bot_alpha', 'sess_child_1', {
+          groupId: 'g-1',
+        });
+      });
+      expect(
+        selectFocusedGroupAndTab(getWorkbenchState().spacesByKey[spaceKey])?.tab
+          ?.kind,
+      ).toBe('launcher');
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -196,11 +209,14 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
         );
       });
 
-      const afterTabSwitch = getWorkbenchState().spacesByKey[spaceKey];
-      expect(afterTabSwitch?.primary.activeTabId).toBe('home:bot_alpha');
-      expect(location.hash).toBe('#/b/bot_alpha');
+      const afterTabSwitch = selectFocusedGroupAndTab(
+        getWorkbenchState().spacesByKey[spaceKey],
+      );
+      expect(afterTabSwitch?.tab?.id).toBe('session:sess_child_1');
+      expect(location.hash).toBe('#/s/sess_child_1');
 
       // 4. ⌘T on /b/:botId navigates directly to /new?botId=<currentBot> (never an unowned blank session)
+      location.hash = '#/b/bot_alpha';
       act(() => {
         window.dispatchEvent(
           new KeyboardEvent('keydown', {
@@ -258,7 +274,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       expect(location.hash).toBe('#/s/sess_launcher_shortcut');
       expect(getWorkbenchState().launcherFocusSeq).toBe(seq0 + 1);
       const layout1 =
-        getWorkbenchState().spacesV3ByKey[spaceKey]?.layoutsBySessionId
+        getWorkbenchState().spacesByKey[spaceKey]?.layoutsBySessionId
           .sess_launcher_shortcut;
       expect(layout1?.type === 'group' ? layout1.tabs : []).toHaveLength(2);
 
@@ -266,7 +282,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       dispatchCmdT();
       expect(getWorkbenchState().launcherFocusSeq).toBe(seq0 + 2);
       const layout2 =
-        getWorkbenchState().spacesV3ByKey[spaceKey]?.layoutsBySessionId
+        getWorkbenchState().spacesByKey[spaceKey]?.layoutsBySessionId
           .sess_launcher_shortcut;
       expect(layout2?.type === 'group' ? layout2.tabs : []).toHaveLength(2);
 
@@ -281,20 +297,20 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
         'secondary',
       );
       const focusedGroup =
-        getWorkbenchState().spacesV3ByKey[spaceKey]?.focusedGroupIdBySessionId
+        getWorkbenchState().spacesByKey[spaceKey]?.focusedGroupIdBySessionId
           .sess_launcher_shortcut;
       expect(focusedGroup).toBe('g-2');
 
       dispatchCmdT();
       const splitLayout =
-        getWorkbenchState().spacesV3ByKey[spaceKey]?.layoutsBySessionId
+        getWorkbenchState().spacesByKey[spaceKey]?.layoutsBySessionId
           .sess_launcher_shortcut;
       expect(splitLayout?.type).toBe('split');
       if (splitLayout?.type === 'split' && splitLayout.b.type === 'group') {
         const rightTabs = splitLayout.b.tabs;
         const activeRightId = splitLayout.b.active;
         const activeRightTab =
-          getWorkbenchState().spacesV3ByKey[spaceKey]?.tabsById[activeRightId];
+          getWorkbenchState().spacesByKey[spaceKey]?.tabsById[activeRightId];
         expect(activeRightTab?.kind).toBe('launcher');
         expect(rightTabs).toContain(activeRightId);
       }
@@ -359,7 +375,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       });
       expect(termCtrlT.defaultPrevented).toBe(false);
       expect(
-        getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_beta')]
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_beta')]
           ?.layoutsBySessionId.sess_beta_route,
       ).toEqual({
         type: 'group',
@@ -383,7 +399,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       expect(nonLatinCtrlT.defaultPrevented).toBe(true);
 
       const betaLayout =
-        getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_beta')]
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_beta')]
           ?.layoutsBySessionId.sess_beta_route;
       expect(betaLayout?.type === 'group' ? betaLayout.tabs : []).toEqual([
         'session:sess_beta_route',
@@ -391,7 +407,7 @@ describe('useGlobalShortcuts (Orca alignment, collapsed sidebar inert, and ⌘J 
       ]);
       // Stale bot_alpha session stays completely untouched
       const alphaLayout =
-        getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_alpha')]
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')]
           ?.layoutsBySessionId.sess_alpha_old;
       expect(alphaLayout?.type === 'group' ? alphaLayout.tabs : []).toEqual([
         'session:sess_alpha_old',

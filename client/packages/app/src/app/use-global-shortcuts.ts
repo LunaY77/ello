@@ -17,8 +17,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   parseSpaceKey,
+  selectFocusedGroupAndTab,
   type SpaceKey,
-  type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
 import {
@@ -325,17 +325,12 @@ function getFirstOverviewSessionIdFromDom(): string | null {
 
 function resolveOwnerBotIdForSession(sessionId: string): string | null {
   const wb = getWorkbenchState();
-  for (const [key, space] of Object.entries(wb.spacesV3ByKey)) {
+  for (const [key, space] of Object.entries(wb.spacesByKey)) {
     if (
       space.activeSessionId === sessionId ||
-      Object.hasOwn(space.layoutsBySessionId, sessionId)
+      Object.hasOwn(space.layoutsBySessionId, sessionId) ||
+      Object.values(space.tabsById).some((tab) => tab.sessionId === sessionId)
     ) {
-      return parseSpaceKey(key as SpaceKey).id;
-    }
-  }
-  for (const [key, layout] of Object.entries(wb.spacesByKey)) {
-    const allTabs = [...layout.primary.tabs, ...(layout.secondary?.tabs ?? [])];
-    if (allTabs.some((tab) => tab.sessionId === sessionId)) {
       return parseSpaceKey(key as SpaceKey).id;
     }
   }
@@ -418,19 +413,9 @@ export function resolveZoomInHref(
 
   if (parsed.kind === 'bot' && parsed.botId) {
     const spaceKey = botSpaceKey(parsed.botId);
-    const spaceV3 = wb.spacesV3ByKey[spaceKey];
-    if (isMaterializedSessionId(spaceV3?.activeSessionId)) {
-      return paths.session.getHref(spaceV3.activeSessionId);
-    }
-    const layout = wb.spacesByKey[spaceKey];
-    const activePrimary = layout?.primary.tabs.find(
-      (t) => t.id === layout.primary.activeTabId,
-    );
-    if (
-      activePrimary?.kind === 'session' &&
-      isMaterializedSessionId(activePrimary.sessionId)
-    ) {
-      return paths.session.getHref(activePrimary.sessionId);
+    const space = wb.spacesByKey[spaceKey];
+    if (isMaterializedSessionId(space?.activeSessionId)) {
+      return paths.session.getHref(space.activeSessionId);
     }
     const homeSid = wb.homeSessionIdByBotId[parsed.botId];
     if (isMaterializedSessionId(homeSid)) {
@@ -538,34 +523,22 @@ export function useGlobalShortcuts(): void {
           const activeKey = wb.activeSpaceKey;
           if (!activeKey) return false;
           const parsed = parseSpaceKey(activeKey);
-          const layout = wb.spacesByKey[activeKey];
-          const spaceV3 = wb.spacesV3ByKey[activeKey];
+          const space = wb.spacesByKey[activeKey];
           const actions = getWorkbenchActions();
 
-          // 每会话二叉树分屏布局优先：聚焦或切回当前会话自己的终端分屏
-          const activeSessionKey = spaceV3?.activeSessionId ?? null;
-          const v3Layout = activeSessionKey
-            ? spaceV3?.layoutsBySessionId[activeSessionKey]
-            : undefined;
-          if (spaceV3 && activeSessionKey && v3Layout) {
-            const focusedGroupId =
-              spaceV3.focusedGroupIdBySessionId[activeSessionKey] ?? 'g-1';
-            const groups = listGroups(v3Layout);
-            const focusedGroup =
-              groups.find((g) => g.id === focusedGroupId) ?? groups[0];
-            const focusedTab = focusedGroup
-              ? spaceV3.tabsById[focusedGroup.active]
-              : undefined;
+          const focused = selectFocusedGroupAndTab(space);
+          if (space && focused) {
+            const { sessionKey: activeSessionKey, layout } = focused;
             const mainTabId = protectedMainTabIdForSessionKey(activeSessionKey);
-            if (focusedTab?.kind === 'terminal') {
-              const mainGroup = findGroupByTab(v3Layout, mainTabId);
+            if (focused.tab?.kind === 'terminal') {
+              const mainGroup = findGroupByTab(layout, mainTabId);
               if (mainGroup) {
                 const next = setActiveTabInGroup(
-                  v3Layout,
+                  layout,
                   mainGroup.id,
                   mainTabId,
                 );
-                if (next !== v3Layout) {
+                if (next !== layout) {
                   actions.setSessionLayout(activeKey, activeSessionKey, next);
                 }
                 actions.setSessionFocusedGroup(
@@ -576,19 +549,19 @@ export function useGlobalShortcuts(): void {
               }
               return true;
             }
-            const existingTermTab = groups
+            const existingTermTab = listGroups(layout)
               .flatMap((g) => g.tabs)
-              .map((tid) => spaceV3.tabsById[tid])
+              .map((tid) => space.tabsById[tid])
               .find((tab) => tab?.kind === 'terminal');
             if (existingTermTab) {
-              const termGroup = findGroupByTab(v3Layout, existingTermTab.id);
+              const termGroup = findGroupByTab(layout, existingTermTab.id);
               if (termGroup) {
                 const next = setActiveTabInGroup(
-                  v3Layout,
+                  layout,
                   termGroup.id,
                   existingTermTab.id,
                 );
-                if (next !== v3Layout) {
+                if (next !== layout) {
                   actions.setSessionLayout(activeKey, activeSessionKey, next);
                 }
                 actions.setSessionFocusedGroup(
@@ -615,111 +588,11 @@ export function useGlobalShortcuts(): void {
             return true;
           }
 
-          const focusedPane: SpacePaneKey =
-            layout?.focusedPane === 'secondary' && layout.secondary
-              ? 'secondary'
-              : 'primary';
-          const focusedState =
-            focusedPane === 'primary' ? layout?.primary : layout?.secondary;
-          const focusedActiveTab = focusedState?.tabs.find(
-            (t) => t.id === focusedState.activeTabId,
-          );
-
-          if (focusedActiveTab?.kind === 'terminal' && layout) {
-            const explicitReturn = focusedActiveTab.returnTabId
-              ? focusedState?.tabs.find(
-                  (t) =>
-                    t.id === focusedActiveTab.returnTabId &&
-                    t.kind !== 'terminal',
-                )
-              : undefined;
-            const fallbackInFocused =
-              explicitReturn ??
-              [...(focusedState?.tabs ?? [])]
-                .reverse()
-                .find((t) => t.kind !== 'terminal');
-            if (fallbackInFocused) {
-              actions.selectSpaceTab(
-                activeKey,
-                focusedPane,
-                fallbackInFocused.id,
-              );
-              if (focusedPane === 'primary') {
-                syncRouteToTab(activeKey, fallbackInFocused);
-              }
-              return true;
-            }
-            if (focusedPane === 'secondary') {
-              actions.setFocusedPane(activeKey, 'primary');
-              const primaryActive =
-                layout.primary.tabs.find(
-                  (t) => t.id === layout.primary.activeTabId,
-                ) ?? layout.primary.tabs[0];
-              if (primaryActive?.kind === 'terminal') {
-                const primaryNonTerm = [...layout.primary.tabs]
-                  .reverse()
-                  .find((t) => t.kind !== 'terminal');
-                if (primaryNonTerm) {
-                  actions.selectSpaceTab(
-                    activeKey,
-                    'primary',
-                    primaryNonTerm.id,
-                  );
-                  syncRouteToTab(activeKey, primaryNonTerm);
-                }
-              } else if (primaryActive) {
-                syncRouteToTab(activeKey, primaryActive);
-              }
-              return true;
-            }
-          }
-
-          const existingInFocused = focusedState?.tabs.find(
-            (t) => t.kind === 'terminal',
-          );
-          if (existingInFocused) {
-            if (
-              focusedActiveTab &&
-              focusedActiveTab.kind !== 'terminal' &&
-              existingInFocused.returnTabId !== focusedActiveTab.id
-            ) {
-              actions.updateSpaceTab(activeKey, existingInFocused.id, {
-                returnTabId: focusedActiveTab.id,
-              });
-            }
-            actions.selectSpaceTab(
-              activeKey,
-              focusedPane,
-              existingInFocused.id,
-            );
-            return true;
-          }
-          const existing =
-            layout?.primary.tabs.find((t) => t.kind === 'terminal') ??
-            layout?.secondary?.tabs.find((t) => t.kind === 'terminal');
-          if (existing && layout) {
-            const targetPane: SpacePaneKey = layout.primary.tabs.some(
-              (t) => t.id === existing.id,
-            )
-              ? 'primary'
-              : 'secondary';
-            actions.setFocusedPane(activeKey, targetPane);
-            actions.selectSpaceTab(activeKey, targetPane, existing.id);
-            return true;
-          }
-          const createdTab = actions.openToolTab(
+          actions.openToolTab(
             parsed.id,
-            {
-              kind: 'terminal',
-              title: 'Terminal',
-            },
-            focusedPane,
+            { kind: 'terminal', title: 'Terminal' },
+            'secondary',
           );
-          if (focusedActiveTab && focusedActiveTab.kind !== 'terminal') {
-            actions.updateSpaceTab(activeKey, createdTab.id, {
-              returnTabId: focusedActiveTab.id,
-            });
-          }
           return true;
         },
       ],
@@ -861,27 +734,24 @@ export function useGlobalShortcuts(): void {
           }
         }
 
-        // 2. tab.selectByIndex: ⌃1–9 (macOS) / Alt+1–9 (Win/Linux) 切换当前分屏第 1–9 个标签页并同步 URL
+        // 2. tab.selectByIndex: ⌃1–9 (macOS) / Alt+1–9 (Win/Linux) 切换当前聚焦分屏第 1–9 个标签页
         if (digitIndex !== null && tabDigitMod && isSessionViewActive()) {
           const wb = getWorkbenchState();
           const activeKey = wb.activeSpaceKey;
-          const layout = activeKey ? wb.spacesByKey[activeKey] : undefined;
-          if (activeKey && layout) {
-            const pane: SpacePaneKey =
-              layout.focusedPane === 'secondary' && layout.secondary
-                ? 'secondary'
-                : 'primary';
-            const paneState =
-              pane === 'primary' ? layout.primary : layout.secondary;
-            const target = paneState?.tabs[digitIndex];
-            if (target) {
-              event.preventDefault();
-              getWorkbenchActions().selectSpaceTab(activeKey, pane, target.id);
-              if (pane === 'primary') {
-                syncRouteToTab(activeKey, target);
-              }
-              return;
+          const space = activeKey ? wb.spacesByKey[activeKey] : undefined;
+          const focused = selectFocusedGroupAndTab(space);
+          const targetTabId = focused?.group.tabs[digitIndex];
+          if (activeKey && space && focused && targetTabId) {
+            event.preventDefault();
+            getWorkbenchActions().selectSpaceTab(activeKey, targetTabId);
+            const targetTab = space.tabsById[targetTabId];
+            if (
+              targetTab &&
+              (targetTab.kind === 'session' || targetTab.kind === 'home')
+            ) {
+              syncRouteToTab(activeKey, targetTab);
             }
+            return;
           }
         }
 
@@ -908,14 +778,10 @@ export function useGlobalShortcuts(): void {
               if (botId) {
                 event.preventDefault();
                 const targetSpaceKey = botSpaceKey(botId);
-                const compatLayout = wb.spacesByKey[targetSpaceKey];
-                const primaryActive = compatLayout?.primary.tabs.find(
-                  (tab) => tab.id === compatLayout.primary.activeTabId,
-                );
-                const sessionKey =
-                  primaryActive?.kind === 'draft'
-                    ? primaryActive.id
-                    : parsedRoute.sessionId;
+                const space = wb.spacesByKey[targetSpaceKey];
+                const sessionKey = space?.activeSessionId?.startsWith('draft:')
+                  ? space.activeSessionId
+                  : parsedRoute.sessionId;
                 getWorkbenchActions().openSessionLauncherTab(
                   botId,
                   sessionKey,
@@ -946,46 +812,23 @@ export function useGlobalShortcuts(): void {
           if (lower === 'w' && isBotOrSessionRouteActive()) {
             const wb = getWorkbenchState();
             const activeKey = wb.activeSpaceKey;
-            const parsed = activeKey ? parseSpaceKey(activeKey) : null;
-            if (activeKey && parsed && isSessionViewActive()) {
-              const spaceV3 = wb.spacesV3ByKey[activeKey];
-              const activeSessionKey = spaceV3?.activeSessionId ?? null;
-              const v3Layout = activeSessionKey
-                ? spaceV3?.layoutsBySessionId[activeSessionKey]
-                : undefined;
-              if (spaceV3 && activeSessionKey && v3Layout) {
-                const mainTabId =
-                  protectedMainTabIdForSessionKey(activeSessionKey);
-                const focusedGroupId =
-                  spaceV3.focusedGroupIdBySessionId[activeSessionKey] ?? 'g-1';
-                const groups = listGroups(v3Layout);
-                const focusedGroup =
-                  groups.find((g) => g.id === focusedGroupId) ?? groups[0];
-                const activeTabId = focusedGroup?.active;
+            if (activeKey && isSessionViewActive()) {
+              const space = wb.spacesByKey[activeKey];
+              const focused = selectFocusedGroupAndTab(space);
+              if (focused) {
+                const mainTabId = protectedMainTabIdForSessionKey(
+                  focused.sessionKey,
+                );
+                const activeTabId = focused.group.active;
                 if (activeTabId && activeTabId !== mainTabId) {
                   event.preventDefault();
                   getWorkbenchActions().requestCloseSplitTab(
                     activeKey,
-                    activeSessionKey,
+                    focused.sessionKey,
                     activeTabId,
                   );
                 }
                 // 聚焦主会话受保护叶节点时不回退，确保 ⌘W 绝不误关主会话
-                return;
-              }
-              const layout = wb.spacesByKey[activeKey];
-              const pane: SpacePaneKey =
-                layout?.focusedPane === 'secondary' && layout.secondary
-                  ? 'secondary'
-                  : 'primary';
-              const paneState =
-                pane === 'primary' ? layout?.primary : layout?.secondary;
-              const activeTab = paneState?.tabs.find(
-                (item) => item.id === paneState.activeTabId,
-              );
-              if (activeTab && !activeTab.pinned) {
-                event.preventDefault();
-                getOverlaysActions().requestCloseActiveTab();
                 return;
               }
             }

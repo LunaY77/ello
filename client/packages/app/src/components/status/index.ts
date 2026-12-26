@@ -20,4 +20,3 @@ export {
   type RunStatus,
 } from './status-text';
 export { StatusDot, type StatusDotValue } from './StatusDot';
-export { NeedsYouBadge, UnreadCount } from './UnreadIndicator';

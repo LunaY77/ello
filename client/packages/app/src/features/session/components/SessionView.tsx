@@ -113,7 +113,7 @@ import {
   getWorkbenchState,
   useActiveSpaceKey,
   useLastBotSpaceKey,
-  useSpaceV3,
+  useSpace,
 } from '@/store/workbench';
 import { listGroups } from '@/store/workbench-layout';
 import { formatCompactAge } from '@/utils/format';
@@ -287,9 +287,6 @@ function SessionPane({
     (state) => state.dismissedResumeRuns[sessionId],
   );
   const botIdForTidy = ctx.isHome && ctx.bot ? ctx.bot.id : null;
-  const storedTidyRun = useTranscriptStore((state) =>
-    botIdForTidy ? state.memoryTidyByBot[botIdForTidy] : undefined,
-  );
   const tidyRunsQuery = useBotMemoryTidyRuns(botIdForTidy);
   const latestServerTidyRun = tidyRunsQuery.data?.items[0] ?? null;
 
@@ -359,21 +356,21 @@ function SessionPane({
       ? botSpaceKey(session.bot_id)
       : null;
   const foregroundSpaceKey = activeSpaceKey ?? lastBotSpaceKey;
-  const delegationSpaceV3 = useSpaceV3(
+  const delegationSpace = useSpace(
     isSplitPane ? foregroundSpaceKey : ownSpaceKey,
   );
   const delegationLayoutSessionKey = isSplitPane
-    ? (delegationSpaceV3?.activeSessionId ?? null)
+    ? (delegationSpace?.activeSessionId ?? null)
     : sessionId;
   const openDelegationSessionIds = useMemo<ReadonlySet<string>>(() => {
     const openIds = new Set<string>();
-    if (!delegationSpaceV3 || !delegationLayoutSessionKey) return openIds;
+    if (!delegationSpace || !delegationLayoutSessionKey) return openIds;
     const sessionLayout =
-      delegationSpaceV3.layoutsBySessionId[delegationLayoutSessionKey];
+      delegationSpace.layoutsBySessionId[delegationLayoutSessionKey];
     if (!sessionLayout) return openIds;
     for (const group of listGroups(sessionLayout)) {
       for (const tabId of group.tabs) {
-        const tab = delegationSpaceV3.tabsById[tabId];
+        const tab = delegationSpace.tabsById[tabId];
         if (
           tab?.kind === 'session' &&
           tab.sessionId &&
@@ -384,7 +381,7 @@ function SessionPane({
       }
     }
     return openIds;
-  }, [delegationLayoutSessionKey, delegationSpaceV3, sessionId]);
+  }, [delegationLayoutSessionKey, delegationSpace, sessionId]);
 
   const latestBtwAnchor = useMemo(() => {
     let nodeId: string | undefined;
@@ -546,7 +543,7 @@ function SessionPane({
             ? fgSpaceKey.slice(4)
             : null;
         const fgSessionKey = fgSpaceKey
-          ? (wb.spacesV3ByKey[fgSpaceKey]?.activeSessionId ?? null)
+          ? (wb.spacesByKey[fgSpaceKey]?.activeSessionId ?? null)
           : null;
         if (!fgBotId || !fgSessionKey) {
           navigate(item.sessionId);
@@ -1309,9 +1306,8 @@ function SessionPane({
     ctx.bot !== null;
 
   const memoryTidyRun =
-    botIdForTidy && ctx.bot?.mem_tidy_config.enabled
-      ? (storedTidyRun ??
-        (latestServerTidyRun ? mapServerTidyRun(latestServerTidyRun) : null))
+    botIdForTidy && ctx.bot?.mem_tidy_config.enabled && latestServerTidyRun
+      ? mapServerTidyRun(latestServerTidyRun)
       : null;
 
   const hasPersistedHandoffReceipt = stepsResult.steps.some(
@@ -1350,36 +1346,19 @@ function SessionPane({
           <MemoryTidyReceipt
             run={memoryTidyRun}
             onUndo={async (tidyId, scope) => {
-              if (shell && latestServerTidyRun?.id === tidyId) {
-                const res = await shell.api.undoBotMemoryTidy(
-                  botIdForTidy,
-                  tidyId,
-                  scope,
-                );
-                await queryClient.invalidateQueries({
-                  queryKey: queryKeys.botMemoryTidyRuns(botIdForTidy),
-                });
-                if (res.skipped_modified_topics.length > 0) {
-                  toast.success(
-                    t('tidy.undoneSkipped', {
-                      n: res.skipped_modified_topics.length,
-                    }),
-                  );
-                } else {
-                  toast.success(t('tidy.undoneToast'));
-                }
-                return;
-              }
-              const res = await getTranscriptState().undoMemoryTidy(
+              if (!shell) return;
+              const res = await shell.api.undoBotMemoryTidy(
                 botIdForTidy,
                 tidyId,
                 scope,
-                locale,
               );
-              if (res.skippedModifiedTopics.length > 0) {
+              await queryClient.invalidateQueries({
+                queryKey: queryKeys.botMemoryTidyRuns(botIdForTidy),
+              });
+              if (res.skipped_modified_topics.length > 0) {
                 toast.success(
                   t('tidy.undoneSkipped', {
-                    n: res.skippedModifiedTopics.length,
+                    n: res.skipped_modified_topics.length,
                   }),
                 );
               } else {
