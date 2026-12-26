@@ -20,8 +20,8 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// InternalWorktreeScope represents the authenticated single-run internal caller
-// for /internal/v1/worktree/* endpoints.
+// InternalWorktreeScope represents the authenticated single-run agent caller
+// for scoped /v1/worktrees/* and /v1/projects/:pid/worktrees endpoints.
 type InternalWorktreeScope struct {
 	RunID      string
 	SessionID  string
@@ -47,7 +47,7 @@ type InternalWorktreeItem struct {
 	Leases   []WorktreeLeaseInfo   `json:"leases"`
 }
 
-// InternalWorktreeListInput configures GET /internal/v1/worktree.
+// InternalWorktreeListInput configures scoped worktree listing.
 type InternalWorktreeListInput struct {
 	ProjectID         string
 	HideBotWorkspaces bool
@@ -55,7 +55,7 @@ type InternalWorktreeListInput struct {
 	Limit             int
 }
 
-// InternalWorktreeListResponse is returned by GET /internal/v1/worktree.
+// InternalWorktreeListResponse is returned by scoped worktree listing.
 type InternalWorktreeListResponse struct {
 	ProjectID  string                 `json:"project_id"`
 	Items      []InternalWorktreeItem `json:"items"`
@@ -63,7 +63,7 @@ type InternalWorktreeListResponse struct {
 	HasMore    bool                   `json:"has_more"`
 }
 
-// InternalCreateWorktreeInput configures POST /internal/v1/worktree/create.
+// InternalCreateWorktreeInput configures POST /v1/projects/:pid/worktrees for agent runs.
 type InternalCreateWorktreeInput struct {
 	ProjectID        string
 	Branch           string
@@ -77,28 +77,28 @@ type InternalCreateWorktreeInput struct {
 	LeaseMode        string
 }
 
-// InternalCreateWorktreeResponse is returned by POST /internal/v1/worktree/create.
+// InternalCreateWorktreeResponse is returned by agent worktree creation.
 type InternalCreateWorktreeResponse struct {
 	Worktrees         []*wsmodel.WorktreeInfo `json:"worktrees"`
 	LeasedWorktreeIDs []string                `json:"leased_worktree_ids"`
 	LeaseMode         *string                 `json:"lease_mode"`
 }
 
-// InternalReleaseWorktreeInput configures POST /internal/v1/worktree/release.
+// InternalReleaseWorktreeInput configures POST /v1/worktrees/:wid/release.
 type InternalReleaseWorktreeInput struct {
 	WorktreeID     string
 	DeleteWorktree bool
 	DeleteBranch   bool
 }
 
-// InternalReleaseWorktreeResponse is returned by POST /internal/v1/worktree/release.
+// InternalReleaseWorktreeResponse is returned by POST /v1/worktrees/:wid/release.
 type InternalReleaseWorktreeResponse struct {
 	WorktreeID      string `json:"worktree_id"`
 	LeaseReleased   bool   `json:"lease_released"`
 	WorktreeDeleted bool   `json:"worktree_deleted"`
 }
 
-// InternalHandoverWorktreeInput configures POST /internal/v1/worktree/handover.
+// InternalHandoverWorktreeInput configures POST /v1/worktrees/:wid/handover.
 type InternalHandoverWorktreeInput struct {
 	WorktreeID       string
 	TargetBotID      string

@@ -25,7 +25,7 @@ import (
 // ELLO_HOME bound to 127.0.0.1:0:
 //  1. Offline `ello schema`, `ello schema items`, recursive `ello schema TreeNodeView`,
 //     and missing keyword (exit 4) with zero network access.
-//  2. `ello api GET /v1/bots --jq`, `--dry-run`, forbidden `/internal/v1/whoami` (exit 2),
+//  2. `ello api GET /v1/bots --jq`, `--dry-run`, forbidden `/admin/whoami` (exit 2),
 //     and invalid `--jq` (exit 2).
 //  3. `ello events watch --once` capturing a real concurrent CLI item write as NDJSON.
 //  4. `ello session send --stream` streaming real session SSE deltas through completion.
@@ -193,8 +193,8 @@ func TestL1CLIHybridSchemaAPISSEOpen(t *testing.T) {
 	if code != 0 || !strings.Contains(apiDryOut, `"dry_run":true`) {
 		t.Fatalf("ello api POST /v1/items --dry-run = (exit=%d out=%s err=%s)", code, apiDryOut, apiDryErr)
 	}
-	if _, intErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, hostEnv, "api", "GET", "/internal/v1/whoami"); c != 2 {
-		t.Fatalf("ello api /internal/v1/whoami exit=%d want 2 (err=%s)", c, intErr)
+	if _, intErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, hostEnv, "api", "GET", "/admin/whoami"); c != 2 {
+		t.Fatalf("ello api /admin/whoami exit=%d want 2 (err=%s)", c, intErr)
 	}
 	if _, jqErr, c := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, hostEnv, "api", "GET", "/v1/bots", "--jq", ".items | ["); c != 2 {
 		t.Fatalf("ello api invalid --jq exit=%d want 2 (err=%s)", c, jqErr)

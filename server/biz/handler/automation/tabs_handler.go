@@ -30,7 +30,26 @@ func (h *Handler) ListBrowserTabs(ctx context.Context, c *app.RequestContext) {
 		pack.Error(c, err)
 		return
 	}
-	items, err := h.browser.ListTabs(ctx, req.SessionId, req.ProjectId)
+	sessionID := req.SessionId
+	projectID := req.ProjectId
+	if isAgent, callerBotID, _, _, callerScope := resolvePublicAgentCaller(ctx, c); isAgent {
+		if callerScope == nil || strings.TrimSpace(callerBotID) == "" {
+			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers require a bound scope to list browser tabs."))
+			return
+		}
+		if sessionID != nil && *sessionID != callerScope.SessionID {
+			pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested session_id does not match authenticated run scope."))
+			return
+		}
+		if projectID != nil && (callerScope.ProjectID == nil || *projectID != *callerScope.ProjectID) {
+			pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested project_id does not match authenticated run scope."))
+			return
+		}
+		sid := callerScope.SessionID
+		sessionID = &sid
+		projectID = callerScope.ProjectID
+	}
+	items, err := h.browser.ListTabs(ctx, sessionID, projectID)
 	if err != nil {
 		pack.Error(c, err)
 		return
@@ -55,6 +74,9 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 	}
 	openedBy := req.GetOpenedBy()
 	sessionID := req.SessionId
+	projectID := req.ProjectId
+	profileID := strings.TrimSpace(req.GetProfileId())
+	computerTarget := req.ComputerTarget
 	isAgent, callerBotID, callerSessionID, _, callerScope := resolvePublicAgentCaller(ctx, c)
 	if isAgent {
 		boundBotID, aErr := enforceAgentOpenedBy(callerBotID, openedBy)
@@ -63,25 +85,52 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 		openedBy = "bot:" + boundBotID
-		if callerSessionID != "" && (sessionID == nil || strings.TrimSpace(*sessionID) == "") {
+		if callerSessionID != "" {
+			if sessionID != nil && strings.TrimSpace(*sessionID) != "" && strings.TrimSpace(*sessionID) != callerSessionID {
+				pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested session_id does not match authenticated run scope."))
+				return
+			}
 			sid := callerSessionID
 			sessionID = &sid
 		}
-		openExecCtx := h.buildPublicAgentExecCtx(ctx, callerScope, boundBotID, sessionID, nil, req.ComputerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId)
+		if callerScope != nil {
+			if projectID != nil && (callerScope.ProjectID == nil || strings.TrimSpace(*projectID) != strings.TrimSpace(*callerScope.ProjectID)) {
+				pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested project_id does not match authenticated run scope."))
+				return
+			}
+			if projectID == nil {
+				projectID = callerScope.ProjectID
+			}
+			if profileID == "" {
+				resolvedID, rErr := h.resolveAgentDefaultProfileID(ctx, callerScope)
+				if rErr != nil {
+					pack.Error(c, rErr)
+					return
+				}
+				profileID = resolvedID
+			} else if err := h.requireAgentProfileVisible(ctx, profileID, callerScope); err != nil {
+				pack.Error(c, err)
+				return
+			}
+			if (computerTarget == nil || strings.TrimSpace(*computerTarget) == "") && h.resolveInternalExecCtx != nil {
+				computerTarget = h.resolveInternalExecCtx(ctx, callerScope).ComputerTarget
+			}
+		}
+		openExecCtx := h.buildPublicAgentExecCtx(ctx, callerScope, boundBotID, sessionID, nil, computerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId)
 		if err := h.browser.CheckOpenURLPolicy(ctx, req.GetUrl(), openExecCtx); err != nil {
 			pack.Error(c, err)
 			return
 		}
 	}
 	view, err := h.browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID:              req.GetProfileId(),
+		ProfileID:              profileID,
 		SessionID:              sessionID,
-		ProjectID:              req.ProjectId,
+		ProjectID:              projectID,
 		URL:                    req.GetUrl(),
 		Title:                  req.GetTitle(),
 		IsPinned:               req.GetIsPinned(),
 		OpenedBy:               openedBy,
-		ComputerTarget:         req.ComputerTarget,
+		ComputerTarget:         computerTarget,
 		IsBackgroundAutomation: req.GetIsBackgroundAutomation(),
 		PreferredHostID:        req.PreferredHostId,
 	})
@@ -101,6 +150,12 @@ func (h *Handler) GetBrowserTab(ctx context.Context, c *app.RequestContext) {
 	if err := pack.Bind(c, &req); err != nil {
 		pack.Error(c, err)
 		return
+	}
+	if isAgent, callerBotID, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
+		if err := h.requireAgentOwnsTab(ctx, req.GetBrowserTabId(), callerBotID); err != nil {
+			pack.Error(c, err)
+			return
+		}
 	}
 	view, err := h.browser.GetTab(ctx, req.GetBrowserTabId())
 	if err != nil {
@@ -348,7 +403,7 @@ func (h *Handler) ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestCon
 		return
 	}
 	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
-		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot invoke public human handoff resume; use the internal browser bridge."))
+		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot invoke human handoff resume on /v1/browser/tabs/:browser_tab_id/handoff/resume; use POST /v1/browser/handoff-resume."))
 		return
 	}
 	var req automodel.ResumeBrowserTabHandoffRequest
@@ -540,6 +595,8 @@ func (h *Handler) applyPublicCallerSecurity(
 	execCtx.PermissionPolicy = permission.Policy{}
 	execCtx.SessionPermissionMode = permission.ModeAsk
 	execCtx.BotPermissionMode = permission.ModeInherit
+	execCtx.WaitForApproval = true
+	execCtx.ApprovalWaitTimeout = h.approvalWaitTimeout
 	if h.resolveInternalExecCtx != nil && callerScope != nil {
 		resolved := h.resolveInternalExecCtx(ctx, callerScope)
 		execCtx.SessionPermissionMode = resolved.SessionPermissionMode
@@ -569,6 +626,8 @@ func (h *Handler) buildPublicAgentExecCtx(
 		IsBackgroundAutomation: isBackgroundAutomation,
 		PreferredHostID:        preferredHostID,
 		Actor:                  "bot:" + boundBotID,
+		WaitForApproval:        true,
+		ApprovalWaitTimeout:    h.approvalWaitTimeout,
 	}
 	if h.resolveInternalExecCtx != nil && callerScope != nil {
 		resolved := h.resolveInternalExecCtx(ctx, callerScope)

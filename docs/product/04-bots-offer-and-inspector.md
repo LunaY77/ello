@@ -73,7 +73,7 @@ stateDiagram-v2
     }
 
     state "BotCreateOffer 提案状态机 (inbox_items kind='bot_offer')" as OfferLifecycle {
-        [*] --> offer_pending: Agent 调用 POST /internal/v1/bots/offer (WriteTx 写入 inbox_items + Global SSE)
+        [*] --> offer_pending: Agent 调用 POST /v1/bots/offer (WriteTx 写入 inbox_items + Global SSE)
         offer_pending --> offer_created: 人类点击创建或编辑创建 (单 WriteTx CAS 抢占 + 建 Bot + 授连接器，终态不可逆)
         offer_pending --> offer_dismissed: 人类点击忽略或拒绝 (WriteTx CAS 落盘 rejected/dismissed，终态不可逆)
         offer_pending --> offer_cancelled: Agent 调用 approvals cancel (WriteTx CAS 落盘 cancelled + Global SSE，再提交必返 409)
@@ -85,16 +85,15 @@ stateDiagram-v2
 ```mermaid
 sequenceDiagram
     participant Agent as 发起方 Bot Run (ello bot create --offer)
-    participant Bridge as Internal Bridge (/internal/v1/bots/offer)
-    participant Server as ello-server (Bot & Session Service)
+    participant Server as ello-server (/v1/bots/offer · Bot & Session Service)
     participant DB as SQLite WriteTx + Journal + Outbox
     participant UI as Electron UI (BotCreateOfferCard)
 
-    Agent->>Bridge: POST /internal/v1/bots/offer (name, role, initial_soul, default_harness_id, project_ids, connector_ids)
-    Bridge->>Server: 校验名称合法性、验证全部 project_ids 与 connector_ids 真实存在
+    Agent->>Server: POST /v1/bots/offer (name, role, initial_soul, default_harness_id, project_ids, connector_ids)
+    Server->>Server: 校验名称合法性、验证全部 project_ids 与 connector_ids 真实存在
     Server->>DB: 单次 WriteTx 写入 inbox_items(id=offer_id, kind="bot_offer", state="pending", revision=1) + change_events Outbox，事务成功后追加 .v4.jsonl 摘要引用
     DB-->>UI: Global SSE 与 Session SSE 实时渲染内联 BotCreateOfferCard (显式展示待授权连接器)
-    Bridge-->>Agent: 返回 offer_id、inbox_item_id 与 status="pending"
+    Server-->>Agent: 返回 offer_id、inbox_item_id 与 status="pending"
 
     UI->>Server: POST /v1/sessions/:sid/bot-offers/:offer_id (action="accept", expected_revision?, override_proposal?)
     Server->>DB: 单次 WriteTx CAS：WHERE id=? AND kind='bot_offer' AND state='pending' AND revision=? -> 同事务插入 bots & home session & bot_projects & connector_bot_acl -> 写入 inbox.updated Outbox；RowsAffected==0 直接返 409
@@ -192,11 +191,11 @@ erDiagram
   - `GET/PUT /v1/bots/:bot_id/memory-index`、`GET /v1/bots/:bot_id/memory`、`GET/PUT/DELETE /v1/bots/:bot_id/memory/:topic`、`POST /v1/bots/:bot_id/memory/tidy`、`GET /v1/projects/:project_id/memory`：双层记忆与项目记忆读写。
   - `POST /v1/sessions/:sid/bot-offers/:offer_id`：请求 `{ action: "accept" | "approve" | "reject" | "dismiss", expected_revision?, expected_args_hash?, override_proposal? }`，服务端在同一 `WriteTx` 内以 `inbox_items` CAS 原子完成建 Bot、授连接器、落盘终态、发 Global SSE 与发起方空闲唤醒；已取消或已终态直接返回 `409 CONFLICT`。
 
-### 5.2 Internal Agent Bridge 接口
+### 5.2 Agent Run 作用域接口（统一 `/v1/*` + `RoleAgentRun` 回环鉴权）
 
-- **`POST /internal/v1/bots/offer`** / **`GET /internal/v1/bots/offers`** / **`GET /internal/v1/bots/offers/:offer_id`** / **`POST /internal/v1/bots/offers/:offer_id/cancel`**：在 `inbox_items` 创建建 Bot 提案卡、分页列出当前会话提案、按 ID 查询状态与创建结果，或原子取消 `pending` 提案并推送 Global SSE。
-- **`GET /internal/v1/bots/soul`** / **`POST /internal/v1/bots/soul/propose`** / **`POST /internal/v1/bots/soul/proposals/:inbox_item_id/cancel`**：读取当前 Bot 的 `SOUL.md` 正文与版本号、携带可选 `expected_revision` 提交 Unified Diff 人设变更提案卡（`kind="soul_edit"`），或撤回取消 `pending` 人设提案。
-- **`GET /internal/v1/bots`**：供运行中 Agent 查询团队内可用协作 Bot 清单及职责摘要。
+- **`POST /v1/bots/offer`** / **`GET /v1/bots/offers`** / **`GET /v1/bots/offers/:offer_id`** / **`POST /v1/bots/offers/:offer_id/cancel`**：在 `inbox_items` 创建建 Bot 提案卡、分页列出当前会话提案（状态归一化 `resolved → created`、`ignored → dismissed`）、按 ID 查询状态与创建结果，或原子取消 `pending` 提案并推送 Global SSE。
+- **`GET /v1/bots/:bot_id/soul`** / **`POST /v1/bots/soul/propose`** / **`POST /v1/bots/soul/proposals/:inbox_item_id/cancel`**：读取当前 Bot 的 `SOUL.md` 正文与版本号、携带可选 `expected_revision` 提交 Unified Diff 人设变更提案卡（`kind="soul_edit"`），或撤回取消本人发起的 `pending` 人设提案（终态 `cancelled`）。
+- **`GET /v1/bots`**：供运行中 Agent 查询团队内可用协作 Bot 清单及职责摘要。
 
 ### 5.3 `ello` CLI 契约
 

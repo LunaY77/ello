@@ -96,26 +96,26 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 		t.Fatalf("expected UNAUTHORIZED, got %s", string(raw))
 	}
 
-	// Public port MUST NOT expose /internal/v1/* (both unauthenticated and authenticated -> strict 404).
-	unexposedChecks := []struct {
+	// Unified /v1/* control-plane routes require authentication (401 unauth), while
+	// non-existent routes return 404.
+	protectedChecks := []struct {
 		method string
 		path   string
 		body   any
 	}{
-		{http.MethodPost, "/internal/v1/ask", map[string]any{}},
-		{http.MethodPost, "/internal/v1/memory/search", map[string]any{}},
-		{http.MethodGet, "/internal/v1/workbench/list", nil},
-		{http.MethodGet, "/internal/v1/worktree", nil},
+		{http.MethodPost, "/v1/ask", map[string]any{}},
+		{http.MethodPost, "/v1/memory/search", map[string]any{}},
+		{http.MethodGet, "/v1/workbench/list", nil},
+		{http.MethodGet, "/v1/worktrees/ps", nil},
 	}
-	for _, chk := range unexposedChecks {
+	for _, chk := range protectedChecks {
 		rUnauth, bUnauth := doHTTPJSON(t, chk.method, srv.BaseURL+chk.path, "", nil, chk.body)
-		if rUnauth.StatusCode != http.StatusNotFound {
-			t.Fatalf("unauthenticated %s %s on public port = %d, want 404 (%s)", chk.method, chk.path, rUnauth.StatusCode, string(bUnauth))
+		if rUnauth.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated %s %s = %d, want 401 (%s)", chk.method, chk.path, rUnauth.StatusCode, string(bUnauth))
 		}
-		rAuth, bAuth := doHTTPJSON(t, chk.method, srv.BaseURL+chk.path, srv.APIToken, nil, chk.body)
-		if rAuth.StatusCode != http.StatusNotFound {
-			t.Fatalf("authenticated %s %s on public port = %d, want 404 (%s)", chk.method, chk.path, rAuth.StatusCode, string(bAuth))
-		}
+	}
+	if rNotFound, bNotFound := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/unknown/route", srv.APIToken, nil, nil); rNotFound.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /unknown/route = %d, want 404 (%s)", rNotFound.StatusCode, string(bNotFound))
 	}
 	// Public /v1/bots requires authentication (401 unauth, 200 auth).
 	if rUnauthBots, bUnauthBots := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/bots", "", nil, nil); rUnauthBots.StatusCode != http.StatusUnauthorized {

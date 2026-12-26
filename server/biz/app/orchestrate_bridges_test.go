@@ -203,7 +203,6 @@ func TestAppBridgesSwarmWorktreeSlotReleaseAutomationTrustFeishuBrowserAndOnline
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -312,9 +311,9 @@ func TestAppBridgesSwarmWorktreeSlotReleaseAutomationTrustFeishuBrowserAndOnline
 	}).Error; err != nil {
 		t.Fatalf("seed swarm run: %v", err)
 	}
-	envMap, _, cleanupTok := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.InternalURL, scheduler.RunExecRequest{
+	envMap, _, cleanupTok := MintRunSubprocessEnv(ctx, rt.DB, rt.RunTokens, rt.BaseURL, scheduler.RunExecRequest{
 		RunID: "run_swm_env_1", SessionID: spawnRes.Target.SessionID, BotID: "bot_work_327",
-	}, rt.BaseURL)
+	})
 	defer cleanupTok()
 	if envMap["ELLO_DISPATCH_ID"] != dispID || envMap["ELLO_SWARM_ID"] != spawnRes.Task.SwarmID {
 		t.Fatalf("MintRunSubprocessEnv missing ELLO_DISPATCH_ID/ELLO_SWARM_ID: %+v", envMap)
@@ -542,7 +541,6 @@ func TestRunSlotCoordinatorReleasesAndReacquiresUnderQuota(t *testing.T) {
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -761,7 +759,6 @@ func TestRunSlotCoordinatorCancelledWhileWaitingPreservesOtherRunPermit(t *testi
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -902,7 +899,6 @@ func TestFeishuQueuedMessagesReturnOrderedDistinctReplies(t *testing.T) {
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1093,7 +1089,6 @@ func TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan(t *testing.
 	rt1, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1205,7 +1200,6 @@ func TestAppSwarmCancelStopsLiveAndQueuedRunAndStartupRecoversOrphan(t *testing.
 	rt2, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1291,7 +1285,6 @@ func TestAppDelegateCancelStopsActiveRunWithoutDispatchIDMismatch(t *testing.T) 
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1415,7 +1408,6 @@ func TestRunSlotCoordinatorReacquiresAndRestoresRunningWhenWaitRequestCtxCancell
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1496,7 +1488,6 @@ func TestResolveOrCreateExecutionSessionSeparatesAutomationFromOnceWait(t *testi
 	rt, err := New(ctx, Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {

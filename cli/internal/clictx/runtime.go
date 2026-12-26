@@ -35,15 +35,14 @@ const (
 
 // GlobalFlags holds persistent CLI flags shared across all ello subcommands.
 type GlobalFlags struct {
-	BaseURL       string
-	URL           string
-	Token         string
-	InternalURL   string
-	InternalToken string
-	DataDir       string
-	Fields        string
-	DryRun        bool
-	JSONMode      bool
+	BaseURL  string
+	URL      string
+	Token    string
+	RunToken string
+	DataDir  string
+	Fields   string
+	DryRun   bool
+	JSONMode bool
 }
 
 type serverDiscoveryPayload struct {
@@ -55,8 +54,7 @@ type serverDiscoveryPayload struct {
 }
 
 type runAuthFilePayload struct {
-	BridgeURL   string `json:"bridge_url"`
-	InternalURL string `json:"internal_url"`
+	URL         string `json:"url"`
 	RunToken    string `json:"run_token"`
 	Token       string `json:"token"`
 	RunID       string `json:"run_id"`
@@ -69,9 +67,9 @@ type runAuthFilePayload struct {
 	Tracestate  string `json:"tracestate"`
 }
 
-// BridgeCredentials captures resolved local bridge URL, scoped token, and
-// scope-propagation headers for Agent Run invocations.
-type BridgeCredentials struct {
+// AgentCredentials captures resolved loopback control-plane URL, scoped run
+// token, and scope-propagation headers for Agent Run invocations.
+type AgentCredentials struct {
 	URL        string
 	Token      string
 	Headers    map[string]string
@@ -294,15 +292,11 @@ func (r *Runtime) EmitDryRun(cmd *cobra.Command, method, reqPath string, query u
 	})
 }
 
-// agentRunEnvMarkers lists all 13 environment variables that indicate an active
+// agentRunEnvMarkers lists environment variables that indicate an active
 // scoped Agent Run. Presence of any marker activates Fail-Closed isolation.
 var agentRunEnvMarkers = []string{
 	"ELLO_RUN_TOKEN",
 	"ELLO_AGENT_RUN_TOKEN",
-	"ELLO_INTERNAL_TOKEN",
-	"ELLO_BRIDGE_TOKEN",
-	"ELLO_INTERNAL_URL",
-	"ELLO_BRIDGE_URL",
 	"ELLO_SESSION_ID",
 	"ELLO_BOT_ID",
 	"ELLO_RUN_ID",
@@ -312,15 +306,15 @@ var agentRunEnvMarkers = []string{
 	"ELLO_ACP_SESSION_ENV_DIR",
 }
 
-// IsAgentRunEnv reports whether ANY Agent Run environment marker or bridge
+// IsAgentRunEnv reports whether ANY Agent Run environment marker or --run-token
 // flag is present. Fail-Closed invariant: whenever this returns true, the CLI
 // MUST NEVER fall back to reading host `$ELLO_DATA_DIR/api.token` from disk or
 // allow host-only commands to run.
 func (r *Runtime) IsAgentRunEnv(cmd *cobra.Command) bool {
-	if cmd != nil && (cmd.Flags().Changed("internal-url") || cmd.Flags().Changed("internal-token")) {
+	if cmd != nil && cmd.Flags().Changed("run-token") {
 		return true
 	}
-	if r.flags != nil && (strings.TrimSpace(r.flags.InternalURL) != "" || strings.TrimSpace(r.flags.InternalToken) != "") {
+	if r.flags != nil && strings.TrimSpace(r.flags.RunToken) != "" {
 		return true
 	}
 	for _, key := range agentRunEnvMarkers {
@@ -527,7 +521,7 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 	}
 
 	if r.IsAgentRunEnv(cmd) {
-		creds, err := r.ResolveBridgeCredentials(cmd)
+		creds, err := r.ResolveAgentCredentials(cmd)
 		if err != nil {
 			return nil, CallerContext{}, r.FailAuth(
 				"AGENT_AUTH_INCOMPLETE",
@@ -539,13 +533,13 @@ func (r *Runtime) V1ClientWithTimeout(cmd *cobra.Command, hint string, timeout t
 		if creds.Token == "" {
 			return nil, CallerContext{}, r.FailAuth(
 				"MISSING_AUTH",
-				"Agent Run environment detected (e.g. ELLO_SESSION_ID / ELLO_BOT_ID / ELLO_INTERNAL_URL) without ELLO_RUN_TOKEN; refusing to read host api.token.",
+				"Agent Run environment detected (e.g. ELLO_SESSION_ID / ELLO_BOT_ID / ELLO_RUN_ID) without ELLO_RUN_TOKEN; refusing to read host api.token.",
 				fmt.Sprintf("Provide a valid ELLO_RUN_TOKEN (ert_*) inside an active Agent Run, or clear Agent Run env vars for standalone host usage. Usage: %s", hint),
 				map[string]any{"missing": "ELLO_RUN_TOKEN", "fail_closed": true},
 			)
 		}
 		targetURL := baseURL
-		if (cmd != nil && cmd.Flags().Changed("internal-url")) || (!r.HasExplicitControlPlaneURL(cmd) && creds.URL != "") {
+		if !r.HasExplicitControlPlaneURL(cmd) && creds.URL != "" {
 			targetURL = creds.URL
 		}
 		tr, err := transport.NewClient(transport.Config{
@@ -671,105 +665,60 @@ func (r *Runtime) ResolveCallerIdentity(ctx context.Context, client *api.Client,
 	return nil
 }
 
-// ResolveBridgeURL returns the configured local Internal Agent Bridge URL.
-func (r *Runtime) ResolveBridgeURL(cmd *cobra.Command) string {
-	if cmd != nil && cmd.Flags().Changed("internal-url") {
-		return strings.TrimSpace(r.flags.InternalURL)
+func (r *Runtime) resolveAgentRunToken(cmd *cobra.Command) string {
+	if cmd != nil && cmd.Flags().Changed("run-token") {
+		return strings.TrimSpace(r.flags.RunToken)
 	}
 	var flagVal string
 	if r.flags != nil {
-		flagVal = r.flags.InternalURL
-	}
-	return FirstNonEmpty(firstEnv("ELLO_INTERNAL_URL", "ELLO_BRIDGE_URL"), flagVal)
-}
-
-func (r *Runtime) resolveBridgeToken(cmd *cobra.Command) string {
-	if cmd != nil && cmd.Flags().Changed("internal-token") {
-		return strings.TrimSpace(r.flags.InternalToken)
-	}
-	var flagVal string
-	if r.flags != nil {
-		flagVal = r.flags.InternalToken
+		flagVal = r.flags.RunToken
 	}
 	return FirstNonEmpty(
-		firstEnv("ELLO_INTERNAL_TOKEN", "ELLO_RUN_TOKEN", "ELLO_BRIDGE_TOKEN", "ELLO_AGENT_RUN_TOKEN"),
+		firstEnv("ELLO_RUN_TOKEN", "ELLO_AGENT_RUN_TOKEN"),
 		flagVal,
 	)
 }
 
-// ResolveBridgeCredentials resolves Agent Run credentials and scope headers
+// ResolveAgentCredentials resolves Agent Run credentials and scope headers
 // from flags, environment variables, ELLO_RUN_AUTH_FILE, or ACP session auth files.
-func (r *Runtime) ResolveBridgeCredentials(cmd *cobra.Command) (BridgeCredentials, error) {
-	creds := BridgeCredentials{
-		URL:     r.ResolveBridgeURL(cmd),
-		Token:   r.resolveBridgeToken(cmd),
+func (r *Runtime) ResolveAgentCredentials(cmd *cobra.Command) (AgentCredentials, error) {
+	creds := AgentCredentials{
+		Token:   r.resolveAgentRunToken(cmd),
 		Headers: make(map[string]string, 8),
 	}
 
 	var fallbackAuth *runAuthFilePayload
-	if creds.URL == "" || creds.Token == "" || strings.TrimSpace(os.Getenv("ELLO_BOT_ID")) == "" || strings.TrimSpace(os.Getenv("ELLO_SESSION_ID")) == "" {
+	if creds.Token == "" || !r.HasExplicitControlPlaneURL(cmd) || strings.TrimSpace(os.Getenv("ELLO_BOT_ID")) == "" || strings.TrimSpace(os.Getenv("ELLO_SESSION_ID")) == "" {
 		loaded, err := loadFallbackRunAuthFile()
 		if err != nil {
-			return BridgeCredentials{}, err
+			return AgentCredentials{}, err
 		}
 		fallbackAuth = loaded
 	}
-	applyFallbackBridgeAuth(&creds, fallbackAuth, cmd, r.flags)
+	applyFallbackAgentAuth(&creds, fallbackAuth)
 	populateScopeHeaders(&creds, fallbackAuth)
 	return creds, nil
 }
 
-// BridgeClientWithTimeout constructs an Internal Agent Bridge client with an
-// explicit timeout override.
-func (r *Runtime) BridgeClientWithTimeout(cmd *cobra.Command, hint string, timeout time.Duration) (*api.Client, BridgeCredentials, error) {
-	client, creds, err := r.BridgeClient(cmd, hint)
-	if err != nil {
-		return nil, BridgeCredentials{}, err
-	}
-	if timeout > 0 {
-		client = client.WithTimeout(timeout)
-	}
-	return client, creds, nil
+// RequireAgentV1Client constructs a unified /v1/ client that requires an active
+// Agent Run token (ELLO_RUN_TOKEN / --run-token / ACP auth file) and fails with
+// exit code 3 when invoked outside an Agent Run.
+func (r *Runtime) RequireAgentV1Client(cmd *cobra.Command, hint string) (*api.Client, CallerContext, error) {
+	return r.RequireAgentV1ClientWithTimeout(cmd, hint, 0)
 }
 
-// BridgeClient constructs a client targeting the local Internal Agent Bridge
-// for routes that remain on /internal/v1/ (ask, bot offer, soul propose, browser).
-func (r *Runtime) BridgeClient(cmd *cobra.Command, hint string) (*api.Client, BridgeCredentials, error) {
-	creds, err := r.ResolveBridgeCredentials(cmd)
-	if err != nil {
-		return nil, BridgeCredentials{}, r.FailAuth(
-			"MISSING_BRIDGE_CREDENTIALS",
-			err.Error(),
-			fmt.Sprintf("Run 'ello doctor --ping' to inspect bridge environment variables (ELLO_INTERNAL_URL, ELLO_RUN_TOKEN). Usage: %s", hint),
-			map[string]any{"required_env": []string{"ELLO_INTERNAL_URL", "ELLO_RUN_TOKEN"}},
+// RequireAgentV1ClientWithTimeout constructs a unified /v1/ client with an
+// explicit timeout requiring an active Agent Run token.
+func (r *Runtime) RequireAgentV1ClientWithTimeout(cmd *cobra.Command, hint string, timeout time.Duration) (*api.Client, CallerContext, error) {
+	if !r.IsAgentRunEnv(cmd) {
+		return nil, CallerContext{}, r.FailAuth(
+			"MISSING_AGENT_CREDENTIALS",
+			"ELLO_RUN_TOKEN is not configured in the current environment.",
+			fmt.Sprintf("This command requires an active Ello Agent Run token. Run 'ello doctor --ping' or pass --run-token / set ELLO_RUN_TOKEN. Usage: %s", hint),
+			map[string]any{"missing": "ELLO_RUN_TOKEN"},
 		)
 	}
-	if creds.URL == "" {
-		return nil, BridgeCredentials{}, r.FailAuth(
-			"MISSING_BRIDGE_CREDENTIALS",
-			"ELLO_INTERNAL_URL is not configured in the current run environment.",
-			fmt.Sprintf("This command requires an active Ello Agent Run bridge. Run 'ello doctor --ping' or pass --internal-url / set ELLO_INTERNAL_URL. Usage: %s", hint),
-			map[string]any{"missing": "ELLO_INTERNAL_URL"},
-		)
-	}
-	if creds.Token == "" {
-		return nil, BridgeCredentials{}, r.FailAuth(
-			"MISSING_BRIDGE_CREDENTIALS",
-			"ELLO_RUN_TOKEN is not configured in the current run environment.",
-			fmt.Sprintf("This command requires an active Ello Agent Run token. Run 'ello doctor --ping' or pass --internal-token / set ELLO_RUN_TOKEN. Usage: %s", hint),
-			map[string]any{"missing": "ELLO_RUN_TOKEN", "endpoint": creds.URL},
-		)
-	}
-	tr, err := transport.NewClient(transport.Config{
-		BaseURL:      creds.URL,
-		Token:        creds.Token,
-		Headers:      creds.Headers,
-		RequireLocal: true,
-	})
-	if err != nil {
-		return nil, BridgeCredentials{}, r.Fail("INVALID_BRIDGE_URL", err.Error(), hint, output.ExitValidation, nil)
-	}
-	return api.NewClient(tr), creds, nil
+	return r.V1ClientWithTimeout(cmd, hint, timeout)
 }
 
 func loadFallbackRunAuthFile() (*runAuthFilePayload, error) {
@@ -846,21 +795,18 @@ func loadRunAuthFile(path string) (*runAuthFilePayload, error) {
 	return &payload, nil
 }
 
-func applyFallbackBridgeAuth(creds *BridgeCredentials, auth *runAuthFilePayload, cmd *cobra.Command, flags *GlobalFlags) {
+func applyFallbackAgentAuth(creds *AgentCredentials, auth *runAuthFilePayload) {
 	if auth != nil {
 		if creds.URL == "" {
-			creds.URL = FirstNonEmpty(auth.InternalURL, auth.BridgeURL)
+			creds.URL = strings.TrimSpace(auth.URL)
 		}
 		if creds.Token == "" {
 			creds.Token = FirstNonEmpty(auth.RunToken, auth.Token)
 		}
 	}
-	if creds.URL == "" && cmd != nil && cmd.Flags().Changed("base-url") && flags != nil {
-		creds.URL = strings.TrimSpace(flags.BaseURL)
-	}
 }
 
-func populateScopeHeaders(creds *BridgeCredentials, auth *runAuthFilePayload) {
+func populateScopeHeaders(creds *AgentCredentials, auth *runAuthFilePayload) {
 	runID := strings.TrimSpace(os.Getenv("ELLO_RUN_ID"))
 	sessionID := strings.TrimSpace(os.Getenv("ELLO_SESSION_ID"))
 	botID := strings.TrimSpace(os.Getenv("ELLO_BOT_ID"))

@@ -62,7 +62,7 @@ flowchart LR
 
 `server/pkg/agent/mcp/` 基于官方 **`github.com/modelcontextprotocol/go-sdk/mcp`** 为进程内 Agent 提供多服务器 MCP 连接管理、工具自动发现、命名空间隔离与子进程整树回收。
 
-> **与外部 CLI 引擎的边界区分**：Claude Code、Codex 与 Antigravity 三个外部子进程引擎调用 Ello 宿主能力时，统一走零配置污染的 [本机 Internal Agent Bridge + `ello` CLI](../backend/internal-agent-bridge.md)，控制面绝不篡改用户宿主机 `~/.claude` 或 `~/.codex` 中的个人 MCP 配置文件。
+> **与外部 CLI 引擎的边界区分**：Claude Code、Codex 与 Antigravity 三个外部子进程引擎调用 Ello 宿主能力时，统一走零配置污染的 [AX-First `ello` CLI 与回环 `RoleAgentRun` `/v1/` 控制面](../backend/cli-ax-and-skills-architecture.md)，控制面绝不篡改用户宿主机 `~/.claude` 或 `~/.codex` 中的个人 MCP 配置文件。
 
 ### 2.1 支持的传输协议与配置契约（`mcp.ServerConfig`）
 

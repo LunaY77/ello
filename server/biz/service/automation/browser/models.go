@@ -524,13 +524,13 @@ type HandoffResumeResponse struct {
 	WakeRunID           *string `json:"wake_run_id,omitempty"`
 }
 
-// InternalBrowserCloseData is returned inside data for POST /internal/v1/browser/close.
+// InternalBrowserCloseData is returned inside data for browser close responses.
 type InternalBrowserCloseData struct {
 	BrowserTabID string `json:"browser_tab_id"`
 	Closed       bool   `json:"closed"`
 }
 
-// InternalBrowserResponse is the canonical envelope for POST /internal/v1/browser/:action.
+// InternalBrowserResponse is the structured envelope for browser action results.
 type InternalBrowserResponse struct {
 	OK     bool   `json:"ok"`
 	Action string `json:"action"`

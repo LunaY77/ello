@@ -60,13 +60,3 @@ func (h *Handler) ListSwarmMessages(ctx context.Context, c *app.RequestContext) 
 		})
 	})
 }
-
-func isValidPublicSwarmTaskStatus(st swarm.TaskStatus) bool {
-	switch st {
-	case swarm.SwarmTaskPending, swarm.SwarmTaskRunning, swarm.SwarmTaskBlocked,
-		swarm.SwarmTaskCompleted, swarm.SwarmTaskFailed, swarm.SwarmTaskCancelled:
-		return true
-	default:
-		return false
-	}
-}

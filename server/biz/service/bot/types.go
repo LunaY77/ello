@@ -247,7 +247,7 @@ type HomeSessionResetInput struct {
 	ExpectedRevision *int64
 	ForceStop        bool
 	// Waiters optionally overrides the service's AskWaiterRegistry so blocked
-	// POST /internal/v1/ask --wait callers wake immediately after ForceStop commits.
+	// POST /v1/ask --wait callers wake immediately after ForceStop commits.
 	Waiters *inbox.AskWaiterRegistry
 	// RunCanceller optionally overrides the service's RunCanceller hook to stop
 	// live session runs before committing a forced Home Chat reset.

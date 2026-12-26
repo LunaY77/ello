@@ -930,7 +930,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("expected Forbidden on cross-project list, got %v", err)
 	}
 
-	// POST /internal/v1/worktree/create with exclusive lease.
+	// POST /v1/projects/:pid/worktrees with exclusive lease.
 	createRes, err := intSvc.CreateWorktree(ctx, scope, workspacert.InternalCreateWorktreeInput{
 		Branch:       "feat/internal-wt-test",
 		CreateBranch: true,
@@ -947,7 +947,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("expected WorkspaceConflict against exclusive lease, got %v", err)
 	}
 
-	// GET /internal/v1/worktree returns worktrees with batch-loaded lease info.
+	// Scoped worktree listing returns worktrees with batch-loaded lease info.
 	listRes, err := intSvc.ListWorktrees(ctx, scope, workspacert.InternalWorktreeListInput{})
 	if err != nil || len(listRes.Items) != 2 {
 		t.Fatalf("ListWorktrees: (%+v, %v)", listRes, err)
@@ -962,7 +962,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("expected new worktree %s to include exclusive lease in list response", newWTID)
 	}
 
-	// POST /internal/v1/worktree/handover: unauthorized bot blocked, owner succeeds.
+	// POST /v1/worktrees/:wid/handover: unauthorized bot blocked, owner succeeds.
 	unauthScope := workspacert.InternalWorktreeScope{RunID: "run_x", SessionID: "sess_x", BotID: "bot_rev", ProjectID: proj.Id}
 	if _, err := intSvc.HandoverWorktree(ctx, unauthScope, workspacert.InternalHandoverWorktreeInput{
 		WorktreeID:  newWTID,
@@ -998,7 +998,7 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 		t.Fatalf("new owner bot_rev AcquireWorktreeLease after handover failed: %v", err)
 	}
 
-	// POST /internal/v1/worktree/release: new owner releases lease and deletes clean worktree.
+	// POST /v1/worktrees/:wid/release: new owner releases lease and deletes clean worktree.
 	relRes, err := intSvc.ReleaseWorktree(ctx, revScope, workspacert.InternalReleaseWorktreeInput{
 		WorktreeID:     newWTID,
 		DeleteWorktree: true,

@@ -16,8 +16,13 @@ type ServiceHandler interface {
 	AddWorkItemComment(ctx context.Context, c *app.RequestContext)
 	AddWorkItemDependency(ctx context.Context, c *app.RequestContext)
 	AddWorkItemLink(ctx context.Context, c *app.RequestContext)
+	AskUser(ctx context.Context, c *app.RequestContext)
+	CancelAsk(ctx context.Context, c *app.RequestContext)
+	CancelBotOffer(ctx context.Context, c *app.RequestContext)
+	CancelBotSoulEdit(ctx context.Context, c *app.RequestContext)
 	CreateBot(ctx context.Context, c *app.RequestContext)
 	CreateBotFolder(ctx context.Context, c *app.RequestContext)
+	CreateBotOffer(ctx context.Context, c *app.RequestContext)
 	CreateWorkItem(ctx context.Context, c *app.RequestContext)
 	DeleteBot(ctx context.Context, c *app.RequestContext)
 	DeleteBotFolder(ctx context.Context, c *app.RequestContext)
@@ -28,6 +33,7 @@ type ServiceHandler interface {
 	GetBot(ctx context.Context, c *app.RequestContext)
 	GetBotMemoryIndex(ctx context.Context, c *app.RequestContext)
 	GetBotMemoryTopic(ctx context.Context, c *app.RequestContext)
+	GetBotOffer(ctx context.Context, c *app.RequestContext)
 	GetBotSoul(ctx context.Context, c *app.RequestContext)
 	GetBotTidyRun(ctx context.Context, c *app.RequestContext)
 	GetInboxItem(ctx context.Context, c *app.RequestContext)
@@ -36,8 +42,10 @@ type ServiceHandler interface {
 	GetWorkItemArtifactMetadata(ctx context.Context, c *app.RequestContext)
 	GetWorkItemAttachment(ctx context.Context, c *app.RequestContext)
 	GrantBotProject(ctx context.Context, c *app.RequestContext)
+	ListAsks(ctx context.Context, c *app.RequestContext)
 	ListBotFolders(ctx context.Context, c *app.RequestContext)
 	ListBotMemory(ctx context.Context, c *app.RequestContext)
+	ListBotOffers(ctx context.Context, c *app.RequestContext)
 	ListBotProjects(ctx context.Context, c *app.RequestContext)
 	ListBotTidyRuns(ctx context.Context, c *app.RequestContext)
 	ListBots(ctx context.Context, c *app.RequestContext)
@@ -49,6 +57,7 @@ type ServiceHandler interface {
 	MarkBotFolderRead(ctx context.Context, c *app.RequestContext)
 	MuteBot(ctx context.Context, c *app.RequestContext)
 	PauseBot(ctx context.Context, c *app.RequestContext)
+	ProposeBotSoulEdit(ctx context.Context, c *app.RequestContext)
 	PutBotMemoryIndex(ctx context.Context, c *app.RequestContext)
 	PutBotMemoryTopic(ctx context.Context, c *app.RequestContext)
 	PutBotSoul(ctx context.Context, c *app.RequestContext)
@@ -76,8 +85,13 @@ var routeAuthPolicies = map[string]middleware.RoutePolicy{
 	"AddWorkItemComment":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
 	"AddWorkItemDependency":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
 	"AddWorkItemLink":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"AskUser":                     {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
+	"CancelAsk":                   {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
+	"CancelBotOffer":              {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
+	"CancelBotSoulEdit":           {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
 	"CreateBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"CreateBotFolder":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateBotOffer":              {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
 	"CreateWorkItem":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
 	"DeleteBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"DeleteBotFolder":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
@@ -88,6 +102,7 @@ var routeAuthPolicies = map[string]middleware.RoutePolicy{
 	"GetBot":                      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
 	"GetBotMemoryIndex":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
 	"GetBotMemoryTopic":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"GetBotOffer":                 {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsRead},
 	"GetBotSoul":                  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBotsSoulRead},
 	"GetBotTidyRun":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
 	"GetInboxItem":                {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
@@ -96,8 +111,10 @@ var routeAuthPolicies = map[string]middleware.RoutePolicy{
 	"GetWorkItemArtifactMetadata": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
 	"GetWorkItemAttachment":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
 	"GrantBotProject":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ListAsks":                    {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsRead},
 	"ListBotFolders":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
 	"ListBotMemory":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"ListBotOffers":               {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsRead},
 	"ListBotProjects":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
 	"ListBotTidyRuns":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
 	"ListBots":                    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBotsRead},
@@ -109,6 +126,7 @@ var routeAuthPolicies = map[string]middleware.RoutePolicy{
 	"MarkBotFolderRead":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"MuteBot":                     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"PauseBot":                    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ProposeBotSoulEdit":          {Roles: []middleware.Role{middleware.RoleAgentRun}, Scope: middleware.ScopeApprovalsWrite, Idempotent: true},
 	"PutBotMemoryIndex":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
 	"PutBotMemoryTopic":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryWrite, Idempotent: true},
 	"PutBotSoul":                  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
@@ -153,6 +171,7 @@ func RegisterProtected(
 	cfg middleware.RouteMiddlewareConfig,
 	extraMW ...app.HandlerFunc,
 ) {
+	cfg = cfg.WithSharedIdempotency()
 	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
 		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
 		if len(extraMW) == 0 {
@@ -187,6 +206,9 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
+	mount("GET", "/v1/ask", "ListAsks", h.ListAsks)
+	mount("POST", "/v1/ask", "AskUser", h.AskUser)
+	mount("POST", "/v1/ask/:inbox_item_id/cancel", "CancelAsk", h.CancelAsk)
 	mount("GET", "/v1/bot-folders", "ListBotFolders", h.ListBotFolders)
 	mount("POST", "/v1/bot-folders", "CreateBotFolder", h.CreateBotFolder)
 	mount("POST", "/v1/bot-folders/reorder", "ReorderBotFolders", h.ReorderBotFolders)
@@ -195,6 +217,12 @@ func RegisterWithMiddleware(
 	mount("POST", "/v1/bot-folders/:folder_id/mark-read", "MarkBotFolderRead", h.MarkBotFolderRead)
 	mount("GET", "/v1/bots", "ListBots", h.ListBots)
 	mount("POST", "/v1/bots", "CreateBot", h.CreateBot)
+	mount("POST", "/v1/bots/offer", "CreateBotOffer", h.CreateBotOffer)
+	mount("GET", "/v1/bots/offers", "ListBotOffers", h.ListBotOffers)
+	mount("GET", "/v1/bots/offers/:offer_id", "GetBotOffer", h.GetBotOffer)
+	mount("POST", "/v1/bots/offers/:offer_id/cancel", "CancelBotOffer", h.CancelBotOffer)
+	mount("POST", "/v1/bots/soul/proposals/:inbox_item_id/cancel", "CancelBotSoulEdit", h.CancelBotSoulEdit)
+	mount("POST", "/v1/bots/soul/propose", "ProposeBotSoulEdit", h.ProposeBotSoulEdit)
 	mount("DELETE", "/v1/bots/:bot_id", "DeleteBot", h.DeleteBot)
 	mount("GET", "/v1/bots/:bot_id", "GetBot", h.GetBot)
 	mount("PATCH", "/v1/bots/:bot_id", "UpdateBot", h.UpdateBot)

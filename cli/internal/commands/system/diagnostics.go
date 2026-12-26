@@ -160,15 +160,6 @@ func collectDoctorReport(ctx context.Context, cmd *cobra.Command, rt *clictx.Run
 		endpointCheck.OK = false
 		endpointCheck.Detail = err.Error()
 	}
-	if internalURL := rt.ResolveBridgeURL(cmd); internalURL != "" {
-		if err := transport.ValidateBaseURL(internalURL, true, true); err != nil {
-			endpointCheck.OK = false
-			endpointCheck.Detail = fmt.Sprintf("invalid internal url %q: %v", internalURL, err)
-		} else if inAgentRun && !rt.HasExplicitControlPlaneURL(cmd) {
-			baseURL = internalURL
-			endpointCheck.Detail = baseURL
-		}
-	}
 	checks = append(checks, endpointCheck)
 
 	disc := rt.InspectLiveServerDiscovery()
@@ -225,7 +216,7 @@ func buildDiscoveryCheck(disc clictx.DiscoveryInfo) DiagnosticCheck {
 
 func evaluateDoctorCredentials(cmd *cobra.Command, rt *clictx.Runtime, baseURL, explicitToken string, inAgentRun bool) (DoctorCredentialsReport, DiagnosticCheck) {
 	if inAgentRun {
-		creds, err := rt.ResolveBridgeCredentials(cmd)
+		creds, err := rt.ResolveAgentCredentials(cmd)
 		if err != nil {
 			return DoctorCredentialsReport{
 				Source:   "agent_run_token",

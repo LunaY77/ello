@@ -132,7 +132,6 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 	rt, err := app.New(ctx, app.Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -177,11 +176,10 @@ func startAssembledTestServer(t *testing.T) (*app.App, string, func()) {
 	return rt, tmp, cleanup
 }
 
-// TestAssembledServerAll199PublicAnd42InternalOpenAPIContract verifies that the
-// assembled ello-server mounts all 213 public OpenAPI routes and all 68 internal
-// Agent Bridge routes with zero /internal/ leakage into OpenAPI specs or the
-// public HTTP listener.
-func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
+// TestAssembledServerUnifiedOpenAPIContract verifies that the assembled
+// single-listener ello-server mounts every unified public OpenAPI route on
+// /v1/* with zero /internal/ leakage into OpenAPI specs or Hertz routes.
+func TestAssembledServerUnifiedOpenAPIContract(t *testing.T) {
 	repoRoot, err := filepath.Abs(filepath.Join("..", "..", ".."))
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
@@ -200,7 +198,7 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 		if uErr := json.Unmarshal(raw, &doc); uErr != nil {
 			t.Fatalf("parse %s: %v", path, uErr)
 		}
-		ops := make(map[string]struct{}, 256)
+		ops := make(map[string]struct{}, 300)
 		for p, methods := range doc.Paths {
 			for m := range methods {
 				up := strings.ToUpper(m)
@@ -213,36 +211,29 @@ func TestAssembledServerAll199PublicAnd42InternalOpenAPIContract(t *testing.T) {
 	}
 
 	fullOps := loadSpecOps(filepath.Join(repoRoot, "docs", "openapi.json"))
-	if len(fullOps) != 254 {
-		t.Fatalf("expected 254 operations in docs/openapi.json, got %d", len(fullOps))
+	if len(fullOps) != 269 {
+		t.Fatalf("expected 269 operations in docs/openapi.json, got %d", len(fullOps))
 	}
 	for op := range fullOps {
 		if strings.Contains(op, "/internal/") {
-			t.Fatalf("internal route leaked into docs/openapi.json: %s", op)
+			t.Fatalf("non-v1 internal route leaked into docs/openapi.json: %s", op)
 		}
 	}
 
 	pubRoutes := make(map[string]struct{})
 	for _, r := range rt.Hertz.Routes() {
 		if strings.Contains(r.Path, "/internal/") {
-			t.Fatalf("internal route %s %s leaked onto public Hertz engine", r.Method, r.Path)
+			t.Fatalf("non-v1 internal route %s %s leaked onto Hertz engine", r.Method, r.Path)
 		}
 		pubRoutes[r.Method+" "+normHertzRoute(r.Path)] = struct{}{}
-	}
-	intRoutes := make(map[string]struct{})
-	for _, r := range rt.InternalHertz.Routes() {
-		intRoutes[r.Method+" "+normHertzRoute(r.Path)] = struct{}{}
 	}
 
 	for op := range fullOps {
 		parts := strings.SplitN(op, " ", 2)
 		normKey := parts[0] + " " + normOpenAPIRoute(parts[1])
 		if _, ok := pubRoutes[normKey]; !ok {
-			t.Errorf("OpenAPI route %s missing on assembled public Hertz engine", op)
+			t.Errorf("OpenAPI route %s missing on assembled Hertz engine", op)
 		}
-	}
-	if len(intRoutes) != 79 {
-		t.Fatalf("expected 79 internal routes on assembled InternalHertz, got %d", len(intRoutes))
 	}
 }
 
@@ -476,12 +467,11 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, cliBin, args...)
 		cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
-			"ELLO_URL":          rt.BaseURL,
-			"ELLO_TOKEN":        "",
-			"ELLO_API_TOKEN":    "",
-			"ELLO_INTERNAL_URL": rt.InternalURL,
-			"ELLO_RUN_TOKEN":    runTok,
-			"ELLO_DATA_DIR":     tmp,
+			"ELLO_URL":       rt.BaseURL,
+			"ELLO_TOKEN":     "",
+			"ELLO_API_TOKEN": "",
+			"ELLO_RUN_TOKEN": runTok,
+			"ELLO_DATA_DIR":  tmp,
 		})
 		return cmd.CombinedOutput()
 	}
@@ -519,20 +509,20 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 		t.Fatalf("expected delegated task in delegate status output: %s", string(statusOut))
 	}
 
-	// 3. Internal Mail bridge: ello mail inbox
+	// 3. Mail over unified /v1/: ello mail inbox
 	mailOut := runCLI("mail", "inbox", "--json")
 	if !strings.Contains(string(mailOut), `"messages"`) && !strings.Contains(string(mailOut), `"items"`) {
 		t.Fatalf("unexpected mail inbox output: %s", string(mailOut))
 	}
 
-	// 4. Internal Browser bridge: ello browser tabs
+	// 4. Browser over unified /v1/: ello browser tabs
 	browserOut := runCLI("browser", "tabs", "--json")
 	if !strings.Contains(string(browserOut), `"items"`) && !strings.Contains(string(browserOut), `"data"`) {
 		t.Fatalf("unexpected browser tabs output: %s", string(browserOut))
 	}
 
-	// 5. Internal GitHub bridge: ello github status under isolated offline gh config
-	// must route end-to-end through the internal bridge and deterministically return
+	// 5. GitHub over unified /v1/: ello github status under isolated offline gh config
+	// must route end-to-end through /v1/github/status and deterministically return
 	// structured JSON error code GITHUB_AUTH_ERROR without host gh login or network.
 	ghOut, ghErr := runCLIRaw("github", "status", "--json")
 	if ghErr == nil {
@@ -555,7 +545,7 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 //     auto-created delegation session and real scheduler wake-up.
 //  2. Public POST /v1/items/:item_id/comments user comment waking the owning
 //     Bot session (and bot comment never self-waking).
-//  3. Unbound-worktree POST /internal/v1/workbench/file/open returning explicit
+//  3. Unbound-worktree POST /v1/workbench/file/open returning explicit
 //     allowed root hints in message and details.
 func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.T) {
 	ctx := context.Background()
@@ -615,10 +605,10 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	}
 
 	// 1. Mail send by Bot name omitting swarm_id with wake_target=true -> 200 OK + home session + nil swarm_id + real Run.
-	sendCode, sendRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/send", leadTok,
+	sendCode, sendRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/mail/send", leadTok,
 		`{"to":"demo-helper","kind":"task","body":"Check repo health","wake_target":true}`)
 	if sendCode != http.StatusOK {
-		t.Fatalf("POST /internal/v1/mail/send = %d, want 200: %s", sendCode, string(sendRaw))
+		t.Fatalf("POST /v1/mail/send = %d, want 200: %s", sendCode, string(sendRaw))
 	}
 	var sendOut struct {
 		OK                  bool   `json:"ok"`
@@ -641,10 +631,10 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	}
 
 	// Mail ask by Bot ID omitting swarm_id -> 200 OK, and mail reply from delegation session -> 200 OK.
-	askCode, askRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/ask", leadTok,
+	askCode, askRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/mail/ask", leadTok,
 		`{"to":"`+helperID+`","question":"Health status?","wait":false}`)
 	if askCode != http.StatusOK {
-		t.Fatalf("POST /internal/v1/mail/ask = %d, want 200: %s", askCode, string(askRaw))
+		t.Fatalf("POST /v1/mail/ask = %d, want 200: %s", askCode, string(askRaw))
 	}
 	var askOut struct {
 		OK      bool `json:"ok"`
@@ -665,10 +655,10 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	if err != nil {
 		t.Fatalf("issue helper delegation token: %v", err)
 	}
-	replyCode, replyRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/mail/reply", helperDelegTok,
+	replyCode, replyRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/mail/reply", helperDelegTok,
 		`{"reply_to_msg_id":"`+askOut.Message.ID+`","body":"Healthy"}`)
 	if replyCode != http.StatusOK {
-		t.Fatalf("POST /internal/v1/mail/reply = %d, want 200: %s", replyCode, string(replyRaw))
+		t.Fatalf("POST /v1/mail/reply = %d, want 200: %s", replyCode, string(replyRaw))
 	}
 
 	// 2. Public POST /v1/items + POST /v1/items/:id/comments (user) wakes OwnerBot Home session.
@@ -721,32 +711,35 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 		t.Fatalf("bot comment must not trigger a new run: before=%d after=%d", runsAfterUser, runsAfterBot)
 	}
 
-	// 3. Unbound worktree POST /internal/v1/workbench/file/open AGENTS.md returns allowed root hints.
-	wbCode, wbRaw := doHTTP(http.MethodPost, rt.InternalURL+"/internal/v1/workbench/file/open", leadTok,
+	// 3. Unbound worktree POST /v1/workbench/file/open AGENTS.md returns allowed root hints.
+	wbCode, wbRaw := doHTTP(http.MethodPost, rt.BaseURL+"/v1/workbench/file/open", leadTok,
 		`{"path":"AGENTS.md"}`)
 	if wbCode != http.StatusNotFound {
-		t.Fatalf("POST /internal/v1/workbench/file/open (unbound AGENTS.md) = %d, want 404: %s", wbCode, string(wbRaw))
+		t.Fatalf("POST /v1/workbench/file/open (unbound AGENTS.md) = %d, want 404: %s", wbCode, string(wbRaw))
 	}
 	var wbErr struct {
-		OK        bool              `json:"ok"`
-		ErrorCode string            `json:"error_code"`
-		Message   string            `json:"message"`
-		Details   map[string]string `json:"details"`
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
 	}
 	if err := json.Unmarshal(wbRaw, &wbErr); err != nil {
 		t.Fatalf("decode workbench error: %v (%s)", err, string(wbRaw))
 	}
-	if wbErr.ErrorCode != "RESOURCE_NOT_FOUND" || wbErr.Details["worktree_bound"] != "false" || wbErr.Details["workspace_root"] == "" || wbErr.Details["scratch_dir"] == "" {
-		t.Fatalf("missing expected workbench root hints: %+v", wbErr)
+	wsRoot, _ := wbErr.Error.Details["workspace_root"].(string)
+	scratchDir, _ := wbErr.Error.Details["scratch_dir"].(string)
+	if wbErr.Error.Code != "RESOURCE_NOT_FOUND" || fmt.Sprint(wbErr.Error.Details["worktree_bound"]) != "false" || wsRoot == "" || scratchDir == "" {
+		t.Fatalf("missing expected workbench root hints: %+v (%s)", wbErr, string(wbRaw))
 	}
-	if !strings.Contains(wbErr.Message, "worktree_bound=false") || !strings.Contains(wbErr.Message, wbErr.Details["workspace_root"]) {
-		t.Fatalf("workbench error message missing root hint: %q", wbErr.Message)
+	if !strings.Contains(wbErr.Error.Message, "worktree_bound=false") || !strings.Contains(wbErr.Error.Message, wsRoot) {
+		t.Fatalf("workbench error message missing root hint: %q", wbErr.Error.Message)
 	}
 }
 
 // TestCLIAskMultiSelectAndWaitTimeoutLiveProbe builds the real standalone
-// `ello` CLI binary against a live assembled Runtime (public + internal Hertz
-// listeners + real SQLite WAL + real runSlotCoordinator) and exercises:
+// `ello` CLI binary against a live assembled Runtime (unified single Hertz
+// listener + real SQLite WAL + real runSlotCoordinator) and exercises:
 //  1. `ello approvals list --kind choice_ask` empty response returning explicit `"items":[]`;
 //  2. `ello ask --multi` creating a multi-select Needs you ask and resolving
 //     multiple options via POST /v1/inbox/:id/resolve;
@@ -809,12 +802,11 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, cliBin, args...)
 		cmd.Env = withEnvOverrides(os.Environ(), map[string]string{
-			"ELLO_URL":          rt.BaseURL,
-			"ELLO_TOKEN":        "",
-			"ELLO_API_TOKEN":    "",
-			"ELLO_INTERNAL_URL": rt.InternalURL,
-			"ELLO_RUN_TOKEN":    runTok,
-			"ELLO_DATA_DIR":     tmp,
+			"ELLO_URL":       rt.BaseURL,
+			"ELLO_TOKEN":     "",
+			"ELLO_API_TOKEN": "",
+			"ELLO_RUN_TOKEN": runTok,
+			"ELLO_DATA_DIR":  tmp,
 		})
 		out, cErr := cmd.CombinedOutput()
 		if cErr != nil {
@@ -917,7 +909,7 @@ func TestCLIAskMultiSelectAndWaitTimeoutLiveProbe(t *testing.T) {
 
 // TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation exercises the real
 // assembled Runtime (Hertz + runSlotCoordinator + ConcurrencyGate + SQLite) to
-// prove that when an active run calls POST /internal/v1/ask with wait=true and
+// prove that when an active run calls POST /v1/ask with wait=true and
 // releases its concurrency slot (entering waiting_for_user), saturating the
 // bot's MaxRunsPerBot slots keeps ReacquireSlot waiting instead of returning
 // prematurely as an uncounted ghost run stuck in waiting_for_user, and releasing
@@ -968,7 +960,6 @@ func TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation(t *testing.T) {
 	rt, err := app.New(ctx, app.Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -1053,7 +1044,7 @@ func TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation(t *testing.T) {
 	}
 	askDone := make(chan askResp, 1)
 	go func() {
-		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, rt.InternalURL+"/internal/v1/ask",
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, rt.BaseURL+"/v1/ask",
 			strings.NewReader(`{"question":"Proceed under slot saturation?","options":["Yes","No"],"wait":true,"timeout_seconds":10}`))
 		if rErr != nil {
 			askDone <- askResp{err: rErr}
@@ -1136,13 +1127,13 @@ func TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation(t *testing.T) {
 		t.Fatalf("POST /v1/inbox/%s/resolve = %d (%s)", inboxItemID, resolveResp.StatusCode, string(resolveRaw))
 	}
 
-	// While all slots remain occupied, POST /internal/v1/ask MUST stay blocked
+	// While all slots remain occupied, POST /v1/ask MUST stay blocked
 	// inside ReacquireSlot (never releasing an uncounted ghost run).
 	holdTimer := time.NewTimer(250 * time.Millisecond)
 	select {
 	case premature := <-askDone:
 		holdTimer.Stop()
-		t.Fatalf("POST /internal/v1/ask returned prematurely while bot slots were saturated: status=%d err=%v body=%s",
+		t.Fatalf("POST /v1/ask returned prematurely while bot slots were saturated: status=%d err=%v body=%s",
 			premature.status, premature.err, string(premature.body))
 	case <-holdTimer.C:
 	}
@@ -1163,13 +1154,13 @@ func TestAskWaitReacquiresSlotUnderRealConcurrencyGateSaturation(t *testing.T) {
 	select {
 	case got := <-askDone:
 		if got.err != nil {
-			t.Fatalf("POST /internal/v1/ask error after slot freed: %v", got.err)
+			t.Fatalf("POST /v1/ask error after slot freed: %v", got.err)
 		}
 		if got.status != http.StatusOK || !strings.Contains(string(got.body), `"status":"resolved"`) || !strings.Contains(string(got.body), `"selected_option_id":"opt_1"`) {
-			t.Fatalf("unexpected POST /internal/v1/ask response after reacquire: status=%d body=%s", got.status, string(got.body))
+			t.Fatalf("unexpected POST /v1/ask response after reacquire: status=%d body=%s", got.status, string(got.body))
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for POST /internal/v1/ask to finish after releasing a slot")
+		t.Fatal("timed out waiting for POST /v1/ask to finish after releasing a slot")
 	}
 
 	var afterReacquireRun model.Run

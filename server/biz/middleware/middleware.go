@@ -1,5 +1,5 @@
 // Package middleware provides composable Hertz HTTP middlewares for the Ello
-// control-plane and Internal Agent Bridge servers:
+// control-plane server:
 //   - RequestID: propagates or mints a sanitized X-Request-ID header, stripping
 //     control characters to prevent HTTP response splitting.
 //   - Recovery / RecoveryWithHook: converts handler panics into sanitized 500

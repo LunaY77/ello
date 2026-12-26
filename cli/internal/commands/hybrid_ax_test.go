@@ -104,8 +104,8 @@ func TestAPICommandValidationJQDryRunAndAuthBoundary(t *testing.T) {
 	// 1. Validation failures MUST exit 2 with ZERO network calls.
 	badCases := [][]string{
 		{"api", "TRACE", "/v1/bots"},
-		{"api", "GET", "/internal/v1/whoami"},
-		{"api", "GET", "/v1/../internal/v1/whoami"},
+		{"api", "GET", "/internal/secret"},
+		{"api", "GET", "/v1/../internal/secret"},
 		{"api", "GET", "https://evil.example.com/v1/bots"},
 		{"api", "GET", "/v1/bots%252f.."},
 		{"api", "GET", "/v1/bots?limit=1"},

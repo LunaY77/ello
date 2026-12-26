@@ -33,7 +33,6 @@ function resolveNativeRealpath(rawPath: string): string {
 }
 
 const DEFAULT_LISTEN_ADDR = `127.0.0.1:${DEFAULT_LOCAL_API_PORT}`;
-const DEFAULT_INTERNAL_ADDR = '127.0.0.1:0';
 const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
 const DEFAULT_READY_TIMEOUT_MS = 15_000;
 // 必须大于 ello-server Hertz 优雅停机排空窗口（5s），确保 SQLite WAL checkpoint 与 run/server.json 清理完整执行。
@@ -70,7 +69,6 @@ export interface ManagedElloServerOptions {
   elloHome?: string;
   homeDirectory?: string;
   listenAddr?: string;
-  internalAddr?: string;
   platform?: NodeJS.Platform;
   arch?: string;
   env?: NodeJS.ProcessEnv;
@@ -459,10 +457,6 @@ export class ManagedElloServerSupervisor {
       this.options.listenAddr?.trim() ||
       env.ELLO_SERVER_ADDR?.trim() ||
       DEFAULT_LISTEN_ADDR;
-    const internalAddr =
-      this.options.internalAddr?.trim() ||
-      env.ELLO_INTERNAL_ADDR?.trim() ||
-      DEFAULT_INTERNAL_ADDR;
 
     if (this.isStopped()) {
       this.status = { mode: 'skipped', reason: 'disposed' };
@@ -498,8 +492,6 @@ export class ManagedElloServerSupervisor {
           'serve',
           '--addr',
           listenAddr,
-          '--internal-addr',
-          internalAddr,
           '--data-dir',
           canonicalElloHome,
           '--ready-file',

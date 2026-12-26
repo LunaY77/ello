@@ -1,12 +1,12 @@
 # Ello CLI Live Guide
 
-`ello` is Ello's standalone AX-First control-plane CLI. Every command targets the unified `/v1/` API (plus local-only `/internal/v1/*` callbacks inside active Agent Runs), emits compact single-line JSON by default, and reports structured RFC 7807 errors to `stderr`.
+`ello` is Ello's standalone AX-First control-plane CLI. Every command targets the unified `/v1/` API on Ello's single control-plane listener, emits compact single-line JSON by default, and reports structured RFC 7807 errors to `stderr`.
 
 ## 1. Unified `/v1/` Auth Model & Fail-Closed Boundaries
 
 - **Endpoint resolution**: `--base-url` > `ELLO_URL` / `ELLO_BASE_URL` > live `$ELLO_DATA_DIR/run/server.json` > `http://127.0.0.1:18421` (data dir defaults to `~/.ello` or `ELLO_DATA_DIR` / `ELLO_HOME`).
 - **Host operator mode**: Standalone shells auto-read `$ELLO_DATA_DIR/api.token` on loopback/UDS endpoints (or use `--token` / `ELLO_API_TOKEN` for remote hosts).
-- **Agent Run mode (Fail-Closed)**: Whenever any Agent Run marker (`ELLO_RUN_TOKEN`, `ELLO_INTERNAL_URL`, `ELLO_SESSION_ID`, `ELLO_BOT_ID`, `ELLO_RUN_ID`, `ELLO_RUN_AUTH_FILE`, or ACP session env) is present, `ello` authenticates strictly with the scoped `ert_*` token and **never** falls back to disk `api.token`. Missing credentials exit `3`.
+- **Agent Run mode (Fail-Closed)**: Whenever any Agent Run marker (`ELLO_RUN_TOKEN`, `ELLO_SESSION_ID`, `ELLO_BOT_ID`, `ELLO_RUN_ID`, `ELLO_RUN_AUTH_FILE`, or ACP session env) is present, `ello` authenticates strictly with the scoped `ert_*` token over loopback/UDS `/v1/` and **never** falls back to disk `api.token`. Missing credentials exit `3`.
 - **Host-only guard**: `ello token`, `ello devices`, `ello events watch`, `ello bot delete`, `ello github policy`, and `ello session list|new|send|stream|stop` reject Agent Run callers immediately with `HOST_TOKEN_REQUIRED` (exit `3`).
 - **Token hygiene**: Never echo `ELLO_API_TOKEN`, `ELLO_RUN_TOKEN`, or `ello token` into outputs, logs, PRs, or memory.
 

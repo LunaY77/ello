@@ -119,8 +119,6 @@ func TestAXFailClosedAgentRunEnvNeverReadsHostAPIToken(t *testing.T) {
 	markers := [][2]string{
 		{"ELLO_SESSION_ID", "sess_only"},
 		{"ELLO_BOT_ID", "bot_only"},
-		{"ELLO_INTERNAL_URL", srv.URL},
-		{"ELLO_BRIDGE_URL", srv.URL},
 		{"ELLO_RUN_ID", "run_only"},
 		{"ELLO_DISPATCH_ID", "sdsp_only"},
 		{"ELLO_SWARM_ID", "swarm_only"},
@@ -149,7 +147,7 @@ func TestAXFailClosedAgentRunEnvNeverReadsHostAPIToken(t *testing.T) {
 
 	// Token-carrying Agent Run aliases MUST also trigger Agent Run isolation and
 	// block host-only commands (never falling back to disk api.token).
-	for _, tokEnv := range []string{"ELLO_RUN_TOKEN", "ELLO_INTERNAL_TOKEN", "ELLO_BRIDGE_TOKEN", "ELLO_AGENT_RUN_TOKEN"} {
+	for _, tokEnv := range []string{"ELLO_RUN_TOKEN", "ELLO_AGENT_RUN_TOKEN"} {
 		t.Run("host_block_"+tokEnv, func(t *testing.T) {
 			hits = 0
 			setupHostEnv(t, srv.URL)
@@ -303,9 +301,9 @@ func TestAXUntrustedInputDefenseAndDryRunZeroNetwork(t *testing.T) {
 		}
 	}
 
-	// browser handoff-resume --dry-run must match /internal/v1/browser/handoff_resume.
+	// browser handoff-resume --dry-run must match /v1/browser/handoff-resume.
 	hrOut, hrErr, err := runCLI([]string{"browser", "handoff-resume", "--tab-id", "btab_1", "--dry-run"}, nil)
-	if err != nil || !strings.Contains(hrOut, `"/internal/v1/browser/handoff_resume"`) {
+	if err != nil || !strings.Contains(hrOut, `"/v1/browser/handoff-resume"`) {
 		t.Fatalf("browser handoff-resume --dry-run = (%q, stderr=%q, err=%v)", hrOut, hrErr, err)
 	}
 

@@ -240,20 +240,20 @@ func (c *Client) TerminalCleanup(ctx context.Context, req *WorkbenchCleanupReque
 	return resp, nil
 }
 
-// AskUserRaw calls POST /internal/v1/ask and returns the decoded JSON map so
-// timeout cancellation metadata (cancelled=true) is preserved verbatim.
+// AskUserRaw calls POST /v1/ask and returns the decoded JSON map so timeout
+// cancellation metadata (cancelled=true) is preserved verbatim.
 func (c *Client) AskUserRaw(ctx context.Context, req *AskUserRequest) (map[string]any, error) {
-	return c.postMap(ctx, "AskUserRaw", "/internal/v1/ask", req)
+	return c.postMap(ctx, "AskUserRaw", "/v1/ask", req)
 }
 
-// ProposeBotSoulEdit calls POST /internal/v1/bots/soul/propose and returns the
+// ProposeBotSoulEditRaw calls POST /v1/bots/soul/propose and returns the
 // decoded JSON map so explicit false booleans (such as approved: false on
 // rejection) and zero line counts are preserved verbatim.
-func (c *Client) ProposeBotSoulEdit(ctx context.Context, req *InternalProposeBotSoulEditRequest) (map[string]any, error) {
-	return c.postMap(ctx, "ProposeBotSoulEdit", "/internal/v1/bots/soul/propose", req)
+func (c *Client) ProposeBotSoulEditRaw(ctx context.Context, req *ProposeBotSoulEditRequest) (map[string]any, error) {
+	return c.postMap(ctx, "ProposeBotSoulEditRaw", "/v1/bots/soul/propose", req)
 }
 
-// BrowserBatchRequest executes a sequence of actions via POST /internal/v1/browser/batch
+// BrowserBatchRequest executes a sequence of actions via POST /v1/browser/batch
 // preserving explicit bail=false and verbatim JSON step objects.
 type BrowserBatchRequest struct {
 	BrowserTabID string          `json:"browser_tab_id"`
@@ -262,9 +262,9 @@ type BrowserBatchRequest struct {
 	ExpectURL    string          `json:"expect_url,omitempty"`
 }
 
-// InternalBrowserPost posts a browser bridge action to /internal/v1/browser/<action>.
-func (c *Client) InternalBrowserPost(ctx context.Context, action string, body any) (map[string]any, error) {
-	return c.postMap(ctx, "InternalBrowserPost("+action+")", "/internal/v1/browser/"+action, body)
+// BrowserPost posts a managed browser command to /v1/browser/<action>.
+func (c *Client) BrowserPost(ctx context.Context, action string, body any) (map[string]any, error) {
+	return c.postMap(ctx, "BrowserPost("+action+")", "/v1/browser/"+action, body)
 }
 
 func (c *Client) postMap(ctx context.Context, op, routePath string, body any) (map[string]any, error) {

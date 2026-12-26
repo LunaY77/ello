@@ -98,7 +98,7 @@ func makeTrackedWSAuth(
 	}
 }
 
-// Shutdown drains write traffic, stops both public and internal Hertz servers,
+// Shutdown drains write traffic, stops the control-plane Hertz server,
 // closes all live WS/SSE streams, reclaims PTY/workbench leases, closes SQLite
 // pools, and flushes OTel telemetry.
 func (a *App) Shutdown(ctx context.Context) error {
@@ -106,17 +106,9 @@ func (a *App) Shutdown(ctx context.Context) error {
 	var err error
 	if a.started.CompareAndSwap(true, false) {
 		err = a.Hertz.Shutdown(ctx)
-		if a.InternalHertz != nil {
-			if iErr := a.InternalHertz.Shutdown(ctx); iErr != nil && err == nil {
-				err = iErr
-			}
-		}
 	} else {
 		if a.Listener != nil {
 			_ = a.Listener.Close()
-		}
-		if a.InternalListener != nil {
-			_ = a.InternalListener.Close()
 		}
 	}
 	a.closeRealtime(ctx)
@@ -255,8 +247,5 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 	}
 	if b.runTokens != nil {
 		b.runTokens.Clear()
-	}
-	if b.internalUnixPath != "" {
-		_ = os.Remove(b.internalUnixPath)
 	}
 }

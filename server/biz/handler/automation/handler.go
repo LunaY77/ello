@@ -1,5 +1,5 @@
-// Package automation provides thin Hertz HTTP handlers for the browser
-// automation control plane (/v1/browser/* and /internal/v1/browser/:action).
+// Package automation provides thin Hertz HTTP handlers for the unified browser
+// automation control plane (/v1/browser/*).
 package automation
 
 import (
@@ -48,8 +48,7 @@ type Config struct {
 	ApprovalWaitTimeout        time.Duration
 }
 
-// Handler wires the 14 public browser routes and 1 internal agent-bridge
-// browser route to the automation domain services.
+// Handler wires the unified /v1/browser/* routes to the automation domain services.
 type Handler struct {
 	browser                *browser.Service
 	computer               *computer.Service
@@ -88,12 +87,31 @@ func (h *Handler) ListBrowserProfiles(ctx context.Context, c *app.RequestContext
 	var scope *browser.ProfileScope
 	if req.ScopeKind != nil && strings.TrimSpace(*req.ScopeKind) != "" {
 		s := browser.ProfileScope(strings.TrimSpace(*req.ScopeKind))
-		scope = &s
+		switch s {
+		case browser.ProfileScopeGlobal, browser.ProfileScopeBot, browser.ProfileScopeProject:
+			scope = &s
+		default:
+			pack.Error(c, errno.ValidationError.WithMessage("scope_kind must be one of global, bot, project."))
+			return
+		}
 	}
 	items, err := h.browser.ListProfiles(ctx, scope)
 	if err != nil {
 		pack.Error(c, err)
 		return
+	}
+	if isAgent, callerBotID, _, _, callerScope := resolvePublicAgentCaller(ctx, c); isAgent {
+		if callerScope == nil || strings.TrimSpace(callerBotID) == "" {
+			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers require a bound scope to list browser profiles."))
+			return
+		}
+		visible := make([]browser.ProfileView, 0, len(items))
+		for _, p := range items {
+			if profileVisibleToScope(p, callerScope) {
+				visible = append(visible, p)
+			}
+		}
+		items = visible
 	}
 	pack.OK(c, browser.ProfileListResponse{Items: items})
 }
@@ -232,6 +250,29 @@ func internalScopeFromAgentScope(a *middleware.AgentScope) *workitem.InternalCal
 		SwarmID:    a.SwarmID,
 		DispatchID: a.DispatchID,
 	}
+}
+
+type callerScopeCtxKey int
+
+const callerScopeKey callerScopeCtxKey = 1
+
+func resolveInternalCallerScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, bool) {
+	if c != nil {
+		if v, ok := c.Get(middleware.AgentScopeReqKey); ok {
+			if s, ok2 := v.(*workitem.InternalCallerScope); ok2 && s != nil {
+				return s, true
+			}
+			if a, ok2 := v.(*middleware.AgentScope); ok2 && a != nil {
+				return internalScopeFromAgentScope(a), true
+			}
+		}
+	}
+	if ctx != nil {
+		if s, ok := ctx.Value(callerScopeKey).(*workitem.InternalCallerScope); ok && s != nil {
+			return s, true
+		}
+	}
+	return nil, false
 }
 
 func (h *Handler) ensureBrowser(c *app.RequestContext) bool {

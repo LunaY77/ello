@@ -87,19 +87,21 @@ func writeMockResponse(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"bot_new_1","name":"qa","role":"tester","default_harness_id":"native"}`))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/bots/") && strings.HasSuffix(r.URL.Path, "/soul"):
 		_, _ = w.Write([]byte(`{"bot_id":"bot_1","bot_name":"developer","content":"# Dev\n","sha256":"abc123","revision":1}`))
-	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/internal/v1/bots/offers/"):
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/bots/offers/"):
 		_, _ = w.Write([]byte(`{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","proposer_bot_name":"developer","status":"created","proposal":{"name":"qa_bot","role":"QA"},"created_bot_id":"bot_2","created_bot_name":"qa_bot","offered_at":"2026-12-19T00:00:00Z","resolved_at":"2026-12-19T00:01:00Z"}`))
-	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots/offers":
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/bots/offers":
 		_, _ = w.Write([]byte(`{"items":[{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","status":"pending","proposal":{"name":"qa_bot","role":"QA"},"offered_at":"2026-12-19T00:00:00Z"}]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offer":
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/bots/offer":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"offer_id":"offer_1","session_id":"sess_100","status":"pending"}`))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/sessions/") && !strings.HasSuffix(r.URL.Path, "/delegations"):
 		_, _ = w.Write([]byte(`{"id":"sess_100","session_kind":"project","bot_id":"bot_100","bot_name":"developer","title":"Main","harness_id":"native","project_id":"proj_100","worktree_id":"wt_1","worktree_path":"/tmp/wt","branch":"feat/307","queued_count":0,"pending_inbox_count":1,"pending_ask_count":1,"work_item_count":2,"latest_seq":12,"unread_count":0}`))
-	case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/ask":
 		_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_1","state":"pending","question":"Deploy?","options":["Yes","No"],"recommended":"Yes","created_at":"2026-12-19T00:00:00Z"}]}`))
-	case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/ask":
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/ask":
 		_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_1","status":"resolved","approved":true,"choice":"A"}`))
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/browser/tabs":
+		_, _ = w.Write([]byte(`{"items":[{"id":"btab_1","profile_id":"bprof_1","url":"https://example.com"}]}`))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/memory/search":
 		_, _ = w.Write([]byte(`{"ok":true,"scope":"bot","items":[{"topic":"arch","scope":"bot","revision":"r1","description":"notes","snippet":"Use standard.NewTransporter"}]}`))
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/bots/") && strings.Contains(r.URL.Path, "/memory/"):
@@ -157,10 +159,6 @@ func clearAllElloEnv(t *testing.T, tmp string) {
 	t.Setenv("ELLO_BASE_URL", "")
 	t.Setenv("ELLO_TOKEN", "")
 	t.Setenv("ELLO_API_TOKEN", "")
-	t.Setenv("ELLO_INTERNAL_URL", "")
-	t.Setenv("ELLO_BRIDGE_URL", "")
-	t.Setenv("ELLO_INTERNAL_TOKEN", "")
-	t.Setenv("ELLO_BRIDGE_TOKEN", "")
 	t.Setenv("ELLO_RUN_TOKEN", "")
 	t.Setenv("ELLO_AGENT_RUN_TOKEN", "")
 	t.Setenv("ELLO_RUN_AUTH_FILE", "")
@@ -182,7 +180,6 @@ func setupBridgeEnv(t *testing.T, baseURL string) string {
 	tmp := t.TempDir()
 	clearAllElloEnv(t, tmp)
 	t.Setenv("ELLO_URL", baseURL)
-	t.Setenv("ELLO_INTERNAL_URL", baseURL)
 	t.Setenv("ELLO_RUN_TOKEN", "ert_run_tok")
 	t.Setenv("ELLO_RUN_ID", "run_100")
 	t.Setenv("ELLO_SESSION_ID", "sess_100")
@@ -313,7 +310,7 @@ func TestMemoryAndAskSubcommands(t *testing.T) {
 		t.Fatalf("unexpected memory write request: %+v", req)
 	}
 
-	// ask (remains on internal bridge until PR 4b)
+	// ask over unified /v1/ask
 	out, _, err = runCLI([]string{"ask", "--question", "Deploy?", "--option", "A", "--option", "B", "--recommended", "A", "--wait", "--timeout", "10"}, nil)
 	if err != nil || !strings.Contains(out, `"inb_1"`) {
 		t.Fatalf("ask = (%q, %v)", out, err)
@@ -332,19 +329,24 @@ func TestBrowserAndBotAndGitHubSubcommands(t *testing.T) {
 	mb := newMockBackend(t)
 	setupBridgeEnv(t, mb.server.URL)
 
-	// Browser subcommands (write paths remain on internal bridge until PR 4b).
+	// Browser subcommands over unified /v1/browser/*.
+	if _, _, err := runCLI([]string{"browser", "tabs", "--session-id", "sess_1"}, nil); err != nil {
+		t.Fatalf("browser tabs failed: %v", err)
+	}
+	if req := mb.lastRequest(t); req.Method != http.MethodGet || req.Path != "/v1/browser/tabs" || !strings.Contains(req.Query, "session_id=sess_1") {
+		t.Fatalf("browser tabs unexpected request: method=%s path=%s query=%s", req.Method, req.Path, req.Query)
+	}
 	browserCases := []struct {
 		args     []string
 		wantPath string
 		wantBody string
 	}{
-		{[]string{"browser", "tabs", "--session-id", "sess_1"}, "/internal/v1/browser/tabs", `"session_id":"sess_1"`},
-		{[]string{"browser", "open", "--profile-id", "prof_1", "--url", "https://example.com", "--pinned"}, "/internal/v1/browser/open", `"profile_id":"prof_1"`},
-		{[]string{"browser", "snapshot", "--tab-id", "btab_1", "--delta=false", "--selector", "#main"}, "/internal/v1/browser/snapshot", `"browser_tab_id":"btab_1"`},
-		{[]string{"browser", "action", "--tab-id", "btab_1", "--action", "fill", "--ref", "@e1", "--secret-ref", "sec_1", "--expect-url", "https://example.com"}, "/internal/v1/browser/action", `"secret_ref":{"secret_ref":"sec_1"}`},
-		{[]string{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","ref":"@e1"}]`, "--bail=false"}, "/internal/v1/browser/batch", `"browser_tab_id":"btab_1"`},
-		{[]string{"browser", "close", "--tab-id", "btab_1", "--force"}, "/internal/v1/browser/close", `"force":true`},
-		{[]string{"browser", "handoff-resume", "--tab-id", "btab_1", "--action", "completed", "--note", "done"}, "/internal/v1/browser/handoff_resume", `"action":"completed"`},
+		{[]string{"browser", "open", "--profile-id", "prof_1", "--url", "https://example.com", "--pinned"}, "/v1/browser/open", `"profile_id":"prof_1"`},
+		{[]string{"browser", "snapshot", "--tab-id", "btab_1", "--delta=false", "--selector", "#main"}, "/v1/browser/snapshot", `"browser_tab_id":"btab_1"`},
+		{[]string{"browser", "action", "--tab-id", "btab_1", "--action", "fill", "--ref", "@e1", "--secret-ref", "sec_1", "--expect-url", "https://example.com"}, "/v1/browser/action", `"secret_ref":{"secret_ref":"sec_1"}`},
+		{[]string{"browser", "batch", "--tab-id", "btab_1", "--steps-json", `[{"action":"click","ref":"@e1"}]`, "--bail=false"}, "/v1/browser/batch", `"browser_tab_id":"btab_1"`},
+		{[]string{"browser", "close", "--tab-id", "btab_1", "--force"}, "/v1/browser/close", `"force":true`},
+		{[]string{"browser", "handoff-resume", "--tab-id", "btab_1", "--action", "completed", "--note", "done"}, "/v1/browser/handoff-resume", `"action":"completed"`},
 	}
 	for _, tc := range browserCases {
 		if _, _, err := runCLI(tc.args, nil); err != nil {
@@ -368,7 +370,7 @@ func TestBrowserAndBotAndGitHubSubcommands(t *testing.T) {
 	if _, _, err := runCLI([]string{"bot", "create", "--offer", "--name", "qa", "--role", "tester", "--engine", "native"}, nil); err != nil {
 		t.Fatalf("bot create --offer failed: %v", err)
 	}
-	if req := mb.lastRequest(t); req.Path != "/internal/v1/bots/offer" || !strings.Contains(req.Body, `"name":"qa"`) {
+	if req := mb.lastRequest(t); req.Path != "/v1/bots/offer" || !strings.Contains(req.Body, `"name":"qa"`) {
 		t.Fatalf("unexpected bot create --offer request: %+v", req)
 	}
 
@@ -531,15 +533,15 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 		t.Fatalf("expected INVALID_BASE_URL RFC 7807 error, got %+v", env)
 	}
 
-	// 2. Refuse non-loopback internal bridge URL even over HTTPS.
+	// 2. Refuse non-loopback Agent Run URL even over HTTPS.
 	setupBridgeEnv(t, mb.server.URL)
-	t.Setenv("ELLO_INTERNAL_URL", "https://remote.example.com")
+	t.Setenv("ELLO_URL", "https://remote.example.com")
 	_, errOut, err = runCLI([]string{"browser", "tabs"}, nil)
 	if err == nil {
-		t.Fatal("expected remote internal bridge to fail")
+		t.Fatal("expected remote Agent Run endpoint to fail")
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "INVALID_BRIDGE_URL" {
-		t.Fatalf("expected INVALID_BRIDGE_URL, got %+v", env)
+	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "INVALID_AGENT_ENDPOINT" {
+		t.Fatalf("expected INVALID_AGENT_ENDPOINT, got %+v", env)
 	}
 
 	// 3. Unknown flag yields RFC 7807 INVALID_ARGS JSON with exit code 2.
@@ -552,7 +554,7 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 		t.Fatalf("expected INVALID_ARGS, got %+v", env)
 	}
 
-	// 4. UDS transport + ELLO_RUN_AUTH_FILE fallback for internal bridge.
+	// 4. UDS transport + ELLO_RUN_AUTH_FILE fallback for unified /v1/ endpoints.
 	sockPath := shortSocketPath(t, "cli-uds.sock")
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -564,7 +566,7 @@ func TestSecurityAntiTokenLeakAndUDSTransportAndErrorEnvelope(t *testing.T) {
 	defer func() { _ = udsSrv.Close() }()
 
 	authFile := filepath.Join(tmp, "run_auth.json")
-	authJSON := `{"internal_url":"unix://` + filepath.ToSlash(sockPath) + `","run_token":"uds-secret","run_id":"run_uds","bot_id":"bot_uds"}`
+	authJSON := `{"url":"unix://` + filepath.ToSlash(sockPath) + `","run_token":"uds-secret","run_id":"run_uds","bot_id":"bot_uds"}`
 	if err := os.WriteFile(authFile, []byte(authJSON), 0o600); err != nil {
 		t.Fatalf("write run_auth.json: %v", err)
 	}
@@ -613,14 +615,14 @@ func TestPathGuardBlocksUNCMixedSlashDotDotAndDoctorHardening(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected UNC ELLO_RUN_AUTH_FILE to fail")
 	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "MISSING_BRIDGE_CREDENTIALS" {
-		t.Fatalf("expected MISSING_BRIDGE_CREDENTIALS, got %+v", env)
+	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "AGENT_AUTH_INCOMPLETE" {
+		t.Fatalf("expected AGENT_AUTH_INCOMPLETE, got %+v", env)
 	}
 	t.Setenv("ELLO_RUN_AUTH_FILE", "")
 
-	// doctor validates --internal-url flag and rejects non-loopback hosts.
-	if out, _, err := runCLI([]string{"doctor", "--internal-url", "http://192.168.1.10:18422"}, nil); err == nil || !strings.Contains(out, `"ok":false`) {
-		t.Fatalf("expected doctor --internal-url non-loopback to fail, got out=%q err=%v", out, err)
+	// doctor validates Agent Run endpoint URL and rejects non-loopback hosts.
+	if out, _, err := runCLI([]string{"doctor", "--url", "http://192.168.1.10:18421", "--run-token", "ert_tok"}, nil); err == nil || !strings.Contains(out, `"ok":false`) {
+		t.Fatalf("expected doctor Agent Run non-loopback to fail, got out=%q err=%v", out, err)
 	}
 
 	// doctor allows missing api.token in a safe fresh dir, but fails on empty api.token or '..' data-dir.
@@ -670,7 +672,6 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	tmp := t.TempDir()
 	clearAllElloEnv(t, tmp)
 	t.Setenv("ELLO_URL", mb.server.URL)
-	t.Setenv("ELLO_INTERNAL_URL", mb.server.URL)
 	t.Setenv("ELLO_API_TOKEN", "secret_api_tok_xyz")
 	t.Setenv("ELLO_RUN_TOKEN", "secret_run_tok_xyz")
 
@@ -701,7 +702,6 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	}
 
 	// Host token lazy resolution on devices list (requires host shell without Agent Run markers).
-	t.Setenv("ELLO_INTERNAL_URL", "")
 	t.Setenv("ELLO_RUN_TOKEN", "")
 	if _, _, err := runCLI([]string{"devices", "list"}, nil); err != nil {
 		t.Fatalf("devices list with ELLO_API_TOKEN failed: %v", err)
@@ -718,9 +718,8 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 		t.Fatalf("expected explicit --token precedence, got %q", got)
 	}
 
-	// Scoped Agent Run sends ELLO_RUN_TOKEN to unified /v1/bots and /internal/v1/browser/tabs
+	// Scoped Agent Run sends ELLO_RUN_TOKEN to unified /v1/bots and /v1/browser/tabs
 	// even if a host token env var were present.
-	t.Setenv("ELLO_INTERNAL_URL", mb.server.URL)
 	t.Setenv("ELLO_RUN_TOKEN", "secret_run_tok_xyz")
 	if _, _, err := runCLI([]string{"bot", "list"}, nil); err != nil {
 		t.Fatalf("bot list in agent env failed: %v", err)
@@ -728,11 +727,11 @@ func TestHelpNeverLeaksTokensFromEnvAndLazyResolutionWorks(t *testing.T) {
 	if req := mb.lastRequest(t); req.Path != "/v1/bots" || req.Headers.Get("Authorization") != "Bearer secret_run_tok_xyz" {
 		t.Fatalf("expected bot list in agent env to call /v1/bots with ELLO_RUN_TOKEN, got %+v", req)
 	}
-	if _, _, err := runCLI([]string{"browser", "tabs", "--internal-token", "explicit_run_tok"}, nil); err != nil {
-		t.Fatalf("browser tabs with explicit --internal-token failed: %v", err)
+	if _, _, err := runCLI([]string{"browser", "tabs", "--run-token", "explicit_run_tok"}, nil); err != nil {
+		t.Fatalf("browser tabs with explicit --run-token failed: %v", err)
 	}
 	if got := mb.lastRequest(t).Headers.Get("Authorization"); got != "Bearer explicit_run_tok" {
-		t.Fatalf("expected explicit --internal-token precedence, got %q", got)
+		t.Fatalf("expected explicit --run-token precedence, got %q", got)
 	}
 }
 
@@ -830,33 +829,22 @@ func TestItemsUpdateAutoRevisionCreateNeedsYouAndBlockedBy(t *testing.T) {
 
 func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 	var (
-		mu                   sync.Mutex
-		publicProfilesJSON   string
-		internalProfilesJSON string
-		requests             []recordedRequest
-		rejectPublicProfiles bool
+		mu           sync.Mutex
+		profilesJSON string
+		requests     []recordedRequest
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		requests = append(requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: string(raw)})
-		pubJSON := publicProfilesJSON
-		intJSON := internalProfilesJSON
-		denyPublic := rejectPublicProfiles
+		requests = append(requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Headers: r.Header.Clone(), Body: string(raw)})
+		profJSON := profilesJSON
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/browser/profiles":
-			if denyPublic {
-				w.WriteHeader(http.StatusUnauthorized)
-				_, _ = w.Write([]byte(`{"error":{"code":"MISSING_AUTH","message":"Missing authentication credentials."}}`))
-				return
-			}
-			_, _ = w.Write([]byte(pubJSON))
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/browser/profiles":
-			_, _ = w.Write([]byte(intJSON))
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/browser/open":
-			_, _ = w.Write([]byte(`{"ok":true,"action":"open","data":{"browser_tab_id":"btab_9","profile_id":"bprof_auto","url":"https://example.com","title":"Example"}}`))
+			_, _ = w.Write([]byte(profJSON))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/browser/open":
+			_, _ = w.Write([]byte(`{"id":"btab_9","profile_id":"bprof_auto","url":"https://example.com","title":"Example"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -872,19 +860,18 @@ func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 		return requests[len(requests)-1]
 	}
 
-	// Part A: Scoped Agent Bridge mode.
+	// Part A: Scoped Agent Run mode calls unified /v1/browser/* with ELLO_RUN_TOKEN.
 	setupBridgeEnv(t, srv.URL)
 	mu.Lock()
-	rejectPublicProfiles = true
-	internalProfilesJSON = `{"ok":true,"action":"profiles","data":{"items":[{"id":"bprof_bot_1","name":"Bot Profile","scope_kind":"bot","owner_id":"bot_1","partition_key":"persist:bprof_bot_1"}]}}`
+	profilesJSON = `{"items":[{"id":"bprof_bot_1","name":"Bot Profile","scope_kind":"bot","owner_id":"bot_1","partition_key":"persist:bprof_bot_1"}]}`
 	mu.Unlock()
 
-	outBridgeJSON, errOut, err := runCLI([]string{"browser", "profiles", "--scope-kind", "bot"}, nil)
-	if err != nil || !strings.Contains(outBridgeJSON, "bprof_bot_1") || strings.Contains(errOut, "MISSING_AUTH") {
-		t.Fatalf("bridge browser profiles json = (%q, stderr=%q, err=%v)", outBridgeJSON, errOut, err)
+	outAgentJSON, errOut, err := runCLI([]string{"browser", "profiles", "--scope-kind", "bot"}, nil)
+	if err != nil || !strings.Contains(outAgentJSON, "bprof_bot_1") || strings.Contains(errOut, "MISSING_AUTH") {
+		t.Fatalf("agent browser profiles json = (%q, stderr=%q, err=%v)", outAgentJSON, errOut, err)
 	}
-	if req := lastReq(); req.Method != http.MethodPost || req.Path != "/internal/v1/browser/profiles" || !strings.Contains(req.Body, `"scope_kind":"bot"`) {
-		t.Fatalf("unexpected bridge browser profiles request: %+v", req)
+	if req := lastReq(); req.Method != http.MethodGet || req.Path != "/v1/browser/profiles" || !strings.Contains(req.Query, "scope_kind=bot") || req.Headers.Get("Authorization") != "Bearer ert_run_tok" {
+		t.Fatalf("unexpected agent browser profiles request: %+v", req)
 	}
 
 	mu.Lock()
@@ -892,11 +879,11 @@ func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 	mu.Unlock()
 	outOpenJSON, errOut, err := runCLI([]string{"browser", "open", "https://example.com"}, nil)
 	if err != nil || !strings.Contains(outOpenJSON, "btab_9") || strings.Contains(errOut, "MISSING_AUTH") {
-		t.Fatalf("bridge browser open without --profile-id = (%q, stderr=%q, err=%v)", outOpenJSON, errOut, err)
+		t.Fatalf("agent browser open without --profile-id = (%q, stderr=%q, err=%v)", outOpenJSON, errOut, err)
 	}
 	mu.Lock()
-	if len(requests) != 1 || requests[0].Path != "/internal/v1/browser/open" || !strings.Contains(requests[0].Body, `"profile_id":""`) {
-		t.Fatalf("expected single direct bridge /open request with empty profile_id, got %+v", requests)
+	if len(requests) != 1 || requests[0].Path != "/v1/browser/open" || !strings.Contains(requests[0].Body, `"profile_id":""`) {
+		t.Fatalf("expected single /v1/browser/open request with empty profile_id, got %+v", requests)
 	}
 	mu.Unlock()
 
@@ -906,12 +893,11 @@ func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 		t.Fatalf("expected VALIDATION_ERROR, got %+v", env)
 	}
 
-	// Part B: Standalone Host CLI mode.
+	// Part B: Standalone Host CLI mode uses the same unified /v1/browser/* endpoints.
 	setupHostEnv(t, srv.URL)
 	t.Setenv("ELLO_TOKEN", "admin-tok")
 	mu.Lock()
-	rejectPublicProfiles = false
-	publicProfilesJSON = `{"items":[{"id":"bprof_only","name":"Main","scope_kind":"global","partition_key":"persist:main"}]}`
+	profilesJSON = `{"items":[{"id":"bprof_only","name":"Main","scope_kind":"global","partition_key":"persist:main"}]}`
 	requests = nil
 	mu.Unlock()
 
@@ -919,37 +905,16 @@ func TestBrowserProfilesAndOpenErgonomics(t *testing.T) {
 	if err != nil || !strings.Contains(outPubJSON, "bprof_only") {
 		t.Fatalf("standalone browser profiles json = (%q, %v)", outPubJSON, err)
 	}
-	if req := lastReq(); req.Method != http.MethodGet || req.Path != "/v1/browser/profiles" || !strings.Contains(req.Query, "scope_kind=global") {
+	if req := lastReq(); req.Method != http.MethodGet || req.Path != "/v1/browser/profiles" || !strings.Contains(req.Query, "scope_kind=global") || req.Headers.Get("Authorization") != "Bearer admin-tok" {
 		t.Fatalf("unexpected standalone browser profiles request: %+v", req)
 	}
 
-	// Passing --internal-url/--internal-token enters fail-closed Agent Run mode
-	// and delegates default profile selection to the internal bridge server.
-	if _, _, err := runCLI([]string{"browser", "open", "https://example.com", "--internal-url", srv.URL, "--internal-token", "run-tok"}, nil); err != nil {
-		t.Fatalf("bridge browser open failed: %v", err)
+	if outHostOpen, errOut, err := runCLI([]string{"browser", "open", "https://example.net", "--base-url", srv.URL, "--token", "admin-tok"}, nil); err != nil || !strings.Contains(outHostOpen, "btab_9") {
+		t.Fatalf("standalone host browser open failed: err=%v stderr=%q out=%s", err, errOut, outHostOpen)
 	}
-	if req := lastReq(); req.Path != "/internal/v1/browser/open" || !strings.Contains(req.Body, `"profile_id":""`) {
-		t.Fatalf("unexpected bridge browser open body: %+v", req)
+	if req := lastReq(); req.Path != "/v1/browser/open" || req.Headers.Get("Authorization") != "Bearer admin-tok" {
+		t.Fatalf("unexpected standalone browser open request: %+v", req)
 	}
-
-	// Standalone host browser open without bridge credentials fails closed with
-	// MISSING_BRIDGE_CREDENTIALS (exit 3) without probing /v1/browser/profiles.
-	mu.Lock()
-	requests = nil
-	mu.Unlock()
-	_, errOut, err = runCLI([]string{"browser", "open", "https://example.net", "--base-url", srv.URL, "--token", "admin-tok"}, nil)
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
-		t.Fatalf("expected exit 3 MISSING_BRIDGE_CREDENTIALS, got err=%v stderr=%q", err, errOut)
-	}
-	if env := decodeErrorEnvelope(t, errOut); env.Error.Code != "MISSING_BRIDGE_CREDENTIALS" {
-		t.Fatalf("expected MISSING_BRIDGE_CREDENTIALS, got %+v", env)
-	}
-	mu.Lock()
-	if len(requests) != 0 {
-		t.Fatalf("expected zero HTTP requests for standalone browser open without bridge credentials, got %+v", requests)
-	}
-	mu.Unlock()
 }
 
 func TestControlPlaneDiscoveryAndFailClosedBoundary(t *testing.T) {
@@ -979,7 +944,6 @@ func TestControlPlaneDiscoveryAndFailClosedBoundary(t *testing.T) {
 
 	// 2. Scoped Agent Run: devices list & token hard-blocked with HOST_TOKEN_REQUIRED (exit 3).
 	t.Setenv("ELLO_URL", mb.server.URL)
-	t.Setenv("ELLO_INTERNAL_URL", mb.server.URL)
 	t.Setenv("ELLO_RUN_TOKEN", "ert_scoped_run_999")
 
 	for _, blocked := range [][]string{{"token"}, {"devices", "list"}} {
@@ -1078,7 +1042,7 @@ func TestCLIEndpointDiscoveryAndDefault18421Fallback(t *testing.T) {
 	}, nil); err != nil {
 		t.Fatalf("bot create --offer --connector failed: err=%v stderr=%s", err, errOut)
 	}
-	if lastReq := mb.lastRequest(t); lastReq.Path != "/internal/v1/bots/offer" || !strings.Contains(lastReq.Body, `"connector_ids":["conn_feishu_1","conn_github_2"]`) {
+	if lastReq := mb.lastRequest(t); lastReq.Path != "/v1/bots/offer" || !strings.Contains(lastReq.Body, `"connector_ids":["conn_feishu_1","conn_github_2"]`) {
 		t.Fatalf("expected connector_ids in offer request body, got %+v", lastReq)
 	}
 }
@@ -1089,9 +1053,9 @@ func TestBrowserActionAndBatchInteractiveApprovalTimeout(t *testing.T) {
 		gotPaths = append(gotPaths, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":     true,
-			"action": strings.TrimPrefix(r.URL.Path, "/internal/v1/browser/"),
-			"data":   map[string]any{"ok": true, "browser_tab_id": "btab_cli_1", "completed_steps": 1},
+			"ok":              true,
+			"browser_tab_id":  "btab_cli_1",
+			"completed_steps": 1,
 		})
 	}))
 	defer srv.Close()
@@ -1103,7 +1067,7 @@ func TestBrowserActionAndBatchInteractiveApprovalTimeout(t *testing.T) {
 	if _, errOut, err := runCLI([]string{"browser", "batch", "--tab-id", "btab_cli_1", "--steps-json", `[{"action":"click","selector":"#go"}]`}, nil); err != nil {
 		t.Fatalf("ello browser batch failed: err=%v stderr=%s", err, errOut)
 	}
-	if len(gotPaths) != 2 || gotPaths[0] != "/internal/v1/browser/action" || gotPaths[1] != "/internal/v1/browser/batch" {
-		t.Fatalf("unexpected browser bridge paths: %v", gotPaths)
+	if len(gotPaths) != 2 || gotPaths[0] != "/v1/browser/action" || gotPaths[1] != "/v1/browser/batch" {
+		t.Fatalf("unexpected browser paths: %v", gotPaths)
 	}
 }

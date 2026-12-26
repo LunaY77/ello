@@ -8,7 +8,9 @@ package bot
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -28,6 +30,27 @@ type OfferResolver interface {
 	ResolveBotOfferByID(ctx context.Context, offerID string, req sessionsvc.ResolveBotOfferRequest) (*sessionsvc.ResolveBotOfferResponse, error)
 }
 
+// OfferLifecycle defines the session-backed Bot creation offer creation,
+// query, and cancellation port consumed by /v1/bots/offer* handlers.
+type OfferLifecycle interface {
+	CreateBotOffer(
+		ctx context.Context,
+		sessionID, proposerBotID string,
+		runID *string,
+		req sessionsvc.BotCreateOfferRequest,
+	) (*sessionsvc.BotCreateOfferResponse, error)
+	GetBotOffer(ctx context.Context, offerID, callerSessionID, callerBotID string) (*sessionsvc.BotOfferStatusView, error)
+	ListBotOffers(ctx context.Context, sessionID, filterStatus string, limit int) ([]sessionsvc.BotOfferStatusView, error)
+	CancelBotOffer(ctx context.Context, sessionID, offerID, callerBotID, reason string) (*sessionsvc.ResolveBotOfferResponse, error)
+}
+
+// SlotReleaser optionally releases and reacquires an LLM concurrency slot while
+// POST /v1/ask or POST /v1/bots/soul/propose blocks with wait=true.
+type SlotReleaser interface {
+	ReleaseSlot(ctx context.Context, scope workitem.InternalCallerScope, inboxItemID string) error
+	ReacquireSlot(ctx context.Context, scope workitem.InternalCallerScope, inboxItemID string) error
+}
+
 // ProjectVisibilityChecker verifies whether an agent run caller (botID with
 // optional session-bound boundProjectID) is authorized to access targetProjectID
 // under Ello's 3-tier project visibility model (session-bound, default_bot_id,
@@ -39,9 +62,28 @@ type Option func(*Handler)
 
 // WithBotOfferResolver injects an OfferResolver so
 // POST /v1/inbox/:item_id/resolve handles kind="bot_offer" atomically.
+// When resolver also implements OfferLifecycle, it backs /v1/bots/offer*.
 func WithBotOfferResolver(resolver OfferResolver) Option {
 	return func(h *Handler) {
 		h.botOffers = resolver
+		if lifecycle, ok := resolver.(OfferLifecycle); ok {
+			h.botOfferLifecycle = lifecycle
+		}
+	}
+}
+
+// WithBotOfferLifecycle injects an OfferLifecycle port for /v1/bots/offer*.
+func WithBotOfferLifecycle(lifecycle OfferLifecycle) Option {
+	return func(h *Handler) {
+		h.botOfferLifecycle = lifecycle
+	}
+}
+
+// WithSlotReleaser injects a SlotReleaser for blocking --wait calls on
+// POST /v1/ask and POST /v1/bots/soul/propose.
+func WithSlotReleaser(slots SlotReleaser) Option {
+	return func(h *Handler) {
+		h.slots = slots
 	}
 }
 
@@ -54,16 +96,16 @@ func WithProjectVisibility(fn ProjectVisibilityChecker) Option {
 }
 
 // WithSecretRedactor injects a secret redactor used to scrub memory search
-// snippets returned to callers.
+// snippets and ask/SOUL outputs returned to callers.
 func WithSecretRedactor(r *eventbus.SecretRedactor) Option {
 	return func(h *Handler) {
 		h.redactor = r
 	}
 }
 
-// Handler wires public Bot, Folder, Memory, WorkItem (+Range), and Inbox
-// endpoints to their corresponding biz/service/bot domain services via
-// explicit constructor injection.
+// Handler wires Bot, Folder, Memory, WorkItem (+Range), Inbox, Ask, SOUL
+// proposal, and Bot Offer endpoints to their domain services via explicit
+// constructor injection.
 type Handler struct {
 	bots              *botsvc.Service
 	folders           *botsvc.FolderService
@@ -72,6 +114,8 @@ type Handler struct {
 	inbox             *inbox.Service
 	waiters           *inbox.AskWaiterRegistry
 	botOffers         OfferResolver
+	botOfferLifecycle OfferLifecycle
+	slots             SlotReleaser
 	projectVisibility ProjectVisibilityChecker
 	redactor          *eventbus.SecretRedactor
 }
@@ -81,6 +125,9 @@ type Handler struct {
 func (h *Handler) SetBotOfferResolver(resolver OfferResolver) {
 	if h != nil {
 		h.botOffers = resolver
+		if lifecycle, ok := resolver.(OfferLifecycle); ok {
+			h.botOfferLifecycle = lifecycle
+		}
 	}
 }
 
@@ -105,6 +152,16 @@ func NewHandler(
 	for _, opt := range opts {
 		if opt != nil {
 			opt(h)
+		}
+	}
+	if h.inbox != nil {
+		type noticeEmitterProvider interface {
+			EmitSystemNotice(ctx context.Context, sessionID, code, text string, metadata any, runID *string) (string, int64, error)
+		}
+		if provider, ok := h.botOfferLifecycle.(noticeEmitterProvider); ok {
+			h.inbox.SetNoticeEmitter(provider.EmitSystemNotice)
+		} else if provider, ok := h.botOffers.(noticeEmitterProvider); ok {
+			h.inbox.SetNoticeEmitter(provider.EmitSystemNotice)
 		}
 	}
 	return h
@@ -263,4 +320,44 @@ func decodeBase64Payload(raw string) ([]byte, error) {
 		return nil, errno.ValidationError.WithMessage("data_base64 is not valid base64.")
 	}
 	return data, nil
+}
+
+// requireAgentScope extracts a verified RoleAgentRun scope (requiring non-empty
+// BotID) or returns an error suitable for pack.Error.
+func requireAgentScope(ctx context.Context, c *app.RequestContext) (*workitem.InternalCallerScope, error) {
+	scope, isAgent, err := callerAgentScope(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if !isAgent || scope == nil {
+		return nil, errno.Forbidden.WithMessage("This endpoint requires an authenticated agent_run scope.")
+	}
+	return scope, nil
+}
+
+func boundedInt32(name string, raw *int32, defaultVal, minVal, maxVal int) (int, error) {
+	if raw == nil {
+		return defaultVal, nil
+	}
+	v := int(*raw)
+	if v < minVal || v > maxVal {
+		return 0, errno.ValidationError.WithMessage(
+			fmt.Sprintf("%s must be an integer between %d and %d.", name, minVal, maxVal),
+		)
+	}
+	return v, nil
+}
+
+func durationFromOptionalSeconds(sec *float64) time.Duration {
+	if sec == nil || *sec <= 0 {
+		return 0
+	}
+	return time.Duration(*sec * float64(time.Second))
+}
+
+func (h *Handler) redactText(s string) string {
+	if h == nil || h.redactor == nil || s == "" {
+		return s
+	}
+	return h.redactor.RedactText(s)
 }

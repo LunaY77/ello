@@ -27,7 +27,7 @@ import (
 //  2. `GET /v1/bots/:id/prompt-preview` and `GET /v1/sessions/:sid/prompt-preview`
 //     for a clean unbound Bot emit the slim `## Tools` layer directing Bots to
 //     `ello skills get ello` and `ello schema` without leaking raw secrets.
-//  3. Real `POST /internal/v1/bots/offer` invoked via the real `ello` CLI inside
+//  3. Real `POST /v1/bots/offer` invoked via the real `ello` CLI inside
 //     an active Bot run creates an AGY offer cleanly.
 func TestL1BundledSkillsAndAGYOffer(t *testing.T) {
 	ctx := t.Context()

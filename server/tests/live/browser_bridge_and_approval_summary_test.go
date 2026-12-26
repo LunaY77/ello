@@ -29,16 +29,16 @@ import (
 
 // TestL1BrowserBridgeAndApprovalSummary boots a real compiled ello-server and
 // executes the real compiled ello CLI inside scoped Agent runs (holding ONLY
-// ELLO_INTERNAL_URL + ELLO_RUN_TOKEN, never local_admin api.token) to verify:
+// ELLO_URL + ELLO_RUN_TOKEN, never local_admin api.token) to verify:
 //  1. When zero browser profiles exist, `ello browser open <url> --json` without
 //     `--profile-id` returns actionable RESOURCE_NOT_FOUND (never MISSING_AUTH).
 //  2. `ello browser profiles` (JSON + --scope-kind + --text) routes over the
-//     read-only internal bridge POST /internal/v1/browser/profiles, returns only
-//     the 5 safe metadata fields (id, name, scope_kind, owner_id, partition_key),
-//     and hides profiles owned by other Bots.
-//  3. `ello browser open <url> --json` without `--profile-id` succeeds over the
-//     internal bridge with zero MISSING_AUTH and auto-resolves the Bot's own
-//     scoped profile ahead of the global default profile.
+//     unified GET /v1/browser/profiles endpoint, returns only the 5 safe
+//     metadata fields (id, name, scope_kind, owner_id, partition_key), and
+//     hides profiles owned by other Bots.
+//  3. `ello browser open <url> --json` without `--profile-id` succeeds over
+//     POST /v1/browser/open with zero MISSING_AUTH and auto-resolves the Bot's
+//     own scoped profile ahead of the global default profile.
 //  4. `ello swarm status` (JSON + --text) and `ello mail ask --wait` (JSON +
 //     --text) expose redacted, length-bounded pending_approvals[].summary text
 //     for a worker blocked on a pending cmd approval without leaking secrets.
@@ -441,25 +441,22 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario A2 failed: profiles leaked MISSING_AUTH or another bot's profile:\n%s", gotProfilesJSON)
 	}
 	var parsedProfiles struct {
-		OK     bool   `json:"ok"`
-		Action string `json:"action"`
-		Data   struct {
-			Items []map[string]any `json:"items"`
-		} `json:"data"`
+		OK    bool             `json:"ok"`
+		Items []map[string]any `json:"items"`
 	}
 	if idx := strings.Index(gotProfilesJSON, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotProfilesJSON[idx:])).Decode(&parsedProfiles) != nil {
 		t.Fatalf("Scenario A2 failed: could not decode profiles JSON:\n%s", gotProfilesJSON)
 	}
-	if !parsedProfiles.OK || parsedProfiles.Action != "profiles" || len(parsedProfiles.Data.Items) != 2 {
+	if !parsedProfiles.OK || len(parsedProfiles.Items) != 2 {
 		t.Fatalf("Scenario A2 failed: expected 2 visible profiles, got %+v\nraw:\n%s", parsedProfiles, gotProfilesJSON)
 	}
 	allowedProfileKeys := map[string]struct{}{
-		"id": {}, "name": {}, "scope_kind": {}, "owner_id": {}, "partition_key": {},
+		"id": {}, "name": {}, "scope_kind": {}, "owner_id": {}, "partition_key": {}, "created_at": {},
 	}
-	for _, item := range parsedProfiles.Data.Items {
+	for _, item := range parsedProfiles.Items {
 		for k := range item {
 			if _, ok := allowedProfileKeys[k]; !ok {
-				t.Fatalf("Scenario A2 failed: forbidden field %q in internal browser profiles output: %+v", k, item)
+				t.Fatalf("Scenario A2 failed: forbidden field %q in browser profiles output: %+v", k, item)
 			}
 		}
 	}
@@ -471,17 +468,14 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario A3 failed: browser open without --profile-id hit MISSING_AUTH:\n%s", gotOpenAuto)
 	}
 	var parsedOpen struct {
-		OK     bool   `json:"ok"`
-		Action string `json:"action"`
-		Data   struct {
-			BrowserTabID string `json:"browser_tab_id"`
-			ProfileID    string `json:"profile_id"`
-		} `json:"data"`
+		OK           bool   `json:"ok"`
+		BrowserTabID string `json:"browser_tab_id"`
+		ProfileID    string `json:"profile_id"`
 	}
 	if idx := strings.Index(gotOpenAuto, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotOpenAuto[idx:])).Decode(&parsedOpen) != nil {
 		t.Fatalf("Scenario A3 failed: could not decode browser open JSON:\n%s", gotOpenAuto)
 	}
-	if !parsedOpen.OK || parsedOpen.Action != "open" || parsedOpen.Data.BrowserTabID == "" || parsedOpen.Data.ProfileID != "bprof_bot_live" {
+	if !parsedOpen.OK || parsedOpen.BrowserTabID == "" || parsedOpen.ProfileID != "bprof_bot_live" {
 		t.Fatalf("Scenario A3 failed: expected auto-resolved bot profile bprof_bot_live and valid tab id, got %+v\nraw:\n%s", parsedOpen, gotOpenAuto)
 	}
 
@@ -591,7 +585,7 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario B failed: mail ask --text missing approval summary:\n%s", gotAskText)
 	}
 
-	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified internal browser profiles (safe 5-field scope-isolated), auto-default browser open (bprof_bot_live -> %s), and redacted approval summary on swarm status & mail ask", srv.PID, parsedOpen.Data.BrowserTabID)
+	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified unified /v1/browser/profiles (safe scope-isolated), auto-default browser open (bprof_bot_live -> %s), and redacted approval summary on swarm status & mail ask", srv.PID, parsedOpen.BrowserTabID)
 }
 
 type liveMutableTargetPage struct {
@@ -957,33 +951,23 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 	}
 
 	decodeBrowserEnvelope := func(t *testing.T, label, raw string) struct {
-		OK        bool   `json:"ok"`
-		ErrorCode string `json:"error_code"`
-		Message   string `json:"message"`
-		Action    string `json:"action"`
-		Data      struct {
-			OK                  bool    `json:"ok"`
-			BrowserTabID        string  `json:"browser_tab_id"`
-			ApprovalRequired    bool    `json:"approval_required"`
-			ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
-			ErrorCode           *string `json:"error_code"`
-			CompletedSteps      int     `json:"completed_steps"`
-		} `json:"data"`
+		OK                  bool    `json:"ok"`
+		ErrorCode           string  `json:"error_code"`
+		Message             string  `json:"message"`
+		BrowserTabID        string  `json:"browser_tab_id"`
+		ApprovalRequired    bool    `json:"approval_required"`
+		ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
+		CompletedSteps      int     `json:"completed_steps"`
 	} {
 		t.Helper()
 		var out struct {
-			OK        bool   `json:"ok"`
-			ErrorCode string `json:"error_code"`
-			Message   string `json:"message"`
-			Action    string `json:"action"`
-			Data      struct {
-				OK                  bool    `json:"ok"`
-				BrowserTabID        string  `json:"browser_tab_id"`
-				ApprovalRequired    bool    `json:"approval_required"`
-				ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
-				ErrorCode           *string `json:"error_code"`
-				CompletedSteps      int     `json:"completed_steps"`
-			} `json:"data"`
+			OK                  bool    `json:"ok"`
+			ErrorCode           string  `json:"error_code"`
+			Message             string  `json:"message"`
+			BrowserTabID        string  `json:"browser_tab_id"`
+			ApprovalRequired    bool    `json:"approval_required"`
+			ApprovalInboxItemID *string `json:"approval_inbox_item_id"`
+			CompletedSteps      int     `json:"completed_steps"`
 		}
 		idx := strings.Index(raw, "{")
 		if idx < 0 || json.NewDecoder(strings.NewReader(raw[idx:])).Decode(&out) != nil {
@@ -1104,13 +1088,11 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 				turn := askTurn
 				if out := extractToolOutput(reqPayload.Messages, "call_ask_open"); out != "" && askTabID == "" {
 					var opened struct {
-						Data struct {
-							BrowserTabID string `json:"browser_tab_id"`
-						} `json:"data"`
+						BrowserTabID string `json:"browser_tab_id"`
 					}
 					if idx := strings.Index(out, "{"); idx >= 0 {
 						_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&opened)
-						askTabID = opened.Data.BrowserTabID
+						askTabID = opened.BrowserTabID
 					}
 				}
 				if out := extractToolOutput(reqPayload.Messages, "call_ask_approve"); out != "" {
@@ -1156,13 +1138,11 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 				turn := fullTurn
 				if out := extractToolOutput(reqPayload.Messages, "call_fa_open"); out != "" && fullTabID == "" {
 					var opened struct {
-						Data struct {
-							BrowserTabID string `json:"browser_tab_id"`
-						} `json:"data"`
+						BrowserTabID string `json:"browser_tab_id"`
 					}
 					if idx := strings.Index(out, "{"); idx >= 0 {
 						_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&opened)
-						fullTabID = opened.Data.BrowserTabID
+						fullTabID = opened.BrowserTabID
 					}
 				}
 				if out := extractToolOutput(reqPayload.Messages, "call_fa_fill"); out != "" {
@@ -1327,19 +1307,19 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		mu.Unlock()
 
 		envApprove := decodeBrowserEnvelope(t, "ask inline approve", gotApproveOut)
-		if !envApprove.OK || !envApprove.Data.OK || envApprove.Data.ApprovalRequired {
+		if !envApprove.OK || envApprove.ApprovalRequired {
 			t.Fatalf("ask inline approve must succeed directly in same call: %+v\nraw:\n%s", envApprove, gotApproveOut)
 		}
 		envDeny := decodeBrowserEnvelope(t, "ask inline deny", gotDenyOut)
-		if envDeny.OK || envDeny.ErrorCode != "PERMISSION_DENIED" || envDeny.Data.OK || envDeny.Data.ApprovalRequired || envDeny.Data.ErrorCode == nil || *envDeny.Data.ErrorCode != "PERMISSION_DENIED" {
+		if envDeny.OK || envDeny.ErrorCode != "PERMISSION_DENIED" || envDeny.ApprovalRequired {
 			t.Fatalf("ask inline deny must return top-level ok=false and PERMISSION_DENIED: %+v\nraw:\n%s", envDeny, gotDenyOut)
 		}
 		envSmartLocal := decodeBrowserEnvelope(t, "smart_auto localhost fill", gotSmartLocal)
-		if !envSmartLocal.OK || !envSmartLocal.Data.OK {
+		if !envSmartLocal.OK {
 			t.Fatalf("smart_auto localhost fill failed: %+v\nraw:\n%s", envSmartLocal, gotSmartLocal)
 		}
 		envSmartExt := decodeBrowserEnvelope(t, "smart_auto external goto deny", gotSmartExt)
-		if envSmartExt.OK || envSmartExt.ErrorCode != "PERMISSION_DENIED" || envSmartExt.Data.OK || envSmartExt.Data.ErrorCode == nil || *envSmartExt.Data.ErrorCode != "PERMISSION_DENIED" {
+		if envSmartExt.OK || envSmartExt.ErrorCode != "PERMISSION_DENIED" {
 			t.Fatalf("smart_auto external goto deny must return top-level ok=false and PERMISSION_DENIED: %+v\nraw:\n%s", envSmartExt, gotSmartExt)
 		}
 
@@ -1362,13 +1342,13 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		gotFAGoto := fullGotoOut
 		mu.Unlock()
 
-		if env := decodeBrowserEnvelope(t, "full_access fill", gotFAFill); !env.OK || !env.Data.OK {
+		if env := decodeBrowserEnvelope(t, "full_access fill", gotFAFill); !env.OK {
 			t.Fatalf("full_access fill failed: %+v\nraw:\n%s", env, gotFAFill)
 		}
-		if env := decodeBrowserEnvelope(t, "full_access batch", gotFABatch); !env.OK || !env.Data.OK || env.Data.CompletedSteps != 1 {
+		if env := decodeBrowserEnvelope(t, "full_access batch", gotFABatch); !env.OK || env.CompletedSteps != 1 {
 			t.Fatalf("full_access batch failed: %+v\nraw:\n%s", env, gotFABatch)
 		}
-		if env := decodeBrowserEnvelope(t, "full_access external goto", gotFAGoto); !env.OK || !env.Data.OK {
+		if env := decodeBrowserEnvelope(t, "full_access external goto", gotFAGoto); !env.OK {
 			t.Fatalf("full_access external goto failed: %+v\nraw:\n%s", env, gotFAGoto)
 		}
 		if got := targetPage.fieldValue("#note"); got != "full-access-direct" {
@@ -1434,13 +1414,11 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 			turn := turnCount
 			if out := extractToolOutput(reqPayload.Messages, "call_to_open"); out != "" && tabID == "" {
 				var opened struct {
-					Data struct {
-						BrowserTabID string `json:"browser_tab_id"`
-					} `json:"data"`
+					BrowserTabID string `json:"browser_tab_id"`
 				}
 				if idx := strings.Index(out, "{"); idx >= 0 {
 					_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&opened)
-					tabID = opened.Data.BrowserTabID
+					tabID = opened.BrowserTabID
 				}
 			}
 			if out := extractToolOutput(reqPayload.Messages, "call_to_first"); out != "" {
@@ -1541,11 +1519,10 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		gotTimedOut := timedOutOut
 		mu.Unlock()
 		envTO := decodeBrowserEnvelope(t, "timed out browser action", gotTimedOut)
-		if envTO.OK || envTO.ErrorCode != "APPROVAL_REQUIRED" || envTO.Data.OK || !envTO.Data.ApprovalRequired || envTO.Data.ApprovalInboxItemID == nil ||
-			envTO.Data.ErrorCode == nil || *envTO.Data.ErrorCode != "APPROVAL_REQUIRED" {
+		if envTO.OK || envTO.ErrorCode != "APPROVAL_REQUIRED" || !envTO.ApprovalRequired || envTO.ApprovalInboxItemID == nil {
 			t.Fatalf("expected top-level ok=false with structured APPROVAL_REQUIRED after waiter timeout: %+v\nraw:\n%s", envTO, gotTimedOut)
 		}
-		pendingID := *envTO.Data.ApprovalInboxItemID
+		pendingID := *envTO.ApprovalInboxItemID
 		if got := targetPage.fieldValue("#note"); got != "" {
 			t.Fatalf("targetPage must remain untouched after timeout, got %q", got)
 		}
@@ -1590,10 +1567,10 @@ func TestL1BrowserPermissionsAndInlineApproval(t *testing.T) {
 		gotRetry := retryConsumeOut
 		gotReplay := replayPromptOut
 		mu.Unlock()
-		if env := decodeBrowserEnvelope(t, "single-use retry consume", gotRetry); !env.OK || !env.Data.OK {
+		if env := decodeBrowserEnvelope(t, "single-use retry consume", gotRetry); !env.OK {
 			t.Fatalf("expected single-use retry consume to succeed directly: %+v\nraw:\n%s", env, gotRetry)
 		}
-		if env := decodeBrowserEnvelope(t, "second identical call", gotReplay); env.OK || env.Data.OK {
+		if env := decodeBrowserEnvelope(t, "second identical call", gotReplay); env.OK {
 			t.Fatalf("expected second identical call after once-consume to fail with top-level ok=false: %+v\nraw:\n%s", env, gotReplay)
 		}
 
@@ -1680,14 +1657,11 @@ import (
 
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "-fetch-list" {
-		req, err := http.NewRequest(http.MethodGet, os.Getenv("ELLO_INTERNAL_URL")+"/internal/v1/workbench/list", nil)
+		req, err := http.NewRequest(http.MethodGet, os.Getenv("ELLO_URL")+"/v1/workbench/list", nil)
 		if err != nil {
 			os.Exit(2)
 		}
 		tok := os.Getenv("ELLO_RUN_TOKEN")
-		if tok == "" {
-			tok = os.Getenv("ELLO_INTERNAL_TOKEN")
-		}
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
@@ -1912,13 +1886,11 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 		curTurn := turn
 		if out := extractToolOutput(reqPayload.Messages, "c_open"); out != "" && tabID == "" {
 			var opened struct {
-				Data struct {
-					BrowserTabID string `json:"browser_tab_id"`
-				} `json:"data"`
+				BrowserTabID string `json:"browser_tab_id"`
 			}
 			if idx := strings.Index(out, "{"); idx >= 0 {
 				_ = json.NewDecoder(strings.NewReader(out[idx:])).Decode(&opened)
-				tabID = opened.Data.BrowserTabID
+				tabID = opened.BrowserTabID
 			}
 		}
 		if out := extractToolOutput(reqPayload.Messages, "c_goto_canvas"); out != "" {
@@ -2204,20 +2176,17 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			OK        bool   `json:"ok"`
 			ErrorCode string `json:"error_code"`
 			Message   string `json:"message"`
-			Data      struct {
-				OK      bool `json:"ok"`
-				Effects struct {
-					ConsoleErrors []string `json:"console_errors"`
-				} `json:"effects"`
-			} `json:"data"`
+			Effects   struct {
+				ConsoleErrors []string `json:"console_errors"`
+			} `json:"effects"`
 		}
 		if idx := strings.Index(gotEvalErr, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotEvalErr[idx:])).Decode(&evalEnv) != nil {
 			t.Fatalf("decode failed eval JSON: %q", gotEvalErr)
 		}
-		if evalEnv.OK || evalEnv.Data.OK || !strings.Contains(evalEnv.Message, "nonExistentFn355") {
+		if evalEnv.OK || !strings.Contains(evalEnv.Message, "nonExistentFn355") {
 			t.Fatalf("expected real JS ReferenceError in top-level ok=false envelope, got %+v\nraw:\n%s", evalEnv, gotEvalErr)
 		}
-		if len(evalEnv.Data.Effects.ConsoleErrors) == 0 {
+		if len(evalEnv.Effects.ConsoleErrors) == 0 {
 			t.Fatalf("expected non-empty effects.console_errors, got %+v", evalEnv)
 		}
 
@@ -2236,28 +2205,25 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 
 		// 4. Download goto did NOT pollute tab.url and captured download attribution with initiated_by_bot_name.
 		var dlEnv struct {
-			OK   bool `json:"ok"`
-			Data struct {
-				OK      bool `json:"ok"`
-				Effects struct {
-					URL       string `json:"url"`
-					Downloads []struct {
-						Filename           string `json:"filename"`
-						InitiatedByBotName string `json:"initiated_by_bot_name"`
-					} `json:"downloads"`
-				} `json:"effects"`
-			} `json:"data"`
+			OK      bool `json:"ok"`
+			Effects struct {
+				URL       string `json:"url"`
+				Downloads []struct {
+					Filename           string `json:"filename"`
+					InitiatedByBotName string `json:"initiated_by_bot_name"`
+				} `json:"downloads"`
+			} `json:"effects"`
 		}
 		if idx := strings.Index(gotDownload, "{"); idx < 0 || json.NewDecoder(strings.NewReader(gotDownload[idx:])).Decode(&dlEnv) != nil {
 			t.Fatalf("decode download goto JSON: %q", gotDownload)
 		}
-		if !dlEnv.OK || !dlEnv.Data.OK || len(dlEnv.Data.Effects.Downloads) == 0 ||
-			dlEnv.Data.Effects.Downloads[0].Filename != "report.csv" ||
-			dlEnv.Data.Effects.Downloads[0].InitiatedByBotName != "Issue355LiveBot" {
+		if !dlEnv.OK || len(dlEnv.Effects.Downloads) == 0 ||
+			dlEnv.Effects.Downloads[0].Filename != "report.csv" ||
+			dlEnv.Effects.Downloads[0].InitiatedByBotName != "Issue355LiveBot" {
 			t.Fatalf("expected structured download attribution (report.csv + Issue355LiveBot), got %+v\nraw:\n%s", dlEnv, gotDownload)
 		}
-		if strings.Contains(dlEnv.Data.Effects.URL, "/download/report.csv") {
-			t.Fatalf("download navigation polluted tab URL: got %q", dlEnv.Data.Effects.URL)
+		if strings.Contains(dlEnv.Effects.URL, "/download/report.csv") {
+			t.Fatalf("download navigation polluted tab URL: got %q", dlEnv.Effects.URL)
 		}
 		// 5. Genuine /checkout triggered payment_checkout handoff with full attribution,
 		//    follow-up action returned BROWSER_HANDOFF_ACTIVE, and handoff-resume succeeded.
@@ -2491,12 +2457,10 @@ ctx.fillRect(40, 40, 240, 120);
 		mu.Lock()
 		if out := extractToolOutput(reqPayload.Messages, "call_open_canvas"); out != "" && openedTabID == "" {
 			var openEnv struct {
-				Data struct {
-					BrowserTabID string `json:"browser_tab_id"`
-				} `json:"data"`
+				BrowserTabID string `json:"browser_tab_id"`
 			}
 			if idx := strings.Index(out, "{"); idx >= 0 && json.NewDecoder(strings.NewReader(out[idx:])).Decode(&openEnv) == nil {
-				openedTabID = openEnv.Data.BrowserTabID
+				openedTabID = openEnv.BrowserTabID
 			}
 		}
 		if out := extractToolOutput(reqPayload.Messages, "call_direct_shot"); out != "" {

@@ -281,3 +281,66 @@ func int32OrDefault(raw *int32, defaultVal int) int {
 	}
 	return int(*raw)
 }
+
+func (h *Handler) checkGitHubBotAccess(ctx context.Context, botID string) (conncore.GitHubAccessCheckResult, error) {
+	if h.manager != nil {
+		return h.manager.CheckGitHubBotAccess(ctx, botID)
+	}
+	if h.github != nil {
+		return h.github.CheckBotAccess(ctx, botID)
+	}
+	return conncore.GitHubAccessCheckResult{Allowed: true, Mode: conncore.GitHubPolicyModeAll}, nil
+}
+
+func (h *Handler) listConnectorAuditLogs(ctx context.Context, filter conncore.AuditLogFilter) (*conncore.AuditLogPage, error) {
+	if h.manager != nil {
+		return h.manager.ListAuditLogs(ctx, filter)
+	}
+	if h.github != nil {
+		return h.github.ListAuditLogs(ctx, filter)
+	}
+	return nil, errno.ServiceUnavailable.WithMessage("Connector storage is not configured.")
+}
+
+func (h *Handler) recordGitHubAudit(
+	ctx context.Context,
+	check conncore.GitHubAccessCheckResult,
+	scope *conncore.CallerScope,
+	operation string,
+	targetRef string,
+	outcome conncore.AuditOutcome,
+	detail string,
+) {
+	if scope == nil {
+		return
+	}
+	var sessPtr, runPtr, refPtr *string
+	if s := strings.TrimSpace(scope.SessionID); s != "" {
+		sessPtr = &s
+	}
+	if r := strings.TrimSpace(scope.RunID); r != "" {
+		runPtr = &r
+	}
+	if t := strings.TrimSpace(targetRef); t != "" {
+		refPtr = &t
+	}
+	in := conncore.AuditLogInput{
+		ConnectorID:   check.ConnectorID,
+		ConnectorKind: conngh.KindGitHub,
+		BotID:         scope.BotID,
+		BotName:       check.BotName,
+		SessionID:     sessPtr,
+		RunID:         runPtr,
+		Operation:     operation,
+		TargetRef:     refPtr,
+		Outcome:       outcome,
+		Detail:        detail,
+	}
+	if h.manager != nil {
+		_ = h.manager.RecordAuditLog(ctx, h.activeRedactor(), in)
+		return
+	}
+	if h.github != nil {
+		_ = h.github.RecordAuditLog(ctx, h.activeRedactor(), in)
+	}
+}

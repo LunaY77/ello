@@ -17,6 +17,7 @@ import type {
   Health,
   Session,
 } from '@/lib/api';
+import { getOverlaysState, resetOverlaysState } from '@/store/overlays';
 import {
   botSpaceKey,
   getWorkbenchActions,
@@ -58,6 +59,7 @@ function createStubApi(
 describe('ChangeSyncBridge state_changed delta handling', () => {
   beforeEach(() => {
     resetWorkbenchState();
+    resetOverlaysState();
     resetProcessedWorkbenchCommands();
   });
   it('patches cached records and invalidates affected queries when receiving op: state_changed', () => {
@@ -1057,6 +1059,259 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] });
+
+    bridge.stop();
+    controller.abort();
+  });
+
+  it('enforces monotonic revision guard, syncs all entity caches (event_wait, terminal, project memory, github_snapshot, browser handoff), and dispatches ui.navigate with ack', () => {
+    const backend = new FakeBackend();
+    const session = {
+      ...backend.addSession({ id: 'sess_rev_1', title: 'Latest Title' }),
+      revision: 10,
+    };
+    const bot = backend.bots[0];
+    const automation = backend.automations[0];
+    const connector = backend.connectors[0];
+    if (!bot || !automation || !connector) {
+      throw new Error('expected seed entities');
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData<Session>(queryKeys.session(session.id), session);
+    queryClient.setQueryData<{ items: Bot[] }>(['bots'], {
+      items: [{ ...bot, name: 'Current Bot', revision: 8 }],
+    });
+    queryClient.setQueryData<{ items: Automation[] }>(['automations'], {
+      items: [{ ...automation, name: 'Current Auto', revision: 6 }],
+    });
+    queryClient.setQueryData<{ items: Connector[] }>(['connectors'], {
+      items: [{ ...connector, name: 'Current Conn', revision: 5 }],
+    });
+
+    const ackSpy = vi.fn(() => Promise.resolve({ ok: true }));
+    let activeHandlers: GlobalStreamHandlers | null = null;
+    const stubApi = {
+      streamGlobalEvents: (
+        _after: number | undefined,
+        handlers: GlobalStreamHandlers,
+        signal: AbortSignal,
+      ) => {
+        handlers.onOpen?.();
+        activeHandlers = handlers;
+        return new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      },
+      listChanges: () =>
+        Promise.resolve({ items: [], latest_seq: 0, resync_required: false }),
+      ackWorkbenchCommand: ackSpy,
+      health: () => Promise.resolve({ status: 'ok' } as unknown as Health),
+    } as unknown as ApiClient;
+
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const controller = new AbortController();
+    const bridge = new ChangeSyncBridge({
+      api: stubApi,
+      queryClient,
+      signal: controller.signal,
+      visibility: {
+        hidden: () => false,
+        subscribe: () => () => undefined,
+      },
+      healthInterval: 0,
+      onUnauthorized: vi.fn(),
+    });
+    bridge.start();
+    const handlers = activeHandlers as GlobalStreamHandlers | null;
+    if (!handlers) throw new Error('expected active stream handlers');
+
+    const nowISO = new Date().toISOString();
+    const emit = (delta: GlobalDeltaEvent) => {
+      handlers.onFrame({ kind: 'delta', data: delta });
+    };
+
+    // 1. Stale lower revisions MUST NOT overwrite newer cached records
+    emit({
+      seq: 301,
+      event: 'entity.changed',
+      entity: 'session',
+      entity_id: session.id,
+      op: 'updated',
+      revision: 4,
+      payload: { title: 'Stale Title' },
+      scope: { session_id: session.id },
+      at: nowISO,
+    });
+    emit({
+      seq: 302,
+      event: 'entity.changed',
+      entity: 'bot',
+      entity_id: bot.id,
+      op: 'updated',
+      revision: 3,
+      payload: { name: 'Stale Bot' },
+      scope: { bot_id: bot.id },
+      at: nowISO,
+    });
+    emit({
+      seq: 303,
+      event: 'entity.changed',
+      entity: 'automation',
+      entity_id: automation.id,
+      op: 'updated',
+      revision: 2,
+      payload: { name: 'Stale Auto' },
+      scope: { automation_id: automation.id },
+      at: nowISO,
+    });
+    emit({
+      seq: 304,
+      event: 'entity.changed',
+      entity: 'connector',
+      entity_id: connector.id,
+      op: 'updated',
+      revision: 1,
+      payload: { name: 'Stale Conn' },
+      scope: {},
+      at: nowISO,
+    });
+    expect(
+      queryClient.getQueryData<Session>(queryKeys.session(session.id))?.title,
+    ).toBe('Latest Title');
+    expect(
+      queryClient.getQueryData<{ items: Bot[] }>(['bots'])?.items[0]?.name,
+    ).toBe('Current Bot');
+    expect(
+      queryClient.getQueryData<{ items: Automation[] }>(['automations'])
+        ?.items[0]?.name,
+    ).toBe('Current Auto');
+    expect(
+      queryClient.getQueryData<{ items: Connector[] }>(['connectors'])?.items[0]
+        ?.name,
+    ).toBe('Current Conn');
+
+    // 2. Full entity sync: event_wait, terminal, project memory, github_snapshot, browser handoff, soul_edit inbox
+    invalidateSpy.mockClear();
+    emit({
+      seq: 305,
+      event: 'entity.changed',
+      entity: 'event_wait',
+      entity_id: 'ew_1',
+      op: 'created',
+      revision: 1,
+      payload: {},
+      scope: { bot_id: bot.id },
+      at: nowISO,
+    });
+    emit({
+      seq: 306,
+      event: 'entity.changed',
+      entity: 'terminal',
+      entity_id: 'term_1',
+      op: 'created',
+      revision: 1,
+      payload: {},
+      scope: { worktree_id: 'wt_9' },
+      at: nowISO,
+    });
+    emit({
+      seq: 307,
+      event: 'entity.changed',
+      entity: 'memory',
+      entity_id: 'proj_9/architecture',
+      op: 'updated',
+      revision: 1,
+      payload: {},
+      scope: { project_id: 'proj_9' },
+      at: nowISO,
+    });
+    emit({
+      seq: 308,
+      event: 'entity.changed',
+      entity: 'github_snapshot',
+      entity_id: 'gh_snap_1',
+      op: 'updated',
+      revision: 1,
+      payload: {},
+      scope: { worktree_id: 'wt_9' },
+      at: nowISO,
+    });
+    emit({
+      seq: 309,
+      event: 'entity.changed',
+      entity: 'browser',
+      entity_id: 'btab_handoff_1',
+      op: 'updated',
+      revision: 1,
+      payload: { browser_tab_id: 'btab_handoff_1', url: 'https://example.com' },
+      scope: { bot_id: bot.id, session_id: session.id },
+      at: nowISO,
+    });
+    emit({
+      seq: 310,
+      event: 'entity.changed',
+      entity: 'inbox',
+      entity_id: 'inb_soul_1',
+      op: 'state_changed',
+      revision: 2,
+      payload: { kind: 'soul_edit', state: 'resolved' },
+      scope: { bot_id: bot.id },
+      at: nowISO,
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['automations'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.worktreeTerminals('wt_9'),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['project', 'proj_9', 'memory'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.worktreePrs('wt_9'),
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['browser-handoff-by-tab', 'btab_handoff_1'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['session', session.id, 'browser-handoffs'],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.botSoul(bot.id),
+    });
+
+    // 3. Global SSE ui.navigate dispatches gently and acknowledges with status='navigated'
+    emit({
+      seq: 311,
+      event: 'ui.navigate',
+      entity: 'workbench',
+      entity_id: 'nav_bridge_1',
+      op: 'navigate',
+      revision: null,
+      payload: {
+        request_id: 'nav_bridge_1',
+        target_type: 'work_item',
+        target_id: 'wi_open_7',
+        bot_id: bot.id,
+        focus: true,
+        at: nowISO,
+      },
+      scope: { bot_id: bot.id },
+      at: nowISO,
+    });
+    expect(getOverlaysState().deck?.itemId).toBe('wi_open_7');
+    expect(ackSpy).toHaveBeenCalledWith({
+      command_id: 'nav_bridge_1',
+      status: 'navigated',
+    });
 
     bridge.stop();
     controller.abort();

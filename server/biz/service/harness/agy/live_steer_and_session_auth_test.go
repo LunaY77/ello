@@ -74,11 +74,11 @@ func TestValidateACPSessionIDAndSessionAuthLifecycle(t *testing.T) {
 	// Publish initial token and inspect 0600 file on disk.
 	const sid = "conv-auth-01"
 	if _, err := mgr.Publish(sid, "sess_1", "bot_1", nil, ACPSessionAuthPayload{
-		InternalURL: "http://127.0.0.1:41234",
-		RunToken:    "ert_tok_1",
-		RunID:       "run_1",
-		SessionID:   "sess_1",
-		BotID:       "bot_1",
+		URL:       "http://127.0.0.1:41234",
+		RunToken:  "ert_tok_1",
+		RunID:     "run_1",
+		SessionID: "sess_1",
+		BotID:     "bot_1",
 	}, recordRevoke("tok1")); err != nil {
 		t.Fatalf("Publish tok1: %v", err)
 	}
@@ -93,11 +93,11 @@ func TestValidateACPSessionIDAndSessionAuthLifecycle(t *testing.T) {
 
 	// Rotate to tok2: new file must be readable with tok2 and tok1 revoked after rename.
 	if _, err := mgr.Publish(sid, "sess_1", "bot_1", nil, ACPSessionAuthPayload{
-		InternalURL: "http://127.0.0.1:41234",
-		RunToken:    "ert_tok_2",
-		RunID:       "run_2",
-		SessionID:   "sess_1",
-		BotID:       "bot_1",
+		URL:       "http://127.0.0.1:41234",
+		RunToken:  "ert_tok_2",
+		RunID:     "run_2",
+		SessionID: "sess_1",
+		BotID:     "bot_1",
 	}, recordRevoke("tok2")); err != nil {
 		t.Fatalf("Publish tok2: %v", err)
 	}
@@ -454,14 +454,13 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 			Roots:           []string{workDir},
 			AllowFullAccess: true,
 			Env: map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_URL":          "http://127.0.0.1:18421",
-				"ELLO_RUN_TOKEN":    "ert_turn1_secret",
-				"ELLO_RUN_ID":       "run_t1",
-				"ELLO_SESSION_ID":   sessID,
-				"ELLO_BOT_ID":       botID,
-				"TRACEPARENT":       run1TP,
-				"TRACESTATE":        run1TS,
+				"ELLO_URL":        "http://127.0.0.1:18421",
+				"ELLO_RUN_TOKEN":  "ert_turn1_secret",
+				"ELLO_RUN_ID":     "run_t1",
+				"ELLO_SESSION_ID": sessID,
+				"ELLO_BOT_ID":     botID,
+				"TRACEPARENT":     run1TP,
+				"TRACESTATE":      run1TS,
 			},
 			ExtraPass: map[string]struct{}{
 				"ELLO_RUN_TOKEN": {},
@@ -560,12 +559,11 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 			Roots:           []string{workDir},
 			AllowFullAccess: true,
 			Env: map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_URL":          "http://127.0.0.1:18421",
-				"ELLO_RUN_TOKEN":    "ert_turn2_secret",
-				"ELLO_RUN_ID":       "run_t2",
-				"ELLO_SESSION_ID":   sessID,
-				"ELLO_BOT_ID":       botID,
+				"ELLO_URL":        "http://127.0.0.1:18421",
+				"ELLO_RUN_TOKEN":  "ert_turn2_secret",
+				"ELLO_RUN_ID":     "run_t2",
+				"ELLO_SESSION_ID": sessID,
+				"ELLO_BOT_ID":     botID,
 			},
 			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
 		},
@@ -573,11 +571,11 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 		BridgeTokenCleanup: func() { tok2Revoked.Store(true) },
 		MintBridgeAuth: func(_ context.Context) (map[string]string, func(), error) {
 			return map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_RUN_TOKEN":    "ert_steer_secret",
-				"ELLO_RUN_ID":       "run_t2",
-				"ELLO_SESSION_ID":   sessID,
-				"ELLO_BOT_ID":       botID,
+				"ELLO_URL":        "http://127.0.0.1:18421",
+				"ELLO_RUN_TOKEN":  "ert_steer_secret",
+				"ELLO_RUN_ID":     "run_t2",
+				"ELLO_SESSION_ID": sessID,
+				"ELLO_BOT_ID":     botID,
 			}, func() { steerRevoked.Store(true) }, nil
 		},
 		EventSink: sink,
@@ -734,11 +732,11 @@ func TestAGYSteerCancelRaceLeavesZeroLeakedTokensOrFiles(t *testing.T) {
 			Roots:           []string{workDir},
 			AllowFullAccess: true,
 			Env: map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_RUN_TOKEN":    "ert_race_init",
-				"ELLO_RUN_ID":       "run_race_1",
-				"ELLO_SESSION_ID":   "sess_race_1",
-				"ELLO_BOT_ID":       "bot_race_1",
+				"ELLO_URL":        "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":  "ert_race_init",
+				"ELLO_RUN_ID":     "run_race_1",
+				"ELLO_SESSION_ID": "sess_race_1",
+				"ELLO_BOT_ID":     "bot_race_1",
 			},
 			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
 		},
@@ -748,11 +746,11 @@ func TestAGYSteerCancelRaceLeavesZeroLeakedTokensOrFiles(t *testing.T) {
 			close(mintEntered)
 			<-releaseMint
 			return map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_RUN_TOKEN":    "ert_race_steer",
-				"ELLO_RUN_ID":       "run_race_1",
-				"ELLO_SESSION_ID":   "sess_race_1",
-				"ELLO_BOT_ID":       "bot_race_1",
+				"ELLO_URL":        "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":  "ert_race_steer",
+				"ELLO_RUN_ID":     "run_race_1",
+				"ELLO_SESSION_ID": "sess_race_1",
+				"ELLO_BOT_ID":     "bot_race_1",
 			}, func() { steerRevoked.Store(true) }, nil
 		},
 		EventSink: sink,
@@ -871,11 +869,11 @@ func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
 			Roots:           []string{workDir},
 			AllowFullAccess: true,
 			Env: map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_RUN_TOKEN":    "ert_crash_tok1",
-				"ELLO_RUN_ID":       "run_crash_1",
-				"ELLO_SESSION_ID":   "sess_crash_1",
-				"ELLO_BOT_ID":       "bot_crash_1",
+				"ELLO_URL":        "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":  "ert_crash_tok1",
+				"ELLO_RUN_ID":     "run_crash_1",
+				"ELLO_SESSION_ID": "sess_crash_1",
+				"ELLO_BOT_ID":     "bot_crash_1",
 			},
 			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
 		},
@@ -934,11 +932,11 @@ func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
 			Roots:           []string{workDir},
 			AllowFullAccess: true,
 			Env: map[string]string{
-				"ELLO_INTERNAL_URL": "http://127.0.0.1:41999",
-				"ELLO_RUN_TOKEN":    "ert_revbot_tok2",
-				"ELLO_RUN_ID":       "run_revbot_2",
-				"ELLO_SESSION_ID":   "sess_revbot_2",
-				"ELLO_BOT_ID":       "bot_revbot_2",
+				"ELLO_URL":        "http://127.0.0.1:41999",
+				"ELLO_RUN_TOKEN":  "ert_revbot_tok2",
+				"ELLO_RUN_ID":     "run_revbot_2",
+				"ELLO_SESSION_ID": "sess_revbot_2",
+				"ELLO_BOT_ID":     "bot_revbot_2",
 			},
 			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
 		},

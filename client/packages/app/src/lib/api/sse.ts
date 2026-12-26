@@ -68,6 +68,8 @@ const GlobalDeltaSchema = z.object({
     'revoked',
     'state_changed',
     'activity',
+    'command',
+    'navigate',
   ]),
   revision: z.number().int().min(0).nullable().optional(),
   payload: z.record(z.string(), z.unknown()).default({}),
@@ -272,8 +274,8 @@ export async function streamGlobalEvents(
   }
   const url =
     lastEventId !== undefined && lastEventId > 0
-      ? `${transport.baseUrl}/v1/events/stream?after=${lastEventId}`
-      : `${transport.baseUrl}/v1/events/stream`;
+      ? `${transport.baseUrl}/v1/events/stream?client=gui&after=${lastEventId}`
+      : `${transport.baseUrl}/v1/events/stream?client=gui`;
   await consumeSse(
     transport,
     url,

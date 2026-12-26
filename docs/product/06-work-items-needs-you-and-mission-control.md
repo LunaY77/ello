@@ -87,7 +87,7 @@ sequenceDiagram
     participant SSE as Global Delta SSE (/v1/events/stream)
     participant UI as Electron UI (LiveDecisionCard / LiveDeckOverlay)
 
-    Agent->>Server: POST /internal/v1/ask (item_id?, question, note?, options[], multi?, wait)
+    Agent->>Server: POST /v1/ask (item_id?, question, note?, options[], multi?, wait)
     Server->>DB: WriteTx：校验作用域 -> 定位或自动新建 WorkItem(needs_you) -> 旧 open 提问置 superseded -> 插入 Comment(kind=ask) & InboxItem(choice)
     DB-->>SSE: 推送 work_item 与 inbox 增量事件
     SSE-->>UI: 刷新侧栏等你处理区、会话内决策卡、总控台顶层浮出与一叠队列
@@ -186,23 +186,23 @@ erDiagram
 | **Gate 3：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出挂起交互） |
 | **Gate 4：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出未完赛任务） |
 | **Gate 5：验收回执达标** | 若配置了 `verification_policy_json`，`latest_receipt_id` 对应回执必须 `exit_code == 0` 且满足独立评审要求（畸形策略 JSON 失败关闭） | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出校验失败项） |
-| **人类 `--force` 通道** | **仅限 Public API / 终端人类调用**传入 `force = true` 与非空 `force_reason`（缺失 `force_reason` 同样返 `409 WORK_ITEM_GATE_FAILED`；Internal Agent Bridge 永久剥离 `force` 与 `force_reason`） | 放行流转至 `done`，同事务写入不可删改的 `system` 强关审计评论，将残留 `open` 提问置 `voided` 并唤醒阻塞 `AskWaiter` |
+| **人类 `--force` 通道** | **仅限宿主机 / UI 人工角色调用**传入 `force = true` 与非空 `force_reason`（缺失 `force_reason` 同样返 `409 WORK_ITEM_GATE_FAILED`；`RoleAgentRun` 请求永久剥离 `force` 与 `force_reason`） | 放行流转至 `done`，同事务写入不可删改的 `system` 强关审计评论，将残留 `open` 提问置 `voided` 并唤醒阻塞 `AskWaiter` |
 
 ### 4.3 核心领域不变量
 
 1. **`needs_you` 与 `open` 提问双向一一对应不变量**：禁止任何接口在无 `state = 'open'` 提问时把工作项改成 `needs_you`；同一工作项任意时刻最多 1 条 `open` 提问，新提问写入（置旧问为 `superseded`）、工作项取消或人类强关 `done`（置为 `voided`）及改离 `needs_you` 均在同一事务内终结旧提问、更新关联收件箱并唤醒阻塞 `AskWaiter`。
 2. **原子附件提交与跨平台路径校验不变量**：`POST /v1/inbox/:id/resolve`（`kind = "choice"`）允许直接携带 `attachments[]` 一次落盘，服务端严格校验所有附件引用归属当前工作项沙箱且不含路径穿越、跨单 URI、查询串走私、Windows 保留设备名、尾部点空格与 NTFS ADS（`::$DATA`），`attachments: null` 一律拒绝。
-3. **跨 Bot 严格作用域隔离不变量**：外部引擎经 `/internal/v1/items*` 与 Native 内置工具统一执行作用域鉴权——仅 `owner_bot_id`、其第 1–2 层祖先根负责人或 `work_item_shares(access_level='write')` 协作者具备写权限；Swarm 协作者默认仅授予只读视图。
-4. **同步等待零死锁占槽与一叠纯净队列不变量**：`POST /internal/v1/ask` 携带 `wait = true` 挂起期间经 `SlotReleaser` 归还引擎并发槽；`LiveDeckOverlay` 队列严格只收纳工作项决策，绝不把 `cmd` / `browser_write` / `computer_foreground` 安全审批混入一叠批处理。
+3. **跨 Bot 严格作用域隔离不变量**：外部引擎经统一 `/v1/items*`（`RoleAgentRun` 回环鉴权）与 Native 内置工具统一执行作用域鉴权——仅 `owner_bot_id`、其第 1–2 层祖先根负责人或 `work_item_shares(access_level='write')` 协作者具备写权限；Swarm 协作者默认仅授予只读视图。
+4. **同步等待零死锁占槽与一叠纯净队列不变量**：`POST /v1/ask` 携带 `wait = true` 挂起期间经 `SlotReleaser` 归还引擎并发槽；`LiveDeckOverlay` 队列严格只收纳工作项决策，绝不把 `cmd` / `browser_write` / `computer_foreground` 安全审批混入一叠批处理。
 
 ---
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Internal Agent Bridge（供四引擎运行期调用）
+### 5.1 Agent Run 作用域接口（统一 `/v1/*` + `RoleAgentRun` 回环鉴权）
 
-- **`POST /internal/v1/ask`** / **`GET /internal/v1/ask`** / **`POST /internal/v1/ask/:inbox_item_id/cancel`**：发起绑定工作项的 `Needs you` 提问（传 `item_id` 校验 3 层祖先/Swarm 写权限，省略时自动建单；传 `--option` 时至少 2 个去重非空选项，支持 `--multi` 多选、`--wait` 超时返 `status="timeout"` 及 `--cancel-on-timeout`）；分页查询挂起/历史提问或主动撤回未答提问。
-- **`GET /internal/v1/items`** / **`POST /internal/v1/items`** / **`GET /internal/v1/items/:item_id`**（返回 `dependencies`、`dependents` 与 `blocked_by_item_ids`）/ **`PATCH /internal/v1/items/:item_id`**（禁止直设 `status = "needs_you"`，服务端强制剥离 `force`/`force_reason`）/ **`DELETE /internal/v1/items/:item_id`**（仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项）/ **`POST /internal/v1/items/:item_id/comments`** / **`POST /internal/v1/items/:item_id/links`** / **`GET /internal/v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /internal/v1/items/:item_id/share`** / **`DELETE /internal/v1/items/:item_id/share/:bot_id`**。
+- **`POST /v1/ask`** / **`GET /v1/ask`** / **`POST /v1/ask/:inbox_item_id/cancel`**：发起绑定工作项的 `Needs you` 提问（传 `item_id` 校验 3 层祖先/Swarm 写权限，省略时自动建单；传 `--option` 时至少 2 个去重非空选项，支持 `--multi` 多选、`--wait` 超时返 `status="timeout"` 及 `--cancel-on-timeout`）；分页查询挂起/历史提问或主动撤回未答提问。
+- **`GET /v1/items`** / **`POST /v1/items`** / **`GET /v1/items/:item_id`**（返回 `dependencies`、`dependents` 与 `blocked_by_item_ids`）/ **`PATCH /v1/items/:item_id`**（禁止直设 `status = "needs_you"`，服务端对 `RoleAgentRun` 强制剥离 `force`/`force_reason`）/ **`DELETE /v1/items/:item_id`**（Agent 仅允许删除本 Bot 自己创建的 `origin_bot_id == self` 工作项）/ **`POST /v1/items/:item_id/comments`** / **`POST /v1/items/:item_id/links`** / **`GET /v1/items/:item_id/attachments/:attachment_id`**（支持 `?encoding=base64` 与 RFC 9110 `Range`）/ **`POST /v1/items/:item_id/share`** / **`DELETE /v1/items/:item_id/share/:bot_id`**。
 
 ### 5.2 Public Control Plane（供桌面端 / Web / 终端人类调用）
 

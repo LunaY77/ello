@@ -5,21 +5,11 @@ import (
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/cloudwego/hertz/pkg/route"
 
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
-
-// RegisterInternalProtected mounts POST /internal/v1/browser/:action onto r
-// with caller-supplied scope middleware and forbidden browser_page_id rejection.
-func RegisterInternalProtected(r route.IRouter, h InternalServiceHandler, extraMW ...app.HandlerFunc) {
-	chain := make([]app.HandlerFunc, 0, len(extraMW)+1)
-	chain = append(chain, extraMW...)
-	chain = append(chain, RejectForbiddenBrowserPageIDMiddleware())
-	RegisterInternal(r, h, chain...)
-}
 
 // RejectForbiddenBrowserPageIDMiddleware rejects any query or JSON body using
 // the forbidden browser_page_id identifier in any letter casing.

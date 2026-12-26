@@ -53,7 +53,6 @@ func TestConnectorMasterKeyRejectsNTFSJunctionAndAppliesProtectedDACL(t *testing
 		Config:           cfg,
 		DataDir:          safeDataDir,
 		ConnectorKeyPath: filepath.Join(junctionDir, "connector.key"),
-		InternalAddr:     "127.0.0.1:0",
 		RefusePublic:     true,
 	}); err == nil {
 		t.Fatal("expected app.New to fail closed when connector.key traverses an NTFS junction")

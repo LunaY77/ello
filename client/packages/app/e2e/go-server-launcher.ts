@@ -74,7 +74,6 @@ const STRIPPED_ENV_KEYS = new Set<string>([
   'ELLO_DATA_DIR',
   'ELLO_CONFIG',
   'ELLO_SERVER_ADDR',
-  'ELLO_INTERNAL_ADDR',
   'ELLO_API_TOKEN',
   'ELLO_BUNDLED_SKILL_PATH',
   'ELLO_PAIRING_ENDPOINT',
@@ -144,8 +143,6 @@ interface ReadyFilePayload {
   event: string;
   addr: string;
   url: string;
-  internal_addr?: string;
-  internal_url?: string;
   api_token_path?: string;
   database_path?: string;
   version?: string;
@@ -179,7 +176,6 @@ export interface NativeModelsFile {
 /** Running isolated Go `ello-server` instance used by Playwright E2E tests. */
 export interface GoServerHandle {
   readonly url: string;
-  readonly internalUrl: string;
   readonly token: string;
   readonly dataDir: string;
   readonly homeDir: string;
@@ -444,8 +440,6 @@ export async function startGoServer(
         'serve',
         '--addr',
         '127.0.0.1:0',
-        '--internal-addr',
-        '127.0.0.1:0',
         '--data-dir',
         dataDir,
         '--ready-file',
@@ -496,7 +490,6 @@ export async function startGoServer(
   const trackedEntry = tracked;
 
   const baseUrl = ready.url;
-  const internalUrl = ready.internal_url ?? '';
   const apiJson = async (
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     path: string,
@@ -601,7 +594,6 @@ export async function startGoServer(
 
   return {
     url: baseUrl,
-    internalUrl,
     token,
     dataDir,
     homeDir,

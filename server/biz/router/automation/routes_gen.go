@@ -13,6 +13,8 @@ import (
 
 // ServiceHandler defines the strongly typed Hertz handler contract for AutomationService.
 type ServiceHandler interface {
+	CaptureBrowserSnapshot(ctx context.Context, c *app.RequestContext)
+	CloseBrowserTab(ctx context.Context, c *app.RequestContext)
 	CreateBrowserProfile(ctx context.Context, c *app.RequestContext)
 	CreateBrowserTab(ctx context.Context, c *app.RequestContext)
 	DeleteBrowserProfile(ctx context.Context, c *app.RequestContext)
@@ -24,25 +26,35 @@ type ServiceHandler interface {
 	GetBrowserTabSnapshot(ctx context.Context, c *app.RequestContext)
 	ListBrowserProfiles(ctx context.Context, c *app.RequestContext)
 	ListBrowserTabs(ctx context.Context, c *app.RequestContext)
+	OpenBrowserTab(ctx context.Context, c *app.RequestContext)
 	PatchBrowserTab(ctx context.Context, c *app.RequestContext)
+	ResumeBrowserHandoff(ctx context.Context, c *app.RequestContext)
 	ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestContext)
+	RunBrowserAction(ctx context.Context, c *app.RequestContext)
+	RunBrowserBatch(ctx context.Context, c *app.RequestContext)
 	TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestContext)
 }
 
 var routeAuthPolicies = map[string]middleware.RoutePolicy{
+	"CaptureBrowserSnapshot":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserRead},
+	"CloseBrowserTab":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
 	"CreateBrowserProfile":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
-	"CreateBrowserTab":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"CreateBrowserTab":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
 	"DeleteBrowserProfile":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
-	"DeleteBrowserTab":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
-	"ExecuteBrowserTabAction":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
-	"ExecuteBrowserTabBatch":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"DeleteBrowserTab":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
+	"ExecuteBrowserTabAction":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
+	"ExecuteBrowserTabBatch":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
 	"GetBrowserProfile":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
-	"GetBrowserTab":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
-	"GetBrowserTabSnapshot":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
-	"ListBrowserProfiles":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
-	"ListBrowserTabs":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetBrowserTab":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserRead},
+	"GetBrowserTabSnapshot":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserRead},
+	"ListBrowserProfiles":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserRead},
+	"ListBrowserTabs":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserRead},
+	"OpenBrowserTab":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
 	"PatchBrowserTab":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"ResumeBrowserHandoff":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
 	"ResumeBrowserTabHandoff":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"RunBrowserAction":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
+	"RunBrowserBatch":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBrowserWrite},
 	"TakeoverBrowserTabHandoff": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
 }
 
@@ -67,6 +79,7 @@ func RegisterProtected(
 	cfg middleware.RouteMiddlewareConfig,
 	extraMW ...app.HandlerFunc,
 ) {
+	cfg = cfg.WithSharedIdempotency()
 	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
 		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
 		if len(extraMW) == 0 {
@@ -101,10 +114,16 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
+	mount("POST", "/v1/browser/action", "RunBrowserAction", h.RunBrowserAction)
+	mount("POST", "/v1/browser/batch", "RunBrowserBatch", h.RunBrowserBatch)
+	mount("POST", "/v1/browser/close", "CloseBrowserTab", h.CloseBrowserTab)
+	mount("POST", "/v1/browser/handoff-resume", "ResumeBrowserHandoff", h.ResumeBrowserHandoff)
+	mount("POST", "/v1/browser/open", "OpenBrowserTab", h.OpenBrowserTab)
 	mount("GET", "/v1/browser/profiles", "ListBrowserProfiles", h.ListBrowserProfiles)
 	mount("POST", "/v1/browser/profiles", "CreateBrowserProfile", h.CreateBrowserProfile)
 	mount("DELETE", "/v1/browser/profiles/:profile_id", "DeleteBrowserProfile", h.DeleteBrowserProfile)
 	mount("GET", "/v1/browser/profiles/:profile_id", "GetBrowserProfile", h.GetBrowserProfile)
+	mount("POST", "/v1/browser/snapshot", "CaptureBrowserSnapshot", h.CaptureBrowserSnapshot)
 	mount("GET", "/v1/browser/tabs", "ListBrowserTabs", h.ListBrowserTabs)
 	mount("POST", "/v1/browser/tabs", "CreateBrowserTab", h.CreateBrowserTab)
 	mount("DELETE", "/v1/browser/tabs/:browser_tab_id", "DeleteBrowserTab", h.DeleteBrowserTab)

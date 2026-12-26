@@ -201,8 +201,6 @@ async function main() {
           'serve',
           '--addr',
           `127.0.0.1:${backendPort}`,
-          '--internal-addr',
-          '127.0.0.1:0',
           '--data-dir',
           elloHome,
           '--ready-file',

@@ -21,9 +21,9 @@ func TestCLIAskWithItemOpenEndedAndItemsForceDone(t *testing.T) {
 		})
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/ask":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/ask":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_324","work_item_id":"witem_324","comment_id":"wicmt_324","status":"pending"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/ask":
 			_, _ = w.Write([]byte(`{"items":[{"inbox_item_id":"inb_324","work_item_id":"witem_324","comment_id":"wicmt_324","state":"pending","question":"Choose target","options":["SQLite","Postgres"],"created_at":"2026-12-20T00:00:00Z"}]}`))
 		case r.Method == http.MethodPatch && r.URL.Path == "/v1/items/witem_324":
 			_, _ = w.Write([]byte(`{"id":"witem_324","title":"Ship Needs you","status":"done","priority":"p1","owner_bot_id":"bot_1","owner_bot_name":"developer","revision":4}`))
@@ -121,7 +121,7 @@ func TestCLIAskMultiWaitTimeoutEmptyApprovalsAndMemoryReadHint(t *testing.T) {
 		})
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/ask":
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/ask":
 			var body map[string]any
 			_ = json.Unmarshal(raw, &body)
 			cancelled, _ := body["cancel_on_timeout"].(bool)
@@ -137,7 +137,7 @@ func TestCLIAskMultiWaitTimeoutEmptyApprovalsAndMemoryReadHint(t *testing.T) {
 				return
 			}
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_multi_378","work_item_id":"witem_multi_378","comment_id":"wicmt_multi_378","status":"pending"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/ask":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/ask":
 			_, _ = w.Write([]byte(`{"items":[],"has_more":false}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)

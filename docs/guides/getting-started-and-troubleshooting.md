@@ -60,7 +60,7 @@ sequenceDiagram
 ```
 
 **核心工程不变量**：
-- **生命周期绑定**：`ello-server` 仅在公网/回环端口与 Internal Agent Bridge 双端口均开始接受连接后，才通过原子替换写入 `$ELLO_HOME/run/server.json`；优雅停机时校验记录的 `pid == os.Getpid()` 后再清理该文件，避免误删新实例发布的信息。
+- **生命周期绑定**：`ello-server` 仅在控制面监听器开始接受连接后，才通过原子替换写入 `$ELLO_HOME/run/server.json`；优雅停机时校验记录的 `pid == os.Getpid()` 后再清理该文件，避免误删新实例发布的信息。
 - **桌面端开箱即用**：打包态与开发态 Electron 启动时优先探测 `~/.ello/run/server.json`，未运行则自动拉起内置 `ello-server` 直接进入工作台；桌面窗口退出时优雅断开连接，不强杀正在后台运行长任务的守护进程（首次引导与远端配对交互见 [启动、连接与多机节点规范](../product/01-startup-connection-and-multihost.md)）。
 - **CLI 自动寻址**：`ello` CLI 按 `--base-url` > `ELLO_URL` / `ELLO_BASE_URL` > 存活的 `$ELLO_DATA_DIR/run/server.json` > `http://127.0.0.1:18421` 顺序解析目标地址，本机端点自动读取 `$ELLO_DATA_DIR/api.token`。
 
@@ -143,7 +143,7 @@ flowchart TD
     Q1 -- "启动失败" --> C1{"查看 stderr 首行报错"}
     C1 -- "address already in use" --> F1["检查 ~/.ello/run/server.json 对应存活实例，或传 --addr 127.0.0.1:0 改用动态端口"]
     C1 -- "writer_max_open_conns != 1" --> F2["SQLite WAL 强制单写连接，恢复 YAML 中 writer_max_open_conns: 1"]
-    C1 -- "invalid internal bridge address" --> F3["--internal-addr 仅允许本机回环 127.0.0.1:0 或 unix:// 套接字路径"]
+    C1 -- "public listen address refused" --> F3["默认禁止直接绑定公网 IP，使用 127.0.0.1:18421 或显式核对反向代理并传 --allow-public"]
 
     Q1 -- "已启动" --> Q2{"桌面端 / Web / CLI 请求异常?"}
     Q2 -- "Electron 报 app is undefined" --> F4["父 Shell 残留 ELECTRON_RUN_AS_NODE=1；执行 unset ELECTRON_RUN_AS_NODE 或走 pnpm desktop:dev"]
@@ -160,7 +160,7 @@ flowchart TD
 | 现象或错误码 | 触发根因 | 处置步骤 |
 | :--- | :--- | :--- |
 | `database.writer_max_open_conns must be 1` | 配置把 SQLite 写连接池改为了大于 1 | 保持 `writer_max_open_conns: 1`、`reader_max_open_conns: 4` |
-| `invalid internal bridge address` | 将 `--internal-addr` 绑定到了 `0.0.0.0` 等非回环网卡 | Internal Agent Bridge 物理限制仅本机可达，恢复 `127.0.0.1:0` 或本地 `unix://` |
+| `agent_run_loopback_required` | `RoleAgentRun`（`ert_*`）令牌尝试经非回环地址访问 `/v1/*` | Agent Run 令牌物理限制仅允许本机回环或 UDS 访问，确保 `ELLO_URL` 指向 `127.0.0.1` / `unix://` |
 | `401 UNAUTHORIZED` / 连接页反复吊销 | 连接地址末尾误加 `/v1`，或目标 `ello-server` 使用了另一套 `--data-dir` | 去掉末尾 `/v1`；核对 `ello doctor --ping` 中的 `base_url` 与 `data_dir` |
 | 需要随时查阅 CLI 命令或排障步骤 | 离线或需要按当前环境裁剪的命令手册 | 执行 `ello skills get ello`（主指南）、`ello skills get ello --reference <topic>` 或 `ello skills get ello-help`（默认原始 Markdown，详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） |
 | `422 VALIDATION_ERROR` | 请求 JSON 含 Proto 未声明字段、尾随字符，或企图在 Body 中覆写 Path/Query 同名字段 | `pack.NewStrictBinder()` 默认开启 `DisallowUnknownFields`，严格按 `docs/openapi.json` 传参 |

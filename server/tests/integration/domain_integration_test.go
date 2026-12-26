@@ -23,7 +23,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
-	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -76,8 +75,8 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 			}
 		}
 	}
-	if opCount != 254 {
-		t.Fatalf("expected 254 public operations in docs/openapi.json, got %d", opCount)
+	if opCount != 269 {
+		t.Fatalf("expected 269 public operations in docs/openapi.json, got %d", opCount)
 	}
 
 	// Verify GET /v1/sessions/{sid}/stream query parameters in docs/openapi.json
@@ -94,56 +93,53 @@ func TestOpenAPIPublicSpecContractAndStreamQueryParams(t *testing.T) {
 	}
 }
 
-// TestBinaryPublicIsolationAndInternalBridge spawns the real compiled
-// ello-server binary and verifies that ALL 21 /internal/v1/* routes return
-// strict 404 on the public listener while the isolated internal bridge listener
-// enforces 401 INVALID_RUN_TOKEN without a valid single-run token.
-func TestBinaryPublicIsolationAndInternalBridge(t *testing.T) {
+// TestBinarySingleListenerUnifiedAuthAndIsolation spawns the real compiled
+// ello-server binary and verifies that it exposes a single /v1/* listener,
+// rejects unknown routes with 404, and requires authentication on unified
+// control-plane routes (401 without Bearer credentials).
+func TestBinarySingleListenerUnifiedAuthAndIsolation(t *testing.T) {
 	srv := startRealElloServer(t, liveServerOpts{})
-	if srv.InternalURL == "" {
-		t.Fatal("expected readyPayload to include internal_url for isolated Agent Bridge listener")
+	if srv.BaseURL == "" {
+		t.Fatal("expected readyPayload to include url for control-plane listener")
 	}
 
-	internalRoutes := []struct {
+	unifiedRoutes := []struct {
 		method string
 		path   string
 	}{
-		{http.MethodPost, "/internal/v1/ask"},
-		{http.MethodPost, "/internal/v1/bots/offer"},
-		{http.MethodGet, "/internal/v1/items"},
-		{http.MethodPost, "/internal/v1/items"},
-		{http.MethodGet, "/internal/v1/items/item_1"},
-		{http.MethodPatch, "/internal/v1/items/item_1"},
-		{http.MethodPost, "/internal/v1/items/item_1/comments"},
-		{http.MethodPost, "/internal/v1/items/item_1/links"},
-		{http.MethodPost, "/internal/v1/memory/read"},
-		{http.MethodPost, "/internal/v1/memory/search"},
-		{http.MethodPost, "/internal/v1/memory/write"},
-		{http.MethodPost, "/internal/v1/workbench/browser/open"},
-		{http.MethodPost, "/internal/v1/workbench/cleanup"},
-		{http.MethodPost, "/internal/v1/workbench/file/open"},
-		{http.MethodGet, "/internal/v1/workbench/list"},
-		{http.MethodPost, "/internal/v1/workbench/stage"},
-		{http.MethodPost, "/internal/v1/workbench/terminal/run"},
-		{http.MethodGet, "/internal/v1/worktree"},
-		{http.MethodPost, "/internal/v1/worktree/create"},
-		{http.MethodPost, "/internal/v1/worktree/handover"},
-		{http.MethodPost, "/internal/v1/worktree/release"},
+		{http.MethodPost, "/v1/ask"},
+		{http.MethodPost, "/v1/bots/offer"},
+		{http.MethodGet, "/v1/items"},
+		{http.MethodPost, "/v1/items"},
+		{http.MethodGet, "/v1/items/item_1"},
+		{http.MethodPatch, "/v1/items/item_1"},
+		{http.MethodPost, "/v1/items/item_1/comments"},
+		{http.MethodPost, "/v1/items/item_1/links"},
+		{http.MethodPost, "/v1/memory/search"},
+		{http.MethodPost, "/v1/workbench/browser/open"},
+		{http.MethodPost, "/v1/workbench/cleanup"},
+		{http.MethodPost, "/v1/workbench/file/open"},
+		{http.MethodGet, "/v1/workbench/list"},
+		{http.MethodPost, "/v1/workbench/stage"},
+		{http.MethodPost, "/v1/workbench/terminals/run"},
+		{http.MethodGet, "/v1/worktrees/ps"},
+		{http.MethodPost, "/v1/browser/open"},
+		{http.MethodPost, "/v1/browser/handoff-resume"},
 	}
 
-	for _, r := range internalRoutes {
+	for _, r := range unifiedRoutes {
 		var body any
 		if r.method != http.MethodGet {
 			body = map[string]any{}
 		}
-		pubResp, pubRaw := doHTTPJSON(t, r.method, srv.BaseURL+r.path, srv.APIToken, nil, body)
-		if pubResp.StatusCode != http.StatusNotFound {
-			t.Fatalf("public port %s %s = %d, want 404 (%s)", r.method, r.path, pubResp.StatusCode, string(pubRaw))
+		resp, raw := doHTTPJSON(t, r.method, srv.BaseURL+r.path, "", nil, body)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("unauth %s %s = %d, want 401 (%s)", r.method, r.path, resp.StatusCode, string(raw))
 		}
-		intResp, intRaw := doHTTPJSON(t, r.method, srv.InternalURL+r.path, "", nil, body)
-		if intResp.StatusCode != http.StatusUnauthorized {
-			t.Fatalf("internal port unauth %s %s = %d, want 401 (%s)", r.method, r.path, intResp.StatusCode, string(intRaw))
-		}
+	}
+	notFoundResp, notFoundRaw := doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/nonexistent/route", srv.APIToken, nil, nil)
+	if notFoundResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET /nonexistent/route = %d, want 404 (%s)", notFoundResp.StatusCode, string(notFoundRaw))
 	}
 }
 
@@ -559,7 +555,7 @@ func TestSessionSSE512ReplayAndResyncOverLiveHertz(t *testing.T) {
 		server.WithTransport(standard.NewTransporter),
 		server.WithCustomBinder(pack.NewStrictBinder()),
 	)
-	sessionrouter.RegisterProtected(h, sh, middleware.RouteMiddlewareConfig{})
+	sessionrouter.Register(h, sh)
 	go func() { _ = h.Run() }()
 	t.Cleanup(func() {
 		sh.CancelAllStreams(context.Background())

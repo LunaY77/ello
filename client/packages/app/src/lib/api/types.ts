@@ -696,27 +696,38 @@ export type SwarmMessageListResponse =
 
 export type ChangeEntity =
   | 'bot'
+  | 'bot_folder'
   | 'project'
   | 'worktree'
   | 'session'
   | 'run'
   | 'run_queue'
   | 'inbox'
+  | 'work_item'
+  | 'work_item_comment'
+  | 'work_item_link'
+  | 'work_item_dependency'
   | 'swarm_task'
   | 'swarm_dispatch'
   | 'bot_message'
   | 'automation'
   | 'automation_run'
+  | 'once_wait'
+  | 'event_wait'
   | 'connector'
   | 'outbox'
+  | 'outbox_item'
   | 'code_comment'
+  | 'terminal'
   | 'memory'
   | 'memory_tidy'
   | 'models'
   | 'harness'
   | 'fs'
   | 'git'
+  | 'github_snapshot'
   | 'browser'
+  | 'workbench'
   | 'design'
   | 'device'
   | 'host_bridge'
@@ -728,7 +739,42 @@ export type ChangeEventsResponse =
   components['schemas']['ChangeEventsResponse'];
 
 export type DeltaOp =
-  'created' | 'updated' | 'deleted' | 'revoked' | 'state_changed' | 'activity';
+  | 'created'
+  | 'updated'
+  | 'deleted'
+  | 'revoked'
+  | 'state_changed'
+  | 'activity'
+  | 'command'
+  | 'navigate';
+
+export type UINavigateTargetType =
+  | 'session'
+  | 'bot'
+  | 'work_item'
+  | 'diff'
+  | 'terminal'
+  | 'file'
+  | 'browser'
+  | 'url'
+  | 'mission_control'
+  | 'automations'
+  | 'settings';
+
+export interface UINavigatePayload {
+  request_id?: string;
+  target_type?: UINavigateTargetType | (string & {});
+  target_id?: string;
+  bot_id?: string;
+  session_id?: string;
+  worktree_id?: string;
+  file_path?: string;
+  line?: number;
+  url?: string;
+  tab?: string;
+  focus?: boolean;
+  at?: Timestamp;
+}
 
 export interface GlobalDeltaEvent {
   seq: number;

@@ -207,9 +207,9 @@ erDiagram
   - `POST /v1/sessions/:sid/compact`、`GET /v1/sessions/:sid/branches`、`POST /v1/sessions/:sid/rewind`、`POST /v1/sessions/:sid/restore`。
   - `GET /v1/sessions/:sid/records`：支持 `after_seq`、`before_seq`、`limit` 以及 **`around_seq` + `before_limit` / `after_limit`**（供全局一叠右栏锚点切片使用，不可与 `after_seq`/`before_seq`/`cursor` 混用）。
 
-### 5.2 Internal Agent Bridge 与实时 SSE 流
+### 5.2 Agent Run 作用域接口与实时 SSE 流
 
-- **Internal Bridge**：`GET /internal/v1/whoami`、`GET /internal/v1/session`（供运行中 Agent 自省身份、工作树、运行态与待处理计数），以及 `/internal/v1/workbench/*`（工作台文件/终端/浏览器操作）。
+- **Agent Run 作用域 `/v1/` 接口**：`GET /v1/whoami`、`GET /v1/sessions/:sid`（供运行中 Agent 自省身份、工作树、运行态与待处理计数），以及 `/v1/workbench/*`（工作台文件/终端/浏览器操作）。
 - **Global Delta SSE（`GET /v1/events/stream`）**：
   - 除持久化实体的 Outbox 变更外，额外广播纯内存每 Run 节流的 **`run.activity`** 事件（`entity = "run"`、`op = "activity"`，不写 SQLite `change_events` 表），携带 `session_id`、`parent_session_id`、`run_id`、`status`、`current_activity` 实时驱动主会话 `LiveDelegationPill` 与 `LiveDelegationPopover`。
 - **Per-Session SSE（`GET /v1/sessions/:sid/stream?ticket=<stk>`）**：

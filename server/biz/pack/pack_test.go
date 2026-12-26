@@ -15,9 +15,9 @@ import (
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
 
-	connbridgemodel "github.com/LunaY77/ello/server/biz/model/connectorbridge"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	botmodel "github.com/LunaY77/ello/server/biz/model/public/bot"
+	connmodel "github.com/LunaY77/ello/server/biz/model/public/connector"
 	sessionmodel "github.com/LunaY77/ello/server/biz/model/public/session"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/pack"
@@ -369,8 +369,8 @@ type embeddedHeaderReq struct {
 
 func TestHeaderBindingIsolation(t *testing.T) {
 	base := startPackTestServer(t, func(h *server.Hertz) {
-		h.GET("/internal/github/pr", func(_ context.Context, c *app.RequestContext) {
-			var req connbridgemodel.InternalGitHubPRRequest
+		h.GET("/v1/github/pr", func(_ context.Context, c *app.RequestContext) {
+			var req connmodel.PublicGitHubPRRequest
 			if err := pack.Bind(c, &req); err != nil {
 				pack.Error(c, err)
 				return
@@ -440,10 +440,10 @@ func TestHeaderBindingIsolation(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 
-	// 1. InternalGitHubPRRequest: HTTP Host header (127.0.0.1:<port>) must NOT overwrite query:"host".
-	st, raw := doReq(http.MethodGet, "/internal/github/pr?ref=LunaY77/ello%23354", nil)
+	// 1. GetGitHubPRRequest: HTTP Host header (127.0.0.1:<port>) must NOT overwrite query:"host".
+	st, raw := doReq(http.MethodGet, "/v1/github/pr?ref=LunaY77/ello%23354", nil)
 	if st != http.StatusOK {
-		t.Fatalf("GET /internal/github/pr = %d %s", st, string(raw))
+		t.Fatalf("GET /v1/github/pr = %d %s", st, string(raw))
 	}
 	var prOut struct {
 		Ref  string `json:"ref"`
@@ -456,9 +456,9 @@ func TestHeaderBindingIsolation(t *testing.T) {
 		t.Fatalf("expected ref=LunaY77/ello#354 and empty host (unpolluted by HTTP Host header), got %+v", prOut)
 	}
 
-	st, raw = doReq(http.MethodGet, "/internal/github/pr?ref=LunaY77/ello%23354&host=github.example.com", nil)
+	st, raw = doReq(http.MethodGet, "/v1/github/pr?ref=LunaY77/ello%23354&host=github.example.com", nil)
 	if st != http.StatusOK {
-		t.Fatalf("GET /internal/github/pr with explicit host = %d %s", st, string(raw))
+		t.Fatalf("GET /v1/github/pr with explicit host = %d %s", st, string(raw))
 	}
 	if err := json.Unmarshal(raw, &prOut); err != nil {
 		t.Fatalf("unmarshal explicit host prOut: %v", err)

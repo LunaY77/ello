@@ -11,8 +11,7 @@ import (
 // ExtractRealClientIP extracts the transport peer IP directly from c.RemoteAddr,
 // strictly ignoring spoofable proxy headers such as X-Forwarded-For or X-Real-IP.
 // For Unix domain sockets, it returns (netip.Addr{}, true, true) so local IPC is
-// recognized as loopback-equivalent by RoleAgentRun and Internal Agent Bridge
-// guards.
+// recognized as loopback-equivalent by RoleAgentRun loopback guards.
 func ExtractRealClientIP(c *app.RequestContext) (addr netip.Addr, isUnix bool, ok bool) {
 	if c == nil {
 		return netip.Addr{}, false, false

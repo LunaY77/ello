@@ -33,7 +33,6 @@ const (
 
 var (
 	diHandlerPkgs = map[string]bool{
-		"biz/handler/agentbridge": true,
 		"biz/handler/auth":        true,
 		"biz/handler/automation":  true,
 		"biz/handler/bot":         true,

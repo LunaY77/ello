@@ -19,25 +19,25 @@ var (
 )
 
 type approvalRecord struct {
-	ID            string                              `json:"id"`
-	Kind          string                              `json:"kind"`
-	RawKind       string                              `json:"raw_kind,omitempty"`
-	State         string                              `json:"state"`
-	Outcome       string                              `json:"outcome,omitempty"`
-	BotID         string                              `json:"bot_id,omitempty"`
-	SessionID     string                              `json:"session_id,omitempty"`
-	WorkItemID    string                              `json:"work_item_id,omitempty"`
-	Title         string                              `json:"title,omitempty"`
-	Summary       string                              `json:"summary,omitempty"`
-	Question      string                              `json:"question,omitempty"`
-	MultiSelect   bool                                `json:"multi_select,omitempty"`
-	Options       []string                            `json:"options,omitempty"`
-	OptionDetails []api.InternalWorkItemAskOptionView `json:"option_details,omitempty"`
-	Choice        string                              `json:"choice,omitempty"`
-	ReplyText     string                              `json:"reply_text,omitempty"`
-	CreatedAt     string                              `json:"created_at,omitempty"`
-	ResolvedAt    string                              `json:"resolved_at,omitempty"`
-	Payload       map[string]any                      `json:"payload,omitempty"`
+	ID            string                      `json:"id"`
+	Kind          string                      `json:"kind"`
+	RawKind       string                      `json:"raw_kind,omitempty"`
+	State         string                      `json:"state"`
+	Outcome       string                      `json:"outcome,omitempty"`
+	BotID         string                      `json:"bot_id,omitempty"`
+	SessionID     string                      `json:"session_id,omitempty"`
+	WorkItemID    string                      `json:"work_item_id,omitempty"`
+	Title         string                      `json:"title,omitempty"`
+	Summary       string                      `json:"summary,omitempty"`
+	Question      string                      `json:"question,omitempty"`
+	MultiSelect   bool                        `json:"multi_select,omitempty"`
+	Options       []string                    `json:"options,omitempty"`
+	OptionDetails []api.WorkItemAskOptionView `json:"option_details,omitempty"`
+	Choice        string                      `json:"choice,omitempty"`
+	ReplyText     string                      `json:"reply_text,omitempty"`
+	CreatedAt     string                      `json:"created_at,omitempty"`
+	ResolvedAt    string                      `json:"resolved_at,omitempty"`
+	Payload       map[string]any              `json:"payload,omitempty"`
 }
 
 func newApprovalsCmd(rt *clictx.Runtime) *cobra.Command {
@@ -75,7 +75,7 @@ func newApprovalsListCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			if rt.IsAgentRunEnv(cmd) {
-				return listApprovalsViaAgentBridge(cmd, rt, normKind, normState, page, hint)
+				return listApprovalsViaAgentScope(cmd, rt, normKind, normState, page, hint)
 			}
 			return listApprovalsViaPublicInbox(cmd, rt, normKind, normState, page, hint)
 		}),
@@ -138,14 +138,14 @@ func listApprovalsViaPublicInbox(
 	}, clictx.NextPageOptions("ello approvals list --state "+normState, nextCur, page.Limit))
 }
 
-func listApprovalsViaAgentBridge(
+func listApprovalsViaAgentScope(
 	cmd *cobra.Command,
 	rt *clictx.Runtime,
 	normKind, normState string,
 	page clictx.PaginationFlags,
 	hint string,
 ) error {
-	client, _, err := rt.BridgeClient(cmd, hint)
+	client, _, err := rt.RequireAgentV1Client(cmd, hint)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func listApprovalsViaAgentBridge(
 	)
 
 	if normKind == "" || normKind == "choice_ask" {
-		askResp, aErr := client.InternalListAsks(cmd.Context(), &api.InternalListAsksRequest{
+		askResp, aErr := client.ListAsks(cmd.Context(), &api.ListAsksRequest{
 			State:  normState,
 			Cursor: page.Cursor,
 			Limit:  api.PositiveInt32Ptr(page.Limit),
@@ -165,7 +165,7 @@ func listApprovalsViaAgentBridge(
 			return aErr
 		}
 		for _, it := range askResp.Items {
-			items = append(items, normalizeInternalAsk(it))
+			items = append(items, normalizeAskItem(it))
 		}
 		if normKind == "choice_ask" {
 			nextCursor = api.DerefStr(askResp.NextCursor)
@@ -174,7 +174,7 @@ func listApprovalsViaAgentBridge(
 	}
 
 	if normKind == "" || normKind == "bot_offer" {
-		offerResp, oErr := client.InternalListBotOffers(cmd.Context(), &api.InternalListBotOffersRequest{
+		offerResp, oErr := client.ListBotOffers(cmd.Context(), &api.ListBotOffersRequest{
 			Status: normState,
 			Limit:  api.PositiveInt32Ptr(page.Limit),
 		})
@@ -215,7 +215,7 @@ func newApprovalsShowCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			if rt.IsAgentRunEnv(cmd) {
-				return showApprovalViaAgentBridge(cmd, rt, approvalID, hint)
+				return showApprovalViaAgentScope(cmd, rt, approvalID, hint)
 			}
 			client, err := rt.RequireHostV1Client(cmd, "ello approvals show", hint)
 			if err != nil {
@@ -230,19 +230,19 @@ func newApprovalsShowCmd(rt *clictx.Runtime) *cobra.Command {
 	}
 }
 
-func showApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approvalID, hint string) error {
-	client, _, err := rt.BridgeClient(cmd, hint)
+func showApprovalViaAgentScope(cmd *cobra.Command, rt *clictx.Runtime, approvalID, hint string) error {
+	client, _, err := rt.RequireAgentV1Client(cmd, hint)
 	if err != nil {
 		return err
 	}
 	if strings.HasPrefix(approvalID, "offer_") {
-		resp, oErr := client.InternalGetBotOffer(cmd.Context(), &api.InternalGetBotOfferRequest{OfferId: approvalID})
+		resp, oErr := client.GetBotOffer(cmd.Context(), &api.GetBotOfferRequest{OfferId: approvalID})
 		if oErr != nil {
 			return oErr
 		}
 		return rt.WriteResult(cmd, normalizeBotOffer(resp))
 	}
-	asks, aErr := client.InternalListAsks(cmd.Context(), &api.InternalListAsksRequest{
+	asks, aErr := client.ListAsks(cmd.Context(), &api.ListAsksRequest{
 		State: "all",
 		Limit: api.Ptr(int32(200)),
 	})
@@ -251,7 +251,7 @@ func showApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approval
 	}
 	for _, it := range asks.Items {
 		if it.InboxItemId == approvalID {
-			return rt.WriteResult(cmd, normalizeInternalAsk(it))
+			return rt.WriteResult(cmd, normalizeAskItem(it))
 		}
 	}
 	return clictx.NotFoundErr(
@@ -283,7 +283,7 @@ func newApprovalsCancelCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			cleanReason := strings.TrimSpace(reason)
 			if rt.IsAgentRunEnv(cmd) {
-				return cancelApprovalViaAgentBridge(cmd, rt, approvalID, cleanReason, hint)
+				return cancelApprovalViaAgentScope(cmd, rt, approvalID, cleanReason, hint)
 			}
 			if rt.IsHostRestricted(cmd) {
 				return clictx.HostOnlyErr("ello approvals cancel")
@@ -296,19 +296,19 @@ func newApprovalsCancelCmd(rt *clictx.Runtime) *cobra.Command {
 	return cmd
 }
 
-func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approvalID, cleanReason, hint string) error {
+func cancelApprovalViaAgentScope(cmd *cobra.Command, rt *clictx.Runtime, approvalID, cleanReason, hint string) error {
 	if strings.HasPrefix(approvalID, "offer_") {
 		var dryBody any
 		if cleanReason != "" {
 			dryBody = map[string]string{"reason": cleanReason}
 		}
 		return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-			Method: http.MethodPost,
-			Path:   "/internal/v1/bots/offers/" + approvalID + "/cancel",
-			Body:   dryBody,
-			Bridge: true,
+			Method:    http.MethodPost,
+			Path:      "/v1/bots/offers/" + approvalID + "/cancel",
+			Body:      dryBody,
+			AgentOnly: true,
 		}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-			resp, err := client.InternalCancelBotOffer(cmd.Context(), &api.InternalCancelBotOfferRequest{
+			resp, err := client.CancelBotOffer(cmd.Context(), &api.CancelBotOfferRequest{
 				OfferId: approvalID,
 				Reason:  api.NonEmptyPtr(cleanReason),
 			})
@@ -332,12 +332,12 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 		dryBody["reason"] = cleanReason
 	}
 	return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
-		Method: http.MethodPost,
-		Path:   "/internal/v1/ask/" + approvalID + "/cancel",
-		Body:   dryBody,
-		Bridge: true,
+		Method:    http.MethodPost,
+		Path:      "/v1/ask/" + approvalID + "/cancel",
+		Body:      dryBody,
+		AgentOnly: true,
 	}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-		resp, err := client.InternalCancelAsk(cmd.Context(), &api.InternalCancelAskRequest{
+		resp, err := client.CancelAsk(cmd.Context(), &api.CancelAskRequest{
 			InboxItemId: approvalID,
 			Reason:      api.NonEmptyPtr(cleanReason),
 		})
@@ -345,7 +345,7 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 			// If the inbox item belongs to a soul_edit proposal rather than a
 			// choice ask, route transparently to the SOUL proposal cancel endpoint.
 			if strings.Contains(err.Error(), "not a choice ask") {
-				soulResp, sErr := client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
+				soulResp, sErr := client.CancelBotSoulEdit(cmd.Context(), &api.CancelBotSoulEditRequest{
 					InboxItemId: approvalID,
 					Reason:      api.NonEmptyPtr(cleanReason),
 				})
@@ -514,7 +514,7 @@ func normalizeInboxItem(it api.InboxItemView) approvalRecord {
 	return rec
 }
 
-func normalizeInternalAsk(it api.InternalAskItemView) approvalRecord {
+func normalizeAskItem(it api.AskItemView) approvalRecord {
 	opts := it.Options
 	if opts == nil {
 		opts = []string{}
@@ -536,7 +536,7 @@ func normalizeInternalAsk(it api.InternalAskItemView) approvalRecord {
 	}
 }
 
-func normalizeBotOffer(it *api.InternalBotOfferStatusResponse) approvalRecord {
+func normalizeBotOffer(it *api.BotOfferStatusResponse) approvalRecord {
 	title := ""
 	payload := map[string]any{"offer_id": it.OfferId}
 	if inboxID := strings.TrimSpace(api.DerefStr(it.InboxItemId)); inboxID != "" {

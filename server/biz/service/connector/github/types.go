@@ -118,7 +118,7 @@ type RepoMappingView struct {
 }
 
 // ConnectorStatusView is the structured diagnostic snapshot returned by
-// GET /v1/connectors/:cid/github/status and GET /internal/v1/github/status.
+// GET /v1/connectors/:cid/github/status and GET /v1/github/status.
 type ConnectorStatusView struct {
 	OK              bool               `json:"ok"`
 	AuthMode        AuthMode           `json:"auth_mode"`

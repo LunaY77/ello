@@ -12,17 +12,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
-	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
+	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
-	bridgerouter "github.com/LunaY77/ello/server/biz/router/agentbridge"
+	botrouter "github.com/LunaY77/ello/server/biz/router/bot"
 	sessionrouter "github.com/LunaY77/ello/server/biz/router/session"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
@@ -153,7 +154,7 @@ func setupSessionHandlerEnv(t *testing.T) (*server.Hertz, *sessionsvc.Service, *
 
 	sh := sessionhandler.NewHandler(svc)
 	h := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
-	sessionrouter.RegisterProtected(h, sh, middleware.RouteMiddlewareConfig{})
+	sessionrouter.Register(h, sh)
 	return h, svc, runner, b1, b2, tmp
 }
 
@@ -433,19 +434,36 @@ func TestAll27SessionAndUsageRoutesEndToEnd(t *testing.T) {
 	}
 }
 
-type staticBridgeRunVerifier struct {
+type staticAgentRunVerifier struct {
 	token string
 	scope *workitem.InternalCallerScope
 }
 
-func (v staticBridgeRunVerifier) VerifyRunToken(_ context.Context, rawToken string) (*workitem.InternalCallerScope, error) {
-	if rawToken == v.token {
-		return v.scope, nil
+func (v staticAgentRunVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
+	if rawToken == v.token && v.scope != nil {
+		return &middleware.Principal{
+			Kind:   string(middleware.RoleAgentRun),
+			Role:   middleware.RoleAgentRun,
+			Scopes: middleware.DefaultAgentRunScopes(),
+			AgentScope: &middleware.AgentScope{
+				RunID:      v.scope.RunID,
+				SessionID:  v.scope.SessionID,
+				BotID:      v.scope.BotID,
+				ProjectID:  v.scope.ProjectID,
+				WorktreeID: v.scope.WorktreeID,
+				SwarmID:    v.scope.SwarmID,
+				DispatchID: v.scope.DispatchID,
+			},
+		}, nil
 	}
 	return nil, errno.Unauthorized
 }
 
-func TestInternalBotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
+func (staticAgentRunVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
+	return nil, errno.Unauthorized
+}
+
+func TestUnifiedV1BotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
 	ctx := context.Background()
 	h, svc, _, bot1, _, _ := setupSessionHandlerEnv(t)
 
@@ -462,12 +480,16 @@ func TestInternalBotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
 		t.Fatalf("unmarshal session: %v", err)
 	}
 
-	// Mount internal agent bridge backed by the exact same session.Service.
-	bridgeH := bridgehandler.NewHandler(svc, nil, nil, nil, nil)
-	internalServer := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
-	bridgerouter.RegisterProtected(internalServer, bridgeH, bridgerouter.MiddlewareConfig{
-		RunTokens: staticBridgeRunVerifier{
-			token: "run-offer-e2e-tok",
+	// Mount unified /v1/bots/offer protected by RoleAgentRun loopback auth backed by session.Service.
+	botH := bothandler.NewHandler(nil, nil, nil, nil, nil, nil, bothandler.WithBotOfferLifecycle(svc))
+	apiServer := server.New(server.WithCustomBinder(pack.NewStrictBinder()))
+	apiServer.Use(func(reqCtx context.Context, c *app.RequestContext) {
+		c.SetConn(testLoopbackConn{})
+		c.Next(reqCtx)
+	})
+	botrouter.RegisterProtected(apiServer, botH, middleware.RouteMiddlewareConfig{
+		Verifier: staticAgentRunVerifier{
+			token: "ert_offer_e2e_tok",
 			scope: &workitem.InternalCallerScope{
 				RunID:     "run_offer_e2e",
 				SessionID: created.ID,
@@ -489,15 +511,15 @@ func TestInternalBotOfferEndToEndJournalSSEAndResolve(t *testing.T) {
 		"default_effort":     "low",
 	})
 	offerRec := ut.PerformRequest(
-		internalServer.Engine,
+		apiServer.Engine,
 		http.MethodPost,
-		"/internal/v1/bots/offer",
+		"/v1/bots/offer",
 		&ut.Body{Body: bytes.NewReader(offerBody), Len: len(offerBody)},
 		ut.Header{Key: "Content-Type", Value: "application/json"},
-		ut.Header{Key: "Authorization", Value: "Bearer run-offer-e2e-tok"},
+		ut.Header{Key: "Authorization", Value: "Bearer ert_offer_e2e_tok"},
 	)
 	if offerRec.Code != http.StatusCreated {
-		t.Fatalf("POST /internal/v1/bots/offer = %d %s", offerRec.Code, offerRec.Body.String())
+		t.Fatalf("POST /v1/bots/offer = %d %s", offerRec.Code, offerRec.Body.String())
 	}
 	var offerResp sessionsvc.BotCreateOfferResponse
 	if err := json.Unmarshal(offerRec.Body.Bytes(), &offerResp); err != nil {

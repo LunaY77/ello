@@ -1195,6 +1195,223 @@ message InboxResolveResponse {
   string resumed_via = 4 [(api.go_tag) = 'json:"resumed_via"'];
 }
 
+// ============================================================================
+// Scoped Agent Ask, SOUL.md Proposals & Bot Creation Offers
+// ============================================================================
+
+// AskUserRequest submits a structured Needs You choice card bound to a work item.
+message AskUserRequest {
+  string question = 1 [(api.body) = "question"];
+  repeated string options = 2 [(api.body) = "options"];
+  optional string recommended = 3 [(api.body) = "recommended"];
+  optional string note = 4 [(api.body) = "note"];
+  bool wait = 5 [(api.body) = "wait"];
+  optional double timeout_seconds = 6 [(api.body) = "timeout_seconds"];
+  optional string item_id = 7 [(api.body) = "item_id"];
+  bool multi_select = 8 [(api.body) = "multi_select"];
+  optional bool cancel_on_timeout = 9 [(api.body) = "cancel_on_timeout"];
+}
+
+// AskUserResponse returns the created or resolved choice Inbox card and bound work item metadata.
+message AskUserResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  optional bool approved = 4;
+  optional string choice = 5;
+  optional string note = 6;
+  string work_item_id = 7 [(api.go_tag) = 'json:"work_item_id"'];
+  string comment_id = 8 [(api.go_tag) = 'json:"comment_id"'];
+  optional string selected_option_id = 9;
+  repeated string selected_option_ids = 10 [(api.go_tag) = 'json:"selected_option_ids,omitempty"'];
+  optional string selected_label = 11;
+  optional string reply_text = 12;
+  repeated string attachments = 13 [(api.go_tag) = 'json:"attachments,omitempty"'];
+  bool cancelled = 14 [(api.go_tag) = 'json:"cancelled,omitempty"'];
+}
+
+// ListAsksRequest lists choice Inbox items scoped to the calling Bot and Session.
+message ListAsksRequest {
+  string state = 1 [(api.query) = "state"];
+  optional int32 limit = 2 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
+  string cursor = 3 [(api.query) = "cursor"];
+}
+
+// AskItemView summarizes one choice Inbox item in the calling Bot and Session scope.
+message AskItemView {
+  string inbox_item_id = 1 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string state = 2 [(api.go_tag) = 'json:"state"'];
+  string question = 3 [(api.go_tag) = 'json:"question"'];
+  repeated string options = 4 [(api.go_tag) = 'json:"options"'];
+  optional string recommended = 5;
+  optional string choice = 6;
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+  optional string resolved_at = 8;
+  string work_item_id = 9 [(api.go_tag) = 'json:"work_item_id"'];
+  string comment_id = 10 [(api.go_tag) = 'json:"comment_id"'];
+  optional string reply_text = 11;
+  bool multi_select = 12 [(api.go_tag) = 'json:"multi_select"'];
+  repeated WorkItemAskOptionView option_details = 13 [(api.go_tag) = 'json:"option_details,omitempty"'];
+}
+
+// ListAsksResponse returns keyset-paginated choice Inbox items in caller scope.
+message ListAsksResponse {
+  repeated AskItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// CancelAskRequest cancels a pending choice Inbox ask card created by the caller Bot.
+message CancelAskRequest {
+  string inbox_item_id = 1 [(api.path) = "inbox_item_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+}
+
+// CancelAskResponse confirms cancellation of a pending choice Inbox ask card.
+message CancelAskResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string state = 3 [(api.go_tag) = 'json:"state"'];
+  optional string work_item_id = 4;
+  optional string reason = 5;
+  optional string resolved_at = 6;
+}
+
+// ProposeBotSoulEditRequest submits a proposed SOUL.md edit for owner diff approval.
+message ProposeBotSoulEditRequest {
+  string proposed_content = 1 [(api.body) = "proposed_content"];
+  optional string reason = 2 [(api.body) = "reason"];
+  bool wait = 3 [(api.body) = "wait"];
+  optional double timeout_seconds = 4 [(api.body) = "timeout_seconds"];
+  optional string expected_revision = 5 [(api.body) = "expected_revision"];
+}
+
+// ProposeBotSoulEditResponse returns the created or resolved SOUL.md diff approval card.
+message ProposeBotSoulEditResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  string bot_name = 5 [(api.go_tag) = 'json:"bot_name"'];
+  string base_sha256 = 6 [(api.go_tag) = 'json:"base_sha256"'];
+  string proposed_sha256 = 7 [(api.go_tag) = 'json:"proposed_sha256"'];
+  string unified_diff = 8 [(api.go_tag) = 'json:"unified_diff"'];
+  int32 added_lines = 9 [(api.go_tag) = 'json:"added_lines"'];
+  int32 removed_lines = 10 [(api.go_tag) = 'json:"removed_lines"'];
+  optional string reason = 11;
+  optional bool approved = 12;
+  optional string note = 13;
+  optional string new_sha256 = 14;
+  optional string updated_at = 15;
+  optional string base_revision = 16;
+}
+
+// CancelBotSoulEditRequest cancels a pending SOUL.md diff proposal created by the caller Bot.
+message CancelBotSoulEditRequest {
+  string inbox_item_id = 1 [(api.path) = "inbox_item_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+}
+
+// CancelBotSoulEditResponse confirms cancellation of a pending SOUL.md diff proposal.
+message CancelBotSoulEditResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string state = 3 [(api.go_tag) = 'json:"state"'];
+  string bot_id = 4 [(api.go_tag) = 'json:"bot_id"'];
+  optional string reason = 5;
+  optional string resolved_at = 6;
+}
+
+// BotCreateOfferProposal describes the normalized pending Bot offer payload.
+message BotCreateOfferProposal {
+  string name = 1 [(api.go_tag) = 'json:"name"'];
+  string role = 2 [(api.go_tag) = 'json:"role"'];
+  optional string avatar_ref = 3;
+  string initial_soul = 4 [(api.go_tag) = 'json:"initial_soul"'];
+  string default_harness_id = 5 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 6;
+  string default_effort = 7 [(api.go_tag) = 'json:"default_effort"'];
+  bool default_fast = 8 [(api.go_tag) = 'json:"default_fast"'];
+  string default_permission_mode = 9 [(api.go_tag) = 'json:"default_permission_mode"'];
+  repeated string project_ids = 10 [(api.go_tag) = 'json:"project_ids"'];
+  repeated string connector_ids = 12 [(api.go_tag) = 'json:"connector_ids"'];
+}
+
+// CreateBotOfferRequest submits a pending Bot creation proposal card for owner approval.
+message CreateBotOfferRequest {
+  string name = 1 [(api.body) = "name"];
+  string role = 2 [(api.body) = "role"];
+  optional string avatar_ref = 3 [(api.body) = "avatar_ref"];
+  string initial_soul = 4 [(api.body) = "initial_soul"];
+  optional string default_harness_id = 5 [(api.body) = "default_harness_id"];
+  optional string default_model = 6 [(api.body) = "default_model"];
+  string default_effort = 7 [(api.body) = "default_effort"];
+  bool default_fast = 8 [(api.body) = "default_fast"];
+  string default_permission_mode = 9 [(api.body) = "default_permission_mode"];
+  repeated string project_ids = 10 [(api.body) = "project_ids"];
+  repeated string connector_ids = 12 [(api.body) = "connector_ids"];
+}
+
+// BotOfferResponse is returned with HTTP 201 Created by POST /v1/bots/offer.
+message BotOfferResponse {
+  string offer_id = 1 [(api.go_tag) = 'json:"offer_id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string node_id = 3 [(api.go_tag) = 'json:"node_id"'];
+  int64 seq = 4 [(api.go_tag) = 'json:"seq"'];
+  string proposer_bot_id = 5 [(api.go_tag) = 'json:"proposer_bot_id"'];
+  string proposer_bot_name = 6 [(api.go_tag) = 'json:"proposer_bot_name"'];
+  BotCreateOfferProposal proposal = 7 [(api.go_tag) = 'json:"proposal"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  optional string created_bot_id = 9;
+  string offered_at = 10 [(api.go_tag) = 'json:"offered_at"'];
+  optional string inbox_item_id = 11;
+}
+
+// GetBotOfferRequest fetches the current status of a previously submitted Bot offer.
+message GetBotOfferRequest {
+  string offer_id = 1 [(api.path) = "offer_id"];
+}
+
+// BotOfferStatusResponse reports the current resolution status and created Bot metadata of an offer.
+message BotOfferStatusResponse {
+  string offer_id = 1 [(api.go_tag) = 'json:"offer_id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string proposer_bot_id = 3 [(api.go_tag) = 'json:"proposer_bot_id"'];
+  string proposer_bot_name = 4 [(api.go_tag) = 'json:"proposer_bot_name"'];
+  string status = 5 [(api.go_tag) = 'json:"status"'];
+  BotCreateOfferProposal proposal = 6 [(api.go_tag) = 'json:"proposal"'];
+  optional string created_bot_id = 7;
+  optional string created_bot_name = 8;
+  string offered_at = 9 [(api.go_tag) = 'json:"offered_at"'];
+  optional string resolved_at = 10;
+  optional string raw_status = 11;
+  optional string inbox_item_id = 12;
+}
+
+// ListBotOffersRequest lists Bot creation offers proposed in the caller session.
+message ListBotOffersRequest {
+  string status = 1 [(api.query) = "status"];
+  optional int32 limit = 2 [
+    (api.query) = "limit",
+    (api.vd) = "@:$==nil || ($>=1 && $<=200); msg:'limit must be an integer between 1 and 200.'"
+  ];
+}
+
+// ListBotOffersResponse returns Bot creation offers proposed in the caller session.
+message ListBotOffersResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated BotOfferStatusResponse items = 2 [(api.go_tag) = 'json:"items"'];
+}
+
+// CancelBotOfferRequest cancels a pending Bot creation offer in the caller session.
+message CancelBotOfferRequest {
+  string offer_id = 1 [(api.path) = "offer_id"];
+  optional string reason = 2 [(api.body) = "reason"];
+}
+
 // BotService manages Bots, Bot folders, memory topics, work items, shared artifacts, and unified Inbox approvals.
 service BotService {
   // List Bot folders
@@ -1997,6 +2214,135 @@ service BotService {
     option (ello.auth.route_auth) = {
       roles: ["local_admin", "ui_client"]
       scope: "api:write"
+      idempotent: true
+    };
+  }
+
+  // Ask user for decision
+  // Submits a structured Needs You choice card bound to a work item and optionally blocks for inline resolution.
+  rpc AskUser(AskUserRequest) returns (AskUserResponse) {
+    option (api.post) = "/v1/ask";
+    option (google.api.http) = {
+      post: "/v1/ask"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:write"
+      idempotent: true
+    };
+  }
+
+  // List agent asks
+  // Lists choice Inbox items scoped to the calling Bot and Session.
+  rpc ListAsks(ListAsksRequest) returns (ListAsksResponse) {
+    option (api.get) = "/v1/ask";
+    option (google.api.http) = {
+      get: "/v1/ask"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:read"
+    };
+  }
+
+  // Cancel pending ask
+  // Cancels a pending choice Inbox ask card created by the caller Bot.
+  rpc CancelAsk(CancelAskRequest) returns (CancelAskResponse) {
+    option (api.post) = "/v1/ask/:inbox_item_id/cancel";
+    option (google.api.http) = {
+      post: "/v1/ask/{inbox_item_id}/cancel"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:write"
+      idempotent: true
+    };
+  }
+
+  // Propose Bot SOUL.md edit
+  // Creates a pending SOUL.md diff approval card for the caller Bot and optionally waits for owner decision.
+  rpc ProposeBotSoulEdit(ProposeBotSoulEditRequest) returns (ProposeBotSoulEditResponse) {
+    option (api.post) = "/v1/bots/soul/propose";
+    option (google.api.http) = {
+      post: "/v1/bots/soul/propose"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:write"
+      idempotent: true
+    };
+  }
+
+  // Cancel Bot SOUL.md proposal
+  // Cancels a pending SOUL.md diff proposal created by the caller Bot.
+  rpc CancelBotSoulEdit(CancelBotSoulEditRequest) returns (CancelBotSoulEditResponse) {
+    option (api.post) = "/v1/bots/soul/proposals/:inbox_item_id/cancel";
+    option (google.api.http) = {
+      post: "/v1/bots/soul/proposals/{inbox_item_id}/cancel"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:write"
+      idempotent: true
+    };
+  }
+
+  // Create Bot creation offer
+  // Submits a pending Bot creation proposal card in the caller session for owner approval.
+  rpc CreateBotOffer(CreateBotOfferRequest) returns (BotOfferResponse) {
+    option (api.post) = "/v1/bots/offer";
+    option (google.api.http) = {
+      post: "/v1/bots/offer"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:write"
+      idempotent: true
+    };
+  }
+
+  // List Bot creation offers
+  // Lists Bot creation offers proposed in the caller session with unified status filtering.
+  rpc ListBotOffers(ListBotOffersRequest) returns (ListBotOffersResponse) {
+    option (api.get) = "/v1/bots/offers";
+    option (google.api.http) = {
+      get: "/v1/bots/offers"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:read"
+    };
+  }
+
+  // Get Bot creation offer
+  // Fetches the current resolution status and created Bot metadata of a Bot creation offer.
+  rpc GetBotOffer(GetBotOfferRequest) returns (BotOfferStatusResponse) {
+    option (api.get) = "/v1/bots/offers/:offer_id";
+    option (google.api.http) = {
+      get: "/v1/bots/offers/{offer_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:read"
+    };
+  }
+
+  // Cancel Bot creation offer
+  // Cancels a pending Bot creation offer proposed in the caller session.
+  rpc CancelBotOffer(CancelBotOfferRequest) returns (BotOfferStatusResponse) {
+    option (api.post) = "/v1/bots/offers/:offer_id/cancel";
+    option (google.api.http) = {
+      post: "/v1/bots/offers/{offer_id}/cancel"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["agent_run"]
+      scope: "approvals:write"
       idempotent: true
     };
   }

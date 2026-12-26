@@ -142,6 +142,82 @@ describe('decodeGlobalEvent & decodeSessionStreamEvent', () => {
     }
   });
 
+  it('decodes Global SSE op: command (workbench.command) and op: navigate (ui.navigate) with zero warnings', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const cmd = decodeGlobalEvent({
+        id: '16',
+        event: 'workbench.command',
+        data: JSON.stringify({
+          seq: 16,
+          event: 'workbench.command',
+          entity: 'workbench',
+          entity_id: 'cmd_16',
+          op: 'command',
+          payload: { command_id: 'cmd_16', action: 'open_tab' },
+          scope: { bot_id: 'bot_1' },
+          at: '2026-12-26T00:00:00Z',
+        }),
+      });
+      expect(cmd).toEqual({
+        kind: 'delta',
+        data: {
+          seq: 16,
+          event: 'workbench.command',
+          entity: 'workbench',
+          entity_id: 'cmd_16',
+          op: 'command',
+          payload: { command_id: 'cmd_16', action: 'open_tab' },
+          scope: { bot_id: 'bot_1' },
+          at: '2026-12-26T00:00:00Z',
+        },
+      });
+
+      const nav = decodeGlobalEvent({
+        id: '17',
+        event: 'ui.navigate',
+        data: JSON.stringify({
+          seq: 17,
+          event: 'ui.navigate',
+          entity: 'workbench',
+          entity_id: 'nav_17',
+          op: 'navigate',
+          payload: {
+            request_id: 'nav_17',
+            target_type: 'work_item',
+            target_id: 'item_1',
+            focus: false,
+            at: '2026-12-26T00:00:01Z',
+          },
+          scope: { bot_id: 'bot_1' },
+          at: '2026-12-26T00:00:01Z',
+        }),
+      });
+      expect(nav).toEqual({
+        kind: 'delta',
+        data: {
+          seq: 17,
+          event: 'ui.navigate',
+          entity: 'workbench',
+          entity_id: 'nav_17',
+          op: 'navigate',
+          payload: {
+            request_id: 'nav_17',
+            target_type: 'work_item',
+            target_id: 'item_1',
+            focus: false,
+            at: '2026-12-26T00:00:01Z',
+          },
+          scope: { bot_id: 'bot_1' },
+          at: '2026-12-26T00:00:01Z',
+        },
+      });
+      expect(warnSpy).not.toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('decodes multiplexed session stream events and rejects malformed frames', () => {
     expect(
       decodeSessionStreamEvent({
@@ -271,5 +347,49 @@ describe('ApiClient streams', () => {
     await expect.poll(() => backend.streamConnections(session.id)).toBe(1);
     backend.dropStreams(session.id, true);
     await expect(dropped).rejects.toBeInstanceOf(NetworkError);
+  });
+
+  it('sends client=gui query parameter on streamGlobalEvents with and without after cursor', async () => {
+    const requestedUrls: string[] = [];
+    const stubFetch: typeof fetch = (input) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      requestedUrls.push(url);
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.close();
+            },
+          }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          },
+        ),
+      );
+    };
+    const api = new ApiClient(
+      { baseUrl: 'http://127.0.0.1:8765', token: 'tok' },
+      stubFetch,
+    );
+    await api.streamGlobalEvents(
+      undefined,
+      { onFrame: () => {} },
+      new AbortController().signal,
+    );
+    await api.streamGlobalEvents(
+      25,
+      { onFrame: () => {} },
+      new AbortController().signal,
+    );
+    expect(requestedUrls).toEqual([
+      'http://127.0.0.1:8765/v1/events/stream?client=gui',
+      'http://127.0.0.1:8765/v1/events/stream?client=gui&after=25',
+    ]);
   });
 });

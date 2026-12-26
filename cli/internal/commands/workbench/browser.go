@@ -61,27 +61,7 @@ func newBrowserProfilesCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(clictx.NoControl("--scope-kind", trimmedScope)); err != nil {
 				return err
 			}
-			if rt.IsAgentRunEnv(cmd) {
-				client, _, err := rt.BridgeClient(cmd, hint)
-				if err != nil {
-					return err
-				}
-				resp, err := client.InternalBrowserPost(cmd.Context(), "profiles", &api.InternalBrowserProfilesPayload{ScopeKind: api.NonEmptyPtr(trimmedScope)})
-				if err != nil {
-					return err
-				}
-				resp = clictx.EnsureSuccessOK(resp)
-				if data, ok := resp["data"].(map[string]any); ok {
-					if data["items"] == nil {
-						data["items"] = []any{}
-					}
-				} else {
-					resp["data"] = map[string]any{"items": []any{}}
-				}
-				return rt.WriteResult(cmd, resp)
-			}
-
-			client, err := rt.RequireHostV1Client(cmd, "ello browser profiles", hint)
+			client, _, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
@@ -113,18 +93,18 @@ func newBrowserTabsCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			client, _, err := rt.BridgeClient(cmd, hint)
+			client, _, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "tabs", &api.InternalBrowserTabsPayload{
+			resp, err := client.ListBrowserTabs(cmd.Context(), &api.ListBrowserTabsRequest{
 				SessionId: api.NonEmptyPtr(sessionID),
 				ProjectId: api.NonEmptyPtr(projectID),
 			})
 			if err != nil {
 				return err
 			}
-			return rt.WriteResult(cmd, clictx.EnsureSuccessOK(resp))
+			return rt.WriteResult(cmd, map[string]any{"ok": true, "items": resp.Items})
 		}),
 	}
 	cmd.Flags().StringVar(&sessionID, "session-id", "", "Filter tabs by session ID")
@@ -160,7 +140,7 @@ func newBrowserOpenCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.InternalBrowserOpenPayload{
+			req := &api.OpenBrowserTabRequest{
 				ProfileId:      strings.TrimSpace(profileID),
 				Url:            resolvedURL,
 				Title:          title,
@@ -168,13 +148,13 @@ func newBrowserOpenCmd(rt *clictx.Runtime) *cobra.Command {
 				ComputerTarget: api.NonEmptyPtr(computerTarget),
 			}
 			if rt.IsDryRun() {
-				return rt.EmitDryRun(cmd, http.MethodPost, "/internal/v1/browser/open", nil, nil, req)
+				return rt.EmitDryRun(cmd, http.MethodPost, "/v1/browser/open", nil, nil, req)
 			}
-			client, _, err := rt.BridgeClient(cmd, hint)
+			client, _, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "open", req)
+			resp, err := client.BrowserPost(cmd.Context(), "open", req)
 			if err != nil {
 				return err
 			}
@@ -206,11 +186,11 @@ func newBrowserSnapshotCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(clictx.OptionalResourceID("--tab-id", tabID)); err != nil {
 				return err
 			}
-			client, _, err := rt.BridgeClient(cmd, hint)
+			client, _, err := rt.V1Client(cmd, hint)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "snapshot", &api.InternalBrowserSnapshotPayload{
+			resp, err := client.BrowserPost(cmd.Context(), "snapshot", &api.CaptureBrowserSnapshotRequest{
 				BrowserTabId:    strings.TrimSpace(tabID),
 				Delta:           api.Ptr(delta),
 				InteractiveOnly: api.Ptr(interactiveOnly),
@@ -253,7 +233,7 @@ func newBrowserScreenshotCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			req := &api.InternalBrowserActionPayload{
+			req := &api.RunBrowserActionRequest{
 				BrowserTabId: strings.TrimSpace(tabID),
 				Action:       "screenshot",
 				Selector:     api.NonEmptyPtr(selector),
@@ -261,11 +241,11 @@ func newBrowserScreenshotCmd(rt *clictx.Runtime) *cobra.Command {
 				TimeoutMs:    int32(timeoutMS),
 			}
 			actionTimeout := time.Duration(timeoutMS) * time.Millisecond
-			client, _, err := rt.BridgeClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+clictx.WaitTimeoutBuffer)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+clictx.WaitTimeoutBuffer)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "action", req)
+			resp, err := client.BrowserPost(cmd.Context(), "action", req)
 			if err != nil {
 				return err
 			}
@@ -330,10 +310,10 @@ func newBrowserActionCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			var extra *api.InternalBrowserActionExtraArgs
-			ensureExtra := func() *api.InternalBrowserActionExtraArgs {
+			var extra *api.BrowserActionExtraArgs
+			ensureExtra := func() *api.BrowserActionExtraArgs {
 				if extra == nil {
-					extra = &api.InternalBrowserActionExtraArgs{}
+					extra = &api.BrowserActionExtraArgs{}
 				}
 				return extra
 			}
@@ -350,7 +330,7 @@ func newBrowserActionCmd(rt *clictx.Runtime) *cobra.Command {
 				ensureExtra().PromptText = promptText
 			}
 
-			req := &api.InternalBrowserActionPayload{
+			req := &api.RunBrowserActionRequest{
 				BrowserTabId: strings.TrimSpace(tabID),
 				Action:       trimmedAction,
 				Url:          api.NonEmptyPtr(targetURL),
@@ -365,18 +345,18 @@ func newBrowserActionCmd(rt *clictx.Runtime) *cobra.Command {
 				req.Value = api.Ptr(value)
 			}
 			if strings.TrimSpace(secretRef) != "" {
-				req.SecretRef = &api.InternalBrowserSecretRef{SecretRef: strings.TrimSpace(secretRef)}
+				req.SecretRef = &api.BrowserSecretRefPayload{SecretRef: strings.TrimSpace(secretRef)}
 			}
 			if rt.IsDryRun() {
-				return rt.EmitDryRun(cmd, http.MethodPost, "/internal/v1/browser/action", nil, nil, req)
+				return rt.EmitDryRun(cmd, http.MethodPost, "/v1/browser/action", nil, nil, req)
 			}
 
 			actionTimeout := time.Duration(timeoutMS) * time.Millisecond
-			client, _, err := rt.BridgeClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+clictx.WaitTimeoutBuffer)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+clictx.WaitTimeoutBuffer)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "action", req)
+			resp, err := client.BrowserPost(cmd.Context(), "action", req)
 			if err != nil {
 				return err
 			}
@@ -434,15 +414,15 @@ func newBrowserBatchCmd(rt *clictx.Runtime) *cobra.Command {
 				ExpectURL:    strings.TrimSpace(expectURL),
 			}
 			if rt.IsDryRun() {
-				return rt.EmitDryRun(cmd, http.MethodPost, "/internal/v1/browser/batch", nil, nil, req)
+				return rt.EmitDryRun(cmd, http.MethodPost, "/v1/browser/batch", nil, nil, req)
 			}
 
 			batchTimeout := browserApprovalWaitTimeout + estimateBatchExecutionTimeout(stepsRaw) + clictx.WaitTimeoutBuffer
-			client, _, err := rt.BridgeClientWithTimeout(cmd, hint, batchTimeout)
+			client, _, err := rt.V1ClientWithTimeout(cmd, hint, batchTimeout)
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "batch", req)
+			resp, err := client.BrowserPost(cmd.Context(), "batch", req)
 			if err != nil {
 				return err
 			}
@@ -473,17 +453,16 @@ func newBrowserCloseCmd(rt *clictx.Runtime) *cobra.Command {
 			if err := clictx.Check(clictx.ResourceID("--tab-id", tabID)); err != nil {
 				return err
 			}
-			req := &api.InternalBrowserClosePayload{
+			req := &api.CloseBrowserTabRequest{
 				BrowserTabId: strings.TrimSpace(tabID),
 				Force:        force,
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
-				Path:   "/internal/v1/browser/close",
+				Path:   "/v1/browser/close",
 				Body:   req,
-				Bridge: true,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				resp, err := client.InternalBrowserPost(cmd.Context(), "close", req)
+				resp, err := client.BrowserPost(cmd.Context(), "close", req)
 				if err != nil {
 					return nil, err
 				}
@@ -517,7 +496,7 @@ func newBrowserHandoffResumeCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			req := &api.InternalBrowserHandoffResumePayload{
+			req := &api.ResumeBrowserHandoffRequest{
 				BrowserTabId: strings.TrimSpace(tabID),
 				Action:       action,
 				Note:         api.NonEmptyPtr(note),
@@ -527,11 +506,10 @@ func newBrowserHandoffResumeCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
-				Path:   "/internal/v1/browser/handoff_resume",
+				Path:   "/v1/browser/handoff-resume",
 				Body:   req,
-				Bridge: true,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				resp, err := client.InternalBrowserPost(cmd.Context(), "handoff_resume", req)
+				resp, err := client.BrowserPost(cmd.Context(), "handoff-resume", req)
 				if err != nil {
 					return nil, err
 				}
@@ -592,11 +570,15 @@ func inspectBrowserBatchFailure(resp map[string]any) (bool, string, string) {
 	}
 	var stepCode, stepMsg string
 	stepFailed := false
-	if data != nil {
+	stepContainer := data
+	if stepContainer == nil {
+		stepContainer = resp
+	}
+	if stepContainer != nil {
 		var rawSteps []any
-		if results, ok := data["results"].([]any); ok {
+		if results, ok := stepContainer["results"].([]any); ok {
 			rawSteps = results
-		} else if steps, ok := data["steps"].([]any); ok {
+		} else if steps, ok := stepContainer["steps"].([]any); ok {
 			rawSteps = steps
 		}
 		for _, rawStep := range rawSteps {

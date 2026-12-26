@@ -332,7 +332,7 @@ type VersionProbeOutcome struct {
 type DetailedVersionProber func(ctx context.Context, binary string) VersionProbeOutcome
 
 // RunEnvBuilder optionally mints per-run subprocess environment variables (such
-// as a single-run ELLO_RUN_TOKEN + ELLO_INTERNAL_URL) along with explicit
+// as a single-run ELLO_RUN_TOKEN + ELLO_URL) along with explicit
 // FilterSubprocessEnv extraPass allowlist entries and a cleanup callback invoked
 // when the run terminates or fails to start.
 type RunEnvBuilder func(ctx context.Context, req scheduler.RunExecRequest) (env map[string]string, extraPass map[string]struct{}, cleanup func())

@@ -16,7 +16,7 @@ import (
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	bridgehandler "github.com/LunaY77/ello/server/biz/handler/agentbridge"
+	bothandler "github.com/LunaY77/ello/server/biz/handler/bot"
 	botinbox "github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
@@ -60,7 +60,7 @@ type runSlotCoordinator struct {
 	released map[string]releasedRunSlot
 }
 
-var _ bridgehandler.SlotReleaser = (*runSlotCoordinator)(nil)
+var _ bothandler.SlotReleaser = (*runSlotCoordinator)(nil)
 
 func newRunSlotCoordinator(db *dal.DBPair, sessions *sessionsvc.Service) *runSlotCoordinator {
 	return &runSlotCoordinator{
@@ -70,12 +70,12 @@ func newRunSlotCoordinator(db *dal.DBPair, sessions *sessionsvc.Service) *runSlo
 	}
 }
 
-// ReleaseSlot implements agentbridge.SlotReleaser for POST /internal/v1/ask (wait=true).
+// ReleaseSlot implements bothandler.SlotReleaser for POST /v1/ask and POST /v1/bots/soul/propose (wait=true).
 func (c *runSlotCoordinator) ReleaseSlot(ctx context.Context, scope workitem.InternalCallerScope, _ string) error {
 	return c.release(ctx, scope.RunID, string(scheduler.RunStatusWaitingForUser))
 }
 
-// ReacquireSlot implements agentbridge.SlotReleaser for POST /internal/v1/ask (wait=true).
+// ReacquireSlot implements bothandler.SlotReleaser for POST /v1/ask and POST /v1/bots/soul/propose (wait=true).
 func (c *runSlotCoordinator) ReacquireSlot(ctx context.Context, scope workitem.InternalCallerScope, _ string) error {
 	return c.reacquire(ctx, scope.RunID)
 }

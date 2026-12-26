@@ -81,7 +81,7 @@ type InternalEventWaitListResponse struct {
 	Items []eventwait.View `json:"items"`
 }
 
-// InternalMailSendResponse is the response envelope for POST /internal/v1/mail/send.
+// InternalMailSendResponse is the response envelope for POST /v1/mail/send.
 type InternalMailSendResponse struct {
 	OK                  bool                    `json:"ok"`
 	Message             *mailbox.BotMessageView `json:"message,omitempty"`
@@ -99,7 +99,7 @@ type InternalMailSendResponse struct {
 	RoutingNote         *string                 `json:"routing_note,omitempty"`
 }
 
-// InternalMailAskResponse is the response envelope for POST /internal/v1/mail/ask.
+// InternalMailAskResponse is the response envelope for POST /v1/mail/ask.
 type InternalMailAskResponse struct {
 	OK                         bool                             `json:"ok"`
 	Status                     mailbox.MailAskStatus            `json:"status"`
@@ -116,14 +116,14 @@ type InternalMailAskResponse struct {
 	TargetLastActivityAt       *string                          `json:"target_last_activity_at,omitempty"`
 }
 
-// InternalMailInboxResponse is the response envelope for POST /internal/v1/mail/inbox.
+// InternalMailInboxResponse is the response envelope for POST /v1/mail/inbox.
 type InternalMailInboxResponse struct {
 	OK              bool                     `json:"ok"`
 	Items           []mailbox.BotMessageView `json:"items"`
 	MailUnreadCount int64                    `json:"mail_unread_count"`
 }
 
-// InternalMailReplyResponse is the response envelope for POST /internal/v1/mail/reply.
+// InternalMailReplyResponse is the response envelope for POST /v1/mail/reply.
 type InternalMailReplyResponse struct {
 	OK                  bool                   `json:"ok"`
 	Message             mailbox.BotMessageView `json:"message"`

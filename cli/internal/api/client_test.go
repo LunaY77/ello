@@ -41,14 +41,16 @@ func TestGeneratedCLIClientOverLoopbackAndUDS(t *testing.T) {
 			Bot: &BotSummary{Id: id, Name: "developer"},
 		})
 	})
-	mux.HandleFunc("POST /internal/v1/memory/search", func(w http.ResponseWriter, r *http.Request) {
-		var req MemorySearchRequest
+	mux.HandleFunc("POST /v1/memory/search", func(w http.ResponseWriter, r *http.Request) {
+		var req PublicMemorySearchRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(MemorySearchResponse{
-			Hits: []MemoryHit{{Path: "MEMORY.md", Snippet: req.Query, Score: 0.99}},
+		_ = json.NewEncoder(w).Encode(PublicMemorySearchResponse{
+			Ok:    true,
+			Scope: "bot",
+			Hits:  []PublicMemorySearchHit{{Path: "MEMORY.md", Snippet: req.Query, Score: 0.99}},
 		})
 	})
 
@@ -76,7 +78,7 @@ func TestGeneratedCLIClientOverLoopbackAndUDS(t *testing.T) {
 		t.Fatalf("expected structured RESOURCE_NOT_FOUND error, got: %v", err)
 	}
 
-	// 2. AF_UNIX socket test for internal bridge endpoint (keep path <= 96 bytes for sockaddr_un).
+	// 2. AF_UNIX socket test for unified /v1/ control-plane endpoint (keep path <= 96 bytes for sockaddr_un).
 	var sockPath string
 	for _, base := range []string{os.TempDir(), `C:\Windows\Temp`, "/tmp"} {
 		dir, mkErr := os.MkdirTemp(base, "ea-")
@@ -117,12 +119,12 @@ func TestGeneratedCLIClientOverLoopbackAndUDS(t *testing.T) {
 		t.Fatalf("NewClient UDS: %v", err)
 	}
 	udsClient := NewClient(udsTr)
-	memResp, err := udsClient.SearchMemory(context.Background(), &MemorySearchRequest{Query: "hertz", Limit: Ptr(int32(5))})
+	memResp, err := udsClient.SearchPublicMemory(context.Background(), &PublicMemorySearchRequest{Query: "hertz", Limit: Ptr(int32(5))})
 	if err != nil {
-		t.Fatalf("SearchMemory over UDS: %v", err)
+		t.Fatalf("SearchPublicMemory over UDS: %v", err)
 	}
 	if len(memResp.Hits) != 1 || memResp.Hits[0].Snippet != "hertz" {
-		t.Fatalf("unexpected SearchMemory response: %+v", memResp)
+		t.Fatalf("unexpected SearchPublicMemory response: %+v", memResp)
 	}
 }
 

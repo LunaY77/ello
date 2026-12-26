@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -99,10 +100,17 @@ func (s *Service) WriteMemoryIndex(
 	if err != nil {
 		return nil, err
 	}
+	etag := ComputeETag(newBytes)
+	s.emitMemoryChange(ctx, "ello://bots/"+botID+"/memory-index", dal.ChangeActionUpdated, map[string]string{"bot_id": botID}, memoryChangePatch{
+		Scope:    "bot",
+		Topic:    "MEMORY.md",
+		URI:      "ello://bots/" + botID + "/memory-index",
+		Revision: etag,
+	})
 	return &IndexDocument{
 		BotID:     botID,
 		Content:   content,
-		ETag:      ComputeETag(newBytes),
+		ETag:      etag,
 		UpdatedAt: updatedAt,
 	}, nil
 }

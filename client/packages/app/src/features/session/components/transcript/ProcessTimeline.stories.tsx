@@ -34,7 +34,7 @@ function tool(
 
 const LONG_THOUGHT_BODY = [
   '**核对 Bot 提案与目录基线**\n需要先确认当前工作区是否包含独立的 `docs/` 与 `design/` 目录，如果缺失则直接检索 `server/biz/handler` 下的 offer 接口定义，确保发起提案卡时字段结构完全符合后端契约。',
-  '**安排只读体检与演示顺序**\n第一步用 `ello` CLI 对当前实例做只读状态检查（工作项、记忆、邮筒与租约），确认无脏数据干扰；第二步通过 Internal Agent Bridge 发起 `release-notes` 创建提案卡，保持 pending 状态交由用户确认。',
+  '**安排只读体检与演示顺序**\n第一步用 `ello` CLI 对当前实例做只读状态检查（工作项、记忆、邮筒与租约），确认无脏数据干扰；第二步调用 `POST /v1/bots/offer` 发起 `release-notes` 创建提案卡，保持 pending 状态交由用户确认。',
   '**验证 Mission Control 依赖联动**\n接着创建父子工作项并设置 `blocked-by` 依赖，完成上游子项后重新拉取树状列表，验证状态是否自动转为可执行，并确认无额外僵尸进程或临时目录残留。',
   '**收尾检查与汇总**\n再次核对所有接口输出与改动文件统计，确认最终正式答复简洁直达结论。',
 ].join('\n\n');
@@ -191,14 +191,14 @@ const LONG_TASK_ITEMS: readonly TimelineInputItem[] = [
     tool: tool('c-read-offer', {
       name: 'Read',
       title: 'Read',
-      subject: 'server/biz/handler/agentbridge/ask_offer.go',
+      subject: 'server/biz/handler/bot/ask_and_offers.go',
       category: 'read',
     }),
   },
   {
     kind: 'commentary',
     id: 'c-cm-2',
-    text: '已从 `agentbridge/ask_offer.go` 确认提案字段，现发起 `release-notes` 创建提案，随后演示任务树阻塞解除。',
+    text: '已从 `bot/ask_and_offers.go` 确认提案字段，现发起 `release-notes` 创建提案，随后演示任务树阻塞解除。',
   },
   {
     kind: 'thought',

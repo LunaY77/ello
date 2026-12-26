@@ -40,7 +40,7 @@
    - **双向对话体验**：白名单用户在飞书私聊或群内 `@Bot`（或引用该 Bot 历史回复）发消息时，自动路由并唤醒对应 Bot 的持久关联会话（未显式 `@` 则交给 `default_bot_id`），Bot 推理生成的回复自动经 `Outbox` 分段回发至原飞书会话。
 3. **GitHub 连接器按 Bot 授权策略与五列调用审计表（`GitHubConnectorPanel`）**：
    - 支持 `gh_cli`、`pat` 与 `github_app` 三种认证模式，实时探测账号登录态、Token 权限 Scope（缺失 `repo`/`workflow` 时给出修复命令提示）、REST API `rate_limit` 剩余水位、SSH Alias 仓库映射、可选 Webhook 路径（`/v1/connectors/:cid/webhooks/github`）及当前活跃 `watch-pr` 监听数。
-   - **分区 A：按 Bot 粒度授权范围（`Bot 授权范围`）**：通过 `全部 Bot`（`mode = "all"`）与 `指定 Bot`（`mode = "allowlist"`）分段器切换控制；切到「指定 Bot」遵循最小权限默认拒绝原则（初始白名单不自动全选，由用户显式勾选开启每个 Bot 开关，Bot 名称零 `@` 前缀、控件下方零灰色副文案）。当未授权 Bot 调用任意 `ello github` 内部桥接指令时，服务端拦截返回 **`403 GITHUB_BOT_FORBIDDEN`** 并立即落盘一条 `denied` 审计记录。
+   - **分区 A：按 Bot 粒度授权范围（`Bot 授权范围`）**：通过 `全部 Bot`（`mode = "all"`）与 `指定 Bot`（`mode = "allowlist"`）分段器切换控制；切到「指定 Bot」遵循最小权限默认拒绝原则（初始白名单不自动全选，由用户显式勾选开启每个 Bot 开关，Bot 名称零 `@` 前缀、控件下方零灰色副文案）。当未授权 Bot 调用任意 `ello github` 指令时，服务端拦截返回 **`403 GITHUB_BOT_FORBIDDEN`** 并立即落盘一条 `denied` 审计记录。
    - **分区 B：调用审计记录表（`调用审计记录`）**：顶部提供结果筛选胶囊（`全部 | 已放行 | 已拦截`）、按 Bot 下拉筛选与刷新按钮；下方以等宽对齐的 **五列表格** 展示持久化于 `connector_audit_logs` 的调用流水——**`时间`、`Bot`、`操作`、`目标`、`结果`**（每条展示 `allowed` 已放行、`denied` 已拦截或 `error` 错误状态）。
 
 ---
@@ -225,17 +225,16 @@ erDiagram
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
+### 5.1 Agent Run 作用域接口（统一 `/v1/*` + `RoleAgentRun` 回环鉴权）
 
-- **Bot 作用域自动化管理（9 条路由）**：
-  - `GET /internal/v1/automations/constraints`：查询当前 Bot 默认引擎与全量引擎实时鉴权模式、`900s` 安全护栏状态与合法枚举（传入其他 Bot 的 `bot_id` 返回 `403 FORBIDDEN`）。
-  - `GET /internal/v1/automations`、`POST /internal/v1/automations`：列表默认仅返回当前 `scope.BotID` 的自动化；创建时 `bot_id` 可选并自动绑定当前 `scope.BotID`，严禁跨 Bot 创建，且严格校验 `project_id`、`worktree_id`、`work_item_id` 与 `target_connector_id` 的 Bot 访问授权（无权一律返 `403 FORBIDDEN`），照常执行 `900s` 最小周期与禁 `parallel` 护栏。
-  - `GET /internal/v1/automations/:automation_id`、`PATCH /internal/v1/automations/:automation_id`、`DELETE /internal/v1/automations/:automation_id`、`POST /internal/v1/automations/:automation_id/run`、`GET /internal/v1/automations/:automation_id/runs`、`GET /internal/v1/automations/:automation_id/runs/:run_id`：均先校验自动化存在（不存在返 `404 RESOURCE_NOT_FOUND`）且归属当前 `scope.BotID`（跨 Bot 一律返 `403 FORBIDDEN`）。
-- **`GET /internal/v1/github/status`**：检查本机 `gh` 认证账号、Token Scope 与剩余 API 配额（先校验按 Bot 授权策略并记入 `connector_audit_logs`）。
-- **`GET /internal/v1/github/pr`**：按 `ref`（兼容 `owner/repo#number` 简写与完整 PR URL）读取或条件刷新 `github_object_snapshots`（含 `state`、`mergeable`、`ci_status`、`unresolved_threads`、`head_sha`）。
-- **`POST /internal/v1/github/watch-pr`**：挂载一次性 PR 监听（兼容 `owner/repo#number` 简写；`--bot` 同时兼容 Bot 名称与 `bot_id`；同一会话对同一 PR 重复调用时原地更新截止时间与提示词，不产生重复监听行）。
-- **`DELETE /internal/v1/github/watch-pr/:wait_id`**：取消指定的 `armed` 监听。
-- **`GET /internal/v1/github/audit`**：查询当前运行 Bot 自身的 GitHub 调用审计记录（按 `outcome`、`cursor`、`limit` 过滤）。
+- **Bot 作用域自动化管理**：
+  - `GET /v1/automations/constraints`：查询当前 Bot 默认引擎与全量引擎实时鉴权模式、`900s` 安全护栏状态与合法枚举（传入其他 Bot 的 `bot_id` 返回 `403 FORBIDDEN`）。
+  - `GET /v1/automations`、`POST /v1/automations`：列表默认仅返回当前 `scope.BotID` 的自动化；创建时 `bot_id` 可选并自动绑定当前 `scope.BotID`，严禁跨 Bot 创建，且严格校验 `project_id`、`worktree_id`、`work_item_id` 与 `target_connector_id` 的 Bot 访问授权（无权一律返 `403 FORBIDDEN`），照常执行 `900s` 最小周期与禁 `parallel` 护栏。
+  - `GET /v1/automations/:automation_id`、`PATCH /v1/automations/:automation_id`、`DELETE /v1/automations/:automation_id`、`POST /v1/automations/:automation_id/run`、`GET /v1/automations/:automation_id/runs`、`GET /v1/automations/:automation_id/runs/:run_id`：均先校验自动化存在（不存在返 `404 RESOURCE_NOT_FOUND`）且归属当前 `scope.BotID`（跨 Bot 一律返 `403 FORBIDDEN`）。
+- **`GET /v1/github/status`**：检查本机 `gh` 认证账号、Token Scope 与剩余 API 配额（先校验按 Bot 授权策略并记入 `connector_audit_logs`）。
+- **`GET /v1/github/pr`**：按 `ref`（兼容 `owner/repo#number` 简写与完整 PR URL）读取或条件刷新 `github_object_snapshots`（含 `state`、`mergeable`、`ci_status`、`unresolved_threads`、`head_sha`）。
+- **`POST /v1/github/watch-pr`** / **`DELETE /v1/github/watch-pr/:wait_id`**：挂载或取消一次性 PR 监听（兼容 `owner/repo#number` 简写；`--bot` 同时兼容 Bot 名称与 `bot_id`；同一会话对同一 PR 重复调用时原地更新截止时间与提示词，不产生重复监听行）。
+- **`GET /v1/connectors/audit-logs`**：查询当前运行 Bot 自身的 GitHub 调用审计记录（按 `outcome`、`cursor`、`limit` 过滤）。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 与统一 `/v1/` CLI 调用）
 

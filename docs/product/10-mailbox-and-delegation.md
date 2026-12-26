@@ -85,7 +85,7 @@ sequenceDiagram
     participant Peer as Bot B Delegation Session
     participant UI as Electron UI (DelegationStreamRow & LiveDelegationPill)
 
-    Caller->>Server: POST /internal/v1/mail/ask (to="researcher", question, wait=true, timeout_seconds=180)
+    Caller->>Server: POST /v1/mail/ask (to="researcher", question, wait=true, timeout_seconds=180)
     Server->>Server: 环路检测 (若自问自答或 A->B->A 互等则直接降级返回 async pending)
     Server->>DB: 写入 bot_messages(kind="question", awaits_answer=1, hop_count+1 <= 6)
     Server->>Server: 80ms 合批窗口聚合同一目标会话待唤醒邮件 (单批 <= 20 条, 记入 mailbox_deliveries)
@@ -94,7 +94,7 @@ sequenceDiagram
     Note over Caller,Server: 热等待期间释放引擎并发槽，彻底防止外部引擎槽位耗尽活锁
     Server->>Server: Run A 状态切为 waiting_for_peer，调用 ReleaseLLMSlot 归还 ConcurrencyGate 槽位
 
-    Peer->>Server: 获得空闲引擎槽位启动 Run B -> 执行调查 -> POST /internal/v1/mail/reply (to_msg_id, body)
+    Peer->>Server: 获得空闲引擎槽位启动 Run B -> 执行调查 -> POST /v1/mail/reply (to_msg_id, body)
     Server->>DB: 校验收件人身份与原消息 awaits_answer=1 -> 写入 reply 消息并置原消息 consumed
 
     alt 热等待未超时 (<= 180s)
@@ -203,22 +203,20 @@ erDiagram
 
 ## 5. 跨端接口、SSE 事件与 CLI 契约
 
-### 5.1 Internal Agent Bridge（供运行期 Bot 调用）
+### 5.1 跨 Bot 邮箱与委派统一 `/v1/` 接口（宿主与 `RoleAgentRun` 共用）
 
 - **跨 Bot 邮箱接口**：
-  - `POST /internal/v1/mail/send`：发送 `status`（默认）/ `task` / `question` / `handoff` / `broadcast` 消息。
-  - `POST /internal/v1/mail/ask`：发起提问；`wait=true` 时经 `ReleaseLLMSlot` 挂起等待（默认 `180s`），超时或异常返回 `target_state`、`waiting_for_user`、`pending_approvals`。
-  - `POST /internal/v1/mail/inbox`：按 `swarm_id` 拉取收件箱（默认 `include_queued=true` 一并返回排在 `run_queue_items` 中的消息及其 `delivery_state` / `queued_at` / `queued_reason` / `queue_item_id`），支持 `consume=true` 批量标为已读并自动取消对应的重复排队唤醒项。
-  - `POST /internal/v1/mail/reply`：仅允许原收件 Bot/会话对 `awaits_answer=1` 的消息回信（冷唤醒默认走 `PrioritySwarmCritical` 高优先级）。
-- **Swarm 编排接口**：
-  - `POST /internal/v1/swarm/spawn`：支持单任务与批量任务数组（`items[]` <= 100），完整接收 `work_item_id`、`worktree_id`、`worktree_mode`（`new_child` / `existing_shared_readonly` / `existing_exclusive`）、`depends_on_task_ids`、`verification_policy`、`max_attempts` 与 `dispatch_run`。
-  - `POST /internal/v1/swarm/status`：返回任务清单、统计计数及每个活跃任务的实时运行态、阻塞审批诊断与 `coordinator_wake`（`{message_id, state, queued_at, delivered_at}`，经 O(1) 批量查询水合；统一对外透出 `awaiting_verification` 独立状态、`active_receipt_id` 与水合后的 `verification_policy`；终态与 `awaiting_verification` 清空 `active_run_status`，排队中返回 `"queued"`）。
-  - `POST /internal/v1/swarm/wait`：同步等待指定 Swarm 任务进入目标态（`until`: `actionable` / `awaiting_verification` / `terminal`，默认超时 `300s`、上限 `3600s`）。等待窗口 `>= 5s` 时复用 `ReleaseLLMSlot` 让出引擎并发槽防活锁，异常进入终态时即使 `--until awaiting_verification` 也立即返回 `matched_until: false` 防傻等；被内联唤醒的 Coordinator 直接将通知 `bot_message` 置为已消费并免除冗余二次冷唤醒。
-  - `POST /internal/v1/swarm/reassign`：原子作废旧派发、迁移工作树租约并唤醒新执行者（支持恢复孤儿或熔断后的 `failed` 任务）。
-  - `POST /internal/v1/swarm/submit`：校验 `<= 4 KiB` 结构化交接单并执行干净工作区校验命令与 `expected_outputs` 门禁生成 `vrc_*` 回执（记录 `cwd`、`stdout_tail`/`stderr_tail`；进入 `awaiting_verification` 立即唤醒协调者；无 `verification_policy` 时校验通过直接完结）。
-  - `POST /internal/v1/swarm/review`：第三方审阅 Bot 提交 `approved` 或 `changes_requested`（触发自动返工或超限熔断）。
-  - `POST /internal/v1/swarm/complete`：完结无校验门禁任务或上报 `blocked` / `failed`，终态自动投递完工通知并调用 `SubmitMessage` 唤醒空闲 Coordinator。
-  - `POST /internal/v1/swarm/cancel`：协调者取消非终态任务，真实终止运行中或排队中的 Worker Run、释放工作树租约并原子置为 `cancelled`（Worker 或跨 Swarm 调用返 `403`，终态返 `409`）。
+  - `POST /v1/mail/send`：发送 `status`（默认）/ `task` / `question` / `handoff` / `broadcast` 消息（透传跨 Bot W3C `traceparent`）。
+  - `POST /v1/mail/ask`：发起提问；`wait=true` 时经 `ReleaseLLMSlot` 挂起等待（默认 `180s`），超时或异常返回 `target_state`、`waiting_for_user`、`pending_approvals`。
+  - `POST /v1/mail/inbox`：按 `swarm_id` 拉取收件箱（默认 `include_queued=true` 一并返回排在 `run_queue_items` 中的消息及其 `delivery_state` / `queued_at` / `queued_reason` / `queue_item_id`），支持 `consume=true` 批量标为已读并自动取消对应的重复排队唤醒项。
+  - `POST /v1/mail/reply`：仅允许原收件 Bot/会话对 `awaits_answer=1` 的消息回信（冷唤醒默认走 `PrioritySwarmCritical` 高优先级）。
+- **委派编排接口（`/v1/delegate/*`）**：
+  - `POST /v1/delegate/start`：支持单任务与批量任务，完整接收 `work_item_id`、`worktree_id`、`worktree_mode`（`new_child` / `existing_shared_readonly` / `existing_exclusive`）、`depends_on_task_ids`、`verification_policy`、`max_attempts` 与 `dispatch_run`。
+  - `POST /v1/delegate/followup`：向已有委派或终态任务追发续办消息、改派或重新唤醒。
+  - `GET /v1/delegate/status`：返回任务清单、统计计数及每个活跃任务的实时运行态、阻塞审批诊断与 `coordinator_wake`（`{message_id, state, queued_at, delivered_at}`，经 O(1) 批量查询水合；终态与 `awaiting_verification` 清空 `active_run_status`，排队中返回 `"queued"`）。
+  - `POST /v1/delegate/wait`：同步等待指定任务进入目标态（`until`: `actionable` / `awaiting_verification` / `terminal`，默认超时 `300s`、上限 `3600s`）。等待窗口 `>= 5s` 时复用 `ReleaseLLMSlot` 让出引擎并发槽防活锁。
+  - `POST /v1/delegate/done`：提交交付验收与完工状态（或上报 `blocked` / `failed`），校验通过进入终态或唤醒协调者。
+  - `POST /v1/delegate/cancel`：协调者取消非终态任务，真实终止运行中或排队中的 Worker Run、释放工作树租约并原子置为 `cancelled`（Worker 或跨组调用返 `403`，终态返 `409`）。
 
 ### 5.2 Public Control Plane（供桌面端 / Web UI 调用）
 

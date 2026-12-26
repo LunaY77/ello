@@ -15,6 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/middleware"
+	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -62,7 +63,7 @@ func TestIdempotencyStoreAdapterSQLitePersistence(t *testing.T) {
 	}
 }
 
-func TestBootstrapAdaptersAndInternalBridgeLoopbackGuard(t *testing.T) {
+func TestBootstrapAdaptersAndAgentRunLoopbackGuard(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -101,7 +102,6 @@ func TestBootstrapAdaptersAndInternalBridgeLoopbackGuard(t *testing.T) {
 	rt, err := app.New(ctx, app.Options{
 		Config:       cfg,
 		DataDir:      tmp,
-		InternalAddr: "127.0.0.1:0",
 		RefusePublic: true,
 	})
 	if err != nil {
@@ -129,7 +129,18 @@ func TestBootstrapAdaptersAndInternalBridgeLoopbackGuard(t *testing.T) {
 		t.Fatalf("expected populated observability summary in bootstrap response, got %+v", boot.GetObservability())
 	}
 
-	// 3. InternalHertz MUST enforce BindLoopback and reject LAN and Tailscale peers with 403.
+	// 3. Unified Hertz listener MUST enforce loopback-only for RoleAgentRun ert_* tokens,
+	//    rejecting LAN, Tailscale, and public peers with 403 while allowing loopback (200).
+	runTok, err := rt.RunTokens.Issue(workitem.InternalCallerScope{
+		RunID:     "run_loop_guard",
+		SessionID: "sess_loop_guard",
+		BotID:     "bot_loop_guard",
+	}, app.DefaultRunTokenTTL)
+	if err != nil {
+		t.Fatalf("Issue run token: %v", err)
+	}
+	defer rt.RunTokens.Revoke(runTok)
+
 	for _, tc := range []struct {
 		name     string
 		remoteIP string
@@ -138,16 +149,17 @@ func TestBootstrapAdaptersAndInternalBridgeLoopbackGuard(t *testing.T) {
 		{name: "lan_peer_rejected", remoteIP: "192.168.1.50", wantCode: http.StatusForbidden},
 		{name: "tailscale_peer_rejected", remoteIP: "100.64.1.10", wantCode: http.StatusForbidden},
 		{name: "public_peer_rejected", remoteIP: "203.0.113.10", wantCode: http.StatusForbidden},
-		{name: "loopback_reaches_auth_gate", remoteIP: "127.0.0.1", wantCode: http.StatusUnauthorized},
+		{name: "loopback_allowed", remoteIP: "127.0.0.1", wantCode: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rc := hertzapp.NewContext(0)
 			rc.Request.SetMethod(consts.MethodGet)
-			rc.Request.SetRequestURI("/internal/v1/items")
+			rc.Request.SetRequestURI("/v1/items")
+			rc.Request.Header.Set("Authorization", "Bearer "+runTok)
 			rc.SetConn(stubRemoteAddrConn{addr: &net.TCPAddr{IP: net.ParseIP(tc.remoteIP), Port: 54321}})
-			rt.InternalHertz.ServeHTTP(ctx, rc)
+			rt.Hertz.ServeHTTP(ctx, rc)
 			if got := rc.Response.StatusCode(); got != tc.wantCode {
-				t.Fatalf("InternalHertz from %s status = %d, want %d (body=%s)", tc.remoteIP, got, tc.wantCode, string(rc.Response.Body()))
+				t.Fatalf("Hertz ert_ from %s status = %d, want %d (body=%s)", tc.remoteIP, got, tc.wantCode, string(rc.Response.Body()))
 			}
 		})
 	}

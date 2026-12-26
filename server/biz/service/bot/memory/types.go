@@ -323,14 +323,14 @@ type UndoTidyResult struct {
 }
 
 // InternalSearchHit represents a matched memory snippet returned alongside
-// topic metadata in POST /internal/v1/memory/search.
+// topic metadata in POST /v1/memory/search.
 type InternalSearchHit struct {
 	Path    string  `json:"path"`
 	Snippet string  `json:"snippet"`
 	Score   float64 `json:"score"`
 }
 
-// InternalSearchItem represents a single topic match returned to internal agent runs.
+// InternalSearchItem represents a single topic match returned by memory search.
 type InternalSearchItem struct {
 	Topic       string `json:"topic"`
 	Description string `json:"description"`
@@ -340,7 +340,7 @@ type InternalSearchItem struct {
 	Scope       string `json:"scope"`
 }
 
-// InternalSearchResult is returned by POST /internal/v1/memory/search.
+// InternalSearchResult is returned by POST /v1/memory/search.
 type InternalSearchResult struct {
 	OK    bool                 `json:"ok"`
 	Scope string               `json:"scope"`
@@ -348,7 +348,7 @@ type InternalSearchResult struct {
 	Hits  []InternalSearchHit  `json:"hits,omitempty"`
 }
 
-// InternalReadData holds the strongly typed topic document returned by internal memory read.
+// InternalReadData holds the strongly typed topic document returned by scoped memory read.
 type InternalReadData struct {
 	Topic       string `json:"topic"`
 	Description string `json:"description"`
@@ -360,7 +360,7 @@ type InternalReadData struct {
 	Scope       string `json:"scope"`
 }
 
-// InternalReadResult is returned by POST /internal/v1/memory/read.
+// InternalReadResult holds a scoped memory topic read result.
 type InternalReadResult struct {
 	OK    bool             `json:"ok"`
 	Scope string           `json:"scope"`
@@ -383,7 +383,7 @@ func (r *InternalReadResult) Redact(fn func(string) string) {
 	r.Data.Scope = fn(r.Data.Scope)
 }
 
-// InternalWriteData holds the strongly typed receipt returned by internal memory write.
+// InternalWriteData holds the strongly typed receipt returned by scoped memory write.
 type InternalWriteData struct {
 	Topic    string `json:"topic"`
 	Revision string `json:"revision"`
@@ -391,7 +391,7 @@ type InternalWriteData struct {
 	Scope    string `json:"scope"`
 }
 
-// InternalWriteResult is returned by POST /internal/v1/memory/write.
+// InternalWriteResult holds a scoped memory topic write result.
 type InternalWriteResult struct {
 	OK    bool              `json:"ok"`
 	Scope string            `json:"scope"`
@@ -399,7 +399,7 @@ type InternalWriteResult struct {
 	Data  InternalWriteData `json:"data"`
 }
 
-// InternalListResult is returned by GET /internal/v1/memory.
+// InternalListResult holds a paginated scoped memory topic list result.
 type InternalListResult struct {
 	OK         bool                 `json:"ok"`
 	Scope      string               `json:"scope"`
@@ -408,7 +408,7 @@ type InternalListResult struct {
 	HasMore    bool                 `json:"has_more"`
 }
 
-// InternalDeleteResult is returned by POST /internal/v1/memory/delete.
+// InternalDeleteResult holds a scoped memory topic delete result.
 type InternalDeleteResult struct {
 	OK      bool   `json:"ok"`
 	Scope   string `json:"scope"`
@@ -430,6 +430,13 @@ func (r *InternalWriteResult) Redact(fn func(string) string) {
 type botSoulPatch struct {
 	SoulRevision string `json:"soul_revision"`
 	ETag         string `json:"etag"`
+}
+
+type memoryChangePatch struct {
+	Scope    string `json:"scope"`
+	Topic    string `json:"topic"`
+	URI      string `json:"uri"`
+	Revision string `json:"revision,omitempty"`
 }
 
 type tidyPatch struct {

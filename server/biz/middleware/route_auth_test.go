@@ -124,19 +124,50 @@ func TestBuildRouteMiddlewarePolicies(t *testing.T) {
 		t.Fatalf("draining public write status = %d, want 503", w.Code)
 	}
 
-	// 6. Nil verifier omits Auth while preserving Idempotency for unit tests.
-	if chain := middleware.BuildRouteMiddleware(middleware.RouteMiddlewareConfig{}, middleware.RoutePolicy{
+	// 6. Nil verifier MUST fail closed (HTTP 503) for non-public routes and never execute handlers.
+	nilVerH := server.New(server.WithTransport(standard.NewTransporter))
+	nilCalled := false
+	nilVerH.GET("/v1/no-verifier-read", append(middleware.BuildRouteMiddleware(middleware.RouteMiddlewareConfig{}, middleware.RoutePolicy{
 		Roles: []middleware.Role{middleware.RoleLocalAdmin},
 		Scope: middleware.ScopeAPIRead,
-	}); len(chain) != 0 {
-		t.Fatalf("nil verifier read policy produced %d middlewares, want 0", len(chain))
+	}), func(_ context.Context, c *app.RequestContext) {
+		nilCalled = true
+		c.JSON(consts.StatusOK, map[string]bool{"ok": true})
+	})...)
+	wNil := ut.PerformRequest(nilVerH.Engine, consts.MethodGet, "/v1/no-verifier-read", nil)
+	if nilCalled {
+		t.Fatal("downstream handler executed despite nil Verifier on protected route")
 	}
-	if chain := middleware.BuildRouteMiddleware(middleware.RouteMiddlewareConfig{Idempotency: idemStore}, middleware.RoutePolicy{
+	if wNil.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil verifier protected route status = %d, want 503 (body=%s)", wNil.Code, wNil.Body.String())
+	}
+	nilEnv := decodeErrEnvelope(t, wNil.Body.Bytes())
+	if nilEnv.Error.Key != errno.ServiceUnavailable.Key || nilEnv.Error.Details["reason"] != "route_auth_verifier_missing" {
+		t.Fatalf("unexpected nil verifier error envelope: %+v", nilEnv)
+	}
+
+	// 7. NewRouteMiddlewareConfig shares a single Idempotency middleware instance
+	// across distinct routes, rejecting cross-route key reuse with 409.
+	sharedCfg := middleware.NewRouteMiddlewareConfig(verifier, fakeDrainChecker{draining: false}, middleware.NewMemoryIdempotencyStore())
+	sharedH := server.New(server.WithTransport(standard.NewTransporter))
+	sharedPolicy := middleware.RoutePolicy{
 		Roles:      []middleware.Role{middleware.RoleLocalAdmin},
 		Scope:      middleware.ScopeAPIWrite,
 		Idempotent: true,
-	}); len(chain) != 1 {
-		t.Fatalf("nil verifier idempotent policy produced %d middlewares, want 1", len(chain))
+	}
+	sharedH.POST("/v1/shared-a", append(middleware.BuildRouteMiddleware(sharedCfg, sharedPolicy), okHandler)...)
+	sharedH.POST("/v1/shared-b", append(middleware.BuildRouteMiddleware(sharedCfg, sharedPolicy), okHandler)...)
+	if w := ut.PerformRequest(sharedH.Engine, consts.MethodPost, "/v1/shared-a",
+		&ut.Body{Body: strings.NewReader(`{"x":1}`), Len: 7},
+		ut.Header{Key: "Authorization", Value: "Bearer tok-admin"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "shared-key-1"}); w.Code != http.StatusOK {
+		t.Fatalf("shared-a status = %d, want 200", w.Code)
+	}
+	if w := ut.PerformRequest(sharedH.Engine, consts.MethodPost, "/v1/shared-b",
+		&ut.Body{Body: strings.NewReader(`{"x":1}`), Len: 7},
+		ut.Header{Key: "Authorization", Value: "Bearer tok-admin"},
+		ut.Header{Key: middleware.IdempotencyKeyHeader, Value: "shared-key-1"}); w.Code != http.StatusConflict {
+		t.Fatalf("shared-b cross-route idempotency conflict status = %d, want 409", w.Code)
 	}
 }
 

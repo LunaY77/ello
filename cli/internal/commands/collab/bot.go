@@ -165,7 +165,7 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.InternalProposeBotSoulEditRequest{
+			req := &api.ProposeBotSoulEditRequest{
 				ProposedContent:  proposed,
 				Reason:           api.NonEmptyPtr(reason),
 				ExpectedRevision: api.NonEmptyPtr(expectedRevision),
@@ -183,13 +183,13 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 				httpTimeout = time.Duration(waitCap*float64(time.Second)) + clictx.WaitTimeoutBuffer
 			}
 			return rt.ExecMutation(cmd, proposeHint, clictx.MutationSpec{
-				Method:  http.MethodPost,
-				Path:    "/internal/v1/bots/soul/propose",
-				Body:    req,
-				Bridge:  true,
-				Timeout: httpTimeout,
+				Method:    http.MethodPost,
+				Path:      "/v1/bots/soul/propose",
+				Body:      req,
+				AgentOnly: true,
+				Timeout:   httpTimeout,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
-				resp, callErr := client.ProposeBotSoulEdit(cmd.Context(), req)
+				resp, callErr := client.ProposeBotSoulEditRaw(cmd.Context(), req)
 				if callErr != nil {
 					return nil, clictx.ResultOptions{}, callErr
 				}
@@ -234,12 +234,12 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 				dryBody["reason"] = cleanReason
 			}
 			return rt.ExecSimpleMutation(cmd, cancelHint, clictx.MutationSpec{
-				Method: http.MethodPost,
-				Path:   "/internal/v1/bots/soul/proposals/" + inboxID + "/cancel",
-				Body:   dryBody,
-				Bridge: true,
+				Method:    http.MethodPost,
+				Path:      "/v1/bots/soul/proposals/" + inboxID + "/cancel",
+				Body:      dryBody,
+				AgentOnly: true,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
+				return client.CancelBotSoulEdit(cmd.Context(), &api.CancelBotSoulEditRequest{
 					InboxItemId: inboxID,
 					Reason:      api.NonEmptyPtr(cleanReason),
 				})
@@ -398,7 +398,7 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 	}
 
 	if inAgentRun {
-		payload := &api.InternalBotOfferRequest{
+		payload := &api.CreateBotOfferRequest{
 			Name:                  name,
 			Role:                  opts.role,
 			AvatarRef:             api.NonEmptyPtr(opts.avatar),
@@ -412,10 +412,10 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 			ConnectorIds:          opts.connectors,
 		}
 		return rt.ExecMutation(cmd, hint, clictx.MutationSpec{
-			Method: http.MethodPost,
-			Path:   "/internal/v1/bots/offer",
-			Body:   payload,
-			Bridge: true,
+			Method:    http.MethodPost,
+			Path:      "/v1/bots/offer",
+			Body:      payload,
+			AgentOnly: true,
 		}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
 			resp, callErr := client.CreateBotOffer(cmd.Context(), payload)
 			if callErr != nil {

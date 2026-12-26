@@ -47,8 +47,7 @@ flowchart TB
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
-        PublicHertz["公开控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 164 路径 / 214 操作 · SSE / WS)"]
-        InternalHertz["本机 Internal Agent Bridge\n(独立 Hertz · 127.0.0.1:0 或 0600 UDS · /internal/v1/* 68 条路由)"]
+        PublicHertz["统一控制面 Hertz\n(standard.NewTransporter · 默认 127.0.0.1:18421 · /v1/* 269 操作 · SSE / WS · RoleAgentRun 回环隔离)"]
         AppRoot["server/biz/app 组合根\n(构造器 DI · DrainState 停机 · RunTokenStore)"]
         Services["11 个领域服务（server/biz/service/）\n(auth / automation / bot / connector / harness / hostbridge / orchestrate / permission / session / workspace / workspacert)"]
         Harnesses["4 大执行引擎（biz/service/harness/）\n(native / claude / codex / agy)"]
@@ -58,7 +57,6 @@ flowchart TB
         Obs["log/slog + SecretRedactor + OpenTelemetry / Langfuse v4"]
 
         PublicHertz --> AppRoot
-        InternalHertz --> AppRoot
         AppRoot --> Services
         Services --> Harnesses
         Harnesses -->|"窄接口回调注入"| AgentPkg
@@ -82,8 +80,7 @@ flowchart TB
     Desktop <-->|"WS /v1/hosts/bridge (本机同屏浏览器联动)"| PublicHertz
     Client -->|"HTTP / SSE / WS (Bearer 或 30s stream-ticket)"| PublicHertz
     ElloCLI -->|"读 server.json + api.token"| Discovery
-    ElloCLI -->|"公开管理契约 (/v1/*)"| PublicHertz
-    ElloCLI -.->|"单 Run 临时令牌 (/internal/v1/*)"| InternalHertz
+    ElloCLI -->|"统一控制面契约 (/v1/* · 宿主令牌或回环 ert_* 令牌)"| PublicHertz
     Harnesses -.->|"子进程最小环境注入调用"| ElloCLI
     NodeAgent <-->|"WS /v1/hosts/bridge (JSON-RPC 2.0)"| PublicHertz
     Channels <-->|"Connector Adapter / Outbox"| Services
@@ -97,9 +94,8 @@ flowchart TB
 | 配置项 | 全端统一默认值 | 覆盖优先级 | 工程约束 |
 | :--- | :--- | :--- | :--- |
 | **运行时数据目录** | **`~/.ello`** | `--data-dir` > `ELLO_DATA_DIR` > `ELLO_HOME` > `~/.ello` | 所有密钥文件经 `pkg/safefs` 校验祖先链无软链/NTFS Junction 后以 `0600` 写入 |
-| **公开监听地址** | **`127.0.0.1:18421`** | `--addr` > `ELLO_SERVER_ADDR` > YAML `server.addr` > `127.0.0.1:18421` | 支持 `127.0.0.1:0` 动态端口（多 Worktree 并行测试零冲突） |
+| **监听地址** | **`127.0.0.1:18421`** | `--addr` > `ELLO_SERVER_ADDR` > YAML `server.addr` > `127.0.0.1:18421` | 单一控制面监听；支持 `127.0.0.1:0` 动态端口（多 Worktree 并行测试零冲突），`RoleAgentRun` 请求强制校验传输层物理回环或 UDS |
 | **服务发现文件** | **`~/.ello/run/server.json`** | 随数据目录自动派生 | 守护进程就绪后由 `safefs.ReplaceFileAtomic` 原子发布 `{"url","pid","started_at"}`，正常停机且 PID 匹配时自动清理 |
-| **内部桥接监听** | **`127.0.0.1:0`**（或 `unix://`） | `--internal-addr` > `ELLO_INTERNAL_ADDR` | 强制 `BindModeLoopback`，配置非回环地址启动直接报错拒绝 |
 
 桌面端启动与 CLI 寻址流程：
 1. **优先发现已有实例**：Electron 主进程与 `ello` CLI 启动时优先读取 `~/.ello/run/server.json`，校验记录的 `pid` 存活并请求 `/healthz`；
@@ -201,10 +197,10 @@ erDiagram
 
 | 模块 | 目录级路径 | 职责范围 | 硬性隔离红线 |
 | :--- | :--- | :--- | :--- |
-| **契约定义层** | `idl/{public,internal}/` | 11 份公开 Protobuf 与 4 份内部桥接 Protobuf | 唯一接口契约源；公开 `docs/openapi.json` 严格保持 **0 条 `/internal/` 路径** |
+| **契约定义层** | `idl/public/` | 11 份统一 `/v1/*` 控制面 Protobuf | 唯一接口契约源；`docs/openapi.json` 严格保持 **0 条 `/internal/` 路径** |
 | **守护进程入口** | `server/cmd/ello-server/` | Cobra 命令行树（`serve` / `db migrate` / `devices` / `telemetry export` / `version`） | `main.go <= 120` 行薄入口；不含业务编排逻辑 |
-| **组合根装配层** | `server/biz/app/` | 构造器 DI 装配、双 Hertz 实例、单 Run 令牌存储、窄接口桥接器与 `DrainState` 停机编排 | 零全局可变 Handler 单例；统一管理资源初始化与逆序释放 |
-| **传输与协议层** | `server/biz/{router,handler,middleware,pack}/` | 11 域生成式 DI 路由、`StrictBinder` 反走私参数绑定、鉴权/网络边界/幂等中间件与 SSE/WS 网关 | `biz/handler/**` 严禁 import `biz/dal/**`，严禁使用裸 `map[string]any` 绕过 Proto DTO |
+| **组合根装配层** | `server/biz/app/` | 构造器 DI 装配、单一控制面 Hertz 实例、单 Run 令牌存储、窄接口桥接器与 `DrainState` 停机编排 | 零全局可变 Handler 单例；统一管理资源初始化与逆序释放 |
+| **传输与协议层** | `server/biz/{router,handler,middleware,pack}/` | 10 域生成式 DI 路由、`StrictBinder` 反走私参数绑定、声明式 `(ello.auth.route_auth)` 鉴权/回环守卫/幂等中间件与 SSE/WS 网关 | `biz/handler/**` 严禁 import `biz/dal/**`，严禁使用裸 `map[string]any` 绕过 Proto DTO |
 | **领域服务层** | `server/biz/service/` | 11 个顶层业务域及内聚子包（如 `bot/{inbox,memory,workitem}`、`harness/{core,native,claude,codex,agy,skills}`、`orchestrate/{swarm,mailbox,automation}`） | 跨领域调用通过 `ports` 窄接口解耦，禁止环形依赖 |
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
@@ -226,21 +222,21 @@ sequenceDiagram
     participant App as biz/app.New & Serve
     participant DB as dal.DBPair (SQLite WAL)
     participant Sched as session/scheduler
-    participant Listeners as Public Hertz & Internal Bridge
+    participant Listeners as Unified Control-Plane Hertz
 
     CLI->>App: 加载 YAML + Env + Flags 校验配置
     App->>App: 初始化 SecretRedactor / gopool PanicHandler / OTel Tracer
     App->>App: 原子加载或签发 api.token、connector.key、server_identity.json
     App->>DB: Open WriterDB(1) + ReaderDB(4) -> goose 迁移 -> PRAGMA foreign_key_check
-    App->>App: 构造 11 域 Service/Handler + 注册 SetOnCommittedChange + 释放内置 skills/ello
+    App->>App: 构造 10 域 DI 路由与 11 域 Service + 注册 SetOnCommittedChange + 释放内置 skills/ello
     App->>Sched: RecoverOnStartup()：未完结 Run 标 interrupted、恢复可重试 Swarm 派发、排空空闲队列
-    App->>Listeners: 并发启动 18421 公开监听与 127.0.0.1:0 内部桥接监听
-    Listeners-->>App: 双监听 Dial 探活通过
+    App->>Listeners: 启动 18421 统一控制面监听
+    Listeners-->>App: Dial 探活通过
     App->>App: 原子发布 ~/.ello/run/server.json 与 --ready-file
-    Note over App,Listeners: 正常运行期（接收 HTTP / SSE / WS 与内部 Agent 回呼）
+    Note over App,Listeners: 正常运行期（接收宿主机/客户端 HTTP/SSE/WS 与本机回环 Agent Run /v1/* 请求）
     CLI->>App: 收到 SIGINT / SIGTERM -> 触发 5s 有界 Shutdown
     App->>App: 1. 开启 DrainState（新写请求立即返回 503 SERVER_DRAINING）
-    App->>Listeners: 2. CloseAllWS(1001) + 关闭公开/内部 Hertz 与活跃 SSE 流
+    App->>Listeners: 2. CloseAllWS(1001) + 关闭 Hertz 与活跃 SSE 流
     App->>Sched: 3. 停止自动化/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树
     App->>DB: 4. 清理自身 run/server.json -> 关闭 ReaderDB/WriterDB -> Flush OTel Spans
 ```
@@ -251,9 +247,9 @@ sequenceDiagram
 
 ### 6.1 关键架构取舍
 
-1. **采用「独立 `ello` CLI + 本机 Internal Agent Bridge」，而非向外部 CLI 注入临时 MCP 配置**：
+1. **采用「独立 `ello` CLI + 单一 `/v1/` 控制面回环 `RoleAgentRun` 鉴权」，而非向外部 CLI 注入临时 MCP 配置**：
    - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
-   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 与统一 `/v1/*` 受限路由），每轮 Run 签发一次性 `ert_*` `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），并由 `ello` CLI 内嵌自包含离线手册（`ello skills get ello [--reference <topic>]` 与 `ello schema`），让四大引擎零污染调用宿主能力（详见 [AX-First CLI 与自包含技能分发架构](../backend/cli-ax-and-skills-architecture.md) 与 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
+   - Ello 在单一控制面 `/v1/*` 监听器上通过声明式 `(ello.auth.route_auth)` 与物理回环约束接纳单次 Run 临时令牌 `ert_*`（`ELLO_RUN_TOKEN`，绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），并由 `ello` CLI 内嵌自包含离线手册（`ello skills get ello [--reference <topic>]` 与 `ello schema`），让四大引擎零污染调用宿主能力（详见 [AX-First CLI 与自包含技能分发架构](../backend/cli-ax-and-skills-architecture.md) 与 [控制面架构](../backend/control-plane.md)）。
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
    - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：

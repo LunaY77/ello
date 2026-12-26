@@ -300,7 +300,8 @@ func (h *Handler) ReplyBotMail(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
-// CreateEventWait handles POST /v1/waits.
+// CreateEventWait handles POST /v1/waits, propagating W3C traceparent/tracestate
+// headers so deferred event wakeups preserve cross-Bot OTel parent-child spans.
 func (h *Handler) CreateEventWait(ctx context.Context, c *app.RequestContext) {
 	if err := h.requireEventWaits(); err != nil {
 		pack.Error(c, err)
@@ -311,12 +312,16 @@ func (h *Handler) CreateEventWait(ctx context.Context, c *app.RequestContext) {
 		if err != nil {
 			return InternalEventWaitResponse{}, err
 		}
+		if req.TimeoutSeconds != nil && (*req.TimeoutSeconds <= 0 || *req.TimeoutSeconds > 7*86400) {
+			return InternalEventWaitResponse{}, errno.ValidationError.WithMessage("timeout_seconds must be > 0 and <= 604800.")
+		}
 		var deadline *time.Time
 		if parsed, ok, err := parseOptionalRFC3339(req.DeadlineAt); err != nil {
 			return InternalEventWaitResponse{}, err
 		} else if ok {
 			deadline = &parsed
 		}
+		tp, ts := extractTraceHeaders(c, nil, nil)
 		view, err := h.eventWaits.Create(ctx, eventwait.CreateInput{
 			TargetBotID:     scope.BotID,
 			TargetSessionID: scope.SessionID,
@@ -326,6 +331,8 @@ func (h *Handler) CreateEventWait(ctx context.Context, c *app.RequestContext) {
 			Timeout:         timeoutFromSeconds(req.TimeoutSeconds),
 			DeadlineAt:      deadline,
 			PromptNote:      strings.TrimSpace(req.GetPromptNote()),
+			Traceparent:     derefTrimmed(tp),
+			Tracestate:      derefTrimmed(ts),
 		})
 		if err != nil {
 			return InternalEventWaitResponse{}, err

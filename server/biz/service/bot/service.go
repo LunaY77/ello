@@ -100,7 +100,7 @@ func NewService(db *dal.DBPair, homeDir string, memSvc *memory.Service, logger *
 }
 
 // SetAskWaiters attaches an optional AskWaiterRegistry so ResetHomeSession
-// with ForceStop=true wakes blocked POST /internal/v1/ask --wait callers
+// with ForceStop=true wakes blocked POST /v1/ask --wait callers
 // immediately after committing ignored inbox transitions.
 func (s *Service) SetAskWaiters(waiters *inbox.AskWaiterRegistry) {
 	if s != nil {

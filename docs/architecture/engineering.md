@@ -15,21 +15,20 @@ ello/
 ├── AGENTS.md                       # 全仓架构红线、编码准则与提交流程
 ├── DESIGN.md                       # 全局视觉灰阶原则、Light/Dark Token 与动效曲线真值表
 ├── idl/                            # 唯一契约源（Protobuf）
-│   ├── public/                     # 公开控制面契约（含 auth_options.proto 路由鉴权选项）-> 生成 Go 路由/DTO、docs/openapi.json、cli/internal/api
-│   ├── internal/                   # 4 份本机内部桥接契约 -> 仅生成本机 /internal/v1/* 路由与 CLI 客户端
+│   ├── public/                     # 统一 /v1/* 控制面契约（含 auth_options.proto 路由鉴权选项）-> 生成 Go 路由/DTO、docs/openapi.json、cli/internal/api
 │   └── third_party/                # google/api 与 Hertz api.proto 注解
 ├── server/                         # 控制面与执行节点模块（github.com/LunaY77/ello/server）
 │   ├── .golangci.yml               # golangci-lint 2.x 配置（depguard / gci / gofumpt 等）
 │   ├── cmd/                        # ello-server、ello-node、archcheck、idlgen、gen 五个工具入口
 │   ├── biz/
-│   │   ├── app/                    # 组合根构造器 DI、双 Hertz 装配、单 Run 令牌与优雅停机
-│   │   ├── router/                 # 11 个强类型生成式 DI 路由域（10 公开 + 1 agentbridge）
-│   │   ├── handler/                # 11 个协议绑定处理器域 + realtime（SSE/WS 网关）
-│   │   ├── middleware/             # Recovery、RequestID、OTel、ExtractRealClientIP、Auth、BodyLimit、Idempotency
+│   │   ├── app/                    # 组合根构造器 DI、单一控制面 Hertz 装配、单 Run 令牌与优雅停机
+│   │   ├── router/                 # 10 个强类型生成式 DI 路由域
+│   │   ├── handler/                # 10 个协议绑定处理器域 + realtime（SSE/WS 网关）
+│   │   ├── middleware/             # Recovery、RequestID、OTel、ExtractRealClientIP、RouteAuth、BodyLimit、Idempotency
 │   │   ├── pack/                   # StrictBinder 反走私绑定、FieldSet 补丁追踪与标准响应封装
 │   │   ├── service/                # 按业务子域内聚拆分的 11 个领域服务层（见下表）
 │   │   ├── dal/                    # SQLite WAL 显式双池、WriteTx Outbox、goose 迁移、gorm/gen、journal
-│   │   └── model/                  # 由 idl/ 生成的公开与内部强类型请求/响应 DTO
+│   │   └── model/                  # 由 idl/public/ 生成的强类型请求/响应 DTO
 │   ├── pkg/                        # 领域无关内核 pkg/agent/ 与跨包通用库（safefs/proc/pty/netguard/envguard/errno 等）
 │   ├── conf/                       # YAML 配置模板（dev.yaml / prod.yaml / test.yaml）
 │   ├── script/                     # check_arch.sh、gen_idl.sh、gen_dal.sh、build.sh
@@ -50,7 +49,7 @@ ello/
 ├── integrations/magpie/            # Magpie 模型清单联动 ESM 插件
 ├── deploy/                         # Docker（含本地 Langfuse v4）、macOS launchd、Linux systemd 部署模板
 ├── scripts/                        # 离线冒烟、编译版 Go 全栈冒烟、Electron 40 冒烟与真模型验收脚本
-└── docs/                           # 横向 20 篇技术基础设施文档 + 纵向 13 篇 product/ 业务定稿规范 + openapi.json
+└── docs/                           # 横向 19 篇技术基础设施文档 + 纵向 13 篇 product/ 业务定稿规范 + openapi.json
 ```
 
 ### Go 服务层子包内聚与文件组织准则
@@ -69,7 +68,7 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 公开 `/v1/*`（164 路径 / 214 操作）、15s `: ping\n\n` 心跳 SSE、3 条双向 WS 与本机 `/internal/v1/*`（68 路由）；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
+| **HTTP / SSE / WS** | CloudWeGo Hertz（强制 `standard.NewTransporter`）、内置 `pkg/protocol/sse`、`adaptor.HertzHandler` + `gorilla/websocket` | 统一 `/v1/*`（269 操作）、15s `: ping\n\n` 心跳 SSE 与 3 条双向 WS；全平台禁用 Windows 不兼容的 `netpoll` 与废弃的 `hertz-contrib/websocket` |
 | **数据库与日志存储** | `gorm.io/gorm` + `gorm.io/gen` + `ncruces/go-sqlite3/gormlite` + `pressly/goose/v3`、JSONL v4 | 零 CGo SQLite WAL 显式 `WriterDB(1)` / `ReaderDB(4)`（严禁 `gorm.io/plugin/dbresolver`）、44 张表、单点 Outbox 与 `os.OpenRoot` 追加式 DAG 会话日志 |
 | **序列化与并发池** | `bytedance/sonic`、`bytedance/gopkg/util/gopool`、`golang.org/x/sync/errgroup` | 高吞吐 JSON 编解码、带全局 Panic 恢复的受管协程池与有界并发编排 |
 | **Agent 内核与扩展** | `openai-go/v3`、`anthropic-sdk-go/v2`、`google.golang.org/genai`、`modelcontextprotocol/go-sdk`、`tiktoken-go` | `server/pkg/agent/` 手写确定性 ReAct 循环、官方 MCP 客户端与离线 Token 估算（严禁黑盒框架 `cloudwego/eino` 或 `cwgo`） |
@@ -95,18 +94,15 @@ ello/
 ```mermaid
 flowchart LR
     subgraph Contracts["契约生成链（零手工改生成物）"]
-        IDLPublic["idl/public/*.proto\n(11 份公开契约)"]
-        IDLInternal["idl/internal/*.proto\n(4 份内部契约)"]
-        OpenAPI["docs/openapi.json\n(164 路径 / 214 操作 / 0 /internal/)"]
+        IDLPublic["idl/public/*.proto\n(11 份统一 /v1/* 契约)"]
+        OpenAPI["docs/openapi.json\n(269 操作 / 0 /internal/)"]
         GoDTO["server/biz/{model,router}/*/routes_gen.go"]
         CLIGen["cli/internal/api/client_gen.go"]
         TSGen["client/.../schema.d.ts"]
 
         IDLPublic -->|"cmd/idlgen + protoc-gen-openapi"| OpenAPI
         IDLPublic -->|"cmd/idlgen"| GoDTO
-        IDLInternal -->|"cmd/idlgen"| GoDTO
         IDLPublic -->|"cmd/idlgen"| CLIGen
-        IDLInternal -->|"cmd/idlgen"| CLIGen
         OpenAPI -->|"pnpm gen:api"| TSGen
     end
 
@@ -124,12 +120,12 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | `cli-module-isolation` | `cmd/archcheck` | `cli/go.mod` 严禁引用 `server`、Hertz、`eino`、`cwgo`、GORM、`go-sqlite3` 或三大模型 SDK | 防止 `ello` CLI 膨胀或混入直连数据库逻辑 |
 | `node-stateless-isolation` | `cmd/archcheck` | 递归扫描 `cmd/ello-node` 全部本地传递导入，严禁触碰 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz | 保证跨主机执行节点绝对无状态、可独立轻量分发 |
-| `openapi-public-contract` | `cmd/archcheck` | 校验 `docs/openapi.json` 为合法 OpenAPI 3.x、操作数非空，且**包含 `0` 条 `/internal/` 路径** | 杜绝本机 Agent 内部桥接接口泄漏到公开契约 |
+| `openapi-public-contract` | `cmd/archcheck` | 校验 `docs/openapi.json` 为合法 OpenAPI 3.x、操作数非空，且**包含 `0` 条 `/internal/` 路径** | 保证全仓单一 `/v1/*` 控制面契约纯净无分叉 |
 | `ello.auth.route_auth` 声明式鉴权 | `cmd/idlgen` | 公开路由鉴权在 `idl/public/*.proto` 通过 `option (ello.auth.route_auth)` 唯一声明；生成期强制校验全部公开 RPC 显式配置合法角色/Scope 或 `public: true`，由 `middleware.BuildRouteMiddleware` 统一生成 `RegisterProtected` | 消除手写路由策略表漂移与漏配鉴权风险 |
 | `pkg/agent` 领域隔离 | `depguard` | `server/pkg/agent/**` 严禁 import `github.com/LunaY77/ello/server/biz/**` | 保持 Agent 内核领域无关、可零数据库毫秒级单测 |
 | `biz/handler` 分层隔离 | `depguard` | `server/biz/handler/**` 严禁直接 import `server/biz/dal/**` | 强制 HTTP 处理器通过构造器注入的 Service 接口读写状态 |
 | `handler-map-string-any` | `cmd/archcheck` | `server/biz/handler/**` 严禁出现 `map[string]any`（注：`biz/service/**` 合法的动态 JSON 载荷不作机械阻断，由代码审查把关可读性） | 确保 HTTP 协议边界 100% 绑定 `idl/` 生成的强类型 Proto DTO |
-| `di-handler-missing-bind` / `di-handler-private-body-struct` | `cmd/archcheck` | 全部 11 个 DI Handler 包必须调用 `pack.Bind` / `BindPatch` / `BindOptional`，严禁在 Handler 内私自定义请求体 struct | 强制所有入参走 `StrictBinder` 反走私校验，消灭契约漂移 |
+| `di-handler-missing-bind` / `di-handler-private-body-struct` | `cmd/archcheck` | 全部 10 个 DI Handler 包必须调用 `pack.Bind` / `BindPatch` / `BindOptional`（或泛型适配器 `pack.Run*`），严禁在 Handler 内私自定义请求体 struct | 强制所有入参走 `StrictBinder` 反走私校验，消灭契约漂移 |
 | `no-duplicate-handler-helper` / `no-fake-model-anchor` / `no-dal-adapters` | `cmd/archcheck` | 禁止在 `biz/pack` 外重复手写 JSON 解码/响应辅助函数、禁止伪造空引用锚点、禁止 `biz/dal/adapters/` 二次包装 | 统一错误处理信封，消除冗余胶水层 |
 | `no-stubs` / `no-internal-code-ids` | `cmd/archcheck` | `server/` 与 `cli/` 非生成生产源码严禁残留未实现占位标记（如待办注释、`not implemented`、`ErrNotImplemented`）及内部跟踪编号 | 杜绝半截空壳接口合入主干 |
 | `max-main-lines` | `cmd/archcheck` | 仅限制 `server/cmd/ello-server/main.go <= 120` 行 | 保持二进制入口极薄，防止业务逻辑倒灌进 `main` |
@@ -146,7 +142,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | `make check` | 串行执行 `go-check` + `client-check` + `magpie-check` | 全栈或跨模块改动提交前离线总门禁 |
 | `make go-check` | `bash server/script/check_arch.sh` + 双模块 `golangci-lint run ./...` + `CGO_ENABLED=0 go test -count=1 ./...` | 纯 Go 后端与 CLI 架构、静态分析与全量单测门禁 |
-| `make openapi` | `bash server/script/gen_idl.sh` | 修改 `idl/{public,internal}/*.proto` 后幂等重生成 Go 路由/DTO、`docs/openapi.json`、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/` |
+| `make openapi` | `bash server/script/gen_idl.sh` | 修改 `idl/public/*.proto` 后幂等重生成 Go 路由/DTO、`docs/openapi.json`、`cli/internal/schemadata/openapi.json.gz` 与 `cli/internal/api/` |
 | `cd cli && go run ./tools/skillgen --write` / `--check` | `cli/tools/skillgen` | 修改 `skills-src/**` 后确定性重生成 `skills/` 存根、`cli/internal/skillsdata/bundle.json.gz`、`server/.../bundled/` 存根与 `resources/skills/released-digests.json`，并校验零漂移 |
 | `bash server/script/gen_dal.sh` | 运行 `server/cmd/gen` | 手工更新 `server/biz/dal/model/*.go` 并注册至 `model.AllModels()` 后，重新生成 `server/biz/dal/query/` 强类型查询代码 |
 | `pnpm --dir client --filter @ello/app gen:api` | `openapi-typescript` + Prettier | `docs/openapi.json` 更新后同步生成前端 `src/lib/api/schema.d.ts` |

@@ -4,8 +4,8 @@ Ello 是面向软件研发与多 Agent 协作的 AI-Native 工作台，基于 **
 
 ## 核心运行形态
 
-- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供 `/v1/*` 公开 HTTP REST（164 条路径 / 214 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity` 与 `workbench.command`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
-- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的 AX-First 轻量客户端二进制（零 `server/` 依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 6 档语义退出码），内置 **24 个命令组 / 108 条可执行子命令**、离线 `openapi.json.gz` 契约自省（`ello schema` / `ello api --jq`）、实时 `StreamSSE` 订阅与内嵌按需技能手册（`ello skills list|get|install|update`，支持 300ms 非阻塞能力门控），统一通过 `/v1/*` 与本机回环回调服务人类终端与运行中 Agent（详见 [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md) 与 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
+- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听单一控制面地址 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供统一 `/v1/*` HTTP REST（269 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
+- **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的 AX-First 轻量客户端二进制（零 `server/` 依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 6 档语义退出码），内置 **24 个命令组 / 108 条可执行子命令**、离线 `openapi.json.gz` 契约自省（`ello schema` / `ello api --jq`）、实时 `StreamSSE` 订阅与内嵌按需技能手册（`ello skills list|get|install|update`，支持 300ms 非阻塞能力门控），统一通过 `/v1/*` 面向人类终端与运行中 Agent（详见 [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md) 与 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
 - **无状态跨主机执行节点（`ello-node`）**：零 SQLite / Hertz / `biz/dal` 依赖的独立二进制，通过 `ello://pair` 安全配对后建立反向 `WS /v1/hosts/bridge` 长连接，在远端主机受控执行终端、文件监听与子进程任务。
 - **Electron 40 桌面端与 Web 控制台（`client/`）**：由 `@ello/desktop-contract`、`@ello/desktop-electron`（`extraResources` 仅内置 `ello-server` 与 `ello`，自动发现 `run/server.json` 或拉起内置 `ello-server`，支持 macOS `44px` 无框红绿灯校准与 `WebContentsView` 冻结帧捕获）与 `@ello/app`（React 19 + React Compiler 1.0）三包组成（详见 [`client/README.md`](client/README.md)）。
 
@@ -35,7 +35,7 @@ Ello 桌面壳层采用 `--floor` 环境底板（支持按当前 Bot 头像主�
 ```text
 ello/
 ├── go.work         # Go 1.25 顶层工作区，统一编排 ./server 与 ./cli
-├── idl/            # 顶层 Protobuf 契约：public/（11 份公开契约 /v1/*）与 internal/（4 份内部桥接 /internal/v1/*）
+├── idl/            # 顶层 Protobuf 契约：public/（11 份统一 /v1/* 控制面契约）
 ├── server/         # 控制面与执行节点：cmd/{ello-server,ello-node,idlgen,gen,archcheck}、biz/、pkg/agent/、script/、tests/
 ├── cli/            # 独立 CLI 模块（零 server/ 依赖）：cmd/ello、tools/skillgen、internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}
 ├── client/         # 前端 pnpm workspace：@ello/desktop-contract、@ello/desktop-electron、@ello/app
@@ -45,7 +45,7 @@ ello/
 ├── integrations/   # 外围集成（如 Magpie 本地模型网关插件）
 ├── deploy/         # Docker（含本地 Langfuse v4 Compose）、macOS launchd 与 Linux systemd 部署模板
 ├── scripts/        # 编译版 Go 全栈冒烟、Electron 40 冒烟、真模型实测与 worktree 辅助脚本
-├── docs/           # 34 篇横纵双轨文档（纵向 docs/product/01..13 + 横向 20 篇基础设施）与 openapi.json
+├── docs/           # 33 篇横纵双轨文档（纵向 docs/product/01..13 + 横向 19 篇基础设施）与 openapi.json
 ├── DESIGN.md       # 桌面端底板纸面视觉规范、Light/Dark 语义 Token、动效曲线与静态门禁
 ├── AGENTS.md       # 全仓架构边界、编码纪律与三层真机验证门禁
 └── Makefile        # 顶层统一编排 Go、Client 与 Magpie 构建及检查任务
