@@ -14,12 +14,17 @@ import (
 	"github.com/LunaY77/ello/server/pkg/configs"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/logger"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-const loggerShutdownTimeout = 3 * time.Second
+const (
+	loggerShutdownTimeout = 3 * time.Second
+	maxAPITokenFileBytes  = 4096
+)
 
 type serveLoggerHandle struct {
 	logger       *logger.Logger
+	secrets      *eventbus.InMemorySecretRegistry
 	logDir       string
 	level        string
 	otlpEnabled  bool
@@ -38,7 +43,7 @@ type serveLoggerHandle struct {
 func initServeLogger(
 	ctx context.Context,
 	cfg *configs.Config,
-	version, dataDir, tokenOverride string,
+	version, dataDir, tokenPath, tokenOverride string,
 	stderr io.Writer,
 ) (*serveLoggerHandle, error) {
 	if stderr == nil {
@@ -53,7 +58,7 @@ func initServeLogger(
 		serviceName = logger.DefaultServiceName
 	}
 
-	secretReg := buildServeLogSecretRegistry(tokenOverride)
+	secretReg := buildServeLogSecretRegistry(tokenPath, tokenOverride)
 
 	logCfg := logger.Config{
 		Level:  level,
@@ -92,6 +97,7 @@ func initServeLogger(
 	prevLog, hasPrev := logger.InstalledDefault()
 	handle := &serveLoggerHandle{
 		logger:       srvLog,
+		secrets:      secretReg,
 		logDir:       logDir,
 		level:        level,
 		otlpEnabled:  otlpEnv.Endpoint != "",
@@ -105,6 +111,29 @@ func initServeLogger(
 	slog.SetDefault(slog.New(logger.NewSlogHandler(srvLog)))
 	hlog.SetLogger(logger.NewHertzLogger(srvLog))
 	return handle, nil
+}
+
+// RegisterSecret registers a runtime credential into the live redaction
+// registry so subsequent local JSONL and OTLP log emissions scrub it to
+// [REDACTED].
+func (h *serveLoggerHandle) RegisterSecret(secret string) {
+	if h == nil || h.secrets == nil {
+		return
+	}
+	if trimmed := strings.TrimSpace(secret); trimmed != "" {
+		h.secrets.Register(trimmed)
+	}
+}
+
+// RegisterTokenFile reads a persisted host api.token file (if present as a safe
+// regular non-symlink file) and registers its value into the live redaction
+// registry. Calling this after app.New ensures freshly generated cold-start
+// host tokens are always scrubbed in subsequent logs.
+func (h *serveLoggerHandle) RegisterTokenFile(tokenPath string) {
+	if h == nil || h.secrets == nil {
+		return
+	}
+	registerTokenFileIntoRegistry(h.secrets, tokenPath)
 }
 
 // Shutdown restores process-wide logger hooks, flushes local JSONL buffers and
@@ -130,18 +159,60 @@ func (h *serveLoggerHandle) Shutdown(ctx context.Context) error {
 	return h.logger.Shutdown(shutCtx)
 }
 
-func buildServeLogSecretRegistry(tokenOverride string) eventbus.SecretRegistry {
+func buildServeLogSecretRegistry(tokenPath, tokenOverride string) *eventbus.InMemorySecretRegistry {
 	reg := eventbus.NewInMemorySecretRegistry(eventbus.DefaultMaxSecrets, eventbus.DefaultMinSecretLength)
 	if tok := strings.TrimSpace(tokenOverride); tok != "" {
 		reg.Register(tok)
 	}
-	for _, envKey := range []string{"ELLO_API_TOKEN", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"} {
+	for _, envKey := range []string{
+		"ELLO_API_TOKEN",
+		"ELLO_OTLP_BEARER_TOKEN",
+		"LANGFUSE_PUBLIC_KEY",
+		"LANGFUSE_SECRET_KEY",
+	} {
 		if secret := strings.TrimSpace(os.Getenv(envKey)); secret != "" {
 			reg.Register(secret)
 		}
 	}
-	if reg.Len() == 0 {
-		return nil
+	// Register sensitive OTLP header credentials even when no OTLP endpoint is configured.
+	for _, secret := range logger.ExtractSensitiveHeaderSecrets(configs.LoadOTLPLogHeadersEnv()) {
+		if trimmed := strings.TrimSpace(secret); trimmed != "" {
+			reg.Register(trimmed)
+		}
 	}
+	registerTokenFileIntoRegistry(reg, tokenPath)
 	return reg
+}
+
+func registerTokenFileIntoRegistry(reg *eventbus.InMemorySecretRegistry, tokenPath string) {
+	if reg == nil {
+		return
+	}
+	trimmedPath := strings.TrimSpace(tokenPath)
+	if trimmedPath == "" {
+		return
+	}
+	if err := safefs.ValidateSecretFilePath(trimmedPath); err != nil {
+		return
+	}
+	fi, err := os.Lstat(trimmedPath)
+	if err != nil {
+		return
+	}
+	if err := safefs.AssertSafeRegularFile(trimmedPath, fi); err != nil {
+		return
+	}
+	f, err := os.Open(trimmedPath)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxAPITokenFileBytes))
+	if err != nil {
+		return
+	}
+	if tok := strings.TrimSpace(string(raw)); tok != "" {
+		reg.Register(tok)
+	}
 }

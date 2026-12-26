@@ -84,10 +84,17 @@ func TestOpenGormLoggerWiringAndSilentDefault(t *testing.T) {
 		t.Fatalf("expected ErrRecordNotFound to be suppressed, got logs: %s", buf.String())
 	}
 
-	// Real SQL error must emit source="sqlite" at ERROR without leaking literal bind arguments.
+	// Real SQL error via DB.Scan (which routes through gorm/logger.Recorder and
+	// invokes sqliteDialector.Explain with single-quoted strings) must emit
+	// source="sqlite" at ERROR, preserve ANSI double-quoted identifiers verbatim,
+	// and scrub bound string arguments to '?'.
 	const sensitiveBind = "sql-bind-secret-never-appear-in-logs"
 	var dummy int
-	sqlErr := wiredPair.WriterDB.WithContext(ctx).Raw("SELECT * FROM nonexistent_table_for_test WHERE secret = ?", sensitiveBind).Scan(&dummy).Error
+	sqlErr := wiredPair.WriterDB.WithContext(ctx).Raw(
+		`-- check user's lookup
+SELECT "nonexistent_table_for_test"."id", "nonexistent_table_for_test"."title" FROM "nonexistent_table_for_test" WHERE "nonexistent_table_for_test"."secret" = ?`,
+		sensitiveBind,
+	).Scan(&dummy).Error
 	if sqlErr == nil {
 		t.Fatal("expected SQL error on nonexistent table")
 	}
@@ -102,11 +109,50 @@ func TestOpenGormLoggerWiringAndSilentDefault(t *testing.T) {
 	if rec["level"] != "error" || rec["source"] != "sqlite" || rec["msg"] != "sql query error" {
 		t.Fatalf("unexpected gorm error log record: %v", rec)
 	}
+	loggedSQL, _ := rec["sql"].(string)
+	for _, wantIdent := range []string{`"nonexistent_table_for_test"."id"`, `"nonexistent_table_for_test"."title"`, `"nonexistent_table_for_test"."secret"`, `'?'`} {
+		if !strings.Contains(loggedSQL, wantIdent) {
+			t.Fatalf("expected SQL log to preserve %s, got: %s", wantIdent, loggedSQL)
+		}
+	}
 
-	// 3. Explicit Options.GormLogger allows custom deterministic slow-query threshold verification.
+	// Verify sqliteDialector preserves GORM ErrorTranslator (ErrDuplicatedKey)
+	// and SavePointerDialectorInterface (nested Transaction savepoints).
 	buf.Reset()
-	now := time.Date(2026, 12, 27, 2, 0, 0, 0, time.UTC)
-	customGL := applogger.NewGormLogger(l, applogger.WithGormClock(func() time.Time { return now }))
+	setting := model.AppSetting{Key: "logger_wiring_dup_key", ValueJSON: `{"ok":true}`, UpdatedAt: wiredPair.NowISO()}
+	if err := wiredPair.WriterDB.WithContext(ctx).Create(&setting).Error; err != nil {
+		t.Fatalf("seed app_setting: %v", err)
+	}
+	dupErr := wiredPair.WriterDB.WithContext(ctx).Create(&setting).Error
+	if !errors.Is(dupErr, gorm.ErrDuplicatedKey) {
+		t.Fatalf("expected sqliteDialector ErrorTranslator to return gorm.ErrDuplicatedKey, got %v", dupErr)
+	}
+	if err := wiredPair.WriterDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		innerErr := tx.Transaction(func(nested *gorm.DB) error {
+			if err := nested.Create(&model.AppSetting{Key: "logger_wiring_savepoint", ValueJSON: `{"nested":true}`, UpdatedAt: wiredPair.NowISO()}).Error; err != nil {
+				return err
+			}
+			return errors.New("rollback savepoint")
+		})
+		if innerErr == nil {
+			t.Fatal("expected nested savepoint rollback error")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("outer transaction with nested savepoint failed: %v", err)
+	}
+	var rolledBack model.AppSetting
+	if err := wiredPair.ReaderDB.WithContext(ctx).Where("key = ?", "logger_wiring_savepoint").First(&rolledBack).Error; !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("expected nested savepoint row to be rolled back, got err=%v", err)
+	}
+
+	// 3. Explicit Options.GormLogger verifies deterministic slow-query WARN via
+	// real DB.Scan while keeping ANSI double-quoted identifiers readable and
+	// scrubbing bound string values.
+	buf.Reset()
+	customGL := applogger.NewGormLogger(l, applogger.WithGormClock(func() time.Time {
+		return time.Now().Add(250 * time.Millisecond)
+	}))
 	customPair, err := dal.Open(ctx, dal.Options{
 		Path:       ":memory:",
 		GormLogger: customGL,
@@ -116,14 +162,26 @@ func TestOpenGormLoggerWiringAndSilentDefault(t *testing.T) {
 	}
 	defer func() { _ = customPair.Close() }()
 
-	customPair.ReaderDB.Logger.Trace(ctx, now.Add(-250*time.Millisecond), func() (string, int64) {
-		return "SELECT * FROM bots WHERE id = ?", 1
-	}, nil)
+	// Seed a row then run a slow DB.Scan with double-quoted identifiers and a secret bind param.
+	var scannedKey string
+	if err := customPair.ReaderDB.WithContext(ctx).Raw(
+		`SELECT "app_settings"."key" FROM "app_settings" WHERE "app_settings"."key" = ?`,
+		"slow-scan-secret-param",
+	).Scan(&scannedKey).Error; err != nil {
+		t.Fatalf("slow DB.Scan: %v", err)
+	}
+	if strings.Contains(buf.String(), "slow-scan-secret-param") {
+		t.Fatalf("slow DB.Scan leaked bind parameter: %s", buf.String())
+	}
 	var slowRec map[string]any
 	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &slowRec); err != nil {
 		t.Fatalf("unmarshal slow query log %q: %v", buf.String(), err)
 	}
 	if slowRec["level"] != "warn" || slowRec["source"] != "sqlite" || slowRec["msg"] != "slow sql query" {
 		t.Fatalf("unexpected slow query log record: %v", slowRec)
+	}
+	slowSQL, _ := slowRec["sql"].(string)
+	if !strings.Contains(slowSQL, `"app_settings"."key"`) || !strings.Contains(slowSQL, `'?'`) {
+		t.Fatalf("expected slow DB.Scan log to preserve double-quoted identifiers and scrub param, got: %s", slowSQL)
 	}
 }

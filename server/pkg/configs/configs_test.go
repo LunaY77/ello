@@ -65,9 +65,33 @@ log:
 	}
 
 	emptyEnv := func(string) string { return "" }
-	wantTildeDir := filepath.Join(home, ".ello/custom-logs")
+	wantTildeDir := filepath.Join(filepath.Clean(home), ".ello", "custom-logs")
 	if got := cfg.Log.effectiveDir("/unused/data", emptyEnv); got != wantTildeDir {
 		t.Fatalf("effectiveDir tilde = %q, want %q", got, wantTildeDir)
+	}
+	// Verify both forward-slash and backslash tilde inputs normalize to OS-native cleaned paths.
+	for _, rawTilde := range []string{
+		"~/.ello/custom-logs",
+		`~\.ello\custom-logs`,
+		"~/.ello//sub/../custom-logs", // contains ".." -> handled below
+	} {
+		if strings.Contains(rawTilde, "..") {
+			got := (LogConfig{Dir: rawTilde}).effectiveDir("/unused/data", emptyEnv)
+			if !strings.Contains(got, "..") {
+				t.Fatalf("effectiveDir(%q) must preserve '..' for downstream safefs validation, got %q", rawTilde, got)
+			}
+			continue
+		}
+		got := (LogConfig{Dir: rawTilde}).effectiveDir("/unused/data", emptyEnv)
+		if got != wantTildeDir {
+			t.Fatalf("effectiveDir(%q) = %q, want %q", rawTilde, got, wantTildeDir)
+		}
+		if got != filepath.Clean(got) {
+			t.Fatalf("effectiveDir(%q) = %q is not filepath.Clean", rawTilde, got)
+		}
+	}
+	if got := (LogConfig{Dir: "~/.ello//nested/./logs/"}).effectiveDir("/unused/data", emptyEnv); got != filepath.Join(filepath.Clean(home), ".ello", "nested", "logs") {
+		t.Fatalf("effectiveDir clean normalization = %q", got)
 	}
 	if cfg.Log.effectiveConsole(emptyEnv) {
 		t.Fatalf("expected effectiveConsole=false from YAML")
@@ -177,5 +201,16 @@ func TestLoadOTLPLogEnvPrecedenceAndHeaderParsing(t *testing.T) {
 	}
 	if gotSpecific.Headers["x-team"] != "core" {
 		t.Fatalf("x-team = %q, want core", gotSpecific.Headers["x-team"])
+	}
+
+	// ELLO_TELEMETRY_OTLP_ENDPOINT serves as the final generic OTLP fallback aligned with ello doctor.
+	telemetryFallback := loadOTLPLogEnv(func(k string) string {
+		if k == "ELLO_TELEMETRY_OTLP_ENDPOINT" {
+			return "https://collector.example:8451/telemetry"
+		}
+		return ""
+	})
+	if telemetryFallback.Endpoint != "https://collector.example:8451/telemetry/v1/logs" {
+		t.Fatalf("ELLO_TELEMETRY_OTLP_ENDPOINT fallback = %q, want .../telemetry/v1/logs", telemetryFallback.Endpoint)
 	}
 }

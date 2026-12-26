@@ -221,6 +221,25 @@ func prepareOTLPHeaders(input map[string]string, bearerToken string) (map[string
 	return headers, secrets
 }
 
+// ExtractSensitiveHeaderSecrets inspects headers using the logger's canonical
+// sensitive-key rules and returns every secret value (including bare tokens
+// stripped from Authorization Bearer/Basic prefixes) that should be registered
+// with a SecretRegistry.
+func ExtractSensitiveHeaderSecrets(headers map[string]string) []string {
+	if len(headers) == 0 {
+		return nil
+	}
+	var secrets []string
+	for k, v := range headers {
+		trimmedKey := strings.TrimSpace(k)
+		if trimmedKey == "" {
+			continue
+		}
+		secrets = append(secrets, extractHeaderSecrets(trimmedKey, v)...)
+	}
+	return secrets
+}
+
 func extractHeaderSecrets(key, value string) []string {
 	if !isSensitiveFieldKey(key) {
 		return nil

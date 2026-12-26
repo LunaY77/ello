@@ -441,7 +441,8 @@ func TestInitServeLoggerWiringSlogHlogGormDualFilesAndOTLP(t *testing.T) {
 	cfg.Database.Path = filepath.Join(dataDir, "ello.db")
 
 	var stderrBuf bytes.Buffer
-	handle, err := initServeLogger(context.Background(), cfg, "0.9.9-test", dataDir, adminToken, &stderrBuf)
+	tokenPath := filepath.Join(dataDir, "api.token")
+	handle, err := initServeLogger(context.Background(), cfg, "0.9.9-test", dataDir, tokenPath, adminToken, &stderrBuf)
 	if err != nil {
 		t.Fatalf("initServeLogger: %v", err)
 	}
@@ -584,7 +585,133 @@ func TestInitServeLoggerWiringSlogHlogGormDualFilesAndOTLP(t *testing.T) {
 
 	// Traversal ELLO_LOG_DIR must fail closed.
 	t.Setenv("ELLO_LOG_DIR", filepath.Join(home, "sub")+string(filepath.Separator)+".."+string(filepath.Separator)+"escape")
-	if _, err := initServeLogger(context.Background(), cfg, "0.9.9-test", dataDir, "", &stderrBuf); err == nil {
+	if _, err := initServeLogger(context.Background(), cfg, "0.9.9-test", dataDir, tokenPath, "", &stderrBuf); err == nil {
 		t.Fatal("expected traversal ELLO_LOG_DIR to be rejected by initServeLogger")
+	}
+}
+
+func TestServeLoggerRedactsColdStartDiskAPITokenAndEndpointlessOTLPSecrets(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	const (
+		otlpBearer     = "endpointless-otlp-bearer-secret-445566"
+		otlpHdrBearer  = "endpointless-header-bearer-778899"
+		otlpHdrAPIKey  = "endpointless-header-apikey-112233"
+		preseededToken = "preseeded-disk-host-token-without-prefix-998877"
+	)
+
+	// Clear all OTLP endpoint vars and ELLO_API_TOKEN so neither --token nor
+	// OTLP export is active.
+	for _, k := range []string{
+		"ELLO_API_TOKEN",
+		"ELLO_LOG_DIR",
+		"ELLO_OTLP_LOGS_ENDPOINT",
+		"ELLO_LOG_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+		"ELLO_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"ELLO_TELEMETRY_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_EXPORTER_OTLP_LOGS_HEADERS",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("ELLO_LOG_LEVEL", "info")
+	t.Setenv("ELLO_LOG_CONSOLE", "false")
+	t.Setenv("ELLO_OTLP_BEARER_TOKEN", otlpBearer)
+	t.Setenv("ELLO_OTLP_HEADERS", "Authorization=Bearer "+otlpHdrBearer+",X-API-Key="+otlpHdrAPIKey)
+
+	// 1. Cold-start flow: no --token, no ELLO_API_TOKEN, no pre-existing api.token.
+	//    app.New generates a fresh 43-char Base64URL host token on disk, and
+	//    RegisterTokenFile registers it dynamically into the live redactor.
+	coldDir := filepath.Join(home, "cold-start")
+	coldTokenPath := filepath.Join(coldDir, "api.token")
+	cfg := app.DefaultConfig()
+	cfg.Server.Addr = "127.0.0.1:0"
+	cfg.Server.SSEHeartbeatIntervalMS = 50
+	cfg.Database.Path = filepath.Join(coldDir, "ello.db")
+
+	var stderrBuf bytes.Buffer
+	ctx := context.Background()
+	handle, err := initServeLogger(ctx, cfg, "0.9.9-test", coldDir, coldTokenPath, "", &stderrBuf)
+	if err != nil {
+		t.Fatalf("initServeLogger (cold start): %v", err)
+	}
+	if handle.otlpEnabled {
+		t.Fatal("expected otlpEnabled=false when no OTLP endpoint env is set")
+	}
+
+	rt, err := app.New(ctx, app.Options{
+		Config:       cfg,
+		DataDir:      coldDir,
+		RefusePublic: true,
+	})
+	if err != nil {
+		_ = handle.Shutdown(ctx)
+		t.Fatalf("app.New (cold start): %v", err)
+	}
+	handle.RegisterTokenFile(coldTokenPath)
+
+	rawDiskTok, err := os.ReadFile(coldTokenPath)
+	if err != nil {
+		_ = rt.Shutdown(ctx)
+		_ = handle.Shutdown(ctx)
+		t.Fatalf("read generated api.token: %v", err)
+	}
+	generatedTok := strings.TrimSpace(string(rawDiskTok))
+	if len(generatedTok) < 32 {
+		_ = rt.Shutdown(ctx)
+		_ = handle.Shutdown(ctx)
+		t.Fatalf("unexpected short generated api.token length: %d", len(generatedTok))
+	}
+
+	slog.InfoContext(ctx, "cold-start token test "+generatedTok+" bearer="+otlpBearer+" hdr="+otlpHdrBearer+" key="+otlpHdrAPIKey)
+	if err := rt.Shutdown(ctx); err != nil {
+		t.Fatalf("rt.Shutdown: %v", err)
+	}
+	if err := handle.Shutdown(ctx); err != nil {
+		t.Fatalf("handle.Shutdown: %v", err)
+	}
+
+	coldLogBytes, err := os.ReadFile(filepath.Join(coldDir, "logs", applogger.DefaultServerLogFile))
+	if err != nil {
+		t.Fatalf("read cold-start server log: %v", err)
+	}
+	coldLog := string(coldLogBytes)
+	for _, secret := range []string{generatedTok, otlpBearer, otlpHdrBearer, otlpHdrAPIKey} {
+		if strings.Contains(coldLog, secret) {
+			t.Fatalf("secret %q leaked into cold-start ello-server.jsonl:\n%s", secret, coldLog)
+		}
+	}
+	if !strings.Contains(coldLog, applogger.RedactedPlaceholder) {
+		t.Fatalf("expected %s in cold-start ello-server.jsonl:\n%s", applogger.RedactedPlaceholder, coldLog)
+	}
+
+	// 2. Warm-start flow: pre-existing disk api.token is pre-registered inside
+	//    initServeLogger even before app.New runs.
+	warmDir := filepath.Join(home, "warm-start")
+	if err := os.MkdirAll(warmDir, 0o700); err != nil {
+		t.Fatalf("mkdir warmDir: %v", err)
+	}
+	warmTokenPath := filepath.Join(warmDir, "api.token")
+	if err := os.WriteFile(warmTokenPath, []byte(preseededToken+"\n"), 0o600); err != nil {
+		t.Fatalf("seed warm api.token: %v", err)
+	}
+	warmHandle, err := initServeLogger(ctx, cfg, "0.9.9-test", warmDir, warmTokenPath, "", &stderrBuf)
+	if err != nil {
+		t.Fatalf("initServeLogger (warm start): %v", err)
+	}
+	warmHandle.logger.Info(ctx, "early boot message mentioning "+preseededToken)
+	if err := warmHandle.Shutdown(ctx); err != nil {
+		t.Fatalf("warmHandle.Shutdown: %v", err)
+	}
+	warmLogBytes, err := os.ReadFile(filepath.Join(warmDir, "logs", applogger.DefaultServerLogFile))
+	if err != nil {
+		t.Fatalf("read warm-start server log: %v", err)
+	}
+	if strings.Contains(string(warmLogBytes), preseededToken) || !strings.Contains(string(warmLogBytes), applogger.RedactedPlaceholder) {
+		t.Fatalf("expected pre-existing disk api.token to be redacted immediately, got:\n%s", string(warmLogBytes))
 	}
 }

@@ -249,6 +249,7 @@ func loadOTLPLogEnv(getenv func(string) string) OTLPLogEnvConfig {
 		for _, key := range []string{
 			"ELLO_OTLP_ENDPOINT",
 			"OTEL_EXPORTER_OTLP_ENDPOINT",
+			"ELLO_TELEMETRY_OTLP_ENDPOINT",
 		} {
 			if v := strings.TrimSpace(getenv(key)); v != "" {
 				endpoint = v
@@ -264,11 +265,7 @@ func loadOTLPLogEnv(getenv func(string) string) OTLPLogEnvConfig {
 		endpoint = normalizeGenericOTLPLogsEndpoint(endpoint)
 	}
 
-	headers := parseMergedOTLPHeaders(
-		getenv("OTEL_EXPORTER_OTLP_HEADERS"),
-		getenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
-		getenv("ELLO_OTLP_HEADERS"),
-	)
+	headers := loadOTLPLogHeadersEnv(getenv)
 
 	insecure := parseOptionalEnvBool(getenv, "ELLO_OTLP_LOGS_INSECURE", "ELLO_OTLP_INSECURE")
 	useGzip := parseOptionalEnvBool(getenv, "ELLO_OTLP_LOGS_GZIP")
@@ -345,6 +342,22 @@ func parseMergedOTLPHeaders(rawLayers ...string) map[string]string {
 	return out
 }
 
+// LoadOTLPLogHeadersEnv parses merged OTLP headers from process environment
+// variables regardless of whether an OTLP endpoint is configured. Callers use
+// this to register sensitive header credentials with the log redactor even when
+// remote OTLP export is inactive.
+func LoadOTLPLogHeadersEnv() map[string]string {
+	return loadOTLPLogHeadersEnv(os.Getenv)
+}
+
+func loadOTLPLogHeadersEnv(getenv func(string) string) map[string]string {
+	return parseMergedOTLPHeaders(
+		getenv("OTEL_EXPORTER_OTLP_HEADERS"),
+		getenv("OTEL_EXPORTER_OTLP_LOGS_HEADERS"),
+		getenv("ELLO_OTLP_HEADERS"),
+	)
+}
+
 func parseOptionalEnvBool(getenv func(string) string, keys ...string) bool {
 	for _, key := range keys {
 		if raw := strings.TrimSpace(getenv(key)); raw != "" {
@@ -359,16 +372,33 @@ func parseOptionalEnvBool(getenv func(string) string, keys ...string) bool {
 func expandLeadingTildePreservingSyntax(raw string) string {
 	if raw == "~" {
 		if home := constants.ResolveUserHomeDir(); home != "" {
-			return home
+			return filepath.Clean(filepath.FromSlash(home))
 		}
 		return raw
 	}
 	if strings.HasPrefix(raw, "~/") || strings.HasPrefix(raw, `~\`) {
 		if home := constants.ResolveUserHomeDir(); home != "" {
-			return strings.TrimRight(home, `/\`) + string(filepath.Separator) + raw[2:]
+			cleanHome := filepath.Clean(filepath.FromSlash(home))
+			restSlash := strings.ReplaceAll(raw[2:], `\`, "/")
+			// Preserve explicit ".." traversal segments verbatim (with OS-native
+			// separators) so downstream safefs validators reject traversal fail-closed
+			// instead of filepath.Join silently collapsing "..".
+			if hasDotDotSegment(restSlash) {
+				return strings.TrimRight(cleanHome, `/\`) + string(filepath.Separator) + filepath.FromSlash(restSlash)
+			}
+			return filepath.Join(cleanHome, filepath.FromSlash(restSlash))
 		}
 	}
 	return raw
+}
+
+func hasDotDotSegment(slashPath string) bool {
+	for seg := range strings.SplitSeq(slashPath, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 // SSEHeartbeatInterval returns the configured SSE ping interval as time.Duration.

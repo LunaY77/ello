@@ -213,24 +213,70 @@ func TestGormLoggerAdapterRealSQLiteAndBehavior(t *testing.T) {
 		t.Fatalf("expected ErrRecordNotFound error when IgnoreRecordNotFound=false, got %v", strictRecs)
 	}
 
-	// Verify DB.Scan (which uses gorm/logger.Recorder and bypasses ParamsFilter)
-	// still scrubs gormlite double-quoted and standard single-quoted string
-	// literals when ParameterizedQueries is enabled.
-	buf.Reset()
-	var scanOut int
-	_ = db.WithContext(ctx).Raw("SELECT * FROM `missing_scan_tbl` WHERE secret = ? AND note = ? AND inline = 'literal-inline-secret'", "plain-bind-secret", "it's a \"quoted\" secret").Scan(&scanOut).Error
-	if strings.Contains(buf.String(), "plain-bind-secret") ||
-		strings.Contains(buf.String(), "quoted") ||
-		strings.Contains(buf.String(), "literal-inline-secret") {
-		t.Fatalf("GORM DB.Scan leaked SQL string literal: %s", buf.String())
+	// Verify SQL lexical scrubbing preserves ANSI double-quoted, backtick, and
+	// bracket identifiers as well as line/block comments containing apostrophes,
+	// while replacing all single-quoted and hex literals (including unclosed
+	// trailing literals) with '?'.
+	sqlCases := []struct {
+		name      string
+		in        string
+		want      string
+		forbidAll []string
+	}{
+		{
+			name: "preserve ANSI double-quoted identifiers verbatim",
+			in:   `SELECT "sessions"."id", "sessions"."title" FROM "sessions" WHERE "sessions"."bot_id" = ?`,
+			want: `SELECT "sessions"."id", "sessions"."title" FROM "sessions" WHERE "sessions"."bot_id" = ?`,
+		},
+		{
+			name:      "line comment apostrophe does not flip quote state",
+			in:        "-- check user's active session\nSELECT \"id\" FROM \"sessions\" WHERE token = 'TOP_SECRET'",
+			want:      "-- check user's active session\nSELECT \"id\" FROM \"sessions\" WHERE token = '?'",
+			forbidAll: []string{"TOP_SECRET"},
+		},
+		{
+			name:      "block comment and quoted identifiers with apostrophes",
+			in:        "/* owner's note */ SELECT \"a\"\"b'c\", `user's_col`, [user's_col] FROM \"sessions\" WHERE secret = 'TOP_SECRET' AND raw = X'deadbeef' AND raw2 = x'01ff'",
+			want:      "/* owner's note */ SELECT \"a\"\"b'c\", `user's_col`, [user's_col] FROM \"sessions\" WHERE secret = '?' AND raw = '?' AND raw2 = '?'",
+			forbidAll: []string{"TOP_SECRET", "deadbeef", "01ff"},
+		},
+		{
+			name:      "doubled and backslash escaped single quotes",
+			in:        `SELECT "id" FROM "sessions" WHERE a = 'it''s secret' AND b = 'it\'s secret' AND c = 'slash\\' AND d = 'NEXT_SECRET'`,
+			want:      `SELECT "id" FROM "sessions" WHERE a = '?' AND b = '?' AND c = '?' AND d = '?'`,
+			forbidAll: []string{"secret", "slash", "NEXT_SECRET"},
+		},
+		{
+			name:      "unclosed trailing single quote fails closed",
+			in:        `SELECT "id" FROM "sessions" WHERE token = 'HALF_SECRET`,
+			want:      `SELECT "id" FROM "sessions" WHERE token = '?'`,
+			forbidAll: []string{"HALF_SECRET"},
+		},
+		{
+			name:      "unclosed trailing hex literal fails closed",
+			in:        `SELECT "id" FROM "sessions" WHERE blob = X'DEADBEEF`,
+			want:      `SELECT "id" FROM "sessions" WHERE blob = '?'`,
+			forbidAll: []string{"DEADBEEF"},
+		},
 	}
-	scanRecs := parseJSONLines(t, buf.Bytes())
-	if len(scanRecs) != 1 {
-		t.Fatalf("expected 1 DB.Scan error log, got %v", scanRecs)
-	}
-	loggedSQL, _ := scanRecs[0]["sql"].(string)
-	if !strings.Contains(loggedSQL, "`missing_scan_tbl`") || !strings.Contains(loggedSQL, `"?"`) || !strings.Contains(loggedSQL, `'?'`) {
-		t.Fatalf("expected backtick table preserved and quoted literals scrubbed in DB.Scan log, got %q", loggedSQL)
+	for _, tc := range sqlCases {
+		buf.Reset()
+		gl.Trace(ctx, nowTime.Add(-250*time.Millisecond), func() (string, int64) {
+			return tc.in, 1
+		}, nil)
+		recs := parseJSONLines(t, buf.Bytes())
+		if len(recs) != 1 {
+			t.Fatalf("%s: got %d records, want 1", tc.name, len(recs))
+		}
+		gotSQL, _ := recs[0]["sql"].(string)
+		if gotSQL != tc.want {
+			t.Fatalf("%s:\n got: %s\nwant: %s", tc.name, gotSQL, tc.want)
+		}
+		for _, forbidden := range tc.forbidAll {
+			if strings.Contains(gotSQL, forbidden) {
+				t.Fatalf("%s: leaked %q in %q", tc.name, forbidden, gotSQL)
+			}
+		}
 	}
 }
 

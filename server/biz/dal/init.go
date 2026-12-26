@@ -322,8 +322,55 @@ func prepareTargetPath(rawPath string, isMemory bool) (string, string, error) {
 	return rawPath, "", nil
 }
 
+// sqliteDialector wraps gormlite's Dialector so Explain formats bound string
+// values with standard SQL single quotes (') instead of double quotes (").
+// Keeping string literals strictly single-quoted lets pkg/logger's SQL lexer
+// scrub bound string parameters while preserving ANSI double-quoted table and
+// column identifiers in slow-query and error logs. Optional GORM dialector
+// interfaces are forwarded explicitly so TranslateError and nested-transaction
+// SavePoints remain intact.
+type sqliteDialector struct {
+	gorm.Dialector
+}
+
+var (
+	_ gorm.Dialector                     = (*sqliteDialector)(nil)
+	_ gorm.ErrorTranslator               = (*sqliteDialector)(nil)
+	_ gorm.SavePointerDialectorInterface = (*sqliteDialector)(nil)
+)
+
+// Explain delegates to gorm/logger.ExplainSQL using standard SQL single-quote
+// string escaping.
+func (*sqliteDialector) Explain(sql string, vars ...any) string {
+	return gormlogger.ExplainSQL(sql, nil, "'", vars...)
+}
+
+// Translate forwards SQLite error translation to the wrapped gormlite dialector.
+func (d *sqliteDialector) Translate(err error) error {
+	if tr, ok := d.Dialector.(gorm.ErrorTranslator); ok {
+		return tr.Translate(err)
+	}
+	return err
+}
+
+// SavePoint forwards nested-transaction savepoint creation to the wrapped dialector.
+func (d *sqliteDialector) SavePoint(tx *gorm.DB, name string) error {
+	if sp, ok := d.Dialector.(gorm.SavePointerDialectorInterface); ok {
+		return sp.SavePoint(tx, name)
+	}
+	return tx.Exec("SAVEPOINT " + name).Error
+}
+
+// RollbackTo forwards nested-transaction savepoint rollback to the wrapped dialector.
+func (d *sqliteDialector) RollbackTo(tx *gorm.DB, name string) error {
+	if sp, ok := d.Dialector.(gorm.SavePointerDialectorInterface); ok {
+		return sp.RollbackTo(tx, name)
+	}
+	return tx.Exec("ROLLBACK TO SAVEPOINT " + name).Error
+}
+
 func openPool(dsn string, maxOpen int, cfg *gorm.Config) (*gorm.DB, *sql.DB, error) {
-	db, err := gorm.Open(gormlite.Open(dsn), cfg)
+	db, err := gorm.Open(&sqliteDialector{Dialector: gormlite.Open(dsn)}, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
