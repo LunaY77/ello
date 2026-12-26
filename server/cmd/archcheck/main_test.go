@@ -2,7 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,7 +30,61 @@ func makeCleanRepoFixture(t *testing.T) (repoRoot, serverRoot string) {
 	writeFixture(t, repoRoot, "go.work", "go 1.25.0\n\nuse (\n\t./cli\n\t./server\n)\n")
 	writeFixture(t, repoRoot, "cli/go.mod", "module github.com/LunaY77/ello/cli\n\ngo 1.25.0\n\nrequire github.com/spf13/cobra v1.9.1\n")
 	writeFixture(t, repoRoot, "cli/cmd/ello/main.go", "package main\n\nfunc main() {}\n")
-	writeFixture(t, repoRoot, "docs/openapi.json", `{"openapi":"3.0.3","paths":{"/v1/health":{"get":{}}}}`)
+	openAPIJSON := `{"openapi":"3.0.3","paths":{"/v1/health":{"get":{}}}}`
+	writeFixture(t, repoRoot, "docs/openapi.json", openAPIJSON)
+	gzBytes, err := deterministicBestGzip([]byte(openAPIJSON))
+	if err != nil {
+		t.Fatalf("deterministicBestGzip: %v", err)
+	}
+	gzPath := filepath.Join(repoRoot, "cli", "internal", "schemadata", "openapi.json.gz")
+	if err := os.MkdirAll(filepath.Dir(gzPath), 0o755); err != nil {
+		t.Fatalf("mkdir schemadata: %v", err)
+	}
+	if err := os.WriteFile(gzPath, gzBytes, 0o644); err != nil {
+		t.Fatalf("write openapi.json.gz: %v", err)
+	}
+
+	writeFixture(t, repoRoot, ".github/workflows/go-server.yml", `name: Go Server & CLI CI
+on:
+  push:
+    branches: [master, dev]
+    paths:
+      - "server/**"
+      - "cli/**"
+      - "skills/**"
+      - "skills-src/**"
+      - "resources/skills/**"
+  pull_request:
+    branches: [master, dev]
+    paths:
+      - "server/**"
+      - "cli/**"
+      - "skills/**"
+      - "skills-src/**"
+      - "resources/skills/**"
+`)
+	elloStub := "---\nname: ello\n---\n# Ello\nRun `ello skills get ello`.\n"
+	helpStub := "---\nname: ello-help\n---\n# Ello Help\nRun `ello skills get ello-help`.\n"
+	writeFixture(t, repoRoot, "skills-src/stubs/_shared/cli-resolution.md", "## CLI Resolution & Execution Rules\n- Use $ELLO_CLI_COMMAND.\n")
+	writeFixture(t, repoRoot, "skills-src/stubs/ello.md", "---\nname: ello\n---\n"+sharedStubIncludeMarker+"\n")
+	writeFixture(t, repoRoot, "skills-src/stubs/ello-help.md", "---\nname: ello-help\n---\n"+sharedStubIncludeMarker+"\n")
+	writeFixture(t, repoRoot, "skills-src/guides/ello.md", "# Ello Guide\nUse `ello whoami`.\n")
+	writeFixture(t, repoRoot, "skills-src/guides/ello/references/browser.md", "# Browser\nUse `ello browser tabs`.\n")
+	writeFixture(t, repoRoot, "skills/ello/SKILL.md", elloStub)
+	writeFixture(t, repoRoot, "skills/ello-help/SKILL.md", helpStub)
+	writeFixture(t, serverRoot, "biz/service/session/prompt/bundled/ello/SKILL.md", elloStub)
+	writeFixture(t, serverRoot, "biz/service/session/prompt/bundled/ello-help/SKILL.md", helpStub)
+
+	elloSum := sha256.Sum256([]byte(elloStub))
+	helpSum := sha256.Sum256([]byte(helpStub))
+	manifestBytes, _ := json.MarshalIndent(releasedDigestsDoc{
+		SchemaVersion: 1,
+		Skills: map[string][]string{
+			"ello":      {hex.EncodeToString(elloSum[:])},
+			"ello-help": {hex.EncodeToString(helpSum[:])},
+		},
+	}, "", "  ")
+	writeFixture(t, repoRoot, "resources/skills/released-digests.json", string(manifestBytes)+"\n")
 	writeFixture(t, serverRoot, "cmd/ello-server/main.go", "package main\n\nfunc main() {}\n")
 	writeFixture(t, serverRoot, "cmd/ello-node/main.go", "package main\n\nimport _ \"github.com/LunaY77/ello/server/pkg/netguard\"\n\nfunc main() {}\n")
 	writeFixture(t, serverRoot, "pkg/netguard/guard.go", "package netguard\n")
@@ -251,6 +309,64 @@ func TestArchcheckAllRulesInterceptViolations(t *testing.T) {
 			},
 			wantRule: ruleNoStubs,
 		},
+		{
+			name: "ci_missing_skills_paths",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				writeFixture(t, repoRoot, ".github/workflows/go-server.yml", "on:\n  push:\n    paths: [\"server/**\"]\n  pull_request:\n    paths: [\"server/**\"]\n")
+			},
+			wantRule: ruleCIPathsCoverage,
+		},
+		{
+			name: "openapi_gzip_drifted",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				writeFixture(t, repoRoot, "cli/internal/schemadata/openapi.json.gz", "corrupt-gzip")
+			},
+			wantRule: ruleGeneratedArtifactsSync,
+		},
+		{
+			name: "bundled_stub_drifted_from_skills",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "biz/service/session/prompt/bundled/ello/SKILL.md", "drifted\n")
+			},
+			wantRule: ruleGeneratedArtifactsSync,
+		},
+		{
+			name: "stale_static_reference_under_skills",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				writeFixture(t, repoRoot, "skills/ello/references/stale.md", "should not exist\n")
+			},
+			wantRule: ruleGeneratedArtifactsSync,
+		},
+		{
+			name: "stub_missing_shared_include",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				writeFixture(t, repoRoot, "skills-src/stubs/ello.md", "---\nname: ello\n---\nNo include\n")
+			},
+			wantRule: ruleSharedStubInclude,
+		},
+		{
+			name: "stub_token_budget_exceeded",
+			setup: func(t *testing.T, repoRoot, serverRoot string) {
+				bloated := "---\nname: ello-help\n---\n" + strings.Repeat("diagnostic command verification output line ", 400) + "\n"
+				writeFixture(t, repoRoot, "skills/ello-help/SKILL.md", bloated)
+				writeFixture(t, serverRoot, "biz/service/session/prompt/bundled/ello-help/SKILL.md", bloated)
+				sum := sha256.Sum256([]byte(bloated))
+				rawManifest, _ := os.ReadFile(filepath.Join(repoRoot, "resources", "skills", "released-digests.json"))
+				var doc releasedDigestsDoc
+				_ = json.Unmarshal(rawManifest, &doc)
+				doc.Skills["ello-help"] = append(doc.Skills["ello-help"], hex.EncodeToString(sum[:]))
+				b, _ := json.MarshalIndent(doc, "", "  ")
+				writeFixture(t, repoRoot, "resources/skills/released-digests.json", string(b)+"\n")
+			},
+			wantRule: ruleSkillTokenBudget,
+		},
+		{
+			name: "released_digests_missing_current_stub",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				writeFixture(t, repoRoot, "resources/skills/released-digests.json", `{"schema_version":1,"skills":{"ello":["0000000000000000000000000000000000000000000000000000000000000001"]}}`)
+			},
+			wantRule: ruleReleasedDigests,
+		},
 	}
 
 	for _, tc := range tests {
@@ -284,5 +400,81 @@ func TestArchcheckLegitimatePatternsPass(t *testing.T) {
 	var out bytes.Buffer
 	if err := run([]string{"--root", serverRoot}, &out, &out); err != nil {
 		t.Fatalf("expected legitimate interface assertion, real generated file, >500-line file, and service map[string]any to pass, got: %v", err)
+	}
+}
+
+func TestArchcheckReleasedDigestsMonotonicAgainstGitHead(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	repoRoot, serverRoot := makeCleanRepoFixture(t)
+
+	// Add a historical digest, commit as git HEAD, then delete it and verify archcheck fails.
+	manifestPath := filepath.Join(repoRoot, "resources", "skills", "released-digests.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var doc releasedDigestsDoc
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("unmarshal manifest: %v", err)
+	}
+	histDigest := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	doc.Skills["ello"] = append([]string{histDigest}, doc.Skills["ello"]...)
+	withHist, _ := json.MarshalIndent(doc, "", "  ")
+	writeFixture(t, repoRoot, "resources/skills/released-digests.json", string(withHist)+"\n")
+
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoRoot}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, gErr := cmd.CombinedOutput(); gErr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, gErr, string(out))
+		}
+	}
+	runGit("init")
+	runGit("add", "resources/skills/released-digests.json")
+	runGit("commit", "-m", "chore: seed released digests")
+	// Record an origin/dev ref pointing to the seeded commit to simulate PR base ref comparison.
+	runGit("update-ref", "refs/remotes/origin/dev", "HEAD")
+
+	// 1. Passes when historical digest is retained.
+	var out bytes.Buffer
+	if err := run([]string{"--root", serverRoot}, &out, &out); err != nil {
+		t.Fatalf("expected monotonic manifest to pass: %v", err)
+	}
+
+	// 2. Uncommitted deletion of historical digest -> must fail against HEAD.
+	writeFixture(t, repoRoot, "resources/skills/released-digests.json", string(raw))
+	out.Reset()
+	err = run([]string{"--root", serverRoot}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "["+ruleReleasedDigests+"]") || !strings.Contains(err.Error(), histDigest) {
+		t.Fatalf("expected uncommitted append-only violation mentioning %s, got: %v", histDigest, err)
+	}
+
+	// 3. Committed deletion (as in a PR commit) -> must STILL fail against HEAD~1.
+	runGit("add", "resources/skills/released-digests.json")
+	runGit("commit", "-m", "chore: drop historical digest")
+	out.Reset()
+	err = run([]string{"--root", serverRoot}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "["+ruleReleasedDigests+"]") || !strings.Contains(err.Error(), histDigest) {
+		t.Fatalf("expected committed deletion violation via HEAD~1 mentioning %s, got: %v", histDigest, err)
+	}
+
+	// 4. Subsequent unrelated commit (both HEAD and HEAD~1 lack histDigest) -> must
+	//    STILL fail when GITHUB_BASE_REF points to origin/dev.
+	writeFixture(t, repoRoot, "README.md", "# Follow-up commit\n")
+	runGit("add", "README.md")
+	runGit("commit", "-m", "docs: follow-up commit")
+	t.Setenv("GITHUB_BASE_REF", "dev")
+	out.Reset()
+	err = run([]string{"--root", serverRoot}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "["+ruleReleasedDigests+"]") || !strings.Contains(err.Error(), histDigest) {
+		t.Fatalf("expected multi-commit PR deletion violation via origin/$GITHUB_BASE_REF mentioning %s, got: %v", histDigest, err)
 	}
 }

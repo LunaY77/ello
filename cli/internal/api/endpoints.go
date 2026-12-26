@@ -14,8 +14,9 @@ import (
 
 // HealthzResponse represents the payload returned by GET /healthz.
 type HealthzResponse struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
+	OK            bool   `json:"ok"`
+	Version       string `json:"version"`
+	DesktopOnline bool   `json:"desktop_online"`
 }
 
 // Healthz probes the control-plane liveness endpoint.

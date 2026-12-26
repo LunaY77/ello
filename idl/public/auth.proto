@@ -37,6 +37,7 @@ message HealthResponse {
   int32 connectors_connected = 8 [(api.go_tag) = 'json:"connectors_connected"'];
   bool desktop_host_online = 9 [(api.go_tag) = 'json:"desktop_host_online"'];
   BootstrapObservabilitySummary observability = 10 [(api.go_tag) = 'json:"observability"'];
+  bool desktop_online = 11 [(api.go_tag) = 'json:"desktop_online"'];
 }
 
 // IssueStreamTicketRequest requests a short-lived one-time SSE/WS ticket.
@@ -355,6 +356,7 @@ message WhoAmIResponse {
   optional string dispatch_id = 10;
   optional string ello_url = 11;
   optional string bundled_skill_path = 12;
+  bool desktop_online = 13 [(api.go_tag) = 'json:"desktop_online"'];
 }
 
 // AuthControlPlaneService exposes the public control-plane routes for

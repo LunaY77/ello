@@ -16,6 +16,7 @@ function sampleDegradedHealth(failedExports = 2): Health {
     active_runs: 0,
     connectors_connected: 0,
     desktop_host_online: false,
+    desktop_online: false,
     server_time: '2026-12-23T00:00:00Z',
     observability: {
       enabled: true,

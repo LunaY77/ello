@@ -59,9 +59,10 @@ func (h *Handler) serveWhoAmI(ctx context.Context, c *app.RequestContext) {
 	copy(scopes, principal.Scopes)
 
 	resp := &authmodel.WhoAmIResponse{
-		Kind:   principal.Kind,
-		Role:   string(principal.Role),
-		Scopes: scopes,
+		Kind:          principal.Kind,
+		Role:          string(principal.Role),
+		Scopes:        scopes,
+		DesktopOnline: h.hub != nil && h.hub.ActiveGUISubscriberCount() > 0,
 	}
 	if id := strings.TrimSpace(principal.DeviceID); id != "" {
 		resp.DeviceId = &id

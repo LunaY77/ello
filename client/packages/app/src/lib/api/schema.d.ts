@@ -6288,6 +6288,7 @@ export interface components {
       connectors_connected: number;
       db_ok: boolean;
       desktop_host_online: boolean;
+      desktop_online: boolean;
       draining: boolean;
       observability: components['schemas']['BootstrapObservabilitySummary'];
       server_time: string;
@@ -8240,6 +8241,7 @@ export interface components {
     WhoAmIResponse: {
       bot?: components['schemas']['WhoAmIBotSummary'] | null;
       bundled_skill_path?: string | null;
+      desktop_online: boolean;
       device_id?: string | null;
       dispatch_id?: string | null;
       ello_url?: string | null;
