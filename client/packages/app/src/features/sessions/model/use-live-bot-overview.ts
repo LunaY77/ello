@@ -475,16 +475,7 @@ export function useLiveBotOverview(
       try {
         await shell.api.deleteSession(sessionId);
         const wb = getWorkbenchActions();
-        wb.closeSpaceTab(
-          botSpaceKey(targetBotId),
-          'primary',
-          `session:${sessionId}`,
-        );
-        wb.closeSpaceTab(
-          botSpaceKey(targetBotId),
-          'secondary',
-          `session:${sessionId}`,
-        );
+        wb.removeSession(targetBotId, sessionId);
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
           queryClient.invalidateQueries({ queryKey: queryKeys.botsRoot() }),

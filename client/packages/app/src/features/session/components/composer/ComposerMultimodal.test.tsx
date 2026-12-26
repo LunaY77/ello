@@ -30,6 +30,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
@@ -841,8 +842,9 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
       end: 48,
     });
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
-        ?.secondary?.activeTabId,
+      selectFocusedGroupAndTab(
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)],
+      )?.tab?.id,
     ).toBe('file:python/ello/agents/__init__.py');
 
     await user.click(screen.getByRole('button', { name: '1 条批注' }));

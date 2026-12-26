@@ -31,4 +31,3 @@ export {
   type BotAvatarSize,
   type BrandIconProps,
 } from './BotAvatar';
-export { BotAvatarPicker, type BotAvatarPickerProps } from './BotAvatarPicker';

@@ -12,6 +12,7 @@ import {
   extractBotIdFromSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  selectSpaceAllTabs,
   type SpaceFileViewMode,
   type SpaceKey,
   type SpacePaneKey,
@@ -282,24 +283,18 @@ export function dispatchWorkbenchCommand(
 
     let closedAny = false;
     for (const spaceKey of candidateSpaceKeys) {
-      const layout = state.spacesByKey[spaceKey];
-      if (layout) {
-        const allTabs = [
-          ...layout.primary.tabs,
-          ...(layout.secondary?.tabs ?? []),
-        ];
-        for (const tab of allTabs) {
-          if (tab.leaseId === leaseId) {
-            closedAny = true;
-            if (tab.kind === 'terminal') {
-              const tid = tab.terminalId ?? tab.id;
-              cleanupLeasedTerminalResources(tid);
-            } else if (tab.kind === 'browser' && isElectronDesktop()) {
-              const btabId = tab.browserTabId ?? tab.id;
-              void closeDesktopBrowserTab(btabId).catch(() => undefined);
-            }
-            context.onBeforeCloseLeaseTab?.(tab);
+      const space = state.spacesByKey[spaceKey];
+      for (const tab of selectSpaceAllTabs(space)) {
+        if (tab.leaseId === leaseId) {
+          closedAny = true;
+          if (tab.kind === 'terminal') {
+            const tid = tab.terminalId ?? tab.id;
+            cleanupLeasedTerminalResources(tid);
+          } else if (tab.kind === 'browser' && isElectronDesktop()) {
+            const btabId = tab.browserTabId ?? tab.id;
+            void closeDesktopBrowserTab(btabId).catch(() => undefined);
           }
+          context.onBeforeCloseLeaseTab?.(tab);
         }
       }
       actions.closeTabsByLease(spaceKey, leaseId);
@@ -338,7 +333,7 @@ export function dispatchWorkbenchCommand(
     if (!tabId) {
       return { applied: false, backgroundStaged: false, tabId: null };
     }
-    actions.closeSpaceTab(targetSpaceKey, parsePane(payload.pane), tabId);
+    actions.closeSpaceTab(targetSpaceKey, tabId);
     return rememberCommandResult(commandId, {
       applied: true,
       backgroundStaged: !userInTargetSpace,
@@ -369,7 +364,7 @@ export function dispatchWorkbenchCommand(
     }
     const pane = parsePane(payload.pane);
     if (userInTargetSpace) {
-      actions.selectSpaceTab(targetSpaceKey, pane, tabId);
+      actions.selectSpaceTab(targetSpaceKey, tabId);
       return rememberCommandResult(commandId, {
         applied: true,
         backgroundStaged: false,

@@ -6,7 +6,7 @@
  * - 首轮 `/btw <question>` 启动状态机与在途句柄托管在 `side-chat-store`，严格免疫 React StrictMode 双挂载竞态，
  *   不会因模拟卸载中止 `fork -> attachStream -> sendMessage` 建链流程；
  * - 命令授权事件严格消费后端 `approval.requested` 携带的真实 `inbox_item_id` / `args_hash` / `revision`，
- *   并立即 invalidate `['inbox']`，绝不伪造 `apr-*` 假 ID；
+ *   并立即 invalidate `['inbox']`，不在前端伪造任何本地审批或假回复；
  * - 当后端返回 `409` / `SESSION_BUSY` 时切换为自然中文/英文温和阻断提示，绝不暴露原始错误码。
  */
 
@@ -45,9 +45,7 @@ import {
 import {
   abortActiveSideChatFlight,
   bindSideChatHostSignal,
-  buildSideChatReply,
   clearActiveSideChatFlight,
-  detectSideChatApprovalCommand,
   getActiveSideChatFlight,
   getSideChatState,
   isSideChatMounted,
@@ -55,7 +53,6 @@ import {
   promoteSideChatFlightToStreaming,
   registerSideChatMount,
   setActiveSideChatFlight,
-  streamTextIntoSideChat,
   useSideChatStore,
   type ModelSelection,
   type SideChatApproval,
@@ -720,51 +717,6 @@ export function LiveSideQuestionPane({
     ],
   );
 
-  const streamOfflineReply = useCallback(
-    async (
-      prompt: string,
-      turnId: string,
-      approvalOutcome?: 'allowed' | 'denied',
-    ) => {
-      abortActiveSideChatFlight(tab.id);
-      const controller = new AbortController();
-      setActiveSideChatFlight(tab.id, {
-        tabId: tab.id,
-        controller,
-        stage: 'streaming',
-        sideSessionId: null,
-        turnId,
-        prompt,
-      });
-      if (mountedRef.current) {
-        setMergeBlockedReason(null);
-      }
-      getSideChatState().setStatus(tab.id, 'streaming', {
-        errorMessage: undefined,
-      });
-      const fullText = buildSideChatReply(
-        prompt,
-        thread.title,
-        locale,
-        approvalOutcome,
-      );
-      const finished = await streamTextIntoSideChat({
-        sideChatId: tab.id,
-        turnId,
-        fullText,
-        signal: controller.signal,
-        chunkDelayMs: 12,
-      });
-      clearActiveSideChatFlight(tab.id, controller);
-      getSideChatState().markPendingPromptSent(tab.id);
-      getSideChatState().setStatus(tab.id, 'active');
-      if (!finished && mountedRef.current) {
-        toast.message(t('fork.stopped'));
-      }
-    },
-    [locale, t, tab.id, thread.title],
-  );
-
   const attachLiveSideStream = useCallback(
     async (
       sideId: string,
@@ -1281,6 +1233,18 @@ export function LiveSideQuestionPane({
     (rawText: string) => {
       const trimmed = rawText.trim();
       if (!trimmed || isStreaming || isAwaitingApproval || isPromoted) return;
+      if (!isLiveBackend || !shell) {
+        const offlineMsg = pick({
+          zh: '当前未连接到后端服务，无法发送旁问。',
+          en: 'Not connected to the server; unable to send side question.',
+        });
+        getSideChatState().markPendingPromptFailed(tab.id);
+        getSideChatState().setStatus(tab.id, 'error', {
+          errorMessage: offlineMsg,
+        });
+        toast.error(offlineMsg);
+        return;
+      }
 
       const nowId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       setLastPrompt(trimmed);
@@ -1293,40 +1257,6 @@ export function LiveSideQuestionPane({
       });
 
       const assistantTurnId = `a-${nowId}`;
-      if (isLiveBackend) {
-        getSideChatState().appendTurn(tab.id, {
-          id: assistantTurnId,
-          role: 'assistant',
-          text: '',
-          createdAt: new Date().toISOString(),
-          streaming: true,
-        });
-        void streamLiveReply(trimmed, assistantTurnId);
-        return;
-      }
-
-      const approvalCmd = detectSideChatApprovalCommand(trimmed);
-      if (approvalCmd) {
-        getSideChatState().appendTurn(tab.id, {
-          id: assistantTurnId,
-          role: 'assistant',
-          text: '',
-          createdAt: new Date().toISOString(),
-          approval: {
-            id: `local-cmd-${nowId}`,
-            tool: 'bash',
-            command: approvalCmd,
-            summary: trimmed,
-            status: 'pending',
-          },
-        });
-        getSideChatState().setStatus(tab.id, 'awaiting_approval', {
-          errorMessage: undefined,
-        });
-        getSideChatState().markPendingPromptSent(tab.id);
-        return;
-      }
-
       getSideChatState().appendTurn(tab.id, {
         id: assistantTurnId,
         role: 'assistant',
@@ -1334,15 +1264,16 @@ export function LiveSideQuestionPane({
         createdAt: new Date().toISOString(),
         streaming: true,
       });
-      void streamOfflineReply(trimmed, assistantTurnId);
+      void streamLiveReply(trimmed, assistantTurnId);
     },
     [
       isAwaitingApproval,
       isLiveBackend,
       isPromoted,
       isStreaming,
+      pick,
+      shell,
       streamLiveReply,
-      streamOfflineReply,
       tab.id,
     ],
   );
@@ -1375,7 +1306,7 @@ export function LiveSideQuestionPane({
       approval: SideChatApproval,
       decision: 'allowed' | 'denied',
     ) => {
-      if (resolvingApprovalId) return;
+      if (resolvingApprovalId || !isLiveBackend || !shell) return;
       setResolvingApprovalId(approval.id);
       getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
         ...turn,
@@ -1385,51 +1316,46 @@ export function LiveSideQuestionPane({
           : undefined,
       }));
       try {
-        if (isLiveBackend && shell) {
-          const cacheKey = `${approval.id}:${decision}`;
-          let idempotencyKey = approvalIdempotencyKeysRef.current.get(cacheKey);
-          if (!idempotencyKey) {
-            idempotencyKey = createIdempotencyKey();
-            approvalIdempotencyKeysRef.current.set(cacheKey, idempotencyKey);
+        const cacheKey = `${approval.id}:${decision}`;
+        let idempotencyKey = approvalIdempotencyKeysRef.current.get(cacheKey);
+        if (!idempotencyKey) {
+          idempotencyKey = createIdempotencyKey();
+          approvalIdempotencyKeysRef.current.set(cacheKey, idempotencyKey);
+        }
+        let expectedArgsHash = approval.argsHash ?? null;
+        let expectedRevision = approval.revision;
+        if (!expectedArgsHash || expectedRevision === undefined) {
+          try {
+            const inboxItem = await shell.api.getInboxItem(approval.id);
+            expectedArgsHash = expectedArgsHash ?? inboxItem.args_hash ?? null;
+            expectedRevision ??= inboxItem.revision;
+          } catch {
+            // 若查询失败仍以已有参数尝试提交
           }
-          let expectedArgsHash = approval.argsHash ?? null;
-          let expectedRevision = approval.revision;
-          if (!expectedArgsHash || expectedRevision === undefined) {
-            try {
-              const inboxItem = await shell.api.getInboxItem(approval.id);
-              expectedArgsHash =
-                expectedArgsHash ?? inboxItem.args_hash ?? null;
-              expectedRevision ??= inboxItem.revision;
-            } catch {
-              // 若查询失败仍以已有参数尝试提交
-            }
-          }
-          await shell.api.resolveInboxItem(
-            approval.id,
-            {
-              kind: 'cmd',
-              decision: decision === 'allowed' ? 'allow' : 'deny',
-              remember_scope: 'once',
-              decided_via: 'app',
-              ...(expectedArgsHash
-                ? { expected_args_hash: expectedArgsHash }
-                : {}),
-              ...(expectedRevision !== undefined
-                ? { expected_revision: expectedRevision }
-                : {}),
-            },
-            undefined,
-            idempotencyKey,
-          );
-          void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-          // 若 SSE 已先一步推送终态（如极快命令执行完毕），绝不把已完成的 `active` 倒回 `streaming`。
-          if (
-            getSideChatState().threads[tab.id]?.status === 'awaiting_approval'
-          ) {
-            getSideChatState().setStatus(tab.id, 'streaming');
-          }
-        } else {
-          void streamOfflineReply(approval.summary, turnId, decision);
+        }
+        await shell.api.resolveInboxItem(
+          approval.id,
+          {
+            kind: 'cmd',
+            decision: decision === 'allowed' ? 'allow' : 'deny',
+            remember_scope: 'once',
+            decided_via: 'app',
+            ...(expectedArgsHash
+              ? { expected_args_hash: expectedArgsHash }
+              : {}),
+            ...(expectedRevision !== undefined
+              ? { expected_revision: expectedRevision }
+              : {}),
+          },
+          undefined,
+          idempotencyKey,
+        );
+        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
+        // 若 SSE 已先一步推送终态（如极快命令执行完毕），绝不把已完成的 `active` 倒回 `streaming`。
+        if (
+          getSideChatState().threads[tab.id]?.status === 'awaiting_approval'
+        ) {
+          getSideChatState().setStatus(tab.id, 'streaming');
         }
       } catch (err) {
         getSideChatState().updateTurn(tab.id, turnId, (turn) => ({
@@ -1445,15 +1371,7 @@ export function LiveSideQuestionPane({
         if (mountedRef.current) setResolvingApprovalId(null);
       }
     },
-    [
-      isLiveBackend,
-      locale,
-      queryClient,
-      resolvingApprovalId,
-      shell,
-      streamOfflineReply,
-      tab.id,
-    ],
+    [isLiveBackend, locale, queryClient, resolvingApprovalId, shell, tab.id],
   );
 
   const handleStop = useCallback(() => {
@@ -1469,6 +1387,7 @@ export function LiveSideQuestionPane({
   }, [onClose, tab.id]);
 
   const handleRetry = useCallback(() => {
+    if (!isLiveBackend || !shell) return;
     const retryPrompt =
       lastPrompt ||
       thread.pendingPrompt?.trim() ||
@@ -1488,16 +1407,12 @@ export function LiveSideQuestionPane({
       createdAt: new Date().toISOString(),
       streaming: true,
     });
-    if (isLiveBackend) {
-      void streamLiveReply(retryPrompt, turnId);
-    } else {
-      void streamOfflineReply(retryPrompt, turnId);
-    }
+    void streamLiveReply(retryPrompt, turnId);
   }, [
     isLiveBackend,
     lastPrompt,
+    shell,
     streamLiveReply,
-    streamOfflineReply,
     tab.id,
     thread.pendingPrompt,
     thread.turns,
@@ -1647,30 +1562,31 @@ export function LiveSideQuestionPane({
       setMerging(true);
       setMergeBlockedReason(null);
       try {
-        const trimmedConclusion = conclusion?.trim();
         if (
-          isLiveBackend &&
-          shell &&
-          tab.sourceSessionId &&
-          sideSessionIdRef.current
+          !isLiveBackend ||
+          !shell ||
+          !tab.sourceSessionId ||
+          !sideSessionIdRef.current
         ) {
-          await shell.api.mergeSideChat(
-            tab.sourceSessionId,
-            sideSessionIdRef.current,
-            {
-              mode,
-              ...(trimmedConclusion ? { conclusion: trimmedConclusion } : {}),
-            },
-          );
-          await Promise.all([
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.session(tab.sourceSessionId),
-            }),
-            queryClient.invalidateQueries({
-              queryKey: queryKeys.transcript(tab.sourceSessionId),
-            }),
-          ]);
+          return;
         }
+        const trimmedConclusion = conclusion?.trim();
+        await shell.api.mergeSideChat(
+          tab.sourceSessionId,
+          sideSessionIdRef.current,
+          {
+            mode,
+            ...(trimmedConclusion ? { conclusion: trimmedConclusion } : {}),
+          },
+        );
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.session(tab.sourceSessionId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.transcript(tab.sourceSessionId),
+          }),
+        ]);
         const receipt = getSideChatState().mergeToMain(tab.id, mode);
         if (isMounted()) {
           setMergeModalOpen(false);
@@ -1725,52 +1641,47 @@ export function LiveSideQuestionPane({
       navigate(thread.promotedSessionId);
       return;
     }
+    if (!isLiveBackend || !shell || !tab.sourceSessionId) {
+      return;
+    }
     exitActionLockRef.current = 'promote';
     setPromoting(true);
     setMergeBlockedReason(null);
     try {
       let targetSessionId: string;
-      if (isLiveBackend && shell && tab.sourceSessionId) {
-        if (sideSessionIdRef.current) {
-          const promoted = await shell.api.promoteSession(
-            sideSessionIdRef.current,
-          );
-          targetSessionId = promoted.id;
-        } else {
-          const currentThread = getSideChatState().threads[tab.id];
-          const pendingOverride =
-            localModelOverrideRef.current ??
-            currentThread?.modelOverride ??
-            null;
-          const forked = await shell.api.forkSession(tab.sourceSessionId, {
-            mode: 'standalone',
-            up_to_node_id:
-              tab.sourceNodeId ?? currentThread?.sourceNodeId ?? null,
-            title: tab.title ? `${tab.title} (btw)` : null,
-            ...(pendingOverride
-              ? {
-                  model_override: pendingOverride.model,
-                  effort_override: pendingOverride.effort,
-                  fast_override: pendingOverride.fast,
-                }
-              : {}),
-          });
-          targetSessionId = forked.session.id;
-        }
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
-          queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
-          queryClient.invalidateQueries({
-            queryKey: queryKeys.session(tab.sourceSessionId),
-          }),
-        ]);
+      if (sideSessionIdRef.current) {
+        const promoted = await shell.api.promoteSession(
+          sideSessionIdRef.current,
+        );
+        targetSessionId = promoted.id;
       } else {
-        targetSessionId = `sess_promoted_${Date.now().toString(36)}`;
+        const currentThread = getSideChatState().threads[tab.id];
+        const pendingOverride =
+          localModelOverrideRef.current ?? currentThread?.modelOverride ?? null;
+        const forked = await shell.api.forkSession(tab.sourceSessionId, {
+          mode: 'standalone',
+          up_to_node_id:
+            tab.sourceNodeId ?? currentThread?.sourceNodeId ?? null,
+          title: tab.title ? `${tab.title} (btw)` : null,
+          ...(pendingOverride
+            ? {
+                model_override: pendingOverride.model,
+                effort_override: pendingOverride.effort,
+                fast_override: pendingOverride.fast,
+              }
+            : {}),
+        });
+        targetSessionId = forked.session.id;
       }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
+        queryClient.invalidateQueries({
+          queryKey: queryKeys.session(tab.sourceSessionId),
+        }),
+      ]);
       getSideChatState().markPromoted(tab.id, targetSessionId);
-      if (isLiveBackend) {
-        navigate(targetSessionId);
-      }
+      navigate(targetSessionId);
       toast.success(t('fork.promoted'));
     } catch (err) {
       if (isBusyConflictError(err)) {

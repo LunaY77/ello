@@ -1,18 +1,19 @@
 /**
- * 每会话二叉树分屏工作台的状态同步、清洗、实体去重、持久化与兼容投影辅助模块。
+ * 每会话二叉树分屏工作台的状态同步、纯函数选择器、实体去重与持久化辅助模块。
  *
  * 职责边界：
- * 1. 读写工作台持久化快照（`WORKBENCH_V3_STORAGE_KEY`），首次读取时兼容解析已有本地存储数据并保留原键；
- * 2. 提供每会话布局树（`LayoutNode`）的不可变工具操作：主标签键推导、重命名草稿/Home 占位键、
- *    未引用标签字典回收、跨分屏同实体去重，以及每会话空间状态到 `BotSpaceLayout` 的只读兼容投影。
+ * 1. 读写工作台唯一持久化快照（`WORKBENCH_SPACES_STORAGE_KEY`）；
+ * 2. 提供每会话布局树（`LayoutNode`）的不可变操作：主标签键推导、重命名草稿/Home 占位键、
+ *    未引用标签字典回收、跨分屏同实体去重，以及供侧栏/快捷键/终端对账消费的纯函数派生选择器。
  */
 
 import type {
+  BotSpace,
   BotSpaceKey,
-  BotSpaceLayout,
-  InspectorTab,
+  PersistedWorkbenchSpaces,
   SpaceKey,
   SpaceTab,
+  SpaceTabKind,
 } from './workbench';
 import {
   closeTab,
@@ -21,15 +22,14 @@ import {
   listGroups,
   openToolTab as openToolTabInLayout,
   pruneUnknownTabs,
+  type LayoutGroupNode,
   type LayoutNode,
 } from './workbench-layout';
-import {
-  createEmptyPersistedWorkbenchSpacesV3,
-  migrateWorkbenchV2ToV3,
-  WORKBENCH_V3_STORAGE_KEY,
-  type BotSpaceV3,
-  type PersistedWorkbenchSpacesV3,
-} from './workbench-migration';
+
+/** 工作台持久化本地存储键名（保持既有键名确保已有本地布局无缝恢复）。 */
+export const WORKBENCH_SPACES_STORAGE_KEY = 'ello.workbench.spaces.v3';
+
+const PERSIST_SCHEMA_VERSION = 3;
 
 const TRANSIENT_PERSIST_KINDS: ReadonlySet<string> = new Set([
   'home',
@@ -170,7 +170,7 @@ export function tabsRepresentSameEntity(
  * 优先精确命中同 `id`，其次按实体标识键（及可选 `reuseOrigin`）跨分屏匹配。
  */
 export function findMatchingEntityTabInLayout(
-  space: BotSpaceV3,
+  space: BotSpace,
   layout: LayoutNode,
   candidate: SpaceTab,
   options?: { reuseOrigin?: boolean; excludeTabId?: string },
@@ -178,7 +178,6 @@ export function findMatchingEntityTabInLayout(
   const excluded = options?.excludeTabId;
   const groups = listGroups(layout);
 
-  // 1. 精确 ID 优先
   if (candidate.id !== excluded) {
     for (const group of groups) {
       if (group.tabs.includes(candidate.id)) {
@@ -188,7 +187,6 @@ export function findMatchingEntityTabInLayout(
     }
   }
 
-  // 2. 跨分屏业务实体键匹配
   for (const group of groups) {
     for (const tabId of group.tabs) {
       if (tabId === excluded) continue;
@@ -259,7 +257,7 @@ export function protectedMainTabIdForSessionKey(sessionKey: string): string {
 }
 
 /** 构造空的单 Bot 工作台空间快照。 */
-export function createEmptyBotSpaceV3(): BotSpaceV3 {
+export function createEmptyBotSpace(): BotSpace {
   return {
     activeSessionId: null,
     layoutsBySessionId: {},
@@ -268,15 +266,25 @@ export function createEmptyBotSpaceV3(): BotSpaceV3 {
   };
 }
 
+/** 构造空的持久化顶层工作台快照。 */
+export function createEmptyPersistedWorkbenchSpaces(): PersistedWorkbenchSpaces {
+  return {
+    version: PERSIST_SCHEMA_VERSION,
+    activeSpaceKey: null,
+    lastBotSpaceKey: null,
+    spacesByKey: {},
+  };
+}
+
 /** 读取 `localStorage` 中的工作台持久化原始 JSON。 */
-export function readWorkbenchSpacesV3Raw(
+export function readWorkbenchSpacesRaw(
   storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
     ? window.localStorage
     : null,
 ): unknown {
   if (!storage) return null;
   try {
-    const raw = storage.getItem(WORKBENCH_V3_STORAGE_KEY);
+    const raw = storage.getItem(WORKBENCH_SPACES_STORAGE_KEY);
     if (!raw) return null;
     return JSON.parse(raw) as unknown;
   } catch {
@@ -284,8 +292,8 @@ export function readWorkbenchSpacesV3Raw(
   }
 }
 
-/** 将序列化快照写入 `WORKBENCH_V3_STORAGE_KEY`（不修改或删除兼容存储键）。 */
-export function writeWorkbenchSpacesV3Raw(
+/** 将序列化快照写入 `WORKBENCH_SPACES_STORAGE_KEY`。 */
+export function writeWorkbenchSpacesRaw(
   payload: unknown,
   storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !==
   'undefined'
@@ -295,10 +303,10 @@ export function writeWorkbenchSpacesV3Raw(
   if (!storage) return;
   try {
     if (payload === null || payload === undefined) {
-      storage.removeItem(WORKBENCH_V3_STORAGE_KEY);
+      storage.removeItem(WORKBENCH_SPACES_STORAGE_KEY);
       return;
     }
-    storage.setItem(WORKBENCH_V3_STORAGE_KEY, JSON.stringify(payload));
+    storage.setItem(WORKBENCH_SPACES_STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // 隐私模式或存储配额不足时静默降级
   }
@@ -378,7 +386,7 @@ export function collectTabIdsInLayout(node: LayoutNode): Set<string> {
 }
 
 /** 回收当前 Bot 空间内不再被任何会话布局引用的孤立标签元数据。 */
-export function pruneUnreferencedSpaceV3Tabs(space: BotSpaceV3): BotSpaceV3 {
+export function pruneUnreferencedSpaceTabs(space: BotSpace): BotSpace {
   const referenced = new Set<string>();
   for (const layout of Object.values(space.layoutsBySessionId)) {
     for (const group of listGroups(layout)) {
@@ -400,25 +408,73 @@ export function pruneUnreferencedSpaceV3Tabs(space: BotSpaceV3): BotSpaceV3 {
   return { ...space, tabsById: nextTabsById };
 }
 
-/** 在指定会话的二叉树布局中打开或聚焦工具标签（自动跨分屏按业务实体去重）。 */
-export function upsertToolTabInSpaceV3(
-  space: BotSpaceV3,
+/** 向指定分组静默追加标签但不改变当前分组的 `active` 标签（供后台 `focus: false` 铺场使用）。 */
+function appendTabQuietlyInGroup(
+  node: LayoutNode,
+  groupId: string,
+  tabId: string,
+): LayoutNode {
+  if (node.type === 'group') {
+    if (node.id !== groupId || node.tabs.includes(tabId)) return node;
+    return { ...node, tabs: [...node.tabs, tabId] };
+  }
+  const nextA = appendTabQuietlyInGroup(node.a, groupId, tabId);
+  const nextB = appendTabQuietlyInGroup(node.b, groupId, tabId);
+  if (nextA === node.a && nextB === node.b) return node;
+  return { ...node, a: nextA, b: nextB };
+}
+
+/**
+ * 在指定会话的二叉树布局中打开或聚焦工具标签（自动跨分屏按业务实体去重）。
+ * 当 `options.focus === false` 时仅后台挂入工具分屏，不抢夺当前焦点分组与已有激活标签。
+ */
+export function upsertToolTabInSpace(
+  space: BotSpace,
   sessionKey: string,
   tab: SpaceTab,
   mainSessionTab?: SpaceTab,
-): BotSpaceV3 {
+  options?: { focus?: boolean; reuseOrigin?: boolean },
+): BotSpace {
+  const shouldFocus = options?.focus !== false;
   const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
   const existingLayout =
     space.layoutsBySessionId[sessionKey] ?? createSinglePaneLayout(mainTabId);
-  const matched = findMatchingEntityTabInLayout(space, existingLayout, tab);
+  const matched = findMatchingEntityTabInLayout(space, existingLayout, tab, {
+    reuseOrigin: options?.reuseOrigin,
+  });
   const effectiveTab: SpaceTab =
     matched && matched.id !== tab.id ? { ...tab, id: matched.id } : tab;
 
-  const nextLayout = openToolTabInLayout(
-    existingLayout,
-    mainTabId,
-    effectiveTab.id,
-  );
+  let nextLayout: LayoutNode;
+  if (shouldFocus) {
+    nextLayout = openToolTabInLayout(
+      existingLayout,
+      mainTabId,
+      effectiveTab.id,
+    );
+  } else if (findGroupByTab(existingLayout, effectiveTab.id)) {
+    nextLayout = existingLayout;
+  } else {
+    const groups = listGroups(existingLayout);
+    const sessionGroup = findGroupByTab(existingLayout, mainTabId) ?? groups[0];
+    const otherGroups = sessionGroup
+      ? groups.filter((group) => group.id !== sessionGroup.id)
+      : [];
+    const targetToolGroup =
+      otherGroups.find(
+        (group) =>
+          group.tabs.length > 0 &&
+          !group.tabs.every((id) => id.startsWith('session:')),
+      ) ?? otherGroups[0];
+    nextLayout = targetToolGroup
+      ? appendTabQuietlyInGroup(
+          existingLayout,
+          targetToolGroup.id,
+          effectiveTab.id,
+        )
+      : openToolTabInLayout(existingLayout, mainTabId, effectiveTab.id);
+  }
+
   const nextTabsById: Record<string, SpaceTab> = {
     ...space.tabsById,
     [effectiveTab.id]: effectiveTab,
@@ -426,12 +482,18 @@ export function upsertToolTabInSpaceV3(
   if (mainSessionTab && !nextTabsById[mainTabId]) {
     nextTabsById[mainTabId] = mainSessionTab;
   }
-  const focusedGroup =
-    findGroupByTab(nextLayout, effectiveTab.id)?.id ??
+  const prevFocusedGroup =
     space.focusedGroupIdBySessionId[sessionKey] ??
+    findGroupByTab(nextLayout, mainTabId)?.id ??
     'g-1';
+  const focusedGroup = shouldFocus
+    ? (findGroupByTab(nextLayout, effectiveTab.id)?.id ?? prevFocusedGroup)
+    : prevFocusedGroup;
   return {
     ...space,
+    activeSessionId: shouldFocus
+      ? sessionKey
+      : (space.activeSessionId ?? sessionKey),
     layoutsBySessionId: {
       ...space.layoutsBySessionId,
       [sessionKey]: nextLayout,
@@ -444,52 +506,274 @@ export function upsertToolTabInSpaceV3(
   };
 }
 
-/** 从空间内全部会话布局树中安全关闭非主会话标签，并回收未引用元数据。 */
-export function removeTabFromSpaceV3(
-  space: BotSpaceV3,
-  tabId: string,
-): BotSpaceV3 {
+/** 从空间内全部会话布局树中安全关闭非主会话标签（含未落盘草稿会话），并回收未引用元数据。 */
+export function removeTabFromSpace(space: BotSpace, tabId: string): BotSpace {
   let mutated = false;
   const nextLayouts: Record<string, LayoutNode> = {};
-  const nextFocused: Record<string, string> = {
-    ...space.focusedGroupIdBySessionId,
-  };
+  const nextFocused: Record<string, string> = {};
+  const isDraftSessionTab = tabId.startsWith('draft:');
 
   for (const [sessionKey, layout] of Object.entries(space.layoutsBySessionId)) {
+    if (isDraftSessionTab && sessionKey === tabId) {
+      mutated = true;
+      continue;
+    }
     const protectedId = protectedMainTabIdForSessionKey(sessionKey);
     const updated = closeTab(layout, tabId, protectedId);
     if (updated !== layout) {
       mutated = true;
       const groups = listGroups(updated);
-      const currentFocused = nextFocused[sessionKey];
-      if (!currentFocused || !groups.some((g) => g.id === currentFocused)) {
-        nextFocused[sessionKey] = groups[0]?.id ?? 'g-1';
-      }
+      const currentFocused = space.focusedGroupIdBySessionId[sessionKey];
+      nextFocused[sessionKey] =
+        currentFocused && groups.some((g) => g.id === currentFocused)
+          ? currentFocused
+          : (groups[0]?.id ?? 'g-1');
+    } else if (space.focusedGroupIdBySessionId[sessionKey]) {
+      nextFocused[sessionKey] = space.focusedGroupIdBySessionId[sessionKey];
     }
     nextLayouts[sessionKey] = updated;
   }
 
   if (!mutated && !(tabId in space.tabsById)) return space;
-  return pruneUnreferencedSpaceV3Tabs({
+  const nextActiveSessionId =
+    isDraftSessionTab && space.activeSessionId === tabId
+      ? (Object.keys(nextLayouts)[0] ?? null)
+      : space.activeSessionId;
+  return pruneUnreferencedSpaceTabs({
     ...space,
+    activeSessionId: nextActiveSessionId,
     layoutsBySessionId: nextLayouts,
     focusedGroupIdBySessionId: nextFocused,
   });
 }
 
+// ---- 纯函数派生选择器（唯一二叉树真源，零双写镜像） ----
+
+/** 列出指定空间内当前被引用的全部标签页（优先按当前激活会话布局的阅读顺序输出）。 */
+export function selectSpaceAllTabs(
+  space: BotSpace | null | undefined,
+): SpaceTab[] {
+  if (!space) return [];
+  const seen = new Set<string>();
+  const out: SpaceTab[] = [];
+  const pushTab = (tabId: string) => {
+    if (seen.has(tabId)) return;
+    const tab = space.tabsById[tabId];
+    if (!tab) return;
+    seen.add(tabId);
+    out.push(tab);
+  };
+
+  const activeKey = space.activeSessionId;
+  if (activeKey) {
+    const activeLayout = space.layoutsBySessionId[activeKey];
+    if (activeLayout) {
+      for (const group of listGroups(activeLayout)) {
+        for (const tabId of group.tabs) {
+          pushTab(tabId);
+        }
+      }
+    }
+  }
+  for (const [sessionKey, layout] of Object.entries(space.layoutsBySessionId)) {
+    if (sessionKey === activeKey) continue;
+    for (const group of listGroups(layout)) {
+      for (const tabId of group.tabs) {
+        pushTab(tabId);
+      }
+    }
+  }
+  for (const tabId of Object.keys(space.tabsById)) {
+    pushTab(tabId);
+  }
+  return out;
+}
+
+/** 按 `SpaceTabKind` 筛选指定空间内所有已打开的标签页（供后台终端对账、浏览器同步等复用）。 */
+export function selectSpaceTabsByKind(
+  space: BotSpace | null | undefined,
+  kind: SpaceTabKind,
+): SpaceTab[] {
+  if (!space) return [];
+  return selectSpaceAllTabs(space).filter((tab) => tab.kind === kind);
+}
+
+/** 读取指定（或当前激活）会话的二叉树分屏布局树。 */
+export function selectActiveSessionLayout(
+  space: BotSpace | null | undefined,
+  sessionKey?: string | null,
+): LayoutNode | null {
+  if (!space) return null;
+  const resolvedKey = sessionKey ?? space.activeSessionId;
+  if (!resolvedKey) return null;
+  return space.layoutsBySessionId[resolvedKey] ?? null;
+}
+
+/** 列出指定（或当前激活）会话布局树中的所有标签元数据。 */
+export function selectActiveSessionTabs(
+  space: BotSpace | null | undefined,
+  sessionKey?: string | null,
+): SpaceTab[] {
+  if (!space) return [];
+  const layout = selectActiveSessionLayout(space, sessionKey);
+  if (!layout) return [];
+  const seen = new Set<string>();
+  const out: SpaceTab[] = [];
+  for (const group of listGroups(layout)) {
+    for (const tabId of group.tabs) {
+      if (seen.has(tabId)) continue;
+      const tab = space.tabsById[tabId];
+      if (!tab) continue;
+      seen.add(tabId);
+      out.push(tab);
+    }
+  }
+  return out;
+}
+
+export interface FocusedGroupAndTab {
+  sessionKey: string;
+  layout: LayoutNode;
+  group: LayoutGroupNode;
+  tab: SpaceTab | null;
+}
+
+/** 读取指定（或当前激活）会话中键盘聚焦的分屏叶分组及其当前激活标签。 */
+export function selectFocusedGroupAndTab(
+  space: BotSpace | null | undefined,
+  sessionKey?: string | null,
+): FocusedGroupAndTab | null {
+  if (!space) return null;
+  const resolvedKey = sessionKey ?? space.activeSessionId;
+  if (!resolvedKey) return null;
+  const layout = space.layoutsBySessionId[resolvedKey];
+  if (!layout) return null;
+  const groups = listGroups(layout);
+  const focusedId = space.focusedGroupIdBySessionId[resolvedKey];
+  const group =
+    (focusedId ? groups.find((g) => g.id === focusedId) : undefined) ??
+    groups[0];
+  if (!group) return null;
+  return {
+    sessionKey: resolvedKey,
+    layout,
+    group,
+    tab: space.tabsById[group.active] ?? null,
+  };
+}
+
+/** 收集空间内所有已打开的非瞬态会话 ID（含各会话主布局与分屏对照会话）。 */
+export function selectOpenSessionIds(
+  space: BotSpace | null | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!space) return ids;
+  for (const sessionKey of Object.keys(space.layoutsBySessionId)) {
+    if (
+      sessionKey &&
+      !sessionKey.startsWith('home:') &&
+      !sessionKey.startsWith('draft:')
+    ) {
+      ids.add(sessionKey);
+    }
+  }
+  for (const tab of Object.values(space.tabsById)) {
+    if (tab.kind === 'session' && tab.sessionId) {
+      ids.add(tab.sessionId);
+    }
+  }
+  return ids;
+}
+
+/** 收集空间内在非主位（分屏对照格）打开的会话 ID。 */
+export function selectSecondarySessionIds(
+  space: BotSpace | null | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!space) return ids;
+  for (const [sessionKey, layout] of Object.entries(space.layoutsBySessionId)) {
+    const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
+    for (const group of listGroups(layout)) {
+      for (const tabId of group.tabs) {
+        if (tabId === mainTabId) continue;
+        const tab = space.tabsById[tabId];
+        if (tab?.kind === 'session' && tab.sessionId) {
+          ids.add(tab.sessionId);
+        }
+      }
+    }
+  }
+  return ids;
+}
+
+/** 在指定空间内解析当前激活的已物化会话 ID（优先聚焦对照会话，次之空间激活会话，最后回退主会话）。 */
+export function selectActiveMaterializedSessionId(
+  space: BotSpace | null | undefined,
+  homeSessionId?: string | null,
+): string | null {
+  const focused = selectFocusedGroupAndTab(space);
+  if (focused?.tab?.kind === 'session' && focused.tab.sessionId) {
+    return focused.tab.sessionId;
+  }
+  const activeKey = space?.activeSessionId ?? null;
+  if (
+    activeKey &&
+    !activeKey.startsWith('home:') &&
+    !activeKey.startsWith('draft:')
+  ) {
+    return activeKey;
+  }
+  return homeSessionId ?? null;
+}
+
+/** 对布局树中每个叶分组应用最大标签数限制，优先保留受保护主标签与当前激活标签。 */
+function enforceGroupTabCapInLayout(
+  node: LayoutNode,
+  protectedMainTabId: string,
+  maxTabs: number,
+): LayoutNode {
+  if (node.type === 'group') {
+    if (node.tabs.length <= maxTabs) return node;
+    const next = [...node.tabs];
+    while (next.length > maxTabs) {
+      const evictIdx = next.findIndex(
+        (id) => id !== protectedMainTabId && id !== node.active,
+      );
+      if (evictIdx < 0) break;
+      next.splice(evictIdx, 1);
+    }
+    return {
+      ...node,
+      tabs: next,
+      active: next.includes(node.active) ? node.active : (next[0] ?? ''),
+    };
+  }
+  const nextA = enforceGroupTabCapInLayout(node.a, protectedMainTabId, maxTabs);
+  const nextB = enforceGroupTabCapInLayout(node.b, protectedMainTabId, maxTabs);
+  if (nextA === node.a && nextB === node.b) return node;
+  return { ...node, a: nextA, b: nextB };
+}
+
 /**
- * 将持久化读取的工作台快照清洗为安全的运行时 `PersistedWorkbenchSpacesV3`：
- * - 自动将历史持久化快照中残留的 `delegation_peek` 标签平滑转换为标准 `kind: 'session'`（以目标子会话为 `sessionId`）或安全剔除；
- * - 同步去重单会话布局树内跨分屏指向同一实体的冗余页签。
+ * 将持久化读取的工作台快照清洗为安全的运行时 `PersistedWorkbenchSpaces`：
+ * - 丢弃非 `bot:*` 空间、未知/瞬态标签类型与损坏布局树；
+ * - 将 `delegation_peek` 快照平滑归一化为标准 `kind: 'session'` 标签；
+ * - 对每会话布局树执行跨分屏同实体去重与孤立标签元数据回收。
  */
-export function sanitizePersistedWorkbenchV3(
+export function sanitizePersistedWorkbenchSpaces(
   raw: unknown,
   sanitizeTab: (rawTab: unknown) => SpaceTab | null,
-): PersistedWorkbenchSpacesV3 | null {
-  if (!isRecord(raw) || raw.version !== 3 || !isRecord(raw.spacesByKey)) {
-    return null;
+  maxSessionCount = 25,
+): PersistedWorkbenchSpaces {
+  const empty = createEmptyPersistedWorkbenchSpaces();
+  if (
+    !isRecord(raw) ||
+    raw.version !== PERSIST_SCHEMA_VERSION ||
+    !isRecord(raw.spacesByKey)
+  ) {
+    return empty;
   }
-  const spacesByKey: Record<SpaceKey, BotSpaceV3> = {};
+  const spacesByKey: Record<SpaceKey, BotSpace> = {};
   for (const [key, rawSpace] of Object.entries(raw.spacesByKey)) {
     if (!key.startsWith('bot:') || !isRecord(rawSpace)) continue;
     const rawTabs = isRecord(rawSpace.tabsById) ? rawSpace.tabsById : {};
@@ -516,18 +800,42 @@ export function sanitizePersistedWorkbenchV3(
       ? rawSpace.focusedGroupIdBySessionId
       : {};
 
-    for (const [sessionKey, rawLayout] of Object.entries(rawLayouts)) {
-      if (
-        !sessionKey.trim() ||
-        sessionKey.startsWith('draft:') ||
-        sessionKey.startsWith('home:') ||
-        !isValidLayoutNode(rawLayout)
-      ) {
-        continue;
-      }
+    const activeSessionId =
+      typeof rawSpace.activeSessionId === 'string' &&
+      rawSpace.activeSessionId.trim() &&
+      !rawSpace.activeSessionId.startsWith('draft:')
+        ? rawSpace.activeSessionId.trim()
+        : null;
+
+    const sessionEntries = Object.entries(rawLayouts).filter(
+      ([sessionKey, rawLayout]) =>
+        Boolean(sessionKey.trim()) &&
+        !sessionKey.startsWith('draft:') &&
+        isValidLayoutNode(rawLayout),
+    );
+    const cappedEntries =
+      sessionEntries.length <= maxSessionCount
+        ? sessionEntries
+        : (() => {
+            const tail = sessionEntries.slice(-maxSessionCount);
+            if (
+              activeSessionId &&
+              !tail.some(([sid]) => sid === activeSessionId)
+            ) {
+              const activeEntry = sessionEntries.find(
+                ([sid]) => sid === activeSessionId,
+              );
+              if (activeEntry) {
+                return [...tail.slice(1), activeEntry];
+              }
+            }
+            return tail;
+          })();
+
+    for (const [sessionKey, rawLayout] of cappedEntries) {
       const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
       validTabIds.add(mainTabId);
-      let remappedLayout = rawLayout;
+      let remappedLayout = rawLayout as LayoutNode;
       for (const [fromId, toId] of renamedTabIds) {
         remappedLayout = renameTabIdInLayout(remappedLayout, fromId, toId);
       }
@@ -536,10 +844,15 @@ export function sanitizePersistedWorkbenchV3(
         validTabIds,
         mainTabId,
       );
-      const cleanLayout = deduplicateLayoutEntities(
+      const dedupedLayout = deduplicateLayoutEntities(
         prunedLayout,
         tabsById,
         mainTabId,
+      );
+      const cleanLayout = enforceGroupTabCapInLayout(
+        dedupedLayout,
+        mainTabId,
+        maxSessionCount,
       );
       layoutsBySessionId[sessionKey] = cleanLayout;
       const rawFocusGroup = rawFocused[sessionKey];
@@ -551,15 +864,11 @@ export function sanitizePersistedWorkbenchV3(
           : (groups[0]?.id ?? 'g-1');
     }
 
-    const activeSessionId =
-      typeof rawSpace.activeSessionId === 'string' &&
-      rawSpace.activeSessionId.trim() &&
-      !rawSpace.activeSessionId.startsWith('draft:')
-        ? rawSpace.activeSessionId.trim()
-        : null;
-
-    spacesByKey[key as SpaceKey] = pruneUnreferencedSpaceV3Tabs({
-      activeSessionId,
+    spacesByKey[key as SpaceKey] = pruneUnreferencedSpaceTabs({
+      activeSessionId:
+        activeSessionId && activeSessionId in layoutsBySessionId
+          ? activeSessionId
+          : activeSessionId,
       layoutsBySessionId,
       tabsById,
       focusedGroupIdBySessionId,
@@ -576,33 +885,28 @@ export function sanitizePersistedWorkbenchV3(
     raw.lastBotSpaceKey.startsWith('bot:')
       ? (raw.lastBotSpaceKey as BotSpaceKey)
       : null;
-  const inspectorTab: InspectorTab =
-    raw.inspectorTab === 'chats' ||
-    raw.inspectorTab === 'memory' ||
-    raw.inspectorTab === 'settings'
-      ? raw.inspectorTab
-      : 'home';
 
   return {
-    version: 3,
+    version: PERSIST_SCHEMA_VERSION,
     activeSpaceKey:
       rawActiveKey && rawActiveKey in spacesByKey ? rawActiveKey : null,
     lastBotSpaceKey:
       rawLastBot && rawLastBot in spacesByKey ? rawLastBot : null,
     spacesByKey,
-    inspectorTab,
   };
 }
 
-/** 构造落盘到工作台本地存储的纯净持久化快照（剥离草稿/启动器/运行瞬态字段）。 */
-export function buildPersistedWorkbenchSpacesV3(params: {
-  activeSpaceKey: SpaceKey | null;
-  lastBotSpaceKey: BotSpaceKey | null;
-  spacesV3ByKey: Record<SpaceKey, BotSpaceV3>;
-  inspectorTab: InspectorTab;
-}): PersistedWorkbenchSpacesV3 {
-  const cleanSpaces: Record<SpaceKey, BotSpaceV3> = {};
-  for (const [key, space] of Object.entries(params.spacesV3ByKey)) {
+/** 构造落盘到本地存储的纯净工作台快照（剥离草稿、启动器与运行瞬态字段，并按上限裁剪持久化会话数）。 */
+export function buildPersistedWorkbenchSpaces(
+  params: {
+    activeSpaceKey: SpaceKey | null;
+    lastBotSpaceKey: BotSpaceKey | null;
+    spacesByKey: Record<SpaceKey, BotSpace>;
+  },
+  maxSessionCount = 25,
+): PersistedWorkbenchSpaces {
+  const cleanSpaces: Record<SpaceKey, BotSpace> = {};
+  for (const [key, space] of Object.entries(params.spacesByKey)) {
     const cleanTabs: Record<string, SpaceTab> = {};
     for (const [tabId, tab] of Object.entries(space.tabsById)) {
       if (TRANSIENT_PERSIST_KINDS.has(tab.kind)) continue;
@@ -613,22 +917,45 @@ export function buildPersistedWorkbenchSpacesV3(params: {
     const cleanLayouts: Record<string, LayoutNode> = {};
     const cleanFocused: Record<string, string> = {};
 
-    for (const [sessionKey, layout] of Object.entries(
-      space.layoutsBySessionId,
-    )) {
-      if (
-        sessionKey.startsWith('draft:') ||
-        sessionKey.startsWith('home:') ||
-        !sessionKey.trim()
-      ) {
-        continue;
-      }
+    const persistedActiveSession =
+      space.activeSessionId && !space.activeSessionId.startsWith('draft:')
+        ? space.activeSessionId
+        : null;
+
+    const persistedEntries = Object.entries(space.layoutsBySessionId).filter(
+      ([sessionKey]) =>
+        Boolean(sessionKey.trim()) && !sessionKey.startsWith('draft:'),
+    );
+    const cappedEntries =
+      persistedEntries.length <= maxSessionCount
+        ? persistedEntries
+        : (() => {
+            const tail = persistedEntries.slice(-maxSessionCount);
+            if (
+              persistedActiveSession &&
+              !tail.some(([sid]) => sid === persistedActiveSession)
+            ) {
+              const activeEntry = persistedEntries.find(
+                ([sid]) => sid === persistedActiveSession,
+              );
+              if (activeEntry) {
+                return [...tail.slice(1), activeEntry];
+              }
+            }
+            return tail;
+          })();
+
+    for (const [sessionKey, layout] of cappedEntries) {
       const mainTabId = protectedMainTabIdForSessionKey(sessionKey);
       validIds.add(mainTabId);
-      const sanitized = deduplicateLayoutEntities(
-        pruneUnknownTabs(layout, validIds, mainTabId),
-        cleanTabs,
+      const sanitized = enforceGroupTabCapInLayout(
+        deduplicateLayoutEntities(
+          pruneUnknownTabs(layout, validIds, mainTabId),
+          cleanTabs,
+          mainTabId,
+        ),
         mainTabId,
+        maxSessionCount,
       );
       cleanLayouts[sessionKey] = sanitized;
       const groups = listGroups(sanitized);
@@ -639,14 +966,7 @@ export function buildPersistedWorkbenchSpacesV3(params: {
           : (groups[0]?.id ?? 'g-1');
     }
 
-    const persistedActiveSession =
-      space.activeSessionId &&
-      !space.activeSessionId.startsWith('draft:') &&
-      !space.activeSessionId.startsWith('home:')
-        ? space.activeSessionId
-        : null;
-
-    cleanSpaces[key as SpaceKey] = pruneUnreferencedSpaceV3Tabs({
+    cleanSpaces[key as SpaceKey] = pruneUnreferencedSpaceTabs({
       activeSessionId: persistedActiveSession,
       layoutsBySessionId: cleanLayouts,
       tabsById: cleanTabs,
@@ -655,197 +975,18 @@ export function buildPersistedWorkbenchSpacesV3(params: {
   }
 
   return {
-    version: 3,
+    version: PERSIST_SCHEMA_VERSION,
     activeSpaceKey: params.activeSpaceKey,
     lastBotSpaceKey: params.lastBotSpaceKey,
     spacesByKey: cleanSpaces,
-    inspectorTab: params.inspectorTab,
   };
 }
 
-/** 将每会话空间快照投影为兼容的 `BotSpaceLayout`（供宿主路由、侧栏与终端对账只读消费）。 */
-export function projectV3SpaceToCompatLayout(
-  botId: string,
-  space: BotSpaceV3,
-  createHomeTabFn: (botId: string, title?: string) => SpaceTab,
-  defaultRatio: number,
-): BotSpaceLayout {
-  const home = createHomeTabFn(botId, 'Home');
-  const primaryTabs: SpaceTab[] = [home];
-  const secondaryTabs: SpaceTab[] = [];
-  const seenPrimary = new Set<string>([home.id]);
-  const seenSecondary = new Set<string>();
-
-  const activeSessionKey = space.activeSessionId;
-  const activeLayout = activeSessionKey
-    ? space.layoutsBySessionId[activeSessionKey]
-    : undefined;
-
-  // 先收集所有已打开的 session 标签（确保左栏看到已打开会话）
-  for (const tab of Object.values(space.tabsById)) {
-    if (tab.kind === 'session' && !seenPrimary.has(tab.id)) {
-      seenPrimary.add(tab.id);
-      primaryTabs.push(tab);
-    }
-  }
-
-  // 把激活会话（以及其他会话）里的工具标签投影到 secondary，确保 Root 后台进程对账与终端保活可见
-  const activeGroups = activeLayout ? listGroups(activeLayout) : [];
-  const mainTabId = activeSessionKey
-    ? protectedMainTabIdForSessionKey(activeSessionKey)
-    : home.id;
-
-  if (activeGroups.length > 1) {
-    for (const group of activeGroups) {
-      for (const tabId of group.tabs) {
-        if (tabId === mainTabId) continue;
-        const tab = space.tabsById[tabId];
-        if (!tab || tab.kind === 'home' || seenSecondary.has(tab.id)) continue;
-        seenSecondary.add(tab.id);
-        secondaryTabs.push(tab);
-      }
-    }
-  } else {
-    for (const tab of Object.values(space.tabsById)) {
-      if (
-        tab.kind !== 'session' &&
-        tab.kind !== 'home' &&
-        !seenSecondary.has(tab.id)
-      ) {
-        seenSecondary.add(tab.id);
-        secondaryTabs.push(tab);
-      }
-    }
-  }
-
-  const activePrimaryTabId =
-    activeSessionKey && seenPrimary.has(mainTabId) ? mainTabId : home.id;
-  const MAX_COMPAT_TABS = 25;
-  const cappedPrimaryTabs =
-    primaryTabs.length <= MAX_COMPAT_TABS
-      ? primaryTabs
-      : (() => {
-          const tail = primaryTabs.slice(-(MAX_COMPAT_TABS - 1));
-          const activeTab = primaryTabs.find(
-            (tab) => tab.id === activePrimaryTabId,
-          );
-          if (
-            activeTab &&
-            activeTab.id !== home.id &&
-            !tail.some((tab) => tab.id === activeTab.id)
-          ) {
-            return [home, ...tail.slice(1), activeTab];
-          }
-          return [home, ...tail];
-        })();
-  const focusedGroupId = activeSessionKey
-    ? space.focusedGroupIdBySessionId[activeSessionKey]
-    : undefined;
-  const focusedGroup = activeGroups.find((g) => g.id === focusedGroupId);
-  const focusedInSecondary = Boolean(
-    focusedGroup &&
-    focusedGroup.active !== mainTabId &&
-    seenSecondary.has(focusedGroup.active),
-  );
-
-  return {
-    primary: {
-      tabs: cappedPrimaryTabs,
-      activeTabId: cappedPrimaryTabs.some((t) => t.id === activePrimaryTabId)
-        ? activePrimaryTabId
-        : home.id,
-    },
-    secondary:
-      secondaryTabs.length > 0
-        ? {
-            tabs: secondaryTabs,
-            activeTabId:
-              focusedGroup && seenSecondary.has(focusedGroup.active)
-                ? focusedGroup.active
-                : (secondaryTabs[0]?.id ?? ''),
-          }
-        : null,
-    splitRatio:
-      activeLayout?.type === 'split' && activeLayout.dir === 'row'
-        ? activeLayout.ratio
-        : defaultRatio,
-    focusedPane:
-      secondaryTabs.length > 0 && focusedInSecondary ? 'secondary' : 'primary',
-  };
-}
-
-/**
- * 统一水合入口：优先读取当前工作台持久化存储，缺失时兼容解析已存历史快照并写入，同时保留原存储键。
- */
-export function hydrateWorkbenchSpacesWithV3Fallback(params: {
-  readV2Raw: () => unknown;
-  sanitizeTab: (rawTab: unknown) => SpaceTab | null;
-  sanitizeV2: (raw: unknown) => {
-    activeSpaceKey: SpaceKey | null;
-    lastBotSpaceKey: BotSpaceKey | null;
-    spacesByKey: Record<SpaceKey, BotSpaceLayout>;
-    inspectorTab: InspectorTab;
-  };
-  createHomeTabFn: (botId: string, title?: string) => SpaceTab;
-  defaultRatio: number;
-}): {
-  activeSpaceKey: SpaceKey | null;
-  lastBotSpaceKey: BotSpaceKey | null;
-  spacesByKey: Record<SpaceKey, BotSpaceLayout>;
-  spacesV3ByKey: Record<SpaceKey, BotSpaceV3>;
-  inspectorTab: InspectorTab;
-} {
-  const rawV3 = readWorkbenchSpacesV3Raw();
-  const parsedV3 = sanitizePersistedWorkbenchV3(rawV3, params.sanitizeTab);
-  if (parsedV3) {
-    const projected: Record<SpaceKey, BotSpaceLayout> = {};
-    for (const [key, spaceV3] of Object.entries(parsedV3.spacesByKey)) {
-      if (!key.startsWith('bot:')) continue;
-      projected[key as SpaceKey] = projectV3SpaceToCompatLayout(
-        key.slice(4),
-        spaceV3,
-        params.createHomeTabFn,
-        params.defaultRatio,
-      );
-    }
-    return {
-      activeSpaceKey: parsedV3.activeSpaceKey,
-      lastBotSpaceKey: parsedV3.lastBotSpaceKey,
-      spacesByKey: projected,
-      spacesV3ByKey: parsedV3.spacesByKey,
-      inspectorTab: parsedV3.inspectorTab,
-    };
-  }
-
-  const rawV2 = params.readV2Raw();
-  if (rawV2 !== null && rawV2 !== undefined) {
-    const migrated = migrateWorkbenchV2ToV3(rawV2);
-    const v2Compat = params.sanitizeV2(rawV2);
-    if (migrated.ok) {
-      if (Object.keys(migrated.data.spacesByKey).length > 0) {
-        writeWorkbenchSpacesV3Raw(migrated.data);
-      }
-      return {
-        activeSpaceKey: migrated.data.activeSpaceKey ?? v2Compat.activeSpaceKey,
-        lastBotSpaceKey:
-          migrated.data.lastBotSpaceKey ?? v2Compat.lastBotSpaceKey,
-        spacesByKey: v2Compat.spacesByKey,
-        spacesV3ByKey: migrated.data.spacesByKey,
-        inspectorTab: migrated.data.inspectorTab,
-      };
-    }
-    return {
-      ...v2Compat,
-      spacesV3ByKey: {},
-    };
-  }
-
-  const empty = createEmptyPersistedWorkbenchSpacesV3();
-  return {
-    activeSpaceKey: empty.activeSpaceKey,
-    lastBotSpaceKey: empty.lastBotSpaceKey,
-    spacesByKey: {},
-    spacesV3ByKey: {},
-    inspectorTab: empty.inspectorTab,
-  };
+/** 从本地持久化存储水合并清洗唯一工作台状态。 */
+export function hydrateWorkbenchSpaces(
+  sanitizeTab: (rawTab: unknown) => SpaceTab | null,
+  maxSessionCount = 25,
+): PersistedWorkbenchSpaces {
+  const raw = readWorkbenchSpacesRaw();
+  return sanitizePersistedWorkbenchSpaces(raw, sanitizeTab, maxSessionCount);
 }

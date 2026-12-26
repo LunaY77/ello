@@ -68,7 +68,6 @@ import {
   useSidebarPrefs,
   type SavedHostProfile,
 } from '@/store/prefs';
-import { useSpacesByKey } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface LiveAppSidebarProps {
@@ -198,7 +197,6 @@ function LiveAppSidebarInner({
   const connectionPhase = useConnectionPhase();
   const deckOverlay = useDeckOverlay();
   const overlaysActions = useOverlaysActions();
-  const spacesByKey = useSpacesByKey();
 
   const sharedHoverPeek = useChromeHoverPeek();
   const pinned = controlledPinned ?? !sidebarPrefs.collapsed;
@@ -285,7 +283,6 @@ function LiveAppSidebarInner({
         sessions: sessionsData.sessions,
         attention,
         collapsedFolderIds,
-        spacesByKey,
         activeSessionId,
         nowMs,
         locale,
@@ -305,7 +302,6 @@ function LiveAppSidebarInner({
       nowMs,
       sessionsData.allSessionsLoaded,
       sessionsData.sessions,
-      spacesByKey,
     ],
   );
 

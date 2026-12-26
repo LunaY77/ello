@@ -15,6 +15,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import {
   createTestShell,
@@ -115,9 +116,9 @@ describe('FileRef 3-tier resolution, iconless chip, and direct browser HTML open
       },
     );
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')];
-    const browserTab = layout?.secondary?.tabs.find(
-      (t) => t.kind === 'browser' && t.filePath === 'index.html',
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')];
+    const browserTab = selectSpaceTabsByKind(space, 'browser').find(
+      (t) => t.filePath === 'index.html',
     );
     expect(browserTab).toBeDefined();
     expect(browserTab?.url).toBe('file:///tmp/my-repo/index.html');
@@ -131,10 +132,10 @@ describe('FileRef 3-tier resolution, iconless chip, and direct browser HTML open
         activeWorktreePath: '/tmp/my-repo',
       },
     );
-    const updatedLayout =
+    const updatedSpace =
       getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')];
-    const fileTab = updatedLayout?.secondary?.tabs.find(
-      (t) => t.kind === 'file' && t.filePath === 'index.html',
+    const fileTab = selectSpaceTabsByKind(updatedSpace, 'file').find(
+      (t) => t.filePath === 'index.html',
     );
     expect(fileTab).toBeDefined();
     expect(fileTab?.viewMode).toBe('source');
@@ -156,9 +157,9 @@ describe('FileRef 3-tier resolution, iconless chip, and direct browser HTML open
     expect(chip).not.toBeNull();
     if (chip) fireEvent.click(chip);
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_chip')];
-    const opened = layout?.secondary?.tabs.find(
-      (t) => t.kind === 'browser' && t.filePath === 'index.html',
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_chip')];
+    const opened = selectSpaceTabsByKind(space, 'browser').find(
+      (t) => t.filePath === 'index.html',
     );
     expect(opened).toBeDefined();
   });

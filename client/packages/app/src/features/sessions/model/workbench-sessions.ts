@@ -1,5 +1,9 @@
 import type { Bot, Project, Session } from '@/lib/api';
-import type { BotSpaceLayout } from '@/store/workbench';
+import {
+  selectOpenSessionIds,
+  selectSecondarySessionIds,
+  type BotSpace,
+} from '@/store/workbench';
 
 export interface SidebarFilterState {
   unreadOnly: boolean;
@@ -8,11 +12,11 @@ export interface SidebarFilterState {
 
 export interface BotSidebarSessionsOptions {
   filter?: SidebarFilterState;
-  /** 该 Bot 在工作区中打开的标签页布局（来自 `spacesByKey[botSpaceKey(botId)]`）。 */
-  spaceLayout?: BotSpaceLayout | null;
+  /** 该 Bot 在工作区中打开的会话空间布局（来自 `spacesByKey[botSpaceKey(botId)]`）。 */
+  space?: BotSpace | null;
   /** 当前路由激活的会话 ID（即便尚未写入 `spacesByKey` 也保持在左栏可见）。 */
   activeSessionId?: string | null;
-  /** 当前旧分屏视图打开的会话 ID。 */
+  /** 当前分屏视图打开的会话 ID。 */
   splitSessionId?: string | null;
   /** 存在待处理非阻塞审批/问询（Inbox）的会话 ID 集合。 */
   pendingInboxSessionIds?: ReadonlySet<string>;
@@ -67,37 +71,16 @@ function isSessionLiveActive(
   return session.unread_count > 0;
 }
 
-/** 收集 Bot 工作区左右分屏中所有当前打开的 `session` 标签页 ID。 */
-export function collectOpenBotSessionIds(
-  spaceLayout?: BotSpaceLayout | null,
-): Set<string> {
-  const ids = new Set<string>();
-  if (!spaceLayout) return ids;
-  for (const tab of spaceLayout.primary.tabs) {
-    if (tab.kind === 'session' && tab.sessionId) {
-      ids.add(tab.sessionId);
-    }
-  }
-  for (const tab of spaceLayout.secondary?.tabs ?? []) {
-    if (tab.kind === 'session' && tab.sessionId) {
-      ids.add(tab.sessionId);
-    }
-  }
-  return ids;
+/** 收集 Bot 工作区中所有当前打开的 `session` 标签页 ID。 */
+export function collectOpenBotSessionIds(space?: BotSpace | null): Set<string> {
+  return selectOpenSessionIds(space);
 }
 
-/** 收集 Bot 工作区右分屏（secondary pane）中打开的 `session` 标签页 ID，用于左栏极轻 `Columns2` 标识。 */
+/** 收集 Bot 工作区非主位（分屏对照格）打开的 `session` 标签页 ID，用于左栏极轻 `Columns2` 标识。 */
 export function collectSecondaryBotSessionIds(
-  spaceLayout?: BotSpaceLayout | null,
+  space?: BotSpace | null,
 ): Set<string> {
-  const ids = new Set<string>();
-  if (!spaceLayout?.secondary) return ids;
-  for (const tab of spaceLayout.secondary.tabs) {
-    if (tab.kind === 'session' && tab.sessionId) {
-      ids.add(tab.sessionId);
-    }
-  }
-  return ids;
+  return selectSecondarySessionIds(space);
 }
 
 /**
@@ -146,11 +129,11 @@ export function sortSessions(sessions: readonly Session[]): Session[] {
 }
 
 /**
- * 左栏 Bot 下方应展示的非主会话列表（严格遵循 Owner 锁定的左栏 3 条展示规则）：
- * 1. 工作区已打开标签页：`spacesByKey`（主/副分屏）中打开的会话、当前路由会话或分屏会话；
+ * 左栏 Bot 下方应展示的非主会话列表：
+ * 1. 工作区已打开标签页：`spacesByKey` 中打开的会话、当前路由会话或分屏对照会话；
  * 2. 活跃会话（含其他 Bot 通过 `mail`/`handoff`/`swarm` 传入的 `delegation` / `parent_session_id !== null`）：
  *    正在运行、等待用户确认、存在待处理审批或有未读消息；
- * 3. 已在工作区被点 `×` 关闭且非活跃的会话不进入左栏，退居右侧栏 `Chats` 历史面板。
+ * 3. 已关闭且非活跃的会话不进入左栏，可在 `/b/:botId?tab=chats` 查看历史。
  *    当用户显式开启“显示已归档”筛选器时，已归档会话亦予展示以响应筛选开关。
  */
 export function getBotSidebarSessions(
@@ -160,7 +143,7 @@ export function getBotSidebarSessions(
 ): Session[] {
   const showArchived = options.filter?.showArchived ?? false;
   const unreadOnly = options.filter?.unreadOnly ?? false;
-  const openSessionIds = collectOpenBotSessionIds(options.spaceLayout);
+  const openSessionIds = collectOpenBotSessionIds(options.space);
 
   const matched = sessions.filter((session) => {
     if (
@@ -173,12 +156,11 @@ export function getBotSidebarSessions(
     if (!showArchived && session.archived_at) return false;
     if (unreadOnly && session.unread_count <= 0) return false;
 
-    // 规则 1：当前在工作区打开为标签页（或旧分屏路由）；
-    // 仅当该 Bot 尚无工作区布局时才回退匹配 activeSessionId，
-    // 避免用户切到 Draft/Terminal/Browser/File 后点 `×` 关闭非活跃会话标签，却因路由仍停留在 `/#/s/<sid>` 而滞留左栏。
+    // 规则 1：当前在工作区打开为标签页；
+    // 仅当该 Bot 尚无工作区空间时才回退匹配 activeSessionId。
     if (
       openSessionIds.has(session.id) ||
-      (!options.spaceLayout && session.id === options.activeSessionId) ||
+      (!options.space && session.id === options.activeSessionId) ||
       session.id === options.splitSessionId
     ) {
       return true;
@@ -194,7 +176,6 @@ export function getBotSidebarSessions(
       return true;
     }
 
-    // 规则 3：未在工作区打开且非活跃 -> 退居右栏 Chats
     return false;
   });
 

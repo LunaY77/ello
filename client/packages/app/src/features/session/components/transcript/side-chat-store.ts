@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 
 import type { ReasoningEffort } from '@/lib/api';
-import type { Locale } from '@/lib/i18n';
 import { subscribeConnection } from '@/store/connection';
 
 export type SideChatStatus =
@@ -356,53 +355,6 @@ export function buildSideChatMergeSummary(
   );
 }
 
-/** 检测旁路追问是否涉及需要显式权限确认的命令或写操作。 */
-export function detectSideChatApprovalCommand(prompt: string): string | null {
-  const lower = prompt.toLowerCase();
-  if (
-    /\b(pytest|npm|pnpm|git\s+(commit|reset|checkout|push)|rm\s|bash|run\s+test|edit\s+file|write\s+file)\b/.test(
-      lower,
-    ) ||
-    /(运行测试|跑一下测试|执行命令|修改文件|写入文件|删除文件)/.test(prompt)
-  ) {
-    if (/pytest|测试/i.test(prompt)) {
-      return 'pytest tests/test_agents.py -q';
-    }
-    if (lower.includes('git')) {
-      return 'git status --short';
-    }
-    return 'bash -lc "git diff --stat"';
-  }
-  return null;
-}
-
-/** 生成旁路流式回复内容（离线无后端连接时的兜底演示回复）。 */
-export function buildSideChatReply(
-  prompt: string,
-  title: string,
-  locale: Locale,
-  approvalOutcome?: 'allowed' | 'denied',
-): string {
-  const topic = title
-    ? locale === 'en'
-      ? ` (**${title}**)`
-      : `（**${title}**）`
-    : '';
-  if (approvalOutcome === 'allowed') {
-    return locale === 'en'
-      ? `Approved command finished cleanly on the branched context${topic}.\n\n- Exit code: \`0\` (all targeted checks passed)\n- Conclusion for **"${prompt}"**: safe to apply without altering the main thread prefix.\n- Use **Add to chat** above to append this conclusion to the main thread tail, or **Promote** to continue in a standalone session.`
-      : `已执行你批准的检查命令${topic}：\n\n- 退出码：\`0\`（目标校验全部通过）\n- 关于「${prompt}」的结论：当前方案可行，且主对话前缀未被改写。\n- 点击右上角「带回结论」可将结论追加至主对话尾部（保留 KV Cache），或点「转成会话」无损转为独立会话。`;
-  }
-  if (approvalOutcome === 'denied') {
-    return locale === 'en'
-      ? `Skipped running the command as requested. Based purely on the read-only context${topic} for **"${prompt}"**:\n\n- No files or workspace state were modified.\n- You can still merge this read-only note back via **Add to chat** or promote this branch.`
-      : `已按你的决定跳过命令执行。仅基于只读上下文${topic}回答「${prompt}」：\n\n- 未改动任何工作区文件或进程状态。\n- 你仍可点击右上角「带回结论」把这条只读结论追加到主对话尾部。`;
-  }
-  return locale === 'en'
-    ? `Focused side-chat analysis for **"${prompt}"**${topic}:\n\n- Main thread history and prompt cache prefix remain untouched.\n- Key finding: isolate state updates behind a dedicated adapter so rollback stays non-destructive.\n- Ready when you are: **Add to chat** appends a structured summary to the tail, or **Promote** keeps all side turns in a standalone session.`
-    : `基于当前旁路上下文${topic}，关于「${prompt}」的结论如下：\n\n- 主对话历史与前缀 KV Cache 保持纯净，未受本次旁路探索干扰。\n- 建议要点：将变更状态收敛到独立适配层，确保回退与恢复均无损可逆。\n- 探索完成后可点右上角「带回结论」将结论追加到主对话尾部，或点「转成会话」无损保留全部轮次。`;
-}
-
 export const useSideChatStore = create<SideChatStoreState>((set, get) => ({
   threads: {},
   mergedBySession: {},
@@ -710,58 +662,3 @@ subscribeConnection((next, prev) => {
     getSideChatState().reset();
   }
 });
-
-/** 以取消安全的方式分片流式推送文本到旁路回复节点。 */
-export async function streamTextIntoSideChat(options: {
-  sideChatId: string;
-  turnId: string;
-  fullText: string;
-  signal: AbortSignal;
-  chunkDelayMs?: number;
-}): Promise<boolean> {
-  const { sideChatId, turnId, fullText, signal, chunkDelayMs = 18 } = options;
-  const chars = Array.from(fullText);
-  const stepSize = Math.max(8, Math.ceil(chars.length / 10));
-  let built = '';
-  for (let i = 0; i < chars.length; i += stepSize) {
-    if (signal.aborted) {
-      getSideChatState().updateTurn(sideChatId, turnId, (turn) => ({
-        ...turn,
-        streaming: false,
-      }));
-      return false;
-    }
-    built += chars.slice(i, i + stepSize).join('');
-    getSideChatState().updateTurn(sideChatId, turnId, (turn) => ({
-      ...turn,
-      text: built,
-      streaming: true,
-    }));
-    if (chunkDelayMs > 0) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, chunkDelayMs);
-        signal.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-      });
-    }
-  }
-  if (signal.aborted) {
-    getSideChatState().updateTurn(sideChatId, turnId, (turn) => ({
-      ...turn,
-      streaming: false,
-    }));
-    return false;
-  }
-  getSideChatState().updateTurn(sideChatId, turnId, (turn) => ({
-    ...turn,
-    text: fullText,
-    streaming: false,
-  }));
-  return true;
-}

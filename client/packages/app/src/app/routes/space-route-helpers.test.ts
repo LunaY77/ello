@@ -10,7 +10,6 @@ import {
 } from './space-route-helpers';
 
 import type { Worktree } from '@/lib/api';
-import type { BotSpaceLayout } from '@/store/workbench';
 
 describe('space-route-helpers', () => {
   it('never falls back to bots[0] when /s/:sessionId is still loading on first frame', () => {
@@ -224,20 +223,12 @@ describe('space-route-helpers', () => {
     };
 
     // 1) Primary `+` opened from bound child session -> follows returnTabId to sess_child_wt
-    const launcherLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, childSessionTab, launcherTab],
-        activeTabId: launcherTab.id,
-      },
-      secondary: null,
-      splitRatio: 0.52,
-      focusedPane: 'primary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: launcherLayout,
+        focusedTab: launcherTab,
         primaryActiveTab: launcherTab,
-        secondaryActiveTab: null,
+        partnerActiveTab: null,
+        allTabs: [homeTab, childSessionTab, launcherTab],
         lastActiveSessionId: null,
         homeSessionId: 'sess_home_unbound',
         cachedSessions: [
@@ -247,7 +238,7 @@ describe('space-route-helpers', () => {
       }),
     ).toBe('sess_child_wt');
 
-    // 2) Promoted File tab in primary pane without sessionId/returnTabId (e.g. legacy reload)
+    // 2) Promoted File tab in primary pane without sessionId/returnTabId
     //    still resolves bound child session via lastActiveSessionId or open session scan
     const fileTab = {
       id: 'file:README.md',
@@ -255,20 +246,12 @@ describe('space-route-helpers', () => {
       title: 'README.md',
       filePath: 'README.md',
     };
-    const fileLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, childSessionTab, fileTab],
-        activeTabId: fileTab.id,
-      },
-      secondary: null,
-      splitRatio: 0.52,
-      focusedPane: 'primary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: fileLayout,
+        focusedTab: fileTab,
         primaryActiveTab: fileTab,
-        secondaryActiveTab: null,
+        partnerActiveTab: null,
+        allTabs: [homeTab, childSessionTab, fileTab],
         lastActiveSessionId: 'sess_child_wt',
         homeSessionId: 'sess_home_unbound',
       }),
@@ -282,20 +265,12 @@ describe('space-route-helpers', () => {
       botId: 'bot_unbound',
       sessionId: 'sess_child_empty',
     };
-    const multiSessionLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, childSessionTab, unboundChildTab, fileTab],
-        activeTabId: fileTab.id,
-      },
-      secondary: null,
-      splitRatio: 0.52,
-      focusedPane: 'primary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: multiSessionLayout,
+        focusedTab: fileTab,
         primaryActiveTab: fileTab,
-        secondaryActiveTab: null,
+        partnerActiveTab: null,
+        allTabs: [homeTab, childSessionTab, unboundChildTab, fileTab],
         lastActiveSessionId: null,
         homeSessionId: 'sess_home_unbound',
         cachedSessions: [
@@ -311,40 +286,24 @@ describe('space-route-helpers', () => {
       ...launcherTab,
       returnTabId: homeTab.id,
     };
-    const homeOnlyLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, homeOnlyLauncher],
-        activeTabId: homeOnlyLauncher.id,
-      },
-      secondary: null,
-      splitRatio: 0.52,
-      focusedPane: 'primary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: homeOnlyLayout,
+        focusedTab: homeOnlyLauncher,
         primaryActiveTab: homeOnlyLauncher,
-        secondaryActiveTab: null,
+        partnerActiveTab: null,
+        allTabs: [homeTab, homeOnlyLauncher],
         lastActiveSessionId: null,
         homeSessionId: 'sess_home_unbound',
       }),
     ).toBe('sess_home_unbound');
 
     // 5) Explicitly switching to Home tab stays on homeSessionId
-    const homeActiveLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, childSessionTab],
-        activeTabId: homeTab.id,
-      },
-      secondary: null,
-      splitRatio: 0.52,
-      focusedPane: 'primary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: homeActiveLayout,
+        focusedTab: homeTab,
         primaryActiveTab: homeTab,
-        secondaryActiveTab: null,
+        partnerActiveTab: null,
+        allTabs: [homeTab, childSessionTab],
         lastActiveSessionId: 'sess_child_wt',
         homeSessionId: 'sess_home_unbound',
       }),
@@ -374,32 +333,24 @@ describe('space-route-helpers', () => {
     };
 
     // 1) Primary focused on draft tab -> strictly null (must NOT fall back to homeSessionId)
-    const primaryDraftLayout: BotSpaceLayout = {
-      primary: { tabs: [homeTab, draftTab], activeTabId: draftTab.id },
-      secondary: { tabs: [fileTab], activeTabId: fileTab.id },
-      splitRatio: 0.5,
-      focusedPane: 'primary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: primaryDraftLayout,
+        focusedTab: draftTab,
         primaryActiveTab: draftTab,
-        secondaryActiveTab: fileTab,
+        partnerActiveTab: fileTab,
+        allTabs: [homeTab, draftTab, fileTab],
         lastActiveSessionId: 'sess_home_dev',
         homeSessionId: 'sess_home_dev',
       }),
     ).toBeNull();
 
     // 2) Secondary focused on split CodeBrowserPanel while primary is draft -> strictly null
-    const secondaryFileLayout: BotSpaceLayout = {
-      ...primaryDraftLayout,
-      focusedPane: 'secondary',
-    };
     expect(
       resolveWorkspaceContextSessionId({
-        layout: secondaryFileLayout,
+        focusedTab: fileTab,
         primaryActiveTab: draftTab,
-        secondaryActiveTab: fileTab,
+        partnerActiveTab: fileTab,
+        allTabs: [homeTab, draftTab, fileTab],
         lastActiveSessionId: 'sess_home_dev',
         homeSessionId: 'sess_home_dev',
       }),
@@ -407,20 +358,13 @@ describe('space-route-helpers', () => {
 
     // 3) Single-pane file tab opened from draft via returnTabId -> null context & draft key preserved
     const singlePaneFileTab = { ...fileTab, returnTabId: draftTab.id };
-    const singlePaneLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, draftTab, singlePaneFileTab],
-        activeTabId: singlePaneFileTab.id,
-      },
-      secondary: null,
-      splitRatio: 0.5,
-      focusedPane: 'primary',
-    };
+    const singlePaneTabs = [homeTab, draftTab, singlePaneFileTab];
     expect(
       resolveWorkspaceContextSessionId({
-        layout: singlePaneLayout,
+        focusedTab: singlePaneFileTab,
         primaryActiveTab: singlePaneFileTab,
-        secondaryActiveTab: null,
+        partnerActiveTab: null,
+        allTabs: singlePaneTabs,
         lastActiveSessionId: null,
         homeSessionId: 'sess_home_dev',
       }),
@@ -430,7 +374,7 @@ describe('space-route-helpers', () => {
         pane: 'primary',
         primaryActiveTab: singlePaneFileTab,
         secondaryActiveTab: null,
-        allTabs: singlePaneLayout.primary.tabs,
+        allTabs: singlePaneTabs,
         botId: 'bot_dev',
         homeSessionId: 'sess_home_dev',
         contextSessionId: null,
@@ -471,23 +415,12 @@ describe('space-route-helpers', () => {
 
     // 1) User switches primary pane to materialized side chat -> both primary-focused and
     //    secondary-focused (clicking inside code viewer) resolve to sess_side_1, never Home.
-    for (const focusedPane of ['primary', 'secondary'] as const) {
-      const splitSideLayout: BotSpaceLayout = {
-        primary: {
-          tabs: [homeTab, sideSessionTab],
-          activeTabId: sideSessionTab.id,
-        },
-        secondary: {
-          tabs: [fileOpenedFromHome],
-          activeTabId: fileOpenedFromHome.id,
-        },
-        splitRatio: 0.5,
-        focusedPane,
-      };
+    for (const focusedTab of [sideSessionTab, fileOpenedFromHome] as const) {
       const ctxSid = resolveWorkspaceContextSessionId({
-        layout: splitSideLayout,
+        focusedTab,
         primaryActiveTab: sideSessionTab,
-        secondaryActiveTab: fileOpenedFromHome,
+        partnerActiveTab: fileOpenedFromHome,
+        allTabs: [homeTab, sideSessionTab, fileOpenedFromHome],
         lastActiveSessionId: 'sess_side_1',
         homeSessionId: 'sess_home_dev',
       });
@@ -512,22 +445,11 @@ describe('space-route-helpers', () => {
     }
 
     // 2) User opens an unmaterialized draft tab in primary pane -> strictly null even with stale tab.sessionId.
-    const splitDraftLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, draftTab],
-        activeTabId: draftTab.id,
-      },
-      secondary: {
-        tabs: [fileOpenedFromHome],
-        activeTabId: fileOpenedFromHome.id,
-      },
-      splitRatio: 0.5,
-      focusedPane: 'secondary',
-    };
     const draftCtxSid = resolveWorkspaceContextSessionId({
-      layout: splitDraftLayout,
+      focusedTab: fileOpenedFromHome,
       primaryActiveTab: draftTab,
-      secondaryActiveTab: fileOpenedFromHome,
+      partnerActiveTab: fileOpenedFromHome,
+      allTabs: [homeTab, draftTab, fileOpenedFromHome],
       lastActiveSessionId: 'sess_side_1',
       homeSessionId: 'sess_home_dev',
     });
@@ -555,22 +477,11 @@ describe('space-route-helpers', () => {
       ...fileOpenedFromHome,
       sessionId: 'sess_side_1',
     };
-    const splitHomeLayout: BotSpaceLayout = {
-      primary: {
-        tabs: [homeTab, sideSessionTab],
-        activeTabId: homeTab.id,
-      },
-      secondary: {
-        tabs: [fileOpenedFromSide],
-        activeTabId: fileOpenedFromSide.id,
-      },
-      splitRatio: 0.5,
-      focusedPane: 'secondary',
-    };
     const homeCtxSid = resolveWorkspaceContextSessionId({
-      layout: splitHomeLayout,
+      focusedTab: fileOpenedFromSide,
       primaryActiveTab: homeTab,
-      secondaryActiveTab: fileOpenedFromSide,
+      partnerActiveTab: fileOpenedFromSide,
+      allTabs: [homeTab, sideSessionTab, fileOpenedFromSide],
       lastActiveSessionId: 'sess_side_1',
       homeSessionId: 'sess_home_dev',
     });

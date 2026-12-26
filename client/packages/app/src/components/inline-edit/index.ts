@@ -1,1 +1,0 @@
-export { InlineEdit } from './InlineEdit';

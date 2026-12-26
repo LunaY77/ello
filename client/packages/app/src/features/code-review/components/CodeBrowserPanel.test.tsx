@@ -24,6 +24,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
@@ -209,8 +210,9 @@ describe('CodeBrowserPanel', () => {
     );
 
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
-        ?.secondary?.activeTabId,
+      selectFocusedGroupAndTab(
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)],
+      )?.tab?.id,
     ).toBe('file:python/ello/agents/permissions.py');
   });
 
@@ -479,8 +481,9 @@ describe('CodeBrowserPanel', () => {
 
     await waitFor(() => {
       expect(
-        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
-          ?.secondary?.activeTabId,
+        selectFocusedGroupAndTab(
+          getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)],
+        )?.tab?.id,
       ).toBe('file:python/ello/agents/permissions.py');
     });
   });

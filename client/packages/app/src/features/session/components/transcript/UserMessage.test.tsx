@@ -20,6 +20,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
 } from '@/store/workbench';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
@@ -182,8 +183,9 @@ describe('UserMessage inline atomic chips', () => {
     if (!fileChip) throw new Error('expected file chip');
     await user.click(fileChip);
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)]
-        ?.secondary?.activeTabId,
+      selectFocusedGroupAndTab(
+        getWorkbenchState().spacesByKey[botSpaceKey(SEED_BOT_IDS.devLead)],
+      )?.tab?.id,
     ).toBe('file:client/packages/app/src/app.tsx');
   });
 

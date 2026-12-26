@@ -107,6 +107,7 @@ import {
   botSpaceKey,
   getWorkbenchActions,
   getWorkbenchState,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -1818,15 +1819,11 @@ export function Transcript({
         });
         return;
       }
-      const layout = wb.spacesByKey[botSpaceKey(targetBotId)];
-      const existing = [
-        ...(layout?.primary.tabs ?? []),
-        ...(layout?.secondary?.tabs ?? []),
-      ].find(
+      const space = wb.spacesByKey[botSpaceKey(targetBotId)];
+      const existing = selectSpaceTabsByKind(space, 'browser').find(
         (item) =>
-          item.kind === 'browser' &&
-          (item.browserTabId === handoff.browser_tab_id ||
-            item.id === `browser:${handoff.browser_tab_id}`),
+          item.browserTabId === handoff.browser_tab_id ||
+          item.id === `browser:${handoff.browser_tab_id}`,
       );
       getWorkbenchActions().openToolTab(
         targetBotId,

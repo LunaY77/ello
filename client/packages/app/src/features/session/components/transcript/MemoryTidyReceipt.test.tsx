@@ -3,17 +3,15 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import { MemoryTidyReceipt } from './MemoryTidyReceipt';
-import {
-  defaultMemoryTidyForBot,
-  type MemoryTidyRun,
-} from './transcript-state';
+import type { MemoryTidyRun } from './transcript-state';
 
 import { getPrefsActions } from '@/store/prefs';
+import { createSampleMemoryTidyRun } from '@/testing/memory-tidy-fixture';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
-describe('MemoryTidyReceipt (FE-P0-9)', () => {
+describe('MemoryTidyReceipt', () => {
   it('opens auditable modal from frameless receipt, displays structured diff, and triggers undo with index_only or full scope', async () => {
-    const run = defaultMemoryTidyForBot('dev-lead');
+    const run = createSampleMemoryTidyRun('dev-lead');
     const onUndo = vi.fn();
     const user = userEvent.setup();
     renderWithProviders(<MemoryTidyReceipt run={run} onUndo={onUndo} />);
@@ -86,7 +84,7 @@ describe('MemoryTidyReceipt (FE-P0-9)', () => {
   });
 
   it('surfaces inline error alert when undo throws without crashing', async () => {
-    const run = defaultMemoryTidyForBot('dev-lead');
+    const run = createSampleMemoryTidyRun('dev-lead');
     const onUndo = vi.fn().mockRejectedValue(new Error('Snapshot locked'));
     const user = userEvent.setup();
     renderWithProviders(
@@ -103,7 +101,7 @@ describe('MemoryTidyReceipt (FE-P0-9)', () => {
   it('renders full English audit copy with zero Chinese fallback when locale is en', async () => {
     getPrefsActions().setLocale('en');
     try {
-      const run = defaultMemoryTidyForBot('dev-lead', 'en');
+      const run = createSampleMemoryTidyRun('dev-lead', 'en');
       renderWithProviders(
         <MemoryTidyReceipt run={run} defaultOpen onUndo={vi.fn()} />,
       );

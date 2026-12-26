@@ -20,6 +20,10 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectActiveSessionLayout,
+  selectFocusedGroupAndTab,
+  selectSpaceAllTabs,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 
 describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
@@ -53,11 +57,12 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     const state = getWorkbenchState();
     expect(state.activeSpaceKey).toBe(botSpaceKey('bot_alpha'));
     expect(state.stageReadyNotice).toBeNull();
-    const layout = state.spacesByKey[botSpaceKey('bot_alpha')];
-    expect(layout?.secondary?.tabs).toHaveLength(1);
-    expect(layout?.secondary?.tabs[0]?.url).toBe('http://localhost:5173/usage');
-    expect(layout?.secondary?.tabs[0]?.leaseId).toBe('lease_acc_1');
-    expect(layout?.focusedPane).toBe('secondary');
+    const space = state.spacesByKey[botSpaceKey('bot_alpha')];
+    const browserTabs = selectSpaceTabsByKind(space, 'browser');
+    expect(browserTabs).toHaveLength(1);
+    expect(browserTabs[0]?.url).toBe('http://localhost:5173/usage');
+    expect(browserTabs[0]?.leaseId).toBe('lease_acc_1');
+    expect(selectFocusedGroupAndTab(space)?.tab?.id).toBe(browserTabs[0]?.id);
   });
 
   it('stages in background without stealing activeSpaceKey when user is in another Bot Space or Mission Control', () => {
@@ -88,11 +93,10 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     // 绝不强切抢屏：用户仍然停留在 bot_lead
     expect(state.activeSpaceKey).toBe(botSpaceKey('bot_lead'));
     // 后台已在 bot_acceptance 铺好右分屏（旧 tab_kind: 'preview' 统一收敛为内置浏览器 'browser'）
-    const accLayout = state.spacesByKey[botSpaceKey('bot_acceptance')];
-    expect(accLayout?.secondary?.tabs[0]?.kind).toBe('browser');
-    expect(accLayout?.secondary?.tabs[0]?.filePath).toBe(
-      'prototypes/usage.html',
-    );
+    const accSpace = state.spacesByKey[botSpaceKey('bot_acceptance')];
+    const accBrowserTabs = selectSpaceTabsByKind(accSpace, 'browser');
+    expect(accBrowserTabs[0]?.kind).toBe('browser');
+    expect(accBrowserTabs[0]?.filePath).toBe('prototypes/usage.html');
     // 顶部轻提示条已就绪且去除 @ 前缀
     expect(state.stageReadyNotice).not.toBeNull();
     expect(state.stageReadyNotice?.botName).toBe('acceptance');
@@ -121,7 +125,10 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     );
 
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary?.tabs,
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')],
+        'terminal',
+      ),
     ).toHaveLength(1);
 
     dispatchWorkbenchCommand(
@@ -133,9 +140,9 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       { currentPathname: '/b/bot_dev' },
     );
 
-    expect(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary,
-    ).toBeNull();
+    const devSpace = getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')];
+    expect(selectSpaceTabsByKind(devSpace, 'terminal')).toHaveLength(0);
+    expect(selectActiveSessionLayout(devSpace)?.type).toBe('group');
   });
 
   afterEach(() => {
@@ -245,9 +252,9 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     ).toBe(false);
     expect(onDisconnectPty).not.toHaveBeenCalled();
     expect(
-      getWorkbenchState().spacesByKey[
-        botSpaceKey('bot_dev')
-      ]?.secondary?.tabs.some((t) => t.leaseId === 'lease_mc_1'),
+      selectSpaceAllTabs(
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')],
+      ).some((t) => t.leaseId === 'lease_mc_1'),
     ).toBe(false);
   });
 
@@ -276,9 +283,9 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     expect(res.applied).toBe(true);
     expect(res.backgroundStaged).toBe(false);
 
-    const spaceV3 = getWorkbenchState().spacesV3ByKey[botSpaceKey('bot_alpha')];
-    expect(spaceV3?.layoutsBySessionId.sess_target_1?.type).toBe('split');
-    expect(spaceV3?.layoutsBySessionId.sess_other_2?.type).toBe('group');
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')];
+    expect(space?.layoutsBySessionId.sess_target_1?.type).toBe('split');
+    expect(space?.layoutsBySessionId.sess_other_2?.type).toBe('group');
   });
 
   it('preserves explicit root_kind/root_id scope prefixes on file tabs and propagates allowed_local_root on browser tabs', () => {
@@ -300,9 +307,10 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       { currentPathname: '/b/bot_alpha' },
     );
 
-    const fileTab =
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')]?.secondary
-        ?.tabs[0];
+    const fileTab = selectSpaceTabsByKind(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')],
+      'file',
+    )[0];
     expect(fileTab?.kind).toBe('file');
     expect(fileTab?.filePath).toBe('bot_workspace:bot_peer/reports/plan.md');
     expect(fileTab?.title).toBe('plan.md');
@@ -324,9 +332,10 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
       { currentPathname: '/b/bot_alpha' },
     );
 
-    const browserTab =
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')]?.secondary
-        ?.tabs[1];
+    const browserTab = selectSpaceTabsByKind(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_alpha')],
+      'browser',
+    )[0];
     expect(browserTab?.kind).toBe('browser');
     expect(browserTab?.allowedLocalRoot).toBe(
       '/Users/alice/.ello/bots/bot_alpha/workspace',
@@ -380,9 +389,10 @@ describe('dispatchUINavigate (ello open gentle desktop navigation)', () => {
     expect(fileRes.backgroundStaged).toBe(true);
     expect(getWorkbenchState().activeSpaceKey).toBe(botSpaceKey('bot_current'));
     expect(navigatedTargets).toEqual([]);
-    const fileTab =
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_target')]?.secondary
-        ?.tabs[0];
+    const fileTab = selectSpaceTabsByKind(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_target')],
+      'file',
+    )[0];
     expect(fileTab).toMatchObject({
       kind: 'file',
       filePath: 'src/main.go',

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { queryKeys } from './query-keys';
 import { SessionStreamService } from './session-stream-service';
+import { getTranscriptResyncEpoch } from './transcript-resync';
 
 import type { ApiClient, Session, SessionStreamHandlers } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -137,6 +138,106 @@ describe('SessionStreamService terminal sidebar synchronization', () => {
     ).toBeNull();
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['sessions'] });
+
+    svc.stop();
+    controller.abort();
+  });
+
+  it('does not trigger transcript refetch storm on consecutive tool.finished frames and marks full resync on resync frame', () => {
+    const sessionId = 'sess_multi_tool';
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    let streamHandlers: SessionStreamHandlers | null = null;
+    const stubApi = {
+      streamSession: (
+        _sid: string,
+        handlers: SessionStreamHandlers,
+        signal: AbortSignal,
+      ) => {
+        streamHandlers = handlers;
+        return new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      },
+    } as unknown as ApiClient;
+
+    const controller = new AbortController();
+    const svc = new SessionStreamService({
+      api: stubApi,
+      queryClient,
+      signal: controller.signal,
+      onUnauthorized: vi.fn(),
+    });
+    svc.open(sessionId);
+    const handlers = streamHandlers as SessionStreamHandlers | null;
+    if (!handlers) throw new Error('expected active session stream handlers');
+
+    // Consecutive tool.finished events must NOT invalidate transcript query N times
+    for (let i = 1; i <= 10; i += 1) {
+      handlers.onFrame({
+        kind: 'event',
+        data: {
+          seq: i,
+          event: 'tool.finished',
+          session_id: sessionId,
+          run_id: 'run_tools_1',
+          harness: 'native',
+          payload: {
+            call_id: `call_${i}`,
+            name: 'read',
+            outcome: 'ok',
+            output: `file_${i}`,
+          },
+          at: '2026-12-26T00:00:00Z',
+        },
+      });
+    }
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: queryKeys.transcript(sessionId),
+    });
+
+    // Terminal run.state invalidates transcript once to align persisted records
+    handlers.onFrame({
+      kind: 'event',
+      data: {
+        seq: 11,
+        event: 'run.state',
+        session_id: sessionId,
+        run_id: 'run_tools_1',
+        harness: 'native',
+        payload: { status: 'completed' },
+        at: '2026-12-26T00:00:01Z',
+      },
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.transcript(sessionId),
+    });
+
+    // Resync frame marks transcript for full baseline replacement rather than incremental after_seq
+    invalidateSpy.mockClear();
+    expect(getTranscriptResyncEpoch(queryClient, sessionId)).toBe(0);
+    handlers.onFrame({
+      kind: 'resync',
+      data: {
+        event: 'resync_required',
+        session_id: sessionId,
+        reason: 'buffer_overflow',
+        latest_seq: 999,
+        at: '2026-12-26T00:00:02Z',
+      },
+    });
+    expect(getTranscriptResyncEpoch(queryClient, sessionId)).toBe(1);
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.transcript(sessionId),
+    });
 
     svc.stop();
     controller.abort();

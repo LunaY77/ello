@@ -1,9 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
 
 import { BOT_AVATAR_PRESETS } from './avatar-presets';
 import { BotAvatar } from './BotAvatar';
-import { BotAvatarPicker } from './BotAvatarPicker';
 
 const meta = {
   title: 'Shared/BotAvatar',
@@ -89,34 +87,6 @@ export const SizeScaleAndStatus: Story = {
       </div>
     </div>
   ),
-};
-
-/** 3×3 规整静音头像选择器（44×44px 按钮内嵌 32px 裸图 + 纯中性选中圈）。 */
-export const PickerInteractive: Story = {
-  render: function Render() {
-    const [avatar, setAvatar] = useState<string>('preset:turtle');
-    return (
-      <div className="flex max-w-xs flex-col gap-4 rounded-xl border border-border bg-popover p-4">
-        <div className="flex items-center gap-2.5">
-          <BotAvatar avatar={avatar || null} name="Ello Bot" size="lg" />
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-medium text-foreground">当前预览</div>
-            <div className="truncate font-mono text-[10px] text-muted-foreground">
-              {avatar || 'null（中性首字母降级）'}
-            </div>
-          </div>
-        </div>
-        <BotAvatarPicker
-          avatar={avatar}
-          onChange={(patch) => {
-            if (patch.avatar !== undefined) {
-              setAvatar(patch.avatar);
-            }
-          }}
-        />
-      </div>
-    );
-  },
 };
 
 export const WorstCase: Story = {

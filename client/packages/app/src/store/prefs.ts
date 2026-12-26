@@ -40,8 +40,6 @@ function normalizeBotFloorChroma(rawChroma: number): number {
 export type SendKeyMode = 'enter' | 'cmd-enter';
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:18421';
 export const SIDEBAR_WIDTH = { min: 200, max: 360, default: 252 } as const;
-export const RIGHT_PANEL_WIDTH = { min: 320, max: 760, default: 440 } as const;
-export const MC_DRAWER_WIDTH = { min: 300, max: 680, default: 380 } as const;
 export type SidebarSortMode = 'recent' | 'activity' | 'manual';
 
 export type HostProfileSource = 'local' | 'paired' | 'manual';
@@ -323,108 +321,11 @@ export function resolveTerminalFontFamily(prefs: TerminalPrefs): string {
   return TERMINAL_FONT_STACKS[prefs.fontFamily];
 }
 
-export type PanelTabKind =
-  'code' | 'browser' | 'terminal' | 'pr' | 'soul' | 'fork' | 'artifacts';
-
-export interface PanelTab {
-  id: string;
-  kind: PanelTabKind;
-  file?: string;
-  pr?: string;
-  botId?: string;
-  sourceSessionId?: string;
-  sourceSeq?: number;
-  sourceNodeId?: string;
-  sideSessionId?: string;
-  title?: string;
-  excerpt?: string;
-}
-
-export const VALID_PANEL_TAB_KINDS: ReadonlySet<PanelTabKind> = new Set([
-  'code',
-  'browser',
-  'terminal',
-  'pr',
-  'soul',
-  'fork',
-  'artifacts',
-]);
-
-/** 旧版独立存储键（仅用于一次性向 `ello.prefs.workbenchTabs` 平滑迁移）。 */
-export const WORKBENCH_TABS_STORAGE_KEY = 'ello.workbench.tabs';
-export const DEFAULT_RP_TABS: PanelTab[] = [{ id: 'browser', kind: 'browser' }];
-
-/** 清洗持久化的右栏 Tab 列表：静默丢弃旧版 `diff` / `items` 等已移除或非法 kind。 */
-export function sanitizePanelTabs(raw: unknown): PanelTab[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const result: PanelTab[] = [];
-  for (const entry of raw) {
-    if (!isRecord(entry)) continue;
-    const id = typeof entry.id === 'string' ? entry.id : '';
-    const kind = entry.kind;
-    if (
-      !id ||
-      typeof kind !== 'string' ||
-      !VALID_PANEL_TAB_KINDS.has(kind as PanelTabKind) ||
-      seen.has(id)
-    ) {
-      continue;
-    }
-    seen.add(id);
-    result.push({
-      id,
-      kind: kind as PanelTabKind,
-      ...(typeof entry.file === 'string' ? { file: entry.file } : {}),
-      ...(typeof entry.pr === 'string' ? { pr: entry.pr } : {}),
-      ...(typeof entry.botId === 'string' ? { botId: entry.botId } : {}),
-      ...(typeof entry.sourceSessionId === 'string'
-        ? { sourceSessionId: entry.sourceSessionId }
-        : {}),
-      ...(typeof entry.sourceSeq === 'number'
-        ? { sourceSeq: entry.sourceSeq }
-        : {}),
-      ...(typeof entry.sourceNodeId === 'string'
-        ? { sourceNodeId: entry.sourceNodeId }
-        : {}),
-      ...(typeof entry.sideSessionId === 'string'
-        ? { sideSessionId: entry.sideSessionId }
-        : {}),
-      ...(typeof entry.title === 'string' ? { title: entry.title } : {}),
-      ...(typeof entry.excerpt === 'string' ? { excerpt: entry.excerpt } : {}),
-    });
-  }
-  return result;
-}
-
-/** 从指定 Storage（默认 `localStorage`）读取并清洗历史 `ello.workbench.tabs`。 */
-export function hydrateWorkbenchTabs(
-  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
-    ? window.localStorage
-    : null,
-): PanelTab[] {
-  if (!storage) return DEFAULT_RP_TABS;
-  try {
-    const raw = storage.getItem(WORKBENCH_TABS_STORAGE_KEY);
-    if (!raw) return DEFAULT_RP_TABS;
-    const parsed: unknown = JSON.parse(raw);
-    const source =
-      isRecord(parsed) && 'rpTabs' in parsed ? parsed.rpTabs : parsed;
-    const sanitized = sanitizePanelTabs(source);
-    return sanitized.length > 0 ? sanitized : DEFAULT_RP_TABS;
-  } catch {
-    return DEFAULT_RP_TABS;
-  }
-}
-
-/** 历史 `ello.defaultWorkspaceId` 键名（供平滑迁入 `prefs.ts` 统一持久化）。 */
+/** 独立默认工作区键名（兼容回读）。 */
 const DEFAULT_WORKSPACE_STORAGE_KEY = 'ello.defaultWorkspaceId';
 
-/** Bot Spaces v2 独立持久化键名（200ms 防抖写入，仅通过 `prefs.ts` 访问 `localStorage`）。 */
-export const WORKBENCH_SPACES_STORAGE_KEY = 'ello.workbench.spaces.v2';
-
-/** 从 `localStorage` 读取历史 `ello.defaultWorkspaceId`（无损迁移）。 */
-function hydrateLegacyDefaultWorkspaceId(
+/** 从 `localStorage` 读取已保存的 `ello.defaultWorkspaceId`。 */
+function hydrateDefaultWorkspaceId(
   storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
     ? window.localStorage
     : null,
@@ -438,42 +339,6 @@ function hydrateLegacyDefaultWorkspaceId(
   }
 }
 
-/** 读取 Bot Spaces v2 原始持久化 JSON（由 `store/workbench.ts` 清洗水合）。 */
-export function readWorkbenchSpacesRaw(
-  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
-    ? window.localStorage
-    : null,
-): unknown {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(WORKBENCH_SPACES_STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-/** 写入 Bot Spaces v2 序列化快照至 `ello.workbench.spaces.v2`。 */
-export function writeWorkbenchSpacesRaw(
-  payload: unknown,
-  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !==
-  'undefined'
-    ? window.localStorage
-    : null,
-): void {
-  if (!storage) return;
-  try {
-    if (payload === null || payload === undefined) {
-      storage.removeItem(WORKBENCH_SPACES_STORAGE_KEY);
-      return;
-    }
-    storage.setItem(WORKBENCH_SPACES_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    // 隐私模式或存储配额不足时静默降级
-  }
-}
-
 export interface PrefsState {
   theme: Theme;
   locale: Locale;
@@ -481,8 +346,6 @@ export interface PrefsState {
   botFloor: BotFloorPrefs;
   composer: { sendKeyMode: SendKeyMode };
   sidebar: { collapsed: boolean; width: number };
-  rightPanel: { open: boolean; maximized: boolean; width: number };
-  mcDrawerWidth: number;
   lastActiveRoute: string | null;
   defaultWorkspaceId: string | null;
   sidebarSort: SidebarSortMode;
@@ -491,8 +354,6 @@ export interface PrefsState {
   collapsedFolderIds: string[];
   /** 左侧栏中用户手动折叠活跃会话列表的 Bot ID 集合。 */
   sidebarCollapsedBotIds: string[];
-  /** 右侧工作台持久化标签页（唯一由 `prefs.ts` 落盘，彻底修复刷新丢失）。 */
-  workbenchTabs: PanelTab[];
   connection: SavedConnection | null;
   /** 已保存多主机书签列表（绝不存储明文凭据）。 */
   hostProfiles: SavedHostProfile[];
@@ -512,12 +373,6 @@ export interface PrefsActions {
   setSidebarWidth: (width: number) => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
-  setRightPanelWidth: (width: number) => void;
-  setRightPanelOpen: (open: boolean, options?: { instant?: boolean }) => void;
-  toggleRightPanel: () => void;
-  setRightPanelMaximized: (maximized: boolean) => void;
-  toggleRightPanelMaximized: () => void;
-  setMcDrawerWidth: (width: number) => void;
   setLastActiveRoute: (route: string | null) => void;
   setDefaultWorkspaceId: (projectId: string | null) => void;
   setSidebarSort: (sort: SidebarSortMode) => void;
@@ -530,7 +385,6 @@ export interface PrefsActions {
   setSidebarCollapsedBotIds: (ids: string[]) => void;
   setBotSessionsCollapsed: (botId: string, collapsed: boolean) => void;
   toggleBotSessionsCollapsed: (botId: string) => void;
-  setWorkbenchTabs: (tabs: readonly PanelTab[]) => void;
   saveConnection: (connection: SavedConnection | null) => void;
   upsertHostProfile: (
     profile: SavedHostProfile,
@@ -546,9 +400,7 @@ export interface PrefsActions {
   resetTerminalPrefs: () => void;
 }
 
-/** 仅用于 `<1200px` 窄屏自动开分屏让位时的瞬时收起标志（不落盘），用户主动开关仍走 500ms ease-in-out。 */
 type PrefsStore = PrefsState & {
-  rightPanelInstant: boolean;
   actions: PrefsActions;
 };
 
@@ -576,20 +428,13 @@ function createInitialPrefsState(): PrefsState {
     botFloor: { ...DEFAULT_BOT_FLOOR_PREFS },
     composer: { sendKeyMode: 'enter' },
     sidebar: { collapsed: false, width: SIDEBAR_WIDTH.default },
-    rightPanel: {
-      open: true,
-      maximized: false,
-      width: RIGHT_PANEL_WIDTH.default,
-    },
-    mcDrawerWidth: MC_DRAWER_WIDTH.default,
     lastActiveRoute: null,
-    defaultWorkspaceId: hydrateLegacyDefaultWorkspaceId(),
+    defaultWorkspaceId: hydrateDefaultWorkspaceId(),
     sidebarSort: 'recent',
     pinnedBotIds: [],
     manualBotOrder: [],
     collapsedFolderIds: [],
     sidebarCollapsedBotIds: [],
-    workbenchTabs: hydrateWorkbenchTabs(),
     connection: null,
     hostProfiles: [],
     activeHostProfileId: null,
@@ -934,31 +779,6 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
           : SIDEBAR_WIDTH.default,
     };
   }
-  if (isRecord(raw.rightPanel)) {
-    out.rightPanel = {
-      open: pickBool(raw.rightPanel.open, true),
-      maximized: false,
-      width:
-        typeof raw.rightPanel.width === 'number' &&
-        Number.isFinite(raw.rightPanel.width)
-          ? clamp(
-              raw.rightPanel.width,
-              RIGHT_PANEL_WIDTH.min,
-              RIGHT_PANEL_WIDTH.max,
-            )
-          : RIGHT_PANEL_WIDTH.default,
-    };
-  }
-  if (
-    typeof raw.mcDrawerWidth === 'number' &&
-    Number.isFinite(raw.mcDrawerWidth)
-  ) {
-    out.mcDrawerWidth = clamp(
-      raw.mcDrawerWidth,
-      MC_DRAWER_WIDTH.min,
-      MC_DRAWER_WIDTH.max,
-    );
-  }
   if (typeof raw.lastActiveRoute === 'string' || raw.lastActiveRoute === null)
     out.lastActiveRoute = raw.lastActiveRoute;
   if (
@@ -997,9 +817,6 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
       cleanIds.push(trimmed);
     }
     out.sidebarCollapsedBotIds = cleanIds;
-  }
-  if ('workbenchTabs' in raw && Array.isArray(raw.workbenchTabs)) {
-    out.workbenchTabs = sanitizePanelTabs(raw.workbenchTabs);
   }
   const cleanConnection = sanitizeSavedConnection(raw.connection);
   if (cleanConnection) {
@@ -1063,7 +880,6 @@ const usePrefsStore = create<PrefsStore>()(
   persist(
     (set) => ({
       ...createInitialPrefsState(),
-      rightPanelInstant: false,
       actions: {
         setTheme: (theme) => {
           set({ theme });
@@ -1114,65 +930,6 @@ const usePrefsStore = create<PrefsStore>()(
           set((s) => ({
             sidebar: { ...s.sidebar, collapsed: !s.sidebar.collapsed },
           }));
-        },
-        setRightPanelWidth: (width) => {
-          set((s) => ({
-            rightPanel: {
-              ...s.rightPanel,
-              width: clamp(width, RIGHT_PANEL_WIDTH.min, RIGHT_PANEL_WIDTH.max),
-            },
-          }));
-        },
-        setRightPanelOpen: (open, options) => {
-          set((s) => ({
-            rightPanelInstant: Boolean(options?.instant),
-            rightPanel: {
-              ...s.rightPanel,
-              open,
-              maximized: open ? s.rightPanel.maximized : false,
-            },
-          }));
-        },
-        toggleRightPanel: () => {
-          set((s) => {
-            const nextOpen = !s.rightPanel.open;
-            return {
-              rightPanelInstant: false,
-              rightPanel: {
-                ...s.rightPanel,
-                open: nextOpen,
-                maximized: nextOpen ? s.rightPanel.maximized : false,
-              },
-            };
-          });
-        },
-        setRightPanelMaximized: (maximized) => {
-          set((s) => ({
-            rightPanel: {
-              ...s.rightPanel,
-              open: maximized ? true : s.rightPanel.open,
-              maximized,
-            },
-          }));
-        },
-        toggleRightPanelMaximized: () => {
-          set((s) => {
-            const nextMax = !s.rightPanel.maximized;
-            return {
-              rightPanel: {
-                ...s.rightPanel,
-                open: nextMax ? true : s.rightPanel.open,
-                maximized: nextMax,
-              },
-            };
-          });
-        },
-        setMcDrawerWidth: (width) => {
-          set({
-            mcDrawerWidth: Math.round(
-              clamp(width, MC_DRAWER_WIDTH.min, MC_DRAWER_WIDTH.max),
-            ),
-          });
         },
         setLastActiveRoute: (lastActiveRoute) => {
           set((s) =>
@@ -1256,9 +1013,6 @@ const usePrefsStore = create<PrefsStore>()(
               ? s.sidebarCollapsedBotIds.filter((id) => id !== botId)
               : [...s.sidebarCollapsedBotIds, botId],
           }));
-        },
-        setWorkbenchTabs: (tabs) => {
-          set({ workbenchTabs: sanitizePanelTabs(tabs) });
         },
         saveConnection: (connection) => {
           if (connection === null) {
@@ -1441,8 +1195,6 @@ const usePrefsStore = create<PrefsStore>()(
         return {
           ...current,
           ...clean,
-          // 旧数据尚未包含 workbenchTabs / defaultWorkspaceId 时自动回退 legacy 键水合结果
-          workbenchTabs: clean.workbenchTabs ?? current.workbenchTabs,
           defaultWorkspaceId:
             clean.defaultWorkspaceId !== undefined
               ? clean.defaultWorkspaceId
@@ -1456,8 +1208,6 @@ const usePrefsStore = create<PrefsStore>()(
         botFloor,
         composer,
         sidebar,
-        rightPanel,
-        mcDrawerWidth,
         lastActiveRoute,
         defaultWorkspaceId,
         sidebarSort,
@@ -1465,7 +1215,6 @@ const usePrefsStore = create<PrefsStore>()(
         manualBotOrder,
         collapsedFolderIds,
         sidebarCollapsedBotIds,
-        workbenchTabs,
         connection,
         hostProfiles,
         activeHostProfileId,
@@ -1478,8 +1227,6 @@ const usePrefsStore = create<PrefsStore>()(
         botFloor,
         composer,
         sidebar,
-        rightPanel,
-        mcDrawerWidth,
         lastActiveRoute,
         defaultWorkspaceId,
         sidebarSort,
@@ -1487,7 +1234,6 @@ const usePrefsStore = create<PrefsStore>()(
         manualBotOrder,
         collapsedFolderIds,
         sidebarCollapsedBotIds,
-        workbenchTabs,
         connection,
         hostProfiles,
         activeHostProfileId,
@@ -1506,10 +1252,6 @@ export const useBotFloorPrefs = () => usePrefsStore((s) => s.botFloor);
 export const useSendKeyMode = () =>
   usePrefsStore((s) => s.composer.sendKeyMode);
 export const useSidebarPrefs = () => usePrefsStore((s) => s.sidebar);
-export const useRightPanelPrefs = () => usePrefsStore((s) => s.rightPanel);
-export const useRightPanelInstant = () =>
-  usePrefsStore((s) => s.rightPanelInstant);
-export const useMcDrawerWidth = () => usePrefsStore((s) => s.mcDrawerWidth);
 export const useSidebarSort = () => usePrefsStore((s) => s.sidebarSort);
 export const usePinnedBotIds = () => usePrefsStore((s) => s.pinnedBotIds);
 export const useManualBotOrder = () => usePrefsStore((s) => s.manualBotOrder);

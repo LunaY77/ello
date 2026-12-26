@@ -73,6 +73,7 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
@@ -1854,9 +1855,10 @@ describe('Transcript', () => {
     expect(handoffRow).toHaveTextContent('请完成 GitHub 登录');
     await user.click(screen.getByTestId('transcript-browser-handoff-open-btn'));
     expect(
-      getWorkbenchState().spacesByKey[
-        botSpaceKey(session.bot_id)
-      ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_login_77'),
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[botSpaceKey(session.bot_id)],
+        'browser',
+      ).some((t) => t.browserTabId === 'btab_login_77'),
     ).toBe(true);
   });
 

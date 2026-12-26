@@ -15,19 +15,20 @@ import {
   getWorkbenchState,
   MAX_SPACE_PANE_TABS,
   readSessionScrollSnapshot,
-  rehydrateWorkbenchSpaces,
   registerWorkbenchTabDisposer,
+  rehydrateWorkbenchSpaces,
   resetWorkbenchState,
   sanitizeWorkbenchSpacesSnapshot,
+  selectActiveSessionLayout,
+  selectFocusedGroupAndTab,
+  selectOpenSessionIds,
+  selectSecondarySessionIds,
+  selectSpaceAllTabs,
+  selectSpaceTabsByKind,
   SPACES_PERSIST_DEBOUNCE_MS,
-  SPLIT_RATIO_DEFAULT,
-  SPLIT_RATIO_MAX,
-  SPLIT_RATIO_MIN,
-  SPLIT_RATIO_RESET,
   WORKBENCH_SPACES_STORAGE_KEY,
 } from './workbench';
 import { countPanes, listGroups, moveTab } from './workbench-layout';
-import { WORKBENCH_V3_STORAGE_KEY } from './workbench-migration';
 
 import { installMemoryStorage } from '@/testing/memory-storage';
 
@@ -49,7 +50,7 @@ afterAll(() => {
 });
 
 describe('workbench store (Bot Spaces & per-session split)', () => {
-  it('enforces Home dedup, pinned immutability, and non-crossable reorder', () => {
+  it('enforces Home dedup, pinned immutability, and per-session layout creation', () => {
     const actions = getWorkbenchActions();
     const key = botSpaceKey('bot_alpha');
 
@@ -63,7 +64,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     actions.openSessionTab({
       botId: 'bot_alpha',
       sessionId: 'sess_side_1',
-      title: 'Refactor API',
+      title: 'Update API',
     });
     actions.openSessionTab({
       botId: 'bot_alpha',
@@ -71,33 +72,24 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       title: 'Fix CSS',
     });
 
-    const layout = getWorkbenchState().spacesByKey[key];
-    expect(layout?.primary.tabs.map((t) => t.id)).toEqual([
+    const space = getWorkbenchState().spacesByKey[key];
+    expect(space?.tabsById['home:bot_alpha']?.pinned).toBe(true);
+    expect(Object.keys(space?.layoutsBySessionId ?? {})).toEqual([
       'home:bot_alpha',
-      'session:sess_side_1',
-      'session:sess_side_2',
+      'sess_side_1',
+      'sess_side_2',
     ]);
-    expect(layout?.primary.tabs[0]?.pinned).toBe(true);
+    expect(Array.from(selectOpenSessionIds(space))).toEqual([
+      'sess_side_1',
+      'sess_side_2',
+    ]);
 
     // Pinned Home cannot be closed
-    const closed = actions.closeSpaceTab(key, 'primary', 'home:bot_alpha');
+    const closed = actions.closeSpaceTab(key, 'home:bot_alpha');
     expect(closed).toBeNull();
-    expect(getWorkbenchState().spacesByKey[key]?.primary.tabs[0]?.id).toBe(
-      'home:bot_alpha',
-    );
-
-    // Reordering cannot move Home or cross index 0
-    actions.reorderSpaceTab(key, 'primary', 0, 2);
-    actions.reorderSpaceTab(key, 'primary', 2, 0);
     expect(
-      getWorkbenchState().spacesByKey[key]?.primary.tabs.map((t) => t.id),
-    ).toEqual(['home:bot_alpha', 'session:sess_side_1', 'session:sess_side_2']);
-
-    // Reordering non-pinned tabs works
-    actions.reorderSpaceTab(key, 'primary', 2, 1);
-    expect(
-      getWorkbenchState().spacesByKey[key]?.primary.tabs.map((t) => t.id),
-    ).toEqual(['home:bot_alpha', 'session:sess_side_2', 'session:sess_side_1']);
+      getWorkbenchState().spacesByKey[key]?.tabsById['home:bot_alpha'],
+    ).toBeDefined();
   });
 
   it('isolates tabs and split layouts across Bot Spaces', () => {
@@ -113,49 +105,66 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(state.activeSpaceKey).toBe(botSpaceKey('bot_b'));
     expect(state.lastBotSpaceKey).toBe(botSpaceKey('bot_b'));
     expect(
-      state.spacesByKey[botSpaceKey('bot_a')]?.primary.tabs.some(
-        (t) => t.kind === 'terminal',
+      selectSpaceTabsByKind(
+        state.spacesByKey[botSpaceKey('bot_a')],
+        'terminal',
       ),
-    ).toBe(true);
+    ).toHaveLength(1);
     expect(
-      state.spacesByKey[botSpaceKey('bot_b')]?.primary.tabs.some(
-        (t) => t.kind === 'browser',
-      ),
-    ).toBe(true);
+      selectSpaceTabsByKind(state.spacesByKey[botSpaceKey('bot_b')], 'browser'),
+    ).toHaveLength(1);
+    expect(
+      selectSpaceTabsByKind(state.spacesByKey[botSpaceKey('bot_a')], 'browser'),
+    ).toHaveLength(0);
   });
 
-  it('drops legacy persisted group:* spaces cleanly on cold rehydrate', () => {
+  it('drops non-bot persisted group:* spaces cleanly on cold rehydrate', () => {
     localStorage.setItem(
       WORKBENCH_SPACES_STORAGE_KEY,
       JSON.stringify({
-        activeSpaceKey: 'group:grp_legacy',
+        version: 3,
+        activeSpaceKey: 'group:grp_removed',
         lastBotSpaceKey: botSpaceKey('bot_live'),
         spacesByKey: {
-          'group:grp_legacy': {
-            primary: {
-              tabs: [{ id: 'group:grp_legacy', kind: 'group', title: 'Old' }],
-              activeTabId: 'group:grp_legacy',
+          'group:grp_removed': {
+            activeSessionId: 'group:grp_removed',
+            layoutsBySessionId: {
+              'group:grp_removed': {
+                type: 'group',
+                id: 'g-1',
+                tabs: ['group:grp_removed'],
+                active: 'group:grp_removed',
+              },
             },
-            secondary: null,
-            splitRatio: 0.52,
-            focusedPane: 'primary',
+            tabsById: {
+              'group:grp_removed': {
+                id: 'group:grp_removed',
+                kind: 'group',
+                title: 'Old',
+              },
+            },
+            focusedGroupIdBySessionId: { 'group:grp_removed': 'g-1' },
           },
           [botSpaceKey('bot_live')]: {
-            primary: {
-              tabs: [
-                {
-                  id: 'home:bot_live',
-                  kind: 'home',
-                  botId: 'bot_live',
-                  title: 'Home',
-                  pinned: true,
-                },
-              ],
-              activeTabId: 'home:bot_live',
+            activeSessionId: 'home:bot_live',
+            layoutsBySessionId: {
+              'home:bot_live': {
+                type: 'group',
+                id: 'g-1',
+                tabs: ['home:bot_live'],
+                active: 'home:bot_live',
+              },
             },
-            secondary: null,
-            splitRatio: 0.52,
-            focusedPane: 'primary',
+            tabsById: {
+              'home:bot_live': {
+                id: 'home:bot_live',
+                kind: 'home',
+                botId: 'bot_live',
+                title: 'Home',
+                pinned: true,
+              },
+            },
+            focusedGroupIdBySessionId: { 'home:bot_live': 'g-1' },
           },
         },
       }),
@@ -163,7 +172,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     resetWorkbenchState();
     rehydrateWorkbenchSpaces();
     const state = getWorkbenchState();
-    expect(Object.keys(state.spacesByKey)).not.toContain('group:grp_legacy');
+    expect(Object.keys(state.spacesByKey)).not.toContain('group:grp_removed');
     expect(state.spacesByKey[botSpaceKey('bot_live')]).toBeDefined();
     expect(state.activeSpaceKey).toBeNull();
     expect(state.lastBotSpaceKey).toBe(botSpaceKey('bot_live'));
@@ -172,6 +181,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
   it('promotes draft tabs in-place on first message and strips unsent drafts on persist', () => {
     const actions = getWorkbenchActions();
     const key = botSpaceKey('bot_draft');
+    actions.openHomeTab('bot_draft');
     const draft1 = actions.openDraftTab('bot_draft', '新子会话');
     const draft2 = actions.openDraftTab('bot_draft', '未发草稿');
 
@@ -183,32 +193,30 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(promoted?.id).toBe('session:sess_real_99');
     expect(promoted?.kind).toBe('session');
 
-    // In-place replacement preserves tab order
-    const tabsBeforeSave =
-      getWorkbenchState().spacesByKey[key]?.primary.tabs ?? [];
-    expect(tabsBeforeSave.map((t) => t.id)).toEqual([
+    const spaceBeforeSave = getWorkbenchState().spacesByKey[key];
+    expect(Object.keys(spaceBeforeSave?.layoutsBySessionId ?? {})).toEqual([
       'home:bot_draft',
-      'session:sess_real_99',
+      'sess_real_99',
       draft2.id,
     ]);
 
     // Debounced persist fires after 200ms into workbench storage and strips unsent draft2
-    expect(localStorage.getItem(WORKBENCH_V3_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY)).toBeNull();
     vi.advanceTimersByTime(SPACES_PERSIST_DEBOUNCE_MS);
-    const raw = localStorage.getItem(WORKBENCH_V3_STORAGE_KEY);
+    const raw = localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY);
     expect(raw).not.toBeNull();
+    expect(raw).not.toContain(draft2.id);
 
     resetWorkbenchState();
     rehydrateWorkbenchSpaces();
-    const restoredTabs =
-      getWorkbenchState().spacesByKey[key]?.primary.tabs ?? [];
-    expect(restoredTabs.map((t) => t.id)).toEqual([
+    const restoredSpace = getWorkbenchState().spacesByKey[key];
+    expect(Object.keys(restoredSpace?.layoutsBySessionId ?? {})).toEqual([
       'home:bot_draft',
-      'session:sess_real_99',
+      'sess_real_99',
     ]);
   });
 
-  it('handles split toggle, cross-pane move, ratio clamping/reset, and auto-collapse', () => {
+  it('handles split toggle collapse/re-split and auto-collapse when closing all side tabs', () => {
     const actions = getWorkbenchActions();
     const key = botSpaceKey('bot_split');
     actions.openHomeTab('bot_split');
@@ -230,144 +238,78 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       'secondary',
     );
 
-    let layout = getWorkbenchState().spacesByKey[key];
-    expect(layout?.secondary).not.toBeNull();
-    expect(layout?.secondary?.tabs.some((t) => t.id === fileTab.id)).toBe(true);
-    expect(layout?.splitRatio).toBe(SPLIT_RATIO_DEFAULT);
+    const layoutBeforeCollapse = selectActiveSessionLayout(
+      getWorkbenchState().spacesByKey[key],
+    );
+    expect(layoutBeforeCollapse && countPanes(layoutBeforeCollapse)).toBe(2);
+    expect(
+      selectSpaceAllTabs(getWorkbenchState().spacesByKey[key]).some(
+        (t) => t.id === fileTab.id,
+      ),
+    ).toBe(true);
 
     // Toggle split collapses 2-pane back into 1 pane while preserving all open tool tabs
     actions.toggleSplit(key);
-    expect(getWorkbenchState().spacesByKey[key]?.secondary).toBeNull();
-    const collapsedV3 =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[
-        'home:bot_split'
-      ];
-    expect(collapsedV3 && countPanes(collapsedV3)).toBe(1);
+    const collapsedLayout = selectActiveSessionLayout(
+      getWorkbenchState().spacesByKey[key],
+    );
+    expect(collapsedLayout && countPanes(collapsedLayout)).toBe(1);
+    expect(
+      selectSpaceAllTabs(getWorkbenchState().spacesByKey[key]).map((t) => t.id),
+    ).toEqual(['home:bot_split', termTab.id, fileTab.id]);
 
     // Toggle split again re-opens secondary pane with active non-pinned tab
     actions.toggleSplit(key);
-    layout = getWorkbenchState().spacesByKey[key];
-    expect(layout?.secondary).not.toBeNull();
-    expect(layout?.secondary?.tabs[0]?.id).toBe(fileTab.id);
-
-    // Clamp splitRatio to [0.3, 0.7] and reset to 0.5
-    actions.setSplitRatio(key, 0.1);
-    expect(getWorkbenchState().spacesByKey[key]?.splitRatio).toBe(
-      SPLIT_RATIO_MIN,
+    const resplitLayout = selectActiveSessionLayout(
+      getWorkbenchState().spacesByKey[key],
     );
-    actions.setSplitRatio(key, 0.95);
-    expect(getWorkbenchState().spacesByKey[key]?.splitRatio).toBe(
-      SPLIT_RATIO_MAX,
-    );
-    actions.resetSplitRatio(key);
-    expect(getWorkbenchState().spacesByKey[key]?.splitRatio).toBe(
-      SPLIT_RATIO_RESET,
-    );
+    expect(resplitLayout && countPanes(resplitLayout)).toBe(2);
+    expect(
+      selectFocusedGroupAndTab(getWorkbenchState().spacesByKey[key])?.tab?.id,
+    ).toBe(fileTab.id);
 
-    // Move non-pinned tab from primary -> secondary
-    actions.moveTabAcrossPanes(key, 'primary', termTab.id, 'secondary');
-    layout = getWorkbenchState().spacesByKey[key];
-    expect(layout?.secondary?.tabs.some((t) => t.id === termTab.id)).toBe(true);
-    expect(layout?.focusedPane).toBe('secondary');
-
-    // Moving pinned Home across panes is refused
-    actions.moveTabAcrossPanes(key, 'primary', 'home:bot_split', 'secondary');
-    expect(getWorkbenchState().spacesByKey[key]?.primary.tabs[0]?.id).toBe(
-      'home:bot_split',
+    // Closing all non-pinned tabs collapses back to single pane focused on Home
+    actions.closeSpaceTab(key, fileTab.id);
+    actions.closeSpaceTab(key, termTab.id);
+    const afterCloseLayout = selectActiveSessionLayout(
+      getWorkbenchState().spacesByKey[key],
     );
-
-    // Closing all tabs in secondary auto-collapses secondary pane back to null
-    const secIds = [
-      ...(getWorkbenchState().spacesByKey[key]?.secondary?.tabs.map(
-        (t) => t.id,
-      ) ?? []),
-    ];
-    for (const tid of secIds) {
-      actions.closeSpaceTab(key, 'secondary', tid);
-    }
-    expect(getWorkbenchState().spacesByKey[key]?.secondary).toBeNull();
-    expect(getWorkbenchState().spacesByKey[key]?.focusedPane).toBe('primary');
-
-    // Moving a non-pinned primary tab into secondary when single-pane auto-opens split
-    const docTab = actions.openToolTab('bot_split', {
-      kind: 'file',
-      filePath: 'README.md',
-      title: 'README.md',
-    });
-    actions.moveTabAcrossPanes(key, 'primary', docTab.id, 'secondary');
-    expect(getWorkbenchState().spacesByKey[key]?.secondary?.tabs[0]?.id).toBe(
-      docTab.id,
-    );
+    expect(afterCloseLayout && countPanes(afterCloseLayout)).toBe(1);
+    expect(
+      selectFocusedGroupAndTab(getWorkbenchState().spacesByKey[key])?.tab?.id,
+    ).toBe('home:bot_split');
   });
 
-  it('hydrates compatible storage snapshot cleanly while retaining fallback key and isolates per-session layouts', () => {
-    const botKey = botSpaceKey('bot_mig');
-    const v2Raw = JSON.stringify({
-      version: 2,
-      activeSpaceKey: botKey,
-      lastBotSpaceKey: botKey,
-      inspectorTab: 'memory',
-      spacesByKey: {
-        [botKey]: {
-          primary: {
-            tabs: [
-              {
-                id: 'home:bot_mig',
-                kind: 'home',
-                botId: 'bot_mig',
-                title: 'Home',
-                pinned: true,
-              },
-              {
-                id: 'session:s_a',
-                kind: 'session',
-                botId: 'bot_mig',
-                sessionId: 's_a',
-                title: 'Session A',
-              },
-            ],
-            activeTabId: 'session:s_a',
-          },
-          secondary: {
-            tabs: [
-              {
-                id: 'file:README.md',
-                kind: 'file',
-                filePath: 'README.md',
-                title: 'README.md',
-                sessionId: 's_a',
-              },
-            ],
-            activeTabId: 'file:README.md',
-          },
-          splitRatio: 0.55,
-          focusedPane: 'primary',
-        },
-      },
+  it('isolates per-session layouts and keeps openSessionCompareTab consistent in the single tree', () => {
+    const actions = getWorkbenchActions();
+    const botKey = botSpaceKey('bot_iso');
+
+    actions.openSessionTab({
+      botId: 'bot_iso',
+      sessionId: 's_a',
+      title: 'Session A',
     });
-    localStorage.setItem(WORKBENCH_SPACES_STORAGE_KEY, v2Raw);
-
-    resetWorkbenchState();
-    rehydrateWorkbenchSpaces();
-
-    // Fallback storage key MUST remain intact while current storage key is written
-    expect(localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY)).toBe(v2Raw);
-    expect(localStorage.getItem(WORKBENCH_V3_STORAGE_KEY)).not.toBeNull();
-    const spaceV3 = getWorkbenchState().spacesV3ByKey[botKey];
-    expect(spaceV3?.activeSessionId).toBe('s_a');
+    actions.openToolTab(
+      'bot_iso',
+      {
+        kind: 'file',
+        filePath: 'README.md',
+        title: 'README.md',
+        sessionId: 's_a',
+      },
+      'secondary',
+    );
     expect(
-      spaceV3?.layoutsBySessionId.s_a &&
-        countPanes(spaceV3.layoutsBySessionId.s_a),
-    ).toBe(2);
+      getWorkbenchState().spacesByKey[botKey]?.layoutsBySessionId.s_a?.type,
+    ).toBe('split');
 
     // Opening a second session s_b starts with its own clean 1-pane layout without inheriting s_a's file tab
-    const actions = getWorkbenchActions();
     actions.openSessionTab({
-      botId: 'bot_mig',
+      botId: 'bot_iso',
       sessionId: 's_b',
       title: 'Session B',
     });
-    const afterB = getWorkbenchState().spacesV3ByKey[botKey];
+    const afterB = getWorkbenchState().spacesByKey[botKey];
     expect(afterB?.activeSessionId).toBe('s_b');
     expect(
       afterB?.layoutsBySessionId.s_b &&
@@ -380,7 +322,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
 
     // Opening a delegated teammate session via openSessionCompareTab attaches as a first-class session tab
     actions.openSessionCompareTab(
-      'bot_mig',
+      'bot_iso',
       's_b',
       's_child_1',
       'Inspect auth',
@@ -390,7 +332,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
         botAvatar: 'preset:researcher',
       },
     );
-    const afterCompare = getWorkbenchState().spacesV3ByKey[botKey];
+    const afterCompare = getWorkbenchState().spacesByKey[botKey];
     expect(
       afterCompare?.layoutsBySessionId.s_b &&
         countPanes(afterCompare.layoutsBySessionId.s_b),
@@ -403,10 +345,16 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       botName: 'Researcher',
       botAvatar: 'preset:researcher',
     });
+    expect(selectFocusedGroupAndTab(afterCompare)?.tab?.id).toBe(
+      'session:s_child_1',
+    );
+    expect(Array.from(selectSecondarySessionIds(afterCompare))).toContain(
+      's_child_1',
+    );
 
     // Re-opening the same teammate session focuses it without creating duplicate tabs
     actions.openSessionCompareTab(
-      'bot_mig',
+      'bot_iso',
       's_b',
       's_child_1',
       'Inspect auth',
@@ -415,7 +363,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
         botName: 'Researcher',
       },
     );
-    const afterReopen = getWorkbenchState().spacesV3ByKey[botKey];
+    const afterReopen = getWorkbenchState().spacesByKey[botKey];
     const allTabsInSB = afterReopen?.layoutsBySessionId.s_b
       ? listGroups(afterReopen.layoutsBySessionId.s_b).flatMap((g) => g.tabs)
       : [];
@@ -430,7 +378,6 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       version: 3,
       activeSpaceKey: botKey,
       lastBotSpaceKey: botKey,
-      inspectorTab: 'home',
       spacesByKey: {
         [botKey]: {
           activeSessionId: 's_parent',
@@ -484,12 +431,12 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
         },
       },
     });
-    localStorage.setItem(WORKBENCH_V3_STORAGE_KEY, persisted);
+    localStorage.setItem(WORKBENCH_SPACES_STORAGE_KEY, persisted);
 
     resetWorkbenchState();
     rehydrateWorkbenchSpaces();
 
-    const restored = getWorkbenchState().spacesV3ByKey[botKey];
+    const restored = getWorkbenchState().spacesByKey[botKey];
     expect(restored?.tabsById['delegation:s_parent']).toBeUndefined();
     expect(restored?.tabsById['delegation:broken']).toBeUndefined();
     expect(restored?.tabsById['session:s_child_ok']).toMatchObject({
@@ -560,13 +507,13 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     );
     expect(promotedBrowser.id).toBe(browserA.id);
     const layoutAfterBrowser =
-      getWorkbenchState().spacesV3ByKey[botKey]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[botKey]?.layoutsBySessionId[sessionId];
     const allBrowserTabs = layoutAfterBrowser
       ? listGroups(layoutAfterBrowser)
           .flatMap((g) => g.tabs)
           .filter(
             (tid) =>
-              getWorkbenchState().spacesV3ByKey[botKey]?.tabsById[tid]?.kind ===
+              getWorkbenchState().spacesByKey[botKey]?.tabsById[tid]?.kind ===
               'browser',
           )
       : [];
@@ -621,9 +568,10 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(termB.id).toBe(termA.id);
   });
 
-  it('caps persisted tabs per pane at 25 and prunes deleted bots and sessions on cold start', () => {
+  it('caps persisted sessions at 25, prunes deleted bots and sessions, and cleans up via removeSession', () => {
     const actions = getWorkbenchActions();
     const botKey = botSpaceKey('bot_live');
+    actions.openHomeTab('bot_live');
     for (let i = 1; i <= 30; i += 1) {
       actions.openSessionTab({
         botId: 'bot_live',
@@ -636,9 +584,10 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
 
     resetWorkbenchState();
     rehydrateWorkbenchSpaces();
-    const restoredCount =
-      getWorkbenchState().spacesByKey[botKey]?.primary.tabs.length ?? 0;
-    expect(restoredCount).toBeLessThanOrEqual(MAX_SPACE_PANE_TABS);
+    const restoredSessionCount = Object.keys(
+      getWorkbenchState().spacesByKey[botKey]?.layoutsBySessionId ?? {},
+    ).length;
+    expect(restoredSessionCount).toBeLessThanOrEqual(MAX_SPACE_PANE_TABS);
 
     actions.pruneDeletedEntities({
       validBotIds: new Set(['bot_live']),
@@ -647,58 +596,16 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     const prunedState = getWorkbenchState();
     expect(prunedState.spacesByKey[botSpaceKey('bot_deleted')]).toBeUndefined();
     expect(
-      prunedState.spacesByKey[botKey]?.primary.tabs.map((t) => t.id),
-    ).toEqual(['home:bot_live', 'session:s_29', 'session:s_30']);
-  });
+      Object.keys(prunedState.spacesByKey[botKey]?.layoutsBySessionId ?? {}),
+    ).toEqual(['s_29', 's_30']);
 
-  it('opens new sessions in primary pane even when secondary tool pane is focused, preserving secondary tools', () => {
-    const actions = getWorkbenchActions();
-    const key = botSpaceKey('bot_alpha');
-    actions.openHomeTab('bot_alpha');
-    const termTab = actions.openToolTab(
-      'bot_alpha',
-      { kind: 'terminal', title: 'zsh' },
-      'secondary',
-    );
-    expect(getWorkbenchState().spacesByKey[key]?.focusedPane).toBe('secondary');
-
-    // Opening a brand-new session without explicit pane must land in primary (left pane tail)
-    actions.openSessionTab({
-      botId: 'bot_alpha',
-      sessionId: 'sess_new_left',
-      title: '排查接口超时',
-    });
-
-    const layout = getWorkbenchState().spacesByKey[key];
-    expect(layout?.primary.tabs.map((t) => t.id)).toEqual([
-      'home:bot_alpha',
-      'session:sess_new_left',
-    ]);
-    expect(layout?.primary.activeTabId).toBe('session:sess_new_left');
-    expect(layout?.focusedPane).toBe('primary');
-    // Secondary pane terminal must remain completely untouched
-    expect(layout?.secondary?.tabs.map((t) => t.id)).toEqual([termTab.id]);
-    expect(layout?.secondary?.activeTabId).toBe(termTab.id);
-
-    // If a session already lives in secondary, openSessionTab reuses its existing secondary position
-    actions.openSessionTab({
-      botId: 'bot_alpha',
-      sessionId: 'sess_in_sec',
-      title: '右栏已有会话',
-      pane: 'secondary',
-    });
-    actions.setFocusedPane(key, 'primary');
-    actions.openSessionTab({
-      botId: 'bot_alpha',
-      sessionId: 'sess_in_sec',
-      title: '右栏已有会话',
-    });
-    const afterReuse = getWorkbenchState().spacesByKey[key];
-    expect(afterReuse?.focusedPane).toBe('secondary');
-    expect(afterReuse?.secondary?.activeTabId).toBe('session:sess_in_sec');
+    const removed = actions.removeSession('bot_live', 's_29');
+    expect(removed.some((tab) => tab.sessionId === 's_29')).toBe(true);
     expect(
-      afterReuse?.primary.tabs.some((t) => t.id === 'session:sess_in_sec'),
-    ).toBe(false);
+      Object.keys(
+        getWorkbenchState().spacesByKey[botKey]?.layoutsBySessionId ?? {},
+      ),
+    ).toEqual(['s_30']);
   });
 
   it('persists and rehydrates forkTab metadata (sourceSessionId, sideSessionId, sourceNodeId) across reload', () => {
@@ -730,8 +637,10 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     resetWorkbenchState();
     rehydrateWorkbenchSpaces();
 
-    const restoredFork =
-      getWorkbenchState().spacesByKey[key]?.secondary?.tabs[0];
+    const restoredFork = selectSpaceTabsByKind(
+      getWorkbenchState().spacesByKey[key],
+      'fork',
+    )[0];
     expect(restoredFork?.kind).toBe('fork');
     expect(restoredFork?.forkTab).toEqual({
       id: 'fork:btw_1',
@@ -790,9 +699,8 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       'secondary',
     );
 
-    const afterPartialReopen = getWorkbenchState().spacesByKey[
-      key
-    ]?.secondary?.tabs.find((t) => t.id === 'fork:btw_merge_1');
+    const afterPartialReopen =
+      getWorkbenchState().spacesByKey[key]?.tabsById['fork:btw_merge_1'];
     expect(afterPartialReopen?.forkTab).toEqual({
       id: 'fork:btw_merge_1',
       kind: 'fork',
@@ -837,9 +745,8 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       'secondary',
     );
 
-    const afterEnrich = getWorkbenchState().spacesByKey[
-      key
-    ]?.secondary?.tabs.find((t) => t.id === 'fork:btw_merge_2');
+    const afterEnrich =
+      getWorkbenchState().spacesByKey[key]?.tabsById['fork:btw_merge_2'];
     expect(afterEnrich?.forkTab).toEqual({
       id: 'fork:btw_merge_2',
       kind: 'fork',
@@ -884,103 +791,116 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
   it('strictly sanitizes corrupted or polluted localStorage forkTab payloads on rehydrate', () => {
     const key = botSpaceKey('bot_dirty_fork');
     const snapshot = sanitizeWorkbenchSpacesSnapshot({
-      version: 2,
+      version: 3,
       activeSpaceKey: key,
       lastBotSpaceKey: key,
-      inspectorTab: 'home',
       spacesByKey: {
         [key]: {
-          primary: {
-            tabs: [
-              {
-                id: 'home:bot_dirty_fork',
-                kind: 'home',
-                botId: 'bot_dirty_fork',
-                title: 'Home',
-                pinned: true,
+          activeSessionId: 'home:bot_dirty_fork',
+          layoutsBySessionId: {
+            'home:bot_dirty_fork': {
+              type: 'split',
+              id: 's-1',
+              dir: 'row',
+              ratio: 0.5,
+              a: {
+                type: 'group',
+                id: 'g-1',
+                tabs: ['home:bot_dirty_fork', 'file:README.md'],
+                active: 'home:bot_dirty_fork',
               },
-              {
-                id: 'file:README.md',
-                kind: 'file',
-                filePath: 'README.md',
-                title: 'README.md',
-                forkTab: {
-                  id: 'fork:should_drop_on_file',
-                  kind: 'fork',
-                  sideSessionId: 'sess_bad',
-                },
+              b: {
+                type: 'group',
+                id: 'g-2',
+                tabs: [
+                  'fork:polluted',
+                  'fork:blank_id',
+                  'fork:wrong_kind',
+                  'fork:nan_seq',
+                ],
+                active: 'fork:polluted',
               },
-            ],
-            activeTabId: 'home:bot_dirty_fork',
+            },
           },
-          secondary: {
-            tabs: [
-              {
-                id: 'fork:polluted',
+          tabsById: {
+            'home:bot_dirty_fork': {
+              id: 'home:bot_dirty_fork',
+              kind: 'home',
+              botId: 'bot_dirty_fork',
+              title: 'Home',
+              pinned: true,
+            },
+            'file:README.md': {
+              id: 'file:README.md',
+              kind: 'file',
+              filePath: 'README.md',
+              title: 'README.md',
+              forkTab: {
+                id: 'fork:should_drop_on_file',
                 kind: 'fork',
-                title: '被污染的旁路',
-                forkTab: {
-                  id: '  fork:polluted  ',
-                  kind: 'fork',
-                  botId: 'bot_dirty_fork',
-                  sourceSessionId: 'sess_src',
-                  sourceSeq: Number.POSITIVE_INFINITY,
-                  sourceNodeId: 'node_1',
-                  sideSessionId: 'sess_side',
-                  file: '/etc/passwd',
-                  pr: '999',
-                  unknownKey: 'injected',
-                },
+                sideSessionId: 'sess_bad',
               },
-              {
-                id: 'fork:blank_id',
+            },
+            'fork:polluted': {
+              id: 'fork:polluted',
+              kind: 'fork',
+              title: '被污染的旁路',
+              forkTab: {
+                id: '  fork:polluted  ',
                 kind: 'fork',
-                title: '空 ID',
-                forkTab: {
-                  id: '   ',
-                  kind: 'fork',
-                  sideSessionId: 'sess_drop_1',
-                },
+                botId: 'bot_dirty_fork',
+                sourceSessionId: 'sess_src',
+                sourceSeq: Number.POSITIVE_INFINITY,
+                sourceNodeId: 'node_1',
+                sideSessionId: 'sess_side',
+                file: '/etc/passwd',
+                pr: '999',
+                unknownKey: 'injected',
               },
-              {
-                id: 'fork:wrong_kind',
+            },
+            'fork:blank_id': {
+              id: 'fork:blank_id',
+              kind: 'fork',
+              title: '空 ID',
+              forkTab: {
+                id: '   ',
                 kind: 'fork',
-                title: '错误类型',
-                forkTab: {
-                  id: 'code:1',
-                  kind: 'code',
-                  file: 'src/app.ts',
-                },
+                sideSessionId: 'sess_drop_1',
               },
-              {
+            },
+            'fork:wrong_kind': {
+              id: 'fork:wrong_kind',
+              kind: 'fork',
+              title: '错误类型',
+              forkTab: {
+                id: 'code:1',
+                kind: 'code',
+                file: 'src/app.ts',
+              },
+            },
+            'fork:nan_seq': {
+              id: 'fork:nan_seq',
+              kind: 'fork',
+              title: '非有限序号',
+              forkTab: {
                 id: 'fork:nan_seq',
                 kind: 'fork',
-                title: '非有限序号',
-                forkTab: {
-                  id: 'fork:nan_seq',
-                  kind: 'fork',
-                  sourceSeq: Number.NaN,
-                  sideSessionId: 'sess_nan_ok',
-                },
+                sourceSeq: Number.NaN,
+                sideSessionId: 'sess_nan_ok',
               },
-            ],
-            activeTabId: 'fork:polluted',
+            },
           },
-          splitRatio: 0.5,
-          focusedPane: 'secondary',
+          focusedGroupIdBySessionId: { 'home:bot_dirty_fork': 'g-2' },
         },
       },
     });
 
-    const layout = snapshot.spacesByKey[key];
+    const space = snapshot.spacesByKey[key];
     // Non-fork tab strips forkTab
-    const fileTab = layout?.primary.tabs.find((t) => t.id === 'file:README.md');
-    expect(fileTab?.forkTab).toBeUndefined();
+    expect(space?.tabsById['file:README.md']?.forkTab).toBeUndefined();
 
     // Polluted fork tab retains only whitelisted fork fields, drops file/pr/unknownKey and non-finite sourceSeq
-    const polluted = layout?.secondary?.tabs.find(
-      (t) => t.id === 'fork:polluted',
-    );
+    const polluted = space?.tabsById['fork:polluted'];
     expect(polluted?.forkTab).toEqual({
       id: 'fork:polluted',
       kind: 'fork',
@@ -994,17 +914,11 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     ).toBe(false);
 
     // Blank id and wrong kind drop forkTab completely
-    expect(
-      layout?.secondary?.tabs.find((t) => t.id === 'fork:blank_id')?.forkTab,
-    ).toBeUndefined();
-    expect(
-      layout?.secondary?.tabs.find((t) => t.id === 'fork:wrong_kind')?.forkTab,
-    ).toBeUndefined();
+    expect(space?.tabsById['fork:blank_id']?.forkTab).toBeUndefined();
+    expect(space?.tabsById['fork:wrong_kind']?.forkTab).toBeUndefined();
 
     // NaN sourceSeq is dropped while valid sideSessionId is kept
-    expect(
-      layout?.secondary?.tabs.find((t) => t.id === 'fork:nan_seq')?.forkTab,
-    ).toEqual({
+    expect(space?.tabsById['fork:nan_seq']?.forkTab).toEqual({
       id: 'fork:nan_seq',
       kind: 'fork',
       sideSessionId: 'sess_nan_ok',
@@ -1084,7 +998,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     }
   });
 
-  it('reorders tabs within a session layout group via reorderTabInGroup and keeps compat secondary tabs aligned', () => {
+  it('reorders tabs within a session layout group via reorderTabInGroup', () => {
     const actions = getWorkbenchActions();
     const botId = 'bot_reorder_group';
     const sessionId = 'sess_reorder_group';
@@ -1128,7 +1042,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     );
 
     const beforeLayout =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(beforeLayout?.type).toBe('split');
     const rightGroupId =
       beforeLayout?.type === 'split' && beforeLayout.b.type === 'group'
@@ -1138,15 +1052,11 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     actions.reorderTabInGroup(key, sessionId, rightGroupId, browserTab.id, 0);
 
     const afterLayout =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(
       afterLayout?.type === 'split' && afterLayout.b.type === 'group'
         ? afterLayout.b.tabs
         : [],
-    ).toEqual([browserTab.id, fileTab.id, termTab.id]);
-
-    expect(
-      getWorkbenchState().spacesByKey[key]?.secondary?.tabs.map((t) => t.id),
     ).toEqual([browserTab.id, fileTab.id, termTab.id]);
   });
 
@@ -1167,13 +1077,16 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     const launcher1 = actions.openSessionLauncherTab(botId, sessionId);
     expect(launcher1.kind).toBe('launcher');
     expect(getWorkbenchState().launcherFocusSeq).toBe(seqBefore + 1);
+    expect(
+      selectFocusedGroupAndTab(getWorkbenchState().spacesByKey[key])?.tab?.id,
+    ).toBe(launcher1.id);
 
     // 2. Idempotent repeat call returns the exact same launcher tab without stacking duplicates
     const launcherRepeat = actions.openSessionLauncherTab(botId, sessionId);
     expect(launcherRepeat.id).toBe(launcher1.id);
     expect(getWorkbenchState().launcherFocusSeq).toBe(seqBefore + 2);
     const singleLayout =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(singleLayout?.type === 'group' ? singleLayout.tabs : []).toEqual([
       `session:${sessionId}`,
       launcher1.id,
@@ -1181,7 +1094,8 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
 
     // 3. Transient launcher tabs are stripped on persistence
     flushWorkbenchSpacesPersist();
-    const persistedRaw = localStorage.getItem(WORKBENCH_V3_STORAGE_KEY) ?? '';
+    const persistedRaw =
+      localStorage.getItem(WORKBENCH_SPACES_STORAGE_KEY) ?? '';
     expect(persistedRaw).not.toContain(launcher1.id);
 
     // 4. Promote launcher in-place -> replaces launcher tab with terminal, zero launcher residue
@@ -1200,13 +1114,13 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     );
     expect(promotedTerm.kind).toBe('terminal');
     const afterInPlace =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(afterInPlace?.type === 'group' ? afterInPlace.tabs : []).toEqual([
       `session:${sessionId}`,
       promotedTerm.id,
     ]);
     expect(
-      getWorkbenchState().spacesV3ByKey[key]?.tabsById[launcher1.id],
+      getWorkbenchState().spacesByKey[key]?.tabsById[launcher1.id],
     ).toBeUndefined();
 
     // 5. Open launcher again & promote with openInRightSplit=true -> splits right and destroys launcher
@@ -1227,10 +1141,10 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     );
     expect(promotedBrowser.kind).toBe('browser');
     const afterSplit =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(afterSplit && countPanes(afterSplit)).toBe(2);
     expect(
-      getWorkbenchState().spacesV3ByKey[key]?.tabsById[launcher2.id],
+      getWorkbenchState().spacesByKey[key]?.tabsById[launcher2.id],
     ).toBeUndefined();
 
     // 6. Opening launcher with explicit target group opens inside that pane (focused or targeted)
@@ -1243,7 +1157,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     });
     expect(rightLauncher.kind).toBe('launcher');
     const focusedGroup =
-      getWorkbenchState().spacesV3ByKey[key]?.focusedGroupIdBySessionId[
+      getWorkbenchState().spacesByKey[key]?.focusedGroupIdBySessionId[
         sessionId
       ];
     expect(focusedGroup).toBe(rightGroupId);
@@ -1279,7 +1193,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
 
     // 2. Drag launcher:g-1 from g-1 into g-2 center
     const layoutBeforeDrag =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(layoutBeforeDrag).toBeDefined();
     if (!layoutBeforeDrag) return;
     const draggedLayout = moveTab(
@@ -1299,7 +1213,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(secondLauncher.id).toBe('launcher:g-1:2');
 
     const finalLayout =
-      getWorkbenchState().spacesV3ByKey[key]?.layoutsBySessionId[sessionId];
+      getWorkbenchState().spacesByKey[key]?.layoutsBySessionId[sessionId];
     expect(finalLayout).toBeDefined();
     if (!finalLayout) return;
     const groups = listGroups(finalLayout);
@@ -1415,7 +1329,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(browserBReused.id).toBe(browserB.id);
     expect(browserBReused.browserTabId).toBe(browserB.browserTabId);
     expect(
-      getWorkbenchState().spacesV3ByKey[key]?.tabsById[browserA.id]?.url,
+      getWorkbenchState().spacesByKey[key]?.tabsById[browserA.id]?.url,
     ).toBe('https://github.com/login/device');
 
     // Session C opens a same-origin URL with reuseOrigin: true and must NOT hijack browserA or browserB
@@ -1480,8 +1394,8 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
       }
     });
     try {
-      actions.closeSpaceTab(key, 'secondary', browserB.id);
-      actions.closeSpaceTab(key, 'secondary', fileB.id);
+      actions.closeSpaceTab(key, browserB.id);
+      actions.closeSpaceTab(key, fileB.id);
     } finally {
       unregister();
     }
@@ -1491,7 +1405,7 @@ describe('workbench store (Bot Spaces & per-session split)', () => {
     expect(disposedIds).not.toContain(browserA.id);
     expect(disposedIds).not.toContain(fileA.id);
 
-    const spaceAfterClose = getWorkbenchState().spacesV3ByKey[key];
+    const spaceAfterClose = getWorkbenchState().spacesByKey[key];
     expect(spaceAfterClose?.tabsById[browserA.id]?.browserTabId).toBe(
       browserA.browserTabId,
     );

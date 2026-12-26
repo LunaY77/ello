@@ -31,7 +31,10 @@ import {
 } from '@/store/composer-drafts';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 const SAMPLE_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -2130,5 +2133,59 @@ describe('BrowserTab', () => {
       appRoot.remove();
       vi.stubGlobal('MutationObserver', OriginalMutationObserver);
     }
+  });
+
+  it('calls navigateBrowserTab when external url prop updates on a reused Electron BrowserTab', async () => {
+    const { bridge } = installMockElectronBridge();
+
+    function Host() {
+      const [currentUrl, setCurrentUrl] = useState(
+        'file:///tmp/repo/first.html',
+      );
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="switch-browser-url"
+            onClick={() => {
+              setCurrentUrl('file:///tmp/repo/second.html');
+            }}
+          >
+            switch
+          </button>
+          <BrowserTab
+            browserTabId="btab_reuse"
+            sessionId="sess_1"
+            url={currentUrl}
+            allowedLocalRoot="/tmp/repo"
+            onUrlChange={() => undefined}
+          />
+        </>
+      );
+    }
+
+    const shell = createTestShell();
+    renderWithProviders(<Host />, { shell });
+
+    await waitFor(() => {
+      expect(bridge.createBrowserTab).toHaveBeenCalledTimes(1);
+    });
+    expect(vi.mocked(bridge.createBrowserTab).mock.calls[0]?.[0]).toMatchObject(
+      {
+        browserTabId: 'btab_reuse',
+        url: 'file:///tmp/repo/first.html',
+        allowedLocalRoot: '/tmp/repo',
+      },
+    );
+
+    fireEvent.click(screen.getByTestId('switch-browser-url'));
+
+    await waitFor(() => {
+      expect(bridge.navigateBrowserTab).toHaveBeenCalledWith(
+        'btab_reuse',
+        'file:///tmp/repo/second.html',
+        '/tmp/repo',
+      );
+    });
   });
 });

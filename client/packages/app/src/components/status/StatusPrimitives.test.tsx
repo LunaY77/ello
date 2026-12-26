@@ -1,12 +1,11 @@
-import { render, screen } from '@testing-library/react';
+import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import { AvatarStatusOverlay } from './AvatarStatusOverlay';
 import { BotItemStatusIcon } from './BotItemStatusIcon';
 import { formatUnreadCount, type BotItemStatus } from './status-text';
-import { NeedsYouBadge, UnreadCount } from './UnreadIndicator';
 
-describe('C03 status primitives', () => {
+describe('status primitives', () => {
   it('formats unread count and caps overflow at 99+', () => {
     expect(formatUnreadCount(0)).toBe('');
     expect(formatUnreadCount(-3)).toBe('');
@@ -14,23 +13,6 @@ describe('C03 status primitives', () => {
     expect(formatUnreadCount(99)).toBe('99');
     expect(formatUnreadCount(100)).toBe('99+');
     expect(formatUnreadCount(9999)).toBe('99+');
-  });
-
-  it('downgrades Tier 2 unread count to Tier 3 quiet style under muted or DND', () => {
-    const { rerender, container } = render(<UnreadCount count={12} />);
-    const tier2 = container.querySelector('[data-slot="unread-count"]');
-    expect(tier2).toHaveAttribute('data-tier', 'tier-2');
-    expect(screen.getByText('12')).toBeInTheDocument();
-
-    rerender(<UnreadCount count={120} dnd />);
-    const tier3 = container.querySelector('[data-slot="unread-count"]');
-    expect(tier3).toHaveAttribute('data-tier', 'tier-3');
-    expect(screen.getByText('99+')).toBeInTheDocument();
-  });
-
-  it('renders NeedsYouBadge with tabular overflow cap', () => {
-    render(<NeedsYouBadge count={150} />);
-    expect(screen.getByText('99+')).toBeInTheDocument();
   });
 
   it('applies concentric radial mask-image on md/lg and forbids overlay on xs/sm', () => {

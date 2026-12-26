@@ -137,12 +137,13 @@ import {
 } from '@/store/prefs';
 import {
   botSpaceKey,
-  createDefaultBotSpaceLayout,
   flushWorkbenchSpacesPersist,
   getWorkbenchActions,
   getWorkbenchState,
   parseSpaceKey,
   registerSpaceTabCloseBridge,
+  selectFocusedGroupAndTab,
+  selectSpaceTabsByKind,
   usePendingItemDetailId,
   useSelectedItemId,
   useSpacesByKey,
@@ -150,11 +151,11 @@ import {
   type SpacePaneKey,
   type SpaceTab,
 } from '@/store/workbench';
+import { protectedMainTabIdForSessionKey } from '@/store/workbench-space-sync';
 import { cn } from '@/utils/cn';
 
 interface PendingCloseSpaceTerminal {
   spaceKey: SpaceKey;
-  pane: SpacePaneKey;
   tab: SpaceTab;
   commandLabel: string;
   backendTerminalId: string | null;
@@ -704,44 +705,10 @@ export default function RootRoute() {
     () => (resolvedSpaceKey ? parseSpaceKey(resolvedSpaceKey) : null),
     [resolvedSpaceKey],
   );
-  const activeSpaceLayout = useMemo(() => {
-    if (!resolvedSpaceKey || !parsedSpace) return null;
-    const existing = spaces[resolvedSpaceKey];
-    if (existing) return existing;
-    const base = createDefaultBotSpaceLayout(parsedSpace.id);
-    if (
-      routeKind === 'session' &&
-      routeSessionId &&
-      resolvedRouteSessionBotId === parsedSpace.id &&
-      !isRouteSessionHome
-    ) {
-      const targetTab: SpaceTab = {
-        id: `session:${routeSessionId}`,
-        kind: 'session',
-        title: routeSessionTitle || pick({ zh: '新会话', en: 'New session' }),
-        botId: parsedSpace.id,
-        sessionId: routeSessionId,
-      };
-      return {
-        ...base,
-        primary: {
-          tabs: [...base.primary.tabs, targetTab],
-          activeTabId: targetTab.id,
-        },
-      };
-    }
-    return base;
-  }, [
-    isRouteSessionHome,
-    parsedSpace,
-    pick,
-    resolvedRouteSessionBotId,
-    resolvedSpaceKey,
-    routeKind,
-    routeSessionId,
-    routeSessionTitle,
-    spaces,
-  ]);
+  const activeSpace = useMemo(
+    () => (resolvedSpaceKey ? (spaces[resolvedSpaceKey] ?? null) : null),
+    [resolvedSpaceKey, spaces],
+  );
 
   const [keptSessionContext, setKeptSessionContext] = useState<{
     spaceKey: SpaceKey;
@@ -874,14 +841,12 @@ export default function RootRoute() {
   );
 
   const handleSelectSpaceTab = useCallback(
-    (pane: SpacePaneKey, tabId: string) => {
+    (tabId: string) => {
       if (!resolvedSpaceKey) return;
-      getWorkbenchActions().selectSpaceTab(resolvedSpaceKey, pane, tabId);
-      const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
-      const paneState =
-        pane === 'primary' ? layout?.primary : layout?.secondary;
-      const target = paneState?.tabs.find((item) => item.id === tabId);
-      if (pane === 'primary' && target) {
+      getWorkbenchActions().selectSpaceTab(resolvedSpaceKey, tabId);
+      const target =
+        getWorkbenchState().spacesByKey[resolvedSpaceKey]?.tabsById[tabId];
+      if (target && (target.kind === 'session' || target.kind === 'home')) {
         syncRouteToTab(resolvedSpaceKey, target);
       }
     },
@@ -891,7 +856,6 @@ export default function RootRoute() {
   const finalizeCloseSpaceTab = useCallback(
     (
       spaceKey: SpaceKey,
-      pane: SpacePaneKey,
       tab: SpaceTab,
       options?: { forceStopBackend?: boolean; preserveBackend?: boolean },
     ) => {
@@ -901,15 +865,7 @@ export default function RootRoute() {
         preserveBackend: options?.preserveBackend,
         spaceBotId,
       });
-      getWorkbenchActions().closeSpaceTab(spaceKey, pane, tab.id);
-      if (pane === 'primary') {
-        const layout = getWorkbenchState().spacesByKey[spaceKey];
-        const nextId = layout?.primary.activeTabId;
-        const nextTab = layout?.primary.tabs.find((item) => item.id === nextId);
-        if (nextTab) {
-          syncRouteToTab(spaceKey, nextTab);
-        }
-      }
+      getWorkbenchActions().closeSpaceTab(spaceKey, tab.id);
     },
     [destroyTabResources],
   );
@@ -926,14 +882,14 @@ export default function RootRoute() {
   const activeSpaceWorktreeId = useMemo(
     () =>
       resolveActiveSpaceWorktreeId({
-        layout: activeSpaceLayout,
+        space: activeSpace,
         routeSessionWorktreeId: routeSession?.worktree_id ?? null,
         bot: activeSpaceBotEntity,
         bootstrapWorktrees,
       }),
     [
+      activeSpace,
       activeSpaceBotEntity,
-      activeSpaceLayout,
       bootstrapWorktrees,
       routeSession?.worktree_id,
     ],
@@ -947,18 +903,8 @@ export default function RootRoute() {
     ) {
       return true;
     }
-    if (!activeSpaceLayout) return false;
-    const allTabs = [
-      ...activeSpaceLayout.primary.tabs,
-      ...(activeSpaceLayout.secondary?.tabs ?? []),
-    ];
-    return allTabs.some((tab) => tab.kind === 'terminal');
-  }, [
-    activeSpaceLayout,
-    detachedBgBySpace,
-    pendingCloseTerminal,
-    resolvedSpaceKey,
-  ]);
+    return selectSpaceTabsByKind(activeSpace, 'terminal').length > 0;
+  }, [activeSpace, detachedBgBySpace, pendingCloseTerminal, resolvedSpaceKey]);
 
   const worktreeTerminalsQuery = useWorktreeTerminals(
     activeSpaceWorktreeId,
@@ -1012,13 +958,11 @@ export default function RootRoute() {
   ]);
 
   const handleRequestCloseSpaceTab = useCallback(
-    (pane: SpacePaneKey, tabId: string, spaceKeyOverride?: SpaceKey) => {
+    (tabId: string, spaceKeyOverride?: SpaceKey) => {
       const targetSpaceKey = spaceKeyOverride ?? resolvedSpaceKey;
       if (!targetSpaceKey) return;
-      const layout = getWorkbenchState().spacesByKey[targetSpaceKey];
-      const paneState =
-        pane === 'primary' ? layout?.primary : layout?.secondary;
-      const target = paneState?.tabs.find((item) => item.id === tabId);
+      const target =
+        getWorkbenchState().spacesByKey[targetSpaceKey]?.tabsById[tabId];
       if (!target || target.pinned) return;
 
       if (target.kind === 'terminal') {
@@ -1062,7 +1006,6 @@ export default function RootRoute() {
             target.title;
           setPendingCloseTerminal({
             spaceKey: targetSpaceKey,
-            pane,
             tab: target,
             commandLabel: procLabel,
             backendTerminalId:
@@ -1073,14 +1016,14 @@ export default function RootRoute() {
           return;
         }
         if (attachedTid) {
-          finalizeCloseSpaceTab(targetSpaceKey, pane, target, {
+          finalizeCloseSpaceTab(targetSpaceKey, target, {
             preserveBackend: true,
           });
           return;
         }
       }
 
-      finalizeCloseSpaceTab(targetSpaceKey, pane, target);
+      finalizeCloseSpaceTab(targetSpaceKey, target);
     },
     [finalizeCloseSpaceTab, resolvedSpaceKey, terminalRuntimeIndex],
   );
@@ -1088,18 +1031,17 @@ export default function RootRoute() {
   // 将统一终端关闭确认链注册至当前空间桥接表，供分屏 × 与 ⌘W 复用
   useEffect(() => {
     if (!resolvedSpaceKey) return;
-    return registerSpaceTabCloseBridge(
-      resolvedSpaceKey,
-      handleRequestCloseSpaceTab,
-    );
+    return registerSpaceTabCloseBridge(resolvedSpaceKey, (tabId) => {
+      handleRequestCloseSpaceTab(tabId, resolvedSpaceKey);
+    });
   }, [handleRequestCloseSpaceTab, resolvedSpaceKey]);
 
   const handleCloseTerminalViewOnly = useCallback(() => {
     if (!pendingCloseTerminal) return;
-    const { spaceKey, pane, tab, commandLabel, backendTerminalId, pid, ports } =
+    const { spaceKey, tab, commandLabel, backendTerminalId, pid, ports } =
       pendingCloseTerminal;
     const tid = backendTerminalId ?? tab.terminalId ?? tab.id;
-    finalizeCloseSpaceTab(spaceKey, pane, tab, { preserveBackend: true });
+    finalizeCloseSpaceTab(spaceKey, tab, { preserveBackend: true });
     setDetachedBgBySpace((prev) => {
       const current = prev[spaceKey] ?? [];
       if (current.some((item) => item.terminalId === tid)) return prev;
@@ -1121,9 +1063,9 @@ export default function RootRoute() {
 
   const handleTerminateAndCloseTerminal = useCallback(() => {
     if (!pendingCloseTerminal) return;
-    const { spaceKey, pane, tab, backendTerminalId } = pendingCloseTerminal;
+    const { spaceKey, tab, backendTerminalId } = pendingCloseTerminal;
     const tid = backendTerminalId ?? tab.terminalId ?? tab.id;
-    finalizeCloseSpaceTab(spaceKey, pane, tab, { forceStopBackend: true });
+    finalizeCloseSpaceTab(spaceKey, tab, { forceStopBackend: true });
     if (shell && backendTerminalId) {
       void shell.api
         .deleteTerminal(backendTerminalId)
@@ -1153,72 +1095,58 @@ export default function RootRoute() {
   const activeSpaceBackgroundProcesses = useMemo<
     BackgroundProcessItem[]
   >(() => {
-    if (!resolvedSpaceKey || !activeSpaceLayout || ptyPoolVersion < 0) {
+    if (!resolvedSpaceKey || !activeSpace || ptyPoolVersion < 0) {
       return [];
     }
     const openActiveTabs: ActiveOpenTerminalTabInput[] = [];
     const openTerminalBackendIds = new Set<string>();
-    const panes: Array<{ pane: SpacePaneKey; tabs: readonly SpaceTab[] }> = [
-      { pane: 'primary', tabs: activeSpaceLayout.primary.tabs },
-      ...(activeSpaceLayout.secondary
-        ? [
-            {
-              pane: 'secondary' as const,
-              tabs: activeSpaceLayout.secondary.tabs,
-            },
-          ]
-        : []),
-    ];
-    for (const { pane, tabs } of panes) {
-      for (const tab of tabs) {
-        if (tab.kind !== 'terminal') continue;
-        const tid = tab.terminalId ?? tab.id;
-        const backendId =
-          resolveAttachedBackendTerminalId(
-            tab.terminalId,
-            tab.botId ?? parsedSpace?.id ?? null,
-          ) ??
-          getPtyBackendTerminalIdByPrefix(tid) ??
-          (terminalRuntimeIndex.byId.has(tid) ? tid : null);
-        if (backendId) {
-          openTerminalBackendIds.add(backendId);
-        }
-        openTerminalBackendIds.add(tid);
-
-        const ptySession = ptyStoreSessions.find((s) => s.id === tid);
-        const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
-        const poolActive = hasPtyActiveProcessByPrefix(tid);
-        const runtimeMeta = resolveTerminalRuntimeInfo(
-          terminalRuntimeIndex,
-          backendId ?? tid,
-        );
-        const backendActive = Boolean(
-          runtimeMeta.isRunning &&
-          (runtimeMeta.snapshot?.has_active_foreground_process ||
-            (runtimeMeta.snapshot?.active_process_count ?? 0) > 0 ||
-            runtimeMeta.ports.length > 0),
-        );
-        if (
-          !runningPane &&
-          !poolActive &&
-          !backendActive &&
-          !tab.hasActiveProcess &&
-          !tab.leaseId
-        ) {
-          continue;
-        }
-        openActiveTabs.push({
-          pane,
-          tab,
-          localTid: tid,
-          backendTerminalId: backendId,
-          localLabel:
-            runningPane?.processLabel ??
-            getPtyRunningProcessLabelByPrefix(tid) ??
-            runtimeMeta.commandLabel ??
-            tab.title,
-        });
+    const terminalTabs = selectSpaceTabsByKind(activeSpace, 'terminal');
+    for (const tab of terminalTabs) {
+      const tid = tab.terminalId ?? tab.id;
+      const backendId =
+        resolveAttachedBackendTerminalId(
+          tab.terminalId,
+          tab.botId ?? parsedSpace?.id ?? null,
+        ) ??
+        getPtyBackendTerminalIdByPrefix(tid) ??
+        (terminalRuntimeIndex.byId.has(tid) ? tid : null);
+      if (backendId) {
+        openTerminalBackendIds.add(backendId);
       }
+      openTerminalBackendIds.add(tid);
+
+      const ptySession = ptyStoreSessions.find((s) => s.id === tid);
+      const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
+      const poolActive = hasPtyActiveProcessByPrefix(tid);
+      const runtimeMeta = resolveTerminalRuntimeInfo(
+        terminalRuntimeIndex,
+        backendId ?? tid,
+      );
+      const backendActive = Boolean(
+        runtimeMeta.isRunning &&
+        (runtimeMeta.snapshot?.has_active_foreground_process ||
+          (runtimeMeta.snapshot?.active_process_count ?? 0) > 0 ||
+          runtimeMeta.ports.length > 0),
+      );
+      if (
+        !runningPane &&
+        !poolActive &&
+        !backendActive &&
+        !tab.hasActiveProcess &&
+        !tab.leaseId
+      ) {
+        continue;
+      }
+      openActiveTabs.push({
+        tab,
+        localTid: tid,
+        backendTerminalId: backendId,
+        localLabel:
+          runningPane?.processLabel ??
+          getPtyRunningProcessLabelByPrefix(tid) ??
+          runtimeMeta.commandLabel ??
+          tab.title,
+      });
     }
 
     return reconcileBackgroundProcesses({
@@ -1231,7 +1159,7 @@ export default function RootRoute() {
         Boolean(activeSpaceWorktreeId) && worktreeTerminalsQuery.isFetched,
     });
   }, [
-    activeSpaceLayout,
+    activeSpace,
     activeSpaceWorktreeId,
     detachedBgBySpace,
     parsedSpace?.id,
@@ -1247,8 +1175,8 @@ export default function RootRoute() {
   const handleFocusBackgroundProcess = useCallback(
     (item: BackgroundProcessItem) => {
       if (!resolvedSpaceKey || !parsedSpace) return;
-      if (item.hasOpenTab && item.tabId && item.pane) {
-        handleSelectSpaceTab(item.pane, item.tabId);
+      if (item.hasOpenTab && item.tabId) {
+        handleSelectSpaceTab(item.tabId);
         return;
       }
       const openedTab = getWorkbenchActions().openToolTab(
@@ -1289,13 +1217,13 @@ export default function RootRoute() {
     (item: BackgroundProcessItem) => {
       if (!resolvedSpaceKey) return;
       const deletedIds = new Set<string>();
-      if (item.hasOpenTab && item.tabId && item.pane) {
-        const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
-        const paneState =
-          item.pane === 'primary' ? layout?.primary : layout?.secondary;
-        const target = paneState?.tabs.find((tab) => tab.id === item.tabId);
+      if (item.hasOpenTab && item.tabId) {
+        const target =
+          getWorkbenchState().spacesByKey[resolvedSpaceKey]?.tabsById[
+            item.tabId
+          ];
         if (target) {
-          finalizeCloseSpaceTab(resolvedSpaceKey, item.pane, target, {
+          finalizeCloseSpaceTab(resolvedSpaceKey, target, {
             forceStopBackend: true,
           });
         }
@@ -1365,15 +1293,17 @@ export default function RootRoute() {
     if (closeActiveTabRequestSeq <= 0 || !isBotsRoute || !resolvedSpaceKey) {
       return;
     }
-    const layout = getWorkbenchState().spacesByKey[resolvedSpaceKey];
-    if (!layout) return;
-    const pane: SpacePaneKey =
-      layout.focusedPane === 'secondary' && layout.secondary
-        ? 'secondary'
-        : 'primary';
-    const paneState = pane === 'primary' ? layout.primary : layout.secondary;
-    if (!paneState?.activeTabId) return;
-    handleRequestCloseSpaceTab(pane, paneState.activeTabId, resolvedSpaceKey);
+    const space = getWorkbenchState().spacesByKey[resolvedSpaceKey];
+    const focused = selectFocusedGroupAndTab(space);
+    if (!focused?.tab) return;
+    const protectedId = protectedMainTabIdForSessionKey(focused.sessionKey);
+    if (
+      focused.tab.kind !== 'draft' &&
+      (focused.tab.pinned || focused.tab.id === protectedId)
+    ) {
+      return;
+    }
+    handleRequestCloseSpaceTab(focused.tab.id, resolvedSpaceKey);
   }, [
     closeActiveTabRequestSeq,
     handleRequestCloseSpaceTab,
@@ -1460,18 +1390,13 @@ export default function RootRoute() {
     // 1. `/s/:sessionId` 单栏或分屏态：与 SessionWorkbench 保持一致，优先当前路由 sessionId，再回退活跃会话键
     if (showingForegroundSession && resolvedSpaceKey && parsedSpace) {
       const wb = getWorkbenchState();
-      const compat = wb.spacesByKey[resolvedSpaceKey];
-      const primaryActive = compat?.primary.tabs.find(
-        (tab) => tab.id === compat.primary.activeTabId,
-      );
-      const spaceV3 = wb.spacesV3ByKey[resolvedSpaceKey];
-      const sessionKey =
-        primaryActive?.kind === 'draft'
-          ? primaryActive.id
-          : (routeSessionId ??
-            spaceV3?.activeSessionId ??
-            activeSpaceBotEntity?.home_session_id ??
-            `home:${parsedSpace.id}`);
+      const space = wb.spacesByKey[resolvedSpaceKey];
+      const sessionKey = space?.activeSessionId?.startsWith('draft:')
+        ? space.activeSessionId
+        : (routeSessionId ??
+          space?.activeSessionId ??
+          activeSpaceBotEntity?.home_session_id ??
+          `home:${parsedSpace.id}`);
       getWorkbenchActions().openSessionLauncherTab(parsedSpace.id, sessionKey, {
         title: t('launcher.newTab'),
       });
@@ -1557,14 +1482,6 @@ export default function RootRoute() {
     t,
   ]);
 
-  const handleFocusPane = useCallback(
-    (pane: SpacePaneKey) => {
-      if (!resolvedSpaceKey) return;
-      getWorkbenchActions().setFocusedPane(resolvedSpaceKey, pane);
-    },
-    [resolvedSpaceKey],
-  );
-
   const keptSpaceKey = showingForegroundSession
     ? resolvedSpaceKey
     : (keptSessionContext?.spaceKey ?? null);
@@ -1575,34 +1492,17 @@ export default function RootRoute() {
     () => (keptSpaceKey ? parseSpaceKey(keptSpaceKey) : null),
     [keptSpaceKey],
   );
-  const keptSpaceLayout = useMemo(() => {
-    if (!keptSpaceKey || !keptParsedSpace) return null;
-    if (showingForegroundSession) {
-      if (keptSpaceKey === resolvedSpaceKey && activeSpaceLayout) {
-        return activeSpaceLayout;
-      }
-      return (
-        spaces[keptSpaceKey] ?? createDefaultBotSpaceLayout(keptParsedSpace.id)
-      );
-    }
-    return spaces[keptSpaceKey] ?? null;
-  }, [
-    activeSpaceLayout,
-    keptParsedSpace,
-    keptSpaceKey,
-    resolvedSpaceKey,
-    showingForegroundSession,
-    spaces,
-  ]);
+  const hasKeptSpace = Boolean(
+    keptSpaceKey &&
+    (showingForegroundSession || Object.hasOwn(spaces, keptSpaceKey)),
+  );
 
   const sessionWorkbenchNode: ReactNode =
-    keptSpaceKey && keptParsedSpace && keptSpaceLayout && keptSessionId ? (
+    keptSpaceKey && keptParsedSpace && hasKeptSpace && keptSessionId ? (
       <SessionWorkbench
         spaceKey={keptSpaceKey}
         botId={keptParsedSpace.id}
         sessionId={keptSessionId}
-        layout={keptSpaceLayout}
-        onFocusPane={handleFocusPane}
         onCreateTab={handleCreateSpaceTab}
       />
     ) : null;
@@ -1626,7 +1526,7 @@ export default function RootRoute() {
           ? runtimeMeta.ports
           : pendingCloseTerminal.ports;
       return {
-        pane: pendingCloseTerminal.pane,
+        pane: 'secondary' as const,
         tabId: pendingCloseTerminal.tab.id,
         commandLabel:
           pendingCloseTerminal.commandLabel ||

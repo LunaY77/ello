@@ -1,11 +1,14 @@
 import type { BackgroundProcessItem } from './SessionTopBarActions';
 
 import type { Bot, ListeningPort, TerminalSnapshot, Worktree } from '@/lib/api';
-import type { BotSpaceLayout, SpacePaneKey, SpaceTab } from '@/store/workbench';
+import {
+  selectSpaceAllTabs,
+  type BotSpace,
+  type SpaceTab,
+} from '@/store/workbench';
 
 /** 已打开且携带活进程状态的终端标签输入视图（由 `Root.tsx` 聚合前端 PTY 状态后传入）。 */
 export interface ActiveOpenTerminalTabInput {
-  pane: SpacePaneKey;
   tab: SpaceTab;
   localTid: string;
   backendTerminalId: string | null;
@@ -34,7 +37,7 @@ export interface TerminalRuntimeIndex {
  * 3. 最后兜底当前 Bot 绑定项目在 bootstrap 中的主工作树。
  */
 export function resolveActiveSpaceWorktreeId(params: {
-  layout: BotSpaceLayout | null;
+  space: BotSpace | null;
   routeSessionWorktreeId?: string | null;
   bot?: Pick<Bot, 'id' | 'project_ids'> | null;
   bootstrapWorktrees: readonly Pick<
@@ -42,13 +45,8 @@ export function resolveActiveSpaceWorktreeId(params: {
     'id' | 'project_id' | 'is_primary'
   >[];
 }): string | null {
-  const { layout, routeSessionWorktreeId, bot, bootstrapWorktrees } = params;
-  const allTabs: SpaceTab[] = layout
-    ? [
-        ...layout.primary.tabs,
-        ...(layout.secondary ? layout.secondary.tabs : []),
-      ]
-    : [];
+  const { space, routeSessionWorktreeId, bot, bootstrapWorktrees } = params;
+  const allTabs = selectSpaceAllTabs(space);
 
   for (const tab of allTabs) {
     if (tab.kind === 'terminal' && tab.worktreeId?.trim()) {
@@ -223,7 +221,6 @@ export function reconcileBackgroundProcesses(params: {
       id: open.tab.id,
       terminalId: resolvedBackendId,
       tabId: open.tab.id,
-      pane: open.pane,
       label: open.localLabel || meta.commandLabel || open.tab.title,
       pid: meta.pid,
       ports: meta.ports,

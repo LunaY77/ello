@@ -23,6 +23,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 
 const SAMPLE_PREVIEW: PromptPreviewResponse = {
@@ -474,10 +476,11 @@ describe('prompt-context-helpers', () => {
     expect(tab1.id).toBe('context:session:sess_42');
     expect(tab2.id).toBe(tab1.id);
 
-    const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
-    expect(layout?.secondary?.tabs).toHaveLength(1);
-    expect(layout?.secondary?.activeTabId).toBe('context:session:sess_42');
-    expect(layout?.focusedPane).toBe('secondary');
+    const space = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+    expect(selectSpaceTabsByKind(space, 'context')).toHaveLength(1);
+    expect(selectFocusedGroupAndTab(space)?.tab?.id).toBe(
+      'context:session:sess_42',
+    );
 
     // Switching back to bot-level or another session still keeps strictly 1 context tab
     const nextBotTab = actions.openContextTab('bot_a', {
@@ -485,8 +488,10 @@ describe('prompt-context-helpers', () => {
       title: '提示词与上下文',
     });
     expect(nextBotTab.id).toBe('context:bot:bot_a');
-    const updatedLayout = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
-    expect(updatedLayout?.secondary?.tabs).toHaveLength(1);
-    expect(updatedLayout?.secondary?.activeTabId).toBe('context:bot:bot_a');
+    const updatedSpace = getWorkbenchState().spacesByKey[botSpaceKey('bot_a')];
+    expect(selectSpaceTabsByKind(updatedSpace, 'context')).toHaveLength(1);
+    expect(selectFocusedGroupAndTab(updatedSpace)?.tab?.id).toBe(
+      'context:bot:bot_a',
+    );
   });
 });

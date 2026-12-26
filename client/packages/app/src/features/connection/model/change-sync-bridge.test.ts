@@ -23,6 +23,8 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectActiveSessionLayout,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 
@@ -454,8 +456,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     });
 
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')]?.secondary
-        ?.tabs[0]?.terminalId,
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')],
+        'terminal',
+      )[0]?.terminalId,
     ).toBe('term_01JWORK');
     expect(getWorkbenchState().stageReadyNotice?.botId).toBe('bot_worker');
     expect(ackSpy).toHaveBeenCalledWith({
@@ -521,9 +525,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
       },
     });
     await Promise.resolve();
-    expect(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')]?.secondary,
-    ).toBeNull();
+    const workerSpace =
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_worker')];
+    expect(selectSpaceTabsByKind(workerSpace, 'terminal')).toHaveLength(0);
+    expect(selectActiveSessionLayout(workerSpace)?.type).toBe('group');
 
     // 5. Global browser entity created/updated/deleted keeps same-screen BrowserTab synced
     handlers.onFrame({
@@ -544,9 +549,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
         at: '2026-12-20T00:00:04Z',
       },
     });
-    const openedBrowserTab = getWorkbenchState().spacesByKey[
-      botSpaceKey('bot_lead')
-    ]?.secondary?.tabs.find((t) => t.browserTabId === 'btab_sync_343');
+    const openedBrowserTab = selectSpaceTabsByKind(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_lead')],
+      'browser',
+    ).find((t) => t.browserTabId === 'btab_sync_343');
     expect(openedBrowserTab).toMatchObject({
       kind: 'browser',
       browserTabId: 'btab_sync_343',
@@ -572,9 +578,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
         at: '2026-12-20T00:00:05Z',
       },
     });
-    const updatedBrowserTab = getWorkbenchState().spacesByKey[
-      botSpaceKey('bot_lead')
-    ]?.secondary?.tabs.find((t) => t.browserTabId === 'btab_sync_343');
+    const updatedBrowserTab = selectSpaceTabsByKind(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_lead')],
+      'browser',
+    ).find((t) => t.browserTabId === 'btab_sync_343');
     expect(updatedBrowserTab).toMatchObject({
       url: 'https://example.com/after',
       title: 'After Nav',
@@ -595,9 +602,10 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
       },
     });
     expect(
-      getWorkbenchState().spacesByKey[
-        botSpaceKey('bot_lead')
-      ]?.secondary?.tabs.some((t) => t.browserTabId === 'btab_sync_343'),
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[botSpaceKey('bot_lead')],
+        'browser',
+      ).some((t) => t.browserTabId === 'btab_sync_343'),
     ).toBeFalsy();
 
     bridge.stop();

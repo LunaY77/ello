@@ -54,6 +54,9 @@ import {
   getWorkbenchActions,
   getWorkbenchState,
   resetWorkbenchState,
+  selectFocusedGroupAndTab,
+  selectSpaceAllTabs,
+  selectSpaceTabsByKind,
 } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
@@ -69,7 +72,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     resetBrowserSessionSnapshots();
     localStorage.clear();
     getPrefsActions().setLocale('zh-CN');
-    getPrefsActions().setRightPanelOpen(false);
     getPrefsActions().setDnd({
       enabled: false,
       untilIso: null,
@@ -139,10 +141,10 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     await user.click(closeBtn);
 
     await waitFor(() => {
-      const secondaryTabs =
-        getWorkbenchState().spacesByKey[botSpaceKey(botId)]?.secondary?.tabs ??
-        [];
-      expect(secondaryTabs.some((t) => t.id === opened.id)).toBe(false);
+      const allTabs = selectSpaceAllTabs(
+        getWorkbenchState().spacesByKey[botSpaceKey(botId)],
+      );
+      expect(allTabs.some((t) => t.id === opened.id)).toBe(false);
     });
 
     // Must preserve backend Agent PTY without sending DELETE /v1/terminals/:id
@@ -186,15 +188,11 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     wb.updateSpaceTab(spaceKey, openedFile.id, {
       sessionId: homeSessionId,
     });
-    const layout = getWorkbenchState().spacesByKey[spaceKey];
-    if (!layout) throw new Error('expected space layout');
 
     renderWithProviders(
       <SessionWorkbench
         spaceKey={spaceKey}
         botId={botId}
-        layout={layout}
-        onFocusPane={() => {}}
         onCreateTab={() => {}}
       />,
       {
@@ -438,7 +436,9 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       closeableId = closeable.id;
     });
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(botId)]?.primary.activeTabId,
+      selectFocusedGroupAndTab(
+        getWorkbenchState().spacesByKey[botSpaceKey(botId)],
+      )?.tab?.id,
     ).toBe(closeableId);
 
     // 通过 store/overlays.ts 强类型动作关闭当前激活的非钉死标签（取代旧 ello:space-close-active-tab）
@@ -446,8 +446,9 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       getOverlaysActions().requestCloseActiveTab();
     });
     await waitFor(() => {
-      const tabs =
-        getWorkbenchState().spacesByKey[botSpaceKey(botId)]?.primary.tabs ?? [];
+      const tabs = selectSpaceAllTabs(
+        getWorkbenchState().spacesByKey[botSpaceKey(botId)],
+      );
       expect(tabs.some((t) => t.id === closeableId)).toBe(false);
     });
 
@@ -526,9 +527,10 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     ).toBeInTheDocument();
     // Terminal tab stays open until user confirms
     expect(
-      getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs.some(
-        (t) => t.id === terminalTab.id,
-      ),
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[spaceKey],
+        'terminal',
+      ).some((t) => t.id === terminalTab.id),
     ).toBe(true);
 
     // Dismissing dialog keeps terminal tab alive
@@ -537,9 +539,10 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
     expect(
-      getWorkbenchState().spacesByKey[spaceKey]?.secondary?.tabs.some(
-        (t) => t.id === terminalTab.id,
-      ),
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[spaceKey],
+        'terminal',
+      ).some((t) => t.id === terminalTab.id),
     ).toBe(true);
 
     // Closing browser tab via split × recycles its browser-session-store snapshot
@@ -908,13 +911,12 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
         ).not.toBeInTheDocument();
       });
       const draftTabs = Object.values(
-        getWorkbenchState().spacesV3ByKey[botSpaceKey(devLeadId)]?.tabsById ??
-          {},
+        getWorkbenchState().spacesByKey[botSpaceKey(devLeadId)]?.tabsById ?? {},
       ).filter((t) => t.kind === 'draft');
       expect(draftTabs).toHaveLength(1);
       expect(draftTabs[0]?.botId).toBe(devLeadId);
 
-      // Opening launcher from a second session prioritizes current route sessionId over stale spaceV3.activeSessionId
+      // Opening launcher from a second session prioritizes current route sessionId over stale space.activeSessionId
       const secondSession = backend.addSession({
         id: 'sess-route-priority-2',
         bot_id: devLeadId,
@@ -926,10 +928,10 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       await waitFor(() => {
         expect(router.state.location.pathname).toBe(`/s/${secondSession.id}`);
       });
-      // Simulate stale spaceV3.activeSessionId still pointing to homeSessionId before TopBar + click
+      // Simulate stale space.activeSessionId still pointing to homeSessionId before TopBar + click
       act(() => {
         const key = botSpaceKey(devLeadId);
-        const space = getWorkbenchState().spacesV3ByKey[key];
+        const space = getWorkbenchState().spacesByKey[key];
         if (space) {
           getWorkbenchActions().setSessionLayout(
             key,
@@ -946,7 +948,7 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       await user.click(screen.getByTestId('chrome-new-session'));
       expect(await screen.findByTestId('new-tab-launcher')).toBeInTheDocument();
       const secondSessionLayout =
-        getWorkbenchState().spacesV3ByKey[botSpaceKey(devLeadId)]
+        getWorkbenchState().spacesByKey[botSpaceKey(devLeadId)]
           ?.layoutsBySessionId[secondSession.id];
       expect(
         secondSessionLayout?.type === 'group' ? secondSessionLayout.tabs : [],
@@ -1023,10 +1025,11 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       { shell },
     );
     await user.click(screen.getByTestId('continue-in-terminal-btn'));
-    expect(getPrefsState().rightPanel.open).toBe(false);
     expect(
-      getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)]?.secondary
-        ?.tabs[0]?.kind,
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[botSpaceKey(cliSession.bot_id)],
+        'terminal',
+      )[0]?.kind,
     ).toBe('terminal');
     unmountCli();
 
@@ -1053,7 +1056,12 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     );
     await user.click(screen.getByTestId('continue-in-terminal-btn'));
     expect(clipboardSpy).not.toHaveBeenCalled();
-    expect(getPrefsState().rightPanel.open).toBe(false);
+    expect(
+      selectSpaceTabsByKind(
+        getWorkbenchState().spacesByKey[botSpaceKey(noCliResumeSession.bot_id)],
+        'terminal',
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
     clipboardSpy.mockRestore();
   });
 
