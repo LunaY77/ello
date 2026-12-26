@@ -3,6 +3,7 @@ package scheduler
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 type syncLogBuffer struct {
@@ -283,5 +285,90 @@ func TestQueueConsumeAndCancelSyncLinkedBotMessages(t *testing.T) {
 	}
 	if msgDrained.Status != "consumed" || msgDrained.DeliveredAt == nil || msgDrained.ConsumedAt == nil || msgDrained.QueuedAt == nil {
 		t.Fatalf("expected bmsg_drain_1 consumed with queued_at/delivered_at/consumed_at populated, got %+v", msgDrained)
+	}
+}
+
+// TestRunSchedulerCloseCancelsActiveRunsAndSuppressesQueueDrain verifies that
+// Close() cancels in-flight runs, prevents queued follow-up items from
+// draining during teardown, rejects new submissions with ServiceUnavailable,
+// and finishes all background goroutines before DB teardown.
+func TestRunSchedulerCloseCancelsActiveRunsAndSuppressesQueueDrain(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	store, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	bus := sse.NewEventBus(sse.BusOptions{})
+	defer bus.Close()
+
+	var logBuf syncLogBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	runner := &controllableQueueRunner{startedCh: make(chan startedQueueRun, 4)}
+	sched := NewRunScheduler(RunSchedulerOptions{
+		DB:      db,
+		Journal: sessionjournal.NewCoordinator(db, store),
+		Runner:  runner,
+		Bus:     bus,
+		Gate:    NewConcurrencyGate(nil, nil),
+		Logger:  logger,
+	})
+	sessID := seedQueueOrderingSession(t, db)
+
+	firstSub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "close_1", Text: "active run"}, DeliveryAuto, "user", nil)
+	if err != nil || firstSub.RunID == nil {
+		t.Fatalf("start active run: (%+v, %v)", firstSub, err)
+	}
+	<-runner.startedCh
+
+	queuedSub, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "close_2", Text: "queued follow-up"}, DeliveryQueue, "automation", nil)
+	if err != nil || queuedSub.QueueItemID == nil {
+		t.Fatalf("enqueue follow-up: (%+v, %v)", queuedSub, err)
+	}
+
+	sched.Close()
+	// Verify Close is idempotent.
+	sched.Close()
+
+	if aid := sched.ActiveRunID(sessID); aid != nil {
+		t.Fatalf("expected no active run after Close, got %q", *aid)
+	}
+	select {
+	case extra := <-runner.startedCh:
+		t.Fatalf("expected queued follow-up not to drain during Close, but run %q started", extra.req.RunID)
+	default:
+	}
+
+	runRow, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(*firstSub.RunID)).First()
+	if err != nil {
+		t.Fatalf("load cancelled run row: %v", err)
+	}
+	if runRow.Status != string(RunStatusCancelled) {
+		t.Fatalf("expected cancelled run status after Close, got %q", runRow.Status)
+	}
+	qRow, err := db.ReaderQuery.RunQueueItem.WithContext(ctx).Where(db.ReaderQuery.RunQueueItem.ID.Eq(*queuedSub.QueueItemID)).First()
+	if err != nil {
+		t.Fatalf("load queued follow-up row: %v", err)
+	}
+	if qRow.Status != string(QueueStatusQueued) {
+		t.Fatalf("expected follow-up item to stay queued after Close, got %q", qRow.Status)
+	}
+
+	if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{InputID: "close_3", Text: "after close"}, DeliveryAuto, "user", nil); !errors.Is(err, errno.ServiceUnavailable) {
+		t.Fatalf("expected ServiceUnavailable after Close, got %v", err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close: %v", err)
+	}
+	if logs := logBuf.String(); strings.Contains(logs, "database is closed") {
+		t.Fatalf("unexpected closed-database warning after Close: %s", logs)
 	}
 }

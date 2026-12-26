@@ -3,6 +3,7 @@ package automation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -369,7 +370,10 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.EventWait, 
 		}
 		rendered = RenderAutomationPrompt(wait.PromptNote, nil, evName, outcome, verifiedTrust)
 	}
-	runCtx, cleanup := e.registerAsyncRun(ctx)
+	runCtx, cleanup, ok := e.registerAsyncRun(ctx)
+	if !ok {
+		return
+	}
 	e.spawn(runCtx, func() {
 		defer cleanup()
 		execOutcome, execErr := e.executor.Execute(runCtx, ports.AutomationExecutionRequest{
@@ -388,6 +392,9 @@ func (e *Engine) handleOnceWaitWake(ctx context.Context, wait *model.EventWait, 
 			EventPayload:    outcome,
 		})
 		if execErr != nil {
+			if e.IsDraining() && (errors.Is(execErr, context.Canceled) || runCtx.Err() != nil) {
+				return
+			}
 			e.logger.Error("automation: once_wait wake execution failed", "wait_id", wait.ID, "event_type", wait.MatchRefID, "err", execErr)
 			if e.inboxRecorder != nil {
 				h := botRow.DefaultHarnessID

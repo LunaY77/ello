@@ -35,20 +35,16 @@ func (e *Engine) Start(ctx context.Context) error {
 }
 
 // Close gracefully stops the background scheduler and waits for all in-flight
-// automation run goroutines to finish, ensuring zero goroutine leaks.
+// automation run and once_wait wake goroutines to finish, ensuring zero
+// goroutine leaks or post-close database writes.
 func (e *Engine) Close() {
-	e.stopped.Store(true)
 	e.mu.Lock()
+	e.stopped.Store(true)
 	wasStarted := e.started
 	e.started = false
 	schedCancel := e.schedCancel
 	e.schedCancel = nil
 	stopCh := e.stopCh
-	cancels := make([]context.CancelFunc, 0, len(e.runCancels))
-	for k, fn := range e.runCancels {
-		cancels = append(cancels, fn)
-		delete(e.runCancels, k)
-	}
 	e.mu.Unlock()
 
 	if wasStarted {
@@ -63,6 +59,14 @@ func (e *Engine) Close() {
 		schedCancel()
 	}
 	e.schedWG.Wait()
+
+	e.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(e.runCancels))
+	for k, fn := range e.runCancels {
+		cancels = append(cancels, fn)
+		delete(e.runCancels, k)
+	}
+	e.mu.Unlock()
 	for _, fn := range cancels {
 		fn()
 	}
@@ -155,9 +159,16 @@ func (e *Engine) wakeScheduler() {
 	}
 }
 
-func (e *Engine) registerAsyncRun(parentCtx context.Context) (context.Context, func()) {
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
+// registerAsyncRun serializes wg.Add(1) with Close()'s stopped transition under
+// e.mu so no async automation or once_wait wake goroutine can be spawned after
+// Close() starts waiting on e.wg.
+func (e *Engine) registerAsyncRun(parentCtx context.Context) (context.Context, func(), bool) {
 	e.mu.Lock()
+	if e.IsDraining() {
+		e.mu.Unlock()
+		return nil, nil, false
+	}
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
 	e.nextCancel++
 	id := e.nextCancel
 	e.runCancels[id] = cancel
@@ -170,11 +181,15 @@ func (e *Engine) registerAsyncRun(parentCtx context.Context) (context.Context, f
 		e.mu.Unlock()
 		e.wg.Done()
 	}
-	return runCtx, cleanup
+	return runCtx, cleanup, true
 }
 
 func (e *Engine) spawnRun(ctx context.Context, trig queuedAutomationTrigger) {
-	runCtx, cleanup := e.registerAsyncRun(ctx)
+	runCtx, cleanup, ok := e.registerAsyncRun(ctx)
+	if !ok {
+		e.releaseActiveSlot(trig.automationID, trig.automationRunID)
+		return
+	}
 	e.spawn(runCtx, func() {
 		defer cleanup()
 		defer e.releaseAndDrainQueue(runCtx, trig.automationID, trig.automationRunID)

@@ -535,12 +535,6 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 	}
 
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
-	if s.activity != nil {
-		s.activity.TrackRun(runID, sessRow.BotID, sessRow.ID, sessRow.ParentSessionID, RunStatusQueued)
-	}
-	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
-	s.signalOrphanWatcher()
-
 	tp, ts := firstTraceHeadersFromInputs(inputs)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	active := &activeRunState{
@@ -556,12 +550,25 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 		done:             make(chan struct{}),
 	}
 	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		cancel()
+		return errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
 	s.activeBySession[sessRow.ID] = active
 	s.activeByRun[runID] = active
+	s.bgWG.Add(1)
 	s.activeMu.Unlock()
+
+	if s.activity != nil {
+		s.activity.TrackRun(runID, sessRow.BotID, sessRow.ID, sessRow.ParentSessionID, RunStatusQueued)
+	}
+	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
+	s.signalOrphanWatcher()
 
 	sessCopy := *sessRow
 	gopool.CtxGo(runCtx, func() {
+		defer s.bgWG.Done()
 		s.executeRun(runCtx, &sessCopy, active, inputs, triggerKind, priority, mergedHandoff)
 	})
 	return nil
@@ -616,6 +623,10 @@ func (s *RunScheduler) executeRun(
 
 	updatedRun, uErr := s.updateRunStatus(ctx, active.runID, sessRow.ID, sessRow.BotID, RunStatusRunning, nil, nil)
 	if uErr != nil {
+		if ctx.Err() != nil {
+			s.persistTerminalOutcome(persistCtx, sessRow, active, RunOutcome{Status: RunStatusCancelled})
+			return
+		}
 		s.logger.WarnContext(ctx, "failed to mark run running", "run_id", active.runID, "error", uErr)
 	}
 	startedAt := ""
@@ -639,6 +650,10 @@ func (s *RunScheduler) invokeRunner(
 	inputs []RunInputItem,
 	handoffMarkdown string,
 ) RunOutcome {
+	if ctx.Err() != nil {
+		code := errno.SessionRunCancelled.Code
+		return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
+	}
 	// Never fabricate a fake completed outcome when no runner is wired: surface
 	// an explicit RunStatusFailed with ErrRunnerUnavailable so callers and UI
 	// detect missing execution wiring immediately.
@@ -658,6 +673,10 @@ func (s *RunScheduler) invokeRunner(
 		}
 	}
 	req := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
+	if ctx.Err() != nil {
+		code := errno.SessionRunCancelled.Code
+		return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
+	}
 	parentSpanID := ""
 	if parentSC := trace.SpanContextFromContext(ctx); parentSC.IsValid() {
 		parentSpanID = parentSC.SpanID().String()
@@ -745,7 +764,7 @@ func (s *RunScheduler) buildRunExecRequest(
 	var botRow *model.Bot
 	if b, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(sessRow.BotID)).First(); err == nil {
 		botRow = b
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, context.Canceled) {
 		s.logger.WarnContext(ctx, "failed to load bot config for run", "bot_id", sessRow.BotID, "run_id", active.runID, "error", err)
 	}
 	globalPerm := ReadGlobalDefaultPermissionMode(ctx, s.db)
@@ -783,7 +802,7 @@ func (s *RunScheduler) buildRunExecRequest(
 			if wt.Path != "" {
 				boundaryRoots = appendUniqueRoot(boundaryRoots, wt.Path)
 			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, context.Canceled) {
 			s.logger.WarnContext(ctx, "failed to load worktree for run", "worktree_id", *sessRow.WorktreeID, "run_id", active.runID, "error", err)
 		}
 	}
@@ -797,7 +816,7 @@ func (s *RunScheduler) buildRunExecRequest(
 				}
 				boundaryRoots = appendUniqueRoot(boundaryRoots, p.RootPath)
 			}
-		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, context.Canceled) {
 			s.logger.WarnContext(ctx, "failed to load project for run", "project_id", projID, "run_id", active.runID, "error", err)
 		}
 	}
@@ -822,6 +841,10 @@ func (s *RunScheduler) buildRunExecRequest(
 		if anchorMeta.OriginSnippet != nil {
 			originSnippet = *anchorMeta.OriginSnippet
 		}
+	}
+
+	if ctx.Err() != nil {
+		return RunExecRequest{}
 	}
 
 	var (
@@ -1459,6 +1482,7 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 	if s.activeByRun[active.runID] == active {
 		delete(s.activeByRun, active.runID)
 	}
+	closing := s.closing
 	s.activeMu.Unlock()
 	if s.activity != nil {
 		s.activity.ClearRun(active.runID, active.sessionID)
@@ -1473,16 +1497,25 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 	}
 	close(active.done)
 
-	if shouldDrain {
+	if shouldDrain && !closing {
 		s.scheduleQueueDrain(ctx, active.sessionID)
 	}
 }
 
 func (s *RunScheduler) scheduleQueueDrain(ctx context.Context, sessionID string) {
+	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		return
+	}
+	s.bgWG.Add(1)
+	s.activeMu.Unlock()
+
 	// Detach any inherited active run or HTTP SpanContext so an independent
 	// queued item without its own Traceparent starts a fresh root trace.
 	drainCtx := trace.ContextWithSpanContext(context.WithoutCancel(ctx), trace.SpanContext{})
 	gopool.CtxGo(drainCtx, func() {
+		defer s.bgWG.Done()
 		s.drainNextQueuedItem(drainCtx, sessionID)
 	})
 }
@@ -1498,9 +1531,9 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 	defer unlock()
 
 	s.activeMu.Lock()
-	busy := s.activeBySession[sessionID] != nil
+	busyOrClosing := s.closing || s.activeBySession[sessionID] != nil
 	s.activeMu.Unlock()
-	if busy {
+	if busyOrClosing {
 		return
 	}
 	sessRow, err := s.RequireSession(ctx, sessionID)

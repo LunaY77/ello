@@ -4,7 +4,7 @@
 //
 // Lock ordering invariant (strictly acyclic):
 //  1. RunScheduler.LockSession(sessionID)  (reference-counted via pkg/keylock)
-//  2. RunScheduler.activeMu                (protects activeBySession / activeByRun)
+//  2. RunScheduler.activeMu                (protects closing / activeBySession / activeByRun / orphanCancels and serializes bgWG.Add(1) against Close())
 //  3. activeRunState.mu                    (protects per-run handle/cancel flags)
 //
 // Never acquire a session lock while holding activeMu or active.mu, and never
@@ -120,11 +120,15 @@ type RunScheduler struct {
 	sessionLocks *keylock.Map[string]
 
 	activeMu                sync.Mutex
+	closing                 bool
 	activeBySession         map[string]*activeRunState
 	activeByRun             map[string]*activeRunState
+	orphanCancels           []context.CancelFunc
 	consumedOrphanApprovals map[string]struct{}
 	orphanWakeCh            chan struct{}
 	lastRecoveryReport      StartupRecoveryReport
+
+	bgWG sync.WaitGroup
 
 	wakeMonitorMu           sync.Mutex
 	wakeMonitorCancel       context.CancelFunc
@@ -316,6 +320,16 @@ func (s *RunScheduler) LockSession(sessionID string) func() {
 	return s.sessionLocks.Lock(sessionID)
 }
 
+func (s *RunScheduler) isClosing() bool {
+	if s == nil {
+		return true
+	}
+	s.activeMu.Lock()
+	closing := s.closing
+	s.activeMu.Unlock()
+	return closing
+}
+
 // ActiveRunID returns the currently active in-memory run ID for sessionID, if any.
 func (s *RunScheduler) ActiveRunID(sessionID string) *string {
 	s.activeMu.Lock()
@@ -380,6 +394,10 @@ func (s *RunScheduler) SubmitMessage(
 
 	unlock := s.LockSession(sessionID)
 	defer unlock()
+
+	if s.isClosing() {
+		return RunSubmissionResult{}, errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
 
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {
@@ -484,6 +502,10 @@ func (s *RunScheduler) ResumeSession(
 ) (*model.Run, error) {
 	unlock := s.LockSession(sessionID)
 	defer unlock()
+
+	if s.isClosing() {
+		return nil, errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
 
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {
@@ -1186,6 +1208,16 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 	}
 	busDone := s.bus.Done()
 	watchCtx, cancelWatch := context.WithCancel(context.WithoutCancel(ctx))
+	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		cancelWatch()
+		return
+	}
+	s.orphanCancels = append(s.orphanCancels, cancelWatch)
+	s.bgWG.Add(1)
+	s.activeMu.Unlock()
+
 	subs := make([]*sse.Subscription, 0, len(sessionSet))
 	for sid := range sessionSet {
 		sub, err := s.bus.Subscribe(sid, "")
@@ -1193,9 +1225,19 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 			continue
 		}
 		subs = append(subs, sub)
+		s.activeMu.Lock()
+		if s.closing {
+			s.activeMu.Unlock()
+			sub.Close()
+			continue
+		}
+		s.bgWG.Add(1)
+		s.activeMu.Unlock()
+		subCopy := sub
 		gopool.CtxGo(watchCtx, func() {
+			defer s.bgWG.Done()
 			for {
-				item, ok := sub.Next(watchCtx)
+				item, ok := subCopy.Next(watchCtx)
 				if !ok {
 					return
 				}
@@ -1207,6 +1249,7 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 	}
 
 	gopool.CtxGo(watchCtx, func() {
+		defer s.bgWG.Done()
 		defer func() {
 			cancelWatch()
 			for _, sub := range subs {
@@ -1221,6 +1264,8 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 		for len(pending) > 0 {
 			wokeBySignal := false
 			select {
+			case <-watchCtx.Done():
+				return
 			case <-busDone:
 				return
 			case <-s.orphanWakeCh:
@@ -1232,6 +1277,9 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 					}
 				}
 			case <-timer.C:
+			}
+			if watchCtx.Err() != nil {
+				return
 			}
 
 			s.sweepPendingOrphanApprovals(watchCtx, pending)
@@ -1313,6 +1361,10 @@ func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.
 	sessionID := strings.TrimSpace(*inboxRow.SessionID)
 	unlock := s.LockSession(sessionID)
 	defer unlock()
+
+	if s.isClosing() {
+		return nil, errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
 
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {

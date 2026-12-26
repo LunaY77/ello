@@ -165,11 +165,21 @@ func (s *Service) WaitAutoTitles(ctx context.Context) error {
 	}
 }
 
-// Close cancels any in-flight background auto-title jobs and waits for them
-// to drain cleanly before database teardown.
+// Close stops the session scheduler (cancelling in-flight runs and queued
+// follow-up drains) and cancels any in-flight background auto-title jobs so
+// all session goroutines drain cleanly before database teardown.
 func (s *Service) Close() {
+	s.CloseContext(context.Background())
+}
+
+// CloseContext stops the session scheduler and background auto-title jobs while
+// propagating ctx values into runner cancellation during graceful shutdown.
+func (s *Service) CloseContext(ctx context.Context) {
 	if s == nil {
 		return
+	}
+	if s.scheduler != nil {
+		s.scheduler.CloseContext(ctx)
 	}
 	s.autoTitleCancelMu.Lock()
 	s.autoTitleClosed.Store(true)
