@@ -277,10 +277,12 @@ describe('PromptContextTab & dual entry points', () => {
 
       await user.click(screen.getByTestId('prompt-layer-toggle-memory'));
       expect(screen.queryByTestId('prompt-layer-edit-memory')).toBeNull();
-      await user.click(screen.getByTestId('prompt-layer-open-memory-tab'));
+      const openMemoryBtn = screen.getByTestId('prompt-layer-open-memory-tab');
+      expect(openMemoryBtn).toHaveTextContent('前往记忆库编辑');
+      await user.click(openMemoryBtn);
 
       expect(navSpy).toHaveBeenCalledWith(
-        paths.bot.getHref(SEED_BOT_IDS.devLead, 'about'),
+        `/b/${encodeURIComponent(SEED_BOT_IDS.devLead)}?tab=memory`,
         { replace: false, state: undefined },
       );
       expect(backend.memoryIndices[SEED_BOT_IDS.devLead]).toBe(
@@ -416,7 +418,7 @@ describe('PromptContextTab & dual entry points', () => {
       await screen.findByTestId('prompt-layer-content-soul'),
     ).toHaveTextContent(/开发负责人/);
 
-    await user.click(await screen.findByTestId('subnav-item-soul'));
+    await user.click(await screen.findByTestId('bot-header-tab-memory'));
     await user.click(await screen.findByTestId('soul-mode-source'));
     const soulEditor = await screen.findByTestId('soul-source-textarea');
     await user.clear(soulEditor);

@@ -1,5 +1,4 @@
-// @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   hydrateWorkbenchTabs,
@@ -7,6 +6,10 @@ import {
   sanitizePrefs,
   WORKBENCH_TABS_STORAGE_KEY,
 } from './prefs';
+
+import { installMemoryStorage } from '@/testing/memory-storage';
+
+const storageHarness = installMemoryStorage();
 
 /** 每个用例重新加载模块，模拟 App 重启后从 localStorage 恢复。 */
 async function freshStores() {
@@ -17,7 +20,11 @@ async function freshStores() {
 }
 
 beforeEach(() => {
-  localStorage.clear();
+  storageHarness.storage.clear();
+});
+
+afterAll(() => {
+  storageHarness.restore();
 });
 
 describe('prefs store', () => {

@@ -1,4 +1,7 @@
 import type {
+  UsageBarChartGeometry,
+  UsageBarColumn,
+  UsageBarSegment,
   UsageCacheHitRate,
   UsageChartGeometry,
   UsageChartHitZone,
@@ -821,6 +824,180 @@ export function buildTrendChartGeometry(
     stepX,
     series,
     hitZones,
+    yTicks,
+    xTickIndices,
+  };
+}
+
+/**
+ * 计算按日堆叠柱状图的精确几何布局（严格按真实单日数值线性成比例，无平滑插值假峰）：
+ * - 按各引擎分桶由底向上堆叠；若当日无引擎拆分则回退绘制单根总柱；
+ * - Y 轴沿用 `computeNiceTrendAxisMax` 保证 4 条刻度严格单调、相邻等距且零重复。
+ */
+export function buildDailyBarChartGeometry(
+  daily: readonly UsageSectionDailyPoint[],
+  providers: readonly UsageProviderItem[],
+  metric: UsageTrendMetric,
+  dims: {
+    readonly width?: number;
+    readonly height?: number;
+    readonly padLeft?: number;
+    readonly padRight?: number;
+    readonly padTop?: number;
+    readonly padBottom?: number;
+  } = {},
+): UsageBarChartGeometry {
+  const width = dims.width ?? 860;
+  const height = dims.height ?? 164;
+  const padLeft = dims.padLeft ?? 48;
+  const padRight = dims.padRight ?? 12;
+  const padTop = dims.padTop ?? 12;
+  const padBottom = dims.padBottom ?? 24;
+
+  const plotRight = Math.max(padLeft + 1, width - padRight);
+  const usableWidth = Math.max(1, plotRight - padLeft);
+  const usableHeight = Math.max(1, height - padTop - padBottom);
+  const baseY = height - padBottom;
+  const count = daily.length;
+
+  const dayBreakdowns = daily.map((day) => {
+    const rawTotal = sanitizeNonNegativeNumber(
+      metric === 'cost' ? day.costUsd : day.tokens,
+    );
+    if (providers.length === 0) {
+      return {
+        totalValue: rawTotal,
+        parts:
+          rawTotal > 0
+            ? [
+                {
+                  id: 'total',
+                  harness: null as HarnessId | null,
+                  colorCssVar: 'var(--primary)',
+                  value: rawTotal,
+                },
+              ]
+            : [],
+      };
+    }
+
+    const parts: {
+      id: string;
+      harness: HarnessId | null;
+      colorCssVar: string;
+      value: number;
+    }[] = [];
+    let partSum = 0;
+    for (const prov of providers) {
+      const val = sanitizeNonNegativeNumber(
+        metric === 'cost'
+          ? day.costByHarness[prov.harness]
+          : day.tokensByHarness[prov.harness],
+      );
+      if (val > 0) {
+        parts.push({
+          id: prov.harness,
+          harness: prov.harness,
+          colorCssVar: usageHarnessColor(prov.harness),
+          value: val,
+        });
+        partSum += val;
+      }
+    }
+    if (parts.length === 0 && rawTotal > 0) {
+      return {
+        totalValue: rawTotal,
+        parts: [
+          {
+            id: 'total',
+            harness: null as HarnessId | null,
+            colorCssVar: 'var(--primary)',
+            value: rawTotal,
+          },
+        ],
+      };
+    }
+    return {
+      totalValue: Math.max(rawTotal, partSum),
+      parts,
+    };
+  });
+
+  let rawMax = 0;
+  for (const item of dayBreakdowns) {
+    if (item.totalValue > rawMax) rawMax = item.totalValue;
+  }
+  const maxVal = computeNiceTrendAxisMax(rawMax, metric);
+
+  const slotWidth = count > 0 ? usableWidth / count : usableWidth;
+  const barWidth = Math.max(4, Math.min(28, slotWidth * 0.56));
+
+  const columns: UsageBarColumn[] = daily.map((day, idx) => {
+    const breakdown = dayBreakdowns[idx] ?? { totalValue: 0, parts: [] };
+    const slotX = padLeft + idx * slotWidth;
+    const centerX = slotX + slotWidth / 2;
+    const barX = centerX - barWidth / 2;
+
+    let cursorY = baseY;
+    const segments: UsageBarSegment[] = [];
+    for (let pIdx = 0; pIdx < breakdown.parts.length; pIdx += 1) {
+      const part = breakdown.parts[pIdx];
+      if (!part) continue;
+      const segHeight = Math.max(1.5, (part.value / maxVal) * usableHeight);
+      const nextY = Math.max(padTop, cursorY - segHeight);
+      const clampedHeight = Math.max(0, cursorY - nextY);
+      segments.push({
+        id: part.id,
+        harness: part.harness,
+        colorCssVar: part.colorCssVar,
+        value: part.value,
+        y: nextY,
+        height: clampedHeight,
+        isTop: pIdx === breakdown.parts.length - 1,
+      });
+      cursorY = nextY;
+    }
+
+    return {
+      index: idx,
+      date: day.date,
+      label: day.label,
+      totalValue: breakdown.totalValue,
+      slotX,
+      slotWidth,
+      barX,
+      barWidth,
+      centerX,
+      segments,
+    };
+  });
+
+  const yTicks = [1, 2 / 3, 1 / 3, 0].map((frac) => ({
+    y: padTop + (1 - frac) * usableHeight,
+    value: maxVal * frac,
+  }));
+
+  let xTickIndices: number[] = [];
+  if (count === 1) {
+    xTickIndices = [0];
+  } else if (count === 2) {
+    xTickIndices = [0, 1];
+  } else if (count >= 3) {
+    xTickIndices = [0, Math.floor((count - 1) / 2), count - 1];
+  }
+
+  return {
+    width,
+    height,
+    padLeft,
+    padRight,
+    padTop,
+    padBottom,
+    usableWidth,
+    usableHeight,
+    baseY,
+    maxVal,
+    columns,
     yTicks,
     xTickIndices,
   };

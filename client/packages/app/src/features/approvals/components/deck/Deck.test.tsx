@@ -29,24 +29,6 @@ function createSampleItem(overrides: Partial<DeckItem> = {}): DeckItem {
     bot: { id: 'bot-lead', name: '@主控', avatar: 'preset:lead' },
     sessionId: 'sess-1',
     sessionTitle: '主对话',
-    subtasks: [
-      {
-        id: 'sub-1',
-        title: '连接器拆分',
-        status: 'in_progress',
-        ownerBotName: '@后端',
-        targetItemId: 'item-sub-1',
-      },
-    ],
-    dependencies: [
-      {
-        id: 'dep-1',
-        title: 'C1 原话锚点迁移',
-        status: 'done',
-        relation: 'blocked_by',
-        targetItemId: 'item-dep-1',
-      },
-    ],
     attachments: [
       { id: 'att-1', name: 'PR #396', kind: 'pr', statusLabel: '已合入' },
     ],
@@ -129,10 +111,10 @@ describe('Approvals/Deck DeckDialog', () => {
     resetOverlaysState();
   });
 
-  it('reuses DecisionInputBlock, strips @ from Bot names, supports clicking subtasks/dependencies, and highlights anchored transcript on activity click', async () => {
+  it('reuses DecisionInputBlock, strips @ from Bot names, supports inline status switching, and highlights anchored transcript on activity click', async () => {
     const user = userEvent.setup();
     const onDecisionSubmit = vi.fn();
-    const onSelectItem = vi.fn();
+    const onOverflowAction = vi.fn();
     const onJumpToSource = vi.fn();
     const onLoadEarlier = vi.fn();
     const onLoadLater = vi.fn();
@@ -146,7 +128,7 @@ describe('Approvals/Deck DeckDialog', () => {
         remainingNeedsYouCount={2}
         availableBots={SAMPLE_BOTS}
         onDecisionSubmit={onDecisionSubmit}
-        onSelectItem={onSelectItem}
+        onOverflowAction={onOverflowAction}
         onJumpToSource={onJumpToSource}
         onLoadEarlierTranscript={onLoadEarlier}
         onLoadLaterTranscript={onLoadLater}
@@ -154,10 +136,11 @@ describe('Approvals/Deck DeckDialog', () => {
       />,
     );
 
-    // Pure Bot display name (zero leading '@')
+    // Pure Bot display name (zero leading '@') & flat header (zero parent breadcrumb)
     expect(screen.getByTestId('deck-bot-name')).toHaveTextContent('主控');
     expect(screen.getByTestId('deck-bot-name').textContent).not.toContain('@');
     expect(screen.getByTestId('deck-queue-counter')).toHaveTextContent('1 / 3');
+    expect(screen.queryByTestId('deck-parent-breadcrumb')).toBeNull();
 
     // Stack depth: 3 total remaining -> 2 stack layers
     expect(screen.getByTestId('deck-dialog')).toHaveAttribute(
@@ -171,23 +154,31 @@ describe('Approvals/Deck DeckDialog', () => {
     expect(screen.getByTestId('decision-input-block')).toBeInTheDocument();
     expect(screen.getByTestId('decision-option-kbd-1')).toHaveTextContent('1');
 
-    // Clicking subtask & dependency invokes onSelectItem, and in_progress icon uses blue --running token (B4)
-    const subtaskBtn = screen.getByTestId('deck-subtask-sub-1');
-    const inProgressIcon = subtaskBtn.querySelector(
+    // Inline status selector renders Orca geometric icons (in_progress uses blue --running token) and triggers set_status
+    await user.click(screen.getByTestId('deck-item-status'));
+    const inProgressOption = await screen.findByTestId(
+      'deck-inline-status-in_progress',
+    );
+    const inProgressIcon = inProgressOption.querySelector(
       '[data-slot="deck-item-status-icon"][data-status="in_progress"]',
     );
     expect(inProgressIcon).not.toBeNull();
     expect(inProgressIcon?.innerHTML).toContain('var(--running)');
-    await user.click(subtaskBtn);
-    expect(onSelectItem).toHaveBeenCalledWith('item-sub-1');
-    await user.click(screen.getByTestId('deck-dependency-dep-1'));
-    expect(onSelectItem).toHaveBeenCalledWith('item-dep-1');
+    await user.click(screen.getByTestId('deck-inline-status-waiting'));
+    expect(onOverflowAction).toHaveBeenCalledWith({
+      type: 'set_status',
+      itemId: 'item-1',
+      status: 'waiting',
+    });
 
-    // Anchored activity is a clickable button; non-anchored system activity is a static div
+    // Anchored substantive activity card is clickable (role="button"); non-anchored system activity is quiet static div
     const anchoredActivity = screen.getByTestId('deck-activity-act-anchored');
     const systemActivity = screen.getByTestId('deck-activity-act-system');
-    expect(anchoredActivity.tagName).toBe('BUTTON');
+    expect(anchoredActivity).toHaveAttribute('role', 'button');
+    expect(anchoredActivity).toHaveAttribute('data-activity-anchored', 'true');
     expect(systemActivity.tagName).toBe('DIV');
+    expect(systemActivity).toHaveAttribute('data-activity-tone', 'quiet');
+    expect(systemActivity).toHaveAttribute('data-activity-anchored', 'false');
 
     // Clicking anchored activity activates 1.6s .ello-source-hit on anchored message
     const targetMsg = screen.getByTestId('deck-transcript-msg-m-2');
@@ -635,22 +626,6 @@ describe('Approvals/Deck DeckDialog', () => {
       waitLabel: '40m',
       bot: { id: 'bot-lead', name: 'Lead', avatar: 'preset:lead' },
       sessionTitle: 'Main chat',
-      subtasks: [
-        {
-          id: 'sub-en',
-          title: 'Split connectors',
-          status: 'in_progress',
-          ownerBotName: 'Backend',
-        },
-      ],
-      dependencies: [
-        {
-          id: 'dep-en',
-          title: 'Source anchor schema',
-          status: 'done',
-          relation: 'blocked_by',
-        },
-      ],
       attachments: [
         { id: 'att-en', name: 'PR #396', kind: 'pr', statusLabel: 'Merged' },
       ],
@@ -1204,22 +1179,30 @@ describe('Approvals/Deck DeckDialog', () => {
       />,
     );
 
-    // Same-session reachable activity is clickable and safely highlights special-char message ID without DOMException
+    // Same-session reachable substantive activity is clickable and safely highlights special-char message ID without DOMException
     const specialBtn = screen.getByTestId('deck-activity-act-special');
-    expect(specialBtn.tagName).toBe('BUTTON');
+    expect(specialBtn).toHaveAttribute('role', 'button');
+    expect(specialBtn).toHaveAttribute('data-activity-anchored', 'true');
     await user.click(specialBtn);
     const specialMsgEl = screen.getByTestId(
       `deck-transcript-msg-${specialMsgId}`,
     );
     expect(specialMsgEl).toHaveAttribute('data-source-hit', 'true');
 
-    // Unreachable and cross-session activities must NOT render as clickable buttons
-    expect(screen.getByTestId('deck-activity-act-unreachable').tagName).toBe(
-      'DIV',
+    // Unreachable and cross-session activities must NOT render as clickable controls
+    expect(
+      screen.getByTestId('deck-activity-act-unreachable'),
+    ).not.toHaveAttribute('role', 'button');
+    expect(screen.getByTestId('deck-activity-act-unreachable')).toHaveAttribute(
+      'data-activity-anchored',
+      'false',
     );
-    expect(screen.getByTestId('deck-activity-act-cross-session').tagName).toBe(
-      'DIV',
-    );
+    expect(
+      screen.getByTestId('deck-activity-act-cross-session'),
+    ).not.toHaveAttribute('role', 'button');
+    expect(
+      screen.getByTestId('deck-activity-act-cross-session'),
+    ).toHaveAttribute('data-activity-anchored', 'false');
 
     // Foreign-session anchor passed directly on excerpt must be ignored (no mis-highlight & null anchor on jump)
     rerender(
@@ -1499,7 +1482,7 @@ describe('Approvals/Deck DeckDialog', () => {
     expect(document.activeElement).toBe(reasonInput);
   });
 
-  it('pins decision/follow-up outside the activity scroll body, collapses 50 activities to latest 4 with card-switch reset & focus hygiene, and renders safe Markdown with early-anchor highlighting', async () => {
+  it('lays out Needs You in zero-void natural flow with pinned queue footer, collapses 50 activities to latest 4 with card-switch reset & focus hygiene, and renders safe Markdown with early-anchor highlighting', async () => {
     const user = userEvent.setup();
 
     const makeFiftyActivities = (
@@ -1600,17 +1583,17 @@ describe('Approvals/Deck DeckDialog', () => {
       />,
     );
 
-    // 1. Pinned layout boundary: decision zone & footer live in deck-left-pinned-bottom, NOT inside deck-left-scroll-body
+    // 1. Zero-void natural flow: Needs You decision card sits right at top of scroll body above activity rail,
+    // while queue footer sits in deck-left-pinned-bottom
     const scrollBody = screen.getByTestId('deck-left-scroll-body');
     const pinnedBottom = screen.getByTestId('deck-left-pinned-bottom');
     const activityList = screen.getByTestId('deck-activity-list');
     const decisionZone = screen.getByTestId('deck-decision-zone');
     const footer = screen.getByTestId('deck-footer');
 
+    expect(scrollBody.contains(decisionZone)).toBe(true);
     expect(scrollBody.contains(activityList)).toBe(true);
-    expect(scrollBody.contains(decisionZone)).toBe(false);
     expect(scrollBody.contains(footer)).toBe(false);
-    expect(pinnedBottom.contains(decisionZone)).toBe(true);
     expect(pinnedBottom.contains(footer)).toBe(true);
 
     // 2. Default collapsed state: only latest 4 of 50 activities rendered + toggle showing 46 hidden
@@ -1623,12 +1606,12 @@ describe('Approvals/Deck DeckDialog', () => {
 
     const toggleBtn = screen.getByTestId('deck-activity-expand-toggle');
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
-    expect(toggleBtn).toHaveTextContent('展开更早 46 条经过');
+    expect(toggleBtn).toHaveTextContent('展开更早 46 条动态');
 
     // 3. Expand all 50 activities -> focus stays on toggle button (never lost to document.body)
     await user.click(toggleBtn);
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-    expect(toggleBtn).toHaveTextContent('收起更早经过');
+    expect(toggleBtn).toHaveTextContent('收起更早动态');
     expect(document.activeElement).toBe(toggleBtn);
     expect(
       activityList.querySelectorAll('[data-testid^="deck-activity-a-"]'),
@@ -1636,7 +1619,8 @@ describe('Approvals/Deck DeckDialog', () => {
 
     // 4. Clicking an earlier anchored activity highlights the matching right-pane Markdown message
     const earlyActivityBtn = screen.getByTestId('deck-activity-a-3');
-    expect(earlyActivityBtn.tagName).toBe('BUTTON');
+    expect(earlyActivityBtn).toHaveAttribute('role', 'button');
+    expect(earlyActivityBtn).toHaveAttribute('data-activity-anchored', 'true');
     await user.click(earlyActivityBtn);
     const earlyMsg = screen.getByTestId('deck-transcript-msg-msg-early-md');
     expect(earlyMsg).toHaveAttribute('data-source-anchored', 'true');
@@ -1737,15 +1721,6 @@ describe('Approvals/Deck DeckDialog', () => {
       waitLabel: '52m',
       bot: { id: 'bot-lead', name: 'Lead', avatar: 'preset:lead' },
       sessionTitle: 'Architecture review',
-      subtasks: [
-        {
-          id: 'sub-en-1',
-          title: 'Verify pool isolation',
-          status: 'done',
-          ownerBotName: 'Backend',
-        },
-      ],
-      dependencies: [],
       attachments: [
         { id: 'att-en-1', name: 'PR #418', kind: 'pr', statusLabel: 'Merged' },
       ],
@@ -1915,7 +1890,6 @@ describe('Approvals/Deck DeckDialog', () => {
 
     // 4. Scroll fade appears when bottom overflow > 2 and hides at bottom
     const scrollBody = screen.getByTestId('deck-left-scroll-body');
-    const pinnedScroll = screen.getByTestId('deck-left-pinned-scroll');
     Object.defineProperty(scrollBody, 'scrollHeight', {
       configurable: true,
       value: 500,
@@ -1925,7 +1899,6 @@ describe('Approvals/Deck DeckDialog', () => {
       value: 200,
     });
     scrollBody.scrollTop = 120;
-    pinnedScroll.scrollTop = 80;
     fireEvent.scroll(scrollBody);
     expect(screen.getByTestId('deck-left-scroll-fade')).toBeInTheDocument();
 
@@ -1933,9 +1906,8 @@ describe('Approvals/Deck DeckDialog', () => {
     fireEvent.scroll(scrollBody);
     expect(screen.queryByTestId('deck-left-scroll-fade')).toBeNull();
 
-    // 5. Card switch resets scrollTop = 0 on both upper and pinned scroll containers
+    // 5. Card switch resets scrollTop = 0 on left scroll container
     scrollBody.scrollTop = 180;
-    pinnedScroll.scrollTop = 64;
     rerender(
       <DeckDialog
         open
@@ -1945,18 +1917,14 @@ describe('Approvals/Deck DeckDialog', () => {
       />,
     );
     expect(screen.getByTestId('deck-left-scroll-body').scrollTop).toBe(0);
-    expect(screen.getByTestId('deck-left-pinned-scroll').scrollTop).toBe(0);
   });
 
-  it('supports image paste and file drop in DeckDialog follow-up input without intercepting plain text paste, and renders parent breadcrumbs', async () => {
-    const user = userEvent.setup();
+  it('supports image paste and file drop in DeckDialog follow-up input without intercepting plain text paste', () => {
     const onAddFollowUpFiles = vi.fn();
-    const onSelectAncestor = vi.fn();
-    const onGoBack = vi.fn();
 
-    const childItem = createSampleItem({
-      id: 'item-grandchild',
-      title: '孙任务：校验贴图',
+    const runningItem = createSampleItem({
+      id: 'item-paste-check',
+      title: '校验贴图与拖拽上传',
       status: 'in_progress',
       question: null,
     });
@@ -1965,29 +1933,18 @@ describe('Approvals/Deck DeckDialog', () => {
       <DeckDialog
         open
         autoFocusOnOpen={false}
-        item={childItem}
-        ancestors={[
-          { id: 'item-root', title: '根任务：桌面端体验打磨' },
-          { id: 'item-parent', title: '父任务：一叠交互优化' },
-        ]}
-        backTarget={{ id: 'item-parent', title: '父任务：一叠交互优化' }}
-        onGoBack={onGoBack}
-        onSelectAncestor={onSelectAncestor}
+        item={runningItem}
+        queueIndex={1}
+        queueTotal={1}
         onAddFollowUpFiles={onAddFollowUpFiles}
         onClose={vi.fn()}
       />,
     );
 
-    // 1. Multi-level breadcrumb renders root › parent and back button
-    const breadcrumb = screen.getByTestId('deck-parent-breadcrumb');
-    expect(breadcrumb).toHaveTextContent('根任务：桌面端体验打磨');
-    expect(breadcrumb).toHaveTextContent('父任务：一叠交互优化');
-    await user.click(screen.getByTestId('deck-ancestor-item-root'));
-    expect(onSelectAncestor).toHaveBeenCalledWith('item-root');
-    await user.click(screen.getByTestId('deck-back-btn'));
-    expect(onGoBack).toHaveBeenCalledTimes(1);
+    // Single-item queue hides redundant 1 / 1 counter pill
+    expect(screen.queryByTestId('deck-queue-counter')).toBeNull();
 
-    // 2. Follow-up input ignores plain text paste (does not preventDefault)
+    // 1. Follow-up input ignores plain text paste (does not preventDefault)
     const input = screen.getByTestId('deck-followup-input');
     const plainPaste = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(plainPaste, 'clipboardData', {
@@ -2001,7 +1958,7 @@ describe('Approvals/Deck DeckDialog', () => {
     expect(plainPaste.defaultPrevented).toBe(false);
     expect(onAddFollowUpFiles).not.toHaveBeenCalled();
 
-    // 3. Follow-up input pastes screenshot image via clipboardData.items
+    // 2. Follow-up input pastes screenshot image via clipboardData.items
     const screenshot = new File([new Uint8Array([137, 80, 78, 71])], '', {
       type: 'image/png',
     });
@@ -2016,12 +1973,12 @@ describe('Approvals/Deck DeckDialog', () => {
     fireEvent(input, imagePaste);
     expect(imagePaste.defaultPrevented).toBe(true);
     expect(onAddFollowUpFiles).toHaveBeenCalledTimes(1);
-    expect(onAddFollowUpFiles.mock.calls[0]?.[0]).toBe('item-grandchild');
+    expect(onAddFollowUpFiles.mock.calls[0]?.[0]).toBe('item-paste-check');
     const pastedArg = onAddFollowUpFiles.mock.calls[0]?.[1] as
       File[] | undefined;
     expect(pastedArg?.[0]?.name).toMatch(/^pasted-image-\d+\.png$/);
 
-    // 4. Follow-up dropzone accepts dropped files
+    // 3. Follow-up dropzone accepts dropped files
     const dropzone = screen.getByTestId('deck-followup-dropzone');
     const dropped = new File(['notes'], 'trace.png', { type: 'image/png' });
     const dt = {
@@ -2035,5 +1992,129 @@ describe('Approvals/Deck DeckDialog', () => {
     fireEvent.drop(dropzone, { dataTransfer: dt });
     expect(dropzone).not.toHaveAttribute('data-drag-over');
     expect(onAddFollowUpFiles).toHaveBeenCalledTimes(2);
+  });
+
+  it('renders continuous rail with folded answered asks, +N resource chip overflow popover, and clickable right-pane needs_you_anchor & process summaries', async () => {
+    const user = userEvent.setup();
+    const manyAttachments = Array.from({ length: 10 }, (_, idx) => ({
+      id: `att-extra-${idx + 1}`,
+      name: `artifact-${idx + 1}.ts`,
+      kind: 'file' as const,
+    }));
+
+    const flatItem = createSampleItem({
+      id: 'item-flat-rail',
+      attachments: manyAttachments,
+      activities: [
+        {
+          id: 'act-folded-ask',
+          kind: 'question',
+          authorKind: 'bot',
+          authorBotId: 'bot-lead',
+          authorAvatar: 'preset:lead',
+          authorName: '主控',
+          text: '已确认先打 macOS 签名包',
+          foldedAskQuestion: '先打哪个平台的签名包？',
+          foldedAnswerText: '先打 macOS arm64，Windows 明早补齐。',
+          timestampLabel: '10:15',
+          cardTone: 'quiet',
+          source: {
+            sessionId: 'sess-1',
+            nodeId: 'n-2',
+            seq: 2,
+            runId: 'run-1',
+            reachable: true,
+          },
+        },
+      ],
+      sourceExcerpt: {
+        sessionId: 'sess-1',
+        sessionTitle: '主对话',
+        state: 'anchored',
+        anchor: {
+          sessionId: 'sess-1',
+          nodeId: 'n-2',
+          seq: 2,
+          runId: 'run-1',
+          reachable: true,
+        },
+        messages: [
+          {
+            id: 'm-proc',
+            nodeId: 'n-proc',
+            seq: 1,
+            runId: 'run-1',
+            role: 'process',
+            content: '已思考 · 读取了 2 个文件',
+            processDetails: ['read_file', 'grep'],
+          },
+          {
+            id: 'm-2',
+            nodeId: 'n-2',
+            seq: 2,
+            runId: 'run-1',
+            role: 'assistant',
+            content: '建议先打 macOS arm64 签名包。',
+          },
+          {
+            id: 'm-ny',
+            nodeId: 'n-ny',
+            seq: 3,
+            runId: 'run-1',
+            role: 'needs_you_anchor',
+            content: '设置页方案放 12 月还是 1 月？',
+            timestampLabel: '11:40',
+          },
+        ],
+      },
+    });
+
+    render(
+      <DeckDialog
+        open
+        autoFocusOnOpen={false}
+        item={flatItem}
+        onClose={vi.fn()}
+      />,
+    );
+
+    // Continuous vertical rail & folded historical ask collapsed by default
+    expect(screen.getByTestId('deck-activity-rail')).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('deck-activity-folded-body-act-folded-ask'),
+    ).toBeNull();
+    const foldToggle = screen.getByTestId(
+      'deck-activity-folded-toggle-act-folded-ask',
+    );
+    expect(foldToggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(foldToggle);
+    expect(foldToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByTestId('deck-activity-folded-body-act-folded-ask'),
+    ).toHaveTextContent('先打 macOS arm64，Windows 明早补齐。');
+
+    // Resource chips > 8 collapse into +2 overflow popover
+    const overflowTrigger = screen.getByTestId('deck-links-overflow-trigger');
+    expect(overflowTrigger).toHaveTextContent('+2');
+    await user.click(overflowTrigger);
+    expect(
+      await screen.findByTestId('deck-links-overflow-popover'),
+    ).toHaveTextContent('artifact-10.ts');
+    await user.keyboard('{Escape}');
+
+    // Collapsible right-pane process summary expands tool details
+    const procBtn = screen.getByTestId('deck-transcript-process-m-proc');
+    expect(procBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(procBtn);
+    expect(procBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('read_file')).toBeInTheDocument();
+
+    // Clicking right-pane needs_you_anchor focuses left-pane decision zone
+    await user.click(
+      screen.getByTestId('deck-transcript-needs-you-anchor-m-ny'),
+    );
+    expect(
+      screen.getByTestId('deck-decision-zone').contains(document.activeElement),
+    ).toBe(true);
   });
 });

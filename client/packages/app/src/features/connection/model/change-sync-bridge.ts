@@ -375,12 +375,17 @@ export class ChangeSyncBridge {
 
       if (
         delta.event === 'run.activity' ||
+        delta.event === 'run.state' ||
         (entity === 'run' && op === 'activity')
       ) {
         const sid =
           (typeof payload.session_id === 'string' &&
             payload.session_id.trim()) ||
           scope.session_id ||
+          '';
+        const botId =
+          (typeof payload.bot_id === 'string' && payload.bot_id.trim()) ||
+          scope.bot_id ||
           '';
         const parentSid =
           (typeof payload.parent_session_id === 'string' &&
@@ -392,12 +397,26 @@ export class ChangeSyncBridge {
           scope.run_id ||
           id;
         const rawStatus =
-          typeof payload.status === 'string' ? payload.status.trim() : '';
+          typeof payload.status === 'string'
+            ? payload.status.trim()
+            : typeof payload.state === 'string'
+              ? payload.state.trim()
+              : '';
         const currentActivity =
           typeof payload.current_activity === 'string'
             ? payload.current_activity
             : '';
         const isTerminal = TERMINAL_RUN_ACTIVITY_STATES.has(rawStatus);
+
+        if (isTerminal) {
+          needsBots = true;
+          needsBootstrap = true;
+          if (botId) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.botDetail(botId),
+            });
+          }
+        }
 
         if (sid) {
           qc.setQueryData<Session>(queryKeys.session(sid), (prev) => {
@@ -432,6 +451,16 @@ export class ChangeSyncBridge {
               },
             };
           });
+
+          if (isTerminal) {
+            this.#patchPagedLists<Session>(['sessions'], (s) => {
+              if (s.id !== sid || !s.active_run) return s;
+              if (runId && s.active_run.id !== runId) return s;
+              return { ...s, active_run: null };
+            });
+            void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
+            void qc.invalidateQueries({ queryKey: ['sessions'] });
+          }
 
           const nextDelegationStatus =
             mapRunActivityStatusToDelegationStatus(rawStatus);
@@ -507,6 +536,8 @@ export class ChangeSyncBridge {
               });
             }
           }
+        } else if (isTerminal) {
+          void qc.invalidateQueries({ queryKey: ['sessions'] });
         }
         continue;
       }
@@ -871,6 +902,73 @@ export class ChangeSyncBridge {
             predicate: (q) =>
               q.queryKey[0] === 'session' && q.queryKey[2] === 'delegations',
           });
+          if (entity === 'swarm_task' || entity === 'swarm_dispatch') {
+            const rawTaskStatus =
+              typeof payload.status === 'string'
+                ? payload.status.trim()
+                : typeof payload.state === 'string'
+                  ? payload.state.trim()
+                  : '';
+            const opName: string = op;
+            const isCancelledOrTerminal =
+              opName === 'cancelled' ||
+              op === 'deleted' ||
+              payload.cancelled === true ||
+              TERMINAL_RUN_ACTIVITY_STATES.has(rawTaskStatus);
+            if (isCancelledOrTerminal) {
+              needsBots = true;
+              needsBootstrap = true;
+              void qc.invalidateQueries({ queryKey: ['sessions'] });
+              const affectedSessionIds = new Set<string>();
+              for (const cand of [
+                scope.session_id,
+                typeof payload.session_id === 'string'
+                  ? payload.session_id
+                  : undefined,
+                typeof payload.assigned_session_id === 'string'
+                  ? payload.assigned_session_id
+                  : undefined,
+                typeof payload.worker_session_id === 'string'
+                  ? payload.worker_session_id
+                  : undefined,
+              ]) {
+                const trimmedSid = cand?.trim();
+                if (trimmedSid) affectedSessionIds.add(trimmedSid);
+              }
+              for (const affectedSid of affectedSessionIds) {
+                qc.setQueryData<Session>(
+                  queryKeys.session(affectedSid),
+                  (prev) =>
+                    prev?.active_run ? { ...prev, active_run: null } : prev,
+                );
+                this.#patchPagedLists<Session>(['sessions'], (s) =>
+                  s.id === affectedSid && s.active_run
+                    ? { ...s, active_run: null }
+                    : s,
+                );
+                void qc.invalidateQueries({
+                  queryKey: queryKeys.session(affectedSid),
+                });
+              }
+              for (const candBotId of [
+                scope.bot_id,
+                typeof payload.bot_id === 'string' ? payload.bot_id : undefined,
+                typeof payload.assigned_bot_id === 'string'
+                  ? payload.assigned_bot_id
+                  : undefined,
+                typeof payload.worker_bot_id === 'string'
+                  ? payload.worker_bot_id
+                  : undefined,
+              ]) {
+                const trimmedBotId = candBotId?.trim();
+                if (trimmedBotId) {
+                  void qc.invalidateQueries({
+                    queryKey: queryKeys.botDetail(trimmedBotId),
+                  });
+                }
+              }
+            }
+          }
           break;
         }
         case 'device': {

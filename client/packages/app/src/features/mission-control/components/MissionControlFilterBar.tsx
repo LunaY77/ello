@@ -1,8 +1,6 @@
 import { Check, ChevronDown, Search, Users, X } from 'lucide-react';
 import {
-  useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -10,10 +8,7 @@ import {
   type RefObject,
 } from 'react';
 
-import {
-  computeVisibleActiveChipCount,
-  type MissionControlScope,
-} from '../model/work-item-helpers';
+import type { MissionControlScope } from '../model/work-item-helpers';
 
 import { computeBotLiveStats } from './mission-control-helpers';
 import type {
@@ -37,64 +32,17 @@ import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
-const BRAILLE_FRAMES = [
-  '⠋',
-  '⠙',
-  '⠹',
-  '⠸',
-  '⠼',
-  '⠴',
-  '⠦',
-  '⠧',
-  '⠇',
-  '⠏',
-] as const;
-
-const CHIP_GAP_PX = 6;
-const MORE_BTN_FALLBACK_WIDTH_PX = 68;
-
-/**
- * 10 帧 95ms 运行盲文指示器：
- * - 直接更新节点 `textContent`，零周期性 React 重渲染；
- * - 命中 `prefers-reduced-motion: reduce` 时严格锁定首帧 `'⠋'`。
- */
-function BrailleRunningGlyph({ className }: { className?: string }) {
-  const glyphRef = useRef<HTMLSpanElement>(null);
-
-  useEffect(() => {
-    const node = glyphRef.current;
-    if (!node) return;
-    if (
-      typeof window === 'undefined' ||
-      (typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-    ) {
-      node.textContent = BRAILLE_FRAMES[0];
-      return;
-    }
-
-    let frame = 0;
-    const timer = window.setInterval(() => {
-      frame = (frame + 1) % BRAILLE_FRAMES.length;
-      node.textContent = BRAILLE_FRAMES[frame] ?? BRAILLE_FRAMES[0];
-    }, 95);
-
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, []);
-
+/** 全站统一的静冷蓝运行呼吸圆点（`prefers-reduced-motion: reduce` 下自动停止呼吸动画）。 */
+function RunningBreathDot({ className }: { className?: string }) {
   return (
     <span
-      ref={glyphRef}
       aria-hidden="true"
+      data-slot="mc-running-breath-dot"
       className={cn(
-        'inline-block w-[10px] shrink-0 text-center font-mono text-2xs text-running',
+        'inline-block size-1.5 shrink-0 animate-breathe rounded-full bg-running',
         className,
       )}
-    >
-      {BRAILLE_FRAMES[0]}
-    </span>
+    />
   );
 }
 
@@ -123,7 +71,7 @@ function FilterBotAvatar({
 }
 
 export interface MissionControlFilterBarProps {
-  /** 当前可见活跃根项计数（实时显示于页标题右侧）。 */
+  /** 当前可见活跃任务计数（实时显示于页标题右侧，与可见活跃行数 1:1 一致）。 */
   activeRootCount: number;
   /** 可选常驻 Bot 列表（已自动保留含活跃任务或已选中的已暂停 Bot）。 */
   bots: readonly MissionControlBot[];
@@ -143,9 +91,9 @@ export interface MissionControlFilterBarProps {
 }
 
 /**
- * 全局任务页顶部单层筛选栏 + 按需出现的活态 Bot 快捷信号条（零 `+ New Item`）：
- * - 第 1 行：左侧标题 + 实时活跃根项计数；右侧多选 Bot 触发器（`B` 键纵向可搜索 Popover，零横滑）+ 搜索框（`/` 聚焦）+ `活跃 / 全部` 分段切换；
- * - 第 2 行：仅当存在 `needs_you` 或 `in_progress` 的 Bot 时渲染活态快捷条，通过 `ResizeObserver` 动态裁宽并收拢溢出为 `+{K} 活跃`（绝不渲染 idle Bot）。
+ * 全局任务页顶部筛选栏（零 `+ New Item`，单一紧凑 Bot 多选下拉，绝不叠加第二排重复 Bot 芯片）：
+ * - 在顶栏右侧统一呈现单个纵向可搜索多选 Bot 下拉选择器（`B` 键稳定呼出）；
+ * - 下拉内按「活跃中 / 其余常驻」分组展示头像、纯名、待处理数与全站统一静冷蓝呼吸圆点。
  */
 export function MissionControlFilterBar({
   activeRootCount,
@@ -169,11 +117,8 @@ export function MissionControlFilterBar({
   const localSearchRef = useRef<HTMLInputElement>(null);
   const resolvedSearchRef = searchInputRef ?? localSearchRef;
   const popoverSearchRef = useRef<HTMLInputElement>(null);
-  const activeAreaRef = useRef<HTMLDivElement>(null);
-  const measureRefs = useRef<Map<string, HTMLSpanElement>>(new Map());
-  const moreMeasureRef = useRef<HTMLSpanElement>(null);
 
-  // Electron 原生 WebContentsView 遮挡协议：Popover 打开时 +1，关闭或卸载时对称归零
+  // Electron 原生 WebContentsView 遮挡协议：仅在下拉 Popover 真正开启时 +1，关闭或卸载对称归零
   useNativeBrowserOcclusion(pickerOpen);
 
   const selectedSet = useMemo(() => new Set(selectedBotIds), [selectedBotIds]);
@@ -203,53 +148,6 @@ export function MissionControlFilterBar({
     );
   }, [normalizedBotQuery, otherBots]);
 
-  const [visibleChipCount, setVisibleChipCount] = useState(activeBots.length);
-
-  const recomputeVisibleChips = useCallback(() => {
-    const area = activeAreaRef.current;
-    if (!area || activeBots.length === 0) {
-      setVisibleChipCount(activeBots.length);
-      return;
-    }
-    const availableWidth = area.clientWidth;
-    if (availableWidth <= 0) {
-      setVisibleChipCount(activeBots.length);
-      return;
-    }
-
-    const widths = activeBots.map((stat) => {
-      const el = measureRefs.current.get(stat.bot.id);
-      return el ? Math.ceil(el.getBoundingClientRect().width) : 96;
-    });
-    const moreWidth = moreMeasureRef.current
-      ? Math.ceil(moreMeasureRef.current.getBoundingClientRect().width)
-      : MORE_BTN_FALLBACK_WIDTH_PX;
-
-    const next = computeVisibleActiveChipCount(
-      widths,
-      availableWidth,
-      moreWidth,
-      CHIP_GAP_PX,
-    );
-    setVisibleChipCount(next);
-  }, [activeBots]);
-
-  useLayoutEffect(() => {
-    recomputeVisibleChips();
-  }, [recomputeVisibleChips, selectedBotIds.length]);
-
-  useEffect(() => {
-    const area = activeAreaRef.current;
-    if (!area || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => {
-      recomputeVisibleChips();
-    });
-    observer.observe(area);
-    return () => {
-      observer.disconnect();
-    };
-  }, [recomputeVisibleChips]);
-
   useEffect(() => {
     if (!pickerOpen) {
       setBotSearchQuery('');
@@ -262,12 +160,6 @@ export function MissionControlFilterBar({
       window.cancelAnimationFrame(raf);
     };
   }, [pickerOpen]);
-
-  const visibleActiveChips = activeBots.slice(0, visibleChipCount);
-  const overflowActiveCount = Math.max(
-    0,
-    activeBots.length - visibleActiveChips.length,
-  );
 
   const HeadingTag = headingLevel;
   const pageTitle = pick({ zh: '任务', en: 'Mission Control' });
@@ -309,7 +201,7 @@ export function MissionControlFilterBar({
 
   return (
     <div data-testid="mc-filter-bar" className="flex flex-col gap-2">
-      {/* 第 1 行：单层主筛选栏（严禁 + New Item） */}
+      {/* 单行顶栏：标题与计数 + 唯一 Bot 下拉选择器 + 搜索 + 范围切换 */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <div className="flex min-w-0 items-baseline gap-2.5">
           <HeadingTag
@@ -327,7 +219,7 @@ export function MissionControlFilterBar({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* 多选 Bot 触发器 + 纵向可搜索 Popover */}
+          {/* 唯一紧凑多选 Bot 下拉选择器（支持 B 快捷键随时展开） */}
           <div className="flex items-center">
             <Popover open={pickerOpen} onOpenChange={onPickerOpenChange}>
               <Tooltip>
@@ -538,8 +430,8 @@ export function MissionControlFilterBar({
                                 })}
                               </span>
                             ) : (
-                              <span className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground tabular-nums">
-                                <BrailleRunningGlyph />
+                              <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground tabular-nums">
+                                <RunningBreathDot />
                                 <span>
                                   {pick({
                                     zh: `${stat.runningCount} 运行中`,
@@ -721,98 +613,6 @@ export function MissionControlFilterBar({
           </div>
         </div>
       </div>
-
-      {/* 第 2 行：按需出现的活态 Bot 快捷信号条（零 idle Bot，ResizeObserver 动态裁宽零横滑） */}
-      {activeBots.length > 0 ? (
-        <div
-          ref={activeAreaRef}
-          data-testid="mc-live-strip"
-          className="relative flex h-[28px] min-w-0 items-center gap-1.5 overflow-hidden"
-        >
-          <div
-            data-testid="mc-live-chips"
-            className="flex min-w-0 items-center gap-1.5 overflow-hidden"
-          >
-            {visibleActiveChips.map((stat) => {
-              const selected = selectedSet.has(stat.bot.id);
-              return (
-                <button
-                  key={stat.bot.id}
-                  type="button"
-                  aria-pressed={selected}
-                  data-testid={`mc-live-chip-${stat.bot.id}`}
-                  onClick={() => {
-                    onToggleBot(stat.bot.id);
-                  }}
-                  className={cn(
-                    'ello-press-subtle inline-flex h-[26px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border pr-2 pl-1.5 text-xs whitespace-nowrap transition-[background-color,border-color,box-shadow] duration-[150ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring',
-                    selected
-                      ? 'border-ring bg-paper text-foreground shadow-[var(--paper-lift)]'
-                      : 'border-transparent bg-transparent text-foreground pointer-hover:hover:bg-foreground/[0.05]',
-                  )}
-                >
-                  <FilterBotAvatar bot={stat.bot} pureName={stat.pureName} />
-                  <span className="truncate">{stat.pureName}</span>
-                  {stat.needsYouCount > 0 ? (
-                    <span className="shrink-0 font-mono text-2xs font-semibold text-warning tabular-nums">
-                      {stat.needsYouCount}
-                    </span>
-                  ) : (
-                    <BrailleRunningGlyph />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {overflowActiveCount > 0 ? (
-            <button
-              type="button"
-              data-testid="mc-live-overflow"
-              onClick={() => {
-                onPickerOpenChange(true);
-              }}
-              className="ello-press-subtle ml-auto inline-flex h-[24px] shrink-0 items-center rounded-[var(--radius-sm)] border border-foreground/12 bg-paper px-2 text-2xs font-medium whitespace-nowrap text-muted-foreground shadow-[var(--paper-lift)] transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <span className="tabular-nums">
-                +{overflowActiveCount} {pick({ zh: '活跃', en: 'active' })}
-              </span>
-            </button>
-          ) : null}
-
-          {/* 隐藏测量克隆节点：供 ResizeObserver 精确计算每枚活态胶囊真实像素宽 */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none invisible absolute top-0 left-0 flex items-center gap-1.5 whitespace-nowrap"
-          >
-            {activeBots.map((stat) => (
-              <span
-                key={stat.bot.id}
-                ref={(el) => {
-                  if (el) {
-                    measureRefs.current.set(stat.bot.id, el);
-                  } else {
-                    measureRefs.current.delete(stat.bot.id);
-                  }
-                }}
-                className="inline-flex h-[26px] max-w-[164px] shrink-0 items-center gap-1.5 rounded-[var(--radius-sm)] border pr-2 pl-1.5 text-xs"
-              >
-                <FilterBotAvatar bot={stat.bot} pureName={stat.pureName} />
-                <span className="truncate">{stat.pureName}</span>
-                <span className="shrink-0 font-mono text-2xs tabular-nums">
-                  {stat.needsYouCount > 0 ? stat.needsYouCount : '⠋'}
-                </span>
-              </span>
-            ))}
-            <span
-              ref={moreMeasureRef}
-              className="inline-flex h-[24px] shrink-0 items-center rounded-[var(--radius-sm)] border px-2 text-2xs font-medium tabular-nums"
-            >
-              +{activeBots.length} {pick({ zh: '活跃', en: 'active' })}
-            </span>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }

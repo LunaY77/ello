@@ -7,6 +7,8 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
+
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for BotService.
@@ -31,6 +33,7 @@ type ServiceHandler interface {
 	GetInboxItem(ctx context.Context, c *app.RequestContext)
 	GetProjectMemoryTopic(ctx context.Context, c *app.RequestContext)
 	GetWorkItem(ctx context.Context, c *app.RequestContext)
+	GetWorkItemArtifactMetadata(ctx context.Context, c *app.RequestContext)
 	GetWorkItemAttachment(ctx context.Context, c *app.RequestContext)
 	GrantBotProject(ctx context.Context, c *app.RequestContext)
 	ListBotFolders(ctx context.Context, c *app.RequestContext)
@@ -40,6 +43,7 @@ type ServiceHandler interface {
 	ListBots(ctx context.Context, c *app.RequestContext)
 	ListInboxItems(ctx context.Context, c *app.RequestContext)
 	ListProjectMemory(ctx context.Context, c *app.RequestContext)
+	ListWorkItemArtifacts(ctx context.Context, c *app.RequestContext)
 	ListWorkItemComments(ctx context.Context, c *app.RequestContext)
 	ListWorkItems(ctx context.Context, c *app.RequestContext)
 	MarkBotFolderRead(ctx context.Context, c *app.RequestContext)
@@ -49,19 +53,116 @@ type ServiceHandler interface {
 	PutBotMemoryTopic(ctx context.Context, c *app.RequestContext)
 	PutBotSoul(ctx context.Context, c *app.RequestContext)
 	PutProjectMemoryTopic(ctx context.Context, c *app.RequestContext)
+	RegisterWorkItemArtifact(ctx context.Context, c *app.RequestContext)
 	RemoveWorkItemDependency(ctx context.Context, c *app.RequestContext)
 	ReorderBotFolders(ctx context.Context, c *app.RequestContext)
 	ResetBotHomeSession(ctx context.Context, c *app.RequestContext)
 	ResolveInboxItem(ctx context.Context, c *app.RequestContext)
 	ResumeBot(ctx context.Context, c *app.RequestContext)
 	RevokeBotProject(ctx context.Context, c *app.RequestContext)
+	SearchPublicMemory(ctx context.Context, c *app.RequestContext)
+	ShareWorkItem(ctx context.Context, c *app.RequestContext)
 	TriggerBotMemoryTidy(ctx context.Context, c *app.RequestContext)
 	UndoBotTidyRun(ctx context.Context, c *app.RequestContext)
 	UnmuteBot(ctx context.Context, c *app.RequestContext)
+	UnshareWorkItem(ctx context.Context, c *app.RequestContext)
 	UpdateBot(ctx context.Context, c *app.RequestContext)
 	UpdateBotFolder(ctx context.Context, c *app.RequestContext)
 	UpdateWorkItem(ctx context.Context, c *app.RequestContext)
 	UploadWorkItemAttachment(ctx context.Context, c *app.RequestContext)
+}
+
+var routeAuthPolicies = map[string]middleware.RoutePolicy{
+	"AddWorkItemComment":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"AddWorkItemDependency":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"AddWorkItemLink":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"CreateBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateBotFolder":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateWorkItem":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"DeleteBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"DeleteBotFolder":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"DeleteBotMemoryTopic":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryWrite, Idempotent: true},
+	"DeleteProjectMemoryTopic":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryWrite, Idempotent: true},
+	"DeleteWorkItem":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"DeleteWorkItemLink":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"GetBot":                      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetBotMemoryIndex":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetBotMemoryTopic":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"GetBotSoul":                  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBotsSoulRead},
+	"GetBotTidyRun":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetInboxItem":                {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetProjectMemoryTopic":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"GetWorkItem":                 {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
+	"GetWorkItemArtifactMetadata": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
+	"GetWorkItemAttachment":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
+	"GrantBotProject":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ListBotFolders":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListBotMemory":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"ListBotProjects":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListBotTidyRuns":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListBots":                    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeBotsRead},
+	"ListInboxItems":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListProjectMemory":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"ListWorkItemArtifacts":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
+	"ListWorkItemComments":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
+	"ListWorkItems":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsRead},
+	"MarkBotFolderRead":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"MuteBot":                     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"PauseBot":                    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"PutBotMemoryIndex":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"PutBotMemoryTopic":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryWrite, Idempotent: true},
+	"PutBotSoul":                  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"PutProjectMemoryTopic":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryWrite, Idempotent: true},
+	"RegisterWorkItemArtifact":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"RemoveWorkItemDependency":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"ReorderBotFolders":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ResetBotHomeSession":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ResolveInboxItem":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ResumeBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"RevokeBotProject":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"SearchPublicMemory":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMemoryRead},
+	"ShareWorkItem":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"TriggerBotMemoryTidy":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"UndoBotTidyRun":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"UnmuteBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"UnshareWorkItem":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"UpdateBot":                   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"UpdateBotFolder":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"UpdateWorkItem":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+	"UploadWorkItemAttachment":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeItemsWrite, Idempotent: true},
+}
+
+// RouteAuthPolicy returns a copy of the declarative auth policy for a BotService RPC.
+func RouteAuthPolicy(method string) (middleware.RoutePolicy, bool) {
+	policy, ok := routeAuthPolicies[method]
+	if !ok {
+		return middleware.RoutePolicy{}, false
+	}
+	if len(policy.Roles) > 0 {
+		policy.Roles = append([]middleware.Role(nil), policy.Roles...)
+	}
+	return policy, true
+}
+
+// RegisterProtected mounts all BotService routes onto r with declarative
+// authentication, RBAC, scope, idempotency, and drain policies from idl/public/bot.proto.
+// Any extraMW handlers execute after the route auth policy and before the handler.
+func RegisterProtected(
+	r route.IRouter,
+	h ServiceHandler,
+	cfg middleware.RouteMiddlewareConfig,
+	extraMW ...app.HandlerFunc,
+) {
+	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
+		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
+		if len(extraMW) == 0 {
+			return chain
+		}
+		out := make([]app.HandlerFunc, 0, len(chain)+len(extraMW))
+		out = append(out, chain...)
+		out = append(out, extraMW...)
+		return out
+	})
 }
 
 // Register mounts all BotService routes onto r with optional common middleware.
@@ -125,6 +226,9 @@ func RegisterWithMiddleware(
 	mount("DELETE", "/v1/items/:item_id", "DeleteWorkItem", h.DeleteWorkItem)
 	mount("GET", "/v1/items/:item_id", "GetWorkItem", h.GetWorkItem)
 	mount("PATCH", "/v1/items/:item_id", "UpdateWorkItem", h.UpdateWorkItem)
+	mount("GET", "/v1/items/:item_id/artifacts", "ListWorkItemArtifacts", h.ListWorkItemArtifacts)
+	mount("POST", "/v1/items/:item_id/artifacts", "RegisterWorkItemArtifact", h.RegisterWorkItemArtifact)
+	mount("GET", "/v1/items/:item_id/artifacts/metadata", "GetWorkItemArtifactMetadata", h.GetWorkItemArtifactMetadata)
 	mount("POST", "/v1/items/:item_id/attachments", "UploadWorkItemAttachment", h.UploadWorkItemAttachment)
 	mount("GET", "/v1/items/:item_id/attachments/:filename", "GetWorkItemAttachment", h.GetWorkItemAttachment)
 	mount("GET", "/v1/items/:item_id/comments", "ListWorkItemComments", h.ListWorkItemComments)
@@ -133,6 +237,9 @@ func RegisterWithMiddleware(
 	mount("DELETE", "/v1/items/:item_id/dependencies/:depends_on_item_id", "RemoveWorkItemDependency", h.RemoveWorkItemDependency)
 	mount("POST", "/v1/items/:item_id/links", "AddWorkItemLink", h.AddWorkItemLink)
 	mount("DELETE", "/v1/items/:item_id/links/:link_id", "DeleteWorkItemLink", h.DeleteWorkItemLink)
+	mount("POST", "/v1/items/:item_id/share", "ShareWorkItem", h.ShareWorkItem)
+	mount("DELETE", "/v1/items/:item_id/share/:bot_id", "UnshareWorkItem", h.UnshareWorkItem)
+	mount("POST", "/v1/memory/search", "SearchPublicMemory", h.SearchPublicMemory)
 	mount("GET", "/v1/projects/:project_id/memory", "ListProjectMemory", h.ListProjectMemory)
 	mount("DELETE", "/v1/projects/:project_id/memory/:topic", "DeleteProjectMemoryTopic", h.DeleteProjectMemoryTopic)
 	mount("GET", "/v1/projects/:project_id/memory/:topic", "GetProjectMemoryTopic", h.GetProjectMemoryTopic)

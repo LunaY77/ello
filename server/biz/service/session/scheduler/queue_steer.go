@@ -216,7 +216,10 @@ func (s *RunScheduler) PromoteQueueItemWithOptions(
 			active.mu.Lock()
 			active.drainQueueOnExit = true
 			active.mu.Unlock()
-			s.cancelActiveRun(ctx, active)
+			if cErr := s.cancelActiveRun(ctx, active); cErr != nil {
+				s.logger.WarnContext(ctx, "scheduler: promote interrupt cancel active run returned error",
+					"session_id", sessionID, "run_id", active.runID, "err", cErr)
+			}
 			ls := liveSteer
 			return &PromoteQueueResult{
 				Item:                 promoted,
@@ -421,7 +424,10 @@ func (s *RunScheduler) handleInterruptSubmissionLocked(
 	active.mu.Lock()
 	active.drainQueueOnExit = true
 	active.mu.Unlock()
-	s.cancelActiveRun(ctx, active)
+	if cErr := s.cancelActiveRun(ctx, active); cErr != nil {
+		s.logger.WarnContext(ctx, "scheduler: interrupt submission cancel active run returned error",
+			"session_id", sessRow.ID, "run_id", active.runID, "err", cErr)
+	}
 	runID := active.runID
 	return RunSubmissionResult{
 		Disposition:  DispositionInterrupting,

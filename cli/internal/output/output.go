@@ -1,132 +1,94 @@
-// Package output renders structured JSON and tabular CLI output.
+// Package output renders compact deterministic JSON results, RFC 7807 error
+// envelopes, field projections, and 16 KiB bounded pagination for the ello CLI.
 package output
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
-	"os"
 	"strings"
-	"text/tabwriter"
 )
 
-// ErrorEnvelope is the uniform structured error format printed by ello CLI
-// when a command or API call fails.
+// Semantic process exit codes shared across all ello CLI subcommands.
+const (
+	ExitOK         = 0 // Command succeeded.
+	ExitRuntime    = 1 // Server, transport, or managed subcommand execution failure.
+	ExitValidation = 2 // Flag, argument, or untrusted input validation failure.
+	ExitAuth       = 3 // Authentication, credential completeness, or scope denial.
+	ExitNotFound   = 4 // Target resource or route does not exist.
+	ExitConflict   = 5 // Optimistic lock conflict or safety guard rejection.
+)
+
+// NextAction describes one concrete follow-up CLI command suggested to an Agent.
+type NextAction struct {
+	Command     string `json:"command"`
+	Description string `json:"description,omitempty"`
+}
+
+// ErrorDetail carries RFC 7807 structured error metadata for self-healing
+// Agent and script callers.
+type ErrorDetail struct {
+	Type              string         `json:"type"`
+	Code              string         `json:"code"`
+	Message           string         `json:"message"`
+	Hint              string         `json:"hint,omitempty"`
+	Retryable         bool           `json:"retryable"`
+	RetryAfterSeconds *int           `json:"retry_after_seconds,omitempty"`
+	Details           map[string]any `json:"details,omitempty"`
+	Guidance          string         `json:"guidance,omitempty"`
+	NextActions       []NextAction   `json:"next_actions,omitempty"`
+}
+
+// ErrorEnvelope is the uniform RFC 7807 JSON error envelope emitted to stderr.
 type ErrorEnvelope struct {
-	OK        bool           `json:"ok"`
-	ErrorCode string         `json:"error_code"`
-	Message   string         `json:"message"`
-	UsageHint string         `json:"usage_hint,omitempty"`
-	Details   map[string]any `json:"details,omitempty"`
+	OK    bool        `json:"ok"`
+	Error ErrorDetail `json:"error"`
 }
 
-// Printer writes command results to stdout/stderr in JSON or plain table format.
+// Printer writes compact deterministic JSON results to Out and RFC 7807 error
+// envelopes to Err.
 type Printer struct {
-	Out      io.Writer
-	Err      io.Writer
-	JSONMode bool
-	IsTTY    bool
+	Out io.Writer
+	Err io.Writer
 }
 
-// DetectTTY reports whether w is backed by an interactive character device.
-func DetectTTY(w io.Writer) bool {
-	f, ok := w.(*os.File)
-	if !ok || f == nil {
-		return false
-	}
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	return (fi.Mode() & os.ModeCharDevice) != 0
-}
-
-// NewPrinter constructs a Printer. JSONMode defaults to true for predictable
-// automation and Agent consumption.
-func NewPrinter(out, errOut io.Writer, jsonMode, isTTY bool) *Printer {
+// NewPrinter constructs a Printer targeting out (stdout) and errOut (stderr).
+func NewPrinter(out, errOut io.Writer) *Printer {
 	return &Printer{
-		Out:      out,
-		Err:      errOut,
-		JSONMode: jsonMode,
-		IsTTY:    isTTY,
+		Out: out,
+		Err: errOut,
 	}
 }
 
-// WriteJSON encodes v as formatted JSON onto Out.
+// ErrorTypeURI formats a stable RFC 7807 URN error type identifier from code.
+func ErrorTypeURI(code string) string {
+	clean := strings.ToLower(strings.TrimSpace(code))
+	if clean == "" {
+		clean = "unknown_error"
+	}
+	clean = strings.ReplaceAll(clean, " ", "_")
+	return "urn:ello:error:" + clean
+}
+
+// WriteJSON encodes v as compact single-line deterministic JSON onto Out.
 func (p *Printer) WriteJSON(v any) error {
 	enc := json.NewEncoder(p.Out)
 	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
 	return enc.Encode(v)
 }
 
-// WriteError emits a structured ErrorEnvelope. In JSONMode it prints JSON to
-// Err; otherwise it writes a concise human-readable line with optional hint.
-func (p *Printer) WriteError(code, message, usageHint string) error {
-	return p.WriteErrorWithDetails(code, message, usageHint, nil)
-}
-
-// WriteErrorWithDetails emits a structured ErrorEnvelope with optional details.
-func (p *Printer) WriteErrorWithDetails(code, message, usageHint string, details map[string]any) error {
+// WriteError emits an RFC 7807 ErrorEnvelope to Err as compact JSON.
+func (p *Printer) WriteError(detail ErrorDetail) error {
+	if strings.TrimSpace(detail.Code) == "" {
+		detail.Code = "INTERNAL_ERROR"
+	}
+	if strings.TrimSpace(detail.Type) == "" {
+		detail.Type = ErrorTypeURI(detail.Code)
+	}
 	env := ErrorEnvelope{
-		OK:        false,
-		ErrorCode: code,
-		Message:   message,
-		UsageHint: usageHint,
-		Details:   details,
+		OK:    false,
+		Error: detail,
 	}
-	if p.JSONMode {
-		enc := json.NewEncoder(p.Err)
-		enc.SetEscapeHTML(false)
-		return enc.Encode(env)
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "error [%s]: %s\n", env.ErrorCode, env.Message)
-	if env.UsageHint != "" {
-		fmt.Fprintf(&b, "hint: %s\n", env.UsageHint)
-	}
-	_, err := io.WriteString(p.Err, b.String())
-	return err
-}
-
-// WriteLine writes a single plain-text line to Out.
-func (p *Printer) WriteLine(line string) error {
-	_, err := fmt.Fprintln(p.Out, line)
-	return err
-}
-
-// WriteKV renders aligned key-value pairs using text/tabwriter without ANSI
-// decoration when IsTTY is false.
-func (p *Printer) WriteKV(pairs [][2]string) error {
-	rows := make([][]string, 0, len(pairs))
-	for _, pair := range pairs {
-		rows = append(rows, []string{pair[0], pair[1]})
-	}
-	return p.WriteTable(nil, rows)
-}
-
-// WriteTable renders headers and rows via text/tabwriter without ANSI escape
-// sequences when IsTTY is false.
-func (p *Printer) WriteTable(headers []string, rows [][]string) error {
-	tw := tabwriter.NewWriter(p.Out, 0, 4, 2, ' ', 0)
-	if len(headers) > 0 {
-		if _, err := fmt.Fprintln(tw, strings.Join(headers, "\t")); err != nil {
-			return err
-		}
-		if p.IsTTY {
-			sep := make([]string, len(headers))
-			for i, h := range headers {
-				sep[i] = strings.Repeat("-", len(h))
-			}
-			if _, err := fmt.Fprintln(tw, strings.Join(sep, "\t")); err != nil {
-				return err
-			}
-		}
-	}
-	for _, row := range rows {
-		if _, err := fmt.Fprintln(tw, strings.Join(row, "\t")); err != nil {
-			return err
-		}
-	}
-	return tw.Flush()
+	enc := json.NewEncoder(p.Err)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(env)
 }

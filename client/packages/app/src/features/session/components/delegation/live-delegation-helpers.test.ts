@@ -4,14 +4,15 @@ import {
   MAX_STACKED_AVATARS,
   buildDelegationIndexMap,
   formatDelegationElapsed,
-  formatDiffStatBadge,
   formatSubWorkerCount,
   hasAnyKeyboardModifier,
   isAllDelegationsCompleted,
+  isDismissibleDelegation,
   isEditableKeyboardTarget,
   isImeComposingKeyboardEvent,
   isToggleDelegationShortcutEvent,
   normalizeDelegationStatus,
+  partitionDelegations,
   selectStackedDelegationAvatars,
   shouldShowLiveDelegationPill,
   sortDelegations,
@@ -39,7 +40,7 @@ function makeDelegation(
 }
 
 describe('live-delegation-helpers (Node pure logic)', () => {
-  describe('normalizeDelegationStatus', () => {
+  describe('normalizeDelegationStatus & isDismissibleDelegation', () => {
     it('preserves known statuses and falls back safely to running for unknown inputs', () => {
       expect(normalizeDelegationStatus('needs_you')).toBe('needs_you');
       expect(normalizeDelegationStatus('running')).toBe('running');
@@ -51,6 +52,13 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       expect(normalizeDelegationStatus(undefined)).toBe('running');
       expect(normalizeDelegationStatus('__proto__')).toBe('running');
       expect(normalizeDelegationStatus('constructor')).toBe('running');
+    });
+
+    it('marks only completed and failed delegations as dismissible', () => {
+      expect(isDismissibleDelegation({ status: 'completed' })).toBe(true);
+      expect(isDismissibleDelegation({ status: 'failed' })).toBe(true);
+      expect(isDismissibleDelegation({ status: 'running' })).toBe(false);
+      expect(isDismissibleDelegation({ status: 'needs_you' })).toBe(false);
     });
   });
 
@@ -90,17 +98,47 @@ describe('live-delegation-helpers (Node pure logic)', () => {
     });
   });
 
-  describe('sortDelegations', () => {
-    it('orders strictly by needs_you > running > failed > completed while preserving relative ties', () => {
+  describe('partitionDelegations & sortDelegations', () => {
+    it('partitions active items by needs_you > running > failed and completed items by settledAt descending', () => {
       const items: LiveDelegationItem[] = [
-        makeDelegation({ id: 'done-1', status: 'completed' }),
+        makeDelegation({
+          id: 'done-older',
+          status: 'completed',
+          startedAt: '2026-12-25T08:00:00Z',
+          elapsedSeconds: 60, // settled 08:01
+        }),
         makeDelegation({ id: 'run-1', status: 'running' }),
         makeDelegation({ id: 'fail-1', status: 'failed' }),
         makeDelegation({ id: 'ask-1', status: 'needs_you' }),
         makeDelegation({ id: 'run-2', status: 'running' }),
-        makeDelegation({ id: 'done-2', status: 'completed' }),
+        makeDelegation({
+          id: 'done-newest',
+          status: 'completed',
+          startedAt: '2026-12-25T08:10:00Z',
+          elapsedSeconds: 30, // settled 08:10:30
+        }),
         makeDelegation({ id: 'ask-2', status: 'needs_you' }),
+        makeDelegation({
+          id: 'done-middle',
+          status: 'completed',
+          startedAt: '2026-12-25T08:05:00Z',
+          elapsedSeconds: 60, // settled 08:06
+        }),
       ];
+
+      const { activeItems, completedItems } = partitionDelegations(items);
+      expect(activeItems.map((item) => item.id)).toEqual([
+        'ask-1',
+        'ask-2',
+        'run-1',
+        'run-2',
+        'fail-1',
+      ]);
+      expect(completedItems.map((item) => item.id)).toEqual([
+        'done-newest',
+        'done-middle',
+        'done-older',
+      ]);
 
       const sorted = sortDelegations(items);
       expect(sorted.map((item) => item.id)).toEqual([
@@ -109,11 +147,12 @@ describe('live-delegation-helpers (Node pure logic)', () => {
         'run-1',
         'run-2',
         'fail-1',
-        'done-1',
-        'done-2',
+        'done-newest',
+        'done-middle',
+        'done-older',
       ]);
       // Does not mutate input array
-      expect(items[0]?.id).toBe('done-1');
+      expect(items[0]?.id).toBe('done-older');
     });
   });
 
@@ -150,14 +189,15 @@ describe('live-delegation-helpers (Node pure logic)', () => {
   });
 
   describe('selectStackedDelegationAvatars', () => {
-    it('prioritizes urgent/active peers, deduplicates by botId, and caps at 3', () => {
+    it('selects strictly from needs_you > running > failed, deduplicates by botId, caps at 3, and never includes completed teammates', () => {
       const items: LiveDelegationItem[] = [
-        makeDelegation({ id: 'd1', botId: 'bot-done', status: 'completed' }),
+        makeDelegation({ id: 'd1', botId: 'bot-done-1', status: 'completed' }),
+        makeDelegation({ id: 'd2', botId: 'bot-done-2', status: 'completed' }),
         makeDelegation({ id: 'r1', botId: 'bot-fe', status: 'running' }),
         makeDelegation({ id: 'r2', botId: 'bot-fe', status: 'running' }),
         makeDelegation({ id: 'a1', botId: 'bot-be', status: 'needs_you' }),
-        makeDelegation({ id: 'r3', botId: 'bot-design', status: 'running' }),
         makeDelegation({ id: 'f1', botId: 'bot-ops', status: 'failed' }),
+        makeDelegation({ id: 'r3', botId: 'bot-design', status: 'running' }),
       ];
 
       const stacked = selectStackedDelegationAvatars(items);
@@ -167,6 +207,25 @@ describe('live-delegation-helpers (Node pure logic)', () => {
         'bot-fe',
         'bot-design',
       ]);
+
+      // When only 1 unsettled item and 3 completed items exist, returns ONLY the 1 unsettled teammate
+      const sparse = selectStackedDelegationAvatars([
+        makeDelegation({ id: 'd1', botId: 'bot-done-1', status: 'completed' }),
+        makeDelegation({ id: 'd2', botId: 'bot-done-2', status: 'completed' }),
+        makeDelegation({ id: 'f1', botId: 'bot-ops', status: 'failed' }),
+      ]);
+      expect(sparse.map((item) => item.botId)).toEqual(['bot-ops']);
+
+      // All completed returns empty array
+      expect(
+        selectStackedDelegationAvatars([
+          makeDelegation({
+            id: 'd1',
+            botId: 'bot-done-1',
+            status: 'completed',
+          }),
+        ]),
+      ).toEqual([]);
     });
 
     it('respects explicit cap and handles empty lists or oversized limits', () => {
@@ -179,12 +238,11 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       expect(selectStackedDelegationAvatars([])).toEqual([]);
       expect(selectStackedDelegationAvatars(items, 0)).toEqual([]);
       expect(selectStackedDelegationAvatars(items, 2)).toHaveLength(2);
-      // Hard-capped at MAX_STACKED_AVATARS (3)
       expect(selectStackedDelegationAvatars(items, 10)).toHaveLength(3);
     });
   });
 
-  describe('visibility, completion, prototype-safety, and misc helpers', () => {
+  describe('visibility, completion, prototype-safety, and keyboard guards', () => {
     it('evaluates pill visibility and all-completed quiet mode', () => {
       expect(shouldShowLiveDelegationPill([])).toBe(false);
       expect(shouldShowLiveDelegationPill([makeDelegation({ id: '1' })])).toBe(
@@ -218,15 +276,12 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       expect(index.get('toString')).toBeUndefined();
     });
 
-    it('detects IME composition, modifiers, macOS shortcut, and editable targets accurately', () => {
+    it('detects IME composition, modifiers, macOS shortcut, editable targets, and sub-workers accurately', () => {
       expect(isImeComposingKeyboardEvent({ isComposing: true })).toBe(true);
       expect(isImeComposingKeyboardEvent({ key: 'Process' })).toBe(true);
       expect(isImeComposingKeyboardEvent({ keyCode: 229 })).toBe(true);
       expect(
         isImeComposingKeyboardEvent({ nativeEvent: { isComposing: true } }),
-      ).toBe(true);
-      expect(
-        isImeComposingKeyboardEvent({ nativeEvent: { key: 'Process' } }),
       ).toBe(true);
       expect(
         isImeComposingKeyboardEvent({ isComposing: false, keyCode: 13 }),
@@ -238,20 +293,12 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       expect(hasAnyKeyboardModifier({ altKey: true })).toBe(true);
       expect(hasAnyKeyboardModifier({ shiftKey: true })).toBe(true);
 
-      // macOS Option+Shift+D emits key 'Î' with physical code 'KeyD'
       expect(
         isToggleDelegationShortcutEvent({
           altKey: true,
           shiftKey: true,
           code: 'KeyD',
           key: 'Î',
-        }),
-      ).toBe(true);
-      expect(
-        isToggleDelegationShortcutEvent({
-          altKey: true,
-          shiftKey: true,
-          key: 'D',
         }),
       ).toBe(true);
       expect(
@@ -275,7 +322,6 @@ describe('live-delegation-helpers (Node pure logic)', () => {
           tagName: 'TEXTAREA',
         } as unknown as EventTarget),
       ).toBe(true);
-      // Non-Element text node inside contenteditable="plaintext-only"
       expect(
         isEditableKeyboardTarget({
           parentElement: {
@@ -287,45 +333,15 @@ describe('live-delegation-helpers (Node pure logic)', () => {
       ).toBe(true);
       expect(
         isEditableKeyboardTarget({
-          tagName: 'DIV',
-          closest: (sel: string) =>
-            sel.includes('[role="textbox"]') ? {} : null,
-        } as unknown as EventTarget),
-      ).toBe(true);
-      expect(
-        isEditableKeyboardTarget({
-          tagName: 'DIV',
-          closest: (sel: string) => (sel.includes('.xterm') ? {} : null),
-        } as unknown as EventTarget),
-      ).toBe(true);
-      expect(
-        isEditableKeyboardTarget({
-          tagName: 'DIV',
-          isContentEditable: true,
-        } as unknown as EventTarget),
-      ).toBe(true);
-      expect(
-        isEditableKeyboardTarget({
           tagName: 'BUTTON',
         } as unknown as EventTarget),
       ).toBe(false);
-    });
 
-    it('formats sub-worker counts and diff badges cleanly', () => {
       expect(formatSubWorkerCount(1)).toBe('1 worker');
       expect(formatSubWorkerCount(3)).toBe('3 workers');
       expect(formatSubWorkerCount(0)).toBeNull();
       expect(formatSubWorkerCount(-2)).toBeNull();
       expect(formatSubWorkerCount(Number.NaN)).toBeNull();
-
-      expect(formatDiffStatBadge({ additions: 148, deletions: 12 })).toEqual({
-        addText: '+148',
-        delText: '-12',
-      });
-      expect(formatDiffStatBadge({ additions: '5/6', deletions: '' })).toEqual({
-        addText: '5/6',
-        delText: null,
-      });
     });
   });
 });

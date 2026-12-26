@@ -115,6 +115,10 @@ func (s *DeviceAuthService) IssueStreamTicket(
 
 func resolveAllowedStreamChannels(role middleware.Role, ch string) ([]string, error) {
 	switch role {
+	case middleware.RoleAgentRun:
+		return nil, errno.Forbidden.
+			WithMessage("Agent runs are not permitted to request stream tickets.").
+			WithDetails(map[string]string{"role": string(role)})
 	case middleware.RoleExecutionNode, middleware.RoleRemoteNode:
 		if ch != "" && ch != "host_bridge" {
 			return nil, errno.Forbidden.

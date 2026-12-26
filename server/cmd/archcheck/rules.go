@@ -144,7 +144,7 @@ func (st *scanState) appendMissingBindFindings() {
 				Rule:   ruleDIMissingBind,
 				File:   pkgDir,
 				Count:  1,
-				Detail: "DI handler package must call pack.Bind, pack.BindPatch, pack.BindOptional, or BindAndValidate",
+				Detail: "DI handler package must call pack.Bind, pack.BindPatch, pack.BindOptional, pack.Run*, or BindAndValidate",
 			})
 		}
 	}

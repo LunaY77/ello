@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { NewWorkflowDialog } from './NewWorkflowDialog';
 import { WorkflowsView } from './WorkflowsView';
 
-import { getOverlaysActions } from '@/store/overlays';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
@@ -17,25 +17,50 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
   beforeEach(() => {
     getPrefsActions().setLocale('zh-CN');
     getOverlaysActions().openDialog(null);
+    getOverlaysActions().closeOverlays();
   });
 
-  it('lists workflows, runs one immediately, and toggles enabled switch', async () => {
+  it('uses unified automation copy without duplicate h1, formats natural schedules, hides opaque Feishu IDs, runs immediately, and toggles switch', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    if (backend.workflows[1]) {
+      backend.workflows[1].trigger_kind = 'interval';
+      backend.workflows[1].schedule_expr = '3600';
+      backend.workflows[1].target_connector_id =
+        backend.connectors.find((c) => c.kind === 'feishu')?.id ?? null;
+      backend.workflows[1].target_peer_id = 'ou_chenmingyu_01';
+    }
+    if (backend.workflows[2]) {
+      backend.workflows[2].trigger_kind = 'cron';
+      backend.workflows[2].schedule_expr = '0 9 * * 1-5';
+    }
     renderWithProviders(<WorkflowsView />, {
       shell: createTestShell(backend),
     });
 
-    const list = await screen.findByRole('list', { name: '工作流' });
+    const list = await screen.findByRole('list', { name: '自动化' });
+    // No duplicate page-level h1 header bar (global TopBar breadcrumb owns the title)
+    expect(document.querySelectorAll('h1')).toHaveLength(0);
     const items = within(list).getAllByRole('listitem');
     expect(items).toHaveLength(3);
 
     const first = items[0];
     if (!first) throw new Error('missing first workflow');
     expect(first).toHaveTextContent('每日技术早报');
-    expect(first).toHaveTextContent('0 8 * * *');
+    expect(first).toHaveTextContent('每天 08:00');
+    expect(first).not.toHaveTextContent('cron: 0 8 * * *');
     expect(first).toHaveTextContent('Daily Brief');
-    expect(first).toHaveTextContent('QQ');
+
+    const second = items[1];
+    if (!second) throw new Error('missing second workflow');
+    expect(second).toHaveTextContent('每小时');
+    expect(second).not.toHaveTextContent('interval: 3600');
+    expect(second).not.toHaveTextContent('ou_chenmingyu_01');
+
+    const third = items[2];
+    if (!third) throw new Error('missing third workflow');
+    expect(third).toHaveTextContent('工作日 09:00');
+    expect(third).not.toHaveTextContent('0 9 * * 1-5');
 
     // Run now -> dispatches POST /v1/workflows/{id}/run (202 Accepted)
     await user.click(within(first).getByRole('button', { name: '立即运行' }));
@@ -62,7 +87,7 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     ).toBeDisabled();
   });
 
-  it('creates a new workflow through NewWorkflowDialog', async () => {
+  it('creates a new automation through NewWorkflowDialog', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
@@ -73,8 +98,8 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByRole('list', { name: '工作流' });
-    await user.click(screen.getByRole('button', { name: '新建工作流' }));
+    await screen.findByRole('list', { name: '自动化' });
+    await user.click(screen.getByRole('button', { name: '新建自动化' }));
 
     const dialog = await screen.findByRole('dialog');
     await user.type(within(dialog).getByLabelText('名称'), '周五发布巡检');
@@ -90,18 +115,18 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     );
   });
 
-  it('edits and deletes a workflow with confirmation and localizes run history status', async () => {
+  it('edits and deletes an automation with confirmation and formats run history durations', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<WorkflowsView />, {
       shell: createTestShell(backend),
     });
 
-    const list = await screen.findByRole('list', { name: '工作流' });
+    const list = await screen.findByRole('list', { name: '自动化' });
     const first = within(list).getAllByRole('listitem')[0];
     if (!first) throw new Error('missing first workflow');
 
-    // Edit workflow via pencil button
+    // Edit automation via pencil button
     await user.click(
       within(first).getByRole('button', { name: /编辑 每日技术早报/ }),
     );
@@ -117,7 +142,7 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     });
     expect(await screen.findByText('每日技术晨报')).toBeInTheDocument();
 
-    // Delete workflow via confirmation dialog
+    // Delete automation via confirmation dialog
     await user.click(screen.getByRole('button', { name: /删除 每日技术晨报/ }));
     const deleteDialog = await screen.findByRole('dialog');
     await user.click(
@@ -134,17 +159,17 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     });
   });
 
-  it('renders empty state when no workflows exist', async () => {
+  it('renders empty state when no automations exist', async () => {
     const backend = new FakeBackend();
     backend.workflows = [];
     renderWithProviders(<WorkflowsView />, {
       shell: createTestShell(backend),
     });
 
-    expect(await screen.findByText('还没有工作流')).toBeInTheDocument();
+    expect(await screen.findByText('还没有自动化')).toBeInTheDocument();
   });
 
-  it('uses real github.* event defaults, submits target_peer_id for external connectors, and navigates to run session_id from drawer', async () => {
+  it('uses real github.* event defaults, submits target_peer_id, formats human duration in drawer, and navigates to run session_id', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const firstWf = backend.workflows[0];
@@ -160,7 +185,7 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
         precheck_exit: null,
         precheck_output: null,
         delivery_status: null,
-        duration_ms: 42,
+        duration_ms: 18420,
         error_message: null,
         started_at: '2026-12-20T01:00:00.000Z',
         ended_at: null,
@@ -190,21 +215,23 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
       { shell: createTestShell(backend) },
     );
 
-    const list = await screen.findByRole('list', { name: '工作流' });
+    const list = await screen.findByRole('list', { name: '自动化' });
     const firstRow = within(list).getAllByRole('listitem')[0];
     if (!firstRow) throw new Error('missing first workflow row');
 
-    // Open run history drawer -> localizes prechecking & queued and jumps to session_id
+    // Open run history drawer -> localizes prechecking & queued, formats 18420ms -> 18.4 秒, and jumps to session_id
     await user.click(
       within(firstRow).getByRole('button', { name: '运行历史' }),
     );
     expect(await within(firstRow).findByText('前置检查中')).toBeInTheDocument();
     expect(within(firstRow).getByText('排队中')).toBeInTheDocument();
+    expect(within(firstRow).getByText('18.4 秒')).toBeInTheDocument();
+    expect(firstRow.textContent).not.toContain('18420ms');
     await user.click(screen.getByTestId('workflow-run-session-wfr_jump_1'));
     expect(window.location.hash).toBe('#/s/sess_wf_target_329');
 
     // Open NewWorkflowDialog -> defaults to In-app only; switching to Event defaults to github.ci_failed
-    await user.click(screen.getByRole('button', { name: '新建工作流' }));
+    await user.click(screen.getByRole('button', { name: '新建自动化' }));
     const dialog = await screen.findByRole('dialog');
     await user.type(within(dialog).getByLabelText('名称'), 'CI 失败飞书告警');
 
@@ -243,10 +270,12 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     });
   });
 
-  it('renders lightweight Waiting (once) section for once workflows with condition and one-click cancel', async () => {
+  it('renders lightweight Waiting (once) section with natural event text, task title link (hiding raw witem_*), and one-click cancel', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const botId = backend.bots[0]?.id ?? 'bot_lead';
+    const seededItem = backend.workItems[0];
+    const linkedItemId = seededItem?.id ?? 'witem_343';
     backend.workflows.push({
       id: 'wf_wait_pr_343',
       name: '监听 PR #343 CI 检查',
@@ -270,7 +299,7 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
       revision: 1,
       once: true,
       deadline_at: '2026-12-21T10:00:00.000Z',
-      work_item_id: 'witem_343',
+      work_item_id: linkedItemId,
       created_at: '2026-12-20T01:00:00.000Z',
       updated_at: '2026-12-20T01:00:00.000Z',
     });
@@ -284,8 +313,22 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     );
     expect(waitSection).toHaveTextContent('等待中（一次）');
     expect(waitSection).toHaveTextContent('监听 PR #343 CI 检查');
-    expect(waitSection).toHaveTextContent('event: github.pr_checks_finished');
-    expect(waitSection).toHaveTextContent('witem_343');
+    expect(waitSection).toHaveTextContent('PR 检查完成');
+    expect(waitSection).not.toHaveTextContent(
+      'event: github.pr_checks_finished',
+    );
+    expect(waitSection).not.toHaveTextContent(linkedItemId);
+
+    const taskLink = await within(waitSection).findByTestId(
+      'once-wait-work-item-link-wf_wait_pr_343',
+    );
+    if (seededItem) {
+      await waitFor(() => {
+        expect(taskLink).toHaveTextContent(seededItem.title);
+      });
+    }
+    await user.click(taskLink);
+    expect(getOverlaysState().deck?.itemId).toBe(linkedItemId);
 
     await user.click(
       within(waitSection).getByTestId('cancel-once-wait-wf_wait_pr_343'),

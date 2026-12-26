@@ -115,6 +115,29 @@ function createCrossBotSampleItems(
       ],
       activities: [
         {
+          id: 'act-0',
+          kind: 'question',
+          authorKind: 'bot',
+          authorBotId: 'bot-lead',
+          authorAvatar: 'preset:lead',
+          authorName: pick({ zh: '主控', en: 'Lead' }),
+          text: pick({
+            zh: '合并后仅提示一次并附空间占用，有未提交改动永不提示删除。',
+            en: 'Prompt once after merge with disk usage; never offer deleting dirty worktrees.',
+          }),
+          foldedAskQuestion: pick({
+            zh: '工作树清理规则怎么定？',
+            en: 'Worktree cleanup policy?',
+          }),
+          foldedAnswerText: pick({
+            zh: '合并后只提示一次并附上占用空间；有未提交改动的工作树永远不提示删除。',
+            en: 'Prompt once after merge with disk usage; never suggest deleting dirty worktrees.',
+          }),
+          timestampLabel: '11:12',
+          cardTone: 'quiet',
+          source: null,
+        },
+        {
           id: 'act-1',
           kind: 'comment',
           authorKind: 'user',
@@ -140,7 +163,7 @@ function createCrossBotSampleItems(
           authorName: pick({ zh: '主控', en: 'Lead' }),
           text: pick({
             zh: '设置页方案会撞上连接器拆分，建议挪到 1 月。',
-            en: 'Settings overhaul overlaps connector split; recommend deferring to January.',
+            en: 'Settings layout overlaps connector split; recommend deferring to January.',
           }),
           timestampLabel: '11:40',
           source: {
@@ -153,14 +176,18 @@ function createCrossBotSampleItems(
         },
         {
           id: 'act-3',
-          kind: 'system',
-          authorKind: 'system',
-          authorName: 'System',
+          kind: 'status',
+          authorKind: 'bot',
+          authorBotId: 'bot-lead',
+          authorAvatar: 'preset:lead',
+          authorName: pick({ zh: '主控', en: 'Lead' }),
           text: pick({
-            zh: '状态已更新为「等你处理」',
-            en: 'Status changed to Needs you',
+            zh: '将状态调整为',
+            en: 'changed status to',
           }),
+          statusTarget: 'needs_you',
           timestampLabel: '11:40',
+          cardTone: 'quiet',
           source: null,
         },
       ],
@@ -168,7 +195,11 @@ function createCrossBotSampleItems(
         askId: 'ask-release-scope',
         prompt: pick({
           zh: '设置页方案放 12 月还是 1 月？',
-          en: 'Ship settings overhaul in December or January?',
+          en: 'Ship settings layout in December or January?',
+        }),
+        description: pick({
+          zh: '两条分支都会改到顶栏壳层，合并预计多花两天回归。',
+          en: 'Both branches edit the top chrome and add roughly two days of merge verification.',
         }),
         options: [
           {
@@ -215,6 +246,18 @@ function createCrossBotSampleItems(
             timestampLabel: '11:02',
           },
           {
+            id: 'm-11-proc',
+            nodeId: 'n-proc-1',
+            seq: 11.5,
+            runId: 'run-lead-1',
+            role: 'process',
+            content: pick({
+              zh: '已思考 · 读取了 3 个文件',
+              en: 'Thought · Read 3 files',
+            }),
+            processDetails: ['read_file', 'grep', 'git_diff'],
+          },
+          {
             id: 'm-12',
             nodeId: 'n-bot-1',
             seq: 12,
@@ -222,7 +265,7 @@ function createCrossBotSampleItems(
             role: 'assistant',
             content: pick({
               zh: '候选有三件：连接器拆分、发布流程、设置页方案。我先看它们会不会改到同一批文件。',
-              en: 'Three candidates: connector split, release pipeline, and settings overhaul. Checking file overlap first.',
+              en: 'Three candidates: connector split, release pipeline, and settings layout. Checking file overlap first.',
             }),
             attachments: [
               {
@@ -285,8 +328,20 @@ function createCrossBotSampleItems(
             role: 'assistant',
             content: pick({
               zh: '查过了：设置页方案和连接器拆分会改到同一批文件，一起放要多花两天合并。\n我建议 12 月只放连接器拆分和发布流程。',
-              en: 'Checked: settings overhaul and connector split touch the same files and add 2 merge days.\nI recommend shipping only connector split and release pipeline in December.',
+              en: 'Checked: settings layout and connector split touch the same files and add 2 merge days.\nI recommend shipping only connector split and release pipeline in December.',
             }),
+          },
+          {
+            id: 'm-16-anchor',
+            nodeId: 'n-act-ask',
+            seq: 18,
+            runId: 'run-lead-2',
+            role: 'needs_you_anchor',
+            content: pick({
+              zh: '设置页方案放 12 月还是 1 月？',
+              en: 'Ship settings layout in December or January?',
+            }),
+            timestampLabel: '11:40',
           },
         ],
       },
@@ -957,298 +1012,257 @@ export const MultiSelectAndAttachments: Story = {
   },
 };
 
-/** 3. 子任务 / 前置阻塞依赖无缝切卡 + PR/文件/Honest Relay 芯片 + Swarm/watch-pr 经过时间线。 */
-export const SubtasksDependenciesAndSwarm: Story = {
-  render: function RenderSubtasksDependenciesAndSwarm() {
+/** 3. 扁平动态竖轨（安静事件卡 + 折叠历史答复 + Markdown 正文卡）+ 关联资源 `+N` 弹层 + Swarm/watch-pr。 */
+export const FlatActivityResourcesAndSwarm: Story = {
+  render: function RenderFlatActivityResourcesAndSwarm() {
     const { pick } = useI18n();
     const teamBots = useMemo(() => getTeamBots(pick), [pick]);
-    const [activeId, setActiveId] = useState<'parent' | 'sub-1' | 'dep-1'>(
-      'parent',
-    );
+    const [status, setStatus] = useState<DeckItem['status']>('in_progress');
 
-    const catalog: Record<'parent' | 'sub-1' | 'dep-1', DeckItem> = useMemo(
+    const item: DeckItem = useMemo(
       () => ({
-        parent: {
-          id: 'parent',
-          title: pick({
-            zh: '桌面交付全量验收与合入',
-            en: 'Desktop delivery end-to-end sign-off',
-          }),
-          doneMeans: pick({
-            zh: '所有子组件 Storybook 双主题 0 违规且 PR CI 全绿',
-            en: 'Zero light/dark Storybook axe violations and green CI across all PRs',
-          }),
-          status: 'needs_you',
-          waitLabel: pick({ zh: '15 分钟', en: '15m' }),
-          bot: {
-            id: 'bot-lead',
-            name: pick({ zh: '主控', en: 'Lead' }),
-            avatar: 'preset:lead',
+        id: 'flat-delivery',
+        title: pick({
+          zh: '桌面交付全量验收与合入',
+          en: 'Desktop delivery end-to-end sign-off',
+        }),
+        doneMeans: pick({
+          zh: '所有组件 Storybook 双主题 0 违规且 PR CI 全绿',
+          en: 'Zero light/dark Storybook axe violations and green CI across all PRs',
+        }),
+        status,
+        waitLabel: pick({ zh: '更新于 11:40', en: 'Updated 11:40' }),
+        bot: {
+          id: 'bot-lead',
+          name: pick({ zh: '主控', en: 'Lead' }),
+          avatar: 'preset:lead',
+        },
+        sessionId: 'sess-release-orchestration',
+        sessionTitle: pick({
+          zh: '桌面端交付总控',
+          en: 'Desktop delivery orchestration',
+        }),
+        attachments: [
+          {
+            id: 'p-pr',
+            name: 'PR #401',
+            kind: 'pr',
+            statusLabel: 'CI ✓',
           },
-          sessionId: 'sess-release-orchestration',
-          sessionTitle: pick({
-            zh: '桌面端交付总控',
-            en: 'Desktop delivery orchestration',
-          }),
-          subtasks: [
-            {
-              id: 'sub-1',
-              title: pick({
-                zh: 'Approvals/Deck 一叠组件与 11 边界态',
-                en: 'Approvals/Deck components & 11 edge states',
-              }),
-              status: 'in_progress',
-              ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
-              targetItemId: 'sub-1',
-            },
-            {
-              id: 'sub-2',
-              title: pick({
-                zh: 'Approvals/SessionDecision 共享表单',
-                en: 'Approvals/SessionDecision shared block',
-              }),
-              status: 'done',
-              ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
-              targetItemId: 'dep-1',
-            },
-          ],
-          dependencies: [
-            {
-              id: 'dep-1',
-              title: pick({
-                zh: 'C1 任务原话锚点 source 契约迁移',
-                en: 'C1 work-item source anchor contract migration',
-              }),
-              status: 'done',
-              relation: 'blocked_by',
-              targetItemId: 'dep-1',
-            },
-          ],
-          attachments: [
-            {
-              id: 'p-pr',
-              name: 'PR #401',
-              kind: 'pr',
-              statusLabel: pick({ zh: 'CI 绿', en: 'CI green' }),
-            },
-            {
-              id: 'p-file',
-              name: 'DeckDialog.tsx',
-              kind: 'file',
-              meta: '+420',
-            },
-            {
-              id: 'p-relay',
-              name: pick({
-                zh: 'Honest Relay 飞书回执',
-                en: 'Honest Relay Feishu sync',
-              }),
-              kind: 'relay',
-              statusLabel: pick({ zh: '已送达', en: 'Delivered' }),
-            },
-          ],
-          swarmLinks: [
-            {
-              id: 'sw-1',
-              workerName: pick({ zh: '后端', en: 'Backend' }),
-              label: pick({
-                zh: 'OpenAPI 零漂移校验',
-                en: 'OpenAPI drift check',
-              }),
-              state: 'done',
-              targetItemId: 'dep-1',
-            },
-            {
-              id: 'sw-2',
-              workerName: pick({ zh: '前端', en: 'Frontend' }),
-              label: pick({
-                zh: 'Storybook 双主题巡检',
-                en: 'Storybook dual-theme audit',
-              }),
-              state: 'running',
-              targetItemId: 'sub-1',
-            },
-          ],
-          activities: [
-            {
-              id: 'a-sw',
-              kind: 'swarm',
-              metaBadge: 'Swarm',
-              authorKind: 'system',
-              authorName: 'Swarm',
-              text: pick({
-                zh: '已并行派发后端契约校验与前端 Deck 交付',
-                en: 'Dispatched backend contract verification and frontend Deck delivery in parallel',
-              }),
-              timestampLabel: '10:15',
-              source: {
-                sessionId: 'sess-release-orchestration',
-                nodeId: 'ns-1',
-                seq: 3,
-                runId: 'run-sw-1',
-                reachable: true,
-              },
-            },
-            {
-              id: 'a-pr',
-              kind: 'watch_pr',
-              metaBadge: 'watch-pr',
-              authorKind: 'system',
-              authorName: 'watch-pr',
-              text: pick({
-                zh: 'PR #396 与 #397 远端双平台 CI 全部通过并已合入 dev',
-                en: 'PR #396 & #397 passed cross-platform CI and merged into dev',
-              }),
-              timestampLabel: '11:32',
-              source: null,
-            },
-          ],
-          question: {
-            askId: 'ask-merge-window',
-            prompt: pick({
-              zh: '组件全量合入后，是否立即切入全局路由接通？',
-              en: 'Proceed directly to global route integration after components land?',
-            }),
-            options: [
-              {
-                id: 'go-p2',
-                label: pick({
-                  zh: '立即启动路由接通',
-                  en: 'Start route integration immediately',
-                }),
-                recommended: true,
-              },
-              {
-                id: 'pause-uat',
-                label: pick({
-                  zh: '先在 Storybook 逐项验收再接通路由',
-                  en: 'Run Storybook UAT first before route integration',
-                }),
-              },
-            ],
+          {
+            id: 'p-file-1',
+            name: 'DeckDialog.tsx',
+            kind: 'file',
+            meta: '+420',
           },
-          sourceExcerpt: {
-            sessionId: 'sess-release-orchestration',
-            sessionTitle: pick({
-              zh: '桌面端交付总控',
-              en: 'Desktop delivery orchestration',
+          {
+            id: 'p-file-2',
+            name: 'DeckReadonlyTranscript.tsx',
+            kind: 'file',
+          },
+          {
+            id: 'p-file-3',
+            name: 'deck-live-helpers.ts',
+            kind: 'file',
+          },
+          {
+            id: 'p-file-4',
+            name: 'MissionControlPage.tsx',
+            kind: 'file',
+          },
+          {
+            id: 'p-file-5',
+            name: 'SessionTasksBar.tsx',
+            kind: 'file',
+          },
+          {
+            id: 'p-file-6',
+            name: 'ApprovalCallCard.tsx',
+            kind: 'file',
+          },
+          {
+            id: 'p-relay',
+            name: pick({
+              zh: 'Honest Relay 飞书回执',
+              en: 'Honest Relay Feishu sync',
             }),
-            state: 'anchored',
-            anchor: {
+            kind: 'relay',
+            statusLabel: pick({ zh: '已送达', en: 'Delivered' }),
+          },
+          {
+            id: 'p-file-7',
+            name: 'deck.css',
+            kind: 'file',
+          },
+          {
+            id: 'p-file-8',
+            name: 'messages.ts',
+            kind: 'file',
+          },
+        ],
+        swarmLinks: [
+          {
+            id: 'sw-1',
+            workerName: pick({ zh: '后端', en: 'Backend' }),
+            label: pick({
+              zh: 'OpenAPI 零漂移校验',
+              en: 'OpenAPI drift check',
+            }),
+            state: 'done',
+          },
+          {
+            id: 'sw-2',
+            workerName: pick({ zh: '前端', en: 'Frontend' }),
+            label: pick({
+              zh: 'Storybook 双主题巡检',
+              en: 'Storybook dual-theme audit',
+            }),
+            state: 'running',
+          },
+        ],
+        activities: [
+          {
+            id: 'a-created',
+            kind: 'status',
+            authorKind: 'bot',
+            authorBotId: 'bot-lead',
+            authorAvatar: 'preset:lead',
+            authorName: pick({ zh: '主控', en: 'Lead' }),
+            text: pick({
+              zh: '创建了此任务并设为',
+              en: 'created this task as',
+            }),
+            statusTarget: 'in_progress',
+            timestampLabel: '10:02',
+            cardTone: 'quiet',
+            source: null,
+          },
+          {
+            id: 'a-folded',
+            kind: 'question',
+            authorKind: 'bot',
+            authorBotId: 'bot-lead',
+            authorAvatar: 'preset:lead',
+            authorName: pick({ zh: '主控', en: 'Lead' }),
+            text: pick({
+              zh: '先合入 dev，待 Storybook 亮暗双主题校验通过再发版。',
+              en: 'Merge to dev first and release once light/dark Storybook checks pass.',
+            }),
+            foldedAskQuestion: pick({
+              zh: '组件合入后直接切发版分支吗？',
+              en: 'Cut release branch right after merge?',
+            }),
+            foldedAnswerText: pick({
+              zh: '先合入 dev，跑完 Storybook 双主题与 Playwright 冒烟再切发版分支。',
+              en: 'Merge to dev first, run dual-theme Storybook & Playwright smoke, then cut release.',
+            }),
+            timestampLabel: '10:25',
+            cardTone: 'quiet',
+            source: null,
+          },
+          {
+            id: 'a-sw',
+            kind: 'swarm',
+            metaBadge: 'Swarm',
+            authorKind: 'system',
+            authorName: 'Swarm',
+            text: pick({
+              zh: '已并行派发后端契约校验与前端 Deck 交付',
+              en: 'Dispatched backend contract verification and frontend Deck delivery in parallel',
+            }),
+            timestampLabel: '10:40',
+            cardTone: 'quiet',
+            source: {
               sessionId: 'sess-release-orchestration',
               nodeId: 'ns-1',
               seq: 3,
               runId: 'run-sw-1',
               reachable: true,
             },
-            messages: [
-              {
-                id: 'ms-1',
-                nodeId: 'ns-1',
-                seq: 3,
-                runId: 'run-sw-1',
-                role: 'assistant',
-                content: pick({
-                  zh: '已按功能模块拆分并行推进：会话决策卡、Bot 概览已合入 dev，一叠组件正在做最后收尾。',
-                  en: 'Split delivery by feature module: SessionDecision and BotOverview are merged into dev; Deck is wrapping up.',
-                }),
-              },
-            ],
           },
-        },
-        'sub-1': {
-          id: 'sub-1',
-          title: pick({
-            zh: 'Approvals/Deck 一叠组件与 11 边界态',
-            en: 'Approvals/Deck components & 11 edge states',
-          }),
-          doneMeans: pick({
-            zh: '100% 复用 DecisionInputBlock，零 stderr 告警与零 axe 违规',
-            en: '100% reuse of DecisionInputBlock with zero stderr or axe violations',
-          }),
-          status: 'in_progress',
-          waitLabel: pick({ zh: '运行中', en: 'Active' }),
-          bot: {
-            id: 'bot-frontend',
-            name: pick({ zh: '前端', en: 'Frontend' }),
-            avatar: 'preset:frontend',
+          {
+            id: 'a-body',
+            kind: 'comment',
+            authorKind: 'bot',
+            authorBotId: 'bot-frontend',
+            authorAvatar: 'preset:frontend',
+            authorName: pick({ zh: '前端', en: 'Frontend' }),
+            text: pick({
+              zh: [
+                '已完成左栏连续竖轨与安静卡片样式收敛，核心结果：',
+                '- `DeckDialog` 零父子面包屑、关联资源超出两行自动折叠为 `+N` 弹层；',
+                '- 右栏仅保留真实对话、过程摘要与待决锚点，零状态流转灰条。',
+              ].join('\n'),
+              en: [
+                'Completed flat activity rail and quiet card styling:',
+                '- `DeckDialog` collapses linked chips beyond two rows into `+N`;',
+                '- Right transcript shows pure dialogue, folded process summaries, and needs-you anchors.',
+              ].join('\n'),
+            }),
+            timestampLabel: '11:32',
+            cardTone: 'substantive',
+            source: {
+              sessionId: 'sess-release-orchestration',
+              nodeId: 'ns-1',
+              seq: 3,
+              runId: 'run-sw-1',
+              reachable: true,
+            },
           },
-          dependencies: [
-            {
-              id: 'back-parent',
-              title: pick({
-                zh: '返回父任务：桌面交付全量验收与合入',
-                en: 'Back to parent: Desktop delivery sign-off',
-              }),
-              status: 'needs_you',
-              relation: 'blocks',
-              targetItemId: 'parent',
-            },
-          ],
-          activities: [
-            {
-              id: 'a-sub-1',
-              kind: 'comment',
-              authorKind: 'bot',
-              authorBotId: 'bot-frontend',
-              authorAvatar: 'preset:frontend',
-              authorName: pick({ zh: '前端', en: 'Frontend' }),
-              text: pick({
-                zh: '正在补齐 9 组 Storybook 边界态演示与 720px 响应式校验。',
-                en: 'Finishing 9 Storybook boundary stories and 720px stacked layout checks.',
-              }),
-              timestampLabel: '12:08',
-            },
-          ],
-          sourceExcerpt: { state: 'no_session', messages: [] },
-        },
-        'dep-1': {
-          id: 'dep-1',
-          title: pick({
-            zh: 'C1 任务原话锚点 source 契约迁移',
-            en: 'C1 work-item source anchor contract migration',
+        ],
+        sourceExcerpt: {
+          sessionId: 'sess-release-orchestration',
+          sessionTitle: pick({
+            zh: '桌面端交付总控',
+            en: 'Desktop delivery orchestration',
           }),
-          doneMeans: pick({
-            zh: 'IDL、OpenAPI 与前端 schema.d.ts 零漂移对齐',
-            en: 'Zero-drift alignment across IDL, OpenAPI, and frontend schema.d.ts',
-          }),
-          status: 'done',
-          bot: {
-            id: 'bot-backend',
-            name: pick({ zh: '后端', en: 'Backend' }),
-            avatar: 'preset:backend',
+          state: 'anchored',
+          anchor: {
+            sessionId: 'sess-release-orchestration',
+            nodeId: 'ns-1',
+            seq: 3,
+            runId: 'run-sw-1',
+            reachable: true,
           },
-          dependencies: [
+          messages: [
             {
-              id: 'dep-back-parent',
-              title: pick({
-                zh: '返回父任务：桌面交付全量验收与合入',
-                en: 'Back to parent: Desktop delivery sign-off',
+              id: 'ms-0',
+              nodeId: 'ns-0',
+              seq: 1,
+              role: 'user',
+              content: pick({
+                zh: '整理一下当前桌面交付的检查状态。',
+                en: 'Summarize current desktop delivery checks.',
               }),
-              status: 'needs_you',
-              relation: 'blocks',
-              targetItemId: 'parent',
+              timestampLabel: '10:05',
+            },
+            {
+              id: 'ms-proc',
+              nodeId: 'ns-proc',
+              seq: 2,
+              runId: 'run-sw-1',
+              role: 'process',
+              content: pick({
+                zh: '读取了 4 个文件 · 运行了 2 条命令',
+                en: 'Read 4 files · Ran 2 commands',
+              }),
+              processDetails: ['read_file', 'grep', 'pnpm typecheck', 'vitest'],
+            },
+            {
+              id: 'ms-1',
+              nodeId: 'ns-1',
+              seq: 3,
+              runId: 'run-sw-1',
+              role: 'assistant',
+              content: pick({
+                zh: '所有功能模块均已对齐规格：会话决策卡、任务控制面扁平列表和一叠卡片已全部通过本地校验。',
+                en: 'All modules match the spec: session decision card, flat mission control list, and Deck dialog passed local gates.',
+              }),
             },
           ],
-          activities: [
-            {
-              id: 'a-dep-1',
-              kind: 'status',
-              authorKind: 'bot',
-              authorBotId: 'bot-backend',
-              authorAvatar: 'preset:backend',
-              authorName: pick({ zh: '后端', en: 'Backend' }),
-              text: pick({
-                zh: '已合入 dev，所有 `reachable` 分支可达性单测全绿。',
-                en: 'Merged to dev with all `reachable` branch tests passing.',
-              }),
-              timestampLabel: '09:42',
-            },
-          ],
-          sourceExcerpt: { state: 'no_session', messages: [] },
         },
       }),
-      [pick],
+      [pick, status],
     );
 
     return (
@@ -1256,18 +1270,14 @@ export const SubtasksDependenciesAndSwarm: Story = {
         open
         presentation="contained"
         autoFocusOnOpen={false}
-        item={catalog[activeId]}
+        item={item}
         queueIndex={1}
-        queueTotal={3}
-        remainingNeedsYouCount={2}
+        queueTotal={1}
+        remainingNeedsYouCount={0}
         availableBots={teamBots}
-        onSelectItem={(targetId) => {
-          if (
-            targetId === 'parent' ||
-            targetId === 'sub-1' ||
-            targetId === 'dep-1'
-          ) {
-            setActiveId(targetId);
+        onOverflowAction={(action) => {
+          if (action.type === 'set_status') {
+            setStatus(action.status);
           }
         }}
         onClose={fn()}
@@ -2464,26 +2474,6 @@ export const LongActivityAndMarkdownTranscript: Story = {
           zh: '0.9.3 发布与架构评审',
           en: '0.9.3 release & architecture review',
         }),
-        subtasks: [
-          {
-            id: 'sub-pool',
-            title: pick({
-              zh: 'SQLite WriterDB 写锁隔离与 L1 真机回归',
-              en: 'SQLite WriterDB isolation & L1 regression',
-            }),
-            status: 'done',
-            ownerBotName: pick({ zh: '后端', en: 'Backend' }),
-          },
-          {
-            id: 'sub-deck-ui',
-            title: pick({
-              zh: 'Deck 左栏贴底决策区 + 右栏安全 Markdown',
-              en: 'Deck pinned footer & safe Markdown',
-            }),
-            status: 'in_progress',
-            ownerBotName: pick({ zh: '前端', en: 'Frontend' }),
-          },
-        ],
         attachments: [
           {
             id: 'att-pr-418',

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,15 +24,17 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
+var registerWorkspaceGoPoolOnce sync.Once
+
+func ensureWorkspaceGoPoolPanicHandler() {
+	registerWorkspaceGoPoolOnce.Do(func() {
+		middleware.RegisterGoPoolPanicHandler(nil)
+	})
+}
+
 func openTestDB(t *testing.T) *dal.DBPair {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "ello-test.db")
-	pair, err := dal.Open(context.Background(), dal.Options{Path: dbPath})
-	if err != nil {
-		t.Fatalf("dal.Open: %v", err)
-	}
-	t.Cleanup(func() { _ = pair.Close() })
-	return pair
+	return dal.OpenMigratedMemoryDB(t)
 }
 
 func runGitTest(t *testing.T, dir string, args ...string) string {
@@ -112,7 +115,8 @@ func seedBot(t *testing.T, db *dal.DBPair, botID, name, harness string, archived
 }
 
 func TestDirectoryBrowserListDirsAndInitAndAsyncClone(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -206,7 +210,8 @@ func TestDirectoryBrowserListDirsAndInitAndAsyncClone(t *testing.T) {
 }
 
 func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -348,7 +353,8 @@ func TestNestedRepoDiscoveryAndWorktreeLifecycle(t *testing.T) {
 }
 
 func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -587,7 +593,8 @@ func TestFiveDimDiffHunksCheckpointsCommitMergePushAndPRs(t *testing.T) {
 // default_branch option injection (PATCH + dirty DB diff), external push URL
 // exfiltration, refspec branch deletion/force bypass, and push output redaction.
 func TestGitOptionInjectionAndPushGuards(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -713,7 +720,8 @@ func TestGitOptionInjectionAndPushGuards(t *testing.T) {
 // paths, C-quoted headers, and SQL/C++ "-- "/"++ " body lines in GetDiff and
 // StageHunk) and P1-4 (Unborn HEAD diff with scope=branch).
 func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -857,7 +865,8 @@ func TestDiffAndHunkParserEdgeCasesAndUnbornHead(t *testing.T) {
 // linked_refs enforces kind allowlist + http(s):// scheme, and SleepWorktree
 // commits expected_revision CAS before invoking onWorktreeSleep.
 func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()
@@ -947,6 +956,7 @@ func TestWorktreeLinkedRefsValidationAndSleepRevisionOrder(t *testing.T) {
 // line numbers, truncated hunk count rejection, and continued support for
 // valid a/b patches with spaces and Unicode filenames.
 func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	rootReal, err := git.CanonicalizePath(root)
 	if err != nil {
@@ -1174,7 +1184,8 @@ func TestHunkPatchStrictPrefixesAndHunkLineCounts(t *testing.T) {
 // non-zero git status exit, deleteBranch error propagation, and checkpoint
 // update-ref error propagation.
 func TestWorkspaceLifecycleErrorGuards(t *testing.T) {
-	middleware.RegisterGoPoolPanicHandler(nil)
+	t.Parallel()
+	ensureWorkspaceGoPoolPanicHandler()
 	ctx := context.Background()
 	db := openTestDB(t)
 	root := t.TempDir()

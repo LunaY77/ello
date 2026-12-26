@@ -21,7 +21,7 @@ export const MESSAGES = {
   'nav.projects': ['项目', 'Projects'],
   'nav.newBot': ['新建 Bot', 'New Bot'],
   'nav.addProject': ['添加项目', 'Add project'],
-  'nav.workflows': ['工作流', 'Workflows'],
+  'nav.workflows': ['自动化', 'Automations'],
   'nav.connectors': ['连接器', 'Connectors'],
   'nav.settings': ['设置', 'Settings'],
   'nav.filter': ['筛选', 'Filter'],
@@ -698,14 +698,14 @@ export const MESSAGES = {
     '运行中保留上一轮精确快照，避免归零闪烁',
     'Retaining last turn snapshot while streaming',
   ],
-  'ctx.compact': ['压缩历史', 'Compact history'],
+  'ctx.compact': ['压缩上下文', 'Compact context'],
   'ctx.compactContext': ['压缩上下文', 'Compact context'],
   'ctx.compacted': [
     '已压缩历史，释放 {amount}',
     'History compacted, freed {amount}',
   ],
   'ctx.tabTitle': ['提示词与上下文', 'Prompt & Context'],
-  'ctx.inspectPrompt': ['查看提示词与上下文', 'View prompt & context'],
+  'ctx.inspectPrompt': ['查看提示词分层', 'View prompt layers'],
   'ctx.previewFullPrompt': ['预览完整提示词', 'Preview full prompt'],
   'ctx.usageTitle': ['上下文占用', 'Context usage'],
   'ctx.barAria': ['上下文单色比例条', 'Context usage proportion bar'],
@@ -1390,7 +1390,7 @@ export const MESSAGES = {
   'project.upDir': ['上一级', 'Up'],
   'project.switchDrive': ['切换盘符或根目录', 'Switch drive or root'],
   'project.drivesRoot': ['本机根目录', 'Local roots'],
-  'wf.new': ['新建工作流', 'New workflow'],
+  'wf.new': ['新建自动化', 'New automation'],
   'wf.runNow': ['立即运行', 'Run now'],
   'wf.justRan': ['刚刚运行', 'Just ran'],
   'wf.name': ['名称', 'Name'],
@@ -1398,8 +1398,8 @@ export const MESSAGES = {
   'wf.when': ['时间', 'Schedule'],
   'wf.bot': ['执行 Bot', 'Bot'],
   'wf.to': ['发送到', 'Deliver to'],
-  'wf.added': ['已新建工作流', 'Workflow created'],
-  'wf.empty': ['还没有工作流', 'No workflows yet'],
+  'wf.added': ['已新建自动化', 'Automation created'],
+  'wf.empty': ['还没有自动化', 'No automations yet'],
   'wf.everyDay': ['每天', 'Daily'],
   'wf.weekdays': ['工作日', 'Weekdays'],
   'wf.monday': ['周一', 'Mondays'],
@@ -1700,12 +1700,12 @@ export const MESSAGES = {
   'launcher.newTab': ['新标签页', 'New Tab'],
   'launcher.newTabTooltip': ['新建标签页', 'New Tab'],
   'launcher.omniboxPlaceholder': [
-    '搜索会话、文件，或输入网址…',
-    'Search chats, files, or enter a URL…',
+    '搜索工作区工具、变更文件，或输入网址…',
+    'Search tools, workspace files, or enter a URL…',
   ],
   'launcher.omniboxLabel': [
-    '搜索会话、文件或输入网址',
-    'Search chats, files, or enter a URL',
+    '搜索工作区工具、变更文件或输入网址',
+    'Search workspace tools, changed files, or enter a URL',
   ],
   'launcher.actionNewChat': ['新对话', 'New Chat'],
   'launcher.actionTerminal': ['终端', 'Terminal'],
@@ -1717,7 +1717,7 @@ export const MESSAGES = {
   'launcher.allChats': ['全部会话', 'All chats'],
   'launcher.workspaceChanges': ['工作区变更', 'Workspace Changes'],
   'launcher.changedCount': ['{count} 个变更', '{count} changed'],
-  'launcher.noMatches': ['没有匹配的会话或文件', 'No matching chats or files'],
+  'launcher.noMatches': ['没有匹配的工具或文件', 'No matching tools or files'],
 
   // Side Question Merge Preview
   'sideQuestion.mergeModalTitle': [
@@ -1775,12 +1775,6 @@ export const MESSAGES = {
   'sessionActivity.verbWatchOver': ['等待结束 ·', 'Wait over ·'],
   'sessionActivity.verbWatchCancelled': ['已取消监听 ·', 'Cancelled ·'],
 
-  // Deck subtask / ancestor back navigation
-  'deck.parentBreadcrumb': ['父任务导航', 'Parent task navigation'],
-  'deck.parentTask': ['父任务', 'Parent task'],
-  'deck.backToPrevious': ['返回上一项', 'Back to previous'],
-  'deck.backToItem': ['返回 {title}', 'Back to {title}'],
-
   // Approvals & Deck attachment pre-validation
   'approvals.attachmentEmpty': [
     '无法上传空文件「{name}」',
@@ -1790,6 +1784,62 @@ export const MESSAGES = {
     '文件「{name}」超过 20 MB 上限，无法上传',
     'File "{name}" exceeds the 20 MB limit',
   ],
+
+  // Delegation popover & completed lifecycle
+  'delegation.popoverTitle': ['本会话委派', 'Session delegations'],
+  'delegation.srPrefix': ['本会话委派：', 'Session delegations: '],
+  'delegation.expandList': ['展开本会话委派清单', 'Expand session delegations'],
+  'delegation.collapseList': [
+    '收起本会话委派清单',
+    'Collapse session delegations',
+  ],
+  'delegation.running': ['运行中', 'running'],
+  'delegation.needsYou': ['待确认', 'needs you'],
+  'delegation.failed': ['失败', 'failed'],
+  'delegation.completedSection': ['已完成', 'Completed'],
+  'delegation.doneShort': ['已完成', 'done'],
+  'delegation.allDoneSingular': ['已完成 1 项委派', '1 delegation done'],
+  'delegation.allDonePlural': [
+    '已完成 {count} 项委派',
+    '{count} delegations done',
+  ],
+  'delegation.clearCompleted': ['清除已完成', 'Clear completed'],
+  'delegation.dismissAllCompletedAria': [
+    '收起全部已完成委派',
+    'Dismiss all completed delegations',
+  ],
+  'delegation.showEarlierCompleted': [
+    '显示更早的 {count} 项已完成',
+    'Show {count} earlier completed',
+  ],
+  'delegation.openBadge': ['已打开', 'Open'],
+  'delegation.reviewAction': ['处理', 'Review'],
+  'delegation.openFullSession': ['切换到完整视图', 'Open full session'],
+  'delegation.openFullSessionAria': [
+    '打开 {name} 完整会话',
+    'Open {name} full session',
+  ],
+  'delegation.dismissCompletedTooltip': [
+    '从列表收起（保留会话）',
+    'Hide from list (keeps session)',
+  ],
+  'delegation.dismissFailedTooltip': [
+    '已知晓，从列表收起（保留会话）',
+    'Dismiss from list (keeps session)',
+  ],
+  'delegation.clearedToastSingular': [
+    '已收起 1 项已完成委派',
+    'Cleared 1 completed delegation',
+  ],
+  'delegation.clearedToastPlural': [
+    '已收起 {count} 项已完成委派',
+    'Cleared {count} completed delegations',
+  ],
+  'delegation.undo': ['撤销', 'Undo'],
+  'delegation.teammateFallback': ['协作者', 'Teammate'],
+  'delegation.fromParentSession': ['来自主会话', 'From parent session'],
+  'delegation.backToParent': ['回到主会话', 'Back to parent'],
+  'delegation.openFullView': ['完整视图', 'Full view'],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

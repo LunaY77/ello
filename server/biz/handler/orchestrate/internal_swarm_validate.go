@@ -11,25 +11,24 @@ import (
 
 var (
 	allowedSwarmSpawnItemKeys = map[string]struct{}{
-		"to":                  {},
-		"title":               {},
-		"spec":                {},
-		"worktree_id":         {},
-		"worktree_mode":       {},
-		"work_item_id":        {},
-		"depends_on_task_ids": {},
-		"verification_policy": {},
-		"max_attempts":        {},
+		"to":              {},
+		"title":           {},
+		"spec":            {},
+		"worktree_id":     {},
+		"worktree_mode":   {},
+		"work_item_id":    {},
+		"max_attempts":    {},
+		"harness_id":      {},
+		"model":           {},
+		"thinking_effort": {},
 	}
 
 	nonNullSwarmSpawnItemKeys = map[string]struct{}{
-		"to":                  {},
-		"title":               {},
-		"spec":                {},
-		"worktree_mode":       {},
-		"depends_on_task_ids": {},
-		"verification_policy": {},
-		"max_attempts":        {},
+		"to":            {},
+		"title":         {},
+		"spec":          {},
+		"worktree_mode": {},
+		"max_attempts":  {},
 	}
 )
 

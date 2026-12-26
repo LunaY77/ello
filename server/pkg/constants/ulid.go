@@ -49,6 +49,7 @@ var knownIDPrefixes = []string{
 	PrefixSwarmDispatch,
 	PrefixVerificationReceipt,
 	PrefixOnceWait,
+	PrefixEventWait,
 	PrefixBotMessage,
 	PrefixMailThread,
 	PrefixWorkItem,

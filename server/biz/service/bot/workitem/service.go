@@ -1,17 +1,18 @@
-// Package workitem manages the WorkItem hierarchy (depth <= 3), bounded-BFS
-// dependency DAG, optimistic-locked state machine, 5-gate done closing
-// verification, comments, links, needs_you interactive Q&A flows, internal
-// agent bridge scoping, and sandboxed Range-streaming attachments.
+// Package workitem manages flat WorkItem records, optimistic-locked 6-state
+// transitions, shared artifact directories (items/<item_id>/artifacts/),
+// comments, links, needs_you interactive Q&A flows, internal agent bridge
+// scoping, and sandboxed Range-streaming attachments.
 //
 // Security and concurrency invariants:
 //   - All writes run inside SQLite BEGIN IMMEDIATE transactions paired with
 //     atomic change_events Outbox records and optimistic revision checks.
-//   - Transitioning to "done" enforces all 5 closing gates (open children,
-//     upstream dependencies, pending linked Inbox items, linked swarm task
-//     completion, and verification policy/receipts). Malformed
-//     verification_policy_json fails closed rather than bypassing gates.
-//   - Internal agent bridge calls enforce strict Bot/Swarm visibility scopes,
-//     forbid unbinding swarm_task_id, and always clear Force/ForceReason.
+//   - Transitioning from "needs_you" to "waiting" is rejected unless force=true
+//     so pending owner decisions cannot be silently overwritten.
+//   - Transitioning to "done" prevents closing while open asks, pending linked
+//     Inbox items, or unfinished linked delegations exist unless force=true with
+//     a non-empty force_reason.
+//   - Shared artifacts and attachments are accessed strictly through Go 1.25
+//     os.OpenRoot containment with symlink and NTFS junction rejection.
 package workitem
 
 import (
@@ -21,6 +22,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -68,12 +71,28 @@ func WithActivityPublisher(pub sessjournal.ActivityPublisher) Option {
 	}
 }
 
-// Service manages the full WorkItem state machine, comments, links, bounded DAG
-// dependencies, needs_you interactive questions, done closing gates, internal
-// agent bridge operations, and optional sandboxed attachment Range streaming.
+// WithArtifactsRoot configures the root directory for shared work item
+// artifacts (<itemsDir>/<item_id>/artifacts/). When omitted and attachmentsDir
+// ends with "attachments", Service derives filepath.Join(filepath.Dir(attachmentsDir), "items").
+func WithArtifactsRoot(itemsDir string) Option {
+	return func(s *Service) {
+		trimmed := strings.TrimSpace(itemsDir)
+		if trimmed == "" {
+			return
+		}
+		if store, err := NewArtifactStore(trimmed); err == nil {
+			s.artifacts = store
+		}
+	}
+}
+
+// Service manages the flat WorkItem state machine, comments, links, shared
+// artifacts, needs_you interactive questions, closing gates, internal agent
+// bridge operations, and sandboxed attachment Range streaming.
 type Service struct {
 	db               *dal.DBPair
 	attachments      *AttachmentStore
+	artifacts        *ArtifactStore
 	logger           *slog.Logger
 	normalizeBotName func(string) (string, error)
 	commentWake      CommentWakePort
@@ -238,7 +257,8 @@ func (s *Service) SetAskWaiters(w *inbox.AskWaiterRegistry) {
 }
 
 // NewService constructs a Service backed by db and optional attachmentsDir
-// (anchored via Go 1.25 os.OpenRoot for Range streaming).
+// (anchored via Go 1.25 os.OpenRoot for Range streaming) plus a derived shared
+// artifacts store under <dataDir>/items/<item_id>/artifacts/.
 func NewService(db *dal.DBPair, attachmentsDir string, logger *slog.Logger, opts ...Option) (*Service, error) {
 	if db == nil {
 		return nil, errno.InternalError.WithMessage("database pair is required")
@@ -246,10 +266,22 @@ func NewService(db *dal.DBPair, attachmentsDir string, logger *slog.Logger, opts
 	if logger == nil {
 		logger = slog.Default()
 	}
-	var store *AttachmentStore
-	if strings.TrimSpace(attachmentsDir) != "" {
+	var (
+		store         *AttachmentStore
+		artifactStore *ArtifactStore
+	)
+	if trimmed := strings.TrimSpace(attachmentsDir); trimmed != "" {
 		var err error
-		store, err = NewAttachmentStore(attachmentsDir)
+		store, err = NewAttachmentStore(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		cleaned := filepath.Clean(trimmed)
+		itemsDir := filepath.Join(filepath.Dir(cleaned), "items")
+		if filepath.Base(cleaned) != "attachments" {
+			itemsDir = filepath.Join(cleaned, "items")
+		}
+		artifactStore, err = NewArtifactStore(itemsDir)
 		if err != nil {
 			return nil, err
 		}
@@ -257,6 +289,7 @@ func NewService(db *dal.DBPair, attachmentsDir string, logger *slog.Logger, opts
 	s := &Service{
 		db:               db,
 		attachments:      store,
+		artifacts:        artifactStore,
 		logger:           logger,
 		normalizeBotName: defaultNormalizeBotNameKey,
 	}
@@ -277,12 +310,27 @@ func defaultNormalizeBotNameKey(raw string) (string, error) {
 }
 
 // OpenAttachmentRange streams an attachment inside the configured os.OpenRoot
-// directory with full HTTP Range: bytes=start-end (200/206/416) semantics.
+// directory with full HTTP Range: bytes=start-end (200/206/416) semantics,
+// falling back to items/<item_id>/artifacts/ when not found in attachments/.
 func (s *Service) OpenAttachmentRange(ctx context.Context, relPath, rangeHeader string) (*AttachmentRangeResult, error) {
-	if s.attachments == nil {
+	if s.attachments == nil && s.artifacts == nil {
 		return nil, errno.ServiceUnavailable.WithMessage("Attachment store is not configured.")
 	}
-	return s.attachments.OpenRange(ctx, relPath, rangeHeader)
+	if s.attachments != nil {
+		res, err := s.attachments.OpenRange(ctx, relPath, rangeHeader)
+		if err == nil {
+			return res, nil
+		}
+		if s.artifacts == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, errno.ResourceNotFound)) {
+			return nil, err
+		}
+	}
+	slash := strings.ReplaceAll(strings.TrimSpace(relPath), `\`, "/")
+	itemID, subPath, ok := strings.Cut(slash, "/")
+	if ok && itemID != "" && subPath != "" && s.artifacts != nil {
+		return s.artifacts.OpenRange(ctx, itemID, subPath, rangeHeader)
+	}
+	return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", relPath))
 }
 
 // SaveAttachment validates target item existence and persists an uploaded file
@@ -354,14 +402,10 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 		if err := ensureForeignRefsInTx(ctx, tx, &in.OwnerBotID, in.OriginBotID, in.ProjectID, in.WorktreeID, in.SessionID, in.SwarmTaskID); err != nil {
 			return nil, err
 		}
-		depth, err := resolveParentDepthInTx(ctx, tx, in.ParentItemID)
-		if err != nil {
-			return nil, err
-		}
 		row := &model.WorkItem{
 			ID:           itemID,
-			ParentItemID: in.ParentItemID,
-			Depth:        depth,
+			ParentItemID: nil,
+			Depth:        1,
 			OwnerBotID:   in.OwnerBotID,
 			OriginBotID:  in.OriginBotID,
 			ProjectID:    in.ProjectID,
@@ -381,11 +425,6 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 		}
 		if err := tx.WorkItem.WithContext(ctx).Create(row); err != nil {
 			return nil, err
-		}
-		for _, depID := range dedupeIDs(in.DependsOnItemIDs) {
-			if _, err := insertDependencyInTx(ctx, tx, itemID, depID, now); err != nil {
-				return nil, err
-			}
 		}
 		created = row
 		rev := int64(1)
@@ -425,43 +464,14 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 	return view, nil
 }
 
-// GetItem fetches a work item with hydrated children, dependencies, reverse
-// dependents, links, comments, and resolved Swarm ID.
+// GetItem fetches a flat work item with hydrated links, comments, shared
+// artifacts, and optional collaboration scope reference.
 func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, error) {
 	row, err := s.loadReadRow(ctx, itemID)
 	if err != nil {
 		return nil, err
 	}
 	baseViews, err := s.hydrateWorkItems(ctx, []*model.WorkItem{row})
-	if err != nil {
-		return nil, err
-	}
-	childRows, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-		Where(s.db.ReaderQuery.WorkItem.ParentItemID.Eq(itemID)).
-		Order(s.db.ReaderQuery.WorkItem.CreatedAt.Asc(), s.db.ReaderQuery.WorkItem.ID.Asc()).
-		Find()
-	if err != nil {
-		return nil, err
-	}
-	childViews, err := s.hydrateWorkItems(ctx, childRows)
-	if err != nil {
-		return nil, err
-	}
-	depRows, err := s.db.ReaderQuery.ItemDependency.WithContext(ctx).
-		Where(s.db.ReaderQuery.ItemDependency.ItemID.Eq(itemID)).
-		Order(s.db.ReaderQuery.ItemDependency.CreatedAt.Asc(), s.db.ReaderQuery.ItemDependency.DependsOnItemID.Asc()).
-		Find()
-	if err != nil {
-		return nil, err
-	}
-	dependentRows, err := s.db.ReaderQuery.ItemDependency.WithContext(ctx).
-		Where(s.db.ReaderQuery.ItemDependency.DependsOnItemID.Eq(itemID)).
-		Order(s.db.ReaderQuery.ItemDependency.CreatedAt.Asc(), s.db.ReaderQuery.ItemDependency.ItemID.Asc()).
-		Find()
-	if err != nil {
-		return nil, err
-	}
-	deps, dependents, err := s.hydrateDependencyViews(ctx, depRows, dependentRows)
 	if err != nil {
 		return nil, err
 	}
@@ -504,72 +514,26 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 	if err != nil {
 		return nil, err
 	}
+	artResp, err := s.listArtifactsUnchecked(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	var artifactsDir *string
+	if strings.TrimSpace(artResp.ArtifactsDir) != "" {
+		d := artResp.ArtifactsDir
+		artifactsDir = &d
+	}
 	return &DetailView{
 		View:         baseViews[0],
-		Children:     childViews,
-		Dependencies: deps,
-		Dependents:   dependents,
+		Children:     []View{},
+		Dependencies: []DependencyView{},
+		Dependents:   []DependencyView{},
 		Links:        links,
 		Comments:     comments,
+		Artifacts:    artResp.Artifacts,
+		ArtifactsDir: artifactsDir,
 		SwarmID:      swarmID,
 	}, nil
-}
-
-// hydrateDependencyViews batch-loads peer work item titles and statuses for
-// both upstream dependencies (peer = depends_on_item_id) and downstream
-// dependents (peer = item_id) in a single SQLite query.
-func (s *Service) hydrateDependencyViews(
-	ctx context.Context,
-	depRows, dependentRows []*model.ItemDependency,
-) ([]DependencyView, []DependencyView, error) {
-	peerIDs := make(map[string]struct{}, len(depRows)+len(dependentRows))
-	for _, d := range depRows {
-		peerIDs[d.DependsOnItemID] = struct{}{}
-	}
-	for _, d := range dependentRows {
-		peerIDs[d.ItemID] = struct{}{}
-	}
-	type peerMeta struct {
-		title  string
-		status Status
-	}
-	peers := make(map[string]peerMeta, len(peerIDs))
-	if len(peerIDs) > 0 {
-		wi := s.db.ReaderQuery.WorkItem
-		rows, err := wi.WithContext(ctx).
-			Select(wi.ID, wi.Title, wi.Status).
-			Where(wi.ID.In(mapKeys(peerIDs)...)).
-			Find()
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, r := range rows {
-			peers[r.ID] = peerMeta{title: r.Title, status: Status(r.Status)}
-		}
-	}
-	deps := make([]DependencyView, len(depRows))
-	for i, d := range depRows {
-		dv := DependencyView{ItemID: d.ItemID, DependsOnItemID: d.DependsOnItemID, CreatedAt: d.CreatedAt}
-		if p, ok := peers[d.DependsOnItemID]; ok {
-			t := p.title
-			st := p.status
-			dv.Title = &t
-			dv.Status = &st
-		}
-		deps[i] = dv
-	}
-	dependents := make([]DependencyView, len(dependentRows))
-	for i, d := range dependentRows {
-		dv := DependencyView{ItemID: d.ItemID, DependsOnItemID: d.DependsOnItemID, CreatedAt: d.CreatedAt}
-		if p, ok := peers[d.ItemID]; ok {
-			t := p.title
-			st := p.status
-			dv.Title = &t
-			dv.Status = &st
-		}
-		dependents[i] = dv
-	}
-	return deps, dependents, nil
 }
 
 // resolveWorkItemSwarmID deterministically extracts the authoritative swarm_id
@@ -867,7 +831,7 @@ func (s *Service) updateWorkItemInTx(
 			}
 		}
 		if *in.Status == StatusDone {
-			forceCmtID, gErr := enforceDoneClosingGatesInTx(ctx, tx, s.logger, row, effectiveTaskID, in.Force, in.ForceReason, now)
+			forceCmtID, gErr := enforceDoneClosingGatesInTx(ctx, tx, row, effectiveTaskID, in.Force, in.ForceReason, now)
 			if gErr != nil {
 				return nil, "", "", nil, nil, false, gErr
 			}
@@ -901,11 +865,13 @@ func (s *Service) updateWorkItemInTx(
 	); err != nil {
 		return nil, "", "", nil, nil, false, err
 	}
-	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
-		if err := reparentWorkItemInTx(ctx, tx, row, in.ParentItemID, now); err != nil {
-			return nil, "", "", nil, nil, false, err
-		}
+	if in.SetParentItemID && in.ParentItemID != nil && strings.TrimSpace(*in.ParentItemID) != "" {
+		return nil, "", "", nil, nil, false, errno.ValidationError.WithMessage(
+			"Work items are flat; parent_item_id hierarchy is not supported.",
+		)
 	}
+	row.ParentItemID = nil
+	row.Depth = 1
 	prevRevision := row.Revision
 	applyMutFields(row, in, now)
 	row.Revision++
@@ -1019,47 +985,23 @@ func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
 	return false
 }
 
-// DeleteItem deletes a work item; rejects with errno.Conflict (409) when open
-// children or blocking dependents exist unless force=true.
-func (s *Service) DeleteItem(ctx context.Context, itemID string, force bool) error {
+// DeleteItem deletes a flat work item, clearing any residual parent pointers
+// on historical rows before removal.
+func (s *Service) DeleteItem(ctx context.Context, itemID string, _ bool) error {
 	now := s.db.NowISO()
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 		if err != nil {
 			return nil, err
 		}
-		children, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ParentItemID.Eq(itemID)).Find()
-		if err != nil {
+		if _, err := tx.WorkItem.WithContext(ctx).
+			Where(tx.WorkItem.ParentItemID.Eq(itemID)).
+			UpdateSimple(
+				tx.WorkItem.ParentItemID.Null(),
+				tx.WorkItem.Depth.Value(1),
+				tx.WorkItem.UpdatedAt.Value(now),
+			); err != nil {
 			return nil, err
-		}
-		if !force {
-			for _, c := range children {
-				if !isTerminalStatus(Status(c.Status)) {
-					return nil, errno.Conflict.WithMessage("Work item has open children or blocking dependents; pass force=true to delete.")
-				}
-			}
-			depCnt, err := tx.ItemDependency.WithContext(ctx).Where(tx.ItemDependency.DependsOnItemID.Eq(itemID)).Count()
-			if err != nil {
-				return nil, err
-			}
-			if depCnt > 0 {
-				return nil, errno.Conflict.WithMessage("Work item has open children or blocking dependents; pass force=true to delete.")
-			}
-		}
-		for _, child := range children {
-			if err := reparentWorkItemInTx(ctx, tx, child, nil, now); err != nil {
-				return nil, err
-			}
-			if _, err := tx.WorkItem.WithContext(ctx).
-				Where(tx.WorkItem.ID.Eq(child.ID)).
-				UpdateSimple(
-					tx.WorkItem.ParentItemID.Null(),
-					tx.WorkItem.Depth.Value(child.Depth),
-					tx.WorkItem.Revision.Value(child.Revision+1),
-					tx.WorkItem.UpdatedAt.Value(now),
-				); err != nil {
-				return nil, err
-			}
 		}
 		if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).Delete(); err != nil {
 			return nil, err
@@ -1350,20 +1292,9 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	if attachments == nil {
 		attachments = []string{}
 	}
-	bodyRunes := utf8.RuneCountInString(in.Body)
-	if bodyRunes > MaxCommentBodyRunes {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
-		).WithDetails(map[string]string{
-			"field":     "body",
-			"max_runes": strconv.Itoa(MaxCommentBodyRunes),
-			"got_runes": strconv.Itoa(bodyRunes),
-		})
-	}
-	if strings.TrimSpace(in.Body) == "" && len(attachments) == 0 {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Comment body length must be between 1 and %d characters (or include attachments).", MaxCommentBodyRunes),
-		)
+	commentKind, body, progressPayload, progressJSON, err := normalizeCommentKindAndProgress(in.Kind, in.Body, in.Progress, len(attachments))
+	if err != nil {
+		return nil, err
 	}
 	attBytes, err := json.Marshal(attachments)
 	if err != nil {
@@ -1388,9 +1319,10 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 			ItemID:          itemID,
 			AuthorKind:      string(authorKind),
 			AuthorBotID:     in.AuthorBotID,
-			Kind:            string(CommentKindComment),
-			Body:            in.Body,
+			Kind:            string(commentKind),
+			Body:            body,
 			AttachmentsJSON: string(attBytes),
+			ProgressJSON:    progressJSON,
 			CreatedAt:       now,
 		}); err != nil {
 			return nil, err
@@ -1401,24 +1333,107 @@ func (s *Service) AddComment(ctx context.Context, itemID string, in CreateCommen
 	}); err != nil {
 		return nil, err
 	}
-	// Plain supplementary comments or comments posted while the item is suspended
-	// in needs_you never prematurely wake the Bot; they are delivered together
-	// with the user's formal decision and intentionally leave source nil.
+	// Plain supplementary comments, progress checkpoints, or comments posted
+	// while the item is suspended in needs_you never prematurely wake the Bot.
 	var commentSource *SourceView
-	if authorKind == CommentAuthorUser && !in.Plain && s.commentWake != nil && itemSnapshot != nil && itemSnapshot.Status != string(StatusNeedsYou) {
-		commentSource = s.wakeSessionForUserComment(ctx, itemSnapshot, cid, in.Body, attachments)
+	if commentKind == CommentKindComment && authorKind == CommentAuthorUser && !in.Plain && s.commentWake != nil && itemSnapshot != nil && itemSnapshot.Status != string(StatusNeedsYou) {
+		commentSource = s.wakeSessionForUserComment(ctx, itemSnapshot, cid, body, attachments)
 	}
 	return &CommentView{
 		ID:          cid,
 		ItemID:      itemID,
 		AuthorKind:  authorKind,
 		AuthorBotID: in.AuthorBotID,
-		Kind:        CommentKindComment,
-		Body:        in.Body,
+		Kind:        commentKind,
+		Body:        body,
 		Attachments: attachments,
+		Progress:    progressPayload,
 		CreatedAt:   now,
 		Source:      commentSource,
 	}, nil
+}
+
+func normalizeCommentKindAndProgress(
+	rawKind CommentKind,
+	rawBody string,
+	rawProgress *ProgressPayload,
+	attachmentCount int,
+) (CommentKind, string, *ProgressPayload, *string, error) {
+	kind := CommentKind(strings.TrimSpace(string(rawKind)))
+	if kind == "" {
+		if rawProgress != nil {
+			kind = CommentKindProgress
+		} else {
+			kind = CommentKindComment
+		}
+	}
+	if kind != CommentKindComment && kind != CommentKindProgress {
+		return "", "", nil, nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Comment kind must be 'comment' or 'progress' (got %q).", kind),
+		)
+	}
+	if kind == CommentKindComment {
+		bodyRunes := utf8.RuneCountInString(rawBody)
+		if bodyRunes > MaxCommentBodyRunes {
+			return "", "", nil, nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Comment body exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
+			).WithDetails(map[string]string{
+				"field":     "body",
+				"max_runes": strconv.Itoa(MaxCommentBodyRunes),
+				"got_runes": strconv.Itoa(bodyRunes),
+			})
+		}
+		if strings.TrimSpace(rawBody) == "" && attachmentCount == 0 {
+			return "", "", nil, nil, errno.ValidationError.WithMessage(
+				fmt.Sprintf("Comment body length must be between 1 and %d characters (or include attachments).", MaxCommentBodyRunes),
+			)
+		}
+		return CommentKindComment, rawBody, nil, nil, nil
+	}
+
+	var pctPtr *int
+	note := strings.TrimSpace(rawBody)
+	if rawProgress != nil {
+		if rawProgress.Percent != nil {
+			pct := *rawProgress.Percent
+			if pct < 0 || pct > 100 {
+				return "", "", nil, nil, errno.ValidationError.WithMessage("progress.percent must be an integer between 0 and 100.")
+			}
+			pctPtr = &pct
+		}
+		if strings.TrimSpace(rawProgress.Note) != "" {
+			note = strings.TrimSpace(rawProgress.Note)
+		}
+	}
+	if pctPtr == nil && note == "" {
+		return "", "", nil, nil, errno.ValidationError.WithMessage("Progress comment requires progress.percent (0-100) or non-empty note/body.")
+	}
+	body := strings.TrimSpace(rawBody)
+	if body == "" {
+		if pctPtr != nil && note != "" {
+			body = fmt.Sprintf("[progress: %d%%] %s", *pctPtr, note)
+		} else if pctPtr != nil {
+			body = fmt.Sprintf("[progress: %d%%]", *pctPtr)
+		} else {
+			body = note
+		}
+	}
+	bodyRunes := utf8.RuneCountInString(body)
+	if bodyRunes > MaxCommentBodyRunes {
+		return "", "", nil, nil, errno.ValidationError.WithMessage(
+			fmt.Sprintf("Progress comment exceeds maximum length of %d characters (got %d).", MaxCommentBodyRunes, bodyRunes),
+		)
+	}
+	payload := &ProgressPayload{
+		Percent: pctPtr,
+		Note:    note,
+	}
+	rawJSONBytes, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", nil, nil, fmt.Errorf("marshal progress payload: %w", err)
+	}
+	rawJSONStr := string(rawJSONBytes)
+	return CommentKindProgress, body, payload, &rawJSONStr, nil
 }
 
 func (s *Service) wakeSessionForUserComment(
@@ -1899,42 +1914,12 @@ func (s *Service) UnshareWorkItem(
 	return targetID, unshared, nil
 }
 
-// AddDependency adds a directed dependency edge with bounded BFS cycle detection.
-func (s *Service) AddDependency(ctx context.Context, itemID, dependsOnID string) (*DependencyView, error) {
-	now := s.db.NowISO()
-	var edge *model.ItemDependency
-	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
-		if err != nil {
-			return nil, err
-		}
-		e, err := insertDependencyInTx(ctx, tx, itemID, dependsOnID, now)
-		if err != nil {
-			return nil, err
-		}
-		edge = e
-		return touchWorkItemInTx(ctx, tx, item, now)
-	}); err != nil {
-		return nil, err
-	}
-	dv := &DependencyView{
-		ItemID:          edge.ItemID,
-		DependsOnItemID: edge.DependsOnItemID,
-		CreatedAt:       edge.CreatedAt,
-	}
-	if up, uErr := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-		Select(s.db.ReaderQuery.WorkItem.Title, s.db.ReaderQuery.WorkItem.Status).
-		Where(s.db.ReaderQuery.WorkItem.ID.Eq(edge.DependsOnItemID)).
-		First(); uErr == nil && up != nil {
-		t := up.Title
-		st := Status(up.Status)
-		dv.Title = &t
-		dv.Status = &st
-	}
-	return dv, nil
+// AddDependency rejects blocking dependency edges because work items are flat.
+func (s *Service) AddDependency(_ context.Context, _, _ string) (*DependencyView, error) {
+	return nil, errno.ValidationError.WithMessage("Work items are flat; blocking item dependencies are not supported.")
 }
 
-// RemoveDependency removes a directed dependency edge from itemID.
+// RemoveDependency removes any residual dependency edge from itemID.
 func (s *Service) RemoveDependency(ctx context.Context, itemID, dependsOnID string) error {
 	now := s.db.NowISO()
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
@@ -2002,7 +1987,7 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		}
 	}
 
-	pendingByItem, earliestPendingAt, blockedByItem, progressByItem, activeAskByItem, err := s.loadItemProjections(ctx, itemIDs)
+	pendingByItem, earliestPendingAt, activeAskByItem, err := s.loadItemProjections(ctx, itemIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -2032,10 +2017,6 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		if pendIDs == nil {
 			pendIDs = []string{}
 		}
-		blkIDs := blockedByItem[r.ID]
-		if blkIDs == nil {
-			blkIDs = []string{}
-		}
 		var srcView *SourceView
 		if r.SourceSessionID != nil && r.SourceNodeID != nil {
 			srcView = srcByKey[sourceRefKey(strings.TrimSpace(*r.SourceSessionID), strings.TrimSpace(*r.SourceNodeID))]
@@ -2044,8 +2025,8 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 		waitingSince := resolveWaitingSince(activeAsk, earliestPendingAt[r.ID])
 		out[i] = View{
 			ID:                r.ID,
-			ParentItemID:      r.ParentItemID,
-			Depth:             r.Depth,
+			ParentItemID:      nil,
+			Depth:             1,
 			OwnerBotID:        r.OwnerBotID,
 			OwnerBotName:      ownerName,
 			OriginBotID:       r.OriginBotID,
@@ -2063,8 +2044,8 @@ func (s *Service) hydrateWorkItems(ctx context.Context, rows []*model.WorkItem) 
 			Priority:          Priority(r.Priority),
 			PendingInboxCount: len(pendIDs),
 			PendingInboxIDs:   pendIDs,
-			BlockedByItemIDs:  blkIDs,
-			Progress:          progressByItem[r.ID],
+			BlockedByItemIDs:  []string{},
+			Progress:          ProgressSummary{},
 			Revision:          r.Revision,
 			CreatedAt:         r.CreatedAt,
 			UpdatedAt:         r.UpdatedAt,
@@ -2094,7 +2075,7 @@ func resolveWaitingSince(activeAsk *AskPayload, earliestPendingInboxAt string) *
 func (s *Service) loadItemProjections(
 	ctx context.Context,
 	itemIDs []string,
-) (map[string][]string, map[string]string, map[string][]string, map[string]ProgressSummary, map[string]*AskPayload, error) {
+) (map[string][]string, map[string]string, map[string]*AskPayload, error) {
 	pendingByItem := make(map[string][]string, len(itemIDs))
 	earliestPendingAt := make(map[string]string, len(itemIDs))
 	var pendPairs []struct {
@@ -2109,7 +2090,7 @@ func (s *Service) loadItemProjections(
 		Where("l.item_id IN ? AND i.state = ?", itemIDs, "pending").
 		Order("i.created_at ASC, i.id ASC").
 		Scan(&pendPairs).Error; err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, p := range pendPairs {
 		pendingByItem[p.ItemID] = append(pendingByItem[p.ItemID], p.InboxItemID)
@@ -2118,53 +2099,6 @@ func (s *Service) loadItemProjections(
 				earliestPendingAt[p.ItemID] = p.CreatedAt
 			}
 		}
-	}
-
-	blockedByItem := make(map[string][]string, len(itemIDs))
-	var depPairs []struct {
-		ItemID          string
-		DependsOnItemID string
-	}
-	if err := s.db.ReaderDB.WithContext(ctx).
-		Table("item_dependencies AS d").
-		Select("d.item_id, d.depends_on_item_id").
-		Joins("JOIN work_items AS up ON up.id = d.depends_on_item_id").
-		Where("d.item_id IN ? AND up.status NOT IN ?", itemIDs, []string{"done", "cancelled"}).
-		Order("d.created_at ASC, d.depends_on_item_id ASC").
-		Scan(&depPairs).Error; err != nil {
-		return nil, nil, nil, nil, nil, err
-	}
-	for _, dp := range depPairs {
-		blockedByItem[dp.ItemID] = append(blockedByItem[dp.ItemID], dp.DependsOnItemID)
-	}
-
-	progressByItem := make(map[string]ProgressSummary, len(itemIDs))
-	children, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-		Select(s.db.ReaderQuery.WorkItem.ParentItemID, s.db.ReaderQuery.WorkItem.Status).
-		Where(s.db.ReaderQuery.WorkItem.ParentItemID.In(itemIDs...)).
-		Find()
-	if err != nil {
-		return nil, nil, nil, nil, nil, err
-	}
-	for _, c := range children {
-		if c.ParentItemID == nil {
-			continue
-		}
-		prog := progressByItem[*c.ParentItemID]
-		prog.Total++
-		switch Status(c.Status) {
-		case StatusDone:
-			prog.Done++
-		case StatusInProgress:
-			prog.InProgress++
-		case StatusNeedsYou:
-			prog.NeedsYou++
-		case StatusWaiting:
-			prog.Waiting++
-		case StatusCancelled:
-			prog.Cancelled++
-		}
-		progressByItem[*c.ParentItemID] = prog
 	}
 
 	activeAskByItem := make(map[string]*AskPayload, len(itemIDs))
@@ -2176,7 +2110,7 @@ func (s *Service) loadItemProjections(
 		Order(s.db.ReaderQuery.WorkItemComment.CreatedAt.Desc(), s.db.ReaderQuery.WorkItemComment.ID.Desc()).
 		Find()
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, cmt := range askRows {
 		if _, alreadyFound := activeAskByItem[cmt.ItemID]; alreadyFound {
@@ -2186,7 +2120,7 @@ func (s *Service) loadItemProjections(
 			activeAskByItem[cmt.ItemID] = ask
 		}
 	}
-	return pendingByItem, earliestPendingAt, blockedByItem, progressByItem, activeAskByItem, nil
+	return pendingByItem, earliestPendingAt, activeAskByItem, nil
 }
 
 func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {
@@ -2196,6 +2130,12 @@ func validateCreateWorkItem(in CreateInput) (string, Status, Priority, error) {
 	}
 	if strings.TrimSpace(in.OwnerBotID) == "" {
 		return "", "", "", errno.ValidationError.WithMessage("owner_bot_id is required.")
+	}
+	if in.ParentItemID != nil && strings.TrimSpace(*in.ParentItemID) != "" {
+		return "", "", "", errno.ValidationError.WithMessage("Work items are flat; parent_item_id hierarchy is not supported.")
+	}
+	if len(in.DependsOnItemIDs) > 0 {
+		return "", "", "", errno.ValidationError.WithMessage("Work items are flat; blocking item dependencies are not supported.")
 	}
 	status := in.Status
 	if status == "" {
@@ -2456,26 +2396,6 @@ func parseStringSliceJSON(raw, commentID string) []string {
 	}
 	if out == nil {
 		return []string{}
-	}
-	return out
-}
-
-func dedupeIDs(in []string) []string {
-	if len(in) == 0 {
-		return nil
-	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, raw := range in {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		if _, dup := seen[id]; dup {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
 	}
 	return out
 }

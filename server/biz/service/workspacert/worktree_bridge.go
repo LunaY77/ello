@@ -16,6 +16,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	wsmodel "github.com/LunaY77/ello/server/biz/model/public/workspace"
 	"github.com/LunaY77/ello/server/biz/service/workspace"
+	wsports "github.com/LunaY77/ello/server/biz/service/workspacert/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
@@ -106,11 +107,16 @@ type InternalHandoverWorktreeInput struct {
 	ExpectedRevision *int32
 }
 
+// PortCacheReader reads in-memory cached listening ports for a worktree
+// without executing filesystem walks or external socket subprocesses.
+type PortCacheReader func(worktreeID string) []wsports.ListeningPort
+
 // InternalWorktreeService implements the internal Agent Bridge worktree
 // control operations on top of workspace.Service and the worktree_leases table.
 type InternalWorktreeService struct {
 	db        *dal.DBPair
 	workspace *workspace.Service
+	portCache PortCacheReader
 }
 
 // NewInternalWorktreeService constructs an InternalWorktreeService.
@@ -118,6 +124,14 @@ func NewInternalWorktreeService(db *dal.DBPair, ws *workspace.Service) *Internal
 	return &InternalWorktreeService{
 		db:        db,
 		workspace: ws,
+	}
+}
+
+// SetPortCacheReader attaches an in-memory listening port cache reader used by
+// pure-SQLite GET /v1/worktrees/ps queries.
+func (s *InternalWorktreeService) SetPortCacheReader(fn PortCacheReader) {
+	if s != nil {
+		s.portCache = fn
 	}
 }
 
@@ -350,6 +364,50 @@ func (s *InternalWorktreeService) ReleaseWorktree(
 	}
 	return &InternalReleaseWorktreeResponse{
 		WorktreeID:      in.WorktreeID,
+		LeaseReleased:   released,
+		WorktreeDeleted: deleted,
+	}, nil
+}
+
+// ReleaseWorktreeAdmin releases all active leases on worktreeID for an
+// authenticated control-plane operator (local_admin / ui_client) and optionally
+// deletes a clean non-primary worktree without force.
+func (s *InternalWorktreeService) ReleaseWorktreeAdmin(
+	ctx context.Context,
+	worktreeID string,
+	deleteWorktree bool,
+	deleteBranch bool,
+) (*InternalReleaseWorktreeResponse, error) {
+	if s.workspace == nil || s.db == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Worktree service is not configured.")
+	}
+	if _, err := s.workspace.GetWorktree(ctx, worktreeID); err != nil {
+		return nil, err
+	}
+	released := false
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		l := tx.WorktreeLease
+		info, dErr := l.WithContext(ctx).
+			Where(l.WorktreeID.Eq(worktreeID)).
+			Delete()
+		if dErr != nil {
+			return nil, dErr
+		}
+		released = info.RowsAffected > 0
+		return nil, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	deleted := false
+	if deleteWorktree {
+		if err := s.workspace.DeleteWorktree(ctx, worktreeID, false, deleteBranch); err != nil {
+			return nil, err
+		}
+		deleted = true
+	}
+	return &InternalReleaseWorktreeResponse{
+		WorktreeID:      worktreeID,
 		LeaseReleased:   released,
 		WorktreeDeleted: deleted,
 	}, nil

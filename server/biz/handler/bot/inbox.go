@@ -23,166 +23,109 @@ var errIdempotencyKeyRequired = errno.New(
 	"Idempotency-Key header is required when resolving high-risk inbox items.",
 )
 
-var validInboxDecidedVia = map[string]struct{}{
-	"app": {}, "desktop": {}, "cli": {}, "agent_cli": {}, "connector": {}, "api": {}, "system": {},
-}
-
 // ListInboxItems handles GET /v1/inbox.
 func (h *Handler) ListInboxItems(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.ListInboxItemsRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	limit, err := boundedInt("limit", req.Limit, 50, 1, 200)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	var statePtr *inbox.State
-	if s := nonEmptyPtr(req.GetState()); s != nil {
-		st := inbox.State(*s)
-		statePtr = &st
-	}
-	var kindPtr *inbox.Kind
-	if k := nonEmptyPtr(req.GetKind()); k != nil {
-		kd := inbox.Kind(*k)
-		kindPtr = &kd
-	}
-	resp, err := h.inbox.ListItems(ctx, inbox.ListOptions{
-		State:     statePtr,
-		Kind:      kindPtr,
-		BotID:     nonEmptyPtr(req.GetBotId()),
-		SessionID: nonEmptyPtr(req.GetSessionId()),
-		Cursor:    req.GetCursor(),
-		Limit:     limit,
+	pack.RunJSON(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *botmodel.ListInboxItemsRequest) (*inbox.Page, error) {
+		var statePtr *inbox.State
+		if s := nonEmptyPtr(req.GetState()); s != nil {
+			st := inbox.State(*s)
+			statePtr = &st
+		}
+		var kindPtr *inbox.Kind
+		if k := nonEmptyPtr(req.GetKind()); k != nil {
+			kd := inbox.Kind(*k)
+			kindPtr = &kd
+		}
+		return h.inbox.ListItems(ctx, inbox.ListOptions{
+			State:     statePtr,
+			Kind:      kindPtr,
+			BotID:     nonEmptyPtr(req.GetBotId()),
+			SessionID: nonEmptyPtr(req.GetSessionId()),
+			Cursor:    req.GetCursor(),
+			Limit:     intOrDefault(req.Limit, 50),
+		})
 	})
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
 }
 
 // GetInboxItem handles GET /v1/inbox/:item_id.
 func (h *Handler) GetInboxItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.GetInboxItemRequest
-	if err := pack.Bind(c, &req); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resp, err := h.inbox.GetItem(ctx, req.GetItemId())
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	pack.OK(c, resp)
+	pack.RunJSON(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *botmodel.GetInboxItemRequest) (*inbox.ItemView, error) {
+		return h.inbox.GetItem(ctx, req.GetItemId())
+	})
 }
 
 // ResolveInboxItem handles POST /v1/inbox/:item_id/resolve.
 func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
-	var req botmodel.ResolveInboxItemRequest
-	fields, err := pack.BindPatch(c, &req)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	in, kind, err := buildInboxResolveInput(&req, fields)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	if err := validateInboxIdempotencyHeader(c, kind); err != nil {
-		pack.Error(c, err)
-		return
-	}
-	itemID := req.GetItemId()
-	if kind == inbox.KindChoice && h.items != nil {
-		view, rErr := h.items.ResolveChoiceInbox(ctx, h.inbox, itemID, in, h.waiters)
-		if rErr != nil {
-			pack.Error(c, rErr)
-			return
+	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (any, error) {
+		in, kind, err := buildInboxResolveInput(req, fields)
+		if err != nil {
+			return nil, err
 		}
-		pack.OK(c, view)
-		return
-	}
-	if kind == inbox.KindSoulEdit {
-		var applier inbox.SoulEditTxApplier
-		if h.memory != nil {
-			applier = h.memory
+		if err := validateInboxIdempotencyHeader(c, kind); err != nil {
+			return nil, err
 		}
-		res, rErr := h.inbox.ResolveSoulEdit(ctx, itemID, in, applier)
-		if rErr != nil {
-			pack.Error(c, rErr)
-			return
+		itemID := req.GetItemId()
+		if kind == inbox.KindChoice && h.items != nil {
+			return h.items.ResolveChoiceInbox(ctx, h.inbox, itemID, in, h.waiters)
+		}
+		var res *inbox.ResolutionResult
+		switch kind {
+		case inbox.KindSoulEdit:
+			var applier inbox.SoulEditTxApplier
+			if h.memory != nil {
+				applier = h.memory
+			}
+			res, err = h.inbox.ResolveSoulEdit(ctx, itemID, in, applier)
+		case inbox.KindBotOffer:
+			res, err = h.resolveBotOfferInbox(ctx, itemID, in)
+		default:
+			res, err = h.inbox.Resolve(ctx, itemID, in)
+		}
+		if err != nil {
+			return nil, err
 		}
 		resumedVia := "none"
 		if h.waiters != nil && h.waiters.Notify(itemID, res) {
 			resumedVia = "inline"
 		}
-		pack.OK(c, inbox.ResolveView{
-			ResolutionResult: *res,
-			ResumedVia:       resumedVia,
-		})
-		return
-	}
-	if kind == inbox.KindBotOffer {
-		if h.botOffers == nil {
-			pack.Error(c, errno.ServiceUnavailable.WithMessage("Bot offer resolution service is not configured."))
-			return
-		}
-		act, cleanNote, pErr := inbox.ParseBotOfferResolutionIntent(in.Decision, in.Note)
-		if pErr != nil {
-			pack.Error(c, pErr)
-			return
-		}
-		if _, rErr := h.botOffers.ResolveBotOfferByID(ctx, itemID, sessionsvc.ResolveBotOfferRequest{
-			Action:           act,
-			ExpectedRevision: in.ExpectedRevision,
-			ExpectedArgsHash: in.ExpectedArgsHash,
-			DecidedVia:       in.DecidedVia,
-			Note:             cleanNote,
-		}); rErr != nil {
-			pack.Error(c, rErr)
-			return
-		}
-		updated, gErr := h.inbox.GetItem(ctx, itemID)
-		if gErr != nil {
-			pack.Error(c, gErr)
-			return
-		}
-		outcome := inbox.OutcomeDenied
-		if updated.Outcome != nil {
-			outcome = *updated.Outcome
-		}
-		res := &inbox.ResolutionResult{
-			Item:       *updated,
-			Outcome:    outcome,
-			Resolution: updated.Resolution,
-		}
-		resumedVia := "none"
-		if h.waiters != nil && h.waiters.Notify(itemID, res) {
-			resumedVia = "inline"
-		}
-		pack.OK(c, inbox.ResolveView{
-			ResolutionResult: *res,
-			ResumedVia:       resumedVia,
-		})
-		return
-	}
-	res, err := h.inbox.Resolve(ctx, itemID, in)
-	if err != nil {
-		pack.Error(c, err)
-		return
-	}
-	resumedVia := "none"
-	if h.waiters != nil && h.waiters.Notify(itemID, res) {
-		resumedVia = "inline"
-	}
-	pack.OK(c, inbox.ResolveView{
-		ResolutionResult: *res,
-		ResumedVia:       resumedVia,
+		return inbox.ResolveView{ResolutionResult: *res, ResumedVia: resumedVia}, nil
 	})
+}
+
+func (h *Handler) resolveBotOfferInbox(
+	ctx context.Context,
+	itemID string,
+	in inbox.ResolveInput,
+) (*inbox.ResolutionResult, error) {
+	if h.botOffers == nil {
+		return nil, errno.ServiceUnavailable.WithMessage("Bot offer resolution service is not configured.")
+	}
+	act, cleanNote, err := inbox.ParseBotOfferResolutionIntent(in.Decision, in.Note)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := h.botOffers.ResolveBotOfferByID(ctx, itemID, sessionsvc.ResolveBotOfferRequest{
+		Action:           act,
+		ExpectedRevision: in.ExpectedRevision,
+		ExpectedArgsHash: in.ExpectedArgsHash,
+		DecidedVia:       in.DecidedVia,
+		Note:             cleanNote,
+	}); err != nil {
+		return nil, err
+	}
+	updated, err := h.inbox.GetItem(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	outcome := inbox.OutcomeDenied
+	if updated.Outcome != nil {
+		outcome = *updated.Outcome
+	}
+	return &inbox.ResolutionResult{
+		Item:       *updated,
+		Outcome:    outcome,
+		Resolution: updated.Resolution,
+	}, nil
 }
 
 func validateInboxIdempotencyHeader(c *app.RequestContext, kind inbox.Kind) error {
@@ -201,22 +144,16 @@ func validateInboxIdempotencyHeader(c *app.RequestContext, kind inbox.Kind) erro
 }
 
 func buildInboxResolveInput(req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (inbox.ResolveInput, inbox.Kind, error) {
-	kind := inbox.Kind(strings.TrimSpace(req.GetKind()))
+	kind := inbox.Kind(trimmed(req.GetKind()))
 	decision, err := buildKindSpecificDecision(kind, req, fields)
 	if err != nil {
 		return inbox.ResolveInput{}, "", err
 	}
-	if req.ExpectedRevision != nil && *req.ExpectedRevision < 1 {
-		return inbox.ResolveInput{}, "", errno.ValidationError.WithMessage("expected_revision must be >= 1.")
-	}
-	if req.ExpectedArgsHash != nil && strings.TrimSpace(*req.ExpectedArgsHash) == "" {
+	if req.ExpectedArgsHash != nil && trimmed(*req.ExpectedArgsHash) == "" {
 		return inbox.ResolveInput{}, "", errno.ValidationError.WithMessage("expected_args_hash must not be empty.")
 	}
 	decidedVia := "app"
 	if req.DecidedVia != nil {
-		if _, ok := validInboxDecidedVia[*req.DecidedVia]; !ok {
-			return inbox.ResolveInput{}, "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid decided_via %q.", *req.DecidedVia))
-		}
 		decidedVia = *req.DecidedVia
 	}
 	return inbox.ResolveInput{

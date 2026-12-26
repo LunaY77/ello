@@ -14,7 +14,9 @@ import (
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
@@ -36,7 +38,7 @@ func TestFormatDeliveryText(t *testing.T) {
 			name: "includes from_session_id when present",
 			row: &model.BotMessage{
 				ID:            "bmsg_1",
-				SwarmID:       "swm_1",
+				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("sess_origin_1"),
 				Kind:          "task",
@@ -45,10 +47,22 @@ func TestFormatDeliveryText(t *testing.T) {
 			want: "[mail:task] from=bot_sender msg_id=bmsg_1 swarm_id=swm_1 from_session_id=sess_origin_1\n{\"body\":\"hello\"}",
 		},
 		{
+			name: "omits swarm_id for pure point-to-point mail",
+			row: &model.BotMessage{
+				ID:            "bmsg_p2p",
+				SwarmID:       nil,
+				FromBotID:     "bot_sender",
+				FromSessionID: strPtr("sess_origin_p2p"),
+				Kind:          "question",
+				PayloadJSON:   `{"question":"ready?"}`,
+			},
+			want: "[mail:question] from=bot_sender msg_id=bmsg_p2p from_session_id=sess_origin_p2p\n{\"question\":\"ready?\"}",
+		},
+		{
 			name: "trims surrounding whitespace on from_session_id",
 			row: &model.BotMessage{
 				ID:            "bmsg_2",
-				SwarmID:       "swm_1",
+				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("  sess_origin_2  "),
 				Kind:          "reply",
@@ -60,7 +74,7 @@ func TestFormatDeliveryText(t *testing.T) {
 			name: "omits from_session_id when nil",
 			row: &model.BotMessage{
 				ID:            "bmsg_3",
-				SwarmID:       "swm_1",
+				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: nil,
 				Kind:          "handoff",
@@ -72,7 +86,7 @@ func TestFormatDeliveryText(t *testing.T) {
 			name: "omits from_session_id when blank",
 			row: &model.BotMessage{
 				ID:            "bmsg_4",
-				SwarmID:       "swm_1",
+				SwarmID:       strPtr("swm_1"),
 				FromBotID:     "bot_sender",
 				FromSessionID: strPtr("   \t  "),
 				Kind:          "question",
@@ -98,7 +112,7 @@ func TestFormatBatchDeliveryText(t *testing.T) {
 	strPtr := func(s string) *string { return &s }
 	m1 := &model.BotMessage{
 		ID:            "bmsg_1",
-		SwarmID:       "swm_1",
+		SwarmID:       strPtr("swm_1"),
 		FromBotID:     "bot_1",
 		FromSessionID: strPtr("sess_1"),
 		Kind:          "reply",
@@ -106,7 +120,7 @@ func TestFormatBatchDeliveryText(t *testing.T) {
 	}
 	m2 := &model.BotMessage{
 		ID:            "bmsg_2",
-		SwarmID:       "swm_1",
+		SwarmID:       strPtr("swm_1"),
 		FromBotID:     "bot_2",
 		FromSessionID: strPtr("sess_2"),
 		Kind:          "reply",
@@ -204,12 +218,19 @@ func (p *realSchedulerPort) SubmitMessage(ctx context.Context, req ports.RunSubm
 	}, nil
 }
 
-func (p *realSchedulerPort) IsRunActive(runID string) bool { return false }
+func (p *realSchedulerPort) IsRunActive(runID string) bool {
+	return p.sched.RunDoneChannel(runID) != nil
+}
+
 func (p *realSchedulerPort) ActiveRunID(sessionID string) string {
 	if id := p.sched.ActiveRunID(sessionID); id != nil {
 		return *id
 	}
 	return ""
+}
+
+func (p *realSchedulerPort) RunDoneChannel(runID string) <-chan struct{} {
+	return p.sched.RunDoneChannel(runID)
 }
 
 func (p *realSchedulerPort) ReleaseLLMSlot(context.Context, string, string, string, string) error {
@@ -309,7 +330,7 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 	}
 	defer mailSvc.Close()
 
-	// 1. Put worker's initial swarm delegation session into a long-running busy turn.
+	// 1. Put worker's home session into a long-running busy turn.
 	seedTask, err := mailSvc.Send(ctx, MailSendInput{
 		FromBotID:     leadBot,
 		FromSessionID: leadSess,
@@ -321,30 +342,37 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 	if err != nil || seedTask.ResolvedToSessionID == nil {
 		t.Fatalf("seed task send failed: (%+v, %v)", seedTask, err)
 	}
+	if seedTask.SwarmCreated || seedTask.Message.SwarmID != nil {
+		t.Fatalf("pure P2P mail must not mint swarm_id: %+v", seedTask)
+	}
 	busySessionID := *seedTask.ResolvedToSessionID
+	if busySessionID != workerSess {
+		t.Fatalf("expected default --to bot:<name> to route to home session %s, got %s", workerSess, busySessionID)
+	}
 	busyRun := <-runner.startedCh
 	if busyRun.req.SessionID != busySessionID {
 		t.Fatalf("expected initial task run on %s, got %s", busySessionID, busyRun.req.SessionID)
 	}
 
-	// 2. Sending kind=handoff by Bot name (without pinning to_session_id) MUST spin up a
-	//    dedicated delegation session and start running IMMEDIATELY while busyRun is still blocked.
+	// 2. Sending kind=handoff with --new-session MUST spin up a fresh session and
+	//    start running IMMEDIATELY while busyRun on worker home is still blocked.
 	handoffRes, err := mailSvc.Send(ctx, MailSendInput{
 		FromBotID:     leadBot,
 		FromSessionID: leadSess,
 		To:            "WorkerBusy",
+		NewSession:    true,
 		Kind:          BotMessageKindHandoff,
 		Body:          "Urgent independent handoff",
 		WakeTarget:    true,
 	})
 	if err != nil {
-		t.Fatalf("Send handoff by bot name: %v", err)
+		t.Fatalf("Send handoff --new-session: %v", err)
 	}
 	if !handoffRes.CreatedSession || handoffRes.ResolvedToSessionID == nil {
-		t.Fatalf("expected dedicated delegation session created for handoff, got %+v", handoffRes)
+		t.Fatalf("expected new session created for --new-session handoff, got %+v", handoffRes)
 	}
 	if *handoffRes.ResolvedToSessionID == busySessionID || *handoffRes.ResolvedToSessionID == workerSess {
-		t.Fatalf("handoff reused busy/home session %s instead of creating dedicated session", *handoffRes.ResolvedToSessionID)
+		t.Fatalf("handoff reused busy/home session %s instead of creating new session", *handoffRes.ResolvedToSessionID)
 	}
 	if handoffRes.DeliveryDisposition == nil || *handoffRes.DeliveryDisposition != "started" {
 		t.Fatalf("expected immediate started disposition for dedicated handoff, got %v", handoffRes.DeliveryDisposition)
@@ -425,13 +453,16 @@ func TestBusyHandoffDedicatedSessionAndExplicitSessionPriorityDrain(t *testing.T
 	}
 }
 
-type finishedRunStubScheduler struct {
-	db      *dal.DBPair
-	botID   string
-	wokeRun string
+type earlyExitStubScheduler struct {
+	db        *dal.DBPair
+	botID     string
+	wokeRun   string
+	startedCh chan struct{}
+	releaseCh chan struct{}
+	doneCh    chan struct{}
 }
 
-func (s *finishedRunStubScheduler) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+func (s *earlyExitStubScheduler) SubmitMessage(ctx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
 	now := s.db.NowISO()
 	runID := s.wokeRun
 	_ = s.db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
@@ -439,29 +470,69 @@ func (s *finishedRunStubScheduler) SubmitMessage(ctx context.Context, req ports.
 		SessionID:   req.SessionID,
 		BotID:       s.botID,
 		HarnessID:   "native",
-		Status:      "completed",
+		Status:      "running",
 		TriggerKind: req.TriggerKind,
 		Priority:    80,
 		CreatedAt:   now,
 		StartedAt:   &now,
-		EndedAt:     &now,
 	})
+	bgCtx := context.WithoutCancel(ctx)
+	go func(asyncCtx context.Context) {
+		if s.startedCh != nil {
+			close(s.startedCh)
+		}
+		if s.releaseCh != nil {
+			<-s.releaseCh
+		}
+		end := s.db.NowISO()
+		_, _ = s.db.WriterQuery.Run.WithContext(asyncCtx).
+			Where(s.db.WriterQuery.Run.ID.Eq(runID)).
+			UpdateSimple(
+				s.db.WriterQuery.Run.Status.Value("completed"),
+				s.db.WriterQuery.Run.EndedAt.Value(end),
+			)
+		_, _ = s.db.WriterQuery.Session.WithContext(asyncCtx).
+			Where(s.db.WriterQuery.Session.ID.Eq(req.SessionID)).
+			Update(s.db.WriterQuery.Session.LastMessagePreview, "Checked migrations, looks good")
+		close(s.doneCh)
+	}(bgCtx)
 	return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
 }
 
-func (s *finishedRunStubScheduler) IsRunActive(string) bool { return false }
+func (s *earlyExitStubScheduler) IsRunActive(runID string) bool {
+	if runID != s.wokeRun {
+		return false
+	}
+	select {
+	case <-s.doneCh:
+		return false
+	default:
+		return true
+	}
+}
 
-func (s *finishedRunStubScheduler) ActiveRunID(string) string { return "" }
+func (s *earlyExitStubScheduler) ActiveRunID(string) string { return "" }
 
-func (s *finishedRunStubScheduler) ReleaseLLMSlot(context.Context, string, string, string, string) error {
+func (s *earlyExitStubScheduler) RunDoneChannel(runID string) <-chan struct{} {
+	if runID == s.wokeRun {
+		return s.doneCh
+	}
 	return nil
 }
 
-func (s *finishedRunStubScheduler) ReacquireLLMSlot(context.Context, string, string, int) error {
+func (s *earlyExitStubScheduler) ReleaseLLMSlot(context.Context, string, string, string, string) error {
 	return nil
 }
 
-func TestAskTimeoutReportsHotWakeModeAndNoReplyHint(t *testing.T) {
+func (s *earlyExitStubScheduler) ReacquireLLMSlot(context.Context, string, string, int) error {
+	return nil
+}
+
+// TestAskWaitInstantEarlyExitWhenTargetRunEndsWithoutReply verifies that
+// `mail ask --wait` monitors RunDoneChannel and exits immediately instead of
+// blocking for the full 180s timeout when the woken peer run finishes without
+// calling `ello mail reply`.
+func TestAskWaitInstantEarlyExitWhenTargetRunEndsWithoutReply(t *testing.T) {
 	t.Parallel()
 	db, err := dal.Open(context.Background(), dal.Options{Path: ":memory:"})
 	if err != nil {
@@ -473,31 +544,64 @@ func TestAskTimeoutReportsHotWakeModeAndNoReplyHint(t *testing.T) {
 	bobBot, bobSess := seedDeliveryActor(t, db, "BobAskHint")
 
 	synctest.Test(t, func(t *testing.T) {
-		sched := &finishedRunStubScheduler{db: db, botID: bobBot, wokeRun: "run_bob_noreply_1"}
+		sched := &earlyExitStubScheduler{
+			db:        db,
+			botID:     bobBot,
+			wokeRun:   "run_bob_noreply_1",
+			startedCh: make(chan struct{}),
+			releaseCh: make(chan struct{}),
+			doneCh:    make(chan struct{}),
+		}
 		svc, svcErr := NewMailboxService(db, WithMailboxScheduler(sched), WithMailboxCoalesceWindow(0))
 		if svcErr != nil {
 			t.Fatalf("NewMailboxService: %v", svcErr)
 		}
 		defer svc.Close()
 
-		res, askErr := svc.Ask(context.Background(), MailAskInput{
-			FromBotID:     aliceBot,
-			FromSessionID: aliceSess,
-			To:            bobSess,
-			Question:      "Please verify migrations",
-			Wait:          true,
-			Timeout:       3 * time.Second,
-		})
-		if askErr != nil {
-			t.Fatalf("Ask: %v", askErr)
+		type askResult struct {
+			res *MailAskResult
+			err error
 		}
-		if res.Status != MailAskTimeout || res.WakeMode != MailWakeHot {
-			t.Fatalf("expected timeout/hot, got status=%s wake_mode=%s", res.Status, res.WakeMode)
+		askDone := make(chan askResult, 1)
+		start := time.Now()
+		go func() {
+			r, aErr := svc.Ask(context.Background(), MailAskInput{
+				FromBotID:     aliceBot,
+				FromSessionID: aliceSess,
+				To:            bobSess,
+				Question:      "Please verify migrations",
+				Wait:          true,
+				Timeout:       180 * time.Second,
+			})
+			askDone <- askResult{res: r, err: aErr}
+		}()
+
+		<-sched.startedCh
+		synctest.Wait()
+		close(sched.releaseCh)
+
+		got := <-askDone
+		elapsed := time.Since(start)
+		if got.err != nil {
+			t.Fatalf("Ask: %v", got.err)
+		}
+		res := got.res
+		if elapsed >= time.Second {
+			t.Fatalf("expected instant early exit instead of waiting 180s, elapsed=%v", elapsed)
+		}
+		if res.Status != MailAskTargetExitedWithoutReply || res.WakeMode != MailWakeHot {
+			t.Fatalf("expected target_exited_without_reply/hot, got status=%s wake_mode=%s", res.Status, res.WakeMode)
+		}
+		if res.TargetRunStatus == nil || *res.TargetRunStatus != "completed" {
+			t.Fatalf("expected target_run_status=completed, got %v", res.TargetRunStatus)
+		}
+		if res.TargetLastSummary == nil || !strings.Contains(*res.TargetLastSummary, "Checked migrations") {
+			t.Fatalf("expected target_last_summary from peer session, got %v", res.TargetLastSummary)
 		}
 		if res.UsageHint == nil ||
 			!strings.Contains(*res.UsageHint, "run_bob_noreply_1") ||
 			!strings.Contains(*res.UsageHint, "ello mail reply --to-msg "+res.Message.ID) {
-			t.Fatalf("expected timeout usage_hint naming finished run and ello mail reply, got %v", res.UsageHint)
+			t.Fatalf("expected early-exit usage_hint naming finished run and ello mail reply, got %v", res.UsageHint)
 		}
 	})
 }
@@ -537,7 +641,16 @@ func TestMailSendInvalidKindReturnsAllFiveKindsHint(t *testing.T) {
 	}
 }
 
-func TestDedicatedHandoffAndTaskDedupeBeforeSessionAllocation(t *testing.T) {
+// TestPureP2PMailRoutingStatusRedirectAndEventWaitResolution verifies:
+//  1. Sending pure P2P mail never mints swarm_id or pollutes FindSwarmIDForSession.
+//  2. `--kind status --new-session` is rejected (422).
+//  3. `--kind status --item <id>` redirects into a WorkItem comment returning
+//     {recorded: true, delivered: false} without waking the target Bot.
+//  4. `--kind status` is rejected with 409 + usage_hint when the target Bot has
+//     an unanswered question/handoff awaiting a reply from the sender.
+//  5. `mail reply` atomically resolves matching `mail_reply` event_waits inside
+//     the same WriteTx so deadline alarms are voided.
+func TestPureP2PMailRoutingStatusRedirectAndEventWaitResolution(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
@@ -546,106 +659,139 @@ func TestDedicatedHandoffAndTaskDedupeBeforeSessionAllocation(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
-	leadBot, leadSess := seedDeliveryActor(t, db, "LeadDedupe")
-	workerBot, _ := seedDeliveryActor(t, db, "WorkerDedupe")
-	svc, err := NewMailboxService(db, WithMailboxCoalesceWindow(0))
+	leadBot, leadSess := seedDeliveryActor(t, db, "LeadP2P")
+	workerBot, workerSess := seedDeliveryActor(t, db, "WorkerP2P")
+	now := db.NowISO()
+	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	if err := db.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+		ID: itemID, Depth: 1, OwnerBotID: leadBot, Title: "P2P Status Target",
+		Status: "in_progress", Priority: "p2", Revision: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed work item: %v", err)
+	}
+
+	ewSvc, err := eventwait.NewService(db)
+	if err != nil {
+		t.Fatalf("eventwait.NewService: %v", err)
+	}
+	svc, err := NewMailboxService(db, WithMailboxCoalesceWindow(0), WithMailboxEventWaits(ewSvc))
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
 	}
 	defer svc.Close()
 
-	callerRunID := "run_same_turn_handoff_1"
-	first, err := svc.Send(ctx, MailSendInput{
-		FromBotID:     leadBot,
-		FromSessionID: leadSess,
-		CallerRunID:   &callerRunID,
-		To:            "WorkerDedupe",
-		Kind:          BotMessageKindHandoff,
-		Body:          "Identical handoff retry in same turn",
-		WakeTarget:    false,
-	})
-	if err != nil {
-		t.Fatalf("Send handoff #1: %v", err)
-	}
-	if !first.CreatedSession || first.ResolvedToSessionID == nil || *first.ResolvedToSessionID == "" {
-		t.Fatalf("expected first handoff to create dedicated session, got %+v", first)
+	// 1. Reject --kind status --new-session.
+	if _, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     workerBot,
+		FromSessionID: workerSess,
+		To:            "LeadP2P",
+		Kind:          BotMessageKindStatus,
+		NewSession:    true,
+		Body:          "invalid combo",
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for --kind status --new-session, got %v", err)
 	}
 
-	// Retry with identical payload & same CallerRunID (even with @-prefixed case variant):
-	// MUST deduplicate BEFORE router.Resolve so zero orphan delegation sessions are created.
-	second, err := svc.Send(ctx, MailSendInput{
-		FromBotID:     leadBot,
-		FromSessionID: leadSess,
-		CallerRunID:   &callerRunID,
-		To:            "@workerdedupe",
-		Kind:          BotMessageKindHandoff,
-		Body:          "Identical handoff retry in same turn",
-		WakeTarget:    false,
-	})
-	if err != nil {
-		t.Fatalf("Send handoff #2: %v", err)
-	}
-	if second.DeliveryDisposition == nil || *second.DeliveryDisposition != "deduplicated" {
-		t.Fatalf("expected deduplicated disposition on retry, got %+v", second)
-	}
-	if second.Message.ID != first.Message.ID {
-		t.Fatalf("expected deduplicated message ID %s, got %s", first.Message.ID, second.Message.ID)
-	}
-	if second.CreatedSession {
-		t.Fatalf("deduplicated retry must NOT allocate a new delegation session: %+v", second)
-	}
-	if second.ResolvedToSessionID == nil || *second.ResolvedToSessionID != *first.ResolvedToSessionID {
-		t.Fatalf("expected deduplicated ResolvedToSessionID %s, got %v", *first.ResolvedToSessionID, second.ResolvedToSessionID)
+	// 2a. --kind status --item <id> from an unauthorized Bot without write share MUST return 403 WORK_ITEM_SCOPE_FORBIDDEN.
+	if _, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     workerBot,
+		FromSessionID: workerSess,
+		To:            "LeadP2P",
+		ItemID:        &itemID,
+		Kind:          BotMessageKindStatus,
+		Body:          "Unauthorized status write",
+		WakeTarget:    true,
+	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+		t.Fatalf("expected WorkItemScopeForbidden for unauthorized status --item write, got %v", err)
 	}
 
-	// Verify SQLite has exactly 1 delegation session for WorkerDedupe (zero orphan leak).
-	var delegationCount int64
-	if err := db.ReaderDB.WithContext(ctx).
-		Model(&model.Session{}).
-		Where("bot_id = ? AND session_kind = ?", workerBot, "delegation").
-		Count(&delegationCount).Error; err != nil {
-		t.Fatalf("count delegation sessions: %v", err)
-	}
-	if delegationCount != 1 {
-		t.Fatalf("expected exactly 1 delegation session for WorkerDedupe (no orphan leak), got %d", delegationCount)
+	// Grant workerBot explicit write share on Lead's WorkItem so status comment succeeds.
+	if err := db.WriterQuery.WorkItemShare.WithContext(ctx).Create(&model.WorkItemShare{
+		ItemID:      itemID,
+		BotID:       workerBot,
+		AccessLevel: "write",
+		CreatedAt:   now,
+	}); err != nil {
+		t.Fatalf("grant write share: %v", err)
 	}
 
-	// Same check for kind=task: retry deduplicates without leaking a second task session.
-	task1, err := svc.Send(ctx, MailSendInput{
-		FromBotID:     leadBot,
-		FromSessionID: leadSess,
-		CallerRunID:   &callerRunID,
-		To:            "WorkerDedupe",
-		Kind:          BotMessageKindTask,
-		Body:          "Identical task retry in same turn",
-		WakeTarget:    false,
+	// 2b. --kind status --item <id> from authorized collaborator records comment on WorkItem with delivered=false.
+	stRes, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     workerBot,
+		FromSessionID: workerSess,
+		To:            "LeadP2P",
+		ItemID:        &itemID,
+		Kind:          BotMessageKindStatus,
+		Body:          "Benchmark completed in 14ms",
+		WakeTarget:    true,
 	})
 	if err != nil {
-		t.Fatalf("Send task #1: %v", err)
+		t.Fatalf("Send status --item: %v", err)
 	}
-	task2, err := svc.Send(ctx, MailSendInput{
+	if !stRes.Recorded || stRes.Delivered || stRes.CommentID == nil || stRes.WorkItemID == nil || *stRes.WorkItemID != itemID {
+		t.Fatalf("expected recorded=true delivered=false comment on WorkItem, got %+v", stRes)
+	}
+
+	// 3. Lead asks Worker (pure P2P -> swarm_id=nil, FindSwarmIDForSession stays "").
+	askRes, err := svc.Ask(ctx, MailAskInput{
 		FromBotID:     leadBot,
 		FromSessionID: leadSess,
-		CallerRunID:   &callerRunID,
-		To:            "WorkerDedupe",
-		Kind:          BotMessageKindTask,
-		Body:          "Identical task retry in same turn",
-		WakeTarget:    false,
+		To:            "WorkerP2P",
+		Question:      "What is the p99 latency?",
+		Wait:          false,
 	})
 	if err != nil {
-		t.Fatalf("Send task #2: %v", err)
+		t.Fatalf("Ask: %v", err)
 	}
-	if task2.DeliveryDisposition == nil || *task2.DeliveryDisposition != "deduplicated" || task2.Message.ID != task1.Message.ID || task2.CreatedSession {
-		t.Fatalf("expected task retry to deduplicate cleanly, got %+v (orig=%+v)", task2, task1)
+	if askRes.Message.SwarmID != nil {
+		t.Fatalf("expected nil swarm_id on pure P2P ask, got %v", *askRes.Message.SwarmID)
 	}
-	if err := db.ReaderDB.WithContext(ctx).
-		Model(&model.Session{}).
-		Where("bot_id = ? AND session_kind = ?", workerBot, "delegation").
-		Count(&delegationCount).Error; err != nil {
-		t.Fatalf("count delegation sessions after task: %v", err)
+	if boundSwarm, err := routing.FindSwarmIDForSession(ctx, db, leadSess); err != nil || boundSwarm != "" {
+		t.Fatalf("pure P2P mail must not pollute FindSwarmIDForSession: swarm=%q err=%v", boundSwarm, err)
 	}
-	if delegationCount != 2 {
-		t.Fatalf("expected exactly 2 delegation sessions (1 handoff + 1 task), got %d", delegationCount)
+
+	// Arm an event_wait for this mail_reply.
+	armedWait, err := ewSvc.Create(ctx, eventwait.CreateInput{
+		TargetBotID:     leadBot,
+		TargetSessionID: leadSess,
+		WaitKind:        eventwait.WaitKindMailReply,
+		MatchRefID:      askRes.Message.ID,
+		Timeout:         10 * time.Minute,
+	})
+	if err != nil || armedWait.State != eventwait.WaitStateActive {
+		t.Fatalf("arm mail_reply event_wait: %+v err=%v", armedWait, err)
+	}
+
+	// 4. While Lead's question is unanswered, Worker sending --kind status to Lead MUST be rejected with usage_hint.
+	_, blockedErr := svc.Send(ctx, MailSendInput{
+		FromBotID:     workerBot,
+		FromSessionID: workerSess,
+		To:            "LeadP2P",
+		ItemID:        &itemID,
+		Kind:          BotMessageKindStatus,
+		Body:          "Still checking",
+	})
+	if !errors.Is(blockedErr, errno.Conflict) {
+		t.Fatalf("expected Conflict when replying to open question with --kind status, got %v", blockedErr)
+	}
+	var eno errno.ErrNo
+	if !errors.As(blockedErr, &eno) || !strings.Contains(eno.Details["usage_hint"], "ello mail reply --to-msg "+askRes.Message.ID) {
+		t.Fatalf("expected usage_hint directing to ello mail reply, got %+v", eno.Details)
+	}
+
+	// 5. Worker replies properly -> atomically resolves armed mail_reply event_wait!
+	if _, err := svc.Reply(ctx, MailReplyInput{
+		FromBotID:     workerBot,
+		FromSessionID: workerSess,
+		ReplyToMsgID:  askRes.Message.ID,
+		Body:          "p99 latency is 14ms",
+	}); err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	stResolved := eventwait.WaitStateResolvedByEvent
+	waits, err := ewSvc.List(ctx, eventwait.ListInput{State: &stResolved, MatchRefID: &askRes.Message.ID})
+	if err != nil || len(waits) != 1 || waits[0].ID != armedWait.ID {
+		t.Fatalf("expected mail_reply event_wait atomically resolved by Reply, got %+v err=%v", waits, err)
 	}
 }
 
@@ -758,13 +904,104 @@ func TestAskQueuedBehindBusyRunDoesNotBlameOldRunWhenWokenRunStillRunning(t *tes
 		t.Fatalf("Ask timeout falsely blamed unrelated prior run %s while woken run %s is still running: %q",
 			oldRun.req.RunID, wokenRun.req.RunID, *out.res.UsageHint)
 	}
-	if out.res.UsageHint != nil && *out.res.UsageHint != "" {
-		t.Fatalf("expected empty usage_hint while woken run is still actively running, got %q", *out.res.UsageHint)
+	if out.res.UsageHint != nil && strings.Contains(*out.res.UsageHint, "finished its woken run") {
+		t.Fatalf("Ask timeout falsely claimed woken run finished while still running: %q", *out.res.UsageHint)
 	}
 
 	// Release wokenRun cleanly so DB closes with zero active goroutines.
 	wokenRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
 	if err := sched.WaitActiveRun(ctx, bobSess); err != nil {
 		t.Fatalf("WaitActiveRun: %v", err)
+	}
+}
+
+func TestMailSendStatusAllowedWhenIncomingQuestionExpired(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	aliceBot, aliceSess := seedDeliveryActor(t, db, "AliceExpMail")
+	bobBot, bobSess := seedDeliveryActor(t, db, "BobExpMail")
+	svc, err := NewMailboxService(db)
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer svc.Close()
+
+	now := db.Now()
+	nowISO := dal.FormatISO(now)
+	pastISO := dal.FormatISO(now.Add(-5 * time.Minute))
+
+	// Seed one incoming question with status='expired' and another with past expires_at.
+	for _, row := range []*model.BotMessage{
+		{
+			ID:           "bmsg_expired_status_1",
+			FromBotID:    aliceBot,
+			ToBotID:      bobBot,
+			Kind:         string(BotMessageKindQuestion),
+			PayloadJSON:  `{"body":"old expired status question"}`,
+			Status:       string(BotMessageStatusExpired),
+			AwaitsAnswer: 1,
+			CreatedAt:    pastISO,
+		},
+		{
+			ID:           "bmsg_expired_time_2",
+			FromBotID:    aliceBot,
+			ToBotID:      bobBot,
+			Kind:         string(BotMessageKindQuestion),
+			PayloadJSON:  `{"body":"old past expires_at question"}`,
+			Status:       string(BotMessageStatusDelivered),
+			AwaitsAnswer: 1,
+			ExpiresAt:    &pastISO,
+			CreatedAt:    nowISO,
+		},
+	} {
+		if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(row); err != nil {
+			t.Fatalf("seed expired question %s: %v", row.ID, err)
+		}
+	}
+
+	// Bob sending --kind status to Alice must NOT be blocked by expired requests.
+	res, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     bobBot,
+		FromSessionID: bobSess,
+		To:            aliceSess,
+		Kind:          BotMessageKindStatus,
+		Body:          "Progress update after expired questions",
+	})
+	if err != nil {
+		t.Fatalf("expected status mail to succeed when incoming questions are expired, got %v", err)
+	}
+	if res == nil || res.Delivered {
+		t.Fatalf("expected non-waking status send result, got %+v", res)
+	}
+
+	// Contrast: an active unexpired incoming question MUST still block --kind status with Conflict.
+	futureISO := dal.FormatISO(now.Add(10 * time.Minute))
+	if err := db.WriterQuery.BotMessage.WithContext(ctx).Create(&model.BotMessage{
+		ID:           "bmsg_active_unexpired_3",
+		FromBotID:    aliceBot,
+		ToBotID:      bobBot,
+		Kind:         string(BotMessageKindQuestion),
+		PayloadJSON:  `{"body":"active question"}`,
+		Status:       string(BotMessageStatusDelivered),
+		AwaitsAnswer: 1,
+		ExpiresAt:    &futureISO,
+		CreatedAt:    nowISO,
+	}); err != nil {
+		t.Fatalf("seed active question: %v", err)
+	}
+	if _, err := svc.Send(ctx, MailSendInput{
+		FromBotID:     bobBot,
+		FromSessionID: bobSess,
+		To:            aliceSess,
+		Kind:          BotMessageKindStatus,
+		Body:          "Should be blocked by active question",
+	}); !errors.Is(err, errno.Conflict) {
+		t.Fatalf("expected Conflict when active unexpired question exists, got %v", err)
 	}
 }

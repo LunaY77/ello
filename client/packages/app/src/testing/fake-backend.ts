@@ -1260,6 +1260,7 @@ export class FakeBackend {
       active_runs: activeRuns,
       connectors_connected: connected,
       desktop_host_online: false,
+      desktop_online: false,
       server_time: this.stamp(),
       observability: this.#obsSummary(),
     };

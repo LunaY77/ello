@@ -76,6 +76,7 @@ type SSEEventWriter interface {
 type GlobalSubscription struct {
 	id         string
 	deviceID   string
+	clientKind string
 	bus        *GlobalEventBus
 	backlog    []GlobalStreamFrame
 	ch         chan GlobalStreamFrame
@@ -90,6 +91,9 @@ func (s *GlobalSubscription) ID() string { return s.id }
 
 // DeviceID returns the associated device ID, if any.
 func (s *GlobalSubscription) DeviceID() string { return s.deviceID }
+
+// ClientKind returns the normalized client category (e.g. "gui" for desktop/UI clients).
+func (s *GlobalSubscription) ClientKind() string { return s.clientKind }
 
 // Close unsubscribes s from the bus and unblocks any waiting consumer.
 func (s *GlobalSubscription) Close(reason string) {
@@ -395,13 +399,22 @@ func (b *GlobalEventBus) PublishNamed(
 // Subscribe attaches a new Global SSE subscriber with Last-Event-ID resume and
 // gap/ahead/invalid cursor resync_required detection.
 func (b *GlobalEventBus) Subscribe(lastEventID string, deviceID string) *GlobalSubscription {
+	return b.SubscribeWithClient(lastEventID, deviceID, "")
+}
+
+// SubscribeWithClient attaches a new Global SSE subscriber tagged with an
+// optional client category (e.g. "gui" for interactive desktop/UI clients).
+// Non-GUI watchers such as `ello events watch` pass an empty clientKind and
+// are excluded from ActiveGUISubscriberCount.
+func (b *GlobalEventBus) SubscribeWithClient(lastEventID, deviceID, clientKind string) *GlobalSubscription {
 	subID := "gsub_" + strconv.FormatUint(b.subIDSeq.Add(1), 10)
 	sub := &GlobalSubscription{
-		id:       subID,
-		deviceID: deviceID,
-		bus:      b,
-		ch:       make(chan GlobalStreamFrame, b.queueSize),
-		done:     make(chan struct{}),
+		id:         subID,
+		deviceID:   deviceID,
+		clientKind: strings.ToLower(strings.TrimSpace(clientKind)),
+		bus:        b,
+		ch:         make(chan GlobalStreamFrame, b.queueSize),
+		done:       make(chan struct{}),
 	}
 
 	b.mu.Lock()
@@ -417,6 +430,23 @@ func (b *GlobalEventBus) Subscribe(lastEventID string, deviceID string) *GlobalS
 	sub.lastSeq = baseline
 	b.subscribers[subID] = sub
 	return sub
+}
+
+// ActiveGUISubscriberCount returns the number of currently connected Global SSE
+// subscribers that explicitly registered with client=gui.
+func (b *GlobalEventBus) ActiveGUISubscriberCount() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	count := 0
+	for _, sub := range b.subscribers {
+		if sub.clientKind == "gui" {
+			count++
+		}
+	}
+	return count
 }
 
 // DisconnectDevice terminates all active Global SSE subscriptions belonging to deviceID.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -103,6 +104,16 @@ func (e *Engine) TriggerEvent(ctx context.Context, eventName string, payload jso
 	if _, wErr := e.onceWaits.DispatchEvent(ctx, normalized, normPayload, verifiedTrust); wErr != nil {
 		e.logger.Warn("workflow: once_wait event dispatch failed", "event_name", normalized, "err", wErr)
 	}
+	if extWaits := e.getExternalEventWaits(); extWaits != nil {
+		refs := []string{normalized}
+		if verifiedTrust != nil && strings.TrimSpace(verifiedTrust.Subject) != "" {
+			refs = append(refs, normalized+":"+strings.TrimSpace(verifiedTrust.Subject))
+		}
+		summary := e.buildExternalEventSummary(normalized, normPayload, verifiedTrust)
+		if _, ewErr := extWaits.ResolveExternalEvent(ctx, refs, summary); ewErr != nil {
+			e.logger.Warn("workflow: external_event wait resolution failed", "event_name", normalized, "err", ewErr)
+		}
+	}
 
 	candidates, err := e.db.ReaderQuery.Workflow.WithContext(ctx).
 		Where(
@@ -158,6 +169,11 @@ func (e *Engine) TickDue(ctx context.Context) ([]TriggerWorkflowResponse, error)
 	now := e.db.Now()
 	if _, sErr := e.onceWaits.SweepExpired(ctx, now); sErr != nil {
 		e.logger.Warn("workflow: once_wait expiry sweep failed", "err", sErr)
+	}
+	if sw := e.getEventWaitSweeper(); sw != nil {
+		if _, sErr := sw.SweepDueTimeouts(ctx, now); sErr != nil {
+			e.logger.Warn("workflow: event_waits timeout sweep failed", "err", sErr)
+		}
 	}
 
 	enabledRows, err := e.db.ReaderQuery.Workflow.WithContext(ctx).

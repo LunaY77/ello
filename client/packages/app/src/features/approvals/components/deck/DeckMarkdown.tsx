@@ -15,6 +15,10 @@ export interface DeckMarkdownProps {
   content: string;
   /** 所在气泡底板表面：未锚定消息在 `paper-inset` 上，已锚定消息在 `paper` 上，确保代码块/表格/行内代码零融边。 */
   surface?: 'inset' | 'paper';
+  /** 紧凑正文模式（用于左栏动态正文卡，收紧段落与列表间距）。 */
+  compact?: boolean;
+  /** 嵌入可点击卡片内部时关闭代码块与表格容器的 `tabIndex={0}`，避免嵌套可交互元素无障碍冲突。 */
+  nonInteractive?: boolean;
   className?: string;
 }
 
@@ -76,6 +80,8 @@ function renderBlock(
   block: DeckMarkdownBlock,
   index: number,
   surface: 'inset' | 'paper',
+  compact: boolean,
+  nonInteractive: boolean,
 ) {
   switch (block.type) {
     case 'heading':
@@ -97,7 +103,10 @@ function renderBlock(
       return (
         <p
           key={index}
-          className="m-0 min-w-0 text-sm leading-[1.62] [overflow-wrap:anywhere] break-words text-foreground"
+          className={cn(
+            'm-0 min-w-0 [overflow-wrap:anywhere] break-words text-foreground',
+            compact ? 'text-sm leading-[1.54]' : 'text-sm leading-[1.62]',
+          )}
         >
           {block.lines.map((lineNodes, lineIdx) => (
             <Fragment key={lineIdx}>
@@ -114,7 +123,8 @@ function renderBlock(
         <ListTag
           key={index}
           className={cn(
-            'm-0 flex min-w-0 flex-col gap-1 pl-4 text-sm leading-[1.58] text-foreground',
+            'm-0 flex min-w-0 flex-col pl-4 text-sm text-foreground',
+            compact ? 'gap-0.5 leading-[1.52]' : 'gap-1 leading-[1.58]',
             block.ordered ? 'list-decimal' : 'list-disc',
           )}
         >
@@ -172,7 +182,7 @@ function renderBlock(
             </div>
           )}
           <pre
-            tabIndex={0}
+            tabIndex={nonInteractive ? undefined : 0}
             className="m-0 max-w-full overflow-x-auto px-3 py-2 font-mono text-xs leading-[1.55] text-foreground focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
           >
             <code>{block.code}</code>
@@ -195,7 +205,7 @@ function renderBlock(
       return (
         <div
           key={index}
-          tabIndex={0}
+          tabIndex={nonInteractive ? undefined : 0}
           data-testid="deck-md-table-wrap"
           data-md-surface={surface}
           className={cn(
@@ -256,7 +266,7 @@ function renderBlock(
 }
 
 /**
- * 「一叠（Deck）」右栏只读助手消息轻量安全 Markdown 渲染器：
+ * 「一叠（Deck）」只读助手消息与左栏动态正文的轻量安全 Markdown 渲染器：
  * - 纯 React 元素树构建，绝不调用 `dangerouslySetInnerHTML`；
  * - 全语义 Token（`bg-paper`、`bg-paper-inset`、`--deck-inset-border`），随 `surface` 反转块底色确保锚定态零融边；
  * - 全部代码块、表格与长不可断文本均配置 `min-w-0` + `overflow-x-auto` / `[overflow-wrap:anywhere]` 防窄屏横向溢出。
@@ -264,6 +274,8 @@ function renderBlock(
 export function DeckMarkdown({
   content,
   surface = 'inset',
+  compact = false,
+  nonInteractive = false,
   className,
 }: DeckMarkdownProps) {
   const blocks = useMemo(() => parseDeckMarkdown(content), [content]);
@@ -275,9 +287,15 @@ export function DeckMarkdown({
   return (
     <div
       data-testid="deck-markdown"
-      className={cn('flex min-w-0 flex-col gap-2', className)}
+      className={cn(
+        'flex min-w-0 flex-col',
+        compact ? 'gap-1.5' : 'gap-2',
+        className,
+      )}
     >
-      {blocks.map((block, index) => renderBlock(block, index, surface))}
+      {blocks.map((block, index) =>
+        renderBlock(block, index, surface, compact, nonInteractive),
+      )}
     </div>
   );
 }

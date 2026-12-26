@@ -8,6 +8,7 @@ import {
   type SidebarBotSession,
   type SidebarBotStatus,
   type TopBarBot,
+  type TopBarGlobalPage,
   type TopBarSession,
   type ZoomLevel,
 } from './chrome-types';
@@ -788,7 +789,7 @@ export function mapConnectionPhaseToHostStatus(
   return 'offline';
 }
 
-/** 结合当前路由与控制面数据推导顶栏 3 级面包屑（`all-bots` / `bot-sessions` / `session`）。 */
+/** 结合当前路由与控制面数据推导顶栏面包屑（`all-bots` / `global-page` / `bot-sessions` / `session`）。 */
 export function projectTopBarRoute(params: {
   route: Route | null;
   bots: readonly Bot[];
@@ -801,6 +802,7 @@ export function projectTopBarRoute(params: {
   zoomLevel: ZoomLevel;
   activeBot: TopBarBot | null;
   activeSession: TopBarSession | null;
+  globalPage: TopBarGlobalPage | null;
 } {
   const {
     route,
@@ -890,6 +892,7 @@ export function projectTopBarRoute(params: {
       zoomLevel: zoomLevelOverride ?? 'session',
       activeBot,
       activeSession,
+      globalPage: null,
     };
   }
 
@@ -926,6 +929,43 @@ export function projectTopBarRoute(params: {
       zoomLevel,
       activeBot,
       activeSession,
+      globalPage: null,
+    };
+  }
+
+  if (route?.kind === 'mission-control') {
+    return {
+      zoomLevel: zoomLevelOverride ?? 'global-page',
+      activeBot: null,
+      activeSession: null,
+      globalPage: {
+        id: 'tasks',
+        title: { zh: '任务', en: 'Tasks' },
+      },
+    };
+  }
+
+  if (route?.kind === 'workflows') {
+    return {
+      zoomLevel: zoomLevelOverride ?? 'global-page',
+      activeBot: null,
+      activeSession: null,
+      globalPage: {
+        id: 'automations',
+        title: { zh: '自动化', en: 'Automations' },
+      },
+    };
+  }
+
+  if (route?.kind === 'connectors') {
+    return {
+      zoomLevel: zoomLevelOverride ?? 'global-page',
+      activeBot: null,
+      activeSession: null,
+      globalPage: {
+        id: 'connectors',
+        title: { zh: '连接器', en: 'Connectors' },
+      },
     };
   }
 
@@ -933,5 +973,6 @@ export function projectTopBarRoute(params: {
     zoomLevel: zoomLevelOverride ?? 'all-bots',
     activeBot: null,
     activeSession: null,
+    globalPage: null,
   };
 }

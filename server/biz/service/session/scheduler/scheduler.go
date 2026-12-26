@@ -42,8 +42,9 @@ import (
 const (
 	settingFollowUpBehavior          = "follow_up_behavior"
 	settingContinueThreadsAfterStart = "continue_threads_after_restart"
-	maxInfraRecoveryRetries          = 3
 	maxTrackedStaggerHarnessEntries  = 64
+	defaultStopGraceTimeout          = 3 * time.Second
+	defaultForceKillConfirmTimeout   = 2 * time.Second
 )
 
 // Default concurrency quota and anti-ban stagger values.
@@ -71,6 +72,8 @@ type RunSchedulerOptions struct {
 	OnRunCompleted          func(ctx context.Context, sessRow *model.Session, runID string)
 	WakeDelayThreshold      time.Duration
 	WakeDelaySweepInterval  time.Duration
+	StopGraceTimeout        time.Duration
+	ForceKillConfirmTimeout time.Duration
 	Clock                   func() time.Time
 	Logger                  *slog.Logger
 }
@@ -105,6 +108,8 @@ type RunScheduler struct {
 	onRunCompleted          func(ctx context.Context, sessRow *model.Session, runID string)
 	wakeDelayThreshold      time.Duration
 	wakeDelaySweepInterval  time.Duration
+	stopGraceTimeout        time.Duration
+	forceKillConfirmTimeout time.Duration
 	clock                   func() time.Time
 	logger                  *slog.Logger
 
@@ -115,6 +120,7 @@ type RunScheduler struct {
 	activeByRun             map[string]*activeRunState
 	consumedOrphanApprovals map[string]struct{}
 	orphanWakeCh            chan struct{}
+	lastRecoveryReport      StartupRecoveryReport
 
 	wakeMonitorMu           sync.Mutex
 	wakeMonitorCancel       context.CancelFunc
@@ -141,6 +147,14 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 	if wakeSweep <= 0 {
 		wakeSweep = defaultWakeDelaySweepInterval
 	}
+	stopGrace := opts.StopGraceTimeout
+	if stopGrace <= 0 {
+		stopGrace = defaultStopGraceTimeout
+	}
+	forceConfirm := opts.ForceKillConfirmTimeout
+	if forceConfirm <= 0 {
+		forceConfirm = defaultForceKillConfirmTimeout
+	}
 	clk := opts.Clock
 	if clk == nil {
 		clk = func() time.Time { return time.Now().UTC() }
@@ -160,6 +174,8 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		onRunCompleted:          opts.OnRunCompleted,
 		wakeDelayThreshold:      wakeThreshold,
 		wakeDelaySweepInterval:  wakeSweep,
+		stopGraceTimeout:        stopGrace,
+		forceKillConfirmTimeout: forceConfirm,
 		clock:                   clk,
 		logger:                  logger,
 		sessionLocks:            keylock.New[string](),
@@ -386,14 +402,38 @@ func (s *RunScheduler) SubmitMessage(
 	}, nil
 }
 
-// StopSession gracefully cancels the active run (or cleans up an orphan DB
-// active run row) for sessionID. The boolean indicates whether an active run
-// existed and was stopped.
+// LastRecoveryReport returns a copy of the most recent StartupRecoveryReport
+// produced by RecoverOnStartup.
+func (s *RunScheduler) LastRecoveryReport() StartupRecoveryReport {
+	if s == nil {
+		return StartupRecoveryReport{}
+	}
+	s.activeMu.Lock()
+	rep := s.lastRecoveryReport
+	s.activeMu.Unlock()
+	return StartupRecoveryReport{
+		InterruptedRunIDs:           slices.Clone(rep.InterruptedRunIDs),
+		InterruptedSessionIDs:       slices.Clone(rep.InterruptedSessionIDs),
+		InterruptedDispatchIDs:      slices.Clone(rep.InterruptedDispatchIDs),
+		AutoResumedSessionIDs:       slices.Clone(rep.AutoResumedSessionIDs),
+		ContinueThreadsAfterRestart: rep.ContinueThreadsAfterRestart,
+		RecoveredDispatchIDs:        slices.Clone(rep.RecoveredDispatchIDs),
+		DrainedQueueSessionIDs:      slices.Clone(rep.DrainedQueueSessionIDs),
+	}
+}
+
+// StopSession cancels the active run (or cleans up an orphan DB active run row)
+// for sessionID. After sending a graceful cancel signal it waits up to
+// stopGraceTimeout (default 3s) for the run to exit; if the run is still alive
+// it escalates to ForceKill on the process group and waits confirmation. When
+// process termination cannot be confirmed, StopSession returns ErrStopUnknown
+// instead of falsely reporting success.
 func (s *RunScheduler) StopSession(ctx context.Context, sessionID string) (*model.Run, bool, error) {
 	unlock := s.LockSession(sessionID)
 	defer unlock()
 
-	if _, err := s.RequireSession(ctx, sessionID); err != nil {
+	sessRow, err := s.RequireSession(ctx, sessionID)
+	if err != nil {
 		return nil, false, err
 	}
 	if s.onSessionStopped != nil {
@@ -409,8 +449,10 @@ func (s *RunScheduler) StopSession(ctx context.Context, sessionID string) (*mode
 	active.drainQueueOnExit = false
 	active.mu.Unlock()
 
-	s.cancelActiveRun(ctx, active)
-	row, err := s.loadRunByID(ctx, active.runID)
+	if err := s.cancelActiveRun(ctx, active); err != nil {
+		return nil, false, err
+	}
+	row, err := s.ensureCancelledRunAndBroadcast(ctx, sessRow, active.runID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -651,7 +693,42 @@ func (s *RunScheduler) cancelOrphanActiveRow(ctx context.Context, sessionID stri
 		}
 		return nil, false, fmt.Errorf("find orphan active run for %q: %w", sessionID, err)
 	}
-	updated, err := s.updateRunStatus(ctx, row.ID, row.SessionID, row.BotID, RunStatusCancelled, nil, nil)
+	now := s.db.NowISO()
+	var updated *model.Run
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if _, uErr := tx.Run.WithContext(ctx).Where(tx.Run.ID.Eq(row.ID)).UpdateSimple(
+			tx.Run.Status.Value(string(RunStatusCancelled)),
+			tx.Run.EndedAt.Value(now),
+		); uErr != nil {
+			return nil, fmt.Errorf("cancel orphan run %q: %w", row.ID, uErr)
+		}
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessionID)).UpdateSimple(
+			tx.Session.UpdatedAt.Value(now),
+		); uErr != nil {
+			return nil, fmt.Errorf("touch session %q on orphan cancel: %w", sessionID, uErr)
+		}
+		loaded, gErr := tx.Run.WithContext(ctx).Where(tx.Run.ID.Eq(row.ID)).First()
+		if gErr != nil {
+			return nil, gErr
+		}
+		updated = loaded
+		return []dal.OutboxEvent{
+			{
+				Entity:   "run",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: row.ID,
+				Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID, "run_id": row.ID},
+				Patch:    runStatusPatch{Status: string(RunStatusCancelled), PreviousStatus: row.Status},
+			},
+			{
+				Entity:   "session",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: sessionID,
+				Scope:    map[string]string{"bot_id": row.BotID, "session_id": sessionID},
+				Patch:    sessionRunStatePatch{RunID: row.ID, Status: string(RunStatusCancelled)},
+			},
+		}, nil
+	})
 	if err != nil {
 		return nil, false, err
 	}
@@ -659,7 +736,69 @@ func (s *RunScheduler) cancelOrphanActiveRow(ctx context.Context, sessionID stri
 	return updated, true, nil
 }
 
-func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunState) {
+// ensureCancelledRunAndBroadcast verifies runs.status='cancelled' in SQLite
+// after active.done closes and emits a session-level Outbox event if needed.
+func (s *RunScheduler) ensureCancelledRunAndBroadcast(
+	ctx context.Context,
+	sessRow *model.Session,
+	runID string,
+) (*model.Run, error) {
+	row, err := s.loadRunByID(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if row.Status == string(RunStatusCancelled) {
+		return row, nil
+	}
+	if row.Status == string(RunStatusCompleted) || row.Status == string(RunStatusFailed) {
+		return row, nil
+	}
+	now := s.db.NowISO()
+	var updated *model.Run
+	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if _, uErr := tx.Run.WithContext(ctx).Where(tx.Run.ID.Eq(runID)).UpdateSimple(
+			tx.Run.Status.Value(string(RunStatusCancelled)),
+			tx.Run.EndedAt.Value(now),
+		); uErr != nil {
+			return nil, fmt.Errorf("finalize cancelled run %q: %w", runID, uErr)
+		}
+		if _, uErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessRow.ID)).UpdateSimple(
+			tx.Session.UpdatedAt.Value(now),
+		); uErr != nil {
+			return nil, fmt.Errorf("touch session %q on cancel: %w", sessRow.ID, uErr)
+		}
+		loaded, gErr := tx.Run.WithContext(ctx).Where(tx.Run.ID.Eq(runID)).First()
+		if gErr != nil {
+			return nil, gErr
+		}
+		updated = loaded
+		return []dal.OutboxEvent{
+			{
+				Entity:   "run",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: runID,
+				Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID, "run_id": runID},
+				Patch:    runStatusPatch{Status: string(RunStatusCancelled), PreviousStatus: row.Status},
+			},
+			{
+				Entity:   "session",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: sessRow.ID,
+				Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID},
+				Patch:    sessionRunStatePatch{RunID: runID, Status: string(RunStatusCancelled)},
+			},
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return updated, nil
+}
+
+// cancelActiveRun sends a graceful cancel signal, waits up to stopGraceTimeout
+// (default 3s) for active.done, escalates to ForceKill on timeout or cancel
+// error, and returns ErrStopUnknown if exit still cannot be confirmed.
+func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunState) error {
 	active.mu.Lock()
 	active.cancelRequested = true
 	cancelFn := active.cancelFunc
@@ -669,13 +808,74 @@ func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunSta
 	if cancelFn != nil {
 		cancelFn()
 	}
+
+	escalateNow := false
 	if handle != nil {
-		if err := handle.Cancel(ctx); err != nil {
-			s.logger.WarnContext(ctx, "graceful run cancel failed; escalating force kill", "run_id", active.runID, "error", err)
-			if kErr := handle.ForceKill(ctx); kErr != nil {
-				s.logger.ErrorContext(ctx, "force kill run failed", "run_id", active.runID, "error", kErr)
-			}
+		cancelCtx, cancelTO := context.WithTimeout(context.WithoutCancel(ctx), s.stopGraceTimeout)
+		cErr := handle.Cancel(cancelCtx)
+		cancelTO()
+		if cErr != nil {
+			s.logger.WarnContext(ctx, "graceful run cancel failed; escalating force kill immediately",
+				"run_id", active.runID, "session_id", active.sessionID, "error", cErr)
+			escalateNow = true
 		}
+	}
+
+	if !escalateNow {
+		graceTimer := time.NewTimer(s.stopGraceTimeout)
+		select {
+		case <-active.done:
+			graceTimer.Stop()
+			return nil
+		case <-graceTimer.C:
+		case <-ctx.Done():
+			graceTimer.Stop()
+			return ErrStopUnknown.WithMessage(
+				fmt.Sprintf("Context ended before run %q exit could be confirmed.", active.runID),
+			).WithDetails(map[string]string{"run_id": active.runID, "session_id": active.sessionID})
+		}
+	}
+
+	// Graceful window expired (or handle.Cancel failed) while run is still alive:
+	// re-read handle in case StartRun finished attaching it, then ForceKill.
+	active.mu.Lock()
+	handle = active.handle
+	active.mu.Unlock()
+
+	var forceErr error
+	if handle != nil {
+		s.logger.WarnContext(ctx, "graceful cancel grace period elapsed; escalating ForceKill",
+			"run_id", active.runID, "session_id", active.sessionID, "grace_timeout", s.stopGraceTimeout.String())
+		killCtx, killTO := context.WithTimeout(context.WithoutCancel(ctx), s.forceKillConfirmTimeout)
+		forceErr = handle.ForceKill(killCtx)
+		killTO()
+		if forceErr != nil {
+			s.logger.ErrorContext(ctx, "force kill run failed",
+				"run_id", active.runID, "session_id", active.sessionID, "error", forceErr)
+		}
+	}
+
+	confirmTimer := time.NewTimer(s.forceKillConfirmTimeout)
+	defer confirmTimer.Stop()
+	select {
+	case <-active.done:
+		return nil
+	case <-confirmTimer.C:
+		msg := fmt.Sprintf("Run %q did not exit within grace + force-kill window; underlying process state is unknown.", active.runID)
+		if forceErr != nil {
+			msg = fmt.Sprintf("Force kill failed for run %q and process exit could not be confirmed: %v", active.runID, forceErr)
+		}
+		return ErrStopUnknown.WithMessage(msg).WithDetails(map[string]string{
+			"run_id":     active.runID,
+			"session_id": active.sessionID,
+		})
+	case <-ctx.Done():
+		return ErrStopUnknown.WithMessage(
+			fmt.Sprintf("Context cancelled while confirming force-kill exit for run %q.", active.runID),
+		).WithDetails(map[string]string{
+			"run_id":     active.runID,
+			"session_id": active.sessionID,
+		})
 	}
 }
 
@@ -689,11 +889,13 @@ type staleRunSnap struct {
 }
 
 // RecoverOnStartup atomically marks leftover incomplete runs (queued, running,
-// waiting_for_user, waiting_for_peer) as interrupted, resets stranded steering
-// queue items back to queued, publishes run.state events, registers a bounded
-// self-terminating watcher for startup orphan approval cards, optionally
-// auto-resumes eligible sessions, recovers eligible swarm dispatches, and
-// drains idle queued sessions.
+// waiting_for_user, waiting_for_peer) as interrupted with error_code
+// SERVER_RESTARTED, appends run.ended records to affected journals, resets
+// stranded steering queue items back to queued, publishes run.state events,
+// registers a bounded self-terminating watcher for startup orphan approval
+// cards, optionally auto-resumes user sessions when continue_threads_after_restart
+// is enabled, and drains idle queued sessions. It does NOT blindly auto-restart
+// interrupted delegations, exposing them transparently in StartupRecoveryReport.
 func (s *RunScheduler) RecoverOnStartup(ctx context.Context) (StartupRecoveryReport, error) {
 	staleRuns, err := s.interruptIncompleteRuns(ctx)
 	if err != nil {
@@ -710,11 +912,14 @@ func (s *RunScheduler) RecoverOnStartup(ctx context.Context) (StartupRecoveryRep
 		waitingSessions[sid] = struct{}{}
 	}
 
-	recoveredDispatches, dispatchSessions, err := s.scanRecoverableDispatches(ctx)
+	interruptedDispatches, dispatchSessionSet, err := s.listInterruptedDispatches(ctx)
 	if err != nil {
 		return StartupRecoveryReport{}, err
 	}
-	resumed, autoResumed := s.autoResumeRecoveredSessions(ctx, continueAfterRestart, interruptedSessionIDs, waitingSessions, dispatchSessions)
+	for sid := range dispatchSessionSet {
+		waitingSessions[sid] = struct{}{}
+	}
+	resumed, autoResumed := s.autoResumeRecoveredSessions(ctx, continueAfterRestart, interruptedSessionIDs, waitingSessions)
 	drained, err := s.drainIdleQueuedSessions(ctx, resumed)
 	if err != nil {
 		return StartupRecoveryReport{}, err
@@ -722,14 +927,19 @@ func (s *RunScheduler) RecoverOnStartup(ctx context.Context) (StartupRecoveryRep
 	if len(orphanApprovals) > 0 && s.bus != nil && !s.bus.IsClosed() {
 		s.startOrphanApprovalWatcher(ctx, orphanApprovals)
 	}
-	return StartupRecoveryReport{
+	report := StartupRecoveryReport{
 		InterruptedRunIDs:           interruptedRunIDs,
 		InterruptedSessionIDs:       interruptedSessionIDs,
+		InterruptedDispatchIDs:      interruptedDispatches,
 		AutoResumedSessionIDs:       autoResumed,
 		ContinueThreadsAfterRestart: continueAfterRestart,
-		RecoveredDispatchIDs:        recoveredDispatches,
+		RecoveredDispatchIDs:        []string{},
 		DrainedQueueSessionIDs:      drained,
-	}, nil
+	}
+	s.activeMu.Lock()
+	s.lastRecoveryReport = report
+	s.activeMu.Unlock()
+	return s.LastRecoveryReport(), nil
 }
 
 type resumePreApprover interface {
@@ -1275,38 +1485,35 @@ func (s *RunScheduler) autoResumeRecoveredSessions(
 	continueAfterRestart bool,
 	interruptedSessions []string,
 	waitingSessions map[string]struct{},
-	dispatchSessions []string,
 ) (map[string]struct{}, []string) {
 	resumed := make(map[string]struct{})
 	autoResumed := make([]string, 0)
-	tryResume := func(sid string) {
+	if !continueAfterRestart {
+		return resumed, autoResumed
+	}
+	for _, sid := range interruptedSessions {
+		if _, waiting := waitingSessions[sid]; waiting {
+			continue
+		}
 		if _, already := resumed[sid]; already {
-			return
+			continue
 		}
 		if _, err := s.ResumeSession(ctx, sid, ResumeSessionRequest{}); err != nil {
 			if !errors.Is(err, ErrNoRecoverableRun) {
 				s.logger.WarnContext(ctx, "startup auto-resume failed for session", "session_id", sid, "error", err)
 			}
-			return
+			continue
 		}
 		resumed[sid] = struct{}{}
 		autoResumed = append(autoResumed, sid)
-	}
-	if continueAfterRestart {
-		for _, sid := range interruptedSessions {
-			if _, waiting := waitingSessions[sid]; !waiting {
-				tryResume(sid)
-			}
-		}
-	}
-	for _, sid := range dispatchSessions {
-		tryResume(sid)
 	}
 	return resumed, autoResumed
 }
 
 func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunSnap, error) {
 	now := s.db.NowISO()
+	errCode := ErrCodeServerRestarted
+	errMsg := "Run interrupted because ello-server restarted."
 	var snaps []staleRunSnap
 	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		r := tx.Run
@@ -1325,7 +1532,7 @@ func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunS
 		if len(rows) == 0 {
 			return nil, nil
 		}
-		events := make([]dal.OutboxEvent, 0, len(rows))
+		events := make([]dal.OutboxEvent, 0, len(rows)*2)
 		snaps = make([]staleRunSnap, 0, len(rows))
 		for _, row := range rows {
 			snaps = append(snaps, staleRunSnap{
@@ -1339,55 +1546,75 @@ func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunS
 				UpdateSimple(
 					r.Status.Value(string(RunStatusInterrupted)),
 					r.EndedAt.Value(now),
+					r.ErrorCode.Value(errCode),
+					r.ErrorMessage.Value(errMsg),
 				); uErr != nil {
 				return nil, fmt.Errorf("mark run %q interrupted: %w", row.ID, uErr)
 			}
-			events = append(events, dal.OutboxEvent{
-				Entity:   "run",
-				Action:   dal.ChangeActionStateChanged,
-				EntityID: row.ID,
-				Scope:    map[string]string{"bot_id": row.BotID, "session_id": row.SessionID, "run_id": row.ID},
-				Patch:    runStatusPatch{Status: string(RunStatusInterrupted), PreviousStatus: row.Status},
-			})
+			events = append(events,
+				dal.OutboxEvent{
+					Entity:   "run",
+					Action:   dal.ChangeActionStateChanged,
+					EntityID: row.ID,
+					Scope:    map[string]string{"bot_id": row.BotID, "session_id": row.SessionID, "run_id": row.ID},
+					Patch:    runStatusPatch{Status: string(RunStatusInterrupted), PreviousStatus: row.Status},
+				},
+				dal.OutboxEvent{
+					Entity:   "session",
+					Action:   dal.ChangeActionStateChanged,
+					EntityID: row.SessionID,
+					Scope:    map[string]string{"bot_id": row.BotID, "session_id": row.SessionID},
+					Patch:    sessionRunStatePatch{RunID: row.ID, Status: string(RunStatusInterrupted)},
+				},
+			)
 		}
 		return events, nil
 	})
-	return snaps, err
+	if err != nil {
+		return nil, err
+	}
+	if s.journal != nil {
+		for _, snap := range snaps {
+			rid := snap.runID
+			if _, jErr := s.journal.AppendRunLifecycleRecord(ctx, snap.sessionID, daljournal.KindRunEnded, &rid, runEndedRecordData{
+				RunID:        snap.runID,
+				At:           now,
+				Status:       string(RunStatusInterrupted),
+				ErrorCode:    &errCode,
+				ErrorMessage: &errMsg,
+			}); jErr != nil {
+				s.logger.WarnContext(ctx, "failed to append SERVER_RESTARTED run.ended journal record",
+					"run_id", snap.runID, "session_id", snap.sessionID, "error", jErr)
+			}
+		}
+	}
+	return snaps, nil
 }
 
-func (s *RunScheduler) scanRecoverableDispatches(ctx context.Context) ([]string, []string, error) {
-	var dispatchIDs []string
-	var sessionIDs []string
-	seenSess := make(map[string]struct{})
-	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		sd := tx.SwarmDispatch
-		st := tx.SwarmTask
-		rows, err := sd.WithContext(ctx).
-			Join(st, sd.TaskID.EqCol(st.ID)).
-			Where(
-				sd.Status.Eq("running"),
-				st.Status.In("ready", "running"),
-				sd.InfraRetryCount.Lt(maxInfraRecoveryRetries),
-			).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("scan recoverable swarm dispatches: %w", err)
+// listInterruptedDispatches reports active delegation dispatches whose process
+// was interrupted by server restart without blindly re-running them.
+func (s *RunScheduler) listInterruptedDispatches(ctx context.Context) ([]string, map[string]struct{}, error) {
+	sd := s.db.ReaderQuery.SwarmDispatch
+	st := s.db.ReaderQuery.SwarmTask
+	rows, err := sd.WithContext(ctx).
+		Join(st, sd.TaskID.EqCol(st.ID)).
+		Where(
+			sd.Status.Eq("running"),
+			st.Status.In("ready", "running"),
+		).
+		Find()
+	if err != nil {
+		return nil, nil, fmt.Errorf("list interrupted delegations on startup: %w", err)
+	}
+	dispatchIDs := make([]string, 0, len(rows))
+	sessions := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		dispatchIDs = append(dispatchIDs, row.ID)
+		if strings.TrimSpace(row.SessionID) != "" {
+			sessions[row.SessionID] = struct{}{}
 		}
-		for _, row := range rows {
-			if _, uErr := sd.WithContext(ctx).
-				Where(sd.ID.Eq(row.ID)).
-				Update(sd.InfraRetryCount, row.InfraRetryCount+1); uErr != nil {
-				return nil, fmt.Errorf("increment dispatch %q retry count: %w", row.ID, uErr)
-			}
-			dispatchIDs = append(dispatchIDs, row.ID)
-			if _, dup := seenSess[row.SessionID]; !dup {
-				seenSess[row.SessionID] = struct{}{}
-				sessionIDs = append(sessionIDs, row.SessionID)
-			}
-		}
-		return nil, nil
-	})
-	return dispatchIDs, sessionIDs, err
+	}
+	return dispatchIDs, sessions, nil
 }
 
 func (s *RunScheduler) drainIdleQueuedSessions(ctx context.Context, alreadyResumed map[string]struct{}) ([]string, error) {

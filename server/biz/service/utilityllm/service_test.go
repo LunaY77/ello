@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -335,8 +336,21 @@ func TestCompleteTextConcurrentModelsJSONHotReloadNeverSticksOldConfig(t *testin
 		if err := os.Chtimes(tmpFile, mtime, mtime); err != nil {
 			t.Fatalf("chtimes temp models.json: %v", err)
 		}
-		if err := os.Rename(tmpFile, modelsPath); err != nil {
-			t.Fatalf("rename models.json: %v", err)
+		var renameErr error
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			renameErr = os.Rename(tmpFile, modelsPath)
+			if renameErr == nil {
+				break
+			}
+			// On Windows, concurrent os.ReadFile opens without FILE_SHARE_DELETE,
+			// causing transient Access Denied / sharing violations during rename.
+			if runtime.GOOS != "windows" || time.Now().After(deadline) {
+				t.Fatalf("rename models.json: %v", renameErr)
+			}
+			runtime.Gosched()
+			timer := time.NewTimer(2 * time.Millisecond)
+			<-timer.C
 		}
 	}
 

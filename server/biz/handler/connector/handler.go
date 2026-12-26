@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	callerScopeReqKey     = "ello.internal_caller_scope"
 	defaultConnectorLimit = 50
 	maxConnectorLimit     = 200
 )
@@ -69,7 +68,7 @@ type InternalErrorResponse struct {
 // SetCallerScope attaches the authenticated internal run token scope to c.
 func SetCallerScope(c *app.RequestContext, scope *conncore.CallerScope) {
 	if c != nil && scope != nil {
-		c.Set(callerScopeReqKey, scope)
+		c.Set(middleware.AgentScopeReqKey, scope)
 	}
 }
 
@@ -80,9 +79,12 @@ func WithCallerScope(ctx context.Context, scope *conncore.CallerScope) context.C
 
 func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*conncore.CallerScope, bool) {
 	if c != nil {
-		if v, ok := c.Get(callerScopeReqKey); ok {
+		if v, ok := c.Get(middleware.AgentScopeReqKey); ok {
 			if s, ok2 := v.(*conncore.CallerScope); ok2 && s != nil {
 				return s, true
+			}
+			if a, ok2 := v.(*middleware.AgentScope); ok2 && a != nil {
+				return connScopeFromAgentScope(a), true
 			}
 			if b, ok2 := v.(*workitem.InternalCallerScope); ok2 && b != nil {
 				return &conncore.CallerScope{
@@ -96,12 +98,29 @@ func resolveCallerScope(ctx context.Context, c *app.RequestContext) (*conncore.C
 			}
 		}
 	}
+	if a, ok := middleware.AgentScopeFromRequest(ctx, c); ok && a != nil {
+		return connScopeFromAgentScope(a), true
+	}
 	if ctx != nil {
 		if s, ok := ctx.Value(callerScopeKey).(*conncore.CallerScope); ok && s != nil {
 			return s, true
 		}
 	}
 	return nil, false
+}
+
+func connScopeFromAgentScope(a *middleware.AgentScope) *conncore.CallerScope {
+	if a == nil {
+		return nil
+	}
+	return &conncore.CallerScope{
+		RunID:      a.RunID,
+		SessionID:  a.SessionID,
+		BotID:      a.BotID,
+		ProjectID:  a.ProjectID,
+		SwarmID:    a.SwarmID,
+		DispatchID: a.DispatchID,
+	}
 }
 
 // WriteInternalError writes a structured Internal Agent Bridge error envelope.
@@ -181,26 +200,17 @@ func (h *Handler) requireInternalScope(ctx context.Context, c *app.RequestContex
 }
 
 func assertScopeHeadersMatch(c *app.RequestContext, scope *conncore.CallerScope) error {
-	checks := [][2]string{
-		{"X-Ello-Run-Id", scope.RunID},
-		{"X-Ello-Session-Id", scope.SessionID},
-		{"X-Ello-Bot-Id", scope.BotID},
-		{"X-Ello-Swarm-Id", derefTrimmed(scope.SwarmID)},
-		{"X-Ello-Dispatch-Id", derefTrimmed(scope.DispatchID)},
-		{"X-Ello-Project-Id", derefTrimmed(scope.ProjectID)},
+	if scope == nil {
+		return nil
 	}
-	for _, pair := range checks {
-		provided := strings.TrimSpace(string(c.Request.Header.Peek(pair[0])))
-		if provided != "" && provided != pair[1] {
-			return errno.SwarmScopeForbidden.
-				WithMessage(fmt.Sprintf("Header %q does not match the authenticated run token scope.", strings.ToLower(pair[0]))).
-				WithDetails(map[string]string{
-					"header":   strings.ToLower(pair[0]),
-					"expected": pair[1],
-				})
-		}
-	}
-	return nil
+	return middleware.AssertAgentScopeHeadersMatch(c, &middleware.AgentScope{
+		RunID:      scope.RunID,
+		SessionID:  scope.SessionID,
+		BotID:      scope.BotID,
+		ProjectID:  scope.ProjectID,
+		SwarmID:    scope.SwarmID,
+		DispatchID: scope.DispatchID,
+	})
 }
 
 func (h *Handler) checkDraining() bool {
@@ -240,11 +250,4 @@ func structToRawJSON(st *structpb.Struct) (json.RawMessage, error) {
 		return nil, errno.ValidationError.WithMessage("JSON object field could not be serialized.")
 	}
 	return json.RawMessage(raw), nil
-}
-
-func derefTrimmed(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return strings.TrimSpace(*p)
 }

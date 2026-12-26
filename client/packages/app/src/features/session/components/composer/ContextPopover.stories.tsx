@@ -37,25 +37,15 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** Default（空闲精确整型 7 行明细 + 内嵌 Compact 按钮）。 */
+/** Default（已用 / 总量 + 进度条 + 压缩上下文 + 查看提示词分层）。 */
 export const Default: Story = {};
 
-/** Empty（全新空会话：0 对话消息与充裕可用空间）。 */
+/** Empty（全新空会话：零对话消耗）。 */
 export const Empty: Story = {
   args: {
-    ctxTokens: 48_000,
-    ctxPrevTokens: 48_000,
-    ctxWindow: 1_000_000,
-    breakdown: {
-      system_prompt: 12_000,
-      system_tools: 31_000,
-      skills: 5_000,
-      memory_files: 0,
-      messages: 0,
-      autocompact_buffer: 33_000,
-      free_space: 919_000,
-      precision: 'exact',
-    },
+    ctxTokens: 4_200,
+    ctxPrevTokens: 4_200,
+    ctxWindow: 400_000,
   },
 };
 

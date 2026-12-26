@@ -280,11 +280,16 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await page.keyboard.press('Escape');
 
   await ctxBtn.click();
-  await expect(page.getByText('系统提示词')).toBeVisible();
-  await expect(page.getByText('系统工具')).toBeVisible();
-  await expect(page.getByRole('button', { name: '压缩历史' })).toBeVisible();
+  await expect(page.getByTestId('context-total-summary')).toBeVisible();
+  await expect(
+    page.getByRole('progressbar', { name: '上下文占用' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: '查看提示词分层' }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: '压缩上下文' })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: '压缩历史' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '压缩上下文' })).toHaveCount(0);
 
   // 6. 粘贴含 @bot / @file / /skill: / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块
   await clearComposer(page, composer);

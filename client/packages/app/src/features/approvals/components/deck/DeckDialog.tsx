@@ -1,6 +1,5 @@
 import {
   AlertCircle,
-  ArrowLeft,
   ArrowRight,
   ArrowUp,
   Bell,
@@ -54,7 +53,6 @@ import {
   stripLeadingAtPrefix,
   writeDeckDraft,
   type DeckActivityEntry,
-  type DeckAncestorRef,
   type DeckAttachment,
   type DeckBotRef,
   type DeckDraftRecord,
@@ -65,6 +63,7 @@ import {
   type DeckSwarmLink,
 } from './deck-types';
 import { DeckItemStatusIcon } from './DeckItemStatusIcon';
+import { DeckMarkdown } from './DeckMarkdown';
 import {
   DeckInlineOverflowPanel,
   DeckOverflowMenu,
@@ -74,6 +73,17 @@ import { DeckReadonlyTranscript } from './DeckReadonlyTranscript';
 import './deck.css';
 
 import { BotAvatar, getAvatarHueSync } from '@/components/bot-avatar';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import {
@@ -201,27 +211,22 @@ function hasVisibleRadixPopper(): boolean {
   return false;
 }
 
-function getStatusVisuals(status: DeckItemStatus): {
-  dotClass: string;
-  textClass: string;
-} {
+const INLINE_STATUS_OPTIONS: readonly (
+  'in_progress' | 'waiting' | 'done' | 'cancelled'
+)[] = ['in_progress', 'waiting', 'done', 'cancelled'];
+
+const MAX_FALLBACK_VISIBLE_CHIPS = 8;
+
+function getInlineStatusTriggerTone(status: DeckItemStatus): string {
   switch (status) {
     case 'needs_you':
-      return { dotClass: 'bg-warning-dot', textClass: 'text-warning' };
-    case 'in_progress':
-      return { dotClass: 'bg-running', textClass: 'text-running' };
+      return 'text-warning';
     case 'waiting':
-      return {
-        dotClass: 'bg-muted-foreground',
-        textClass: 'text-muted-foreground',
-      };
-    case 'done':
-      return { dotClass: 'bg-success', textClass: 'text-success' };
     case 'cancelled':
-      return {
-        dotClass: 'bg-muted-foreground/60',
-        textClass: 'text-muted-foreground',
-      };
+      return 'text-muted-foreground';
+    case 'in_progress':
+    case 'done':
+      return 'text-foreground';
   }
 }
 
@@ -253,15 +258,252 @@ function getSwarmStateDotClass(state: DeckSwarmLink['state']): string {
   }
 }
 
-function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
+type UnifiedResourceChip =
+  | { kind: 'attachment'; key: string; att: DeckAttachment }
+  | { kind: 'swarm'; key: string; link: DeckSwarmLink };
+
+function renderResourceChipButton(
+  chip: UnifiedResourceChip,
+  handlers: {
+    onOpenAttachment?: (att: DeckAttachment) => void;
+    onOpenSwarmLink?: (link: DeckSwarmLink) => void;
+    onSelectItem?: (itemId: string) => void;
+  },
+  inPopover = false,
+) {
+  if (chip.kind === 'attachment') {
+    const { att } = chip;
+    const isPassingPr = Boolean(
+      att.kind === 'pr' && att.statusLabel?.includes('✓'),
+    );
+    return (
+      <button
+        key={chip.key}
+        type="button"
+        data-testid={
+          inPopover
+            ? `deck-attachment-overflow-${att.id}`
+            : `deck-attachment-chip-${att.id}`
+        }
+        title={att.meta ? `${att.name} · ${att.meta}` : att.name}
+        onClick={() => {
+          handlers.onOpenAttachment?.(att);
+        }}
+        className={cn(
+          'ello-press-subtle inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-xs text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring',
+          inPopover && 'w-full justify-start',
+        )}
+      >
+        <DeckAttachmentIcon kind={att.kind} />
+        <span className="min-w-0 truncate">{att.name}</span>
+        {att.meta && (
+          <span className="shrink-0 text-2xs text-muted-foreground">
+            {att.meta}
+          </span>
+        )}
+        {att.statusLabel && (
+          <span
+            className={cn(
+              'shrink-0 text-2xs font-medium',
+              isPassingPr ? 'text-success' : 'text-muted-foreground',
+            )}
+          >
+            {att.statusLabel}
+          </span>
+        )}
+      </button>
+    );
+  }
+
+  const { link } = chip;
+  const workerPure = stripLeadingAtPrefix(link.workerName);
+  return (
+    <button
+      key={chip.key}
+      type="button"
+      data-testid={
+        inPopover
+          ? `deck-swarm-overflow-${link.id}`
+          : `deck-swarm-chip-${link.id}`
+      }
+      title={
+        link.summary
+          ? `${workerPure}: ${link.label} · ${link.summary}`
+          : `${workerPure}: ${link.label}`
+      }
+      onClick={() => {
+        if (handlers.onOpenSwarmLink) {
+          handlers.onOpenSwarmLink(link);
+        } else if (link.targetItemId) {
+          handlers.onSelectItem?.(link.targetItemId);
+        }
+      }}
+      className={cn(
+        'ello-press-subtle inline-flex h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-border bg-paper px-2 text-xs text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring',
+        inPopover && 'w-full justify-start',
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          'size-1.5 shrink-0 rounded-full',
+          getSwarmStateDotClass(link.state),
+        )}
+      />
+      <span className="shrink-0 font-medium">{workerPure}</span>
+      <span className="min-w-0 truncate text-muted-foreground">
+        {link.label}
+      </span>
+    </button>
+  );
+}
+
+/**
+ * 关联资源芯片行（对齐 Orca `BotItemLinkChips`）：
+ * - 单枚 `h-6 rounded-[var(--radius-sm)] border-border bg-paper text-xs`；
+ * - 最多占两行（`54px`），超出部分自动隐藏并收拢为 `+N` 弹层，零裁切。
+ */
+function DeckLinkChipsRow({
+  attachments,
+  swarmLinks,
+  onOpenAttachment,
+  onOpenSwarmLink,
+  onSelectItem,
+  onPopoverOpenChange,
+}: {
+  attachments?: readonly DeckAttachment[];
+  swarmLinks?: readonly DeckSwarmLink[];
+  onOpenAttachment?: (att: DeckAttachment) => void;
+  onOpenSwarmLink?: (link: DeckSwarmLink) => void;
+  onSelectItem?: (itemId: string) => void;
+  onPopoverOpenChange?: (open: boolean) => void;
+}) {
+  const { pick } = useI18n();
+  const listRef = useRef<HTMLUListElement>(null);
+  const chips = useMemo<UnifiedResourceChip[]>(() => {
+    const out: UnifiedResourceChip[] = [];
+    for (const att of attachments ?? []) {
+      out.push({ kind: 'attachment', key: `att:${att.id}`, att });
+    }
+    for (const link of swarmLinks ?? []) {
+      out.push({ kind: 'swarm', key: `swarm:${link.id}`, link });
+    }
+    return out;
+  }, [attachments, swarmLinks]);
+
+  const chipKeysSig = chips.map((c) => c.key).join('\n');
+  const [visibleCount, setVisibleCount] = useState<number>(() =>
+    Math.min(chips.length, MAX_FALLBACK_VISIBLE_CHIPS),
+  );
+
+  useLayoutEffect(() => {
+    const root = listRef.current;
+    if (!root) {
+      setVisibleCount(Math.min(chips.length, MAX_FALLBACK_VISIBLE_CHIPS));
+      return;
+    }
+
+    const measure = () => {
+      const boxHeight = root.clientHeight;
+      if (boxHeight <= 0) {
+        setVisibleCount(Math.min(chips.length, MAX_FALLBACK_VISIBLE_CHIPS));
+        return;
+      }
+      const items = Array.from(root.children).filter(
+        (node): node is HTMLElement => node instanceof HTMLElement,
+      );
+      const firstClipped = items.findIndex(
+        (node) => node.offsetTop + node.offsetHeight > boxHeight + 0.5,
+      );
+      setVisibleCount(firstClipped === -1 ? items.length : firstClipped);
+    };
+
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => {
+      observer.disconnect();
+    };
+  }, [chipKeysSig, chips.length]);
+
+  if (chips.length === 0) return null;
+  const overflowChips = chips.slice(visibleCount);
+
+  return (
+    <div
+      data-testid="deck-resources-section"
+      className="flex min-w-0 items-end gap-1.5"
+    >
+      <ul
+        ref={listRef}
+        aria-label={pick({ zh: '关联资源', en: 'Linked resources' })}
+        className="relative m-0 flex max-h-[54px] min-w-0 flex-1 list-none flex-wrap items-center gap-1.5 overflow-hidden p-0"
+      >
+        {chips.map((chip, idx) => {
+          const isOverflowed = idx >= visibleCount;
+          return (
+            <li
+              key={chip.key}
+              inert={isOverflowed || undefined}
+              aria-hidden={isOverflowed || undefined}
+              className="flex max-w-full min-w-0"
+            >
+              {renderResourceChipButton(chip, {
+                onOpenAttachment,
+                onOpenSwarmLink,
+                onSelectItem,
+              })}
+            </li>
+          );
+        })}
+      </ul>
+
+      {overflowChips.length > 0 && (
+        <Popover onOpenChange={onPopoverOpenChange}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              data-testid="deck-links-overflow-trigger"
+              aria-label={pick({
+                zh: `还有 ${overflowChips.length} 个关联资源`,
+                en: `${overflowChips.length} more linked resources`,
+              })}
+              className="ello-press-subtle inline-flex h-6 shrink-0 cursor-pointer items-center rounded-[var(--radius-sm)] border border-border bg-paper px-2 font-mono text-2xs font-medium text-muted-foreground tabular-nums transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              +{overflowChips.length}
+            </button>
+          </PopoverTrigger>
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            data-testid="deck-links-overflow-popover"
+            className="z-[var(--z-overlay)] flex max-h-[240px] w-[264px] flex-col gap-1 overflow-y-auto p-1.5"
+          >
+            {overflowChips.map((chip) =>
+              renderResourceChipButton(
+                chip,
+                { onOpenAttachment, onOpenSwarmLink, onSelectItem },
+                true,
+              ),
+            )}
+          </PopoverContent>
+        </Popover>
+      )}
+    </div>
+  );
+}
+
+/** 动态卡片左侧 `20×20px` 头像/主体图块（与连续 1px 竖轨 0px 共轴）。 */
+function ActivityActorTile({ entry }: { entry: DeckActivityEntry }) {
   if (entry.authorKind === 'bot') {
     return (
       <BotAvatar
         botId={entry.authorBotId}
         avatar={entry.authorAvatar}
         name={stripLeadingAtPrefix(entry.authorName)}
-        size="2xs"
-        className="mt-0.5"
+        size="xs"
+        className="size-5 rounded-[var(--radius-sm)]"
       />
     );
   }
@@ -269,9 +511,9 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper-inset text-foreground"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper-inset text-muted-foreground"
       >
-        <User className="size-2.5" strokeWidth={2.2} />
+        <User className="size-3" strokeWidth={2} />
       </span>
     );
   }
@@ -279,9 +521,9 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-paper-inset text-muted-foreground"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper-inset text-muted-foreground"
       >
-        <GitPullRequest className="size-2.5" />
+        <GitPullRequest className="size-3" />
       </span>
     );
   }
@@ -289,17 +531,30 @@ function ActivityLeadingGlyph({ entry }: { entry: DeckActivityEntry }) {
     return (
       <span
         aria-hidden
-        className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[var(--radius-xs)] bg-paper-inset text-muted-foreground"
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper-inset text-muted-foreground"
       >
-        <GitFork className="size-2.5" />
+        <GitFork className="size-3" />
       </span>
     );
   }
   return (
     <span
       aria-hidden
-      className="mt-[7px] ml-1 inline-block size-1.5 shrink-0 rounded-full bg-muted-foreground/70"
-    />
+      className="inline-flex size-5 shrink-0 items-center justify-center rounded-[var(--radius-xs)] border border-[var(--deck-inset-border)] bg-paper-inset"
+    >
+      <span className="size-1.5 rounded-full bg-muted-foreground/70" />
+    </span>
+  );
+}
+
+function isQuietActivityEntry(entry: DeckActivityEntry): boolean {
+  if (entry.foldedAskQuestion) return true;
+  if (entry.cardTone) return entry.cardTone === 'quiet';
+  return (
+    entry.kind === 'status' ||
+    entry.kind === 'system' ||
+    entry.kind === 'watch_pr' ||
+    entry.kind === 'swarm'
   );
 }
 
@@ -325,16 +580,8 @@ export interface DeckDialogProps {
   onDraftChange?: (itemId: string, nextDraft: DeckDraftRecord) => void;
   /** 关闭一叠（Esc / 外部遮罩 / `×` / 完成态关闭）。 */
   onClose: () => void;
-  /** 点击子任务、依赖项、Swarm 关联或指定任务切卡。 */
+  /** 点击 Swarm 关联或指定任务切卡。 */
   onSelectItem?: (itemId: string) => void;
-  /** 按根任务 → 直接父任务顺序排列的祖先链（即使冷打开子任务也展示顶部父级返回面包屑）。 */
-  ancestors?: readonly DeckAncestorRef[];
-  /** 当前导航栈栈顶可返回的上一项（下钻子任务或依赖项后用于一步回退）。 */
-  backTarget?: DeckAncestorRef | null;
-  /** 点击返回上一项回调（优先弹出导航栈，不关闭一叠）。 */
-  onGoBack?: () => void;
-  /** 点击顶部祖先面包屑跳转到指定父/祖父任务。 */
-  onSelectAncestor?: (ancestorId: string) => void;
   /** 点击「下一件」或「先看下一件」推进队列。 */
   onNextItem?: () => void;
   /** 复用 `DecisionInputBlock` 的提交回调。 */
@@ -424,10 +671,6 @@ export function DeckDialog({
   onDraftChange,
   onClose,
   onSelectItem,
-  ancestors = [],
-  backTarget = null,
-  onGoBack,
-  onSelectAncestor,
   onNextItem,
   onDecisionSubmit,
   onDecisionRetry,
@@ -453,12 +696,12 @@ export function DeckDialog({
   autoFocusOnOpen = true,
   className,
 }: DeckDialogProps) {
-  const { locale, pick, t } = useI18n();
+  const { locale, pick } = useI18n();
   const titleId = useId();
   const stageRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const leftScrollBodyRef = useRef<HTMLDivElement>(null);
-  const pinnedInnerScrollRef = useRef<HTMLDivElement>(null);
+  const decisionZoneRef = useRef<HTMLDivElement>(null);
   const followUpDragDepthRef = useRef(0);
   const [followUpDragOver, setFollowUpDragOver] = useState(false);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -486,6 +729,8 @@ export function DeckDialog({
     item?.sourceExcerpt?.sessionId ?? null,
   );
   const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [linksPopoverOpen, setLinksPopoverOpen] = useState(false);
   const [inlineOverflowMode, setInlineOverflowMode] =
     useState<DeckInlineOverflowMode | null>(null);
   const [highlightState, setHighlightState] = useState<{
@@ -494,6 +739,9 @@ export function DeckDialog({
   } | null>(null);
   const [escBlurredNotice, setEscBlurredNotice] = useState(false);
   const [activitiesExpanded, setActivitiesExpanded] = useState(false);
+  const [expandedFoldedAsks, setExpandedFoldedAsks] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   const [leftScrollHasBottomOverflow, setLeftScrollHasBottomOverflow] =
     useState(false);
   const [followUpWakeBot, setFollowUpWakeBot] = useState(true);
@@ -523,15 +771,20 @@ export function DeckDialog({
     setTrackedItemId(currentItemId);
     setTrackedSessionId(currentSessionId);
     setOverflowMenuOpen(false);
+    setStatusMenuOpen(false);
+    setLinksPopoverOpen(false);
     setInlineOverflowMode(null);
     setHighlightState(null);
     setEscBlurredNotice(false);
     if (resetActivityCollapse) {
       setActivitiesExpanded(false);
+      setExpandedFoldedAsks(new Set());
       followUpDragDepthRef.current = 0;
       setFollowUpDragOver(false);
     }
   }
+
+  const anyMenuOpen = overflowMenuOpen || statusMenuOpen || linksPopoverOpen;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -579,14 +832,11 @@ export function DeckDialog({
     };
   }, [open, currentItemId]);
 
-  // 切卡或重新打开时同步复位左栏滚区与底部决策滚区的 scrollTop，防止上一张卡滚动位置串台。
+  // 切卡或重新打开时同步复位左栏滚区 scrollTop，防止上一张卡滚动位置串台。
   useLayoutEffect(() => {
     if (!open) return;
     if (leftScrollBodyRef.current) {
       leftScrollBodyRef.current.scrollTop = 0;
-    }
-    if (pinnedInnerScrollRef.current) {
-      pinnedInnerScrollRef.current.scrollTop = 0;
     }
     updateLeftScrollOverflow();
   }, [open, currentItemId, updateLeftScrollOverflow]);
@@ -764,7 +1014,7 @@ export function DeckDialog({
       return;
     }
     if (
-      overflowMenuOpen ||
+      anyMenuOpen ||
       inlineOverflowMode !== null ||
       hasVisibleRadixPopper() ||
       isElementHiddenOrInert(container) ||
@@ -776,12 +1026,12 @@ export function DeckDialog({
 
     nextButton.focus();
   }, [
+    anyMenuOpen,
     autoFocusOnOpen,
     currentItemId,
     inlineOverflowMode,
     isResolved,
     open,
-    overflowMenuOpen,
   ]);
 
   // 严格分级 `Esc` 退让与 `Tab` 兜底：
@@ -807,7 +1057,7 @@ export function DeckDialog({
           return;
         }
 
-        if (overflowMenuOpen || hasVisibleRadixPopper()) {
+        if (anyMenuOpen || hasVisibleRadixPopper()) {
           return;
         }
 
@@ -843,7 +1093,7 @@ export function DeckDialog({
       }
 
       if (event.key === 'Tab' && presentation === 'modal') {
-        if (overflowMenuOpen || hasVisibleRadixPopper()) return;
+        if (anyMenuOpen || hasVisibleRadixPopper()) return;
         const active = document.activeElement;
         if (active && container.contains(active)) return;
         const focusables = getFocusableElements(container);
@@ -863,11 +1113,11 @@ export function DeckDialog({
       window.removeEventListener('keydown', handleWindowKeyDown);
     };
   }, [
+    anyMenuOpen,
     currentDraft,
     inlineOverflowMode,
     onClose,
     open,
-    overflowMenuOpen,
     presentation,
   ]);
 
@@ -876,7 +1126,7 @@ export function DeckDialog({
     const container = dialogRef.current;
     if (
       !container ||
-      overflowMenuOpen ||
+      anyMenuOpen ||
       hasVisibleRadixPopper() ||
       isElementHiddenOrInert(container) ||
       isDialogObscuredByForegroundModal(container)
@@ -1242,15 +1492,11 @@ export function DeckDialog({
 
   const botPureName = stripLeadingAtPrefix(item.bot.name);
   const statusLabel = formatDeckStatusLabel(item.status, locale);
-  const statusVisuals = getStatusVisuals(item.status);
+  const statusTriggerTone = getInlineStatusTriggerTone(item.status);
   const showQuestionBlock =
     Boolean(item.question) &&
     (isConflictResolved || (item.status === 'needs_you' && !answered));
   const remainingCount = remainingNeedsYouCount ?? 0;
-  const hasSubtasks = Boolean(item.subtasks && item.subtasks.length > 0);
-  const hasDependencies = Boolean(
-    item.dependencies && item.dependencies.length > 0,
-  );
   const hasAttachments = Boolean(
     item.attachments && item.attachments.length > 0,
   );
@@ -1262,17 +1508,372 @@ export function DeckDialog({
     DEFAULT_VISIBLE_ACTIVITY_COUNT,
   );
   const hasFooterContent = isResolved || remainingCount > 0;
+  const showBottomBar = !showQuestionBlock || hasFooterContent;
+  const showSingleColumnSessionMeta = Boolean(
+    (!hasRightPane || isStackedLayout) && item.sessionTitle,
+  );
+  const hasMetadataDl = Boolean(item.doneMeans || showSingleColumnSessionMeta);
   const canSendFollowUp =
     (currentDraft.followUpText.trim().length > 0 ||
       currentDraft.followUpAttachments.length > 0) &&
     !currentFollowUpSubmitting &&
     !followUpAttachmentsUploading;
 
+  // 队列进度胶囊仅在多件时展示
   const showQueueCounter =
     queueIndex !== undefined &&
     queueTotal !== undefined &&
     queueIndex > 0 &&
-    queueTotal > 0;
+    queueTotal > 1;
+
+  const toggleFoldedAsk = (entryId: string) => {
+    setExpandedFoldedAsks((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(entryId)) {
+        next.add(entryId);
+      }
+      return next;
+    });
+  };
+
+  const handleFocusDecisionCard = () => {
+    if (leftScrollBodyRef.current) {
+      leftScrollBodyRef.current.scrollTop = 0;
+    }
+    const zone = decisionZoneRef.current;
+    if (!zone) return;
+    const firstFocusable = getFocusableElements(zone)[0];
+    firstFocusable?.focus();
+  };
+
+  const metadataDlNode = hasMetadataDl ? (
+    <dl
+      data-testid="deck-metadata-dl"
+      className={cn(
+        'grid grid-cols-[60px_minmax(0,1fr)] gap-x-2.5 gap-y-1 text-xs leading-[1.5]',
+        showQuestionBlock ? 'mt-3.5' : 'mb-4',
+      )}
+    >
+      {item.doneMeans && (
+        <>
+          <dt className="text-muted-foreground">
+            {pick({ zh: '完成标准', en: 'Done means' })}
+          </dt>
+          <dd
+            data-testid="deck-done-means"
+            className="min-w-0 [overflow-wrap:anywhere] break-words text-foreground"
+          >
+            {item.doneMeans}
+          </dd>
+        </>
+      )}
+      {showSingleColumnSessionMeta && item.sessionTitle && (
+        <>
+          <dt className="text-muted-foreground">
+            {pick({ zh: '原会话', en: 'Session' })}
+          </dt>
+          <dd className="min-w-0 truncate text-foreground">
+            {item.sessionTitle}
+          </dd>
+        </>
+      )}
+    </dl>
+  ) : null;
+
+  const activityTimelineNode =
+    item.activities.length > 0 ? (
+      <section
+        aria-label={pick({ zh: '动态', en: 'Activity' })}
+        data-testid="deck-activity-list"
+        data-activities-expanded={activitiesExpanded ? 'true' : 'false'}
+        className={cn(
+          'flex min-w-0 flex-col',
+          showQuestionBlock && !hasMetadataDl && 'mt-4',
+          showQuestionBlock && hasMetadataDl && 'mt-3.5',
+        )}
+      >
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
+          <span>{pick({ zh: '动态', en: 'Activity' })}</span>
+          {showQuestionBlock && (
+            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
+              {pick({
+                zh: `${item.activities.length} 条`,
+                en: `${item.activities.length}`,
+              })}
+            </span>
+          )}
+        </div>
+
+        {activitySlice.isCollapsible && (
+          <button
+            type="button"
+            data-testid="deck-activity-expand-toggle"
+            aria-expanded={activitiesExpanded}
+            onClick={() => {
+              setActivitiesExpanded((prev) => !prev);
+            }}
+            className="ello-press-subtle mb-1.5 inline-flex h-6 w-fit cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {activitiesExpanded ? (
+              <ChevronUp aria-hidden className="size-3 shrink-0" />
+            ) : (
+              <ChevronDown aria-hidden className="size-3 shrink-0" />
+            )}
+            <span>
+              {activitiesExpanded
+                ? pick({
+                    zh: '收起更早动态',
+                    en: 'Show fewer updates',
+                  })
+                : pick({
+                    zh: `展开更早 ${activitySlice.hiddenCount} 条动态`,
+                    en:
+                      activitySlice.hiddenCount === 1
+                        ? 'Show 1 earlier update'
+                        : `Show ${activitySlice.hiddenCount} earlier updates`,
+                  })}
+            </span>
+          </button>
+        )}
+
+        <div
+          data-testid="deck-activity-rail"
+          className="ello-deck-activity-rail"
+        >
+          {activitySlice.visibleActivities.map((entry) => {
+            const clickable = Boolean(
+              hasRightPane &&
+              entry.source?.reachable &&
+              excerptSessionId &&
+              entry.source.sessionId === excerptSessionId,
+            );
+            const pureActor = stripLeadingAtPrefix(entry.authorName);
+
+            // 1. 折叠历史已答复提问（默认安静单行，点击原地展开）
+            if (entry.foldedAskQuestion) {
+              const isAskOpen = expandedFoldedAsks.has(entry.id);
+              const answerBody = entry.foldedAnswerText || entry.text;
+              return (
+                <div
+                  key={entry.id}
+                  className="relative my-[5px] rounded-[var(--radius-xl)] bg-paper"
+                >
+                  <div
+                    data-testid={`deck-activity-${entry.id}`}
+                    data-activity-tone="quiet"
+                    data-activity-folded-ask="true"
+                    data-activity-anchored={clickable ? 'true' : 'false'}
+                    className="ello-deck-activity-card ello-deck-activity-card-quiet ello-deck-activity-card-clickable flex min-w-0 flex-col px-3.5 py-2"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isAskOpen}
+                      data-testid={`deck-activity-folded-toggle-${entry.id}`}
+                      onClick={() => {
+                        toggleFoldedAsk(entry.id);
+                        if (clickable && entry.source) {
+                          const anchor = entry.source;
+                          setHighlightState((prev) => ({
+                            anchor,
+                            nonce: (prev?.nonce ?? 0) + 1,
+                          }));
+                        }
+                      }}
+                      className="flex w-full min-w-0 cursor-pointer items-start gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      <ActivityActorTile entry={entry} />
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5 text-xs leading-5 text-muted-foreground">
+                        <span className="shrink-0">
+                          {pick({ zh: '已答复', en: 'Answered' })}
+                        </span>
+                        <strong className="min-w-0 truncate font-medium text-foreground">
+                          {entry.foldedAskQuestion}
+                        </strong>
+                        <ChevronRight
+                          aria-hidden
+                          className={cn(
+                            'size-3 shrink-0 opacity-65 transition-transform duration-[150ms] ease-[var(--ease-out)]',
+                            isAskOpen && 'rotate-90',
+                          )}
+                        />
+                      </span>
+                      <time className="ml-auto shrink-0 font-mono text-2xs leading-5 whitespace-nowrap text-muted-foreground tabular-nums">
+                        {entry.timestampLabel}
+                      </time>
+                    </button>
+                    {isAskOpen && answerBody && (
+                      <div
+                        data-testid={`deck-activity-folded-body-${entry.id}`}
+                        className="mt-1.5 border-t border-border-subtle pt-1.5 text-xs leading-[1.52] [overflow-wrap:anywhere] break-words text-foreground"
+                      >
+                        {answerBody}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            // 2. 安静事件卡（创建、状态流转、关联资源、系统事件）：单行主语前置
+            if (isQuietActivityEntry(entry)) {
+              const showActorPrefix =
+                entry.authorKind !== 'system' &&
+                Boolean(pureActor) &&
+                !entry.text.startsWith(pureActor);
+              const quietContent = (
+                <div className="flex w-full min-w-0 items-start gap-2">
+                  <ActivityActorTile entry={entry} />
+                  <span className="min-w-0 flex-1 text-xs leading-5 [overflow-wrap:anywhere] break-words text-muted-foreground">
+                    {showActorPrefix && (
+                      <strong className="mr-1 font-medium text-foreground">
+                        {pureActor}
+                      </strong>
+                    )}
+                    {entry.metaBadge && (
+                      <span className="mr-1.5 inline-flex h-[18px] items-center rounded-[var(--radius-xs)] bg-paper-inset px-1.5 align-middle text-2xs font-medium text-muted-foreground">
+                        {entry.metaBadge}
+                      </span>
+                    )}
+                    <span>{entry.text}</span>
+                    {entry.statusTarget && (
+                      <span className="ml-1 inline-flex items-center gap-1 align-middle font-medium text-foreground">
+                        <DeckItemStatusIcon status={entry.statusTarget} />
+                        <span>
+                          {formatDeckStatusLabel(entry.statusTarget, locale)}
+                        </span>
+                      </span>
+                    )}
+                  </span>
+                  <time className="ml-auto shrink-0 font-mono text-2xs leading-5 whitespace-nowrap text-muted-foreground tabular-nums">
+                    {entry.timestampLabel}
+                  </time>
+                </div>
+              );
+
+              if (clickable && entry.source) {
+                const sourceAnchor = entry.source;
+                return (
+                  <div
+                    key={entry.id}
+                    className="relative my-[5px] rounded-[var(--radius-xl)] bg-paper"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`deck-activity-${entry.id}`}
+                      data-activity-tone="quiet"
+                      data-activity-anchored="true"
+                      onClick={() => {
+                        setHighlightState((prev) => ({
+                          anchor: sourceAnchor,
+                          nonce: (prev?.nonce ?? 0) + 1,
+                        }));
+                      }}
+                      className="ello-deck-activity-card ello-deck-activity-card-quiet ello-deck-activity-card-clickable flex w-full min-w-0 cursor-pointer flex-col px-3.5 py-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+                    >
+                      {quietContent}
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={entry.id}
+                  className="relative my-[5px] rounded-[var(--radius-xl)] bg-paper"
+                >
+                  <div
+                    data-testid={`deck-activity-${entry.id}`}
+                    data-activity-tone="quiet"
+                    data-activity-anchored="false"
+                    className="ello-deck-activity-card ello-deck-activity-card-quiet flex min-w-0 flex-col px-3.5 py-2"
+                  >
+                    {quietContent}
+                  </div>
+                </div>
+              );
+            }
+
+            // 3. 正文评论 / 进展汇报卡：微抬底面 + inset-ring + 顶行头像/纯名/时间 + 紧凑 Markdown 正文
+            const bodyCardInner = (
+              <>
+                <div className="flex w-full min-w-0 items-center gap-2">
+                  <ActivityActorTile entry={entry} />
+                  <span className="min-w-0 truncate text-xs leading-5 font-medium text-foreground">
+                    {pureActor}
+                  </span>
+                  {entry.metaBadge && (
+                    <span className="inline-flex h-[18px] shrink-0 items-center rounded-[var(--radius-xs)] bg-paper-inset px-1.5 text-2xs font-medium text-muted-foreground">
+                      {entry.metaBadge}
+                    </span>
+                  )}
+                  <time className="ml-auto shrink-0 font-mono text-2xs leading-5 whitespace-nowrap text-muted-foreground tabular-nums">
+                    {entry.timestampLabel}
+                  </time>
+                </div>
+                <div className="min-w-0">
+                  <DeckMarkdown
+                    content={entry.text}
+                    surface="paper"
+                    compact
+                    nonInteractive={clickable}
+                  />
+                </div>
+              </>
+            );
+
+            if (clickable && entry.source) {
+              const sourceAnchor = entry.source;
+              const triggerHighlight = () => {
+                setHighlightState((prev) => ({
+                  anchor: sourceAnchor,
+                  nonce: (prev?.nonce ?? 0) + 1,
+                }));
+              };
+              return (
+                <div
+                  key={entry.id}
+                  className="relative my-[5px] rounded-[var(--radius-xl)] bg-paper"
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    data-testid={`deck-activity-${entry.id}`}
+                    data-activity-tone="substantive"
+                    data-activity-anchored="true"
+                    onClick={triggerHighlight}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        triggerHighlight();
+                      }
+                    }}
+                    className="ello-deck-activity-card ello-deck-activity-card-body ello-deck-activity-card-clickable flex w-full min-w-0 cursor-pointer flex-col gap-1.5 px-3.5 py-2.5 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    {bodyCardInner}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={entry.id}
+                className="relative my-[5px] rounded-[var(--radius-xl)] bg-paper"
+              >
+                <div
+                  data-testid={`deck-activity-${entry.id}`}
+                  data-activity-tone="substantive"
+                  data-activity-anchored="false"
+                  className="ello-deck-activity-card ello-deck-activity-card-body flex min-w-0 flex-col gap-1.5 px-3.5 py-2.5"
+                >
+                  {bodyCardInner}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    ) : null;
 
   return (
     <div
@@ -1294,7 +1895,7 @@ export function DeckDialog({
       <div
         className={cn(
           'relative isolate w-full',
-          hasRightPane ? 'max-w-[1080px]' : 'max-w-[560px]',
+          hasRightPane ? 'max-w-[1120px]' : 'max-w-[560px]',
         )}
       >
         {/* 纸片叠影层：剩余 >= 2 件显示 1 层，>= 3 件显示 2 层；仅 1 件时完全不渲染。 */}
@@ -1329,24 +1930,25 @@ export function DeckDialog({
           className={cn(
             'ello-deck-enter ello-deck-card-grid relative overflow-hidden rounded-[var(--radius-deck)] border border-border bg-paper text-foreground shadow-[var(--paper-lift),var(--shadow-lg)] outline-none',
             presentation === 'modal'
-              ? 'h-[min(680px,calc(100dvh-56px))]'
-              : 'h-[min(640px,calc(100dvh-48px))] max-h-full',
+              ? 'h-[min(700px,calc(100dvh-56px))]'
+              : 'h-[min(660px,calc(100dvh-48px))] max-h-full',
           )}
         >
-          {/* 左栏：固定顶头 + 上方独立滚动区（标题/子任务/芯片/可折叠经过） + 底部固定贴底区（决策/续说与队列导航） */}
+          {/* 左栏：固定顶头（归属 Bot + 内联状态选择器 + 扁平标题 + 关联资源芯片） + 自然流滚动体 + 底部栏 */}
           <div
             data-testid="deck-left-pane"
             data-single-column={hasRightPane ? 'false' : 'true'}
             className="ello-deck-left-pane flex flex-col"
           >
-            {/* 1. 顶部固定头：Bot 头像 + 纯名 + 状态 + 等待时长 + 队列计数 + `⋯` 菜单（单栏/窄屏含 0px 对齐 `×`） */}
-            <div className="shrink-0 px-5 pt-3.5 pb-1.5">
-              <header className="flex min-w-0 items-center gap-2">
+            {/* 1. 固定顶头 */}
+            <header className="flex shrink-0 flex-col gap-2 border-b border-border-subtle px-5 pt-4 pb-3">
+              <div className="flex min-w-0 items-center gap-2">
                 <BotAvatar
                   botId={item.bot.id}
                   avatar={item.bot.avatar}
                   name={botPureName}
-                  size="sm"
+                  size="xs"
+                  className="size-5 rounded-[var(--radius-sm)]"
                 />
                 <span
                   data-testid="deck-bot-name"
@@ -1354,22 +1956,84 @@ export function DeckDialog({
                 >
                   {botPureName}
                 </span>
-                <span
-                  data-testid="deck-item-status"
-                  className={cn(
-                    'inline-flex shrink-0 items-center gap-1.5 text-xs font-medium whitespace-nowrap',
-                    statusVisuals.textClass,
-                  )}
-                >
+
+                {onOverflowAction ? (
+                  <DropdownMenu onOpenChange={setStatusMenuOpen}>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        data-testid="deck-item-status"
+                        aria-label={pick({
+                          zh: `当前状态：${statusLabel}，点击更改状态`,
+                          en: `Status: ${statusLabel}, click to change`,
+                        })}
+                        className={cn(
+                          'ello-press-subtle inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 text-xs font-medium whitespace-nowrap transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring',
+                          statusTriggerTone,
+                        )}
+                      >
+                        <DeckItemStatusIcon status={item.status} />
+                        <span>{statusLabel}</span>
+                        {item.status !== 'needs_you' && (
+                          <ChevronDown
+                            aria-hidden
+                            className="size-3 shrink-0 text-muted-foreground"
+                          />
+                        )}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="start"
+                      sideOffset={4}
+                      data-testid="deck-status-menu-content"
+                      className="z-[var(--z-overlay)] w-44"
+                    >
+                      {INLINE_STATUS_OPTIONS.map((statusOption) => {
+                        const isCurrent = item.status === statusOption;
+                        const label =
+                          statusOption === 'done'
+                            ? pick({ zh: '标记完成', en: 'Mark done' })
+                            : statusOption === 'cancelled'
+                              ? pick({ zh: '取消任务', en: 'Cancel task' })
+                              : formatDeckStatusLabel(statusOption, locale);
+                        return (
+                          <DropdownMenuItem
+                            key={statusOption}
+                            data-testid={`deck-inline-status-${statusOption}`}
+                            disabled={isCurrent}
+                            onSelect={() => {
+                              onOverflowAction({
+                                type: 'set_status',
+                                itemId: item.id,
+                                status: statusOption,
+                              });
+                            }}
+                          >
+                            <DeckItemStatusIcon status={statusOption} />
+                            <span className="flex-1 truncate">{label}</span>
+                            {isCurrent && (
+                              <Check
+                                aria-hidden
+                                className="size-3.5 shrink-0 text-foreground"
+                              />
+                            )}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
                   <span
-                    aria-hidden
+                    data-testid="deck-item-status"
                     className={cn(
-                      'size-[7px] shrink-0 rounded-full',
-                      statusVisuals.dotClass,
+                      'inline-flex h-6 shrink-0 items-center gap-1.5 px-1 text-xs font-medium whitespace-nowrap',
+                      statusTriggerTone,
                     )}
-                  />
-                  <span>{statusLabel}</span>
-                </span>
+                  >
+                    <DeckItemStatusIcon status={item.status} />
+                    <span>{statusLabel}</span>
+                  </span>
+                )}
 
                 {item.waitLabel && (
                   <span
@@ -1409,11 +2073,30 @@ export function DeckDialog({
                   />
                   {showCloseInLeftHeader && closeButtonNode}
                 </div>
-              </header>
+              </div>
+
+              <h2
+                id={titleId}
+                data-testid="deck-item-title"
+                className="text-lg leading-[1.35] font-semibold tracking-[-0.015em] [overflow-wrap:anywhere] break-words text-foreground"
+              >
+                {item.title}
+              </h2>
+
+              {(hasAttachments || hasSwarmLinks) && (
+                <DeckLinkChipsRow
+                  attachments={item.attachments}
+                  swarmLinks={item.swarmLinks}
+                  onOpenAttachment={onOpenAttachment}
+                  onOpenSwarmLink={onOpenSwarmLink}
+                  onSelectItem={onSelectItem}
+                  onPopoverOpenChange={setLinksPopoverOpen}
+                />
+              )}
 
               {/* 内联轻量原因输入 / 删除二次确认条（带复合 key 杜绝切模式串草稿） */}
               {inlineOverflowMode && (
-                <div className="mt-3">
+                <div className="pt-1">
                   <DeckInlineOverflowPanel
                     key={`${item.id}:${inlineOverflowMode}`}
                     mode={inlineOverflowMode}
@@ -1429,9 +2112,9 @@ export function DeckDialog({
                   />
                 </div>
               )}
-            </div>
+            </header>
 
-            {/* 2. 上方独立滚动区：任务标题、完成标准、子任务/依赖、资源芯片与可折叠「经过」时间线（下方可滚时叠加柔和羽化遮罩） */}
+            {/* 2. 主滚动体：Needs You 态采用零空洞自然流（决策卡置顶、完成标准与动态紧随）；非待决态直接呈现完成标准与动态竖轨 */}
             <div className="ello-deck-left-scroll-shell relative flex min-h-0 flex-1 flex-col">
               <div
                 ref={leftScrollBodyRef}
@@ -1442,447 +2125,116 @@ export function DeckDialog({
                 tabIndex={0}
                 role="region"
                 aria-label={pick({
-                  zh: '任务详情与经过',
-                  en: 'Task details and updates',
+                  zh: '任务详情与动态',
+                  en: 'Task details and activity',
                 })}
                 onScroll={updateLeftScrollOverflow}
-                className="ello-deck-left-scroll-body flex min-w-0 flex-col px-5 pt-1 pb-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+                className="ello-deck-left-scroll-body flex min-w-0 flex-col px-5 pt-3.5 pb-4 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
               >
-                {/* 顶部单行父任务返回面包屑 / 下钻返回条 */}
-                {(ancestors.length > 0 || backTarget) &&
-                  (() => {
-                    const directParent =
-                      ancestors.length > 0
-                        ? (ancestors[ancestors.length - 1] ?? null)
-                        : null;
-                    const backMatchesDirectParent = Boolean(
-                      backTarget &&
-                      directParent &&
-                      backTarget.id === directParent.id,
-                    );
-                    const handleJumpToAncestor = (ancestorId: string) => {
-                      if (
-                        backTarget &&
-                        backTarget.id === ancestorId &&
-                        onGoBack
-                      ) {
-                        onGoBack();
-                        return;
+                {showQuestionBlock && item.question ? (
+                  <>
+                    <div
+                      ref={decisionZoneRef}
+                      data-testid="deck-decision-zone"
+                      data-conflict-resolved={
+                        isConflictResolved ? 'true' : 'false'
                       }
-                      if (onSelectAncestor) {
-                        onSelectAncestor(ancestorId);
-                        return;
-                      }
-                      onSelectItem?.(ancestorId);
-                    };
-
-                    return (
-                      <nav
-                        aria-label={t('deck.parentBreadcrumb')}
-                        data-testid="deck-parent-breadcrumb"
-                        className="mb-1 flex min-w-0 items-center gap-1 text-xs text-muted-foreground"
-                      >
-                        {ancestors.length === 1 &&
-                        directParent &&
-                        (!backTarget || backMatchesDirectParent) ? (
-                          <button
-                            type="button"
-                            data-testid="deck-back-btn"
-                            data-ancestor-id={directParent.id}
-                            title={directParent.title}
-                            onClick={() => {
-                              handleJumpToAncestor(directParent.id);
-                            }}
-                            className="ello-press-subtle -ml-1 inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] px-1 text-left transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                          >
-                            <ArrowLeft
-                              aria-hidden
-                              className="size-3 shrink-0"
-                            />
-                            <span className="truncate">
-                              {directParent.title}
-                            </span>
-                          </button>
-                        ) : (
-                          <>
-                            {backTarget ? (
-                              <button
-                                type="button"
-                                data-testid="deck-back-btn"
-                                title={t('deck.backToItem', {
-                                  title: backTarget.title,
-                                })}
-                                aria-label={
-                                  backMatchesDirectParent
-                                    ? t('deck.backToItem', {
-                                        title: backTarget.title,
-                                      })
-                                    : undefined
-                                }
-                                onClick={() => {
-                                  onGoBack?.();
-                                }}
-                                className="ello-press-subtle -ml-1 inline-flex h-6 max-w-[160px] shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-xs)] px-1 text-left transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                              >
-                                <ArrowLeft
-                                  aria-hidden
-                                  className="size-3 shrink-0"
-                                />
-                                {!backMatchesDirectParent && (
-                                  <span className="truncate">
-                                    {backTarget.title}
-                                  </span>
-                                )}
-                              </button>
-                            ) : directParent ? (
-                              <button
-                                type="button"
-                                data-testid="deck-back-btn"
-                                aria-label={t('deck.backToItem', {
-                                  title: directParent.title,
-                                })}
-                                onClick={() => {
-                                  handleJumpToAncestor(directParent.id);
-                                }}
-                                className="ello-press-subtle -ml-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-xs)] transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                              >
-                                <ArrowLeft
-                                  aria-hidden
-                                  className="size-3 shrink-0"
-                                />
-                              </button>
-                            ) : null}
-
-                            {backTarget &&
-                              !backMatchesDirectParent &&
-                              ancestors.length > 0 && (
-                                <span
-                                  aria-hidden
-                                  className="shrink-0 opacity-50"
-                                >
-                                  ·
-                                </span>
-                              )}
-
-                            {ancestors.map((ancestor, idx) => (
-                              <span
-                                key={ancestor.id}
-                                className="inline-flex min-w-0 items-center gap-1"
-                              >
-                                {idx > 0 && (
-                                  <ChevronRight
-                                    aria-hidden
-                                    className="size-3 shrink-0 opacity-60"
-                                  />
-                                )}
-                                <button
-                                  type="button"
-                                  data-testid={`deck-ancestor-${ancestor.id}`}
-                                  title={ancestor.title}
-                                  onClick={() => {
-                                    handleJumpToAncestor(ancestor.id);
-                                  }}
-                                  className="ello-press-subtle inline-flex h-6 max-w-[180px] min-w-0 cursor-pointer items-center rounded-[var(--radius-xs)] px-1 text-left transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                                >
-                                  <span className="truncate">
-                                    {ancestor.title}
-                                  </span>
-                                </button>
-                              </span>
-                            ))}
-                          </>
-                        )}
-                      </nav>
-                    );
-                  })()}
-
-                {/* 任务标题 + 可选完成标准 */}
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <h2
-                    id={titleId}
-                    data-testid="deck-item-title"
-                    className="text-base leading-[1.35] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-foreground"
-                  >
-                    {item.title}
-                  </h2>
-                  {item.doneMeans && (
-                    <p
-                      data-testid="deck-done-means"
-                      className="text-xs leading-[1.45] [overflow-wrap:anywhere] break-words text-muted-foreground"
+                      className={cn(
+                        'ello-deck-decision-zone flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-xl)] border bg-paper px-3.5 pt-3 pb-3',
+                        isConflictResolved
+                          ? 'border-border'
+                          : 'border-[color-mix(in_srgb,var(--warning-dot)_40%,var(--border))]',
+                      )}
                     >
-                      {item.doneMeans}
-                    </p>
-                  )}
-                </div>
-
-                {/* 3. 子任务与依赖清单（位于「经过」上方，点击无缝切卡） */}
-                {(hasSubtasks || hasDependencies) && (
-                  <div
-                    data-testid="deck-relations-section"
-                    className="mt-2.5 flex min-w-0 flex-col gap-1.5 border-t border-border-subtle pt-2.5"
-                  >
-                    {hasSubtasks && item.subtasks && (
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="text-2xs font-medium text-muted-foreground">
-                          {pick({ zh: '子任务', en: 'Subtasks' })}
-                        </div>
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          {item.subtasks.map((sub) => {
-                            const targetId = sub.targetItemId ?? sub.id;
-                            const ownerPure = sub.ownerBotName
-                              ? stripLeadingAtPrefix(sub.ownerBotName)
-                              : null;
-                            return (
-                              <button
-                                key={sub.id}
-                                type="button"
-                                data-testid={`deck-subtask-${sub.id}`}
-                                onClick={() => {
-                                  onSelectItem?.(targetId);
-                                }}
-                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
-                              >
-                                <DeckItemStatusIcon status={sub.status} />
-                                <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
-                                  {sub.title}
-                                </span>
-                                {ownerPure && (
-                                  <span className="shrink-0 text-2xs text-muted-foreground">
-                                    {ownerPure}
-                                  </span>
-                                )}
-                                <ChevronRight
-                                  aria-hidden
-                                  className="size-3 shrink-0 text-muted-foreground"
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {hasDependencies && item.dependencies && (
-                      <div className="flex min-w-0 flex-col gap-0.5">
-                        <div className="text-2xs font-medium text-muted-foreground">
-                          {pick({ zh: '依赖', en: 'Dependencies' })}
-                        </div>
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          {item.dependencies.map((dep) => {
-                            const targetId = dep.targetItemId ?? dep.id;
-                            const relationLabel =
-                              dep.relation === 'blocked_by'
-                                ? pick({ zh: '等待前置', en: 'Blocked by' })
-                                : pick({ zh: '阻塞后续', en: 'Blocks' });
-                            return (
-                              <button
-                                key={dep.id}
-                                type="button"
-                                data-testid={`deck-dependency-${dep.id}`}
-                                onClick={() => {
-                                  onSelectItem?.(targetId);
-                                }}
-                                className="ello-press-subtle flex min-h-[26px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-1.5 py-0.5 text-left text-xs text-foreground transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
-                              >
-                                <DeckItemStatusIcon status={dep.status} />
-                                <span className="shrink-0 rounded-[var(--radius-xs)] bg-paper-inset px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
-                                  {relationLabel}
-                                </span>
-                                <span className="min-w-0 flex-1 [overflow-wrap:anywhere] break-words">
-                                  {dep.title}
-                                </span>
-                                <ChevronRight
-                                  aria-hidden
-                                  className="size-3 shrink-0 text-muted-foreground"
-                                />
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* 4. 相关文件 / PR / Swarm / Honest Relay 紧凑芯片（中性 bg-paper-inset，零大面积彩底） */}
-                {(hasAttachments || hasSwarmLinks) && (
-                  <div
-                    data-testid="deck-resources-section"
-                    className="mt-2 flex flex-wrap items-center gap-1.5"
-                  >
-                    {item.attachments?.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        data-testid={`deck-attachment-chip-${att.id}`}
-                        title={
-                          att.meta ? `${att.name} · ${att.meta}` : att.name
-                        }
-                        onClick={() => {
-                          onOpenAttachment?.(att);
-                        }}
-                        className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        <DeckAttachmentIcon kind={att.kind} />
-                        <span className="min-w-0 truncate">{att.name}</span>
-                        {att.meta && (
-                          <span className="shrink-0 text-muted-foreground">
-                            {att.meta}
-                          </span>
-                        )}
-                        {att.statusLabel && (
-                          <span className="shrink-0 text-2xs font-medium text-muted-foreground">
-                            {att.statusLabel}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-
-                    {item.swarmLinks?.map((link) => {
-                      const workerPure = stripLeadingAtPrefix(link.workerName);
-                      return (
-                        <button
-                          key={link.id}
-                          type="button"
-                          data-testid={`deck-swarm-chip-${link.id}`}
-                          title={
-                            link.summary
-                              ? `${workerPure}: ${link.label} · ${link.summary}`
-                              : `${workerPure}: ${link.label}`
-                          }
-                          onClick={() => {
-                            if (onOpenSwarmLink) {
-                              onOpenSwarmLink(link);
-                            } else if (link.targetItemId) {
-                              onSelectItem?.(link.targetItemId);
-                            }
-                          }}
-                          className="ello-press-subtle inline-flex h-[22px] max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs text-foreground transition-colors hover:bg-foreground/[0.06] focus-visible:outline-2 focus-visible:outline-ring"
-                        >
-                          <span
-                            aria-hidden
-                            className={cn(
-                              'size-1.5 shrink-0 rounded-full',
-                              getSwarmStateDotClass(link.state),
-                            )}
-                          />
-                          <span className="shrink-0 font-medium">
-                            {workerPure}
-                          </span>
-                          <span className="min-w-0 truncate text-muted-foreground">
-                            {link.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* 5. 可点击「经过（Activity）」时间线：默认折起更早记录仅显近 4 条，严格校验 reachable 与同会话 */}
-                {item.activities.length > 0 && (
-                  <div
-                    data-testid="deck-activity-list"
-                    data-activities-expanded={
-                      activitiesExpanded ? 'true' : 'false'
-                    }
-                    className="mt-2.5 flex min-w-0 flex-col gap-0.5 border-t border-border-subtle pt-2.5"
-                  >
-                    {activitySlice.isCollapsible && (
-                      <button
-                        type="button"
-                        data-testid="deck-activity-expand-toggle"
-                        aria-expanded={activitiesExpanded}
-                        onClick={() => {
-                          setActivitiesExpanded((prev) => !prev);
-                        }}
-                        className="ello-press-subtle mb-0.5 inline-flex h-[24px] w-fit cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--deck-inset-border)] bg-paper-inset px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        {activitiesExpanded ? (
-                          <ChevronUp aria-hidden className="size-3 shrink-0" />
-                        ) : (
-                          <ChevronDown
-                            aria-hidden
-                            className="size-3 shrink-0"
-                          />
-                        )}
-                        <span>
-                          {activitiesExpanded
-                            ? pick({
-                                zh: '收起更早经过',
-                                en: 'Show fewer updates',
-                              })
-                            : pick({
-                                zh: `展开更早 ${activitySlice.hiddenCount} 条经过`,
-                                en:
-                                  activitySlice.hiddenCount === 1
-                                    ? 'Show 1 earlier update'
-                                    : `Show ${activitySlice.hiddenCount} earlier updates`,
-                              })}
-                        </span>
-                      </button>
-                    )}
-
-                    {activitySlice.visibleActivities.map((entry) => {
-                      const clickable = Boolean(
-                        hasRightPane &&
-                        entry.source?.reachable &&
-                        excerptSessionId &&
-                        entry.source.sessionId === excerptSessionId,
-                      );
-                      const rowContent = (
-                        <>
-                          <ActivityLeadingGlyph entry={entry} />
-                          <span className="min-w-0 flex-1 text-xs leading-[1.46] [overflow-wrap:anywhere] break-words text-foreground">
-                            {entry.metaBadge && (
-                              <span className="mr-1.5 inline-flex h-[18px] items-center rounded-[var(--radius-xs)] bg-paper-inset px-1.5 align-middle text-2xs font-medium text-muted-foreground">
-                                {entry.metaBadge}
-                              </span>
-                            )}
-                            {entry.text}
-                          </span>
-                          <time className="shrink-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
-                            {entry.timestampLabel}
-                          </time>
-                        </>
-                      );
-
-                      if (clickable && entry.source) {
-                        const sourceAnchor = entry.source;
-                        return (
-                          <button
-                            key={entry.id}
-                            type="button"
-                            data-testid={`deck-activity-${entry.id}`}
-                            data-activity-anchored="true"
-                            title={pick({
-                              zh: '在右栏定位原话',
-                              en: 'Highlight in transcript',
-                            })}
-                            onClick={() => {
-                              setHighlightState((prev) => ({
-                                anchor: sourceAnchor,
-                                nonce: (prev?.nonce ?? 0) + 1,
-                              }));
-                            }}
-                            className="ello-press-subtle -mx-1.5 flex w-[calc(100%+12px)] min-w-0 cursor-pointer items-start gap-2 rounded-[var(--radius-md)] px-1.5 py-1 text-left transition-colors hover:bg-paper-inset focus-visible:outline-2 focus-visible:outline-ring"
-                          >
-                            {rowContent}
-                          </button>
-                        );
-                      }
-
-                      return (
+                      <div className="flex min-w-0 flex-col gap-1">
                         <div
-                          key={entry.id}
-                          data-testid={`deck-activity-${entry.id}`}
-                          data-activity-anchored="false"
-                          className="flex min-w-0 items-start gap-2 py-1 text-muted-foreground"
+                          data-testid="deck-question-prompt"
+                          className="text-base leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
                         >
-                          {rowContent}
+                          {item.question.prompt}
                         </div>
-                      );
-                    })}
-                  </div>
+                        {item.question.description && (
+                          <p
+                            data-testid="deck-question-description"
+                            className="m-0 text-xs leading-[1.5] [overflow-wrap:anywhere] break-words text-muted-foreground"
+                          >
+                            {item.question.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <DecisionInputBlock
+                        key={`${item.id}:${item.question.askId}`}
+                        decisionId={`${item.id}:${item.question.askId}`}
+                        surfaceVariant="deck"
+                        options={item.question.options}
+                        multiSelect={item.question.multiSelect}
+                        shortcutsEnabled={
+                          item.question.shortcutsEnabled ?? true
+                        }
+                        mode={currentDraft.mode}
+                        onModeChange={(nextMode) => {
+                          updateCurrentDraft({ mode: nextMode });
+                        }}
+                        draftText={currentDraft.text}
+                        onDraftTextChange={(nextText) => {
+                          updateCurrentDraft({ text: nextText });
+                        }}
+                        selectedOptionIds={currentDraft.selectedOptionIds}
+                        onSelectedOptionIdsChange={(nextIds) => {
+                          updateCurrentDraft({ selectedOptionIds: nextIds });
+                        }}
+                        contextAttachments={item.question.contextAttachments}
+                        draftAttachments={currentDraft.attachments}
+                        onOpenAttachment={onOpenAttachment}
+                        onAddDraftAttachment={
+                          onAddDecisionAttachment
+                            ? () => {
+                                onAddDecisionAttachment(item.id);
+                              }
+                            : undefined
+                        }
+                        onAddFiles={
+                          onAddDecisionFiles
+                            ? (files) => {
+                                onAddDecisionFiles(item.id, files);
+                              }
+                            : undefined
+                        }
+                        attachmentsUploading={decisionAttachmentsUploading}
+                        attachmentError={decisionAttachmentError}
+                        onDismissAttachmentError={
+                          onDismissDecisionAttachmentError
+                        }
+                        onRemoveDraftAttachment={(attId) => {
+                          updateCurrentDraft({
+                            attachments: currentDraft.attachments.filter(
+                              (att) => att.id !== attId,
+                            ),
+                          });
+                        }}
+                        notes={item.question.notes}
+                        submitPhase={item.question.submitPhase}
+                        errorMessage={item.question.errorMessage}
+                        conflictResolution={item.question.conflictResolution}
+                        onSubmit={handleDecisionSubmitWrapped}
+                        onRetry={handleDecisionRetryWrapped}
+                        autoFocusInput={
+                          autoFocusOnOpen &&
+                          (!item.question.options ||
+                            item.question.options.length === 0) &&
+                          item.question.submitPhase !== 'conflict'
+                        }
+                      />
+                    </div>
+                    {metadataDlNode}
+                    {activityTimelineNode}
+                  </>
+                ) : (
+                  <>
+                    {metadataDlNode}
+                    {activityTimelineNode}
+                  </>
                 )}
               </div>
 
@@ -1890,105 +2242,21 @@ export function DeckDialog({
                 <div
                   aria-hidden="true"
                   data-testid="deck-left-scroll-fade"
-                  className="ello-deck-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-7"
+                  className="ello-deck-scroll-fade pointer-events-none absolute inset-x-0 bottom-0 h-[18px]"
                 />
               )}
             </div>
 
-            {/* 3. 底部固定贴底区：始终锁定决策/续说交互与队列导航；极端高决策表单仅内滚选项区，不裁切琥珀底边与主提交栏 */}
-            <div
-              data-testid="deck-left-pinned-bottom"
-              className="ello-deck-left-pinned-bottom flex min-w-0 flex-col border-t border-border-subtle bg-paper px-5 pt-2.5 pb-3"
-            >
+            {/* 3. 底部固定栏：非待决态呈现续说输入区 + 队列导航；待决态仅在有下一件/收敛收尾时呈现极轻队列导航 */}
+            {showBottomBar && (
               <div
-                ref={pinnedInnerScrollRef}
-                data-testid="deck-left-pinned-scroll"
-                className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+                data-testid="deck-left-pinned-bottom"
+                className={cn(
+                  'ello-deck-left-pinned-bottom flex min-w-0 flex-col border-t border-border-subtle bg-paper px-5',
+                  showQuestionBlock ? 'py-2' : 'pt-2.5 pb-3',
+                )}
               >
-                {/* 6. 决策 / 续说交互区 */}
-                {showQuestionBlock && item.question ? (
-                  <div
-                    data-testid="deck-decision-zone"
-                    data-conflict-resolved={
-                      isConflictResolved ? 'true' : 'false'
-                    }
-                    className={cn(
-                      'ello-deck-decision-zone flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-xl)] border bg-paper p-2.5',
-                      isConflictResolved
-                        ? 'border-border'
-                        : 'border-[color-mix(in_srgb,var(--warning-dot)_38%,var(--border))] dark:border-[color-mix(in_srgb,var(--warning-dot)_34%,var(--border))]',
-                    )}
-                  >
-                    <div
-                      data-testid="deck-question-prompt"
-                      className="mb-2 shrink-0 text-sm leading-[1.4] font-semibold [overflow-wrap:anywhere] break-words text-foreground"
-                    >
-                      {item.question.prompt}
-                    </div>
-
-                    <DecisionInputBlock
-                      key={`${item.id}:${item.question.askId}`}
-                      decisionId={`${item.id}:${item.question.askId}`}
-                      surfaceVariant="deck"
-                      options={item.question.options}
-                      multiSelect={item.question.multiSelect}
-                      shortcutsEnabled={item.question.shortcutsEnabled ?? true}
-                      mode={currentDraft.mode}
-                      onModeChange={(nextMode) => {
-                        updateCurrentDraft({ mode: nextMode });
-                      }}
-                      draftText={currentDraft.text}
-                      onDraftTextChange={(nextText) => {
-                        updateCurrentDraft({ text: nextText });
-                      }}
-                      selectedOptionIds={currentDraft.selectedOptionIds}
-                      onSelectedOptionIdsChange={(nextIds) => {
-                        updateCurrentDraft({ selectedOptionIds: nextIds });
-                      }}
-                      contextAttachments={item.question.contextAttachments}
-                      draftAttachments={currentDraft.attachments}
-                      onOpenAttachment={onOpenAttachment}
-                      onAddDraftAttachment={
-                        onAddDecisionAttachment
-                          ? () => {
-                              onAddDecisionAttachment(item.id);
-                            }
-                          : undefined
-                      }
-                      onAddFiles={
-                        onAddDecisionFiles
-                          ? (files) => {
-                              onAddDecisionFiles(item.id, files);
-                            }
-                          : undefined
-                      }
-                      attachmentsUploading={decisionAttachmentsUploading}
-                      attachmentError={decisionAttachmentError}
-                      onDismissAttachmentError={
-                        onDismissDecisionAttachmentError
-                      }
-                      onRemoveDraftAttachment={(attId) => {
-                        updateCurrentDraft({
-                          attachments: currentDraft.attachments.filter(
-                            (att) => att.id !== attId,
-                          ),
-                        });
-                      }}
-                      notes={item.question.notes}
-                      submitPhase={item.question.submitPhase}
-                      errorMessage={item.question.errorMessage}
-                      conflictResolution={item.question.conflictResolution}
-                      onSubmit={handleDecisionSubmitWrapped}
-                      onRetry={handleDecisionRetryWrapped}
-                      autoFocusInput={
-                        autoFocusOnOpen &&
-                        (!item.question.options ||
-                          item.question.options.length === 0) &&
-                        item.question.submitPhase !== 'conflict'
-                      }
-                    />
-                  </div>
-                ) : (
+                {!showQuestionBlock && (
                   <div
                     data-testid="deck-followup-zone"
                     className="flex min-w-0 flex-col gap-2"
@@ -2146,12 +2414,12 @@ export function DeckDialog({
                           disabled={currentFollowUpSubmitting}
                           data-testid="deck-followup-input"
                           aria-label={pick({
-                            zh: `接着说「${item.title}」`,
-                            en: `Follow up on "${item.title}"`,
+                            zh: `给 ${botPureName} 补充一句或给出下一步指令`,
+                            en: `Follow up with ${botPureName}`,
                           })}
                           placeholder={pick({
-                            zh: `接着说「${item.title}」…`,
-                            en: `Follow up on "${item.title}"…`,
+                            zh: `给 ${botPureName} 补充一句或给出下一步指令…`,
+                            en: `Message ${botPureName} or give next steps…`,
                           })}
                           onChange={(event) => {
                             updateCurrentDraft({
@@ -2269,89 +2537,93 @@ export function DeckDialog({
                     </div>
                   </div>
                 )}
-              </div>
 
-              {/* 7. 底部导航条：已答自动聚焦下一件 / 已答无下一件都处理完了 / 未答先看下一件 */}
-              <footer
-                data-testid="deck-footer"
-                className={cn(
-                  'flex min-w-0 shrink-0 flex-col gap-1.5',
-                  hasFooterContent && 'mt-2.5',
-                )}
-              >
-                {isResolved ? (
-                  nextItemPreview ? (
-                    <button
-                      ref={nextActionButtonRef}
-                      type="button"
-                      data-testid="deck-next-primary-btn"
-                      onClick={() => {
-                        if (onNextItem) {
-                          onNextItem();
-                        } else {
-                          onSelectItem?.(nextItemPreview.id);
-                        }
-                      }}
-                      className="ello-press inline-flex h-[38px] w-full min-w-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-lg)] bg-primary px-3.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
-                    >
-                      <span className="min-w-0 truncate">
-                        {pick({
-                          zh: `下一件：${nextItemPreview.title}`,
-                          en: `Next: ${nextItemPreview.title}`,
-                        })}
-                      </span>
-                      <ArrowRight aria-hidden className="size-3.5 shrink-0" />
-                    </button>
-                  ) : (
-                    <div
-                      data-testid="deck-all-caught-up-bar"
-                      className="ello-enter-morph flex items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-3.5 py-2"
-                    >
-                      <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
-                        <Check
-                          aria-hidden
-                          className="size-4 shrink-0 text-success"
-                          strokeWidth={2.4}
-                        />
-                        <span>
-                          {pick({ zh: '都处理完了', en: 'All caught up' })}
-                        </span>
-                      </span>
-                      <button
-                        ref={nextActionButtonRef}
-                        type="button"
-                        data-testid="deck-done-close-btn"
-                        onClick={onClose}
-                        className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center rounded-[var(--radius-sm)] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
-                      >
-                        {pick({ zh: '关闭', en: 'Close' })}
-                      </button>
-                    </div>
-                  )
-                ) : remainingCount > 0 ? (
-                  <button
-                    type="button"
-                    data-testid="deck-skip-next-btn"
-                    onClick={() => {
-                      if (onNextItem) {
-                        onNextItem();
-                      } else if (nextItemPreview) {
-                        onSelectItem?.(nextItemPreview.id);
-                      }
-                    }}
-                    className="ello-press-subtle inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-xs font-medium text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                {hasFooterContent && (
+                  <footer
+                    data-testid="deck-footer"
+                    className={cn(
+                      'flex min-w-0 shrink-0 flex-col gap-1.5',
+                      !showQuestionBlock && 'mt-2.5',
+                    )}
                   >
-                    {pick({
-                      zh: `先看下一件（还有 ${remainingCount} 件）`,
-                      en: `Next (${remainingCount} left)`,
-                    })}
-                  </button>
-                ) : null}
-              </footer>
-            </div>
+                    {isResolved ? (
+                      nextItemPreview ? (
+                        <button
+                          ref={nextActionButtonRef}
+                          type="button"
+                          data-testid="deck-next-primary-btn"
+                          onClick={() => {
+                            if (onNextItem) {
+                              onNextItem();
+                            } else {
+                              onSelectItem?.(nextItemPreview.id);
+                            }
+                          }}
+                          className="ello-press inline-flex h-[38px] w-full min-w-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-lg)] bg-primary px-3.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          <span className="min-w-0 truncate">
+                            {pick({
+                              zh: `下一件：${nextItemPreview.title}`,
+                              en: `Next: ${nextItemPreview.title}`,
+                            })}
+                          </span>
+                          <ArrowRight
+                            aria-hidden
+                            className="size-3.5 shrink-0"
+                          />
+                        </button>
+                      ) : (
+                        <div
+                          data-testid="deck-all-caught-up-bar"
+                          className="ello-enter-morph flex items-center justify-between gap-3 rounded-[var(--radius-lg)] border border-[var(--deck-inset-border)] bg-paper-inset px-3.5 py-2"
+                        >
+                          <span className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground">
+                            <Check
+                              aria-hidden
+                              className="size-4 shrink-0 text-success"
+                              strokeWidth={2.4}
+                            />
+                            <span>
+                              {pick({ zh: '都处理完了', en: 'All caught up' })}
+                            </span>
+                          </span>
+                          <button
+                            ref={nextActionButtonRef}
+                            type="button"
+                            data-testid="deck-done-close-btn"
+                            onClick={onClose}
+                            className="ello-press inline-flex h-7 shrink-0 cursor-pointer items-center rounded-[var(--radius-sm)] bg-primary px-3 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                          >
+                            {pick({ zh: '关闭', en: 'Close' })}
+                          </button>
+                        </div>
+                      )
+                    ) : remainingCount > 0 ? (
+                      <button
+                        type="button"
+                        data-testid="deck-skip-next-btn"
+                        onClick={() => {
+                          if (onNextItem) {
+                            onNextItem();
+                          } else if (nextItemPreview) {
+                            onSelectItem?.(nextItemPreview.id);
+                          }
+                        }}
+                        className="ello-press-subtle inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-xs font-medium text-muted-foreground transition-colors hover:bg-paper-inset hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                      >
+                        {pick({
+                          zh: `先看下一件（还有 ${remainingCount} 件）`,
+                          en: `Next (${remainingCount} left)`,
+                        })}
+                      </button>
+                    ) : null}
+                  </footer>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* 右栏：原会话只读摘录（`no_session` 时隐藏并将左栏居中；桌面双栏承载 0px 居中关闭按钮） */}
+          {/* 右栏：纯净关联原话（`no_session` 时隐藏并将左栏居中；桌面双栏承载 0px 居中关闭按钮） */}
           {hasRightPane && item.sourceExcerpt && (
             <DeckReadonlyTranscript
               excerpt={item.sourceExcerpt}
@@ -2363,6 +2635,9 @@ export function DeckDialog({
                 showCloseInLeftHeader ? undefined : closeButtonNode
               }
               onJumpToSource={onJumpToSource}
+              onFocusDecisionCard={
+                showQuestionBlock ? handleFocusDecisionCard : undefined
+              }
               onLoadEarlier={onLoadEarlierTranscript}
               onLoadLater={onLoadLaterTranscript}
               onOpenAttachment={onOpenAttachment}

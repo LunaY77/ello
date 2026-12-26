@@ -44,13 +44,10 @@ type SourceView struct {
 	Reachable bool    `json:"reachable"`
 }
 
-// WorkItem hierarchy, DAG, and pagination safety limits.
+// WorkItem pagination safety limits.
 const (
-	MaxItemTreeDepth           = 3
-	MaxItemDependenciesPerNode = 32
-	MaxDAGTraversalNodes       = 512
-	DefaultItemsPageLimit      = 50
-	MaxItemsPageLimit          = 200
+	DefaultItemsPageLimit = 50
+	MaxItemsPageLimit     = 200
 )
 
 // Status represents a work_items lifecycle state.
@@ -96,7 +93,15 @@ const (
 	CommentKindAsk          CommentKind = "ask"
 	CommentKindAnswer       CommentKind = "answer"
 	CommentKindStatusChange CommentKind = "status_change"
+	CommentKindProgress     CommentKind = "progress"
 )
+
+// ProgressPayload carries structured checkpoint telemetry persisted on
+// kind="progress" work item timeline comments.
+type ProgressPayload struct {
+	Percent *int   `json:"percent,omitempty"`
+	Note    string `json:"note"`
+}
 
 // AskState represents the lifecycle state of a work item ask comment.
 type AskState string
@@ -138,6 +143,49 @@ type AttachmentView struct {
 	ContentType string  `json:"content_type"`
 	SizeBytes   int64   `json:"size_bytes"`
 	DataBase64  *string `json:"data_base64,omitempty"`
+}
+
+// ArtifactSource constants identify whether a listed deliverable resides in
+// items/<item_id>/artifacts/ or the compatibility attachments/<item_id>/ dir.
+const (
+	ArtifactSourceArtifacts   = "artifacts"
+	ArtifactSourceAttachments = "attachments"
+)
+
+// ArtifactView describes a non-code deliverable registered or stored under
+// ~/.ello/items/<item_id>/artifacts/ (or read from attachments/<item_id>/).
+type ArtifactView struct {
+	ItemID        string  `json:"item_id"`
+	Path          string  `json:"path"`
+	Filename      string  `json:"filename"`
+	URI           string  `json:"uri"`
+	ContentType   string  `json:"content_type"`
+	SizeBytes     int64   `json:"size_bytes"`
+	SHA256        string  `json:"sha256,omitempty"`
+	Label         string  `json:"label,omitempty"`
+	Kind          string  `json:"kind,omitempty"`
+	ProducerBotID *string `json:"producer_bot_id,omitempty"`
+	Source        string  `json:"source"`
+	UpdatedAt     string  `json:"updated_at"`
+}
+
+// ArtifactListResponse lists shared deliverables for a work item.
+type ArtifactListResponse struct {
+	ItemID       string         `json:"item_id"`
+	ArtifactsDir string         `json:"artifacts_dir,omitempty"`
+	Artifacts    []ArtifactView `json:"artifacts"`
+}
+
+// RegisterArtifactInput registers an existing file under items/<id>/artifacts/
+// or writes raw bytes atomically into that shared directory.
+type RegisterArtifactInput struct {
+	Path          string
+	Filename      string
+	ContentType   string
+	Label         string
+	Kind          string
+	ProducerBotID *string
+	Data          []byte
 }
 
 // LinkKind classifies a work_item_links target reference.
@@ -204,6 +252,7 @@ type InternalCallerScope struct {
 	SessionID  string
 	BotID      string
 	ProjectID  *string
+	WorktreeID *string
 	SwarmID    *string
 	DispatchID *string
 }
@@ -261,6 +310,7 @@ type CommentView struct {
 	Body             string            `json:"body"`
 	Attachments      []string          `json:"attachments"`
 	Ask              *AskPayload       `json:"ask,omitempty"`
+	Progress         *ProgressPayload  `json:"progress,omitempty"`
 	ReplyToCommentID *string           `json:"reply_to_comment_id,omitempty"`
 	ReplyToQuestion  *string           `json:"reply_to_question,omitempty"`
 	CreatedAt        string            `json:"created_at"`
@@ -289,8 +339,9 @@ type DependencyView struct {
 	Status          *Status `json:"status,omitempty"`
 }
 
-// DetailView extends View with children, dependencies, reverse dependents,
-// links, comments, and resolved Swarm ID.
+// DetailView extends View with links, comments, shared artifacts, and optional
+// collaboration scope reference. Children, Dependencies, and Dependents are
+// retained as empty slices for flat work items.
 type DetailView struct {
 	View
 	Children     []View           `json:"children"`
@@ -298,6 +349,8 @@ type DetailView struct {
 	Dependents   []DependencyView `json:"dependents"`
 	Links        []LinkView       `json:"links"`
 	Comments     []CommentView    `json:"comments"`
+	Artifacts    []ArtifactView   `json:"artifacts"`
+	ArtifactsDir *string          `json:"artifacts_dir,omitempty"`
 	SwarmID      *string          `json:"swarm_id,omitempty"`
 }
 
@@ -378,12 +431,15 @@ type ListOptions struct {
 	Limit        int
 }
 
-// CreateCommentInput captures parameters for appending a comment or answering an ask.
+// CreateCommentInput captures parameters for appending a comment, structured
+// progress checkpoint, or answering an ask.
 type CreateCommentInput struct {
 	AuthorKind       CommentAuthorKind
 	AuthorBotID      *string
+	Kind             CommentKind
 	Body             string
 	Attachments      []string
+	Progress         *ProgressPayload
 	ReplyToAskID     *string
 	SelectedOptionID *string
 	Plain            bool

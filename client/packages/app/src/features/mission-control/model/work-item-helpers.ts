@@ -22,15 +22,15 @@ export interface ProgressMetrics {
 }
 
 export interface MissionControlRowEntry {
-  /** 列表唯一渲染键（跨组置顶投影与原始子项可并存，不冲突）。 */
+  /** 列表唯一渲染键（`item:<id>`）。 */
   rowKey: string;
   item: WorkItemView;
   bucket: MissionControlBucket;
-  /** `parent` 根项、`child` 缩进 1px L 形委派子项、`projected` 跨组置顶审批投影、`orphan` 筛选结果孤儿项。 */
+  /** 保留兼容字段类型；扁平任务列表统一按单层条目渲染。 */
   variant: 'parent' | 'child' | 'projected' | 'orphan';
-  /** `variant === 'child'` 时标识是否为该父节点下最后一个可见子项（末项竖干截断无悬尾）。 */
+  /** 保留兼容字段，扁平列表恒为 `false`。 */
   isLastChild: boolean;
-  /** 当为投影行或筛选孤儿项时展示 `↳ {parentTitle}` 面包屑。 */
+  /** 可选保留字段，扁平列表不展示父子面包屑。 */
   parentTitle?: string;
 }
 
@@ -130,13 +130,12 @@ export function computeProgressMetrics(
 }
 
 /**
- * 多选 Bot 联合命中过滤（§2.3）：
- * 当 `selectedBotIds` 非空时，凡「根项 owner 命中」或「任一委派子项 owner/origin 命中」的父子树均完整保留，
- * 并返回应自动展开的父项 ID 集合。
+ * 多选 Bot 联合命中过滤（单层扁平模型）：
+ * 当 `selectedBotIds` 非空时，保留归属或来源命中选中 Bot 的工作项。
  */
 export function filterWorkItemTreeByBots(
   rootItems: readonly WorkItemView[],
-  childrenByParent: Readonly<Record<string, WorkItemView[]>>,
+  _childrenByParent: Readonly<Record<string, WorkItemView[]>>,
   selectedBotIds: ReadonlySet<string>,
 ): {
   matchedRoots: WorkItemView[];
@@ -149,91 +148,46 @@ export function filterWorkItemTreeByBots(
     };
   }
 
-  const matchedRoots: WorkItemView[] = [];
-  const autoExpandParentIds = new Set<string>();
-
-  for (const item of rootItems) {
-    const selfMatched =
+  const matchedRoots = rootItems.filter(
+    (item) =>
       selectedBotIds.has(item.owner_bot_id) ||
-      Boolean(item.origin_bot_id && selectedBotIds.has(item.origin_bot_id));
-    const children = childrenByParent[item.id] ?? [];
-    const childMatched = children.some(
-      (child) =>
-        selectedBotIds.has(child.owner_bot_id) ||
-        Boolean(child.origin_bot_id && selectedBotIds.has(child.origin_bot_id)),
-    );
+      Boolean(item.origin_bot_id && selectedBotIds.has(item.origin_bot_id)),
+  );
 
-    if (selfMatched || childMatched) {
-      matchedRoots.push(item);
-      if (children.length > 0 && childMatched) {
-        autoExpandParentIds.add(item.id);
-      }
-    }
-  }
-
-  return { matchedRoots, autoExpandParentIds };
+  return { matchedRoots, autoExpandParentIds: new Set() };
 }
 
 export interface BuildBucketsInput {
   rootItems: WorkItemView[];
-  /** 已展开父项 ID 集合。 */
-  expandedParentIds: ReadonlySet<string>;
-  /** 父项 ID -> 直接子项列表（不受 Active/All 隐藏已完成子项）。 */
-  childrenByParent: Readonly<Record<string, WorkItemView[]>>;
+  /** 保留兼容签名；扁平模型不展开父子树。 */
+  expandedParentIds?: ReadonlySet<string>;
+  /** 保留兼容签名；扁平模型不展开父子树。 */
+  childrenByParent?: Readonly<Record<string, WorkItemView[]>>;
   /** `Done` 分组是否展开。 */
   doneExpanded: boolean;
-  /** 懒加载的终态根项（`done` / `cancelled`）。 */
+  /** 懒加载的终态任务（`done` / `cancelled`）。 */
   doneRootItems: WorkItemView[];
   scope: MissionControlScope;
-  /** 是否处于关键词搜索态（搜索结果可能包含孤儿子项）。 */
+  /** 是否处于关键词搜索态。 */
   isSearchMode: boolean;
-  /** 额外查询到的全深度（depth 2 / 3）待审批/需确认子项（确保祖先未展开或分页截断时也能零漏报置顶投影）。 */
+  /** 保留兼容签名；扁平模型不做跨层双重投影。 */
   needsYouChildren?: WorkItemView[];
-  /** 已知父项标题索引（用于孤儿项与置顶投影面包屑）。 */
+  /** 保留兼容签名。 */
   parentTitleById?: Readonly<Record<string, string>>;
 }
 
 /**
- * 构建分组列表结构与扁平可见行序列（供键盘 Triage `j`/`k` 使用）。
- * 分组顺序严格遵循：`Needs you` → `In progress` → `Waiting` → `Planned` → `Done`。
+ * 构建单层扁平分组列表结构与可见行序列（供键盘 Triage `j`/`k` 使用）：
+ * - 分组顺序严格遵循：`Needs you` → `In progress` → `Waiting` → `Planned` → `Done`；
+ * - 每条工作项严格唯一归属其自身状态分桶（零跨层双重投影、零父子树展开），
+ *   确保页头 `activeRootCount` 与可见活跃行数 1:1 严格一致。
  */
 export function buildMissionControlSections(input: BuildBucketsInput): {
   sections: MissionControlGroupSection[];
   visibleRows: MissionControlRowEntry[];
   activeRootCount: number;
 } {
-  const {
-    rootItems,
-    expandedParentIds,
-    childrenByParent,
-    doneExpanded,
-    doneRootItems,
-    scope,
-    isSearchMode,
-    needsYouChildren = [],
-    parentTitleById = {},
-  } = input;
-
-  const rootById = new Map<string, WorkItemView>();
-  for (const item of rootItems) {
-    if (!item.parent_item_id) {
-      rootById.set(item.id, item);
-    }
-  }
-  for (const item of doneRootItems) {
-    if (!item.parent_item_id && !rootById.has(item.id)) {
-      rootById.set(item.id, item);
-    }
-  }
-
-  const titleLookup = (parentId: string | null | undefined): string => {
-    if (!parentId) return '';
-    return (
-      rootById.get(parentId)?.title ??
-      parentTitleById[parentId] ??
-      `#${formatShortItemId(parentId)}`
-    );
-  };
+  const { rootItems, doneExpanded, doneRootItems, scope, isSearchMode } = input;
 
   const buckets: Record<MissionControlBucket, MissionControlRowEntry[]> = {
     needs_you: [],
@@ -243,47 +197,19 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
     done: [],
   };
 
-  // 1. 收集全深度（depth 2 / 3）待审批/需确认子项（父项未处于 needs_you / done，或祖先不在第一页根列表内），置顶投影到 Needs you
-  const projectedChildIds = new Set<string>();
-  const candidateChildren: WorkItemView[] = [...needsYouChildren];
-  for (const [parentId, children] of Object.entries(childrenByParent)) {
-    if (!rootById.has(parentId)) continue;
-    for (const child of children) {
-      candidateChildren.push(child);
-    }
-  }
-
-  for (const child of candidateChildren) {
-    if (!child.parent_item_id) continue;
-    if (isTerminalWorkItemStatus(child.status)) continue;
-    const childNeedsAttention =
-      child.status === 'needs_you' || child.pending_inbox_count > 0;
-    if (!childNeedsAttention) continue;
-    if (projectedChildIds.has(child.id)) continue;
-
-    const parent = rootById.get(child.parent_item_id);
-    const parentBucket = parent ? getWorkItemBucket(parent) : null;
-    if (parentBucket !== 'needs_you' && parentBucket !== 'done') {
-      projectedChildIds.add(child.id);
-      buckets.needs_you.push({
-        rowKey: `projected:${child.id}`,
-        item: child,
-        bucket: 'needs_you',
-        variant: 'projected',
-        isLastChild: false,
-        parentTitle: child.parent_title || titleLookup(child.parent_item_id),
-      });
-    }
-  }
-
-  // 2. 分桶主列表根项（以及搜索态的孤儿子项）
-  const seenRootIds = new Set<string>();
+  const seenIds = new Set<string>();
   let activeRootCount = 0;
 
-  const appendParentAndChildren = (
-    item: WorkItemView,
-    bucket: MissionControlBucket,
-  ) => {
+  for (const item of rootItems) {
+    if (seenIds.has(item.id)) continue;
+    const bucket = getWorkItemBucket(item);
+    if (bucket === 'done' && scope === 'active' && !isSearchMode) {
+      continue;
+    }
+    seenIds.add(item.id);
+    if (bucket !== 'done') {
+      activeRootCount += 1;
+    }
     buckets[bucket].push({
       rowKey: `item:${item.id}`,
       item,
@@ -291,56 +217,20 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
       variant: 'parent',
       isLastChild: false,
     });
-    if (expandedParentIds.has(item.id)) {
-      const children = childrenByParent[item.id] ?? [];
-      children.forEach((child, idx) => {
-        buckets[bucket].push({
-          rowKey: `child:${item.id}:${child.id}`,
-          item: child,
-          bucket,
-          variant: 'child',
-          isLastChild: idx === children.length - 1,
-          parentTitle: item.title,
-        });
-      });
-    }
-  };
-
-  for (const item of rootItems) {
-    const bucket = getWorkItemBucket(item);
-    if (bucket === 'done' && scope === 'active' && !isSearchMode) {
-      continue;
-    }
-    if (bucket !== 'done' && !item.parent_item_id) {
-      activeRootCount += 1;
-    }
-
-    if (item.parent_item_id) {
-      if (!rootById.has(item.parent_item_id)) {
-        buckets[bucket].push({
-          rowKey: `orphan:${item.id}`,
-          item,
-          bucket,
-          variant: 'orphan',
-          isLastChild: false,
-          parentTitle: titleLookup(item.parent_item_id),
-        });
-      }
-      continue;
-    }
-
-    if (seenRootIds.has(item.id)) continue;
-    seenRootIds.add(item.id);
-    appendParentAndChildren(item, bucket);
   }
 
-  // 3. Done 分组：在 All 模式下合并懒加载的 done/cancelled 根项
+  // Done 分组：在 All 模式下合并懒加载的 done/cancelled 任务
   if (scope === 'all') {
     for (const item of doneRootItems) {
-      if (item.parent_item_id) continue;
-      if (seenRootIds.has(item.id)) continue;
-      seenRootIds.add(item.id);
-      appendParentAndChildren(item, 'done');
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      buckets.done.push({
+        rowKey: `item:${item.id}`,
+        item,
+        bucket: 'done',
+        variant: 'parent',
+        isLastChild: false,
+      });
     }
   }
 
@@ -351,8 +241,7 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
 
   const sections: MissionControlGroupSection[] = order.map((bucket) => {
     const rows = buckets[bucket];
-    const count = rows.filter((r) => r.variant !== 'child').length;
-    return { bucket, rows, count };
+    return { bucket, rows, count: rows.length };
   });
 
   const visibleRows: MissionControlRowEntry[] = [];

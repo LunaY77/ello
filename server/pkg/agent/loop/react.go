@@ -3,6 +3,8 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
@@ -57,6 +59,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if cfg.Retry.MaxDelay == 0 && cfg.Retry.RequestMaxRetries == 0 && cfg.Retry.StreamMaxRetries == 0 {
 		cfg.Retry = provider.DefaultRetryPolicy()
 	}
+	cfg.Guard = cfg.Guard.withDefaults()
 	return &Engine{
 		cfg:       cfg,
 		scheduler: tool.NewScheduler(cfg.Tools, cfg.Approval, cfg.MaxParallelRead),
@@ -68,6 +71,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 func (e *Engine) Run(ctx context.Context, state *RunState, userInput string) (*Result, error) {
 	if state == nil {
 		state = NewRunState("", nil, nil, e.cfg.Guard.MaxTurns, e.cfg.Guard.MaxTokens)
+	} else {
+		if state.MaxTurns <= 0 && e.cfg.Guard.MaxTurns > 0 {
+			state.MaxTurns = e.cfg.Guard.MaxTurns
+		}
+		if state.MaxTokens <= 0 && e.cfg.Guard.MaxTokens > 0 {
+			state.MaxTokens = e.cfg.Guard.MaxTokens
+		}
 	}
 	runCtx := ctx
 	var cancel context.CancelFunc
@@ -80,6 +90,13 @@ func (e *Engine) Run(ctx context.Context, state *RunState, userInput string) (*R
 	}
 	res, err := e.runTurns(runCtx, state)
 	if err != nil {
+		if e.cfg.Guard.Timeout > 0 && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			err = agent.WrapError(
+				agent.ErrKindRunLimit,
+				fmt.Sprintf("run timeout exceeded (%s)", e.cfg.Guard.Timeout),
+				runCtx.Err(),
+			)
+		}
 		state.Emit(Event{Kind: EventRunFailed, Err: err})
 		return nil, err
 	}
@@ -180,7 +197,7 @@ func (e *Engine) maybeCompact(ctx context.Context, state *RunState, guard *Guard
 			TokensAfter:    res.TokensAfter,
 		})
 		if v := guard.RecordCompaction(); v.Action == GuardActionTrip {
-			return agent.NewError(agent.ErrKindLoopDetected, v.Reminder)
+			return agent.NewError(agent.ErrKindLoopDetected, v.Message)
 		}
 	}
 	return nil
@@ -197,7 +214,7 @@ func (e *Engine) requestModelWithCompaction(
 		if err == nil {
 			if compactedThisReq {
 				if v := guard.RecordCompaction(); v.Action == GuardActionTrip {
-					return provider.StreamTurn{}, agent.NewError(agent.ErrKindLoopDetected, v.Reminder)
+					return provider.StreamTurn{}, agent.NewError(agent.ErrKindLoopDetected, v.Message)
 				}
 			}
 			return turn, nil
@@ -328,16 +345,9 @@ func (e *Engine) executeToolsAndGuard(
 	if runErr != nil {
 		return agent.WrapError(agent.ErrKindCancelled, "tool round interrupted", runErr)
 	}
-	if err := state.RecordToolRound(round); err != nil {
-		return err
-	}
-	verdict := guard.RecordToolRound(round)
-	switch verdict.Action {
-	case GuardActionNudge:
-		state.Emit(Event{Kind: EventLoopNudge, Reason: verdict.Reason})
-		state.Append(agent.NewUserMessage(verdict.Reminder))
-	case GuardActionTrip:
-		return agent.NewError(agent.ErrKindLoopDetected, verdict.Reminder)
+	state.RecordToolRound(round)
+	if verdict := guard.RecordToolRound(round); verdict.Action == GuardActionTrip {
+		return agent.NewError(agent.ErrKindLoopDetected, verdict.Message)
 	}
 	return nil
 }

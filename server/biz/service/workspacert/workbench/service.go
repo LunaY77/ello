@@ -22,6 +22,7 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
+	wsfiles "github.com/LunaY77/ello/server/biz/service/workspacert/files"
 	wsports "github.com/LunaY77/ello/server/biz/service/workspacert/ports"
 	wsterm "github.com/LunaY77/ello/server/biz/service/workspacert/terminal"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -49,9 +50,23 @@ type SessionEventPublisher interface {
 	PublishSessionEvent(sessionID, eventType, harness, runID string, payload any)
 }
 
-// GlobalEventPublisher broadcasts workbench.command frames onto the Global SSE
-// bus so UI clients viewing another Bot Space or Mission Control still receive
-// background staging and lease cleanup notifications.
+// GUISubscriberCounter reports the count of active Global SSE subscribers
+// registered with client=gui so workbench navigation avoids blocking when no
+// desktop UI is connected.
+type GUISubscriberCounter interface {
+	ActiveGUISubscriberCount() int
+}
+
+// WorkItemReadChecker enforces work-item read visibility for Agent Run callers.
+type WorkItemReadChecker func(ctx context.Context, botID, sessionID, swarmID, itemID string) error
+
+// ProjectVisibilityChecker reports whether targetProjectID is visible to an
+// Agent Run caller under three-tier project visibility rules.
+type ProjectVisibilityChecker func(ctx context.Context, botID, boundProjectID, targetProjectID string) (bool, error)
+
+// GlobalEventPublisher broadcasts workbench.command and ui.navigate frames onto
+// the Global SSE bus so UI clients viewing another Bot Space or Mission Control
+// still receive background staging, navigation, and lease cleanup notifications.
 type GlobalEventPublisher interface {
 	PublishNamed(
 		eventName string,
@@ -72,7 +87,9 @@ type CallerScope struct {
 	BotID      string
 	ProjectID  string
 	WorktreeID string
+	SwarmID    string
 	Harness    string
+	IsAgentRun bool
 }
 
 // AckRecord stores a frontend layout confirmation received on POST /v1/workbench/ack.
@@ -176,6 +193,8 @@ type SpaceFileOpenResponse struct {
 	TabKind   string  `json:"tab_kind"`
 	Pane      string  `json:"pane"`
 	FilePath  *string `json:"file_path"`
+	RootKind  *string `json:"root_kind,omitempty"`
+	RootID    *string `json:"root_id,omitempty"`
 	URL       *string `json:"url"`
 	Line      *int    `json:"line"`
 	ViewMode  *string `json:"view_mode"`
@@ -272,24 +291,27 @@ type SpaceCleanupResponse struct {
 }
 
 type workbenchCommandPayload struct {
-	CommandID    string `json:"command_id"`
-	Action       string `json:"action"`
-	BotID        string `json:"bot_id"`
-	BotName      string `json:"bot_name,omitempty"`
-	SessionID    string `json:"session_id,omitempty"`
-	TabKind      string `json:"tab_kind,omitempty"`
-	Pane         string `json:"pane,omitempty"`
-	Focus        bool   `json:"focus"`
-	TerminalID   string `json:"terminal_id,omitempty"`
-	BrowserTabID string `json:"browser_tab_id,omitempty"`
-	LeaseID      string `json:"lease_id,omitempty"`
-	URL          string `json:"url,omitempty"`
-	ReuseOrigin  *bool  `json:"reuse_origin,omitempty"`
-	FilePath     string `json:"file_path,omitempty"`
-	ViewMode     string `json:"view_mode,omitempty"`
-	Line         *int   `json:"line,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Summary      string `json:"summary,omitempty"`
+	CommandID        string `json:"command_id"`
+	Action           string `json:"action"`
+	BotID            string `json:"bot_id"`
+	BotName          string `json:"bot_name,omitempty"`
+	SessionID        string `json:"session_id,omitempty"`
+	TabKind          string `json:"tab_kind,omitempty"`
+	Pane             string `json:"pane,omitempty"`
+	Focus            bool   `json:"focus"`
+	TerminalID       string `json:"terminal_id,omitempty"`
+	BrowserTabID     string `json:"browser_tab_id,omitempty"`
+	LeaseID          string `json:"lease_id,omitempty"`
+	URL              string `json:"url,omitempty"`
+	ReuseOrigin      *bool  `json:"reuse_origin,omitempty"`
+	FilePath         string `json:"file_path,omitempty"`
+	RootKind         string `json:"root_kind,omitempty"`
+	RootID           string `json:"root_id,omitempty"`
+	AllowedLocalRoot string `json:"allowed_local_root,omitempty"`
+	ViewMode         string `json:"view_mode,omitempty"`
+	Line             *int   `json:"line,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Summary          string `json:"summary,omitempty"`
 }
 
 // ServiceConfig configures Workbench Service dependencies and timings.
@@ -303,6 +325,9 @@ type ServiceConfig struct {
 	Leases           *proc.LeaseManager
 	SessionPublisher SessionEventPublisher
 	GlobalPublisher  GlobalEventPublisher
+	GUICounter       GUISubscriberCounter
+	WorkItemChecker  WorkItemReadChecker
+	ProjectVisible   ProjectVisibilityChecker
 	Redactor         *eventbus.SecretRedactor
 	AckWaitTimeout   time.Duration
 	ProbeInterval    time.Duration
@@ -335,21 +360,24 @@ type workbenchTerminalMeta struct {
 // endpoints with strict caller scope isolation, real TCP/HTTP/regex readiness
 // probing, atomic stage rollback, and 4-level process-tree leases.
 type Service struct {
-	db            *dal.DBPair
-	elloHome      string
-	scratchBase   string
-	customScratch bool
-	terminals     *wsterm.Service
-	portScanner   *wsports.Scanner
-	leases        *proc.LeaseManager
-	sessionPub    SessionEventPublisher
-	globalPub     GlobalEventPublisher
-	redactor      *eventbus.SecretRedactor
-	ackWait       time.Duration
-	probeInterval time.Duration
-	httpClient    *http.Client
-	shellResolver func(requestedShell, configDefault string) (string, error)
-	cmdSeq        atomic.Uint64
+	db              *dal.DBPair
+	elloHome        string
+	scratchBase     string
+	customScratch   bool
+	terminals       *wsterm.Service
+	portScanner     *wsports.Scanner
+	leases          *proc.LeaseManager
+	sessionPub      SessionEventPublisher
+	globalPub       GlobalEventPublisher
+	guiCounter      GUISubscriberCounter
+	workItemChecker WorkItemReadChecker
+	projectVisible  ProjectVisibilityChecker
+	redactor        *eventbus.SecretRedactor
+	ackWait         time.Duration
+	probeInterval   time.Duration
+	httpClient      *http.Client
+	shellResolver   func(requestedShell, configDefault string) (string, error)
+	cmdSeq          atomic.Uint64
 
 	ackMu      sync.Mutex
 	ackWaiters map[string]chan AckRecord
@@ -408,28 +436,31 @@ func NewService(cfg ServiceConfig) *Service {
 		portScanner = wsports.NewScanner(wsports.Config{CacheTTL: -1})
 	}
 	svc := &Service{
-		db:            cfg.DB,
-		elloHome:      elloHome,
-		scratchBase:   scratchBase,
-		customScratch: customScratch,
-		terminals:     cfg.Terminals,
-		portScanner:   portScanner,
-		leases:        leases,
-		sessionPub:    cfg.SessionPublisher,
-		globalPub:     cfg.GlobalPublisher,
-		redactor:      cfg.Redactor,
-		ackWait:       ackWait,
-		probeInterval: probeInt,
-		httpClient:    client,
-		shellResolver: shellResolver,
-		browserOpener: cfg.BrowserOpener,
-		ackWaiters:    make(map[string]chan AckRecord),
-		ackHistory:    make(map[string]AckRecord),
-		browserTabs:   make(map[string]int),
-		namedTerms:    make(map[string]reusableTerminalRef),
-		termMeta:      make(map[string]*workbenchTerminalMeta),
-		probingTerms:  make(map[string]int),
-		openedOrigins: make(map[string]map[string]struct{}),
+		db:              cfg.DB,
+		elloHome:        elloHome,
+		scratchBase:     scratchBase,
+		customScratch:   customScratch,
+		terminals:       cfg.Terminals,
+		portScanner:     portScanner,
+		leases:          leases,
+		sessionPub:      cfg.SessionPublisher,
+		globalPub:       cfg.GlobalPublisher,
+		guiCounter:      cfg.GUICounter,
+		workItemChecker: cfg.WorkItemChecker,
+		projectVisible:  cfg.ProjectVisible,
+		redactor:        cfg.Redactor,
+		ackWait:         ackWait,
+		probeInterval:   probeInt,
+		httpClient:      client,
+		shellResolver:   shellResolver,
+		browserOpener:   cfg.BrowserOpener,
+		ackWaiters:      make(map[string]chan AckRecord),
+		ackHistory:      make(map[string]AckRecord),
+		browserTabs:     make(map[string]int),
+		namedTerms:      make(map[string]reusableTerminalRef),
+		termMeta:        make(map[string]*workbenchTerminalMeta),
+		probingTerms:    make(map[string]int),
+		openedOrigins:   make(map[string]map[string]struct{}),
 	}
 	if cfg.Terminals != nil {
 		cfg.Terminals.AddExitHook(svc.handleTerminalExited)
@@ -511,7 +542,7 @@ func (s *Service) RecordAck(commandID, status string, detail *string) (AckRecord
 	if cleaned == "" || len(cleaned) > 128 {
 		return AckRecord{}, errno.ValidationError.WithMessage("command_id must be between 1 and 128 characters.")
 	}
-	if status != "layout_applied" && status != "ignored" && status != "failed" {
+	if status != "navigated" && status != "layout_applied" && status != "ignored" && status != "failed" {
 		return AckRecord{}, errno.ValidationError.WithMessage("Invalid workbench ack status.")
 	}
 	rec := AckRecord{CommandID: cleaned, Status: status, Detail: detail}
@@ -840,12 +871,16 @@ func (s *Service) emitCommandAndAwaitAck(
 		return cmdID, rec.Status
 	case <-timer.C:
 		s.ackMu.Lock()
-		delete(s.ackWaiters, cmdID)
+		if s.ackWaiters[cmdID] == waiter {
+			delete(s.ackWaiters, cmdID)
+		}
 		s.ackMu.Unlock()
 		return cmdID, "pending"
 	case <-ctx.Done():
 		s.ackMu.Lock()
-		delete(s.ackWaiters, cmdID)
+		if s.ackWaiters[cmdID] == waiter {
+			delete(s.ackWaiters, cmdID)
+		}
 		s.ackMu.Unlock()
 		return cmdID, "pending"
 	}
@@ -880,23 +915,25 @@ func (s *Service) clearNamedTerm(ownerScope, name, termID string) {
 // BrowserOpen, FileOpen, and Stage
 // ---------------------------------------------------------------------------
 
-// BrowserOpen validates a browser URL (http(s) or bound-worktree local .html),
-// optionally opens or reuses a managed browser tab via ManagedBrowserOpener,
-// and emits a workbench.command open_tab event unless req.NoOpen is true.
+// BrowserOpen validates a browser URL (http(s) or managed worktree / bot
+// workspace / item artifacts local .html), optionally opens or reuses a managed
+// browser tab via ManagedBrowserOpener, and emits a workbench.command open_tab
+// event unless req.NoOpen is true.
 func (s *Service) BrowserOpen(
 	ctx context.Context,
 	caller CallerScope,
 	req SpaceBrowserOpenRequest,
 ) (*SpaceBrowserOpenResponse, error) {
-	wtID, wtRoot, botName, err := s.assertCallerScope(ctx, caller, req.BotID, req.SessionID, req.WorktreeID)
+	wtID, rawWTPath, botName, err := s.assertCallerRawScope(ctx, caller, req.BotID, req.SessionID, req.WorktreeID)
 	if err != nil {
 		return nil, err
 	}
 	scratchDir := s.ScratchDirFor(caller.SessionID)
-	safeURL, err := s.validateBrowserURL(req.URL, wtID, wtRoot, scratchDir)
+	validated, err := s.validateBrowserURL(ctx, caller, req.URL, wtID, rawWTPath, scratchDir)
 	if err != nil {
 		return nil, err
 	}
+	safeURL := validated.URL
 	pane := paneForSplit(req.Split)
 	ownerScope := workbenchOwnerScope(caller.BotID, caller.SessionID)
 	var leaseIDPtr *string
@@ -957,16 +994,19 @@ func (s *Service) BrowserOpen(
 
 	reuseOrigin := req.ReuseOrigin
 	payload := workbenchCommandPayload{
-		Action:      "open_tab",
-		BotID:       caller.BotID,
-		BotName:     botName,
-		TabKind:     "browser",
-		Pane:        pane,
-		Focus:       req.Focus,
-		URL:         safeURL,
-		ReuseOrigin: &reuseOrigin,
-		Title:       req.Title,
-		Summary:     req.Summary,
+		Action:           "open_tab",
+		BotID:            caller.BotID,
+		BotName:          botName,
+		TabKind:          "browser",
+		Pane:             pane,
+		Focus:            req.Focus,
+		URL:              safeURL,
+		ReuseOrigin:      &reuseOrigin,
+		RootKind:         string(validated.RootKind),
+		RootID:           validated.RootID,
+		AllowedLocalRoot: validated.AllowedLocalRoot,
+		Title:            req.Title,
+		Summary:          req.Summary,
 	}
 	if browserTabID != nil {
 		payload.BrowserTabID = *browserTabID
@@ -990,60 +1030,73 @@ func (s *Service) BrowserOpen(
 	}, nil
 }
 
-// FileOpen validates a confined workspace/scratch file path and emits a
-// workbench.command open_tab event (unlined HTML opens as tab_kind="browser").
+// FileOpen validates a confined file path across worktree, bot_workspace,
+// item_artifacts, and session_scratch scope roots, emitting a
+// workbench.command open_tab event carrying explicit root_kind/root_id metadata
+// (unlined HTML opens as tab_kind="browser" with allowed_local_root).
 func (s *Service) FileOpen(
 	ctx context.Context,
 	caller CallerScope,
 	req SpaceFileOpenRequest,
 ) (*SpaceFileOpenResponse, error) {
-	wtID, wtRoot, botName, err := s.assertCallerScope(ctx, caller, req.BotID, req.SessionID, req.WorktreeID)
+	wtID, rawWTPath, botName, err := s.assertCallerRawScope(ctx, caller, req.BotID, req.SessionID, req.WorktreeID)
 	if err != nil {
 		return nil, err
 	}
 	scratchDir := s.ScratchDirFor(caller.SessionID)
-	resolved, err := resolveConfinedWorkbenchFile(req.Path, s.makePathBounds(wtID, wtRoot, scratchDir), false)
+	bounds := s.makeFileScopeBounds(caller, wtID, rawWTPath, scratchDir)
+	target, err := s.resolveWorkbenchFileTarget(ctx, caller, bounds, req.Path, false)
 	if err != nil {
 		return nil, err
 	}
 	pane := paneForSplit(req.Split)
-	ext := strings.ToLower(filepath.Ext(resolved))
+	ext := strings.ToLower(filepath.Ext(target.AbsPath))
 	isHTML := ext == ".html" || ext == ".htm"
+	rootKind := string(target.Root.Kind)
+	rootID := target.Root.ID
 
 	if isHTML && req.Line == nil && (req.Mode == "" || req.Mode == "preview") {
-		if err := s.assertBrowserLocalHTMLAllowed(resolved, scratchDir, wtID, wtRoot); err != nil {
+		if err := s.assertBrowserLocalHTMLAllowedForTarget(target, scratchDir, bounds.worktreeID, bounds.worktreeRoot); err != nil {
 			return nil, err
 		}
-		fileURI := localPathToFileURI(resolved)
+		fileURI := localPathToFileURI(target.AbsPath)
 		title := req.Title
 		if title == "" {
-			title = filepath.Base(resolved)
+			title = filepath.Base(target.AbsPath)
 		}
 		cmdID, ackStatus := s.emitCommandAndAwaitAck(ctx, caller, workbenchCommandPayload{
-			Action:  "open_tab",
-			BotID:   caller.BotID,
-			BotName: botName,
-			TabKind: "browser",
-			Pane:    pane,
-			Focus:   req.Focus,
-			URL:     fileURI,
-			Title:   title,
+			Action:           "open_tab",
+			BotID:            caller.BotID,
+			BotName:          botName,
+			TabKind:          "browser",
+			Pane:             pane,
+			Focus:            req.Focus,
+			URL:              fileURI,
+			RootKind:         rootKind,
+			RootID:           rootID,
+			AllowedLocalRoot: target.Root.Dir,
+			Title:            title,
 		})
 		return &SpaceFileOpenResponse{
 			OK:        true,
 			CommandID: cmdID,
 			TabKind:   "browser",
 			Pane:      pane,
+			RootKind:  &rootKind,
+			RootID:    &rootID,
 			URL:       &fileURI,
 			AckStatus: ackStatus,
 		}, nil
 	}
 
-	displayPath := relativeOrAbsolutePath(resolved, wtRoot)
+	displayPath := target.RelPosix
+	if target.Root.Kind != wsfiles.FileScopeRootWorktree {
+		displayPath = target.Root.scopeRoot().FormatScopedPath(target.RelPosix)
+	}
 	mode := resolveEffectiveFileMode(ext, req.Line, req.Mode)
 	title := req.Title
 	if title == "" {
-		title = filepath.Base(resolved)
+		title = filepath.Base(target.AbsPath)
 	}
 	payload := workbenchCommandPayload{
 		Action:   "open_tab",
@@ -1053,6 +1106,8 @@ func (s *Service) FileOpen(
 		Pane:     pane,
 		Focus:    req.Focus,
 		FilePath: displayPath,
+		RootKind: rootKind,
+		RootID:   rootID,
 		ViewMode: mode,
 		Line:     req.Line,
 		Title:    title,
@@ -1064,6 +1119,8 @@ func (s *Service) FileOpen(
 		TabKind:   "file",
 		Pane:      pane,
 		FilePath:  &displayPath,
+		RootKind:  &rootKind,
+		RootID:    &rootID,
 		Line:      req.Line,
 		ViewMode:  &mode,
 		AckStatus: ackStatus,
@@ -1082,17 +1139,18 @@ func (s *Service) Stage(
 	if err != nil {
 		return nil, err
 	}
-	wtID, wtRoot, _, err := s.assertCallerScope(ctx, caller, req.BotID, req.SessionID, req.WorktreeID)
+	wtID, rawWTPath, _, err := s.assertCallerRawScope(ctx, caller, req.BotID, req.SessionID, req.WorktreeID)
 	if err != nil {
 		return nil, err
 	}
 	validatedURL := ""
 	if targetURL != "" {
 		scratchDir := s.ScratchDirFor(caller.SessionID)
-		validatedURL, err = s.validateBrowserURL(targetURL, wtID, wtRoot, scratchDir)
-		if err != nil {
-			return nil, err
+		validated, vErr := s.validateBrowserURL(ctx, caller, targetURL, wtID, rawWTPath, scratchDir)
+		if vErr != nil {
+			return nil, vErr
 		}
+		validatedURL = validated.URL
 	}
 
 	stageLease := req.Lease

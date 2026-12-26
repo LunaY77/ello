@@ -34,6 +34,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/netguard"
+	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -664,7 +665,7 @@ func (c *modelsFileCache) storeEmpty(modTime time.Time, size int64) (*native.Mod
 }
 
 func readModelsFile(path string) *native.ModelsFile {
-	f, err := os.Open(path)
+	f, err := safefs.OpenReadShared(path)
 	if err != nil {
 		return nil
 	}

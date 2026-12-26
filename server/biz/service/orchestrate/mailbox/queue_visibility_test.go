@@ -45,6 +45,8 @@ func (s *queuedStubScheduler) IsRunActive(_ string) bool { return true }
 
 func (s *queuedStubScheduler) ActiveRunID(_ string) string { return "run_busy_1" }
 
+func (s *queuedStubScheduler) RunDoneChannel(_ string) <-chan struct{} { return nil }
+
 func (s *queuedStubScheduler) ReleaseLLMSlot(_ context.Context, _, _, _, _ string) error { return nil }
 
 func (s *queuedStubScheduler) ReacquireLLMSlot(_ context.Context, _, _ string, _ int) error {

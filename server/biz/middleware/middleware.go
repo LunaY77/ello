@@ -6,9 +6,10 @@
 //     INTERNAL_ERROR envelopes without leaking stack traces or secrets.
 //   - OTelTracing: integrates hertz-contrib/obs-opentelemetry with zero-cost
 //     no-op fallback when no SDK exporter is configured.
-//   - NetworkBoundary: enforces real peer-IP classification (Loopback / LAN /
-//     Tailscale / Unix socket) strictly from transport RemoteAddr, ignoring
-//     spoofable X-Forwarded-For / X-Real-IP headers.
+//   - ExtractRealClientIP: extracts the real transport peer address (or Unix
+//     socket indicator) strictly from c.RemoteAddr, ignoring spoofable
+//     X-Forwarded-For / X-Real-IP headers, for RoleAgentRun loopback checks and
+//     peer IP recording.
 //   - BodyLimit: enforces fail-closed global and per-route request body caps
 //     for both buffered and streamed Hertz payloads.
 //   - Auth / RequireRole / RequireScope / RequireWriteNotDraining: verifies

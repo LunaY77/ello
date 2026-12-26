@@ -28,7 +28,6 @@ import (
 	connrouter "github.com/LunaY77/ello/server/biz/router/connector"
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
-	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
 	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -37,6 +36,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
 	"github.com/LunaY77/ello/server/biz/service/hostbridge/protocol"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
@@ -234,26 +234,53 @@ func initOrchestrateDomain(
 	wtAdapter := &swarmWorktreeAdapter{db: pair, workspace: b.workspaceSvc}
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
 
+	eventWaitSvc, err := eventwait.NewService(pair, eventwait.WithScheduler(schedAdapter))
+	if err != nil {
+		return fmt.Errorf("init event wait service: %w", err)
+	}
+	modelValidator := &harnessModelPoolValidator{registry: b.harnessRegistry}
+
 	swarmSvc, err := swarm.NewSwarmService(
-		pair, swarm.WithSwarmRouter(botRouter), swarm.WithSwarmScheduler(schedAdapter), swarm.WithSwarmWorktreePort(wtAdapter), swarm.WithSwarmEvents(globalPub), swarm.WithSwarmRedactor(redactor.Redactor()),
+		pair,
+		swarm.WithSwarmRouter(botRouter),
+		swarm.WithSwarmScheduler(schedAdapter),
+		swarm.WithSwarmWorktreePort(wtAdapter),
+		swarm.WithSwarmEvents(globalPub),
+		swarm.WithSwarmRedactor(redactor.Redactor()),
+		swarm.WithSwarmModelValidator(modelValidator),
+		swarm.WithSwarmEventWaits(eventWaitSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init swarm service: %w", err)
 	}
 	swarmSvc.SetActivityPublisher(b.activityPub)
 	mailboxSvc, err := mailbox.NewMailboxService(
-		pair, mailbox.WithMailboxRouter(botRouter), mailbox.WithMailboxScheduler(schedAdapter), mailbox.WithMailboxRedactor(redactor.Redactor()),
+		pair,
+		mailbox.WithMailboxRouter(botRouter),
+		mailbox.WithMailboxScheduler(schedAdapter),
+		mailbox.WithMailboxRedactor(redactor.Redactor()),
+		mailbox.WithMailboxWorkItemRecorder(b.workItemSvc),
+		mailbox.WithMailboxEventWaits(eventWaitSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init mailbox service: %w", err)
 	}
 	mailboxSvc.SetActivityPublisher(b.activityPub)
 	wfEngine, err := workflow.NewWorkflowEngine(
-		pair, workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}), workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}), workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}), workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}), workflow.WithWorkflowRedactor(redactor.Redactor()), workflow.WithWorkflowDrainChecker(drain), workflow.WithWorkflowWorkspaceRoot(dataDir),
+		pair,
+		workflow.WithWorkflowExecutor(&workflowExecutorAdapter{db: pair, sessions: b.sessionSvc, activity: b.activityPub, workItems: b.workItemSvc}),
+		workflow.WithWorkflowDelivery(&workflowDeliveryAdapter{outbox: b.connectorOutbox}),
+		workflow.WithWorkflowAuthResolver(&harnessAuthModeAdapter{registry: b.harnessRegistry}),
+		workflow.WithWorkflowInboxRecorder(&workflowInboxAdapter{inbox: b.inboxSvc}),
+		workflow.WithWorkflowRedactor(redactor.Redactor()),
+		workflow.WithWorkflowDrainChecker(drain),
+		workflow.WithWorkflowWorkspaceRoot(dataDir),
+		workflow.WithEventWaitSweeper(eventWaitSvc),
 	)
 	if err != nil {
 		return fmt.Errorf("init workflow engine: %w", err)
 	}
+	eventWaitSvc.SetOnScheduled(wfEngine.WakeScheduler)
 
 	b.inboundBridge = newConnectorInboundWorkflowBridge(
 		pair,
@@ -276,43 +303,43 @@ func initOrchestrateDomain(
 
 func mountExtendedPublicRouters(
 	h *server.Hertz,
-	deviceSvc *authsvc.DeviceAuthService,
+	verifier middleware.TokenVerifier,
 	domains *domainBundle,
 	drain *DrainState,
 	idemStore middleware.IdempotencyStore,
 	redactor *SecretRedactorAdapter,
 ) {
+	mwCfg := middleware.RouteMiddlewareConfig{
+		Verifier:    verifier,
+		DrainCheck:  drain,
+		Idempotency: idemStore,
+	}
 	hbHandler := hbhandler.NewHandler(hbhandler.Config{
 		Bridge:       domains.hostBridge,
-		Verifier:     deviceSvc,
+		Verifier:     verifier,
 		DrainChecker: drain,
 	})
-	hbrouter.RegisterProtected(h, hbHandler, hbrouter.MiddlewareConfig{
-		Verifier:   deviceSvc,
-		DrainCheck: drain,
-	})
+	hbrouter.RegisterBridgeProtected(h, hbHandler, mwCfg)
 
+	var ewSvc *eventwait.Service
+	if domains.workflowEngine != nil {
+		ewSvc, _ = domains.workflowEngine.EventWaitSweeper().(*eventwait.Service)
+	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
 		Workflow:     domains.workflowEngine,
+		EventWaits:   ewSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})
-	orchrouter.RegisterProtected(h, orchHandler, orchrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	orchrouter.RegisterProtected(h, orchHandler, mwCfg)
 
 	autoHandler := autohandler.NewHandler(autohandler.Config{
 		Browser:  domains.browserSvc,
 		Computer: domains.computerSvc,
 	})
-	autorouter.RegisterProtected(h, autoHandler, autorouter.MiddlewareConfig{
-		Verifier:   deviceSvc,
-		DrainCheck: drain,
-	})
+	autorouter.RegisterProtected(h, autoHandler, mwCfg, autorouter.RejectForbiddenBrowserPageIDMiddleware())
 
 	connHandler := connhandler.NewHandler(connhandler.Config{
 		Manager:      domains.connectorMgr,
@@ -320,11 +347,7 @@ func mountExtendedPublicRouters(
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})
-	connrouter.RegisterProtected(h, connHandler, connrouter.MiddlewareConfig{
-		Verifier:    deviceSvc,
-		DrainCheck:  drain,
-		Idempotency: idemStore,
-	})
+	connrouter.RegisterProtected(h, connHandler, mwCfg)
 }
 
 func mountExtendedInternalRouters(
@@ -335,10 +358,15 @@ func mountExtendedInternalRouters(
 	redactor *SecretRedactorAdapter,
 	internalAuthMW []hertzapp.HandlerFunc,
 ) {
+	var ewSvc *eventwait.Service
+	if domains.workflowEngine != nil {
+		ewSvc, _ = domains.workflowEngine.EventWaitSweeper().(*eventwait.Service)
+	}
 	orchHandler := orchhandler.NewHandler(orchhandler.Config{
 		Swarm:        domains.swarmSvc,
 		Mailbox:      domains.mailboxSvc,
 		Workflow:     domains.workflowEngine,
+		EventWaits:   ewSvc,
 		DrainChecker: drain,
 		Redactor:     redactor.Redactor(),
 	})

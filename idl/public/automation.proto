@@ -4,6 +4,7 @@ package ello.public.automation;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/automation";
 
@@ -335,108 +336,178 @@ message BrowserHandoffResumeResponse {
 // AutomationService exposes all 14 public browser profile, tab, action, batch,
 // snapshot, and human-handoff routes under /v1/browser.
 service AutomationService {
+  // List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project, session).
   rpc ListBrowserProfiles(ListBrowserProfilesRequest) returns (BrowserProfileListResponse) {
     option (api.get) = "/v1/browser/profiles";
     option (google.api.http) = {
       get: "/v1/browser/profiles"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Create a managed browser profile. Allocates an isolated browser partition for global, bot, project, or session use.
   rpc CreateBrowserProfile(CreateBrowserProfileRequest) returns (BrowserProfileView) {
     option (api.post) = "/v1/browser/profiles";
     option (google.api.http) = {
       post: "/v1/browser/profiles"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Get browser profile details. Returns metadata for a single managed browser profile by profile_id.
   rpc GetBrowserProfile(GetBrowserProfileRequest) returns (BrowserProfileView) {
     option (api.get) = "/v1/browser/profiles/:profile_id";
     option (google.api.http) = {
       get: "/v1/browser/profiles/{profile_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Delete a managed browser profile. Removes the profile configuration by profile_id.
   rpc DeleteBrowserProfile(DeleteBrowserProfileRequest) returns (AutomationEmptyResponse) {
     option (api.delete) = "/v1/browser/profiles/:profile_id";
     option (google.api.http) = {
       delete: "/v1/browser/profiles/{profile_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // List controlled browser tabs. Optionally filters open tabs by session_id or project_id.
   rpc ListBrowserTabs(ListBrowserTabsRequest) returns (BrowserTabListResponse) {
     option (api.get) = "/v1/browser/tabs";
     option (google.api.http) = {
       get: "/v1/browser/tabs"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Open a new controlled browser tab. Launches a tab under the target profile and optional session or project scope.
   rpc CreateBrowserTab(CreateBrowserTabRequest) returns (BrowserTabView) {
     option (api.post) = "/v1/browser/tabs";
     option (google.api.http) = {
       post: "/v1/browser/tabs"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Get controlled browser tab details. Returns URL, title, control owner, control epoch, and handoff status.
   rpc GetBrowserTab(GetBrowserTabRequest) returns (BrowserTabView) {
     option (api.get) = "/v1/browser/tabs/:browser_tab_id";
     option (google.api.http) = {
       get: "/v1/browser/tabs/{browser_tab_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Update controlled browser tab metadata. Partially updates URL, title, pin state, host kind, or bindings.
   rpc PatchBrowserTab(PatchBrowserTabRequest) returns (BrowserTabView) {
     option (api.patch) = "/v1/browser/tabs/:browser_tab_id";
     option (google.api.http) = {
       patch: "/v1/browser/tabs/{browser_tab_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Close a controlled browser tab. Closes the active page and removes its runtime registration.
   rpc DeleteBrowserTab(DeleteBrowserTabRequest) returns (AutomationEmptyResponse) {
     option (api.delete) = "/v1/browser/tabs/:browser_tab_id";
     option (google.api.http) = {
       delete: "/v1/browser/tabs/{browser_tab_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Execute a single browser tab action. Runs a guarded DOM or navigation action and returns redacted effects.
   rpc ExecuteBrowserTabAction(ExecuteBrowserTabActionRequest) returns (BrowserActionResult) {
     option (api.post) = "/v1/browser/tabs/:browser_tab_id/action";
     option (google.api.http) = {
       post: "/v1/browser/tabs/{browser_tab_id}/action"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Execute a batch of browser tab actions. Runs ordered action steps sequentially with optional bail-on-error semantics.
   rpc ExecuteBrowserTabBatch(ExecuteBrowserTabBatchRequest) returns (BrowserBatchResult) {
     option (api.post) = "/v1/browser/tabs/:browser_tab_id/batch";
     option (google.api.http) = {
       post: "/v1/browser/tabs/{browser_tab_id}/batch"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Capture a semantic browser tab snapshot. Returns full, compact, interactive-only, or delta DOM accessibility text.
   rpc GetBrowserTabSnapshot(GetBrowserTabSnapshotRequest) returns (BrowserSnapshotResult) {
     option (api.get) = "/v1/browser/tabs/:browser_tab_id/snapshot";
     option (google.api.http) = {
       get: "/v1/browser/tabs/{browser_tab_id}/snapshot"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Take over browser tab control for a human operator. Advances control_epoch and pauses automated actions on the tab.
   rpc TakeoverBrowserTabHandoff(TakeoverBrowserTabHandoffRequest) returns (BrowserHandoffTakeoverResponse) {
     option (api.post) = "/v1/browser/tabs/:browser_tab_id/handoff/takeover";
     option (google.api.http) = {
       post: "/v1/browser/tabs/{browser_tab_id}/handoff/takeover"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
+  // Resume automated control after human handoff. Resolves any pending handoff inbox card and returns tab control to the agent.
   rpc ResumeBrowserTabHandoff(ResumeBrowserTabHandoffRequest) returns (BrowserHandoffResumeResponse) {
     option (api.post) = "/v1/browser/tabs/:browser_tab_id/handoff/resume";
     option (google.api.http) = {
       post: "/v1/browser/tabs/{browser_tab_id}/handoff/resume"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
     };
   }
 }

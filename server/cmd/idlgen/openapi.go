@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/types/descriptorpb"
 	"gopkg.in/yaml.v3"
@@ -78,7 +80,41 @@ func generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir string, publicProtos 
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(outPath, buf.Bytes(), 0o644)
+	if err := os.WriteFile(outPath, buf.Bytes(), 0o644); err != nil {
+		return err
+	}
+	return writeCompressedCLIOpenAPI(repoRoot, buf.Bytes())
+}
+
+// writeCompressedCLIOpenAPI compacts rawJSON and writes a deterministic gzip
+// archive to cli/internal/schemadata/openapi.json.gz with zeroed header
+// timestamps and OS=255 so repeated idlgen runs produce zero diff across OSes.
+func writeCompressedCLIOpenAPI(repoRoot string, rawJSON []byte) error {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, rawJSON); err != nil {
+		return fmt.Errorf("compact openapi json for cli embed: %w", err)
+	}
+	var gzBuf bytes.Buffer
+	gzw, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	if err != nil {
+		return fmt.Errorf("create gzip writer for cli openapi: %w", err)
+	}
+	gzw.Header = gzip.Header{
+		ModTime: time.Time{},
+		OS:      255,
+	}
+	if _, err := gzw.Write(compact.Bytes()); err != nil {
+		_ = gzw.Close()
+		return fmt.Errorf("compress cli openapi json: %w", err)
+	}
+	if err := gzw.Close(); err != nil {
+		return fmt.Errorf("close gzip writer for cli openapi: %w", err)
+	}
+	gzPath := filepath.Join(repoRoot, "cli", "internal", "schemadata", "openapi.json.gz")
+	if err := os.MkdirAll(filepath.Dir(gzPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(gzPath, gzBuf.Bytes(), 0o644)
 }
 
 func validatePublicOpenAPIDoc(doc map[string]any) error {
@@ -86,9 +122,29 @@ func validatePublicOpenAPIDoc(doc map[string]any) error {
 	if !ok || len(paths) == 0 {
 		return errors.New("generated docs/openapi.json contains no paths")
 	}
-	for p := range paths {
+	httpMethods := map[string]bool{
+		"get": true, "post": true, "put": true, "patch": true, "delete": true,
+	}
+	for p, rawOps := range paths {
 		if strings.Contains(p, "/internal/") {
 			return fmt.Errorf("internal route leaked into docs/openapi.json: %s", p)
+		}
+		ops, ok := rawOps.(map[string]any)
+		if !ok {
+			continue
+		}
+		for m, rawOp := range ops {
+			if !httpMethods[strings.ToLower(m)] {
+				continue
+			}
+			op, ok := rawOp.(map[string]any)
+			if !ok {
+				continue
+			}
+			summary, _ := op["summary"].(string)
+			if strings.TrimSpace(summary) == "" {
+				return fmt.Errorf("generated OpenAPI operation %s %s is missing a summary comment in idl/public/*.proto", strings.ToUpper(m), p)
+			}
 		}
 	}
 	return nil
@@ -97,7 +153,7 @@ func validatePublicOpenAPIDoc(doc map[string]any) error {
 func collectNonBodyFieldsByMessage(fds *descriptorpb.FileDescriptorSet) map[string]map[string]struct{} {
 	result := make(map[string]map[string]struct{})
 	for _, f := range fds.GetFile() {
-		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") || isOptionOnlyProto(f) {
 			continue
 		}
 		for _, m := range f.GetMessageType() {

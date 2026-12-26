@@ -384,8 +384,12 @@ func TestL1FullAccessAndMailOriginHeader(t *testing.T) {
 	if recResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /v1/sessions/%s/records = %d (%s)", mailSendJSON.WokeSessionID, recResp.StatusCode, string(recBody))
 	}
-	wantHeader := fmt.Sprintf("[mail:task] from=%s msg_id=%s swarm_id=%s from_session_id=%s",
-		senderBotID, mailSendJSON.Message.ID, mailSendJSON.Message.SwarmID, senderHomeSID)
+	wantHeader := fmt.Sprintf("[mail:task] from=%s msg_id=%s from_session_id=%s",
+		senderBotID, mailSendJSON.Message.ID, senderHomeSID)
+	if mailSendJSON.Message.SwarmID != "" {
+		wantHeader = fmt.Sprintf("[mail:task] from=%s msg_id=%s swarm_id=%s from_session_id=%s",
+			senderBotID, mailSendJSON.Message.ID, mailSendJSON.Message.SwarmID, senderHomeSID)
+	}
 	if !strings.Contains(string(recBody), wantHeader) {
 		t.Fatalf("persisted recipient session records missing exact header %q:\n%s", wantHeader, string(recBody))
 	}

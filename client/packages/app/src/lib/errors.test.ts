@@ -99,5 +99,43 @@ describe('describeError & describeCode bilingual localization', () => {
       describeError({ code: 'SERVER_DRAINING', message: 'draining' }, 'en')
         .text,
     ).toBe('Service is shutting down');
+
+    // RESOURCE_NOT_FOUND must localize cleanly in both zh-CN and en instead of surfacing raw "File not found."
+    const fileNotFoundErr = new ApiError(
+      404,
+      'RESOURCE_NOT_FOUND',
+      'File not found.',
+      { entity: 'file', entity_id: 'plan.md' },
+    );
+    expect(describeError(fileNotFoundErr, 'zh-CN').text).toBe(
+      '未找到目标文件，请检查路径或所属工作区',
+    );
+    expect(describeError(fileNotFoundErr, 'en').text).toBe(
+      'Target file not found; check the path or workspace scope',
+    );
+    expect(describeError(fileNotFoundErr, 'en').text).not.toBe(
+      'File not found.',
+    );
+
+    const genericNotFoundErr = new ApiError(
+      404,
+      'RESOURCE_NOT_FOUND',
+      'File not found.',
+    );
+    expect(describeError(genericNotFoundErr, 'zh-CN').text).toBe(
+      '未找到请求的资源或文件',
+    );
+    expect(describeError(genericNotFoundErr, 'en').text).toBe(
+      'Requested resource or file not found',
+    );
+    expect(
+      errorText('WORKBENCH_PATH_FORBIDDEN', 'fallback', 'zh-CN'),
+    ).toContain('工作区');
+    expect(errorText('WORKBENCH_PATH_FORBIDDEN', 'fallback', 'en')).toContain(
+      'workspace scope',
+    );
+    expect(errorText('HARD_BLOCKED_L3', 'fallback', 'zh-CN')).toContain(
+      '安全策略',
+    );
   });
 });

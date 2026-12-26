@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CdpWsProxy,
@@ -273,9 +273,9 @@ describe('CdpWsProxy', () => {
     ws.close(1000, 'done');
     await closedPromise;
 
-    // Wait one tick for server socket teardown
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(lease.refCount).toBe(0);
-    expect(lease.isAttached).toBe(false);
+    await vi.waitFor(() => {
+      expect(lease.refCount).toBe(0);
+      expect(lease.isAttached).toBe(false);
+    });
   });
 });

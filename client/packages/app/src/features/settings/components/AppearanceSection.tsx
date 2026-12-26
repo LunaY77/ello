@@ -104,13 +104,7 @@ export function AppearanceSection() {
 
   return (
     <div className="flex flex-col gap-5 text-sm">
-      <SettingsSectionHeader
-        title={t('settings.appearance')}
-        description={pick({
-          zh: '选择界面明暗主题、显示语言与桌面端字体比例。',
-          en: 'Choose interface theme, display language, and desktop font scale.',
-        })}
-      />
+      <SettingsSectionHeader title={t('settings.appearance')} />
 
       <SettingsGroup title={t('settings.theme')}>
         {showThemeCards && (
@@ -170,10 +164,6 @@ export function AppearanceSection() {
       >
         <SettingsRow
           title={t('settings.language')}
-          description={pick({
-            zh: '立即切换界面文案与日期格式',
-            en: 'Switch UI copy and date formatting immediately',
-          })}
           searchText="language locale zh en 简体中文 English 语言"
           control={
             <div
@@ -218,10 +208,6 @@ export function AppearanceSection() {
         {desktop && (
           <SettingsRow
             title={pick({ zh: '界面字号', en: 'Interface font size' })}
-            description={pick({
-              zh: `调整桌面端全局基准字号（${FONT_SIZE.min}–${FONT_SIZE.max}px）`,
-              en: `Adjust desktop base font size (${FONT_SIZE.min}–${FONT_SIZE.max}px)`,
-            })}
             searchText="font size zoom 字号 缩放"
             control={
               <div className="flex items-center gap-1.5">

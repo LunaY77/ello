@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -457,5 +458,326 @@ func TestQueuedCancelDoesNotPersistRunStarted(t *testing.T) {
 	}
 	if runRow.StartedAt != nil {
 		t.Fatalf("expected nil SQLite runs.started_at for queued-cancelled run, got %q", *runRow.StartedAt)
+	}
+}
+
+type stubbornRunHandle struct {
+	runID           string
+	releaseOnKill   bool
+	cancelCalls     atomic.Int32
+	forceKillCalls  atomic.Int32
+	unblockCh       chan struct{}
+	waitStartedOnce chan struct{}
+}
+
+func (h *stubbornRunHandle) RunID() string { return h.runID }
+func (h *stubbornRunHandle) PID() int      { return 4242 }
+func (h *stubbornRunHandle) Steer(context.Context, RunInputItem) (bool, error) {
+	return false, nil
+}
+
+func (h *stubbornRunHandle) Cancel(context.Context) error {
+	h.cancelCalls.Add(1)
+	return nil
+}
+
+func (h *stubbornRunHandle) ForceKill(context.Context) error {
+	h.forceKillCalls.Add(1)
+	if h.releaseOnKill {
+		select {
+		case <-h.unblockCh:
+		default:
+			close(h.unblockCh)
+		}
+	}
+	return nil
+}
+
+func (h *stubbornRunHandle) Wait(context.Context) (RunOutcome, error) {
+	select {
+	case <-h.waitStartedOnce:
+	default:
+		close(h.waitStartedOnce)
+	}
+	<-h.unblockCh
+	return RunOutcome{Status: RunStatusCancelled}, context.Canceled
+}
+
+type fixedHandleRunner struct {
+	handle RunHandle
+}
+
+func (r *fixedHandleRunner) Capabilities(sse.HarnessID) RunnerCapabilities {
+	return RunnerCapabilities{}
+}
+
+func (r *fixedHandleRunner) StartRun(context.Context, RunExecRequest) (RunHandle, error) {
+	return r.handle, nil
+}
+
+// TestStopSessionEscalatesForceKillAfterGracePeriodSynctest verifies that when
+// a process ignores graceful Cancel, StopSession waits the 3s grace period,
+// escalates to ForceKill, persists runs.status='cancelled', and emits both
+// entity='run' and entity='session' global Outbox events.
+func TestStopSessionEscalatesForceKillAfterGracePeriodSynctest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		handle := &stubbornRunHandle{
+			runID:           "run_grace_kill",
+			releaseOnKill:   true,
+			unblockCh:       make(chan struct{}),
+			waitStartedOnce: make(chan struct{}),
+		}
+		db, _, _, sched, sessID := setupSchedulerTestEnv(t, &fixedHandleRunner{handle: handle}, nil)
+
+		var (
+			outboxMu       sync.Mutex
+			outboxEntities []string
+		)
+		db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+			if ev != nil && ev.Action == string(dal.ChangeActionStateChanged) {
+				outboxMu.Lock()
+				outboxEntities = append(outboxEntities, ev.Entity)
+				outboxMu.Unlock()
+			}
+		})
+
+		if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+			InputID: "inp_force_kill",
+			Text:    "hang on graceful cancel",
+		}, DeliveryAuto, "user", nil); err != nil {
+			t.Fatalf("SubmitMessage: %v", err)
+		}
+		<-handle.waitStartedOnce
+
+		start := time.Now()
+		row, stopped, err := sched.StopSession(ctx, sessID)
+		elapsed := time.Since(start)
+		if err != nil || !stopped || row == nil || row.Status != string(RunStatusCancelled) {
+			t.Fatalf("StopSession expected clean cancelled after ForceKill, got row=%+v stopped=%v err=%v", row, stopped, err)
+		}
+		if elapsed < defaultStopGraceTimeout {
+			t.Fatalf("expected StopSession to wait grace period %v before ForceKill, elapsed=%v", defaultStopGraceTimeout, elapsed)
+		}
+		if handle.cancelCalls.Load() < 1 || handle.forceKillCalls.Load() != 1 {
+			t.Fatalf("expected cancel>=1 and forceKill=1, got cancel=%d forceKill=%d", handle.cancelCalls.Load(), handle.forceKillCalls.Load())
+		}
+		var sawRun, sawSession bool
+		outboxMu.Lock()
+		entitiesCopy := append([]string(nil), outboxEntities...)
+		outboxMu.Unlock()
+		for _, ent := range entitiesCopy {
+			if ent == "run" {
+				sawRun = true
+			}
+			if ent == "session" {
+				sawSession = true
+			}
+		}
+		if !sawRun || !sawSession {
+			t.Fatalf("expected both run and session Outbox SSE events, got %v", entitiesCopy)
+		}
+	})
+}
+
+// TestStopSessionReturnsStopUnknownWhenProcessRefusesToExitSynctest verifies
+// that StopSession never swallows an unconfirmed termination and returns
+// ErrStopUnknown instead of 200 OK.
+func TestStopSessionReturnsStopUnknownWhenProcessRefusesToExitSynctest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		handle := &stubbornRunHandle{
+			runID:           "run_zombie",
+			releaseOnKill:   false,
+			unblockCh:       make(chan struct{}),
+			waitStartedOnce: make(chan struct{}),
+		}
+		var unblockOnce sync.Once
+		unblock := func() { unblockOnce.Do(func() { close(handle.unblockCh) }) }
+		defer unblock()
+		_, _, _, sched, sessID := setupSchedulerTestEnv(t, &fixedHandleRunner{handle: handle}, nil)
+
+		if _, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+			InputID: "inp_zombie",
+			Text:    "refuse to die",
+		}, DeliveryAuto, "user", nil); err != nil {
+			t.Fatalf("SubmitMessage: %v", err)
+		}
+		<-handle.waitStartedOnce
+
+		_, stopped, err := sched.StopSession(ctx, sessID)
+		if !errors.Is(err, ErrStopUnknown) || stopped {
+			t.Fatalf("expected ErrStopUnknown and stopped=false, got stopped=%v err=%v", stopped, err)
+		}
+		if handle.forceKillCalls.Load() != 1 {
+			t.Fatalf("expected ForceKill attempted once before STOP_UNKNOWN, got %d", handle.forceKillCalls.Load())
+		}
+
+		// Unblock the stub handle and wait for run exit while the DB is still
+		// open so the synctest bubble drains cleanly without hitting a closed DB.
+		unblock()
+		if wErr := sched.WaitActiveRun(ctx, sessID); wErr != nil {
+			t.Fatalf("WaitActiveRun after unblock: %v", wErr)
+		}
+	})
+}
+
+// TestRecoverOnStartupRecordsServerRestartedAndSkipsBlindDispatchRetries verifies
+// that interrupted runs receive error_code=SERVER_RESTARTED + a run.ended record,
+// StartupRecoveryReport is exposed via LastRecoveryReport, and interrupted
+// delegations are reported without blindly auto-restarting 3 rounds.
+func TestRecoverOnStartupRecordsServerRestartedAndSkipsBlindDispatchRetries(t *testing.T) {
+	ctx := context.Background()
+	db, store, _, sched, sessID := setupSchedulerTestEnv(t, &stepRecordingRunner{}, nil)
+
+	now := db.NowISO()
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Run.WithContext(ctx).Create(&model.Run{
+			ID: "run_restart_1", SessionID: sessID, BotID: "bot_sched_1", HarnessID: "native",
+			Status: string(RunStatusRunning), TriggerKind: "delegation", Priority: PriorityDelegation,
+			CreatedAt: now, StartedAt: &now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+			ID: "stask_restart_1", SwarmID: "swm_r1", CoordinatorSessionID: sessID,
+			Title: "Interrupted delegation", Status: "running", Revision: 1,
+			CreatedAt: now, UpdatedAt: now, MaxAttempts: 3, Depth: 1,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.SwarmDispatch.WithContext(ctx).Create(&model.SwarmDispatch{
+			ID: "sdisp_restart_1", TaskID: "stask_restart_1", SessionID: sessID,
+			BotID: "bot_sched_1", Attempt: 1, Status: "running", StartedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed restart state: %v", err)
+	}
+
+	report, err := sched.RecoverOnStartup(ctx)
+	if err != nil {
+		t.Fatalf("RecoverOnStartup: %v", err)
+	}
+	if len(report.InterruptedRunIDs) != 1 || report.InterruptedRunIDs[0] != "run_restart_1" {
+		t.Fatalf("unexpected InterruptedRunIDs: %+v", report)
+	}
+	if len(report.InterruptedDispatchIDs) != 1 || report.InterruptedDispatchIDs[0] != "sdisp_restart_1" {
+		t.Fatalf("expected InterruptedDispatchIDs=[sdisp_restart_1], got %+v", report)
+	}
+	if len(report.RecoveredDispatchIDs) != 0 || len(report.AutoResumedSessionIDs) != 0 {
+		t.Fatalf("delegations must not be blindly auto-restarted, got %+v", report)
+	}
+	cached := sched.LastRecoveryReport()
+	if len(cached.InterruptedRunIDs) != 1 || cached.InterruptedRunIDs[0] != "run_restart_1" {
+		t.Fatalf("expected LastRecoveryReport to match, got %+v", cached)
+	}
+
+	runRow, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq("run_restart_1")).First()
+	if err != nil {
+		t.Fatalf("reload run: %v", err)
+	}
+	if runRow.Status != string(RunStatusInterrupted) || runRow.ErrorCode == nil || *runRow.ErrorCode != ErrCodeServerRestarted {
+		t.Fatalf("expected interrupted + SERVER_RESTARTED, got status=%s code=%v", runRow.Status, runRow.ErrorCode)
+	}
+	dispRow, err := db.ReaderQuery.SwarmDispatch.WithContext(ctx).Where(db.ReaderQuery.SwarmDispatch.ID.Eq("sdisp_restart_1")).First()
+	if err != nil || dispRow.InfraRetryCount != 0 {
+		t.Fatalf("expected InfraRetryCount untouched (0), got %+v err=%v", dispRow, err)
+	}
+	recs, err := readAllJSONLRecords(store, sessID)
+	if err != nil {
+		t.Fatalf("readAllJSONLRecords: %v", err)
+	}
+	var sawEnded bool
+	for _, rec := range recs {
+		if rec.Kind == daljournal.KindRunEnded {
+			var d runEndedRecordData
+			if json.Unmarshal(rec.Data, &d) == nil && d.RunID == "run_restart_1" && d.ErrorCode != nil && *d.ErrorCode == ErrCodeServerRestarted {
+				sawEnded = true
+			}
+		}
+	}
+	if !sawEnded {
+		t.Fatalf("expected SERVER_RESTARTED run.ended journal record")
+	}
+}
+
+type noReplyRunner struct{}
+
+func (*noReplyRunner) Capabilities(sse.HarnessID) RunnerCapabilities { return RunnerCapabilities{} }
+func (*noReplyRunner) StartRun(_ context.Context, req RunExecRequest) (RunHandle, error) {
+	return &noReplyHandle{
+		runID: req.RunID,
+		outcome: RunOutcome{
+			Status:        RunStatusCompleted,
+			AssistantText: "  NO_REPLY\n",
+		},
+	}, nil
+}
+
+type noReplyHandle struct {
+	runID   string
+	outcome RunOutcome
+}
+
+func (h *noReplyHandle) RunID() string                                     { return h.runID }
+func (h *noReplyHandle) PID() int                                          { return 0 }
+func (h *noReplyHandle) Steer(context.Context, RunInputItem) (bool, error) { return false, nil }
+func (h *noReplyHandle) Cancel(context.Context) error                      { return nil }
+func (h *noReplyHandle) ForceKill(context.Context) error                   { return nil }
+func (h *noReplyHandle) Wait(context.Context) (RunOutcome, error)          { return h.outcome, nil }
+
+// TestNoReplyTurnSkipsNoisyAssistantMessageAndOnRunCompleted verifies that a
+// pure NO_REPLY response completes silently without appending an assistant
+// bubble or invoking onRunCompleted notifications.
+func TestNoReplyTurnSkipsNoisyAssistantMessageAndOnRunCompleted(t *testing.T) {
+	ctx := context.Background()
+	db, store, _, sched, sessID := setupSchedulerTestEnv(t, &noReplyRunner{}, nil)
+
+	var onCompletedCalled atomic.Int32
+	sched.SetOnRunCompleted(func(context.Context, *model.Session, string) {
+		onCompletedCalled.Add(1)
+	})
+
+	res, err := sched.SubmitMessage(ctx, sessID, RunInputItem{
+		InputID: "inp_no_reply",
+		Text:    "nothing to announce",
+	}, DeliveryAuto, "user", nil)
+	if err != nil {
+		t.Fatalf("SubmitMessage: %v", err)
+	}
+	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+	if onCompletedCalled.Load() != 0 {
+		t.Fatalf("expected onRunCompleted skipped for NO_REPLY turn, got %d", onCompletedCalled.Load())
+	}
+	runRow, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(*res.RunID)).First()
+	if err != nil || runRow.Status != string(RunStatusCompleted) {
+		t.Fatalf("expected completed run row, got %+v err=%v", runRow, err)
+	}
+	recs, err := readAllJSONLRecords(store, sessID)
+	if err != nil {
+		t.Fatalf("readAllJSONLRecords: %v", err)
+	}
+	var sawAssistant, sawSilentEnded bool
+	for _, rec := range recs {
+		if rec.Kind == daljournal.KindItem {
+			var m map[string]any
+			if json.Unmarshal(rec.Data, &m) == nil && m["role"] == "assistant" {
+				sawAssistant = true
+			}
+		}
+		if rec.Kind == daljournal.KindRunEnded {
+			var d runEndedRecordData
+			if json.Unmarshal(rec.Data, &d) == nil && d.Silent {
+				sawSilentEnded = true
+			}
+		}
+	}
+	if sawAssistant {
+		t.Fatalf("pure NO_REPLY turn MUST NOT append a noisy assistant message bubble")
+	}
+	if !sawSilentEnded {
+		t.Fatalf("expected run.ended control record with silent=true")
 	}
 }

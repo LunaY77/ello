@@ -13,7 +13,7 @@ Ello 采用 **「无头状态内核（`ello-server`） + 零依赖对等命令�
    - 多 Bot 编排、会话排队、工作项树、三层权限审批、Git Worktree、PTY 终端与外部连接器统一由 `server/biz/` 11 个领域服务管理。
 2. **三二进制职责正交、依赖零耦合**：
    - `ello-server`（`server/cmd/ello-server/`）：常驻控制面守护进程与离线直连 SQLite 运维工具，默认监听 `127.0.0.1:18421`，统一管理 `~/.ello` 数据目录；
-   - `ello`（`cli/`）：独立 `go.mod` 构建的轻量命令行（18 个顶层命令组、89 条可执行子命令），仅依赖 `cobra` 与标准库 `net/http`，**零 `server/` / SQLite / Hertz 依赖**，同时服务人类终端用户与外部 Agent 子进程；
+   - `ello`（`cli/`）：独立 `go.mod` 构建的 AX-First 轻量命令行（24 个顶层命令组、108 条可执行子命令），仅依赖 `cobra`、纯 Go `gojq` 与 Go 标准库，**零 `server/` / SQLite / Hertz 依赖**，内嵌离线 `openapi.json.gz` 与自包含技能手册（`ello skills`），同时服务宿主机终端自动化与运行中 Agent 子进程（详见 [AX-First CLI 与自包含技能分发架构](../backend/cli-ax-and-skills-architecture.md)）；
    - `ello-node`（`server/cmd/ello-node/`）：无状态跨主机执行节点，零数据库与 Web 框架依赖，通过反向 WebSocket 隧道接入主控端执行远端宿主指令。
 3. **单进程零外部中间件**：控制面在单进程内通过 `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1)` 与 `ReaderDB(4)` 驱动 SQLite WAL 控制库，配合追加式 `.v4.jsonl` 存储会话正文，不依赖 Redis、Kafka 或外部数据库。
 4. **崩溃恢复绝不重放外部副作用**：进程异常中断时，未走完的工具调用、挂起的审批单与结果未知的外发消息在重启后统一转入 `interrupted`、`failed` 或 `uncertain`，交由人类或上层显式续跑，杜绝重复改文件、重复发外部消息或重复扣费。
@@ -43,7 +43,7 @@ flowchart TB
     end
 
     subgraph CLI["独立命令行：ello（cli/ · 零 server/ 依赖）"]
-        ElloCLI["ello CLI\n(18 命令组 / 89 条可执行子命令 · Loopback HTTP / UDS)"]
+        ElloCLI["ello CLI\n(24 命令组 / 108 条子命令 · 离线 schema/skills · Loopback HTTP / UDS)"]
     end
 
     subgraph Server["控制面守护进程：ello-server（server/）"]
@@ -173,10 +173,10 @@ erDiagram
 ├── run/
 │   └── server.json                            # 活跃守护进程发现文件（{url, pid, started_at}，0600）
 ├── skills/
-│   ├── ello/                                  # 启动时由 EnsureBundledSkills 幂等释放的内置官方 CLI 技能包
-│   │   ├── SKILL.md
-│   │   └── references/
+│   ├── ello/SKILL.md                          # 启动时由 EnsureBundledSkills 幂等释放的极简官方 CLI 存根（指向 ello skills get ello）
+│   ├── ello-help/SKILL.md                     # 启动时幂等释放的排障存根（指向 ello skills get ello-help）
 │   └── <user-skill>/SKILL.md                  # 用户全局自定义技能
+├── skill-backups/                             # ello skills install/update --force 覆盖前原子留存的历史技能备份目录
 ├── bots/
 │   └── <bot_id>/
 │       ├── SOUL.md                            # Bot 角色人设与行为准则（强 ETag 乐观锁）
@@ -209,7 +209,7 @@ erDiagram
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
 | **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、97 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
-| **独立 CLI** | `cli/` | `cmd/ello` 与 `internal/{api,commands,output,transport}`（89 条可执行子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
+| **独立 CLI** | `cli/` | `cmd/ello`、`tools/skillgen` 与 `internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}`（24 命令组 / 108 条子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
 | **无状态节点** | `server/cmd/ello-node/` | `join` / `start` / `status` / `doctor` / `probe` / `version` | 依赖图传递闭包严禁引入 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz |
 | **薄图形客户端与桌面壳** | `client/packages/{app,desktop-contract,desktop-electron}/` | 根壳层（`LiveAppSidebar` / `LiveTopBar` / `LiveProviderQuota` / `LiveDeckOverlay`）、三层变焦路由（`/` `LiveAllBotsCanvas`、`/b/:botId` `LiveBotOverviewPage`、`/s/:sessionId` `SessionWorkbench` + `SplitWorkbenchCanvas`）、`/settings/usage` `LiveUsageSection` 与 Electron 40 冻结帧生产链路 | 仅消费 `docs/openapi.json` 生成的 `schema.d.ts` 与 SSE/WS 流；严禁在 React/Zustand 中复刻后端状态机或绕过控制面直写本地状态 |
 
@@ -253,9 +253,9 @@ sequenceDiagram
 
 1. **采用「独立 `ello` CLI + 本机 Internal Agent Bridge」，而非向外部 CLI 注入临时 MCP 配置**：
    - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
-   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 共 68 条路由），每轮 Run 签发一次性 `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），配合内置 `$ELLO_HOME/skills/ello/SKILL.md` 让四大引擎零污染调用宿主能力（详见 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
+   - Ello 改为在控制面内开启物理隔离的回环监听器（`/internal/v1/*` 与统一 `/v1/*` 受限路由），每轮 Run 签发一次性 `ert_*` `ELLO_RUN_TOKEN`（绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），并由 `ello` CLI 内嵌自包含离线手册（`ello skills get ello [--reference <topic>]` 与 `ello schema`），让四大引擎零污染调用宿主能力（详见 [AX-First CLI 与自包含技能分发架构](../backend/cli-ax-and-skills-architecture.md) 与 [本机 Internal Agent Bridge](../backend/internal-agent-bridge.md)）。
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
-   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与 Swarm 编排](../product/10-mailbox-and-swarm-orchestration.md)）。
+   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：
    - 按 `(session_id, harness_id)` 记录各外部引擎原生引用 `native_ref` 与已同步节点锚点 `synced_up_to_node_id`。用户在同会话内来回切换引擎时，复用已有外部线程并仅同步 `synced_up_to_node_id` 之后的新增对话节点（自动剥离厂商私有加密推理块），兼顾上游缓存命中率与上下文连续性（详见 [多引擎执行协议](../backend/harness-protocols.md)）。
 

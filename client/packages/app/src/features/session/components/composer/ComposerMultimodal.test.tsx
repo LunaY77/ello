@@ -122,7 +122,7 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     expect(ctxTrigger).toBeInTheDocument();
 
     await user.click(ctxTrigger);
-    expect(screen.queryByRole('button', { name: '压缩历史' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '压缩上下文' })).toBeNull();
     await user.keyboard('{Escape}');
 
     await user.click(modelTrigger);
@@ -707,15 +707,17 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
     expect(screen.queryByTestId('model-picker-menu')).toBeNull();
   });
 
-  it('renders 7-row exact integer ContextPopover, retains Compact button, and never resets to 0 while streaming', async () => {
+  it('renders streamlined 4-element ContextPopover aligned with model catalog context_window, compacts context, and never resets to 0 while streaming', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     const backend = new FakeBackend();
     const session = backend.addSession({
       title: '上下文测试',
       bot_id: SEED_BOT_IDS.devLead,
       project_id: SEED_PROJECT_IDS.ello,
-      context: { tokens: 120_000, prev_tokens: 112_400, window: 1_000_000 },
+      harness_id: 'agy',
+      context: { tokens: 120_000, prev_tokens: 112_400, window: 200_000 },
     });
+    session.effective_config.model = 'Gemini 4 Hydrogen';
     const shell = createTestShell(backend);
     const user = userEvent.setup();
 
@@ -734,20 +736,6 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
           <Composer
             sessionId={session.id}
             running={running}
-            contextBreakdown={
-              running
-                ? undefined
-                : {
-                    precision: 'exact',
-                    system_prompt: 12_000,
-                    system_tools: 31_000,
-                    skills: 5_000,
-                    memory_files: 2_000,
-                    messages: 70_000,
-                    autocompact_buffer: 33_000,
-                    free_space: 847_000,
-                  }
-            }
             onSubmit={vi.fn()}
           />
         </>
@@ -756,22 +744,24 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
 
     renderWithProviders(<DualStateHarness />, { shell });
 
+    // Model catalog context_window (1M for Gemini 4 Hydrogen) wins over stale session window (200k)
     const ctxBtn = await screen.findByRole('button', {
-      name: /Context 120\.0k\/1M/,
+      name: /Context 120\.0K \/ 1M/,
     });
     await user.click(ctxBtn);
 
-    expect(await screen.findByText('系统提示词')).toBeInTheDocument();
-    expect(screen.getByText('系统工具')).toBeInTheDocument();
-    expect(screen.getByText('技能')).toBeInTheDocument();
-    expect(screen.getByText('记忆文件')).toBeInTheDocument();
-    expect(screen.getByText('对话消息')).toBeInTheDocument();
-    expect(screen.getByText('自动压缩预留')).toBeInTheDocument();
-    expect(screen.getByText('可用空间')).toBeInTheDocument();
-    expect(screen.getByText('70,000')).toBeInTheDocument();
-    expect(screen.getByText('847,000')).toBeInTheDocument();
+    expect(
+      await screen.findByTestId('context-total-summary'),
+    ).toHaveTextContent('120.0K / 1M · 12.0%');
+    expect(
+      screen.getByRole('progressbar', { name: '上下文占用' }),
+    ).toBeInTheDocument();
+    // 7-row breakdown table is removed from hover popover (belongs to PromptContextTab)
+    expect(screen.queryByText('系统提示词')).toBeNull();
+    expect(screen.queryByText('系统工具')).toBeNull();
+    expect(screen.queryByText('自动压缩预留')).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: '压缩历史' }));
+    await user.click(screen.getByRole('button', { name: '压缩上下文' }));
     await waitFor(() => {
       expect(
         backend.requests.some(
@@ -784,12 +774,12 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
 
     await user.click(screen.getByRole('button', { name: 'toggle-running' }));
     const ctxBtnRunning = await screen.findByRole('button', {
-      name: /Context [1-9]\d*\.\dk\/1M/,
+      name: /Context [1-9]\d*(?:\.\d)?K \/ 1M/,
     });
     await user.click(ctxBtnRunning);
-    const streamingExact = await screen.findByTestId('context-streaming-exact');
-    expect(streamingExact.textContent).not.toMatch(/^0\s*\//);
-    expect(screen.queryByRole('button', { name: '压缩历史' })).toBeNull();
+    const streamingSummary = await screen.findByTestId('context-total-summary');
+    expect(streamingSummary.textContent).not.toMatch(/^0\s*\//);
+    expect(screen.queryByRole('button', { name: '压缩上下文' })).toBeNull();
 
     vi.advanceTimersByTime(310);
     await user.click(screen.getByRole('button', { name: '停止' }));

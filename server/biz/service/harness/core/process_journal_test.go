@@ -752,3 +752,59 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestProcessJournalFlushTerminalSuppressesExactNoReplyOnly(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Streamed exact NO_REPLY (with surrounding whitespace) must not write an assistant node.
+	w1 := &faultJournalWriter{}
+	r1 := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+		Writer:    w1,
+		SessionID: "sess_nr_1",
+		RunID:     "run_nr_1",
+		HarnessID: sse.HarnessClaude,
+	})
+	r1.RecordText("  NO_REPLY\n")
+	res1, err := r1.FlushTerminal(ctx, nil, "")
+	if err != nil {
+		t.Fatalf("FlushTerminal(streamed NO_REPLY): %v", err)
+	}
+	if res1.AssistantPersisted || len(w1.ops) != 0 {
+		t.Fatalf("expected 0 persisted items for exact NO_REPLY, got res=%+v ops=%+v", res1, w1.ops)
+	}
+
+	// 2. Fallback exact NO_REPLY must not write an assistant node.
+	w2 := &faultJournalWriter{}
+	r2 := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+		Writer:    w2,
+		SessionID: "sess_nr_2",
+		RunID:     "run_nr_2",
+		HarnessID: sse.HarnessCodex,
+	})
+	res2, err := r2.FlushTerminal(ctx, nil, "NO_REPLY")
+	if err != nil {
+		t.Fatalf("FlushTerminal(fallback NO_REPLY): %v", err)
+	}
+	if res2.AssistantPersisted || len(w2.ops) != 0 {
+		t.Fatalf("expected 0 persisted items for fallback NO_REPLY, got res=%+v ops=%+v", res2, w2.ops)
+	}
+
+	// 3. Normal assistant text containing NO_REPLY as a substring must persist intact.
+	w3 := &faultJournalWriter{}
+	r3 := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{
+		Writer:    w3,
+		SessionID: "sess_nr_3",
+		RunID:     "run_nr_3",
+		HarnessID: sse.HarnessAgy,
+	})
+	const prose = "Use NO_REPLY only when staying silent."
+	r3.RecordText(prose)
+	res3, err := r3.FlushTerminal(ctx, nil, "")
+	if err != nil {
+		t.Fatalf("FlushTerminal(normal prose): %v", err)
+	}
+	if !res3.AssistantPersisted || len(w3.ops) != 1 || w3.ops[0] != "item:assistant" {
+		t.Fatalf("expected normal prose containing NO_REPLY to persist, got res=%+v ops=%+v", res3, w3.ops)
+	}
+}

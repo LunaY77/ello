@@ -24,7 +24,7 @@ func TestBundledElloSkillMatchesRepoSource(t *testing.T) {
 		t.Fatalf("runtime.Caller failed")
 	}
 	repoRoot := findRepoRoot(t, filepath.Dir(thisFile))
-	repoSkillDir := filepath.Join(repoRoot, "skills", "ello")
+	repoSkillDir := filepath.Join(repoRoot, "skills")
 
 	repoFiles := make(map[string][]byte)
 	if err := filepath.WalkDir(repoSkillDir, func(p string, d fs.DirEntry, err error) error {
@@ -45,7 +45,7 @@ func TestBundledElloSkillMatchesRepoSource(t *testing.T) {
 		repoFiles[filepath.ToSlash(rel)] = data
 		return nil
 	}); err != nil {
-		t.Fatalf("walk repo skills/ello: %v", err)
+		t.Fatalf("walk repo skills/: %v", err)
 	}
 
 	embedFiles := make(map[string][]byte)
@@ -64,34 +64,35 @@ func TestBundledElloSkillMatchesRepoSource(t *testing.T) {
 		embedFiles[rel] = data
 		return nil
 	}); err != nil {
-		t.Fatalf("walk embedded bundled/ello: %v", err)
+		t.Fatalf("walk embedded bundled/: %v", err)
 	}
 
-	if len(repoFiles) == 0 {
-		t.Fatalf("expected non-empty repo skills/ello directory at %s", repoSkillDir)
+	if len(repoFiles) != 2 {
+		t.Fatalf("expected exactly 2 minimal stubs under skills/ (ello/SKILL.md & ello-help/SKILL.md), got %d: %v",
+			len(repoFiles), sortedKeys(repoFiles))
 	}
 	if len(repoFiles) != len(embedFiles) {
-		t.Fatalf("file count mismatch between repo skills/ello (%d: %v) and embedded bundled/ello (%d: %v)",
+		t.Fatalf("file count mismatch between repo skills/ (%d: %v) and embedded bundled/ (%d: %v)",
 			len(repoFiles), sortedKeys(repoFiles), len(embedFiles), sortedKeys(embedFiles))
 	}
 	for rel, want := range repoFiles {
 		got, exists := embedFiles[rel]
 		if !exists {
-			t.Fatalf("embedded bundled/ello missing file %q", rel)
+			t.Fatalf("embedded bundled/ missing file %q", rel)
 		}
 		if !bytes.Equal(got, want) {
-			t.Fatalf("embedded bundled/ello/%s drifted from repo skills/ello/%s (%d vs %d bytes)",
+			t.Fatalf("embedded bundled/%s drifted from repo skills/%s (%d vs %d bytes)",
 				rel, rel, len(got), len(want))
 		}
 	}
 }
 
-func TestEnsureBundledSkillsMaterializesIdempotentlyAndPreservesUserSkills(t *testing.T) {
+func TestEnsureBundledSkillsMaterializesIdempotentlyAndCleansStaleRefs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
-	// Seed a user custom skill and sensitive home files that must never be touched.
+	// Seed a user custom skill, sensitive home file, and stale references/ dir.
 	customSkillPath := filepath.Join(home, "skills", "custom-user", "SKILL.md")
 	if err := os.MkdirAll(filepath.Dir(customSkillPath), 0o755); err != nil {
 		t.Fatalf("mkdir custom skill dir: %v", err)
@@ -104,6 +105,13 @@ func TestEnsureBundledSkillsMaterializesIdempotentlyAndPreservesUserSkills(t *te
 	tokenContent := []byte("secret-api-token-untouched")
 	if err := os.WriteFile(tokenPath, tokenContent, 0o600); err != nil {
 		t.Fatalf("write api.token: %v", err)
+	}
+	staleRefsDir := filepath.Join(home, "skills", "ello", "references")
+	if err := os.MkdirAll(staleRefsDir, 0o755); err != nil {
+		t.Fatalf("mkdir stale refs: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(staleRefsDir, "stale.md"), []byte("stale\n"), 0o644); err != nil {
+		t.Fatalf("write stale ref: %v", err)
 	}
 
 	gotPath, err := EnsureBundledSkills(home)
@@ -118,73 +126,61 @@ func TestEnsureBundledSkillsMaterializesIdempotentlyAndPreservesUserSkills(t *te
 		t.Fatalf("expected absolute skill path, got %q", gotPath)
 	}
 
-	// Verify every embedded file was materialized with exact bytes and expected permissions.
-	if err := fs.WalkDir(bundledElloSkillFS, bundledEmbedRoot, func(embedPath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel := strings.TrimPrefix(strings.TrimPrefix(embedPath, bundledEmbedRoot), "/")
-		if rel == "" {
-			return nil
-		}
-		diskPath := filepath.Join(filepath.Dir(gotPath), filepath.FromSlash(rel))
-		fi, statErr := os.Lstat(diskPath)
+	// Verify stale references/ directory was removed cleanly.
+	if _, statErr := os.Lstat(staleRefsDir); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected stale references/ dir removed, stat err=%v", statErr)
+	}
+
+	// Verify both minimal stubs were materialized with exact bytes and expected permissions.
+	helpPath := filepath.Join(home, "skills", "ello-help", "SKILL.md")
+	for _, pair := range [][2]string{
+		{path.Join(bundledEmbedRoot, "ello", "SKILL.md"), gotPath},
+		{path.Join(bundledEmbedRoot, "ello-help", "SKILL.md"), helpPath},
+	} {
+		fi, statErr := os.Lstat(pair[1])
 		if statErr != nil {
-			t.Fatalf("missing materialized %s: %v", diskPath, statErr)
-		}
-		if d.IsDir() {
-			if !fi.IsDir() {
-				t.Fatalf("expected directory at %s", diskPath)
-			}
-			if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o755 {
-				t.Fatalf("dir %s mode = %o, want 0755", diskPath, fi.Mode().Perm())
-			}
-			return nil
+			t.Fatalf("missing materialized %s: %v", pair[1], statErr)
 		}
 		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o644 {
-			t.Fatalf("file %s mode = %o, want 0644", diskPath, fi.Mode().Perm())
+			t.Fatalf("file %s mode = %o, want 0644", pair[1], fi.Mode().Perm())
 		}
-		wantBytes, readErr := bundledElloSkillFS.ReadFile(embedPath)
+		wantBytes, readErr := bundledElloSkillFS.ReadFile(pair[0])
 		if readErr != nil {
-			t.Fatalf("read embed %s: %v", embedPath, readErr)
+			t.Fatalf("read embed %s: %v", pair[0], readErr)
 		}
-		gotBytes, diskErr := os.ReadFile(diskPath)
+		gotBytes, diskErr := os.ReadFile(pair[1])
 		if diskErr != nil {
-			t.Fatalf("read disk %s: %v", diskPath, diskErr)
+			t.Fatalf("read disk %s: %v", pair[1], diskErr)
 		}
 		if !bytes.Equal(gotBytes, wantBytes) {
-			t.Fatalf("materialized %s content mismatch", rel)
+			t.Fatalf("materialized %s content mismatch", pair[1])
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("walk embedded: %v", err)
 	}
 
 	// Idempotency check: set mtime in the past and verify a second call skips writes.
 	past := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
-	refPath := filepath.Join(filepath.Dir(gotPath), "references", "bots-and-items.md")
 	if err := os.Chtimes(gotPath, past, past); err != nil {
-		t.Fatalf("chtimes SKILL.md: %v", err)
+		t.Fatalf("chtimes ello/SKILL.md: %v", err)
 	}
-	if err := os.Chtimes(refPath, past, past); err != nil {
-		t.Fatalf("chtimes ref: %v", err)
+	if err := os.Chtimes(helpPath, past, past); err != nil {
+		t.Fatalf("chtimes ello-help/SKILL.md: %v", err)
 	}
 	if _, err := EnsureBundledSkills(home); err != nil {
 		t.Fatalf("second EnsureBundledSkills: %v", err)
 	}
 	fi1, err := os.Stat(gotPath)
 	if err != nil {
-		t.Fatalf("stat SKILL.md: %v", err)
+		t.Fatalf("stat ello/SKILL.md: %v", err)
 	}
 	if !fi1.ModTime().Equal(past) {
-		t.Fatalf("expected idempotent skip to preserve SKILL.md mtime %v, got %v", past, fi1.ModTime())
+		t.Fatalf("expected idempotent skip to preserve ello/SKILL.md mtime %v, got %v", past, fi1.ModTime())
 	}
-	fi2, err := os.Stat(refPath)
+	fi2, err := os.Stat(helpPath)
 	if err != nil {
-		t.Fatalf("stat ref: %v", err)
+		t.Fatalf("stat ello-help/SKILL.md: %v", err)
 	}
 	if !fi2.ModTime().Equal(past) {
-		t.Fatalf("expected idempotent skip to preserve reference mtime %v, got %v", past, fi2.ModTime())
+		t.Fatalf("expected idempotent skip to preserve ello-help/SKILL.md mtime %v, got %v", past, fi2.ModTime())
 	}
 
 	// Stale content check: overwrite SKILL.md with outdated text and verify atomic refresh.
@@ -194,7 +190,7 @@ func TestEnsureBundledSkillsMaterializesIdempotentlyAndPreservesUserSkills(t *te
 	if _, err := EnsureBundledSkills(home); err != nil {
 		t.Fatalf("refresh EnsureBundledSkills: %v", err)
 	}
-	wantSkill, err := bundledElloSkillFS.ReadFile(path.Join(bundledEmbedRoot, "SKILL.md"))
+	wantSkill, err := bundledElloSkillFS.ReadFile(path.Join(bundledEmbedRoot, "ello", "SKILL.md"))
 	if err != nil {
 		t.Fatalf("read embedded SKILL.md: %v", err)
 	}
@@ -259,7 +255,23 @@ func TestEnsureBundledSkillsRejectsUnsafePathsAndSymlinks(t *testing.T) {
 		t.Fatalf("outsideFile was modified through symlink: err=%v content=%q", err, string(after))
 	}
 
-	// Case 3: symlinked ELLO_HOME itself must be rejected.
+	// Case 3: symlinked skills/ello/references must be rejected without touching outsideDir.
+	home2b := t.TempDir()
+	elloDir2b := filepath.Join(home2b, "skills", "ello")
+	if err := os.MkdirAll(elloDir2b, 0o755); err != nil {
+		t.Fatalf("mkdir skills/ello: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(elloDir2b, "references")); err != nil {
+		t.Fatalf("symlink references: %v", err)
+	}
+	if _, err := EnsureBundledSkills(home2b); !errors.Is(err, safefs.ErrUnsafePath) {
+		t.Fatalf("symlinked references/ = %v, want ErrUnsafePath", err)
+	}
+	if afterRef, rErr := os.ReadFile(outsideFile); rErr != nil || string(afterRef) != protectedContent {
+		t.Fatalf("outsideFile touched through symlinked references/: err=%v", rErr)
+	}
+
+	// Case 4: symlinked ELLO_HOME itself must be rejected.
 	home3Parent := t.TempDir()
 	symlinkedHome := filepath.Join(home3Parent, "home-link")
 	if err := os.Symlink(outsideDir, symlinkedHome); err != nil {
@@ -269,7 +281,7 @@ func TestEnsureBundledSkillsRejectsUnsafePathsAndSymlinks(t *testing.T) {
 		t.Fatalf("symlinked ELLO_HOME = %v, want ErrUnsafePath", err)
 	}
 
-	// Case 4: existing ELLO_HOME nested under a symlinked parent directory must
+	// Case 5: existing ELLO_HOME nested under a symlinked parent directory must
 	// be rejected before os.Lstat can traverse through the ancestor symlink.
 	outsideExistingHome := filepath.Join(outsideDir, "existing-ello-home")
 	if err := os.MkdirAll(outsideExistingHome, 0o755); err != nil {
@@ -312,7 +324,6 @@ func TestAssemblerFailClosedWhenBundledSkillsRejected(t *testing.T) {
 	if _, err := EnsureBundledSkills(home); !errors.Is(err, safefs.ErrUnsafePath) {
 		t.Fatalf("EnsureBundledSkills(poisoned) = %v, want ErrUnsafePath", err)
 	}
-	wantFallbackFooter := "- Full CLI reference & multi-step recipes: read `" + FallbackBundledSkillPath + "` (or run `ello <command> --help`)."
 
 	for _, tc := range []struct {
 		name string
@@ -349,8 +360,8 @@ func TestAssemblerFailClosedWhenBundledSkillsRejected(t *testing.T) {
 			if toolsLayer == nil {
 				t.Fatalf("tools layer missing")
 			}
-			if !strings.HasSuffix(toolsLayer.Content, wantFallbackFooter) {
-				t.Fatalf("expected fail-closed tools footer %q, got:\n%s", wantFallbackFooter, toolsLayer.Content)
+			if !strings.Contains(toolsLayer.Content, "ello skills get ello") {
+				t.Fatalf("tools layer must direct to live 'ello skills get ello', got:\n%s", toolsLayer.Content)
 			}
 			if strings.Contains(toolsLayer.Content, home) || strings.Contains(toolsLayer.Content, poisonedLink) {
 				t.Fatalf("tools layer leaked rejected poisoned skill path:\n%s", toolsLayer.Content)
@@ -362,7 +373,7 @@ func TestAssemblerFailClosedWhenBundledSkillsRejected(t *testing.T) {
 	}
 }
 
-func TestAssemblerToolsLayerInjectsBundledSkillPathAndAlignedCommands(t *testing.T) {
+func TestAssemblerToolsLayerSlimTokenBudgetAndLiveSkillRouting(t *testing.T) {
 	home := setupTestElloHome(t, "bot_01SKILL", "", "# Clean Bot\n", "")
 	materializedPath, err := EnsureBundledSkills(home)
 	if err != nil {
@@ -395,44 +406,39 @@ func TestAssemblerToolsLayerInjectsBundledSkillPathAndAlignedCommands(t *testing
 		t.Fatalf("tools layer missing")
 	}
 
-	wantFooter := "- Full CLI reference & multi-step recipes: read `" + materializedPath + "` (or run `ello <command> --help`)."
-	if !strings.HasSuffix(toolsLayer.Content, wantFooter) {
-		t.Fatalf("tools layer must end with %q, got:\n%s", wantFooter, toolsLayer.Content)
+	// Verify slim token budget (~350 tokens target, >= 45% smaller than ~735 tokens).
+	if toolsLayer.TokenEstimate > 380 {
+		t.Fatalf("tools layer token estimate = %d, want <= 380 tokens:\n%s", toolsLayer.TokenEstimate, toolsLayer.Content)
+	}
+	if toolsLayer.SourcePath != materializedPath {
+		t.Fatalf("tools SourcePath = %q, want %q", toolsLayer.SourcePath, materializedPath)
+	}
+	if strings.Contains(toolsLayer.Content, materializedPath) {
+		t.Fatalf("tools layer should route via 'ello skills get ello' instead of reading %q directly:\n%s", materializedPath, toolsLayer.Content)
 	}
 	if _, err := os.ReadFile(materializedPath); err != nil {
 		t.Fatalf("materialized skill path %q is not readable: %v", materializedPath, err)
 	}
 
 	for _, wantCmd := range []string{
-		"`ello whoami`",
-		"`ello session show`",
-		"`ello bot offer status <offer_id>`",
-		"`ello items share <id> --with <bot> [--access read|write]`",
-		"`ello ask list [--state pending|all]`",
-		"`ello memory write --topic '<topic>' --content '...'`",
-		"`ello mail send --to <bot|session> --kind <task|handoff|status|question> --body '...'`",
-		"`--to <self>`",
-		"`ello mail reply --to-msg <msg_id> --body '...'`",
-		"`ello worktree release <id>`",
+		"ello skills get ello",
+		"ello schema [query]",
+		"ello whoami",
+		"ello bot list",
+		"ello bot create --offer",
+		"ello items",
+		"ello approvals",
+		"ello delegate",
+		"ello terminal",
 	} {
 		if !strings.Contains(toolsLayer.Content, wantCmd) {
-			t.Fatalf("tools layer missing aligned CLI reference %s:\n%s", wantCmd, toolsLayer.Content)
+			t.Fatalf("tools layer missing aligned CLI reference %q:\n%s", wantCmd, toolsLayer.Content)
 		}
 	}
-
-	// Unconfigured ElloHome falls back cleanly to relative skills/ello/SKILL.md.
-	fallbackAsm := NewAssembler(Options{})
-	fallbackRes, err := fallbackAsm.Assemble(context.Background(), Input{
-		BotID:     "bot_01FALLBACK",
-		BotName:   "Fallback Bot",
-		SessionID: "sess_01FALLBACK",
-	})
-	if err != nil {
-		t.Fatalf("Assemble(fallback): %v", err)
-	}
-	wantFallbackFooter := "- Full CLI reference & multi-step recipes: read `skills/ello/SKILL.md` (or run `ello <command> --help`)."
-	if !strings.Contains(fallbackRes.FullText, wantFallbackFooter) {
-		t.Fatalf("expected fallback skill path %q in prompt:\n%s", wantFallbackFooter, fallbackRes.FullText)
+	for _, forbidden := range []string{"ello swarm", "ello space", "ello config"} {
+		if strings.Contains(toolsLayer.Content, forbidden) {
+			t.Fatalf("tools layer contains obsolete command %q:\n%s", forbidden, toolsLayer.Content)
+		}
 	}
 }
 

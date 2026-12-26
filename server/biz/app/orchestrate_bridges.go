@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"gorm.io/gorm"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
+	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
@@ -318,6 +318,16 @@ func (a *orchestrateSchedulerAdapter) ActiveRunID(sessionID string) string {
 	return ""
 }
 
+// RunDoneChannel exposes the closed-on-exit channel for runID so blocking
+// peer waits (e.g. `mail ask --wait`) can exit immediately when the target
+// run finishes without calling `mail reply`.
+func (a *orchestrateSchedulerAdapter) RunDoneChannel(runID string) <-chan struct{} {
+	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
+		return nil
+	}
+	return a.sessions.Scheduler().RunDoneChannel(runID)
+}
+
 // ReleaseLLMSlot releases the active run's concurrency slot while awaiting a peer reply.
 func (a *orchestrateSchedulerAdapter) ReleaseLLMSlot(ctx context.Context, runID, status, _, _ string) error {
 	if a == nil || a.slots == nil {
@@ -352,39 +362,26 @@ func (a *orchestrateSchedulerAdapter) CancelQueueItem(ctx context.Context, sessi
 	return err
 }
 
-const swarmCancelWaitGrace = 5 * time.Second
-
-// CancelDispatchRun removes any pending queued/steering run_queue_items for
-// dispatchID and stops an active run belonging to dispatchID (or its dedicated
-// delegation session) via RunScheduler's public methods, waiting up to a
-// bounded grace window for subprocess cleanup and concurrency-slot release.
-func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, sessionID, dispatchID, runID string) (bool, error) {
+// CancelDispatchRun removes all pending queued/steering run_queue_items on the
+// target delegation session and forcefully stops any active/steered/resumed
+// run via RunScheduler.StopSession (which applies the 3s grace + ForceKill
+// escalation and returns STOP_UNKNOWN if process exit cannot be confirmed).
+func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, sessionID, _, _ string) (bool, error) {
 	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
 		return false, nil
 	}
 	sid := strings.TrimSpace(sessionID)
-	did := strings.TrimSpace(dispatchID)
-	rid := strings.TrimSpace(runID)
 	if sid == "" {
 		return false, nil
 	}
 	sched := a.sessions.Scheduler()
 	cancelled := false
 
-	// 1. Remove any queued/steering queue items matching this dispatch first so
-	// stopping an active run cannot promote a stale queued entry for the same task.
+	// 1. Purge every pending/steering queue item on the delegation session so
+	// stopping the active run cannot promote a stale queued turn.
 	if items, err := sched.ListQueue(ctx, sid); err == nil {
-		expectedInputID := ""
-		if did != "" {
-			expectedInputID = "sdsp:" + did
-		}
 		for _, item := range items {
 			if item == nil {
-				continue
-			}
-			matchesDispatch := did != "" && item.DispatchID != nil && strings.TrimSpace(*item.DispatchID) == did
-			matchesInput := expectedInputID != "" && strings.TrimSpace(item.InputID) == expectedInputID
-			if !matchesDispatch && !matchesInput {
 				continue
 			}
 			if _, dErr := sched.DeleteQueueItem(ctx, sid, item.ID); dErr == nil {
@@ -393,23 +390,16 @@ func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, ses
 		}
 	}
 
-	// 2. Check whether the session has an active in-memory or DB run strictly
-	// belonging to this dispatch (never killing a foreground user turn or another
-	// dispatch's run on the same session).
-	if a.sessionActiveRunMatchesDispatch(ctx, sid, did, rid) {
-		_, stopped, err := sched.StopSession(ctx, sid)
-		if err != nil {
-			return cancelled, err
-		}
-		if stopped {
-			cancelled = true
-			waitCtx, cancelWait := context.WithTimeout(ctx, swarmCancelWaitGrace)
-			waitErr := sched.WaitActiveRun(waitCtx, sid)
-			cancelWait()
-			if waitErr != nil {
-				return cancelled, fmt.Errorf("worker run did not exit within %s grace window: %w", swarmCancelWaitGrace, waitErr)
-			}
-		}
+	// 2. Stop the target session's active/orphan run directly without strict
+	// dispatch_id filtering so LiveSteer, queued, and resumed turns are never
+	// left behind. StopSession enforces 3s ForceKill escalation and propagates
+	// ErrStopUnknown honestly if exit cannot be confirmed.
+	_, stopped, err := sched.StopSession(ctx, sid)
+	if err != nil {
+		return cancelled, err
+	}
+	if stopped {
+		cancelled = true
 	}
 	if a.onSessionCancelled != nil {
 		a.onSessionCancelled(sid)
@@ -417,57 +407,47 @@ func (a *orchestrateSchedulerAdapter) CancelDispatchRun(ctx context.Context, ses
 	return cancelled, nil
 }
 
-func (a *orchestrateSchedulerAdapter) sessionActiveRunMatchesDispatch(ctx context.Context, sessionID, dispatchID, runID string) bool {
-	sched := a.sessions.Scheduler()
-	activeID := sched.ActiveRunID(sessionID)
-	if activeID != nil {
-		aid := strings.TrimSpace(*activeID)
-		if runID != "" && aid == runID {
-			return true
-		}
-		if dispatchID == "" {
-			return runID == ""
-		}
-		if a.db == nil {
-			return false
-		}
-		r := a.db.ReaderQuery.Run
-		row, err := r.WithContext(ctx).Where(r.ID.Eq(aid)).First()
-		if err != nil || row == nil {
-			return false
-		}
-		return row.DispatchID != nil && strings.TrimSpace(*row.DispatchID) == dispatchID
-	}
+// harnessModelPoolValidator validates optional session-level model overrides
+// against the owner's discovered model pool for the target harness without
+// mutating Bot global defaults.
+type harnessModelPoolValidator struct {
+	registry *harnesssvc.Registry
+}
 
-	// Fallback: inspect ONLY the latest active DB run row (matching
-	// RunScheduler.cancelOrphanActiveRow's ORDER BY created_at DESC, id DESC) so
-	// StopSession can never mutate an unrelated orphan run on the same session.
-	if a.db == nil {
-		return false
+var _ ports.ModelPoolValidator = (*harnessModelPoolValidator)(nil)
+
+// ValidateSessionModel checks whether modelName belongs to the configured
+// model pool for harnessID.
+func (v *harnessModelPoolValidator) ValidateSessionModel(ctx context.Context, harnessID, modelName string) error {
+	if v == nil || v.registry == nil || strings.TrimSpace(modelName) == "" {
+		return nil
 	}
-	activeStatuses := []string{
-		string(scheduler.RunStatusRunning),
-		string(scheduler.RunStatusQueued),
-		string(scheduler.RunStatusWaitingForUser),
-		string(scheduler.RunStatusWaitingForPeer),
-	}
-	var latestActive model.Run
-	err := a.db.ReaderDB.WithContext(ctx).
-		Model(&model.Run{}).
-		Select("id, dispatch_id").
-		Where("session_id = ? AND status IN ?", sessionID, activeStatuses).
-		Order("created_at DESC, id DESC").
-		Take(&latestActive).Error
+	targetHarness := sse.NormalizeHarnessID(harnessID)
+	list, err := v.registry.ListHarnesses(ctx)
 	if err != nil {
-		return false
+		return err
 	}
-	if runID != "" && latestActive.ID == runID {
-		return true
+	wantModel := strings.TrimSpace(modelName)
+	for _, h := range list.Items {
+		if h.HarnessID != targetHarness {
+			continue
+		}
+		for _, m := range h.Models {
+			if strings.EqualFold(strings.TrimSpace(m.ModelID), wantModel) {
+				return nil
+			}
+		}
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("Model %q is not in the configured model pool for harness %q.", wantModel, targetHarness),
+		).WithDetails(map[string]string{
+			"field":      "model",
+			"harness_id": string(targetHarness),
+			"model":      wantModel,
+		})
 	}
-	if dispatchID != "" {
-		return latestActive.DispatchID != nil && strings.TrimSpace(*latestActive.DispatchID) == dispatchID
-	}
-	return runID == ""
+	return errno.ValidationError.WithMessage(
+		fmt.Sprintf("Harness %q is not registered.", harnessID),
+	)
 }
 
 // swarmWorktreeAdapter bridges orchestrate.WorktreePort to workspace.Service and DAL leases.
@@ -798,6 +778,9 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 				errMsg = &m
 			}
 		}
+	}
+	if scheduler.IsNoReplyText(summary) {
+		summary = ""
 	}
 	isAlert := status != "completed" || summaryIndicatesAlert(summary)
 	return ports.WorkflowExecutionOutcome{

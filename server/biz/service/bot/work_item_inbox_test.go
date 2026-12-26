@@ -47,65 +47,43 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 		t.Fatalf("NewInboxService: %v", err)
 	}
 
-	// Create root -> child -> grandchild (depth 3 OK), great-grandchild (depth 4 rejected).
+	// Flat WorkItems reject parent_item_id hierarchy and blocking dependencies.
 	root, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID: b.ID,
 		Title:      "Ship Work Item",
 		DoneMeans:  "All Go tests green",
 		Priority:   workitem.PriorityP1,
 	})
-	if err != nil || root.Depth != 1 {
+	if err != nil || root.Depth != 1 || root.ParentItemID != nil {
 		t.Fatalf("create root: %+v err=%v", root, err)
-	}
-	child, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:   b.ID,
-		ParentItemID: strPtr(root.ID),
-		Title:        "Permission lexer",
-	})
-	if err != nil || child.Depth != 2 {
-		t.Fatalf("create child: %+v err=%v", child, err)
-	}
-	grand, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:   b.ID,
-		ParentItemID: strPtr(child.ID),
-		Title:        "NTFS ADS tests",
-	})
-	if err != nil || grand.Depth != 3 {
-		t.Fatalf("create grandchild: %+v err=%v", grand, err)
 	}
 	if _, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID:   b.ID,
-		ParentItemID: strPtr(grand.ID),
-		Title:        "Too deep",
-	}); !errors.Is(err, errno.ItemTreeDepthExceeded) {
-		t.Fatalf("expected ItemTreeDepthExceeded, got %v", err)
+		ParentItemID: strPtr(root.ID),
+		Title:        "Hierarchy rejected",
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for parent_item_id on flat item, got %v", err)
 	}
 
-	// Dependency cycle detection (A -> B -> A).
-	depA, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Dep A"})
+	itemA, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Item A"})
 	if err != nil {
-		t.Fatalf("create depA: %v", err)
+		t.Fatalf("create itemA: %v", err)
 	}
-	depB, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Dep B", DependsOnItemIDs: []string{depA.ID}})
-	if err != nil {
-		t.Fatalf("create depB: %v", err)
+	if _, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID:       b.ID,
+		Title:            "Dep rejected",
+		DependsOnItemIDs: []string{itemA.ID},
+	}); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for depends_on_item_ids on flat item, got %v", err)
 	}
-	if _, err := wiSvc.AddDependency(ctx, depA.ID, depB.ID); !errors.Is(err, errno.ItemDependencyCycle) {
-		t.Fatalf("expected ItemDependencyCycle, got %v", err)
+	if _, err := wiSvc.AddDependency(ctx, itemA.ID, root.ID); !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected ValidationError for AddDependency on flat item, got %v", err)
 	}
 
-	// Closing gate blocks depB -> done while depA is not done.
+	// AskNeedsYou transitions itemA -> needs_you and binds a pending choice inbox item.
 	doneSt := workitem.StatusDone
-	if _, err := wiSvc.UpdateItem(ctx, depB.ID, workitem.UpdateInput{
-		ExpectedRevision: depB.Revision,
-		Status:           &doneSt,
-	}); !errors.Is(err, errno.WorkItemGateFailed) {
-		t.Fatalf("expected WorkItemGateFailed due to incomplete dependency, got %v", err)
-	}
-
-	// AskNeedsYou transitions depA -> needs_you and binds a pending choice inbox item.
-	askRes, err := wiSvc.AskNeedsYou(ctx, depA.ID, workitem.AskNeedsYouInput{
-		ExpectedRevision: depA.Revision,
+	askRes, err := wiSvc.AskNeedsYou(ctx, itemA.ID, workitem.AskNeedsYouInput{
+		ExpectedRevision: itemA.Revision,
 		Question:         "Which transport should we use?",
 		Options: []inbox.ChoiceOption{
 			{ID: "std", Label: "standard.NewTransporter", Recommended: true},
@@ -117,31 +95,40 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 		t.Fatalf("AskNeedsYou failed: %+v err=%v", askRes, err)
 	}
 
-	// Closing depA fails while linked choice inbox item is still pending.
-	if _, err := wiSvc.UpdateItem(ctx, depA.ID, workitem.UpdateInput{
+	// waiting must NOT overwrite an active needs_you item without force.
+	waitSt := workitem.StatusWaiting
+	if _, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
+		ExpectedRevision: askRes.Item.Revision,
+		Status:           &waitSt,
+	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+		t.Fatalf("expected WorkItemIllegalTransition for needs_you -> waiting, got %v", err)
+	}
+
+	// Closing itemA fails while linked choice inbox item is still pending.
+	if _, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
 		ExpectedRevision: askRes.Item.Revision,
 		Status:           &doneSt,
 	}); !errors.Is(err, errno.WorkItemGateFailed) {
 		t.Fatalf("expected WorkItemGateFailed due to pending inbox link, got %v", err)
 	}
 
-	// Resolve linked choice inbox item -> depA can now close -> depB can now close!
+	// Resolve linked choice inbox item -> itemA can now close!
 	if _, err := inboxSvc.Resolve(ctx, askRes.InboxItem.ID, inbox.ResolveInput{
 		Decision: map[string]any{"decision": "selected", "selected_option_ids": []string{"std"}},
 	}); err != nil {
 		t.Fatalf("Resolve linked choice: %v", err)
 	}
-	depADone, err := wiSvc.UpdateItem(ctx, depA.ID, workitem.UpdateInput{
+	depADone, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
 		ExpectedRevision: askRes.Item.Revision,
 		Status:           &doneSt,
 	})
 	if err != nil || depADone.Status != workitem.StatusDone || depADone.ClosedAt == nil {
-		t.Fatalf("expected depA done, got %+v err=%v", depADone, err)
+		t.Fatalf("expected itemA done, got %+v err=%v", depADone, err)
 	}
 
 	// Terminal status transition without force -> WorkItemIllegalTransition (409).
 	inProg := workitem.StatusInProgress
-	if _, err := wiSvc.UpdateItem(ctx, depA.ID, workitem.UpdateInput{
+	if _, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
 		ExpectedRevision: depADone.Revision,
 		Status:           &inProg,
 	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
@@ -591,22 +578,17 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 		t.Fatalf("NewWorkItemService: %v", err)
 	}
 
-	parent, err := wiSvc.CreateItem(ctx, workitem.CreateInput{OwnerBotID: b.ID, Title: "Parent"})
-	if err != nil {
-		t.Fatalf("Create parent: %v", err)
-	}
 	child, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:   b.ID,
-		ParentItemID: strPtr(parent.ID),
-		ProjectID:    strPtr(projID),
-		Title:        "Child",
-		Description:  "Initial desc",
-		DoneMeans:    "Initial done means",
-		Status:       workitem.StatusDone,
-		WaitingNote:  strPtr("Waiting on CI"),
+		OwnerBotID:  b.ID,
+		ProjectID:   strPtr(projID),
+		Title:       "Flat Item",
+		Description: "Initial desc",
+		DoneMeans:   "Initial done means",
+		Status:      workitem.StatusDone,
+		WaitingNote: strPtr("Waiting on CI"),
 	})
 	if err != nil || child.ClosedAt == nil {
-		t.Fatalf("Create child: %+v err=%v", child, err)
+		t.Fatalf("Create flat item: %+v err=%v", child, err)
 	}
 
 	inProg := workitem.StatusInProgress
@@ -883,10 +865,10 @@ func TestComputeArgsHashNumberCanonicalization(t *testing.T) {
 	}
 }
 
-// TestWorkItemMalformedVerificationPolicyFailsClosed verifies that corrupted
-// verification_policy_json on either work_items or linked swarm_tasks blocks
-// marking a work item done instead of silently bypassing verification gates.
-func TestWorkItemMalformedVerificationPolicyFailsClosed(t *testing.T) {
+// TestWorkItemUnfinishedDelegationClosingGate verifies that an unfinished
+// linked delegation blocks marking a work item done unless force+force_reason
+// is provided, while a completed delegation allows closing cleanly.
+func TestWorkItemUnfinishedDelegationClosingGate(t *testing.T) {
 	ctx := context.Background()
 	db := openTestDBPair(t)
 	home := t.TempDir()
@@ -904,57 +886,48 @@ func TestWorkItemMalformedVerificationPolicyFailsClosed(t *testing.T) {
 		t.Fatalf("NewWorkItemService: %v", err)
 	}
 
-	// Case 1: Malformed verification_policy_json on the work item itself.
-	item1, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID: b.ID,
-		Title:      "Item with corrupted policy",
-	})
-	if err != nil {
-		t.Fatalf("CreateItem 1: %v", err)
-	}
-	if _, err := db.WriterQuery.WorkItem.WithContext(ctx).
-		Where(db.WriterQuery.WorkItem.ID.Eq(item1.ID)).
-		Update(db.WriterQuery.WorkItem.VerificationPolicyJSON, "{not-valid-json"); err != nil {
-		t.Fatalf("corrupt work item verification_policy_json: %v", err)
-	}
-	doneSt := workitem.StatusDone
-	if _, err := wiSvc.UpdateItem(ctx, item1.ID, workitem.UpdateInput{
-		ExpectedRevision: item1.Revision,
-		Status:           &doneSt,
-	}); !errors.Is(err, errno.WorkItemGateFailed) {
-		t.Fatalf("expected WorkItemGateFailed for malformed item verification_policy_json, got %v", err)
-	}
-
-	// Case 2: Malformed verification_policy_json on a linked completed swarm task.
 	now := db.NowISO()
 	taskID := constants.MustNewPrefixedID(constants.PrefixSwarmTask)
-	badPolicy := `{"require_independent_review":`
 	if err := db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
-		ID:                     taskID,
-		SwarmID:                "swm_test",
-		CoordinatorSessionID:   *b.HomeSessionID,
-		Title:                  "Task with corrupted policy",
-		Status:                 "completed",
-		VerificationPolicyJSON: &badPolicy,
-		Revision:               1,
-		CreatedAt:              now,
-		UpdatedAt:              now,
+		ID:                   taskID,
+		SwarmID:              "swm_test",
+		CoordinatorSessionID: *b.HomeSessionID,
+		Title:                "Running delegated work",
+		Status:               "running",
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}); err != nil {
 		t.Fatalf("seed swarm task: %v", err)
 	}
-	item2, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+	item, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID:  b.ID,
 		SwarmTaskID: &taskID,
-		Title:       "Item linked to corrupted swarm task",
+		Title:       "Item linked to running delegation",
 	})
 	if err != nil {
-		t.Fatalf("CreateItem 2: %v", err)
+		t.Fatalf("CreateItem: %v", err)
 	}
-	if _, err := wiSvc.UpdateItem(ctx, item2.ID, workitem.UpdateInput{
-		ExpectedRevision: item2.Revision,
+	doneSt := workitem.StatusDone
+	if _, err := wiSvc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		ExpectedRevision: item.Revision,
 		Status:           &doneSt,
 	}); !errors.Is(err, errno.WorkItemGateFailed) {
-		t.Fatalf("expected WorkItemGateFailed for malformed swarm task verification_policy_json, got %v", err)
+		t.Fatalf("expected WorkItemGateFailed for running delegation, got %v", err)
+	}
+
+	// Completing the delegation unblocks closing without verification_receipts.
+	if _, err := db.WriterQuery.SwarmTask.WithContext(ctx).
+		Where(db.WriterQuery.SwarmTask.ID.Eq(taskID)).
+		Update(db.WriterQuery.SwarmTask.Status, "completed"); err != nil {
+		t.Fatalf("complete swarm task: %v", err)
+	}
+	closed, err := wiSvc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
+		ExpectedRevision: item.Revision,
+		Status:           &doneSt,
+	})
+	if err != nil || closed.Status != workitem.StatusDone {
+		t.Fatalf("expected item done after delegation completed, got %+v err=%v", closed, err)
 	}
 }
 
@@ -1143,42 +1116,34 @@ func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T
 		t.Fatalf("expected ValidationError for direct needs_you creation, got %v", err)
 	}
 
-	// ListItems and InternalListItems both expose blocked_by_item_ids accurately.
-	upstream, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
+	// ListItems and InternalListItems return flat items with empty blocked_by_item_ids.
+	flatItem, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
 		OwnerBotID: b.ID,
-		Title:      "Upstream task",
+		Title:      "Flat task",
 	})
 	if err != nil {
-		t.Fatalf("CreateItem upstream: %v", err)
-	}
-	downstream, err := wiSvc.CreateItem(ctx, workitem.CreateInput{
-		OwnerBotID:       b.ID,
-		Title:            "Downstream task",
-		DependsOnItemIDs: []string{upstream.ID},
-	})
-	if err != nil {
-		t.Fatalf("CreateItem downstream: %v", err)
+		t.Fatalf("CreateItem flatItem: %v", err)
 	}
 
 	pubList, err := wiSvc.ListItems(ctx, workitem.ListOptions{OwnerBotID: &b.ID})
 	if err != nil {
 		t.Fatalf("ListItems: %v", err)
 	}
-	foundDownstream := false
+	found := false
 	for _, it := range pubList.Items {
-		if it.ID == downstream.ID {
-			foundDownstream = true
-			if len(it.BlockedByItemIDs) != 1 || it.BlockedByItemIDs[0] != upstream.ID {
-				t.Fatalf("expected blocked_by_item_ids=[%s], got %v", upstream.ID, it.BlockedByItemIDs)
+		if it.ID == flatItem.ID {
+			found = true
+			if it.Depth != 1 || it.ParentItemID != nil || len(it.BlockedByItemIDs) != 0 {
+				t.Fatalf("expected flat item metadata, got %+v", it)
 			}
 		}
 	}
-	if !foundDownstream {
-		t.Fatalf("downstream item %s not returned in ListItems", downstream.ID)
+	if !found {
+		t.Fatalf("flat item %s not returned in ListItems", flatItem.ID)
 	}
 
 	intList, err := wiSvc.InternalListItems(ctx, workitem.InternalCallerScope{
-		RunID:     "run_list_dep",
+		RunID:     "run_list_flat",
 		SessionID: *b.HomeSessionID,
 		BotID:     b.ID,
 	}, workitem.ListOptions{})
@@ -1187,15 +1152,15 @@ func TestWorkItemCreateRejectsOrphanNeedsYouAndListReturnsBlockedBy(t *testing.T
 	}
 	foundInternal := false
 	for _, it := range intList.Items {
-		if it.ID == downstream.ID {
+		if it.ID == flatItem.ID {
 			foundInternal = true
-			if len(it.BlockedByItemIDs) != 1 || it.BlockedByItemIDs[0] != upstream.ID {
-				t.Fatalf("expected internal blocked_by_item_ids=[%s], got %v", upstream.ID, it.BlockedByItemIDs)
+			if it.Depth != 1 || len(it.BlockedByItemIDs) != 0 {
+				t.Fatalf("expected flat internal item, got %+v", it)
 			}
 		}
 	}
 	if !foundInternal {
-		t.Fatalf("downstream item %s not returned in InternalListItems", downstream.ID)
+		t.Fatalf("flat item %s not returned in InternalListItems", flatItem.ID)
 	}
 }
 

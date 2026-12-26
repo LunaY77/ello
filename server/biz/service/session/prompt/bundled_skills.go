@@ -16,21 +16,22 @@ import (
 )
 
 const (
-	// FallbackBundledSkillPath is injected into the Tools prompt layer when no
-	// Ello home directory is configured.
+	// FallbackBundledSkillPath is returned by BundledSkillPath when no Ello
+	// home directory is configured or when path safety checks reject the home.
 	FallbackBundledSkillPath = "skills/ello/SKILL.md"
 
-	bundledEmbedRoot  = "bundled/ello"
-	bundledTargetRoot = "skills/ello"
-	bundledDirPerm    = fs.FileMode(0o755)
-	bundledFilePerm   = fs.FileMode(0o644)
+	bundledEmbedRoot = "bundled"
+	bundledDirPerm   = fs.FileMode(0o755)
+	bundledFilePerm  = fs.FileMode(0o644)
 )
 
-//go:embed bundled/ello
+var bundledSkillTopics = []string{"ello", "ello-help"}
+
+//go:embed bundled/ello/SKILL.md bundled/ello-help/SKILL.md
 var bundledElloSkillFS embed.FS
 
 // BundledSkillPath returns the canonical absolute path to the materialized
-// official Ello CLI skill document under elloHome, or FallbackBundledSkillPath
+// official Ello CLI skill stub under elloHome, or FallbackBundledSkillPath
 // when elloHome is empty or any path component fails safety validation.
 func BundledSkillPath(elloHome string) string {
 	trimmed := strings.TrimSpace(elloHome)
@@ -57,7 +58,7 @@ func BundledSkillPath(elloHome string) string {
 			return FallbackBundledSkillPath
 		}
 		defer func() { _ = sb.Close() }()
-		if _, absSkill, resErr := sb.Resolve(path.Join(bundledTargetRoot, "SKILL.md"), false); resErr == nil {
+		if _, absSkill, resErr := sb.Resolve("skills/ello/SKILL.md", false); resErr == nil {
 			return absSkill
 		}
 		return FallbackBundledSkillPath
@@ -71,20 +72,22 @@ func BundledSkillPath(elloHome string) string {
 	return filepath.Join(filepath.Clean(absHome), "skills", "ello", "SKILL.md")
 }
 
-// EnsureBundledSkills materializes the embedded official Ello skill bundle
-// (`SKILL.md` and `references/*.md`) atomically into `$ELLO_HOME/skills/ello/`
-// and returns the canonical absolute path to `$ELLO_HOME/skills/ello/SKILL.md`.
+// EnsureBundledSkills materializes the two minimal generated official skill
+// stubs (`skills/ello/SKILL.md` and `skills/ello-help/SKILL.md`) atomically
+// under `$ELLO_HOME/skills/` and returns the canonical absolute path to
+// `$ELLO_HOME/skills/ello/SKILL.md`.
 //
 // Security & idempotency invariants:
-//   - Confines all directory creation and writes inside `$ELLO_HOME` via
-//     pkg/safefs (Go 1.25 os.OpenRoot + symlink and Windows NTFS Directory
-//     Junction rejection across every path component).
-//   - Only touches files under `$ELLO_HOME/skills/ello/`; user-defined skills
-//     under sibling `$ELLO_HOME/skills/<other>/` directories and sensitive home
-//     files (`ello.db`, `api.token`) are never inspected or modified.
+//   - Confines all directory creation, writes, and stray static reference
+//     cleanup inside `$ELLO_HOME` via pkg/safefs (Go 1.25 os.OpenRoot +
+//     symlink and Windows NTFS Directory Junction rejection across every path
+//     component).
+//   - Only touches `$ELLO_HOME/skills/ello/` and `$ELLO_HOME/skills/ello-help/`;
+//     user-defined skills under sibling `$ELLO_HOME/skills/<other>/` and
+//     sensitive home files (`ello.db`, `api.token`) are never inspected or modified.
 //   - Uses 0755 directory permissions and 0644 file permissions via atomic
 //     temp-file replacement, skipping files whose on-disk bytes already match
-//     the embedded payload so restarts incur zero unnecessary writes.
+//     the embedded stub so restarts incur zero unnecessary writes.
 func EnsureBundledSkills(elloHome string) (string, error) {
 	trimmed := strings.TrimSpace(elloHome)
 	if trimmed == "" {
@@ -110,33 +113,77 @@ func EnsureBundledSkills(elloHome string) (string, error) {
 	if err := ensureSafeSubdir(sb, "skills"); err != nil {
 		return "", err
 	}
-	if err := ensureSafeSubdir(sb, bundledTargetRoot); err != nil {
-		return "", err
+	for _, topic := range bundledSkillTopics {
+		targetDir := path.Join("skills", topic)
+		if err := ensureSafeSubdir(sb, targetDir); err != nil {
+			return "", err
+		}
+		embedPath := path.Join(bundledEmbedRoot, topic, "SKILL.md")
+		data, readErr := bundledElloSkillFS.ReadFile(embedPath)
+		if readErr != nil {
+			return "", fmt.Errorf("read embedded skill %s: %w", embedPath, readErr)
+		}
+		if err := syncBundledFile(sb, path.Join(targetDir, "SKILL.md"), data); err != nil {
+			return "", err
+		}
 	}
 
-	if err := fs.WalkDir(bundledElloSkillFS, bundledEmbedRoot, func(embedPath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel := strings.TrimPrefix(embedPath, bundledEmbedRoot)
-		rel = strings.TrimPrefix(rel, "/")
-		if rel == "" {
-			return nil
-		}
-		targetRel := path.Join(bundledTargetRoot, rel)
-		if d.IsDir() {
-			return ensureSafeSubdir(sb, targetRel)
-		}
-		data, err := bundledElloSkillFS.ReadFile(embedPath)
-		if err != nil {
-			return fmt.Errorf("read embedded skill %s: %w", embedPath, err)
-		}
-		return syncBundledFile(sb, targetRel, data)
-	}); err != nil {
+	if err := removeStaleBundledReferences(sb, "skills/ello/references"); err != nil {
 		return "", err
 	}
 
 	return filepath.Join(sb.RootDir(), "skills", "ello", "SKILL.md"), nil
+}
+
+// removeStaleBundledReferences cleans up static markdown files previously
+// materialized under `$ELLO_HOME/skills/ello/references` without ever
+// traversing symlinks or Windows NTFS Directory Junctions.
+func removeStaleBundledReferences(sb *safefs.Sandbox, relSlash string) error {
+	_, absDir, err := sb.Resolve(relSlash, false)
+	if err != nil {
+		return fmt.Errorf("validate stale bundled references dir %q: %w", relSlash, err)
+	}
+	fi, statErr := os.Lstat(absDir)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("lstat stale bundled references dir %q: %w", relSlash, statErr)
+	}
+	if linkErr := safefs.AssertNotReparseOrSymlink(absDir, fi); linkErr != nil {
+		return fmt.Errorf("stale bundled references dir %q: %w", relSlash, linkErr)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: bundled references path %q is not a directory", safefs.ErrUnsafePath, relSlash)
+	}
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		return fmt.Errorf("read stale bundled references dir %q: %w", relSlash, err)
+	}
+	for _, entry := range entries {
+		childRel := path.Join(relSlash, entry.Name())
+		_, childAbs, rErr := sb.Resolve(childRel, false)
+		if rErr != nil {
+			return fmt.Errorf("validate stale bundled reference %q: %w", childRel, rErr)
+		}
+		cfi, cErr := os.Lstat(childAbs)
+		if cErr != nil {
+			return fmt.Errorf("lstat stale bundled reference %q: %w", childRel, cErr)
+		}
+		if linkErr := safefs.AssertNotReparseOrSymlink(childAbs, cfi); linkErr != nil {
+			return fmt.Errorf("stale bundled reference %q: %w", childRel, linkErr)
+		}
+		if cfi.IsDir() {
+			return fmt.Errorf("%w: unexpected subdirectory %q in bundled references", safefs.ErrUnsafePath, childRel)
+		}
+		if err := sb.OSRoot().Remove(childRel); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove stale bundled reference %q: %w", childRel, err)
+		}
+	}
+	if err := sb.OSRoot().Remove(relSlash); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove stale bundled references dir %q: %w", relSlash, err)
+	}
+	return nil
 }
 
 func ensureSafeRootDir(absHome string) error {

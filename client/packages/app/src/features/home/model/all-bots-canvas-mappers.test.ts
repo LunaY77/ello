@@ -143,6 +143,8 @@ function makeSession(
     overrides: {},
     parent_call_id: null,
     parent_session_id: null,
+    pending_ask_count: 0,
+    pending_inbox_count: 0,
     pinned: false,
     project_id: null,
     queued_count: 0,
@@ -152,6 +154,7 @@ function makeSession(
     title: 'Session title',
     unread_count: 0,
     updated_at: minutesAgo(5),
+    work_item_count: 0,
     worktree_id: null,
     ...overrides,
   };

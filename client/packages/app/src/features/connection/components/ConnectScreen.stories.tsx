@@ -75,18 +75,28 @@ type Story = StoryObj<typeof meta>;
 /** 场景 2A：配对接入页（本机服务 + 粘贴配对链接 + 折叠手动入口；亮/暗双主题自动覆盖）。 */
 export const Default: Story = {};
 
-/** 粘贴有效配对链接后的即时解析预览条（端点 + fp + 角色胶囊）。 */
+/** 粘贴有效配对链接后的即时解析预览条（端点 + fp，自动折叠手动区、零角色角标）。 */
 export const PairingParsed: Story = {
   args: {
     initialPairingUri: SAMPLE_VALID_URI,
   },
 };
 
-/** 展开次级「手动填写地址与 Token」表单态。 */
+/** 展开次级「手动填写地址与 Token」表单态（远端接入无本机服务时）。 */
 export const ManualExpanded: Story = {
   args: {
     defaultManualOpen: true,
+    previous: null,
   },
+  decorators: [
+    (Story) => (
+      <ConnectionContext.Provider
+        value={createStoryConnection({ localAvailable: false })}
+      >
+        <Story />
+      </ConnectionContext.Provider>
+    ),
+  ],
 };
 
 /** 验签失败 / 配对码失效时的纯单色 `.security-surface` 提示条。 */

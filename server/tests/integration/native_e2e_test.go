@@ -28,8 +28,8 @@ func TestWiredAppNativeSkillsObservabilityAndCORS(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("USERPROFILE", tmp)
 
-	// Seed a personal skill under isolated HOME/.ello/skills.
-	skillDir := filepath.Join(tmp, ".ello", "skills", "smoke-skill")
+	// Seed a personal skill under isolated DataDir/skills.
+	skillDir := filepath.Join(tmp, "skills", "smoke-skill")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatalf("mkdir skill dir: %v", err)
 	}

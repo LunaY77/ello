@@ -36,7 +36,7 @@ export interface UseLiveUsageOptions {
   readonly defaultHarnessFilter?: HarnessId | 'all';
   /** 初始趋势指标（默认 `'cost'`）。 */
   readonly defaultTrendMetric?: UsageTrendMetric;
-  /** 初始明细分解页签（默认 `'model'`）。 */
+  /** 初始明细分解页签（默认 `'bot'`）。 */
   readonly defaultBreakdownTab?: UsageBreakdownTab;
   /** 是否启用远端查询（默认 `true`）。 */
   readonly enabled?: boolean;
@@ -88,7 +88,7 @@ export function useLiveUsage(
     defaultBotFilter = 'all',
     defaultHarnessFilter = 'all',
     defaultTrendMetric = 'cost',
-    defaultBreakdownTab = 'model',
+    defaultBreakdownTab = 'bot',
     enabled = true,
   } = options;
 

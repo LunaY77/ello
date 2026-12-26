@@ -47,6 +47,18 @@ func parseAskJSON(raw *string, commentID, createdAt string) *AskPayload {
 	return &payload
 }
 
+func parseProgressJSON(raw *string, commentID string) *ProgressPayload {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil
+	}
+	var payload ProgressPayload
+	if err := json.Unmarshal([]byte(*raw), &payload); err != nil {
+		slog.Warn("workitem: failed to decode comment progress_json", "comment_id", commentID, "error", err)
+		return nil
+	}
+	return &payload
+}
+
 func rowToCommentView(c *model.WorkItemComment) CommentView {
 	kind := CommentKind(c.Kind)
 	if kind == "" {
@@ -61,6 +73,7 @@ func rowToCommentView(c *model.WorkItemComment) CommentView {
 		Body:             c.Body,
 		Attachments:      parseStringSliceJSON(c.AttachmentsJSON, c.ID),
 		Ask:              parseAskJSON(c.AskJSON, c.ID, c.CreatedAt),
+		Progress:         parseProgressJSON(c.ProgressJSON, c.ID),
 		ReplyToCommentID: c.ReplyToCommentID,
 		ReplyToQuestion:  c.ReplyToQuestion,
 		CreatedAt:        c.CreatedAt,

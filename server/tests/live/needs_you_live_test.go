@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,6 +28,7 @@ import (
 //  4. `ello ask` WITHOUT `--item` or `--option` auto-creates a bound work item
 //     with empty options (`[]`) and unblocks when answered with pure free text.
 func TestL1NeedsYouWorkItemAskAndCommentAnswer(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 
 	var (
@@ -49,7 +49,7 @@ func TestL1NeedsYouWorkItemAskAndCommentAnswer(t *testing.T) {
 	}
 	askCmd2 := `ello ask --question "Provide custom release tag" --wait --timeout 30 --json`
 
-	llmServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	llmServer := newLiveMockServer(t, func(w http.ResponseWriter, r *http.Request, _ <-chan struct{}) {
 		body, _ := io.ReadAll(r.Body)
 		var reqPayload struct {
 			Messages []struct {
@@ -150,8 +150,7 @@ func TestL1NeedsYouWorkItemAskAndCommentAnswer(t *testing.T) {
 		if flusher != nil {
 			flusher.Flush()
 		}
-	}))
-	defer llmServer.Close()
+	})
 
 	homeDir := t.TempDir()
 	elloHome := filepath.Join(homeDir, "ello-home")

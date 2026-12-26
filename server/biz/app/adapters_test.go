@@ -2,11 +2,8 @@ package app_test
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,7 +16,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/middleware"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
-	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
@@ -63,59 +59,6 @@ func TestIdempotencyStoreAdapterSQLitePersistence(t *testing.T) {
 	}
 	if got.StatusCode != rec.StatusCode || got.ContentType != rec.ContentType || string(got.Response) != string(rec.Response) {
 		t.Fatalf("round-trip mismatch: got=%+v want=%+v", got, rec)
-	}
-}
-
-func TestNetGuardPeerClassifierAndTailscaleWhoIs(t *testing.T) {
-	ctx := context.Background()
-
-	tsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/localapi/v0/whois" || r.Header.Get("Sec-Tailscale") != "localapi" {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if r.URL.Query().Get("addr") == "100.64.1.10" {
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Node":        map[string]any{"ID": 1, "Name": "phone.ts.net."},
-				"UserProfile": map[string]any{"LoginName": "owner@example.com"},
-			})
-			return
-		}
-		http.NotFound(w, r)
-	}))
-	defer tsSrv.Close()
-
-	tsClient := netguard.NewTailscaleClient(netguard.TailscaleConfig{
-		BaseURL: tsSrv.URL,
-		Timeout: 2 * time.Second,
-	})
-	classifier := app.NewNetGuardPeerClassifier(app.PeerClassifierConfig{
-		Policy:                netguard.SourcePolicy{AllowPublic: false, RefusePublic: true},
-		TailscaleClient:       tsClient,
-		RequireTailscaleWhoIs: true,
-	})
-
-	cases := []struct {
-		name       string
-		ip         string
-		wantAllow  bool
-		wantReason string
-	}{
-		{name: "loopback_allowed", ip: "127.0.0.1", wantAllow: true},
-		{name: "lan_allowed", ip: "192.168.1.50", wantAllow: true},
-		{name: "tailscale_known_peer_allowed", ip: "100.64.1.10", wantAllow: true},
-		{name: "tailscale_unknown_peer_denied", ip: "100.64.1.99", wantAllow: false, wantReason: "tailscale_whois_denied"},
-		{name: "public_ip_denied", ip: "203.0.113.10", wantAllow: false, wantReason: "network_boundary_denied"},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			addr := netip.MustParseAddr(tc.ip)
-			allowed, reason := classifier.IsAllowedPeer(ctx, addr)
-			if allowed != tc.wantAllow || reason != tc.wantReason {
-				t.Fatalf("IsAllowedPeer(%s) = (%v, %q), want (%v, %q)", tc.ip, allowed, reason, tc.wantAllow, tc.wantReason)
-			}
-		})
 	}
 }
 

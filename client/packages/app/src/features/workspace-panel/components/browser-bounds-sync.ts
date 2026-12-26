@@ -226,17 +226,20 @@ export function createBrowserBoundsSyncScheduler(
 
   const reqFrame =
     options.requestFrame ??
-    ((cb: () => void) =>
-      typeof requestAnimationFrame === 'function'
-        ? requestAnimationFrame(cb)
-        : (setTimeout(cb, 16) as unknown as number));
+    ((cb: () => void) => {
+      if (typeof requestAnimationFrame === 'function') {
+        return requestAnimationFrame(cb);
+      }
+      const timer: unknown = setTimeout(cb, 16);
+      return Number(timer);
+    });
   const cancelFrame =
     options.cancelFrame ??
     ((id: number) => {
       if (typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(id);
       } else {
-        clearTimeout(id as unknown as ReturnType<typeof setTimeout>);
+        clearTimeout(id);
       }
     });
 

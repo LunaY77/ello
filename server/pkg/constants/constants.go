@@ -35,6 +35,7 @@ const (
 	PrefixSwarmDispatch       = "sdsp_"
 	PrefixVerificationReceipt = "vrc_"
 	PrefixOnceWait            = "wait_"
+	PrefixEventWait           = "ewait_"
 	PrefixBotMessage          = "bmsg_"
 	PrefixMailThread          = "mthd_"
 	PrefixWorkItem            = "witem_"

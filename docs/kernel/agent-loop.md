@@ -15,7 +15,7 @@
 | **工具与权限门禁** | `Tools`、`Approval`、`WorkDir`、`MaxParallelRead` | `*tool.Registry` / `agent.ApprovalHook` / 默认并发读 `8` | 管理已注册工具集合、单路径写互斥与外部人工审批挂起钩子 |
 | **上下文预算器** | `Compactor` | `*compaction.Compactor`（可选） | 每轮请求前执行双水位裁剪与摘要压缩，并在上游报溢出时执行被动压缩 |
 | **流式重试策略** | `Retry` | `provider.RetryPolicy`（默认 `5` / `3` 次） | 区分“首帧前请求失败”与“流输出中途断连”两套独立退避预算 |
-| **运行安全上限** | `Guard` | `loop.GuardConfig`（默认最多 `50` 轮） | 限制单次 Run 最大轮次、总 Token 预算、总超时，并检测重复调用与乒乓死循环 |
+| **运行安全上限** | `Guard` | `loop.GuardConfig`（默认最多 `200` 轮） | 限制单次 Run 最大轮次、总 Token 预算与总超时，并在完全同参同失败死循环或压缩空转时直接熔断 |
 
 运行期可变状态全部封装在单次调用传入的 `*loop.RunState` 中：
 - 维护系统消息 `System`、完整对话历史 `History`、累计 `UsageTotals`、单调递增事件序号 `Sequence` 与线程安全的转向指令队列 `Steer`；
@@ -46,8 +46,8 @@ stateDiagram-v2
     TruncatedToolRecovery --> Failed: 超过 2 次仍截断 (ErrKindIncompleteResponse)
 
     StreamModel --> DispatchTools: 模型产出合法 ToolCalls
-    DispatchTools --> LoopTripped: LoopGuard 判定 Trip (重复>=5 / 连败>=7 / 乒乓未解)
-    DispatchTools --> TurnCheck: 1对1 写入 Tool 结果 (+ 可选 LoopGuard Nudge 纠偏提醒)
+    DispatchTools --> LoopTripped: LoopGuard 判定 Trip (连续>=8次完全同参同失败)
+    DispatchTools --> TurnCheck: 1对1 写入 Tool 结果 (零历史说教注入)
 
     StreamModel --> AutoContinue: 无工具调用，命中截断续写(<=2) / 纯推理空输出重试(<=1) / 新 Steer
     AutoContinue --> TurnCheck: 追加提醒或排空 Steer 进入下一轮
@@ -68,19 +68,17 @@ stateDiagram-v2
 
 ### 2.2 `LoopGuard` 死循环与空转熔断真值表（`server/pkg/agent/loop/`）
 
-`LoopGuard` 对每轮工具调用按 `(tool_name, canonical_json_args)` 计算与空白符/键顺序无关的规范化指纹 `CanonicalCallFingerprint`，分 **`nudge`（注入 `<system-reminder>` 纠偏提示）** 与 **`trip`（立即报错终止运行，保护配额）** 两档确定性拦截：
+`LoopGuard` 仅执行确定性物理资源上限与硬熔断，绝不向对话历史注入 `<system-reminder>` 说教消息，也不拦截不同参数或不同错误输出的连续调试工具失败。对每轮全部失败的工具调用，按 `(CanonicalCallFingerprint, outcome, exit_code, trimmed_text)` 计算定长 SHA-256 指纹：
 
-| 检测维度 | `GuardConfig` 字段 | 默认 `nudge` 阈值 | 默认 `trip` 阈值 | 触发条件与工程语义 |
-| :--- | :--- | :---: | :---: | :--- |
-| **最大轮次 / Token / 时长** | `MaxTurns` / `MaxTokens` / `Timeout` | — | `50` 轮 / 按需配置 | 防止无人值守任务无限消耗模型配额 |
-| **完全相同工具重复调用** | `RepeatWarn` / `RepeatStop` | 连续 **`3`** 轮 | 连续 **`5`** 轮 | 连续多轮发起指纹完全一致的工具批次（如反复读同一文件同一行） |
-| **连续全败工具轮次** | `FailWarn` / `FailStop` | 连续 **`4`** 轮 | 连续 **`7`** 轮 | 整轮所有工具结果均为 `OutcomeFailed` 且模型盲目重试未改策略 |
-| **`A <-> B` 乒乓振荡** | `PingPongCycles` | **`3`** 个完整周期（6 轮） | **`4`** 个周期（提醒后未收敛） | 最近 16 轮指纹窗口呈现严格 `A, B, A, B, A, B` 交替往复 |
-| **压缩空转停滞** | `CompactionMinProgress` | — | 两次压缩间隔 **`< 3`** 轮工具进展 | 提示词本身过大导致“刚压缩完不到 3 轮又触发压缩”的死循环 |
+| 检测维度 | `GuardConfig` 字段 | 默认熔断阈值 | 触发条件与工程语义 |
+| :--- | :--- | :---: | :--- |
+| **最大轮次 / Token / 时长** | `MaxTurns` / `MaxTokens` / `Timeout` | `200` 轮（支持配置覆写）/ 按需配置 | 防止无人值守长程任务无限消耗模型配额或失控运行 |
+| **完全同参且同失败重复调用** | `RepeatStop` | 连续 **`8`** 轮 | 连续多轮发起规范化调用指纹完全一致、且全部返回相同失败输出（`OutcomeFailed` / `OutcomeRetry` / 非零 `exit_code`）时直接返回 `ErrKindLoopDetected` 中止；成功调用、不同参数或不同错误输出均重置计数 |
+| **压缩空转停滞** | `CompactionMinProgress` | 两次压缩间隔 **`< 3`** 轮工具进展 | 提示词本身过大导致“刚压缩完不到 3 轮又触发压缩”的空转死循环 |
 
-### 2.3 全部 14 种强类型循环事件（`loop.EventKind`）
+### 2.3 全部 13 种强类型循环事件（`loop.EventKind`）
 
-`Engine` 通过同步回调 `EventSink` 按单调递增 `Sequence` 输出 14 类事件，由上层 `NativeAdapter` 实时映射为单会话 SSE 帧与 JSONL v4 记录：
+`Engine` 通过同步回调 `EventSink` 按单调递增 `Sequence` 输出 13 类事件，由上层 `NativeAdapter` 实时映射为单会话 SSE 帧与 JSONL v4 记录：
 
 | 事件分类 | `EventKind` 常量 | 关键载荷字段 | 触发时机 |
 | :--- | :--- | :--- | :--- |
@@ -95,7 +93,6 @@ stateDiagram-v2
 | **上下文与守护** | `context.pruned` | `TokensBefore`、`TokensAfter`、`PrunedCount` | 完成阶段一确定性旧工具输出批量裁剪 |
 | **上下文与守护** | `context.compacted` | `CompactionKind`、`TokensBefore`、`TokensAfter` | 完成阶段二结构化摘要检查点替换 |
 | **上下文与守护** | `compaction.failed` | `CompactionKind`、`Err` | 摘要压缩失败（自动压缩失败不中断主流程，满 3 次自动熔断） |
-| **上下文与守护** | `loop.nudge` | `Reason` | `LoopGuard` 触发 L1 软提醒并向上下文注入纠偏指令 |
 | **运行终态** | `run.completed` / `run.failed` | `Result` / `Err` | 整个 ReAct 运行正常收官或因异常/取消/熔断退出 |
 
 ---

@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
 import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
@@ -231,33 +231,7 @@ export class SessionStreamService {
 
     switch (event.event) {
       case 'run.state': {
-        const status =
-          typeof event.payload.status === 'string'
-            ? event.payload.status
-            : typeof event.payload.state === 'string'
-              ? event.payload.state
-              : '';
-        if (TERMINAL_RUN_STATES.has(status)) {
-          // 立即收敛本地会话缓存的 active_run，避免等待 refetch 期间左侧仍卡在“运行中”。
-          qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) => {
-            if (!prev?.active_run) return prev;
-            if (event.run_id && prev.active_run.id !== event.run_id) {
-              return prev;
-            }
-            if (status === 'interrupted') {
-              return {
-                ...prev,
-                active_run: { ...prev.active_run, status: 'interrupted' },
-              };
-            }
-            return { ...prev, active_run: null };
-          });
-          void qc.invalidateQueries({
-            queryKey: queryKeys.transcript(sessionId),
-          });
-          void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
-          void qc.invalidateQueries({ queryKey: ['sessions'] });
-        }
+        this.#handleTerminalRunEvent(sessionId, event, true);
         break;
       }
       case 'tool.finished': {
@@ -489,22 +463,124 @@ export class SessionStreamService {
         break;
       }
       case 'error': {
-        qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) => {
-          if (!prev?.active_run) return prev;
+        const cachedSession = qc.getQueryData<Session>(
+          queryKeys.session(sessionId),
+        );
+        const clearOnError = (prev: Session): Session => {
+          if (!prev.active_run) return prev;
           if (event.run_id && prev.active_run.id !== event.run_id) {
             return prev;
           }
           return { ...prev, active_run: null };
-        });
+        };
+        qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) =>
+          prev ? clearOnError(prev) : prev,
+        );
+        this.#patchSessionLists(sessionId, clearOnError);
         void qc.invalidateQueries({
           queryKey: queryKeys.transcript(sessionId),
         });
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
         void qc.invalidateQueries({ queryKey: ['sessions'] });
+        void qc.invalidateQueries({ queryKey: ['bots'] });
+        void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        if (cachedSession?.bot_id) {
+          void qc.invalidateQueries({
+            queryKey: queryKeys.botDetail(cachedSession.bot_id),
+          });
+        }
         break;
       }
-      default:
+      default: {
+        if ((event.event as string) === 'run.activity') {
+          this.#handleTerminalRunEvent(sessionId, event, false);
+        }
         break;
+      }
     }
+  }
+
+  #handleTerminalRunEvent(
+    sessionId: string,
+    event: SessionStreamEvent,
+    preserveInterruptedStatus: boolean,
+  ): void {
+    const qc = this.#opts.queryClient;
+    const status =
+      typeof event.payload.status === 'string'
+        ? event.payload.status.trim()
+        : typeof event.payload.state === 'string'
+          ? event.payload.state.trim()
+          : '';
+    if (!TERMINAL_RUN_STATES.has(status)) {
+      return;
+    }
+    const cachedSession = qc.getQueryData<Session>(
+      queryKeys.session(sessionId),
+    );
+    const clearActiveRun = (prev: Session): Session => {
+      if (!prev.active_run) return prev;
+      if (event.run_id && prev.active_run.id !== event.run_id) {
+        return prev;
+      }
+      if (preserveInterruptedStatus && status === 'interrupted') {
+        return {
+          ...prev,
+          active_run: { ...prev.active_run, status: 'interrupted' },
+        };
+      }
+      return { ...prev, active_run: null };
+    };
+    // 立即收敛本地会话及会话列表缓存的 active_run，并刷新 ['bots']，避免侧栏残留“运行中”。
+    qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) =>
+      prev ? clearActiveRun(prev) : prev,
+    );
+    this.#patchSessionLists(sessionId, clearActiveRun);
+    void qc.invalidateQueries({
+      queryKey: queryKeys.transcript(sessionId),
+    });
+    void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+    void qc.invalidateQueries({ queryKey: ['sessions'] });
+    void qc.invalidateQueries({ queryKey: ['bots'] });
+    void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+    if (cachedSession?.bot_id) {
+      void qc.invalidateQueries({
+        queryKey: queryKeys.botDetail(cachedSession.bot_id),
+      });
+    }
+  }
+
+  #patchSessionLists(
+    sessionId: string,
+    updater: (session: Session) => Session,
+  ): void {
+    type PageShape = { items: Session[] };
+    this.#opts.queryClient.setQueriesData<unknown>(
+      { queryKey: ['sessions'] },
+      (prev: unknown) => {
+        if (!prev || typeof prev !== 'object') return prev;
+        if (
+          'pages' in prev &&
+          Array.isArray((prev as InfiniteData<PageShape>).pages)
+        ) {
+          const inf = prev as InfiniteData<PageShape>;
+          return {
+            ...inf,
+            pages: inf.pages.map((p) => ({
+              ...p,
+              items: p.items.map((s) => (s.id === sessionId ? updater(s) : s)),
+            })),
+          };
+        }
+        if ('items' in prev && Array.isArray((prev as PageShape).items)) {
+          const page = prev as PageShape;
+          return {
+            ...page,
+            items: page.items.map((s) => (s.id === sessionId ? updater(s) : s)),
+          };
+        }
+        return prev;
+      },
+    );
   }
 }

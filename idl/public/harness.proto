@@ -5,6 +5,7 @@ package ello.public.harness;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/harness";
 
@@ -251,94 +252,162 @@ message RunScoreResponse {
   optional string langfuse_error = 8;
 }
 
-// HarnessService exposes the 9 public Harness control-plane routes.
+// HarnessService exposes public execution harness probing, Antigravity auth
+// and quota management, skill discovery, observability status, and run scoring.
 service HarnessService {
+  // List available execution harnesses. Returns cached or refreshed installation, health, model, and capability metadata.
   rpc ListHarnesses(ListHarnessesRequest) returns (HarnessListResponse) {
     option (api.get) = "/v1/harnesses";
     option (google.api.http) = {
       get: "/v1/harnesses"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Probe execution harnesses. Forces a fresh live capability and health probe for the specified or all harnesses.
   rpc ProbeHarnesses(ProbeHarnessesRequest) returns (HarnessListResponse) {
     option (api.post) = "/v1/harnesses/probe";
     option (google.api.http) = {
       post: "/v1/harnesses/probe"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Start Antigravity OAuth login flow. Initiates an interactive sign-in flow and returns its tracking flow_id and authorization URL.
   rpc StartAgyAuthLogin(AgyAuthLoginRequest) returns (AgyAuthFlowStatusView) {
     option (api.post) = "/v1/harnesses/agy/auth/login";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/auth/login"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get Antigravity authentication status. Returns current sign-in state, auth mode, and any active OAuth login flow.
   rpc GetAgyAuthStatus(GetAgyAuthStatusRequest) returns (AgyAuthStatusResponse) {
     option (api.get) = "/v1/harnesses/agy/auth/status";
     option (google.api.http) = {
       get: "/v1/harnesses/agy/auth/status"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Complete Antigravity OAuth login flow. Submits the OAuth callback URL or authorization code for a pending flow.
   rpc CompleteAgyAuthLogin(AgyAuthCompleteRequest) returns (AgyAuthFlowStatusView) {
     option (api.post) = "/v1/harnesses/agy/auth/complete";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/auth/complete"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Cancel Antigravity OAuth login flow. Aborts an in-progress Antigravity sign-in flow by flow_id.
   rpc CancelAgyAuthLogin(AgyAuthCancelRequest) returns (AgyAuthFlowStatusView) {
     option (api.post) = "/v1/harnesses/agy/auth/cancel";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/auth/cancel"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Reset Antigravity circuit breaker. Clears a tripped circuit breaker and forces a fresh Antigravity harness probe.
   rpc ResetAgyCircuitBreaker(ResetAgyCircuitBreakerRequest) returns (HarnessProbeResultView) {
     option (api.post) = "/v1/harnesses/agy/circuit-breaker/reset";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/circuit-breaker/reset"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get Antigravity model quota snapshot. Returns cached or lazily fetched per-pool quota utilization buckets.
   rpc GetAgyQuota(GetAgyQuotaRequest) returns (AgyQuotaSnapshotView) {
     option (api.get) = "/v1/harnesses/agy/quota";
     option (google.api.http) = {
       get: "/v1/harnesses/agy/quota"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Refresh Antigravity model quota snapshot. Triggers a guarded live refresh of Antigravity quota buckets.
   rpc RefreshAgyQuota(RefreshAgyQuotaRequest) returns (AgyQuotaSnapshotView) {
     option (api.post) = "/v1/harnesses/agy/quota/refresh";
     option (google.api.http) = {
       post: "/v1/harnesses/agy/quota/refresh"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List discovered skills. Scans configured skill roots and returns descriptors, slash commands, and non-fatal scan diagnostics.
   rpc ListSkills(ListSkillsRequest) returns (SkillListResponse) {
     option (api.get) = "/v1/skills";
     option (google.api.http) = {
       get: "/v1/skills"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Get OpenTelemetry observability status. Reports active exporter configuration, content policy, and span export counters.
   rpc GetObservabilityStatus(GetObservabilityStatusRequest) returns (ObservabilityStatusResponse) {
     option (api.get) = "/v1/observability/status";
     option (google.api.http) = {
       get: "/v1/observability/status"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Record a score for an execution run. Persists a local evaluation score for run_id and optionally forwards it to Langfuse.
   rpc CreateRunScore(CreateRunScoreRequest) returns (RunScoreResponse) {
     option (api.post) = "/v1/runs/:run_id/score";
     option (google.api.http) = {
       post: "/v1/runs/{run_id}/score"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 }

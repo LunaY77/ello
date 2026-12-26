@@ -4,6 +4,7 @@ package ello.public.workspacert;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/workspacert";
 
@@ -389,167 +390,705 @@ message WorkbenchAckResponse {
   bool ok = 1 [(api.go_tag) = 'json:"ok"'];
 }
 
-// WorkspaceRuntimeService exposes the 21 public Workspace Runtime control-plane routes.
+// WorkbenchListRequest lists active workbench leases and managed service terminals.
+message WorkbenchListRequest {
+  string bot_id = 1 [(api.query) = "bot_id"];
+  string session_id = 2 [(api.query) = "session_id"];
+  bool include_exited = 3 [(api.query) = "include_exited"];
+  bool all = 4 [(api.query) = "all"];
+}
+
+// WorkbenchLeaseView describes one active managed workbench lease.
+message WorkbenchLeaseView {
+  string lease_id = 1 [(api.go_tag) = 'json:"lease_id"'];
+  string level = 2 [(api.go_tag) = 'json:"level"'];
+  string owner_scope = 3 [(api.go_tag) = 'json:"owner_scope"'];
+  string worktree_id = 4 [(api.go_tag) = 'json:"worktree_id"'];
+  optional string item_id = 5;
+  string created_at = 6 [(api.go_tag) = 'json:"created_at"'];
+  repeated string terminal_ids = 7 [(api.go_tag) = 'json:"terminal_ids"'];
+  repeated string browser_tab_ids = 8 [(api.go_tag) = 'json:"browser_tab_ids"'];
+}
+
+// WorkbenchTerminalSummaryView summarizes one managed service terminal under a workbench lease.
+message WorkbenchTerminalSummaryView {
+  string terminal_id = 1 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 2 [(api.go_tag) = 'json:"name"'];
+  string cmd = 3 [(api.go_tag) = 'json:"cmd"'];
+  bool alive = 4 [(api.go_tag) = 'json:"alive"'];
+  int32 pgid = 5 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 6;
+  repeated int32 ports = 7 [(api.go_tag) = 'json:"ports"'];
+  optional string lease_id = 8;
+  string started_at = 9 [(api.go_tag) = 'json:"started_at"'];
+}
+
+// WorkbenchListResponse returns active workbench leases and managed terminals.
+message WorkbenchListResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string bot_id = 2 [(api.go_tag) = 'json:"bot_id"'];
+  string session_id = 3 [(api.go_tag) = 'json:"session_id"'];
+  repeated WorkbenchLeaseView leases = 4 [(api.go_tag) = 'json:"leases"'];
+  repeated WorkbenchTerminalSummaryView terminals = 5 [(api.go_tag) = 'json:"terminals"'];
+}
+
+// WorkbenchTerminalRunRequest launches a managed service terminal with readiness probes.
+message WorkbenchTerminalRunRequest {
+  string cmd = 1 [(api.body) = "cmd"];
+  string name = 2 [(api.body) = "name"];
+  optional bool reuse = 3 [(api.body) = "reuse"];
+  optional int32 wait_port = 4 [(api.body) = "wait_port"];
+  string wait_http = 5 [(api.body) = "wait_http"];
+  string wait_pattern = 6 [(api.body) = "wait_pattern"];
+  optional bool wait_exit = 7 [(api.body) = "wait_exit"];
+  optional int32 tail_lines = 8 [(api.body) = "tail_lines"];
+  optional double timeout_seconds = 9 [(api.body) = "timeout_seconds"];
+  string lease = 10 [(api.body) = "lease"];
+  string lease_id = 11 [(api.body) = "lease_id"];
+  string item_id = 12 [(api.body) = "item_id"];
+  optional bool focus = 13 [(api.body) = "focus"];
+  string split = 14 [(api.body) = "split"];
+  string cwd = 15 [(api.body) = "cwd"];
+  string bot_id = 16 [(api.body) = "bot_id"];
+  string session_id = 17 [(api.body) = "session_id"];
+  string worktree_id = 18 [(api.body) = "worktree_id"];
+}
+
+// WorkbenchTerminalRunResponse reports a launched or reused managed workbench terminal.
+message WorkbenchTerminalRunResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  string cmd = 4 [(api.go_tag) = 'json:"cmd"'];
+  bool reused = 5 [(api.go_tag) = 'json:"reused"'];
+  bool ready = 6 [(api.go_tag) = 'json:"ready"'];
+  bool alive = 7 [(api.go_tag) = 'json:"alive"'];
+  bool exited = 8 [(api.go_tag) = 'json:"exited"'];
+  optional int32 exit_code = 9;
+  optional bool command_ok = 10;
+  int32 pgid = 11 [(api.go_tag) = 'json:"pgid"'];
+  repeated int32 ports = 12 [(api.go_tag) = 'json:"ports"'];
+  string lease_id = 13 [(api.go_tag) = 'json:"lease_id"'];
+  string lease = 14 [(api.go_tag) = 'json:"lease"'];
+  string ack_status = 15 [(api.go_tag) = 'json:"ack_status"'];
+  optional string tail_output = 16;
+}
+
+// WorkbenchTerminalReadRequest reads tail output and listening ports from a managed terminal.
+message WorkbenchTerminalReadRequest {
+  string terminal_id = 1 [(api.query) = "terminal_id"];
+  optional int32 lines = 2 [(api.query) = "lines"];
+  string bot_id = 3 [(api.query) = "bot_id"];
+  string session_id = 4 [(api.query) = "session_id"];
+  string worktree_id = 5 [(api.query) = "worktree_id"];
+}
+
+// WorkbenchTerminalReadResponse returns redacted tail output and process metadata.
+message WorkbenchTerminalReadResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  string cmd = 4 [(api.go_tag) = 'json:"cmd"'];
+  bool alive = 5 [(api.go_tag) = 'json:"alive"'];
+  int32 pgid = 6 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 7;
+  repeated int32 ports = 8 [(api.go_tag) = 'json:"ports"'];
+  string tail_output = 9 [(api.go_tag) = 'json:"tail_output"'];
+  string output = 10 [(api.go_tag) = 'json:"output"'];
+  bool truncated = 11 [(api.go_tag) = 'json:"truncated"'];
+  optional string lease_id = 12;
+  string started_at = 13 [(api.go_tag) = 'json:"started_at"'];
+}
+
+// WorkbenchTerminalWaitRequest waits for a port, HTTP endpoint, log regex, or exit on a managed terminal.
+message WorkbenchTerminalWaitRequest {
+  string terminal_id = 1 [(api.body) = "terminal_id"];
+  optional int32 wait_port = 2 [(api.body) = "wait_port"];
+  string wait_http = 3 [(api.body) = "wait_http"];
+  string wait_pattern = 4 [(api.body) = "wait_pattern"];
+  optional bool wait_exit = 5 [(api.body) = "wait_exit"];
+  optional double timeout_sec = 6 [(api.body) = "timeout_sec"];
+  optional double timeout_seconds = 7 [(api.body) = "timeout_seconds"];
+  optional int32 tail_lines = 8 [(api.body) = "tail_lines"];
+  optional int32 lines = 9 [(api.body) = "lines"];
+  string bot_id = 10 [(api.body) = "bot_id"];
+  string session_id = 11 [(api.body) = "session_id"];
+  string worktree_id = 12 [(api.body) = "worktree_id"];
+}
+
+// WorkbenchTerminalWaitResponse reports readiness or exit probe outcomes for a managed terminal.
+message WorkbenchTerminalWaitResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  bool ready = 3 [(api.go_tag) = 'json:"ready"'];
+  bool alive = 4 [(api.go_tag) = 'json:"alive"'];
+  bool exited = 5 [(api.go_tag) = 'json:"exited"'];
+  optional int32 exit_code = 6;
+  optional bool command_ok = 7;
+  repeated int32 ports = 8 [(api.go_tag) = 'json:"ports"'];
+  optional string matched = 9;
+  optional string tail_output = 10;
+}
+
+// WorkbenchTerminalKillRequest terminates a managed terminal process group.
+message WorkbenchTerminalKillRequest {
+  string terminal_id = 1 [(api.body) = "terminal_id"];
+  optional double grace_seconds = 2 [(api.body) = "grace_seconds"];
+  string bot_id = 3 [(api.body) = "bot_id"];
+  string session_id = 4 [(api.body) = "session_id"];
+  string worktree_id = 5 [(api.body) = "worktree_id"];
+}
+
+// WorkbenchTerminalKillResponse confirms process termination and any reclaimed lease or ports.
+message WorkbenchTerminalKillResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string name = 3 [(api.go_tag) = 'json:"name"'];
+  bool killed = 4 [(api.go_tag) = 'json:"killed"'];
+  int32 pgid = 5 [(api.go_tag) = 'json:"pgid"'];
+  optional int32 exit_code = 6;
+  optional string lease_id = 7;
+  bool lease_released = 8 [(api.go_tag) = 'json:"lease_released"'];
+  repeated string released_lease_ids = 9 [(api.go_tag) = 'json:"released_lease_ids"'];
+  repeated int32 released_ports = 10 [(api.go_tag) = 'json:"released_ports"'];
+}
+
+// WorkbenchBrowserOpenRequest opens an HTTP(S) or confined local HTML preview in a Bot Space.
+message WorkbenchBrowserOpenRequest {
+  string url = 1 [(api.body) = "url"];
+  string split = 2 [(api.body) = "split"];
+  optional bool reuse_origin = 3 [(api.body) = "reuse_origin"];
+  optional bool focus = 4 [(api.body) = "focus"];
+  optional bool no_open = 5 [(api.body) = "no_open"];
+  string title = 6 [(api.body) = "title"];
+  string lease_id = 7 [(api.body) = "lease_id"];
+  string summary = 8 [(api.body) = "summary"];
+  string bot_id = 9 [(api.body) = "bot_id"];
+  string session_id = 10 [(api.body) = "session_id"];
+  string worktree_id = 11 [(api.body) = "worktree_id"];
+}
+
+// WorkbenchBrowserOpenResponse reports the opened preview tab and UI acknowledgement status.
+message WorkbenchBrowserOpenResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string url = 2 [(api.go_tag) = 'json:"url"'];
+  optional string browser_tab_id = 3;
+  string ack_status = 4 [(api.go_tag) = 'json:"ack_status"'];
+}
+
+// WorkbenchFileOpenRequest opens a confined file or diff in a Bot Space editor pane.
+message WorkbenchFileOpenRequest {
+  string path = 1 [(api.body) = "path"];
+  optional int32 line = 2 [(api.body) = "line"];
+  string mode = 3 [(api.body) = "mode"];
+  string split = 4 [(api.body) = "split"];
+  optional bool focus = 5 [(api.body) = "focus"];
+  string title = 6 [(api.body) = "title"];
+  string bot_id = 7 [(api.body) = "bot_id"];
+  string session_id = 8 [(api.body) = "session_id"];
+  string worktree_id = 9 [(api.body) = "worktree_id"];
+}
+
+// WorkbenchFileOpenResponse reports the resolved file path and UI acknowledgement status.
+message WorkbenchFileOpenResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string path = 2 [(api.go_tag) = 'json:"path"'];
+  optional int32 line = 3;
+  string mode = 4 [(api.go_tag) = 'json:"mode"'];
+  string ack_status = 5 [(api.go_tag) = 'json:"ack_status"'];
+}
+
+// WorkbenchStageRequest atomically launches a dev server terminal, awaits readiness, and opens a preview tab.
+message WorkbenchStageRequest {
+  string cmd = 1 [(api.body) = "cmd"];
+  string name = 2 [(api.body) = "name"];
+  optional bool reuse = 3 [(api.body) = "reuse"];
+  optional int32 wait_port = 4 [(api.body) = "wait_port"];
+  string wait_http = 5 [(api.body) = "wait_http"];
+  string wait_pattern = 6 [(api.body) = "wait_pattern"];
+  string url = 7 [(api.body) = "url"];
+  optional double timeout_seconds = 8 [(api.body) = "timeout_seconds"];
+  string lease = 9 [(api.body) = "lease"];
+  string item_id = 10 [(api.body) = "item_id"];
+  string split = 11 [(api.body) = "split"];
+  optional bool reuse_origin = 12 [(api.body) = "reuse_origin"];
+  optional bool focus = 13 [(api.body) = "focus"];
+  optional bool no_open = 14 [(api.body) = "no_open"];
+  string title = 15 [(api.body) = "title"];
+  string summary = 16 [(api.body) = "summary"];
+  string cwd = 17 [(api.body) = "cwd"];
+  string bot_id = 18 [(api.body) = "bot_id"];
+  string session_id = 19 [(api.body) = "session_id"];
+  string worktree_id = 20 [(api.body) = "worktree_id"];
+}
+
+// WorkbenchStageResponse summarizes the staged terminal, lease, preview URL, and ack status.
+message WorkbenchStageResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string terminal_id = 2 [(api.go_tag) = 'json:"terminal_id"'];
+  string lease_id = 3 [(api.go_tag) = 'json:"lease_id"'];
+  string url = 4 [(api.go_tag) = 'json:"url"'];
+  optional string browser_tab_id = 5;
+  bool ready = 6 [(api.go_tag) = 'json:"ready"'];
+  string ack_status = 7 [(api.go_tag) = 'json:"ack_status"'];
+}
+
+// WorkbenchCleanupRequest releases one or all workbench leases held by the caller scope.
+message WorkbenchCleanupRequest {
+  string lease_id = 1 [(api.body) = "lease_id"];
+  bool all_owned = 2 [(api.body) = "all_owned"];
+  string bot_id = 3 [(api.body) = "bot_id"];
+  string session_id = 4 [(api.body) = "session_id"];
+}
+
+// WorkbenchCleanupResponse reports released leases, terminated terminals, and freed ports.
+message WorkbenchCleanupResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  repeated string released_lease_ids = 2 [(api.go_tag) = 'json:"released_lease_ids"'];
+  repeated string killed_terminal_ids = 3 [(api.go_tag) = 'json:"killed_terminal_ids"'];
+  repeated int32 released_ports = 4 [(api.go_tag) = 'json:"released_ports"'];
+}
+
+// WorkbenchFocusRequest requests desktop UI navigation to a target resource, file, URL, or view.
+message WorkbenchFocusRequest {
+  string target_type = 1 [(api.body) = "target_type"];
+  optional string target_id = 2 [(api.body) = "target_id"];
+  optional string bot_id = 3 [(api.body) = "bot_id"];
+  optional string session_id = 4 [(api.body) = "session_id"];
+  optional string worktree_id = 5 [(api.body) = "worktree_id"];
+  optional string file_path = 6 [(api.body) = "file_path"];
+  optional int32 line = 7 [(api.body) = "line"];
+  optional string url = 8 [(api.body) = "url"];
+  optional string tab = 9 [(api.body) = "tab"];
+  optional bool focus = 10 [(api.body) = "focus"];
+  optional string request_id = 11 [(api.body) = "request_id"];
+}
+
+// WorkbenchFocusResponse reports desktop UI navigation broadcast and acknowledgement status.
+message WorkbenchFocusResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string request_id = 2 [(api.go_tag) = 'json:"request_id"'];
+  string target_type = 3 [(api.go_tag) = 'json:"target_type"'];
+  optional string target_id = 4;
+  bool focus = 5 [(api.go_tag) = 'json:"focus"'];
+  bool delivered_to_gui = 6 [(api.go_tag) = 'json:"delivered_to_gui"'];
+  string ack_status = 7 [(api.go_tag) = 'json:"ack_status"'];
+}
+
+// WorkspaceRuntimeService exposes public Workspace Runtime control-plane routes:
+// line-level code comments, managed PTY terminals, listening ports, sandboxed
+// worktree files/search, and unified /v1/workbench/* orchestration.
 service WorkspaceRuntimeService {
-  // --- Code Comments ---
+  // List code review comments. Filters inline code comments by worktree, file path, or status.
   rpc ListCodeComments(ListCodeCommentsRequest) returns (CodeCommentListResponse) {
     option (api.get) = "/v1/code-comments";
     option (google.api.http) = {
       get: "/v1/code-comments"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Create a code review comment. Attaches an inline review comment to a file and line range in a worktree.
   rpc CreateCodeComment(CreateCodeCommentRequest) returns (CodeCommentView) {
     option (api.post) = "/v1/code-comments";
     option (google.api.http) = {
       post: "/v1/code-comments"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Batch-send pending code comments to a session. Bundles open review comments and dispatches them as a turn.
   rpc BatchSendCodeComments(BatchSendCodeCommentsRequest) returns (BatchSendCodeCommentsResponse) {
     option (api.post) = "/v1/code-comments/batch-send";
     option (google.api.http) = {
       post: "/v1/code-comments/batch-send"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Get a code review comment. Returns metadata, anchor line, and body for comment_id.
   rpc GetCodeComment(GetCodeCommentRequest) returns (CodeCommentView) {
     option (api.get) = "/v1/code-comments/:comment_id";
     option (google.api.http) = {
       get: "/v1/code-comments/{comment_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Update a code review comment. Modifies body or resolution status of comment_id.
   rpc UpdateCodeComment(UpdateCodeCommentRequest) returns (CodeCommentView) {
     option (api.patch) = "/v1/code-comments/:comment_id";
     option (google.api.http) = {
       patch: "/v1/code-comments/{comment_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Delete a code review comment. Permanently removes comment_id.
   rpc DeleteCodeComment(DeleteCodeCommentRequest) returns (WorkspaceRuntimeEmptyResponse) {
     option (api.delete) = "/v1/code-comments/:comment_id";
     option (google.api.http) = {
       delete: "/v1/code-comments/{comment_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
-  // --- Terminals & Listening Ports ---
+  // List managed PTY terminals in a worktree. Returns running and optionally exited PTY sessions bound to wid.
   rpc ListTerminals(ListTerminalsRequest) returns (TerminalListResponse) {
     option (api.get) = "/v1/worktrees/:wid/terminals";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/terminals"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Create a managed PTY terminal in a worktree. Spawns an interactive shell PTY inside worktree wid.
   rpc CreateTerminal(CreateTerminalRequest) returns (TerminalSnapshotView) {
     option (api.post) = "/v1/worktrees/:wid/terminals";
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/terminals"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Terminate and remove a PTY terminal. Stops the process group of terminal tid and cleans up its session.
   rpc DeleteTerminal(DeleteTerminalRequest) returns (DeleteTerminalResponse) {
     option (api.delete) = "/v1/terminals/:tid";
     option (google.api.http) = {
       delete: "/v1/terminals/{tid}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Resize a PTY terminal. Applies new column and row dimensions to interactive terminal tid.
   rpc ResizeTerminal(ResizeTerminalRequest) returns (TerminalSnapshotView) {
     option (api.post) = "/v1/terminals/:tid/resize";
     option (google.api.http) = {
       post: "/v1/terminals/{tid}/resize"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Send a signal to a PTY terminal. Delivers a portable POSIX/ConPTY signal (such as SIGINT or SIGTERM) to tid.
   rpc SignalTerminal(SignalTerminalRequest) returns (SignalTerminalResponse) {
     option (api.post) = "/v1/terminals/:tid/signal";
     option (google.api.http) = {
       post: "/v1/terminals/{tid}/signal"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // List listening TCP ports for a worktree. Scans active TCP sockets owned by PTY process trees in wid with TTL caching.
   rpc ListWorktreePorts(ListWorktreePortsRequest) returns (ListeningPortListResponse) {
     option (api.get) = "/v1/worktrees/:wid/ports";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/ports"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
-  // --- Worktree Files, Tree & Search ---
+  // Get a worktree file tree. Returns sandboxed directory entries confined inside worktree_id.
   rpc GetWorktreeTree(GetWorktreeTreeRequest) returns (TreeResponse) {
     option (api.get) = "/v1/worktrees/:worktree_id/tree";
     option (google.api.http) = {
       get: "/v1/worktrees/{worktree_id}/tree"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Search files and contents in a worktree. Runs sandboxed ripgrep filename or text search inside worktree_id.
   rpc SearchWorktree(SearchWorktreeRequest) returns (SearchResponse) {
     option (api.get) = "/v1/worktrees/:worktree_id/search";
     option (google.api.http) = {
       get: "/v1/worktrees/{worktree_id}/search"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Read file content from a worktree. Reads a sandboxed file inside worktree_id with strong ETag metadata.
   rpc ReadWorktreeFile(ReadWorktreeFileRequest) returns (FileContentResponse) {
     option (api.get) = "/v1/worktrees/:worktree_id/files/content";
     option (google.api.http) = {
       get: "/v1/worktrees/{worktree_id}/files/content"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
+  // Write file content in a worktree. Atomically updates a sandboxed file inside worktree_id guarded by expected_etag.
   rpc WriteWorktreeFile(WriteWorktreeFileRequest) returns (FileContentResponse) {
     option (api.put) = "/v1/worktrees/:worktree_id/files/content";
     option (google.api.http) = {
       put: "/v1/worktrees/{worktree_id}/files/content"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Create a new file in a worktree. Creates a file safely confined within worktree_id.
   rpc CreateWorktreeFile(CreateWorktreeFileRequest) returns (FileContentResponse) {
     option (api.post) = "/v1/worktrees/:worktree_id/files";
     option (google.api.http) = {
       post: "/v1/worktrees/{worktree_id}/files"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Delete a file or directory in a worktree. Safely removes a regular file, symlink, or directory within worktree_id.
   rpc DeleteWorktreePath(DeleteWorktreePathRequest) returns (WorkspaceRuntimeEmptyResponse) {
     option (api.delete) = "/v1/worktrees/:worktree_id/files";
     option (google.api.http) = {
       delete: "/v1/worktrees/{worktree_id}/files"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Rename or move a path in a worktree. Moves src_path to dst_path strictly inside worktree_id's root sandbox.
   rpc RenameWorktreePath(RenameWorktreePathRequest) returns (RenamePathResponse) {
     option (api.post) = "/v1/worktrees/:worktree_id/files/rename";
     option (google.api.http) = {
       post: "/v1/worktrees/{worktree_id}/files/rename"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
+  // Create a directory in a worktree. Creates a new directory safely inside worktree_id.
   rpc CreateWorktreeDir(CreateWorktreeDirRequest) returns (DirectoryCreateResponse) {
     option (api.post) = "/v1/worktrees/:worktree_id/dirs";
     option (google.api.http) = {
       post: "/v1/worktrees/{worktree_id}/dirs"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
-  // --- Workbench Command Ack ---
+  // Acknowledge a workbench command from the desktop UI. Confirms layout application or failure for a command_id.
   rpc AckWorkbenchCommand(WorkbenchAckRequest) returns (WorkbenchAckResponse) {
     option (api.post) = "/v1/workbench/ack";
     option (google.api.http) = {
       post: "/v1/workbench/ack"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
+  }
+
+  // List active workbench leases and managed service terminals. Returns active leases and terminals; agent_run callers are locked to their own Bot and Session.
+  rpc WorkbenchList(WorkbenchListRequest) returns (WorkbenchListResponse) {
+    option (api.get) = "/v1/workbench/list";
+    option (google.api.http) = {
+      get: "/v1/workbench/list"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:read"
+    };
+  }
+
+  // Launch a managed workbench terminal. Runs a command under a lease with optional port, HTTP, regex, or exit readiness probes.
+  rpc WorkbenchTerminalRun(WorkbenchTerminalRunRequest) returns (WorkbenchTerminalRunResponse) {
+    option (api.post) = "/v1/workbench/terminals/run";
+    option (google.api.http) = {
+      post: "/v1/workbench/terminals/run"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Read tail logs from a managed workbench terminal. Returns redacted terminal output lines, process state, and detected listening ports.
+  rpc WorkbenchTerminalRead(WorkbenchTerminalReadRequest) returns (WorkbenchTerminalReadResponse) {
+    option (api.get) = "/v1/workbench/terminals/read";
+    option (google.api.http) = {
+      get: "/v1/workbench/terminals/read"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:read"
+    };
+  }
+
+  // Wait for a managed workbench terminal condition. Blocks until port, HTTP health check, regex pattern, or exit completes or times out.
+  rpc WorkbenchTerminalWait(WorkbenchTerminalWaitRequest) returns (WorkbenchTerminalWaitResponse) {
+    option (api.post) = "/v1/workbench/terminals/wait";
+    option (google.api.http) = {
+      post: "/v1/workbench/terminals/wait"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Kill a managed workbench terminal. Terminates the terminal process group and reclaims idle leases and ports.
+  rpc WorkbenchTerminalKill(WorkbenchTerminalKillRequest) returns (WorkbenchTerminalKillResponse) {
+    option (api.post) = "/v1/workbench/terminals/kill";
+    option (google.api.http) = {
+      post: "/v1/workbench/terminals/kill"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Open a preview URL in a Bot Space browser pane. Opens an HTTP(S) or confined local HTML preview with optional split layout.
+  rpc WorkbenchBrowserOpen(WorkbenchBrowserOpenRequest) returns (WorkbenchBrowserOpenResponse) {
+    option (api.post) = "/v1/workbench/browser/open";
+    option (google.api.http) = {
+      post: "/v1/workbench/browser/open"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Open a file in a Bot Space editor pane. Opens a sandbox-verified file path and optional line number in the workbench UI.
+  rpc WorkbenchFileOpen(WorkbenchFileOpenRequest) returns (WorkbenchFileOpenResponse) {
+    option (api.post) = "/v1/workbench/file/open";
+    option (google.api.http) = {
+      post: "/v1/workbench/file/open"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Stage a live preview environment atomically. Starts a dev server terminal, waits for readiness, and opens the preview URL under a shared lease.
+  rpc WorkbenchStage(WorkbenchStageRequest) returns (WorkbenchStageResponse) {
+    option (api.post) = "/v1/workbench/stage";
+    option (google.api.http) = {
+      post: "/v1/workbench/stage"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Clean up workbench leases. Releases one or all held workbench leases and terminates their managed service terminals.
+  rpc WorkbenchCleanup(WorkbenchCleanupRequest) returns (WorkbenchCleanupResponse) {
+    option (api.post) = "/v1/workbench/cleanup";
+    option (google.api.http) = {
+      post: "/v1/workbench/cleanup"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
+  }
+
+  // Navigate desktop workbench to a target entity, file, URL, or view. Broadcasts a transient ui.navigate event to connected GUI clients and waits briefly for acknowledgement.
+  rpc FocusWorkbench(WorkbenchFocusRequest) returns (WorkbenchFocusResponse) {
+    option (api.post) = "/v1/workbench/focus";
+    option (google.api.http) = {
+      post: "/v1/workbench/focus"
+      body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:focus"
+      idempotent: true
     };
   }
 }

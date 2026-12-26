@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
@@ -58,42 +59,28 @@ func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerSc
 		return nil, err
 	}
 
-	unscopedParent := false
-	if opts.ParentItemID != nil && *opts.ParentItemID != "" {
-		parentRow, pErr := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-			Where(s.db.ReaderQuery.WorkItem.ID.Eq(*opts.ParentItemID)).First()
-		if pErr == nil {
-			canView, _, sErr := s.hasInternalWriteScope(ctx, parentRow, caller, callerSwarmID)
-			if sErr == nil && canView {
-				unscopedParent = true
-			}
-		}
-	}
-
 	db := s.db.ReaderDB.WithContext(ctx).Model(&model.WorkItem{})
 	db = applyListFilters(db, opts, curUpdated, curID, hasCursor)
-	if !unscopedParent {
-		if callerSwarmID != "" {
-			db = db.Where(
-				"(owner_bot_id = ? OR origin_bot_id = ?"+
-					" OR swarm_task_id IN (SELECT id FROM swarm_tasks WHERE swarm_id = ?)"+
-					" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?))"+
-					" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
-				caller.BotID, caller.BotID,
-				callerSwarmID,
-				caller.BotID, caller.BotID, callerSwarmID,
-				caller.BotID,
-			)
-		} else {
-			db = db.Where(
-				"(owner_bot_id = ? OR origin_bot_id = ?"+
-					" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ?))"+
-					" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
-				caller.BotID, caller.BotID,
-				caller.BotID, caller.BotID,
-				caller.BotID,
-			)
-		}
+	if callerSwarmID != "" {
+		db = db.Where(
+			"(owner_bot_id = ? OR origin_bot_id = ?"+
+				" OR swarm_task_id IN (SELECT id FROM swarm_tasks WHERE swarm_id = ?)"+
+				" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ? OR swarm_id = ?))"+
+				" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
+			caller.BotID, caller.BotID,
+			callerSwarmID,
+			caller.BotID, caller.BotID, callerSwarmID,
+			caller.BotID,
+		)
+	} else {
+		db = db.Where(
+			"(owner_bot_id = ? OR origin_bot_id = ?"+
+				" OR id IN (SELECT work_item_id FROM swarm_tasks WHERE work_item_id IS NOT NULL AND (assigned_bot_id = ? OR origin_bot_id = ?))"+
+				" OR id IN (SELECT item_id FROM work_item_shares WHERE bot_id = ?))",
+			caller.BotID, caller.BotID,
+			caller.BotID, caller.BotID,
+			caller.BotID,
+		)
 	}
 
 	var rows []*model.WorkItem
@@ -148,28 +135,11 @@ func (s *Service) InternalGetItem(ctx context.Context, caller InternalCallerScop
 	return detail, nil
 }
 
-// InternalCreateItem validates referenced parent/dependencies/swarm_task scope before creating a work item.
+// InternalCreateItem validates referenced delegation scope before creating a
+// flat work item.
 func (s *Service) InternalCreateItem(ctx context.Context, caller InternalCallerScope, in CreateInput) (*View, error) {
 	if in.SwarmTaskID != nil {
 		if err := s.assertSwarmTaskInScope(ctx, *in.SwarmTaskID, caller); err != nil {
-			return nil, err
-		}
-	}
-	if in.ParentItemID != nil {
-		parentRow, err := s.loadReadRow(ctx, *in.ParentItemID)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.assertInternalScope(ctx, parentRow, caller, false); err != nil {
-			return nil, err
-		}
-	}
-	for _, depID := range dedupeIDs(in.DependsOnItemIDs) {
-		depRow, err := s.loadReadRow(ctx, depID)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.assertInternalScope(ctx, depRow, caller, true); err != nil {
 			return nil, err
 		}
 	}
@@ -202,15 +172,6 @@ func (s *Service) InternalUpdateItem(ctx context.Context, caller InternalCallerS
 			}
 		}
 	}
-	if in.SetParentItemID && in.ParentItemID != nil {
-		parentRow, err := s.loadReadRow(ctx, *in.ParentItemID)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.assertInternalScope(ctx, parentRow, caller, false); err != nil {
-			return nil, err
-		}
-	}
 	in.Force = false
 	in.ForceReason = nil
 	in.AllowReopen = false
@@ -230,6 +191,20 @@ func (s *Service) InternalAddComment(
 	itemID, body string,
 	attachments []string,
 ) (*CommentView, error) {
+	return s.InternalAddCommentWithOptions(ctx, caller, itemID, CreateCommentInput{
+		Body:        body,
+		Attachments: attachments,
+	})
+}
+
+// InternalAddCommentWithOptions appends a bot-authored comment or structured
+// progress checkpoint after verifying write scope.
+func (s *Service) InternalAddCommentWithOptions(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID string,
+	in CreateCommentInput,
+) (*CommentView, error) {
 	row, err := s.loadReadRow(ctx, itemID)
 	if err != nil {
 		return nil, err
@@ -238,12 +213,11 @@ func (s *Service) InternalAddComment(
 		return nil, err
 	}
 	botID := caller.BotID
-	cmtView, err := s.AddComment(ctx, itemID, CreateCommentInput{
-		AuthorKind:  CommentAuthorBot,
-		AuthorBotID: &botID,
-		Body:        body,
-		Attachments: attachments,
-	})
+	in.AuthorKind = CommentAuthorBot
+	in.AuthorBotID = &botID
+	in.ReplyToAskID = nil
+	in.SelectedOptionID = nil
+	cmtView, err := s.AddComment(ctx, itemID, in)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +230,7 @@ func (s *Service) InternalAddComment(
 			row.ID,
 			row.Title,
 			Status(row.Status),
-			body,
+			cmtView.Body,
 		); node != nil {
 			if s.backfillCommentSource(ctx, row.ID, cmtView.ID, node.SessionID, node.NodeID, runIDPtr) {
 				cmtView.Source = sourceViewFromNode(node, runIDPtr)
@@ -317,6 +291,15 @@ func (s *Service) InternalCheckReadScope(ctx context.Context, caller InternalCal
 	return s.assertInternalScope(ctx, row, caller, true)
 }
 
+// InternalCheckWriteScope verifies that caller has write visibility on itemID.
+func (s *Service) InternalCheckWriteScope(ctx context.Context, caller InternalCallerScope, itemID string) error {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return err
+	}
+	return s.assertInternalScope(ctx, row, caller, false)
+}
+
 // InternalDeleteItem deletes a work item strictly originated by caller.BotID.
 // Human-created items (origin_bot_id == nil), items delegated from another Bot,
 // and shared collaborator items cannot be deleted over the internal Agent Bridge.
@@ -348,6 +331,143 @@ func (s *Service) InternalUnshareItem(
 		return "", false, err
 	}
 	return s.UnshareWorkItem(ctx, itemID, targetBotRef)
+}
+
+// InternalListArtifacts lists shared artifacts for itemID after verifying read scope.
+func (s *Service) InternalListArtifacts(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID string,
+) (*ArtifactListResponse, error) {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertInternalScope(ctx, row, caller, true); err != nil {
+		return nil, err
+	}
+	return s.listArtifactsUnchecked(ctx, itemID)
+}
+
+// InternalRegisterArtifact registers or writes an artifact under
+// items/<item_id>/artifacts/ after verifying write scope on itemID.
+func (s *Service) InternalRegisterArtifact(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID string,
+	in RegisterArtifactInput,
+) (*ArtifactView, error) {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertInternalScope(ctx, row, caller, false); err != nil {
+		return nil, err
+	}
+	if in.ProducerBotID == nil && strings.TrimSpace(caller.BotID) != "" {
+		b := strings.TrimSpace(caller.BotID)
+		in.ProducerBotID = &b
+	}
+	return s.RegisterArtifact(ctx, itemID, in)
+}
+
+// InternalGetArtifactMetadata returns read-only artifact metadata after
+// verifying read scope on itemID.
+func (s *Service) InternalGetArtifactMetadata(
+	ctx context.Context,
+	caller InternalCallerScope,
+	itemID, relPath string,
+) (*ArtifactView, error) {
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.assertInternalScope(ctx, row, caller, true); err != nil {
+		return nil, err
+	}
+	return s.GetArtifactMetadata(ctx, itemID, relPath)
+}
+
+// CheckBotWriteScopeInTx verifies inside an open database query/transaction
+// whether (botID, sessionID) holds write scope on row: owner/origin Bot,
+// assigned/origin/coordinator of row.SwarmTaskID, or an explicit
+// work_item_shares row with access_level='write'. Unauthorized callers receive
+// 403 WORK_ITEM_SCOPE_FORBIDDEN.
+func CheckBotWriteScopeInTx(
+	ctx context.Context,
+	q *query.Query,
+	row *model.WorkItem,
+	botID, sessionID string,
+) error {
+	cleanBot := strings.TrimSpace(botID)
+	cleanSess := strings.TrimSpace(sessionID)
+	if row == nil || cleanBot == "" {
+		return errno.WorkItemScopeForbidden.WithMessage("Authenticated Bot write scope is required for this work item.")
+	}
+	if isBotOwnerOrOrigin(row, cleanBot) {
+		return nil
+	}
+	if row.SwarmTaskID != nil && strings.TrimSpace(*row.SwarmTaskID) != "" {
+		task, err := q.SwarmTask.WithContext(ctx).
+			Where(q.SwarmTask.ID.Eq(strings.TrimSpace(*row.SwarmTaskID))).
+			First()
+		if err == nil && task != nil {
+			if (task.AssignedBotID != nil && *task.AssignedBotID == cleanBot) ||
+				(task.OriginBotID != nil && *task.OriginBotID == cleanBot) ||
+				(cleanSess != "" && task.CoordinatorSessionID == cleanSess) {
+				return nil
+			}
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+	}
+	shareWriteCnt, sErr := q.WorkItemShare.WithContext(ctx).
+		Where(
+			q.WorkItemShare.ItemID.Eq(row.ID),
+			q.WorkItemShare.BotID.Eq(cleanBot),
+			q.WorkItemShare.AccessLevel.Eq(string(ShareAccessWrite)),
+		).
+		Count()
+	if sErr != nil {
+		return sErr
+	}
+	if shareWriteCnt > 0 {
+		return nil
+	}
+	return errno.WorkItemScopeForbidden.WithMessage(
+		fmt.Sprintf("Bot %q is not authorized to modify work item %q.", cleanBot, row.ID),
+	).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": cleanBot})
+}
+
+// RecordBotStatusComment records a Bot-to-Bot status update directly on the
+// target work item's timeline after verifying write scope for authorBotID.
+func (s *Service) RecordBotStatusComment(
+	ctx context.Context,
+	itemID, authorBotID, callerSessionID, body string,
+) (string, error) {
+	botID := strings.TrimSpace(authorBotID)
+	if botID == "" {
+		return "", errno.ValidationError.WithMessage("author_bot_id is required to record a status comment.")
+	}
+	row, err := s.loadReadRow(ctx, itemID)
+	if err != nil {
+		return "", err
+	}
+	if err := s.assertInternalScope(ctx, row, InternalCallerScope{
+		BotID:     botID,
+		SessionID: strings.TrimSpace(callerSessionID),
+	}, false); err != nil {
+		return "", err
+	}
+	cmt, err := s.AddComment(ctx, itemID, CreateCommentInput{
+		AuthorKind:  CommentAuthorBot,
+		AuthorBotID: &botID,
+		Body:        body,
+	})
+	if err != nil {
+		return "", err
+	}
+	return cmt.ID, nil
 }
 
 func (s *Service) loadReadRow(ctx context.Context, itemID string) (*model.WorkItem, error) {
@@ -404,42 +524,6 @@ func (s *Service) assertSwarmTaskInScope(ctx context.Context, swarmTaskID string
 	return nil
 }
 
-func (s *Service) hasAncestorBotOwnerOrOrigin(
-	ctx context.Context,
-	row *model.WorkItem,
-	botID string,
-) (bool, error) {
-	if row == nil || row.ParentItemID == nil || botID == "" {
-		return false, nil
-	}
-	visited := map[string]struct{}{row.ID: {}}
-	curParentID := row.ParentItemID
-	for depth := 0; curParentID != nil && depth < MaxItemTreeDepth+1; depth++ {
-		pid := strings.TrimSpace(*curParentID)
-		if pid == "" {
-			break
-		}
-		if _, seen := visited[pid]; seen {
-			break
-		}
-		visited[pid] = struct{}{}
-		parent, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-			Where(s.db.ReaderQuery.WorkItem.ID.Eq(pid)).
-			First()
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		if isBotOwnerOrOrigin(parent, botID) {
-			return true, nil
-		}
-		curParentID = parent.ParentItemID
-	}
-	return false, nil
-}
-
 func (s *Service) hasInternalWriteScope(
 	ctx context.Context,
 	row *model.WorkItem,
@@ -447,11 +531,6 @@ func (s *Service) hasInternalWriteScope(
 	knownSwarmID string,
 ) (bool, string, error) {
 	if isBotOwnerOrOrigin(row, caller.BotID) {
-		return true, knownSwarmID, nil
-	}
-	if ok, err := s.hasAncestorBotOwnerOrOrigin(ctx, row, caller.BotID); err != nil {
-		return false, knownSwarmID, err
-	} else if ok {
 		return true, knownSwarmID, nil
 	}
 	callerSwarm := knownSwarmID
@@ -503,11 +582,7 @@ func (s *Service) assertInternalScope(
 		return nil
 	}
 	if allowReadOnly {
-		// 1. Descendant->ancestor readonly visibility (across up to 3 tree levels).
-		if ok, dErr := s.hasDescendantOwnedByBot(ctx, row.ID, caller.BotID); dErr == nil && ok {
-			return nil
-		}
-		// 2. Explicit work_item_shares read (or write) grant.
+		// 1. Explicit work_item_shares read (or write) grant.
 		shareCnt, shErr := s.db.ReaderQuery.WorkItemShare.WithContext(ctx).
 			Where(
 				s.db.ReaderQuery.WorkItemShare.ItemID.Eq(row.ID),
@@ -520,14 +595,14 @@ func (s *Service) assertInternalScope(
 		if shareCnt > 0 {
 			return nil
 		}
-		// 3. Forward swarm_task_id peer visibility within the same Swarm (read-only).
+		// 2. Forward swarm_task_id peer visibility within the same scope (read-only).
 		if row.SwarmTaskID != nil && callerSwarm != "" {
 			if task, tErr := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
 				Where(s.db.ReaderQuery.SwarmTask.ID.Eq(*row.SwarmTaskID)).First(); tErr == nil && task.SwarmID == callerSwarm {
 				return nil
 			}
 		}
-		// 4. Reverse swarm_tasks.work_item_id link for assigned/origin Bot or same Swarm.
+		// 3. Reverse swarm_tasks.work_item_id link for assigned/origin Bot or same scope.
 		if ok, rErr := s.hasReverseSwarmTaskReadScope(ctx, row.ID, caller.BotID, callerSwarm); rErr != nil {
 			return rErr
 		} else if ok {
@@ -537,33 +612,6 @@ func (s *Service) assertInternalScope(
 	return errno.WorkItemScopeForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to access work item %q.", caller.BotID, row.ID),
 	).WithDetails(map[string]string{"item_id": row.ID, "caller_bot_id": caller.BotID})
-}
-
-func (s *Service) hasDescendantOwnedByBot(ctx context.Context, rootID, botID string) (bool, error) {
-	children, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-		Select(s.db.ReaderQuery.WorkItem.ID, s.db.ReaderQuery.WorkItem.OwnerBotID).
-		Where(s.db.ReaderQuery.WorkItem.ParentItemID.Eq(rootID)).
-		Find()
-	if err != nil || len(children) == 0 {
-		return false, err
-	}
-	childIDs := make([]string, 0, len(children))
-	for _, c := range children {
-		if c.OwnerBotID == botID {
-			return true, nil
-		}
-		childIDs = append(childIDs, c.ID)
-	}
-	grandCnt, err := s.db.ReaderQuery.WorkItem.WithContext(ctx).
-		Where(
-			s.db.ReaderQuery.WorkItem.ParentItemID.In(childIDs...),
-			s.db.ReaderQuery.WorkItem.OwnerBotID.Eq(botID),
-		).
-		Count()
-	if err != nil {
-		return false, err
-	}
-	return grandCnt > 0, nil
 }
 
 func (s *Service) hasReverseSwarmTaskReadScope(
