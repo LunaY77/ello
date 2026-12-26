@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -97,11 +97,12 @@ const (
 // ResyncReason explains why a session SSE stream requires client resync.
 type ResyncReason string
 
-// Supported resync_required reasons emitted on cursor mismatch.
+// Supported resync_required reasons emitted on cursor mismatch or slow-consumer eviction.
 const (
 	ResyncCursorEvicted ResyncReason = "cursor_evicted"
 	ResyncCursorAhead   ResyncReason = "cursor_ahead"
 	ResyncInvalidCursor ResyncReason = "invalid_cursor"
+	ResyncSlowConsumer  ResyncReason = "slow_consumer"
 )
 
 // Default session SSE bus capacities and wire frames.
@@ -152,6 +153,9 @@ var validSessionEventTypes = map[EventType]struct{}{
 
 // StreamEvent is the strongly-typed envelope emitted on the single-session SSE
 // channel. Payload is always a canonical, valid JSON object (`{...}`).
+// Events produced by EventBus.Publish carry pre-encoded wireData already
+// scrubbed at publish time so fan-out across N subscribers performs zero
+// per-subscriber JSON re-encoding or duplicate redaction.
 type StreamEvent struct {
 	Seq       int64           `json:"seq"`
 	Event     EventType       `json:"event"`
@@ -160,6 +164,31 @@ type StreamEvent struct {
 	RunID     *string         `json:"run_id"`
 	Payload   json.RawMessage `json:"payload"`
 	At        string          `json:"at"`
+
+	wireData []byte
+	redacted bool
+}
+
+// WireFrame represents a structured SSE frame ready to be written directly via
+// Hertz pkg/protocol/sse.Writer without intermediate string assembly/splitting.
+// When Comment is non-empty, callers write a comment frame (e.g. "connected" or
+// "ping"); otherwise callers write an event frame with ID, Event, and Data.
+type WireFrame struct {
+	Comment string
+	ID      string
+	Event   string
+	Data    []byte
+}
+
+// FormatWire renders f into standard text/event-stream wire framing.
+func (f WireFrame) FormatWire() string {
+	if f.Comment != "" {
+		return ": " + f.Comment + "\n\n"
+	}
+	if f.ID != "" {
+		return fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", f.ID, f.Event, f.Data)
+	}
+	return fmt.Sprintf("event: %s\ndata: %s\n\n", f.Event, f.Data)
 }
 
 // ResyncEvent is emitted when a Last-Event-ID cursor is invalid, ahead, or evicted.
@@ -382,8 +411,8 @@ func redactJSONObjectToken(r *eventbus.SecretRedactor, trimmed json.RawMessage, 
 	}
 	cleaned := make(map[string]json.RawMessage, len(fields))
 	for k, v := range fields {
-		safeKey, keySensitive := inspectRedactedKey(r, k)
-		cleaned[safeKey] = redactJSONValue(r, v, keySensitive, depth+1)
+		safeKey := r.RedactText(k)
+		cleaned[safeKey] = redactJSONValue(r, v, r.IsSensitiveKey(k), depth+1)
 	}
 	encoded, err := MarshalCanonicalJSONBytes(cleaned)
 	if err != nil {
@@ -408,58 +437,55 @@ func redactJSONArrayToken(r *eventbus.SecretRedactor, trimmed json.RawMessage, s
 	return encoded
 }
 
-func inspectRedactedKey(r *eventbus.SecretRedactor, key string) (safeKey string, sensitive bool) {
-	// Probe with a single-character non-secret sentinel so only key-name
-	// sensitivity (not value-pattern or dynamic-secret matching) triggers masking.
-	sentinel := "x"
-	if r.RedactText(sentinel) != sentinel {
-		sentinel = "z"
+// EncodeWireFrame converts a StreamItem into a structured WireFrame. Events
+// pre-encoded by EventBus.Publish reuse their cached wireData directly when
+// either the caller passed no redactor or the event was already scrubbed at
+// publish time; when an event arrived from an unredacted bus and the caller
+// provides a non-nil redactor, Payload is scrubbed and re-encoded before emit.
+func (it StreamItem) EncodeWireFrame(redactor *eventbus.SecretRedactor) (WireFrame, error) {
+	if it.Resync != nil {
+		raw, err := MarshalCanonicalJSONBytes(it.Resync)
+		if err != nil {
+			return WireFrame{}, fmt.Errorf("marshal resync event: %w", err)
+		}
+		return WireFrame{
+			Event: string(it.Resync.Event),
+			Data:  raw,
+		}, nil
 	}
-	res := r.RedactValue(map[string]string{key: sentinel}, nil, nil)
-	rv := reflect.ValueOf(res)
-	if !rv.IsValid() || rv.Kind() != reflect.Map {
-		return r.RedactText(key), false
+	if it.Event == nil {
+		return WireFrame{}, errno.InternalError.WithMessage("empty session stream item")
 	}
-	iter := rv.MapRange()
-	if iter.Next() {
-		safeKey = iter.Key().String()
-		val, _ := iter.Value().Interface().(string)
-		return safeKey, val == r.Replacement()
+	if len(it.Event.wireData) > 0 && (redactor == nil || it.Event.redacted) {
+		return WireFrame{
+			ID:    strconv.FormatInt(it.Event.Seq, 10),
+			Event: string(it.Event.Event),
+			Data:  it.Event.wireData,
+		}, nil
 	}
-	return r.RedactText(key), false
+	evCopy := *it.Event
+	if redactor != nil && !evCopy.redacted {
+		evCopy.Payload = RedactEventPayload(redactor, evCopy.Payload)
+	}
+	raw, err := MarshalCanonicalJSONBytes(&evCopy)
+	if err != nil {
+		return WireFrame{}, fmt.Errorf("marshal session stream event: %w", err)
+	}
+	return WireFrame{
+		ID:    strconv.FormatInt(evCopy.Seq, 10),
+		Event: string(evCopy.Event),
+		Data:  raw,
+	}, nil
 }
 
 // FormatSSE encodes a StreamItem into wire SSE format (`id:`, `event:`, `data:`)
-// with JSON-safe SecretRedactor scrubbing and canonical non-HTML-escaped JSON.
+// with canonical non-HTML-escaped JSON.
 func (it StreamItem) FormatSSE(redactor *eventbus.SecretRedactor) (string, error) {
-	if it.Resync != nil {
-		resyncCopy := *it.Resync
-		if redactor != nil {
-			resyncCopy.SessionID = redactor.RedactText(resyncCopy.SessionID)
-		}
-		raw, err := MarshalCanonicalJSON(&resyncCopy)
-		if err != nil {
-			return "", fmt.Errorf("marshal resync event: %w", err)
-		}
-		return fmt.Sprintf("event: %s\ndata: %s\n\n", resyncCopy.Event, raw), nil
-	}
-	if it.Event == nil {
-		return "", errno.InternalError.WithMessage("empty session stream item")
-	}
-	evCopy := *it.Event
-	if redactor != nil {
-		evCopy.SessionID = redactor.RedactText(evCopy.SessionID)
-		if evCopy.RunID != nil {
-			cleanedRun := redactor.RedactText(*evCopy.RunID)
-			evCopy.RunID = &cleanedRun
-		}
-	}
-	evCopy.Payload = RedactEventPayload(redactor, evCopy.Payload)
-	raw, err := MarshalCanonicalJSON(&evCopy)
+	frame, err := it.EncodeWireFrame(redactor)
 	if err != nil {
-		return "", fmt.Errorf("marshal session stream event: %w", err)
+		return "", err
 	}
-	return fmt.Sprintf("id: %d\nevent: %s\ndata: %s\n\n", evCopy.Seq, evCopy.Event, raw), nil
+	return frame.FormatWire(), nil
 }
 
 // MarshalCanonicalJSONBytes encodes v into JSON without HTML escaping (`<`, `>`, `&` stay literal).
@@ -505,6 +531,23 @@ func ExtractStrictJSONString(raw json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return s, true
+}
+
+// PartTypeOfRaw extracts the strict JSON string `"type"` field from a
+// structured message content part object, or "" when absent or malformed.
+func PartTypeOfRaw(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ""
+	}
+	var hdr struct {
+		Type json.RawMessage `json:"type"`
+	}
+	if err := json.Unmarshal(trimmed, &hdr); err != nil {
+		return ""
+	}
+	t, _ := ExtractStrictJSONString(hdr.Type)
+	return t
 }
 
 // CloneStringPtr returns a defensive copy of a nullable string pointer.

@@ -480,10 +480,10 @@ model_provider = "magpie"
 		t.Fatal("expected IsProbeCacheStale() == false after initial Probe")
 	}
 
-	// 2. Edit config.toml to v2 AND activate profile = "magpie" + custom-catalog.json within 60s TTL.
-	writeTestFile(t, catalogPath, `{"models":[{"id":"catalog-v1"}]}`)
+	// 2. Edit config.toml to updated primary model AND activate profile = "magpie" + custom-catalog.json within 60s TTL.
+	writeTestFile(t, catalogPath, `{"models":[{"id":"catalog-initial"}]}`)
 	writeTestFile(t, cfgPath, `
-model = "audit-codex-v2-hotreload"
+model = "audit-codex-hotreload"
 profile = "magpie"
 model_catalog_json = "custom-catalog.json"
 
@@ -495,33 +495,33 @@ model_provider = "magpie"
 	}
 	res2, err := adapter.Probe(ctx)
 	if err != nil {
-		t.Fatalf("Probe v2: %v", err)
+		t.Fatalf("Probe after config update: %v", err)
 	}
-	if len(res2.Models) == 0 || res2.Models[0].ModelID != "audit-codex-v2-hotreload" {
-		t.Fatalf("expected hot-reloaded primary model audit-codex-v2-hotreload first, got %+v", res2.Models)
+	if len(res2.Models) == 0 || res2.Models[0].ModelID != "audit-codex-hotreload" {
+		t.Fatalf("expected hot-reloaded primary model audit-codex-hotreload first, got %+v", res2.Models)
 	}
 	if _, found := findModelByID(res2.Models, "magpie/should-stay-hidden"); !found {
 		t.Fatalf("expected magpie-models.json to load once active profile selects model_provider=magpie")
 	}
-	if _, found := findModelByID(res2.Models, "catalog-v1"); !found {
-		t.Fatalf("expected catalog-v1 from model_catalog_json")
+	if _, found := findModelByID(res2.Models, "catalog-initial"); !found {
+		t.Fatalf("expected catalog-initial from model_catalog_json")
 	}
 	if rpcCalls.Load() != 2 {
 		t.Fatalf("expected config.toml edit to invalidate RPC cache (2 total calls), got %d", rpcCalls.Load())
 	}
 
 	// 3. Edit ONLY custom-catalog.json (without changing config.toml): IsProbeCacheStale flips true
-	// and Probe immediately surfaces catalog-v2 while reusing the healthy RPC cache.
-	writeTestFile(t, catalogPath, `{"models":[{"id":"catalog-v2-hotreload"}]}`)
+	// and Probe immediately surfaces catalog-hotreload while reusing the healthy RPC cache.
+	writeTestFile(t, catalogPath, `{"models":[{"id":"catalog-hotreload"}]}`)
 	if !adapter.IsProbeCacheStale() {
 		t.Fatal("expected IsProbeCacheStale() == true after modifying custom-catalog.json")
 	}
 	res3, err := adapter.Probe(ctx)
 	if err != nil {
-		t.Fatalf("Probe v3: %v", err)
+		t.Fatalf("Probe after catalog update: %v", err)
 	}
-	if _, found := findModelByID(res3.Models, "catalog-v2-hotreload"); !found {
-		t.Fatalf("expected catalog-v2-hotreload immediately on Probe, got %+v", res3.Models)
+	if _, found := findModelByID(res3.Models, "catalog-hotreload"); !found {
+		t.Fatalf("expected catalog-hotreload immediately on Probe, got %+v", res3.Models)
 	}
 	if rpcCalls.Load() != 2 {
 		t.Fatalf("expected catalog-only edit to reuse healthy RPC cache (still 2 calls), got %d", rpcCalls.Load())

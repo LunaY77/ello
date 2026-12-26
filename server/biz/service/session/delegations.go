@@ -19,7 +19,18 @@ const (
 	maxDelegationSubWorkerDepth = 8
 	maxDelegationBriefRunes     = 480
 	maxDelegationActivityRunes  = 140
+	delegationLookupBatchSize   = 500
 )
+
+func forEachIDBatch(ids []string, fn func(batch []string) error) error {
+	for start := 0; start < len(ids); start += delegationLookupBatchSize {
+		end := min(start+delegationLookupBatchSize, len(ids))
+		if err := fn(ids[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 type delegationCandidate struct {
 	key     string
@@ -203,16 +214,21 @@ func (s *Service) mergeDelegationCandidates(
 	}
 
 	if len(missingSessionIDs) > 0 {
-		extraSessions, err := s.db.ReaderQuery.Session.WithContext(ctx).
-			Where(s.db.ReaderQuery.Session.ID.In(mapKeys(missingSessionIDs)...)).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("batch load assigned delegation sessions: %w", err)
-		}
-		for _, sess := range extraSessions {
-			if cand, ok := byKey[sess.ID]; ok && cand.session == nil {
-				cand.session = sess
+		if err := forEachIDBatch(mapKeys(missingSessionIDs), func(batch []string) error {
+			extraSessions, qErr := s.db.ReaderQuery.Session.WithContext(ctx).
+				Where(s.db.ReaderQuery.Session.ID.In(batch...)).
+				Find()
+			if qErr != nil {
+				return fmt.Errorf("batch load assigned delegation sessions: %w", qErr)
 			}
+			for _, sess := range extraSessions {
+				if cand, ok := byKey[sess.ID]; ok && cand.session == nil {
+					cand.session = sess
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 	return order, nil
@@ -269,38 +285,53 @@ func (s *Service) loadDelegationHydrateData(
 	}
 
 	if len(botIDSet) > 0 {
-		bots, err := s.db.ReaderQuery.Bot.WithContext(ctx).
-			Where(s.db.ReaderQuery.Bot.ID.In(mapKeys(botIDSet)...)).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("batch load bots for delegations: %w", err)
-		}
-		for _, b := range bots {
-			data.bots[b.ID] = b
+		if err := forEachIDBatch(mapKeys(botIDSet), func(batch []string) error {
+			bots, qErr := s.db.ReaderQuery.Bot.WithContext(ctx).
+				Where(s.db.ReaderQuery.Bot.ID.In(batch...)).
+				Find()
+			if qErr != nil {
+				return fmt.Errorf("batch load bots for delegations: %w", qErr)
+			}
+			for _, b := range bots {
+				data.bots[b.ID] = b
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if len(wtIDSet) > 0 {
-		wts, err := s.db.ReaderQuery.Worktree.WithContext(ctx).
-			Where(s.db.ReaderQuery.Worktree.ID.In(mapKeys(wtIDSet)...)).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("batch load worktrees for delegations: %w", err)
-		}
-		for _, w := range wts {
-			data.worktrees[w.ID] = w
+		if err := forEachIDBatch(mapKeys(wtIDSet), func(batch []string) error {
+			wts, qErr := s.db.ReaderQuery.Worktree.WithContext(ctx).
+				Where(s.db.ReaderQuery.Worktree.ID.In(batch...)).
+				Find()
+			if qErr != nil {
+				return fmt.Errorf("batch load worktrees for delegations: %w", qErr)
+			}
+			for _, w := range wts {
+				data.worktrees[w.ID] = w
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 
 	if len(dispatchIDSet) > 0 {
-		disps, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
-			Where(s.db.ReaderQuery.DelegationDispatch.ID.In(mapKeys(dispatchIDSet)...)).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("batch load swarm dispatches for delegations: %w", err)
-		}
-		for _, d := range disps {
-			data.dispatches[d.ID] = d
+		if err := forEachIDBatch(mapKeys(dispatchIDSet), func(batch []string) error {
+			disps, qErr := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+				Where(s.db.ReaderQuery.DelegationDispatch.ID.In(batch...)).
+				Find()
+			if qErr != nil {
+				return fmt.Errorf("batch load swarm dispatches for delegations: %w", qErr)
+			}
+			for _, d := range disps {
+				data.dispatches[d.ID] = d
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 
@@ -323,89 +354,106 @@ func (s *Service) loadDelegationHydrateData(
 
 func (s *Service) loadDelegationRuns(ctx context.Context, sessIDs []string, data *delegationHydrateData) error {
 	r := s.db.ReaderQuery.Run
-	runs, err := r.WithContext(ctx).
-		Where(r.SessionID.In(sessIDs...)).
-		Order(r.CreatedAt.Desc(), r.ID.Desc()).
-		Find()
-	if err != nil {
-		return fmt.Errorf("batch load runs for delegations: %w", err)
-	}
-	for _, run := range runs {
-		if _, hasLatest := data.latestRuns[run.SessionID]; !hasLatest {
-			data.latestRuns[run.SessionID] = run
+	return forEachIDBatch(sessIDs, func(batch []string) error {
+		runs, err := r.WithContext(ctx).
+			Where(r.SessionID.In(batch...)).
+			Order(r.CreatedAt.Desc(), r.ID.Desc()).
+			Find()
+		if err != nil {
+			return fmt.Errorf("batch load runs for delegations: %w", err)
 		}
-		if isActiveRunStatus(run.Status) {
-			if _, hasActive := data.activeRuns[run.SessionID]; !hasActive {
-				data.activeRuns[run.SessionID] = run
+		for _, run := range runs {
+			if _, hasLatest := data.latestRuns[run.SessionID]; !hasLatest {
+				data.latestRuns[run.SessionID] = run
+			}
+			if isActiveRunStatus(run.Status) {
+				if _, hasActive := data.activeRuns[run.SessionID]; !hasActive {
+					data.activeRuns[run.SessionID] = run
+				}
 			}
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Service) loadDelegationPendingInbox(ctx context.Context, sessIDs []string, data *delegationHydrateData) error {
 	inb := s.db.ReaderQuery.InboxItem
-	directRows, err := inb.WithContext(ctx).
-		Where(inb.SessionID.In(sessIDs...), inb.State.Eq("pending")).
-		Order(inb.CreatedAt.Asc(), inb.ID.Asc()).
-		Find()
-	if err != nil {
-		return fmt.Errorf("batch load pending inbox items for delegations: %w", err)
-	}
-	for _, row := range directRows {
-		if row.SessionID == nil || *row.SessionID == "" {
-			continue
+	if err := forEachIDBatch(sessIDs, func(batch []string) error {
+		directRows, err := inb.WithContext(ctx).
+			Where(inb.SessionID.In(batch...), inb.State.Eq("pending")).
+			Order(inb.CreatedAt.Asc(), inb.ID.Asc()).
+			Find()
+		if err != nil {
+			return fmt.Errorf("batch load pending inbox items for delegations: %w", err)
 		}
-		if _, exists := data.pendingBySession[*row.SessionID]; !exists {
-			data.pendingBySession[*row.SessionID] = row
+		for _, row := range directRows {
+			if row.SessionID == nil || *row.SessionID == "" {
+				continue
+			}
+			if _, exists := data.pendingBySession[*row.SessionID]; !exists {
+				data.pendingBySession[*row.SessionID] = row
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Also catch pending inbox items linked to needs_you work items bound to
 	// a delegated session even when inbox_items.session_id was omitted.
-	var linked []struct {
-		SessionID   string
-		InboxItemID string
-	}
-	if err := s.db.ReaderDB.WithContext(ctx).
-		Table("work_items AS w").
-		Select("w.session_id AS session_id, l.inbox_item_id AS inbox_item_id").
-		Joins("JOIN work_item_links AS l ON l.item_id = w.id").
-		Joins("JOIN inbox_items AS i ON i.id = l.inbox_item_id").
-		Where("w.session_id IN ? AND i.state = ?", sessIDs, "pending").
-		Order("i.created_at ASC, i.id ASC").
-		Scan(&linked).Error; err != nil {
-		return fmt.Errorf("batch load work item pending inbox links for delegations: %w", err)
-	}
 	missingInboxIDs := make(map[string]struct{})
 	sessByMissingInbox := make(map[string]string)
-	for _, row := range linked {
-		if row.SessionID == "" || row.InboxItemID == "" {
-			continue
+	if err := forEachIDBatch(sessIDs, func(batch []string) error {
+		var linked []struct {
+			SessionID   string
+			InboxItemID string
 		}
-		if _, exists := data.pendingBySession[row.SessionID]; exists {
-			continue
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Table("work_items AS w").
+			Select("w.session_id AS session_id, l.inbox_item_id AS inbox_item_id").
+			Joins("JOIN work_item_links AS l ON l.item_id = w.id").
+			Joins("JOIN inbox_items AS i ON i.id = l.inbox_item_id").
+			Where("w.session_id IN ? AND i.state = ?", batch, "pending").
+			Order("i.created_at ASC, i.id ASC").
+			Scan(&linked).Error; err != nil {
+			return fmt.Errorf("batch load work item pending inbox links for delegations: %w", err)
 		}
-		missingInboxIDs[row.InboxItemID] = struct{}{}
-		if _, seen := sessByMissingInbox[row.InboxItemID]; !seen {
-			sessByMissingInbox[row.InboxItemID] = row.SessionID
+		for _, row := range linked {
+			if row.SessionID == "" || row.InboxItemID == "" {
+				continue
+			}
+			if _, exists := data.pendingBySession[row.SessionID]; exists {
+				continue
+			}
+			missingInboxIDs[row.InboxItemID] = struct{}{}
+			if _, seen := sessByMissingInbox[row.InboxItemID]; !seen {
+				sessByMissingInbox[row.InboxItemID] = row.SessionID
+			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
 	if len(missingInboxIDs) > 0 {
-		extraRows, err := inb.WithContext(ctx).
-			Where(inb.ID.In(mapKeys(missingInboxIDs)...)).
-			Order(inb.CreatedAt.Asc(), inb.ID.Asc()).
-			Find()
-		if err != nil {
-			return fmt.Errorf("batch load linked pending inbox items for delegations: %w", err)
-		}
-		for _, row := range extraRows {
-			sid := sessByMissingInbox[row.ID]
-			if sid != "" {
-				if _, exists := data.pendingBySession[sid]; !exists {
-					data.pendingBySession[sid] = row
+		if err := forEachIDBatch(mapKeys(missingInboxIDs), func(batch []string) error {
+			extraRows, err := inb.WithContext(ctx).
+				Where(inb.ID.In(batch...)).
+				Order(inb.CreatedAt.Asc(), inb.ID.Asc()).
+				Find()
+			if err != nil {
+				return fmt.Errorf("batch load linked pending inbox items for delegations: %w", err)
+			}
+			for _, row := range extraRows {
+				sid := sessByMissingInbox[row.ID]
+				if sid != "" {
+					if _, exists := data.pendingBySession[sid]; !exists {
+						data.pendingBySession[sid] = row
+					}
 				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -439,62 +487,67 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 	for depth := 0; depth < maxDelegationSubWorkerDepth && len(frontier) > 0; depth++ {
 		nextSet := make(map[string]struct{})
 
-		childSessRows, err := s.db.ReaderQuery.Session.WithContext(ctx).
-			Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.ParentSessionID).
-			Where(
-				s.db.ReaderQuery.Session.ParentSessionID.In(frontier...),
-				s.db.ReaderQuery.Session.ArchivedAt.IsNull(),
-			).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("bfs child sessions at depth %d: %w", depth, err)
-		}
-		for _, cs := range childSessRows {
-			if cs.ParentSessionID == nil || *cs.ParentSessionID == "" {
-				continue
+		if err := forEachIDBatch(frontier, func(batch []string) error {
+			childSessRows, err := s.db.ReaderQuery.Session.WithContext(ctx).
+				Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.ParentSessionID).
+				Where(
+					s.db.ReaderQuery.Session.ParentSessionID.In(batch...),
+					s.db.ReaderQuery.Session.ArchivedAt.IsNull(),
+				).
+				Find()
+			if err != nil {
+				return fmt.Errorf("bfs child sessions at depth %d: %w", depth, err)
 			}
-			edgesByParent[*cs.ParentSessionID] = append(edgesByParent[*cs.ParentSessionID], childEdge{
-				parentSessionID: *cs.ParentSessionID,
-				dedupeKey:       cs.ID,
-				childSessionID:  cs.ID,
-			})
-			allDescSessions[cs.ID] = struct{}{}
-			if _, seen := visitedParents[cs.ID]; !seen {
-				visitedParents[cs.ID] = struct{}{}
-				nextSet[cs.ID] = struct{}{}
-			}
-		}
-
-		childTaskRows, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
-			Select(
-				s.db.ReaderQuery.DelegationTask.ID,
-				s.db.ReaderQuery.DelegationTask.CoordinatorSessionID,
-				s.db.ReaderQuery.DelegationTask.AssignedSessionID,
-				s.db.ReaderQuery.DelegationTask.Status,
-			).
-			Where(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID.In(frontier...)).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("bfs child swarm tasks at depth %d: %w", depth, err)
-		}
-		for _, ct := range childTaskRows {
-			key := "task:" + ct.ID
-			childSID := ""
-			if ct.AssignedSessionID != nil && strings.TrimSpace(*ct.AssignedSessionID) != "" {
-				childSID = strings.TrimSpace(*ct.AssignedSessionID)
-				key = childSID
-				allDescSessions[childSID] = struct{}{}
-				if _, seen := visitedParents[childSID]; !seen {
-					visitedParents[childSID] = struct{}{}
-					nextSet[childSID] = struct{}{}
+			for _, cs := range childSessRows {
+				if cs.ParentSessionID == nil || *cs.ParentSessionID == "" {
+					continue
+				}
+				edgesByParent[*cs.ParentSessionID] = append(edgesByParent[*cs.ParentSessionID], childEdge{
+					parentSessionID: *cs.ParentSessionID,
+					dedupeKey:       cs.ID,
+					childSessionID:  cs.ID,
+				})
+				allDescSessions[cs.ID] = struct{}{}
+				if _, seen := visitedParents[cs.ID]; !seen {
+					visitedParents[cs.ID] = struct{}{}
+					nextSet[cs.ID] = struct{}{}
 				}
 			}
-			edgesByParent[ct.CoordinatorSessionID] = append(edgesByParent[ct.CoordinatorSessionID], childEdge{
-				parentSessionID: ct.CoordinatorSessionID,
-				dedupeKey:       key,
-				childSessionID:  childSID,
-				activeFromTask:  isActiveSwarmTaskStatus(ct.Status),
-			})
+
+			childTaskRows, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+				Select(
+					s.db.ReaderQuery.DelegationTask.ID,
+					s.db.ReaderQuery.DelegationTask.CoordinatorSessionID,
+					s.db.ReaderQuery.DelegationTask.AssignedSessionID,
+					s.db.ReaderQuery.DelegationTask.Status,
+				).
+				Where(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID.In(batch...)).
+				Find()
+			if err != nil {
+				return fmt.Errorf("bfs child swarm tasks at depth %d: %w", depth, err)
+			}
+			for _, ct := range childTaskRows {
+				key := "task:" + ct.ID
+				childSID := ""
+				if ct.AssignedSessionID != nil && strings.TrimSpace(*ct.AssignedSessionID) != "" {
+					childSID = strings.TrimSpace(*ct.AssignedSessionID)
+					key = childSID
+					allDescSessions[childSID] = struct{}{}
+					if _, seen := visitedParents[childSID]; !seen {
+						visitedParents[childSID] = struct{}{}
+						nextSet[childSID] = struct{}{}
+					}
+				}
+				edgesByParent[ct.CoordinatorSessionID] = append(edgesByParent[ct.CoordinatorSessionID], childEdge{
+					parentSessionID: ct.CoordinatorSessionID,
+					dedupeKey:       key,
+					childSessionID:  childSID,
+					activeFromTask:  isActiveSwarmTaskStatus(ct.Status),
+				})
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 		frontier = mapKeys(nextSet)
 	}
@@ -503,36 +556,41 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 	if len(allDescSessions) > 0 {
 		descIDs := mapKeys(allDescSessions)
 		r := s.db.ReaderQuery.Run
-		activeRunRows, err := r.WithContext(ctx).
-			Select(r.SessionID).
-			Where(
-				r.SessionID.In(descIDs...),
-				r.Status.In(
-					string(scheduler.RunStatusQueued),
-					string(scheduler.RunStatusRunning),
-					string(scheduler.RunStatusWaitingForUser),
-					string(scheduler.RunStatusWaitingForPeer),
-				),
-			).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("load active runs for sub-worker count: %w", err)
-		}
-		for _, ar := range activeRunRows {
-			activeSessionSet[ar.SessionID] = struct{}{}
-		}
 		inb := s.db.ReaderQuery.InboxItem
-		pendingRows, err := inb.WithContext(ctx).
-			Select(inb.SessionID).
-			Where(inb.SessionID.In(descIDs...), inb.State.Eq("pending")).
-			Find()
-		if err != nil {
-			return nil, fmt.Errorf("load pending inbox items for sub-worker count: %w", err)
-		}
-		for _, pr := range pendingRows {
-			if pr.SessionID != nil && *pr.SessionID != "" {
-				activeSessionSet[*pr.SessionID] = struct{}{}
+		if err := forEachIDBatch(descIDs, func(batch []string) error {
+			activeRunRows, err := r.WithContext(ctx).
+				Select(r.SessionID).
+				Where(
+					r.SessionID.In(batch...),
+					r.Status.In(
+						string(scheduler.RunStatusQueued),
+						string(scheduler.RunStatusRunning),
+						string(scheduler.RunStatusWaitingForUser),
+						string(scheduler.RunStatusWaitingForPeer),
+					),
+				).
+				Find()
+			if err != nil {
+				return fmt.Errorf("load active runs for sub-worker count: %w", err)
 			}
+			for _, ar := range activeRunRows {
+				activeSessionSet[ar.SessionID] = struct{}{}
+			}
+			pendingRows, err := inb.WithContext(ctx).
+				Select(inb.SessionID).
+				Where(inb.SessionID.In(batch...), inb.State.Eq("pending")).
+				Find()
+			if err != nil {
+				return fmt.Errorf("load pending inbox items for sub-worker count: %w", err)
+			}
+			for _, pr := range pendingRows {
+				if pr.SessionID != nil && *pr.SessionID != "" {
+					activeSessionSet[*pr.SessionID] = struct{}{}
+				}
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 

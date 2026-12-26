@@ -428,17 +428,17 @@ func TestClaudeBareEffortFlagsColonSpecOrderAndCacheStaleness(t *testing.T) {
 		}
 	}
 
-	// Updating settings.json flips IsProbeCacheStale() to true and next Probe returns v2.
-	writeTestFile(t, settingsPath, `{"model":"audit-claude/v2-hotreload[1m]"}`)
+	// Updating settings.json flips IsProbeCacheStale() to true and next Probe returns the updated model.
+	writeTestFile(t, settingsPath, `{"model":"audit-claude/hotreload-model[1m]"}`)
 	if !adapter.IsProbeCacheStale() {
 		t.Fatal("expected IsProbeCacheStale() == true after modifying settings.json")
 	}
-	resV2, err := adapter.Probe(ctx)
+	resUpdated, err := adapter.Probe(ctx)
 	if err != nil {
-		t.Fatalf("Probe v2: %v", err)
+		t.Fatalf("Probe updated: %v", err)
 	}
-	if _, ok := findModelByID(resV2.Models, "audit-claude/v2-hotreload[1m]"); !ok {
-		t.Fatalf("expected hot-reloaded model audit-claude/v2-hotreload[1m], got %+v", resV2.Models)
+	if _, ok := findModelByID(resUpdated.Models, "audit-claude/hotreload-model[1m]"); !ok {
+		t.Fatalf("expected hot-reloaded model audit-claude/hotreload-model[1m], got %+v", resUpdated.Models)
 	}
 	if adapter.IsProbeCacheStale() {
 		t.Fatal("expected IsProbeCacheStale() == false after re-probing updated settings.json")

@@ -7,23 +7,24 @@
 //     provider has valid credentials, CompleteText returns ErrNoUtilityProvider
 //     without emitting Error-level logs so callers fall back deterministically.
 //   - Always executes tool-free, non-reasoning completions with bounded output
-//     tokens, max 2 attempts (1 retry), and a short per-call timeout (default 10s).
-//   - Hot-reloads `$ELLO_HOME/models.json` safely using os.Lstat + opened-FD
-//     f.Stat() (rejecting symlinks, non-regular files, and files > 2 MiB) and
-//     never logs raw API keys.
+//     tokens, independent retry budgets (RequestMaxRetries: 1 before first
+//     chunk and StreamMaxRetries: 1 after stream start, i.e., up to 3 total
+//     attempts if both phases fail transiently), and a short per-call timeout
+//     (default 10s).
+//   - Hot-reloads `$ELLO_HOME/models.json` via native.ModelsFileCache (using
+//     os.Lstat + opened-FD f.Stat() to reject symlinks, non-regular files, and
+//     files > 2 MiB), enforces netguard SSRF dial protection on runtime HTTP
+//     requests, and never logs raw API keys.
 package utilityllm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +35,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/netguard"
-	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
 const (
@@ -45,8 +45,6 @@ const (
 
 	defaultTimeout      = 10 * time.Second
 	defaultMaxTokens    = 512
-	modelsFileName      = "models.json"
-	modelsFileMaxBytes  = 2 * 1024 * 1024
 	retryBaseDelay      = 250 * time.Millisecond
 	retryMaxDelay       = 1500 * time.Millisecond
 	defaultClientOutTok = 4096
@@ -99,15 +97,6 @@ type candidateModel struct {
 	vendor   provider.Vendor
 }
 
-type modelsFileCache struct {
-	path    string
-	mu      sync.Mutex
-	loaded  bool
-	modTime time.Time
-	size    int64
-	file    *native.ModelsFile
-}
-
 // Service implements Completer backed by hot-reloaded Native model profiles
 // and pkg/agent/provider streaming retry collection.
 //
@@ -122,7 +111,7 @@ type Service struct {
 	customResolver  provider.Resolver
 	customModels    []string
 	baseCatalog     native.ModelCatalog
-	modelsCache     *modelsFileCache
+	modelsCache     *native.ModelsFileCache
 	cachedCatalog   native.ModelCatalog
 	cachedResolver  provider.Resolver
 	cachedFile      *native.ModelsFile
@@ -154,23 +143,27 @@ func NewService(opts Options) *Service {
 	if elloHome == "" && opts.BaseCatalog == nil && opts.Resolver == nil {
 		elloHome = strings.TrimSpace(envLookup("ELLO_HOME"))
 	}
-	var mCache *modelsFileCache
+	var mCache *native.ModelsFileCache
 	if elloHome != "" && opts.Resolver == nil {
-		mCache = &modelsFileCache{path: filepath.Join(elloHome, modelsFileName)}
+		mCache = native.NewModelsFileCache(elloHome)
 	}
-	// Always enforce no-redirect SSRF guard and bounded timeout even when callers
-	// omit opts.HTTPClient (production wiring passes nil).
+	// Always enforce no-redirect + netguard SSRF dial protection (permitting
+	// public IPs and local loopback gateways such as Ollama/vLLM while blocking
+	// cloud metadata, link-local, and RFC1918 DNS rebinding).
+	var baseTransport http.RoundTripper
+	timeout := defaultTimeout
+	if opts.HTTPClient != nil {
+		baseTransport = opts.HTTPClient.Transport
+		if opts.HTTPClient.Timeout > 0 {
+			timeout = opts.HTTPClient.Timeout
+		}
+	}
 	safeHTTP := &http.Client{
-		Timeout: defaultTimeout,
+		Transport: netguard.WrapRoundTripperWithPolicy(baseTransport, nil, netguard.DialPolicy{AllowLoopback: true}),
+		Timeout:   timeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errRedirectDisallowed
 		},
-	}
-	if opts.HTTPClient != nil {
-		safeHTTP.Transport = opts.HTTPClient.Transport
-		if opts.HTTPClient.Timeout > 0 {
-			safeHTTP.Timeout = opts.HTTPClient.Timeout
-		}
 	}
 
 	svc := &Service{
@@ -321,7 +314,7 @@ func (s *Service) syncModelsFile() {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	mf, changed := s.modelsCache.load()
+	mf, changed := s.modelsCache.Load()
 	if mf != nil && mf.APIKey != "" && s.secretRegistrar != nil {
 		s.secretRegistrar(mf.APIKey)
 	}
@@ -565,6 +558,14 @@ func isModelsFileAuthenticated(mf *native.ModelsFile) bool {
 		return false
 	}
 	if strings.TrimSpace(mf.APIKey) != "" {
+		if base := strings.TrimSpace(mf.BaseURL); base != "" {
+			if _, err := netguard.ValidateOutboundURL(base, netguard.OutboundPolicy{
+				HasCredentials:     true,
+				AllowCleartextMode: netguard.BindModeLoopback,
+			}); err != nil {
+				return false
+			}
+		}
 		return true
 	}
 	return isAllowedLoopbackBaseURL(mf.BaseURL)
@@ -609,82 +610,4 @@ func profileFromModelsEntry(entry native.ModelsFileEntry, baseURL, apiKey string
 		MaxOutputTokens: maxOut,
 		ImageInput:      entry.Images,
 	}
-}
-
-func (c *modelsFileCache) load() (*native.ModelsFile, bool) {
-	if c == nil || c.path == "" {
-		return nil, false
-	}
-	fi, err := os.Lstat(c.path)
-	if err != nil {
-		return c.clearIfNeeded()
-	}
-	if !fi.Mode().IsRegular() || fi.Size() > modelsFileMaxBytes {
-		return c.storeEmpty(fi.ModTime(), fi.Size())
-	}
-
-	c.mu.Lock()
-	if c.loaded && c.modTime.Equal(fi.ModTime()) && c.size == fi.Size() {
-		snap := c.file
-		c.mu.Unlock()
-		return snap, false
-	}
-	c.mu.Unlock()
-
-	parsed := readModelsFile(c.path)
-
-	c.mu.Lock()
-	c.loaded = true
-	c.modTime = fi.ModTime()
-	c.size = fi.Size()
-	c.file = parsed
-	c.mu.Unlock()
-	return parsed, true
-}
-
-func (c *modelsFileCache) clearIfNeeded() (*native.ModelsFile, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	changed := c.loaded && c.file != nil
-	c.loaded = false
-	c.modTime = time.Time{}
-	c.size = 0
-	c.file = nil
-	return nil, changed
-}
-
-func (c *modelsFileCache) storeEmpty(modTime time.Time, size int64) (*native.ModelsFile, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	changed := c.file != nil
-	c.loaded = true
-	c.modTime = modTime
-	c.size = size
-	c.file = nil
-	return nil, changed
-}
-
-func readModelsFile(path string) *native.ModelsFile {
-	f, err := safefs.OpenReadShared(path)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > modelsFileMaxBytes {
-		return nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, modelsFileMaxBytes+1))
-	if err != nil || int64(len(raw)) > modelsFileMaxBytes {
-		return nil
-	}
-	var parsed native.ModelsFile
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil
-	}
-	parsed.Default = strings.TrimSpace(parsed.Default)
-	parsed.BaseURL = strings.TrimSpace(parsed.BaseURL)
-	parsed.APIKey = strings.TrimSpace(parsed.APIKey)
-	return &parsed
 }

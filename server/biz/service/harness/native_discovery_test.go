@@ -458,27 +458,27 @@ func TestRegistryListHarnessesHotReloadsNativeModelsJSON(t *testing.T) {
 	}
 
 	// Modify models.json -> GET /v1/harnesses MUST immediately hot-reload without POST /probe.
-	writeModels("magpie/hot-reloaded-v2", 2*time.Second)
+	writeModels("magpie/hot-reloaded-model", 2*time.Second)
 	list3, err := reg.ListHarnesses(ctx)
 	if err != nil {
 		t.Fatalf("ListHarnesses #3: %v", err)
 	}
-	if ids := findNativeModels(list3); !slices.Contains(ids, "magpie/hot-reloaded-v2") {
-		t.Fatalf("expected magpie/hot-reloaded-v2 immediately on ListHarnesses, got %v", ids)
+	if ids := findNativeModels(list3); !slices.Contains(ids, "magpie/hot-reloaded-model") {
+		t.Fatalf("expected magpie/hot-reloaded-model immediately on ListHarnesses, got %v", ids)
 	}
 	if got := gwHits.Load(); got != 2 {
 		t.Fatalf("expected hot-reload to re-probe gateway (hits=2), got %d", got)
 	}
 
 	// Even if Start() syncs models.json first, the subsequent ListHarnesses MUST still refresh.
-	writeModels("magpie/after-start-v3", 4*time.Second)
+	writeModels("magpie/after-start-model", 4*time.Second)
 	_, _ = native.Start(ctx, core.RunRequest{Model: "nonexistent-model-check"})
 	list4, err := reg.ListHarnesses(ctx)
 	if err != nil {
 		t.Fatalf("ListHarnesses #4: %v", err)
 	}
-	if ids := findNativeModels(list4); !slices.Contains(ids, "magpie/after-start-v3") {
-		t.Fatalf("expected magpie/after-start-v3 on ListHarnesses after Start(), got %v", ids)
+	if ids := findNativeModels(list4); !slices.Contains(ids, "magpie/after-start-model") {
+		t.Fatalf("expected magpie/after-start-model on ListHarnesses after Start(), got %v", ids)
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 )
 
 const (
@@ -76,8 +77,7 @@ type Scheduler struct {
 	registry  *Registry
 	approval  agent.ApprovalHook
 	readSem   chan struct{}
-	pathMu    sync.Mutex
-	pathLocks map[string]*sync.Mutex
+	pathLocks keylock.Map[string]
 }
 
 // NewScheduler constructs a Scheduler backed by registry.
@@ -86,10 +86,9 @@ func NewScheduler(registry *Registry, approval agent.ApprovalHook, maxConcurrent
 		maxConcurrentReads = defaultMaxConcurrentReads
 	}
 	return &Scheduler{
-		registry:  registry,
-		approval:  approval,
-		readSem:   make(chan struct{}, maxConcurrentReads),
-		pathLocks: make(map[string]*sync.Mutex, 16),
+		registry: registry,
+		approval: approval,
+		readSem:  make(chan struct{}, maxConcurrentReads),
 	}
 }
 
@@ -188,9 +187,8 @@ func (s *Scheduler) executeOne(ctx context.Context, call agent.ToolCall, hooks R
 
 	if targeter, ok := t.(PathTargeter); ok {
 		if target := strings.TrimSpace(targeter.TargetPath(rawArgs)); target != "" {
-			mu := s.lockForPath(target)
-			mu.Lock()
-			defer mu.Unlock()
+			unlock := s.pathLocks.Lock(normalizeStateKey(target))
+			defer unlock()
 		}
 	}
 
@@ -272,18 +270,6 @@ func (s *Scheduler) invokeWithTimeout(
 	msg := agent.NewToolMessage(call.ID, call.Name, res.Content, outcome, res.Metadata)
 	msg.Parts = res.Parts
 	return msg, res.Summary
-}
-
-func (s *Scheduler) lockForPath(p string) *sync.Mutex {
-	key := normalizeStateKey(p)
-	s.pathMu.Lock()
-	defer s.pathMu.Unlock()
-	mu, ok := s.pathLocks[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		s.pathLocks[key] = mu
-	}
-	return mu
 }
 
 func normalizeRawArgs(raw string) json.RawMessage {

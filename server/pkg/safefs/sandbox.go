@@ -3,6 +3,7 @@ package safefs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,13 @@ import (
 	"slices"
 	"strings"
 )
+
+// DefaultMaxReadFileBytes caps Sandbox.ReadFile at 32 MiB (above the 20 MiB
+// agent read/edit limit) to prevent unbounded memory growth on huge files.
+const DefaultMaxReadFileBytes int64 = 32 * 1024 * 1024
+
+// ErrFileTooLarge indicates a file exceeded the maximum allowed read size.
+var ErrFileTooLarge = errors.New("file exceeds maximum allowed size")
 
 // Sandbox confines filesystem operations to an existing canonical root directory
 // backed by Go 1.25 os.Root plus explicit ancestor symlink/reparse-point checks.
@@ -154,12 +162,38 @@ func NormalizePathUnderRoot(rootReal, rawPath string, allowRoot bool) (relSlash 
 	return relSlash, canonical, nil
 }
 
-// ReadFile reads a regular file strictly inside the sandbox via os.Root.
+// ReadFile reads a regular file strictly inside the sandbox via os.Root from
+// a single opened descriptor (avoiding a second openat TOCTOU window),
+// rejecting directories, FIFOs/devices/special files, and files exceeding
+// DefaultMaxReadFileBytes.
 func (s *Sandbox) ReadFile(relSlash string) ([]byte, fs.FileInfo, error) {
+	return s.ReadFileLimit(relSlash, DefaultMaxReadFileBytes)
+}
+
+// ReadFileLimit reads a regular file strictly inside the sandbox via os.Root up
+// to maxBytes (defaulting to DefaultMaxReadFileBytes when maxBytes <= 0).
+// It pre-checks Lstat and opens with O_NONBLOCK on Unix so FIFOs and device
+// nodes are rejected immediately without blocking, verifies info.Mode().IsRegular()
+// and info.Size() on the opened descriptor, and bounds reading with
+// io.LimitReader to defend against concurrent file growth.
+func (s *Sandbox) ReadFileLimit(relSlash string, maxBytes int64) ([]byte, fs.FileInfo, error) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxReadFileBytes
+	}
 	if _, _, err := s.Resolve(relSlash, false); err != nil {
 		return nil, nil, err
 	}
-	f, err := s.osRoot.Open(relSlash)
+	preInfo, err := s.osRoot.Lstat(relSlash)
+	if err != nil {
+		return nil, nil, err
+	}
+	if preInfo.IsDir() {
+		return nil, preInfo, fmt.Errorf("%w: %s is a directory", ErrUnsafePath, relSlash)
+	}
+	if !preInfo.Mode().IsRegular() {
+		return nil, preInfo, fmt.Errorf("%w: %s is not a regular file", ErrUnsafePath, relSlash)
+	}
+	f, err := s.osRoot.OpenFile(relSlash, openReadNoBlockFlag, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -171,9 +205,18 @@ func (s *Sandbox) ReadFile(relSlash string) ([]byte, fs.FileInfo, error) {
 	if info.IsDir() {
 		return nil, info, fmt.Errorf("%w: %s is a directory", ErrUnsafePath, relSlash)
 	}
-	data, err := s.osRoot.ReadFile(relSlash)
+	if !info.Mode().IsRegular() {
+		return nil, info, fmt.Errorf("%w: %s is not a regular file", ErrUnsafePath, relSlash)
+	}
+	if info.Size() > maxBytes {
+		return nil, info, fmt.Errorf("%w: %s is %d bytes (limit %d)", ErrFileTooLarge, relSlash, info.Size(), maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, info, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, info, fmt.Errorf("%w: %s exceeded limit of %d bytes while reading", ErrFileTooLarge, relSlash, maxBytes)
 	}
 	return data, info, nil
 }

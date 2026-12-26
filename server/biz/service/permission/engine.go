@@ -86,8 +86,11 @@ func (e *Engine) ResolveMode(policy Policy, sessionMode, botMode Mode) Mode {
 }
 
 // Decide evaluates a tool invocation and returns the resulting Decision.
-// When policy.RaiseOnL3 is true and an L3 guardrail is triggered, Decide also
-// returns errno.PolicyBlocked (HTTP 403).
+// Under effective ModeFullAccess, Stages 1-3 (L3 guardrails) are bypassed and
+// only explicit policy.DenyTools and interactive browser handoffs apply.
+// In controlled modes (ask / accept_edits / smart_auto), when policy.RaiseOnL3
+// is true and an L3 guardrail is triggered, Decide also returns
+// errno.PolicyBlocked (HTTP 403).
 func (e *Engine) Decide(
 	ctx context.Context,
 	policy Policy,
@@ -100,8 +103,10 @@ func (e *Engine) Decide(
 	return e.decideInternal(ctx, policy, sessionPerm, tool, arguments, riskMeta, botPerm, policy.RaiseOnL3)
 }
 
-// Enforce evaluates a tool invocation and always returns errno.PolicyBlocked
-// (HTTP 403) when any non-bypassable L3 guardrail is triggered.
+// Enforce evaluates a tool invocation and returns errno.PolicyBlocked (HTTP
+// 403) when an L3 guardrail is triggered in controlled modes (ask /
+// accept_edits / smart_auto). Under effective ModeFullAccess, L3 guardrails
+// are skipped and only explicit policy.DenyTools and browser handoffs apply.
 func (e *Engine) Enforce(
 	ctx context.Context,
 	policy Policy,

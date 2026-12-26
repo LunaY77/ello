@@ -215,7 +215,7 @@ func TestHelperProcessFakeCodexTerminalPolicy(t *testing.T) {
 		case "turn/start":
 			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"turn": map[string]any{"id": "turn_term_1"}}})
 
-			// Issue both modern and legacy command approval RPCs from server -> client.
+			// Issue both item/commandExecution/requestApproval and execCommandApproval RPCs from server -> client.
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      701,

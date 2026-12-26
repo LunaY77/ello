@@ -5,7 +5,6 @@
 package pty
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	gopty "github.com/aymanbagabas/go-pty"
 
@@ -307,10 +305,14 @@ func (s *Session) Resize(cols, rows int) error {
 	return nil
 }
 
-// SendSignal delivers a portable terminal signal to the running session.
-// On Windows ConPTY, SIGINT/SIGQUIT/SIGTSTP are translated to control bytes
-// (0x03/0x1C/0x1A) so only the foreground console job is interrupted without
-// affecting the host process group.
+// SendSignal delivers a portable terminal signal to the running session:
+//   - SIGINT/SIGQUIT/SIGTSTP are written as ASCII control bytes (0x03/0x1C/0x1A)
+//     so only the foreground job is signaled across POSIX PTY and Windows ConPTY.
+//   - SIGWINCH re-applies the current grid size.
+//   - SIGTERM/SIGHUP deliver the corresponding POSIX process-group signal
+//     directly without SIGKILL escalation or closing TreeGuard (on Windows,
+//     where POSIX signals do not exist, they terminate the Job Object).
+//   - SIGKILL immediately hard-terminates the process tree and closes the PTY.
 func (s *Session) SendSignal(raw SignalName) error {
 	if s.closing.Load() {
 		return ErrSessionClosed
@@ -327,11 +329,7 @@ func (s *Session) SendSignal(raw SignalName) error {
 		cols, rows := s.Size()
 		return s.Resize(cols, rows)
 	case SignalTERM, SignalHUP:
-		if s.guard != nil {
-			_, err := s.guard.Terminate(context.Background(), 400*time.Millisecond)
-			return err
-		}
-		return nil
+		return s.sendProcessGroupSignal(sig)
 	case SignalKILL:
 		return s.Close()
 	default:

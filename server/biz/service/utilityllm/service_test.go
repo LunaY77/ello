@@ -399,3 +399,49 @@ func TestCompleteTextConcurrentModelsJSONHotReloadNeverSticksOldConfig(t *testin
 		t.Fatalf("expected latest model new-model-flash-4, got %q", res.Model)
 	}
 }
+
+func TestCompleteTextBlocksSSRFMetadataModelsJSON(t *testing.T) {
+	cases := []struct {
+		name    string
+		baseURL string
+	}{
+		{"cleartext cloud metadata", "http://169.254.169.254/latest/v1"},
+		{"https cloud metadata", "https://169.254.169.254/v1"},
+		{"https rfc1918 private", "https://10.0.0.1/v1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("HOME", tmp)
+			t.Setenv("USERPROFILE", tmp)
+
+			cfg := native.ModelsFile{
+				Default: "ssrf-mini",
+				BaseURL: tc.baseURL,
+				APIKey:  "sk-ssrf-test-key",
+				Models:  []native.ModelsFileEntry{{ID: "ssrf-mini", Name: "SSRF Mini"}},
+			}
+			raw, err := json.Marshal(cfg)
+			if err != nil {
+				t.Fatalf("marshal models.json: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(tmp, "models.json"), raw, 0o600); err != nil {
+				t.Fatalf("write models.json: %v", err)
+			}
+
+			svc := utilityllm.NewService(utilityllm.Options{
+				ElloHome:    tmp,
+				BaseCatalog: &native.ModelCatalog{},
+				EnvLookup:   func(string) string { return "" },
+			})
+			_, err = svc.CompleteText(context.Background(), utilityllm.Request{
+				Task:       utilityllm.TaskSessionAutoTitle,
+				UserPrompt: "test",
+				Timeout:    2 * time.Second,
+			})
+			if err == nil {
+				t.Fatalf("expected SSRF/outbound guard to block %s", tc.baseURL)
+			}
+		})
+	}
+}

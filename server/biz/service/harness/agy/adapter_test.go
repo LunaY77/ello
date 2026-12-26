@@ -155,14 +155,27 @@ type recordedSinkEvent struct {
 }
 
 type testAGYEventSink struct {
-	mu     sync.Mutex
-	events []recordedSinkEvent
+	mu       sync.Mutex
+	events   []recordedSinkEvent
+	notifyCh chan struct{}
+}
+
+func (s *testAGYEventSink) ensureNotifyLocked() chan struct{} {
+	if s.notifyCh == nil {
+		s.notifyCh = make(chan struct{}, 1)
+	}
+	return s.notifyCh
 }
 
 func (s *testAGYEventSink) Emit(_ string, eventType sse.EventType, _ sse.HarnessID, _ *string, payload any) {
 	s.mu.Lock()
 	s.events = append(s.events, recordedSinkEvent{eventType: eventType, payload: payload})
+	ch := s.ensureNotifyLocked()
 	s.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
 }
 
 func (s *testAGYEventSink) snapshot() []recordedSinkEvent {
@@ -171,6 +184,45 @@ func (s *testAGYEventSink) snapshot() []recordedSinkEvent {
 	out := make([]recordedSinkEvent, len(s.events))
 	copy(out, s.events)
 	return out
+}
+
+func (s *testAGYEventSink) waitForDelta(t *testing.T, substr string, timeout time.Duration) {
+	t.Helper()
+	s.mu.Lock()
+	ch := s.ensureNotifyLocked()
+	s.mu.Unlock()
+
+	contains := func() bool {
+		for _, ev := range s.snapshot() {
+			switch p := ev.payload.(type) {
+			case core.DeltaEventPayload:
+				if strings.Contains(p.Delta, substr) {
+					return true
+				}
+			case map[string]any:
+				if txt, _ := p["delta"].(string); strings.Contains(txt, substr) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	if contains() {
+		return
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ch:
+			if contains() {
+				return
+			}
+		case <-timer.C:
+			t.Fatalf("timed out waiting for AGY delta containing %q", substr)
+		}
+	}
 }
 
 type callbackApprovalBridge struct {

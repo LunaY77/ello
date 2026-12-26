@@ -521,6 +521,32 @@ func TestClaudeArgvOptionInjectionAndFilterSubprocessEnv(t *testing.T) {
 	if !strings.Contains(envStr, "SAFE_FLAG=ok_value") || !strings.Contains(envStr, "PATH=/usr/bin") {
 		t.Fatalf("FilterSubprocessEnv dropped legitimate env vars:\n%s", envStr)
 	}
+
+	// FilterSubprocessEnv with nil base MUST NOT inherit host os.Environ() and
+	// MUST block *_KEY suffixes and ELLO_ENCRYPTION_KEY while still permitting
+	// non-master extraPass entries.
+	emptyBaseEnv := core.FilterSubprocessEnv(
+		nil,
+		map[string]string{
+			"ONLY_EXPLICIT":         "ok_1",
+			"ELLO_ENCRYPTION_KEY":   "never_pass_master_enc",
+			"MASTER_ENCRYPTION_KEY": "blocked_master_key",
+			"WEBHOOK_SIGNING_KEY":   "blocked_webhook_key",
+			"CUSTOM_TLS_KEY":        "blocked_tls_key",
+			"ALLOWED_SIGNING_KEY":   "permitted_via_extrapass",
+		},
+		map[string]struct{}{
+			"ELLO_ENCRYPTION_KEY": {},
+			"ALLOWED_SIGNING_KEY": {},
+		},
+	)
+	if len(emptyBaseEnv) != 2 {
+		t.Fatalf("FilterSubprocessEnv(nil, ...) inherited unexpected host env or leaked secrets: %v", emptyBaseEnv)
+	}
+	emptyBaseJoined := strings.Join(emptyBaseEnv, "\n")
+	if !strings.Contains(emptyBaseJoined, "ONLY_EXPLICIT=ok_1") || !strings.Contains(emptyBaseJoined, "ALLOWED_SIGNING_KEY=permitted_via_extrapass") {
+		t.Fatalf("FilterSubprocessEnv(nil, ...) missing expected entries: %v", emptyBaseEnv)
+	}
 }
 
 // TestCodexJSONRPCNullIDNotificationAndGuardedVersionProber verifies P1-4:

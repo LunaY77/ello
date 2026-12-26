@@ -12,6 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/bytedance/gopkg/util/gopool"
+
 	"github.com/LunaY77/ello/server/biz/service/harness"
 	hagy "github.com/LunaY77/ello/server/biz/service/harness/agy"
 	"github.com/LunaY77/ello/server/biz/service/harness/claude"
@@ -380,6 +382,58 @@ func TestAgyOAuthStateMachineAndExpirySynctest(t *testing.T) {
 			t.Fatalf("expected expired phase after 5m, got %+v", status)
 		}
 	})
+}
+
+func TestAgySignInManagerSynctestIsolatedFromGlobalGopool(t *testing.T) {
+	// Keep outside-bubble global gopool workers actively looping while running
+	// SignInManager inside a synctest bubble. If SignInManager dispatched its
+	// watcher or pipe scanners onto the shared global gopool, an outside-bubble
+	// worker would pick up a bubble-owned io.Pipe read and trigger a Go 1.25
+	// runtime fatal error ("receive on synctest channel from outside bubble").
+	var stopPump atomic.Bool
+	var pumpWG sync.WaitGroup
+	bg := context.Background()
+	for range 4 {
+		pumpWG.Add(1)
+		go func() {
+			defer pumpWG.Done()
+			for !stopPump.Load() {
+				done := make(chan struct{})
+				gopool.CtxGo(bg, func() {
+					close(done)
+				})
+				<-done
+			}
+		}()
+	}
+	defer func() {
+		stopPump.Store(true)
+		pumpWG.Wait()
+	}()
+
+	for range 5 {
+		synctest.Test(t, func(t *testing.T) {
+			mgr := hagy.NewSignInManager(hagy.SignInOptions{
+				LaunchFunc: func(_ context.Context) (hagy.LoginProcess, error) {
+					return newFakeLoginProcess(), nil
+				},
+				Timeout: 5 * time.Minute,
+				Clock:   time.Now,
+			})
+			defer func() { _ = mgr.Close() }()
+
+			st, err := mgr.Start(context.Background())
+			if err != nil || st.Phase != hagy.SignInWaiting {
+				t.Fatalf("mgr.Start expected waiting, got %+v err=%v", st, err)
+			}
+			time.Sleep(5*time.Minute + time.Second)
+			synctest.Wait()
+
+			if status := mgr.Status(); status.Flow == nil || status.Flow.Phase != hagy.SignInExpired {
+				t.Fatalf("expected expired phase after 5m, got %+v", status)
+			}
+		})
+	}
 }
 
 func TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest(t *testing.T) {

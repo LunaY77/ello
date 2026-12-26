@@ -32,9 +32,10 @@ type Dependencies struct {
 	WebSearchPolicy *netguard.OutboundPolicy
 }
 
-// RegisterAll registers every built-in file, search, shell, and callback tool
-// into reg. Optional callback dependencies may be nil; calling a tool whose
-// callback is nil returns a clean structured tool error.
+// RegisterAll registers built-in file, search, shell, and configured callback
+// tools into reg. Optional capabilities (SubagentRunner, Tasks, WebSearcher)
+// are registered ONLY when non-nil so unconfigured tools never pollute model
+// tool schemas with unusable entries.
 func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 	if reg == nil {
 		return fmt.Errorf("registry must not be nil")
@@ -65,11 +66,19 @@ func RegisterAll(reg *tool.Registry, deps Dependencies) error {
 		NewMemoryDeleteTool(deps.Memory),
 		NewPlanUpdateTool(deps.Plan),
 		NewSkillTool(deps.Skills),
-		NewSpawnSubagentTool(deps.SubagentRunner, deps.SubagentDepth),
-		NewTaskStatusTool(deps.Tasks),
-		NewTaskWaitTool(deps.Tasks),
-		NewTaskCancelTool(deps.Tasks),
-		NewWebSearchTool(deps.WebSearcher, deps.WebSearchPolicy),
+	}
+	if deps.SubagentRunner != nil {
+		all = append(all, NewSpawnSubagentTool(deps.SubagentRunner, deps.SubagentDepth))
+	}
+	if deps.Tasks != nil {
+		all = append(all,
+			NewTaskStatusTool(deps.Tasks),
+			NewTaskWaitTool(deps.Tasks),
+			NewTaskCancelTool(deps.Tasks),
+		)
+	}
+	if deps.WebSearcher != nil {
+		all = append(all, NewWebSearchTool(deps.WebSearcher, deps.WebSearchPolicy))
 	}
 	for _, t := range all {
 		if err := reg.Register(t); err != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -281,9 +282,16 @@ func TestHelperProcessFakeAGYLiveACP(t *testing.T) {
 					"id":      frame.ID,
 					"result":  map[string]any{"stopReason": "end_turn"},
 				})
-				// Fire an idle reactive permission request + output after end_turn.
+				// Fire an idle reactive permission request + output once the parent
+				// signals via the loopback rendezvous gate (proving idle route is mounted).
 				go func() {
-					time.Sleep(40 * time.Millisecond)
+					if gateAddr := os.Getenv("ELLO_LIVE_ACP_IDLE_GATE_ADDR"); gateAddr != "" {
+						if conn, dErr := net.DialTimeout("tcp", gateAddr, 5*time.Second); dErr == nil {
+							var b [1]byte
+							_, _ = conn.Read(b[:])
+							_ = conn.Close()
+						}
+					}
 					sendFrame(map[string]any{
 						"jsonrpc": "2.0",
 						"id":      777,
@@ -401,6 +409,13 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 	}
 	jCoord := sessjournal.NewCoordinator(db, jStore)
 
+	idleGateLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen idle gate: %v", err)
+	}
+	defer func() { _ = idleGateLn.Close() }()
+	t.Setenv("ELLO_LIVE_ACP_IDLE_GATE_ADDR", idleGateLn.Addr().String())
+
 	adapter := NewAdapter(Options{
 		CmdFactory: func(cmdCtx context.Context, _ string, _ ...string) *exec.Cmd {
 			return exec.CommandContext(
@@ -413,7 +428,7 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 		PoolIdleTimeout:           30 * time.Second,
 		SessionEnvDir:             sessionEnvDir,
 		JournalCoordinator:        jCoord,
-		IdleReactiveFlushDebounce: 30 * time.Millisecond,
+		IdleReactiveFlushDebounce: 10 * time.Millisecond,
 	})
 	defer func() { _ = adapter.Close() }()
 
@@ -426,12 +441,17 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 		tok2Revoked  atomic.Bool
 		steerRevoked atomic.Bool
 		idlePermSeen atomic.Bool
+		idlePermCh   = make(chan struct{}, 1)
 		sink         = &testAGYEventSink{}
 	)
 	approval := &callbackApprovalBridge{
 		decide: func(_ context.Context, req core.ApprovalRequest) (core.ApprovalDecision, error) {
 			if strings.Contains(req.Arguments.Command, "echo idle-timer") || strings.Contains(string(req.RawArguments), "echo idle-timer") {
 				idlePermSeen.Store(true)
+				select {
+				case idlePermCh <- struct{}{}:
+				default:
+				}
 			}
 			return core.ApprovalDecision{Approved: true}, nil
 		},
@@ -529,27 +549,40 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 			publishedAuth.Traceparent, publishedAuth.Tracestate, run1TP, run1TS)
 	}
 
-	// Wait for idle reactive timer permission + journal persistence between turns.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if idlePermSeen.Load() {
-			var nodes []*model.SessionNode
-			_ = db.ReaderDB.WithContext(ctx).Where("session_id = ?", sessID).Find(&nodes).Error
-			if len(nodes) > 0 {
-				break
-			}
+	// Release the idle reactive timer now that h1.Wait returned and the idle
+	// route is mounted, then wait via channel + delta notification for approval
+	// and journal persistence between turns.
+	_ = idleGateLn.(*net.TCPListener).SetDeadline(time.Now().Add(3 * time.Second))
+	if conn, aErr := idleGateLn.Accept(); aErr == nil {
+		_ = conn.Close()
+	}
+	select {
+	case <-idlePermCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for idle reactive session/request_permission")
+	}
+	sink.waitForDelta(t, "idle-timer-fired:", 3*time.Second)
+
+	var idleNodes []*model.SessionNode
+	flushTicker := time.NewTicker(5 * time.Millisecond)
+	defer flushTicker.Stop()
+	flushDeadline := time.NewTimer(3 * time.Second)
+	defer flushDeadline.Stop()
+	for {
+		if err := db.ReaderDB.WithContext(ctx).Where("session_id = ?", sessID).Find(&idleNodes).Error; err != nil {
+			t.Fatalf("query session_nodes: %v", err)
 		}
-		time.Sleep(15 * time.Millisecond)
+		if len(idleNodes) > 0 {
+			break
+		}
+		select {
+		case <-flushTicker.C:
+		case <-flushDeadline.C:
+			t.Fatal("expected idle reactive output persisted into session_nodes/journal")
+		}
 	}
 	if !idlePermSeen.Load() {
 		t.Fatal("expected idle reactive session/request_permission to route through ApprovalBridge")
-	}
-	var idleNodes []*model.SessionNode
-	if err := db.ReaderDB.WithContext(ctx).Where("session_id = ?", sessID).Find(&idleNodes).Error; err != nil {
-		t.Fatalf("query session_nodes: %v", err)
-	}
-	if len(idleNodes) == 0 {
-		t.Fatal("expected idle reactive output persisted into session_nodes/journal")
 	}
 
 	// Turn 2: reuses SAME ACPClient PID, skips session/load, rotates token to tok2,
@@ -603,22 +636,7 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 
 	// Wait until TURN2_HOLD_FOR_STEER has emitted its holding chunk, proving
 	// h2.run published the rotated auth file and started session/prompt.
-	waitDeadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(waitDeadline) {
-		found := false
-		for _, ev := range sink.snapshot() {
-			if m, ok := ev.payload.(map[string]any); ok {
-				if txt, _ := m["delta"].(string); strings.Contains(txt, "turn2-holding") {
-					found = true
-					break
-				}
-			}
-		}
-		if found {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	sink.waitForDelta(t, "turn2-holding", 3*time.Second)
 	if !tok1Revoked.Load() {
 		t.Fatal("expected turn 1 bridge token revoked when turn 2 rotated auth file")
 	}
@@ -769,22 +787,7 @@ func TestAGYSteerCancelRaceLeavesZeroLeakedTokensOrFiles(t *testing.T) {
 	}
 
 	// Wait until TURN2_HOLD_FOR_STEER is active on the wire.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		found := false
-		for _, ev := range sink.snapshot() {
-			if m, ok := ev.payload.(map[string]any); ok {
-				if txt, _ := m["delta"].(string); strings.Contains(txt, "turn2-holding") {
-					found = true
-					break
-				}
-			}
-		}
-		if found {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	sink.waitForDelta(t, "turn2-holding", 3*time.Second)
 
 	steerDone := make(chan bool, 1)
 	go func() {
@@ -809,7 +812,7 @@ func TestAGYSteerCancelRaceLeavesZeroLeakedTokensOrFiles(t *testing.T) {
 		if c {
 			break
 		}
-		time.Sleep(5 * time.Millisecond)
+		runtime.Gosched()
 	}
 	close(releaseMint)
 
@@ -865,7 +868,11 @@ func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
 	defer func() { _ = adapter.Close() }()
 
 	// Part 1: Crash idle ACP subprocess directly and assert immediate revocation.
-	var tok1Revoked atomic.Bool
+	var (
+		tok1Revoked     atomic.Bool
+		tok1RevokedOnce sync.Once
+		tok1RevokedCh   = make(chan struct{})
+	)
 	h1, err := adapter.Start(ctx, core.RunRequest{
 		RunID:          "run_crash_1",
 		SessionID:      "sess_crash_1",
@@ -885,9 +892,12 @@ func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
 			},
 			ExtraPass: map[string]struct{}{"ELLO_RUN_TOKEN": {}},
 		},
-		Inputs:             []scheduler.RunInputItem{{InputID: "c1", Text: "HELLO_QUICK"}},
-		BridgeTokenCleanup: func() { tok1Revoked.Store(true) },
-		Redactor:           eventbus.NewSecretRedactor(),
+		Inputs: []scheduler.RunInputItem{{InputID: "c1", Text: "HELLO_QUICK"}},
+		BridgeTokenCleanup: func() {
+			tok1Revoked.Store(true)
+			tok1RevokedOnce.Do(func() { close(tok1RevokedCh) })
+		},
+		Redactor: eventbus.NewSecretRedactor(),
 	})
 	if err != nil {
 		t.Fatalf("Start h1: %v", err)
@@ -907,16 +917,9 @@ func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
 	if proc, pErr := os.FindProcess(h1.PID()); pErr == nil {
 		_ = proc.Kill()
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if tok1Revoked.Load() {
-			if _, statErr := os.Stat(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json")); os.IsNotExist(statErr) {
-				break
-			}
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !tok1Revoked.Load() {
+	select {
+	case <-tok1RevokedCh:
+	case <-time.After(3 * time.Second):
 		t.Fatal("expected immediate token revocation when idle ACP subprocess crashed")
 	}
 	if _, statErr := os.Stat(filepath.Join(sessionEnvDir, "conv_live_reuse_01.json")); !os.IsNotExist(statErr) {
@@ -956,22 +959,7 @@ func TestAGYIdleSubprocessCrashRevokeAndActiveHandleRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start h2: %v", err)
 	}
-	holdDeadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(holdDeadline) {
-		found := false
-		for _, ev := range sink.snapshot() {
-			if m, ok := ev.payload.(map[string]any); ok {
-				if txt, _ := m["delta"].(string); strings.Contains(txt, "turn2-holding") {
-					found = true
-					break
-				}
-			}
-		}
-		if found {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	sink.waitForDelta(t, "turn2-holding", 3*time.Second)
 
 	adapter.RevokeBot("bot_revbot_2", true)
 	out2, err := h2.Wait(ctx)

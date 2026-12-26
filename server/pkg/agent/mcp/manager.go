@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
@@ -382,10 +383,10 @@ func closeManagedServer(ctx context.Context, srv *managedServer) error {
 	var waitDone chan struct{}
 	if srv.cmd != nil {
 		waitDone = make(chan struct{})
-		go func() {
+		gopool.CtxGo(context.WithoutCancel(ctx), func() {
 			defer close(waitDone)
 			_ = srv.cmd.Wait()
-		}()
+		})
 	}
 
 	if srv.guard != nil {

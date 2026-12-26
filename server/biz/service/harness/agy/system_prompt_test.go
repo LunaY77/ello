@@ -352,7 +352,7 @@ func TestAGYAdapterSystemPromptNativeAndFallbackModes(t *testing.T) {
 			RunID:        "run_2",
 			SessionID:    "sess_1",
 			HarnessRef:   out1.HarnessRef,
-			SystemPrompt: "HOST-SYSTEM-PROMPT-V2",
+			SystemPrompt: "HOST-SYSTEM-PROMPT-TURN2",
 			Inputs:       []scheduler.RunInputItem{{Text: "Hello turn 2"}},
 			Boundary:     core.ExecutionBoundary{CWD: tmp},
 		})

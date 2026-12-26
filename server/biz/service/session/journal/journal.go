@@ -3,12 +3,15 @@
 // lineage traversal, cross-harness handoff compilation, and offline BPE token
 // estimation via pkg/agent/compaction.
 //
-// Concurrency invariant: Coordinator.appendMu serializes sequence allocation,
-// JSONL append, and SQLite session_nodes/session head updates per process so
-// session seq numbers remain strictly monotonic without byte-offset gaps.
+// Concurrency invariant: Coordinator.sessionLocks (reference-counted
+// pkg/keylock.Map keyed by sessionID) serializes sequence allocation, JSONL
+// append, and SQLite session_nodes/session head updates across InitSession,
+// ForkJournal (target session), and appendRecord per session without blocking
+// writes to unrelated sessions.
 package journal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,18 +33,22 @@ import (
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-const maxEmptyPreviewCacheEntries = 2048
+const (
+	maxEmptyPreviewCacheEntries       = 2048
+	estimatedTokensPerImage     int64 = 256
+)
 
 // Coordinator synchronizes append-only JSONL v4 journal files with SQLite
 // session_nodes byte-offset indexes, session head pointers, and optional live
 // session.activity SSE broadcasts.
 type Coordinator struct {
-	db       *dal.DBPair
-	store    *daljournal.Store
-	appendMu sync.Mutex
+	db           *dal.DBPair
+	store        *daljournal.Store
+	sessionLocks keylock.Map[string]
 
 	busMu          sync.RWMutex
 	bus            *sse.EventBus
@@ -358,8 +365,18 @@ type appendRecordParams struct {
 }
 
 // InitSession appends the initial seq=0 session.created record to disk and
-// indexes it in session_nodes.
+// indexes it in session_nodes under the per-session journal lock.
 func (j *Coordinator) InitSession(
+	ctx context.Context,
+	sessionID, cwd, agent, modelName string,
+	parentSessionID, forkedFromNodeID *string,
+) (*model.SessionNode, error) {
+	unlock := j.sessionLocks.Lock(sessionID)
+	defer unlock()
+	return j.initSessionLocked(ctx, sessionID, cwd, agent, modelName, parentSessionID, forkedFromNodeID)
+}
+
+func (j *Coordinator) initSessionLocked(
 	ctx context.Context,
 	sessionID, cwd, agent, modelName string,
 	parentSessionID, forkedFromNodeID *string,
@@ -577,7 +594,7 @@ func (j *Coordinator) AppendItem(ctx context.Context, p AppendItemParams) (*mode
 		GitCheckpointRef:  p.GitCheckpointRef,
 		HasFileChanges:    p.HasFileChanges,
 		HasImages:         p.HasImages,
-		TokenEstimate:     EstimateTokenCount(string(raw)),
+		TokenEstimate:     estimateItemTokenCount(content, raw, p.HasImages),
 		OnActiveBranch:    true,
 		AdvanceHead:       true,
 		MessagePreview:    previewPtr,
@@ -899,7 +916,8 @@ func (j *Coordinator) ReadChainToNode(
 }
 
 // ForkJournal copies the chain up to upToNodeID from sourceSessionID into
-// newSessionID's JSONL v4 journal and bulk-indexes its session_nodes.
+// newSessionID's JSONL v4 journal and bulk-indexes its session_nodes under the
+// target session's journal lock.
 func (j *Coordinator) ForkJournal(
 	ctx context.Context,
 	sourceSessionID, newSessionID string,
@@ -910,8 +928,11 @@ func (j *Coordinator) ForkJournal(
 	if err != nil {
 		return 0, nil, err
 	}
+	unlock := j.sessionLocks.Lock(newSessionID)
+	defer unlock()
+
 	if len(srcNodes) == 0 {
-		initNode, initErr := j.InitSession(ctx, newSessionID, cwd, agent, modelName, &sourceSessionID, upToNodeID)
+		initNode, initErr := j.initSessionLocked(ctx, newSessionID, cwd, agent, modelName, &sourceSessionID, upToNodeID)
 		if initErr != nil {
 			return 0, nil, initErr
 		}
@@ -1000,8 +1021,8 @@ func (j *Coordinator) ForkJournal(
 }
 
 func (j *Coordinator) appendRecord(ctx context.Context, p appendRecordParams) (*model.SessionNode, error) {
-	j.appendMu.Lock()
-	defer j.appendMu.Unlock()
+	unlock := j.sessionLocks.Lock(p.SessionID)
+	defer unlock()
 
 	sessRow, err := j.db.ReaderQuery.Session.WithContext(ctx).
 		Where(j.db.ReaderQuery.Session.ID.Eq(p.SessionID)).
@@ -1218,6 +1239,56 @@ func normalizeJournalToolOutcome(raw string) string {
 	default:
 		return "success"
 	}
+}
+
+// estimateItemTokenCount estimates BPE tokens for a dialogue item while
+// skipping multi-megabyte Base64 input_image payloads so image attachments
+// neither stall BPE tokenization nor inflate session_nodes.token_estimate.
+func estimateItemTokenCount(content any, raw []byte, hasImages bool) int64 {
+	if !hasImages && !bytes.Contains(raw, []byte(`"input_image"`)) {
+		return EstimateTokenCount(string(raw))
+	}
+	var parts []json.RawMessage
+	switch v := content.(type) {
+	case []json.RawMessage:
+		parts = v
+	default:
+		if encoded, err := json.Marshal(content); err == nil {
+			_ = json.Unmarshal(encoded, &parts)
+		}
+	}
+	if len(parts) == 0 {
+		if hasImages {
+			return estimatedTokensPerImage
+		}
+		return EstimateTokenCount(string(raw))
+	}
+	var tokens int64
+	for _, part := range parts {
+		if isInputImagePart(part) {
+			tokens += estimatedTokensPerImage
+			continue
+		}
+		tokens += EstimateTokenCount(string(part))
+	}
+	return tokens
+}
+
+func isInputImagePart(part []byte) bool {
+	if len(part) == 0 {
+		return false
+	}
+	// Fast check avoids unmarshaling multi-megabyte Base64 image payloads.
+	if bytes.Contains(part, []byte(`"type":"input_image"`)) || bytes.Contains(part, []byte(`"type": "input_image"`)) {
+		return true
+	}
+	if !bytes.Contains(part, []byte(`"input_image"`)) {
+		return false
+	}
+	var hdr struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(part, &hdr) == nil && hdr.Type == "input_image"
 }
 
 func boolToInt64(v bool) int64 {

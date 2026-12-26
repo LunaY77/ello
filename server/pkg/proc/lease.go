@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/LunaY77/ello/server/pkg/keylock"
 )
 
 // LeaseLevel classifies the 4-tier lifecycle policy for managed process leases.
@@ -167,7 +169,7 @@ type bindKey struct {
 type LeaseManager struct {
 	mu                sync.Mutex
 	leases            map[string]*leaseRecord
-	bindLocks         map[bindKey]*sync.Mutex
+	bindLocks         keylock.Map[bindKey]
 	acceptanceTTL     time.Duration
 	termGrace         time.Duration
 	releasedRetention time.Duration
@@ -180,7 +182,6 @@ type LeaseManager struct {
 func NewLeaseManager(opts ...LeaseManagerOption) *LeaseManager {
 	m := &LeaseManager{
 		leases:            make(map[string]*leaseRecord),
-		bindLocks:         make(map[bindKey]*sync.Mutex),
 		acceptanceTTL:     DefaultAcceptanceTTL,
 		termGrace:         DefaultTermGrace,
 		releasedRetention: DefaultReleasedLeaseRetention,
@@ -272,11 +273,10 @@ func (m *LeaseManager) AttachTerminal(leaseID string, att TerminalAttachment) (L
 		return LeaseSnapshot{}, err
 	}
 	upsertTerminalLocked(rec, att, time.Now())
-	bindMu := m.bindLockLocked(key)
 	m.mu.Unlock()
 
-	bindMu.Lock()
-	defer bindMu.Unlock()
+	unlockBind := m.bindLocks.Lock(key)
+	defer unlockBind()
 
 	existingGuard, _, err := m.readTerminalGuard(leaseID, att.TerminalID)
 	if err != nil {
@@ -347,7 +347,6 @@ func (m *LeaseManager) commitGuardLocked(
 		if createdNew && candidate != nil {
 			toClose = candidate
 		}
-		delete(m.bindLocks, bindKey{leaseID: leaseID, terminalID: terminalID})
 		return LeaseSnapshot{}, toClose, err
 	}
 	tr, ok := rec.terminals[terminalID]
@@ -400,15 +399,6 @@ func (m *LeaseManager) activeLeaseLocked(leaseID string) (*leaseRecord, error) {
 		return nil, fmt.Errorf("%w: %q", ErrLeaseReleased, leaseID)
 	}
 	return rec, nil
-}
-
-func (m *LeaseManager) bindLockLocked(key bindKey) *sync.Mutex {
-	mu, ok := m.bindLocks[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		m.bindLocks[key] = mu
-	}
-	return mu
 }
 
 func upsertTerminalLocked(rec *leaseRecord, att TerminalAttachment, now time.Time) {

@@ -55,13 +55,15 @@ type agyIdleSessionRoute struct {
 	redactor      *eventbus.SecretRedactor
 	flushDebounce time.Duration
 
-	mu           sync.Mutex
-	closed       bool
-	started      bool
-	recorder     *core.ProcessJournalRecorder
-	deltaPhase   core.DeltaPhaseTracker
-	toolMetaByID map[string]agyToolMeta
-	textChunks   []string
+	mu              sync.Mutex
+	closed          bool
+	started         bool
+	recorder        *core.ProcessJournalRecorder
+	deltaPhase      core.DeltaPhaseTracker
+	toolMetaByID    map[string]agyToolMeta
+	textChunks      []string
+	nextApprovalSeq uint64
+	approvalCancels map[uint64]context.CancelFunc
 
 	flushReqCh chan struct{}
 	stopOnce   sync.Once
@@ -98,18 +100,19 @@ func newAGYIdleSessionRoute(
 		Redactor:  redactor,
 	}
 	return &agyIdleSessionRoute{
-		acpSessionID:  acpSessionID,
-		elloSessionID: req.SessionID,
-		botID:         req.BotID,
-		client:        client,
-		reqTemplate:   template,
-		journalCoord:  journalCoord,
-		redactor:      redactor,
-		flushDebounce: debounce,
-		toolMetaByID:  make(map[string]agyToolMeta),
-		flushReqCh:    make(chan struct{}, 1),
-		stopCh:        make(chan struct{}),
-		doneCh:        make(chan struct{}),
+		acpSessionID:    acpSessionID,
+		elloSessionID:   req.SessionID,
+		botID:           req.BotID,
+		client:          client,
+		reqTemplate:     template,
+		journalCoord:    journalCoord,
+		redactor:        redactor,
+		flushDebounce:   debounce,
+		toolMetaByID:    make(map[string]agyToolMeta),
+		approvalCancels: make(map[uint64]context.CancelFunc),
+		flushReqCh:      make(chan struct{}, 1),
+		stopCh:          make(chan struct{}),
+		doneCh:          make(chan struct{}),
 	}
 }
 
@@ -193,87 +196,61 @@ func (r *agyIdleSessionRoute) startFlushLoop(baseCtx context.Context) {
 }
 
 func (r *agyIdleSessionRoute) handleNotification(n ACPNotification) {
-	upd := ParseACPUpdate(n.Params)
-	switch upd.Kind {
-	case "agent_message_chunk", "text_delta", "agent_thought_chunk", "thinking_delta":
-		if upd.Text == "" {
-			return
-		}
-		isThinking := upd.Kind == "agent_thought_chunk" || upd.Kind == "thinking_delta"
-		r.mu.Lock()
-		if r.closed {
+	projectACPUpdate(ParseACPUpdate(n.Params), acpProjectionTarget{
+		redactor: r.redactor,
+		emit:     r.emitEvent,
+		onDelta: func(isThinking bool, text string) (int, bool) {
+			r.mu.Lock()
+			if r.closed {
+				r.mu.Unlock()
+				return 0, false
+			}
+			rec := r.ensureRecorderLocked()
+			itemIdx := r.deltaPhase.CurrentItemIndex()
+			if isThinking {
+				rec.RecordThinking(text)
+			} else {
+				r.textChunks = append(r.textChunks, text)
+				rec.RecordText(text)
+			}
+			r.armFlushTimerLocked()
 			r.mu.Unlock()
-			return
-		}
-		rec := r.ensureRecorderLocked()
-		itemIdx := r.deltaPhase.CurrentItemIndex()
-		if isThinking {
-			rec.RecordThinking(upd.Text)
-		} else {
-			r.textChunks = append(r.textChunks, upd.Text)
-			rec.RecordText(upd.Text)
-		}
-		r.armFlushTimerLocked()
-		r.mu.Unlock()
-
-		evType := sse.EventTextDelta
-		if isThinking {
-			evType = sse.EventThinkingDelta
-		}
-		r.emitEvent(evType, core.DeltaEventPayload{Delta: upd.Text, ItemIndex: itemIdx})
-
-	case "tool_call":
-		r.mu.Lock()
-		if r.closed {
+			return itemIdx, true
+		},
+		onToolStart: func(upd ACPUpdate) bool {
+			r.mu.Lock()
+			if r.closed {
+				r.mu.Unlock()
+				return false
+			}
+			rec := r.ensureRecorderLocked()
+			r.deltaPhase.MarkToolPhase()
+			r.toolMetaByID[upd.ToolID] = agyToolMeta{name: upd.ToolName, kind: upd.ToolKind}
+			rec.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
+			r.armFlushTimerLocked()
 			r.mu.Unlock()
-			return
-		}
-		rec := r.ensureRecorderLocked()
-		r.deltaPhase.MarkToolPhase()
-		r.toolMetaByID[upd.ToolID] = agyToolMeta{name: upd.ToolName, kind: upd.ToolKind}
-		rec.RecordToolStartedWithHint(upd.ToolID, upd.ToolName, upd.RawInput, isACPFileMutatingKind(upd.ToolKind))
-		r.armFlushTimerLocked()
-		r.mu.Unlock()
-
-		r.emitEvent(sse.EventToolStarted, core.ToolStartedEventPayload{
-			CallID:       upd.ToolID,
-			Name:         upd.ToolName,
-			DisplayTitle: upd.ToolName,
-			Arguments:    core.RedactRawJSON(r.redactor, upd.RawInput),
-		})
-
-	case "tool_call_update":
-		if upd.Status != "completed" && upd.Status != "failed" && upd.Status != "error" {
-			return
-		}
-		r.mu.Lock()
-		if r.closed {
+			return true
+		},
+		onToolFinish: func(upd ACPUpdate, outcome string) (string, bool) {
+			r.mu.Lock()
+			if r.closed {
+				r.mu.Unlock()
+				return "", false
+			}
+			rec := r.ensureRecorderLocked()
+			r.deltaPhase.MarkToolPhase()
+			meta := r.toolMetaByID[upd.ToolID]
+			toolName := upd.ToolName
+			if (toolName == "" || toolName == "tool") && meta.name != "" {
+				toolName = meta.name
+			}
+			toolKind := core.FirstNonEmpty(upd.ToolKind, meta.kind)
+			rec.RecordToolFinishedWithMeta(upd.ToolID, toolName, outcome, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
+			r.armFlushTimerLocked()
 			r.mu.Unlock()
-			return
-		}
-		rec := r.ensureRecorderLocked()
-		r.deltaPhase.MarkToolPhase()
-		meta := r.toolMetaByID[upd.ToolID]
-		toolName := upd.ToolName
-		if (toolName == "" || toolName == "tool") && meta.name != "" {
-			toolName = meta.name
-		}
-		toolKind := core.FirstNonEmpty(upd.ToolKind, meta.kind)
-		outStatus := "ok"
-		if upd.Status != "completed" {
-			outStatus = "failed"
-		}
-		rec.RecordToolFinishedWithMeta(upd.ToolID, toolName, outStatus, upd.RawOutput, nil, isACPFileMutatingKind(toolKind))
-		r.armFlushTimerLocked()
-		r.mu.Unlock()
-
-		r.emitEvent(sse.EventToolFinished, core.ToolFinishedEventPayload{
-			CallID:  upd.ToolID,
-			Name:    toolName,
-			Outcome: outStatus,
-			Output:  core.RedactRawJSON(r.redactor, upd.RawOutput),
-		})
-	}
+			return toolName, true
+		},
+	})
 }
 
 func (r *agyIdleSessionRoute) handleApproval(ctx context.Context, method string, rawParams json.RawMessage) (any, *core.JSONRPCError) {
@@ -286,36 +263,22 @@ func (r *agyIdleSessionRoute) handleApproval(ctx context.Context, method string,
 	if method != "session/request_permission" {
 		return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
 	}
-	var params acpPermissionRequestParams
-	if core.IsJSONObject(rawParams) {
-		_ = json.Unmarshal(rawParams, &params)
-	}
-	var toolCall acpPermissionToolCall
-	if core.IsJSONObject(params.ToolCall) {
-		_ = json.Unmarshal(params.ToolCall, &toolCall)
-	}
-	tcID, _ := core.ExtractStrictJSONString(toolCall.ToolCallID)
-	reqIDRaw, _ := core.ExtractStrictJSONString(params.RequestID)
-	reqID := core.FirstNonEmpty(tcID, reqIDRaw, "acp_idle_perm")
+	reqID, toolName, rawArgs, options := parseACPPermissionCall(rawParams, "acp_idle_perm")
 
-	name, _ := core.ExtractStrictJSONString(toolCall.Name)
-	title, _ := core.ExtractStrictJSONString(toolCall.Title)
-	kind, _ := core.ExtractStrictJSONString(toolCall.Kind)
-	toolName := core.FirstNonEmpty(name, title, kind, "tool")
-	rawArgs := core.NormalizeJSONObjectRaw(toolCall.RawInput)
-
-	// Cancel in-flight approval evaluation immediately if this idle route is
-	// closed/revoked while waiting on HITL approval.
+	// Register evalCancel under r.mu so markClosed cancels any in-flight HITL
+	// approval immediately without spawning a watcher goroutine.
 	evalCtx, evalCancel := context.WithCancel(ctx)
-	defer evalCancel()
-	doneWatch := make(chan struct{})
-	defer close(doneWatch)
-	go func() {
-		select {
-		case <-r.stopCh:
-			evalCancel()
-		case <-doneWatch:
+	approvalID, registered := r.registerApprovalCancel(evalCancel)
+	if !registered {
+		evalCancel()
+		return nil, &core.JSONRPCError{
+			Code:    -32602,
+			Message: fmt.Sprintf("Idle route closed for sessionId=%q", r.acpSessionID),
 		}
+	}
+	defer func() {
+		r.unregisterApprovalCancel(approvalID)
+		evalCancel()
 	}()
 
 	decision := core.DecideApprovalWithEvents(
@@ -330,8 +293,26 @@ func (r *agyIdleSessionRoute) handleApproval(ctx context.Context, method string,
 		return acpPermissionResponse{Outcome: acpPermissionOutcome{Outcome: "cancelled"}}, nil
 	}
 	return acpPermissionResponse{
-		Outcome: selectACPPermissionOutcome(decision, params.Options),
+		Outcome: selectACPPermissionOutcome(decision, options),
 	}, nil
+}
+
+func (r *agyIdleSessionRoute) registerApprovalCancel(cancel context.CancelFunc) (uint64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, false
+	}
+	r.nextApprovalSeq++
+	id := r.nextApprovalSeq
+	r.approvalCancels[id] = cancel
+	return id, true
+}
+
+func (r *agyIdleSessionRoute) unregisterApprovalCancel(id uint64) {
+	r.mu.Lock()
+	delete(r.approvalCancels, id)
+	r.mu.Unlock()
 }
 
 func (r *agyIdleSessionRoute) emitEvent(evType sse.EventType, payload any) {
@@ -354,13 +335,25 @@ func (r *agyIdleSessionRoute) flushBurst(ctx context.Context) {
 	}
 }
 
-// markClosed marks the route closed and signals stopCh without blocking on
-// flush completion so agyIdleRouteManager can update state atomically under m.mu.
+// markClosed marks the route closed, cancels any in-flight approval contexts,
+// and signals stopCh without blocking on flush completion so
+// agyIdleRouteManager can update state atomically under m.mu.
 func (r *agyIdleSessionRoute) markClosed() bool {
 	r.mu.Lock()
 	r.closed = true
 	started := r.started
+	var cancels []context.CancelFunc
+	if len(r.approvalCancels) > 0 {
+		cancels = make([]context.CancelFunc, 0, len(r.approvalCancels))
+		for _, fn := range r.approvalCancels {
+			cancels = append(cancels, fn)
+		}
+		clear(r.approvalCancels)
+	}
 	r.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
 	r.stopOnce.Do(func() { close(r.stopCh) })
 	return started
 }

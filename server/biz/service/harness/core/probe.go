@@ -20,6 +20,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/envguard"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -49,92 +50,17 @@ var NeverOverrideEnvNames = map[string]struct{}{
 	"LANGFUSE_SECRET_KEY":       {},
 }
 
-var deniedEnvSuffixes = []string{
-	"_APP_SECRET",
-	"_ENCRYPT_KEY",
-	"_VERIFICATION_TOKEN",
-	"_TENANT_ACCESS_TOKEN",
-	"_TOKEN",
-	"_SECRET",
-	"_KEY",
-	"_PASSWORD",
-}
-
-const minBlockedSecretValueLen = 6
-
-func isDeniedEnvName(upper string) bool {
-	if _, denied := DefaultDeniedEnvNames[upper]; denied {
-		return true
-	}
-	if _, protected := NeverOverrideEnvNames[upper]; protected {
-		return true
-	}
-	for _, suffix := range deniedEnvSuffixes {
-		if strings.HasSuffix(upper, suffix) {
-			return true
-		}
-	}
-	return strings.HasPrefix(upper, "ELLO_") && strings.HasSuffix(upper, "_APP_ID")
-}
-
-func isEnvKeyBlocked(upper string, extraPass map[string]struct{}) bool {
-	if _, protected := NeverOverrideEnvNames[upper]; protected {
-		return true
-	}
-	if !isDeniedEnvName(upper) {
-		return false
-	}
-	_, allowed := extraPass[upper]
-	return !allowed
-}
-
-// FilterSubprocessEnv merges base and overrides, then uniformly enforces the
-// host credential denylist (exact names, sensitive suffixes, never-override
-// master keys, and secret-value alias fingerprinting) so overrides can never
-// re-inject host secrets into external subprocesses.
+// FilterSubprocessEnv delegates subprocess credential sanitization to
+// pkg/envguard.SanitizeEnvWithExtraPass so all external harnesses enforce the
+// unified host secret denylist (including *_KEY, DATABASE_URL, REDIS_URL,
+// *_PASSWD, *_AUTH, *_CREDENTIALS, never-pass master keys, and value-alias
+// smuggling). A nil base starts from an empty environment rather than
+// inheriting os.Environ().
 func FilterSubprocessEnv(base []string, overrides map[string]string, extraPass map[string]struct{}) []string {
-	blockedValues := make(map[string]struct{})
-	candidates := make(map[string]string, len(base)+len(overrides))
-	keyByUpper := make(map[string]string, len(base)+len(overrides))
-
-	for _, kv := range base {
-		k, v, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		upper := strings.ToUpper(k)
-		if isEnvKeyBlocked(upper, extraPass) && len(v) >= minBlockedSecretValueLen {
-			blockedValues[v] = struct{}{}
-		}
-		if prevKey, exists := keyByUpper[upper]; exists && prevKey != k {
-			delete(candidates, prevKey)
-		}
-		candidates[k] = v
-		keyByUpper[upper] = k
+	if base == nil {
+		base = []string{}
 	}
-	for k, v := range overrides {
-		upper := strings.ToUpper(k)
-		if prevKey, exists := keyByUpper[upper]; exists && prevKey != k {
-			delete(candidates, prevKey)
-		}
-		candidates[k] = v
-		keyByUpper[upper] = k
-	}
-
-	out := make([]string, 0, len(candidates))
-	for k, v := range candidates {
-		upper := strings.ToUpper(k)
-		if isEnvKeyBlocked(upper, extraPass) {
-			continue
-		}
-		if len(v) >= minBlockedSecretValueLen {
-			if _, leaked := blockedValues[v]; leaked {
-				continue
-			}
-		}
-		out = append(out, k+"="+v)
-	}
-	return out
+	return envguard.SanitizeEnvWithExtraPass(base, overrides, extraPass)
 }
 
 // MarshalCanonicalJSON encodes v without HTML escaping (`&`, `<`, `>` remain literal).
@@ -394,15 +320,7 @@ func RedactRawJSON(r *eventbus.SecretRedactor, raw json.RawMessage) json.RawMess
 
 // ExtractStrictJSONString decodes raw only when it is a JSON string token.
 func ExtractStrictJSONString(raw json.RawMessage) (string, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '"' {
-		return "", false
-	}
-	var s string
-	if err := json.Unmarshal(trimmed, &s); err != nil {
-		return "", false
-	}
-	return s, true
+	return sse.ExtractStrictJSONString(raw)
 }
 
 // ParseStrictJSONBool decodes raw only when it is literally `true` or `false`.
@@ -587,15 +505,13 @@ func SafeErrorDetail(redactor *eventbus.SecretRedactor, err error, fallback errn
 	return fallback.DefaultDetail
 }
 
-// CloneRawJSON returns a detached copy of trimmed raw JSON bytes.
+// CloneRawJSON returns a detached copy of trimmed raw JSON bytes (or nil when empty).
 func CloneRawJSON(raw json.RawMessage) json.RawMessage {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return nil
 	}
-	cp := make([]byte, len(trimmed))
-	copy(cp, trimmed)
-	return json.RawMessage(cp)
+	return sse.CloneRawJSON(trimmed)
 }
 
 var canonicalEffortOrder = []string{

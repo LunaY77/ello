@@ -14,6 +14,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const openReadNoBlockFlag = os.O_RDONLY
+
 // IsSymlinkOrReparsePoint inspects path via Windows GetFileAttributes
 // (FILE_ATTRIBUTE_REPARSE_POINT) first and os.Lstat second without following
 // links so NTFS Directory Junctions—including dangling junctions—are detected.

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/LunaY77/ello/server/pkg/agent"
@@ -227,10 +228,16 @@ func processStreamDelta(
 	return delta.Done, nil
 }
 
+type callAccumulator struct {
+	id   string
+	name string
+	args strings.Builder
+}
+
 type turnAccumulator struct {
-	text       string
-	thinking   string
-	calls      map[int]*agent.ToolCall
+	text       strings.Builder
+	thinking   strings.Builder
+	calls      map[int]*callAccumulator
 	callOrder  []int
 	usage      *agent.Usage
 	stopReason agent.StopReason
@@ -240,31 +247,31 @@ type turnAccumulator struct {
 }
 
 func newTurnAccumulator() *turnAccumulator {
-	return &turnAccumulator{calls: make(map[int]*agent.ToolCall, 4)}
+	return &turnAccumulator{calls: make(map[int]*callAccumulator, 4)}
 }
 
 func (a *turnAccumulator) apply(d agent.StreamDelta) {
 	if d.TextDelta != "" {
-		a.text += d.TextDelta
+		a.text.WriteString(d.TextDelta)
 	}
 	if d.ThinkingDelta != "" {
-		a.thinking += d.ThinkingDelta
+		a.thinking.WriteString(d.ThinkingDelta)
 	}
 	if d.ToolCallDelta != nil {
 		tc, ok := a.calls[d.ToolCallDelta.Index]
 		if !ok {
-			tc = &agent.ToolCall{}
+			tc = &callAccumulator{}
 			a.calls[d.ToolCallDelta.Index] = tc
 			a.callOrder = append(a.callOrder, d.ToolCallDelta.Index)
 		}
 		if d.ToolCallDelta.ID != "" {
-			tc.ID = d.ToolCallDelta.ID
+			tc.id = d.ToolCallDelta.ID
 		}
 		if d.ToolCallDelta.Name != "" {
-			tc.Name = d.ToolCallDelta.Name
+			tc.name = d.ToolCallDelta.Name
 		}
 		if d.ToolCallDelta.ArgumentsDelta != "" {
-			tc.Arguments += d.ToolCallDelta.ArgumentsDelta
+			tc.args.WriteString(d.ToolCallDelta.ArgumentsDelta)
 		}
 	}
 	if d.Usage != nil {
@@ -289,13 +296,17 @@ func (a *turnAccumulator) build() StreamTurn {
 	calls := make([]agent.ToolCall, 0, len(a.callOrder))
 	for _, idx := range a.callOrder {
 		if tc := a.calls[idx]; tc != nil {
-			calls = append(calls, *tc)
+			calls = append(calls, agent.ToolCall{
+				ID:        tc.id,
+				Name:      tc.name,
+				Arguments: tc.args.String(),
+			})
 		}
 	}
 	msg := agent.Message{
 		Role:       agent.RoleAssistant,
-		Content:    a.text,
-		Reasoning:  a.thinking,
+		Content:    a.text.String(),
+		Reasoning:  a.thinking.String(),
 		ToolCalls:  calls,
 		ResponseID: a.responseID,
 		Model:      a.model,

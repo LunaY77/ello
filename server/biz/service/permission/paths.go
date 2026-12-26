@@ -127,7 +127,8 @@ func IsLocalhostOrigin(urlOrigin string) bool {
 }
 
 // CheckL3Metadata inspects target app bundle IDs, app names, and URL origins
-// against non-bypassable L3 credential/vault/privacy guardrails.
+// against L3 credential/vault/privacy guardrails enforced in controlled
+// permission modes (ask / accept_edits / smart_auto; bypassed in full_access).
 func CheckL3Metadata(meta RiskMetadata) (code, reason string, hit bool) {
 	if bundle := strings.ToLower(strings.TrimSpace(meta.AppBundleID)); bundle != "" {
 		for _, pref := range l3AppBundlePrefixes {
@@ -370,9 +371,10 @@ func checkWindowsPathSmuggling(rawPath, resolved string, withinRoots bool) (Path
 	return PathCheckResult{}, false
 }
 
-// checkL3ProtectedPath evaluates non-bypassable L3 filesystem boundaries:
-// Ello control-plane SQLite database files, SSH private/authorized keys,
-// GPG private keyrings, OS keychains/privacy DBs (macOS Keychains & TCC,
+// checkL3ProtectedPath evaluates L3 filesystem boundaries enforced in
+// controlled permission modes (ask / accept_edits / smart_auto; bypassed in
+// full_access): Ello control-plane SQLite database files, SSH private/authorized
+// keys, GPG private keyrings, OS keychains/privacy DBs (macOS Keychains & TCC,
 // Linux keyrings, Windows DPAPI Protect / Credential Manager / Vault,
 // /etc/shadow, /etc/sudoers), and password-manager vault stores.
 func checkL3ProtectedPath(resolved, rawPath string, policy Policy) (string, string, bool) {

@@ -4,11 +4,13 @@
 //
 // Lock ordering invariant (strictly acyclic):
 //  1. RunScheduler.LockSession(sessionID)  (reference-counted via pkg/keylock)
-//  2. RunScheduler.activeMu                (protects closing / activeBySession / activeByRun / orphanCancels and serializes bgWG.Add(1) against Close())
+//  2. RunScheduler.activeMu                (protects closing / activeBySession / activeByRun / orphanCancels / consumedOrphanApprovals / lastRecoveryReport / promptAssembler / onWorkItemWakePersisted / onRunCompleted and serializes bgWG.Add(1) against Close())
 //  3. activeRunState.mu                    (protects per-run handle/cancel flags)
 //
 // Never acquire a session lock while holding activeMu or active.mu, and never
 // perform blocking DB/runner I/O while holding activeMu.
+// StopSession releases LockSession before blocking on subprocess termination
+// so concurrent queue/status reads on the session do not stall during teardown.
 package scheduler
 
 import (
@@ -42,18 +44,8 @@ import (
 const (
 	settingFollowUpBehavior          = "follow_up_behavior"
 	settingContinueThreadsAfterStart = "continue_threads_after_restart"
-	maxTrackedStaggerHarnessEntries  = 64
 	defaultStopGraceTimeout          = 3 * time.Second
 	defaultForceKillConfirmTimeout   = 2 * time.Second
-)
-
-// Default concurrency quota and anti-ban stagger values.
-const (
-	DefaultMaxGlobalRuns        = 6
-	DefaultMaxRunsPerBot        = 3
-	DefaultMaxBackgroundRuns    = 2
-	DefaultExternalHarnessLimit = 2
-	DefaultLaunchStagger        = 300 * time.Millisecond
 )
 
 // RunSchedulerOptions configures a RunScheduler instance.
@@ -455,33 +447,52 @@ func (s *RunScheduler) LastRecoveryReport() StartupRecoveryReport {
 }
 
 // StopSession cancels the active run (or cleans up an orphan DB active run row)
-// for sessionID. After sending a graceful cancel signal it waits up to
-// stopGraceTimeout (default 3s) for the run to exit; if the run is still alive
-// it escalates to ForceKill on the process group and waits confirmation. When
-// process termination cannot be confirmed, StopSession returns ErrStopUnknown
-// instead of falsely reporting success.
+// for sessionID in three phases so LockSession is never held while waiting on
+// subprocess exit:
+//  1. Under LockSession: validate session, mark drainQueueOnExit=false and
+//     cancelRequested=true, snapshot the active run reference, and release lock.
+//  2. Outside LockSession: execute single-budget graceful cancel -> ForceKill
+//     escalation via cancelActiveRun.
+//  3. Re-acquire LockSession: persist cancelled state and broadcast Outbox if needed.
+//
+// When process termination cannot be confirmed, StopSession returns
+// ErrStopUnknown instead of falsely reporting success.
 func (s *RunScheduler) StopSession(ctx context.Context, sessionID string) (*model.Run, bool, error) {
-	unlock := s.LockSession(sessionID)
-	defer unlock()
+	active, orphanRow, stopped, err := func() (*activeRunState, *model.Run, bool, error) {
+		unlock := s.LockSession(sessionID)
+		defer unlock()
 
-	sessRow, err := s.RequireSession(ctx, sessionID)
-	if err != nil {
-		return nil, false, err
+		if _, err := s.RequireSession(ctx, sessionID); err != nil {
+			return nil, nil, false, err
+		}
+		if s.onSessionStopped != nil {
+			s.onSessionStopped(sessionID)
+		}
+		s.activeMu.Lock()
+		act := s.activeBySession[sessionID]
+		s.activeMu.Unlock()
+		if act == nil {
+			row, ok, cErr := s.cancelOrphanActiveRow(ctx, sessionID)
+			return nil, row, ok, cErr
+		}
+		act.mu.Lock()
+		act.drainQueueOnExit = false
+		act.cancelRequested = true
+		act.mu.Unlock()
+		return act, nil, false, nil
+	}()
+	if err != nil || active == nil {
+		return orphanRow, stopped, err
 	}
-	if s.onSessionStopped != nil {
-		s.onSessionStopped(sessionID)
-	}
-	s.activeMu.Lock()
-	active := s.activeBySession[sessionID]
-	s.activeMu.Unlock()
-	if active == nil {
-		return s.cancelOrphanActiveRow(ctx, sessionID)
-	}
-	active.mu.Lock()
-	active.drainQueueOnExit = false
-	active.mu.Unlock()
 
 	if err := s.cancelActiveRun(ctx, active); err != nil {
+		return nil, false, err
+	}
+
+	unlock := s.LockSession(sessionID)
+	defer unlock()
+	sessRow, err := s.RequireSession(ctx, sessionID)
+	if err != nil {
 		return nil, false, err
 	}
 	row, err := s.ensureCancelledRunAndBroadcast(ctx, sessRow, active.runID)
@@ -828,9 +839,11 @@ func (s *RunScheduler) ensureCancelledRunAndBroadcast(
 	return updated, nil
 }
 
-// cancelActiveRun sends a graceful cancel signal, waits up to stopGraceTimeout
-// (default 3s) for active.done, escalates to ForceKill on timeout or cancel
-// error, and returns ErrStopUnknown if exit still cannot be confirmed.
+// cancelActiveRun sends a graceful cancel signal under a single
+// stopGraceTimeout budget (shared across handle.Cancel and awaiting
+// active.done), escalates to ForceKill on timeout or cancel error under a
+// single forceKillConfirmTimeout budget, and returns ErrStopUnknown if exit
+// still cannot be confirmed.
 func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunState) error {
 	active.mu.Lock()
 	active.cancelRequested = true
@@ -842,12 +855,12 @@ func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunSta
 		cancelFn()
 	}
 
+	graceCtx, graceCancel := context.WithTimeout(context.WithoutCancel(ctx), s.stopGraceTimeout)
+	defer graceCancel()
+
 	escalateNow := false
 	if handle != nil {
-		cancelCtx, cancelTO := context.WithTimeout(context.WithoutCancel(ctx), s.stopGraceTimeout)
-		cErr := handle.Cancel(cancelCtx)
-		cancelTO()
-		if cErr != nil {
+		if cErr := handle.Cancel(graceCtx); cErr != nil {
 			s.logger.WarnContext(ctx, "graceful run cancel failed; escalating force kill immediately",
 				"run_id", active.runID, "session_id", active.sessionID, "error", cErr)
 			escalateNow = true
@@ -855,14 +868,21 @@ func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunSta
 	}
 
 	if !escalateNow {
-		graceTimer := time.NewTimer(s.stopGraceTimeout)
 		select {
 		case <-active.done:
-			graceTimer.Stop()
 			return nil
-		case <-graceTimer.C:
+		default:
+		}
+		select {
+		case <-active.done:
+			return nil
+		case <-graceCtx.Done():
+			select {
+			case <-active.done:
+				return nil
+			default:
+			}
 		case <-ctx.Done():
-			graceTimer.Stop()
 			return ErrStopUnknown.WithMessage(
 				fmt.Sprintf("Context ended before run %q exit could be confirmed.", active.runID),
 			).WithDetails(map[string]string{"run_id": active.runID, "session_id": active.sessionID})
@@ -870,30 +890,40 @@ func (s *RunScheduler) cancelActiveRun(ctx context.Context, active *activeRunSta
 	}
 
 	// Graceful window expired (or handle.Cancel failed) while run is still alive:
-	// re-read handle in case StartRun finished attaching it, then ForceKill.
+	// re-read handle in case StartRun finished attaching it, then ForceKill
+	// under a single forceKillConfirmTimeout budget.
 	active.mu.Lock()
 	handle = active.handle
 	active.mu.Unlock()
+
+	killCtx, killCancel := context.WithTimeout(context.WithoutCancel(ctx), s.forceKillConfirmTimeout)
+	defer killCancel()
 
 	var forceErr error
 	if handle != nil {
 		s.logger.WarnContext(ctx, "graceful cancel grace period elapsed; escalating ForceKill",
 			"run_id", active.runID, "session_id", active.sessionID, "grace_timeout", s.stopGraceTimeout.String())
-		killCtx, killTO := context.WithTimeout(context.WithoutCancel(ctx), s.forceKillConfirmTimeout)
 		forceErr = handle.ForceKill(killCtx)
-		killTO()
 		if forceErr != nil {
 			s.logger.ErrorContext(ctx, "force kill run failed",
 				"run_id", active.runID, "session_id", active.sessionID, "error", forceErr)
 		}
 	}
 
-	confirmTimer := time.NewTimer(s.forceKillConfirmTimeout)
-	defer confirmTimer.Stop()
 	select {
 	case <-active.done:
 		return nil
-	case <-confirmTimer.C:
+	default:
+	}
+	select {
+	case <-active.done:
+		return nil
+	case <-killCtx.Done():
+		select {
+		case <-active.done:
+			return nil
+		default:
+		}
 		msg := fmt.Sprintf("Run %q did not exit within grace + force-kill window; underlying process state is unknown.", active.runID)
 		if forceErr != nil {
 			msg = fmt.Sprintf("Force kill failed for run %q and process exit could not be confirmed: %v", active.runID, forceErr)
@@ -1985,380 +2015,4 @@ func upsertSessionHarnessThreadTx(
 		SyncedUpToNodeID: sse.CloneStringPtr(syncedUpTo),
 		UpdatedAt:        now,
 	})
-}
-
-// --- Multi-axis concurrency quota gate & anti-ban stagger ---
-
-// ConcurrencyPolicy configures multi-dimensional run quotas and external CLI
-// launch staggering.
-type ConcurrencyPolicy struct {
-	MaxGlobalRuns               int
-	MaxRunsPerBot               int
-	MaxBackgroundRuns           int
-	PerHarnessLimits            map[sse.HarnessID]int
-	DefaultExternalHarnessLimit int
-	LaunchStagger               time.Duration
-	StaggeredHarnesses          map[sse.HarnessID]struct{}
-}
-
-// DefaultConcurrencyPolicy returns the production quota and anti-ban policy.
-func DefaultConcurrencyPolicy() ConcurrencyPolicy {
-	return ConcurrencyPolicy{
-		MaxGlobalRuns:     DefaultMaxGlobalRuns,
-		MaxRunsPerBot:     DefaultMaxRunsPerBot,
-		MaxBackgroundRuns: DefaultMaxBackgroundRuns,
-		PerHarnessLimits: map[sse.HarnessID]int{
-			sse.HarnessAgy:    2,
-			sse.HarnessClaude: 2,
-			sse.HarnessCodex:  3,
-			sse.HarnessNative: 8,
-		},
-		DefaultExternalHarnessLimit: DefaultExternalHarnessLimit,
-		LaunchStagger:               DefaultLaunchStagger,
-		StaggeredHarnesses: map[sse.HarnessID]struct{}{
-			sse.HarnessAgy:    {},
-			sse.HarnessClaude: {},
-			sse.HarnessCodex:  {},
-		},
-	}
-}
-
-// LimitForHarness returns the maximum concurrent run limit for harnessID.
-func (p ConcurrencyPolicy) LimitForHarness(harnessID sse.HarnessID) int {
-	if limit, ok := p.PerHarnessLimits[harnessID]; ok && limit >= 1 {
-		return limit
-	}
-	if p.DefaultExternalHarnessLimit >= 1 {
-		return p.DefaultExternalHarnessLimit
-	}
-	return DefaultExternalHarnessLimit
-}
-
-// RequiresStagger reports whether harnessID must enforce launch staggering.
-func (p ConcurrencyPolicy) RequiresStagger(harnessID sse.HarnessID) bool {
-	if p.LaunchStagger <= 0 {
-		return false
-	}
-	_, ok := p.StaggeredHarnesses[harnessID]
-	return ok
-}
-
-// SlotPermit represents an active multi-dimensional quota reservation.
-type SlotPermit struct {
-	RunID        string
-	BotID        string
-	HarnessID    sse.HarnessID
-	IsBackground bool
-}
-
-// ConcurrencySnapshot reports point-in-time slot utilization across all axes.
-type ConcurrencySnapshot struct {
-	ActiveGlobal     int
-	ActiveBackground int
-	ActiveByBot      map[string]int
-	ActiveByHarness  map[sse.HarnessID]int
-	WaitingCount     int
-}
-
-type waitTicket struct {
-	priority     int64
-	seq          uint64
-	botID        string
-	harnessID    sse.HarnessID
-	isBackground bool
-	notify       chan struct{}
-}
-
-// ConcurrencyGate atomically arbitrates Global, Bot, Background, and
-// Per-Harness concurrency quotas with priority fairness and launch staggering.
-//
-// Accounting invariant: active non-empty RunID permits are tracked in
-// heldPermits under mu so Release is strictly idempotent per RunID. A run whose
-// slot was proactively released while waiting (and later cancelled before
-// reacquiring) can never double-decrement counters owned by other active runs.
-type ConcurrencyGate struct {
-	policy ConcurrencyPolicy
-	clock  func() time.Time
-
-	mu               sync.Mutex
-	activeGlobal     int
-	activeBackground int
-	activeByBot      map[string]int
-	activeByHarness  map[sse.HarnessID]int
-	heldPermits      map[string]SlotPermit
-	waiters          []*waitTicket
-	nextSeq          uint64
-
-	staggerMu    sync.Mutex
-	staggerLocks map[sse.HarnessID]*sync.Mutex
-	lastLaunchAt map[sse.HarnessID]time.Time
-}
-
-// NewConcurrencyGate constructs a ConcurrencyGate with optional policy and clock.
-func NewConcurrencyGate(policy *ConcurrencyPolicy, clock func() time.Time) *ConcurrencyGate {
-	eff := DefaultConcurrencyPolicy()
-	if policy != nil {
-		eff = normalizePolicy(*policy)
-	}
-	if clock == nil {
-		clock = time.Now
-	}
-	return &ConcurrencyGate{
-		policy:          eff,
-		clock:           clock,
-		activeByBot:     make(map[string]int),
-		activeByHarness: make(map[sse.HarnessID]int),
-		heldPermits:     make(map[string]SlotPermit),
-		staggerLocks:    make(map[sse.HarnessID]*sync.Mutex),
-		lastLaunchAt:    make(map[sse.HarnessID]time.Time),
-	}
-}
-
-func normalizePolicy(p ConcurrencyPolicy) ConcurrencyPolicy {
-	def := DefaultConcurrencyPolicy()
-	if p.MaxGlobalRuns < 1 {
-		p.MaxGlobalRuns = def.MaxGlobalRuns
-	}
-	if p.MaxRunsPerBot < 1 {
-		p.MaxRunsPerBot = def.MaxRunsPerBot
-	}
-	if p.MaxBackgroundRuns < 1 {
-		p.MaxBackgroundRuns = def.MaxBackgroundRuns
-	}
-	if p.DefaultExternalHarnessLimit < 1 {
-		p.DefaultExternalHarnessLimit = def.DefaultExternalHarnessLimit
-	}
-	if p.PerHarnessLimits == nil {
-		p.PerHarnessLimits = def.PerHarnessLimits
-	}
-	if p.StaggeredHarnesses == nil {
-		p.StaggeredHarnesses = def.StaggeredHarnesses
-	}
-	return p
-}
-
-// Policy returns the active ConcurrencyPolicy.
-func (g *ConcurrencyGate) Policy() ConcurrencyPolicy {
-	return g.policy
-}
-
-// Snapshot returns a defensive point-in-time snapshot of slot usage.
-func (g *ConcurrencyGate) Snapshot() ConcurrencySnapshot {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	byBot := make(map[string]int, len(g.activeByBot))
-	for k, v := range g.activeByBot {
-		byBot[k] = v
-	}
-	byHarness := make(map[sse.HarnessID]int, len(g.activeByHarness))
-	for k, v := range g.activeByHarness {
-		byHarness[k] = v
-	}
-	return ConcurrencySnapshot{
-		ActiveGlobal:     g.activeGlobal,
-		ActiveBackground: g.activeBackground,
-		ActiveByBot:      byBot,
-		ActiveByHarness:  byHarness,
-		WaitingCount:     len(g.waiters),
-	}
-}
-
-// Acquire atomically claims all concurrency dimensions for a run, respecting
-// priority fairness and context cancellation.
-func (g *ConcurrencyGate) Acquire(
-	ctx context.Context,
-	runID, botID string,
-	harnessID sse.HarnessID,
-	priority int64,
-	isBackground bool,
-) (SlotPermit, error) {
-	if err := ctx.Err(); err != nil {
-		return SlotPermit{}, err
-	}
-	g.mu.Lock()
-	g.nextSeq++
-	ticket := &waitTicket{
-		priority:     priority,
-		seq:          g.nextSeq,
-		botID:        botID,
-		harnessID:    harnessID,
-		isBackground: isBackground,
-		notify:       make(chan struct{}, 1),
-	}
-	g.waiters = append(g.waiters, ticket)
-
-	for {
-		if g.hasCapacityLocked(botID, harnessID, isBackground) && !g.higherPriorityEligibleAheadLocked(ticket) {
-			permit := SlotPermit{
-				RunID:        runID,
-				BotID:        botID,
-				HarnessID:    harnessID,
-				IsBackground: isBackground,
-			}
-			g.allocateLocked(botID, harnessID, isBackground)
-			if runID != "" {
-				g.heldPermits[runID] = permit
-			}
-			g.removeWaiterLocked(ticket)
-			g.notifyWaitersLocked()
-			g.mu.Unlock()
-			return permit, nil
-		}
-		g.mu.Unlock()
-
-		select {
-		case <-ctx.Done():
-			g.mu.Lock()
-			g.removeWaiterLocked(ticket)
-			g.notifyWaitersLocked()
-			g.mu.Unlock()
-			return SlotPermit{}, ctx.Err()
-		case <-ticket.notify:
-			g.mu.Lock()
-		}
-	}
-}
-
-// Release returns a previously acquired SlotPermit and wakes waiting runs.
-// For non-empty RunID permits, Release is strictly idempotent: if the RunID is
-// not currently held (e.g., already released while waiting and never
-// reacquired), Release returns without mutating any active counters.
-func (g *ConcurrencyGate) Release(permit SlotPermit) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	effective := permit
-	if permit.RunID != "" {
-		held, ok := g.heldPermits[permit.RunID]
-		if !ok {
-			return
-		}
-		delete(g.heldPermits, permit.RunID)
-		effective = held
-	}
-
-	if g.activeGlobal > 0 {
-		g.activeGlobal--
-	}
-	if effective.IsBackground && g.activeBackground > 0 {
-		g.activeBackground--
-	}
-	if next := g.activeByBot[effective.BotID] - 1; next <= 0 {
-		delete(g.activeByBot, effective.BotID)
-	} else {
-		g.activeByBot[effective.BotID] = next
-	}
-	if next := g.activeByHarness[effective.HarnessID] - 1; next <= 0 {
-		delete(g.activeByHarness, effective.HarnessID)
-	} else {
-		g.activeByHarness[effective.HarnessID] = next
-	}
-	g.notifyWaitersLocked()
-}
-
-// ApplyLaunchStagger enforces serialized per-harness launch staggering and
-// returns the actual duration waited.
-func (g *ConcurrencyGate) ApplyLaunchStagger(ctx context.Context, harnessID sse.HarnessID) (time.Duration, error) {
-	if !g.policy.RequiresStagger(harnessID) {
-		return 0, nil
-	}
-	lock := g.getStaggerLock(harnessID)
-	lock.Lock()
-	defer lock.Unlock()
-
-	now := g.clock()
-	g.staggerMu.Lock()
-	last, hasLast := g.lastLaunchAt[harnessID]
-	g.staggerMu.Unlock()
-
-	var waited time.Duration
-	if hasLast {
-		remaining := g.policy.LaunchStagger - now.Sub(last)
-		if remaining > 0 {
-			timer := time.NewTimer(remaining)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return 0, ctx.Err()
-			case <-timer.C:
-				waited = remaining
-			}
-		}
-	}
-
-	g.staggerMu.Lock()
-	g.lastLaunchAt[harnessID] = g.clock()
-	g.staggerMu.Unlock()
-	return waited, nil
-}
-
-func (g *ConcurrencyGate) getStaggerLock(harnessID sse.HarnessID) *sync.Mutex {
-	g.staggerMu.Lock()
-	defer g.staggerMu.Unlock()
-	if lock, ok := g.staggerLocks[harnessID]; ok {
-		return lock
-	}
-	if len(g.staggerLocks) >= maxTrackedStaggerHarnessEntries {
-		for k := range g.staggerLocks {
-			delete(g.staggerLocks, k)
-			delete(g.lastLaunchAt, k)
-			break
-		}
-	}
-	lock := &sync.Mutex{}
-	g.staggerLocks[harnessID] = lock
-	return lock
-}
-
-func (g *ConcurrencyGate) hasCapacityLocked(botID string, harnessID sse.HarnessID, isBackground bool) bool {
-	if g.activeGlobal >= g.policy.MaxGlobalRuns {
-		return false
-	}
-	if isBackground && g.activeBackground >= g.policy.MaxBackgroundRuns {
-		return false
-	}
-	if g.activeByBot[botID] >= g.policy.MaxRunsPerBot {
-		return false
-	}
-	return g.activeByHarness[harnessID] < g.policy.LimitForHarness(harnessID)
-}
-
-func (g *ConcurrencyGate) higherPriorityEligibleAheadLocked(ticket *waitTicket) bool {
-	for _, other := range g.waiters {
-		if other == ticket {
-			continue
-		}
-		isHigher := other.priority > ticket.priority || (other.priority == ticket.priority && other.seq < ticket.seq)
-		if isHigher && g.hasCapacityLocked(other.botID, other.harnessID, other.isBackground) {
-			return true
-		}
-	}
-	return false
-}
-
-func (g *ConcurrencyGate) allocateLocked(botID string, harnessID sse.HarnessID, isBackground bool) {
-	g.activeGlobal++
-	if isBackground {
-		g.activeBackground++
-	}
-	g.activeByBot[botID]++
-	g.activeByHarness[harnessID]++
-}
-
-func (g *ConcurrencyGate) removeWaiterLocked(target *waitTicket) {
-	for i, w := range g.waiters {
-		if w == target {
-			g.waiters = append(g.waiters[:i], g.waiters[i+1:]...)
-			return
-		}
-	}
-}
-
-func (g *ConcurrencyGate) notifyWaitersLocked() {
-	for _, w := range g.waiters {
-		select {
-		case w.notify <- struct{}{}:
-		default:
-		}
-	}
 }

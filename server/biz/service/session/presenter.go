@@ -1365,7 +1365,7 @@ func mergeTextAndParts(
 ) (rendered, fullText string, merged []json.RawMessage) {
 	hasTextPart := false
 	for _, p := range normParts {
-		if partTypeOfRaw(p) == "input_text" {
+		if sse.PartTypeOfRaw(p) == "input_text" {
 			hasTextPart = true
 			break
 		}
@@ -1422,19 +1422,6 @@ func extractExpandedBatchTextPart(raw json.RawMessage) (string, bool) {
 		return "", false
 	}
 	return sse.ExtractStrictJSONString(hdr.ExpandedText)
-}
-
-func partTypeOfRaw(raw json.RawMessage) string {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return ""
-	}
-	var hdr structuredPartHeader
-	if err := json.Unmarshal(trimmed, &hdr); err != nil {
-		return ""
-	}
-	t, _ := sse.ExtractStrictJSONString(hdr.Type)
-	return t
 }
 
 func extractInputTextPart(raw json.RawMessage) (string, bool) {

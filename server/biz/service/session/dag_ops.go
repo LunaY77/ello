@@ -1027,7 +1027,7 @@ func extractImageRawParts(raw json.RawMessage) []json.RawMessage {
 	parts := extractRawJSONObjectSlice(raw)
 	out := make([]json.RawMessage, 0)
 	for _, p := range parts {
-		if partTypeOfRaw(p) == "input_image" {
+		if sse.PartTypeOfRaw(p) == "input_image" {
 			out = append(out, p)
 		}
 	}
@@ -1168,19 +1168,12 @@ func (s *Service) handoverInPlace(
 	policy HandoverHarnessPolicy,
 	req HandoverRequest,
 ) (*HandoverResponse, error) {
-	prevBotID := source.BotID
-	var pendingSwitch *string
-	if policy == HandoverSwitchOnNextTurn && targetBot.DefaultHarnessID != source.HarnessID {
-		h := targetBot.DefaultHarnessID
-		pendingSwitch = &h
-	}
-	wtUpdated, err := s.commitInPlaceHandoverTx(ctx, source.ID, targetBot.ID, pendingSwitch, req)
+	prevBotID, pendingSwitch, wtUpdated, err := s.applyInPlaceHandoverLocked(ctx, source.ID, targetBot, policy, req)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.appendInPlaceHandoverNotice(ctx, source.ID, prevBotID, targetBot, policy, pendingSwitch, req.Instruction); err != nil {
-		s.logger.WarnContext(ctx, "failed to append in-place handover notice", "session_id", source.ID, "error", err)
-	}
+	// Submit optional instruction after releasing LockSession because
+	// RunScheduler.SubmitMessage acquires LockSession(source.ID) internally.
 	instRunID, instQID, err := s.submitOptionalInstruction(ctx, source.ID, req.Instruction)
 	if err != nil {
 		return nil, err
@@ -1201,6 +1194,35 @@ func (s *Service) handoverInPlace(
 		InstructionQueueItemID: instQID,
 		ActiveRunInterrupted:   false,
 	}, nil
+}
+
+func (s *Service) applyInPlaceHandoverLocked(
+	ctx context.Context,
+	sessionID string,
+	targetBot *model.Bot,
+	policy HandoverHarnessPolicy,
+	req HandoverRequest,
+) (prevBotID string, pendingSwitch *string, wtUpdated bool, err error) {
+	unlock := s.scheduler.LockSession(sessionID)
+	defer unlock()
+
+	live, err := s.requireSession(ctx, sessionID)
+	if err != nil {
+		return "", nil, false, err
+	}
+	prevBotID = live.BotID
+	if policy == HandoverSwitchOnNextTurn && targetBot.DefaultHarnessID != live.HarnessID {
+		h := targetBot.DefaultHarnessID
+		pendingSwitch = &h
+	}
+	wtUpdated, err = s.commitInPlaceHandoverTx(ctx, sessionID, targetBot.ID, pendingSwitch, req)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if err := s.appendInPlaceHandoverNotice(ctx, sessionID, prevBotID, targetBot, policy, pendingSwitch, req.Instruction); err != nil {
+		s.logger.WarnContext(ctx, "failed to append in-place handover notice", "session_id", sessionID, "error", err)
+	}
+	return prevBotID, pendingSwitch, wtUpdated, nil
 }
 
 func (s *Service) commitInPlaceHandoverTx(

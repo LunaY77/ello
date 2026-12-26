@@ -281,17 +281,12 @@ func RunGuardedCommandOutput(
 		_, _ = io.Copy(errBuf, mp.stderr)
 	})
 
-	doneWatch := make(chan struct{})
-	gopool.CtxGo(context.WithoutCancel(ctx), func() {
-		select {
-		case <-ctx.Done():
-			_ = mp.ForceKill()
-		case <-doneWatch:
-		}
+	stopKill := context.AfterFunc(ctx, func() {
+		_ = mp.ForceKill()
 	})
 
 	wg.Wait()
-	close(doneWatch)
+	stopKill()
 	code, waitErr := mp.Wait()
 	if ctx.Err() != nil {
 		return []byte(outBuf.String()), []byte(errBuf.String()), code, ctx.Err()

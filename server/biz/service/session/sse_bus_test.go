@@ -258,6 +258,21 @@ func TestSSEBusSlowConsumerEvictionNoDeadlock(t *testing.T) {
 	if !slowSub.Evicted() {
 		t.Fatalf("expected slowSub.Evicted() == true")
 	}
+	// Draining slowSub after eviction delivers the buffered events followed by a
+	// resync_required (slow_consumer) notice before returning false.
+	var sawSlowResync bool
+	for range 10 {
+		item, ok := slowSub.Next(ctx)
+		if !ok {
+			break
+		}
+		if item.Resync != nil && item.Resync.Reason == sse.ResyncSlowConsumer {
+			sawSlowResync = true
+		}
+	}
+	if !sawSlowResync {
+		t.Fatal("expected slow_consumer resync_required notice on evicted subscription")
+	}
 	slowSub.Close()
 
 	if got := <-fastDone; got != 20 {
@@ -347,5 +362,78 @@ func TestSSEBusJSONSafeRedactionAndBrowserValidation(t *testing.T) {
 	}
 	if _, err := bus.Publish("sess_browser", sse.EventBrowserHandoffRequired, sse.HarnessNative, nil, json.RawMessage(`{"browser_tab_id":"tab_ok","reason":"captcha"}`)); err != nil {
 		t.Fatalf("expected valid browser handoff event to pass, got %v", err)
+	}
+}
+
+func TestSSEEncodeWireFrameAndFormatSSERedactUnredactedBusEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Construct a bus without a configured redactor so Publish populates wireData
+	// while leaving ev.redacted == false.
+	bus := sse.NewEventBus(sse.BusOptions{})
+	defer bus.Close()
+
+	sub, err := bus.Subscribe("sess_unredacted", "")
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	defer sub.Close()
+
+	const (
+		keySecret   = "sk-ant-api03-secretvalue1234567890"
+		inlineToken = "sk-proj-inlineleak9876543210abcdef"
+	)
+	ev, err := bus.Publish("sess_unredacted", sse.EventToolFinished, sse.HarnessNative, nil, map[string]any{
+		"api_key": keySecret,
+		"output":  "leaked " + inlineToken + " <ok & safe>",
+	})
+	if err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+
+	item, ok := sub.Next(ctx)
+	if !ok || item.Event == nil {
+		t.Fatalf("expected subscribed stream item, got ok=%v item=%+v", ok, item)
+	}
+
+	redactor := eventbus.NewSecretRedactor(nil)
+	for _, tc := range []struct {
+		name string
+		item sse.StreamItem
+	}{
+		{"published_value", sse.StreamItem{Event: &ev}},
+		{"subscribed_item", item},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame, fErr := tc.item.EncodeWireFrame(redactor)
+			if fErr != nil {
+				t.Fatalf("EncodeWireFrame: %v", fErr)
+			}
+			dataStr := string(frame.Data)
+			if !json.Valid(frame.Data) {
+				t.Fatalf("EncodeWireFrame produced invalid JSON: %s", dataStr)
+			}
+			if strings.Contains(dataStr, keySecret) || strings.Contains(dataStr, inlineToken) {
+				t.Fatalf("EncodeWireFrame leaked plaintext secret from unredacted bus: %s", dataStr)
+			}
+			if !strings.Contains(dataStr, "[REDACTED]") {
+				t.Fatalf("expected [REDACTED] placeholder in EncodeWireFrame data: %s", dataStr)
+			}
+			if !strings.Contains(dataStr, "<ok & safe>") {
+				t.Fatalf("expected canonical non-HTML-escaped JSON, got: %s", dataStr)
+			}
+
+			wire, wErr := tc.item.FormatSSE(redactor)
+			if wErr != nil {
+				t.Fatalf("FormatSSE: %v", wErr)
+			}
+			if strings.Contains(wire, keySecret) || strings.Contains(wire, inlineToken) {
+				t.Fatalf("FormatSSE leaked plaintext secret from unredacted bus: %s", wire)
+			}
+			if !strings.Contains(wire, "[REDACTED]") {
+				t.Fatalf("expected [REDACTED] placeholder in FormatSSE wire: %s", wire)
+			}
+		})
 	}
 }

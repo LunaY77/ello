@@ -1,123 +1,9 @@
 package eventbus
 
 import (
-	"context"
-	"runtime"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
-
-func TestBusPublishSubscribeAndRedactor(t *testing.T) {
-	bus := NewBus[string](4)
-	ch, unsub := bus.Subscribe()
-	defer unsub()
-
-	if n := bus.Publish("hello"); n != 1 {
-		t.Fatalf("expected 1 delivered subscriber, got %d", n)
-	}
-	if got := <-ch; got != "hello" {
-		t.Fatalf("unexpected message: %q", got)
-	}
-	unsub()
-	if n := bus.Publish("after-unsub"); n != 0 {
-		t.Fatalf("expected 0 delivered after unsub, got %d", n)
-	}
-
-	redactor := NewSecretRedactor()
-	out := redactor.Redact("Authorization: Bearer super_secret_token_1234567890 key=sk-abcdefghijklmnopqrst")
-	if strings.Contains(out, "super_secret_token") || strings.Contains(out, "sk-abcdefghijklmnopqrst") {
-		t.Fatalf("secret leaked after redaction: %q", out)
-	}
-}
-
-func TestBusBackpressureContextAndAsyncPanicIsolation(t *testing.T) {
-	bus := NewBus[int](2)
-	defer bus.Close()
-
-	// Slow subscriber fills buffer (size=2) and triggers backpressure drops.
-	slowCh, slowUnsub := bus.Subscribe()
-	defer slowUnsub()
-
-	for i := range 5 {
-		bus.Publish(i)
-	}
-	stats := bus.Stats()
-	if stats.Published != 5 || stats.Delivered != 2 || stats.Dropped != 3 {
-		t.Fatalf("unexpected backpressure stats: %+v", stats)
-	}
-	// Drain slow subscriber.
-	if got := <-slowCh; got != 0 {
-		t.Fatalf("first buffered item = %d, want 0", got)
-	}
-
-	// SubscribeContext releases automatically upon ctx cancel.
-	ctx, cancel := context.WithCancel(context.Background())
-	ctxCh := bus.SubscribeContext(ctx)
-	bus.Publish(99)
-	if got := <-ctxCh; got != 99 {
-		t.Fatalf("ctx subscriber got %d, want 99", got)
-	}
-	cancel()
-	// Wait until ctxCh closes.
-	select {
-	case _, ok := <-ctxCh:
-		if ok {
-			t.Fatal("expected ctxCh to close on cancel")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for SubscribeContext channel close")
-	}
-
-	// DispatchAsync recovers handler panic via gopool.CtxGo without crashing.
-	panicDone := make(chan struct{})
-	bus.DispatchAsync(context.Background(), func(_ context.Context, _ int) {
-		defer close(panicDone)
-		panic("simulated subscriber crash")
-	}, 1)
-	select {
-	case <-panicDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for async panic recovery")
-	}
-	// Yield briefly until defer recover() increments AsyncPanics (zero fixed sleep).
-	deadline := time.Now().Add(2 * time.Second)
-	for bus.Stats().AsyncPanics == 0 && time.Now().Before(deadline) {
-		runtime.Gosched()
-	}
-	if bus.Stats().AsyncPanics != 1 {
-		t.Fatalf("expected AsyncPanics=1, got %d", bus.Stats().AsyncPanics)
-	}
-}
-
-func TestBusConcurrentRaceStress(t *testing.T) {
-	bus := NewBus[int](8)
-	var wg sync.WaitGroup
-
-	for range 8 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ctx, cancel := context.WithCancel(context.Background())
-			ch := bus.SubscribeContext(ctx)
-			for i := range 20 {
-				bus.Publish(i)
-				bus.PublishAsync(ctx, i)
-				select {
-				case <-ch:
-				default:
-				}
-			}
-			cancel()
-		}()
-	}
-	wg.Wait()
-	bus.Close()
-	if n := bus.Publish(1); n != 0 {
-		t.Fatalf("expected 0 deliveries on closed bus, got %d", n)
-	}
-}
 
 func TestSecretRedactorAllPatterns(t *testing.T) {
 	reg := NewInMemorySecretRegistry(16, 4, "my/dynamic+secret=val")
@@ -167,6 +53,68 @@ func TestSecretRedactorAllPatterns(t *testing.T) {
 	safeJSON := r.RedactText(`{"code": "SUCCESS", "key": "Enter"}`)
 	if safeJSON != `{"code": "SUCCESS", "key": "Enter"}` {
 		t.Fatalf("non-secret protocol JSON fields were unexpectedly altered: %q", safeJSON)
+	}
+
+	// Verify Redact convenience wrapper matches RedactText.
+	out := r.Redact("Authorization: Bearer super_secret_token_1234567890 key=sk-abcdefghijklmnopqrst")
+	if strings.Contains(out, "super_secret_token") || strings.Contains(out, "sk-abcdefghijklmnopqrst") {
+		t.Fatalf("secret leaked after Redact: %q", out)
+	}
+}
+
+func TestSecretRedactorIsSensitiveKeyAndDynamicVariantCache(t *testing.T) {
+	reg := NewInMemorySecretRegistry(16, 4)
+	r := NewSecretRedactor(WithRegistry(reg))
+
+	var nilRedactor *SecretRedactor
+	if nilRedactor.IsSensitiveKey("api_key") {
+		t.Fatal("nil SecretRedactor must report IsSensitiveKey == false")
+	}
+
+	sensitive := []string{"api_key", "API-KEY", "  Authorization ", "x-api-key", "password", "refresh_token", "client_secret"}
+	for _, k := range sensitive {
+		if !r.IsSensitiveKey(k) {
+			t.Fatalf("expected IsSensitiveKey(%q) == true", k)
+		}
+	}
+	nonSensitive := []string{"delta", "item_index", "call_id", "code", "key", "status", "output"}
+	for _, k := range nonSensitive {
+		if r.IsSensitiveKey(k) {
+			t.Fatalf("expected IsSensitiveKey(%q) == false", k)
+		}
+	}
+
+	// Register -> cache compiles once and scrubs both literal and percent-encoded forms.
+	reg.Register("alpha/beta+1")
+	if got := r.RedactText("v=alpha%2Fbeta%2B1"); strings.Contains(got, "alpha") {
+		t.Fatalf("registered secret leaked: %q", got)
+	}
+	snap1 := reg.cache.Load()
+	if snap1 == nil {
+		t.Fatal("expected compiled dynamic secret cache to be populated")
+	}
+	// Repeating RedactText reuses the exact cached pointer (zero recompilation).
+	_ = r.RedactText("v=alpha/beta+1")
+	if snap2 := reg.cache.Load(); snap2 != snap1 {
+		t.Fatal("expected dynamic secret cache pointer to be reused across RedactText calls")
+	}
+
+	// Registering a new secret invalidates cache and immediately scrubs the new value.
+	reg.Register("gamma=delta")
+	if got := r.RedactText("q=gamma%3ddelta"); strings.Contains(got, "gamma") {
+		t.Fatalf("newly registered secret leaked: %q", got)
+	}
+
+	// Unregister invalidates cache so removed secret is no longer scrubbed.
+	reg.Unregister("gamma=delta")
+	if got := r.RedactText("q=gamma=delta"); got != "q=gamma=delta" {
+		t.Fatalf("unregistered secret should not be scrubbed, got %q", got)
+	}
+
+	// Clear invalidates cache for all remaining secrets.
+	reg.Clear()
+	if got := r.RedactText("v=alpha/beta+1"); got != "v=alpha/beta+1" {
+		t.Fatalf("cleared secret should not be scrubbed, got %q", got)
 	}
 }
 

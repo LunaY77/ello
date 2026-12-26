@@ -32,8 +32,8 @@ import (
 
 const maxNestedShellDepth = 5
 
-// RiskLevel classifies operation impact from read-only (L0) to non-bypassable
-// hard-blocked security boundaries (L3).
+// RiskLevel classifies operation impact from read-only (L0) to hard-blocked
+// security boundaries (L3, enforced in controlled permission modes).
 type RiskLevel string
 
 // Canonical operation risk levels in ascending severity order.
