@@ -20,17 +20,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/url"
 	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
 
@@ -455,7 +456,7 @@ func (m *SignInManager) Start(ctx context.Context, req ...AuthLoginRequest) (Aut
 	})
 	m.mu.Unlock()
 
-	gopool.CtxGo(runCtx, func() {
+	spawnLoginGoroutine(runCtx, func() {
 		m.watchProcess(runCtx, flowID, lp, urlReady, doneCh)
 	})
 
@@ -633,12 +634,32 @@ func (m *SignInManager) watchProcess(runCtx context.Context, flowID string, mp L
 		m.scanLoginStream(flowID, r, signalReady)
 	}
 	wg.Add(2)
-	gopool.CtxGo(runCtx, func() { scan(mp.Stdout()) })
-	gopool.CtxGo(runCtx, func() { scan(mp.Stderr()) })
+	spawnLoginGoroutine(runCtx, func() { scan(mp.Stdout()) })
+	spawnLoginGoroutine(runCtx, func() { scan(mp.Stderr()) })
 	wg.Wait()
 
 	exitCode, _ := mp.Wait()
 	m.finalizeWatchProcess(flowID, exitCode, mp.StderrText())
+}
+
+// spawnLoginGoroutine runs fn on a dedicated goroutine with panic recovery
+// rather than the process-global gopool. SignInManager is single-flight and
+// infrequent (at most one active OAuth login flow), and spawning dedicated
+// goroutines keeps stream readers inside the caller's execution domain
+// (including Go 1.25 testing/synctest bubbles) instead of reusing pre-warmed
+// global pool workers from outside the bubble.
+func spawnLoginGoroutine(ctx context.Context, fn func()) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.ErrorContext(ctx, "recovered panic in AGY sign-in goroutine",
+					"panic", r,
+					"stack", string(debug.Stack()),
+				)
+			}
+		}()
+		fn()
+	}()
 }
 
 func (m *SignInManager) scanLoginStream(flowID string, r io.Reader, signalReady func()) {
