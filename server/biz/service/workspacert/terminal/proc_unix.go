@@ -9,7 +9,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	// defaultUnixProcSnapshotTTL bounds how long a single POSIX process-table
+	// snapshot is reused across concurrent terminal polls, list snapshots, and
+	// port-attribution scans so N open terminals collapse to at most 1 ps call
+	// per window.
+	defaultUnixProcSnapshotTTL = 250 * time.Millisecond
+	unixPSTimeout              = 2 * time.Second
 )
 
 type unixProcEntry struct {
@@ -20,6 +32,97 @@ type unixProcEntry struct {
 	name    string
 	cmdline string
 }
+
+// unixProcSnapshotCache coalesces concurrent POSIX process-table queries via
+// singleflight and serves immutable snapshots within a short TTL. Callers MUST
+// treat returned slices as read-only.
+type unixProcSnapshotCache struct {
+	ttl   time.Duration
+	now   func() time.Time
+	fetch func(context.Context) ([]unixProcEntry, error)
+
+	mu         sync.RWMutex
+	cached     []unixProcEntry
+	capturedAt time.Time
+	hasCached  bool
+
+	flight singleflight.Group
+}
+
+func newUnixProcSnapshotCache(
+	ttl time.Duration,
+	now func() time.Time,
+	fetch func(context.Context) ([]unixProcEntry, error),
+) *unixProcSnapshotCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &unixProcSnapshotCache{
+		ttl:   ttl,
+		now:   now,
+		fetch: fetch,
+	}
+}
+
+func (c *unixProcSnapshotCache) loadFresh() ([]unixProcEntry, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.hasCached || c.ttl <= 0 {
+		return nil, false
+	}
+	age := c.now().Sub(c.capturedAt)
+	if age < 0 || age >= c.ttl {
+		return nil, false
+	}
+	return c.cached, true
+}
+
+// get returns a cached POSIX process snapshot when fresh, or coalesces
+// concurrent misses into one in-flight fetch. Caller cancellation unblocks the
+// cancelled caller immediately without aborting the shared fetch for siblings;
+// fetch errors are never cached.
+func (c *unixProcSnapshotCache) get(ctx context.Context) []unixProcEntry {
+	if ctx.Err() != nil {
+		return nil
+	}
+	if entries, ok := c.loadFresh(); ok {
+		return entries
+	}
+	ch := c.flight.DoChan("snapshot", func() (any, error) {
+		if entries, ok := c.loadFresh(); ok {
+			return entries, nil
+		}
+		// Detach single-caller cancellation so one closing terminal cannot abort
+		// a shared ps snapshot needed by sibling callers; fetch applies its own
+		// bounded timeout.
+		entries, err := c.fetch(context.WithoutCancel(ctx))
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		c.cached = entries
+		c.capturedAt = c.now()
+		c.hasCached = true
+		c.mu.Unlock()
+		return entries, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil
+	case res := <-ch:
+		if res.Err != nil {
+			return nil
+		}
+		entries, _ := res.Val.([]unixProcEntry)
+		return entries
+	}
+}
+
+var defaultUnixProcCache = newUnixProcSnapshotCache(
+	defaultUnixProcSnapshotTTL,
+	time.Now,
+	execUnixPSSnapshot,
+)
 
 // parseUnixPSOutput parses `ps -eo pid=,ppid=,pgid=,tpgid=,args=` output.
 // Placing the variable-width args column strictly last prevents macOS paths
@@ -106,16 +209,22 @@ func extractUnixProcName(cmdline string) string {
 	return filepath.Base(first)
 }
 
-func snapshotUnixProcesses(ctx context.Context) []unixProcEntry {
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+func execUnixPSSnapshot(ctx context.Context) ([]unixProcEntry, error) {
+	runCtx, cancel := context.WithTimeout(ctx, unixPSTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "ps", "-eo", "pid=,ppid=,pgid=,tpgid=,args=")
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		return nil
+		return nil, err
 	}
-	return parseUnixPSOutput(out.String())
+	return parseUnixPSOutput(out.String()), nil
+}
+
+// snapshotUnixProcesses returns a shared, read-only POSIX process-table
+// snapshot served through defaultUnixProcCache (short TTL + singleflight).
+func snapshotUnixProcesses(ctx context.Context) []unixProcEntry {
+	return defaultUnixProcCache.get(ctx)
 }
 
 // CollectProcessMetadata inspects the live POSIX process tree rooted at shellPID.

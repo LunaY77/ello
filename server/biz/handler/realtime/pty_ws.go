@@ -23,12 +23,13 @@ import (
 const WSCloseTerminalNotFound = 4404
 
 const (
-	defaultPTYWSPingInterval        = 30 * time.Second
-	defaultPTYWSPongTimeout         = 10 * time.Second
-	defaultPTYWSWriteTimeout        = 10 * time.Second
-	defaultPTYWSProcessPollInterval = 250 * time.Millisecond
-	defaultPTYWSReplayChunkBytes    = 16 * 1024
-	defaultPTYWSMaxInboundBytes     = 256 * 1024
+	defaultPTYWSPingInterval           = 30 * time.Second
+	defaultPTYWSPongTimeout            = 10 * time.Second
+	defaultPTYWSWriteTimeout           = 10 * time.Second
+	defaultPTYWSProcessPollInterval    = 250 * time.Millisecond
+	defaultPTYWSProcessPollMaxInterval = 3 * time.Second
+	defaultPTYWSReplayChunkBytes       = 16 * 1024
+	defaultPTYWSMaxInboundBytes        = 256 * 1024
 )
 
 // PTYSessionHandle is the narrow runtime interface required by PTYWSGateway
@@ -66,33 +67,38 @@ type PTYWSAuthResult struct {
 type PTYWSAuthenticator func(r *http.Request) PTYWSAuthResult
 
 // PTYWSGatewayConfig configures the interactive PTY WebSocket gateway.
+// Hub is accepted for caller wiring compatibility; PTYWSGateway owns its own
+// connection registry and never registers raw WebSocket handles on Hub so all
+// data and control frames stay serialized through ptyWSConn.writeMu.
 type PTYWSGatewayConfig struct {
-	Hub                 *Hub
-	LookupSession       PTYSessionLookup
-	Authenticator       PTYWSAuthenticator
-	PingInterval        time.Duration
-	PongTimeout         time.Duration
-	WriteTimeout        time.Duration
-	ProcessPollInterval time.Duration
-	ReplayChunkBytes    int
-	MaxInboundBytes     int64
+	Hub                    *Hub
+	LookupSession          PTYSessionLookup
+	Authenticator          PTYWSAuthenticator
+	PingInterval           time.Duration
+	PongTimeout            time.Duration
+	WriteTimeout           time.Duration
+	ProcessPollInterval    time.Duration
+	ProcessPollMaxInterval time.Duration
+	ReplayChunkBytes       int
+	MaxInboundBytes        int64
 }
 
 // PTYWSGateway serves interactive bidirectional PTY WebSocket streams over
 // Hertz adaptor.HertzHandler + gorilla/websocket with strict role isolation
 // (4403), per-device 4401 revocation kicks, heartbeat Pong timeout cleanup,
-// and zero-leak 1001 Going Away graceful shutdown.
+// adaptive idle process-state polling, and zero-leak 1001 Going Away graceful
+// shutdown.
 type PTYWSGateway struct {
-	hub                 *Hub
-	lookup              PTYSessionLookup
-	authFn              PTYWSAuthenticator
-	pingInterval        time.Duration
-	pongTimeout         time.Duration
-	writeTimeout        time.Duration
-	processPollInterval time.Duration
-	replayChunkBytes    int
-	maxInboundBytes     int64
-	connSeq             atomic.Uint64
+	lookup                 PTYSessionLookup
+	authFn                 PTYWSAuthenticator
+	pingInterval           time.Duration
+	pongTimeout            time.Duration
+	writeTimeout           time.Duration
+	processPollInterval    time.Duration
+	processPollMaxInterval time.Duration
+	replayChunkBytes       int
+	maxInboundBytes        int64
+	connSeq                atomic.Uint64
 
 	mu       sync.Mutex
 	draining bool
@@ -115,6 +121,16 @@ func NewPTYWSGateway(cfg PTYWSGatewayConfig) *PTYWSGateway {
 	if cfg.ProcessPollInterval <= 0 {
 		cfg.ProcessPollInterval = defaultPTYWSProcessPollInterval
 	}
+	if cfg.ProcessPollMaxInterval <= 0 {
+		if cfg.ProcessPollInterval < defaultPTYWSProcessPollInterval {
+			cfg.ProcessPollMaxInterval = min(defaultPTYWSProcessPollMaxInterval, cfg.ProcessPollInterval*12)
+		} else {
+			cfg.ProcessPollMaxInterval = max(defaultPTYWSProcessPollMaxInterval, cfg.ProcessPollInterval)
+		}
+	}
+	if cfg.ProcessPollMaxInterval < cfg.ProcessPollInterval {
+		cfg.ProcessPollMaxInterval = cfg.ProcessPollInterval
+	}
 	if cfg.ReplayChunkBytes <= 0 {
 		cfg.ReplayChunkBytes = defaultPTYWSReplayChunkBytes
 	}
@@ -122,17 +138,17 @@ func NewPTYWSGateway(cfg PTYWSGatewayConfig) *PTYWSGateway {
 		cfg.MaxInboundBytes = defaultPTYWSMaxInboundBytes
 	}
 	return &PTYWSGateway{
-		hub:                 cfg.Hub,
-		lookup:              cfg.LookupSession,
-		authFn:              cfg.Authenticator,
-		pingInterval:        cfg.PingInterval,
-		pongTimeout:         cfg.PongTimeout,
-		writeTimeout:        cfg.WriteTimeout,
-		processPollInterval: cfg.ProcessPollInterval,
-		replayChunkBytes:    cfg.ReplayChunkBytes,
-		maxInboundBytes:     cfg.MaxInboundBytes,
-		conns:               make(map[string]*ptyWSConn),
-		byDevice:            make(map[string]map[string]*ptyWSConn),
+		lookup:                 cfg.LookupSession,
+		authFn:                 cfg.Authenticator,
+		pingInterval:           cfg.PingInterval,
+		pongTimeout:            cfg.PongTimeout,
+		writeTimeout:           cfg.WriteTimeout,
+		processPollInterval:    cfg.ProcessPollInterval,
+		processPollMaxInterval: cfg.ProcessPollMaxInterval,
+		replayChunkBytes:       cfg.ReplayChunkBytes,
+		maxInboundBytes:        cfg.MaxInboundBytes,
+		conns:                  make(map[string]*ptyWSConn),
+		byDevice:               make(map[string]map[string]*ptyWSConn),
 	}
 }
 
@@ -289,10 +305,11 @@ func (g *PTYWSGateway) isDraining() bool {
 func (g *PTYWSGateway) registerConn(deviceID string, conn *websocket.Conn, cancel context.CancelFunc) (*ptyWSConn, bool) {
 	connID := "ptyws_" + strconv.FormatUint(g.connSeq.Add(1), 10)
 	pc := &ptyWSConn{
-		connID:   connID,
-		deviceID: deviceID,
-		conn:     conn,
-		cancel:   cancel,
+		connID:     connID,
+		deviceID:   deviceID,
+		conn:       conn,
+		cancel:     cancel,
+		activityCh: make(chan struct{}, 1),
 	}
 
 	g.mu.Lock()
@@ -310,9 +327,6 @@ func (g *PTYWSGateway) registerConn(deviceID string, conn *websocket.Conn, cance
 	g.wg.Add(1)
 	g.mu.Unlock()
 
-	if g.hub != nil {
-		pc.hubEntry = g.hub.registerWS(connID, deviceID, conn)
-	}
 	return pc, true
 }
 
@@ -333,9 +347,6 @@ func (g *PTYWSGateway) unregisterConn(pc *ptyWSConn) {
 	}
 	g.mu.Unlock()
 
-	if g.hub != nil && pc.hubEntry != nil {
-		g.hub.unregisterWS(pc.hubEntry)
-	}
 	pc.closeWithCode(constants.WSCloseNormal, "")
 	g.wg.Done()
 }

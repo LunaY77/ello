@@ -42,6 +42,7 @@ type fakePTYSession struct {
 	nextSubID uint64
 	fgActive  bool
 	fgLabel   string
+	fgPollCh  chan time.Time
 	attached  atomic.Int64
 	writeCh   chan []byte
 	resizeCh  chan [2]int
@@ -57,6 +58,7 @@ func newFakePTYSession(id string, replay []byte) *fakePTYSession {
 		status:     "running",
 		replay:     append([]byte(nil), replay...),
 		subs:       make(map[uint64]chan pty.StreamEvent),
+		fgPollCh:   make(chan time.Time, 128),
 		writeCh:    make(chan []byte, 16),
 		resizeCh:   make(chan [2]int, 8),
 		signalCh:   make(chan pty.SignalName, 8),
@@ -152,8 +154,13 @@ func (f *fakePTYSession) Subscribe() *pty.Subscription {
 
 func (f *fakePTYSession) ForegroundProcessState(_ context.Context) (bool, string) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.fgActive, f.fgLabel
+	active, label := f.fgActive, f.fgLabel
+	f.mu.Unlock()
+	select {
+	case f.fgPollCh <- time.Now():
+	default:
+	}
+	return active, label
 }
 
 func (f *fakePTYSession) setForeground(active bool, label string) {
@@ -166,7 +173,10 @@ func (f *fakePTYSession) setForeground(active bool, label string) {
 func (f *fakePTYSession) emitOutput(data []byte) {
 	f.mu.Lock()
 	for _, ch := range f.subs {
-		ch <- pty.StreamEvent{Output: append([]byte(nil), data...)}
+		select {
+		case ch <- pty.StreamEvent{Output: append([]byte(nil), data...)}:
+		default:
+		}
 	}
 	f.mu.Unlock()
 }
@@ -286,8 +296,8 @@ func expectCloseCode(t *testing.T, conn *websocket.Conn, want int) {
 
 // TestPTYWSAuthRoleIsolationAndMultiConn4401Kick covers WebSocket auth, role isolation, and multi-connection 4401 kick:
 // execution_node -> 4403, invalid -> 4401, missing terminal -> 4404, ignoring
-// spoofed ?device_id=/?conn_id=, and millisecond multi-connection 4401 kick
-// via both PTYWSGateway.KickDevice and Hub.KickDevice without deadlocking.
+// spoofed ?device_id=/?conn_id=, isolating PTY connections from Hub raw writes,
+// and millisecond multi-connection 4401 kick via PTYWSGateway.KickDevice without deadlocking.
 func TestPTYWSAuthRoleIsolationAndMultiConn4401Kick(t *testing.T) {
 	t.Parallel()
 	sess := newFakePTYSession("term_auth", nil)
@@ -380,9 +390,19 @@ func TestPTYWSAuthRoleIsolationAndMultiConn4401Kick(t *testing.T) {
 		t.Fatalf("4401 kick exceeded 5s: %v", time.Since(start))
 	}
 
-	// Kick dev_ui_b via shared Hub.KickDevice -> also kicks PTY WS with 4401!
-	if hk := hub.KickDevice("dev_ui_b", constants.WSCloseDeviceRevoked, "Hub revoked"); hk != 1 {
-		t.Fatalf("hub.KickDevice(dev_ui_b) = %d, want 1", hk)
+	// PTYWSGateway never registers raw sockets into Hub.registerWS so Hub.KickDevice
+	// cannot bypass ptyWSConn.writeMu; dev_ui_b is kicked cleanly via gw.KickDevice.
+	if hub.HasDeviceConnections("dev_ui_b") {
+		t.Fatal("PTYWSGateway must not expose raw PTY WebSocket connections to Hub")
+	}
+	if hk := hub.KickDevice("dev_ui_b", constants.WSCloseDeviceRevoked, "Hub revoked"); hk != 0 {
+		t.Fatalf("hub.KickDevice(dev_ui_b) = %d, want 0 (PTY WS owned exclusively by PTYWSGateway)", hk)
+	}
+	if !gw.HasDeviceConnections("dev_ui_b") {
+		t.Fatal("expected gw.HasDeviceConnections(dev_ui_b) to remain true")
+	}
+	if gk := gw.KickDevice("dev_ui_b", constants.WSCloseDeviceRevoked, "Device revoked"); gk != 1 {
+		t.Fatalf("gw.KickDevice(dev_ui_b) = %d, want 1", gk)
 	}
 	expectCloseCode(t, cB1, constants.WSCloseDeviceRevoked)
 
@@ -775,5 +795,253 @@ func TestPTYWSRapidExitAlwaysDeliversExitFrame(t *testing.T) {
 	}
 	if gw.ActiveConnections() != 0 {
 		t.Fatalf("expected 0 active connections after post-exit close, got %d", gw.ActiveConnections())
+	}
+}
+
+// TestPTYWSConcurrentOutputKickDeviceAndShutdownNoRace hammers live PTY WS
+// connections with high-frequency binary PTY output, foreground process frames,
+// and client ping/input frames while concurrently invoking KickDevice, Hub
+// shutdown calls, and PTYWSGateway.Shutdown under -race to verify zero data
+// races, zero panics, and clean socket teardown.
+func TestPTYWSConcurrentOutputKickDeviceAndShutdownNoRace(t *testing.T) {
+	t.Parallel()
+	sess := newFakePTYSession("term_race", nil)
+	addr, gw, hub, cleanup := startPTYWSServer(t, realtime.PTYWSGatewayConfig{
+		LookupSession: func(tid string) (realtime.PTYSessionHandle, error) {
+			if tid == sess.ID() {
+				return sess, nil
+			}
+			return nil, errors.New("not found")
+		},
+		Authenticator: func(r *http.Request) realtime.PTYWSAuthResult {
+			return realtime.PTYWSAuthResult{
+				DeviceID: strings.TrimSpace(r.Header.Get("X-Test-Device")),
+				Role:     "ui_client",
+			}
+		},
+		PingInterval:           25 * time.Millisecond,
+		PongTimeout:            200 * time.Millisecond,
+		ProcessPollInterval:    15 * time.Millisecond,
+		ProcessPollMaxInterval: 60 * time.Millisecond,
+	})
+	defer cleanup()
+
+	devices := []string{"dev_race_a", "dev_race_a", "dev_race_b", "dev_race_b", "dev_race_c", "dev_race_c"}
+	conns := make([]*websocket.Conn, 0, len(devices))
+	for _, devID := range devices {
+		hdr := http.Header{"X-Test-Device": {devID}}
+		c, resp, err := websocket.DefaultDialer.Dial("ws://"+addr+"/v1/terminals/term_race/ws", hdr)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err != nil {
+			t.Fatalf("dial %s: %v", devID, err)
+		}
+		// Drain initial replay_done and process frames so duplex loops are live.
+		_ = readJSONFrame(t, c)
+		_ = readJSONFrame(t, c)
+		conns = append(conns, c)
+	}
+	defer func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}()
+
+	stopFlood := make(chan struct{})
+	var floodWG sync.WaitGroup
+
+	// Continuous high-frequency PTY binary output + process state mutations.
+	floodWG.Add(1)
+	go func() {
+		defer floodWG.Done()
+		chunk := []byte(strings.Repeat("X", 1024))
+		for i := 0; ; i++ {
+			select {
+			case <-stopFlood:
+				return
+			default:
+				sess.emitOutput(chunk)
+				sess.setForeground(i%2 == 0, fmt.Sprintf("cmd-%d", i%5))
+				runtime.Gosched()
+			}
+		}
+	}()
+
+	// Concurrent client readers + periodic WebSocket Ping and JSON input writers.
+	var readerWG sync.WaitGroup
+	for _, c := range conns {
+		readerWG.Add(1)
+		go func(conn *websocket.Conn) {
+			defer readerWG.Done()
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}(c)
+
+		floodWG.Add(1)
+		go func(conn *websocket.Conn) {
+			defer floodWG.Done()
+			for range 12 {
+				select {
+				case <-stopFlood:
+					return
+				default:
+					_ = conn.WriteControl(websocket.PingMessage, []byte("p"), time.Now().Add(200*time.Millisecond))
+					if err := conn.WriteJSON(map[string]any{"type": "input", "data": "a"}); err != nil {
+						return
+					}
+					runtime.Gosched()
+				}
+			}
+		}(c)
+	}
+
+	// Concurrently trigger device revocation kicks, Hub operations, and gateway shutdown.
+	var kickWG sync.WaitGroup
+	kickWG.Add(4)
+	go func() {
+		defer kickWG.Done()
+		gw.KickDevice("dev_race_a", constants.WSCloseDeviceRevoked, "Device revoked")
+	}()
+	go func() {
+		defer kickWG.Done()
+		hub.KickDevice("dev_race_b", constants.WSCloseDeviceRevoked, "Hub revoked")
+		hub.CloseAllWS(constants.WSCloseGoingAway, "Hub closing")
+	}()
+	go func() {
+		defer kickWG.Done()
+		gw.KickDevice("dev_race_b", constants.WSCloseDeviceRevoked, "Device revoked")
+	}()
+	go func() {
+		defer kickWG.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := gw.Shutdown(shutCtx); err != nil {
+			t.Errorf("gw.Shutdown error: %v", err)
+		}
+	}()
+
+	kickWG.Wait()
+	close(stopFlood)
+	floodWG.Wait()
+	readerWG.Wait()
+
+	if got := gw.ActiveConnections(); got != 0 {
+		t.Fatalf("expected 0 active connections after concurrent KickDevice+Shutdown, got %d", got)
+	}
+}
+
+// TestPTYWSProcessPollIdleBackoffAndActivityWakeup verifies end-to-end over a
+// live PTY WebSocket that silent terminals back off foreground process polling
+// (even across JSON ping/pong keepalives), and immediately restore agile
+// polling upon either PTY output or inbound client input.
+func TestPTYWSProcessPollIdleBackoffAndActivityWakeup(t *testing.T) {
+	t.Parallel()
+	sess := newFakePTYSession("term_backoff", nil)
+	addr, _, _, cleanup := startPTYWSServer(t, realtime.PTYWSGatewayConfig{
+		LookupSession: func(tid string) (realtime.PTYSessionHandle, error) {
+			if tid == sess.ID() {
+				return sess, nil
+			}
+			return nil, errors.New("not found")
+		},
+		PingInterval:           5 * time.Second,
+		PongTimeout:            2 * time.Second,
+		ProcessPollInterval:    20 * time.Millisecond,
+		ProcessPollMaxInterval: 1 * time.Second,
+	})
+	defer cleanup()
+
+	c, resp, err := websocket.DefaultDialer.Dial("ws://"+addr+"/v1/terminals/term_backoff/ws", nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial backoff ws: %v", err)
+	}
+	defer func() { _ = c.Close() }()
+
+	if f := readJSONFrame(t, c); f["type"] != "replay_done" {
+		t.Fatalf("expected replay_done, got %+v", f)
+	}
+	if f := readJSONFrame(t, c); f["type"] != "process" {
+		t.Fatalf("expected initial process frame, got %+v", f)
+	}
+
+	// Send JSON ping keepalive while idle; heartbeat pings must NOT reset idle backoff.
+	if err := c.WriteJSON(map[string]any{"type": "ping"}); err != nil {
+		t.Fatalf("write ping: %v", err)
+	}
+	if pong := readJSONFrame(t, c); pong["type"] != "pong" {
+		t.Fatalf("expected pong, got %+v", pong)
+	}
+
+	waitForBackedOffPoll := func() {
+		t.Helper()
+		// Drain older timestamps first so we measure live gaps cleanly.
+		for {
+			select {
+			case <-sess.fgPollCh:
+			default:
+				goto drained
+			}
+		}
+	drained:
+		deadline := time.After(4 * time.Second)
+		var prev time.Time
+		for {
+			select {
+			case ts := <-sess.fgPollCh:
+				if !prev.IsZero() && ts.Sub(prev) >= 350*time.Millisecond {
+					return
+				}
+				prev = ts
+			case <-deadline:
+				t.Fatal("timed out waiting for idle process poller to back off (>= 350ms gap)")
+			}
+		}
+	}
+
+	readProcessFrameWithin := func(maxWait time.Duration) map[string]any {
+		t.Helper()
+		start := time.Now()
+		_ = c.SetReadDeadline(time.Now().Add(maxWait))
+		for {
+			mt, payload, rErr := c.ReadMessage()
+			if rErr != nil {
+				t.Fatalf("expected process frame within %v (elapsed %v), got read err: %v", maxWait, time.Since(start), rErr)
+			}
+			if mt != websocket.TextMessage {
+				continue
+			}
+			var frame map[string]any
+			if json.Unmarshal(payload, &frame) == nil && frame["type"] == "process" {
+				return frame
+			}
+		}
+	}
+
+	// 1. Wait for idle backoff, then emit PTY output -> process frame arrives far faster than 1s idle cap.
+	waitForBackedOffPoll()
+	sess.setForeground(true, "go build")
+	sess.emitOutput([]byte("compiling...\n"))
+	procActive := readProcessFrameWithin(450 * time.Millisecond)
+	if procActive["active"] != true || procActive["label"] != "go build" {
+		t.Fatalf("unexpected wakeup process frame after PTY output: %+v", procActive)
+	}
+
+	// 2. Let poller back off again, then send inbound WS binary input -> immediate wakeup restores agile polling.
+	waitForBackedOffPoll()
+	sess.setForeground(false, "")
+	if err := c.WriteMessage(websocket.BinaryMessage, []byte("\n")); err != nil {
+		t.Fatalf("write binary input: %v", err)
+	}
+	procIdle := readProcessFrameWithin(450 * time.Millisecond)
+	if procIdle["active"] != false {
+		t.Fatalf("unexpected wakeup process frame after WS input: %+v", procIdle)
 	}
 }

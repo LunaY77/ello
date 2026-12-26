@@ -139,6 +139,8 @@ type GlobalEventBus struct {
 	mu                     sync.Mutex
 	latestSeq              int64
 	ring                   []GlobalDeltaEvent
+	ringHead               int // index of oldest retained event in ring (valid when ringCount > 0)
+	ringCount              int // number of retained events in ring (0 <= ringCount <= maxReplay)
 	subscribers            map[string]*GlobalSubscription
 	runActivityMinInterval time.Duration
 	runActivityState       map[string]runActivityThrottleState
@@ -297,6 +299,17 @@ func (b *GlobalEventBus) LatestSeq() int64 {
 	return b.latestSeq
 }
 
+// EarliestSeq returns the oldest sequence number currently retained in the
+// bounded replay ring, or (0, false) when the ring is empty.
+func (b *GlobalEventBus) EarliestSeq() (int64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.ringCount == 0 {
+		return 0, false
+	}
+	return b.ring[b.ringHead].Seq, true
+}
+
 // Publish appends a GlobalDeltaEvent to the bounded replay ring and fans it out
 // to all live subscribers. Slow subscribers with full queues are deterministically
 // evicted with a resync_required notification.
@@ -354,12 +367,7 @@ func (b *GlobalEventBus) PublishNamed(
 		At:       b.nowFunc().UTC().Format("2006-01-02T15:04:05.000Z"),
 	}
 
-	if len(b.ring) >= b.maxReplay {
-		copy(b.ring, b.ring[1:])
-		b.ring[len(b.ring)-1] = ev
-	} else {
-		b.ring = append(b.ring, ev)
-	}
+	b.pushRingLocked(ev)
 
 	frame := GlobalStreamFrame{Delta: &ev}
 	var evicted []*GlobalSubscription
@@ -511,11 +519,28 @@ func (b *GlobalEventBus) removeSubscriber(id string) {
 	b.mu.Unlock()
 }
 
+// pushRingLocked appends ev to the bounded replay ring in O(1) time.
+// During the initial growth phase (len(ring) < maxReplay), ringHead remains 0
+// and ring grows lazily; once full, writes overwrite ring[ringHead] and advance
+// ringHead modulo maxReplay without shifting elements.
+func (b *GlobalEventBus) pushRingLocked(ev GlobalDeltaEvent) {
+	if len(b.ring) < b.maxReplay {
+		b.ring = append(b.ring, ev)
+		b.ringCount = len(b.ring)
+		return
+	}
+	b.ring[b.ringHead] = ev
+	b.ringHead++
+	if b.ringHead == b.maxReplay {
+		b.ringHead = 0
+	}
+}
+
 func (b *GlobalEventBus) oldestAvailableLocked() *int64 {
-	if len(b.ring) == 0 {
+	if b.ringCount == 0 {
 		return nil
 	}
-	v := b.ring[0].Seq
+	v := b.ring[b.ringHead].Seq
 	return &v
 }
 
@@ -547,15 +572,20 @@ func (b *GlobalEventBus) buildInitialBacklogLocked(rawCursor string) ([]GlobalSt
 	if cursor == b.latestSeq {
 		return nil, cursor
 	}
-	if len(b.ring) == 0 || b.ring[0].Seq > cursor+1 {
+	if b.ringCount == 0 || b.ring[b.ringHead].Seq > cursor+1 {
 		resync := b.buildResyncLocked("cursor_evicted", &cursor)
 		return []GlobalStreamFrame{{Resync: &resync}}, b.latestSeq
 	}
 
-	backlog := make([]GlobalStreamFrame, 0, len(b.ring))
-	for i := range b.ring {
-		if b.ring[i].Seq > cursor {
-			ev := b.ring[i]
+	backlog := make([]GlobalStreamFrame, 0, b.ringCount)
+	ringLen := len(b.ring)
+	for offset := range b.ringCount {
+		idx := b.ringHead + offset
+		if idx >= ringLen {
+			idx -= ringLen
+		}
+		if b.ring[idx].Seq > cursor {
+			ev := b.ring[idx]
 			backlog = append(backlog, GlobalStreamFrame{Delta: &ev})
 		}
 	}
