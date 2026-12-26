@@ -28,7 +28,6 @@ const (
 
 	githubPolicyConfigKey     = "bot_access_mode"
 	githubBuiltinConnectorKey = "github"
-	auditLogIDPrefix          = "caud_"
 	maxAuditDetailRunes       = 512
 )
 
@@ -316,7 +315,7 @@ func RecordAuditLog(ctx context.Context, db *dal.DBPair, redactor SecretRedactor
 	if db == nil {
 		return nil
 	}
-	id, err := constants.NewPrefixedID(auditLogIDPrefix)
+	id, err := constants.NewPrefixedID(constants.PrefixConnectorAudit)
 	if err != nil {
 		return err
 	}
@@ -554,7 +553,7 @@ func resolveDistinctBotIDs(ctx context.Context, db *dal.DBPair, identifiers []st
 		if found, err := b.WithContext(ctx).Select(b.ID).Where(b.ID.Eq(cleaned)).First(); err == nil && found != nil {
 			row = found
 		} else {
-			foundByName, nameErr := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(strings.ToLower(cleaned))).First()
+			foundByName, nameErr := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(strings.ToLower(cleaned)), b.ArchivedAt.IsNull()).First()
 			if nameErr != nil {
 				if errors.Is(nameErr, gorm.ErrRecordNotFound) {
 					return nil, errno.NotFound.
@@ -583,7 +582,7 @@ func tryResolveBotIDOrKeep(ctx context.Context, db *dal.DBPair, raw string) (str
 	if row, err := b.WithContext(ctx).Select(b.ID).Where(b.ID.Eq(cleaned)).First(); err == nil && row != nil {
 		return row.ID, true
 	}
-	if row, err := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(strings.ToLower(cleaned))).First(); err == nil && row != nil {
+	if row, err := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(strings.ToLower(cleaned)), b.ArchivedAt.IsNull()).First(); err == nil && row != nil {
 		return row.ID, true
 	}
 	return cleaned, true

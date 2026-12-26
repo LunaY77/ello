@@ -163,9 +163,9 @@ func (s *Service) ExecutePreparedTidy(ctx context.Context, tidyRunID string, pla
 	unlock := s.locks.Lock("bot:" + row.BotID)
 	defer unlock()
 
-	// Re-check status under the per-bot mutex so concurrent ExecutePreparedTidy
-	// invocations on the same tidyRunID cannot race or overwrite snapshots.
-	fresh, err := s.db.WriterQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.WriterQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
+	// Re-check status under the per-bot mutex using the read pool so concurrent
+	// ExecutePreparedTidy invocations on the same tidyRunID cannot race.
+	fresh, err := s.db.ReaderQuery.MemoryTidyRun.WithContext(ctx).Where(s.db.ReaderQuery.MemoryTidyRun.ID.Eq(tidyRunID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))

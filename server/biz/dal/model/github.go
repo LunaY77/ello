@@ -1,6 +1,6 @@
 package model
 
-// GitHubObjectSnapshot represents a row in the github_object_snapshots table (DB-014).
+// GitHubObjectSnapshot represents a row in the github_object_snapshots table.
 type GitHubObjectSnapshot struct {
 	ID                string  `gorm:"column:id;primaryKey"`
 	Host              string  `gorm:"column:host;not null;default:'github.com';uniqueIndex:uq_github_object_snapshots_ref"`

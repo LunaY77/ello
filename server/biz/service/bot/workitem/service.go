@@ -403,25 +403,23 @@ func (s *Service) createItem(ctx context.Context, in CreateInput, callerSessionI
 			return nil, err
 		}
 		row := &model.WorkItem{
-			ID:           itemID,
-			ParentItemID: nil,
-			Depth:        1,
-			OwnerBotID:   in.OwnerBotID,
-			OriginBotID:  in.OriginBotID,
-			ProjectID:    in.ProjectID,
-			WorktreeID:   in.WorktreeID,
-			SessionID:    in.SessionID,
-			SwarmTaskID:  in.SwarmTaskID,
-			Title:        title,
-			Description:  in.Description,
-			DoneMeans:    in.DoneMeans,
-			Status:       string(status),
-			WaitingNote:  in.WaitingNote,
-			Priority:     string(priority),
-			Revision:     1,
-			CreatedAt:    now,
-			UpdatedAt:    now,
-			ClosedAt:     closedAt,
+			ID:          itemID,
+			OwnerBotID:  in.OwnerBotID,
+			OriginBotID: in.OriginBotID,
+			ProjectID:   in.ProjectID,
+			WorktreeID:  in.WorktreeID,
+			SessionID:   in.SessionID,
+			SwarmTaskID: in.SwarmTaskID,
+			Title:       title,
+			Description: in.Description,
+			DoneMeans:   in.DoneMeans,
+			Status:      string(status),
+			WaitingNote: in.WaitingNote,
+			Priority:    string(priority),
+			Revision:    1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+			ClosedAt:    closedAt,
 		}
 		if err := tx.WorkItem.WithContext(ctx).Create(row); err != nil {
 			return nil, err
@@ -537,7 +535,7 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*DetailView, erro
 }
 
 // resolveWorkItemSwarmID deterministically extracts the authoritative swarm_id
-// for a work item from its bound swarm_task_id, reverse swarm_tasks.work_item_id,
+// for a work item from its bound swarm_task_id, reverse delegation_tasks.work_item_id,
 // swarm_task/swarm_dispatch work_item_links, or worker assigned_session_id so
 // clients never guess swarm_id with regex heuristics.
 func (s *Service) resolveWorkItemSwarmID(
@@ -548,7 +546,7 @@ func (s *Service) resolveWorkItemSwarmID(
 	if row == nil {
 		return "", nil
 	}
-	st := s.db.ReaderQuery.SwarmTask
+	st := s.db.ReaderQuery.DelegationTask
 	if row.SwarmTaskID != nil && strings.TrimSpace(*row.SwarmTaskID) != "" {
 		task, err := st.WithContext(ctx).
 			Select(st.SwarmID).
@@ -610,9 +608,9 @@ func (s *Service) resolveWorkItemSwarmID(
 			SwarmID string
 		}
 		err := s.db.ReaderDB.WithContext(ctx).
-			Table("swarm_dispatches AS d").
+			Table("delegation_dispatches AS d").
 			Select("t.swarm_id").
-			Joins("JOIN swarm_tasks AS t ON t.id = d.task_id").
+			Joins("JOIN delegation_tasks AS t ON t.id = d.task_id").
 			Where("d.id IN ?", linkedDispatchIDs).
 			Order("d.started_at DESC, d.id DESC").
 			Limit(1).
@@ -870,8 +868,6 @@ func (s *Service) updateWorkItemInTx(
 			"Work items are flat; parent_item_id hierarchy is not supported.",
 		)
 	}
-	row.ParentItemID = nil
-	row.Depth = 1
 	prevRevision := row.Revision
 	applyMutFields(row, in, now)
 	row.Revision++
@@ -881,8 +877,6 @@ func (s *Service) updateWorkItemInTx(
 	upd, err := wi.WithContext(ctx).
 		Where(wi.ID.Eq(itemID), wi.Revision.Eq(prevRevision)).
 		UpdateSimple(
-			nullableStringAssign(wi.ParentItemID, row.ParentItemID),
-			wi.Depth.Value(row.Depth),
 			wi.OwnerBotID.Value(row.OwnerBotID),
 			nullableStringAssign(wi.ProjectID, row.ProjectID),
 			nullableStringAssign(wi.WorktreeID, row.WorktreeID),
@@ -967,7 +961,7 @@ func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
 	if in.SetWaitingNote && !equalStrPtr(in.WaitingNote, row.WaitingNote) {
 		return true
 	}
-	if in.SetParentItemID && !equalStrPtr(in.ParentItemID, row.ParentItemID) {
+	if in.SetParentItemID && in.ParentItemID != nil && strings.TrimSpace(*in.ParentItemID) != "" {
 		return true
 	}
 	if in.SetProjectID && !equalStrPtr(in.ProjectID, row.ProjectID) {
@@ -985,22 +979,11 @@ func hasEffectiveWorkItemChange(row *model.WorkItem, in UpdateInput) bool {
 	return false
 }
 
-// DeleteItem deletes a flat work item, clearing any residual parent pointers
-// on historical rows before removal.
+// DeleteItem deletes a flat work item and emits its deletion change event.
 func (s *Service) DeleteItem(ctx context.Context, itemID string, _ bool) error {
-	now := s.db.NowISO()
 	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		row, err := loadWorkItemOr404InTx(ctx, tx, itemID)
 		if err != nil {
-			return nil, err
-		}
-		if _, err := tx.WorkItem.WithContext(ctx).
-			Where(tx.WorkItem.ParentItemID.Eq(itemID)).
-			UpdateSimple(
-				tx.WorkItem.ParentItemID.Null(),
-				tx.WorkItem.Depth.Value(1),
-				tx.WorkItem.UpdatedAt.Value(now),
-			); err != nil {
 			return nil, err
 		}
 		if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).Delete(); err != nil {
@@ -1919,25 +1902,13 @@ func (s *Service) AddDependency(_ context.Context, _, _ string) (*DependencyView
 	return nil, errno.ValidationError.WithMessage("Work items are flat; blocking item dependencies are not supported.")
 }
 
-// RemoveDependency removes any residual dependency edge from itemID.
+// RemoveDependency returns not found because flat work items do not store
+// blocking dependency edges.
 func (s *Service) RemoveDependency(ctx context.Context, itemID, dependsOnID string) error {
-	now := s.db.NowISO()
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		item, err := loadWorkItemOr404InTx(ctx, tx, itemID)
-		if err != nil {
-			return nil, err
-		}
-		res, err := tx.ItemDependency.WithContext(ctx).
-			Where(tx.ItemDependency.ItemID.Eq(itemID), tx.ItemDependency.DependsOnItemID.Eq(dependsOnID)).
-			Delete()
-		if err != nil {
-			return nil, err
-		}
-		if res.RowsAffected == 0 {
-			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Dependency %s->%s was not found.", itemID, dependsOnID))
-		}
-		return touchWorkItemInTx(ctx, tx, item, now)
-	})
+	if _, err := loadWorkItemOr404InTx(ctx, s.db.ReaderQuery, itemID); err != nil {
+		return err
+	}
+	return errno.NotFound.WithMessage(fmt.Sprintf("Dependency %s->%s was not found.", itemID, dependsOnID))
 }
 
 // ---- Hydration, Validation & Transaction Helpers ----
@@ -2244,9 +2215,7 @@ func applyListFilters(db *gorm.DB, opts ListOptions, curUpdated, curID string, h
 		db = db.Where("project_id = ?", *opts.ProjectID)
 	}
 	if opts.ParentItemID != nil {
-		db = db.Where("parent_item_id = ?", *opts.ParentItemID)
-	} else if opts.RootOnly {
-		db = db.Where("parent_item_id IS NULL")
+		db = db.Where("1 = 0")
 	}
 	if opts.SessionID != nil {
 		if sid := strings.TrimSpace(*opts.SessionID); sid != "" {
@@ -2319,7 +2288,7 @@ func ensureForeignRefsInTx(
 		}
 	}
 	if swarmTaskID != nil {
-		if _, err := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(*swarmTaskID)).First(); err != nil {
+		if _, err := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(*swarmTaskID)).First(); err != nil {
 			return mapNotFoundRef(err, "Swarm task", *swarmTaskID)
 		}
 	}

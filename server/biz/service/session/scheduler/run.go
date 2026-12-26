@@ -12,6 +12,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"go.opentelemetry.io/otel/trace"
+	"gorm.io/gen/field"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -401,6 +402,83 @@ func (s *RunScheduler) spawnManagedRunLocked(
 	return s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, priority, runID, dispatchID, "")
 }
 
+// createQueuedRunRowLocked inserts a queued runs row in SQLite before any
+// session_nodes row references runID through session_nodes.run_id FK.
+func (s *RunScheduler) createQueuedRunRowLocked(
+	ctx context.Context,
+	sessRow *model.Session,
+	triggerKind string,
+	priority int64,
+	runID string,
+	dispatchID *string,
+) error {
+	now := s.db.NowISO()
+	runRow := &model.Run{
+		ID:          runID,
+		SessionID:   sessRow.ID,
+		BotID:       sessRow.BotID,
+		HarnessID:   sessRow.HarnessID,
+		Status:      string(RunStatusQueued),
+		TriggerKind: persistedRunTriggerKind(triggerKind),
+		Priority:    priority,
+		CreatedAt:   now,
+		DispatchID:  sse.CloneStringPtr(dispatchID),
+	}
+	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if cErr := tx.Run.WithContext(ctx).Create(runRow); cErr != nil {
+			return nil, fmt.Errorf("insert run %q: %w", runID, cErr)
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "run",
+			Action:   dal.ChangeActionCreated,
+			EntityID: runID,
+			Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID, "run_id": runID},
+			Patch:    runStatusPatch{Status: string(RunStatusQueued)},
+		}}, nil
+	})
+}
+
+// deleteQueuedRunRowLocked rolls back a pre-created queued run row inside
+// WriteTx and emits a compensating run deletion change_event so Global SSE
+// subscribers never observe a dangling queued run.
+func (s *RunScheduler) deleteQueuedRunRowLocked(ctx context.Context, runID string) {
+	cleanID := strings.TrimSpace(runID)
+	if s == nil || s.db == nil || cleanID == "" {
+		return
+	}
+	cleanupCtx := context.WithoutCancel(ctx)
+	if err := s.db.WriteTx(cleanupCtx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		r := tx.Run
+		row, fErr := r.WithContext(cleanupCtx).
+			Where(r.ID.Eq(cleanID), r.Status.Eq(string(RunStatusQueued))).
+			First()
+		if fErr != nil {
+			if errors.Is(fErr, gorm.ErrRecordNotFound) {
+				return nil, nil
+			}
+			return nil, fErr
+		}
+		res, dErr := r.WithContext(cleanupCtx).
+			Where(r.ID.Eq(cleanID), r.Status.Eq(string(RunStatusQueued))).
+			Delete()
+		if dErr != nil {
+			return nil, dErr
+		}
+		if res.RowsAffected == 0 {
+			return nil, nil
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "run",
+			Action:   dal.ChangeActionDeleted,
+			EntityID: row.ID,
+			Scope:    map[string]string{"bot_id": row.BotID, "session_id": row.SessionID, "run_id": row.ID},
+		}}, nil
+	}); err != nil {
+		s.logger.WarnContext(cleanupCtx, "scheduler: failed to roll back pre-created queued run",
+			"run_id", cleanID, "error", err)
+	}
+}
+
 func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 	ctx context.Context,
 	sessRow *model.Session,
@@ -418,41 +496,45 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 	sessRow = freshSess
 	mergedHandoff := joinNonEmpty("\n\n", switchHandoff, handoffContext)
 
-	now := s.db.NowISO()
-	runRow := &model.Run{
-		ID:          runID,
-		SessionID:   sessRow.ID,
-		BotID:       sessRow.BotID,
-		HarnessID:   sessRow.HarnessID,
-		Status:      string(RunStatusQueued),
-		TriggerKind: persistedRunTriggerKind(triggerKind),
-		Priority:    priority,
-		CreatedAt:   now,
-		DispatchID:  sse.CloneStringPtr(dispatchID),
+	existingRun, rErr := s.db.ReaderQuery.Run.WithContext(ctx).
+		Where(s.db.ReaderQuery.Run.ID.Eq(runID)).
+		First()
+	if rErr != nil && !errors.Is(rErr, gorm.ErrRecordNotFound) {
+		return fmt.Errorf("check pre-created run %q: %w", runID, rErr)
 	}
-	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		if cErr := tx.Run.WithContext(ctx).Create(runRow); cErr != nil {
-			return nil, fmt.Errorf("insert run %q: %w", runID, cErr)
+	if errors.Is(rErr, gorm.ErrRecordNotFound) || existingRun == nil {
+		if cErr := s.createQueuedRunRowLocked(ctx, sessRow, triggerKind, priority, runID, dispatchID); cErr != nil {
+			return cErr
 		}
-		return []dal.OutboxEvent{{
-			Entity:   "run",
-			Action:   dal.ChangeActionCreated,
-			EntityID: runID,
-			Scope:    map[string]string{"bot_id": sessRow.BotID, "session_id": sessRow.ID, "run_id": runID},
-			Patch:    runStatusPatch{Status: string(RunStatusQueued)},
-		}}, nil
-	})
-	if err != nil {
-		return err
+	} else {
+		persistedTrigger := persistedRunTriggerKind(triggerKind)
+		if existingRun.HarnessID != sessRow.HarnessID ||
+			existingRun.TriggerKind != persistedTrigger ||
+			existingRun.Priority != priority ||
+			!equalOptionalStringPtr(existingRun.DispatchID, dispatchID) {
+			if uErr := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+				r := tx.Run
+				assigns := []field.AssignExpr{
+					r.HarnessID.Value(sessRow.HarnessID),
+					r.TriggerKind.Value(persistedTrigger),
+					r.Priority.Value(priority),
+				}
+				if dispatchID != nil && strings.TrimSpace(*dispatchID) != "" {
+					assigns = append(assigns, r.DispatchID.Value(strings.TrimSpace(*dispatchID)))
+				} else {
+					assigns = append(assigns, r.DispatchID.Null())
+				}
+				if _, wErr := r.WithContext(ctx).Where(r.ID.Eq(runID)).UpdateSimple(assigns...); wErr != nil {
+					return nil, fmt.Errorf("sync pre-created run %q: %w", runID, wErr)
+				}
+				return nil, nil
+			}); uErr != nil {
+				return uErr
+			}
+		}
 	}
 
 	harnessID := sse.NormalizeHarnessID(sessRow.HarnessID)
-	if s.activity != nil {
-		s.activity.TrackRun(runID, sessRow.BotID, sessRow.ID, sessRow.ParentSessionID, RunStatusQueued)
-	}
-	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
-	s.signalOrphanWatcher()
-
 	tp, ts := firstTraceHeadersFromInputs(inputs)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	active := &activeRunState{
@@ -468,12 +550,25 @@ func (s *RunScheduler) spawnManagedRunWithHandoffLocked(
 		done:             make(chan struct{}),
 	}
 	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		cancel()
+		return errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
 	s.activeBySession[sessRow.ID] = active
 	s.activeByRun[runID] = active
+	s.bgWG.Add(1)
 	s.activeMu.Unlock()
+
+	if s.activity != nil {
+		s.activity.TrackRun(runID, sessRow.BotID, sessRow.ID, sessRow.ParentSessionID, RunStatusQueued)
+	}
+	s.publishRunState(sessRow.ID, harnessID, runID, RunStatusQueued)
+	s.signalOrphanWatcher()
 
 	sessCopy := *sessRow
 	gopool.CtxGo(runCtx, func() {
+		defer s.bgWG.Done()
 		s.executeRun(runCtx, &sessCopy, active, inputs, triggerKind, priority, mergedHandoff)
 	})
 	return nil
@@ -528,6 +623,10 @@ func (s *RunScheduler) executeRun(
 
 	updatedRun, uErr := s.updateRunStatus(ctx, active.runID, sessRow.ID, sessRow.BotID, RunStatusRunning, nil, nil)
 	if uErr != nil {
+		if ctx.Err() != nil {
+			s.persistTerminalOutcome(persistCtx, sessRow, active, RunOutcome{Status: RunStatusCancelled})
+			return
+		}
 		s.logger.WarnContext(ctx, "failed to mark run running", "run_id", active.runID, "error", uErr)
 	}
 	startedAt := ""
@@ -551,6 +650,10 @@ func (s *RunScheduler) invokeRunner(
 	inputs []RunInputItem,
 	handoffMarkdown string,
 ) RunOutcome {
+	if ctx.Err() != nil {
+		code := errno.SessionRunCancelled.Code
+		return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
+	}
 	// Never fabricate a fake completed outcome when no runner is wired: surface
 	// an explicit RunStatusFailed with ErrRunnerUnavailable so callers and UI
 	// detect missing execution wiring immediately.
@@ -570,6 +673,10 @@ func (s *RunScheduler) invokeRunner(
 		}
 	}
 	req := s.buildRunExecRequest(ctx, sessRow, active, inputs, handoffMarkdown)
+	if ctx.Err() != nil {
+		code := errno.SessionRunCancelled.Code
+		return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
+	}
 	parentSpanID := ""
 	if parentSC := trace.SpanContextFromContext(ctx); parentSC.IsValid() {
 		parentSpanID = parentSC.SpanID().String()
@@ -657,7 +764,7 @@ func (s *RunScheduler) buildRunExecRequest(
 	var botRow *model.Bot
 	if b, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(sessRow.BotID)).First(); err == nil {
 		botRow = b
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, context.Canceled) {
 		s.logger.WarnContext(ctx, "failed to load bot config for run", "bot_id", sessRow.BotID, "run_id", active.runID, "error", err)
 	}
 	globalPerm := ReadGlobalDefaultPermissionMode(ctx, s.db)
@@ -695,7 +802,7 @@ func (s *RunScheduler) buildRunExecRequest(
 			if wt.Path != "" {
 				boundaryRoots = appendUniqueRoot(boundaryRoots, wt.Path)
 			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, context.Canceled) {
 			s.logger.WarnContext(ctx, "failed to load worktree for run", "worktree_id", *sessRow.WorktreeID, "run_id", active.runID, "error", err)
 		}
 	}
@@ -709,7 +816,7 @@ func (s *RunScheduler) buildRunExecRequest(
 				}
 				boundaryRoots = appendUniqueRoot(boundaryRoots, p.RootPath)
 			}
-		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && !errors.Is(err, context.Canceled) {
 			s.logger.WarnContext(ctx, "failed to load project for run", "project_id", projID, "run_id", active.runID, "error", err)
 		}
 	}
@@ -734,6 +841,10 @@ func (s *RunScheduler) buildRunExecRequest(
 		if anchorMeta.OriginSnippet != nil {
 			originSnippet = *anchorMeta.OriginSnippet
 		}
+	}
+
+	if ctx.Err() != nil {
+		return RunExecRequest{}
 	}
 
 	var (
@@ -1348,7 +1459,7 @@ func (s *RunScheduler) collectLinkedWorkItemIDs(ctx context.Context, sessionID s
 			add(r.ID)
 		}
 	}
-	st := s.db.ReaderQuery.SwarmTask
+	st := s.db.ReaderQuery.DelegationTask
 	if tasks, err := st.WithContext(ctx).
 		Select(st.WorkItemID).
 		Where(st.WorkItemID.IsNotNull()).
@@ -1371,6 +1482,7 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 	if s.activeByRun[active.runID] == active {
 		delete(s.activeByRun, active.runID)
 	}
+	closing := s.closing
 	s.activeMu.Unlock()
 	if s.activity != nil {
 		s.activity.ClearRun(active.runID, active.sessionID)
@@ -1385,16 +1497,25 @@ func (s *RunScheduler) finalizeActiveRun(ctx context.Context, active *activeRunS
 	}
 	close(active.done)
 
-	if shouldDrain {
+	if shouldDrain && !closing {
 		s.scheduleQueueDrain(ctx, active.sessionID)
 	}
 }
 
 func (s *RunScheduler) scheduleQueueDrain(ctx context.Context, sessionID string) {
+	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		return
+	}
+	s.bgWG.Add(1)
+	s.activeMu.Unlock()
+
 	// Detach any inherited active run or HTTP SpanContext so an independent
 	// queued item without its own Traceparent starts a fresh root trace.
 	drainCtx := trace.ContextWithSpanContext(context.WithoutCancel(ctx), trace.SpanContext{})
 	gopool.CtxGo(drainCtx, func() {
+		defer s.bgWG.Done()
 		s.drainNextQueuedItem(drainCtx, sessionID)
 	})
 }
@@ -1410,9 +1531,9 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 	defer unlock()
 
 	s.activeMu.Lock()
-	busy := s.activeBySession[sessionID] != nil
+	busyOrClosing := s.closing || s.activeBySession[sessionID] != nil
 	s.activeMu.Unlock()
-	if busy {
+	if busyOrClosing {
 		return
 	}
 	sessRow, err := s.RequireSession(ctx, sessionID)
@@ -1434,20 +1555,12 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 				WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "queue_dispatch_failed"))
 		return
 	}
-	now := s.db.NowISO()
-	dueRows := make([]*model.RunQueueItem, 0, len(rows))
-	for _, row := range rows {
-		if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
-			continue
-		}
-		dueRows = append(dueRows, row)
-	}
-	if len(dueRows) == 0 {
+	if len(rows) == 0 {
 		return
 	}
-	slices.SortStableFunc(dueRows, compareQueueItems)
+	slices.SortStableFunc(rows, compareQueueItems)
 
-	batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueRows)
+	batchRows, batchInputs := collectLeadingWorkItemWakeBatch(rows)
 	consumedRows, consumedNodes, runID, err := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
 	if err != nil {
 		s.logger.ErrorContext(ctx, "failed to consume queued batch for drain", "session_id", sessionID, "queue_item_id", batchRows[0].ID, "batch_size", len(batchRows), "error", err)
@@ -1465,6 +1578,7 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 			"run_id", runID,
 			"error", err,
 		)
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		for _, row := range consumedRows {
 			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
 		}
@@ -1543,12 +1657,17 @@ func (s *RunScheduler) consumeQueuedBatchLocked(
 	batchInputs []RunInputItem,
 ) ([]*model.RunQueueItem, []*model.SessionNode, string, error) {
 	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	leadRow := batchRows[0]
+	if err := s.createQueuedRunRowLocked(ctx, sessRow, leadRow.TriggerKind, leadRow.Priority, runID, leadRow.DispatchID); err != nil {
+		return nil, nil, "", err
+	}
 	consumedStatus := string(QueueStatusConsumed)
 	consumed := make([]*model.RunQueueItem, 0, len(batchRows))
 	nodes := make([]*model.SessionNode, 0, len(batchRows))
 	for i, qRow := range batchRows {
 		node, err := s.appendUserTurnNode(ctx, sessRow, batchInputs[i], &runID)
 		if err != nil {
+			s.deleteQueuedRunRowLocked(ctx, runID)
 			for _, prev := range consumed {
 				s.rollbackConsumedQueueItemLocked(ctx, sessRow, prev.ID, err)
 			}
@@ -1559,6 +1678,7 @@ func (s *RunScheduler) consumeQueuedBatchLocked(
 			updatedAt: s.db.NowISO(),
 		}, dal.ChangeActionStateChanged)
 		if err != nil {
+			s.deleteQueuedRunRowLocked(ctx, runID)
 			for _, prev := range consumed {
 				s.rollbackConsumedQueueItemLocked(ctx, sessRow, prev.ID, err)
 			}

@@ -117,18 +117,6 @@ func (p *DBPair) WriteTxWithEvents(
 	return committed, nil
 }
 
-// AppendChangeEvent inserts a single change_events Outbox row inside an active
-// transaction tx and returns the persisted row with its assigned monotonic seq.
-func (p *DBPair) AppendChangeEvent(ctx context.Context, tx *query.Query, ev OutboxEvent) (*model.ChangeEvent, error) {
-	return appendChangeEventAt(ctx, tx, ev, p.NowISO())
-}
-
-// AppendChangeEvent inserts a single change_events Outbox row inside an active
-// transaction tx using the current UTC time.
-func AppendChangeEvent(ctx context.Context, tx *query.Query, ev OutboxEvent) (*model.ChangeEvent, error) {
-	return appendChangeEventAt(ctx, tx, ev, FormatISO(time.Now().UTC()))
-}
-
 func appendChangeEventAt(
 	ctx context.Context,
 	tx *query.Query,

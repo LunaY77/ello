@@ -252,7 +252,6 @@ func (s *Service) AskOnWorkItem(
 			originBot := caller.BotID
 			itemRow = &model.WorkItem{
 				ID:          newItemID,
-				Depth:       1,
 				OwnerBotID:  caller.BotID,
 				OriginBotID: &originBot,
 				ProjectID:   projID,
@@ -1581,7 +1580,7 @@ func collectPlainUserNotesSinceInTx(
 	notes := make([]string, 0, len(rows))
 	var plainAttachments []string
 	for _, r := range rows {
-		if r.ID == excludeCommentID {
+		if r.ID == excludeCommentID || (r.CreatedAt == sinceISO && r.ID <= excludeCommentID) {
 			continue
 		}
 		text := strings.TrimSpace(r.Body)

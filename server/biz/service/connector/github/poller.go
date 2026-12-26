@@ -25,8 +25,8 @@ const (
 	defaultWebhookFreshThreshold = 2 * time.Minute
 )
 
-// WatchPollerConfig configures on-demand conditional ETag polling for armed
-// GitHub once_waits when no recent webhook push is active.
+// WatchPollerConfig configures on-demand conditional ETag polling for active
+// GitHub external_event waits in event_waits when no recent webhook push is active.
 type WatchPollerConfig struct {
 	Host            string
 	AuthMode        AuthMode
@@ -61,11 +61,11 @@ type watchFilterPayload struct {
 }
 
 // WatchPoller executes conditional If-None-Match (ETag 304) polling strictly on
-// demand when armed github.* once_waits exist and no active webhook delivery
+// demand when active github.* event_waits exist and no active webhook delivery
 // has recently updated the target pull request.
 //
 // Resource & rate-limit invariants:
-//   - When zero armed github.* once_waits exist in SQLite, PollOnce performs
+//   - When zero active github.* event_waits exist in SQLite, PollOnce performs
 //     ZERO token lookups and ZERO outbound HTTP/gh requests.
 //   - Unchanged pull requests double their per-target poll interval up to
 //     MaxInterval and reuse HTTPClient's ETag cache so 304 Not Modified
@@ -183,7 +183,7 @@ func (p *WatchPoller) loop(ctx context.Context) {
 	}
 }
 
-// PollOnce inspects armed github.* once_waits and polls due pull requests when
+// PollOnce inspects active github.* event_waits and polls due pull requests when
 // no recent webhook push was observed, returning the recommended delay until
 // the next check.
 func (p *WatchPoller) PollOnce(ctx context.Context) time.Duration {
@@ -229,9 +229,9 @@ func (p *WatchPoller) PollOnce(ctx context.Context) time.Duration {
 }
 
 func (p *WatchPoller) loadArmedWatchTargets(ctx context.Context) (map[watchTargetKey]struct{}, error) {
-	w := p.svc.db.ReaderQuery.OnceWait
+	w := p.svc.db.ReaderQuery.EventWait
 	rows, err := w.WithContext(ctx).
-		Where(w.State.Eq("armed"), w.EventType.Like("github.%")).
+		Where(w.State.Eq("active"), w.WaitKind.Eq("external_event"), w.MatchRefID.Like("github.%")).
 		Find()
 	if err != nil {
 		return nil, err

@@ -285,7 +285,9 @@ func wireSubsystems(
 	reclaimCtx := context.WithoutCancel(ctx)
 	pair.SetOnCommittedChange(func(row *model.ChangeEvent) {
 		changePub(row)
-		dispatchLifecycleLeaseReclaim(reclaimCtx, pair, liveDomains.Load(), row)
+		if !drain.IsDraining() {
+			dispatchLifecycleLeaseReclaim(reclaimCtx, pair, liveDomains.Load(), row)
+		}
 	})
 
 	domains, err := assembleDomains(ctx, opts, dataDir, pair, hub, drain, redactor)

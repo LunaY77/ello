@@ -174,8 +174,8 @@ func TestSwarmSpawnPreflightMissingTargetLeavesZeroOrphans(t *testing.T) {
 
 	var afterSessions, taskCount, dispatchCount int64
 	_ = db.ReaderDB.WithContext(ctx).Model(&model.Session{}).Count(&afterSessions).Error
-	_ = db.ReaderDB.WithContext(ctx).Model(&model.SwarmTask{}).Count(&taskCount).Error
-	_ = db.ReaderDB.WithContext(ctx).Model(&model.SwarmDispatch{}).Count(&dispatchCount).Error
+	_ = db.ReaderDB.WithContext(ctx).Model(&model.DelegationTask{}).Count(&taskCount).Error
+	_ = db.ReaderDB.WithContext(ctx).Model(&model.DelegationDispatch{}).Count(&dispatchCount).Error
 	if afterSessions != beforeSessions || taskCount != 0 || dispatchCount != 0 {
 		t.Fatalf("preflight rejection leaked rows: sessions %d->%d tasks=%d dispatches=%d", beforeSessions, afterSessions, taskCount, dispatchCount)
 	}
@@ -327,8 +327,8 @@ func TestSwarmDispatchRunFalsePendingProgressAndRepeatComplete409(t *testing.T) 
 
 	var consumedReceipts int64
 	if err := db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
-		Where("swarm_id = ? AND to_session_id = ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL",
-			swarmID, lead.SessionID, string(mailbox.BotMessageStatusConsumed)).
+		Where("dispatch_id = ? AND to_session_id = ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL",
+			spawnRes.Dispatch.ID, lead.SessionID, string(mailbox.BotMessageStatusConsumed)).
 		Count(&consumedReceipts).Error; err != nil {
 		t.Fatalf("count consumed receipts: %v", err)
 	}
@@ -431,8 +431,8 @@ func TestSwarmEmitsUnifiedSessionActivityOnSpawnAndSettle(t *testing.T) {
 	// Verify task prompt message injected into worker session is also auto-marked consumed.
 	var workerPending int64
 	if err := db.ReaderDB.WithContext(ctx).Model(&model.BotMessage{}).
-		Where("swarm_id = ? AND to_session_id = ? AND status != ?",
-			spawned.Task.SwarmID, spawned.Target.SessionID, string(mailbox.BotMessageStatusConsumed)).
+		Where("dispatch_id = ? AND to_session_id = ? AND status != ?",
+			spawned.Dispatch.ID, spawned.Target.SessionID, string(mailbox.BotMessageStatusConsumed)).
 		Count(&workerPending).Error; err != nil {
 		t.Fatalf("count worker unconsumed task msgs: %v", err)
 	}
@@ -1312,7 +1312,7 @@ func TestSwarmCompleteTraceparentFallbackWhenNoInboundHeader(t *testing.T) {
 		t.Fatalf("NewSwarmService: %v", err)
 	}
 
-	// 1. Spawn task under Coordinator's trace so swarm_dispatches.traceparent is recorded.
+	// 1. Spawn task under Coordinator's trace so delegation_dispatches.traceparent is recorded.
 	coordCtx, coordSpan := tracer.StartSpan(ctx, "coordinator.root")
 	coordTP, _ := tracer.InjectTraceHeaders(coordCtx)
 	sp1, err := svc.Spawn(coordCtx, swarm.SpawnTaskInput{

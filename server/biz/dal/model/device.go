@@ -1,6 +1,6 @@
 package model
 
-// PairedDevice represents a row in the paired_devices table (DB-023).
+// PairedDevice represents a row in the paired_devices table.
 // Only HMAC-SHA256 token hashes are persisted; raw tokens are never stored.
 type PairedDevice struct {
 	ID          string  `gorm:"column:id;primaryKey"`
@@ -23,7 +23,7 @@ func (PairedDevice) TableName() string {
 	return "paired_devices"
 }
 
-// PairingSession represents a row in the pairing_sessions table (DB-024).
+// PairingSession represents a row in the pairing_sessions table.
 // Stores only the SHA-256 hash of one-time pairing codes consumed atomically.
 type PairingSession struct {
 	ID                 string  `gorm:"column:id;primaryKey"`

@@ -268,7 +268,7 @@ func (s *Service) ResolveBotIdentifier(ctx context.Context, raw string) (string,
 		return row.ID, nil
 	}
 	nameKey := strings.ToLower(cleaned)
-	row, err := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(nameKey)).First()
+	row, err := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(nameKey), b.ArchivedAt.IsNull()).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", raw))
@@ -683,9 +683,9 @@ func isRecognizedGitHubHost(hostOnly string, extraHosts map[string]struct{}, bou
 	return false
 }
 
-// WatchPR registers or idempotently refreshes an armed one-shot once_waits
-// entry for a GitHub PR (accepting Bot ID or Bot Name) and optionally attaches
-// a github_pr link on the specified work item.
+// WatchPR registers or idempotently refreshes an active external_event wait
+// entry in event_waits for a GitHub PR (accepting Bot ID or Bot Name) and
+// optionally attaches a github_pr link on the specified work item.
 func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, error) {
 	parsed, rawBot, timeoutSec, err := validateWatchPRInput(in)
 	if err != nil {
@@ -719,16 +719,17 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 	now := s.db.NowISO()
 	ownerSessionID := core.CleanOptionalStr(in.SessionID)
 	workItemID := core.CleanOptionalStr(in.WorkItemID)
-	row := &model.OnceWait{
+	row := &model.EventWait{
 		ID:              wid,
-		OwnerBotID:      botID,
-		OwnerSessionID:  ownerSessionID,
+		TargetBotID:     botID,
+		TargetSessionID: ownerSessionID,
 		WorkItemID:      workItemID,
-		EventType:       "github.*",
+		WaitKind:        "external_event",
+		MatchRefID:      "github.*",
 		EventFilterJSON: string(filterBytes),
-		Prompt:          promptText,
-		DeadlineAt:      deadlineISO,
-		State:           "armed",
+		PromptNote:      promptText,
+		DeadlineAt:      &deadlineISO,
+		State:           "active",
 		CreatedAt:       now,
 	}
 
@@ -761,19 +762,20 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 			} else if effWorkItem == nil && resolvedWorkItemID != nil {
 				effWorkItem = resolvedWorkItemID
 			}
-			if _, uErr := tx.OnceWait.WithContext(ctx).
-				Where(tx.OnceWait.ID.Eq(existingRow.ID), tx.OnceWait.State.Eq("armed")).
+			if _, uErr := tx.EventWait.WithContext(ctx).
+				Where(tx.EventWait.ID.Eq(existingRow.ID), tx.EventWait.State.Eq("active")).
 				UpdateSimple(
-					tx.OnceWait.EventFilterJSON.Value(string(filterBytes)),
-					tx.OnceWait.Prompt.Value(promptText),
-					tx.OnceWait.DeadlineAt.Value(deadlineISO),
-					core.NullableStringAssign(tx.OnceWait.WorkItemID, effWorkItem),
+					tx.EventWait.EventFilterJSON.Value(string(filterBytes)),
+					tx.EventWait.PromptNote.Value(promptText),
+					tx.EventWait.DeadlineAt.Value(deadlineISO),
+					core.NullableStringAssign(tx.EventWait.WorkItemID, effWorkItem),
 				); uErr != nil {
 				return nil, uErr
 			}
 			existingRow.EventFilterJSON = string(filterBytes)
-			existingRow.Prompt = promptText
-			existingRow.DeadlineAt = deadlineISO
+			existingRow.PromptNote = promptText
+			dlCopy := deadlineISO
+			existingRow.DeadlineAt = &dlCopy
 			existingRow.WorkItemID = effWorkItem
 			row = existingRow
 			wid = existingRow.ID
@@ -794,15 +796,15 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 			return nil, nil
 		}
 
-		if createErr := tx.OnceWait.WithContext(ctx).Create(row); createErr != nil {
-			return nil, fmt.Errorf("create watch-pr once_wait: %w", createErr)
+		if createErr := tx.EventWait.WithContext(ctx).Create(row); createErr != nil {
+			return nil, fmt.Errorf("create watch-pr event_wait: %w", createErr)
 		}
 		events := []dal.OutboxEvent{{
-			Entity:   "once_wait",
+			Entity:   "event_wait",
 			Action:   dal.ChangeActionCreated,
 			EntityID: wid,
 			Scope:    map[string]string{"bot_id": botID},
-			Patch:    watchOutboxPatch{WaitID: wid, State: "armed", EventType: row.EventType, WorkItemID: row.WorkItemID},
+			Patch:    watchOutboxPatch{WaitID: wid, State: "armed", EventType: row.MatchRefID, WorkItemID: row.WorkItemID},
 		}}
 		if row.WorkItemID != nil {
 			if linkErr := ensureWorkItemPRLinkTx(ctx, tx, *row.WorkItemID, canonicalSubject, parsed.Number, now); linkErr != nil {
@@ -825,9 +827,9 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		return WatchPRView{}, err
 	}
 	s.wakePollers()
-	if !reusedExisting && row.OwnerSessionID != nil && strings.TrimSpace(*row.OwnerSessionID) != "" {
+	if !reusedExisting && row.TargetSessionID != nil && strings.TrimSpace(*row.TargetSessionID) != "" {
 		prURL := fmt.Sprintf("https://%s/%s/%s/pull/%d", parsed.Host, parsed.Owner, parsed.Repo, parsed.Number)
-		s.emitWatchActivity(ctx, *row.OwnerSessionID, sessjournal.SessionActivityEvent{
+		s.emitWatchActivity(ctx, *row.TargetSessionID, sessjournal.SessionActivityEvent{
 			ActivityID:   "watch:" + wid,
 			Domain:       sessjournal.ActivityDomainWatch,
 			Verb:         sessjournal.ActivityVerbWatchArmed,
@@ -840,21 +842,38 @@ func (s *Service) WatchPR(ctx context.Context, in WatchPRInput) (WatchPRView, er
 		})
 	}
 
+	viewDeadline := deadlineISO
+	if row.DeadlineAt != nil {
+		viewDeadline = *row.DeadlineAt
+	}
 	return WatchPRView{
 		WaitID:         wid,
 		Host:           parsed.Host,
 		Repo:           parsed.Owner + "/" + parsed.Repo,
 		Number:         parsed.Number,
 		Subject:        canonicalSubject,
-		OwnerBotID:     row.OwnerBotID,
-		OwnerSessionID: row.OwnerSessionID,
+		OwnerBotID:     row.TargetBotID,
+		OwnerSessionID: row.TargetSessionID,
 		WorkItemID:     row.WorkItemID,
 		Events:         append([]string(nil), watchPREventTypes...),
-		DeadlineAt:     row.DeadlineAt,
+		DeadlineAt:     viewDeadline,
 		FixAttempt:     in.FixAttempt,
 		MaxFix:         in.MaxFix,
-		State:          row.State,
+		State:          watchPRStateForEventWait(row.State),
 	}, nil
+}
+
+func watchPRStateForEventWait(st string) string {
+	switch st {
+	case "active":
+		return "armed"
+	case "resolved_by_event":
+		return "fired"
+	case "timed_out":
+		return "expired"
+	default:
+		return st
+	}
 }
 
 func findExistingArmedWatchTx(
@@ -863,10 +882,15 @@ func findExistingArmedWatchTx(
 	botID string,
 	ownerSessionID *string,
 	host, subject string,
-) (*model.OnceWait, bool, error) {
-	w := tx.OnceWait
+) (*model.EventWait, bool, error) {
+	w := tx.EventWait
 	rows, err := w.WithContext(ctx).
-		Where(w.OwnerBotID.Eq(botID), w.State.Eq("armed"), w.EventType.Eq("github.*")).
+		Where(
+			w.TargetBotID.Eq(botID),
+			w.State.Eq("active"),
+			w.WaitKind.Eq("external_event"),
+			w.MatchRefID.Eq("github.*"),
+		).
 		Order(w.CreatedAt.Asc(), w.ID.Asc()).
 		Find()
 	if err != nil {
@@ -878,7 +902,7 @@ func findExistingArmedWatchTx(
 	}
 	wantSID := core.DerefString(ownerSessionID)
 	for _, cand := range rows {
-		if core.DerefString(cand.OwnerSessionID) != wantSID {
+		if core.DerefString(cand.TargetSessionID) != wantSID {
 			continue
 		}
 		var fp watchFilterPayload
@@ -907,48 +931,86 @@ func (s *Service) CancelWatchPRAdmin(ctx context.Context, waitID string) (Cancel
 	return s.cancelWatchPR(ctx, waitID, "", false)
 }
 
+func isGitHubWatchPRRow(row *model.EventWait) bool {
+	if row == nil {
+		return false
+	}
+	return strings.HasPrefix(row.ID, constants.PrefixOnceWait) &&
+		row.WaitKind == "external_event" &&
+		strings.HasPrefix(strings.TrimSpace(row.MatchRefID), "github.")
+}
+
 func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string, enforceOwner bool) (CancelWatchResult, error) {
 	cleanID := strings.TrimSpace(waitID)
 	if cleanID == "" {
 		return CancelWatchResult{}, errno.ValidationError.WithMessage("wait_id is required.")
 	}
-	tbl := s.db.ReaderQuery.OnceWait
-	existing, err := tbl.WithContext(ctx).Where(tbl.ID.Eq(cleanID)).First()
+	if !strings.HasPrefix(cleanID, constants.PrefixOnceWait) {
+		return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
+	}
+	tbl := s.db.ReaderQuery.EventWait
+	existing, err := tbl.WithContext(ctx).
+		Where(
+			tbl.ID.Eq(cleanID),
+			tbl.ID.Like(constants.PrefixOnceWait+"%"),
+			tbl.WaitKind.Eq("external_event"),
+			tbl.MatchRefID.Like("github.%"),
+		).
+		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
 		}
 		return CancelWatchResult{}, err
 	}
+	if !isGitHubWatchPRRow(existing) {
+		return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
+	}
 	if enforceOwner {
 		cleanCaller := strings.TrimSpace(callerBotID)
-		if cleanCaller == "" || existing.OwnerBotID != cleanCaller {
+		if cleanCaller == "" || existing.TargetBotID != cleanCaller {
 			return CancelWatchResult{}, errno.AuthForbidden.
 				WithMessage(fmt.Sprintf("Caller bot %q does not own watch %q.", cleanCaller, cleanID)).
-				WithDetails(map[string]string{"wait_id": cleanID, "owner_bot_id": existing.OwnerBotID})
+				WithDetails(map[string]string{"wait_id": cleanID, "owner_bot_id": existing.TargetBotID})
 		}
 	}
 
 	now := s.db.NowISO()
 	outcomeJSON := `{"reason":"cancelled"}`
 	var (
-		finalRow     *model.OnceWait
+		finalRow     *model.EventWait
 		transitioned bool
 	)
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		w := tx.OnceWait
+		w := tx.EventWait
 		res, updErr := w.WithContext(ctx).
-			Where(w.ID.Eq(cleanID), w.State.Eq("armed")).
+			Where(
+				w.ID.Eq(cleanID),
+				w.ID.Like(constants.PrefixOnceWait+"%"),
+				w.WaitKind.Eq("external_event"),
+				w.MatchRefID.Like("github.%"),
+				w.State.Eq("active"),
+			).
 			UpdateSimple(
 				w.State.Value("cancelled"),
 				w.OutcomeJSON.Value(outcomeJSON),
-				w.ConsumedAt.Value(now),
+				w.ResolvedAt.Value(now),
 			)
 		if updErr != nil {
 			return nil, updErr
 		}
-		cur, getErr := w.WithContext(ctx).Where(w.ID.Eq(cleanID)).First()
+		cur, getErr := w.WithContext(ctx).
+			Where(
+				w.ID.Eq(cleanID),
+				w.ID.Like(constants.PrefixOnceWait+"%"),
+				w.WaitKind.Eq("external_event"),
+				w.MatchRefID.Like("github.%"),
+			).
+			First()
 		if getErr != nil {
+			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
+			}
 			return nil, getErr
 		}
 		finalRow = cur
@@ -957,11 +1019,11 @@ func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string,
 		}
 		transitioned = true
 		events := []dal.OutboxEvent{{
-			Entity:   "once_wait",
+			Entity:   "event_wait",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: cur.ID,
-			Scope:    map[string]string{"bot_id": cur.OwnerBotID},
-			Patch:    watchOutboxPatch{WaitID: cur.ID, State: "cancelled", EventType: cur.EventType, WorkItemID: cur.WorkItemID},
+			Scope:    map[string]string{"bot_id": cur.TargetBotID},
+			Patch:    watchOutboxPatch{WaitID: cur.ID, State: "cancelled", EventType: cur.MatchRefID, WorkItemID: cur.WorkItemID},
 		}}
 		if cur.WorkItemID != nil && strings.TrimSpace(*cur.WorkItemID) != "" {
 			prSubject := extractWatchPRSubject(cur.EventFilterJSON, cur.ID)
@@ -981,9 +1043,9 @@ func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string,
 	}); err != nil {
 		return CancelWatchResult{}, err
 	}
-	if transitioned && finalRow != nil && finalRow.OwnerSessionID != nil && strings.TrimSpace(*finalRow.OwnerSessionID) != "" {
-		subjectLabel, targetKind, targetID := describeWatchActivityTarget(finalRow.EventFilterJSON, finalRow.ID, *finalRow.OwnerSessionID)
-		s.emitWatchActivity(ctx, *finalRow.OwnerSessionID, sessjournal.SessionActivityEvent{
+	if transitioned && finalRow != nil && finalRow.TargetSessionID != nil && strings.TrimSpace(*finalRow.TargetSessionID) != "" {
+		subjectLabel, targetKind, targetID := describeWatchActivityTarget(finalRow.EventFilterJSON, finalRow.ID, *finalRow.TargetSessionID)
+		s.emitWatchActivity(ctx, *finalRow.TargetSessionID, sessjournal.SessionActivityEvent{
 			ActivityID:   "watch:" + finalRow.ID,
 			Domain:       sessjournal.ActivityDomainWatch,
 			Verb:         sessjournal.ActivityVerbWatchCancelled,
@@ -995,16 +1057,20 @@ func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string,
 			TargetID:     targetID,
 		})
 	}
+	dlStr := ""
+	if finalRow.DeadlineAt != nil {
+		dlStr = *finalRow.DeadlineAt
+	}
 	return CancelWatchResult{
 		ID:             finalRow.ID,
-		OwnerBotID:     finalRow.OwnerBotID,
-		OwnerSessionID: finalRow.OwnerSessionID,
+		OwnerBotID:     finalRow.TargetBotID,
+		OwnerSessionID: finalRow.TargetSessionID,
 		WorkItemID:     finalRow.WorkItemID,
-		EventType:      finalRow.EventType,
+		EventType:      finalRow.MatchRefID,
 		EventFilter:    json.RawMessage(finalRow.EventFilterJSON),
-		DeadlineAt:     finalRow.DeadlineAt,
-		State:          finalRow.State,
-		ConsumedAt:     finalRow.ConsumedAt,
+		DeadlineAt:     dlStr,
+		State:          watchPRStateForEventWait(finalRow.State),
+		ConsumedAt:     finalRow.ResolvedAt,
 	}, nil
 }
 
@@ -1112,9 +1178,9 @@ func resolveUniqueSessionActiveWorkItemTx(
 }
 
 func (s *Service) countActiveWatches(ctx context.Context) (int, error) {
-	w := s.db.ReaderQuery.OnceWait
+	w := s.db.ReaderQuery.EventWait
 	n, err := w.WithContext(ctx).
-		Where(w.State.Eq("armed"), w.EventType.Like("github.%")).
+		Where(w.State.Eq("active"), w.WaitKind.Eq("external_event"), w.MatchRefID.Like("github.%")).
 		Count()
 	return int(n), err
 }

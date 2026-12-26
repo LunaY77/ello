@@ -57,7 +57,6 @@ func newQueueSteerFixture(t *testing.T, runner scheduler.RunnerPort) *queueSteer
 			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
-			PatrolConfigJSON:      "{}",
 			MemTidyConfigJSON:     "{}",
 			NotifyPrefsJSON:       "{}",
 			Revision:              1,

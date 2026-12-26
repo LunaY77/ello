@@ -271,6 +271,14 @@ type projectCreatedPatch struct {
 	NestedReposCount int    `json:"nested_repos_count"`
 }
 
+type projectArchivedPatch struct {
+	ArchivedAt string `json:"archived_at"`
+}
+
+type projectUnarchivedPatch struct {
+	ArchivedAt *string `json:"archived_at"`
+}
+
 type projectRescanPatch struct {
 	NestedRepos []string `json:"nested_repos"`
 }

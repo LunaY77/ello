@@ -207,7 +207,7 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 	now := db.NowISO()
 	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		return nil, tx.WorkItem.WithContext(ctx).Create(&model.WorkItem{
-			ID: itemID, Depth: 1, OwnerBotID: botA.ID, Title: "Track PR",
+			ID: itemID, OwnerBotID: botA.ID, Title: "Track PR",
 			Status: "in_progress", Priority: "p1", Revision: 1, CreatedAt: now, UpdatedAt: now,
 		})
 	}); err != nil {
@@ -481,5 +481,74 @@ func TestGitHubMutateJSONBlocksForcePushAndRateLimitCircuit(t *testing.T) {
 	}
 	if httpCalls.Load() != 1 {
 		t.Fatalf("expected no HTTP call during open circuit, got %d", httpCalls.Load())
+	}
+}
+
+func TestCancelWatchPRRejectsNonWatchEventWaitIDs(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDB(t)
+	botA := seedTestBot(t, db, "watch-iso-bot", "native", "owner_only")
+	now := db.NowISO()
+
+	sessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	ewaitCollabID := constants.MustNewPrefixedID(constants.PrefixEventWait)
+	ewaitExtID := constants.MustNewPrefixedID(constants.PrefixEventWait)
+	waitOtherEventID := constants.MustNewPrefixedID(constants.PrefixOnceWait)
+	if err := db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessID, SessionKind: "home", BotID: botA.ID, HarnessID: "native",
+			Title: "Watch Iso", Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+			ID: itemID, OwnerBotID: botA.ID, SessionID: &sessID, Title: "Protected item",
+			Status: "in_progress", Priority: "p1", Revision: 1, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		for _, row := range []*model.EventWait{
+			{
+				ID: ewaitCollabID, TargetBotID: botA.ID, TargetSessionID: &sessID, WorkItemID: &itemID,
+				WaitKind: "delegate_settled", MatchRefID: "stask_1", EventFilterJSON: "{}",
+				State: "active", CreatedAt: now,
+			},
+			{
+				ID: ewaitExtID, TargetBotID: botA.ID, TargetSessionID: &sessID, WorkItemID: &itemID,
+				WaitKind: "external_event", MatchRefID: "github.pr_merged", EventFilterJSON: "{}",
+				State: "active", CreatedAt: now,
+			},
+			{
+				ID: waitOtherEventID, TargetBotID: botA.ID, TargetSessionID: &sessID, WorkItemID: &itemID,
+				WaitKind: "external_event", MatchRefID: "custom.deploy_done", EventFilterJSON: "{}",
+				State: "active", CreatedAt: now,
+			},
+		} {
+			if err := tx.EventWait.WithContext(ctx).Create(row); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		t.Fatalf("seed fixtures: %v", err)
+	}
+
+	svc := github.NewGitHubService(db, nil, nil, nil)
+	for _, targetID := range []string{ewaitCollabID, ewaitExtID, waitOtherEventID} {
+		if _, err := svc.CancelWatchPR(ctx, targetID, botA.ID); !errors.Is(err, errno.NotFound) {
+			t.Fatalf("CancelWatchPR(%s) err = %v, want errno.NotFound", targetID, err)
+		}
+		if _, err := svc.CancelWatchPRAdmin(ctx, targetID); !errors.Is(err, errno.NotFound) {
+			t.Fatalf("CancelWatchPRAdmin(%s) err = %v, want errno.NotFound", targetID, err)
+		}
+		row, err := db.ReaderQuery.EventWait.WithContext(ctx).Where(db.ReaderQuery.EventWait.ID.Eq(targetID)).First()
+		if err != nil || row.State != "active" || row.ResolvedAt != nil || row.OutcomeJSON != nil {
+			t.Fatalf("expected non-watch row %s untouched (active, nil resolved/outcome), got (%+v, %v)", targetID, row, err)
+		}
+	}
+	cmtCnt, err := db.ReaderQuery.WorkItemComment.WithContext(ctx).Where(db.ReaderQuery.WorkItemComment.ItemID.Eq(itemID)).Count()
+	if err != nil || cmtCnt != 0 {
+		t.Fatalf("expected 0 spurious work_item_comments after rejected cancels, got count=%d err=%v", cmtCnt, err)
 	}
 }

@@ -1,5 +1,5 @@
-// Command gen runs gorm.io/gen to generate type-safe DAO code for all 43 Ello
-// control-plane tables under server/biz/dal/query, replacing archived cwgo.
+// Command gen runs gorm.io/gen to generate type-safe DAO code for all Ello
+// control-plane tables under server/biz/dal/query.
 package main
 
 import (

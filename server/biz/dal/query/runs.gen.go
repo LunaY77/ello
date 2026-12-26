@@ -46,10 +46,7 @@ func newRun(db *gorm.DB, opts ...gen.DOOption) run {
 	_run.CreatedAt = field.NewString(tableName, "created_at")
 	_run.StartedAt = field.NewString(tableName, "started_at")
 	_run.EndedAt = field.NewString(tableName, "ended_at")
-	_run.SwarmID = field.NewString(tableName, "swarm_id")
 	_run.DispatchID = field.NewString(tableName, "dispatch_id")
-	_run.TimeoutSeconds = field.NewFloat64(tableName, "timeout_seconds")
-	_run.InfraRetryCount = field.NewInt64(tableName, "infra_retry_count")
 
 	_run.fillFieldMap()
 
@@ -78,10 +75,7 @@ type run struct {
 	CreatedAt          field.String
 	StartedAt          field.String
 	EndedAt            field.String
-	SwarmID            field.String
 	DispatchID         field.String
-	TimeoutSeconds     field.Float64
-	InfraRetryCount    field.Int64
 
 	fieldMap map[string]field.Expr
 }
@@ -116,10 +110,7 @@ func (r *run) updateTableName(table string) *run {
 	r.CreatedAt = field.NewString(table, "created_at")
 	r.StartedAt = field.NewString(table, "started_at")
 	r.EndedAt = field.NewString(table, "ended_at")
-	r.SwarmID = field.NewString(table, "swarm_id")
 	r.DispatchID = field.NewString(table, "dispatch_id")
-	r.TimeoutSeconds = field.NewFloat64(table, "timeout_seconds")
-	r.InfraRetryCount = field.NewInt64(table, "infra_retry_count")
 
 	r.fillFieldMap()
 
@@ -144,7 +135,7 @@ func (r *run) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (r *run) fillFieldMap() {
-	r.fieldMap = make(map[string]field.Expr, 22)
+	r.fieldMap = make(map[string]field.Expr, 19)
 	r.fieldMap["id"] = r.ID
 	r.fieldMap["session_id"] = r.SessionID
 	r.fieldMap["bot_id"] = r.BotID
@@ -163,10 +154,7 @@ func (r *run) fillFieldMap() {
 	r.fieldMap["created_at"] = r.CreatedAt
 	r.fieldMap["started_at"] = r.StartedAt
 	r.fieldMap["ended_at"] = r.EndedAt
-	r.fieldMap["swarm_id"] = r.SwarmID
 	r.fieldMap["dispatch_id"] = r.DispatchID
-	r.fieldMap["timeout_seconds"] = r.TimeoutSeconds
-	r.fieldMap["infra_retry_count"] = r.InfraRetryCount
 }
 
 func (r run) clone(db *gorm.DB) run {

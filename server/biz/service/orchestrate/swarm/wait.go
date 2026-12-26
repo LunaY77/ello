@@ -235,7 +235,7 @@ func (s *Service) buildWaitResultAfterWake(ctx context.Context, taskID string, u
 
 func (s *Service) buildWaitResultFromRow(
 	ctx context.Context,
-	row *model.SwarmTask,
+	row *model.DelegationTask,
 	until WaitUntilMode,
 	matched, timedOut, cancelled bool,
 	inlineMsgID string,

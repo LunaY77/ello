@@ -976,7 +976,7 @@ func compileBotSegment(ctx context.Context, db *dal.DBPair, pos int, seg Message
 		botRow, err = b.WithContext(ctx).Where(b.ID.Eq(strings.TrimSpace(*seg.BotID))).First()
 	case seg.Name != nil && strings.TrimSpace(*seg.Name) != "":
 		cleanName := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(*seg.Name), "@"))
-		botRow, err = b.WithContext(ctx).Where(b.NameKey.Eq(cleanName)).First()
+		botRow, err = b.WithContext(ctx).Where(b.NameKey.Eq(cleanName), b.ArchivedAt.IsNull()).First()
 	default:
 		return errno.ValidationError.WithMessage("Bot mention segment requires 'bot_id' or 'name'.")
 	}

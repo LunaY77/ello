@@ -29,7 +29,6 @@ import (
 
 type createMessageParams struct {
 	messageID     string
-	swarmID       *string
 	fromSessionID *string
 	fromBotID     string
 	toSessionID   *string
@@ -56,7 +55,6 @@ func (s *Service) createMessageRow(ctx context.Context, p createMessageParams) (
 	now := s.db.NowISO()
 	row := &model.BotMessage{
 		ID:            mid,
-		SwarmID:       ports.CleanOptionalText(p.swarmID),
 		FromSessionID: p.fromSessionID,
 		FromBotID:     p.fromBotID,
 		ToSessionID:   p.toSessionID,
@@ -148,7 +146,6 @@ func (s *Service) persistReplyAndConsumeOriginal(
 
 		replyRow = &model.BotMessage{
 			ID:            replyID,
-			SwarmID:       origRow.SwarmID,
 			FromSessionID: &in.FromSessionID,
 			FromBotID:     in.FromBotID,
 			ToSessionID:   origRow.FromSessionID,
@@ -239,11 +236,10 @@ func (s *Service) markMessagesConsumed(ctx context.Context, ids []string) ([]*mo
 	return updated, err
 }
 
-// findPendingIncomingRequest looks for an active, unexpired, unanswered
-// question or handoff sent by peerBotID to callerBotID so `send --kind status`
-// can be rejected with an explicit hint to answer via `ello mail reply`.
+// findPendingIncomingRequest looks for an active, unanswered question or
+// handoff sent by peerBotID to callerBotID so `send --kind status` can be
+// rejected with an explicit hint to answer via `ello mail reply`.
 func (s *Service) findPendingIncomingRequest(ctx context.Context, peerBotID, callerBotID string) (*model.BotMessage, bool, error) {
-	now := s.db.NowISO()
 	var row model.BotMessage
 	err := s.db.ReaderDB.WithContext(ctx).
 		Model(&model.BotMessage{}).
@@ -252,7 +248,6 @@ func (s *Service) findPendingIncomingRequest(ctx context.Context, peerBotID, cal
 			string(BotMessageKindHandoff),
 		}).
 		Where("status <> ?", string(BotMessageStatusExpired)).
-		Where("(expires_at IS NULL OR expires_at = '' OR expires_at > ?)", now).
 		Where("NOT EXISTS (SELECT 1 FROM bot_messages r WHERE r.reply_to_msg_id = bot_messages.id AND r.kind = ?)", string(BotMessageKindReply)).
 		Order("created_at DESC, id DESC").
 		Limit(1).
@@ -556,13 +551,14 @@ func (s *Service) querySessionLastActivityAt(ctx context.Context, sessionID stri
 	return maxTS
 }
 
-func verifyReplyScope(original *model.BotMessage, fromBotID, fromSessionID string, expectedSwarmID *string) error {
-	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
-		original.SwarmID != nil && strings.TrimSpace(*original.SwarmID) != "" &&
-		strings.TrimSpace(*original.SwarmID) != strings.TrimSpace(*expectedSwarmID) {
-		return errno.AuthForbidden.WithMessage(
-			fmt.Sprintf("Message %q belongs to scope %q, not %q.", original.ID, *original.SwarmID, *expectedSwarmID),
-		)
+func (s *Service) verifyReplyScope(ctx context.Context, original *model.BotMessage, fromBotID, fromSessionID string, expectedSwarmID *string) error {
+	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" {
+		wantSwarm := strings.TrimSpace(*expectedSwarmID)
+		if origSwarm := s.resolveMessageSwarmScope(ctx, original); origSwarm != "" && origSwarm != wantSwarm {
+			return errno.AuthForbidden.WithMessage(
+				fmt.Sprintf("Message %q belongs to scope %q, not %q.", original.ID, origSwarm, wantSwarm),
+			)
+		}
 	}
 	if original.ToBotID != fromBotID {
 		return errno.AuthForbidden.WithMessage(
@@ -576,6 +572,100 @@ func verifyReplyScope(original *model.BotMessage, fromBotID, fromSessionID strin
 		)
 	}
 	return nil
+}
+
+func (s *Service) resolveMessageSwarmScope(ctx context.Context, msg *model.BotMessage) string {
+	if s == nil || s.db == nil || msg == nil {
+		return ""
+	}
+	if msg.DispatchID != nil && strings.TrimSpace(*msg.DispatchID) != "" {
+		var row struct {
+			SwarmID string `gorm:"column:swarm_id"`
+		}
+		if err := s.db.ReaderDB.WithContext(ctx).
+			Table("delegation_tasks").
+			Select("delegation_tasks.swarm_id").
+			Joins("JOIN delegation_dispatches ON delegation_dispatches.task_id = delegation_tasks.id").
+			Where("delegation_dispatches.id = ?", strings.TrimSpace(*msg.DispatchID)).
+			Limit(1).
+			Take(&row).Error; err == nil && strings.TrimSpace(row.SwarmID) != "" {
+			return strings.TrimSpace(row.SwarmID)
+		}
+	}
+	for _, sidPtr := range []*string{msg.FromSessionID, msg.ToSessionID} {
+		if sidPtr != nil && strings.TrimSpace(*sidPtr) != "" {
+			if sw, err := routing.FindSwarmIDForSession(ctx, s.db, strings.TrimSpace(*sidPtr)); err == nil && sw != "" {
+				return sw
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Service) collectSwarmScopeIDs(ctx context.Context, swarmID string) (sessionIDs, dispatchIDs []string, err error) {
+	cleanSwarm := strings.TrimSpace(swarmID)
+	if cleanSwarm == "" {
+		return nil, nil, nil
+	}
+	tasks, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Select(
+			s.db.ReaderQuery.DelegationTask.ID,
+			s.db.ReaderQuery.DelegationTask.CoordinatorSessionID,
+			s.db.ReaderQuery.DelegationTask.AssignedSessionID,
+		).
+		Where(s.db.ReaderQuery.DelegationTask.SwarmID.Eq(cleanSwarm)).
+		Find()
+	if err != nil {
+		return nil, nil, err
+	}
+	sessSet := make(map[string]struct{}, len(tasks)*2)
+	taskIDs := make([]string, 0, len(tasks))
+	for _, t := range tasks {
+		taskIDs = append(taskIDs, t.ID)
+		if sid := strings.TrimSpace(t.CoordinatorSessionID); sid != "" {
+			sessSet[sid] = struct{}{}
+		}
+		if t.AssignedSessionID != nil {
+			if sid := strings.TrimSpace(*t.AssignedSessionID); sid != "" {
+				sessSet[sid] = struct{}{}
+			}
+		}
+	}
+	if len(taskIDs) > 0 {
+		disps, dErr := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Select(
+				s.db.ReaderQuery.DelegationDispatch.ID,
+				s.db.ReaderQuery.DelegationDispatch.SessionID,
+			).
+			Where(s.db.ReaderQuery.DelegationDispatch.TaskID.In(taskIDs...)).
+			Find()
+		if dErr != nil {
+			return nil, nil, dErr
+		}
+		dispatchIDs = make([]string, 0, len(disps))
+		for _, d := range disps {
+			dispatchIDs = append(dispatchIDs, d.ID)
+			if sid := strings.TrimSpace(d.SessionID); sid != "" {
+				sessSet[sid] = struct{}{}
+			}
+		}
+	}
+	sessionIDs = make([]string, 0, len(sessSet))
+	for sid := range sessSet {
+		sessionIDs = append(sessionIDs, sid)
+	}
+	return sessionIDs, dispatchIDs, nil
+}
+
+func applySwarmScopeMessageFilter(db *gorm.DB, sessionIDs, dispatchIDs []string) *gorm.DB {
+	switch {
+	case len(sessionIDs) > 0 && len(dispatchIDs) > 0:
+		return db.Where("(dispatch_id IN ? OR from_session_id IN ? OR to_session_id IN ?)", dispatchIDs, sessionIDs, sessionIDs)
+	case len(dispatchIDs) > 0:
+		return db.Where("dispatch_id IN ?", dispatchIDs)
+	default:
+		return db.Where("(from_session_id IN ? OR to_session_id IN ?)", sessionIDs, sessionIDs)
+	}
 }
 
 func mergeBodyPayload(raw json.RawMessage, textKey, textVal string, requireNonEmpty bool) (json.RawMessage, error) {

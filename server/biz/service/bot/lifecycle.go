@@ -107,6 +107,86 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 	}, nil
 }
 
+// Unarchive restores an archived Bot to active status. When another active Bot
+// already owns the same case-insensitive name_key, Unarchive returns
+// errno.Conflict without mutating the archived Bot.
+func (s *Service) Unarchive(ctx context.Context, botID string, expectedRev *int64) (*View, error) {
+	now := s.db.NowISO()
+	var (
+		restored *model.Bot
+		botName  string
+	)
+	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		existing, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			}
+			return nil, fmt.Errorf("load bot for unarchive: %w", err)
+		}
+		botName = existing.Name
+		targetRev := existing.Revision
+		if expectedRev != nil {
+			targetRev = *expectedRev
+			if existing.Revision != targetRev {
+				return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Bot %q revision conflict.", botID))
+			}
+		}
+		if existing.ArchivedAt == nil {
+			restored = existing
+			return nil, nil
+		}
+		conflictCnt, err := tx.Bot.WithContext(ctx).
+			Where(
+				tx.Bot.NameKey.Eq(existing.NameKey),
+				tx.Bot.ArchivedAt.IsNull(),
+				tx.Bot.ID.Neq(existing.ID),
+			).
+			Count()
+		if err != nil {
+			return nil, fmt.Errorf("check active bot name collision: %w", err)
+		}
+		if conflictCnt > 0 {
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Bot name %q is already in use.", existing.Name))
+		}
+		nextRev := targetRev + 1
+		res, err := tx.Bot.WithContext(ctx).
+			Where(tx.Bot.ID.Eq(botID), tx.Bot.Revision.Eq(targetRev)).
+			UpdateSimple(
+				tx.Bot.ArchivedAt.Null(),
+				tx.Bot.Revision.Value(nextRev),
+				tx.Bot.UpdatedAt.Value(now),
+			)
+		if err != nil {
+			return nil, err
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on bot %q.", botID))
+		}
+		row, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
+		if err != nil {
+			return nil, err
+		}
+		restored = row
+		return []dal.OutboxEvent{{
+			Entity:   "bot",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: botID,
+			Scope:    map[string]string{"bot_id": botID},
+			Revision: &nextRev,
+			Patch:    botUnarchivedPatch{ArchivedAt: nil},
+		}}, nil
+	})
+	if err != nil {
+		return nil, mapBotWriteError(err, botName, nil)
+	}
+	views, err := s.hydrateBots(ctx, []*model.Bot{restored})
+	if err != nil {
+		return nil, err
+	}
+	return &views[0], nil
+}
+
 func (s *Service) hardDeleteBot(ctx context.Context, botID string, opts DeleteBotOptions) (*DeleteBotResult, error) {
 	if opts.ReassignToBotID == nil && !opts.AllowOrphanArchive {
 		return nil, errno.ValidationError.WithMessage(
@@ -289,10 +369,10 @@ func reassignBotOwnedResourcesInTx(ctx context.Context, tx *query.Query, botID, 
 	if _, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.OwnerBotID.Eq(botID)).Update(tx.WorkItem.OwnerBotID, targetBotID); err != nil {
 		return err
 	}
-	// Transfer Swarm dispatches and Mailbox messages (both ON DELETE RESTRICT)
+	// Transfer delegation dispatches and mailbox messages (both ON DELETE RESTRICT)
 	// so Bots that participated in orchestration or mailbox communication can be
 	// safely hard-deleted without foreign-key constraint failures.
-	if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.BotID.Eq(botID)).Update(tx.SwarmDispatch.BotID, targetBotID); err != nil {
+	if _, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.BotID.Eq(botID)).Update(tx.DelegationDispatch.BotID, targetBotID); err != nil {
 		return err
 	}
 	if _, err := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.FromBotID.Eq(botID)).Update(tx.BotMessage.FromBotID, targetBotID); err != nil {
@@ -300,6 +380,57 @@ func reassignBotOwnedResourcesInTx(ctx context.Context, tx *query.Query, botID, 
 	}
 	if _, err := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.ToBotID.Eq(botID)).Update(tx.BotMessage.ToBotID, targetBotID); err != nil {
 		return err
+	}
+	// Transfer event_waits (ON DELETE CASCADE on target_bot_id) so active waits
+	// attached to reassigned sessions are preserved instead of cascaded away.
+	if _, err := tx.EventWait.WithContext(ctx).
+		Where(tx.EventWait.TargetBotID.Eq(botID)).
+		Update(tx.EventWait.TargetBotID, targetBotID); err != nil {
+		return err
+	}
+	// Transfer connector_routes (ON DELETE CASCADE on bot_id) while resolving
+	// composite primary-key collisions in favor of existing targetBotID routes.
+	srcRoutes, err := tx.ConnectorRoute.WithContext(ctx).
+		Where(tx.ConnectorRoute.BotID.Eq(botID)).
+		Find()
+	if err != nil {
+		return err
+	}
+	for _, route := range srcRoutes {
+		exists, cErr := tx.ConnectorRoute.WithContext(ctx).
+			Where(
+				tx.ConnectorRoute.ConnectorID.Eq(route.ConnectorID),
+				tx.ConnectorRoute.PeerID.Eq(route.PeerID),
+				tx.ConnectorRoute.BotID.Eq(targetBotID),
+			).
+			Count()
+		if cErr != nil {
+			return cErr
+		}
+		if exists > 0 {
+			if _, dErr := tx.ConnectorRoute.WithContext(ctx).
+				Where(
+					tx.ConnectorRoute.ConnectorID.Eq(route.ConnectorID),
+					tx.ConnectorRoute.PeerID.Eq(route.PeerID),
+					tx.ConnectorRoute.BotID.Eq(botID),
+				).
+				Delete(); dErr != nil {
+				return dErr
+			}
+			continue
+		}
+		if _, uErr := tx.ConnectorRoute.WithContext(ctx).
+			Where(
+				tx.ConnectorRoute.ConnectorID.Eq(route.ConnectorID),
+				tx.ConnectorRoute.PeerID.Eq(route.PeerID),
+				tx.ConnectorRoute.BotID.Eq(botID),
+			).
+			UpdateSimple(
+				tx.ConnectorRoute.BotID.Value(targetBotID),
+				tx.ConnectorRoute.UpdatedAt.Value(now),
+			); uErr != nil {
+			return uErr
+		}
 	}
 	return nil
 }
@@ -349,26 +480,13 @@ func (s *Service) hardDeleteOrphanArchive(ctx context.Context, botID string, exp
 		if existing.ArchivedAt != nil {
 			archivedAt = *existing.ArchivedAt
 		}
-		suffix := strings.ToLower(existing.ID)
-		if len(suffix) > 12 {
-			suffix = suffix[len(suffix)-12:]
-		}
-		tombName := "deleted-" + suffix
-		tombKey := caseFoldString(tombName)
-		if collision, cErr := tx.Bot.WithContext(ctx).
-			Where(tx.Bot.NameKey.Eq(tombKey), tx.Bot.ID.Neq(existing.ID)).
-			Count(); cErr != nil {
-			return nil, cErr
-		} else if collision > 0 {
-			tombName = "deleted-" + strings.ToLower(existing.ID)
-			tombKey = caseFoldString(tombName)
-		}
+		// Active-only partial unique index uq_bots_active_name_key releases
+		// name_key once archived_at is set, so historical audit rows retain
+		// their original Bot name without renaming.
 		nextRev := existing.Revision + 1
 		if _, err := tx.Bot.WithContext(ctx).
 			Where(tx.Bot.ID.Eq(existing.ID)).
 			UpdateSimple(
-				tx.Bot.Name.Value(tombName),
-				tx.Bot.NameKey.Value(tombKey),
 				tx.Bot.ArchivedAt.Value(archivedAt),
 				tx.Bot.Enabled.Value(0),
 				tx.Bot.Paused.Value(1),
@@ -433,7 +551,7 @@ func botHasHistoricalAuditInTx(ctx context.Context, tx *query.Query, botID strin
 	if cnt, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.OwnerBotID.Eq(botID)).Count(); err != nil || cnt > 0 {
 		return cnt > 0, err
 	}
-	if cnt, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.BotID.Eq(botID)).Count(); err != nil || cnt > 0 {
+	if cnt, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.BotID.Eq(botID)).Count(); err != nil || cnt > 0 {
 		return cnt > 0, err
 	}
 	if cnt, err := tx.BotMessage.WithContext(ctx).

@@ -82,6 +82,27 @@ func newRealJournalFixture(t *testing.T) (*testFixture, *sessjournal.Coordinator
 	coord.SetEventBus(bus)
 	adapter := &realJournalActivityAdapter{coord: coord}
 	fx.svc.SetActivityPublisher(adapter)
+
+	// Seed synthetic runs referenced by isolated journal/activity tests so
+	// session_nodes.run_id and work_item_comments.source_run_id satisfy FKs.
+	now := fx.db.NowISO()
+	for _, r := range []*model.Run{
+		{ID: "run_a_1", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_b_1", SessionID: fx.sessB, BotID: fx.botB, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_ask_origin", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_idle_1", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_steer_1", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_queued_1", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_auth_a", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_auth_b", SessionID: fx.sessB, BotID: fx.botB, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_auth_c", SessionID: fx.sessC, BotID: fx.botC, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_ws_1", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+		{ID: "run_unbound_ask", SessionID: fx.sessA, BotID: fx.botA, HarnessID: "native", Status: "completed", TriggerKind: "user", CreatedAt: now},
+	} {
+		if err := fx.db.WriterQuery.Run.WithContext(context.Background()).Create(r); err != nil {
+			t.Fatalf("seed run %s: %v", r.ID, err)
+		}
+	}
 	return fx, coord, adapter
 }
 
@@ -556,7 +577,7 @@ func TestWorkItemInternalSourceAuthorizationBoundary(t *testing.T) {
 
 	// Place Bot A (sessA) and Bot B (sessB) in the same Swarm referencing item.ID.
 	now := fx.db.NowISO()
-	if err := fx.db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+	if err := fx.db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
 		ID:                   "stask_src_auth_1",
 		SwarmID:              "swm_src_auth_1",
 		CoordinatorSessionID: fx.sessA,

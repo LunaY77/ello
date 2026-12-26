@@ -45,16 +45,12 @@ func isWakeTriggerKind(triggerKind string) bool {
 	return triggerKind == "mailbox_wake" || triggerKind == "swarm_critical_wake"
 }
 
-// persistedRunTriggerKind maps logical scheduling trigger kinds onto the
-// canonical `ck_runs_trigger_kind` enum persisted in `runs.trigger_kind`.
-// `swarm_critical_wake` persists as `mailbox_wake` while preserving its
-// higher PrioritySwarmCritical (90) priority on both `runs` and `run_queue_items`.
+// persistedRunTriggerKind validates and normalizes scheduling trigger kinds onto
+// the canonical `ck_runs_trigger_kind` enum persisted in `runs.trigger_kind`.
 func persistedRunTriggerKind(triggerKind string) string {
 	switch strings.TrimSpace(triggerKind) {
-	case "user", "automation", "delegation", "connector", "approval_resume", "mailbox_wake", "memory_tidy":
+	case "user", "automation", "delegation", "connector", "approval_resume", "mailbox_wake", "swarm_critical_wake", "memory_tidy":
 		return strings.TrimSpace(triggerKind)
-	case "swarm_critical_wake":
-		return "mailbox_wake"
 	default:
 		return "user"
 	}
@@ -94,11 +90,41 @@ func (s *RunScheduler) StartWakeDelayMonitor(ctx context.Context) {
 	})
 }
 
-// Close stops background scheduler patrols cleanly (idempotent).
+// Close stops background scheduler patrols, cancels all in-flight runs and
+// watchers, suppresses queued follow-up drains, and waits for every
+// scheduler-owned goroutine to exit cleanly before database teardown
+// (idempotent).
 func (s *RunScheduler) Close() {
+	s.CloseContext(context.Background())
+}
+
+// CloseContext stops background scheduler patrols, cancels all in-flight runs
+// and watchers, suppresses queued follow-up drains, and waits for every
+// scheduler-owned goroutine to exit cleanly while propagating ctx values into
+// runner cancel/force-kill calls (idempotent).
+func (s *RunScheduler) CloseContext(ctx context.Context) {
 	if s == nil {
 		return
 	}
+	baseCtx := context.WithoutCancel(ctx)
+
+	s.activeMu.Lock()
+	s.closing = true
+	actives := make([]*activeRunState, 0, len(s.activeByRun))
+	for _, act := range s.activeByRun {
+		if act == nil {
+			continue
+		}
+		act.mu.Lock()
+		act.drainQueueOnExit = false
+		act.cancelRequested = true
+		act.mu.Unlock()
+		actives = append(actives, act)
+	}
+	orphanCancels := s.orphanCancels
+	s.orphanCancels = nil
+	s.activeMu.Unlock()
+
 	s.wakeMonitorMu.Lock()
 	cancel := s.wakeMonitorCancel
 	done := s.wakeMonitorDone
@@ -109,9 +135,110 @@ func (s *RunScheduler) Close() {
 	if cancel != nil {
 		cancel()
 	}
+	for _, cancelFn := range orphanCancels {
+		if cancelFn != nil {
+			cancelFn()
+		}
+	}
+
+	for _, act := range actives {
+		act.mu.Lock()
+		cancelFn := act.cancelFunc
+		handle := act.handle
+		act.mu.Unlock()
+		if cancelFn != nil {
+			cancelFn()
+		}
+		if handle != nil {
+			cancelCtx, cancelTO := context.WithTimeout(baseCtx, s.stopGraceTimeout)
+			_ = handle.Cancel(cancelCtx)
+			cancelTO()
+		}
+	}
+
+	unconfirmed := s.awaitClosedActiveRuns(baseCtx, actives)
+
 	if done != nil {
 		<-done
 	}
+	if !unconfirmed {
+		s.bgWG.Wait()
+	}
+}
+
+// awaitClosedActiveRuns waits up to stopGraceTimeout for all cancelled runs to
+// exit, escalates to ForceKill for any stubborn handles, and returns true only
+// if a run still refused to exit within forceKillConfirmTimeout.
+func (s *RunScheduler) awaitClosedActiveRuns(ctx context.Context, actives []*activeRunState) bool {
+	if len(actives) == 0 {
+		return false
+	}
+	graceTimer := time.NewTimer(s.stopGraceTimeout)
+	defer graceTimer.Stop()
+
+	var stubborn []*activeRunState
+	graceExpired := false
+	for _, act := range actives {
+		if graceExpired {
+			select {
+			case <-act.done:
+				continue
+			default:
+				stubborn = append(stubborn, act)
+				continue
+			}
+		}
+		select {
+		case <-act.done:
+		case <-graceTimer.C:
+			graceExpired = true
+			stubborn = append(stubborn, act)
+		}
+	}
+	if len(stubborn) == 0 {
+		return false
+	}
+
+	for _, act := range stubborn {
+		act.mu.Lock()
+		handle := act.handle
+		act.mu.Unlock()
+		if handle != nil {
+			killCtx, killTO := context.WithTimeout(ctx, s.forceKillConfirmTimeout)
+			if err := handle.ForceKill(killCtx); err != nil {
+				s.logger.WarnContext(ctx, "scheduler: force kill during close failed",
+					"run_id", act.runID, "session_id", act.sessionID, "error", err)
+			}
+			killTO()
+		}
+	}
+
+	confirmTimer := time.NewTimer(s.forceKillConfirmTimeout)
+	defer confirmTimer.Stop()
+	unconfirmed := false
+	confirmExpired := false
+	for _, act := range stubborn {
+		if confirmExpired {
+			select {
+			case <-act.done:
+				continue
+			default:
+				unconfirmed = true
+				s.logger.WarnContext(ctx, "scheduler: run did not confirm exit before close timeout",
+					"run_id", act.runID, "session_id", act.sessionID)
+				continue
+			}
+		}
+		select {
+		case <-act.done:
+		case <-confirmTimer.C:
+			confirmExpired = true
+			unconfirmed = true
+			s.logger.WarnContext(ctx, "scheduler: run did not confirm exit before close timeout",
+				"run_id", act.runID, "session_id", act.sessionID)
+		}
+	}
+	return unconfirmed
 }
 
 // onQueueItemsDispatched synchronizes linked bot_messages / mailbox_deliveries
@@ -190,9 +317,21 @@ func (s *RunScheduler) dispatchWorkItemWakeBackfill(
 	if len(anchors) == 0 {
 		return
 	}
+	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		return
+	}
+	s.bgWG.Add(1)
+	s.activeMu.Unlock()
+
 	cbCtx := context.WithoutCancel(ctx)
 	gopool.CtxGo(cbCtx, func() {
+		defer s.bgWG.Done()
 		for _, a := range anchors {
+			if s.isClosing() {
+				return
+			}
 			cb(cbCtx, a.commentID, sessionID, a.nodeID, a.runID)
 		}
 	})
@@ -271,9 +410,6 @@ func (s *RunScheduler) markLinkedBotMessagesConsumed(
 				return nil, uErr
 			}
 			scope := map[string]string{"bot_id": m.ToBotID}
-			if m.SwarmID != nil && *m.SwarmID != "" {
-				scope["swarm_id"] = *m.SwarmID
-			}
 			if m.ToSessionID != nil {
 				scope["session_id"] = *m.ToSessionID
 			}
@@ -347,9 +483,6 @@ func releaseCancelledQueueMailboxClaimsInTx(
 			return nil, err
 		}
 		scope := map[string]string{"bot_id": m.ToBotID}
-		if m.SwarmID != nil && *m.SwarmID != "" {
-			scope["swarm_id"] = *m.SwarmID
-		}
 		if m.ToSessionID != nil {
 			scope["session_id"] = *m.ToSessionID
 		}
@@ -463,9 +596,9 @@ func (s *RunScheduler) resolveWakeDelayMetadata(ctx context.Context, row *model.
 		}
 	}
 	if dispatchID != "" {
-		if disp, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Select(s.db.ReaderQuery.SwarmDispatch.TaskID).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).
+		if disp, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Select(s.db.ReaderQuery.DelegationDispatch.TaskID).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).
 			First(); err == nil && disp != nil {
 			taskID = strings.TrimSpace(disp.TaskID)
 		}

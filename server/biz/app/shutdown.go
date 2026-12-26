@@ -212,6 +212,12 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 		return
 	}
 	b.closeRealtime(ctx)
+	if b.localGHPoller != nil {
+		b.localGHPoller.Stop()
+	}
+	if b.inboundBridge != nil {
+		b.inboundBridge.Close()
+	}
 	if b.automationEngine != nil {
 		b.automationEngine.Close()
 	}
@@ -222,10 +228,10 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 		b.mailboxSvc.Close()
 	}
 	if b.sessionSvc != nil {
-		b.sessionSvc.Close()
 		if b.sessionSvc.Scheduler() != nil {
-			b.sessionSvc.Scheduler().Close()
+			b.sessionSvc.Scheduler().CloseContext(ctx)
 		}
+		b.sessionSvc.CloseContext(ctx)
 	}
 	if b.connectorMgr != nil {
 		_ = b.connectorMgr.Close(ctx)

@@ -96,7 +96,7 @@ var openAPIEnumDefs = map[string]openAPIEnumDef{
 	"WorkItemCommentKind":       {Type: "string", Values: []any{"comment", "ask", "answer", "status_change", "progress"}},
 	"WorkItemShareAccess":       {Type: "string", Values: []any{"read", "write"}},
 	"WorkItemLinkKind":          {Type: "string", Values: []any{"session", "inbox_item", "swarm_task", "swarm_dispatch", "github_pr", "github_issue", "browser_tab", "url"}},
-	"EventWaitKind":             {Type: "string", Values: []any{"delegate_settled", "mail_reply", "approval_resolved", "timer", "external_event"}},
+	"EventWaitKind":             {Type: "string", Values: []any{"delegate_settled", "mail_reply", "timer", "external_event"}},
 	"EventWaitState":            {Type: "string", Values: []any{"active", "resolved_by_event", "timed_out", "cancelled"}},
 	"PrincipalRole":             {Type: "string", Values: []any{"local_admin", "ui_client", "execution_node", "agent_run"}},
 	"WorkItemPriority":          {Type: "string", Values: []any{"p0", "p1", "p2", "p3"}},

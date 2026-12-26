@@ -34,6 +34,7 @@ func newEventWait(db *gorm.DB, opts ...gen.DOOption) eventWait {
 	_eventWait.WorkItemID = field.NewString(tableName, "work_item_id")
 	_eventWait.WaitKind = field.NewString(tableName, "wait_kind")
 	_eventWait.MatchRefID = field.NewString(tableName, "match_ref_id")
+	_eventWait.EventFilterJSON = field.NewString(tableName, "event_filter_json")
 	_eventWait.DeadlineAt = field.NewString(tableName, "deadline_at")
 	_eventWait.PromptNote = field.NewString(tableName, "prompt_note")
 	_eventWait.State = field.NewString(tableName, "state")
@@ -58,6 +59,7 @@ type eventWait struct {
 	WorkItemID      field.String
 	WaitKind        field.String
 	MatchRefID      field.String
+	EventFilterJSON field.String
 	DeadlineAt      field.String
 	PromptNote      field.String
 	State           field.String
@@ -88,6 +90,7 @@ func (e *eventWait) updateTableName(table string) *eventWait {
 	e.WorkItemID = field.NewString(table, "work_item_id")
 	e.WaitKind = field.NewString(table, "wait_kind")
 	e.MatchRefID = field.NewString(table, "match_ref_id")
+	e.EventFilterJSON = field.NewString(table, "event_filter_json")
 	e.DeadlineAt = field.NewString(table, "deadline_at")
 	e.PromptNote = field.NewString(table, "prompt_note")
 	e.State = field.NewString(table, "state")
@@ -122,13 +125,14 @@ func (e *eventWait) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (e *eventWait) fillFieldMap() {
-	e.fieldMap = make(map[string]field.Expr, 14)
+	e.fieldMap = make(map[string]field.Expr, 15)
 	e.fieldMap["id"] = e.ID
 	e.fieldMap["target_bot_id"] = e.TargetBotID
 	e.fieldMap["target_session_id"] = e.TargetSessionID
 	e.fieldMap["work_item_id"] = e.WorkItemID
 	e.fieldMap["wait_kind"] = e.WaitKind
 	e.fieldMap["match_ref_id"] = e.MatchRefID
+	e.fieldMap["event_filter_json"] = e.EventFilterJSON
 	e.fieldMap["deadline_at"] = e.DeadlineAt
 	e.fieldMap["prompt_note"] = e.PromptNote
 	e.fieldMap["state"] = e.State

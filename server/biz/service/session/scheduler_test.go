@@ -507,67 +507,6 @@ func TestSessionServiceEdgeCases(t *testing.T) {
 	if err != nil || dbSess.HarnessID != string(sse.HarnessCodex) || dbSess.PendingHarnessSwitch != nil {
 		t.Fatalf("expected DB harness_id=codex and pending_harness_switch=nil, got harness=%s pending=%v err=%v", dbSess.HarnessID, dbSess.PendingHarnessSwitch, err)
 	}
-
-	// 3. P1-3 #4: drainNextQueuedItem skips future NotBeforeAt item without starving ready item behind it.
-	runner.autoReply = nil
-	qSess, err := fx.svc.CreateSession(ctx, session.CreateRequest{
-		BotID: fx.botA, HarnessID: harnessPtr(sse.HarnessClaude), Title: "NotBeforeAt Skip",
-	}, "")
-	if err != nil {
-		t.Fatalf("CreateSession qSess: %v", err)
-	}
-	if _, err := fx.svc.SendMessage(ctx, qSess.ID, session.MessageIngressRequest{
-		Segments: textSegments("blocking run 1"),
-	}, ""); err != nil {
-		t.Fatalf("SendMessage blocking run 1: %v", err)
-	}
-	hBlock := <-runner.startedCh
-
-	futureISO := dal.FormatISO(time.Now().UTC().Add(1 * time.Hour))
-	if err := fx.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		for _, item := range []*model.RunQueueItem{
-			{
-				ID: "rqi_delayed_head", SessionID: qSess.ID, Status: string(scheduler.QueueStatusQueued),
-				DeliveryMode: string(scheduler.DeliveryQueue), InputID: "inp_d1",
-				PayloadJSON: `{"input_id":"inp_d1","text":"delayed item 1","source_kind":"app"}`,
-				TriggerKind: "user", Priority: scheduler.PriorityInteractive, Position: 1,
-				NotBeforeAt: &futureISO, CreatedAt: now, UpdatedAt: now,
-			},
-			{
-				ID: "rqi_ready_second", SessionID: qSess.ID, Status: string(scheduler.QueueStatusQueued),
-				DeliveryMode: string(scheduler.DeliveryQueue), InputID: "inp_r2",
-				PayloadJSON: `{"input_id":"inp_r2","text":"ready item 2","source_kind":"app"}`,
-				TriggerKind: "user", Priority: scheduler.PriorityInteractive, Position: 2,
-				CreatedAt: now, UpdatedAt: now,
-			},
-		} {
-			if cErr := tx.RunQueueItem.WithContext(ctx).Create(item); cErr != nil {
-				return nil, cErr
-			}
-		}
-		return nil, nil
-	}); err != nil {
-		t.Fatalf("seed delayed+ready queue items: %v", err)
-	}
-
-	// Complete blocking run 1 -> drainNextQueuedItem must skip rqi_delayed_head and run rqi_ready_second!
-	hBlock.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "run 1 done"}
-	select {
-	case hReady := <-runner.startedCh:
-		hReady.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "ready 2 done"}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("ready item 2 was starved by future NotBeforeAt head item!")
-	}
-	if err := fx.svc.Scheduler().WaitActiveRun(ctx, qSess.ID); err != nil {
-		t.Fatalf("WaitActiveRun after ready item 2: %v", err)
-	}
-	if got := runner.lastRequest().Inputs; len(got) != 1 || got[0].Text != "ready item 2" {
-		t.Fatalf("expected drained item 'ready item 2', got %+v", got)
-	}
-	remainingQ, err := fx.svc.ListQueue(ctx, qSess.ID)
-	if err != nil || len(remainingQ.Items) != 1 || remainingQ.Items[0].ID != "rqi_delayed_head" {
-		t.Fatalf("expected only rqi_delayed_head remaining queued, got %+v err=%v", remainingQ, err)
-	}
 }
 
 func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {

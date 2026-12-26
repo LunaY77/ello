@@ -211,10 +211,8 @@ func (p *DBPair) ChangeEvents() *ChangeEventRepo {
 }
 
 // MigrateUp applies all embedded goose SQL migrations up to the latest version.
-// WithAllowOutofOrder(true) permits out-of-order version gaps (for example when
-// migration 00011 is applied before a concurrently authored 00010 migration).
 func MigrateUp(ctx context.Context, db *sql.DB) error {
-	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS, goose.WithAllowOutofOrder(true))
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS)
 	if err != nil {
 		return fmt.Errorf("initialize goose provider: %w", err)
 	}
@@ -226,7 +224,7 @@ func MigrateUp(ctx context.Context, db *sql.DB) error {
 
 // MigrateDown rolls back all embedded goose SQL migrations down to version 0.
 func MigrateDown(ctx context.Context, db *sql.DB) error {
-	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS, goose.WithAllowOutofOrder(true))
+	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations.FS)
 	if err != nil {
 		return fmt.Errorf("initialize goose provider: %w", err)
 	}
@@ -322,6 +320,7 @@ func buildWriterDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 		params.Add("vfs", "memdb")
 	} else {
 		params.Add("_pragma", "journal_mode(WAL)")
+		params.Add("_pragma", "journal_size_limit(67108864)")
 	}
 	params.Add("_txlock", "immediate")
 	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))

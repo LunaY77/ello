@@ -254,11 +254,11 @@ func (r *ScopedBotRouter) findItemSessionForBot(ctx context.Context, itemID, bot
 	}
 	var res sidRow
 	err := r.db.ReaderDB.WithContext(ctx).
-		Table("swarm_tasks").
-		Select("swarm_tasks.assigned_session_id AS sid").
-		Joins("JOIN sessions ON sessions.id = swarm_tasks.assigned_session_id").
-		Where("swarm_tasks.work_item_id = ? AND swarm_tasks.assigned_bot_id = ? AND swarm_tasks.assigned_session_id IS NOT NULL AND sessions.archived_at IS NULL", itemID, botID).
-		Order("swarm_tasks.updated_at DESC, swarm_tasks.id DESC").
+		Table("delegation_tasks").
+		Select("delegation_tasks.assigned_session_id AS sid").
+		Joins("JOIN sessions ON sessions.id = delegation_tasks.assigned_session_id").
+		Where("delegation_tasks.work_item_id = ? AND delegation_tasks.assigned_bot_id = ? AND delegation_tasks.assigned_session_id IS NOT NULL AND sessions.archived_at IS NULL", itemID, botID).
+		Order("delegation_tasks.updated_at DESC, delegation_tasks.id DESC").
 		Limit(1).
 		Take(&res).Error
 	if err == nil && res.SessionID != "" {
@@ -472,7 +472,7 @@ func (r *ScopedBotRouter) lookupBotByName(ctx context.Context, raw string) (*mod
 		return nil, false, nil
 	}
 	row, qErr := r.db.ReaderQuery.Bot.WithContext(ctx).
-		Where(r.db.ReaderQuery.Bot.NameKey.Eq(nameKey)).
+		Where(r.db.ReaderQuery.Bot.NameKey.Eq(nameKey), r.db.ReaderQuery.Bot.ArchivedAt.IsNull()).
 		First()
 	if errors.Is(qErr, gorm.ErrRecordNotFound) {
 		return nil, false, nil
@@ -911,13 +911,13 @@ func ApplySessionOverrides(
 }
 
 // FindSwarmIDForSession resolves the delegation scope bound to sessionID by
-// inspecting swarm_tasks, swarm_dispatches, and delegation parent_call_id.
+// inspecting delegation_tasks, delegation_dispatches, and delegation parent_call_id.
 // Pure point-to-point bot_messages never bind or pollute a session's swarm_id.
 func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string) (string, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return "", nil
 	}
-	var taskRow model.SwarmTask
+	var taskRow model.DelegationTask
 	err := db.ReaderDB.WithContext(ctx).
 		Select("swarm_id").
 		Where("coordinator_session_id = ? OR assigned_session_id = ?", sessionID, sessionID).
@@ -935,11 +935,11 @@ func FindSwarmIDForSession(ctx context.Context, db *dal.DBPair, sessionID string
 		SwarmID string `gorm:"column:swarm_id"`
 	}
 	err = db.ReaderDB.WithContext(ctx).
-		Table("swarm_tasks").
-		Select("swarm_tasks.swarm_id").
-		Joins("JOIN swarm_dispatches ON swarm_dispatches.task_id = swarm_tasks.id").
-		Where("swarm_dispatches.session_id = ?", sessionID).
-		Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
+		Table("delegation_tasks").
+		Select("delegation_tasks.swarm_id").
+		Joins("JOIN delegation_dispatches ON delegation_dispatches.task_id = delegation_tasks.id").
+		Where("delegation_dispatches.session_id = ?", sessionID).
+		Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
 		Limit(1).
 		Take(&dispRow).Error
 	if err == nil && dispRow.SwarmID != "" {
@@ -978,21 +978,21 @@ func FindSessionForBotInSwarm(ctx context.Context, db *dal.DBPair, swarmID, botI
 	queries := []func() *gorm.DB{
 		func() *gorm.DB {
 			return db.ReaderDB.WithContext(ctx).
-				Table("swarm_tasks").
-				Select("swarm_tasks.assigned_session_id AS sid").
-				Joins("JOIN sessions ON sessions.id = swarm_tasks.assigned_session_id").
-				Where("swarm_tasks.swarm_id = ? AND swarm_tasks.assigned_bot_id = ? AND swarm_tasks.assigned_session_id IS NOT NULL AND sessions.archived_at IS NULL", swarmID, botID).
-				Order("swarm_tasks.updated_at DESC, swarm_tasks.id DESC").
+				Table("delegation_tasks").
+				Select("delegation_tasks.assigned_session_id AS sid").
+				Joins("JOIN sessions ON sessions.id = delegation_tasks.assigned_session_id").
+				Where("delegation_tasks.swarm_id = ? AND delegation_tasks.assigned_bot_id = ? AND delegation_tasks.assigned_session_id IS NOT NULL AND sessions.archived_at IS NULL", swarmID, botID).
+				Order("delegation_tasks.updated_at DESC, delegation_tasks.id DESC").
 				Limit(1)
 		},
 		func() *gorm.DB {
 			return db.ReaderDB.WithContext(ctx).
-				Table("swarm_dispatches").
-				Select("swarm_dispatches.session_id AS sid").
-				Joins("JOIN swarm_tasks ON swarm_tasks.id = swarm_dispatches.task_id").
-				Joins("JOIN sessions ON sessions.id = swarm_dispatches.session_id").
-				Where("swarm_tasks.swarm_id = ? AND swarm_dispatches.bot_id = ? AND sessions.archived_at IS NULL", swarmID, botID).
-				Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
+				Table("delegation_dispatches").
+				Select("delegation_dispatches.session_id AS sid").
+				Joins("JOIN delegation_tasks ON delegation_tasks.id = delegation_dispatches.task_id").
+				Joins("JOIN sessions ON sessions.id = delegation_dispatches.session_id").
+				Where("delegation_tasks.swarm_id = ? AND delegation_dispatches.bot_id = ? AND sessions.archived_at IS NULL", swarmID, botID).
+				Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
 				Limit(1)
 		},
 		func() *gorm.DB {

@@ -48,7 +48,6 @@ func newBot(db *gorm.DB, opts ...gen.DOOption) bot {
 	_bot.ComputerTarget = field.NewString(tableName, "computer_target")
 	_bot.WhoCanAsk = field.NewString(tableName, "who_can_ask")
 	_bot.AllowedSkillsJSON = field.NewString(tableName, "allowed_skills_json")
-	_bot.PatrolConfigJSON = field.NewString(tableName, "patrol_config_json")
 	_bot.MemTidyConfigJSON = field.NewString(tableName, "mem_tidy_config_json")
 	_bot.NotifyPrefsJSON = field.NewString(tableName, "notify_prefs_json")
 	_bot.SoulRevision = field.NewString(tableName, "soul_revision")
@@ -87,7 +86,6 @@ type bot struct {
 	ComputerTarget        field.String
 	WhoCanAsk             field.String
 	AllowedSkillsJSON     field.String
-	PatrolConfigJSON      field.String
 	MemTidyConfigJSON     field.String
 	NotifyPrefsJSON       field.String
 	SoulRevision          field.String
@@ -132,7 +130,6 @@ func (b *bot) updateTableName(table string) *bot {
 	b.ComputerTarget = field.NewString(table, "computer_target")
 	b.WhoCanAsk = field.NewString(table, "who_can_ask")
 	b.AllowedSkillsJSON = field.NewString(table, "allowed_skills_json")
-	b.PatrolConfigJSON = field.NewString(table, "patrol_config_json")
 	b.MemTidyConfigJSON = field.NewString(table, "mem_tidy_config_json")
 	b.NotifyPrefsJSON = field.NewString(table, "notify_prefs_json")
 	b.SoulRevision = field.NewString(table, "soul_revision")
@@ -165,7 +162,7 @@ func (b *bot) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (b *bot) fillFieldMap() {
-	b.fieldMap = make(map[string]field.Expr, 29)
+	b.fieldMap = make(map[string]field.Expr, 28)
 	b.fieldMap["id"] = b.ID
 	b.fieldMap["name"] = b.Name
 	b.fieldMap["name_key"] = b.NameKey
@@ -186,7 +183,6 @@ func (b *bot) fillFieldMap() {
 	b.fieldMap["computer_target"] = b.ComputerTarget
 	b.fieldMap["who_can_ask"] = b.WhoCanAsk
 	b.fieldMap["allowed_skills_json"] = b.AllowedSkillsJSON
-	b.fieldMap["patrol_config_json"] = b.PatrolConfigJSON
 	b.fieldMap["mem_tidy_config_json"] = b.MemTidyConfigJSON
 	b.fieldMap["notify_prefs_json"] = b.NotifyPrefsJSON
 	b.fieldMap["soul_revision"] = b.SoulRevision

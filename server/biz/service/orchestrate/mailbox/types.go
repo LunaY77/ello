@@ -300,7 +300,6 @@ func rowToBotMessageViewWithQueue(row *model.BotMessage, redactor ports.SecretRe
 	deliveryState, queuedReason, qidPtr := deriveBotMessageDeliveryState(row, queueItemID)
 	return BotMessageView{
 		ID:            row.ID,
-		SwarmID:       row.SwarmID,
 		FromSessionID: row.FromSessionID,
 		FromBotID:     row.FromBotID,
 		ToSessionID:   row.ToSessionID,

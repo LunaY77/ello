@@ -24,7 +24,7 @@ const (
 type delegationCandidate struct {
 	key     string
 	session *model.Session
-	task    *model.SwarmTask
+	task    *model.DelegationTask
 }
 
 type delegationHydrateData struct {
@@ -32,14 +32,14 @@ type delegationHydrateData struct {
 	worktrees         map[string]*model.Worktree
 	activeRuns        map[string]*model.Run
 	latestRuns        map[string]*model.Run
-	dispatches        map[string]*model.SwarmDispatch
+	dispatches        map[string]*model.DelegationDispatch
 	pendingBySession  map[string]*model.InboxItem
 	subWorkerCountMap map[string]int32
 }
 
 // IsSessionOrDescendant reports whether targetSessionID is equal to
 // ancestorSessionID or is reachable as a delegated child session (via
-// sessions.parent_session_id or swarm_tasks.coordinator_session_id) within the
+// sessions.parent_session_id or delegation_tasks.coordinator_session_id) within the
 // bounded delegation hierarchy depth.
 func (s *Service) IsSessionOrDescendant(ctx context.Context, ancestorSessionID, targetSessionID string) (bool, error) {
 	ancestor := strings.TrimSpace(ancestorSessionID)
@@ -64,10 +64,10 @@ func (s *Service) IsSessionOrDescendant(ctx context.Context, ancestorSessionID, 
 			next = strings.TrimSpace(*sessRow.ParentSessionID)
 		}
 		if next == "" {
-			taskRow, tErr := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-				Select(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID).
-				Where(s.db.ReaderQuery.SwarmTask.AssignedSessionID.Eq(cur)).
-				Order(s.db.ReaderQuery.SwarmTask.UpdatedAt.Desc()).
+			taskRow, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+				Select(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID).
+				Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(cur)).
+				Order(s.db.ReaderQuery.DelegationTask.UpdatedAt.Desc()).
 				First()
 			if tErr == nil && taskRow != nil {
 				next = strings.TrimSpace(taskRow.CoordinatorSessionID)
@@ -90,7 +90,7 @@ func (s *Service) IsSessionOrDescendant(ctx context.Context, ancestorSessionID, 
 
 // ListSessionDelegations aggregates all child delegation sessions
 // (sessions.parent_session_id = sid) and associated Swarm tasks
-// (swarm_tasks.coordinator_session_id = sid), deduplicating and merging rows
+// (delegation_tasks.coordinator_session_id = sid), deduplicating and merging rows
 // sharing the same worker session_id without N+1 queries.
 func (s *Service) ListSessionDelegations(ctx context.Context, sessionID string) (*DelegationsResponse, error) {
 	parentSess, err := s.requireSession(ctx, sessionID)
@@ -109,9 +109,9 @@ func (s *Service) ListSessionDelegations(ctx context.Context, sessionID string) 
 		return nil, fmt.Errorf("list child delegation sessions for %q: %w", sessionID, err)
 	}
 
-	swarmTasks, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID.Eq(sessionID)).
-		Order(s.db.ReaderQuery.SwarmTask.UpdatedAt.Desc(), s.db.ReaderQuery.SwarmTask.ID.Desc()).
+	swarmTasks, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID.Eq(sessionID)).
+		Order(s.db.ReaderQuery.DelegationTask.UpdatedAt.Desc(), s.db.ReaderQuery.DelegationTask.ID.Desc()).
 		Find()
 	if err != nil {
 		return nil, fmt.Errorf("list swarm tasks for coordinator session %q: %w", sessionID, err)
@@ -142,7 +142,7 @@ func (s *Service) ListSessionDelegations(ctx context.Context, sessionID string) 
 func (s *Service) mergeDelegationCandidates(
 	ctx context.Context,
 	childSessions []*model.Session,
-	swarmTasks []*model.SwarmTask,
+	swarmTasks []*model.DelegationTask,
 ) ([]*delegationCandidate, error) {
 	byKey := make(map[string]*delegationCandidate, len(childSessions)+len(swarmTasks))
 	order := make([]*delegationCandidate, 0, len(childSessions)+len(swarmTasks))
@@ -158,13 +158,13 @@ func (s *Service) mergeDelegationCandidates(
 
 	// Prefer active tasks over terminal tasks when multiple Swarm tasks target
 	// the same worker session_id.
-	sortedTasks := make([]*model.SwarmTask, 0, len(swarmTasks))
+	sortedTasks := make([]*model.DelegationTask, 0, len(swarmTasks))
 	for _, t := range swarmTasks {
 		if t != nil {
 			sortedTasks = append(sortedTasks, t)
 		}
 	}
-	slices.SortStableFunc(sortedTasks, func(a, b *model.SwarmTask) int {
+	slices.SortStableFunc(sortedTasks, func(a, b *model.DelegationTask) int {
 		aActive := isActiveSwarmTaskStatus(a.Status)
 		bActive := isActiveSwarmTaskStatus(b.Status)
 		if aActive != bActive {
@@ -263,7 +263,7 @@ func (s *Service) loadDelegationHydrateData(
 		worktrees:         make(map[string]*model.Worktree, len(wtIDSet)),
 		activeRuns:        make(map[string]*model.Run),
 		latestRuns:        make(map[string]*model.Run),
-		dispatches:        make(map[string]*model.SwarmDispatch, len(dispatchIDSet)),
+		dispatches:        make(map[string]*model.DelegationDispatch, len(dispatchIDSet)),
 		pendingBySession:  make(map[string]*model.InboxItem),
 		subWorkerCountMap: make(map[string]int32, len(sessIDSet)),
 	}
@@ -293,8 +293,8 @@ func (s *Service) loadDelegationHydrateData(
 	}
 
 	if len(dispatchIDSet) > 0 {
-		disps, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.In(mapKeys(dispatchIDSet)...)).
+		disps, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.In(mapKeys(dispatchIDSet)...)).
 			Find()
 		if err != nil {
 			return nil, fmt.Errorf("batch load swarm dispatches for delegations: %w", err)
@@ -465,14 +465,14 @@ func (s *Service) countRecursiveActiveSubWorkers(ctx context.Context, rootSessio
 			}
 		}
 
-		childTaskRows, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
+		childTaskRows, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
 			Select(
-				s.db.ReaderQuery.SwarmTask.ID,
-				s.db.ReaderQuery.SwarmTask.CoordinatorSessionID,
-				s.db.ReaderQuery.SwarmTask.AssignedSessionID,
-				s.db.ReaderQuery.SwarmTask.Status,
+				s.db.ReaderQuery.DelegationTask.ID,
+				s.db.ReaderQuery.DelegationTask.CoordinatorSessionID,
+				s.db.ReaderQuery.DelegationTask.AssignedSessionID,
+				s.db.ReaderQuery.DelegationTask.Status,
 			).
-			Where(s.db.ReaderQuery.SwarmTask.CoordinatorSessionID.In(frontier...)).
+			Where(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID.In(frontier...)).
 			Find()
 		if err != nil {
 			return nil, fmt.Errorf("bfs child swarm tasks at depth %d: %w", depth, err)
@@ -578,7 +578,7 @@ func (s *Service) buildDelegationItem(
 		wtID      *string
 		title     string
 		brief     *string
-		disp      *model.SwarmDispatch
+		disp      *model.DelegationDispatch
 	)
 	if cand.session != nil {
 		sessionID = cand.session.ID
@@ -719,7 +719,7 @@ func resolveDelegationStatus(
 func (s *Service) resolveDelegationActivity(
 	sessionID string,
 	activeRun *model.Run,
-	disp *model.SwarmDispatch,
+	disp *model.DelegationDispatch,
 	pendingDecision *DelegationPendingDecision,
 ) *string {
 	if s.scheduler != nil {
@@ -748,7 +748,7 @@ func (s *Service) resolveDelegationActivity(
 func resolveDelegationTiming(
 	cand *delegationCandidate,
 	activeRun, latestRun *model.Run,
-	disp *model.SwarmDispatch,
+	disp *model.DelegationDispatch,
 	status DelegationStatus,
 	now time.Time,
 ) (startedAt string, elapsedSeconds int64) {
@@ -923,7 +923,7 @@ func isActiveRunStatus(status string) bool {
 
 func isActiveSwarmTaskStatus(status string) bool {
 	switch strings.TrimSpace(status) {
-	case "pending", "ready", "running", "awaiting_verification", "blocked":
+	case "pending", "running", "blocked":
 		return true
 	default:
 		return false

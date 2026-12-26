@@ -1,9 +1,6 @@
-// Package model defines GORM database entity structs for all 43 Ello
-// control-plane tables. Entities in this package are strictly isolated from
-// IDL transport DTOs in server/biz/model.
 package model
 
-// BotFolder represents a row in the bot_folders table (DB-002).
+// BotFolder represents a row in the bot_folders table.
 type BotFolder struct {
 	ID        string `gorm:"column:id;primaryKey"`
 	Name      string `gorm:"column:name;not null"`
@@ -18,11 +15,12 @@ func (BotFolder) TableName() string {
 	return "bot_folders"
 }
 
-// Bot represents a row in the bots table (DB-005).
+// Bot represents a row in the bots table. Active bots enforce case-insensitive
+// uniqueness on name_key via uq_bots_active_name_key (WHERE archived_at IS NULL).
 type Bot struct {
 	ID                    string  `gorm:"column:id;primaryKey"`
 	Name                  string  `gorm:"column:name;not null"`
-	NameKey               string  `gorm:"column:name_key;not null;uniqueIndex:uq_bots_name_key"`
+	NameKey               string  `gorm:"column:name_key;not null"`
 	Role                  string  `gorm:"column:role;not null;default:''"`
 	Icon                  string  `gorm:"column:icon;not null;default:'code'"`
 	Color                 string  `gorm:"column:color;not null;default:'indigo'"`
@@ -40,7 +38,6 @@ type Bot struct {
 	ComputerTarget        string  `gorm:"column:computer_target;not null;default:'local'"`
 	WhoCanAsk             string  `gorm:"column:who_can_ask;not null;default:'owner_only'"`
 	AllowedSkillsJSON     string  `gorm:"column:allowed_skills_json;not null;default:'[]'"`
-	PatrolConfigJSON      string  `gorm:"column:patrol_config_json;not null;default:'{}'"`
 	MemTidyConfigJSON     string  `gorm:"column:mem_tidy_config_json;not null;default:'{}'"`
 	NotifyPrefsJSON       string  `gorm:"column:notify_prefs_json;not null;default:'{}'"`
 	SoulRevision          string  `gorm:"column:soul_revision;not null;default:''"`
@@ -56,7 +53,7 @@ func (Bot) TableName() string {
 	return "bots"
 }
 
-// BotProject represents a row in the bot_projects join table (DB-004).
+// BotProject represents a row in the bot_projects join table.
 type BotProject struct {
 	BotID      string `gorm:"column:bot_id;primaryKey"`
 	ProjectID  string `gorm:"column:project_id;primaryKey"`
@@ -69,7 +66,7 @@ func (BotProject) TableName() string {
 	return "bot_projects"
 }
 
-// MemoryTidyRun represents a row in the memory_tidy_runs table (DB-019).
+// MemoryTidyRun represents a row in the memory_tidy_runs table.
 type MemoryTidyRun struct {
 	ID              string  `gorm:"column:id;primaryKey"`
 	BotID           string  `gorm:"column:bot_id;not null"`

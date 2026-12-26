@@ -58,19 +58,6 @@ func (r *PairingSessionRepo) Create(ctx context.Context, session *model.PairingS
 	})
 }
 
-// GetByID fetches a pairing_sessions row by ID via ReaderDB.
-func (r *PairingSessionRepo) GetByID(ctx context.Context, id string) (*model.PairingSession, error) {
-	ps := r.pair.ReaderQuery.PairingSession
-	row, err := ps.WithContext(ctx).Where(ps.ID.Eq(id)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.NotFound.WithMessage(fmt.Sprintf("pairing session %q not found", id)).WithCause(err)
-		}
-		return nil, fmt.Errorf("get pairing_session %q: %w", id, err)
-	}
-	return row, nil
-}
-
 // GetByCodeHash fetches a pairing_sessions row by its SHA-256 code_hash via ReaderDB.
 func (r *PairingSessionRepo) GetByCodeHash(ctx context.Context, codeHash string) (*model.PairingSession, error) {
 	ps := r.pair.ReaderQuery.PairingSession
@@ -106,36 +93,6 @@ func (r *PairingSessionRepo) Revoke(ctx context.Context, id string) error {
 		}
 		return nil, nil
 	})
-}
-
-// ConsumeAndCreateDevice atomically verifies that codeHash refers to an
-// unconsumed, non-expired pairing session inside a BEGIN IMMEDIATE transaction,
-// inserts device, marks the pairing session consumed, and writes a device
-// creation event to change_events.
-func (r *PairingSessionRepo) ConsumeAndCreateDevice(
-	ctx context.Context,
-	codeHash string,
-	device *model.PairedDevice,
-) (*model.PairingSession, *model.PairedDevice, error) {
-	if device == nil {
-		return nil, nil, errno.InvalidRequest.WithMessage("paired device must not be nil")
-	}
-	nowTime := r.pair.Now()
-	nowISO := FormatISO(nowTime)
-	var consumedSession *model.PairingSession
-
-	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		sessRow, consumeErr := consumePairingTx(ctx, tx, tx.PairingSession.CodeHash.Eq(codeHash), nowTime, nowISO, device)
-		if consumeErr != nil {
-			return nil, consumeErr
-		}
-		consumedSession = sessRow
-		return []OutboxEvent{deviceCreatedOutbox(device)}, nil
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return consumedSession, device, nil
 }
 
 // ConsumeByIDAndCreateDevice atomically consumes pairing session pairID at nowTime,

@@ -642,14 +642,14 @@ func TestRecoverOnStartupRecordsServerRestartedAndSkipsBlindDispatchRetries(t *t
 		}); err != nil {
 			return nil, err
 		}
-		if err := tx.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+		if err := tx.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
 			ID: "stask_restart_1", SwarmID: "swm_r1", CoordinatorSessionID: sessID,
 			Title: "Interrupted delegation", Status: "running", Revision: 1,
 			CreatedAt: now, UpdatedAt: now, MaxAttempts: 3, Depth: 1,
 		}); err != nil {
 			return nil, err
 		}
-		return nil, tx.SwarmDispatch.WithContext(ctx).Create(&model.SwarmDispatch{
+		return nil, tx.DelegationDispatch.WithContext(ctx).Create(&model.DelegationDispatch{
 			ID: "sdisp_restart_1", TaskID: "stask_restart_1", SessionID: sessID,
 			BotID: "bot_sched_1", Attempt: 1, Status: "running", StartedAt: now,
 		})
@@ -682,9 +682,9 @@ func TestRecoverOnStartupRecordsServerRestartedAndSkipsBlindDispatchRetries(t *t
 	if runRow.Status != string(RunStatusInterrupted) || runRow.ErrorCode == nil || *runRow.ErrorCode != ErrCodeServerRestarted {
 		t.Fatalf("expected interrupted + common.service_unavailable, got status=%s code=%v", runRow.Status, runRow.ErrorCode)
 	}
-	dispRow, err := db.ReaderQuery.SwarmDispatch.WithContext(ctx).Where(db.ReaderQuery.SwarmDispatch.ID.Eq("sdisp_restart_1")).First()
-	if err != nil || dispRow.InfraRetryCount != 0 {
-		t.Fatalf("expected InfraRetryCount untouched (0), got %+v err=%v", dispRow, err)
+	dispRow, err := db.ReaderQuery.DelegationDispatch.WithContext(ctx).Where(db.ReaderQuery.DelegationDispatch.ID.Eq("sdisp_restart_1")).First()
+	if err != nil || dispRow.Status != "running" {
+		t.Fatalf("expected interrupted dispatch row untouched (status=running), got %+v err=%v", dispRow, err)
 	}
 	recs, err := readAllJSONLRecords(store, sessID)
 	if err != nil {

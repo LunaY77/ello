@@ -12,6 +12,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	wsgit "github.com/LunaY77/ello/server/biz/service/workspace/git"
 	wsfiles "github.com/LunaY77/ello/server/biz/service/workspacert/files"
@@ -157,7 +158,7 @@ func (s *Service) Focus(ctx context.Context, caller FocusCaller, req FocusReques
 		URL:        resolved.url,
 		Tab:        resolved.tab,
 		Focus:      effectiveFocus,
-		At:         time.Now().UTC().Format(time.RFC3339Nano),
+		At:         dal.FormatISO(time.Now()),
 	}
 	scope := make(map[string]string, 3)
 	if resolved.botID != "" {

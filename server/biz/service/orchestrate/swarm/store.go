@@ -64,8 +64,8 @@ type fencedUpdateParams struct {
 
 type fencedUpdateOutcome struct {
 	applied          bool
-	task             *model.SwarmTask
-	dispatch         *model.SwarmDispatch
+	task             *model.DelegationTask
+	dispatch         *model.DelegationDispatch
 	activeDispatchID *string
 	resolvedWaits    []ports.ResolvedEventWait
 }
@@ -73,7 +73,7 @@ type fencedUpdateOutcome struct {
 func (s *Service) persistSpawnedTask(
 	ctx context.Context,
 	p spawnPersistParams,
-) (*model.SwarmTask, *model.SwarmDispatch, *model.BotMessage, *string, error) {
+) (*model.DelegationTask, *model.DelegationDispatch, *model.BotMessage, *string, error) {
 	taskID, err := constants.NewPrefixedID(constants.PrefixSwarmTask)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -107,17 +107,16 @@ func (s *Service) persistSpawnedTask(
 	}
 	nowTime := s.db.Now()
 	now := dal.FormatISO(nowTime)
-	swarmPtr := optionalString(p.swarmID)
 
 	var (
-		taskRow     *model.SwarmTask
-		dispatchRow *model.SwarmDispatch
+		taskRow     *model.DelegationTask
+		dispatchRow *model.DelegationDispatch
 		msgRow      *model.BotMessage
 		eventWaitID *string
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		originBot := p.coordinatorBotID
-		taskRow = &model.SwarmTask{
+		taskRow = &model.DelegationTask{
 			ID:                   taskID,
 			SwarmID:              p.swarmID,
 			CoordinatorSessionID: p.coordinatorSID,
@@ -125,22 +124,21 @@ func (s *Service) persistSpawnedTask(
 			Title:                p.title,
 			SpecJSON:             p.specJSON,
 			Status:               string(initStatus),
-			ActiveDispatchID:     &dispID,
+			ActiveDispatchID:     nil,
 			AssignedBotID:        &p.assignedBotID,
 			AssignedSessionID:    &p.assignedSID,
 			WorktreeID:           p.worktreeID,
 			WorkItemID:           p.workItemID,
-			DependsOnTaskIDsJSON: "[]",
 			MaxAttempts:          p.maxAttempts,
 			Depth:                p.depth,
 			Revision:             1,
 			CreatedAt:            now,
 			UpdatedAt:            now,
 		}
-		if err := tx.SwarmTask.WithContext(ctx).Create(taskRow); err != nil {
+		if err := tx.DelegationTask.WithContext(ctx).Create(taskRow); err != nil {
 			return nil, err
 		}
-		dispatchRow = &model.SwarmDispatch{
+		dispatchRow = &model.DelegationDispatch{
 			ID:          dispID,
 			TaskID:      taskID,
 			SessionID:   p.assignedSID,
@@ -151,9 +149,15 @@ func (s *Service) persistSpawnedTask(
 			Tracestate:  p.tracestate,
 			StartedAt:   now,
 		}
-		if err := tx.SwarmDispatch.WithContext(ctx).Create(dispatchRow); err != nil {
+		if err := tx.DelegationDispatch.WithContext(ctx).Create(dispatchRow); err != nil {
 			return nil, err
 		}
+		if _, err := tx.DelegationTask.WithContext(ctx).
+			Where(tx.DelegationTask.ID.Eq(taskID)).
+			Update(tx.DelegationTask.ActiveDispatchID, dispID); err != nil {
+			return nil, err
+		}
+		taskRow.ActiveDispatchID = &dispID
 		if p.worktreeID != nil {
 			if err := upsertWorktreeLeaseInTx(ctx, tx, *p.worktreeID, dispID, p.assignedSID, p.worktreeMode, now); err != nil {
 				return nil, err
@@ -161,7 +165,6 @@ func (s *Service) persistSpawnedTask(
 		}
 		msgRow = &model.BotMessage{
 			ID:            msgID,
-			SwarmID:       swarmPtr,
 			FromSessionID: &p.coordinatorSID,
 			FromBotID:     p.coordinatorBotID,
 			ToSessionID:   &p.assignedSID,
@@ -260,11 +263,11 @@ func (s *Service) persistSpawnedTask(
 
 func (s *Service) persistFollowup(
 	ctx context.Context,
-	existing *model.SwarmTask,
+	existing *model.DelegationTask,
 	target routing.ResolvedPeerTarget,
 	effWT *string,
 	in FollowupTaskInput,
-) (*model.SwarmTask, *model.SwarmDispatch, *model.SwarmDispatch, *model.BotMessage, *string, error) {
+) (*model.DelegationTask, *model.DelegationDispatch, *model.DelegationDispatch, *model.BotMessage, *string, error) {
 	newDispID, err := constants.NewPrefixedID(constants.PrefixSwarmDispatch)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
@@ -277,14 +280,14 @@ func (s *Service) persistFollowup(
 	now := dal.FormatISO(nowTime)
 
 	var (
-		updatedTask  *model.SwarmTask
-		newDispatch  *model.SwarmDispatch
-		prevDispatch *model.SwarmDispatch
+		updatedTask  *model.DelegationTask
+		newDispatch  *model.DelegationDispatch
+		prevDispatch *model.DelegationDispatch
 		msgRow       *model.BotMessage
 		eventWaitID  *string
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		task, qErr := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(existing.ID)).First()
+		task, qErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(existing.ID)).First()
 		if qErr != nil {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
 				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", existing.ID))
@@ -326,7 +329,7 @@ func (s *Service) persistFollowup(
 		}
 		tp := ports.CleanOptionalText(in.Traceparent)
 		ts := ports.CleanOptionalText(in.Tracestate)
-		newDispatch = &model.SwarmDispatch{
+		newDispatch = &model.DelegationDispatch{
 			ID:          newDispID,
 			TaskID:      task.ID,
 			SessionID:   target.SessionID,
@@ -337,7 +340,7 @@ func (s *Service) persistFollowup(
 			Tracestate:  ts,
 			StartedAt:   now,
 		}
-		if err := tx.SwarmDispatch.WithContext(ctx).Create(newDispatch); err != nil {
+		if err := tx.DelegationDispatch.WithContext(ctx).Create(newDispatch); err != nil {
 			return nil, err
 		}
 
@@ -346,16 +349,16 @@ func (s *Service) persistFollowup(
 			nextStatus = SwarmTaskPending
 		}
 		nextRev := task.Revision + 1
-		if _, err := tx.SwarmTask.WithContext(ctx).
-			Where(tx.SwarmTask.ID.Eq(task.ID)).
+		if _, err := tx.DelegationTask.WithContext(ctx).
+			Where(tx.DelegationTask.ID.Eq(task.ID)).
 			UpdateSimple(
-				tx.SwarmTask.ActiveDispatchID.Value(newDispID),
-				tx.SwarmTask.AssignedBotID.Value(target.BotID),
-				tx.SwarmTask.AssignedSessionID.Value(target.SessionID),
-				ports.NullableStringAssign(tx.SwarmTask.WorktreeID, effWT),
-				tx.SwarmTask.Status.Value(string(nextStatus)),
-				tx.SwarmTask.Revision.Value(nextRev),
-				tx.SwarmTask.UpdatedAt.Value(now),
+				tx.DelegationTask.ActiveDispatchID.Value(newDispID),
+				tx.DelegationTask.AssignedBotID.Value(target.BotID),
+				tx.DelegationTask.AssignedSessionID.Value(target.SessionID),
+				ports.NullableStringAssign(tx.DelegationTask.WorktreeID, effWT),
+				tx.DelegationTask.Status.Value(string(nextStatus)),
+				tx.DelegationTask.Revision.Value(nextRev),
+				tx.DelegationTask.UpdatedAt.Value(now),
 			); err != nil {
 			return nil, err
 		}
@@ -402,7 +405,6 @@ func (s *Service) persistFollowup(
 		}
 		msgRow = &model.BotMessage{
 			ID:            msgID,
-			SwarmID:       optionalString(task.SwarmID),
 			FromSessionID: &in.CallerSessionID,
 			FromBotID:     in.CallerBotID,
 			ToSessionID:   &target.SessionID,
@@ -487,14 +489,14 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 	now := s.db.NowISO()
 	var out fencedUpdateOutcome
 	err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		task, err := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(p.taskID)).First()
+		task, err := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(p.taskID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", p.taskID))
 			}
 			return nil, err
 		}
-		disp, dErr := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(p.dispatchID)).First()
+		disp, dErr := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(p.dispatchID)).First()
 		if dErr != nil && !errors.Is(dErr, gorm.ErrRecordNotFound) {
 			return nil, dErr
 		}
@@ -600,22 +602,22 @@ func (s *Service) fencedUpdateTask(ctx context.Context, p fencedUpdateParams) (f
 func applyFencedTaskAndDispatchInTx(
 	ctx context.Context,
 	tx *query.Query,
-	task *model.SwarmTask,
-	disp *model.SwarmDispatch,
+	task *model.DelegationTask,
+	disp *model.DelegationDispatch,
 	p fencedUpdateParams,
 	now string,
 ) error {
 	nextRev := task.Revision + 1
 	taskAssigns := []field.AssignExpr{
-		tx.SwarmTask.Status.Value(string(p.newStatus)),
-		tx.SwarmTask.Revision.Value(nextRev),
-		tx.SwarmTask.UpdatedAt.Value(now),
+		tx.DelegationTask.Status.Value(string(p.newStatus)),
+		tx.DelegationTask.Revision.Value(nextRev),
+		tx.DelegationTask.UpdatedAt.Value(now),
 	}
 	if p.resultJSON != nil {
-		taskAssigns = append(taskAssigns, tx.SwarmTask.ResultJSON.Value(*p.resultJSON))
+		taskAssigns = append(taskAssigns, tx.DelegationTask.ResultJSON.Value(*p.resultJSON))
 		task.ResultJSON = p.resultJSON
 	}
-	if _, err := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(task.ID)).UpdateSimple(taskAssigns...); err != nil {
+	if _, err := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(task.ID)).UpdateSimple(taskAssigns...); err != nil {
 		return err
 	}
 	task.Status = string(p.newStatus)
@@ -628,20 +630,20 @@ func applyFencedTaskAndDispatchInTx(
 	}
 	var dispAssigns []field.AssignExpr
 	if dispStatus != DispatchStatus(disp.Status) {
-		dispAssigns = append(dispAssigns, tx.SwarmDispatch.Status.Value(string(dispStatus)))
+		dispAssigns = append(dispAssigns, tx.DelegationDispatch.Status.Value(string(dispStatus)))
 		if dispStatus != SwarmDispatchRunning {
-			dispAssigns = append(dispAssigns, tx.SwarmDispatch.EndedAt.Value(now))
+			dispAssigns = append(dispAssigns, tx.DelegationDispatch.EndedAt.Value(now))
 			disp.EndedAt = &now
 		}
 		disp.Status = string(dispStatus)
 	}
 	if p.progressNote != nil {
 		note := *p.progressNote
-		dispAssigns = append(dispAssigns, tx.SwarmDispatch.ProgressNote.Value(note))
+		dispAssigns = append(dispAssigns, tx.DelegationDispatch.ProgressNote.Value(note))
 		disp.ProgressNote = &note
 	}
 	if len(dispAssigns) > 0 {
-		if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(disp.ID)).UpdateSimple(dispAssigns...); err != nil {
+		if _, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(disp.ID)).UpdateSimple(dispAssigns...); err != nil {
 			return err
 		}
 	}
@@ -742,7 +744,10 @@ func cancelEventWaitInTx(ctx context.Context, tx *query.Query, eventWaitID *stri
 	if upd.RowsAffected == 0 {
 		return nil, nil
 	}
-	scope := map[string]string{"bot_id": row.TargetBotID, "session_id": row.TargetSessionID}
+	scope := map[string]string{"bot_id": row.TargetBotID}
+	if row.TargetSessionID != nil && strings.TrimSpace(*row.TargetSessionID) != "" {
+		scope["session_id"] = *row.TargetSessionID
+	}
 	if row.WorkItemID != nil {
 		scope["work_item_id"] = *row.WorkItemID
 	}
@@ -776,14 +781,14 @@ func (s *Service) compensateFailedSpawnLease(
 		if _, err := tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + dispID)).Delete(); err != nil {
 			return nil, err
 		}
-		if _, err := tx.SwarmDispatch.WithContext(compCtx).
-			Where(tx.SwarmDispatch.ID.Eq(dispID)).
-			UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)), tx.SwarmDispatch.EndedAt.Value(now)); err != nil {
+		if _, err := tx.DelegationDispatch.WithContext(compCtx).
+			Where(tx.DelegationDispatch.ID.Eq(dispID)).
+			UpdateSimple(tx.DelegationDispatch.Status.Value(string(SwarmDispatchCancelled)), tx.DelegationDispatch.EndedAt.Value(now)); err != nil {
 			return nil, err
 		}
-		if _, err := tx.SwarmTask.WithContext(compCtx).
-			Where(tx.SwarmTask.ID.Eq(taskID)).
-			UpdateSimple(tx.SwarmTask.Status.Value(string(SwarmTaskCancelled)), tx.SwarmTask.Revision.Value(2), tx.SwarmTask.UpdatedAt.Value(now)); err != nil {
+		if _, err := tx.DelegationTask.WithContext(compCtx).
+			Where(tx.DelegationTask.ID.Eq(taskID)).
+			UpdateSimple(tx.DelegationTask.Status.Value(string(SwarmTaskCancelled)), tx.DelegationTask.Revision.Value(2), tx.DelegationTask.UpdatedAt.Value(now)); err != nil {
 			return nil, err
 		}
 		rev := int64(2)
@@ -814,9 +819,9 @@ func (s *Service) compensateFailedSpawnLease(
 
 func (s *Service) compensateFailedReassignLease(
 	ctx context.Context,
-	priorTask *model.SwarmTask,
+	priorTask *model.DelegationTask,
 	newDispID string,
-	prevDispatch *model.SwarmDispatch,
+	prevDispatch *model.DelegationDispatch,
 	msgID string,
 	eventWaitID *string,
 ) {
@@ -832,9 +837,9 @@ func (s *Service) compensateFailedReassignLease(
 		if _, err := tx.WorktreeLease.WithContext(compCtx).Where(tx.WorktreeLease.HolderKey.Eq("dispatch:" + newDispID)).Delete(); err != nil {
 			return nil, err
 		}
-		if _, err := tx.SwarmDispatch.WithContext(compCtx).
-			Where(tx.SwarmDispatch.ID.Eq(newDispID)).
-			UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)), tx.SwarmDispatch.EndedAt.Value(now)); err != nil {
+		if _, err := tx.DelegationDispatch.WithContext(compCtx).
+			Where(tx.DelegationDispatch.ID.Eq(newDispID)).
+			UpdateSimple(tx.DelegationDispatch.Status.Value(string(SwarmDispatchCancelled)), tx.DelegationDispatch.EndedAt.Value(now)); err != nil {
 			return nil, err
 		}
 		if msgID != "" {
@@ -847,9 +852,9 @@ func (s *Service) compensateFailedReassignLease(
 			return nil, ewErr
 		}
 		if prevDispatch != nil {
-			if _, err := tx.SwarmDispatch.WithContext(compCtx).
-				Where(tx.SwarmDispatch.ID.Eq(prevDispatch.ID)).
-				UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchRunning)), tx.SwarmDispatch.EndedAt.Null()); err != nil {
+			if _, err := tx.DelegationDispatch.WithContext(compCtx).
+				Where(tx.DelegationDispatch.ID.Eq(prevDispatch.ID)).
+				UpdateSimple(tx.DelegationDispatch.Status.Value(string(SwarmDispatchRunning)), tx.DelegationDispatch.EndedAt.Null()); err != nil {
 				return nil, err
 			}
 			if priorTask.WorktreeID != nil && *priorTask.WorktreeID != "" {
@@ -859,16 +864,16 @@ func (s *Service) compensateFailedReassignLease(
 			}
 		}
 		restoredRev := priorTask.Revision + 2
-		if _, err := tx.SwarmTask.WithContext(compCtx).
-			Where(tx.SwarmTask.ID.Eq(priorTask.ID)).
+		if _, err := tx.DelegationTask.WithContext(compCtx).
+			Where(tx.DelegationTask.ID.Eq(priorTask.ID)).
 			UpdateSimple(
-				ports.NullableStringAssign(tx.SwarmTask.ActiveDispatchID, priorTask.ActiveDispatchID),
-				ports.NullableStringAssign(tx.SwarmTask.AssignedBotID, priorTask.AssignedBotID),
-				ports.NullableStringAssign(tx.SwarmTask.AssignedSessionID, priorTask.AssignedSessionID),
-				ports.NullableStringAssign(tx.SwarmTask.WorktreeID, priorTask.WorktreeID),
-				tx.SwarmTask.Status.Value(priorTask.Status),
-				tx.SwarmTask.Revision.Value(restoredRev),
-				tx.SwarmTask.UpdatedAt.Value(now),
+				ports.NullableStringAssign(tx.DelegationTask.ActiveDispatchID, priorTask.ActiveDispatchID),
+				ports.NullableStringAssign(tx.DelegationTask.AssignedBotID, priorTask.AssignedBotID),
+				ports.NullableStringAssign(tx.DelegationTask.AssignedSessionID, priorTask.AssignedSessionID),
+				ports.NullableStringAssign(tx.DelegationTask.WorktreeID, priorTask.WorktreeID),
+				tx.DelegationTask.Status.Value(priorTask.Status),
+				tx.DelegationTask.Revision.Value(restoredRev),
+				tx.DelegationTask.UpdatedAt.Value(now),
 			); err != nil {
 			return nil, err
 		}
@@ -951,8 +956,8 @@ func ensureWorkItemReadShareInTx(ctx context.Context, tx *query.Query, item *mod
 	})
 }
 
-func markPreviousDispatchStaleInTx(ctx context.Context, tx *query.Query, task *model.SwarmTask, now string) (*model.SwarmDispatch, bool, error) {
-	prev, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(*task.ActiveDispatchID)).First()
+func markPreviousDispatchStaleInTx(ctx context.Context, tx *query.Query, task *model.DelegationTask, now string) (*model.DelegationDispatch, bool, error) {
+	prev, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*task.ActiveDispatchID)).First()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, false, nil
 	}
@@ -962,9 +967,9 @@ func markPreviousDispatchStaleInTx(ctx context.Context, tx *query.Query, task *m
 	if prev.Status != string(SwarmDispatchRunning) {
 		return prev, true, nil
 	}
-	if _, err := tx.SwarmDispatch.WithContext(ctx).
-		Where(tx.SwarmDispatch.ID.Eq(prev.ID)).
-		UpdateSimple(tx.SwarmDispatch.Status.Value(string(SwarmDispatchStale)), tx.SwarmDispatch.EndedAt.Value(now)); err != nil {
+	if _, err := tx.DelegationDispatch.WithContext(ctx).
+		Where(tx.DelegationDispatch.ID.Eq(prev.ID)).
+		UpdateSimple(tx.DelegationDispatch.Status.Value(string(SwarmDispatchStale)), tx.DelegationDispatch.EndedAt.Value(now)); err != nil {
 		return nil, false, err
 	}
 	prev.Status = string(SwarmDispatchStale)
@@ -973,10 +978,10 @@ func markPreviousDispatchStaleInTx(ctx context.Context, tx *query.Query, task *m
 }
 
 func nextDispatchAttemptInTx(ctx context.Context, tx *query.Query, taskID string) (int64, error) {
-	row, err := tx.SwarmDispatch.WithContext(ctx).
-		Select(tx.SwarmDispatch.Attempt).
-		Where(tx.SwarmDispatch.TaskID.Eq(taskID)).
-		Order(tx.SwarmDispatch.Attempt.Desc()).
+	row, err := tx.DelegationDispatch.WithContext(ctx).
+		Select(tx.DelegationDispatch.Attempt).
+		Where(tx.DelegationDispatch.TaskID.Eq(taskID)).
+		Order(tx.DelegationDispatch.Attempt.Desc()).
 		First()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return 1, nil
@@ -987,16 +992,16 @@ func nextDispatchAttemptInTx(ctx context.Context, tx *query.Query, taskID string
 	return row.Attempt + 1, nil
 }
 
-func rejectStaleDispatchInTx(ctx context.Context, tx *query.Query, task *model.SwarmTask, disp *model.SwarmDispatch, belongs bool, now string) (dal.OutboxEvent, bool, error) {
+func rejectStaleDispatchInTx(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch, belongs bool, now string) (dal.OutboxEvent, bool, error) {
 	if disp == nil || !belongs || disp.Status == string(SwarmDispatchStale) {
 		return dal.OutboxEvent{}, false, nil
 	}
-	assigns := []field.AssignExpr{tx.SwarmDispatch.Status.Value(string(SwarmDispatchStale))}
+	assigns := []field.AssignExpr{tx.DelegationDispatch.Status.Value(string(SwarmDispatchStale))}
 	if disp.EndedAt == nil {
-		assigns = append(assigns, tx.SwarmDispatch.EndedAt.Value(now))
+		assigns = append(assigns, tx.DelegationDispatch.EndedAt.Value(now))
 		disp.EndedAt = &now
 	}
-	if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(disp.ID)).UpdateSimple(assigns...); err != nil {
+	if _, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(disp.ID)).UpdateSimple(assigns...); err != nil {
 		return dal.OutboxEvent{}, false, err
 	}
 	disp.Status = string(SwarmDispatchStale)
@@ -1009,7 +1014,7 @@ func rejectStaleDispatchInTx(ctx context.Context, tx *query.Query, task *model.S
 	}, true, nil
 }
 
-func swarmTaskOutboxScope(task *model.SwarmTask) map[string]string {
+func swarmTaskOutboxScope(task *model.DelegationTask) map[string]string {
 	scope := map[string]string{"swarm_id": task.SwarmID}
 	if task.AssignedBotID != nil {
 		scope["bot_id"] = *task.AssignedBotID

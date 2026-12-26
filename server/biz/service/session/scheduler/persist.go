@@ -116,7 +116,7 @@ func (s *RunScheduler) appendRunStartedRecord(ctx context.Context, sessionID, ru
 	if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessionID, daljournal.KindRunStarted, &rid, runStartedRecordData{
 		RunID: runID,
 		At:    startedAt,
-	}); err != nil {
+	}); err != nil && !errors.Is(err, context.Canceled) {
 		s.logger.WarnContext(ctx, "failed to append run.started control record",
 			"run_id", runID,
 			"session_id", sessionID,

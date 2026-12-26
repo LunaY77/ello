@@ -40,7 +40,6 @@ func TestPublicSearchScopeResolution(t *testing.T) {
 			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
-			PatrolConfigJSON:      "{}",
 			MemTidyConfigJSON:     "{}",
 			NotifyPrefsJSON:       "{}",
 			SoulRevision:          "init",

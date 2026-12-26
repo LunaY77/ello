@@ -70,12 +70,12 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 	now := s.db.NowISO()
 
 	var (
-		updatedTask   *model.SwarmTask
-		updatedDisp   *model.SwarmDispatch
+		updatedTask   *model.DelegationTask
+		updatedDisp   *model.DelegationDispatch
 		resolvedWaits []ports.ResolvedEventWait
 	)
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		task, qErr := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(in.TaskID)).First()
+		task, qErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(in.TaskID)).First()
 		if qErr != nil {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
 				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", in.TaskID))
@@ -88,13 +88,13 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 			)
 		}
 		nextRev := task.Revision + 1
-		if _, uErr := tx.SwarmTask.WithContext(ctx).
-			Where(tx.SwarmTask.ID.Eq(task.ID)).
+		if _, uErr := tx.DelegationTask.WithContext(ctx).
+			Where(tx.DelegationTask.ID.Eq(task.ID)).
 			UpdateSimple(
-				tx.SwarmTask.Status.Value(string(SwarmTaskCancelled)),
-				tx.SwarmTask.ResultJSON.Value(resStr),
-				tx.SwarmTask.Revision.Value(nextRev),
-				tx.SwarmTask.UpdatedAt.Value(now),
+				tx.DelegationTask.Status.Value(string(SwarmTaskCancelled)),
+				tx.DelegationTask.ResultJSON.Value(resStr),
+				tx.DelegationTask.Revision.Value(nextRev),
+				tx.DelegationTask.UpdatedAt.Value(now),
 			); uErr != nil {
 			return nil, uErr
 		}
@@ -123,28 +123,28 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 			dispID := strings.TrimSpace(*task.ActiveDispatchID)
 			targetDispID = dispID
 			matchRefs = append(matchRefs, dispID)
-			if disp, dErr := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(dispID)).First(); dErr == nil && disp != nil {
+			if disp, dErr := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(dispID)).First(); dErr == nil && disp != nil {
 				if targetBotID == "" {
 					targetBotID = disp.BotID
 				}
 				if disp.Status == string(SwarmDispatchRunning) || disp.Status == string(SwarmDispatchPending) {
 					if cleanReason != nil {
-						if _, uErr := tx.SwarmDispatch.WithContext(ctx).
-							Where(tx.SwarmDispatch.ID.Eq(disp.ID)).
+						if _, uErr := tx.DelegationDispatch.WithContext(ctx).
+							Where(tx.DelegationDispatch.ID.Eq(disp.ID)).
 							UpdateSimple(
-								tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)),
-								tx.SwarmDispatch.EndedAt.Value(now),
-								tx.SwarmDispatch.ProgressNote.Value(*cleanReason),
+								tx.DelegationDispatch.Status.Value(string(SwarmDispatchCancelled)),
+								tx.DelegationDispatch.EndedAt.Value(now),
+								tx.DelegationDispatch.ProgressNote.Value(*cleanReason),
 							); uErr != nil {
 							return nil, uErr
 						}
 						disp.ProgressNote = cleanReason
 					} else {
-						if _, uErr := tx.SwarmDispatch.WithContext(ctx).
-							Where(tx.SwarmDispatch.ID.Eq(disp.ID)).
+						if _, uErr := tx.DelegationDispatch.WithContext(ctx).
+							Where(tx.DelegationDispatch.ID.Eq(disp.ID)).
 							UpdateSimple(
-								tx.SwarmDispatch.Status.Value(string(SwarmDispatchCancelled)),
-								tx.SwarmDispatch.EndedAt.Value(now),
+								tx.DelegationDispatch.Status.Value(string(SwarmDispatchCancelled)),
+								tx.DelegationDispatch.EndedAt.Value(now),
 							); uErr != nil {
 							return nil, uErr
 						}
@@ -229,7 +229,7 @@ func (s *Service) Cancel(ctx context.Context, in CancelTaskInput) (*CancelTaskRe
 // internal agent callers), unrelated third-party sessions and assigned workers
 // are rejected with 403 SWARM_SCOPE_FORBIDDEN.
 func verifyTaskCoordinatorCaller(
-	task *model.SwarmTask,
+	task *model.DelegationTask,
 	callerSID, callerBotID string,
 	callerDispatchID, expectedSwarmID *string,
 ) error {
@@ -281,7 +281,7 @@ func verifyTaskCoordinatorCaller(
 // SWARM_SCOPE_FORBIDDEN.
 func (s *Service) verifyTaskParticipantOrSwarmScope(
 	ctx context.Context,
-	task *model.SwarmTask,
+	task *model.DelegationTask,
 	callerSID string,
 	expectedSwarmID *string,
 ) error {
@@ -349,7 +349,7 @@ func (s *Service) verifySwarmReadCaller(
 func (s *Service) isSessionInSwarm(ctx context.Context, sessionID, swarmID string) (bool, error) {
 	var taskCnt int64
 	if err := s.db.ReaderDB.WithContext(ctx).
-		Model(&model.SwarmTask{}).
+		Model(&model.DelegationTask{}).
 		Where("swarm_id = ? AND (coordinator_session_id = ? OR assigned_session_id = ?)", swarmID, sessionID, sessionID).
 		Count(&taskCnt).Error; err != nil {
 		return false, err
@@ -360,9 +360,9 @@ func (s *Service) isSessionInSwarm(ctx context.Context, sessionID, swarmID strin
 
 	var dispCnt int64
 	if err := s.db.ReaderDB.WithContext(ctx).
-		Table("swarm_dispatches").
-		Joins("JOIN swarm_tasks ON swarm_tasks.id = swarm_dispatches.task_id").
-		Where("swarm_tasks.swarm_id = ? AND swarm_dispatches.session_id = ?", swarmID, sessionID).
+		Table("delegation_dispatches").
+		Joins("JOIN delegation_tasks ON delegation_tasks.id = delegation_dispatches.task_id").
+		Where("delegation_tasks.swarm_id = ? AND delegation_dispatches.session_id = ?", swarmID, sessionID).
 		Count(&dispCnt).Error; err != nil {
 		return false, err
 	}
@@ -387,7 +387,7 @@ func (s *Service) isSessionInSwarm(ctx context.Context, sessionID, swarmID strin
 	return parent == "swarm:"+swarmID || strings.HasPrefix(parent, "swarm:"+swarmID+":"), nil
 }
 
-func (s *Service) resolveCancelTarget(ctx context.Context, task *model.SwarmTask) (sessionID, dispatchID, runID string) {
+func (s *Service) resolveCancelTarget(ctx context.Context, task *model.DelegationTask) (sessionID, dispatchID, runID string) {
 	if task.AssignedSessionID != nil {
 		sessionID = strings.TrimSpace(*task.AssignedSessionID)
 	}
@@ -395,8 +395,8 @@ func (s *Service) resolveCancelTarget(ctx context.Context, task *model.SwarmTask
 		dispatchID = strings.TrimSpace(*task.ActiveDispatchID)
 	}
 	if dispatchID != "" {
-		if disp, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).First(); err == nil && disp != nil {
+		if disp, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).First(); err == nil && disp != nil {
 			if sessionID == "" {
 				sessionID = strings.TrimSpace(disp.SessionID)
 			}
@@ -414,9 +414,9 @@ func (s *Service) RecoverOrphanRunningTasks(ctx context.Context) ([]string, erro
 	if s == nil || s.db == nil {
 		return nil, nil
 	}
-	runningRows, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.SwarmTask.Status.Eq(string(SwarmTaskRunning))).
-		Order(s.db.ReaderQuery.SwarmTask.UpdatedAt.Asc(), s.db.ReaderQuery.SwarmTask.ID.Asc()).
+	runningRows, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationTask.Status.Eq(string(SwarmTaskRunning))).
+		Order(s.db.ReaderQuery.DelegationTask.UpdatedAt.Asc(), s.db.ReaderQuery.DelegationTask.ID.Asc()).
 		Find()
 	if err != nil {
 		return nil, fmt.Errorf("scan running delegation tasks for orphan recovery: %w", err)
@@ -428,10 +428,10 @@ func (s *Service) reconcileOrphanRunningTasksForSwarm(ctx context.Context, swarm
 	if s == nil || s.db == nil || strings.TrimSpace(swarmID) == "" {
 		return nil, nil
 	}
-	runningRows, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
+	runningRows, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
 		Where(
-			s.db.ReaderQuery.SwarmTask.SwarmID.Eq(swarmID),
-			s.db.ReaderQuery.SwarmTask.Status.Eq(string(SwarmTaskRunning)),
+			s.db.ReaderQuery.DelegationTask.SwarmID.Eq(swarmID),
+			s.db.ReaderQuery.DelegationTask.Status.Eq(string(SwarmTaskRunning)),
 		).
 		Find()
 	if err != nil {
@@ -440,7 +440,7 @@ func (s *Service) reconcileOrphanRunningTasksForSwarm(ctx context.Context, swarm
 	return s.reconcileOrphanRows(ctx, runningRows, false)
 }
 
-func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.SwarmTask, startupMode bool) ([]string, error) {
+func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.DelegationTask, startupMode bool) ([]string, error) {
 	if len(runningRows) == 0 {
 		return nil, nil
 	}
@@ -495,10 +495,10 @@ func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.
 		}
 	}
 
-	dispatchByID := make(map[string]*model.SwarmDispatch, len(dispIDs))
+	dispatchByID := make(map[string]*model.DelegationDispatch, len(dispIDs))
 	if len(dispIDs) > 0 {
-		if dRows, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.In(dispIDs...)).Find(); err == nil {
+		if dRows, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.In(dispIDs...)).Find(); err == nil {
 			for _, d := range dRows {
 				dispatchByID[d.ID] = d
 			}
@@ -540,7 +540,7 @@ func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.
 	return recoveredIDs, nil
 }
 
-func (s *Service) hasTerminatedRunEvidence(ctx context.Context, task *model.SwarmTask, disp *model.SwarmDispatch) (bool, error) {
+func (s *Service) hasTerminatedRunEvidence(ctx context.Context, task *model.DelegationTask, disp *model.DelegationDispatch) (bool, error) {
 	abnormal := []string{"interrupted", "failed", "cancelled"}
 	if disp != nil && disp.RunID != nil && strings.TrimSpace(*disp.RunID) != "" {
 		var cnt int64
@@ -583,7 +583,7 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 		resolvedWaits  []ports.ResolvedEventWait
 	)
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		task, qErr := tx.SwarmTask.WithContext(ctx).Where(tx.SwarmTask.ID.Eq(taskID)).First()
+		task, qErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(taskID)).First()
 		if qErr != nil || task.Status != string(SwarmTaskRunning) {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
 				return nil, nil
@@ -591,13 +591,13 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 			return nil, qErr
 		}
 		nextRev := task.Revision + 1
-		if _, uErr := tx.SwarmTask.WithContext(ctx).
-			Where(tx.SwarmTask.ID.Eq(task.ID), tx.SwarmTask.Status.Eq(string(SwarmTaskRunning))).
+		if _, uErr := tx.DelegationTask.WithContext(ctx).
+			Where(tx.DelegationTask.ID.Eq(task.ID), tx.DelegationTask.Status.Eq(string(SwarmTaskRunning))).
 			UpdateSimple(
-				tx.SwarmTask.Status.Value(string(SwarmTaskFailed)),
-				tx.SwarmTask.ResultJSON.Value(resStr),
-				tx.SwarmTask.Revision.Value(nextRev),
-				tx.SwarmTask.UpdatedAt.Value(now),
+				tx.DelegationTask.Status.Value(string(SwarmTaskFailed)),
+				tx.DelegationTask.ResultJSON.Value(resStr),
+				tx.DelegationTask.Revision.Value(nextRev),
+				tx.DelegationTask.UpdatedAt.Value(now),
 			); uErr != nil {
 			return nil, uErr
 		}
@@ -611,12 +611,12 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 			dispID := strings.TrimSpace(*task.ActiveDispatchID)
 			releasedDispID = dispID
 			matchRefs = append(matchRefs, dispID)
-			if _, uErr := tx.SwarmDispatch.WithContext(ctx).
-				Where(tx.SwarmDispatch.ID.Eq(dispID), tx.SwarmDispatch.Status.Eq(string(SwarmDispatchRunning))).
+			if _, uErr := tx.DelegationDispatch.WithContext(ctx).
+				Where(tx.DelegationDispatch.ID.Eq(dispID), tx.DelegationDispatch.Status.Eq(string(SwarmDispatchRunning))).
 				UpdateSimple(
-					tx.SwarmDispatch.Status.Value(string(SwarmDispatchFailed)),
-					tx.SwarmDispatch.EndedAt.Value(now),
-					tx.SwarmDispatch.ProgressNote.Value(OrphanTaskFailureSummary),
+					tx.DelegationDispatch.Status.Value(string(SwarmDispatchFailed)),
+					tx.DelegationDispatch.EndedAt.Value(now),
+					tx.DelegationDispatch.ProgressNote.Value(OrphanTaskFailureSummary),
 				); uErr != nil {
 				return nil, uErr
 			}
@@ -656,12 +656,12 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 
 func (s *Service) dispatchToScheduler(
 	ctx context.Context,
-	task *model.SwarmTask,
-	dispatch *model.SwarmDispatch,
+	task *model.DelegationTask,
+	dispatch *model.DelegationDispatch,
 	dispatchRun bool,
 	msgRow *model.BotMessage,
 	extraPrompt string,
-) (*string, *string, *model.SwarmDispatch) {
+) (*string, *string, *model.DelegationDispatch) {
 	if !dispatchRun || s.scheduler == nil {
 		d := "skipped"
 		return nil, &d, dispatch
@@ -696,9 +696,9 @@ func (s *Service) dispatchToScheduler(
 	if sub.Disposition == "started" && sub.RunID != nil && *sub.RunID != "" {
 		cancelledDuringSubmit := false
 		if uErr := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			tRow, tErr := tx.SwarmTask.WithContext(ctx).
-				Select(tx.SwarmTask.Status, tx.SwarmTask.ActiveDispatchID).
-				Where(tx.SwarmTask.ID.Eq(task.ID)).First()
+			tRow, tErr := tx.DelegationTask.WithContext(ctx).
+				Select(tx.DelegationTask.Status, tx.DelegationTask.ActiveDispatchID).
+				Where(tx.DelegationTask.ID.Eq(task.ID)).First()
 			if tErr != nil {
 				return nil, tErr
 			}
@@ -706,9 +706,9 @@ func (s *Service) dispatchToScheduler(
 				cancelledDuringSubmit = true
 				return nil, nil
 			}
-			info, err := tx.SwarmDispatch.WithContext(ctx).
-				Where(tx.SwarmDispatch.ID.Eq(dispatch.ID), tx.SwarmDispatch.Status.Eq(string(SwarmDispatchRunning))).
-				UpdateSimple(tx.SwarmDispatch.RunID.Value(*sub.RunID))
+			info, err := tx.DelegationDispatch.WithContext(ctx).
+				Where(tx.DelegationDispatch.ID.Eq(dispatch.ID), tx.DelegationDispatch.Status.Eq(string(SwarmDispatchRunning))).
+				UpdateSimple(tx.DelegationDispatch.RunID.Value(*sub.RunID))
 			if err != nil {
 				return nil, err
 			}
@@ -736,7 +736,7 @@ func (s *Service) dispatchToScheduler(
 	return sub.RunID, &disp, dispatch
 }
 
-func (s *Service) formatConciseDelegatePrompt(ctx context.Context, task *model.SwarmTask, dispatch *model.SwarmDispatch, extraPrompt string) string {
+func (s *Service) formatConciseDelegatePrompt(ctx context.Context, task *model.DelegationTask, dispatch *model.DelegationDispatch, extraPrompt string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[delegate] task_id=%s dispatch_id=%s attempt=%d", task.ID, dispatch.ID, dispatch.Attempt)
 	if coordSID := strings.TrimSpace(task.CoordinatorSessionID); coordSID != "" {
@@ -760,7 +760,7 @@ func (s *Service) formatConciseDelegatePrompt(ctx context.Context, task *model.S
 
 func (s *Service) notifyCoordinatorSettled(
 	ctx context.Context,
-	task *model.SwarmTask,
+	task *model.DelegationTask,
 	dispatchID, workerSID, workerBotID string,
 	status TaskStatus,
 	resultJSON *string,
@@ -798,7 +798,7 @@ func (s *Service) notifyCoordinatorSettled(
 
 func (s *Service) deliverCoordinatorNotification(
 	ctx context.Context,
-	task *model.SwarmTask,
+	task *model.DelegationTask,
 	dispatchID, workerSID, workerBotID, payloadJSON string,
 	status TaskStatus,
 ) error {
@@ -829,9 +829,9 @@ func (s *Service) deliverCoordinatorNotification(
 		}
 	}
 	if tpPtr == nil {
-		if dispRow, dErr := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Select(s.db.ReaderQuery.SwarmDispatch.Traceparent, s.db.ReaderQuery.SwarmDispatch.Tracestate).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).First(); dErr == nil && dispRow != nil {
+		if dispRow, dErr := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Select(s.db.ReaderQuery.DelegationDispatch.Traceparent, s.db.ReaderQuery.DelegationDispatch.Tracestate).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).First(); dErr == nil && dispRow != nil {
 			tpPtr = ports.CleanOptionalText(dispRow.Traceparent)
 			tsPtr = ports.CleanOptionalText(dispRow.Tracestate)
 		}
@@ -846,7 +846,6 @@ func (s *Service) deliverCoordinatorNotification(
 	now := s.db.NowISO()
 	msgRow := &model.BotMessage{
 		ID:            msgID,
-		SwarmID:       optionalString(task.SwarmID),
 		FromSessionID: &workerSID,
 		FromBotID:     workerBotID,
 		ToSessionID:   &task.CoordinatorSessionID,
@@ -930,24 +929,24 @@ func (s *Service) runCanceller() ports.RunCancelPort {
 }
 
 func (s *Service) isDispatchStillActiveRunning(ctx context.Context, taskID, dispatchID string) bool {
-	tRow, tErr := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Select(s.db.ReaderQuery.SwarmTask.Status, s.db.ReaderQuery.SwarmTask.ActiveDispatchID).
-		Where(s.db.ReaderQuery.SwarmTask.ID.Eq(taskID)).First()
+	tRow, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Select(s.db.ReaderQuery.DelegationTask.Status, s.db.ReaderQuery.DelegationTask.ActiveDispatchID).
+		Where(s.db.ReaderQuery.DelegationTask.ID.Eq(taskID)).First()
 	if tErr != nil || tRow == nil || tRow.Status != string(SwarmTaskRunning) {
 		return false
 	}
 	if tRow.ActiveDispatchID == nil || strings.TrimSpace(*tRow.ActiveDispatchID) != dispatchID {
 		return false
 	}
-	dRow, dErr := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-		Select(s.db.ReaderQuery.SwarmDispatch.Status).
-		Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(dispatchID)).First()
+	dRow, dErr := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+		Select(s.db.ReaderQuery.DelegationDispatch.Status).
+		Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).First()
 	return dErr == nil && dRow != nil && dRow.Status == string(SwarmDispatchRunning)
 }
 
-func (s *Service) getTaskRow(ctx context.Context, taskID string) (*model.SwarmTask, error) {
-	row, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.SwarmTask.ID.Eq(taskID)).First()
+func (s *Service) getTaskRow(ctx context.Context, taskID string) (*model.DelegationTask, error) {
+	row, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationTask.ID.Eq(taskID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", taskID))
@@ -961,10 +960,10 @@ func (s *Service) getParentDepthForSession(ctx context.Context, sessionID string
 	if strings.TrimSpace(sessionID) == "" {
 		return 0, nil
 	}
-	row, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-		Select(s.db.ReaderQuery.SwarmTask.Depth).
-		Where(s.db.ReaderQuery.SwarmTask.AssignedSessionID.Eq(sessionID)).
-		Order(s.db.ReaderQuery.SwarmTask.CreatedAt.Desc(), s.db.ReaderQuery.SwarmTask.ID.Desc()).
+	row, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Select(s.db.ReaderQuery.DelegationTask.Depth).
+		Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(sessionID)).
+		Order(s.db.ReaderQuery.DelegationTask.CreatedAt.Desc(), s.db.ReaderQuery.DelegationTask.ID.Desc()).
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -975,22 +974,22 @@ func (s *Service) getParentDepthForSession(ctx context.Context, sessionID string
 	return row.Depth, nil
 }
 
-func (s *Service) queryTasksBySwarm(ctx context.Context, swarmID string, status *TaskStatus, limit, offset int) ([]*model.SwarmTask, error) {
-	q := s.db.ReaderQuery.SwarmTask.WithContext(ctx).Where(s.db.ReaderQuery.SwarmTask.SwarmID.Eq(swarmID))
+func (s *Service) queryTasksBySwarm(ctx context.Context, swarmID string, status *TaskStatus, limit, offset int) ([]*model.DelegationTask, error) {
+	q := s.db.ReaderQuery.DelegationTask.WithContext(ctx).Where(s.db.ReaderQuery.DelegationTask.SwarmID.Eq(swarmID))
 	if status != nil && *status != "" {
-		q = q.Where(s.db.ReaderQuery.SwarmTask.Status.Eq(string(*status)))
+		q = q.Where(s.db.ReaderQuery.DelegationTask.Status.Eq(string(*status)))
 	}
-	return q.Order(s.db.ReaderQuery.SwarmTask.UpdatedAt.Desc(), s.db.ReaderQuery.SwarmTask.ID.Desc()).
+	return q.Order(s.db.ReaderQuery.DelegationTask.UpdatedAt.Desc(), s.db.ReaderQuery.DelegationTask.ID.Desc()).
 		Offset(offset).Limit(limit).Find()
 }
 
-func (s *Service) queryDispatchesBySwarm(ctx context.Context, swarmID string, limit int) ([]*model.SwarmDispatch, error) {
-	var rows []*model.SwarmDispatch
+func (s *Service) queryDispatchesBySwarm(ctx context.Context, swarmID string, limit int) ([]*model.DelegationDispatch, error) {
+	var rows []*model.DelegationDispatch
 	err := s.db.ReaderDB.WithContext(ctx).
-		Table("swarm_dispatches").
-		Joins("JOIN swarm_tasks ON swarm_tasks.id = swarm_dispatches.task_id").
-		Where("swarm_tasks.swarm_id = ?", swarmID).
-		Order("swarm_dispatches.started_at DESC, swarm_dispatches.id DESC").
+		Table("delegation_dispatches").
+		Joins("JOIN delegation_tasks ON delegation_tasks.id = delegation_dispatches.task_id").
+		Where("delegation_tasks.swarm_id = ?", swarmID).
+		Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
 		Limit(limit).Find(&rows).Error
 	return rows, err
 }
@@ -1068,7 +1067,7 @@ func (s *Service) emitSwarmActivity(ctx context.Context, sessionID string, ev se
 	}
 }
 
-func (s *Service) emitSwarmSettledActivity(ctx context.Context, task *model.SwarmTask, workerSID, workerBotID string, status TaskStatus, resultJSON *string) {
+func (s *Service) emitSwarmSettledActivity(ctx context.Context, task *model.DelegationTask, workerSID, workerBotID string, status TaskStatus, resultJSON *string) {
 	if task == nil || strings.TrimSpace(task.CoordinatorSessionID) == "" {
 		return
 	}

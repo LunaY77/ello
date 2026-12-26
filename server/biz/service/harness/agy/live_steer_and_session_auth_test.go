@@ -387,6 +387,14 @@ func TestAGYLongLivedReuseSkipsReloadLiveSteersAndRoutesIdleEvents(t *testing.T)
 	}); err != nil {
 		t.Fatalf("seed session: %v", err)
 	}
+	for _, rid := range []string{"run_t1", "run_t2"} {
+		if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+			ID: rid, SessionID: sessID, BotID: botID, HarnessID: "agy",
+			Status: "completed", TriggerKind: "user", CreatedAt: now,
+		}); err != nil {
+			t.Fatalf("seed run %s: %v", rid, err)
+		}
+	}
 	jStore, err := daljournal.NewStore(daljournal.Options{BaseDir: filepath.Join(tmp, "sessions")})
 	if err != nil {
 		t.Fatalf("journal.NewStore: %v", err)

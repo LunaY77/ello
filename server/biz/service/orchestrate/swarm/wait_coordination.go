@@ -174,7 +174,7 @@ func (s *Service) PendingTaskWaiterCount() int {
 	return s.taskWaiters.count()
 }
 
-func (s *Service) wakeTaskWaiters(task *model.SwarmTask, status TaskStatus, inlineMessageID string) (bool, string) {
+func (s *Service) wakeTaskWaiters(task *model.DelegationTask, status TaskStatus, inlineMessageID string) (bool, string) {
 	if s == nil || s.taskWaiters == nil || task == nil {
 		return false, ""
 	}
@@ -186,7 +186,7 @@ func (s *Service) wakeTaskWaiters(task *model.SwarmTask, status TaskStatus, inli
 
 func (s *Service) consumeCoordinatorWakeIfApplicable(
 	ctx context.Context,
-	row *model.SwarmTask,
+	row *model.DelegationTask,
 	callerSessionID, callerRunID, alreadyConsumedMsgID string,
 ) string {
 	if strings.TrimSpace(alreadyConsumedMsgID) != "" {
@@ -273,15 +273,15 @@ func (s *Service) consumeCoordinatorWakeIfApplicable(
 	return msg.ID
 }
 
-func (s *Service) hydrateSingleTask(ctx context.Context, row *model.SwarmTask) (TaskView, error) {
-	views, err := s.hydrateTasks(ctx, []*model.SwarmTask{row})
+func (s *Service) hydrateSingleTask(ctx context.Context, row *model.DelegationTask) (TaskView, error) {
+	views, err := s.hydrateTasks(ctx, []*model.DelegationTask{row})
 	if err != nil {
 		return TaskView{}, err
 	}
 	return views[0], nil
 }
 
-func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]TaskView, error) {
+func (s *Service) hydrateTasks(ctx context.Context, rows []*model.DelegationTask) ([]TaskView, error) {
 	if len(rows) == 0 {
 		return []TaskView{}, nil
 	}
@@ -352,9 +352,9 @@ func (s *Service) hydrateTasks(ctx context.Context, rows []*model.SwarmTask) ([]
 		}
 	}
 	if len(activeDispIDSet) > 0 {
-		if dispRows, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Select(s.db.ReaderQuery.SwarmDispatch.ID, s.db.ReaderQuery.SwarmDispatch.ProgressNote).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.In(mapKeys(activeDispIDSet)...)).Find(); err == nil {
+		if dispRows, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Select(s.db.ReaderQuery.DelegationDispatch.ID, s.db.ReaderQuery.DelegationDispatch.ProgressNote).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.In(mapKeys(activeDispIDSet)...)).Find(); err == nil {
 			for _, dr := range dispRows {
 				if dr.ProgressNote != nil && strings.TrimSpace(*dr.ProgressNote) != "" {
 					maps.dispatchProgressNotes[dr.ID] = strings.TrimSpace(*dr.ProgressNote)
@@ -496,7 +496,7 @@ func (s *Service) hydrateAssignedSessionDiagnostics(ctx context.Context, session
 	return nil
 }
 
-func (s *Service) hydrateCoordinatorWakes(ctx context.Context, rows []*model.SwarmTask, maps *taskHydrationMaps) error {
+func (s *Service) hydrateCoordinatorWakes(ctx context.Context, rows []*model.DelegationTask, maps *taskHydrationMaps) error {
 	coordSIDSet := make(map[string]struct{}, len(rows))
 	dispIDSet := make(map[string]struct{}, len(rows))
 	for _, r := range rows {

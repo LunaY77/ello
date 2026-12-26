@@ -89,6 +89,22 @@ func (fx *adapterJournalFixture) seedSession(t *testing.T, sessionID string, har
 	}
 }
 
+func (fx *adapterJournalFixture) seedRun(t *testing.T, runID, sessionID string, harnessID sse.HarnessID) {
+	t.Helper()
+	now := fx.pair.NowISO()
+	if err := fx.pair.WriterDB.Create(&model.Run{
+		ID:          runID,
+		SessionID:   sessionID,
+		BotID:       "bot_hj_1",
+		HarnessID:   string(harnessID),
+		Status:      "running",
+		TriggerKind: "user",
+		CreatedAt:   now,
+	}).Error; err != nil {
+		t.Fatalf("seed run %s: %v", runID, err)
+	}
+}
+
 type journalItemSummary struct {
 	Seq      int64
 	ItemType string
@@ -164,6 +180,7 @@ func TestClaudeAdapterPersistsOrderedProcessJournalAndRedactsSecrets(t *testing.
 
 	fx := newAdapterJournalFixture(t)
 	fx.seedSession(t, "sess_claude_pj", sse.HarnessClaude)
+	fx.seedRun(t, "run_claude_pj_1", "sess_claude_pj", sse.HarnessClaude)
 
 	redactor := eventbus.NewSecretRedactor()
 	adapter := claude.NewAdapter(claude.Options{
@@ -245,6 +262,7 @@ func TestCodexAdapterPersistsPhasedProcessJournal(t *testing.T) {
 
 	fx := newAdapterJournalFixture(t)
 	fx.seedSession(t, "sess_codex_pj", sse.HarnessCodex)
+	fx.seedRun(t, "run_codex_pj_1", "sess_codex_pj", sse.HarnessCodex)
 
 	adapter := codex.NewAdapter(codex.Options{
 		Binary:             "codex",
@@ -305,6 +323,7 @@ func TestAgyAdapterPersistsProcessJournalIsolatesLoadReplayAndHandlesCancel(t *t
 
 	// 1. Interleaved thinking -> commentary -> tool_call -> tool_output -> thinking -> final answer.
 	fx.seedSession(t, "sess_agy_pj_1", sse.HarnessAgy)
+	fx.seedRun(t, "run_agy_pj_1", "sess_agy_pj_1", sse.HarnessAgy)
 	adapter := agy.NewAdapter(agy.Options{
 		Binary:             "agy",
 		CmdFactory:         helperCmdFactory("agy-acp-perm-options"),
@@ -356,6 +375,7 @@ func TestAgyAdapterPersistsProcessJournalIsolatesLoadReplayAndHandlesCancel(t *t
 	// 2. Multi-turn LoadSession replay isolation: historical notifications during
 	//    session/load must never be persisted to .v4.jsonl.
 	fx.seedSession(t, "sess_agy_pj_replay", sse.HarnessAgy)
+	fx.seedRun(t, "run_agy_pj_2", "sess_agy_pj_replay", sse.HarnessAgy)
 	replayAdapter := agy.NewAdapter(agy.Options{
 		Binary:             "agy",
 		CmdFactory:         helperCmdFactory("agy-acp-load-replay"),
@@ -390,6 +410,7 @@ func TestAgyAdapterPersistsProcessJournalIsolatesLoadReplayAndHandlesCancel(t *t
 
 	// 3. Cancelled AGY run still flushes partial streamed text to .v4.jsonl.
 	fx.seedSession(t, "sess_agy_pj_cancel", sse.HarnessAgy)
+	fx.seedRun(t, "run_agy_pj_cancel", "sess_agy_pj_cancel", sse.HarnessAgy)
 	cancelAdapter := agy.NewAdapter(agy.Options{
 		Binary:             "agy",
 		CmdFactory:         helperCmdFactory("agy-acp-concurrent"),
@@ -447,7 +468,9 @@ func TestNativeAdapterNoReplySilenceAndNormalTextPersistence(t *testing.T) {
 
 	fx := newAdapterJournalFixture(t)
 	fx.seedSession(t, "sess_native_nr_silent", sse.HarnessNative)
+	fx.seedRun(t, "run_native_nr_1", "sess_native_nr_silent", sse.HarnessNative)
 	fx.seedSession(t, "sess_native_nr_prose", sse.HarnessNative)
+	fx.seedRun(t, "run_native_nr_2", "sess_native_nr_prose", sse.HarnessNative)
 
 	script := provider.NewScriptedProvider(
 		provider.ScriptTurn{

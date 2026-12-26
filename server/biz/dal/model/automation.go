@@ -60,24 +60,3 @@ type AutomationRun struct {
 func (AutomationRun) TableName() string {
 	return "automation_runs"
 }
-
-// OnceWait represents a row in the once_waits table.
-type OnceWait struct {
-	ID              string  `gorm:"column:id;primaryKey"`
-	OwnerBotID      string  `gorm:"column:owner_bot_id;not null"`
-	OwnerSessionID  *string `gorm:"column:owner_session_id"`
-	WorkItemID      *string `gorm:"column:work_item_id"`
-	EventType       string  `gorm:"column:event_type;not null"`
-	EventFilterJSON string  `gorm:"column:event_filter_json;not null;default:'{}'"`
-	Prompt          string  `gorm:"column:prompt;not null;default:''"`
-	DeadlineAt      string  `gorm:"column:deadline_at;not null"`
-	State           string  `gorm:"column:state;not null;default:'armed'"`
-	OutcomeJSON     *string `gorm:"column:outcome_json"`
-	CreatedAt       string  `gorm:"column:created_at;not null"`
-	ConsumedAt      *string `gorm:"column:consumed_at"`
-}
-
-// TableName returns the SQLite table name for OnceWait.
-func (OnceWait) TableName() string {
-	return "once_waits"
-}

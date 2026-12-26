@@ -86,7 +86,7 @@ func newTestFixture(t *testing.T, runner scheduler.RunnerPort, quotaFn func() *s
 				DefaultHarnessID: string(sse.HarnessClaude), DefaultModel: strPtr("claude-sonnet-4-6"),
 				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 				ComputerTarget: "local", WhoCanAsk: "owner_only",
-				AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				AllowedSkillsJSON: "[]",
 				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 				CreatedAt: now, UpdatedAt: now,
 			},
@@ -95,7 +95,7 @@ func newTestFixture(t *testing.T, runner scheduler.RunnerPort, quotaFn func() *s
 				DefaultHarnessID: string(sse.HarnessCodex), DefaultModel: strPtr("gpt-5.4"),
 				DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 				ComputerTarget: "local", WhoCanAsk: "owner_only",
-				AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				AllowedSkillsJSON: "[]",
 				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 				CreatedAt: now, UpdatedAt: now,
 			},
@@ -429,7 +429,7 @@ func TestSessionBotOffersLifecycle(t *testing.T) {
 			ID: botAGY, Name: "AGY Proposer", NameKey: "agy proposer", Enabled: 1,
 			DefaultHarnessID: string(sse.HarnessAgy), DefaultPermissionMode: "accept_edits",
 			DefaultEffort: "medium", ComputerTarget: "local", WhoCanAsk: "owner_only",
-			AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			AllowedSkillsJSON: "[]",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,
 		})
@@ -731,6 +731,15 @@ func TestRunLifecycleRecordsActiveBranchRewindAndRestore(t *testing.T) {
 
 	run1 := "run_dag_1"
 	run2 := "run_dag_2"
+	nowRun := fx.db.NowISO()
+	for _, rid := range []string{run1, run2} {
+		if err := fx.db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+			ID: rid, SessionID: sess.ID, BotID: fx.botA, HarnessID: string(sse.HarnessAgy),
+			Status: "completed", TriggerKind: "user", CreatedAt: nowRun,
+		}); err != nil {
+			t.Fatalf("seed run %s: %v", rid, err)
+		}
+	}
 	u1, err := fx.svc.Journal().AppendItem(ctx, sessjournal.AppendItemParams{
 		SessionID: sess.ID, Role: "user", Content: "turn 1", RunID: &run1,
 	})
@@ -1548,6 +1557,12 @@ func TestBtwForkAnchorSkipsContiguousReasoningAndToolItems(t *testing.T) {
 	// Append 12 contiguous assistant reasoning + function_call items (Kind="item",
 	// Role="assistant") with zero visible dialogue text — well past 4 nodes.
 	runID := "run_tool_chain_1"
+	if err := fx.db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: runID, SessionID: parent.ID, BotID: fx.botA, HarnessID: string(sse.HarnessNative),
+		Status: "completed", TriggerKind: "user", CreatedAt: fx.db.NowISO(),
+	}); err != nil {
+		t.Fatalf("seed run %s: %v", runID, err)
+	}
 	var lastToolNode *model.SessionNode
 	for i := 1; i <= 6; i++ {
 		if _, err := fx.svc.Journal().AppendReasoning(ctx, sessjournal.AppendReasoningParams{
@@ -1619,6 +1634,12 @@ func TestBtwForkAnchorBatchSiblingCacheDoesNotSkipOrShortCircuitNewerDialogue(t 
 	n1 := appendTurn(t, fx, parent.ID, "user", "First parent turn n1", false)
 	n2 := appendTurn(t, fx, parent.ID, "assistant", "Second parent turn n2", false)
 	runID := "run_sibling_batch_1"
+	if err := fx.db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: runID, SessionID: parent.ID, BotID: fx.botA, HarnessID: string(sse.HarnessNative),
+		Status: "completed", TriggerKind: "user", CreatedAt: fx.db.NowISO(),
+	}); err != nil {
+		t.Fatalf("seed run %s: %v", runID, err)
+	}
 	toolAfterN2, err := fx.svc.Journal().AppendFunctionCall(ctx, sessjournal.AppendFunctionCallParams{
 		SessionID:  parent.ID,
 		CallID:     "call_after_n2",

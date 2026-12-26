@@ -4,7 +4,7 @@
 //
 // Lock ordering invariant (strictly acyclic):
 //  1. RunScheduler.LockSession(sessionID)  (reference-counted via pkg/keylock)
-//  2. RunScheduler.activeMu                (protects activeBySession / activeByRun)
+//  2. RunScheduler.activeMu                (protects closing / activeBySession / activeByRun / orphanCancels and serializes bgWG.Add(1) against Close())
 //  3. activeRunState.mu                    (protects per-run handle/cancel flags)
 //
 // Never acquire a session lock while holding activeMu or active.mu, and never
@@ -120,11 +120,15 @@ type RunScheduler struct {
 	sessionLocks *keylock.Map[string]
 
 	activeMu                sync.Mutex
+	closing                 bool
 	activeBySession         map[string]*activeRunState
 	activeByRun             map[string]*activeRunState
+	orphanCancels           []context.CancelFunc
 	consumedOrphanApprovals map[string]struct{}
 	orphanWakeCh            chan struct{}
 	lastRecoveryReport      StartupRecoveryReport
+
+	bgWG sync.WaitGroup
 
 	wakeMonitorMu           sync.Mutex
 	wakeMonitorCancel       context.CancelFunc
@@ -316,6 +320,16 @@ func (s *RunScheduler) LockSession(sessionID string) func() {
 	return s.sessionLocks.Lock(sessionID)
 }
 
+func (s *RunScheduler) isClosing() bool {
+	if s == nil {
+		return true
+	}
+	s.activeMu.Lock()
+	closing := s.closing
+	s.activeMu.Unlock()
+	return closing
+}
+
 // ActiveRunID returns the currently active in-memory run ID for sessionID, if any.
 func (s *RunScheduler) ActiveRunID(sessionID string) *string {
 	s.activeMu.Lock()
@@ -381,6 +395,10 @@ func (s *RunScheduler) SubmitMessage(
 	unlock := s.LockSession(sessionID)
 	defer unlock()
 
+	if s.isClosing() {
+		return RunSubmissionResult{}, errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
+
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {
 		return RunSubmissionResult{}, err
@@ -395,11 +413,16 @@ func (s *RunScheduler) SubmitMessage(
 	}
 
 	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := s.createQueuedRunRowLocked(ctx, sessRow, triggerKind, priority, runID, dispatchID); err != nil {
+		return RunSubmissionResult{}, err
+	}
 	node, err := s.appendUserTurnNode(ctx, sessRow, item, &runID)
 	if err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		return RunSubmissionResult{}, err
 	}
 	if err := s.spawnManagedRunLocked(ctx, sessRow, []RunInputItem{item}, triggerKind, priority, runID, dispatchID); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		return RunSubmissionResult{}, err
 	}
 	return RunSubmissionResult{
@@ -480,6 +503,10 @@ func (s *RunScheduler) ResumeSession(
 	unlock := s.LockSession(sessionID)
 	defer unlock()
 
+	if s.isClosing() {
+		return nil, errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
+
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -510,6 +537,7 @@ func (s *RunScheduler) ResumeSession(
 		return nil, err
 	}
 	if err := s.spawnManagedRunWithHandoffLocked(ctx, sessRow, inputs, triggerKind, PriorityInteractive, runID, dispatchID, handoffContext); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		for _, row := range consumedRows {
 			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
 		}
@@ -570,38 +598,34 @@ func (s *RunScheduler) prepareResumeInputsLocked(
 	pendingItems []*model.RunQueueItem,
 ) (runID string, inputs []RunInputItem, triggerKind string, dispatchID *string, consumedRows []*model.RunQueueItem, consumedNodes []*model.SessionNode, claimedApprovalID string, err error) {
 	if len(pendingItems) > 0 {
-		now := s.db.NowISO()
-		dueItems := make([]*model.RunQueueItem, 0, len(pendingItems))
-		for _, row := range pendingItems {
-			if row.NotBeforeAt != nil && *row.NotBeforeAt > now {
-				continue
-			}
-			dueItems = append(dueItems, row)
+		dueItems := append([]*model.RunQueueItem(nil), pendingItems...)
+		slices.SortStableFunc(dueItems, compareQueueItems)
+		batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
+		consumed, nodes, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
+		if cErr != nil {
+			return "", nil, "", nil, nil, nil, "", cErr
 		}
-		if len(dueItems) > 0 {
-			slices.SortStableFunc(dueItems, compareQueueItems)
-			batchRows, batchInputs := collectLeadingWorkItemWakeBatch(dueItems)
-			consumed, nodes, consumedRunID, cErr := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
-			if cErr != nil {
-				return "", nil, "", nil, nil, nil, "", cErr
-			}
-			lead := consumed[0]
-			trigger := lead.TriggerKind
-			if trigger == "" {
-				trigger = "user"
-			}
-			if lead.DispatchID != nil && trigger == "user" {
-				trigger = "delegation"
-			}
-			return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, nodes, "", nil
+		lead := consumed[0]
+		trigger := lead.TriggerKind
+		if trigger == "" {
+			trigger = "user"
 		}
+		if lead.DispatchID != nil && trigger == "user" {
+			trigger = "delegation"
+		}
+		return consumedRunID, batchInputs, trigger, lead.DispatchID, consumed, nodes, "", nil
 	}
 	if approvedItem := s.findRecentlyApprovedOrphanCard(ctx, sessRow.ID); approvedItem != nil {
 		if s.tryClaimOrphanApprovalLocked(ctx, sessRow.ID, approvedItem) {
 			s.preApproveRunnerForInboxItem(ctx, sessRow, approvedItem)
 			runID = constants.MustNewPrefixedID(constants.PrefixRun)
+			if cErr := s.createQueuedRunRowLocked(ctx, sessRow, "approval_resume", PriorityInteractive, runID, nil); cErr != nil {
+				s.unclaimOrphanApproval(approvedItem.ID)
+				return "", nil, "", nil, nil, nil, "", cErr
+			}
 			contInput := buildApprovalResumeInput(approvedItem)
 			if _, aErr := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); aErr != nil {
+				s.deleteQueuedRunRowLocked(ctx, runID)
 				s.unclaimOrphanApproval(approvedItem.ID)
 				return "", nil, "", nil, nil, nil, "", aErr
 			}
@@ -1184,6 +1208,16 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 	}
 	busDone := s.bus.Done()
 	watchCtx, cancelWatch := context.WithCancel(context.WithoutCancel(ctx))
+	s.activeMu.Lock()
+	if s.closing {
+		s.activeMu.Unlock()
+		cancelWatch()
+		return
+	}
+	s.orphanCancels = append(s.orphanCancels, cancelWatch)
+	s.bgWG.Add(1)
+	s.activeMu.Unlock()
+
 	subs := make([]*sse.Subscription, 0, len(sessionSet))
 	for sid := range sessionSet {
 		sub, err := s.bus.Subscribe(sid, "")
@@ -1191,9 +1225,19 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 			continue
 		}
 		subs = append(subs, sub)
+		s.activeMu.Lock()
+		if s.closing {
+			s.activeMu.Unlock()
+			sub.Close()
+			continue
+		}
+		s.bgWG.Add(1)
+		s.activeMu.Unlock()
+		subCopy := sub
 		gopool.CtxGo(watchCtx, func() {
+			defer s.bgWG.Done()
 			for {
-				item, ok := sub.Next(watchCtx)
+				item, ok := subCopy.Next(watchCtx)
 				if !ok {
 					return
 				}
@@ -1205,6 +1249,7 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 	}
 
 	gopool.CtxGo(watchCtx, func() {
+		defer s.bgWG.Done()
 		defer func() {
 			cancelWatch()
 			for _, sub := range subs {
@@ -1219,6 +1264,8 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 		for len(pending) > 0 {
 			wokeBySignal := false
 			select {
+			case <-watchCtx.Done():
+				return
 			case <-busDone:
 				return
 			case <-s.orphanWakeCh:
@@ -1230,6 +1277,9 @@ func (s *RunScheduler) startOrphanApprovalWatcher(ctx context.Context, orphans [
 					}
 				}
 			case <-timer.C:
+			}
+			if watchCtx.Err() != nil {
+				return
 			}
 
 			s.sweepPendingOrphanApprovals(watchCtx, pending)
@@ -1312,6 +1362,10 @@ func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.
 	unlock := s.LockSession(sessionID)
 	defer unlock()
 
+	if s.isClosing() {
+		return nil, errno.ServiceUnavailable.WithMessage("Session scheduler is shutting down.")
+	}
+
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -1327,8 +1381,13 @@ func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.
 	s.preApproveRunnerForInboxItem(ctx, sessRow, inboxRow)
 
 	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := s.createQueuedRunRowLocked(ctx, sessRow, "approval_resume", DefaultPriorityForTrigger("approval_resume"), runID, nil); err != nil {
+		s.unclaimOrphanApproval(inboxRow.ID)
+		return nil, err
+	}
 	contInput := buildApprovalResumeInput(inboxRow)
 	if _, err := s.appendUserTurnNode(ctx, sessRow, contInput, &runID); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		s.unclaimOrphanApproval(inboxRow.ID)
 		return nil, err
 	}
@@ -1341,6 +1400,7 @@ func (s *RunScheduler) ResumeAfterApproval(ctx context.Context, inboxRow *model.
 		runID,
 		nil,
 	); err != nil {
+		s.deleteQueuedRunRowLocked(ctx, runID)
 		s.unclaimOrphanApproval(inboxRow.ID)
 		return nil, err
 	}
@@ -1612,8 +1672,8 @@ func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunS
 // listInterruptedDispatches reports active delegation dispatches whose process
 // was interrupted by server restart without blindly re-running them.
 func (s *RunScheduler) listInterruptedDispatches(ctx context.Context) ([]string, map[string]struct{}, error) {
-	sd := s.db.ReaderQuery.SwarmDispatch
-	st := s.db.ReaderQuery.SwarmTask
+	sd := s.db.ReaderQuery.DelegationDispatch
+	st := s.db.ReaderQuery.DelegationTask
 	rows, err := sd.WithContext(ctx).
 		Join(st, sd.TaskID.EqCol(st.ID)).
 		Where(
@@ -1636,7 +1696,6 @@ func (s *RunScheduler) listInterruptedDispatches(ctx context.Context) ([]string,
 }
 
 func (s *RunScheduler) drainIdleQueuedSessions(ctx context.Context, alreadyResumed map[string]struct{}) ([]string, error) {
-	now := s.db.NowISO()
 	rq := s.db.ReaderQuery.RunQueueItem
 	qRows, err := rq.WithContext(ctx).
 		Where(rq.Status.Eq(string(QueueStatusQueued))).
@@ -1671,9 +1730,6 @@ func (s *RunScheduler) drainIdleQueuedSessions(ctx context.Context, alreadyResum
 
 	drained := make([]string, 0)
 	for _, item := range qRows {
-		if item.NotBeforeAt != nil && *item.NotBeforeAt > now {
-			continue
-		}
 		if _, skip := busy[item.SessionID]; skip {
 			continue
 		}

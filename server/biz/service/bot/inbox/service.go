@@ -237,7 +237,6 @@ func (s *Service) ensureChoiceBoundWorkItemInTx(
 	originBotID := in.BotID
 	wiRow := &model.WorkItem{
 		ID:          workItemID,
-		Depth:       1,
 		OwnerBotID:  in.BotID,
 		OriginBotID: &originBotID,
 		ProjectID:   projectID,

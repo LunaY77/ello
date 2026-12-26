@@ -45,13 +45,9 @@ func ResolveDeliveryOperationID(messageID string, sub ports.RunSubmissionResult)
 	return messageID
 }
 
-// BotMessageOutboxScope constructs the Outbox scope map for a bot_messages row,
-// omitting swarm_id when the message is pure point-to-point mail.
+// BotMessageOutboxScope constructs the Outbox scope map for a bot_messages row.
 func BotMessageOutboxScope(msg *model.BotMessage, fallbackSessionID string) map[string]string {
 	scope := map[string]string{"bot_id": msg.ToBotID}
-	if msg.SwarmID != nil && strings.TrimSpace(*msg.SwarmID) != "" {
-		scope["swarm_id"] = strings.TrimSpace(*msg.SwarmID)
-	}
 	if msg.ToSessionID != nil && strings.TrimSpace(*msg.ToSessionID) != "" {
 		scope["session_id"] = strings.TrimSpace(*msg.ToSessionID)
 	} else if strings.TrimSpace(fallbackSessionID) != "" {

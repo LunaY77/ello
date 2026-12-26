@@ -19,6 +19,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/app"
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -421,8 +422,14 @@ func TestSettingsOptimisticLockEventsAndBootstrap(t *testing.T) {
 	if err != nil || len(page.GetItems()) != 1 || page.GetResyncRequired() {
 		t.Fatalf("ListChanges(after=0) = (%+v, %v)", page, err)
 	}
-	_, _ = pair.ChangeEvents().Append(ctx, dal.OutboxEvent{Entity: "device", Action: dal.ChangeActionCreated, EntityID: "dev_1"})
-	_, _ = pair.ChangeEvents().Append(ctx, dal.OutboxEvent{Entity: "device", Action: dal.ChangeActionUpdated, EntityID: "dev_1"})
+	if err := pair.WriteTx(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		return []dal.OutboxEvent{
+			{Entity: "device", Action: dal.ChangeActionCreated, EntityID: "dev_1"},
+			{Entity: "device", Action: dal.ChangeActionUpdated, EntityID: "dev_1"},
+		}, nil
+	}); err != nil {
+		t.Fatalf("seed change_events: %v", err)
+	}
 	if err := pair.WriterDB.WithContext(ctx).Where("seq <= ?", 2).Delete(&model.ChangeEvent{}).Error; err != nil {
 		t.Fatalf("prune change_events: %v", err)
 	}

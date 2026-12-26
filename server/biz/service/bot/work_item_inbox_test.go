@@ -419,7 +419,8 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 	}
 
 	// Verify atomic change_events Outbox captured inbox transitions.
-	outboxEvents, err := db.ChangeEvents().ListAfter(ctx, 0, 100)
+	ce := db.ReaderQuery.ChangeEvent
+	outboxEvents, err := ce.WithContext(ctx).Where(ce.Seq.Gt(0)).Order(ce.Seq.Asc()).Limit(100).Find()
 	if err != nil || len(outboxEvents) < 10 {
 		t.Fatalf("expected >= 10 change_events in outbox, got %d err=%v", len(outboxEvents), err)
 	}
@@ -614,7 +615,6 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 	}
 
 	type wiNullCheck struct {
-		ParentIsNull  int
 		ProjectIsNull int
 		WaitIsNull    int
 		ClosedIsNull  int
@@ -624,7 +624,6 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 	var chk wiNullCheck
 	if err := db.ReaderDB.WithContext(ctx).Raw(`
 		SELECT
-			(parent_item_id IS NULL) AS parent_is_null,
 			(project_id IS NULL) AS project_is_null,
 			(waiting_note IS NULL) AS wait_is_null,
 			(closed_at IS NULL) AS closed_is_null,
@@ -634,7 +633,7 @@ func TestWorkItemUpdateSimpleSQLNullClearingAndZeroValues(t *testing.T) {
 	`, child.ID).Scan(&chk).Error; err != nil {
 		t.Fatalf("raw SQL work_items null check: %v", err)
 	}
-	if chk.ParentIsNull != 1 || chk.ProjectIsNull != 1 || chk.WaitIsNull != 1 ||
+	if chk.ProjectIsNull != 1 || chk.WaitIsNull != 1 ||
 		chk.ClosedIsNull != 1 || chk.Description != "" || chk.DoneMeans != "" {
 		t.Fatalf("SQLite work_items row did not persist real NULL / zero values: %+v", chk)
 	}
@@ -888,7 +887,7 @@ func TestWorkItemUnfinishedDelegationClosingGate(t *testing.T) {
 
 	now := db.NowISO()
 	taskID := constants.MustNewPrefixedID(constants.PrefixSwarmTask)
-	if err := db.WriterQuery.SwarmTask.WithContext(ctx).Create(&model.SwarmTask{
+	if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
 		ID:                   taskID,
 		SwarmID:              "swm_test",
 		CoordinatorSessionID: *b.HomeSessionID,
@@ -917,9 +916,9 @@ func TestWorkItemUnfinishedDelegationClosingGate(t *testing.T) {
 	}
 
 	// Completing the delegation unblocks closing without verification_receipts.
-	if _, err := db.WriterQuery.SwarmTask.WithContext(ctx).
-		Where(db.WriterQuery.SwarmTask.ID.Eq(taskID)).
-		Update(db.WriterQuery.SwarmTask.Status, "completed"); err != nil {
+	if _, err := db.WriterQuery.DelegationTask.WithContext(ctx).
+		Where(db.WriterQuery.DelegationTask.ID.Eq(taskID)).
+		Update(db.WriterQuery.DelegationTask.Status, "completed"); err != nil {
 		t.Fatalf("complete swarm task: %v", err)
 	}
 	closed, err := wiSvc.UpdateItem(ctx, item.ID, workitem.UpdateInput{

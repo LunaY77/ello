@@ -29,8 +29,6 @@ func newWorkItem(db *gorm.DB, opts ...gen.DOOption) workItem {
 	tableName := _workItem.workItemDo.TableName()
 	_workItem.ALL = field.NewAsterisk(tableName)
 	_workItem.ID = field.NewString(tableName, "id")
-	_workItem.ParentItemID = field.NewString(tableName, "parent_item_id")
-	_workItem.Depth = field.NewInt64(tableName, "depth")
 	_workItem.OwnerBotID = field.NewString(tableName, "owner_bot_id")
 	_workItem.OriginBotID = field.NewString(tableName, "origin_bot_id")
 	_workItem.ProjectID = field.NewString(tableName, "project_id")
@@ -47,8 +45,6 @@ func newWorkItem(db *gorm.DB, opts ...gen.DOOption) workItem {
 	_workItem.CreatedAt = field.NewString(tableName, "created_at")
 	_workItem.UpdatedAt = field.NewString(tableName, "updated_at")
 	_workItem.ClosedAt = field.NewString(tableName, "closed_at")
-	_workItem.VerificationPolicyJSON = field.NewString(tableName, "verification_policy_json")
-	_workItem.LatestReceiptID = field.NewString(tableName, "latest_receipt_id")
 	_workItem.SourceSessionID = field.NewString(tableName, "source_session_id")
 	_workItem.SourceNodeID = field.NewString(tableName, "source_node_id")
 
@@ -60,30 +56,26 @@ func newWorkItem(db *gorm.DB, opts ...gen.DOOption) workItem {
 type workItem struct {
 	workItemDo workItemDo
 
-	ALL                    field.Asterisk
-	ID                     field.String
-	ParentItemID           field.String
-	Depth                  field.Int64
-	OwnerBotID             field.String
-	OriginBotID            field.String
-	ProjectID              field.String
-	WorktreeID             field.String
-	SessionID              field.String
-	SwarmTaskID            field.String
-	Title                  field.String
-	Description            field.String
-	DoneMeans              field.String
-	Status                 field.String
-	WaitingNote            field.String
-	Priority               field.String
-	Revision               field.Int64
-	CreatedAt              field.String
-	UpdatedAt              field.String
-	ClosedAt               field.String
-	VerificationPolicyJSON field.String
-	LatestReceiptID        field.String
-	SourceSessionID        field.String
-	SourceNodeID           field.String
+	ALL             field.Asterisk
+	ID              field.String
+	OwnerBotID      field.String
+	OriginBotID     field.String
+	ProjectID       field.String
+	WorktreeID      field.String
+	SessionID       field.String
+	SwarmTaskID     field.String
+	Title           field.String
+	Description     field.String
+	DoneMeans       field.String
+	Status          field.String
+	WaitingNote     field.String
+	Priority        field.String
+	Revision        field.Int64
+	CreatedAt       field.String
+	UpdatedAt       field.String
+	ClosedAt        field.String
+	SourceSessionID field.String
+	SourceNodeID    field.String
 
 	fieldMap map[string]field.Expr
 }
@@ -101,8 +93,6 @@ func (w workItem) As(alias string) *workItem {
 func (w *workItem) updateTableName(table string) *workItem {
 	w.ALL = field.NewAsterisk(table)
 	w.ID = field.NewString(table, "id")
-	w.ParentItemID = field.NewString(table, "parent_item_id")
-	w.Depth = field.NewInt64(table, "depth")
 	w.OwnerBotID = field.NewString(table, "owner_bot_id")
 	w.OriginBotID = field.NewString(table, "origin_bot_id")
 	w.ProjectID = field.NewString(table, "project_id")
@@ -119,8 +109,6 @@ func (w *workItem) updateTableName(table string) *workItem {
 	w.CreatedAt = field.NewString(table, "created_at")
 	w.UpdatedAt = field.NewString(table, "updated_at")
 	w.ClosedAt = field.NewString(table, "closed_at")
-	w.VerificationPolicyJSON = field.NewString(table, "verification_policy_json")
-	w.LatestReceiptID = field.NewString(table, "latest_receipt_id")
 	w.SourceSessionID = field.NewString(table, "source_session_id")
 	w.SourceNodeID = field.NewString(table, "source_node_id")
 
@@ -147,10 +135,8 @@ func (w *workItem) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (w *workItem) fillFieldMap() {
-	w.fieldMap = make(map[string]field.Expr, 23)
+	w.fieldMap = make(map[string]field.Expr, 19)
 	w.fieldMap["id"] = w.ID
-	w.fieldMap["parent_item_id"] = w.ParentItemID
-	w.fieldMap["depth"] = w.Depth
 	w.fieldMap["owner_bot_id"] = w.OwnerBotID
 	w.fieldMap["origin_bot_id"] = w.OriginBotID
 	w.fieldMap["project_id"] = w.ProjectID
@@ -167,8 +153,6 @@ func (w *workItem) fillFieldMap() {
 	w.fieldMap["created_at"] = w.CreatedAt
 	w.fieldMap["updated_at"] = w.UpdatedAt
 	w.fieldMap["closed_at"] = w.ClosedAt
-	w.fieldMap["verification_policy_json"] = w.VerificationPolicyJSON
-	w.fieldMap["latest_receipt_id"] = w.LatestReceiptID
 	w.fieldMap["source_session_id"] = w.SourceSessionID
 	w.fieldMap["source_node_id"] = w.SourceNodeID
 }

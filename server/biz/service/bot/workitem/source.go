@@ -457,13 +457,13 @@ func (s *Service) markSwarmAuthorizedSessions(
 	candidateIDs []string,
 	allowed map[string]bool,
 ) {
-	// 1. swarm_tasks coordinator_session_id or assigned_session_id
+	// 1. delegation_tasks coordinator_session_id or assigned_session_id
 	var taskPairs []struct {
 		CoordinatorSessionID string
 		AssignedSessionID    *string
 	}
 	if err := s.db.ReaderDB.WithContext(ctx).
-		Table("swarm_tasks").
+		Table("delegation_tasks").
 		Select("coordinator_session_id, assigned_session_id").
 		Where("swarm_id = ? AND (coordinator_session_id IN ? OR assigned_session_id IN ?)", swarmID, candidateIDs, candidateIDs).
 		Scan(&taskPairs).Error; err == nil {
@@ -477,12 +477,12 @@ func (s *Service) markSwarmAuthorizedSessions(
 		}
 	}
 
-	// 2. swarm_dispatches.session_id joined to swarm_tasks
+	// 2. delegation_dispatches.session_id joined to delegation_tasks
 	var dispSIDs []string
 	if err := s.db.ReaderDB.WithContext(ctx).
-		Table("swarm_dispatches AS d").
+		Table("delegation_dispatches AS d").
 		Select("d.session_id").
-		Joins("JOIN swarm_tasks AS t ON t.id = d.task_id").
+		Joins("JOIN delegation_tasks AS t ON t.id = d.task_id").
 		Where("t.swarm_id = ? AND d.session_id IN ?", swarmID, candidateIDs).
 		Pluck("d.session_id", &dispSIDs).Error; err == nil {
 		for _, sid := range dispSIDs {

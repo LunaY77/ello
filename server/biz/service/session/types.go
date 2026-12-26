@@ -255,22 +255,30 @@ type ListResponse struct {
 	Total      int32      `json:"total"`
 }
 
+// ConnectorRouteBinding binds a newly created session atomically to a
+// persistent (connector_id, peer_id, bot_id) row in connector_routes.
+type ConnectorRouteBinding struct {
+	ConnectorID string
+	PeerID      string
+}
+
 // CreateRequest defines parameters for POST /v1/sessions.
 type CreateRequest struct {
-	BotID                  string         `json:"bot_id"`
-	SessionKind            Kind           `json:"session_kind,omitempty"`
-	ProjectID              *string        `json:"project_id,omitempty"`
-	WorktreeID             *string        `json:"worktree_id,omitempty"`
-	OriginBotID            *string        `json:"origin_bot_id,omitempty"`
-	OriginAutomationID     *string        `json:"origin_automation_id,omitempty"`
-	HarnessID              *sse.HarnessID `json:"harness_id,omitempty"`
-	Title                  string         `json:"title,omitempty"`
-	Ephemeral              *bool          `json:"ephemeral,omitempty"`
-	ModelOverride          *string        `json:"model_override,omitempty"`
-	EffortOverride         *string        `json:"effort_override,omitempty"`
-	FastOverride           *bool          `json:"fast_override,omitempty"`
-	PermissionModeOverride *string        `json:"permission_mode_override,omitempty"`
-	ComputerTargetOverride *string        `json:"computer_target_override,omitempty"`
+	BotID                  string                 `json:"bot_id"`
+	SessionKind            Kind                   `json:"session_kind,omitempty"`
+	ProjectID              *string                `json:"project_id,omitempty"`
+	WorktreeID             *string                `json:"worktree_id,omitempty"`
+	OriginBotID            *string                `json:"origin_bot_id,omitempty"`
+	OriginAutomationID     *string                `json:"origin_automation_id,omitempty"`
+	HarnessID              *sse.HarnessID         `json:"harness_id,omitempty"`
+	Title                  string                 `json:"title,omitempty"`
+	Ephemeral              *bool                  `json:"ephemeral,omitempty"`
+	ModelOverride          *string                `json:"model_override,omitempty"`
+	EffortOverride         *string                `json:"effort_override,omitempty"`
+	FastOverride           *bool                  `json:"fast_override,omitempty"`
+	PermissionModeOverride *string                `json:"permission_mode_override,omitempty"`
+	ComputerTargetOverride *string                `json:"computer_target_override,omitempty"`
+	ConnectorRoute         *ConnectorRouteBinding `json:"-"`
 }
 
 // OptionalField tracks explicit field presence (including explicit null) in PATCH requests.

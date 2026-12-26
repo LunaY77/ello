@@ -136,7 +136,7 @@ func newHertzTestHarness(t *testing.T) *hertzTestHarness {
 		}
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: botID, Name: "hertz-bot", NameKey: "hertz-bot", Role: "worker",
-			AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			AllowedSkillsJSON: "[]",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -574,8 +574,8 @@ func TestInternalBrowserThreeTierPermissionsAndInlineApproval(t *testing.T) {
 			ID: botID, Name: "perm3-bot", NameKey: "perm3-bot", Role: "worker",
 			DefaultPermissionMode: "full_access",
 			ComputerTarget:        "cloud",
-			AllowedSkillsJSON:     "[]", PatrolConfigJSON: "{}",
-			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
+			AllowedSkillsJSON:     "[]",
+			MemTidyConfigJSON:     "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
 		}
@@ -1008,7 +1008,7 @@ func TestInternalBrowserOpenURLInitialNavEnforcesGotoPermissionAndApproval(t *te
 	if err := dbPair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: botID, Name: "init-nav-bot", NameKey: "init-nav-bot", Role: "worker",
-			AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			AllowedSkillsJSON: "[]",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -1226,7 +1226,7 @@ func TestPublicBrowserRoutesEnforceRoleAgentRunBoundariesAndHandoffResumeAlias(t
 		for _, bid := range []string{botID, otherBotID} {
 			if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 				ID: bid, Name: bid, NameKey: bid, Role: "worker",
-				AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+				AllowedSkillsJSON: "[]",
 				MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", CreatedAt: now, UpdatedAt: now,
 			}); err != nil {
 				return nil, err

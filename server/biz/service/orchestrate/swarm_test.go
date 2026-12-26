@@ -332,8 +332,8 @@ func TestDelegateOrphanRecoveryActiveRunStatusAndReassign(t *testing.T) {
 		}); err != nil {
 			return nil, err
 		}
-		if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(spawnOrphan.Dispatch.ID)).
-			UpdateSimple(tx.SwarmDispatch.RunID.Value(runInterruptedID)); err != nil {
+		if _, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(spawnOrphan.Dispatch.ID)).
+			UpdateSimple(tx.DelegationDispatch.RunID.Value(runInterruptedID)); err != nil {
 			return nil, err
 		}
 		if err := tx.Run.WithContext(ctx).Create(&model.Run{
@@ -342,8 +342,8 @@ func TestDelegateOrphanRecoveryActiveRunStatusAndReassign(t *testing.T) {
 		}); err != nil {
 			return nil, err
 		}
-		if _, err := tx.SwarmDispatch.WithContext(ctx).Where(tx.SwarmDispatch.ID.Eq(spawnAlive.Dispatch.ID)).
-			UpdateSimple(tx.SwarmDispatch.RunID.Value(runAliveID)); err != nil {
+		if _, err := tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(spawnAlive.Dispatch.ID)).
+			UpdateSimple(tx.DelegationDispatch.RunID.Value(runAliveID)); err != nil {
 			return nil, err
 		}
 		return nil, tx.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{

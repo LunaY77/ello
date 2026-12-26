@@ -16,7 +16,10 @@ import (
 
 // DefaultIdempotencyTTL is the default retention window (24h) for stored
 // Idempotency-Key responses.
-const DefaultIdempotencyTTL = 24 * time.Hour
+const (
+	DefaultIdempotencyTTL    = 24 * time.Hour
+	idempotencyPurgeBatchCap = 1000
+)
 
 // IdempotencyKeyRepo provides typed lookup, conflict detection, atomic
 // reservation, and expiry cleanup for idempotency_keys.
@@ -198,36 +201,34 @@ func (r *IdempotencyKeyRepo) TryReserve(
 	return reserved, nil
 }
 
-// PurgeExpired removes all idempotency_keys rows whose expires_at <= now.
+// PurgeExpired removes expired idempotency_keys rows in bounded index-backed
+// batches using idx_idempotency_keys_expires so maintenance sweeps never scan
+// the full table or exceed SQLite's bind-variable limit.
 func (r *IdempotencyKeyRepo) PurgeExpired(ctx context.Context) (int64, error) {
-	nowTime := r.pair.Now()
-	var deleted int64
-	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		ik := tx.IdempotencyKey
-		rows, listErr := ik.WithContext(ctx).Select(ik.IdemKey, ik.ExpiresAt).Find()
-		if listErr != nil {
-			return nil, fmt.Errorf("scan idempotency_keys for expiry purge: %w", listErr)
-		}
-		expiredKeys := make([]string, 0, len(rows))
-		for _, row := range rows {
-			if isTimestampExpired(row.ExpiresAt, nowTime) {
-				expiredKeys = append(expiredKeys, row.IdemKey)
+	nowISO := r.pair.NowISO()
+	var totalDeleted int64
+	for {
+		var batchDeleted int64
+		err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
+			res := tx.UnderlyingDB().WithContext(ctx).Exec(
+				"DELETE FROM idempotency_keys WHERE idem_key IN (SELECT idem_key FROM idempotency_keys WHERE expires_at <= ? LIMIT ?)",
+				nowISO,
+				idempotencyPurgeBatchCap,
+			)
+			if res.Error != nil {
+				return nil, fmt.Errorf("purge expired idempotency_keys: %w", res.Error)
 			}
-		}
-		if len(expiredKeys) == 0 {
+			batchDeleted = res.RowsAffected
 			return nil, nil
+		})
+		if err != nil {
+			return totalDeleted, err
 		}
-		res, delErr := ik.WithContext(ctx).Where(ik.IdemKey.In(expiredKeys...)).Delete()
-		if delErr != nil {
-			return nil, fmt.Errorf("purge expired idempotency_keys: %w", delErr)
+		totalDeleted += batchDeleted
+		if batchDeleted < idempotencyPurgeBatchCap {
+			return totalDeleted, nil
 		}
-		deleted = res.RowsAffected
-		return nil, nil
-	})
-	if err != nil {
-		return 0, err
 	}
-	return deleted, nil
 }
 
 func isTimestampExpired(raw string, nowTime time.Time) bool {

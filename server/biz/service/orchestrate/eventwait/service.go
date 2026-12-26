@@ -2,6 +2,7 @@ package eventwait
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -139,19 +140,38 @@ func (s *Service) notifyScheduled() {
 	}
 }
 
+func validateWaitKind(kind WaitKind) error {
+	if kind == "approval_resolved" {
+		return errno.ValidationError.WithMessage(
+			"wait_kind \"approval_resolved\" is not supported; allowed: delegate_settled|mail_reply|timer|external_event.",
+		)
+	}
+	if !isValidWaitKind(kind) {
+		return errno.ValidationError.WithMessage(
+			fmt.Sprintf("Invalid wait_kind %q (allowed: delegate_settled|mail_reply|timer|external_event).", kind),
+		)
+	}
+	return nil
+}
+
+func normalizeOptionalDeadlineISO(raw *string) (string, bool, error) {
+	cleaned := ports.CleanOptionalText(raw)
+	if cleaned == nil {
+		return "", false, nil
+	}
+	parsed, err := dal.ParseISO(*cleaned)
+	if err != nil {
+		return "", false, errno.ValidationError.WithMessage("deadline_at must be a valid RFC3339 timestamp.")
+	}
+	return dal.FormatISO(parsed), true, nil
+}
+
 // Create registers a persistent event wait in SQLite. Callers can immediately
 // end their current turn and sleep; either an early matching event or the
 // optional deadline alarm will wake TargetSessionID exactly once.
 func (s *Service) Create(ctx context.Context, in CreateInput) (*View, error) {
-	if in.WaitKind == WaitKindApprovalResolved {
-		return nil, errno.ValidationError.WithMessage(
-			"wait_kind \"approval_resolved\" is not supported; allowed: delegate_settled|mail_reply|timer|external_event.",
-		)
-	}
-	if !isCreatableWaitKind(in.WaitKind) {
-		return nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid wait_kind %q (allowed: delegate_settled|mail_reply|timer|external_event).", in.WaitKind),
-		)
+	if err := validateWaitKind(in.WaitKind); err != nil {
+		return nil, err
 	}
 	targetBotID := strings.TrimSpace(in.TargetBotID)
 	targetSessionID := strings.TrimSpace(in.TargetSessionID)
@@ -215,7 +235,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*View, error) {
 // CreateInTx inserts a persistent event_waits row inside an existing WriteTx
 // (used by Delegate start/followup to arm a wait atomically with dispatch creation).
 // If the referenced event has already settled in SQLite, the row is created
-// directly in resolved_by_event so callers never hang on a missed race.
+// directly in resolved_by_event with structured outcome_json so callers never
+// hang on a missed race.
 func (s *Service) CreateInTx(
 	ctx context.Context,
 	tx *query.Query,
@@ -224,31 +245,39 @@ func (s *Service) CreateInTx(
 	deadlineISO *string,
 	nowISO string,
 ) (*model.EventWait, []dal.OutboxEvent, error) {
-	if in.WaitKind == WaitKindApprovalResolved {
-		return nil, nil, errno.ValidationError.WithMessage(
-			"wait_kind \"approval_resolved\" is not supported; allowed: delegate_settled|mail_reply|timer|external_event.",
-		)
+	if err := validateWaitKind(in.WaitKind); err != nil {
+		return nil, nil, err
 	}
-	if !isCreatableWaitKind(in.WaitKind) {
-		return nil, nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid wait_kind %q (allowed: delegate_settled|mail_reply|timer|external_event).", in.WaitKind),
-		)
+	var normDeadline *string
+	if normStr, ok, err := normalizeOptionalDeadlineISO(deadlineISO); err != nil {
+		return nil, nil, err
+	} else if ok {
+		normDeadline = &normStr
 	}
 	if waitID == "" {
-		var err error
-		waitID, err = constants.NewPrefixedID(constants.PrefixEventWait)
-		if err != nil {
-			return nil, nil, err
+		var idErr error
+		waitID, idErr = constants.NewPrefixedID(constants.PrefixEventWait)
+		if idErr != nil {
+			return nil, nil, idErr
 		}
 	}
 	state := WaitStateActive
-	var resolvedAt *string
+	var (
+		resolvedAt  *string
+		outcomeJSON *string
+	)
 	if alreadySettled, sErr := s.checkAlreadySettledInTx(ctx, tx, in.WaitKind, in.MatchRefID); sErr != nil {
 		return nil, nil, sErr
 	} else if alreadySettled {
 		state = WaitStateResolvedByEvent
 		ts := nowISO
 		resolvedAt = &ts
+		out := marshalOutcomeJSON(map[string]any{
+			"reason":       "already_settled",
+			"wait_kind":    string(in.WaitKind),
+			"match_ref_id": strings.TrimSpace(in.MatchRefID),
+		})
+		outcomeJSON = &out
 	}
 
 	tp := strings.TrimSpace(in.Traceparent)
@@ -261,16 +290,22 @@ func (s *Service) CreateInTx(
 		}
 	}
 
+	var targetSessionPtr *string
+	if cleanSID := strings.TrimSpace(in.TargetSessionID); cleanSID != "" {
+		targetSessionPtr = &cleanSID
+	}
 	row := &model.EventWait{
 		ID:              waitID,
 		TargetBotID:     strings.TrimSpace(in.TargetBotID),
-		TargetSessionID: strings.TrimSpace(in.TargetSessionID),
+		TargetSessionID: targetSessionPtr,
 		WorkItemID:      ports.CleanOptionalText(in.WorkItemID),
 		WaitKind:        string(in.WaitKind),
 		MatchRefID:      strings.TrimSpace(in.MatchRefID),
-		DeadlineAt:      deadlineISO,
+		EventFilterJSON: "{}",
+		DeadlineAt:      normDeadline,
 		PromptNote:      strings.TrimSpace(in.PromptNote),
 		State:           string(state),
+		OutcomeJSON:     outcomeJSON,
 		Traceparent:     tp,
 		Tracestate:      ts,
 		CreatedAt:       nowISO,
@@ -279,13 +314,7 @@ func (s *Service) CreateInTx(
 	if err := tx.EventWait.WithContext(ctx).Create(row); err != nil {
 		return nil, nil, err
 	}
-	scope := map[string]string{
-		"bot_id":     row.TargetBotID,
-		"session_id": row.TargetSessionID,
-	}
-	if row.WorkItemID != nil {
-		scope["work_item_id"] = *row.WorkItemID
-	}
+	scope := buildEventWaitOutboxScope(row)
 	evs := []dal.OutboxEvent{{
 		Entity:   "event_wait",
 		Action:   dal.ChangeActionCreated,
@@ -314,9 +343,9 @@ func (s *Service) checkAlreadySettledInTx(
 	}
 	switch kind {
 	case WaitKindDelegateSettled:
-		disp, err := tx.SwarmDispatch.WithContext(ctx).
-			Select(tx.SwarmDispatch.Status).
-			Where(tx.SwarmDispatch.ID.Eq(ref)).
+		disp, err := tx.DelegationDispatch.WithContext(ctx).
+			Select(tx.DelegationDispatch.Status).
+			Where(tx.DelegationDispatch.ID.Eq(ref)).
 			First()
 		if err == nil && disp != nil {
 			return disp.Status == "completed" || disp.Status == "failed" || disp.Status == "cancelled", nil
@@ -324,9 +353,9 @@ func (s *Service) checkAlreadySettledInTx(
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, err
 		}
-		task, err := tx.SwarmTask.WithContext(ctx).
-			Select(tx.SwarmTask.Status).
-			Where(tx.SwarmTask.ID.Eq(ref)).
+		task, err := tx.DelegationTask.WithContext(ctx).
+			Select(tx.DelegationTask.Status).
+			Where(tx.DelegationTask.ID.Eq(ref)).
 			First()
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
@@ -346,18 +375,6 @@ func (s *Service) checkAlreadySettledInTx(
 			return false, err
 		}
 		return cnt > 0, nil
-	case WaitKindApprovalResolved:
-		item, err := tx.InboxItem.WithContext(ctx).
-			Select(tx.InboxItem.State).
-			Where(tx.InboxItem.ID.Eq(ref)).
-			First()
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return item.State != "pending", nil
 	}
 	return false, nil
 }
@@ -409,6 +426,7 @@ func (s *Service) Cancel(ctx context.Context, waitID, callerBotID string) (*View
 		return nil, errno.ValidationError.WithMessage("wait_id is required.")
 	}
 	now := s.db.NowISO()
+	outcomeJSON := marshalOutcomeJSON(map[string]any{"reason": "cancelled"})
 	var updated *model.EventWait
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		ew := tx.EventWait
@@ -432,27 +450,25 @@ func (s *Service) Cancel(ctx context.Context, waitID, callerBotID string) (*View
 			Where(ew.ID.Eq(cleanID), ew.State.Eq(string(WaitStateActive))).
 			UpdateSimple(
 				ew.State.Value(string(WaitStateCancelled)),
+				ew.OutcomeJSON.Value(outcomeJSON),
 				ew.ResolvedAt.Value(now),
 			)
 		if uErr != nil {
 			return nil, uErr
 		}
 		row.State = string(WaitStateCancelled)
+		row.OutcomeJSON = &outcomeJSON
 		ts := now
 		row.ResolvedAt = &ts
 		updated = row
 		if upd.RowsAffected == 0 {
 			return nil, nil
 		}
-		scope := map[string]string{"bot_id": row.TargetBotID, "session_id": row.TargetSessionID}
-		if row.WorkItemID != nil {
-			scope["work_item_id"] = *row.WorkItemID
-		}
 		return []dal.OutboxEvent{{
 			Entity:   "event_wait",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: row.ID,
-			Scope:    scope,
+			Scope:    buildEventWaitOutboxScope(row),
 			Patch: eventWaitOutboxPatch{
 				WaitKind:   row.WaitKind,
 				MatchRefID: row.MatchRefID,
@@ -469,9 +485,10 @@ func (s *Service) Cancel(ctx context.Context, waitID, callerBotID string) (*View
 }
 
 // ResolveMatchingInTx atomically marks every active event_wait matching
-// (waitKind, matchRefIDs) as resolved_by_event inside the caller's WriteTx.
-// Because the row leaves state='active' in the same transaction as the domain
-// event, any armed deadline_at alarm is immediately voided with zero double-wake.
+// (waitKind, matchRefIDs) as resolved_by_event inside the caller's WriteTx and
+// records a structured outcome_json summary. Because the row leaves
+// state='active' in the same transaction as the domain event, any armed
+// deadline_at alarm is immediately voided with zero double-wake.
 func (s *Service) ResolveMatchingInTx(
 	ctx context.Context,
 	tx *query.Query,
@@ -479,58 +496,81 @@ func (s *Service) ResolveMatchingInTx(
 	matchRefIDs []string,
 	now string,
 ) ([]ports.ResolvedEventWait, []dal.OutboxEvent, error) {
+	return s.resolveMatchingInTxWithSummary(ctx, tx, waitKind, matchRefIDs, "", now)
+}
+
+func (s *Service) resolveMatchingInTxWithSummary(
+	ctx context.Context,
+	tx *query.Query,
+	waitKind string,
+	matchRefIDs []string,
+	outcomeSummary string,
+	now string,
+) ([]ports.ResolvedEventWait, []dal.OutboxEvent, error) {
 	refs := dedupeNonEmpty(matchRefIDs)
-	if len(refs) == 0 || strings.TrimSpace(waitKind) == "" {
+	cleanKind := strings.TrimSpace(waitKind)
+	if len(refs) == 0 || cleanKind == "" {
 		return nil, nil, nil
 	}
 	ew := tx.EventWait
-	rows, err := ew.WithContext(ctx).
+	q := ew.WithContext(ctx).
 		Where(
 			ew.State.Eq(string(WaitStateActive)),
-			ew.WaitKind.Eq(strings.TrimSpace(waitKind)),
+			ew.WaitKind.Eq(cleanKind),
 			ew.MatchRefID.In(refs...),
-		).
-		Order(ew.CreatedAt.Asc(), ew.ID.Asc()).
-		Find()
+		)
+	// Filter-based automation waits (wait_*) are dispatched via automation's
+	// filtered external-event matcher so they are never double-claimed here.
+	if cleanKind == string(WaitKindExternalEvent) {
+		q = q.Where(ew.ID.NotLike(constants.PrefixOnceWait + "%"))
+	}
+	rows, err := q.Order(ew.CreatedAt.Asc(), ew.ID.Asc()).Find()
 	if err != nil || len(rows) == 0 {
 		return nil, nil, err
 	}
-	ids := make([]string, len(rows))
-	for i, r := range rows {
-		ids[i] = r.ID
-	}
-	if _, uErr := ew.WithContext(ctx).
-		Where(ew.ID.In(ids...), ew.State.Eq(string(WaitStateActive))).
-		UpdateSimple(
-			ew.State.Value(string(WaitStateResolvedByEvent)),
-			ew.ResolvedAt.Value(now),
-		); uErr != nil {
-		return nil, nil, uErr
-	}
-	resolved := make([]ports.ResolvedEventWait, len(rows))
-	events := make([]dal.OutboxEvent, len(rows))
-	for i, r := range rows {
-		resolved[i] = ports.ResolvedEventWait{
+
+	resolved := make([]ports.ResolvedEventWait, 0, len(rows))
+	events := make([]dal.OutboxEvent, 0, len(rows))
+	for _, r := range rows {
+		payload := map[string]any{
+			"reason":       "resolved_by_event",
+			"wait_kind":    r.WaitKind,
+			"match_ref_id": r.MatchRefID,
+		}
+		if trimmedSummary := strings.TrimSpace(outcomeSummary); trimmedSummary != "" {
+			payload["summary"] = trimmedSummary
+		}
+		outcomeStr := marshalOutcomeJSON(payload)
+		upd, uErr := ew.WithContext(ctx).
+			Where(ew.ID.Eq(r.ID), ew.State.Eq(string(WaitStateActive))).
+			UpdateSimple(
+				ew.State.Value(string(WaitStateResolvedByEvent)),
+				ew.OutcomeJSON.Value(outcomeStr),
+				ew.ResolvedAt.Value(now),
+			)
+		if uErr != nil {
+			return nil, nil, uErr
+		}
+		if upd.RowsAffected == 0 {
+			continue
+		}
+		resolved = append(resolved, ports.ResolvedEventWait{
 			ID:              r.ID,
 			TargetBotID:     r.TargetBotID,
-			TargetSessionID: r.TargetSessionID,
+			TargetSessionID: derefSessionID(r.TargetSessionID),
 			WorkItemID:      r.WorkItemID,
 			WaitKind:        r.WaitKind,
 			MatchRefID:      r.MatchRefID,
 			PromptNote:      r.PromptNote,
 			Traceparent:     r.Traceparent,
 			Tracestate:      r.Tracestate,
-		}
-		scope := map[string]string{"bot_id": r.TargetBotID, "session_id": r.TargetSessionID}
-		if r.WorkItemID != nil {
-			scope["work_item_id"] = *r.WorkItemID
-		}
+		})
 		ts := now
-		events[i] = dal.OutboxEvent{
+		events = append(events, dal.OutboxEvent{
 			Entity:   "event_wait",
 			Action:   dal.ChangeActionStateChanged,
 			EntityID: r.ID,
-			Scope:    scope,
+			Scope:    buildEventWaitOutboxScope(r),
 			Patch: eventWaitOutboxPatch{
 				WaitKind:   r.WaitKind,
 				MatchRefID: r.MatchRefID,
@@ -538,7 +578,7 @@ func (s *Service) ResolveMatchingInTx(
 				DeadlineAt: r.DeadlineAt,
 				ResolvedAt: &ts,
 			},
-		}
+		})
 	}
 	return resolved, events, nil
 }
@@ -555,7 +595,8 @@ func (s *Service) ResolveExternalEvent(
 }
 
 // ResolveMatching is a standalone convenience wrapper that commits an atomic
-// early event resolution and dispatches wakes to all matched target sessions.
+// early event resolution (persisting outcomeSummary in outcome_json) and
+// dispatches wakes to all matched target sessions.
 func (s *Service) ResolveMatching(
 	ctx context.Context,
 	waitKind WaitKind,
@@ -565,7 +606,7 @@ func (s *Service) ResolveMatching(
 	now := s.db.NowISO()
 	var resolved []ports.ResolvedEventWait
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-		r, evs, err := s.ResolveMatchingInTx(ctx, tx, string(waitKind), matchRefIDs, now)
+		r, evs, err := s.resolveMatchingInTxWithSummary(ctx, tx, string(waitKind), matchRefIDs, outcomeSummary, now)
 		if err != nil {
 			return nil, err
 		}
@@ -612,9 +653,9 @@ func (s *Service) DispatchResolvedWakes(
 }
 
 // SweepDueTimeouts scans persisted active event_waits whose deadline_at <= now,
-// atomically claims each row via CAS (`state='active' -> 'timed_out'`), inspects
-// live status of the waited target, and wakes target_session_id with a
-// structured timeout event.
+// atomically claims each row via CAS (`state='active' -> 'timed_out'`), persists
+// structured timeout diagnostics into outcome_json, and wakes target_session_id
+// with a structured timeout event.
 func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, error) {
 	if s == nil || s.db == nil {
 		return 0, nil
@@ -626,6 +667,7 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 			ew.State.Eq(string(WaitStateActive)),
 			ew.DeadlineAt.IsNotNull(),
 			ew.DeadlineAt.Lte(nowISO),
+			ew.ID.NotLike(constants.PrefixOnceWait+"%"),
 		).
 		Order(ew.DeadlineAt.Asc(), ew.ID.Asc()).
 		Limit(100).
@@ -636,12 +678,23 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 
 	fired := 0
 	for _, cand := range dueRows {
+		liveStatus := s.inspectLiveTargetStatus(ctx, WaitKind(cand.WaitKind), cand.MatchRefID)
+		outcomePayload := map[string]any{
+			"reason":      "timed_out",
+			"live_status": liveStatus,
+		}
+		if cand.DeadlineAt != nil {
+			outcomePayload["deadline_at"] = *cand.DeadlineAt
+		}
+		outcomeStr := marshalOutcomeJSON(outcomePayload)
+
 		claimed := false
 		if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 			upd, uErr := tx.EventWait.WithContext(ctx).
 				Where(tx.EventWait.ID.Eq(cand.ID), tx.EventWait.State.Eq(string(WaitStateActive))).
 				UpdateSimple(
 					tx.EventWait.State.Value(string(WaitStateTimedOut)),
+					tx.EventWait.OutcomeJSON.Value(outcomeStr),
 					tx.EventWait.ResolvedAt.Value(nowISO),
 				)
 			if uErr != nil {
@@ -651,16 +704,12 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 				return nil, nil
 			}
 			claimed = true
-			scope := map[string]string{"bot_id": cand.TargetBotID, "session_id": cand.TargetSessionID}
-			if cand.WorkItemID != nil {
-				scope["work_item_id"] = *cand.WorkItemID
-			}
 			ts := nowISO
 			return []dal.OutboxEvent{{
 				Entity:   "event_wait",
 				Action:   dal.ChangeActionStateChanged,
 				EntityID: cand.ID,
-				Scope:    scope,
+				Scope:    buildEventWaitOutboxScope(cand),
 				Patch: eventWaitOutboxPatch{
 					WaitKind:   cand.WaitKind,
 					MatchRefID: cand.MatchRefID,
@@ -677,11 +726,11 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 			continue
 		}
 		fired++
-		if s.scheduler != nil && strings.TrimSpace(cand.TargetSessionID) != "" {
-			liveStatus := s.inspectLiveTargetStatus(ctx, WaitKind(cand.WaitKind), cand.MatchRefID)
+		targetSID := derefSessionID(cand.TargetSessionID)
+		if s.scheduler != nil && strings.TrimSpace(targetSID) != "" {
 			text := formatTimeoutWakeText(cand, liveStatus)
 			if _, wErr := s.scheduler.SubmitMessage(context.WithoutCancel(ctx), ports.RunSubmissionRequest{
-				SessionID:    cand.TargetSessionID,
+				SessionID:    targetSID,
 				InputID:      "ewait:timeout:" + cand.ID,
 				Text:         text,
 				SourceKind:   "event_wait",
@@ -691,7 +740,7 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 				Tracestate:   optionalNonEmptyString(cand.Tracestate),
 			}); wErr != nil {
 				s.logger.WarnContext(ctx, "eventwait: failed to wake target session on timeout",
-					"wait_id", cand.ID, "session_id", cand.TargetSessionID, "err", wErr)
+					"wait_id", cand.ID, "session_id", targetSID, "err", wErr)
 			}
 		}
 	}
@@ -699,7 +748,7 @@ func (s *Service) SweepDueTimeouts(ctx context.Context, now time.Time) (int, err
 }
 
 // EarliestDeadline returns the earliest deadline_at among all currently active
-// event_waits rows (with ok=false when none have deadlines).
+// event_waits rows owned by this service (with ok=false when none have deadlines).
 func (s *Service) EarliestDeadline(ctx context.Context) (time.Time, bool, error) {
 	if s == nil || s.db == nil {
 		return time.Time{}, false, nil
@@ -707,7 +756,11 @@ func (s *Service) EarliestDeadline(ctx context.Context) (time.Time, bool, error)
 	ew := s.db.ReaderQuery.EventWait
 	row, err := ew.WithContext(ctx).
 		Select(ew.DeadlineAt).
-		Where(ew.State.Eq(string(WaitStateActive)), ew.DeadlineAt.IsNotNull()).
+		Where(
+			ew.State.Eq(string(WaitStateActive)),
+			ew.DeadlineAt.IsNotNull(),
+			ew.ID.NotLike(constants.PrefixOnceWait+"%"),
+		).
 		Order(ew.DeadlineAt.Asc()).
 		First()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -730,12 +783,12 @@ func (s *Service) inspectLiveTargetStatus(ctx context.Context, kind WaitKind, ma
 	ref := strings.TrimSpace(matchRefID)
 	switch kind {
 	case WaitKindDelegateSettled:
-		if disp, err := s.db.ReaderQuery.SwarmDispatch.WithContext(ctx).
-			Where(s.db.ReaderQuery.SwarmDispatch.ID.Eq(ref)).First(); err == nil && disp != nil {
+		if disp, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+			Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(ref)).First(); err == nil && disp != nil {
 			return fmt.Sprintf("dispatch=%s status=%s session=%s", disp.ID, disp.Status, disp.SessionID)
 		}
-		if task, err := s.db.ReaderQuery.SwarmTask.WithContext(ctx).
-			Where(s.db.ReaderQuery.SwarmTask.ID.Eq(ref)).First(); err == nil && task != nil {
+		if task, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+			Where(s.db.ReaderQuery.DelegationTask.ID.Eq(ref)).First(); err == nil && task != nil {
 			return fmt.Sprintf("task=%s status=%s", task.ID, task.Status)
 		}
 		return fmt.Sprintf("target=%s status=unknown", ref)
@@ -745,17 +798,30 @@ func (s *Service) inspectLiveTargetStatus(ctx context.Context, kind WaitKind, ma
 			return fmt.Sprintf("message=%s status=%s to_bot=%s", msg.ID, msg.Status, msg.ToBotID)
 		}
 		return fmt.Sprintf("message=%s status=unknown", ref)
-	case WaitKindApprovalResolved:
-		if item, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).
-			Where(s.db.ReaderQuery.InboxItem.ID.Eq(ref)).First(); err == nil && item != nil {
-			return fmt.Sprintf("inbox_item=%s state=%s", item.ID, item.State)
-		}
-		return fmt.Sprintf("inbox_item=%s state=unknown", ref)
 	case WaitKindTimer:
 		return "timer_reached"
 	default:
 		return fmt.Sprintf("ref=%s status=no_event_received", ref)
 	}
+}
+
+func buildEventWaitOutboxScope(row *model.EventWait) map[string]string {
+	scope := map[string]string{"bot_id": row.TargetBotID}
+	if row.TargetSessionID != nil && strings.TrimSpace(*row.TargetSessionID) != "" {
+		scope["session_id"] = strings.TrimSpace(*row.TargetSessionID)
+	}
+	if row.WorkItemID != nil && strings.TrimSpace(*row.WorkItemID) != "" {
+		scope["work_item_id"] = strings.TrimSpace(*row.WorkItemID)
+	}
+	return scope
+}
+
+func marshalOutcomeJSON(payload map[string]any) string {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
 }
 
 func formatResolvedWakeText(w ports.ResolvedEventWait, outcomeSummary string) string {
@@ -799,19 +865,19 @@ func optionalNonEmptyString(raw string) *string {
 	return &trimmed
 }
 
-func dedupeNonEmpty(in []string) []string {
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
-	for _, raw := range in {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
+func dedupeNonEmpty(items []string) []string {
+	seen := make(map[string]struct{}, len(items))
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
 			continue
 		}
-		if _, dup := seen[trimmed]; dup {
+		if _, dup := seen[clean]; dup {
 			continue
 		}
-		seen[trimmed] = struct{}{}
-		out = append(out, trimmed)
+		seen[clean] = struct{}{}
+		out = append(out, clean)
 	}
 	return out
 }

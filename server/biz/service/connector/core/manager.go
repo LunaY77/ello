@@ -318,6 +318,18 @@ func (m *Manager) Create(ctx context.Context, in CreateInput) (*View, error) {
 	if _, err := m.adapters.Get(kind); err != nil {
 		return nil, err
 	}
+	if kind == "github" {
+		if existing, gErr := m.db.ReaderQuery.Connector.WithContext(ctx).
+			Select(m.db.ReaderQuery.Connector.ID).
+			Where(m.db.ReaderQuery.Connector.Kind.Eq("github")).
+			First(); gErr == nil && existing != nil {
+			return nil, errno.Conflict.
+				WithMessage("A GitHub connector already exists.").
+				WithDetails(map[string]string{"kind": kind, "connector_id": existing.ID})
+		} else if gErr != nil && !errors.Is(gErr, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("check existing github connector: %w", gErr)
+		}
+	}
 	cfgMap, err := parseConfigMap(in.Config)
 	if err != nil {
 		return nil, err
@@ -520,7 +532,26 @@ func buildNewConnectorRow(cid, kind string, in CreateInput, secretRef *string, c
 
 func (m *Manager) persistNewConnector(ctx context.Context, row *model.Connector) error {
 	return m.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if row.Kind == "github" {
+			existing, fErr := tx.Connector.WithContext(ctx).
+				Select(tx.Connector.ID).
+				Where(tx.Connector.Kind.Eq("github")).
+				First()
+			if fErr == nil && existing != nil {
+				return nil, errno.Conflict.
+					WithMessage("A GitHub connector already exists.").
+					WithDetails(map[string]string{"kind": row.Kind, "connector_id": existing.ID})
+			}
+			if fErr != nil && !errors.Is(fErr, gorm.ErrRecordNotFound) {
+				return nil, fmt.Errorf("check existing github connector: %w", fErr)
+			}
+		}
 		if createErr := tx.Connector.WithContext(ctx).Create(row); createErr != nil {
+			if isConnectorSingletonConflict(createErr) {
+				return nil, errno.Conflict.
+					WithMessage("A GitHub connector already exists.").
+					WithDetails(map[string]string{"kind": row.Kind})
+			}
 			return nil, fmt.Errorf("create connector %q: %w", row.ID, createErr)
 		}
 		if row.DefaultBotID != nil {
@@ -538,6 +569,18 @@ func (m *Manager) persistNewConnector(ctx context.Context, row *model.Connector)
 			Patch:    connectorOutboxPatch{Kind: row.Kind, Name: row.Name},
 		}}, nil
 	})
+}
+
+func isConnectorSingletonConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "uq_connectors_singleton_github") ||
+		strings.Contains(lower, "connectors.kind")
 }
 
 func (m *Manager) persistUpdate(

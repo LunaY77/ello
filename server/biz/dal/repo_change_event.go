@@ -14,6 +14,7 @@ import (
 const (
 	defaultChangeEventsLimit = 200
 	maxChangeEventsLimit     = 1000
+	changeEventPruneBatch    = 1000
 )
 
 // ChangeEventsPage represents a paginated read of change_events for Global SSE
@@ -25,7 +26,7 @@ type ChangeEventsPage struct {
 	ResyncRequired bool
 }
 
-// ChangeEventRepo provides typed read/write/prune access to change_events.
+// ChangeEventRepo provides typed read and retention-prune access to change_events.
 type ChangeEventRepo struct {
 	pair *DBPair
 }
@@ -33,36 +34,6 @@ type ChangeEventRepo struct {
 // NewChangeEventRepo constructs a ChangeEventRepo backed by pair.
 func NewChangeEventRepo(pair *DBPair) *ChangeEventRepo {
 	return &ChangeEventRepo{pair: pair}
-}
-
-// ListChangeEventsAfter reads change_events with seq > afterSeq ordered
-// ascending using the read-only ReaderDB pool.
-func (p *DBPair) ListChangeEventsAfter(
-	ctx context.Context,
-	afterSeq int64,
-	limit int,
-) ([]*model.ChangeEvent, error) {
-	return NewChangeEventRepo(p).ListAfter(ctx, afterSeq, limit)
-}
-
-// LatestChangeEventSeq returns the highest committed seq in change_events, or
-// 0 when the table is empty, using the read-only ReaderDB pool.
-func (p *DBPair) LatestChangeEventSeq(ctx context.Context) (int64, error) {
-	return NewChangeEventRepo(p).LatestSeq(ctx)
-}
-
-// Append writes a single OutboxEvent in its own WriteTx and returns the stored row.
-func (r *ChangeEventRepo) Append(ctx context.Context, ev OutboxEvent) (*model.ChangeEvent, error) {
-	rows, err := r.pair.WriteTxWithEvents(ctx, func(_ *query.Query) ([]OutboxEvent, error) {
-		return []OutboxEvent{ev}, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, fmt.Errorf("change_event append returned no rows")
-	}
-	return rows[0], nil
 }
 
 // LatestSeq returns COALESCE(MAX(seq), 0) from change_events via ReaderDB.
@@ -74,39 +45,6 @@ func (r *ChangeEventRepo) LatestSeq(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("query latest change_event seq: %w", err)
 	}
 	return seq, nil
-}
-
-// EarliestSeq returns MIN(seq) from change_events via ReaderDB, and false when empty.
-func (r *ChangeEventRepo) EarliestSeq(ctx context.Context) (int64, bool, error) {
-	var minSeq sql.NullInt64
-	if err := r.pair.ReaderDB.WithContext(ctx).
-		Raw("SELECT MIN(seq) FROM change_events").
-		Scan(&minSeq).Error; err != nil {
-		return 0, false, fmt.Errorf("query earliest change_event seq: %w", err)
-	}
-	if !minSeq.Valid {
-		return 0, false, nil
-	}
-	return minSeq.Int64, true, nil
-}
-
-// ListAfter returns change_events with seq > afterSeq ordered ascending.
-func (r *ChangeEventRepo) ListAfter(
-	ctx context.Context,
-	afterSeq int64,
-	limit int,
-) ([]*model.ChangeEvent, error) {
-	effLimit := clampChangeEventsLimit(limit)
-	ce := r.pair.ReaderQuery.ChangeEvent
-	rows, err := ce.WithContext(ctx).
-		Where(ce.Seq.Gt(afterSeq)).
-		Order(ce.Seq.Asc()).
-		Limit(effLimit).
-		Find()
-	if err != nil {
-		return nil, fmt.Errorf("list change_events after %d: %w", afterSeq, err)
-	}
-	return rows, nil
 }
 
 // ListPage returns a consistent snapshot page of change_events after afterSeq,
@@ -156,24 +94,37 @@ func (r *ChangeEventRepo) ListPage(
 	return &page, nil
 }
 
-// PruneBefore deletes change_events older than beforeCreatedAt and returns the
-// number of deleted rows.
+// PruneBefore deletes change_events older than beforeCreatedAt in bounded
+// index-backed batches so background retention sweeps never stall concurrent
+// SQLite writers.
 func (r *ChangeEventRepo) PruneBefore(ctx context.Context, beforeCreatedAt string) (int64, error) {
-	var deleted int64
-	err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
-		res, delErr := tx.ChangeEvent.WithContext(ctx).
-			Where(tx.ChangeEvent.CreatedAt.Lt(beforeCreatedAt)).
-			Delete()
-		if delErr != nil {
-			return nil, fmt.Errorf("prune change_events before %q: %w", beforeCreatedAt, delErr)
-		}
-		deleted = res.RowsAffected
-		return nil, nil
-	})
-	if err != nil {
-		return 0, err
+	cutoff := beforeCreatedAt
+	if parsed, err := ParseISO(beforeCreatedAt); err == nil {
+		cutoff = FormatISO(parsed)
 	}
-	return deleted, nil
+	var totalDeleted int64
+	for {
+		var batchDeleted int64
+		err := r.pair.WriteTx(ctx, func(tx *query.Query) ([]OutboxEvent, error) {
+			res := tx.UnderlyingDB().WithContext(ctx).Exec(
+				"DELETE FROM change_events WHERE seq IN (SELECT seq FROM change_events WHERE created_at < ? LIMIT ?)",
+				cutoff,
+				changeEventPruneBatch,
+			)
+			if res.Error != nil {
+				return nil, fmt.Errorf("prune change_events before %q: %w", cutoff, res.Error)
+			}
+			batchDeleted = res.RowsAffected
+			return nil, nil
+		})
+		if err != nil {
+			return totalDeleted, err
+		}
+		totalDeleted += batchDeleted
+		if batchDeleted < changeEventPruneBatch {
+			return totalDeleted, nil
+		}
+	}
 }
 
 func clampChangeEventsLimit(limit int) int {

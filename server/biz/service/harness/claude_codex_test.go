@@ -363,7 +363,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 			DefaultHarnessID: string(sse.HarnessClaude), DefaultModel: &modelName,
 			DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
 			ComputerTarget: "local", WhoCanAsk: "owner_only",
-			AllowedSkillsJSON: "[]", PatrolConfigJSON: "{}",
+			AllowedSkillsJSON: "[]",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,
 		})

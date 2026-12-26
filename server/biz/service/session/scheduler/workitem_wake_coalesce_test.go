@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	daljournal "github.com/LunaY77/ello/server/biz/dal/journal"
+	"github.com/LunaY77/ello/server/biz/dal/model"
 	sessionjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
 type steerRecordingHandle struct {
@@ -391,16 +394,13 @@ func TestWorkItemCoalesceRollbackOnSpawnFailure(t *testing.T) {
 	}
 }
 
-// TestResumeSessionSkipsFutureNotBeforeWorkItemWake verifies that
-// prepareResumeInputsLocked filters out queue items whose NotBeforeAt is still
-// in the future (matching drainNextQueuedItem) while coalescing only due items.
-func TestResumeSessionSkipsFutureNotBeforeWorkItemWake(t *testing.T) {
+func TestDeleteQueuedRunRowRollbackEmitsCompensatingDeletedOutboxEvent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	runner := &coalesceTestRunner{
 		liveSteer: false,
-		startedCh: make(chan startedCoalesceRun, 8),
+		startedCh: make(chan startedCoalesceRun, 4),
 	}
 	db, sched, sessID := newWorkItemWakeTestEnv(t, runner)
 	sessRow, err := sched.RequireSession(ctx, sessID)
@@ -408,52 +408,61 @@ func TestResumeSessionSkipsFutureNotBeforeWorkItemWake(t *testing.T) {
 		t.Fatalf("RequireSession: %v", err)
 	}
 
-	dueRow, err := sched.enqueueItem(ctx, sessRow, RunInputItem{
-		InputID:    "wiask:due_now",
-		Text:       "due now",
-		SourceKind: "work_item_ask_answered",
-	}, DeliveryAuto, QueueStatusQueued, "user", PriorityInteractive, nil)
-	if err != nil {
-		t.Fatalf("enqueue due row: %v", err)
-	}
-	futureRow, err := sched.enqueueItem(ctx, sessRow, RunInputItem{
-		InputID:    "wiask:future_later",
-		Text:       "future wake",
-		SourceKind: "work_item_ask_answered",
-	}, DeliveryAuto, QueueStatusQueued, "user", PriorityInteractive, nil)
-	if err != nil {
-		t.Fatalf("enqueue future row: %v", err)
-	}
-	futureISO := dal.FormatISO(db.Now().Add(1 * time.Hour))
-	if _, err := db.WriterQuery.RunQueueItem.WithContext(ctx).
-		Where(db.WriterQuery.RunQueueItem.ID.Eq(futureRow.ID)).
-		Update(db.WriterQuery.RunQueueItem.NotBeforeAt, futureISO); err != nil {
-		t.Fatalf("set future NotBeforeAt: %v", err)
-	}
-
-	if _, err := sched.ResumeSession(ctx, sessID, ResumeSessionRequest{}); err != nil {
-		t.Fatalf("ResumeSession: %v", err)
-	}
-	select {
-	case started := <-runner.startedCh:
-		if len(started.req.Inputs) != 1 || started.req.Inputs[0].InputID != "wiask:due_now" {
-			t.Fatalf("expected only due work item wake in resumed run, got %+v", started.req.Inputs)
+	var (
+		evMu      sync.Mutex
+		runEvents []*model.ChangeEvent
+	)
+	db.SetOnCommittedChange(func(ev *model.ChangeEvent) {
+		if ev != nil && ev.Entity == "run" {
+			evMu.Lock()
+			runEvents = append(runEvents, ev)
+			evMu.Unlock()
 		}
-		started.handle.releaseCh <- RunOutcome{Status: RunStatusCompleted}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for resumed run")
+	})
+
+	runID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := sched.createQueuedRunRowLocked(ctx, sessRow, "user", PriorityInteractive, runID, nil); err != nil {
+		t.Fatalf("createQueuedRunRowLocked: %v", err)
 	}
-	if err := sched.WaitActiveRun(ctx, sessID); err != nil {
-		t.Fatalf("WaitActiveRun: %v", err)
+	sched.deleteQueuedRunRowLocked(ctx, runID)
+
+	// Row must be gone.
+	cnt, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(runID)).Count()
+	if err != nil || cnt != 0 {
+		t.Fatalf("expected rolled-back queued run deleted, got count=%d err=%v", cnt, err)
+	}
+	// Repeating rollback on already-deleted row must not emit duplicate deleted event.
+	sched.deleteQueuedRunRowLocked(ctx, runID)
+
+	// Running rows must never be deleted by deleteQueuedRunRowLocked.
+	liveRunID := constants.MustNewPrefixedID(constants.PrefixRun)
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID: liveRunID, SessionID: sessRow.ID, BotID: sessRow.BotID, HarnessID: sessRow.HarnessID,
+		Status: string(RunStatusRunning), TriggerKind: "user", CreatedAt: db.NowISO(),
+	}); err != nil {
+		t.Fatalf("seed running run: %v", err)
+	}
+	sched.deleteQueuedRunRowLocked(ctx, liveRunID)
+	liveCnt, err := db.ReaderQuery.Run.WithContext(ctx).Where(db.ReaderQuery.Run.ID.Eq(liveRunID)).Count()
+	if err != nil || liveCnt != 1 {
+		t.Fatalf("expected running run untouched by deleteQueuedRunRowLocked, got count=%d err=%v", liveCnt, err)
 	}
 
-	rq := db.ReaderQuery.RunQueueItem
-	reloadedDue, err := rq.WithContext(ctx).Where(rq.ID.Eq(dueRow.ID)).First()
-	if err != nil || reloadedDue.Status != string(QueueStatusConsumed) {
-		t.Fatalf("expected due row consumed, got (%+v, %v)", reloadedDue, err)
+	evMu.Lock()
+	defer evMu.Unlock()
+	if len(runEvents) != 2 {
+		t.Fatalf("expected strictly 2 run change_events (created + deleted), got %d: %+v", len(runEvents), runEvents)
 	}
-	reloadedFuture, err := rq.WithContext(ctx).Where(rq.ID.Eq(futureRow.ID)).First()
-	if err != nil || reloadedFuture.Status != string(QueueStatusQueued) {
-		t.Fatalf("expected future NotBeforeAt row to remain queued, got (%+v, %v)", reloadedFuture, err)
+	if runEvents[0].Action != string(dal.ChangeActionCreated) || runEvents[0].EntityID != runID {
+		t.Fatalf("unexpected first run event: %+v", runEvents[0])
+	}
+	if runEvents[1].Action != string(dal.ChangeActionDeleted) || runEvents[1].EntityID != runID {
+		t.Fatalf("unexpected compensating delete event: %+v", runEvents[1])
+	}
+	if runEvents[1].Seq <= runEvents[0].Seq {
+		t.Fatalf("expected strictly monotonic seq: created=%d deleted=%d", runEvents[0].Seq, runEvents[1].Seq)
+	}
+	if !strings.Contains(runEvents[1].ScopeJSON, sessRow.ID) || !strings.Contains(runEvents[1].ScopeJSON, runID) {
+		t.Fatalf("unexpected compensating delete scope_json: %s", runEvents[1].ScopeJSON)
 	}
 }

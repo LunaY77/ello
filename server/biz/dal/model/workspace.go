@@ -1,10 +1,11 @@
 package model
 
-// Project represents a row in the projects table (DB-025).
+// Project represents a row in the projects table. Active projects enforce
+// uniqueness on root_path via uq_projects_active_root_path (WHERE archived_at IS NULL).
 type Project struct {
 	ID              string  `gorm:"column:id;primaryKey"`
 	Name            string  `gorm:"column:name;not null"`
-	RootPath        string  `gorm:"column:root_path;not null;uniqueIndex"`
+	RootPath        string  `gorm:"column:root_path;not null"`
 	HostID          string  `gorm:"column:host_id;not null;default:'local'"`
 	IsGitRepo       int64   `gorm:"column:is_git_repo;not null"`
 	NestedReposJSON string  `gorm:"column:nested_repos_json;not null;default:'[]'"`
@@ -24,12 +25,12 @@ func (Project) TableName() string {
 	return "projects"
 }
 
-// Worktree represents a row in the worktrees table (DB-043).
+// Worktree represents a row in the worktrees table.
 type Worktree struct {
 	ID               string  `gorm:"column:id;primaryKey"`
-	ProjectID        string  `gorm:"column:project_id;not null"`
+	ProjectID        string  `gorm:"column:project_id;not null;uniqueIndex:uq_worktrees_project_path"`
 	RepoRelPath      string  `gorm:"column:repo_rel_path;not null;default:''"`
-	Path             string  `gorm:"column:path;not null;uniqueIndex"`
+	Path             string  `gorm:"column:path;not null;uniqueIndex:uq_worktrees_project_path"`
 	Branch           string  `gorm:"column:branch;not null;default:''"`
 	BaseBranch       *string `gorm:"column:base_branch"`
 	IsPrimary        int64   `gorm:"column:is_primary;not null"`
@@ -51,7 +52,7 @@ func (Worktree) TableName() string {
 	return "worktrees"
 }
 
-// CodeComment represents a row in the code_comments table (DB-009).
+// CodeComment represents a row in the code_comments table.
 type CodeComment struct {
 	ID         string  `gorm:"column:id;primaryKey"`
 	SessionID  string  `gorm:"column:session_id;not null"`
@@ -74,7 +75,7 @@ func (CodeComment) TableName() string {
 	return "code_comments"
 }
 
-// WorktreeLease represents a row in the worktree_leases table (DB-042).
+// WorktreeLease represents a row in the worktree_leases table.
 type WorktreeLease struct {
 	WorktreeID       string  `gorm:"column:worktree_id;primaryKey"`
 	HolderKey        string  `gorm:"column:holder_key;primaryKey"`
@@ -90,7 +91,7 @@ func (WorktreeLease) TableName() string {
 	return "worktree_leases"
 }
 
-// RetiredWorktreeName represents a row in the retired_worktree_names table (DB-026).
+// RetiredWorktreeName represents a row in the retired_worktree_names table.
 type RetiredWorktreeName struct {
 	ProjectID   string `gorm:"column:project_id;primaryKey"`
 	DirBasename string `gorm:"column:dir_basename;primaryKey"`
