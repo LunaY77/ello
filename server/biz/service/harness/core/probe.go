@@ -532,31 +532,31 @@ func BaseHostEnv() []string {
 	return os.Environ()
 }
 
-// MapErrCode maps err into a canonical errno key (promoting 401 strings to HarnessAuthRequired).
+// MapErrCode maps err into a canonical domain.reason error code (promoting 401
+// strings to harness.auth_required and defaulting to harness.execution_error).
 func MapErrCode(err error) string {
 	if err == nil {
 		return ""
 	}
-	var e errno.ErrNo
-	if errors.As(err, &e) && e.Key != "" {
-		return e.Key
+	if e, ok := errno.AsError(err); ok {
+		return e.Code()
 	}
 	if strings.Contains(err.Error(), "401") {
-		return errno.HarnessAuthRequired.Key
+		return errno.HarnessAuthRequired.Code
 	}
-	return errno.HarnessProcessError.Key
+	return errno.HarnessExecutionError.Code
 }
 
-// ExtractErrKey extracts an errno.ErrNo key or falls back to HarnessProcessError.
+// ExtractErrKey extracts a registered domain.reason code or falls back to
+// harness.execution_error.
 func ExtractErrKey(err error) string {
 	if err == nil {
 		return ""
 	}
-	var e errno.ErrNo
-	if errors.As(err, &e) && e.Key != "" {
-		return e.Key
+	if e, ok := errno.AsError(err); ok {
+		return e.Code()
 	}
-	return errno.HarnessProcessError.Key
+	return errno.HarnessExecutionError.Code
 }
 
 // CloneRawJSON returns a detached copy of trimmed raw JSON bytes.

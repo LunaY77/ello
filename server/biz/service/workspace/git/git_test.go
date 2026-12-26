@@ -246,8 +246,8 @@ func TestValidateAndNormalizePatchCRLFAndPreamble(t *testing.T) {
 
 	t.Run("rejects bare CR injection in diff header", func(t *testing.T) {
 		bareCR := "diff --git a/app.go b/app.go\r--- a/app.go\n+++ b/app.go\n@@ -1,1 +1,1 @@\n-old\n+new\n"
-		if _, err := ValidateAndNormalizePatch(repoDir, bareCR); !errors.Is(err, errno.PathAccessDenied) {
-			t.Fatalf("expected errno.PathAccessDenied for bare CR in header, got %v", err)
+		if _, err := ValidateAndNormalizePatch(repoDir, bareCR); !errors.Is(err, errno.WorkspacePathForbidden) {
+			t.Fatalf("expected errno.WorkspacePathForbidden for bare CR in header, got %v", err)
 		}
 	})
 }

@@ -631,13 +631,13 @@ func TestMailSendInvalidKindReturnsAllFiveKindsHint(t *testing.T) {
 	if !errors.Is(sendErr, errno.ValidationError) {
 		t.Fatalf("expected ValidationError, got %v", sendErr)
 	}
-	var eno errno.ErrNo
-	if !errors.As(sendErr, &eno) {
-		t.Fatalf("expected errno.ErrNo, got %T", sendErr)
+	eno, ok := errno.AsError(sendErr)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", sendErr)
 	}
 	const wantKinds = "status|broadcast|handoff|task|question"
-	if !strings.Contains(eno.Message, wantKinds) || !strings.Contains(eno.Details["usage_hint"], wantKinds) {
-		t.Fatalf("expected message & usage_hint to list %q, got msg=%q details=%+v", wantKinds, eno.Message, eno.Details)
+	if !strings.Contains(eno.Detail(), wantKinds) || !strings.Contains(eno.Details()["usage_hint"], wantKinds) {
+		t.Fatalf("expected detail & usage_hint to list %q, got detail=%q details=%+v", wantKinds, eno.Detail(), eno.Details())
 	}
 }
 
@@ -701,7 +701,7 @@ func TestPureP2PMailRoutingStatusRedirectAndEventWaitResolution(t *testing.T) {
 		Kind:          BotMessageKindStatus,
 		Body:          "Unauthorized status write",
 		WakeTarget:    true,
-	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkItemScopeForbidden for unauthorized status --item write, got %v", err)
 	}
 
@@ -774,9 +774,9 @@ func TestPureP2PMailRoutingStatusRedirectAndEventWaitResolution(t *testing.T) {
 	if !errors.Is(blockedErr, errno.Conflict) {
 		t.Fatalf("expected Conflict when replying to open question with --kind status, got %v", blockedErr)
 	}
-	var eno errno.ErrNo
-	if !errors.As(blockedErr, &eno) || !strings.Contains(eno.Details["usage_hint"], "ello mail reply --to-msg "+askRes.Message.ID) {
-		t.Fatalf("expected usage_hint directing to ello mail reply, got %+v", eno.Details)
+	eno, ok := errno.AsError(blockedErr)
+	if !ok || !strings.Contains(eno.Details()["usage_hint"], "ello mail reply --to-msg "+askRes.Message.ID) {
+		t.Fatalf("expected usage_hint directing to ello mail reply, got %+v", blockedErr)
 	}
 
 	// 5. Worker replies properly -> atomically resolves armed mail_reply event_wait!

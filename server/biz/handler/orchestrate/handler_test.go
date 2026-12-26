@@ -50,7 +50,7 @@ func (v *stubTokenVerifier) VerifyBearerToken(_ context.Context, rawToken, _ str
 		}
 		return &cp, nil
 	}
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func (v *stubTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, addr string) (*middleware.Principal, error) {
@@ -577,12 +577,12 @@ func TestUnifiedRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("cross-swarm probe %s (%s) = HTTP %d, want 403: %s", tc.name, tc.path, rec.Code, rec.Body.String())
 		}
-		var errEnv errno.Envelope
-		if err := json.Unmarshal(rec.Body.Bytes(), &errEnv); err != nil {
+		var pd errno.ProblemDetail
+		if err := json.Unmarshal(rec.Body.Bytes(), &pd); err != nil {
 			t.Fatalf("unmarshal error response for %s: %v", tc.name, err)
 		}
-		if errEnv.Error.Key != "SWARM_SCOPE_FORBIDDEN" {
-			t.Fatalf("probe %s code=%q, want SWARM_SCOPE_FORBIDDEN", tc.name, errEnv.Error.Key)
+		if pd.Code != errno.AuthForbidden.Code {
+			t.Fatalf("probe %s code=%q, want %s", tc.name, pd.Code, errno.AuthForbidden.Code)
 		}
 		if bytes.Contains(rec.Body.Bytes(), []byte(spB.Dispatch.ID)) {
 			t.Fatalf("probe %s leaked active_dispatch_id: %s", tc.name, rec.Body.String())
@@ -619,12 +619,12 @@ func TestDelegateStartBatchNestedStrictValidationAndNilGuard(t *testing.T) {
 			if rec.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("POST /v1/delegate/start (%s) = HTTP %d, want 422: %s", tc.name, rec.Code, rec.Body.String())
 			}
-			var errEnv errno.Envelope
-			if err := json.Unmarshal(rec.Body.Bytes(), &errEnv); err != nil {
+			var pd errno.ProblemDetail
+			if err := json.Unmarshal(rec.Body.Bytes(), &pd); err != nil {
 				t.Fatalf("unmarshal error response for %s: %v", tc.name, err)
 			}
-			if errEnv.Error.Key != "VALIDATION_ERROR" {
-				t.Fatalf("case %s code=%q, want VALIDATION_ERROR", tc.name, errEnv.Error.Key)
+			if pd.Code != errno.ValidationError.Code {
+				t.Fatalf("case %s code=%q, want %s", tc.name, pd.Code, errno.ValidationError.Code)
 			}
 		})
 	}

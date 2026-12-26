@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 const serverModulePrefix = "github.com/LunaY77/ello/server/"
@@ -45,8 +47,9 @@ var nodeForbiddenImportPrefixes = []string{
 }
 
 type openAPIDocument struct {
-	OpenAPI string                            `json:"openapi"`
-	Paths   map[string]map[string]interface{} `json:"paths"`
+	OpenAPI    string                            `json:"openapi"`
+	Paths      map[string]map[string]interface{} `json:"paths"`
+	Components map[string]map[string]interface{} `json:"components"`
 }
 
 // ScanIsolation enforces repository-level contract and isolation invariants:
@@ -110,7 +113,98 @@ func checkOpenAPIContract(repoRoot string) []Finding {
 			Detail: "docs/openapi.json contains zero paths",
 		}}
 	}
-	return inspectOpenAPIPaths(spec.Paths)
+	findings := inspectOpenAPIPaths(spec.Paths)
+	findings = append(findings, inspectOpenAPIErrorContract(spec)...)
+	return findings
+}
+
+func inspectOpenAPIErrorContract(spec openAPIDocument) []Finding {
+	var findings []Finding
+	schemas, _ := spec.Components["schemas"]
+	responses, _ := spec.Components["responses"]
+
+	if _, ok := responses["DefaultError"]; !ok {
+		findings = append(findings, Finding{
+			Rule:   ruleOpenAPIContract,
+			File:   "docs/openapi.json",
+			Count:  1,
+			Detail: "docs/openapi.json missing components.responses.DefaultError",
+		})
+	}
+
+	if pdSchema, ok := schemas["ProblemDetail"].(map[string]any); !ok {
+		findings = append(findings, Finding{
+			Rule:   ruleOpenAPIContract,
+			File:   "docs/openapi.json",
+			Count:  1,
+			Detail: "docs/openapi.json missing components.schemas.ProblemDetail",
+		})
+	} else if props, _ := pdSchema["properties"].(map[string]any); props == nil || props["trace_id"] == nil {
+		findings = append(findings, Finding{
+			Rule:   ruleOpenAPIContract,
+			File:   "docs/openapi.json",
+			Count:  1,
+			Detail: "docs/openapi.json ProblemDetail schema missing trace_id property",
+		})
+	}
+
+	if ecSchema, ok := schemas["ErrorCode"].(map[string]any); !ok {
+		findings = append(findings, Finding{
+			Rule:   ruleOpenAPIContract,
+			File:   "docs/openapi.json",
+			Count:  1,
+			Detail: "docs/openapi.json missing components.schemas.ErrorCode enum",
+		})
+	} else {
+		rawEnum, _ := ecSchema["enum"].([]any)
+		gotSet := make(map[string]bool, len(rawEnum))
+		for _, v := range rawEnum {
+			if s, ok := v.(string); ok {
+				gotSet[s] = true
+			}
+		}
+		wantSpecs := errno.All()
+		if len(rawEnum) != len(wantSpecs) {
+			findings = append(findings, Finding{
+				Rule:   ruleOpenAPIContract,
+				File:   "docs/openapi.json",
+				Count:  1,
+				Detail: fmt.Sprintf("docs/openapi.json ErrorCode enum has %d entries, want %d from pkg/errno", len(rawEnum), len(wantSpecs)),
+			})
+		}
+		for _, sp := range wantSpecs {
+			if !gotSet[sp.Code] {
+				findings = append(findings, Finding{
+					Rule:   ruleOpenAPIContract,
+					File:   "docs/openapi.json",
+					Count:  1,
+					Detail: fmt.Sprintf("docs/openapi.json ErrorCode enum missing registered code %q", sp.Code),
+				})
+			}
+		}
+	}
+
+	httpMethods := map[string]bool{
+		"get": true, "post": true, "put": true, "patch": true, "delete": true, "options": true, "head": true,
+	}
+	for routePath, ops := range spec.Paths {
+		for m, rawOp := range ops {
+			if !httpMethods[strings.ToLower(m)] {
+				continue
+			}
+			op, _ := rawOp.(map[string]any)
+			opResps, _ := op["responses"].(map[string]any)
+			if opResps == nil || opResps["default"] == nil {
+				findings = append(findings, Finding{
+					Rule:   ruleOpenAPIContract,
+					File:   "docs/openapi.json",
+					Count:  1,
+					Detail: fmt.Sprintf("operation %s %s missing default error response", strings.ToUpper(m), routePath),
+				})
+			}
+		}
+	}
+	return findings
 }
 
 func inspectOpenAPIPaths(paths map[string]map[string]interface{}) []Finding {

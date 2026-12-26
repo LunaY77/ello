@@ -479,6 +479,86 @@ func (h *codexHandle) handleTurnCompleted(params json.RawMessage) {
 	h.turnOnce.Do(func() { close(h.turnDone) })
 }
 
+// ClassifyError maps Codex CLI/app-server error text into a canonical
+// *errno.Error with structured Diagnosis metadata.
+func ClassifyError(text string) *errno.Error {
+	lower := strings.ToLower(text)
+	authMarkers := []string{
+		"401", "unauthorized", "invalid api key", "incorrect api key",
+		"authentication required", "not logged in", "codex login", "expired token",
+	}
+	for _, m := range authMarkers {
+		if strings.Contains(lower, m) {
+			return errno.HarnessAuthRequired.
+				WithMessage("Codex authentication required; sign in via 'codex login' or check API key.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "codex_auth_required",
+					Provider: "codex",
+				})
+		}
+	}
+	quotaMarkers := []string{"429", "rate limit", "too many requests", "quota exceeded", "insufficient_quota"}
+	for _, m := range quotaMarkers {
+		if strings.Contains(lower, m) {
+			return errno.UpstreamRateLimited.
+				WithMessage("Codex rate limit or quota exceeded.").
+				WithDetails(map[string]string{"provider": "codex"}).
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "codex_rate_limited",
+					Provider: "codex",
+				})
+		}
+	}
+	policyMarkers := []string{
+		"terms of service", "policy violation", "usage policy",
+		"content policy", "safety system", "account suspended", "account deactivated",
+	}
+	for _, m := range policyMarkers {
+		if strings.Contains(lower, m) {
+			return errno.HarnessPolicyViolation.
+				WithMessage("Codex request was blocked by provider terms of service or safety policy.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryPolicy,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "codex_policy_violation",
+					Provider: "codex",
+				})
+		}
+	}
+	overflowMarkers := []string{
+		"context_length_exceeded", "context length", "maximum context",
+		"context window", "too many tokens", "prompt is too long",
+	}
+	for _, m := range overflowMarkers {
+		if strings.Contains(lower, m) {
+			return errno.HarnessContextOverflow.
+				WithMessage("Codex conversation context exceeds the model window.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryValidation,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "codex_context_overflow",
+					Provider: "codex",
+				})
+		}
+	}
+	msg := strings.TrimSpace(text)
+	if msg == "" {
+		msg = "Codex turn failed."
+	}
+	return errno.HarnessExecutionError.
+		WithMessage(msg).
+		WithDiag(errno.Diagnosis{
+			Category: errno.CategoryUpstream,
+			Stage:    errno.StageHarnessExec,
+			Reason:   "codex_turn_failed",
+			Provider: "codex",
+		})
+}
+
 func (h *codexHandle) handleTurnError(raw json.RawMessage) {
 	var payload codexTurnStatusPayload
 	if core.IsJSONObject(raw) {
@@ -493,12 +573,10 @@ func (h *codexHandle) handleTurnError(raw json.RawMessage) {
 	}
 	topMsg, _ := core.ExtractStrictJSONString(payload.Message)
 	msg := h.redactor.RedactText(core.FirstNonEmpty(nestedErrMsg, topMsg, "Codex turn failed"))
+	classified := ClassifyError(msg)
 	h.mu.Lock()
-	h.terminalErr = errno.HarnessProcessError.WithMessage(msg)
+	h.terminalErr = classified
 	h.mu.Unlock()
-	core.EmitEvent(h.req, sse.EventError, core.ErrorEventPayload{
-		Code:    errno.HarnessProcessError.Key,
-		Message: msg,
-	})
+	core.EmitErrorEvent(h.req, classified)
 	h.turnOnce.Do(func() { close(h.turnDone) })
 }

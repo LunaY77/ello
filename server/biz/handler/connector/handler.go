@@ -82,22 +82,23 @@ func (h *Handler) redactText(text string) string {
 	return text
 }
 
-func (h *Handler) sanitizeError(err error) errno.ErrNo {
+func (h *Handler) sanitizeError(err error) *errno.Error {
 	e := errno.FromError(err)
 	if r := h.activeRedactor(); r != nil {
-		e.Message = r.RedactText(e.Message)
-		if len(e.Details) > 0 {
-			redacted := make(map[string]string, len(e.Details))
-			for k, v := range e.Details {
+		e = e.WithMessage(r.RedactText(e.Detail()))
+		if det := e.Details(); len(det) > 0 {
+			redacted := make(map[string]string, len(det))
+			for k, v := range det {
 				redacted[k] = r.RedactText(v)
 			}
-			e.Details = redacted
+			e = e.WithDetails(redacted)
 		}
 	}
 	return e
 }
 
 func (h *Handler) writeError(c *app.RequestContext, err error) {
+	middleware.SetErrorRedactor(c, h.redactText)
 	pack.Error(c, h.sanitizeError(err))
 }
 
@@ -108,10 +109,16 @@ func (h *Handler) checkDraining() bool {
 	return h.manager != nil && h.manager.IsDraining()
 }
 
-func rejectNullFields(fields pack.FieldSet, baseErr errno.ErrNo, keys ...string) error {
+func rejectNullFields(fields pack.FieldSet, baseErr errno.Spec, keys ...string) error {
 	for _, k := range keys {
 		if fields.IsNull(k) {
-			return baseErr.WithMessage(fmt.Sprintf("Field %q cannot be null.", k)).
+			msg := fmt.Sprintf("Field %q cannot be null.", k)
+			return baseErr.WithMessage(msg).
+				WithFields(errno.FieldError{
+					Path:    "/" + k,
+					Reason:  "null_not_allowed",
+					Message: msg,
+				}).
 				WithDetails(map[string]string{"field": k})
 		}
 	}

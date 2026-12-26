@@ -283,7 +283,7 @@ func (e *Engine) IsDraining() bool {
 // safety guardrails before persisting a new automation and atomic Outbox event.
 func (e *Engine) CreateAutomation(ctx context.Context, in CreateAutomationInput) (*View, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	row, enabled, err := e.buildNewAutomationRow(ctx, in)
 	if err != nil {
@@ -368,10 +368,10 @@ func (e *Engine) ListAutomations(ctx context.Context, opts ListAutomationsOption
 // and col.Null() so explicit JSON null clears nullable columns in SQLite.
 func (e *Engine) UpdateAutomation(ctx context.Context, automationID string, in UpdateAutomationInput) (*View, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	if in.ExpectedRevision < 1 {
-		return nil, errno.WorkflowValidationError.WithMessage("expected_revision must be >= 1.")
+		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
 	}
 	existing, err := e.getAutomationRow(ctx, automationID)
 	if err != nil {
@@ -462,7 +462,7 @@ func (e *Engine) SetAutomationEnabled(ctx context.Context, automationID string, 
 // DeleteAutomation removes an automation definition and clears its pending queue.
 func (e *Engine) DeleteAutomation(ctx context.Context, automationID string) error {
 	if e.IsDraining() {
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	if err := e.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		existing, qErr := tx.Automation.WithContext(ctx).Where(tx.Automation.ID.Eq(automationID)).First()
@@ -516,9 +516,14 @@ func (e *Engine) ListAutomationRuns(ctx context.Context, automationID string, op
 	if hasMore {
 		rows = rows[:limit]
 	}
+	traceByRunID := e.loadRunTraceIDs(ctx, rows)
 	items := make([]RunView, len(rows))
 	for i, r := range rows {
-		items[i] = rowToAutomationRunView(r, false)
+		tid := ""
+		if r.RunID != nil {
+			tid = traceByRunID[*r.RunID]
+		}
+		items[i] = rowToAutomationRunView(r, false, tid)
 	}
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
@@ -531,12 +536,12 @@ func (e *Engine) ListAutomationRuns(ctx context.Context, automationID string, op
 
 // GetAutomationRun fetches a single automation run detail strictly scoped to
 // automationID. Missing runs or cross-automation ID mismatches uniformly return
-// 404 RESOURCE_NOT_FOUND.
+// 404 common.not_found.
 func (e *Engine) GetAutomationRun(ctx context.Context, automationID, automationRunID string) (*RunView, error) {
 	autoID := strings.TrimSpace(automationID)
 	runID := strings.TrimSpace(automationRunID)
 	if autoID == "" || runID == "" {
-		return nil, errno.ResourceNotFound.WithMessage(
+		return nil, errno.NotFound.WithMessage(
 			fmt.Sprintf("Automation run %q was not found for automation %q.", automationRunID, automationID),
 		)
 	}
@@ -548,12 +553,56 @@ func (e *Engine) GetAutomationRun(ctx context.Context, automationID, automationR
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(
+			return nil, errno.NotFound.WithMessage(
 				fmt.Sprintf("Automation run %q was not found for automation %q.", runID, autoID),
 			)
 		}
 		return nil, err
 	}
-	view := rowToAutomationRunView(row, true)
+	traceByRunID := e.loadRunTraceIDs(ctx, []*model.AutomationRun{row})
+	tid := ""
+	if row.RunID != nil {
+		tid = traceByRunID[*row.RunID]
+	}
+	view := rowToAutomationRunView(row, true, tid)
 	return &view, nil
+}
+
+func (e *Engine) loadRunTraceIDs(ctx context.Context, rows []*model.AutomationRun) map[string]string {
+	if e.db == nil || len(rows) == 0 {
+		return nil
+	}
+	runIDs := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, row := range rows {
+		if row == nil || row.RunID == nil {
+			continue
+		}
+		id := strings.TrimSpace(*row.RunID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; !dup {
+			seen[id] = struct{}{}
+			runIDs = append(runIDs, id)
+		}
+	}
+	if len(runIDs) == 0 {
+		return nil
+	}
+	r := e.db.ReaderQuery.Run
+	runRows, err := r.WithContext(ctx).
+		Select(r.ID, r.TraceID).
+		Where(r.ID.In(runIDs...)).
+		Find()
+	if err != nil {
+		return nil
+	}
+	out := make(map[string]string, len(runRows))
+	for _, rr := range runRows {
+		if rr != nil && rr.TraceID != nil && strings.TrimSpace(*rr.TraceID) != "" {
+			out[rr.ID] = strings.TrimSpace(*rr.TraceID)
+		}
+	}
+	return out
 }

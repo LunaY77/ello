@@ -100,7 +100,7 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 	if _, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
 		ExpectedRevision: askRes.Item.Revision,
 		Status:           &waitSt,
-	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemIllegalTransition for needs_you -> waiting, got %v", err)
 	}
 
@@ -108,7 +108,7 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 	if _, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
 		ExpectedRevision: askRes.Item.Revision,
 		Status:           &doneSt,
-	}); !errors.Is(err, errno.WorkItemGateFailed) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemGateFailed due to pending inbox link, got %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 	if _, err := wiSvc.UpdateItem(ctx, itemA.ID, workitem.UpdateInput{
 		ExpectedRevision: depADone.Revision,
 		Status:           &inProg,
-	}); !errors.Is(err, errno.WorkItemIllegalTransition) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemIllegalTransition, got %v", err)
 	}
 
@@ -140,7 +140,7 @@ func TestWorkItemStateMachineGatesNeedsYouAndDAG(t *testing.T) {
 		ExpectedRevision: root.Revision,
 		Status:           &doneSt,
 		Force:            true,
-	}); !errors.Is(err, errno.WorkItemGateFailed) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemGateFailed when force_reason is missing, got %v", err)
 	}
 	forcedRoot, err := wiSvc.UpdateItem(ctx, root.ID, workitem.UpdateInput{
@@ -242,7 +242,7 @@ func TestAttachmentRangeStreamingOverOpenRoot(t *testing.T) {
 
 	// Path traversal & NTFS ADS blocked with InvalidPathSegment.
 	for _, badPath := range []string{"../etc/passwd", "videos/demo.mp4::$DATA", "videos/CON.mp4"} {
-		if _, err := store.OpenRange(ctx, badPath, "bytes=0-1"); !errors.Is(err, errno.InvalidPathSegment) {
+		if _, err := store.OpenRange(ctx, badPath, "bytes=0-1"); !errors.Is(err, errno.WorkspaceInvalidPath) {
 			t.Errorf("OpenRange(%q): expected InvalidPathSegment, got %v", badPath, err)
 		}
 	}
@@ -272,7 +272,7 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 		BotID:   b.ID,
 		Title:   "Bad browser card",
 		Payload: json.RawMessage(`{"browser_page_id":"page_1","origin":"https://example.com","action_summary":"Click submit"}`),
-	}); !errors.Is(err, errno.InboxInvalidPayload) {
+	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected InboxInvalidPayload for browser_page_id, got %v", err)
 	}
 
@@ -369,7 +369,7 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 					tc.kind, res.Item.State, res.Outcome, tc.expectedState, tc.expectedOut)
 			}
 			// Double resolve returns InboxAlreadyResolved (409).
-			if _, err := svc.Resolve(ctx, created.ID, inbox.ResolveInput{Decision: tc.decision}); !errors.Is(err, errno.InboxAlreadyResolved) {
+			if _, err := svc.Resolve(ctx, created.ID, inbox.ResolveInput{Decision: tc.decision}); !errors.Is(err, errno.CollabAlreadyResolved) {
 				t.Fatalf("expected InboxAlreadyResolved, got %v", err)
 			}
 		})
@@ -393,7 +393,7 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 	if _, err := svc.Resolve(ctx, tamperCard.ID, inbox.ResolveInput{
 		Decision:         "allow",
 		ExpectedArgsHash: tamperCard.ArgsHash,
-	}); !errors.Is(err, errno.InboxHashMismatch) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected InboxHashMismatch on tampered payload, got %v", err)
 	}
 
@@ -495,13 +495,13 @@ func TestInboxArgsHashCanonicalPayloadValidationAndConcurrency(t *testing.T) {
 	}
 
 	// Missing confidence on memory_candidate must fail with InboxInvalidPayload.
-	if _, err := inbox.ValidatePayload(inbox.KindMemoryCandidate, json.RawMessage(`{"bot_id":"`+b.ID+`","topic_name":"prefs","proposed_diff":"+concise"}`)); !errors.Is(err, errno.InboxInvalidPayload) {
+	if _, err := inbox.ValidatePayload(inbox.KindMemoryCandidate, json.RawMessage(`{"bot_id":"`+b.ID+`","topic_name":"prefs","proposed_diff":"+concise"}`)); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected InboxInvalidPayload when confidence omitted, got %v", err)
 	}
 
 	// Invalid command_or_args types (int, bool, slice, blank string, null) must fail with InboxInvalidPayload.
 	for _, badCmd := range []string{`12345`, `true`, `["ls"]`, `"   "`, `null`} {
-		if _, err := inbox.ValidatePayload(inbox.KindCmd, json.RawMessage(`{"tool":"bash","command_or_args":`+badCmd+`}`)); !errors.Is(err, errno.InboxInvalidPayload) {
+		if _, err := inbox.ValidatePayload(inbox.KindCmd, json.RawMessage(`{"tool":"bash","command_or_args":`+badCmd+`}`)); !errors.Is(err, errno.ValidationError) {
 			t.Errorf("command_or_args=%s: expected InboxInvalidPayload, got %v", badCmd, err)
 		}
 	}
@@ -544,7 +544,7 @@ func TestInboxArgsHashCanonicalPayloadValidationAndConcurrency(t *testing.T) {
 			switch {
 			case rErr == nil:
 				successes++
-			case errors.Is(rErr, errno.InboxAlreadyResolved) || errors.Is(rErr, errno.RevisionConflict):
+			case errors.Is(rErr, errno.CollabAlreadyResolved) || errors.Is(rErr, errno.RevisionConflict):
 				conflicts++
 			default:
 				otherErrs = append(otherErrs, rErr)
@@ -674,7 +674,7 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 	}
 	for _, tc := range invalidPayloads {
 		t.Run("payload/"+tc.name, func(t *testing.T) {
-			if _, err := inbox.ValidatePayload(tc.kind, json.RawMessage(tc.raw)); !errors.Is(err, errno.InboxInvalidPayload) {
+			if _, err := inbox.ValidatePayload(tc.kind, json.RawMessage(tc.raw)); !errors.Is(err, errno.ValidationError) {
 				t.Fatalf("expected InboxInvalidPayload for %s, got %v", tc.raw, err)
 			}
 		})
@@ -705,7 +705,7 @@ func TestInboxJSONNullRejectionAndCanonicalArgsHash(t *testing.T) {
 	}
 	for _, tc := range invalidResolutions {
 		t.Run("resolution/"+tc.name, func(t *testing.T) {
-			if _, _, _, err := inbox.ValidateAndNormalizeResolution(tc.kind, tc.payload, json.RawMessage(tc.raw), nil); !errors.Is(err, errno.InboxInvalidResolution) {
+			if _, _, _, err := inbox.ValidateAndNormalizeResolution(tc.kind, tc.payload, json.RawMessage(tc.raw), nil); !errors.Is(err, errno.ValidationError) {
 				t.Fatalf("expected InboxInvalidResolution for %s, got %v", tc.raw, err)
 			}
 		})
@@ -785,7 +785,7 @@ func TestInboxCaseVariantKeySmugglingRejected(t *testing.T) {
 	}
 	for _, tc := range caseSmugglingPayloads {
 		t.Run("payload/"+tc.name, func(t *testing.T) {
-			if _, err := inbox.ValidatePayload(tc.kind, json.RawMessage(tc.raw)); !errors.Is(err, errno.InboxInvalidPayload) {
+			if _, err := inbox.ValidatePayload(tc.kind, json.RawMessage(tc.raw)); !errors.Is(err, errno.ValidationError) {
 				t.Fatalf("expected InboxInvalidPayload for %s, got %v", tc.raw, err)
 			}
 		})
@@ -812,7 +812,7 @@ func TestInboxCaseVariantKeySmugglingRejected(t *testing.T) {
 	}
 	for _, tc := range caseSmugglingResolutions {
 		t.Run("resolution/"+tc.name, func(t *testing.T) {
-			if _, _, _, err := inbox.ValidateAndNormalizeResolution(tc.kind, tc.payload, json.RawMessage(tc.raw), nil); !errors.Is(err, errno.InboxInvalidResolution) {
+			if _, _, _, err := inbox.ValidateAndNormalizeResolution(tc.kind, tc.payload, json.RawMessage(tc.raw), nil); !errors.Is(err, errno.ValidationError) {
 				t.Fatalf("expected InboxInvalidResolution for %s, got %v", tc.raw, err)
 			}
 		})
@@ -912,7 +912,7 @@ func TestWorkItemUnfinishedDelegationClosingGate(t *testing.T) {
 	if _, err := wiSvc.UpdateItem(ctx, item.ID, workitem.UpdateInput{
 		ExpectedRevision: item.Revision,
 		Status:           &doneSt,
-	}); !errors.Is(err, errno.WorkItemGateFailed) {
+	}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected WorkItemGateFailed for running delegation, got %v", err)
 	}
 
@@ -1260,7 +1260,7 @@ func TestChoiceMultiSelectResolutionDeduplicatesAndSortsInDefinitionOrder(t *tes
 			SelectedOptionIDs: []string{"opt_1", "opt_2"},
 		},
 		nil,
-	); !errors.Is(err, errno.InboxInvalidResolution) {
+	); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected InboxInvalidResolution for single-select multi IDs, got %v", err)
 	}
 
@@ -1269,7 +1269,7 @@ func TestChoiceMultiSelectResolutionDeduplicatesAndSortsInDefinitionOrder(t *tes
 		`{"question":"Zero opts","multi_select":true,"options":[]}`,
 		`{"question":"Single opt","multi_select":true,"options":[{"id":"opt_1","label":"Only"}]}`,
 	} {
-		if _, err := inbox.ValidatePayload(inbox.KindChoice, json.RawMessage(raw)); !errors.Is(err, errno.InboxInvalidPayload) {
+		if _, err := inbox.ValidatePayload(inbox.KindChoice, json.RawMessage(raw)); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected InboxInvalidPayload for multi_select payload %s, got %v", raw, err)
 		}
 	}
@@ -1395,7 +1395,7 @@ func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
 	}
 	if _, err := inboxSvc.ResolveSoulEdit(ctx, p1.ID, inbox.ResolveInput{
 		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
-	}, memSvc); !errors.Is(err, errno.InboxAlreadyResolved) {
+	}, memSvc); !errors.Is(err, errno.CollabAlreadyResolved) {
 		t.Fatalf("expected InboxAlreadyResolved after cancel, got %v", err)
 	}
 	afterCancel, _ := os.ReadFile(soulDiskPath)
@@ -1408,7 +1408,7 @@ func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
 	pExp := createSoulProposal("expired", &past)
 	if _, err := inboxSvc.ResolveSoulEdit(ctx, pExp.ID, inbox.ResolveInput{
 		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
-	}, memSvc); !errors.Is(err, errno.InboxAlreadyResolved) {
+	}, memSvc); !errors.Is(err, errno.CollabAlreadyResolved) {
 		t.Fatalf("expected InboxAlreadyResolved on past-due soul proposal, got %v", err)
 	}
 	afterExp, _ := os.ReadFile(soulDiskPath)
@@ -1487,7 +1487,7 @@ func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
 		SessionID: createdBot.HomeSessionID,
 		Title:     "Cross-bot hijack",
 		Payload:   crossPayload,
-	}); !errors.Is(err, errno.InboxInvalidPayload) {
+	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected InboxInvalidPayload when payload.bot_id != in.BotID, got %v", err)
 	}
 
@@ -1521,7 +1521,7 @@ func TestResolveSoulEditZeroTOCTOUAndCancelRace(t *testing.T) {
 	beforeGuardBytes, _ := os.ReadFile(soulDiskPath)
 	if _, err := inboxSvc.ResolveSoulEdit(ctx, pTamper.ID, inbox.ResolveInput{
 		Decision: inbox.SoulEditResolutionDecision{Kind: string(inbox.KindSoulEdit), Decision: "allow"},
-	}, memSvc); !errors.Is(err, errno.Forbidden) {
+	}, memSvc); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected Forbidden on tampered cross-bot soul_edit payload, got %v", err)
 	}
 	afterGuardBytes, _ := os.ReadFile(soulDiskPath)

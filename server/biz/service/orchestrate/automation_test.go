@@ -45,7 +45,7 @@ func TestAutomationCRUDNullClearRevisionAndCursor(t *testing.T) {
 		TriggerKind:  automation.TriggerInterval,
 		ScheduleExpr: strPtr("5m"),
 		Prompt:       "Ping",
-	}); !errors.Is(cErr, errno.WorkflowCLIComplianceViolation) {
+	}); !errors.Is(cErr, errno.ValidationError) {
 		t.Fatalf("expected 422 WORKFLOW_CLI_COMPLIANCE_VIOLATION, got %v", cErr)
 	}
 
@@ -117,13 +117,13 @@ func TestAutomationCRUDNullClearRevisionAndCursor(t *testing.T) {
 	}
 
 	// Malformed cursor -> 400 WORKFLOW_INVALID_CURSOR.
-	if _, err := eng.ListAutomationRuns(ctx, autoView.ID, automation.ListAutomationRunsOptions{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.WorkflowInvalidCursor) {
+	if _, err := eng.ListAutomationRuns(ctx, autoView.ID, automation.ListAutomationRunsOptions{Cursor: "not-valid-base64!!!"}); !errors.Is(err, errno.InvalidRequest) {
 		t.Fatalf("expected 400 WORKFLOW_INVALID_CURSOR, got %v", err)
 	}
 	if err := eng.DeleteAutomation(ctx, autoView.ID); err != nil {
 		t.Fatalf("DeleteAutomation: %v", err)
 	}
-	if _, err := eng.GetAutomation(ctx, autoView.ID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := eng.GetAutomation(ctx, autoView.ID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected 404 after delete, got %v", err)
 	}
 }
@@ -584,10 +584,10 @@ func TestAutomationNilExecutorFailsClosedAndCronDSTEdgeCases(t *testing.T) {
 	}
 
 	// 2. Cron wrapper (robfig/cron/v3) handles Sunday=7, rejects TZ= prefix & Feb 30, and respects DST.
-	if _, err := automation.ParseCron("CRON_TZ=UTC 0 9 * * *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := automation.ParseCron("CRON_TZ=UTC 0 9 * * *"); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected CRON_TZ prefix rejected, got %v", err)
 	}
-	if _, err := automation.ParseCron("0 0 30 2 *"); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+	if _, err := automation.ParseCron("0 0 30 2 *"); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected impossible Feb 30 rejected, got %v", err)
 	}
 	// Sunday=7 (and 5-7 range).
@@ -645,7 +645,7 @@ func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
 		"0 9 * * *-7",
 		"0 9 * * 7-5",
 	} {
-		if _, err := automation.ParseCron(badCron); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+		if _, err := automation.ParseCron(badCron); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected %q rejected with WorkflowInvalidSchedule, got %v", badCron, err)
 		}
 	}
@@ -671,7 +671,7 @@ func TestCronDowSevenValidationAndIntervalOverflowGuard(t *testing.T) {
 		"366d",
 		"0s",
 	} {
-		if sec, err := automation.ParseIntervalSeconds(badInterval); !errors.Is(err, errno.WorkflowInvalidSchedule) {
+		if sec, err := automation.ParseIntervalSeconds(badInterval); !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected interval %q rejected with WorkflowInvalidSchedule, got sec=%d err=%v", badInterval, sec, err)
 		}
 	}

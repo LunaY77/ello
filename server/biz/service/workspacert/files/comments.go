@@ -151,10 +151,10 @@ func NewCodeCommentService(cfg CodeCommentServiceConfig) *CodeCommentService {
 // anchor for a line-level code comment and verifies it with netguard.ParseElloURI.
 func BuildCodeCommentAnchor(projectID, filePath string, startLine, endLine int64) (AnnotationAnchor, error) {
 	if strings.TrimSpace(projectID) == "" {
-		return AnnotationAnchor{}, errno.InvalidCodeComment.WithMessage("project_id must not be empty.")
+		return AnnotationAnchor{}, errno.InvalidRequest.WithMessage("project_id must not be empty.")
 	}
 	if startLine < 1 || endLine < startLine {
-		return AnnotationAnchor{}, errno.InvalidCodeComment.WithMessage("end_line must be >= start_line >= 1.")
+		return AnnotationAnchor{}, errno.InvalidRequest.WithMessage("end_line must be >= start_line >= 1.")
 	}
 	segs := strings.Split(filePath, "/")
 	escaped := make([]string, 0, len(segs))
@@ -167,7 +167,7 @@ func BuildCodeCommentAnchor(projectID, filePath string, startLine, endLine int64
 	}
 	uri := fmt.Sprintf("ello://projects/%s/files/%s%s", url.PathEscape(projectID), strings.Join(escaped, "/"), frag)
 	if _, err := netguard.ParseElloURI(uri); err != nil {
-		return AnnotationAnchor{}, errno.InvalidCodeComment.WithMessage("Invalid code comment anchor URI.").WithCause(err)
+		return AnnotationAnchor{}, errno.InvalidRequest.WithMessage("Invalid code comment anchor URI.").WithCause(err)
 	}
 	return AnnotationAnchor{
 		Kind: "code_line",
@@ -182,7 +182,7 @@ func (s *CodeCommentService) ListComments(ctx context.Context, in ListCodeCommen
 		limit = DefaultCommentsLimit
 	}
 	if limit < 1 || limit > MaxCommentsLimit {
-		return nil, errno.InvalidCodeComment.WithMessage(
+		return nil, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("limit must be between 1 and %d.", MaxCommentsLimit),
 		)
 	}
@@ -195,7 +195,7 @@ func (s *CodeCommentService) ListComments(ctx context.Context, in ListCodeCommen
 		}
 	}
 	if in.Status != nil && !isValidCommentStatus(*in.Status) {
-		return nil, errno.InvalidCodeComment.WithMessage("Invalid code comment status filter.")
+		return nil, errno.InvalidRequest.WithMessage("Invalid code comment status filter.")
 	}
 
 	db := s.db.ReaderDB.WithContext(ctx).Model(&model.CodeComment{})
@@ -254,7 +254,7 @@ func (s *CodeCommentService) GetComment(ctx context.Context, commentID string) (
 	row, err := cc.WithContext(ctx).Where(cc.ID.Eq(commentID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Code comment not found.").
+			return nil, errno.NotFound.WithMessage("Code comment not found.").
 				WithDetails(map[string]string{"entity": "code_comment", "entity_id": commentID})
 		}
 		return nil, fmt.Errorf("load code comment %q: %w", commentID, err)
@@ -281,7 +281,7 @@ func (s *CodeCommentService) CreateComment(ctx context.Context, in CreateCodeCom
 		projectID = strings.TrimSpace(*in.ProjectID)
 	}
 	if projectID != wt.ProjectID {
-		return nil, errno.InvalidCodeComment.WithMessage("project_id does not match the specified worktree's project_id.")
+		return nil, errno.InvalidRequest.WithMessage("project_id does not match the specified worktree's project_id.")
 	}
 	if err := validateCommentFilePath(wt.Path, in.FilePath); err != nil {
 		return nil, err
@@ -354,16 +354,16 @@ func (s *CodeCommentService) UpdateComment(
 	in UpdateCodeCommentInput,
 ) (*CodeCommentView, error) {
 	if in.ExpectedRevision < 1 {
-		return nil, errno.InvalidCodeComment.WithMessage("expected_revision must be >= 1.")
+		return nil, errno.InvalidRequest.WithMessage("expected_revision must be >= 1.")
 	}
 	if in.Body == nil && in.Status == nil {
-		return nil, errno.InvalidCodeComment.WithMessage("At least one of 'body' or 'status' must be provided.")
+		return nil, errno.InvalidRequest.WithMessage("At least one of 'body' or 'status' must be provided.")
 	}
 	if in.Body != nil && strings.TrimSpace(*in.Body) == "" {
-		return nil, errno.InvalidCodeComment.WithMessage("Comment body must not be blank.")
+		return nil, errno.InvalidRequest.WithMessage("Comment body must not be blank.")
 	}
 	if in.Status != nil && !isValidCommentStatus(*in.Status) {
-		return nil, errno.InvalidCodeComment.WithMessage("Invalid code comment status.")
+		return nil, errno.InvalidRequest.WithMessage("Invalid code comment status.")
 	}
 
 	nextRev := in.ExpectedRevision + 1
@@ -432,7 +432,7 @@ func (s *CodeCommentService) DeleteComment(ctx context.Context, commentID string
 		row, fErr := cc.WithContext(ctx).Where(cc.ID.Eq(commentID)).First()
 		if fErr != nil {
 			if errors.Is(fErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage("Code comment not found.").
+				return nil, errno.NotFound.WithMessage("Code comment not found.").
 					WithDetails(map[string]string{"entity": "code_comment", "entity_id": commentID})
 			}
 			return nil, fmt.Errorf("load code comment %q: %w", commentID, fErr)
@@ -566,7 +566,7 @@ func (s *CodeCommentService) emitBatchSendNotifications(committed []*model.Chang
 
 func normalizeBatchCommentIDs(ids []string) ([]string, error) {
 	if len(ids) == 0 || len(ids) > MaxBatchSendIDs {
-		return nil, errno.InvalidCodeComment.WithMessage(
+		return nil, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("comment_ids must contain between 1 and %d entries.", MaxBatchSendIDs),
 		)
 	}
@@ -575,7 +575,7 @@ func normalizeBatchCommentIDs(ids []string) ([]string, error) {
 	for _, raw := range ids {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
-			return nil, errno.InvalidCodeComment.WithMessage("comment_ids must not contain empty identifiers.")
+			return nil, errno.InvalidRequest.WithMessage("comment_ids must not contain empty identifiers.")
 		}
 		if _, dup := seen[trimmed]; !dup {
 			seen[trimmed] = struct{}{}
@@ -595,11 +595,11 @@ func partitionBatchCommentIDs(
 	for _, cid := range uniqueIDs {
 		row, ok := byID[cid]
 		if !ok {
-			return nil, nil, errno.ResourceNotFound.WithMessage("Code comment not found.").
+			return nil, nil, errno.NotFound.WithMessage("Code comment not found.").
 				WithDetails(map[string]string{"entity": "code_comment", "entity_id": cid})
 		}
 		if sessionID != nil && row.SessionID != *sessionID {
-			return nil, nil, errno.InvalidCodeComment.WithMessage(
+			return nil, nil, errno.InvalidRequest.WithMessage(
 				fmt.Sprintf("Code comment %q does not belong to session %q.", cid, *sessionID),
 			)
 		}
@@ -708,16 +708,16 @@ func (s *CodeCommentService) publishGlobalComment(view *CodeCommentView, op stri
 
 func validateCreateCommentInput(in CreateCodeCommentInput) (string, *string, error) {
 	if strings.TrimSpace(in.SessionID) == "" || strings.TrimSpace(in.WorktreeID) == "" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("session_id and worktree_id are required.")
+		return "", nil, errno.InvalidRequest.WithMessage("session_id and worktree_id are required.")
 	}
 	if strings.TrimSpace(in.FilePath) == "" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("file_path must not be empty.")
+		return "", nil, errno.InvalidRequest.WithMessage("file_path must not be empty.")
 	}
 	if strings.TrimSpace(in.Body) == "" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("Comment body must not be blank.")
+		return "", nil, errno.InvalidRequest.WithMessage("Comment body must not be blank.")
 	}
 	if in.StartLine < 1 || in.EndLine < in.StartLine {
-		return "", nil, errno.InvalidCodeComment.WithMessage(
+		return "", nil, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("end_line (%d) must be >= start_line (%d) >= 1.", in.EndLine, in.StartLine),
 		)
 	}
@@ -726,13 +726,13 @@ func validateCreateCommentInput(in CreateCodeCommentInput) (string, *string, err
 		side = "file"
 	}
 	if side != "file" && side != "old" && side != "new" {
-		return "", nil, errno.InvalidCodeComment.WithMessage("side must be 'file', 'old', or 'new'.")
+		return "", nil, errno.InvalidRequest.WithMessage("side must be 'file', 'old', or 'new'.")
 	}
 	var commitSHA *string
 	if in.CommitSHA != nil {
 		trimmed := strings.TrimSpace(*in.CommitSHA)
 		if trimmed == "" {
-			return "", nil, errno.InvalidCodeComment.WithMessage("commit_sha must not be blank when provided.")
+			return "", nil, errno.InvalidRequest.WithMessage("commit_sha must not be blank when provided.")
 		}
 		commitSHA = &trimmed
 	}
@@ -760,7 +760,7 @@ func (s *CodeCommentService) requireSessionRow(ctx context.Context, sessionID st
 	row, err := sess.WithContext(ctx).Where(sess.ID.Eq(sessionID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Session not found.").
+			return nil, errno.NotFound.WithMessage("Session not found.").
 				WithDetails(map[string]string{"entity": "session", "entity_id": sessionID})
 		}
 		return nil, fmt.Errorf("load session %q: %w", sessionID, err)
@@ -773,7 +773,7 @@ func (s *CodeCommentService) requireWorktreeRow(ctx context.Context, worktreeID 
 	row, err := wt.WithContext(ctx).Where(wt.ID.Eq(worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+			return nil, errno.NotFound.WithMessage("Worktree not found.").
 				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 		}
 		return nil, fmt.Errorf("load worktree %q: %w", worktreeID, err)
@@ -786,7 +786,7 @@ func checkCommentRevisionConflict(ctx context.Context, tx *query.Query, commentI
 	cur, err := cc.WithContext(ctx).Select(cc.Revision).Where(cc.ID.Eq(commentID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Code comment not found.").
+			return errno.NotFound.WithMessage("Code comment not found.").
 				WithDetails(map[string]string{"entity": "code_comment", "entity_id": commentID})
 		}
 		return fmt.Errorf("check comment revision %q: %w", commentID, err)
@@ -827,11 +827,11 @@ func encodeCommentCursor(createdAt, commentID string) string {
 func decodeCommentCursor(cursor string) (string, string, error) {
 	decoded, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return "", "", errno.InvalidCodeComment.WithMessage("Invalid pagination cursor.")
+		return "", "", errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	parts := strings.Split(string(decoded), "|")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", errno.InvalidCodeComment.WithMessage("Invalid pagination cursor.")
+		return "", "", errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	return parts[0], parts[1], nil
 }

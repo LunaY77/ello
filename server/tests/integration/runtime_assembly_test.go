@@ -26,6 +26,7 @@ import (
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func normHertzRoute(p string) string {
@@ -534,7 +535,7 @@ func TestAssembledServerWithRealElloCLIBinary(t *testing.T) {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghErrEnv); uErr != nil || ghErrEnv.OK || ghErrEnv.Error.Code != "GITHUB_AUTH_ERROR" {
+	if uErr := json.Unmarshal(bytes.TrimSpace(ghOut), &ghErrEnv); uErr != nil || ghErrEnv.OK || ghErrEnv.Error.Code != "connector.auth_error" {
 		t.Fatalf("unexpected isolated ello github status error payload: err=%v output=%s", uErr, string(ghOut))
 	}
 }
@@ -717,23 +718,17 @@ func TestAssembledServerMailWakeWorkItemCommentWakeAndWorkbenchHints(t *testing.
 	if wbCode != http.StatusNotFound {
 		t.Fatalf("POST /v1/workbench/file/open (unbound AGENTS.md) = %d, want 404: %s", wbCode, string(wbRaw))
 	}
-	var wbErr struct {
-		Error struct {
-			Code    string         `json:"code"`
-			Message string         `json:"message"`
-			Details map[string]any `json:"details"`
-		} `json:"error"`
-	}
+	var wbErr errno.ProblemDetail
 	if err := json.Unmarshal(wbRaw, &wbErr); err != nil {
 		t.Fatalf("decode workbench error: %v (%s)", err, string(wbRaw))
 	}
-	wsRoot, _ := wbErr.Error.Details["workspace_root"].(string)
-	scratchDir, _ := wbErr.Error.Details["scratch_dir"].(string)
-	if wbErr.Error.Code != "RESOURCE_NOT_FOUND" || fmt.Sprint(wbErr.Error.Details["worktree_bound"]) != "false" || wsRoot == "" || scratchDir == "" {
+	wsRoot := wbErr.Details["workspace_root"]
+	scratchDir := wbErr.Details["scratch_dir"]
+	if wbErr.Code != errno.NotFound.Code || wbErr.Details["worktree_bound"] != "false" || wsRoot == "" || scratchDir == "" {
 		t.Fatalf("missing expected workbench root hints: %+v (%s)", wbErr, string(wbRaw))
 	}
-	if !strings.Contains(wbErr.Error.Message, "worktree_bound=false") || !strings.Contains(wbErr.Error.Message, wsRoot) {
-		t.Fatalf("workbench error message missing root hint: %q", wbErr.Error.Message)
+	if !strings.Contains(wbErr.Detail, "worktree_bound=false") || !strings.Contains(wbErr.Detail, wsRoot) {
+		t.Fatalf("workbench error detail missing root hint: %q", wbErr.Detail)
 	}
 }
 

@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -293,11 +292,16 @@ func (g *Runner) RunGit(
 			if len(args) > 0 {
 				cmdName = args[0]
 			}
-			return res, errno.New(50402, "GIT_TIMEOUT", http.StatusGatewayTimeout, true,
-				fmt.Sprintf("Git command timed out after %.0fs.", timeout.Seconds()),
-			).WithDetails(map[string]string{"command": cmdName})
+			return res, errno.Timeout.
+				WithMessage(fmt.Sprintf("Git command timed out after %.0fs.", timeout.Seconds())).
+				WithDetails(map[string]string{"command": cmdName}).
+				WithCause(err).
+				WithDiagnosis(errno.CategoryRuntime, errno.StageGitFS, "git_timeout")
 		}
-		return res, errno.GitError.WithMessage(err.Error()).WithCause(err)
+		return res, errno.WorkspaceGitError.
+			WithMessage(err.Error()).
+			WithCause(err).
+			WithDiagnosis(errno.CategoryRuntime, errno.StageGitFS, "git_exec_failed")
 	}
 	if check && res.ReturnCode != 0 {
 		stderr := strings.TrimSpace(res.StderrText())
@@ -318,9 +322,8 @@ func (g *Runner) RunRaw(
 	return g.run(ctx, argv, cwd, envExtra, stdinData, timeout)
 }
 
-// ClassifyGitError maps git stderr text to a canonical error key, HTTP status,
-// and retryability flag.
-func ClassifyGitError(stderr string) (code string, httpStatus int, retryable bool) {
+// ClassifyGitError maps git stderr text to a canonical errno.Spec and low-cardinality reason.
+func ClassifyGitError(stderr string) (spec errno.Spec, reason string) {
 	lower := strings.ToLower(stderr)
 	authTokens := []string{
 		"authentication failed",
@@ -336,7 +339,7 @@ func ClassifyGitError(stderr string) (code string, httpStatus int, retryable boo
 	}
 	for _, tok := range authTokens {
 		if strings.Contains(lower, tok) {
-			return "GIT_AUTH_FAILED", http.StatusUnauthorized, false
+			return errno.ConnectorAuthError, "git_auth_failed"
 		}
 	}
 	notFoundTokens := []string{
@@ -346,7 +349,7 @@ func ClassifyGitError(stderr string) (code string, httpStatus int, retryable boo
 	}
 	for _, tok := range notFoundTokens {
 		if strings.Contains(lower, tok) {
-			return "GIT_REPO_NOT_FOUND", http.StatusNotFound, false
+			return errno.NotFound, "git_repo_not_found"
 		}
 	}
 	netTokens := []string{
@@ -360,21 +363,21 @@ func ClassifyGitError(stderr string) (code string, httpStatus int, retryable boo
 	}
 	for _, tok := range netTokens {
 		if strings.Contains(lower, tok) {
-			return "GIT_NETWORK_ERROR", http.StatusBadGateway, true
+			return errno.UpstreamError, "git_network_error"
 		}
 	}
 	if strings.Contains(lower, "conflict") &&
 		(strings.Contains(lower, "merge") || strings.Contains(lower, "automatic merge failed")) {
-		return "GIT_MERGE_CONFLICT", http.StatusConflict, false
+		return errno.Conflict, "git_merge_conflict"
 	}
-	return errno.GitError.Key, http.StatusBadRequest, false
+	return errno.WorkspaceGitError, "git_command_failed"
 }
 
 // BuildClassifiedGitErr redacts credentials from git stderr and returns a
-// classified errno.ErrNo describing the failed command.
-func BuildClassifiedGitErr(stderr string, args []string, exitCode int) errno.ErrNo {
+// classified *errno.Error describing the failed command.
+func BuildClassifiedGitErr(stderr string, args []string, exitCode int) *errno.Error {
 	redactedStderr := RedactURLCredentialsInText(stderr)
-	key, status, retryable := ClassifyGitError(redactedStderr)
+	spec, reason := ClassifyGitError(redactedStderr)
 	msg := redactedStderr
 	if msg == "" {
 		sub := "git"
@@ -383,11 +386,20 @@ func BuildClassifiedGitErr(stderr string, args []string, exitCode int) errno.Err
 		}
 		msg = fmt.Sprintf("%s failed with exit code %d.", sub, exitCode)
 	}
-	details := map[string]string{"returncode": strconv.Itoa(exitCode), "stderr": redactedStderr}
-	if key == errno.GitError.Key {
-		return errno.GitError.WithMessage(msg).WithDetails(details)
+	details := map[string]string{
+		"returncode": strconv.Itoa(exitCode),
+		"stderr":     redactedStderr,
+		"reason":     reason,
 	}
-	return errno.New(errno.GitError.Code, key, status, retryable, msg).WithDetails(details)
+	switch spec.Code {
+	case errno.NotFound.Code:
+		details["entity"] = "git_repo"
+	case errno.UpstreamError.Code:
+		details["upstream"] = "git_remote"
+	}
+	return spec.WithMessage(msg).
+		WithDetails(details).
+		WithDiagnosis(errno.CategoryRuntime, errno.StageGitFS, reason)
 }
 
 // --- Path safety & containment helpers backed by server/pkg/safefs ---
@@ -451,17 +463,17 @@ func IsWindowsReservedDeviceName(seg string) bool {
 // (trailing dot/space, Windows reserved device names, and NTFS ADS colons).
 func ValidateSegmentSafety(seg, label, fullPath string) error {
 	if safefs.HasTrailingDotOrSpace(seg) {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Trailing dot or space is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": fullPath})
 	}
 	if safefs.IsWindowsReservedDeviceName(seg) {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Windows reserved device name is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": fullPath})
 	}
 	if strings.ContainsRune(seg, ':') {
-		return errno.PathAccessDenied.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("NTFS alternate data stream syntax is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": fullPath})
 	}
@@ -471,7 +483,7 @@ func ValidateSegmentSafety(seg, label, fullPath string) error {
 // RejectNullBytes rejects strings containing NUL bytes.
 func RejectNullBytes(raw, label string) error {
 	if strings.ContainsRune(raw, '\x00') {
-		return errno.InvalidWorkspacePath.WithMessage(
+		return errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: null byte is forbidden.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
@@ -522,7 +534,7 @@ func CanonicalizePath(raw string) (string, error) {
 
 func canonicalizeAbs(abs string, depth int, mustExist bool) (string, error) {
 	if depth > maxLinkResolutionDepth {
-		return "", errno.PathAccessDenied.WithMessage("Too many levels of symlinks or NTFS junctions.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Too many levels of symlinks or NTFS junctions.")
 	}
 	cur, parts := splitAbsPath(abs)
 	for i := 0; i < len(parts); i++ {
@@ -531,7 +543,7 @@ func canonicalizeAbs(abs string, depth int, mustExist bool) (string, error) {
 		if lErr != nil {
 			if errors.Is(lErr, os.ErrNotExist) {
 				if mustExist {
-					return "", errno.PathAccessDenied.WithMessage(
+					return "", errno.WorkspacePathForbidden.WithMessage(
 						"Dangling symlink or NTFS junction target does not exist.",
 					)
 				}
@@ -541,7 +553,7 @@ func canonicalizeAbs(abs string, depth int, mustExist bool) (string, error) {
 				rem = append(rem, parts[i:]...)
 				return filepath.Clean(filepath.Join(rem...)), nil
 			}
-			return "", errno.PathAccessDenied.WithMessage(
+			return "", errno.WorkspacePathForbidden.WithMessage(
 				"Failed to inspect path component.",
 			).WithCause(lErr)
 		}
@@ -560,17 +572,17 @@ func canonicalizeAbs(abs string, depth int, mustExist bool) (string, error) {
 
 func resolveSingleLinkTarget(linkPath, parentReal string, nextDepth int) (string, error) {
 	if nextDepth > maxLinkResolutionDepth {
-		return "", errno.PathAccessDenied.WithMessage("Too many levels of symlinks or NTFS junctions.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Too many levels of symlinks or NTFS junctions.")
 	}
 	rawTarget, err := os.Readlink(linkPath)
 	if err != nil {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"Failed to resolve symlink or NTFS junction target.",
 		).WithCause(err)
 	}
 	target := safefs.StripExtendedPrefix(strings.TrimSpace(rawTarget))
 	if target == "" || strings.HasPrefix(strings.ToLower(target), "volume{") {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"Unsupported or unresolvable symlink or NTFS junction target.",
 		)
 	}
@@ -585,7 +597,7 @@ func resolveSingleLinkTarget(linkPath, parentReal string, nextDepth int) (string
 	}
 	absTarget, err := filepath.Abs(target)
 	if err != nil {
-		return "", errno.PathAccessDenied.WithMessage("Invalid symlink or NTFS junction target.").WithCause(err)
+		return "", errno.WorkspacePathForbidden.WithMessage("Invalid symlink or NTFS junction target.").WithCause(err)
 	}
 	return canonicalizeAbs(absTarget, nextDepth, true)
 }
@@ -665,23 +677,23 @@ func ValidateSingleName(name, label string) (string, error) {
 		return "", err
 	}
 	if safefs.HasTrailingDotOrSpace(name) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Trailing dot or space is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": name})
 	}
 	cleaned := strings.TrimSpace(name)
 	if cleaned == "" || cleaned == "." || cleaned == ".." {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must be a non-empty single path segment.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	if strings.ContainsAny(cleaned, `/\`) {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: path separators are not allowed.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	if strings.HasPrefix(cleaned, "-") {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: leading hyphen is not allowed.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
@@ -699,12 +711,12 @@ func ValidateAbsolutePathSyntax(raw, label string) (string, error) {
 	}
 	stripped := strings.TrimSpace(raw)
 	if safefs.HasExtendedOrNTPrefix(raw) || safefs.HasExtendedOrNTPrefix(stripped) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"Windows extended device prefix is forbidden.",
 		).WithDetails(map[string]string{"field": label, "path": stripped})
 	}
 	if IsWindowsUNCPath(raw) || IsWindowsUNCPath(stripped) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"UNC network path is forbidden.",
 		).WithDetails(map[string]string{"field": label, "path": stripped})
 	}
@@ -712,12 +724,12 @@ func ValidateAbsolutePathSyntax(raw, label string) (string, error) {
 		return "", err
 	}
 	if safefs.IsWindowsDriveRelative(stripped) || IsWindowsRootRelative(stripped) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"Drive-relative or root-relative path is forbidden.",
 		).WithDetails(map[string]string{"field": label, "path": stripped})
 	}
 	if safefs.HasNTFSADS(stripped) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"NTFS alternate data stream path syntax is forbidden.",
 		).WithDetails(map[string]string{"field": label, "path": stripped})
 	}
@@ -749,7 +761,7 @@ func CheckPathSegmentsSafety(rawPath, label string) error {
 // enforcing path syntax safety and containment inside allowedRoots.
 func ResolveBrowsePath(rawPath string, allowedRoots []string) (string, error) {
 	if len(allowedRoots) == 0 {
-		return "", errno.PathAccessDenied.WithMessage("No browse roots are configured.")
+		return "", errno.WorkspacePathForbidden.WithMessage("No browse roots are configured.")
 	}
 	if strings.TrimSpace(rawPath) == "" {
 		if home, err := os.UserHomeDir(); err == nil {
@@ -765,23 +777,23 @@ func ResolveBrowsePath(rawPath string, allowedRoots []string) (string, error) {
 		return "", err
 	}
 	if !strings.HasPrefix(stripped, "~") && !filepath.IsAbs(stripped) {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			"Browse path must be absolute or start with '~'.",
 		).WithDetails(map[string]string{"path": stripped})
 	}
 	expanded, err := ExpandHome(stripped)
 	if err != nil {
-		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return "", errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	realPath, err := CanonicalizePath(expanded)
 	if err != nil {
-		if errors.Is(err, errno.PathAccessDenied) {
+		if errors.Is(err, errno.WorkspacePathForbidden) {
 			return "", err
 		}
-		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return "", errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	if !IsWithinRoots(realPath, allowedRoots) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			"Requested path is outside allowed browse roots.",
 		).WithDetails(map[string]string{"path": stripped})
 	}
@@ -799,23 +811,23 @@ func ResolveContainedPath(baseReal, relPath, label string) (string, error) {
 		return baseReal, nil
 	}
 	if safefs.HasTrailingDotOrSpace(relPath) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Trailing dot or space is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": relPath})
 	}
 	cleaned := strings.TrimSpace(relPath)
 	if safefs.HasExtendedOrNTPrefix(cleaned) || safefs.IsWindowsDriveRelative(cleaned) || IsWindowsRootRelative(cleaned) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Drive-relative, root-relative, or extended-prefix path is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": cleaned})
 	}
 	if safefs.HasNTFSADS(cleaned) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("NTFS alternate data stream syntax is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": cleaned})
 	}
 	if strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, `\`) || filepath.IsAbs(cleaned) {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must be a relative path.", label),
 		).WithDetails(map[string]string{"field": label, "path": cleaned})
 	}
@@ -827,7 +839,7 @@ func ResolveContainedPath(baseReal, relPath, label string) (string, error) {
 			continue
 		}
 		if p == ".." {
-			return "", errno.PathAccessDenied.WithMessage(
+			return "", errno.WorkspacePathForbidden.WithMessage(
 				fmt.Sprintf("Path traversal is forbidden in %s.", label),
 			).WithDetails(map[string]string{"field": label, "path": cleaned})
 		}
@@ -848,14 +860,14 @@ func ResolveContainedPath(baseReal, relPath, label string) (string, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				break
 			}
-			return "", errno.PathAccessDenied.WithMessage(
+			return "", errno.WorkspacePathForbidden.WithMessage(
 				fmt.Sprintf("Failed to inspect path component in %s.", label),
 			).WithDetails(map[string]string{"field": label, "path": cleaned})
 		}
 		if isLink {
 			targetReal, rErr := ResolveLinkOrJunctionTarget(cur)
 			if rErr != nil || !IsWithinRoot(baseReal, targetReal) {
-				return "", errno.PathAccessDenied.WithMessage(
+				return "", errno.WorkspacePathForbidden.WithMessage(
 					fmt.Sprintf("Resolved %s escapes workspace boundary via symlink or junction.", label),
 				).WithDetails(map[string]string{"field": label, "path": cleaned})
 			}
@@ -865,10 +877,10 @@ func ResolveContainedPath(baseReal, relPath, label string) (string, error) {
 	joined := filepath.Join(append([]string{baseReal}, parts...)...)
 	resolved, err := CanonicalizePath(joined)
 	if err != nil {
-		return "", errno.PathAccessDenied.WithMessage(err.Error())
+		return "", errno.WorkspacePathForbidden.WithMessage(err.Error())
 	}
 	if !IsWithinRoot(baseReal, resolved) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Resolved %s escapes workspace boundary via symlink or junction.", label),
 		).WithDetails(map[string]string{"field": label, "path": cleaned})
 	}
@@ -880,35 +892,35 @@ func ResolveContainedPath(baseReal, relPath, label string) (string, error) {
 // VCS metadata segments (.git/.hg/.svn/.jj), and any symlink or NTFS junction.
 func ResolveContainedPathStrict(repoDir, rawRel string) (string, error) {
 	if strings.ContainsRune(rawRel, '\x00') {
-		return "", errno.HardBlockedL3.WithMessage("Workspace path contains a NUL byte.")
+		return "", errno.PolicyBlocked.WithMessage("Workspace path contains a NUL byte.")
 	}
 	if strings.ContainsRune(rawRel, '\\') {
-		return "", errno.InvalidWorkspacePath.WithMessage("Backslashes are not allowed.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Backslashes are not allowed.")
 	}
 	if strings.HasPrefix(rawRel, "/") {
-		return "", errno.HardBlockedL3.WithMessage("Absolute workspace paths are forbidden.")
+		return "", errno.PolicyBlocked.WithMessage("Absolute workspace paths are forbidden.")
 	}
 	if safefs.HasExtendedOrNTPrefix(rawRel) || safefs.IsWindowsDriveRelative(rawRel) || safefs.HasNTFSADS(rawRel) {
-		return "", errno.HardBlockedL3.WithMessage("Unsafe Windows path syntax is forbidden.")
+		return "", errno.PolicyBlocked.WithMessage("Unsafe Windows path syntax is forbidden.")
 	}
 	if rawRel == "" || rawRel == "." || strings.HasSuffix(rawRel, "/") {
-		return "", errno.InvalidWorkspacePath.WithMessage("File path must be a non-empty relative path.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("File path must be a non-empty relative path.")
 	}
 
 	rootReal, err := CanonicalizePath(repoDir)
 	if err != nil {
-		return "", errno.ResourceNotFound.WithMessage("Worktree root not found.")
+		return "", errno.NotFound.WithMessage("Worktree root not found.")
 	}
 	segments := strings.Split(rawRel, "/")
 	for _, seg := range segments {
 		if seg == ".." {
-			return "", errno.HardBlockedL3.WithMessage("Parent directory traversal ('..') is forbidden.")
+			return "", errno.PolicyBlocked.WithMessage("Parent directory traversal ('..') is forbidden.")
 		}
 		if seg == "" || seg == "." {
-			return "", errno.InvalidWorkspacePath.WithMessage("Path must not contain empty or '.' segments.")
+			return "", errno.WorkspaceInvalidPath.WithMessage("Path must not contain empty or '.' segments.")
 		}
 		if _, isVCS := vcsDirNames[strings.ToLower(seg)]; isVCS {
-			return "", errno.HardBlockedL3.WithMessage(
+			return "", errno.PolicyBlocked.WithMessage(
 				fmt.Sprintf("Access to VCS metadata directory %q is forbidden.", seg),
 			).WithDetails(map[string]string{"path": rawRel, "segment": seg})
 		}
@@ -922,22 +934,22 @@ func ResolveContainedPathStrict(repoDir, rawRel string) (string, error) {
 		cur = filepath.Join(cur, seg)
 		isLink, lErr := safefs.IsSymlinkOrReparsePoint(cur)
 		if lErr == nil && isLink {
-			return "", errno.HardBlockedL3.WithMessage(
+			return "", errno.PolicyBlocked.WithMessage(
 				"Modifying or traversing symlinks or NTFS junctions is forbidden.",
 			).WithDetails(map[string]string{"path": rawRel})
 		}
 		if lErr != nil && !errors.Is(lErr, os.ErrNotExist) {
-			return "", errno.HardBlockedL3.WithMessage("Cannot inspect target path component.")
+			return "", errno.PolicyBlocked.WithMessage("Cannot inspect target path component.")
 		}
 		resolved, rErr := CanonicalizePath(cur)
 		if rErr != nil || !IsWithinRoot(rootReal, resolved) {
-			return "", errno.HardBlockedL3.WithMessage("Path escapes worktree root boundary.")
+			return "", errno.PolicyBlocked.WithMessage("Path escapes worktree root boundary.")
 		}
 		rel, _ := filepath.Rel(rootReal, resolved)
 		if rel != "." {
 			for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 				if _, isVCS := vcsDirNames[strings.ToLower(part)]; isVCS {
-					return "", errno.HardBlockedL3.WithMessage("Resolved path enters VCS metadata directory.")
+					return "", errno.PolicyBlocked.WithMessage("Resolved path enters VCS metadata directory.")
 				}
 			}
 		}
@@ -955,23 +967,23 @@ func ValidateGitRefArg(value, label string) (string, error) {
 	}
 	cleaned := strings.TrimSpace(value)
 	if cleaned == "" {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must not be empty.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	if strings.HasPrefix(cleaned, "-") {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: leading hyphen is forbidden.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	if refControlRe.MatchString(cleaned) {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: whitespace or control characters are forbidden.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	if strings.Contains(cleaned, "..") || strings.Contains(cleaned, "@{") ||
 		strings.HasSuffix(cleaned, "/") || strings.HasSuffix(cleaned, ".lock") {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: malformed git reference.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
@@ -986,7 +998,7 @@ func ValidateGitBranchArg(value, label string) (string, error) {
 		return "", err
 	}
 	if strings.ContainsRune(cleaned, ':') || strings.HasPrefix(cleaned, "+") {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: refspec syntax (':' or leading '+') is forbidden.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
@@ -1001,7 +1013,7 @@ func ValidateGitRemoteName(value, label string) (string, error) {
 		return "", err
 	}
 	if strings.Contains(cleaned, "://") || strings.ContainsAny(cleaned, `/\:`) {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must be a configured remote name, not a URL or path.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
@@ -1015,23 +1027,23 @@ func ValidateGitPathspec(raw, label string) (string, error) {
 		return "", err
 	}
 	if safefs.HasTrailingDotOrSpace(raw) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Trailing dot or space is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": raw})
 	}
 	cleaned := strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/")
 	if cleaned == "" {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must not be empty.", label),
 		).WithDetails(map[string]string{"field": label})
 	}
 	if safefs.HasExtendedOrNTPrefix(cleaned) || safefs.IsWindowsDriveRelative(cleaned) || safefs.HasNTFSADS(cleaned) {
-		return "", errno.PathAccessDenied.WithMessage(
+		return "", errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Unsafe Windows path syntax is forbidden in %s.", label),
 		).WithDetails(map[string]string{"field": label, "path": cleaned})
 	}
 	if strings.HasPrefix(cleaned, "/") || strings.HasPrefix(cleaned, "-") {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must be a relative path without leading hyphen.", label),
 		).WithDetails(map[string]string{"field": label, "path": cleaned})
 	}
@@ -1042,7 +1054,7 @@ func ValidateGitPathspec(raw, label string) (string, error) {
 			continue
 		}
 		if p == "." || p == ".." {
-			return "", errno.PathAccessDenied.WithMessage(
+			return "", errno.WorkspacePathForbidden.WithMessage(
 				fmt.Sprintf("Path traversal is forbidden in %s.", label),
 			).WithDetails(map[string]string{"field": label, "path": cleaned})
 		}
@@ -1052,7 +1064,7 @@ func ValidateGitPathspec(raw, label string) (string, error) {
 		parts = append(parts, p)
 	}
 	if len(parts) == 0 {
-		return "", errno.InvalidWorkspacePath.WithMessage(
+		return "", errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Invalid %s: must not be empty.", label),
 		).WithDetails(map[string]string{"field": label})
 	}

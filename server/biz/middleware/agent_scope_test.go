@@ -22,11 +22,11 @@ func (s stubAgentVerifier) VerifyBearerToken(_ context.Context, rawToken, _ stri
 	if rawToken == "ert_valid_token" {
 		return s.principal, nil
 	}
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func (s stubAgentVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 type fakePeerConn struct {

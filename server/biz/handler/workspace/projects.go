@@ -87,7 +87,7 @@ func (h *Handler) ListProjects(ctx context.Context, c *app.RequestContext) {
 		}
 		if wtScope != nil {
 			if h.internalWorktrees == nil {
-				return nil, errno.Forbidden.WithMessage("Authenticated agent run project scope is unavailable.")
+				return nil, errno.AuthForbidden.WithMessage("Authenticated agent run project scope is unavailable.")
 			}
 			vis, vErr := h.internalWorktrees.ListVisibleProjects(ctx, *wtScope, cursor, limit)
 			if vErr != nil {

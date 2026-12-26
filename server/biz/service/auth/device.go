@@ -270,8 +270,8 @@ func (s *DeviceAuthService) RevokePairingCode(ctx context.Context, pairID string
 		return errno.ValidationError.WithMessage("pair_id must not be empty.")
 	}
 	err := s.pairings.Revoke(ctx, trimmed)
-	if errors.Is(err, errno.ResourceNotFound) {
-		return errno.ResourceNotFound.
+	if errors.Is(err, errno.NotFound) {
+		return errno.NotFound.
 			WithMessage(fmt.Sprintf("pairing_session '%s' was not found.", trimmed)).
 			WithDetails(map[string]string{"entity": "pairing_session", "entity_id": trimmed})
 	}
@@ -316,8 +316,8 @@ func (s *DeviceAuthService) ExchangePairingCode(
 		return nil, err
 	}
 	if _, _, err := s.pairings.ConsumeByIDAndCreateDevice(ctx, sessionRow.ID, now, devRow); err != nil {
-		if errors.Is(err, errno.PairingCodeInvalid) {
-			return nil, errno.PairingCodeInvalid
+		if errors.Is(err, errno.AuthPairingInvalid) {
+			return nil, errno.AuthPairingInvalid
 		}
 		return nil, fmt.Errorf("consume pairing session: %w", err)
 	}
@@ -370,8 +370,8 @@ func (s *DeviceAuthService) RenameDevice(ctx context.Context, deviceID, rawName 
 		return nil, err
 	}
 	updated, err := s.devices.Rename(ctx, trimmedID, newName)
-	if errors.Is(err, errno.ResourceNotFound) {
-		return nil, errno.ResourceNotFound.
+	if errors.Is(err, errno.NotFound) {
+		return nil, errno.NotFound.
 			WithMessage(fmt.Sprintf("device '%s' was not found.", trimmedID)).
 			WithDetails(map[string]string{"entity": "device", "entity_id": trimmedID})
 	}
@@ -391,8 +391,8 @@ func (s *DeviceAuthService) RevokeDevice(ctx context.Context, deviceID string) (
 		return nil, errno.ValidationError.WithMessage("device_id must not be empty.")
 	}
 	revoked, err := s.devices.Revoke(ctx, trimmedID)
-	if errors.Is(err, errno.ResourceNotFound) {
-		return nil, errno.ResourceNotFound.
+	if errors.Is(err, errno.NotFound) {
+		return nil, errno.NotFound.
 			WithMessage(fmt.Sprintf("device '%s' was not found.", trimmedID)).
 			WithDetails(map[string]string{"entity": "device", "entity_id": trimmedID})
 	}
@@ -411,22 +411,22 @@ func (s *DeviceAuthService) RevokeDevice(ctx context.Context, deviceID string) (
 func (s *DeviceAuthService) loadValidPairingSession(ctx context.Context, codeHash string, now time.Time) (*model.PairingSession, error) {
 	row, err := s.pairings.GetByCodeHash(ctx, codeHash)
 	if err != nil {
-		if errors.Is(err, errno.PairingCodeInvalid) {
-			return nil, errno.PairingCodeInvalid
+		if errors.Is(err, errno.AuthPairingInvalid) {
+			return nil, errno.AuthPairingInvalid
 		}
 		return nil, fmt.Errorf("lookup pairing session: %w", err)
 	}
 	if row == nil || row.ConsumedAt != nil {
-		return nil, errno.PairingCodeInvalid
+		return nil, errno.AuthPairingInvalid
 	}
 	expiresAt, parseErr := ParseUTCISO(row.ExpiresAt)
 	if parseErr != nil {
 		slog.Warn("malformed pairing session expires_at; treating code as invalid",
 			"pair_id", row.ID, "expires_at", row.ExpiresAt, "error", parseErr)
-		return nil, errno.PairingCodeInvalid
+		return nil, errno.AuthPairingInvalid
 	}
 	if !expiresAt.After(now) {
-		return nil, errno.PairingCodeInvalid
+		return nil, errno.AuthPairingInvalid
 	}
 	return row, nil
 }
@@ -535,7 +535,7 @@ func validateExchangeRequest(req *authmodel.PairingExchangeRequest) (code, chall
 	code = strings.TrimSpace(req.GetCode())
 	challenge = strings.TrimSpace(req.GetChallenge())
 	if !IsValidPairingCode(code) || !IsValidChallenge(challenge) {
-		return "", "", "", errno.PairingCodeInvalid
+		return "", "", "", errno.AuthPairingInvalid
 	}
 	return code, challenge, deviceName, nil
 }

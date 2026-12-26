@@ -180,7 +180,7 @@ func (j *Coordinator) DeleteSessionJournal(sessionID string) error {
 		return fmt.Errorf("inspect session journal %q: %w", path, lErr)
 	}
 	if isLink {
-		return errno.WorkbenchPathForbidden.WithMessage("Refused to delete symlink or reparse-point session journal.")
+		return errno.WorkspacePathForbidden.WithMessage("Refused to delete symlink or reparse-point session journal.")
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove session journal %q: %w", path, err)
@@ -872,7 +872,7 @@ func (j *Coordinator) ReadChainToNode(
 	}
 	cur, ok := byID[*upToNodeID]
 	if !ok {
-		return nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session node %q not found.", *upToNodeID))
+		return nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Session node %q not found.", *upToNodeID))
 	}
 	var rev []*model.SessionNode
 	visited := make(map[string]struct{}, 16)
@@ -1008,7 +1008,7 @@ func (j *Coordinator) appendRecord(ctx context.Context, p appendRecordParams) (*
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q not found.", p.SessionID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q not found.", p.SessionID))
 		}
 		return nil, fmt.Errorf("load session %q for journal append: %w", p.SessionID, err)
 	}

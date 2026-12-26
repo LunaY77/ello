@@ -3,13 +3,18 @@ package tracer
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"unicode/utf8"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -21,6 +26,7 @@ const DefaultMaxSpanPayloadBytes = 24 * 1024
 const (
 	truncatedPayloadSuffix = "...[truncated]"
 	maxSpanErrorDescBytes  = 512
+	otelExceptionEventName = "exception"
 )
 
 type spanRedactorHolder struct {
@@ -127,20 +133,233 @@ func applyExtraRedaction(h spanRedactorHolder, text string) string {
 	return out
 }
 
-// RecordRedactedError records err on span as an OpenTelemetry exception event
-// and sets span status to codes.Error using strictly secret-scrubbed,
-// byte-bounded text. Always prefer this helper over raw span.RecordError so
-// credentials embedded in error messages can never bypass redaction.
+// AttachErrorAttributes writes structured, low-cardinality error attributes
+// (OTel SemConv error.type, ello.error.*, and Langfuse observation metadata)
+// onto span without altering span status. Safe for both 4xx and 5xx paths.
+func AttachErrorAttributes(span trace.Span, err error) {
+	if span == nil || err == nil || !span.IsRecording() {
+		return
+	}
+	attrs := buildStructuredErrorAttributes(err)
+	if len(attrs) > 0 {
+		span.SetAttributes(attrs...)
+	}
+}
+
+// AttachErrorCodeAttributes writes structured error attributes from a stable
+// domain.reason code and optional diagnostic fields when only serialized error
+// metadata is available (such as run completion spans).
+func AttachErrorCodeAttributes(span trace.Span, code string, diag errno.Diagnosis) {
+	if span == nil || !span.IsRecording() {
+		return
+	}
+	spec, ok := errno.Lookup(strings.TrimSpace(code))
+	if !ok {
+		if strings.TrimSpace(code) == "" {
+			return
+		}
+		spec = errno.InternalError
+	}
+	attrs := make([]attribute.KeyValue, 0, 12)
+	attrs = append(attrs,
+		attribute.String("error.type", spec.Code),
+		attribute.String("ello.error.code", spec.Code),
+		attribute.String("ello.error.origin", string(spec.Origin)),
+		attribute.Bool("ello.error.retryable", spec.Retryable),
+		attribute.String("langfuse.observation.metadata.ello_error_code", spec.Code),
+		attribute.String("langfuse.observation.metadata.ello_error_origin", string(spec.Origin)),
+	)
+	if diag.Category != "" {
+		attrs = append(attrs,
+			attribute.String("ello.error.category", string(diag.Category)),
+			attribute.String("langfuse.observation.metadata.ello_error_category", string(diag.Category)),
+		)
+	}
+	if diag.Stage != "" {
+		attrs = append(attrs,
+			attribute.String("ello.error.stage", string(diag.Stage)),
+			attribute.String("langfuse.observation.metadata.ello_error_stage", string(diag.Stage)),
+		)
+	}
+	if diag.Reason != "" {
+		attrs = append(attrs,
+			attribute.String("ello.error.reason", diag.Reason),
+			attribute.String("langfuse.observation.metadata.ello_error_reason", diag.Reason),
+		)
+	}
+	span.SetAttributes(attrs...)
+}
+
+// RecordRedactedError attaches structured error attributes, records err on span
+// as an OpenTelemetry exception event preserving the real Go error type name
+// (never collapsing typed errors into *errors.errorString), and marks span
+// status as codes.Error using strictly secret-scrubbed, byte-bounded text.
+//
+// Security invariant: every segment along the error unwrap chain is scrubbed
+// against both static patterns and registered dynamic secrets before truncation.
 func RecordRedactedError(span trace.Span, err error) {
 	if span == nil || err == nil || !span.IsRecording() {
 		return
 	}
-	safeDesc := RedactSpanText(strings.TrimSpace(err.Error()), maxSpanErrorDescBytes)
+	AttachErrorAttributes(span, err)
+
+	exType := resolveExceptionTypeName(err)
+	safeDesc := RedactErrorMessage(err, maxSpanErrorDescBytes)
 	if safeDesc == "" {
 		safeDesc = "error"
 	}
-	span.RecordError(errors.New(safeDesc))
+	span.AddEvent(otelExceptionEventName, trace.WithAttributes(
+		attribute.String("exception.type", exType),
+		attribute.String("exception.message", safeDesc),
+	))
 	span.SetStatus(codes.Error, safeDesc)
+}
+
+// RedactErrorMessage scrubs err and every segment in its unwrap chain via the
+// active secret redactor before bounding UTF-8 byte length.
+func RedactErrorMessage(err error, maxBytes ...int) string {
+	if err == nil {
+		return ""
+	}
+	full := strings.TrimSpace(err.Error())
+	if full == "" {
+		return ""
+	}
+	// Scrub full message and recursively replace any secret substrings found in
+	// wrapped causes to prevent partial leakage across fmt.Errorf formatting.
+	scrubbed := full
+	seen := make(map[error]struct{}, 4)
+	for cur := err; cur != nil; {
+		if _, dup := seen[cur]; dup {
+			break
+		}
+		seen[cur] = struct{}{}
+		curMsg := strings.TrimSpace(cur.Error())
+		if curMsg != "" {
+			cleanCur := redactFullUnbounded(curMsg)
+			if cleanCur != curMsg && strings.Contains(scrubbed, curMsg) {
+				scrubbed = strings.ReplaceAll(scrubbed, curMsg, cleanCur)
+			}
+		}
+		cur = errors.Unwrap(cur)
+	}
+	return RedactSpanText(scrubbed, maxBytes...)
+}
+
+func redactFullUnbounded(text string) string {
+	if text == "" {
+		return ""
+	}
+	h := currentSpanRedactor()
+	return applyExtraRedaction(h, h.span.RedactText(text))
+}
+
+func buildStructuredErrorAttributes(err error) []attribute.KeyValue {
+	if appErr, ok := errno.AsError(err); ok {
+		diag := appErr.Diagnosis()
+		attrs := make([]attribute.KeyValue, 0, 12)
+		attrs = append(attrs,
+			attribute.String("error.type", appErr.Code()),
+			attribute.String("ello.error.code", appErr.Code()),
+			attribute.String("ello.error.origin", string(appErr.Origin())),
+			attribute.Bool("ello.error.retryable", appErr.Retryable()),
+			attribute.String("langfuse.observation.metadata.ello_error_code", appErr.Code()),
+			attribute.String("langfuse.observation.metadata.ello_error_origin", string(appErr.Origin())),
+		)
+		if diag.Category != "" {
+			attrs = append(attrs,
+				attribute.String("ello.error.category", string(diag.Category)),
+				attribute.String("langfuse.observation.metadata.ello_error_category", string(diag.Category)),
+			)
+		}
+		if diag.Stage != "" {
+			attrs = append(attrs,
+				attribute.String("ello.error.stage", string(diag.Stage)),
+				attribute.String("langfuse.observation.metadata.ello_error_stage", string(diag.Stage)),
+			)
+		}
+		if diag.Reason != "" {
+			attrs = append(attrs,
+				attribute.String("ello.error.reason", diag.Reason),
+				attribute.String("langfuse.observation.metadata.ello_error_reason", diag.Reason),
+			)
+		}
+		return attrs
+	}
+
+	var runtimeErr *agent.RuntimeError
+	if errors.As(err, &runtimeErr) && runtimeErr != nil {
+		kind := strings.TrimSpace(string(runtimeErr.Kind))
+		if kind == "" {
+			kind = "runtime_error"
+		}
+		code := mapAgentKindToCode(runtimeErr.Kind)
+		origin := string(errno.OriginUpstream)
+		if spec, ok := errno.Lookup(code); ok {
+			origin = string(spec.Origin)
+		}
+		return []attribute.KeyValue{
+			attribute.String("error.type", code),
+			attribute.String("ello.error.code", code),
+			attribute.String("ello.error.origin", origin),
+			attribute.String("ello.error.category", string(errno.CategoryUpstream)),
+			attribute.String("ello.error.stage", string(errno.StageHarnessExec)),
+			attribute.String("ello.error.reason", kind),
+			attribute.Bool("ello.error.retryable", runtimeErr.Retryable),
+			attribute.String("langfuse.observation.metadata.ello_error_code", code),
+			attribute.String("langfuse.observation.metadata.ello_error_origin", origin),
+			attribute.String("langfuse.observation.metadata.ello_error_category", string(errno.CategoryUpstream)),
+			attribute.String("langfuse.observation.metadata.ello_error_stage", string(errno.StageHarnessExec)),
+			attribute.String("langfuse.observation.metadata.ello_error_reason", kind),
+		}
+	}
+
+	return []attribute.KeyValue{
+		attribute.String("error.type", resolveExceptionTypeName(err)),
+	}
+}
+
+func mapAgentKindToCode(kind agent.ErrorKind) string {
+	switch kind {
+	case agent.ErrKindAuth, agent.ErrKindConfig:
+		return errno.HarnessAuthRequired.Code
+	case agent.ErrKindRateLimited:
+		return errno.UpstreamRateLimited.Code
+	case agent.ErrKindContextOverflow:
+		return errno.HarnessContextOverflow.Code
+	case agent.ErrKindSecurity:
+		return errno.HarnessPolicyViolation.Code
+	case agent.ErrKindCancelled:
+		return errno.SessionRunCancelled.Code
+	default:
+		return errno.HarnessExecutionError.Code
+	}
+}
+
+func resolveExceptionTypeName(err error) string {
+	if err == nil {
+		return "error"
+	}
+	var appErr *errno.Error
+	if errors.As(err, &appErr) && appErr != nil {
+		return "*errno.Error"
+	}
+	var spec errno.Spec
+	if errors.As(err, &spec) {
+		return "errno.Spec"
+	}
+	var runtimeErr *agent.RuntimeError
+	if errors.As(err, &runtimeErr) && runtimeErr != nil {
+		return "*agent.RuntimeError"
+	}
+	t := reflect.TypeOf(err)
+	if t == nil {
+		return "error"
+	}
+	if t.PkgPath() == "" && t.Name() == "" {
+		return t.String()
+	}
+	return fmt.Sprintf("%s.%s", t.PkgPath(), t.Name())
 }
 
 // RedactSpanText scrubs sensitive credentials (API keys, Bearer/Basic auth,

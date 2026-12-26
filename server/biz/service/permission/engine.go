@@ -87,7 +87,7 @@ func (e *Engine) ResolveMode(policy Policy, sessionMode, botMode Mode) Mode {
 
 // Decide evaluates a tool invocation and returns the resulting Decision.
 // When policy.RaiseOnL3 is true and an L3 guardrail is triggered, Decide also
-// returns errno.HardBlockedL3 (HTTP 403).
+// returns errno.PolicyBlocked (HTTP 403).
 func (e *Engine) Decide(
 	ctx context.Context,
 	policy Policy,
@@ -100,7 +100,7 @@ func (e *Engine) Decide(
 	return e.decideInternal(ctx, policy, sessionPerm, tool, arguments, riskMeta, botPerm, policy.RaiseOnL3)
 }
 
-// Enforce evaluates a tool invocation and always returns errno.HardBlockedL3
+// Enforce evaluates a tool invocation and always returns errno.PolicyBlocked
 // (HTTP 403) when any non-bypassable L3 guardrail is triggered.
 func (e *Engine) Enforce(
 	ctx context.Context,
@@ -328,7 +328,7 @@ func buildL3Decision(
 	pathChecks []PathCheckResult,
 	fallbackApplied bool,
 ) Decision {
-	errCode := errno.HardBlockedL3
+	errCode := errno.PolicyBlocked.WithMessage(reason)
 	return Decision{
 		Action:          ActionHardBlockedL3,
 		RiskLevel:       shell.RiskL3,
@@ -337,7 +337,7 @@ func buildL3Decision(
 		Category:        CategoryHardBlocked,
 		Reason:          reason,
 		ReasonCode:      reasonCode,
-		ErrorCode:       &errCode,
+		ErrorCode:       errCode,
 		ShellAnalysis:   shellAnalysis,
 		PathChecks:      pathChecks,
 		FallbackApplied: fallbackApplied,
@@ -356,7 +356,7 @@ func (e *Engine) finalizeL3(ctx context.Context, d Decision, raiseOnL3 bool, too
 		)
 	}
 	if raiseOnL3 {
-		return d, errno.HardBlockedL3.WithMessage(d.Reason).WithDetails(map[string]string{
+		return d, errno.PolicyBlocked.WithMessage(d.Reason).WithDetails(map[string]string{
 			"tool":        tool,
 			"reason_code": d.ReasonCode,
 		})

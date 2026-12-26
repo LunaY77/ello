@@ -625,7 +625,7 @@ func (s *Service) Reply(ctx context.Context, in MailReplyInput) (*MailSendResult
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot message %q was not found.", in.ReplyToMsgID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot message %q was not found.", in.ReplyToMsgID))
 		}
 		return nil, err
 	}

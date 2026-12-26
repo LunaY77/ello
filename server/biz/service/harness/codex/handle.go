@@ -11,7 +11,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
-	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -402,7 +401,8 @@ func (h *codexHandle) buildOutcome(ctx context.Context, exitCode int, waitErr er
 		if waitErr != nil && stderrClean == "" {
 			msg = h.redactor.RedactText(waitErr.Error())
 		}
-		code := errno.HarnessProcessError.Key
+		classified := ClassifyError(msg)
+		code := classified.Code()
 		outcome.Status = scheduler.RunStatusFailed
 		outcome.ErrorCode = &code
 		outcome.ErrorMessage = &msg

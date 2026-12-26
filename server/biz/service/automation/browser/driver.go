@@ -591,12 +591,11 @@ func (d *HeadlessDriver) redactErr(err error, secret string, hasSecret bool) err
 }
 
 func (d *HeadlessDriver) redactErrMulti(err error, extraSecrets []string) error {
-	var appErr errno.ErrNo
-	if errors.As(err, &appErr) {
-		appErr.Message = ports.SanitizeText(d.redactor, appErr.Message, extraSecrets)
-		return appErr
+	if appErr, ok := errno.AsError(err); ok {
+		return appErr.WithMessage(ports.SanitizeText(d.redactor, appErr.Detail(), extraSecrets))
 	}
-	return errno.BrowserDriverError.WithMessage(ports.SanitizeText(d.redactor, err.Error(), extraSecrets))
+	return errno.BrowserDriverError.WithMessage(ports.SanitizeText(d.redactor, err.Error(), extraSecrets)).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageToolCall, "browser_driver_error")
 }
 
 func buildSingleBatchWireStep(step ActionRequest, sec string, hasSec bool) ([]string, error) {
@@ -1768,10 +1767,10 @@ func (p *HeadlessBrowserPool) verifyProfileDirSafe(profileDir string, mustExist 
 	for cur != "" && cur != "." {
 		isLink, err := safefs.IsSymlinkOrReparsePoint(cur)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Inspect headless profile path failed: %v", err))
+			return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Inspect headless profile path failed: %v", err))
 		}
 		if isLink {
-			return errno.SymlinkNotAllowed.WithMessage(
+			return errno.WorkspaceInvalidPath.WithMessage(
 				"Symbolic links and NTFS junctions are forbidden in headless browser profile paths.",
 			)
 		}
@@ -1789,10 +1788,10 @@ func (p *HeadlessBrowserPool) verifyProfileDirSafe(profileDir string, mustExist 
 		if !mustExist && errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		return errno.PathAccessDenied.WithMessage(fmt.Sprintf("Inspect headless profile directory failed: %v", err))
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Inspect headless profile directory failed: %v", err))
 	}
 	if !fi.IsDir() {
-		return errno.PathAccessDenied.WithMessage("Headless browser profile path must be a real directory.")
+		return errno.WorkspacePathForbidden.WithMessage("Headless browser profile path must be a real directory.")
 	}
 	return nil
 }

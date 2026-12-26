@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -54,7 +53,7 @@ func (s *Service) ListWorktrees(
 			return nil, err
 		}
 		if parts[0] != "0" && parts[0] != "1" {
-			return nil, errno.InvalidWorkspacePath.WithMessage("Invalid worktree pagination cursor.")
+			return nil, errno.WorkspaceInvalidPath.WithMessage("Invalid worktree pagination cursor.")
 		}
 		hasCursor = true
 		if parts[0] == "1" {
@@ -246,7 +245,7 @@ func (s *Service) UpdateWorktree(
 	}
 	if in.HasParentWorktreeID && in.ParentWorktreeID != nil && strings.TrimSpace(*in.ParentWorktreeID) != "" {
 		if *in.ParentWorktreeID == worktreeID {
-			return nil, errno.InvalidWorkspacePath.WithMessage("Worktree cannot be its own parent.")
+			return nil, errno.WorkspaceInvalidPath.WithMessage("Worktree cannot be its own parent.")
 		}
 		if _, err := s.requireWorktreeRow(ctx, *in.ParentWorktreeID); err != nil {
 			return nil, err
@@ -511,10 +510,10 @@ func resolveCreateTargets(project *model.Project, repoRelPaths []string) ([]stri
 		return []string{nested[0]}, nil
 	}
 	if len(nested) == 0 {
-		return nil, errno.NotAGitRepo.WithMessage("Project has no Git repositories to create a worktree from.").
+		return nil, errno.WorkspaceGitError.WithMessage("Project has no Git repositories to create a worktree from.").
 			WithDetails(map[string]string{"project_id": project.ID})
 	}
-	return nil, errno.InvalidWorkspacePath.WithMessage("Multi-repo project requires explicit repo_rel_paths.").
+	return nil, errno.WorkspaceInvalidPath.WithMessage("Multi-repo project requires explicit repo_rel_paths.").
 		WithDetails(map[string]string{"project_id": project.ID, "available_repos": strings.Join(nested, ",")})
 }
 
@@ -749,7 +748,7 @@ func (s *Service) DeleteWorktree(ctx context.Context, worktreeID string, force, 
 		return err
 	}
 	if wt.IsPrimary != 0 {
-		return errno.WorkspaceConflict.WithMessage(
+		return errno.Conflict.WithMessage(
 			"Primary project worktree cannot be deleted directly; unregister the project instead.",
 		).WithDetails(map[string]string{"worktree_id": worktreeID})
 	}
@@ -879,7 +878,7 @@ func (s *Service) assertWorktreeClean(ctx context.Context, worktreeID, wtPath st
 		if len(sample) > 10 {
 			sample = sample[:10]
 		}
-		return errno.WorktreeDirty.WithMessage(
+		return errno.Conflict.WithMessage(
 			fmt.Sprintf("Worktree '%s' has %d uncommitted change(s); pass force=true to delete.", worktreeID, len(dirty)),
 		).WithDetails(map[string]string{
 			"worktree_id":    worktreeID,
@@ -902,7 +901,7 @@ func (s *Service) assertNoActiveLeaseOrRun(ctx context.Context, worktreeID strin
 		return fmt.Errorf("check active runs for worktree %q: %w", worktreeID, err)
 	}
 	if len(activeRunIDs) > 0 {
-		return errno.WorkspaceConflict.WithMessage(
+		return errno.Conflict.WithMessage(
 			fmt.Sprintf("Worktree '%s' has active run(s) and cannot be deleted.", worktreeID),
 		).WithDetails(map[string]string{"worktree_id": worktreeID, "active_run_ids": strings.Join(activeRunIDs, ",")})
 	}
@@ -935,7 +934,7 @@ func (s *Service) assertNoActiveLeaseOrRun(ctx context.Context, worktreeID strin
 		if first.HolderSessionID != nil {
 			details["holder_session_id"] = *first.HolderSessionID
 		}
-		return errno.WorkspaceConflict.WithMessage(
+		return errno.Conflict.WithMessage(
 			fmt.Sprintf("Worktree '%s' holds %d active '%s' lease(s).", worktreeID, len(active), first.Mode),
 		).WithDetails(details)
 	}
@@ -1005,7 +1004,7 @@ func (s *Service) setWorktreeSleepState(
 		cur, cErr := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
 		if cErr != nil {
 			if errors.Is(cErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+				return nil, errno.NotFound.WithMessage("Worktree not found.").
 					WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 			}
 			return nil, fmt.Errorf("load worktree %q for sleep state: %w", worktreeID, cErr)
@@ -1060,7 +1059,7 @@ func (s *Service) setWorktreeSleepState(
 // sessions to targetBotID without interrupting live runs.
 //
 // Supported harnessPolicy values are "keep_current" and "switch_on_next_turn".
-// "fork_new_session" is rejected explicitly with HTTP 501 rather than silently
+// "fork_new_session" is rejected explicitly with HTTP 422 rather than silently
 // downgrading to an in-place bot_id rewrite.
 func (s *Service) HandoverWorktree(
 	ctx context.Context,
@@ -1080,13 +1079,15 @@ func (s *Service) HandoverWorktree(
 		return nil, errno.ValidationError.WithMessage("Invalid harness_policy value.")
 	}
 	if harnessPolicy == "fork_new_session" {
-		return nil, errno.New(
-			50101,
-			"HANDOVER_POLICY_UNSUPPORTED",
-			http.StatusNotImplemented,
-			false,
-			"harness_policy 'fork_new_session' is not supported for worktree handover; use 'keep_current' or 'switch_on_next_turn'.",
-		).WithDetails(map[string]string{"harness_policy": harnessPolicy})
+		return nil, errno.ValidationError.
+			WithMessage("harness_policy 'fork_new_session' is not supported for worktree handover; use 'keep_current' or 'switch_on_next_turn'.").
+			WithFields(errno.FieldError{
+				Path:    "/harness_policy",
+				Reason:  "unsupported_value",
+				Message: "harness_policy 'fork_new_session' is not supported for worktree handover",
+			}).
+			WithDetails(map[string]string{"harness_policy": harnessPolicy}).
+			WithDiagnosis(errno.CategoryValidation, errno.StageService, "handover_policy_unsupported")
 	}
 	targetBot, err := s.requireActiveBot(ctx, cleanedBotID)
 	if err != nil {
@@ -1103,7 +1104,7 @@ func (s *Service) HandoverWorktree(
 		wt, fErr := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
 		if fErr != nil {
 			if errors.Is(fErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+				return nil, errno.NotFound.WithMessage("Worktree not found.").
 					WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 			}
 			return nil, fmt.Errorf("load worktree %q: %w", worktreeID, fErr)

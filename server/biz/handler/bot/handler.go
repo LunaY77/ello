@@ -180,7 +180,7 @@ func callerAgentScope(ctx context.Context, c *app.RequestContext) (*workitem.Int
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || trimmed(scope.BotID) == "" {
-		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+		return nil, true, errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 	}
 	return &workitem.InternalCallerScope{
 		RunID:      scope.RunID,
@@ -198,10 +198,10 @@ func callerAgentScope(ctx context.Context, c *app.RequestContext) (*workitem.Int
 func requireOwnBot(ctx context.Context, c *app.RequestContext, botID, deniedMsg string) (*workitem.InternalCallerScope, bool, error) {
 	scope, isAgent, err := callerAgentScope(ctx, c)
 	if err != nil {
-		return nil, true, errno.Forbidden.WithMessage(deniedMsg)
+		return nil, true, errno.AuthForbidden.WithMessage(deniedMsg)
 	}
 	if isAgent && trimmed(botID) != scope.BotID {
-		return nil, true, errno.Forbidden.WithMessage(deniedMsg)
+		return nil, true, errno.AuthForbidden.WithMessage(deniedMsg)
 	}
 	return scope, isAgent, nil
 }
@@ -246,7 +246,7 @@ func (h *Handler) requireItemReadScope(ctx context.Context, c *app.RequestContex
 func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.InternalCallerScope, projectID string) error {
 	pid := trimmed(projectID)
 	if scope == nil || trimmed(scope.BotID) == "" {
-		return errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+		return errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 	}
 	if pid == "" {
 		return errno.ValidationError.WithMessage("project_id is required.")
@@ -257,7 +257,7 @@ func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.
 	}
 	if boundPID != "" {
 		if boundPID != pid {
-			return errno.Forbidden.WithMessage("Project is outside the calling session's bound project scope.")
+			return errno.AuthForbidden.WithMessage("Project is outside the calling session's bound project scope.")
 		}
 		return nil
 	}
@@ -269,7 +269,7 @@ func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.
 		if ok {
 			return nil
 		}
-		return errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
+		return errno.AuthForbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
 	}
 	if h.bots != nil {
 		grants, err := h.bots.ListProjects(ctx, scope.BotID)
@@ -281,7 +281,7 @@ func (h *Handler) checkAgentProjectVisible(ctx context.Context, scope *workitem.
 			}
 		}
 	}
-	return errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
+	return errno.AuthForbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
 }
 
 func trimmed(val string) string {
@@ -330,7 +330,7 @@ func requireAgentScope(ctx context.Context, c *app.RequestContext) (*workitem.In
 		return nil, err
 	}
 	if !isAgent || scope == nil {
-		return nil, errno.Forbidden.WithMessage("This endpoint requires an authenticated agent_run scope.")
+		return nil, errno.AuthForbidden.WithMessage("This endpoint requires an authenticated agent_run scope.")
 	}
 	return scope, nil
 }

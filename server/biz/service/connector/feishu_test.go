@@ -107,13 +107,13 @@ func TestFeishuAdapterLifecycleDedupeWhitelistAndACL(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mgr.Close(ctx) })
 
-	// Missing credentials must fail with ConnectorSecretError.
+	// Missing credentials must fail with ConnectorAuthError.
 	noCred, err := mgr.Create(ctx, core.CreateInput{Kind: feishu.KindFeishu, Name: "NoCred", Enabled: true})
 	if err != nil {
 		t.Fatalf("Create noCred: %v", err)
 	}
-	if _, err := mgr.Start(ctx, noCred.ID); !errors.Is(err, errno.ConnectorSecretError) {
-		t.Fatalf("Start missing credentials err = %v, want ConnectorSecretError", err)
+	if _, err := mgr.Start(ctx, noCred.ID); !errors.Is(err, errno.ConnectorAuthError) {
+		t.Fatalf("Start missing credentials err = %v, want ConnectorAuthError", err)
 	}
 
 	bot := seedTestBot(t, db, "feishu-bot", "native", "any_connector_peer")

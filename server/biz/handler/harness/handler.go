@@ -110,7 +110,7 @@ func (h *Handler) writeSingleHarness(ctx context.Context, c *app.RequestContext,
 			return
 		}
 	}
-	pack.Error(c, errno.ResourceNotFound.WithMessage("Unknown harness: "+rawID))
+	pack.Error(c, errno.NotFound.WithMessage("Unknown harness: "+rawID))
 }
 
 // ProbeHarnesses handles POST /v1/harnesses/probe.

@@ -109,13 +109,13 @@ func TestRevocationPreventsCacheResurrectionRace(t *testing.T) {
 	}
 	close(releaseRead)
 
-	if vErr := <-verifyDone; !errors.Is(vErr, errno.Unauthorized) {
+	if vErr := <-verifyDone; !errors.Is(vErr, errno.AuthUnauthenticated) {
 		t.Fatalf("in-flight VerifyBearerToken after concurrent revocation = %v, want UNAUTHORIZED", vErr)
 	}
-	if _, vErr := svc.VerifyBearerToken(ctx, exResp.GetDeviceToken(), "127.0.0.1"); !errors.Is(vErr, errno.Unauthorized) {
+	if _, vErr := svc.VerifyBearerToken(ctx, exResp.GetDeviceToken(), "127.0.0.1"); !errors.Is(vErr, errno.AuthUnauthenticated) {
 		t.Fatalf("post-revocation VerifyBearerToken = %v, want UNAUTHORIZED", vErr)
 	}
-	if _, tErr := svc.VerifyStreamTicket(ctx, ticketResp.GetTicket(), "events"); !errors.Is(tErr, errno.Unauthorized) {
+	if _, tErr := svc.VerifyStreamTicket(ctx, ticketResp.GetTicket(), "events"); !errors.Is(tErr, errno.AuthUnauthenticated) {
 		t.Fatalf("revoked device stream ticket = %v, want UNAUTHORIZED", tErr)
 	}
 

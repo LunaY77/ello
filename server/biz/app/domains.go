@@ -13,7 +13,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	sessionhandler "github.com/LunaY77/ello/server/biz/handler/session"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
-	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	botsvc "github.com/LunaY77/ello/server/biz/service/bot"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
@@ -58,7 +57,6 @@ type domainBundle struct {
 	searchSvc        *files.SearchService
 	terminalSvc      *terminal.Service
 	portScanner      *ports.Scanner
-	watcherBridge    *files.WatcherBridge
 	workbenchSvc     *workbench.Service
 	internalWorktree *wsrt.InternalWorktreeService
 	botSvc           *botsvc.Service
@@ -80,7 +78,6 @@ type domainBundle struct {
 	automationEngine *automation.Engine
 	headlessPool     *browser.HeadlessBrowserPool
 	browserSvc       *browser.Service
-	computerSvc      *computer.Service
 	connectorMgr     *core.Manager
 	connectorOutbox  *core.Outbox
 	githubSvc        *github.Service
@@ -164,7 +161,6 @@ func initWorkspaceAndRuntime(
 	}
 
 	globalPub := globalEventBusAdapter{bus: hub.Bus()}
-	b.watcherBridge = files.NewWatcherBridge(files.WatcherBridgeConfig{GlobalBus: globalPub})
 	b.portScanner = ports.NewScanner(ports.Config{DB: pair})
 	b.terminalSvc = terminal.NewService(terminal.ServiceConfig{
 		DB:              pair,
@@ -183,7 +179,6 @@ func initWorkspaceAndRuntime(
 		WorktreesBaseDir: worktreesBaseDir,
 		OnWorktreeSleep: func(sleepCtx context.Context, worktreeID string) error {
 			b.terminalSvc.SleepWorktree(sleepCtx, worktreeID)
-			b.watcherBridge.UnwatchWorktree(worktreeID)
 			b.portScanner.Invalidate(worktreeID)
 			return nil
 		},

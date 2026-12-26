@@ -114,7 +114,7 @@ func (s *Service) persistReplyAndConsumeOriginal(
 		origRow, qErr := tx.BotMessage.WithContext(ctx).Where(tx.BotMessage.ID.Eq(original.ID)).First()
 		if qErr != nil {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
-				return nil, errno.SwarmTargetNotFound.WithMessage(fmt.Sprintf("Bot message %q was not found.", original.ID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot message %q was not found.", original.ID))
 			}
 			return nil, qErr
 		}
@@ -306,7 +306,7 @@ func (s *Service) recordStatusCommentFallback(ctx context.Context, itemID, autho
 		item, qErr := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).First()
 		if qErr != nil {
 			if errors.Is(qErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
 			}
 			return nil, qErr
 		}
@@ -560,18 +560,18 @@ func verifyReplyScope(original *model.BotMessage, fromBotID, fromSessionID strin
 	if expectedSwarmID != nil && strings.TrimSpace(*expectedSwarmID) != "" &&
 		original.SwarmID != nil && strings.TrimSpace(*original.SwarmID) != "" &&
 		strings.TrimSpace(*original.SwarmID) != strings.TrimSpace(*expectedSwarmID) {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Message %q belongs to scope %q, not %q.", original.ID, *original.SwarmID, *expectedSwarmID),
 		)
 	}
 	if original.ToBotID != fromBotID {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q is not the recipient of message %q.", fromBotID, original.ID),
 		)
 	}
 	if original.ToSessionID != nil && strings.TrimSpace(*original.ToSessionID) != "" &&
 		strings.TrimSpace(fromSessionID) != "" && *original.ToSessionID != fromSessionID {
-		return errno.SwarmScopeForbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Session %q is not the recipient session of message %q.", fromSessionID, original.ID),
 		)
 	}

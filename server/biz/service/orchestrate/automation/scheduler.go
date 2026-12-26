@@ -12,7 +12,7 @@ import (
 // Calling Start on an already-started engine is an idempotent no-op.
 func (e *Engine) Start(ctx context.Context) error {
 	if e.IsDraining() {
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	e.mu.Lock()
 	if e.started {

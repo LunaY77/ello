@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/common/hlog"
 	lru "github.com/hashicorp/golang-lru/v2"
 
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -152,7 +152,7 @@ func (t *RateLimitTracker) UpdateFromRateLimitPayload(host, account string, body
 		} `json:"rate"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		hlog.Warnf("github rate_limit payload decode failed host=%s account=%s: %v", host, account, err)
+		slog.Warn("github rate_limit payload decode failed", "host", host, "account", account, "err", err)
 	}
 
 	t.mu.Lock()
@@ -434,7 +434,7 @@ func (c *HTTPClient) GetJSON(
 
 	snap := c.rateLimits.UpdateFromHeaders(host, account, resp.Header, resp.StatusCode)
 	if resp.StatusCode == http.StatusUnauthorized {
-		return RevalidatedResponse{}, errno.GitHubAuthError.
+		return RevalidatedResponse{}, errno.ConnectorAuthError.
 			WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host)).
 			WithDetails(map[string]string{"host": host, "endpoint": normEndpoint})
 	}
@@ -442,7 +442,7 @@ func (c *HTTPClient) GetJSON(
 		return RevalidatedResponse{}, rateLimitedErr(host, account, c.rateLimits.RetryAfter(host, account))
 	}
 	if resp.StatusCode == http.StatusNotFound {
-		return RevalidatedResponse{}, errno.ResourceNotFound.
+		return RevalidatedResponse{}, errno.NotFound.
 			WithMessage(fmt.Sprintf("GitHub resource %s was not found.", normEndpoint))
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -492,7 +492,7 @@ func (c *HTTPClient) FetchRateLimit(ctx context.Context, host, account, token st
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode == http.StatusUnauthorized {
-		return RateLimitSnapshot{}, errno.GitHubAuthError.WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host))
+		return RateLimitSnapshot{}, errno.ConnectorAuthError.WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host))
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		_ = c.rateLimits.UpdateFromHeaders(host, account, resp.Header, resp.StatusCode)
@@ -525,7 +525,7 @@ func (c *HTTPClient) MutateJSON(
 	trimmedPayload := bytes.TrimSpace(payload)
 	isForce, err := payloadHasForceTrue(trimmedPayload)
 	if err != nil {
-		return nil, errno.GitHubValidationError.WithMessage("GitHub mutation payload must be valid JSON.").WithCause(err)
+		return nil, errno.ValidationError.WithMessage("GitHub mutation payload must be valid JSON.").WithCause(err)
 	}
 	normEndpoint, err := prepareSafeEndpoint(upper, endpoint, isForce, trimmedPayload)
 	if err != nil {
@@ -572,7 +572,7 @@ func (c *HTTPClient) MutateJSON(
 
 func checkMutateStatus(host, account string, resp *http.Response, snap RateLimitSnapshot, rl *RateLimitTracker) error {
 	if resp.StatusCode == http.StatusUnauthorized {
-		return errno.GitHubAuthError.WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host))
+		return errno.ConnectorAuthError.WithMessage(fmt.Sprintf("GitHub API rejected credentials on %s (HTTP 401).", host))
 	}
 	if isRateLimitedResponse(resp.StatusCode, resp.Header, snap) {
 		return rateLimitedErr(host, account, rl.RetryAfter(host, account))
@@ -684,15 +684,17 @@ func isRateLimitedResponse(status int, headers http.Header, snap RateLimitSnapsh
 }
 
 func rateLimitedErr(host, account string, retry time.Duration) error {
-	details := map[string]string{"host": host, "account": account}
-	if retry > 0 {
-		secs := int64((retry + time.Second - 1) / time.Second)
-		if secs < 1 {
-			secs = 1
-		}
-		details["retry_after_seconds"] = strconv.FormatInt(secs, 10)
+	details := map[string]string{
+		"provider": "github",
+		"host":     host,
+		"account":  account,
 	}
-	return errno.GitHubRateLimited.
+	err := errno.UpstreamRateLimited.
 		WithMessage(fmt.Sprintf("GitHub API rate limit exceeded on %s (%s).", host, account)).
-		WithDetails(details)
+		WithDetails(details).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, "github_rate_limited")
+	if retry > 0 {
+		err = err.WithRetryAfterDuration(retry)
+	}
+	return err
 }

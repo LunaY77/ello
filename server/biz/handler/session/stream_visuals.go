@@ -133,7 +133,7 @@ func (h *Handler) GetSessionVisualImage(ctx context.Context, c *app.RequestConte
 	}
 	rawPath := req.GetPath()
 	if strings.TrimSpace(rawPath) == "" || len(rawPath) > 2048 {
-		pack.Error(c, errno.VisualInvalidRequest.WithMessage("path query parameter must be between 1 and 2048 characters."))
+		pack.Error(c, errno.InvalidRequest.WithMessage("path query parameter must be between 1 and 2048 characters."))
 		return
 	}
 	img, err := h.svc.GetSessionVisualImage(ctx, req.GetSid(), rawPath)
@@ -142,7 +142,7 @@ func (h *Handler) GetSessionVisualImage(ctx context.Context, c *app.RequestConte
 		return
 	}
 	if _, allowed := safeRasterVisualMIMEs[strings.ToLower(strings.TrimSpace(img.MediaType))]; !allowed {
-		pack.Error(c, errno.VisualUnsupportedMedia.WithMessage("Unsupported or unsafe visual image media type."))
+		pack.Error(c, errno.UnsupportedMedia.WithMessage("Unsupported or unsafe visual image media type."))
 		return
 	}
 	etag := img.Revision

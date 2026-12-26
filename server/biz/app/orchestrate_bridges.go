@@ -358,7 +358,7 @@ func (a *orchestrateSchedulerAdapter) CancelQueueItem(ctx context.Context, sessi
 		return nil
 	}
 	_, err := a.sessions.Scheduler().DeleteQueueItem(ctx, sid, qid)
-	if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, errno.Conflict) {
+	if errors.Is(err, errno.NotFound) || errors.Is(err, errno.Conflict) {
 		return nil
 	}
 	return err
@@ -565,7 +565,7 @@ func inspectWorktreeLeases(existing []*model.WorktreeLease, holderKey, leaseMode
 			continue
 		}
 		if row.Mode == "exclusive" || leaseMode == "exclusive" {
-			return nil, false, errno.WorkspaceConflict.WithMessage("Target worktree is leased by another active dispatch.")
+			return nil, false, errno.Conflict.WithMessage("Target worktree is leased by another active dispatch.")
 		}
 	}
 	return expiredKeys, alreadyHeld, nil
@@ -661,7 +661,7 @@ var _ ports.DeliveryPort = (*automationDeliveryAdapter)(nil)
 func (a *automationDeliveryAdapter) Deliver(ctx context.Context, req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error) {
 	if a == nil || a.outbox == nil {
 		msg := "Connector outbox is not configured."
-		code := errno.ServiceUnavailable.Key
+		code := errno.ServiceUnavailable.Code
 		return ports.AutomationDeliveryResult{Delivered: false, ErrorCode: &code, ErrorMessage: &msg}, nil
 	}
 	item, err := a.outbox.Enqueue(ctx, core.OutboxEnqueueInput{
@@ -680,21 +680,25 @@ func (a *automationDeliveryAdapter) Deliver(ctx context.Context, req ports.Autom
 	})
 	if err != nil {
 		appErr := errno.FromError(err)
+		code := appErr.Code()
+		msg := appErr.Detail()
 		return ports.AutomationDeliveryResult{
 			Delivered:    false,
-			ErrorCode:    &appErr.Key,
-			ErrorMessage: &appErr.Message,
-			Retryable:    appErr.Retryable,
+			ErrorCode:    &code,
+			ErrorMessage: &msg,
+			Retryable:    appErr.Retryable(),
 		}, nil
 	}
 	res, err := a.outbox.DeliverItem(ctx, item.ID)
 	if err != nil {
 		appErr := errno.FromError(err)
+		code := appErr.Code()
+		msg := appErr.Detail()
 		return ports.AutomationDeliveryResult{
 			Delivered:    false,
-			ErrorCode:    &appErr.Key,
-			ErrorMessage: &appErr.Message,
-			Retryable:    appErr.Retryable,
+			ErrorCode:    &code,
+			ErrorMessage: &msg,
+			Retryable:    appErr.Retryable(),
 		}, nil
 	}
 	return ports.AutomationDeliveryResult{

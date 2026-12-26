@@ -294,10 +294,10 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("stale PATCH /v1/settings = %d, want 409 (%s)", resp.StatusCode, string(raw))
 	}
-	var conflictEnv errno.Envelope
-	_ = json.Unmarshal(raw, &conflictEnv)
-	if conflictEnv.Error.Key != errno.RevisionConflict.Key {
-		t.Fatalf("expected REVISION_CONFLICT, got %+v", conflictEnv)
+	var conflictPD errno.ProblemDetail
+	_ = json.Unmarshal(raw, &conflictPD)
+	if conflictPD.Code != errno.RevisionConflict.Code {
+		t.Fatalf("expected common.revision_conflict, got %+v", conflictPD)
 	}
 
 	// 7. GET /v1/events/changes & GET /v1/events/stream via one-time stream ticket.
@@ -437,9 +437,9 @@ func TestValidationAndRenameDeviceContract(t *testing.T) {
 		if resp.StatusCode != http.StatusUnprocessableEntity {
 			t.Fatalf("GET %s status = %d, want 422 (%s)", q, resp.StatusCode, string(raw))
 		}
-		var env errno.Envelope
-		if err := json.Unmarshal(raw, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
-			t.Fatalf("GET %s expected VALIDATION_ERROR, got %s", q, string(raw))
+		var pd errno.ProblemDetail
+		if err := json.Unmarshal(raw, &pd); err != nil || pd.Code != errno.ValidationError.Code {
+			t.Fatalf("GET %s expected common.validation_error, got %s", q, string(raw))
 		}
 	}
 	// Omitted limit defaults cleanly to 200 and returns HTTP 200.
@@ -468,9 +468,9 @@ func TestValidationAndRenameDeviceContract(t *testing.T) {
 			if r.StatusCode != http.StatusUnprocessableEntity {
 				t.Fatalf("POST /v1/pairing/codes (%s) status = %d, want 422 (%s)", tc.name, r.StatusCode, string(b))
 			}
-			var env errno.Envelope
-			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
-				t.Fatalf("POST /v1/pairing/codes (%s) expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			var pd errno.ProblemDetail
+			if err := json.Unmarshal(b, &pd); err != nil || pd.Code != errno.ValidationError.Code {
+				t.Fatalf("POST /v1/pairing/codes (%s) expected common.validation_error, got %s", tc.name, string(b))
 			}
 		})
 	}

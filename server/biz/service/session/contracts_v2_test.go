@@ -544,9 +544,9 @@ func TestOriginTrackingAndSideChatStatusAndPromoteGuard(t *testing.T) {
 		t.Fatalf("expected btw2 status=active has_active_run=false, got %+v", sideMap[btw2.Session.ID])
 	}
 
-	// PromoteSession MUST reject busy btw1 with errno.RunActive (409).
-	if _, err := fx.svc.PromoteSession(ctx, btw1.Session.ID, session.PromoteSessionRequest{}); !errors.Is(err, errno.RunActive) {
-		t.Fatalf("expected errno.RunActive when promoting busy btw1, got %v", err)
+	// PromoteSession MUST reject busy btw1 with errno.ResourceBusy (409).
+	if _, err := fx.svc.PromoteSession(ctx, btw1.Session.ID, session.PromoteSessionRequest{}); !errors.Is(err, errno.ResourceBusy) {
+		t.Fatalf("expected errno.ResourceBusy when promoting busy btw1, got %v", err)
 	}
 
 	// Release btw1 run and wait for completion, then promote btw1 and merge btw2.

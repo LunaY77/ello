@@ -304,7 +304,7 @@ func NewService(db *dal.DBPair, attachmentsDir string, logger *slog.Logger, opts
 func defaultNormalizeBotNameKey(raw string) (string, error) {
 	cleaned := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(raw), "@"))
 	if cleaned == "" {
-		return "", errno.InvalidBotName.WithMessage("Bot name must not be empty.")
+		return "", errno.ValidationError.WithMessage("Bot name must not be empty.")
 	}
 	return cases.Fold().String(cleaned), nil
 }
@@ -321,7 +321,7 @@ func (s *Service) OpenAttachmentRange(ctx context.Context, relPath, rangeHeader 
 		if err == nil {
 			return res, nil
 		}
-		if s.artifacts == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, errno.ResourceNotFound)) {
+		if s.artifacts == nil || (!errors.Is(err, os.ErrNotExist) && !errors.Is(err, errno.NotFound)) {
 			return nil, err
 		}
 	}
@@ -330,7 +330,7 @@ func (s *Service) OpenAttachmentRange(ctx context.Context, relPath, rangeHeader 
 	if ok && itemID != "" && subPath != "" && s.artifacts != nil {
 		return s.artifacts.OpenRange(ctx, itemID, subPath, rangeHeader)
 	}
-	return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", relPath))
+	return nil, errno.NotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", relPath))
 }
 
 // SaveAttachment validates target item existence and persists an uploaded file
@@ -1686,7 +1686,7 @@ func (s *Service) AddLink(ctx context.Context, itemID string, in CreateLinkInput
 		if inboxID != nil {
 			if _, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(*inboxID)).First(); err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", *inboxID))
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", *inboxID))
 				}
 				return nil, err
 			}
@@ -1747,7 +1747,7 @@ func (s *Service) DeleteLink(ctx context.Context, itemID, linkID string) error {
 		link, err := tx.WorkItemLink.WithContext(ctx).Where(tx.WorkItemLink.ID.Eq(linkID)).First()
 		if err != nil || link.ItemID != itemID {
 			if err == nil || errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item link %q was not found.", linkID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Work item link %q was not found.", linkID))
 			}
 			return nil, err
 		}
@@ -1934,7 +1934,7 @@ func (s *Service) RemoveDependency(ctx context.Context, itemID, dependsOnID stri
 			return nil, err
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Dependency %s->%s was not found.", itemID, dependsOnID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Dependency %s->%s was not found.", itemID, dependsOnID))
 		}
 		return touchWorkItemInTx(ctx, tx, item, now)
 	})
@@ -2267,7 +2267,7 @@ func loadWorkItemOr404InTx(ctx context.Context, tx *query.Query, itemID string) 
 	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(itemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", itemID))
 		}
 		return nil, err
 	}
@@ -2287,7 +2287,7 @@ func mapNotFoundRef(err error, label, id string) error {
 		return nil
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("%s %q was not found.", label, id))
+		return errno.NotFound.WithMessage(fmt.Sprintf("%s %q was not found.", label, id))
 	}
 	return err
 }

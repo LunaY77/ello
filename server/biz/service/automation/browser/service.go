@@ -256,7 +256,7 @@ func (s *Service) GetProfile(ctx context.Context, profileID string) (ProfileView
 		Where(s.db.ReaderQuery.BrowserProfile.ID.Eq(validID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ProfileView{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser profile %q was not found.", validID))
+			return ProfileView{}, errno.NotFound.WithMessage(fmt.Sprintf("Browser profile %q was not found.", validID))
 		}
 		return ProfileView{}, fmt.Errorf("get browser profile: %w", err)
 	}
@@ -328,7 +328,7 @@ func (s *Service) DeleteProfile(ctx context.Context, profileID string) error {
 			return nil, dErr
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser profile %q was not found.", validID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Browser profile %q was not found.", validID))
 		}
 		return []dal.OutboxEvent{{
 			Entity:   "browser",
@@ -410,7 +410,7 @@ func (s *Service) GetTab(ctx context.Context, browserTabID string) (TabView, err
 		Where(s.db.ReaderQuery.BrowserTab.ID.Eq(validID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return TabView{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
+			return TabView{}, errno.NotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
 		}
 		return TabView{}, fmt.Errorf("get browser tab: %w", err)
 	}
@@ -483,7 +483,7 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if _, pErr := tx.BrowserProfile.WithContext(ctx).Where(tx.BrowserProfile.ID.Eq(row.ProfileID)).First(); pErr != nil {
 			if errors.Is(pErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser profile %q was not found.", row.ProfileID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Browser profile %q was not found.", row.ProfileID))
 			}
 			return nil, pErr
 		}
@@ -593,7 +593,7 @@ func (s *Service) UpdateTab(ctx context.Context, browserTabID string, in UpdateT
 		existing, gErr := tx.BrowserTab.WithContext(ctx).Where(tx.BrowserTab.ID.Eq(validID)).First()
 		if gErr != nil {
 			if errors.Is(gErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
 			}
 			return nil, gErr
 		}
@@ -679,7 +679,7 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 		Where(s.db.ReaderQuery.BrowserTab.ID.Eq(validID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
 		}
 		return fmt.Errorf("lookup browser tab: %w", err)
 	}
@@ -698,7 +698,7 @@ func (s *Service) CloseTab(ctx context.Context, browserTabID, actor string, forc
 			return nil, dErr
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", validID))
 		}
 		return []dal.OutboxEvent{{
 			Entity:   "browser",
@@ -946,7 +946,7 @@ func (s *Service) resolvePendingHandoffInbox(
 	}
 	existing, err := s.inbox.GetItem(ctx, id)
 	if err != nil {
-		if errors.Is(err, errno.ResourceNotFound) {
+		if errors.Is(err, errno.NotFound) {
 			return "", false, nil
 		}
 		return "", false, err

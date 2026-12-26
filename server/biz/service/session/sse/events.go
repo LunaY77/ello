@@ -210,12 +210,9 @@ type ContextUpdatedEventPayload struct {
 	Pruned        int               `json:"pruned,omitempty"`
 }
 
-// ErrorEventPayload is the typed SSE payload for error events emitted by the
-// scheduler or harness adapters.
-type ErrorEventPayload struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+// ErrorEventPayload is the flat RFC 9457 error payload emitted on Session SSE
+// event: error frames, sharing the exact same schema as HTTP error responses.
+type ErrorEventPayload = errno.ProblemDetail
 
 // BotOfferNoticeEventPayload is the typed SSE payload for bot.create_offer notices.
 type BotOfferNoticeEventPayload struct {

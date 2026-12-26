@@ -319,22 +319,24 @@ func (m *AutomationRunPage) ensureNonNilSlices() {
 
 // AutomationRunView is an IDL-generated DTO for the Ello CLI.
 type AutomationRunView struct {
-	Id             string  `json:"id"`
-	AutomationId   string  `json:"automation_id"`
-	SessionId      *string `json:"session_id,omitempty"`
-	RunId          *string `json:"run_id,omitempty"`
-	TriggerSource  string  `json:"trigger_source"`
-	Status         string  `json:"status"`
-	PrecheckExit   *int64  `json:"precheck_exit,omitempty"`
-	PrecheckOutput *string `json:"precheck_output,omitempty"`
-	DeliveryStatus *string `json:"delivery_status,omitempty"`
-	DurationMs     *int64  `json:"duration_ms,omitempty"`
-	ErrorMessage   *string `json:"error_message,omitempty"`
-	StartedAt      string  `json:"started_at"`
-	EndedAt        *string `json:"ended_at,omitempty"`
-	DeliveryReason *string `json:"delivery_reason,omitempty"`
-	OutputPreview  *string `json:"output_preview,omitempty"`
-	OutputSummary  *string `json:"output_summary,omitempty"`
+	Id             string         `json:"id"`
+	AutomationId   string         `json:"automation_id"`
+	SessionId      *string        `json:"session_id,omitempty"`
+	RunId          *string        `json:"run_id,omitempty"`
+	TriggerSource  string         `json:"trigger_source"`
+	Status         string         `json:"status"`
+	PrecheckExit   *int64         `json:"precheck_exit,omitempty"`
+	PrecheckOutput *string        `json:"precheck_output,omitempty"`
+	DeliveryStatus *string        `json:"delivery_status,omitempty"`
+	DurationMs     *int64         `json:"duration_ms,omitempty"`
+	ErrorMessage   *string        `json:"error_message,omitempty"`
+	StartedAt      string         `json:"started_at"`
+	EndedAt        *string        `json:"ended_at,omitempty"`
+	DeliveryReason *string        `json:"delivery_reason,omitempty"`
+	OutputPreview  *string        `json:"output_preview,omitempty"`
+	OutputSummary  *string        `json:"output_summary,omitempty"`
+	ErrorCode      *string        `json:"error_code,omitempty"`
+	Error          *ProblemDetail `json:"error,omitempty"`
 }
 
 // AutomationView is an IDL-generated DTO for the Ello CLI.
@@ -2012,19 +2014,6 @@ type EffectiveConfigView struct {
 type EmptyResponse struct {
 }
 
-// ErrorDetail is an IDL-generated DTO for the Ello CLI.
-type ErrorDetail struct {
-	Code      string            `json:"code,omitempty"`
-	Message   string            `json:"message,omitempty"`
-	Retryable bool              `json:"retryable,omitempty"`
-	Details   map[string]string `json:"details,omitempty"`
-}
-
-// ErrorResponse is an IDL-generated DTO for the Ello CLI.
-type ErrorResponse struct {
-	Error *ErrorDetail `json:"error,omitempty"`
-}
-
 // EventWaitListResponse is an IDL-generated DTO for the Ello CLI.
 type EventWaitListResponse struct {
 	Ok    bool            `json:"ok"`
@@ -2115,6 +2104,13 @@ type ExportHealthView struct {
 	LastError     *string `json:"last_error,omitempty"`
 	LastExportAt  *string `json:"last_export_at,omitempty"`
 	LastErrorAt   *string `json:"last_error_at,omitempty"`
+}
+
+// FieldError is an IDL-generated DTO for the Ello CLI.
+type FieldError struct {
+	Path    string `json:"path"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
 }
 
 // FileContentResponse is an IDL-generated DTO for the Ello CLI.
@@ -3747,6 +3743,24 @@ type ProbeConnectorRequest struct {
 // ProbeHarnessesRequest is an IDL-generated DTO for the Ello CLI.
 type ProbeHarnessesRequest struct {
 	HarnessIds []string `json:"harness_ids,omitempty"`
+}
+
+// ProblemDetail is an IDL-generated DTO for the Ello CLI.
+type ProblemDetail struct {
+	Type              string            `json:"type"`
+	Title             string            `json:"title"`
+	Status            *int32            `json:"status,omitempty"`
+	Detail            string            `json:"detail"`
+	Instance          *string           `json:"instance,omitempty"`
+	Code              string            `json:"code"`
+	Origin            string            `json:"origin"`
+	Retryable         bool              `json:"retryable"`
+	RetryAfterSeconds *int32            `json:"retry_after_seconds,omitempty"`
+	Hint              *string           `json:"hint,omitempty"`
+	RequestId         *string           `json:"request_id,omitempty"`
+	TraceId           *string           `json:"trace_id,omitempty"`
+	Fields            []FieldError      `json:"fields,omitempty"`
+	Details           map[string]string `json:"details,omitempty"`
 }
 
 // ProjectCloneRequest is an IDL-generated DTO for the Ello CLI.

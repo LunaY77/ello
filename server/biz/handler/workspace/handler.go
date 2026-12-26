@@ -74,7 +74,7 @@ func callerAgentWorktreeScope(ctx context.Context, c *app.RequestContext, missin
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || strings.TrimSpace(scope.BotID) == "" {
-		return nil, true, errno.Forbidden.WithMessage(missingMsg)
+		return nil, true, errno.AuthForbidden.WithMessage(missingMsg)
 	}
 	var projID string
 	if scope.ProjectID != nil {
@@ -102,14 +102,14 @@ func (h *Handler) requireAgentProjectVisible(ctx context.Context, c *app.Request
 		return nil, isAgent, err
 	}
 	if h.internalWorktrees == nil {
-		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run project scope is unavailable.")
+		return nil, true, errno.AuthForbidden.WithMessage("Authenticated agent run project scope is unavailable.")
 	}
 	visible, err := h.internalWorktrees.IsProjectVisible(ctx, *wtScope, pid)
 	if err != nil {
 		return nil, true, err
 	}
 	if !visible {
-		return nil, true, errno.Forbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
+		return nil, true, errno.AuthForbidden.WithMessage("Project is outside the calling Bot's authorized project scope.")
 	}
 	return wtScope, true, nil
 }

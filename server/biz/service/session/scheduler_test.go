@@ -610,13 +610,13 @@ func TestSchedulerNilRunnerFailsAndQueueDrainRollback(t *testing.T) {
 		if !ok {
 			break
 		}
-		if item.Event != nil && strings.Contains(string(item.Event.Payload), "RUNNER_UNAVAILABLE") {
+		if item.Event != nil && strings.Contains(string(item.Event.Payload), errno.ServiceUnavailable.Code) {
 			sawErrEvent = true
 			break
 		}
 	}
 	if !sawErrEvent {
-		t.Fatalf("expected SSE error event containing RUNNER_UNAVAILABLE")
+		t.Fatalf("expected SSE error event containing %s", errno.ServiceUnavailable.Code)
 	}
 
 	// 2. Queued run drained after run 1 fails explicitly when StartRun returns an error.
@@ -951,8 +951,8 @@ func TestCodeCommentBatchThreeTierPermissionsExternalContextAndApprovalResume(t 
 	btwHandle := <-runner.startedCh
 	<-runner.calledCh
 
-	if _, mErr := fx.svc.MergeSideChat(ctx, sess.ID, forkedBtw.Session.ID, session.MergeSideChatRequest{}); !errors.Is(mErr, errno.RunActive) {
-		t.Fatalf("expected MergeSideChat to reject active side-chat run with errno.RunActive, got %v", mErr)
+	if _, mErr := fx.svc.MergeSideChat(ctx, sess.ID, forkedBtw.Session.ID, session.MergeSideChatRequest{}); !errors.Is(mErr, errno.ResourceBusy) {
+		t.Fatalf("expected MergeSideChat to reject active side-chat run with errno.ResourceBusy, got %v", mErr)
 	}
 	btwHandle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted, AssistantText: "Side answer: use safefs.Open"}
 	if err := fx.svc.Scheduler().WaitActiveRun(ctx, forkedBtw.Session.ID); err != nil {

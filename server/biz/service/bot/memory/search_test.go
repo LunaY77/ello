@@ -119,7 +119,7 @@ func TestPublicSearchScopeResolution(t *testing.T) {
 		BotID:         otherBotID,
 		IsAgentCaller: true,
 		CallerBotID:   botID,
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("agent cross-bot search = %v, want Forbidden", err)
 	}
 
@@ -128,7 +128,7 @@ func TestPublicSearchScopeResolution(t *testing.T) {
 		Query:         "Hertz",
 		Limit:         10,
 		IsAgentCaller: true,
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("agent empty caller scope = %v, want Forbidden", err)
 	}
 
@@ -141,9 +141,9 @@ func TestPublicSearchScopeResolution(t *testing.T) {
 		IsAgentCaller: true,
 		CallerBotID:   botID,
 		CheckProjectOK: func(context.Context, string) error {
-			return errno.Forbidden.WithMessage("denied")
+			return errno.AuthForbidden.WithMessage("denied")
 		},
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("agent denied project search = %v, want Forbidden", err)
 	}
 

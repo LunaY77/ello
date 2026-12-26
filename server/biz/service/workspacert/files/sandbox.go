@@ -66,21 +66,21 @@ func ContainsVCSSegment(rootReal, targetReal string) bool {
 // Directory Junctions iteratively) and verifies that it exists as a directory.
 func ResolveRootReal(root string) (string, error) {
 	if strings.TrimSpace(root) == "" {
-		return "", errno.ResourceNotFound.WithMessage("Worktree root not found.")
+		return "", errno.NotFound.WithMessage("Worktree root not found.")
 	}
 	if err := wsgit.RejectNullBytes(root, "worktree_root"); err != nil {
 		return "", err
 	}
 	realRoot, err := wsgit.CanonicalizePath(root)
 	if err != nil {
-		if errors.Is(err, errno.PathAccessDenied) {
+		if errors.Is(err, errno.WorkspacePathForbidden) {
 			return "", err
 		}
-		return "", errno.ResourceNotFound.WithMessage("Worktree root not found.")
+		return "", errno.NotFound.WithMessage("Worktree root not found.")
 	}
 	fi, statErr := os.Stat(realRoot)
 	if statErr != nil || !fi.IsDir() {
-		return "", errno.ResourceNotFound.WithMessage("Worktree root not found.").
+		return "", errno.NotFound.WithMessage("Worktree root not found.").
 			WithDetails(map[string]string{"entity": "worktree_root", "entity_id": root})
 	}
 	return realRoot, nil
@@ -92,10 +92,10 @@ func OpenSafeRoot(rootReal string) (*os.Root, error) {
 	r, err := os.OpenRoot(rootReal)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, errno.ResourceNotFound.WithMessage("Worktree root not found.").
+			return nil, errno.NotFound.WithMessage("Worktree root not found.").
 				WithDetails(map[string]string{"entity": "worktree_root", "entity_id": rootReal})
 		}
-		return nil, errno.PathAccessDenied.WithMessage("Failed to open workspace root.").WithCause(err)
+		return nil, errno.WorkspacePathForbidden.WithMessage("Failed to open workspace root.").WithCause(err)
 	}
 	return r, nil
 }
@@ -107,23 +107,23 @@ func OpenSafeRoot(rootReal string) (*os.Root, error) {
 // VCS metadata segments.
 func ValidateWorkspaceRelSegments(rawPath string, allowRoot bool) ([]string, error) {
 	if strings.ContainsRune(rawPath, '\x00') {
-		return nil, errno.HardBlockedL3.WithMessage("Workspace path contains a NUL byte.").
+		return nil, errno.PolicyBlocked.WithMessage("Workspace path contains a NUL byte.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	if safefs.HasExtendedOrNTPrefix(rawPath) || safefs.IsUNCPath(rawPath) {
-		return nil, errno.HardBlockedL3.WithMessage("Windows extended prefix or UNC path is forbidden.").
+		return nil, errno.PolicyBlocked.WithMessage("Windows extended prefix or UNC path is forbidden.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	if safefs.IsWindowsDriveRelative(rawPath) || safefs.HasNTFSADS(rawPath) {
-		return nil, errno.HardBlockedL3.WithMessage("Drive-relative path or NTFS ADS syntax is forbidden.").
+		return nil, errno.PolicyBlocked.WithMessage("Drive-relative path or NTFS ADS syntax is forbidden.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	if strings.ContainsRune(rawPath, '\\') {
-		return nil, errno.InvalidWorkspacePath.WithMessage("Backslashes are not allowed.").
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Backslashes are not allowed.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	if strings.HasPrefix(rawPath, "/") {
-		return nil, errno.HardBlockedL3.WithMessage("Absolute workspace paths are forbidden.").
+		return nil, errno.PolicyBlocked.WithMessage("Absolute workspace paths are forbidden.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	cleaned := rawPath
@@ -134,30 +134,30 @@ func ValidateWorkspaceRelSegments(rawPath string, allowRoot bool) ([]string, err
 		if allowRoot {
 			return nil, nil
 		}
-		return nil, errno.InvalidWorkspacePath.WithMessage("File path must not be empty.").
+		return nil, errno.WorkspaceInvalidPath.WithMessage("File path must not be empty.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	if strings.HasSuffix(cleaned, "/") {
-		return nil, errno.InvalidWorkspacePath.WithMessage("File path must not end with '/'.").
+		return nil, errno.WorkspaceInvalidPath.WithMessage("File path must not end with '/'.").
 			WithDetails(map[string]string{"path": rawPath})
 	}
 	segments := strings.Split(cleaned, "/")
 	for _, seg := range segments {
 		if seg == ".." {
-			return nil, errno.HardBlockedL3.WithMessage("Parent directory traversal ('..') is forbidden.").
+			return nil, errno.PolicyBlocked.WithMessage("Parent directory traversal ('..') is forbidden.").
 				WithDetails(map[string]string{"path": rawPath})
 		}
 		if seg == "" || seg == "." {
-			return nil, errno.InvalidWorkspacePath.WithMessage("Path must not contain empty or '.' segments.").
+			return nil, errno.WorkspaceInvalidPath.WithMessage("Path must not contain empty or '.' segments.").
 				WithDetails(map[string]string{"path": rawPath})
 		}
 		if IsVCSDirName(seg) {
-			return nil, errno.HardBlockedL3.WithMessage(
+			return nil, errno.PolicyBlocked.WithMessage(
 				fmt.Sprintf("Access to VCS metadata directory %q is forbidden.", seg),
 			).WithDetails(map[string]string{"path": rawPath, "segment": seg})
 		}
 		if safefs.HasTrailingDotOrSpace(seg) || safefs.IsWindowsReservedDeviceName(seg) || strings.ContainsRune(seg, ':') {
-			return nil, errno.HardBlockedL3.WithMessage("Path segment uses forbidden Windows device name, trailing dot/space, or ADS colon.").
+			return nil, errno.PolicyBlocked.WithMessage("Path segment uses forbidden Windows device name, trailing dot/space, or ADS colon.").
 				WithDetails(map[string]string{"path": rawPath, "segment": seg})
 		}
 	}
@@ -194,7 +194,7 @@ func ResolveWorkspacePathWithElloHome(root, rawRelPath string, allowRoot bool, e
 	}
 	elloHomes := CollectSensitiveElloHomes(elloHome)
 	if IsSensitivePath(strings.Join(segments, "/"), nil) {
-		return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+		return ContainedPath{}, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": rawRelPath})
 	}
 	logical := rootReal
@@ -209,7 +209,7 @@ func ResolveWorkspacePathWithElloHome(root, rawRelPath string, allowRoot bool, e
 				restLogical := append([]string{logical}, segments[i+1:]...)
 				resolvedMissing := filepath.Clean(filepath.Join(rem...))
 				if IsSensitivePath(resolvedMissing, elloHomes) {
-					return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+					return ContainedPath{}, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 						WithDetails(map[string]string{"path": rawRelPath})
 				}
 				return ContainedPath{
@@ -219,34 +219,34 @@ func ResolveWorkspacePathWithElloHome(root, rawRelPath string, allowRoot bool, e
 					RelPosix: strings.Join(segments, "/"),
 				}, nil
 			}
-			return ContainedPath{}, errno.HardBlockedL3.WithMessage("Failed to inspect path component.").
+			return ContainedPath{}, errno.PolicyBlocked.WithMessage("Failed to inspect path component.").
 				WithDetails(map[string]string{"path": rawRelPath}).WithCause(lErr)
 		}
 		if isLink {
 			targetReal, rErr := wsgit.ResolveLinkOrJunctionTarget(stepPath)
 			if rErr != nil || !wsgit.IsWithinRoot(rootReal, targetReal) {
-				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Path escapes worktree root boundary.").
+				return ContainedPath{}, errno.PolicyBlocked.WithMessage("Path escapes worktree root boundary.").
 					WithDetails(map[string]string{"path": rawRelPath})
 			}
 			if ContainsVCSSegment(rootReal, targetReal) {
-				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Resolved path enters forbidden VCS directory.").
+				return ContainedPath{}, errno.PolicyBlocked.WithMessage("Resolved path enters forbidden VCS directory.").
 					WithDetails(map[string]string{"path": rawRelPath})
 			}
 			if IsSensitivePath(targetReal, elloHomes) {
-				return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+				return ContainedPath{}, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 					WithDetails(map[string]string{"path": rawRelPath})
 			}
 			resolvedCur = targetReal
 			continue
 		}
 		if !wsgit.IsWithinRoot(rootReal, stepPath) {
-			return ContainedPath{}, errno.HardBlockedL3.WithMessage("Path escapes worktree root boundary.").
+			return ContainedPath{}, errno.PolicyBlocked.WithMessage("Path escapes worktree root boundary.").
 				WithDetails(map[string]string{"path": rawRelPath})
 		}
 		resolvedCur = stepPath
 	}
 	if IsSensitivePath(resolvedCur, elloHomes) {
-		return ContainedPath{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+		return ContainedPath{}, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": rawRelPath})
 	}
 	return ContainedPath{
@@ -275,7 +275,7 @@ func ResolveLogicalTargetNoFollowLeafWithElloHome(root, rawRelPath, elloHome str
 		return LogicalNoFollowTarget{}, err
 	}
 	if len(segments) == 0 {
-		return LogicalNoFollowTarget{}, errno.HardBlockedL3.WithMessage(
+		return LogicalNoFollowTarget{}, errno.PolicyBlocked.WithMessage(
 			"Worktree root path cannot be modified or deleted.",
 		).WithDetails(map[string]string{"path": rawRelPath})
 	}
@@ -287,7 +287,7 @@ func ResolveLogicalTargetNoFollowLeafWithElloHome(root, rawRelPath, elloHome str
 	leaf := segments[len(segments)-1]
 	logicalPath := filepath.Join(parentContained.Resolved, leaf)
 	if IsSensitivePath(logicalPath, CollectSensitiveElloHomes(elloHome)) {
-		return LogicalNoFollowTarget{}, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+		return LogicalNoFollowTarget{}, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": rawRelPath})
 	}
 	return LogicalNoFollowTarget{
@@ -305,18 +305,18 @@ func ResolveLogicalTargetNoFollowLeafWithElloHome(root, rawRelPath, elloHome str
 // destination.
 func CanonicalRelFromResolved(rootReal, resolved string) (string, error) {
 	if !wsgit.IsWithinRoot(rootReal, resolved) {
-		return "", errno.HardBlockedL3.WithMessage("Path escapes worktree root boundary.")
+		return "", errno.PolicyBlocked.WithMessage("Path escapes worktree root boundary.")
 	}
 	rel, err := filepath.Rel(rootReal, resolved)
 	if err != nil {
-		return "", errno.HardBlockedL3.WithMessage("Path escapes worktree root boundary.")
+		return "", errno.PolicyBlocked.WithMessage("Path escapes worktree root boundary.")
 	}
 	slash := filepath.ToSlash(rel)
 	if slash == "." || slash == "" {
 		return ".", nil
 	}
 	if slash == ".." || strings.HasPrefix(slash, "../") {
-		return "", errno.HardBlockedL3.WithMessage("Path escapes worktree root boundary.")
+		return "", errno.PolicyBlocked.WithMessage("Path escapes worktree root boundary.")
 	}
 	return slash, nil
 }

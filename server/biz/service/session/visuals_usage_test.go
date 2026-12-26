@@ -81,7 +81,7 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 	if vis.Filename != "report.html" || vis.Revision == "" || !strings.Contains(vis.HTML, "data:image/png;base64,") {
 		t.Fatalf("unexpected visual response: filename=%s rev=%s html=%s", vis.Filename, vis.Revision, vis.HTML)
 	}
-	if _, err := fx.svc.GetSessionVisual(ctx, sess.ID, "huge.html"); !errors.Is(err, errno.VisualPayloadTooLarge) {
+	if _, err := fx.svc.GetSessionVisual(ctx, sess.ID, "huge.html"); !errors.Is(err, errno.PayloadTooLarge) {
 		t.Fatalf("expected VisualPayloadTooLarge for >512KiB HTML, got %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 	}
 
 	// Wrong magic bytes -> VisualUnsupportedMedia.
-	if _, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, "fake.png"); !errors.Is(err, errno.VisualUnsupportedMedia) {
+	if _, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, "fake.png"); !errors.Is(err, errno.UnsupportedMedia) {
 		t.Fatalf("expected VisualUnsupportedMedia for fake.png, got %v", err)
 	}
 
@@ -142,7 +142,7 @@ func TestVisualsHTMLAndImageSecurityDefenses(t *testing.T) {
 	}
 	for _, p := range badImagePaths {
 		_, err := fx.svc.GetSessionVisualImage(ctx, sess.ID, p)
-		if !errors.Is(err, errno.WorkbenchPathForbidden) {
+		if !errors.Is(err, errno.WorkspacePathForbidden) {
 			t.Fatalf("expected 403 WORKBENCH_PATH_FORBIDDEN for dangerous image path %q, got %v", p, err)
 		}
 	}

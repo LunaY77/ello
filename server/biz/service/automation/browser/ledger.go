@@ -126,7 +126,7 @@ func (l *PageLedger) Load() (int, error) {
 		return 0, err
 	}
 	if isLink {
-		return 0, errno.SymlinkNotAllowed.WithMessage("PageLedger file must not be a symlink or junction.")
+		return 0, errno.WorkspaceInvalidPath.WithMessage("PageLedger file must not be a symlink or junction.")
 	}
 	raw, err := os.ReadFile(l.persistPath)
 	if err != nil {
@@ -355,13 +355,13 @@ func (l *PageLedger) AssertCanClose(browserTabID, actor string, force bool) (Pag
 	entry, ok := l.entries[browserTabID]
 	l.mu.RUnlock()
 	if !ok {
-		return PageLedgerEntry{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", browserTabID))
+		return PageLedgerEntry{}, errno.NotFound.WithMessage(fmt.Sprintf("Browser tab %q was not found.", browserTabID))
 	}
 	if validActor == "user" {
 		return entry, nil
 	}
 	if entry.OpenedBy != validActor {
-		return PageLedgerEntry{}, errno.TabOwnershipForbidden.
+		return PageLedgerEntry{}, errno.AuthForbidden.
 			WithMessage(fmt.Sprintf("Actor %q cannot close tab %q opened by %q.", validActor, browserTabID, entry.OpenedBy)).
 			WithDetails(map[string]string{
 				"browser_tab_id": browserTabID,
@@ -370,7 +370,7 @@ func (l *PageLedger) AssertCanClose(browserTabID, actor string, force bool) (Pag
 			})
 	}
 	if entry.IsPinned && !force {
-		return PageLedgerEntry{}, errno.TabOwnershipForbidden.
+		return PageLedgerEntry{}, errno.AuthForbidden.
 			WithMessage(fmt.Sprintf("Actor %q cannot close pinned tab %q without force.", validActor, browserTabID)).
 			WithDetails(map[string]string{
 				"browser_tab_id": browserTabID,

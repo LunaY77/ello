@@ -70,12 +70,12 @@ func (testVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*m
 			},
 		}, nil
 	default:
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 }
 
 func (testVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 type testCmdRunner struct{}
@@ -450,8 +450,8 @@ func TestAll4UnifiedGitHubRoutesScopeAndOwnership(t *testing.T) {
 	// Handler.Redactor scrubs registered secrets echoed in error messages.
 	if w := doReq(engine, "GET", "/v1/github/pr?ref=handler-leaked-secret-999", "",
 		agentAuthHdr(botA, sessA),
-	); w.Code != 400 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
-		t.Fatalf("github pr error response leaked secret: %d (%s)", w.Code, w.Body.String())
+	); w.Code != 422 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
+		t.Fatalf("github pr error response leaked secret or bad status: %d (%s)", w.Code, w.Body.String())
 	}
 	if w := doReq(engine, "GET", "/v1/connectors/handler-leaked-secret-999", "", authHdr("admin-token")); w.Code != 404 || strings.Contains(w.Body.String(), "handler-leaked-secret-999") {
 		t.Fatalf("public error response leaked secret: %d (%s)", w.Code, w.Body.String())
@@ -464,9 +464,9 @@ func TestAll4UnifiedGitHubRoutesScopeAndOwnership(t *testing.T) {
 		t.Fatalf("agent github status = %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 2. GET /v1/github/pr -> 200 (1st) + 304 cached (2nd) + invalid ref 400.
-	if w := doReq(engine, "GET", "/v1/github/pr?ref=bad", "", agentAuthHdr(botA, sessA)); w.Code != 400 {
-		t.Fatalf("invalid PR ref = %d, want 400", w.Code)
+	// 2. GET /v1/github/pr -> 200 (1st) + 304 cached (2nd) + invalid ref 422.
+	if w := doReq(engine, "GET", "/v1/github/pr?ref=bad", "", agentAuthHdr(botA, sessA)); w.Code != 422 {
+		t.Fatalf("invalid PR ref = %d, want 422", w.Code)
 	}
 	wPR1 := doReq(engine, "GET", "/v1/github/pr?ref=LunaY77/ello%23221", "", agentAuthHdr(botA, sessA))
 	if wPR1.Code != 200 || !strings.Contains(wPR1.Body.String(), `"spend":3`) {
@@ -503,11 +503,11 @@ func TestAll4UnifiedGitHubRoutesScopeAndOwnership(t *testing.T) {
 		t.Fatalf("owner DELETE watch-pr = %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 5. Nonexistent --bot on watch-pr returns 404 RESOURCE_NOT_FOUND (not 403).
+	// 5. Nonexistent --bot on watch-pr returns 404 common.not_found (not 403).
 	if w := doReq(engine, "POST", "/v1/github/watch-pr", `{"subject":"LunaY77/ello#221","bot":"nonexistent-ghost-bot"}`,
 		jsonHdr(), agentAuthHdr(botA, sessA),
-	); w.Code != 404 || !strings.Contains(w.Body.String(), `"code":"RESOURCE_NOT_FOUND"`) {
-		t.Fatalf("nonexistent --bot watch-pr = %d (%s), want 404 RESOURCE_NOT_FOUND", w.Code, w.Body.String())
+	); w.Code != 404 || !strings.Contains(w.Body.String(), `"code":"common.not_found"`) {
+		t.Fatalf("nonexistent --bot watch-pr = %d (%s), want 404 common.not_found", w.Code, w.Body.String())
 	}
 }
 
@@ -558,8 +558,8 @@ func TestGitHubPerBotPolicyAndAuditLogs(t *testing.T) {
 			hdrs = append(hdrs, jsonHdr())
 		}
 		w := doReq(engine, ep[0], ep[1], ep[2], hdrs...)
-		if w.Code != 403 || !strings.Contains(w.Body.String(), `"code":"GITHUB_BOT_FORBIDDEN"`) {
-			t.Fatalf("denied botB %s %s = %d (%s), want 403 GITHUB_BOT_FORBIDDEN", ep[0], ep[1], w.Code, w.Body.String())
+		if w.Code != 403 || !strings.Contains(w.Body.String(), `"code":"auth.forbidden"`) {
+			t.Fatalf("denied botB %s %s = %d (%s), want 403 auth.forbidden", ep[0], ep[1], w.Code, w.Body.String())
 		}
 	}
 

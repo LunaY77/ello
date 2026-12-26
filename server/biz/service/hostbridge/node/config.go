@@ -256,7 +256,7 @@ func ReadSecretFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, errno.InvalidPathKind.WithMessage("Secret file path is not a regular file.")
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Secret file path is not a regular file.")
 	}
 	parent := filepath.Dir(cleanPath)
 	root, err := os.OpenRoot(parent)
@@ -287,7 +287,7 @@ func WriteSecretFileAtomic(path string, data []byte) error {
 	}
 	if fi, statErr := os.Lstat(cleanPath); statErr == nil {
 		if !fi.Mode().IsRegular() {
-			return errno.InvalidPathKind.WithMessage("Secret destination is not a regular file.")
+			return errno.WorkspaceInvalidPath.WithMessage("Secret destination is not a regular file.")
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return fmt.Errorf("lstat secret destination: %w", statErr)

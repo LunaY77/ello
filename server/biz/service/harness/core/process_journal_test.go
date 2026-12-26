@@ -19,6 +19,7 @@ import (
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -510,8 +511,8 @@ func TestProcessJournalRecorderErrorVisibilityAndNonBlockingQueue(t *testing.T) 
 		if res.AssistantPersisted {
 			t.Fatal("expected AssistantPersisted=false when final AppendItem fails")
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 	})
 
@@ -665,8 +666,8 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "simulated coordinator boom") {
 			t.Fatalf("expected recovered panic error, got err=%v", err)
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 		// Remaining 3 queued tool ops + final assistant must NOT be silently dropped.
 		writer.mu.Lock()
@@ -707,8 +708,8 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		if res.AssistantPersisted {
 			t.Fatal("expected AssistantPersisted=false when final AppendItem panics")
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 	})
 
@@ -747,8 +748,8 @@ func TestProcessJournalRecorderPanicRecoveryAndSharedFlushBudget(t *testing.T) {
 		if elapsed > 350*time.Millisecond {
 			t.Fatalf("FlushTerminal took %v, expected bounded shared ~80ms budget", elapsed)
 		}
-		if len(sink.codes) != 1 || sink.codes[0] != "JOURNAL_PERSISTENCE_FAILED" {
-			t.Fatalf("expected JOURNAL_PERSISTENCE_FAILED SSE event, got %v", sink.codes)
+		if len(sink.codes) != 1 || sink.codes[0] != errno.InternalError.Code {
+			t.Fatalf("expected %s SSE event, got %v", errno.InternalError.Code, sink.codes)
 		}
 	})
 }

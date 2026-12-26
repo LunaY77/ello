@@ -54,10 +54,10 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	if wsgit.NormPathKey(resolvedEscape) != wsgit.NormPathKey(outsideReal) {
 		t.Fatalf("CanonicalizePath(juncEscape) = %q, want %q", resolvedEscape, outsideReal)
 	}
-	if _, err := wsgit.ResolveBrowsePath(juncEscape, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(juncEscape, []string{sandboxReal}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("ResolveBrowsePath(juncEscape) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := wsgit.ResolveBrowsePath(filepath.Join(juncEscape, "nested", "future"), []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(filepath.Join(juncEscape, "nested", "future"), []string{sandboxReal}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("ResolveBrowsePath(juncEscape/nested/future) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 
@@ -69,10 +69,10 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	}
 	defer browser.Close()
 
-	if _, err := browser.ListDirs(ctx, juncEscape, true, 100); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := browser.ListDirs(ctx, juncEscape, true, 100); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("ListDirs(juncEscape) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := browser.InitRepository(ctx, juncEscape, "pwned_outside_repo", "main", false, nil, true, nil); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := browser.InitRepository(ctx, juncEscape, "pwned_outside_repo", "main", false, nil, true, nil); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("InitRepository(juncEscape) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 	if _, statErr := os.Lstat(filepath.Join(outsideReal, "pwned_outside_repo")); !errors.Is(statErr, os.ErrNotExist) {
@@ -84,7 +84,7 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	juncChain1 := filepath.Join(sandboxReal, "junc_chain_1")
 	safefstest.CreateNTFSJunction(t, juncChain2, outsideReal)
 	safefstest.CreateNTFSJunction(t, juncChain1, juncChain2)
-	if _, err := wsgit.ResolveBrowsePath(juncChain1, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(juncChain1, []string{sandboxReal}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("ResolveBrowsePath(juncChain1) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 
@@ -92,16 +92,16 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	juncDangling := filepath.Join(sandboxReal, "junc_dangling")
 	safefstest.CreateNTFSJunction(t, juncDangling, filepath.Join(outsideReal, "not_created_yet"))
 
-	if _, err := wsgit.CanonicalizePath(juncDangling); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.CanonicalizePath(juncDangling); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("CanonicalizePath(juncDangling) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := wsgit.ResolveBrowsePath(juncDangling, []string{sandboxReal}); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.ResolveBrowsePath(juncDangling, []string{sandboxReal}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("ResolveBrowsePath(juncDangling) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := browser.ListDirs(ctx, juncDangling, true, 100); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := browser.ListDirs(ctx, juncDangling, true, 100); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("ListDirs(juncDangling) err = %v, want PATH_ACCESS_DENIED", err)
 	}
-	if _, err := browser.InitRepository(ctx, juncDangling, "pwned_dangling_repo", "main", false, nil, true, nil); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := browser.InitRepository(ctx, juncDangling, "pwned_dangling_repo", "main", false, nil, true, nil); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("InitRepository(juncDangling) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 
@@ -110,7 +110,7 @@ func TestWindowsNTFSJunctionMklinkSandboxBlock(t *testing.T) {
 	loopB := filepath.Join(sandboxReal, "loop_b")
 	safefstest.CreateNTFSJunction(t, loopA, loopB)
 	safefstest.CreateNTFSJunction(t, loopB, loopA)
-	if _, err := wsgit.CanonicalizePath(loopA); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := wsgit.CanonicalizePath(loopA); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("CanonicalizePath(loopA) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 }
@@ -201,7 +201,7 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 		"+++ /dev/null\n" +
 		"@@ -1 +0,0 @@\n" +
 		"-arbitrary_outside_write\n"
-	if _, err := svc.DiscardHunk(ctx, wid, createOutsidePatch, nil); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := svc.DiscardHunk(ctx, wid, createOutsidePatch, nil); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("DiscardHunk(create outside via x/) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 	if _, statErr := os.Lstat(filepath.Join(outsideReal, "created.txt")); !errors.Is(statErr, os.ErrNotExist) {
@@ -213,7 +213,7 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 		"+++ x/junc_escape/victim.txt\n" +
 		"@@ -0,0 +1 @@\n" +
 		"+secret-victim\n"
-	if _, err := svc.DiscardHunk(ctx, wid, deleteOutsidePatch, nil); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := svc.DiscardHunk(ctx, wid, deleteOutsidePatch, nil); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("DiscardHunk(delete outside via x/) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 	gotVictim, readErr := os.ReadFile(victimFile)
@@ -226,7 +226,7 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 		"+++ x/junc_escape/staged_pwn.txt\n" +
 		"@@ -0,0 +1 @@\n" +
 		"+staged_pwn\n"
-	if _, err := svc.StageHunk(ctx, wid, stageOutsidePatch, nil); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := svc.StageHunk(ctx, wid, stageOutsidePatch, nil); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("StageHunk(stage outside via x/) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 	if _, statErr := os.Lstat(filepath.Join(outsideReal, "staged_pwn.txt")); !errors.Is(statErr, os.ErrNotExist) {
@@ -240,7 +240,7 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 		"@@ -1 +1 @@\n" +
 		"-package main\n" +
 		"+package main2\n"
-	if _, err := svc.DiscardHunk(ctx, wid, badDiffGitPatch, nil); !errors.Is(err, errno.PathAccessDenied) {
+	if _, err := svc.DiscardHunk(ctx, wid, badDiffGitPatch, nil); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("DiscardHunk(bad diff --git x/ y/) err = %v, want PATH_ACCESS_DENIED", err)
 	}
 
@@ -253,7 +253,7 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 		"@@ -1 +1 @@\n" +
 		"-package main\n" +
 		"+package main2\n"
-	if _, err := svc.DiscardHunk(ctx, wid, renameJunctionPatch, nil); !errors.Is(err, errno.HardBlockedL3) {
+	if _, err := svc.DiscardHunk(ctx, wid, renameJunctionPatch, nil); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("DiscardHunk(rename to junction) err = %v, want HARD_BLOCKED_L3", err)
 	}
 	if _, statErr := os.Lstat(filepath.Join(outsideReal, "renamed_pwn.txt")); !errors.Is(statErr, os.ErrNotExist) {
@@ -265,7 +265,7 @@ func TestWindowsNTFSJunctionHunkPatchPrefixSmugglingBlock(t *testing.T) {
 		"+++ /dev/null\n" +
 		"@@ -1 +0,0 @@\n" +
 		"-blocked\n"
-	if _, err := svc.DiscardHunk(ctx, wid, controlPatch, nil); !errors.Is(err, errno.HardBlockedL3) {
+	if _, err := svc.DiscardHunk(ctx, wid, controlPatch, nil); !errors.Is(err, errno.PolicyBlocked) {
 		t.Fatalf("DiscardHunk(control a/junc_escape) err = %v, want HARD_BLOCKED_L3", err)
 	}
 }

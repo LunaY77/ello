@@ -413,7 +413,7 @@ ctx.fillRect(0, 0, 240, 160);
 	}
 
 	// 1. CheckOpenURLPolicy blocks open --url immediately when browser_goto is denied.
-	if err := svc.CheckOpenURLPolicy(ctx, secretURL, denyCtx); !errors.Is(err, errno.Forbidden) {
+	if err := svc.CheckOpenURLPolicy(ctx, secretURL, denyCtx); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("CheckOpenURLPolicy with DenyTools[browser_goto] expected Forbidden, got %v", err)
 	}
 
@@ -432,7 +432,7 @@ ctx.fillRect(0, 0, 240, 160);
 	if err != nil || shotDeny.OK || shotDeny.ErrorCode == nil || *shotDeny.ErrorCode != "PERMISSION_DENIED" {
 		t.Fatalf("screenshot under DenyTools[browser_goto] expected PERMISSION_DENIED, got res=%+v err=%v", shotDeny, err)
 	}
-	if _, err := svc.CaptureSnapshot(ctx, secretTab.BrowserTabID, false, true, true, nil, denyCtx); !errors.Is(err, errno.Forbidden) {
+	if _, err := svc.CaptureSnapshot(ctx, secretTab.BrowserTabID, false, true, true, nil, denyCtx); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("CaptureSnapshot under DenyTools[browser_goto] expected Forbidden, got %v", err)
 	}
 	batchDeny, err := svc.ExecuteBatch(ctx, secretTab.BrowserTabID, BatchRequest{

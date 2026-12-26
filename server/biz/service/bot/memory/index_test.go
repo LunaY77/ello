@@ -84,8 +84,8 @@ func TestMemoryIndexReadWriteAndMirrorSync(t *testing.T) {
 	}
 
 	// 2. Stale ETag returns 409 ETAG_CONFLICT.
-	if _, err := svc.WriteMemoryIndex(ctx, botID, "# Updated\n", "deadbeefdeadbeef"); !errors.Is(err, errno.EtagConflict) {
-		t.Fatalf("WriteMemoryIndex stale etag err = %v, want errno.EtagConflict", err)
+	if _, err := svc.WriteMemoryIndex(ctx, botID, "# Updated\n", "deadbeefdeadbeef"); !errors.Is(err, errno.RevisionConflict) {
+		t.Fatalf("WriteMemoryIndex stale etag err = %v, want errno.RevisionConflict", err)
 	}
 
 	// 3. Valid ETag updates ONLY top-level bots/<bot_id>/MEMORY.md without writing a duplicate memory/MEMORY.md.
@@ -161,8 +161,8 @@ func TestMemoryIndexReadWriteAndMirrorSync(t *testing.T) {
 	}
 
 	// 5. Unknown bot returns 404 RESOURCE_NOT_FOUND.
-	if _, err := svc.ReadMemoryIndex(ctx, "bot_missing"); !errors.Is(err, errno.ResourceNotFound) {
-		t.Fatalf("ReadMemoryIndex missing bot err = %v, want errno.ResourceNotFound", err)
+	if _, err := svc.ReadMemoryIndex(ctx, "bot_missing"); !errors.Is(err, errno.NotFound) {
+		t.Fatalf("ReadMemoryIndex missing bot err = %v, want errno.NotFound", err)
 	}
 }
 
@@ -187,10 +187,10 @@ func TestMemoryIndexRejectsSymlink(t *testing.T) {
 		t.Fatalf("symlink MEMORY.md: %v", err)
 	}
 
-	if _, err := svc.ReadMemoryIndex(ctx, botID); !errors.Is(err, errno.SymlinkNotAllowed) {
-		t.Fatalf("ReadMemoryIndex symlink err = %v, want errno.SymlinkNotAllowed", err)
+	if _, err := svc.ReadMemoryIndex(ctx, botID); !errors.Is(err, errno.WorkspaceInvalidPath) {
+		t.Fatalf("ReadMemoryIndex symlink err = %v, want errno.WorkspaceInvalidPath", err)
 	}
-	if _, err := svc.WriteMemoryIndex(ctx, botID, "evil", memory.ComputeETag(nil)); !errors.Is(err, errno.SymlinkNotAllowed) {
-		t.Fatalf("WriteMemoryIndex symlink err = %v, want errno.SymlinkNotAllowed", err)
+	if _, err := svc.WriteMemoryIndex(ctx, botID, "evil", memory.ComputeETag(nil)); !errors.Is(err, errno.WorkspaceInvalidPath) {
+		t.Fatalf("WriteMemoryIndex symlink err = %v, want errno.WorkspaceInvalidPath", err)
 	}
 }

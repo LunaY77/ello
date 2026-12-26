@@ -377,10 +377,10 @@ func (s *SearchService) SearchAt(ctx context.Context, root string, in SearchInpu
 
 func (s *SearchService) validateSearchInput(in SearchInput) (SearchMode, int, error) {
 	if strings.ContainsRune(in.Query, '\x00') {
-		return "", 0, errno.InvalidSearchQuery.WithMessage("Search query must not contain NUL bytes.")
+		return "", 0, errno.InvalidRequest.WithMessage("Search query must not contain NUL bytes.")
 	}
 	if utf8.RuneCountInString(in.Query) > s.cfg.MaxQueryLength {
-		return "", 0, errno.InvalidSearchQuery.WithMessage(
+		return "", 0, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("Search query length must be <= %d.", s.cfg.MaxQueryLength),
 		)
 	}
@@ -389,14 +389,14 @@ func (s *SearchService) validateSearchInput(in SearchInput) (SearchMode, int, er
 		mode = SearchModeContents
 	}
 	if mode != SearchModeNames && mode != SearchModeContents {
-		return "", 0, errno.InvalidSearchQuery.WithMessage("Search mode must be 'names' or 'contents'.")
+		return "", 0, errno.InvalidRequest.WithMessage("Search mode must be 'names' or 'contents'.")
 	}
 	limit := in.Limit
 	if limit == 0 {
 		limit = s.cfg.DefaultLimit
 	}
 	if limit < 1 || limit > s.cfg.MaxLimit {
-		return "", 0, errno.InvalidSearchQuery.WithMessage(
+		return "", 0, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("limit must be between 1 and %d.", s.cfg.MaxLimit),
 		)
 	}
@@ -420,7 +420,7 @@ func (s *SearchService) searchNames(
 			filePaths = paths
 			scanCapped = capped
 			engine = SearchEngineRG
-		} else if errors.Is(err, errno.SearchTimeout) {
+		} else if errors.Is(err, errno.Timeout) {
 			return nil, false, SearchEngineRG, err
 		} else {
 			slog.Warn("ripgrep file listing failed; falling back to pure-Go scanner",
@@ -489,7 +489,7 @@ func (s *SearchService) searchContents(
 		if err == nil {
 			return items, truncated, SearchEngineRG, nil
 		}
-		if errors.Is(err, errno.SearchTimeout) {
+		if errors.Is(err, errno.Timeout) {
 			return nil, false, SearchEngineRG, err
 		}
 		slog.Warn("ripgrep content search failed; falling back to pure-Go scanner",
@@ -575,7 +575,7 @@ func (s *SearchService) listFilesRG(ctx context.Context, rootReal, rgBin string)
 	}
 	waitErr := cmd.Wait()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !capped {
-		return nil, false, errno.SearchTimeout.WithMessage("Workspace search timed out.")
+		return nil, false, errno.Timeout.WithMessage("Workspace search timed out.")
 	}
 	if !capped && waitErr != nil && !isRGNoMatchExit(waitErr) {
 		return nil, false, fmt.Errorf("ripgrep --files failed: %w", waitErr)
@@ -660,7 +660,7 @@ func (s *SearchService) searchContentsRG(
 	}
 	waitErr := cmd.Wait()
 	if errors.Is(runCtx.Err(), context.DeadlineExceeded) && !truncated {
-		return nil, false, errno.SearchTimeout.WithMessage("Workspace search timed out.")
+		return nil, false, errno.Timeout.WithMessage("Workspace search timed out.")
 	}
 	if !truncated && waitErr != nil && !isRGNoMatchExit(waitErr) {
 		return nil, false, fmt.Errorf("ripgrep content search failed: %w", waitErr)
@@ -875,12 +875,12 @@ func (s *SearchService) collectFilesGo(ctx context.Context, rootReal string) ([]
 func checkSearchDeadline(ctx context.Context, deadline time.Time) error {
 	if err := ctx.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return errno.SearchTimeout.WithMessage("Workspace search timed out.")
+			return errno.Timeout.WithMessage("Workspace search timed out.")
 		}
 		return err
 	}
 	if time.Now().After(deadline) {
-		return errno.SearchTimeout.WithMessage("Workspace search timed out.")
+		return errno.Timeout.WithMessage("Workspace search timed out.")
 	}
 	return nil
 }

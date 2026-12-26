@@ -39,6 +39,7 @@ import (
 	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/agent/skill"
 	"github.com/LunaY77/ello/server/pkg/agent/tool"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
 
@@ -185,9 +186,10 @@ func (a *Adapter) executeRun(
 	case errors.Is(err, context.Canceled) || agent.IsKind(err, agent.ErrKindCancelled):
 		outcome = buildCancelledOutcome(runState, forwarder, modelName, redactor, extraSecrets)
 	default:
-		code := classifyAgentErrorCode(err)
 		safeMsg := redactor.RedactText(err.Error(), extraSecrets...)
-		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{Code: code, Message: safeMsg})
+		appErr := classifyAgentError(err, safeMsg)
+		code := appErr.Code()
+		core.EmitErrorEvent(req, appErr)
 		outcome = buildFailedOutcome(runState, forwarder, modelName, redactor, extraSecrets, code, safeMsg)
 	}
 
@@ -202,10 +204,10 @@ func (a *Adapter) executeRun(
 	)
 	outcome.AssistantPersisted = persisted
 	if persistErr != nil {
-		core.EmitEvent(req, sse.EventError, core.ErrorEventPayload{
-			Code:    "JOURNAL_PERSISTENCE_FAILED",
-			Message: "Failed to persist one or more native run journal items.",
-		})
+		core.EmitErrorEvent(req, errno.InternalError.
+			WithMessage("Failed to persist one or more native run journal items.").
+			WithCause(persistErr).
+			WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "journal_persistence_failed"))
 	}
 
 	handle.mu.Lock()
@@ -1656,13 +1658,102 @@ func truncatePreview(s string, maxRunes int) string {
 	return string(runes[:maxRunes-3]) + "..."
 }
 
+// classifyAgentError maps all 16 pkg/agent.ErrorKind values to canonical
+// control-plane *errno.Error values while preserving stage, reason, provider,
+// and retry-after timing.
+func classifyAgentError(err error, safeMsg string) *errno.Error {
+	if err == nil {
+		return nil
+	}
+	if existing, ok := errno.AsError(err); ok {
+		if safeMsg != "" {
+			return existing.WithMessage(safeMsg)
+		}
+		return existing
+	}
+	var ae *agent.RuntimeError
+	if !errors.As(err, &ae) || ae == nil {
+		msg := strings.TrimSpace(safeMsg)
+		if msg == "" {
+			msg = errno.HarnessExecutionError.DefaultDetail
+		}
+		return errno.HarnessExecutionError.
+			WithMessage(msg).
+			WithCause(err).
+			WithDiag(errno.Diagnosis{
+				Category: errno.CategoryUpstream,
+				Stage:    errno.StageHarnessExec,
+				Reason:   "native_execution_error",
+				Provider: "native",
+			})
+	}
+
+	var (
+		spec     errno.Spec
+		category errno.Category
+		stage    = errno.StageHarnessExec
+		details  map[string]string
+	)
+	switch ae.Kind {
+	case agent.ErrKindAuth, agent.ErrKindConfig:
+		spec = errno.HarnessAuthRequired
+		category = errno.CategoryAuth
+	case agent.ErrKindRateLimited:
+		spec = errno.UpstreamRateLimited
+		category = errno.CategoryUpstream
+		details = map[string]string{"provider": "native"}
+	case agent.ErrKindContextOverflow:
+		spec = errno.HarnessContextOverflow
+		category = errno.CategoryValidation
+	case agent.ErrKindSecurity:
+		spec = errno.HarnessPolicyViolation
+		category = errno.CategoryPolicy
+		stage = errno.StagePolicyGuard
+	case agent.ErrKindCancelled:
+		spec = errno.SessionRunCancelled
+		category = errno.CategoryRuntime
+	case agent.ErrKindTool, agent.ErrKindToolTimeout, agent.ErrKindToolRetryExhausted:
+		spec = errno.HarnessExecutionError
+		category = errno.CategoryRuntime
+		stage = errno.StageToolCall
+	case agent.ErrKindTimeout,
+		agent.ErrKindProvider,
+		agent.ErrKindIncompleteResponse,
+		agent.ErrKindRunLimit,
+		agent.ErrKindLoopDetected,
+		agent.ErrKindCompaction,
+		agent.ErrKindMCP:
+		spec = errno.HarnessExecutionError
+		category = errno.CategoryUpstream
+	default:
+		spec = errno.HarnessExecutionError
+		category = errno.CategoryUpstream
+	}
+
+	msg := strings.TrimSpace(safeMsg)
+	if msg == "" {
+		msg = spec.DefaultDetail
+	}
+	out := spec.WithMessage(msg).
+		WithCause(ae).
+		WithDiag(errno.Diagnosis{
+			Category: category,
+			Stage:    stage,
+			Reason:   string(ae.Kind),
+			Provider: "native",
+		})
+	if len(details) > 0 {
+		out = out.WithDetails(details)
+	}
+	if ae.RetryAfter > 0 {
+		out = out.WithRetryAfterDuration(ae.RetryAfter)
+	}
+	return out
+}
+
 func classifyAgentErrorCode(err error) string {
 	if err == nil {
 		return ""
 	}
-	var ae *agent.RuntimeError
-	if errors.As(err, &ae) && ae != nil {
-		return strings.ToUpper(string(ae.Kind))
-	}
-	return "HARNESS_PROCESS_ERROR"
+	return classifyAgentError(err, "").Code()
 }

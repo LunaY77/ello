@@ -85,12 +85,12 @@ func (e *Engine) assertInternalProjectAccessOnQuery(
 	proj, err := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q was not found.", projectID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Project %q was not found.", projectID))
 		}
 		return err
 	}
 	if proj.ArchivedAt != nil {
-		return errno.Forbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Project %q is archived and cannot be bound by bot %q.", projectID, callerBotID),
 		).WithDetails(map[string]string{
 			"caller_bot_id": callerBotID,
@@ -99,7 +99,7 @@ func (e *Engine) assertInternalProjectAccessOnQuery(
 	}
 	if boundProj := cleanOptionalTrimmed(scope.ProjectID); boundProj != "" {
 		if projectID != boundProj {
-			return errno.Forbidden.WithMessage(
+			return errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Run scope is bound to project %q and cannot bind automations to project %q.", boundProj, projectID),
 			).WithDetails(map[string]string{
 				"caller_bot_id":        callerBotID,
@@ -133,7 +133,7 @@ func (e *Engine) assertInternalProjectAccessOnQuery(
 		return fmt.Errorf("count bot default projects: %w", err)
 	}
 	if totalGrants > 0 || defaultProjCnt > 0 {
-		return errno.Forbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q is not authorized to bind automations to project %q.", callerBotID, projectID),
 		).WithDetails(map[string]string{
 			"caller_bot_id": callerBotID,
@@ -156,7 +156,7 @@ func (e *Engine) assertInternalWorktreeAccessOnQuery(
 	wt, err := q.Worktree.WithContext(ctx).Where(q.Worktree.ID.Eq(worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q was not found.", worktreeID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q was not found.", worktreeID))
 		}
 		return err
 	}
@@ -164,7 +164,7 @@ func (e *Engine) assertInternalWorktreeAccessOnQuery(
 		return err
 	}
 	if projectID != nil && wt.ProjectID != *projectID {
-		return errno.WorkflowValidationError.WithMessage(
+		return errno.ValidationError.WithMessage(
 			fmt.Sprintf("Worktree %q does not belong to project %q.", worktreeID, *projectID),
 		)
 	}
@@ -187,7 +187,7 @@ func (e *Engine) assertInternalWorkItemAccessOnQuery(
 	item, err := q.WorkItem.WithContext(ctx).Where(q.WorkItem.ID.Eq(workItemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", workItemID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", workItemID))
 		}
 		return err
 	}
@@ -196,7 +196,7 @@ func (e *Engine) assertInternalWorkItemAccessOnQuery(
 		return err
 	}
 	if !visible {
-		return errno.Forbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q is not authorized to bind automations to work item %q.", callerBotID, item.ID),
 		).WithDetails(map[string]string{
 			"caller_bot_id": callerBotID,
@@ -362,12 +362,12 @@ func (e *Engine) assertInternalConnectorAccessOnQuery(
 	conn, err := q.Connector.WithContext(ctx).Where(q.Connector.ID.Eq(connectorID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", connectorID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", connectorID))
 		}
 		return err
 	}
 	if conn.Enabled == 0 {
-		return errno.Forbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Connector %q is disabled and cannot be bound by bot %q.", connectorID, callerBotID),
 		).WithDetails(map[string]string{
 			"caller_bot_id": callerBotID,
@@ -379,7 +379,7 @@ func (e *Engine) assertInternalConnectorAccessOnQuery(
 		return err
 	}
 	if !allowed {
-		return errno.Forbidden.WithMessage(
+		return errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q is not authorized to bind automations to connector %q.", callerBotID, connectorID),
 		).WithDetails(map[string]string{
 			"caller_bot_id": callerBotID,
@@ -400,7 +400,7 @@ func (e *Engine) assertInternalConnectorAccessOnQuery(
 				return fmt.Errorf("check connector whitelist peer: %w", mErr)
 			}
 			if matched == 0 {
-				return errno.Forbidden.WithMessage(
+				return errno.AuthForbidden.WithMessage(
 					fmt.Sprintf("Target peer %q is not whitelisted on connector %q.", cleanPeer, connectorID),
 				).WithDetails(map[string]string{
 					"caller_bot_id":  callerBotID,

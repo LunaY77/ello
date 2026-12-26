@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"mime"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -821,20 +820,17 @@ func (e *HostDisconnectedError) Error() string {
 	return "Execution host disconnected while operation was in flight."
 }
 
-// ErrNo converts HostDisconnectedError into an HTTP 503 structured errno.ErrNo.
-func (e *HostDisconnectedError) ErrNo() errno.ErrNo {
-	return errno.New(
-		50305,
-		HostDisconnectedErrorCode,
-		http.StatusServiceUnavailable,
-		true,
-		e.Error(),
-	)
+// ErrNo converts HostDisconnectedError into an HTTP 503 structured *errno.Error.
+func (e *HostDisconnectedError) ErrNo() *errno.Error {
+	return errno.HostUnavailable.
+		WithMessage(e.Error()).
+		WithDetails(map[string]string{"reason": "host_disconnected"}).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, "host_disconnected")
 }
 
-// Unwrap allows errors.Is matching against errno.DesktopHostUnavailable.
+// Unwrap allows errors.Is matching against errno.HostUnavailable.
 func (e *HostDisconnectedError) Unwrap() error {
-	return errno.DesktopHostUnavailable
+	return errno.HostUnavailable
 }
 
 func isWSURL(raw string) bool {

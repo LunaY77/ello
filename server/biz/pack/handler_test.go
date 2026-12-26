@@ -30,7 +30,7 @@ func TestRunHandlerAdapters(t *testing.T) {
 		h.GET("/json", func(ctx context.Context, c *app.RequestContext) {
 			pack.RunJSON(ctx, c, func(_ context.Context, _ *app.RequestContext, req *authmodel.ListDevicesRequest) (map[string]bool, error) {
 				if req.GetIncludeRevoked() {
-					return nil, errno.Forbidden.WithMessage("revoked listing denied")
+					return nil, errno.AuthForbidden.WithMessage("revoked listing denied")
 				}
 				return map[string]bool{"include_revoked": req.GetIncludeRevoked()}, nil
 			})
@@ -58,7 +58,7 @@ func TestRunHandlerAdapters(t *testing.T) {
 		h.POST("/optional/:wid", func(ctx context.Context, c *app.RequestContext) {
 			pack.RunOptional(ctx, c, func(_ context.Context, _ *app.RequestContext, req *wsmodel.GitPushRequest, fields pack.FieldSet) (map[string]any, error) {
 				if req.GetWid() == "missing" {
-					return nil, errno.ResourceNotFound.WithMessage("worktree not found")
+					return nil, errno.NotFound.WithMessage("worktree not found")
 				}
 				return map[string]any{
 					"wid":        req.GetWid(),
@@ -70,7 +70,7 @@ func TestRunHandlerAdapters(t *testing.T) {
 		h.DELETE("/void/:device_id", func(ctx context.Context, c *app.RequestContext) {
 			pack.RunVoid(ctx, c, func(_ context.Context, _ *app.RequestContext, req *authmodel.RevokeDeviceRequest) error {
 				if req.GetDeviceId() == "bad" {
-					return errno.ResourceNotFound.WithMessage("device not found")
+					return errno.NotFound.WithMessage("device not found")
 				}
 				return nil
 			})
@@ -116,15 +116,16 @@ func TestRunHandlerAdapters(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 
-	assertErr := func(t *testing.T, status int, raw []byte, wantStatus int, wantKey string) {
+	assertErr := func(t *testing.T, status int, raw []byte, wantStatus int, wantCode string) errno.ProblemDetail {
 		t.Helper()
 		if status != wantStatus {
 			t.Fatalf("status = %d, want %d (%s)", status, wantStatus, string(raw))
 		}
-		var env errno.Envelope
-		if err := json.Unmarshal(raw, &env); err != nil || env.Error.Key != wantKey {
-			t.Fatalf("expected error key %s, got %s", wantKey, string(raw))
+		var pd errno.ProblemDetail
+		if err := json.Unmarshal(raw, &pd); err != nil || pd.Code != wantCode {
+			t.Fatalf("expected error code %s, got %s", wantCode, string(raw))
 		}
+		return pd
 	}
 
 	t.Run("RunJSON", func(t *testing.T) {
@@ -133,9 +134,9 @@ func TestRunHandlerAdapters(t *testing.T) {
 			t.Fatalf("GET /json = %d %s", st, string(raw))
 		}
 		st, raw = doReq(http.MethodGet, "/json?include_revoked=notabool", "")
-		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Key)
+		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Code)
 		st, raw = doReq(http.MethodGet, "/json?include_revoked=true", "")
-		assertErr(t, st, raw, http.StatusForbidden, errno.Forbidden.Key)
+		assertErr(t, st, raw, http.StatusForbidden, errno.AuthForbidden.Code)
 	})
 
 	t.Run("RunCreated", func(t *testing.T) {
@@ -144,9 +145,9 @@ func TestRunHandlerAdapters(t *testing.T) {
 			t.Fatalf("POST /created = %d %s", st, string(raw))
 		}
 		st, raw = doReq(http.MethodPost, "/created", `{"unknown":1}`)
-		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Key)
+		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Code)
 		st, raw = doReq(http.MethodPost, "/created", `{"name":"conflict"}`)
-		assertErr(t, st, raw, http.StatusConflict, errno.Conflict.Key)
+		assertErr(t, st, raw, http.StatusConflict, errno.Conflict.Code)
 	})
 
 	t.Run("RunJSONPatch", func(t *testing.T) {
@@ -155,7 +156,7 @@ func TestRunHandlerAdapters(t *testing.T) {
 			t.Fatalf("PATCH /patch = %d %s", st, string(raw))
 		}
 		st, raw = doReq(http.MethodPatch, "/patch", `{"expected_revision":null}`)
-		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Key)
+		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Code)
 	})
 
 	t.Run("RunOptional", func(t *testing.T) {
@@ -168,9 +169,9 @@ func TestRunHandlerAdapters(t *testing.T) {
 			t.Fatalf("POST /optional body = %d %s", st, string(raw))
 		}
 		st, raw = doReq(http.MethodPost, "/optional/missing", "")
-		assertErr(t, st, raw, http.StatusNotFound, errno.ResourceNotFound.Key)
+		assertErr(t, st, raw, http.StatusNotFound, errno.NotFound.Code)
 		st, raw = doReq(http.MethodPost, "/optional/wt_1", `{"extra":1}`)
-		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Key)
+		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Code)
 	})
 
 	t.Run("RunVoid", func(t *testing.T) {
@@ -179,7 +180,7 @@ func TestRunHandlerAdapters(t *testing.T) {
 			t.Fatalf("DELETE /void/dev_1 = %d, want 204", st)
 		}
 		st, raw := doReq(http.MethodDelete, "/void/bad", "")
-		assertErr(t, st, raw, http.StatusNotFound, errno.ResourceNotFound.Key)
+		assertErr(t, st, raw, http.StatusNotFound, errno.NotFound.Code)
 	})
 
 	t.Run("RunNoBody", func(t *testing.T) {
@@ -188,7 +189,7 @@ func TestRunHandlerAdapters(t *testing.T) {
 			t.Fatalf("GET /nobody = %d %s", st, string(raw))
 		}
 		st, raw = doReq(http.MethodGet, "/nobody?fail=1", "")
-		assertErr(t, st, raw, http.StatusServiceUnavailable, errno.ServiceUnavailable.Key)
+		assertErr(t, st, raw, http.StatusServiceUnavailable, errno.ServiceUnavailable.Code)
 	})
 
 	t.Run("DeclarativeVDValidation", func(t *testing.T) {
@@ -202,19 +203,22 @@ func TestRunHandlerAdapters(t *testing.T) {
 		if st != http.StatusOK || !bytes.Contains(raw, []byte(`"limit":50`)) {
 			t.Fatalf("valid limit=50 = %d %s", st, string(raw))
 		}
-		// Out-of-range pointer fails with custom vd msg as 422 VALIDATION_ERROR.
+		// Out-of-range pointer fails with custom vd msg as 422 common.validation_error with RFC 6901 field pointer.
 		for _, q := range []string{"?limit=0", "?limit=-5", "?limit=51"} {
 			st, raw = doReq(http.MethodPost, "/validated"+q, `{"name":"alpha"}`)
-			assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Key)
-			if !bytes.Contains(raw, []byte("limit must be between 1 and 50.")) {
+			pd := assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Code)
+			if !strings.Contains(pd.Detail, "limit must be between 1 and 50.") {
 				t.Fatalf("expected custom vd message for %s, got %s", q, string(raw))
 			}
+			if len(pd.Fields) != 1 || pd.Fields[0].Path != "/limit" {
+				t.Fatalf("expected fields[0].path=/limit for %s, got %+v", q, pd.Fields)
+			}
 		}
-		// Empty name fails with custom vd msg as 422 VALIDATION_ERROR.
+		// Empty name fails with custom vd msg as 422 common.validation_error with /name pointer.
 		st, raw = doReq(http.MethodPost, "/validated", `{"name":""}`)
-		assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Key)
-		if !bytes.Contains(raw, []byte("name is required.")) {
-			t.Fatalf("expected custom vd message for blank name, got %s", string(raw))
+		pd := assertErr(t, st, raw, http.StatusUnprocessableEntity, errno.ValidationError.Code)
+		if !strings.Contains(pd.Detail, "name is required.") || len(pd.Fields) != 1 || pd.Fields[0].Path != "/name" {
+			t.Fatalf("expected custom vd message and /name field for blank name, got %+v (%s)", pd, string(raw))
 		}
 	})
 }
@@ -321,12 +325,12 @@ func TestGeneratedProtoVDValidation(t *testing.T) {
 				t.Fatalf("%s = HTTP %d, want %d (%s)", tc.name, st, tc.wantStatus, string(raw))
 			}
 			if tc.wantStatus == http.StatusUnprocessableEntity {
-				var env errno.Envelope
-				if err := json.Unmarshal(raw, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
-					t.Fatalf("%s expected VALIDATION_ERROR, got %s", tc.name, string(raw))
+				var pd errno.ProblemDetail
+				if err := json.Unmarshal(raw, &pd); err != nil || pd.Code != errno.ValidationError.Code {
+					t.Fatalf("%s expected common.validation_error, got %s", tc.name, string(raw))
 				}
-				if tc.wantSubstr != "" && !strings.Contains(env.Error.Message, tc.wantSubstr) {
-					t.Fatalf("%s message %q missing %q", tc.name, env.Error.Message, tc.wantSubstr)
+				if tc.wantSubstr != "" && !strings.Contains(pd.Detail, tc.wantSubstr) {
+					t.Fatalf("%s detail %q missing %q", tc.name, pd.Detail, tc.wantSubstr)
 				}
 				return
 			}

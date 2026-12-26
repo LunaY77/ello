@@ -40,14 +40,15 @@ type runStartedRecordData struct {
 }
 
 type runEndedRecordData struct {
-	RunID             string    `json:"run_id"`
-	At                string    `json:"at"`
-	Status            string    `json:"status"`
-	Silent            bool      `json:"silent,omitempty"`
-	Usage             *RunUsage `json:"usage,omitempty"`
-	RollbackCommitted bool      `json:"rollback_committed,omitempty"`
-	ErrorCode         *string   `json:"error_code,omitempty"`
-	ErrorMessage      *string   `json:"error_message,omitempty"`
+	RunID             string               `json:"run_id"`
+	At                string               `json:"at"`
+	Status            string               `json:"status"`
+	Silent            bool                 `json:"silent,omitempty"`
+	Usage             *RunUsage            `json:"usage,omitempty"`
+	RollbackCommitted bool                 `json:"rollback_committed,omitempty"`
+	ErrorCode         *string              `json:"error_code,omitempty"`
+	ErrorMessage      *string              `json:"error_message,omitempty"`
+	Error             *errno.ProblemDetail `json:"error,omitempty"`
 }
 
 type sessionRunStatePatch struct {
@@ -170,6 +171,20 @@ func (s *RunScheduler) persistTerminalOutcome(
 	}
 	now := s.db.NowISO()
 
+	if outcome.Status == RunStatusCancelled && (outcome.ErrorCode == nil || strings.TrimSpace(*outcome.ErrorCode) == "") {
+		code := errno.SessionRunCancelled.Code
+		outcome.ErrorCode = &code
+	}
+	if outcome.ErrorCode != nil && strings.TrimSpace(*outcome.ErrorCode) != "" {
+		if spec, ok := errno.Lookup(strings.TrimSpace(*outcome.ErrorCode)); ok {
+			normalized := spec.Code
+			outcome.ErrorCode = &normalized
+		} else {
+			fallback := errno.InternalError.Code
+			outcome.ErrorCode = &fallback
+		}
+	}
+
 	writeErr := s.writeTerminalOutcomeWithRetry(ctx, sessRow, active, outcome, now)
 	if writeErr != nil {
 		s.logger.ErrorContext(ctx, "failed to persist terminal run outcome after retries; state requires recovery",
@@ -179,17 +194,36 @@ func (s *RunScheduler) persistTerminalOutcome(
 			"error", writeErr,
 		)
 		s.publishError(
+			ctx,
 			sessRow.ID,
 			active.harnessID,
 			&active.runID,
-			"RUN_PERSISTENCE_FAILED",
-			fmt.Sprintf("Failed to persist terminal run state (%s): %v", outcome.Status, writeErr),
+			errno.InternalError.
+				WithMessage(fmt.Sprintf("Failed to persist terminal run state (%s).", outcome.Status)).
+				WithCause(writeErr).
+				WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "run_persistence_failed"),
 		)
 		return
 	}
 
 	if s.journal != nil {
 		rid := active.runID
+		var projectedErr *errno.ProblemDetail
+		if outcome.ErrorCode != nil && strings.TrimSpace(*outcome.ErrorCode) != "" {
+			detail := ""
+			if outcome.ErrorMessage != nil {
+				detail = *outcome.ErrorMessage
+			}
+			active.mu.Lock()
+			tid := active.traceID
+			active.mu.Unlock()
+			if tid == "" {
+				tid = tracer.ActiveTraceID(ctx)
+			}
+			pd := errno.Project(*outcome.ErrorCode, detail)
+			pd.TraceID = tid
+			projectedErr = &pd
+		}
 		if _, err := s.journal.AppendRunLifecycleRecord(ctx, sessRow.ID, daljournal.KindRunEnded, &rid, runEndedRecordData{
 			RunID:             active.runID,
 			At:                now,
@@ -199,6 +233,7 @@ func (s *RunScheduler) persistTerminalOutcome(
 			RollbackCommitted: outcome.RollbackCommitted,
 			ErrorCode:         outcome.ErrorCode,
 			ErrorMessage:      outcome.ErrorMessage,
+			Error:             projectedErr,
 		}); err != nil {
 			s.logger.ErrorContext(ctx, "failed to append run.ended control record",
 				"run_id", active.runID,
@@ -521,14 +556,14 @@ func (s *RunScheduler) recordRunPIDWith(ctx context.Context, runID string, pid i
 	)
 }
 
-// RequireSession loads sessionID or returns errno.ResourceNotFound when absent.
+// RequireSession loads sessionID or returns errno.NotFound when absent.
 func (s *RunScheduler) RequireSession(ctx context.Context, sessionID string) (*model.Session, error) {
 	sess, err := s.db.ReaderQuery.Session.WithContext(ctx).
 		Where(s.db.ReaderQuery.Session.ID.Eq(sessionID)).
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessionID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessionID))
 		}
 		return nil, fmt.Errorf("load session %q: %w", sessionID, err)
 	}
@@ -541,7 +576,7 @@ func (s *RunScheduler) loadRunByID(ctx context.Context, runID string) (*model.Ru
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Run %q not found.", runID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Run %q not found.", runID))
 		}
 		return nil, fmt.Errorf("load run %q: %w", runID, err)
 	}
@@ -549,10 +584,10 @@ func (s *RunScheduler) loadRunByID(ctx context.Context, runID string) (*model.Ru
 }
 
 // AssertNoActiveRun verifies neither in-memory state nor SQLite has an active
-// run for sessionID, returning errno.RunActive if one is found.
+// run for sessionID, returning errno.ResourceBusy if one is found.
 func (s *RunScheduler) AssertNoActiveRun(ctx context.Context, sessionID string) error {
 	if s.ActiveRunID(sessionID) != nil {
-		return errno.RunActive.WithMessage(fmt.Sprintf("Session %q has an active run.", sessionID))
+		return errno.ResourceBusy.WithMessage(fmt.Sprintf("Session %q has an active run.", sessionID))
 	}
 	r := s.db.ReaderQuery.Run
 	row, err := r.WithContext(ctx).
@@ -567,7 +602,7 @@ func (s *RunScheduler) AssertNoActiveRun(ctx context.Context, sessionID string) 
 		).
 		First()
 	if err == nil && row != nil {
-		return errno.RunActive.WithMessage(fmt.Sprintf("Session %q has an active run %q.", sessionID, row.ID))
+		return errno.ResourceBusy.WithMessage(fmt.Sprintf("Session %q has an active run %q.", sessionID, row.ID))
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("check active run for session %q: %w", sessionID, err)
@@ -637,14 +672,12 @@ func (s *RunScheduler) publishRunState(sessionID string, harness sse.HarnessID, 
 	_, _ = s.bus.Publish(sessionID, sse.EventRunState, harness, &rid, sse.RunStateEventPayload{Status: string(status)})
 }
 
-func (s *RunScheduler) publishError(sessionID string, harness sse.HarnessID, runID *string, code, msg string) {
+func (s *RunScheduler) publishError(ctx context.Context, sessionID string, harness sse.HarnessID, runID *string, err error) {
 	if s.bus == nil || s.bus.IsClosed() {
 		return
 	}
-	_, _ = s.bus.Publish(sessionID, sse.EventError, harness, runID, sse.ErrorEventPayload{
-		Code:    code,
-		Message: msg,
-	})
+	appErr := errno.FromError(err)
+	_, _ = s.bus.Publish(sessionID, sse.EventError, harness, runID, appErr.ToProblemDetail("", "", tracer.ActiveTraceID(ctx)))
 }
 
 func nullableStringAssign(col field.String, val *string) field.AssignExpr {

@@ -217,7 +217,7 @@ func (s *Service) RequireProject(ctx context.Context, projectID string) (*model.
 	row, err := p.WithContext(ctx).Where(p.ID.Eq(projectID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Project not found.").
+			return nil, errno.NotFound.WithMessage("Project not found.").
 				WithDetails(map[string]string{"entity": "project", "entity_id": projectID})
 		}
 		return nil, fmt.Errorf("load project %q: %w", projectID, err)
@@ -230,7 +230,7 @@ func (s *Service) requireWorktreeRow(ctx context.Context, worktreeID string) (*m
 	row, err := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+			return nil, errno.NotFound.WithMessage("Worktree not found.").
 				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 		}
 		return nil, fmt.Errorf("load worktree %q: %w", worktreeID, err)
@@ -248,7 +248,7 @@ func (s *Service) requireActiveBot(ctx context.Context, botRef string) (*model.B
 		}
 		nameKey := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, "@")))
 		if nameKey == "" {
-			return nil, errno.ResourceNotFound.WithMessage("Bot not found.").
+			return nil, errno.NotFound.WithMessage("Bot not found.").
 				WithDetails(map[string]string{"entity": "bot", "entity_id": trimmed})
 		}
 		row, err = b.WithContext(ctx).Where(b.NameKey.Eq(nameKey), b.ArchivedAt.IsNull()).First()
@@ -256,18 +256,18 @@ func (s *Service) requireActiveBot(ctx context.Context, botRef string) (*model.B
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				archived, aErr := b.WithContext(ctx).Where(b.NameKey.Eq(nameKey)).First()
 				if aErr == nil && archived != nil && archived.ArchivedAt != nil {
-					return nil, errno.WorkspaceConflict.WithMessage(
+					return nil, errno.Conflict.WithMessage(
 						fmt.Sprintf("Target bot '%s' is archived.", archived.ID),
 					).WithDetails(map[string]string{"bot_id": archived.ID})
 				}
-				return nil, errno.ResourceNotFound.WithMessage("Bot not found.").
+				return nil, errno.NotFound.WithMessage("Bot not found.").
 					WithDetails(map[string]string{"entity": "bot", "entity_id": trimmed})
 			}
 			return nil, fmt.Errorf("load bot by name %q: %w", trimmed, err)
 		}
 	}
 	if row.ArchivedAt != nil {
-		return nil, errno.WorkspaceConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Target bot '%s' is archived.", row.ID),
 		).WithDetails(map[string]string{"bot_id": row.ID})
 	}
@@ -285,7 +285,7 @@ func (s *Service) resolveProjectRepoDir(project *model.Project, repoRelPath stri
 		if disp == "" {
 			disp = "."
 		}
-		return "", errno.NotAGitRepo.WithMessage(
+		return "", errno.WorkspaceGitError.WithMessage(
 			fmt.Sprintf("Directory is not a Git repository: %s", disp),
 		).WithDetails(map[string]string{"repo_path": repoRelPath})
 	}
@@ -319,7 +319,7 @@ func (s *Service) ResolveWorktreeRepoDir(
 		if disp == "" {
 			disp = "."
 		}
-		return "", "", nil, errno.NotAGitRepo.WithMessage(
+		return "", "", nil, errno.WorkspaceGitError.WithMessage(
 			fmt.Sprintf("Worktree path is not a Git repository: %s", disp),
 		).WithDetails(map[string]string{"worktree_id": worktreeID, "repo_path": normRel})
 	}
@@ -377,7 +377,7 @@ func (s *Service) checkProjectRevisionConflict(ctx context.Context, tx *query.Qu
 	cur, err := p.WithContext(ctx).Select(p.Revision).Where(p.ID.Eq(projectID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Project not found.").
+			return errno.NotFound.WithMessage("Project not found.").
 				WithDetails(map[string]string{"entity": "project", "entity_id": projectID})
 		}
 		return fmt.Errorf("check project revision %q: %w", projectID, err)
@@ -395,7 +395,7 @@ func (s *Service) checkWorktreeRevisionConflict(ctx context.Context, tx *query.Q
 	cur, err := w.WithContext(ctx).Select(w.Revision).Where(w.ID.Eq(worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Worktree not found.").
+			return errno.NotFound.WithMessage("Worktree not found.").
 				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 		}
 		return fmt.Errorf("check worktree revision %q: %w", worktreeID, err)
@@ -466,7 +466,7 @@ func (s *Service) GetCloneJob(_ context.Context, jobID string) (*wsmodel.CloneJo
 	}
 	job := s.browser.GetCloneJob(jobID)
 	if job == nil {
-		return nil, errno.ResourceNotFound.WithMessage("Clone job not found.").
+		return nil, errno.NotFound.WithMessage("Clone job not found.").
 			WithDetails(map[string]string{"entity": "clone_job", "entity_id": jobID})
 	}
 	return job, nil
@@ -542,7 +542,7 @@ func (s *Service) RegisterProject(
 	}
 	p := s.db.ReaderQuery.Project
 	if existing, gErr := p.WithContext(ctx).Where(p.RootPath.Eq(realRoot)).First(); gErr == nil && existing != nil {
-		return nil, errno.WorkspaceConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Project already registered for path: %s", realRoot),
 		).WithDetails(map[string]string{"project_id": existing.ID, "root_path": realRoot})
 	}
@@ -590,25 +590,25 @@ func (s *Service) resolveProjectRootForRegister(rootPath string) (string, error)
 	}
 	expanded, err := wsgit.ExpandHome(cleaned)
 	if err != nil {
-		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return "", errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	realRoot, err := wsgit.CanonicalizePath(expanded)
 	if err != nil {
-		if errors.Is(err, errno.PathAccessDenied) {
+		if errors.Is(err, errno.WorkspacePathForbidden) {
 			return "", err
 		}
-		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return "", errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	fi, statErr := os.Stat(realRoot)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
-			return "", errno.ResourceNotFound.WithMessage("Directory not found.").
+			return "", errno.NotFound.WithMessage("Directory not found.").
 				WithDetails(map[string]string{"entity": "directory", "entity_id": realRoot})
 		}
-		return "", errno.PathAccessDenied.WithMessage("Directory is not accessible.")
+		return "", errno.WorkspacePathForbidden.WithMessage("Directory is not accessible.")
 	}
 	if !fi.IsDir() {
-		return "", errno.InvalidWorkspacePath.WithMessage("Project root_path must be a directory.").
+		return "", errno.WorkspaceInvalidPath.WithMessage("Project root_path must be a directory.").
 			WithDetails(map[string]string{"path": realRoot})
 	}
 	return realRoot, nil
@@ -673,7 +673,7 @@ func (s *Service) persistRegisteredProject(
 	committed, txErr := s.db.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if err := tx.Project.WithContext(ctx).Create(projRow); err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
-				return nil, errno.WorkspaceConflict.WithMessage("Project already registered for path.").
+				return nil, errno.Conflict.WithMessage("Project already registered for path.").
 					WithDetails(map[string]string{"root_path": realRoot})
 			}
 			return nil, fmt.Errorf("insert project: %w", err)
@@ -868,7 +868,7 @@ func (s *Service) DeleteProject(ctx context.Context, projectID string) error {
 			return nil, fmt.Errorf("delete project %q: %w", projectID, dErr)
 		}
 		if res.RowsAffected == 0 {
-			return nil, errno.ResourceNotFound.WithMessage("Project not found.").
+			return nil, errno.NotFound.WithMessage("Project not found.").
 				WithDetails(map[string]string{"entity": "project", "entity_id": projectID})
 		}
 		return []dal.OutboxEvent{

@@ -71,7 +71,7 @@ type stubVerifier struct {
 func (v stubVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	p, ok := v.tokens[rawToken]
 	if !ok {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	cp := *p
 	return &cp, nil
@@ -99,7 +99,7 @@ type mapSecrets map[string]string
 func (m mapSecrets) Resolve(_ context.Context, ref ports.SecretRef) (string, error) {
 	v, ok := m[ref.SecretRef]
 	if !ok {
-		return "", errno.SecretRefResolutionFailed
+		return "", errno.ConnectorAuthError
 	}
 	return v, nil
 }
@@ -243,12 +243,12 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 		t.Fatalf("expected 422 for Browser_Page_Id query, got %d", w.Code)
 	}
 
-	// 3. Profile CRUD (4 routes) + strict 400 INVALID_PROFILE_ID validation.
-	if w := doReq(h.engine, http.MethodPost, "/v1/browser/profiles", `{"name":"Bad","profile_id":"../etc/passwd"}`, authAdmin); w.Code != http.StatusBadRequest {
-		t.Fatalf("POST /profiles invalid id expected 400, got %d body=%s", w.Code, w.Body.String())
+	// 3. Profile CRUD (4 routes) + strict 422 common.validation_error profile_id validation.
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/profiles", `{"name":"Bad","profile_id":"../etc/passwd"}`, authAdmin); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /profiles invalid id expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodGet, "/v1/browser/profiles/invalid!id", "", authAdmin); w.Code != http.StatusBadRequest {
-		t.Fatalf("GET /profiles/invalid!id expected 400, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodGet, "/v1/browser/profiles/invalid!id", "", authAdmin); w.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("GET /profiles/invalid!id expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
 	w := doReq(h.engine, http.MethodPost, "/v1/browser/profiles", `{"name":"Main","scope_kind":"global","profile_id":"bprof_e2e_1"}`, authAdmin)
 	if w.Code != http.StatusCreated {
@@ -321,8 +321,8 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 		t.Fatalf("POST /action with expect_url mismatch expected 409, got %d body=%s", w.Code, w.Body.String())
 	}
 	if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+tabView.BrowserTabID+"/action",
-		`{"action":"fill","selector":"#pw","secret_ref":{"secret_ref":"vault://missing"},"bot_id":"bot_hertz"}`, authAdmin); w.Code != http.StatusBadRequest {
-		t.Fatalf("POST /action with missing secret_ref expected 400, got %d body=%s", w.Code, w.Body.String())
+		`{"action":"fill","selector":"#pw","secret_ref":{"secret_ref":"vault://missing"},"bot_id":"bot_hertz"}`, authAdmin); w.Code != http.StatusBadGateway {
+		t.Fatalf("POST /action with missing secret_ref expected 502, got %d body=%s", w.Code, w.Body.String())
 	}
 
 	// Non-pointer null fields and nested object case/null strictness -> 422 on public action & batch.
@@ -399,18 +399,18 @@ func TestHertzAll15AutomationRoutesE2E(t *testing.T) {
 	if w := doReq(h.engine, http.MethodPost, "/v1/browser/batch", `{"browser_tab_id":"`+intTab.BrowserTabID+`","steps":[{"action":"click","cursor":{"x":null,"y":0}}]}`, runHdr); w.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("POST /v1/browser/batch null cursor.x expected 422, got %d body=%s", w.Code, w.Body.String())
 	}
-	// Calling handoff-resume when no handoff is active must return 409 NO_ACTIVE_HANDOFF
+	// Calling handoff-resume when no handoff is active must return 409 common.conflict
 	// without incrementing control_epoch.
-	if w := doReq(h.engine, http.MethodPost, "/v1/browser/handoff-resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("NO_ACTIVE_HANDOFF")) {
-		t.Fatalf("POST /v1/browser/handoff-resume without active handoff expected 409 NO_ACTIVE_HANDOFF, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/handoff-resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("common.conflict")) {
+		t.Fatalf("POST /v1/browser/handoff-resume without active handoff expected 409 common.conflict, got %d body=%s", w.Code, w.Body.String())
 	}
 	// Takeover activates handoff (control_epoch 0 -> 1); blocked action returns 409 BROWSER_HANDOFF_ACTIVE
 	// with full attribution details, and subsequent handoff-resume succeeds (200).
 	if w := doReq(h.engine, http.MethodPost, "/v1/browser/tabs/"+intTab.BrowserTabID+"/handoff/takeover", `{"reason":"manual"}`, authAdmin); w.Code != http.StatusOK {
 		t.Fatalf("takeover tab expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
-	if w := doReq(h.engine, http.MethodPost, "/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("BROWSER_HANDOFF_ACTIVE")) || !bytes.Contains(w.Body.Bytes(), []byte("reason_label")) {
-		t.Fatalf("POST /v1/browser/action while handoff active expected 409 BROWSER_HANDOFF_ACTIVE with attribution, got %d body=%s", w.Code, w.Body.String())
+	if w := doReq(h.engine, http.MethodPost, "/v1/browser/action", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"click","selector":"#go"}`, runHdr); w.Code != http.StatusConflict || !bytes.Contains(w.Body.Bytes(), []byte("common.conflict")) || !bytes.Contains(w.Body.Bytes(), []byte("reason_label")) {
+		t.Fatalf("POST /v1/browser/action while handoff active expected 409 common.conflict with attribution, got %d body=%s", w.Code, w.Body.String())
 	}
 	if w := doReq(h.engine, http.MethodPost, "/v1/browser/handoff-resume", `{"browser_tab_id":"`+intTab.BrowserTabID+`","action":"completed"}`, runHdr); w.Code != http.StatusOK {
 		t.Fatalf("POST /v1/browser/handoff-resume after takeover expected 200, got %d body=%s", w.Code, w.Body.String())
@@ -448,8 +448,8 @@ func TestUnifiedAgentBrowserProfilesAndAutoDefaultOpen(t *testing.T) {
 	}
 
 	wNoProf := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"url":"http://127.0.0.1:3000/home"}`, runHdr)
-	if wNoProf.Code != http.StatusNotFound || !bytes.Contains(wNoProf.Body.Bytes(), []byte("RESOURCE_NOT_FOUND")) {
-		t.Fatalf("POST /v1/browser/open with zero profiles expected 404 RESOURCE_NOT_FOUND, got %d body=%s", wNoProf.Code, wNoProf.Body.String())
+	if wNoProf.Code != http.StatusNotFound || !bytes.Contains(wNoProf.Body.Bytes(), []byte("common.not_found")) {
+		t.Fatalf("POST /v1/browser/open with zero profiles expected 404 common.not_found, got %d body=%s", wNoProf.Code, wNoProf.Body.String())
 	}
 	// Explicit JSON null for profile_id still fails strict validation (422).
 	if wNull := doReq(h.engine, http.MethodPost, "/v1/browser/open", `{"profile_id":null,"url":"http://127.0.0.1:3000/home"}`, runHdr); wNull.Code != http.StatusUnprocessableEntity {
@@ -875,10 +875,10 @@ func TestExecutionContextFailClosedAndInternalEmptyBotIDRejected(t *testing.T) {
 
 	// 1. ExecutionContext.Normalized() must fail closed on empty BotID without HostControl
 	// and on conflicting HostControl=true + non-empty BotID.
-	if _, err := (browser.ExecutionContext{}).Normalized(); !errors.Is(err, errno.Forbidden) {
+	if _, err := (browser.ExecutionContext{}).Normalized(); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("empty ExecutionContext expected Forbidden, got %v", err)
 	}
-	if _, err := (browser.ExecutionContext{HostControl: true, BotID: "bot_conflict"}).Normalized(); !errors.Is(err, errno.Forbidden) {
+	if _, err := (browser.ExecutionContext{HostControl: true, BotID: "bot_conflict"}).Normalized(); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("conflicting HostControl+BotID expected Forbidden, got %v", err)
 	}
 	normHost, err := (browser.ExecutionContext{HostControl: true}).Normalized()
@@ -930,15 +930,15 @@ func TestExecutionContextFailClosedAndInternalEmptyBotIDRejected(t *testing.T) {
 		SessionPermissionMode: permission.ModeAsk,
 		PermissionPolicy:      permission.Policy{DenyTools: map[string]struct{}{"browser_act": {}}},
 	}
-	if _, err := browserSvc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionClick, Selector: ports.NonEmptyStrPtr("#btn")}, emptyExecCtx); !errors.Is(err, errno.Forbidden) {
+	if _, err := browserSvc.ExecuteAction(ctx, tab.BrowserTabID, browser.ActionRequest{Action: browser.ActionClick, Selector: ports.NonEmptyStrPtr("#btn")}, emptyExecCtx); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("ExecuteAction with empty BotID expected Forbidden, got %v", err)
 	}
-	if _, err := browserSvc.CaptureSnapshot(ctx, tab.BrowserTabID, false, true, true, nil, emptyExecCtx); !errors.Is(err, errno.Forbidden) {
+	if _, err := browserSvc.CaptureSnapshot(ctx, tab.BrowserTabID, false, true, true, nil, emptyExecCtx); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("CaptureSnapshot with empty BotID expected Forbidden, got %v", err)
 	}
 	if _, err := browserSvc.ExecuteBatch(ctx, tab.BrowserTabID, browser.BatchRequest{
 		Steps: []browser.ActionRequest{{Action: browser.ActionClick, Selector: ports.NonEmptyStrPtr("#btn")}},
-	}, emptyExecCtx); !errors.Is(err, errno.Forbidden) {
+	}, emptyExecCtx); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("ExecuteBatch with empty BotID expected Forbidden, got %v", err)
 	}
 	if calls := runnerCalls.Load(); calls != 0 {

@@ -95,8 +95,8 @@ func TestAgyGuardComplianceAndCircuitBreaker(t *testing.T) {
 	if err := cb.AssertClosed(); err != nil {
 		t.Fatalf("new breaker should be closed: %v", err)
 	}
-	cb.Trip("Terms of Service violation", errno.TosViolation.Key, hagy.DefaultAppealURL)
-	if err := cb.AssertClosed(); !errors.Is(err, errno.TosViolation) {
+	cb.Trip("Terms of Service violation", errno.HarnessPolicyViolation.Code, hagy.DefaultAppealURL)
+	if err := cb.AssertClosed(); !errors.Is(err, errno.HarnessPolicyViolation) {
 		t.Fatalf("expected TosViolation when tripped, got %v", err)
 	}
 	if snap := cb.Snapshot(); snap.State != "open" || snap.BlockedAttempts != 1 {
@@ -175,7 +175,7 @@ func TestAgyACPPoolReuseToSEvictionAndIdleExpirySynctest(t *testing.T) {
 	if outToS.Status != scheduler.RunStatusFailed || !tosAdapter.Breaker.IsOpen() {
 		t.Fatalf("expected ToS failure & open breaker, out=%+v open=%v", outToS, tosAdapter.Breaker.IsOpen())
 	}
-	if _, err := tosAdapter.Start(ctx, core.RunRequest{RunID: "blocked", SessionID: "s"}); !errors.Is(err, errno.TosViolation) {
+	if _, err := tosAdapter.Start(ctx, core.RunRequest{RunID: "blocked", SessionID: "s"}); !errors.Is(err, errno.HarnessPolicyViolation) {
 		t.Fatalf("expected blocked run with TosViolation, got %v", err)
 	}
 
@@ -457,7 +457,7 @@ func TestAgyQuotaPollerDebounceStaleBackoffAndBillingGuardSynctest(t *testing.T)
 		mode.Store("billed")
 		loginRev.Add(1)
 		poller.InvalidateOnSignIn()
-		if _, err := poller.Refresh(ctx); !errors.Is(err, errno.TosViolation) {
+		if _, err := poller.Refresh(ctx); !errors.Is(err, errno.HarnessPolicyViolation) {
 			t.Fatalf("expected Billing Guard TosViolation, got %v", err)
 		}
 		if !breaker.IsOpen() {
@@ -500,7 +500,7 @@ func TestRegistryListProbeResetAndUsageBridge(t *testing.T) {
 	}
 
 	// Circuit breaker reset via Registry.
-	agy.Breaker.Trip("test trip", errno.TosViolation.Key, hagy.DefaultAppealURL)
+	agy.Breaker.Trip("test trip", errno.HarnessPolicyViolation.Code, hagy.DefaultAppealURL)
 	resetSnap, err := reg.ResetAgyCircuitBreaker(ctx)
 	if err != nil || resetSnap.State != "closed" {
 		t.Fatalf("ResetAgyCircuitBreaker failed: snap=%+v err=%v", resetSnap, err)
@@ -1026,7 +1026,7 @@ func TestAgyProtocolAndUsageStrictJSONNullRejection(t *testing.T) {
 	}
 
 	billedTurnsJSON := []byte(`{"status":"SUCCESS","num_turns":1,"command":{"name":"usage","data":{"groups":[]}}}`)
-	if _, billed, err := hagy.ParseUsageJSON(billedTurnsJSON); !billed || !errors.Is(err, errno.TosViolation) {
+	if _, billed, err := hagy.ParseUsageJSON(billedTurnsJSON); !billed || !errors.Is(err, errno.HarnessPolicyViolation) {
 		t.Fatalf("expected billing guard TosViolation for num_turns=1, got billed=%v err=%v", billed, err)
 	}
 }

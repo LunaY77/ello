@@ -40,6 +40,7 @@ func newAutomationRun(db *gorm.DB, opts ...gen.DOOption) automationRun {
 	_automationRun.DeliveryReason = field.NewString(tableName, "delivery_reason")
 	_automationRun.OutputSummary = field.NewString(tableName, "output_summary")
 	_automationRun.DurationMS = field.NewInt64(tableName, "duration_ms")
+	_automationRun.ErrorCode = field.NewString(tableName, "error_code")
 	_automationRun.ErrorMessage = field.NewString(tableName, "error_message")
 	_automationRun.StartedAt = field.NewString(tableName, "started_at")
 	_automationRun.EndedAt = field.NewString(tableName, "ended_at")
@@ -65,6 +66,7 @@ type automationRun struct {
 	DeliveryReason field.String
 	OutputSummary  field.String
 	DurationMS     field.Int64
+	ErrorCode      field.String
 	ErrorMessage   field.String
 	StartedAt      field.String
 	EndedAt        field.String
@@ -96,6 +98,7 @@ func (a *automationRun) updateTableName(table string) *automationRun {
 	a.DeliveryReason = field.NewString(table, "delivery_reason")
 	a.OutputSummary = field.NewString(table, "output_summary")
 	a.DurationMS = field.NewInt64(table, "duration_ms")
+	a.ErrorCode = field.NewString(table, "error_code")
 	a.ErrorMessage = field.NewString(table, "error_message")
 	a.StartedAt = field.NewString(table, "started_at")
 	a.EndedAt = field.NewString(table, "ended_at")
@@ -127,7 +130,7 @@ func (a *automationRun) GetFieldByName(fieldName string) (field.OrderExpr, bool)
 }
 
 func (a *automationRun) fillFieldMap() {
-	a.fieldMap = make(map[string]field.Expr, 15)
+	a.fieldMap = make(map[string]field.Expr, 16)
 	a.fieldMap["id"] = a.ID
 	a.fieldMap["automation_id"] = a.AutomationID
 	a.fieldMap["session_id"] = a.SessionID
@@ -140,6 +143,7 @@ func (a *automationRun) fillFieldMap() {
 	a.fieldMap["delivery_reason"] = a.DeliveryReason
 	a.fieldMap["output_summary"] = a.OutputSummary
 	a.fieldMap["duration_ms"] = a.DurationMS
+	a.fieldMap["error_code"] = a.ErrorCode
 	a.fieldMap["error_message"] = a.ErrorMessage
 	a.fieldMap["started_at"] = a.StartedAt
 	a.fieldMap["ended_at"] = a.EndedAt

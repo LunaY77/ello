@@ -84,7 +84,7 @@ func TestCreateSessionRejectsInvalidSessionKindWith422(t *testing.T) {
 		t.Fatalf("invalid session_kind status = %d, want 422 (body=%s)", recBad.Code, recBad.Body.String())
 	}
 	bodyStr := recBad.Body.String()
-	for _, want := range []string{"VALIDATION_ERROR", "home", "project", "btw", "delegation", "automation"} {
+	for _, want := range []string{"common.validation_error", "home", "project", "btw", "delegation", "automation"} {
 		if !strings.Contains(bodyStr, want) {
 			t.Fatalf("422 response missing %q: %s", want, bodyStr)
 		}
@@ -164,7 +164,7 @@ func TestCreateAndPatchSessionRejectInvalidPermissionModeOverrideWith422(t *test
 		t.Fatalf("invalid create permission_mode_override status = %d, want 422 (body=%s)", recBadCreate.Code, recBadCreate.Body.String())
 	}
 	badCreateBody := recBadCreate.Body.String()
-	for _, want := range []string{"VALIDATION_ERROR", "permission_mode_override", "ask", "accept_edits", "smart_auto", "full_access"} {
+	for _, want := range []string{"common.validation_error", "permission_mode_override", "ask", "accept_edits", "smart_auto", "full_access"} {
 		if !strings.Contains(badCreateBody, want) {
 			t.Fatalf("422 create response missing %q: %s", want, badCreateBody)
 		}
@@ -206,8 +206,8 @@ func TestCreateAndPatchSessionRejectInvalidPermissionModeOverrideWith422(t *test
 	if recBadPatch.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid patch permission_mode_override status = %d, want 422 (body=%s)", recBadPatch.Code, recBadPatch.Body.String())
 	}
-	if !strings.Contains(recBadPatch.Body.String(), "VALIDATION_ERROR") {
-		t.Fatalf("422 patch response missing VALIDATION_ERROR: %s", recBadPatch.Body.String())
+	if !strings.Contains(recBadPatch.Body.String(), "common.validation_error") {
+		t.Fatalf("422 patch response missing common.validation_error: %s", recBadPatch.Body.String())
 	}
 
 	// 4. PATCH /v1/sessions/:sid accepts valid override update.

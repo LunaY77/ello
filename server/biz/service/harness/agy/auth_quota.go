@@ -433,7 +433,7 @@ func (m *SignInManager) Start(ctx context.Context, req ...AuthLoginRequest) (Aut
 		}
 		snap := *m.flow
 		m.mu.Unlock()
-		return snap, errno.HarnessProcessError.WithMessage(errMsg).WithCause(err)
+		return snap, errno.HarnessExecutionError.WithMessage(errMsg).WithCause(err)
 	}
 
 	urlReady := make(chan struct{})
@@ -529,7 +529,7 @@ func (m *SignInManager) Complete(ctx context.Context, req AuthCompleteRequest) (
 		m.stopTimerLocked()
 		snap := m.flowSnapshotLocked()
 		m.mu.Unlock()
-		return snap, errno.HarnessProcessError.WithMessage(errMsg)
+		return snap, errno.HarnessExecutionError.WithMessage(errMsg)
 	}
 	mp.CloseStdin()
 
@@ -1084,7 +1084,7 @@ func (p *QuotaPoller) fetch(ctx context.Context, startRev int64) (QuotaSnapshot,
 	buckets, billingTripped, parseErr := ParseUsageJSON(raw)
 	if billingTripped {
 		if p.breaker != nil {
-			p.breaker.Trip(parseErr.Error(), errno.TosViolation.Key, DefaultAppealURL)
+			p.breaker.Trip(parseErr.Error(), errno.HarnessPolicyViolation.Code, DefaultAppealURL)
 		}
 		snap := p.recordFailure(now, startRev, parseErr.Error())
 		return snap, parseErr
@@ -1210,12 +1210,12 @@ func ParseUsageJSON(raw []byte) (buckets []QuotaBucket, billingTripped bool, err
 		return nil, false, fmt.Errorf("parse agy usage json: no valid JSON object envelope found")
 	}
 	if hasPositiveNonBoolTurns(envelope) {
-		return nil, true, errno.TosViolation.WithMessage("AGY /usage probe unexpectedly executed a billed turn (num_turns > 0).")
+		return nil, true, errno.HarnessPolicyViolation.WithMessage("AGY /usage probe unexpectedly executed a billed turn (num_turns > 0).")
 	}
 	cid1, _ := core.ExtractStrictJSONString(envelope.ConversationID)
 	cid2, _ := core.ExtractStrictJSONString(envelope.ConversationIDCamel)
 	if cid := strings.TrimSpace(core.FirstNonEmpty(cid1, cid2)); cid != "" {
-		return nil, true, errno.TosViolation.WithMessage("AGY /usage probe unexpectedly opened a billed conversation_id.")
+		return nil, true, errno.HarnessPolicyViolation.WithMessage("AGY /usage probe unexpectedly opened a billed conversation_id.")
 	}
 	statusStr, _ := core.ExtractStrictJSONString(envelope.Status)
 	if !strings.EqualFold(strings.TrimSpace(statusStr), "SUCCESS") {

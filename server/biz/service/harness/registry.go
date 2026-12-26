@@ -201,7 +201,7 @@ func (r *Registry) Get(harnessID sse.HarnessID) (core.Runner, error) {
 	adapter, ok := r.adapters[harnessID]
 	r.mu.RUnlock()
 	if !ok {
-		return nil, errno.ResourceNotFound.WithMessage("Unknown harness: " + string(harnessID))
+		return nil, errno.NotFound.WithMessage("Unknown harness: " + string(harnessID))
 	}
 	return adapter, nil
 }
@@ -345,7 +345,7 @@ func (r *Registry) ProbeHarnesses(ctx context.Context, req core.ProbeRequest) (c
 		adapter, ok := r.adapters[id]
 		if !ok {
 			r.mu.RUnlock()
-			return core.ListResponse{}, errno.ResourceNotFound.WithMessage("Unknown harness: " + string(id))
+			return core.ListResponse{}, errno.NotFound.WithMessage("Unknown harness: " + string(id))
 		}
 		pending = append(pending, pendingHarnessProbe{
 			slot:    i,

@@ -29,7 +29,7 @@ func callerPublicAgentScope(ctx context.Context, c *app.RequestContext) (*orchpo
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
-		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+		return nil, true, errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 	}
 	return orchScopeFromAgentScope(scope), true, nil
 }
@@ -50,10 +50,10 @@ func resolvePublicCollabCaller(
 	}
 	if isAgent {
 		if reqBot := derefTrimmed(explicitBotID); reqBot != "" && reqBot != scope.BotID {
-			return nil, true, errno.SwarmScopeForbidden.WithMessage("Cannot impersonate another bot_id from an agent run scope.")
+			return nil, true, errno.AuthForbidden.WithMessage("Cannot impersonate another bot_id from an agent run scope.")
 		}
 		if reqSess := derefTrimmed(explicitSessionID); reqSess != "" && reqSess != scope.SessionID {
-			return nil, true, errno.SwarmScopeForbidden.WithMessage("Cannot impersonate another session_id from an agent run scope.")
+			return nil, true, errno.AuthForbidden.WithMessage("Cannot impersonate another session_id from an agent run scope.")
 		}
 		return scope, true, nil
 	}

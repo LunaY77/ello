@@ -92,28 +92,28 @@ type ParsedGitHubRef struct {
 func ValidateGitHubHost(host string) (string, error) {
 	cleaned := strings.ToLower(strings.TrimSpace(host))
 	if cleaned == "" || len(cleaned) > 259 {
-		return "", errno.GitHubValidationError.WithMessage(fmt.Sprintf("Invalid GitHub host %q.", host))
+		return "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid GitHub host %q.", host))
 	}
 	if strings.ContainsAny(cleaned, "/@?#\\") {
-		return "", errno.GitHubValidationError.WithMessage(fmt.Sprintf("GitHub host %q contains forbidden URL characters.", host))
+		return "", errno.ValidationError.WithMessage(fmt.Sprintf("GitHub host %q contains forbidden URL characters.", host))
 	}
 	for _, r := range cleaned {
 		if r <= 0x20 || r == 0x7F {
-			return "", errno.GitHubValidationError.WithMessage(fmt.Sprintf("GitHub host %q contains control or whitespace characters.", host))
+			return "", errno.ValidationError.WithMessage(fmt.Sprintf("GitHub host %q contains control or whitespace characters.", host))
 		}
 	}
 	m := strictRFCHostRe.FindStringSubmatch(cleaned)
 	if m == nil {
-		return "", errno.GitHubValidationError.WithMessage(fmt.Sprintf("Invalid RFC hostname for GitHub host %q.", host))
+		return "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid RFC hostname for GitHub host %q.", host))
 	}
 	hostOnly := strings.SplitN(cleaned, ":", 2)[0]
 	if len(hostOnly) > 253 {
-		return "", errno.GitHubValidationError.WithMessage(fmt.Sprintf("GitHub hostname exceeds 253 characters: %q.", host))
+		return "", errno.ValidationError.WithMessage(fmt.Sprintf("GitHub hostname exceeds 253 characters: %q.", host))
 	}
 	if m[1] != "" {
 		port, err := strconv.Atoi(m[1])
 		if err != nil || port < 1 || port > 65535 {
-			return "", errno.GitHubValidationError.WithMessage(fmt.Sprintf("Invalid TCP port in GitHub host %q.", host))
+			return "", errno.ValidationError.WithMessage(fmt.Sprintf("Invalid TCP port in GitHub host %q.", host))
 		}
 	}
 	return cleaned, nil
@@ -136,7 +136,7 @@ func BuildGitHubAPIBaseURL(host string) (string, error) {
 func ParseGitHubRef(ref, defaultHost, defaultKind string) (ParsedGitHubRef, error) {
 	cleaned := strings.TrimSpace(ref)
 	if cleaned == "" {
-		return ParsedGitHubRef{}, errno.GitHubValidationError.WithMessage("GitHub reference must not be empty.")
+		return ParsedGitHubRef{}, errno.ValidationError.WithMessage("GitHub reference must not be empty.")
 	}
 	if defaultHost == "" {
 		defaultHost = "github.com"
@@ -158,7 +158,7 @@ func ParseGitHubRef(ref, defaultHost, defaultKind string) (ParsedGitHubRef, erro
 		}
 		return buildParsedGitHubRef(rawHost, m[2], m[3], defaultKind, m[4])
 	}
-	return ParsedGitHubRef{}, errno.GitHubValidationError.
+	return ParsedGitHubRef{}, errno.ValidationError.
 		WithMessage(fmt.Sprintf("Invalid GitHub reference %q; expected 'owner/repo#123' or a GitHub PR URL.", ref)).
 		WithDetails(map[string]string{"ref": ref})
 }
@@ -173,7 +173,7 @@ func buildParsedGitHubRef(rawHost, owner, repo, kind, rawNum string) (ParsedGitH
 	}
 	num, err := strconv.ParseInt(rawNum, 10, 64)
 	if err != nil || num < 1 {
-		return ParsedGitHubRef{}, errno.GitHubValidationError.WithMessage("GitHub PR/Issue number must be a positive integer.")
+		return ParsedGitHubRef{}, errno.ValidationError.WithMessage("GitHub PR/Issue number must be a positive integer.")
 	}
 	return ParsedGitHubRef{Host: host, Owner: owner, Repo: repo, Kind: kind, Number: num}, nil
 }
@@ -181,7 +181,7 @@ func buildParsedGitHubRef(rawHost, owner, repo, kind, rawNum string) (ParsedGitH
 func validateOwnerRepo(owner, repo string) error {
 	if owner == "." || owner == ".." || repo == "." || repo == ".." ||
 		!ownerRepoSegmentRe.MatchString(owner) || !ownerRepoSegmentRe.MatchString(repo) {
-		return errno.GitHubValidationError.WithMessage(fmt.Sprintf("Invalid GitHub owner/repo coordinates %q/%q.", owner, repo))
+		return errno.ValidationError.WithMessage(fmt.Sprintf("Invalid GitHub owner/repo coordinates %q/%q.", owner, repo))
 	}
 	return nil
 }
@@ -239,7 +239,7 @@ func extractRawHTTPPath(rawPath string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
-		return "", errno.GitHubForbiddenOperation.WithMessage("Malformed GitHub API URL.")
+		return "", errno.AuthForbidden.WithMessage("Malformed GitHub API URL.")
 	}
 	if p := u.EscapedPath(); p != "" {
 		return p, nil
@@ -252,23 +252,23 @@ func decodePathToFixpoint(raw string) (string, error) {
 	for range maxURLDecodeRounds {
 		next, err := url.PathUnescape(decoded)
 		if err != nil {
-			return "", errno.GitHubForbiddenOperation.WithMessage("Malformed percent-encoding in GitHub API path.")
+			return "", errno.AuthForbidden.WithMessage("Malformed percent-encoding in GitHub API path.")
 		}
 		if next == decoded {
 			return decoded, nil
 		}
 		decoded = next
 	}
-	return "", errno.GitHubForbiddenOperation.WithMessage("Excessive URL encoding depth in GitHub API path is forbidden.")
+	return "", errno.AuthForbidden.WithMessage("Excessive URL encoding depth in GitHub API path is forbidden.")
 }
 
 func rejectUnsafePathBytes(decoded string) error {
 	if strings.Contains(decoded, "\\") {
-		return errno.GitHubForbiddenOperation.WithMessage("Backslashes in GitHub API path are forbidden.")
+		return errno.AuthForbidden.WithMessage("Backslashes in GitHub API path are forbidden.")
 	}
 	for i := range len(decoded) {
 		if decoded[i] < 0x20 || decoded[i] == 0x7F {
-			return errno.GitHubForbiddenOperation.WithMessage("Control characters in GitHub API path are forbidden.")
+			return errno.AuthForbidden.WithMessage("Control characters in GitHub API path are forbidden.")
 		}
 	}
 	return nil
@@ -309,18 +309,18 @@ func AssertGitHubHTTPOperationAllowedWithBody(method, rawPath string, force bool
 		return assertGraphQLQueryReadOnly(upperMethod, cleanPath, body)
 	}
 	if upperMethod == "PUT" && prMergePathRe.MatchString(cleanPath) {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("Automatic PR merge via GitHub API is strictly forbidden; merge requires explicit human confirmation.").
 			WithDetails(map[string]string{"operation": "merge_pr", "method": upperMethod, "path": cleanPath})
 	}
 	if upperMethod == "DELETE" && repoDeletePathRe.MatchString(cleanPath) {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("Deleting GitHub repositories via automation is strictly forbidden.").
 			WithDetails(map[string]string{"operation": "delete_repo", "method": upperMethod, "path": cleanPath})
 	}
 	if (upperMethod == "PUT" || upperMethod == "POST" || upperMethod == "PATCH" || upperMethod == "DELETE") &&
 		repoAdminPathRe.MatchString(cleanPath) {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("Modifying repository branch protection, permissions, or secrets is strictly forbidden.").
 			WithDetails(map[string]string{"operation": "modify_repo_security", "method": upperMethod, "path": cleanPath})
 	}
@@ -328,7 +328,7 @@ func AssertGitHubHTTPOperationAllowedWithBody(method, rawPath string, force bool
 		(upperMethod == "POST" || upperMethod == "PATCH" || upperMethod == "PUT" || upperMethod == "DELETE") {
 		branch := m[1]
 		if IsProtectedBranch(branch) || force {
-			return errno.GitHubForbiddenOperation.
+			return errno.AuthForbidden.
 				WithMessage(fmt.Sprintf("Direct or forced mutation of protected branch %q is strictly forbidden.", branch)).
 				WithDetails(map[string]string{"operation": "mutate_protected_branch", "branch": branch})
 		}
@@ -342,7 +342,7 @@ func AssertGitHubHTTPOperationAllowedWithBody(method, rawPath string, force bool
 func assertGraphQLQueryReadOnly(method, cleanPath string, body []byte) error {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("GitHub GraphQL POST without an inspectable read-only query body is strictly forbidden.").
 			WithDetails(map[string]string{"operation": "graphql_mutation", "method": method, "path": cleanPath})
 	}
@@ -352,7 +352,7 @@ func assertGraphQLQueryReadOnly(method, cleanPath string, body []byte) error {
 			Query string `json:"query"`
 		}
 		if err := json.Unmarshal(trimmed, &envelope); err != nil || strings.TrimSpace(envelope.Query) == "" {
-			return errno.GitHubForbiddenOperation.
+			return errno.AuthForbidden.
 				WithMessage("GitHub GraphQL request must contain a non-empty read-only query string.").
 				WithDetails(map[string]string{"operation": "graphql_mutation", "method": method, "path": cleanPath})
 		}
@@ -360,7 +360,7 @@ func assertGraphQLQueryReadOnly(method, cleanPath string, body []byte) error {
 	}
 	stripped := stripGraphQLStringsAndComments(queryText)
 	if !strings.Contains(stripped, "{") || graphqlMutationRe.MatchString(stripped) {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("GitHub GraphQL mutations via automation are strictly forbidden.").
 			WithDetails(map[string]string{"operation": "graphql_mutation", "method": method, "path": cleanPath})
 	}
@@ -481,10 +481,10 @@ func checkGHCLIArgv(args []string) error {
 	}
 	sub := strings.ToLower(pos[0].val)
 	if sub == "pr" && len(pos) > 1 && strings.EqualFold(pos[1].val, "merge") {
-		return errno.GitHubForbiddenOperation.WithMessage("Executing 'gh pr merge' via automation is strictly forbidden.")
+		return errno.AuthForbidden.WithMessage("Executing 'gh pr merge' via automation is strictly forbidden.")
 	}
 	if sub == "repo" && len(pos) > 1 && strings.EqualFold(pos[1].val, "delete") {
-		return errno.GitHubForbiddenOperation.WithMessage("Executing 'gh repo delete' via automation is strictly forbidden.")
+		return errno.AuthForbidden.WithMessage("Executing 'gh repo delete' via automation is strictly forbidden.")
 	}
 	if sub == "api" {
 		return checkGHAPIArgs(args[pos[0].idx+1:])
@@ -637,7 +637,7 @@ func checkGitPushArgv(args []string) error {
 	}
 	pos, hasExplicitRepo, hasBulkFlag := parseGitPushArgs(subArgs)
 	if hasBulkFlag {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("Executing 'git push --all/--branches/--mirror' is strictly forbidden because it can push protected branches.").
 			WithDetails(map[string]string{"operation": "git_push_bulk_refs"})
 	}
@@ -648,7 +648,7 @@ func checkGitPushArgv(args []string) error {
 	// Fail closed on bare implicit `git push` or `git push <remote>` without
 	// explicit refspecs because upstream tracking could target main/dev.
 	if len(refspecs) == 0 {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("Implicit 'git push' without an explicit non-protected refspec is strictly forbidden.").
 			WithDetails(map[string]string{"operation": "git_push_implicit_refspec"})
 	}
@@ -667,31 +667,31 @@ func checkGitPushArgv(args []string) error {
 func validateGitPushRefspec(rawSpec string) error {
 	spec := strings.TrimLeft(strings.TrimSpace(rawSpec), "+")
 	if spec == "" {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage("Empty git push refspec is strictly forbidden.").
 			WithDetails(map[string]string{"operation": "git_push_implicit_refspec"})
 	}
 	if strings.Contains(spec, "*") {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage(fmt.Sprintf("Wildcard git push refspec %q is strictly forbidden because it may match protected branches.", rawSpec)).
 			WithDetails(map[string]string{"operation": "git_push_wildcard_refspec", "refspec": rawSpec})
 	}
 	target := spec
 	if _, dst, hasColon := strings.Cut(spec, ":"); hasColon {
 		if dst == "" {
-			return errno.GitHubForbiddenOperation.
+			return errno.AuthForbidden.
 				WithMessage(fmt.Sprintf("Matching or empty-destination git push refspec %q is strictly forbidden.", rawSpec)).
 				WithDetails(map[string]string{"operation": "git_push_implicit_refspec", "refspec": rawSpec})
 		}
 		target = dst
 	}
 	if strings.EqualFold(target, "HEAD") || target == "@" {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage(fmt.Sprintf("Implicit git push refspec %q is strictly forbidden; specify an explicit non-protected destination branch.", rawSpec)).
 			WithDetails(map[string]string{"operation": "git_push_implicit_refspec", "refspec": rawSpec})
 	}
 	if IsProtectedBranch(target) {
-		return errno.GitHubForbiddenOperation.
+		return errno.AuthForbidden.
 			WithMessage(fmt.Sprintf("Direct push to protected branch %q is strictly forbidden.", target)).
 			WithDetails(map[string]string{"operation": "git_push_protected_branch", "branch": target})
 	}

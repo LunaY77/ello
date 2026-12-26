@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -99,7 +98,7 @@ func (o *Operations) StageFiles(
 	} else {
 		if len(paths) == 0 {
 			unlock()
-			return nil, errno.InvalidWorkspacePath.WithMessage("paths must not be empty when all_files=false.")
+			return nil, errno.WorkspaceInvalidPath.WithMessage("paths must not be empty when all_files=false.")
 		}
 		safePaths, pErr := validatePathspecs(paths, "paths")
 		if pErr != nil {
@@ -130,7 +129,7 @@ func (o *Operations) UnstageFiles(
 		return nil, err
 	}
 	if !allFiles && len(paths) == 0 {
-		return nil, errno.InvalidWorkspacePath.WithMessage("paths must not be empty when all_files=false.")
+		return nil, errno.WorkspaceInvalidPath.WithMessage("paths must not be empty when all_files=false.")
 	}
 	var safePaths []string
 	if !allFiles {
@@ -203,7 +202,7 @@ func (o *Operations) Commit(ctx context.Context, worktreeID string, in CommitInp
 		finalMsg, strippedCount = StripAgentCoauthors(in.Message)
 	}
 	if strings.TrimSpace(finalMsg) == "" {
-		return nil, errno.InvalidWorkspacePath.WithMessage("Commit message must not be empty.")
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Commit message must not be empty.")
 	}
 
 	unlock := o.git.LockRepo(repoDir)
@@ -462,10 +461,13 @@ func (o *Operations) checkMergeConflict(ctx context.Context, repoDir string, res
 		}
 	}
 	if len(conflicted) > 0 {
-		return errno.New(
-			errno.Conflict.Code, "GIT_MERGE_CONFLICT", http.StatusConflict, false,
-			fmt.Sprintf("Merge conflict in %d file(s).", len(conflicted)),
-		).WithDetails(map[string]string{"conflicted_files": strings.Join(conflicted, ",")})
+		return errno.Conflict.
+			WithMessage(fmt.Sprintf("Merge conflict in %d file(s).", len(conflicted))).
+			WithDetails(map[string]string{
+				"reason":           "git_merge_conflict",
+				"conflicted_files": strings.Join(conflicted, ","),
+			}).
+			WithDiagnosis(errno.CategoryConflict, errno.StageGitFS, "git_merge_conflict")
 	}
 	stderr := strings.TrimSpace(res.StderrText())
 	if stderr == "" {
@@ -494,7 +496,7 @@ func (o *Operations) Push(ctx context.Context, worktreeID string, in PushInput) 
 		return nil, rErr
 	}
 	if remoteChk.ReturnCode != 0 {
-		return nil, errno.InvalidWorkspacePath.WithMessage(
+		return nil, errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("Unknown or unconfigured git remote: %s", safeRemote),
 		).WithDetails(map[string]string{"field": "remote", "remote": safeRemote})
 	}
@@ -570,10 +572,10 @@ func (o *Operations) createCheckpointLocked(
 		return nil, err
 	}
 	if headRes.ReturnCode != 0 {
-		return nil, errno.New(
-			errno.GitError.Code, "GIT_UNBORN_HEAD", http.StatusBadRequest, false,
-			"Cannot create checkpoint in a repository with no commits yet.",
-		)
+		return nil, errno.WorkspaceGitError.
+			WithMessage("Cannot create checkpoint in a repository with no commits yet.").
+			WithDetails(map[string]string{"reason": "git_unborn_head"}).
+			WithDiagnosis(errno.CategoryRuntime, errno.StageGitFS, "git_unborn_head")
 	}
 	headOID := strings.TrimSpace(headRes.StdoutText())
 	idArgs := o.ensureIdentityArgs(ctx, repoDir, "Ello Checkpoint", "checkpoint@ello.local")
@@ -634,7 +636,7 @@ func (o *Operations) RestoreCheckpoint(
 	}
 	if verify.ReturnCode != 0 {
 		unlock()
-		return nil, errno.ResourceNotFound.WithMessage("Git checkpoint not found.").
+		return nil, errno.NotFound.WithMessage("Git checkpoint not found.").
 			WithDetails(map[string]string{"entity": "git_checkpoint", "entity_id": safeRef})
 	}
 	resolvedRef := strings.TrimSpace(verify.StdoutText())
@@ -762,7 +764,7 @@ func (o *Operations) DiscardHunk(ctx context.Context, worktreeID, patch string, 
 		if msg == "" {
 			msg = "Patch no longer applies cleanly; refresh diff and retry."
 		}
-		return nil, errno.DiffStale.WithMessage(msg).WithDetails(map[string]string{"stderr": stderr})
+		return nil, errno.RevisionConflict.WithMessage(msg).WithDetails(map[string]string{"stderr": stderr})
 	}
 	backup, bErr := o.createCheckpointLocked(ctx, worktreeID, repoDir, normRel, "ello-pre-hunk-discard")
 	if bErr != nil {
@@ -840,7 +842,7 @@ func (o *Operations) DiscardFiles(
 
 func validateStrictDiscardPaths(repoDir string, paths []string) ([]string, error) {
 	if len(paths) == 0 {
-		return nil, errno.InvalidWorkspacePath.WithMessage("paths must not be empty when all_files=false.")
+		return nil, errno.WorkspaceInvalidPath.WithMessage("paths must not be empty when all_files=false.")
 	}
 	safePaths := make([]string, 0, len(paths))
 	for _, rawP := range paths {
@@ -1034,7 +1036,7 @@ func (o *Operations) assertNoActiveRunForDiscard(ctx context.Context, worktreeID
 		return fmt.Errorf("check active runs for discard: %w", err)
 	}
 	if active.ID != "" {
-		return errno.RunActive.WithMessage(
+		return errno.ResourceBusy.WithMessage(
 			fmt.Sprintf("Cannot discard changes while run '%s' is active on worktree '%s'.", active.ID, worktreeID),
 		).WithDetails(map[string]string{
 			"worktree_id": worktreeID,
@@ -1064,7 +1066,7 @@ func (o *Operations) applyPatchLocked(ctx context.Context, repoDir string, patch
 		if msg == "" {
 			msg = "Patch no longer applies cleanly; refresh diff and retry."
 		}
-		return errno.DiffStale.WithMessage(msg).WithDetails(map[string]string{"stderr": stderr})
+		return errno.RevisionConflict.WithMessage(msg).WithDetails(map[string]string{"stderr": stderr})
 	}
 	applyArgs := make([]string, 0, len(extraArgs)+3)
 	applyArgs = append(applyArgs, "apply", "-p1")

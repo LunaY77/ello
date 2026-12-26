@@ -174,18 +174,19 @@ func TestFileOpenErrorsIncludeAllowedRootHints(t *testing.T) {
 		SessionID: "sess_unbound",
 		BotID:     "bot_hint",
 	}, SpaceFileOpenRequest{Path: "AGENTS.md"})
-	if !errors.Is(err, errno.ResourceNotFound) {
+	if !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound for unbound AGENTS.md, got %v", err)
 	}
-	var nfErr errno.ErrNo
-	if !errors.As(err, &nfErr) {
-		t.Fatalf("expected errno.ErrNo, got %T", err)
+	nfErr, ok := errno.AsError(err)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", err)
 	}
-	if nfErr.Details["worktree_bound"] != "false" || nfErr.Details["workspace_root"] == "" || nfErr.Details["scratch_dir"] == "" {
-		t.Fatalf("missing root hints in ResourceNotFound details: %+v", nfErr.Details)
+	nfDetails := nfErr.Details()
+	if nfDetails["worktree_bound"] != "false" || nfDetails["workspace_root"] == "" || nfDetails["scratch_dir"] == "" {
+		t.Fatalf("missing root hints in NotFound details: %+v", nfDetails)
 	}
-	if !strings.Contains(nfErr.Message, "worktree_bound=false") || !strings.Contains(nfErr.Message, nfErr.Details["workspace_root"]) {
-		t.Fatalf("ResourceNotFound message missing root hints: %q", nfErr.Message)
+	if !strings.Contains(nfErr.Detail(), "worktree_bound=false") || !strings.Contains(nfErr.Detail(), nfDetails["workspace_root"]) {
+		t.Fatalf("NotFound detail missing root hints: %q", nfErr.Detail())
 	}
 
 	// 2. Escaping path -> WORKBENCH_PATH_FORBIDDEN with allowed roots & worktree_bound=true.
@@ -196,18 +197,19 @@ func TestFileOpenErrorsIncludeAllowedRootHints(t *testing.T) {
 		ProjectID:  "proj_hint",
 		WorktreeID: "wt_hint",
 	}, SpaceFileOpenRequest{Path: "../outside-secret.txt"})
-	if !errors.Is(err, errno.WorkbenchPathForbidden) {
+	if !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("expected WorkbenchPathForbidden for escaping path, got %v", err)
 	}
-	var fbErr errno.ErrNo
-	if !errors.As(err, &fbErr) {
-		t.Fatalf("expected errno.ErrNo, got %T", err)
+	fbErr, ok := errno.AsError(err)
+	if !ok {
+		t.Fatalf("expected *errno.Error, got %T", err)
 	}
-	if fbErr.Details["worktree_bound"] != "true" || fbErr.Details["workspace_root"] == "" || fbErr.Details["scratch_dir"] == "" {
-		t.Fatalf("missing root hints in WorkbenchPathForbidden details: %+v", fbErr.Details)
+	fbDetails := fbErr.Details()
+	if fbDetails["worktree_bound"] != "true" || fbDetails["workspace_root"] == "" || fbDetails["scratch_dir"] == "" {
+		t.Fatalf("missing root hints in WorkspacePathForbidden details: %+v", fbDetails)
 	}
-	if !strings.Contains(fbErr.Message, "worktree_bound=true") || !strings.Contains(fbErr.Message, fbErr.Details["workspace_root"]) || !strings.Contains(fbErr.Message, fbErr.Details["scratch_dir"]) {
-		t.Fatalf("WorkbenchPathForbidden message missing root hints: %q", fbErr.Message)
+	if !strings.Contains(fbErr.Detail(), "worktree_bound=true") || !strings.Contains(fbErr.Detail(), fbDetails["workspace_root"]) || !strings.Contains(fbErr.Detail(), fbDetails["scratch_dir"]) {
+		t.Fatalf("WorkspacePathForbidden detail missing root hints: %q", fbErr.Detail())
 	}
 }
 
@@ -642,7 +644,7 @@ func TestWorkbenchFileOpenExplicitScopeRootsAndCrossBotReadOnly(t *testing.T) {
 	}
 
 	// Cross-Bot SOUL.md outside workspace/ MUST remain blocked.
-	if _, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "~/.ello/bots/bot_peer/SOUL.md"}); !errors.Is(err, errno.WorkbenchPathForbidden) {
+	if _, err := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: "~/.ello/bots/bot_peer/SOUL.md"}); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("expected WorkbenchPathForbidden for peer SOUL.md, got %v", err)
 	}
 
@@ -668,7 +670,7 @@ func TestWorkbenchFileOpenExplicitScopeRootsAndCrossBotReadOnly(t *testing.T) {
 
 	// 7. Sensitive files inside bot_workspace (.env.local, *.key) MUST be rejected by FileOpen.
 	for _, secretPath := range []string{".env.local", "keys/server.key", "bot_workspace:bot_lead/.env.local"} {
-		if _, sErr := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: secretPath}); !errors.Is(sErr, errno.WorkbenchPathForbidden) {
+		if _, sErr := svc.FileOpen(ctx, homeCaller, SpaceFileOpenRequest{Path: secretPath}); !errors.Is(sErr, errno.WorkspacePathForbidden) {
 			t.Fatalf("FileOpen(%q) expected WorkbenchPathForbidden, got %v", secretPath, sErr)
 		}
 	}

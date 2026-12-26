@@ -207,14 +207,14 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 		WaitExit:    true,
 		WaitPattern: "MUST_MATCH_THIS_REGEX",
 		Timeout:     10 * time.Second,
-	}); !errors.Is(err, errno.WorkbenchProbeFailed) {
+	}); !errors.Is(err, errno.UpstreamError) {
 		t.Fatalf("expected WorkbenchProbeFailed when WaitExit exits without matching WaitPattern, got %v", err)
 	}
 	if _, err := wb.TerminalWait(ctx, caller, SpaceTerminalWaitRequest{
 		TerminalID:  waitExitRes.TerminalID,
 		WaitExit:    true,
 		WaitPattern: "NEVER_PRESENT_IN_REAPED_TAIL",
-	}); !errors.Is(err, errno.WorkbenchProbeFailed) {
+	}); !errors.Is(err, errno.UpstreamError) {
 		t.Fatalf("expected WorkbenchProbeFailed for reaped TerminalWait with unmatched WaitPattern, got %v", err)
 	}
 
@@ -231,7 +231,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 		strings.Contains(readExited.TailOutput, "wb_read_secret_424242") {
 		t.Fatalf("unexpected TerminalRead(exited) response: %+v", readExited)
 	}
-	if _, err := wb.TerminalRead(ctx, otherCaller, SpaceTerminalReadRequest{TerminalID: waitExitRes.TerminalID}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := wb.TerminalRead(ctx, otherCaller, SpaceTerminalReadRequest{TerminalID: waitExitRes.TerminalID}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkbenchScopeForbidden on cross-scope TerminalRead, got %v", err)
 	}
 
@@ -330,7 +330,7 @@ func TestWorkbenchTerminalReadWaitKillAndAutoLeaseReconcile(t *testing.T) {
 	}
 
 	// Cross-scope TerminalKill must be forbidden (403).
-	if _, err := wb.TerminalKill(ctx, otherCaller, SpaceTerminalKillRequest{TerminalID: listenRun.TerminalID}); !errors.Is(err, errno.WorkbenchScopeForbidden) {
+	if _, err := wb.TerminalKill(ctx, otherCaller, SpaceTerminalKillRequest{TerminalID: listenRun.TerminalID}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected WorkbenchScopeForbidden on cross-scope TerminalKill, got %v", err)
 	}
 
@@ -690,7 +690,7 @@ func TestSingleLeaseCleanupPreservesActiveLeaseExitedTerminal(t *testing.T) {
 	if cleanL1.Report.PrunedExitedTerminals < 1 {
 		t.Fatalf("expected Cleanup(L1) to prune standalone/L1 exited terminals, got %+v", cleanL1.Report)
 	}
-	if _, err := wb.TerminalRead(ctx, caller, SpaceTerminalReadRequest{TerminalID: standalone.TerminalID}); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := wb.TerminalRead(ctx, caller, SpaceTerminalReadRequest{TerminalID: standalone.TerminalID}); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected standalone exited terminal to be pruned after Cleanup(L1), got err=%v", err)
 	}
 

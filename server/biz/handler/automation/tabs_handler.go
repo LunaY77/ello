@@ -34,15 +34,15 @@ func (h *Handler) ListBrowserTabs(ctx context.Context, c *app.RequestContext) {
 	projectID := req.ProjectId
 	if isAgent, callerBotID, _, _, callerScope := resolvePublicAgentCaller(ctx, c); isAgent {
 		if callerScope == nil || strings.TrimSpace(callerBotID) == "" {
-			pack.Error(c, errno.Forbidden.WithMessage("Agent run callers require a bound scope to list browser tabs."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers require a bound scope to list browser tabs."))
 			return
 		}
 		if sessionID != nil && *sessionID != callerScope.SessionID {
-			pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested session_id does not match authenticated run scope."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Requested session_id does not match authenticated run scope."))
 			return
 		}
 		if projectID != nil && (callerScope.ProjectID == nil || *projectID != *callerScope.ProjectID) {
-			pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested project_id does not match authenticated run scope."))
+			pack.Error(c, errno.AuthForbidden.WithMessage("Requested project_id does not match authenticated run scope."))
 			return
 		}
 		sid := callerScope.SessionID
@@ -87,7 +87,7 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 		openedBy = "bot:" + boundBotID
 		if callerSessionID != "" {
 			if sessionID != nil && strings.TrimSpace(*sessionID) != "" && strings.TrimSpace(*sessionID) != callerSessionID {
-				pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested session_id does not match authenticated run scope."))
+				pack.Error(c, errno.AuthForbidden.WithMessage("Requested session_id does not match authenticated run scope."))
 				return
 			}
 			sid := callerSessionID
@@ -95,7 +95,7 @@ func (h *Handler) CreateBrowserTab(ctx context.Context, c *app.RequestContext) {
 		}
 		if callerScope != nil {
 			if projectID != nil && (callerScope.ProjectID == nil || strings.TrimSpace(*projectID) != strings.TrimSpace(*callerScope.ProjectID)) {
-				pack.Error(c, errno.SwarmScopeForbidden.WithMessage("Requested project_id does not match authenticated run scope."))
+				pack.Error(c, errno.AuthForbidden.WithMessage("Requested project_id does not match authenticated run scope."))
 				return
 			}
 			if projectID == nil {
@@ -373,7 +373,7 @@ func (h *Handler) TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestC
 		return
 	}
 	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
-		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot invoke human handoff takeover."))
+		pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers cannot invoke human handoff takeover."))
 		return
 	}
 	var req automodel.TakeoverBrowserTabHandoffRequest
@@ -403,7 +403,7 @@ func (h *Handler) ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestCon
 		return
 	}
 	if isAgent, _, _, _, _ := resolvePublicAgentCaller(ctx, c); isAgent {
-		pack.Error(c, errno.Forbidden.WithMessage("Agent run callers cannot invoke human handoff resume on /v1/browser/tabs/:browser_tab_id/handoff/resume; use POST /v1/browser/handoff-resume."))
+		pack.Error(c, errno.AuthForbidden.WithMessage("Agent run callers cannot invoke human handoff resume on /v1/browser/tabs/:browser_tab_id/handoff/resume; use POST /v1/browser/handoff-resume."))
 		return
 	}
 	var req automodel.ResumeBrowserTabHandoffRequest
@@ -526,14 +526,14 @@ func publicCursorToDomain(cur *automodel.BrowserCursorPosition) *browser.CursorP
 // blocking access to user-owned (opened_by="user") and other-bot tabs.
 func (h *Handler) requireAgentOwnsTab(ctx context.Context, tabID, callerBotID string) error {
 	if strings.TrimSpace(callerBotID) == "" {
-		return errno.Forbidden.WithMessage("Agent run callers require a bound bot_id to access browser tabs.")
+		return errno.AuthForbidden.WithMessage("Agent run callers require a bound bot_id to access browser tabs.")
 	}
 	existing, err := h.browser.GetTab(ctx, tabID)
 	if err != nil {
 		return err
 	}
 	if existing.OpenedBy != "bot:"+callerBotID {
-		return errno.Forbidden.WithMessage("Agent run callers cannot access or modify browser tabs owned by the user or another bot.")
+		return errno.AuthForbidden.WithMessage("Agent run callers cannot access or modify browser tabs owned by the user or another bot.")
 	}
 	return nil
 }
@@ -562,19 +562,19 @@ func (h *Handler) applyPublicCallerSecurity(
 	reqBotID := strings.TrimSpace(execCtx.BotID)
 	reqActor := strings.TrimSpace(execCtx.Actor)
 	if strings.EqualFold(reqActor, "user") {
-		return browser.ExecutionContext{}, errno.Forbidden.WithMessage("Agent run callers cannot act as 'user' on browser endpoints.")
+		return browser.ExecutionContext{}, errno.AuthForbidden.WithMessage("Agent run callers cannot act as 'user' on browser endpoints.")
 	}
 	if callerBotID == "" {
 		// Fail closed: an Agent run token without a verified bound bot_id cannot
 		// self-assert an arbitrary bot_id or act with host privileges.
-		return browser.ExecutionContext{}, errno.Forbidden.WithMessage("Agent run callers cannot exercise host control or execute browser actions without a bound bot_id.")
+		return browser.ExecutionContext{}, errno.AuthForbidden.WithMessage("Agent run callers cannot exercise host control or execute browser actions without a bound bot_id.")
 	}
 	if reqBotID != "" && reqBotID != callerBotID {
-		return browser.ExecutionContext{}, errno.Forbidden.WithMessage("Requested bot_id does not match authenticated agent run identity.")
+		return browser.ExecutionContext{}, errno.AuthForbidden.WithMessage("Requested bot_id does not match authenticated agent run identity.")
 	}
 	wantActor := "bot:" + callerBotID
 	if reqActor != "" && reqActor != wantActor {
-		return browser.ExecutionContext{}, errno.Forbidden.WithMessage("Requested actor does not match authenticated agent run identity.")
+		return browser.ExecutionContext{}, errno.AuthForbidden.WithMessage("Requested actor does not match authenticated agent run identity.")
 	}
 	if err := h.requireAgentOwnsTab(ctx, tabID, callerBotID); err != nil {
 		return browser.ExecutionContext{}, err
@@ -643,24 +643,24 @@ func (h *Handler) buildPublicAgentExecCtx(
 
 func enforceAgentOpenedBy(callerBotID, rawOpenedBy string) (string, error) {
 	if callerBotID == "" {
-		return "", errno.Forbidden.WithMessage("Agent run callers require a bound bot_id to open browser tabs.")
+		return "", errno.AuthForbidden.WithMessage("Agent run callers require a bound bot_id to open browser tabs.")
 	}
 	wantOwner := "bot:" + callerBotID
 	trimmed := strings.TrimSpace(rawOpenedBy)
 	if trimmed != "" && trimmed != wantOwner {
-		return "", errno.Forbidden.WithMessage("Agent run callers cannot open browser tabs as 'user' or another bot.")
+		return "", errno.AuthForbidden.WithMessage("Agent run callers cannot open browser tabs as 'user' or another bot.")
 	}
 	return callerBotID, nil
 }
 
 func enforceAgentCloseActor(callerBotID, rawActor string) (string, error) {
 	if callerBotID == "" {
-		return "", errno.Forbidden.WithMessage("Agent run callers cannot close browser tabs without a bound bot_id.")
+		return "", errno.AuthForbidden.WithMessage("Agent run callers cannot close browser tabs without a bound bot_id.")
 	}
 	wantActor := "bot:" + callerBotID
 	trimmed := strings.TrimSpace(rawActor)
 	if trimmed != "" && trimmed != wantActor {
-		return "", errno.Forbidden.WithMessage("Agent run callers cannot close browser tabs as 'user' or another bot.")
+		return "", errno.AuthForbidden.WithMessage("Agent run callers cannot close browser tabs as 'user' or another bot.")
 	}
 	return wantActor, nil
 }

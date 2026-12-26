@@ -266,9 +266,9 @@ func TestNonLoopbackStartupWarningAndAuthenticatedRequests(t *testing.T) {
 	if rcAgent.Response.StatusCode() != http.StatusForbidden {
 		t.Fatalf("non-loopback ert_ GET /v1/whoami = %d, want 403 (body=%s)", rcAgent.Response.StatusCode(), string(rcAgent.Response.Body()))
 	}
-	var env errno.Envelope
-	if err := json.Unmarshal(rcAgent.Response.Body(), &env); err != nil || env.Error.Details["reason"] != "agent_run_loopback_required" {
-		t.Fatalf("expected agent_run_loopback_required 403 envelope, got: %s", string(rcAgent.Response.Body()))
+	var pd errno.ProblemDetail
+	if err := json.Unmarshal(rcAgent.Response.Body(), &pd); err != nil || pd.Details["reason"] != "agent_run_loopback_required" {
+		t.Fatalf("expected agent_run_loopback_required 403 problem detail, got: %s", string(rcAgent.Response.Body()))
 	}
 	if !strings.HasPrefix(runTok, middleware.AgentRunTokenPrefix) {
 		t.Fatalf("expected run token prefix %q, got %q", middleware.AgentRunTokenPrefix, runTok)
@@ -693,8 +693,8 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	if out, errOut, err := runCLI(envA, "approvals", "show", offObj.OfferID); err != nil || !strings.Contains(out, `"state":"pending"`) {
 		t.Fatalf("ello approvals show pending offer failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if _, errOut, err := runCLI(envB, "approvals", "show", offObj.OfferID); err == nil || !strings.Contains(errOut, "RESOURCE_NOT_FOUND") {
-		t.Fatalf("expected Beta approvals show offer to fail 404, got err=%v stderr=%s", err, errOut)
+	if _, errOut, err := runCLI(envB, "approvals", "show", offObj.OfferID); err == nil || !strings.Contains(errOut, "common.not_found") {
+		t.Fatalf("expected Beta approvals show offer to fail 404 common.not_found, got err=%v stderr=%s", err, errOut)
 	}
 	createdID := botB.ID
 	if _, err := rt.Sessions.ResolveBotOffer(ctx, *botA.HomeSessionID, offObj.OfferID, sessionsvc.ResolveBotOfferRequest{
@@ -723,7 +723,7 @@ func TestRealCLIBinaryBridgeFlowL1(t *testing.T) {
 	if out, errOut, err := runCLI(envB, "items", "show", itemObj.ID); err != nil || !strings.Contains(out, "L1 Shared Item") {
 		t.Fatalf("Beta items show after read share failed: err=%v stdout=%s stderr=%s", err, out, errOut)
 	}
-	if _, errOut, err := runCLI(envB, "items", "update", itemObj.ID, "--title", "Hijack"); err == nil || !strings.Contains(errOut, "WORK_ITEM_SCOPE_FORBIDDEN") {
+	if _, errOut, err := runCLI(envB, "items", "update", itemObj.ID, "--title", "Hijack"); err == nil || !strings.Contains(errOut, "auth.forbidden") {
 		t.Fatalf("expected Beta write on read share to fail 403, got err=%v stderr=%s", err, errOut)
 	}
 	if _, errOut, err := runCLI(envA, "items", "update", itemObj.ID, "--status", "needs_you"); err == nil || !strings.Contains(errOut, "INVALID_ARGS") {

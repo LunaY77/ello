@@ -19,7 +19,6 @@ package swarm
 
 import (
 	"encoding/json"
-	"net/http"
 	"strings"
 	"time"
 
@@ -29,17 +28,14 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// Swarm-specific structured domain errors returned across internal/public routes.
+// Swarm-specific structured domain errors returned across control-plane routes.
 var (
 	// ErrTaskAlreadyTerminal is returned (HTTP 409) when attempting to report
 	// progress or complete a task that has already reached a terminal state.
-	ErrTaskAlreadyTerminal = errno.New(
-		40927,
-		"TASK_ALREADY_TERMINAL",
-		http.StatusConflict,
-		false,
-		"Delegation task is already in a terminal state.",
-	)
+	ErrTaskAlreadyTerminal = errno.Conflict.
+		WithMessage("Delegation task is already in a terminal state.").
+		WithDetails(map[string]string{"reason": "task_already_terminal"}).
+		WithDiagnosis(errno.CategoryConflict, errno.StageService, "task_already_terminal")
 )
 
 // TaskStatus represents the persisted lifecycle state of a swarm_tasks row.

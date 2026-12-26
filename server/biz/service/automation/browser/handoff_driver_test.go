@@ -45,7 +45,7 @@ func (r *recordingInboxStore) CreateItem(_ context.Context, in botinbox.CreateIt
 }
 
 func (r *recordingInboxStore) GetItem(_ context.Context, _ string) (*botinbox.ItemView, error) {
-	return nil, errno.ResourceNotFound
+	return nil, errno.NotFound
 }
 
 func (r *recordingInboxStore) ListItems(_ context.Context, _ botinbox.ListOptions) (*botinbox.Page, error) {
@@ -390,7 +390,7 @@ func TestBrowserServiceHandoffAttributionInboxPayloadAndResume409(t *testing.T) 
 
 	// 6. Compatibility fallback: if an older inbox validator rejects the 12-field payload with
 	//    InboxInvalidPayload, browser retries once with the 4 base fields and succeeds.
-	legacyInbox := &recordingInboxStore{failOnceCode: errno.InboxInvalidPayload}
+	legacyInbox := &recordingInboxStore{failOnceCode: errno.ValidationError}
 	svcLegacy, _, legacyTabID := setupTestBrowserService(t, runner, legacyInbox)
 	mode = "payment_click"
 	if _, err := svcLegacy.ExecuteAction(ctx, legacyTabID, ActionRequest{

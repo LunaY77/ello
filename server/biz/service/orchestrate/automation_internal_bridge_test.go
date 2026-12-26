@@ -58,7 +58,7 @@ func TestInternalAutomationBotScopeIsolationAndGuardrails(t *testing.T) {
 	if err != nil || len(claudeOnly.Harnesses) != 1 || claudeOnly.Harnesses[0].HarnessID != "claude" {
 		t.Fatalf("InternalGetAutomationConstraints(claude) = (%+v, %v), want single claude entry", claudeOnly, err)
 	}
-	if _, err := eng.InternalGetAutomationConstraints(ctx, scopeA, automation.GetConstraintsOptions{BotID: strPtr(botB.BotID)}); !errors.Is(err, errno.Forbidden) {
+	if _, err := eng.InternalGetAutomationConstraints(ctx, scopeA, automation.GetConstraintsOptions{BotID: strPtr(botB.BotID)}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected 403 FORBIDDEN for cross-Bot constraints query, got %v", err)
 	}
 
@@ -68,7 +68,7 @@ func TestInternalAutomationBotScopeIsolationAndGuardrails(t *testing.T) {
 		BotID:       botB.BotID,
 		TriggerKind: automation.TriggerManual,
 		Prompt:      "nope",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected 403 FORBIDDEN for cross-Bot create, got %v", err)
 	}
 	if _, err := eng.InternalCreateAutomation(ctx, scopeA, automation.CreateAutomationInput{
@@ -76,7 +76,7 @@ func TestInternalAutomationBotScopeIsolationAndGuardrails(t *testing.T) {
 		TriggerKind:  automation.TriggerCron,
 		ScheduleExpr: strPtr("*/5 * * * *"),
 		Prompt:       "too fast",
-	}); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected 422 WORKFLOW_CLI_COMPLIANCE_VIOLATION for */5 on agy subscription, got %v", err)
 	}
 	if _, err := eng.InternalCreateAutomation(ctx, scopeA, automation.CreateAutomationInput{
@@ -85,7 +85,7 @@ func TestInternalAutomationBotScopeIsolationAndGuardrails(t *testing.T) {
 		ScheduleExpr:  strPtr("*/15 * * * *"),
 		OverlapPolicy: automation.OverlapParallel,
 		Prompt:        "parallel disallowed",
-	}); !errors.Is(err, errno.WorkflowCLIComplianceViolation) {
+	}); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("expected 422 WORKFLOW_CLI_COMPLIANCE_VIOLATION for parallel overlap on agy, got %v", err)
 	}
 
@@ -116,7 +116,7 @@ func TestInternalAutomationBotScopeIsolationAndGuardrails(t *testing.T) {
 	if err != nil || len(pageA.Items) != 1 || pageA.Items[0].ID != autoA.ID {
 		t.Fatalf("InternalListAutomations(botA) = (%+v, %v), want only autoA", pageA, err)
 	}
-	if _, err := eng.InternalListAutomations(ctx, scopeA, automation.ListAutomationsOptions{BotID: strPtr(botB.BotID)}); !errors.Is(err, errno.Forbidden) {
+	if _, err := eng.InternalListAutomations(ctx, scopeA, automation.ListAutomationsOptions{BotID: strPtr(botB.BotID)}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected 403 FORBIDDEN for cross-Bot list, got %v", err)
 	}
 
@@ -135,34 +135,34 @@ func TestInternalAutomationBotScopeIsolationAndGuardrails(t *testing.T) {
 	}
 
 	// 5. Cross-Bot access to autoA from scopeB -> 403 FORBIDDEN across all single-resource operations.
-	if _, err := eng.InternalGetAutomation(ctx, scopeB, autoA.ID); !errors.Is(err, errno.Forbidden) {
+	if _, err := eng.InternalGetAutomation(ctx, scopeB, autoA.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-Bot GetAutomation = %v, want 403 FORBIDDEN", err)
 	}
 	if _, err := eng.InternalUpdateAutomation(ctx, scopeB, autoA.ID, automation.UpdateAutomationInput{
 		ExpectedRevision: autoA.Revision,
 		Name:             strPtr("Hijacked"),
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-Bot UpdateAutomation = %v, want 403 FORBIDDEN", err)
 	}
-	if _, err := eng.InternalRunAutomation(ctx, scopeB, autoA.ID, automation.TriggerAutomationInput{Source: ports.AutomationSourceManual}); !errors.Is(err, errno.Forbidden) {
+	if _, err := eng.InternalRunAutomation(ctx, scopeB, autoA.ID, automation.TriggerAutomationInput{Source: ports.AutomationSourceManual}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-Bot RunAutomation = %v, want 403 FORBIDDEN", err)
 	}
-	if _, err := eng.InternalListAutomationRuns(ctx, scopeB, autoA.ID, automation.ListAutomationRunsOptions{}); !errors.Is(err, errno.Forbidden) {
+	if _, err := eng.InternalListAutomationRuns(ctx, scopeB, autoA.ID, automation.ListAutomationRunsOptions{}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-Bot ListAutomationRuns = %v, want 403 FORBIDDEN", err)
 	}
-	if _, err := eng.InternalGetAutomationRun(ctx, scopeB, autoA.ID, *trigA.AutomationRunID); !errors.Is(err, errno.Forbidden) {
+	if _, err := eng.InternalGetAutomationRun(ctx, scopeB, autoA.ID, *trigA.AutomationRunID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-Bot GetAutomationRun = %v, want 403 FORBIDDEN", err)
 	}
-	if err := eng.InternalDeleteAutomation(ctx, scopeB, autoA.ID); !errors.Is(err, errno.Forbidden) {
+	if err := eng.InternalDeleteAutomation(ctx, scopeB, autoA.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-Bot DeleteAutomation = %v, want 403 FORBIDDEN", err)
 	}
 
 	// Cross-automation run_id lookup under own automation -> 404 RESOURCE_NOT_FOUND.
-	if _, err := eng.InternalGetAutomationRun(ctx, scopeB, autoB.ID, *trigA.AutomationRunID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := eng.InternalGetAutomationRun(ctx, scopeB, autoB.ID, *trigA.AutomationRunID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("cross-automation run lookup = %v, want 404 RESOURCE_NOT_FOUND", err)
 	}
 	// Missing automation -> 404 RESOURCE_NOT_FOUND.
-	if _, err := eng.InternalGetAutomation(ctx, scopeA, "auto_missing"); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := eng.InternalGetAutomation(ctx, scopeA, "auto_missing"); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("missing automation lookup = %v, want 404 RESOURCE_NOT_FOUND", err)
 	}
 }
@@ -334,7 +334,7 @@ func TestInternalAutomationAssociatedResourceACLEnforcement(t *testing.T) {
 	}
 	for _, tc := range createForbiddenCases {
 		t.Run("create_"+tc.name, func(t *testing.T) {
-			if _, err := eng.InternalCreateAutomation(ctx, scopeA, tc.in); !errors.Is(err, errno.Forbidden) {
+			if _, err := eng.InternalCreateAutomation(ctx, scopeA, tc.in); !errors.Is(err, errno.AuthForbidden) {
 				t.Fatalf("%s: got %v, want 403 FORBIDDEN", tc.name, err)
 			}
 		})
@@ -344,7 +344,7 @@ func TestInternalAutomationAssociatedResourceACLEnforcement(t *testing.T) {
 	scopeBound := ports.CallerScope{RunID: "run_bound", SessionID: botA.SessionID, BotID: botA.BotID, ProjectID: &projDenied}
 	if _, err := eng.InternalCreateAutomation(ctx, scopeBound, automation.CreateAutomationInput{
 		Name: "Scope Mismatch", ProjectID: &projAllowed, TriggerKind: automation.TriggerManual, Prompt: "p",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("project-bound scope mismatch = %v, want 403 FORBIDDEN", err)
 	}
 
@@ -372,7 +372,7 @@ func TestInternalAutomationAssociatedResourceACLEnforcement(t *testing.T) {
 	}
 	for _, tc := range updateForbiddenCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := eng.InternalUpdateAutomation(ctx, scopeA, autoView.ID, tc.in); !errors.Is(err, errno.Forbidden) {
+			if _, err := eng.InternalUpdateAutomation(ctx, scopeA, autoView.ID, tc.in); !errors.Is(err, errno.AuthForbidden) {
 				t.Fatalf("%s: got %v, want 403 FORBIDDEN", tc.name, err)
 			}
 		})
@@ -466,7 +466,7 @@ func TestInternalAutomationZeroBindingDefaultBotProjectVisibility(t *testing.T) 
 		ProjectID:   &projArchived,
 		TriggerKind: automation.TriggerManual,
 		Prompt:      "Blocked archived",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("zero-binding default Bot on archived project = %v, want 403 FORBIDDEN", err)
 	}
 
@@ -478,7 +478,7 @@ func TestInternalAutomationZeroBindingDefaultBotProjectVisibility(t *testing.T) 
 		ProjectID:   &projB,
 		TriggerKind: automation.TriggerManual,
 		Prompt:      "Blocked projB",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("bot_projects-restricted Bot on projB = %v, want 403 FORBIDDEN", err)
 	}
 	scopeDefOwner := ports.CallerScope{RunID: "run_def", SessionID: botDefaultOwner.SessionID, BotID: botDefaultOwner.BotID}
@@ -487,7 +487,7 @@ func TestInternalAutomationZeroBindingDefaultBotProjectVisibility(t *testing.T) 
 		ProjectID:   &projB,
 		TriggerKind: automation.TriggerManual,
 		Prompt:      "Blocked projB",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("default_bot_id-bound Bot on projB = %v, want 403 FORBIDDEN", err)
 	}
 
@@ -507,7 +507,7 @@ func TestInternalAutomationZeroBindingDefaultBotProjectVisibility(t *testing.T) 
 		ProjectID:   &projB,
 		TriggerKind: automation.TriggerManual,
 		Prompt:      "Blocked projB",
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("project-locked run scope on projB = %v, want 403 FORBIDDEN", err)
 	}
 }
@@ -597,7 +597,7 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 		if errPeer != nil {
 			t.Fatalf("iter %d rev=1 peer patch unexpectedly failed: %v", iter, errPeer)
 		}
-		if !errors.Is(errConn, errno.RevisionConflict) && !errors.Is(errConn, errno.Forbidden) {
+		if !errors.Is(errConn, errno.RevisionConflict) && !errors.Is(errConn, errno.AuthForbidden) {
 			t.Fatalf("iter %d rev=2 conn patch = %v, want 409 REVISION_CONFLICT or 403 FORBIDDEN", iter, errConn)
 		}
 
@@ -606,7 +606,7 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 			ExpectedRevision:     2,
 			SetTargetConnectorID: true,
 			TargetConnectorID:    &connAllowed,
-		}); !errors.Is(rErr, errno.Forbidden) {
+		}); !errors.Is(rErr, errno.AuthForbidden) {
 			t.Fatalf("iter %d follow-up rev=2 conn patch = %v, want 403 FORBIDDEN", iter, rErr)
 		}
 
@@ -643,7 +643,7 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 	if _, err := eng.InternalUpdateAutomation(ctx, scopeA, autoReverify.ID, automation.UpdateAutomationInput{
 		ExpectedRevision: autoReverify.Revision,
 		DeliveryPolicy:   &always,
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("switching delivery_policy never->always with revoked connector ACL = %v, want 403 FORBIDDEN", err)
 	}
 
@@ -664,7 +664,7 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 	if _, err := eng.InternalUpdateAutomation(ctx, scopeA, autoReverify.ID, automation.UpdateAutomationInput{
 		ExpectedRevision: autoReverify.Revision,
 		Name:             strPtr("Retained Revoked Worktree"),
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("updating automation retaining revoked project/worktree = %v, want 403 FORBIDDEN", err)
 	}
 
@@ -678,10 +678,10 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 	if _, err := eng.InternalUpdateAutomation(ctx, scopeA, autoReverify.ID, automation.UpdateAutomationInput{
 		ExpectedRevision: autoReverify.Revision,
 		Name:             strPtr("Post-transfer Update"),
-	}); !errors.Is(err, errno.Forbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("post-transfer update by former owner = %v, want 403 FORBIDDEN", err)
 	}
-	if err := eng.InternalDeleteAutomation(ctx, scopeA, autoReverify.ID); !errors.Is(err, errno.Forbidden) {
+	if err := eng.InternalDeleteAutomation(ctx, scopeA, autoReverify.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("post-transfer delete by former owner = %v, want 403 FORBIDDEN", err)
 	}
 }

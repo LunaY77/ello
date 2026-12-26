@@ -648,21 +648,21 @@ func TestFullRuntimeAssembly199PublicAnd36InternalRoutes(t *testing.T) {
 	}
 
 	// Unified GitHub route rejects missing Run Token at middleware and
-	// deterministically returns 401 GITHUB_AUTH_ERROR when authenticated with
-	// an isolated empty GH_CONFIG_DIR (zero host gh login or network dependency).
+	// deterministically returns 502 connector.auth_error (origin: upstream) when
+	// authenticated with an isolated empty GH_CONFIG_DIR.
 	st, raw = doReq(http.MethodGet, rt.BaseURL+"/v1/github/status", "", nil, nil)
-	if st != http.StatusUnauthorized || strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
+	if st != http.StatusUnauthorized || strings.Contains(string(raw), "connector.auth_error") {
 		t.Fatalf("unauthenticated GET /v1/github/status = %d %s, want middleware 401", st, string(raw))
 	}
 	st, raw = doReq(http.MethodGet, rt.BaseURL+"/v1/github/status", runTok, nil, nil)
-	if st != http.StatusUnauthorized || !strings.Contains(string(raw), "GITHUB_AUTH_ERROR") {
-		t.Fatalf("authenticated offline GET /v1/github/status = %d %s, want 401 GITHUB_AUTH_ERROR", st, string(raw))
+	if st != http.StatusBadGateway || !strings.Contains(string(raw), "connector.auth_error") {
+		t.Fatalf("authenticated offline GET /v1/github/status = %d %s, want 502 connector.auth_error", st, string(raw))
 	}
 
-	// Forged swarm_id in request body must fail with 403 SWARM_SCOPE_FORBIDDEN.
+	// Forged swarm_id in request body must fail with 403 auth.forbidden.
 	st, raw = doReq(http.MethodPost, rt.BaseURL+"/v1/delegate/status", runTok, []byte(`{"swarm_id":"swarm_other_forged"}`), nil)
-	if st != http.StatusForbidden || !strings.Contains(string(raw), "SWARM_SCOPE_FORBIDDEN") {
-		t.Fatalf("forged swarm_id on /v1/delegate/status = %d %s, want 403 SWARM_SCOPE_FORBIDDEN", st, string(raw))
+	if st != http.StatusForbidden || !strings.Contains(string(raw), "auth.forbidden") {
+		t.Fatalf("forged swarm_id on /v1/delegate/status = %d %s, want 403 auth.forbidden", st, string(raw))
 	}
 
 	// 7. Verify clean graceful Shutdown leaves no background scheduler goroutine leak.
@@ -1114,12 +1114,12 @@ func TestForceStopHomeSessionResetCancelsRealActiveRun(t *testing.T) {
 		t.Fatal("timed out waiting for active run to start")
 	}
 
-	// force_stop=false must fail with 409 HOME_SESSION_BUSY.
+	// force_stop=false must fail with 409 common.resource_busy.
 	busyStatus, busyBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/bots/"+botView.ID+"/home-session/reset", rt.APIToken, map[string]any{
 		"force_stop": false,
 	})
-	if busyStatus != http.StatusConflict || !strings.Contains(string(busyBody), "HOME_SESSION_BUSY") {
-		t.Fatalf("expected 409 HOME_SESSION_BUSY, got %d (%s)", busyStatus, string(busyBody))
+	if busyStatus != http.StatusConflict || !strings.Contains(string(busyBody), "common.resource_busy") {
+		t.Fatalf("expected 409 common.resource_busy, got %d (%s)", busyStatus, string(busyBody))
 	}
 
 	// force_stop=true must immediately cancel the live active run and rotate the Home Chat.
@@ -1395,8 +1395,8 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 		"action":   "accept",
 		"decision": "deny",
 	})
-	if conflictInboxStatus != http.StatusBadRequest {
-		t.Fatalf("conflicting action+decision on /v1/inbox resolve expected 400, got %d (%s)", conflictInboxStatus, string(conflictInboxBody))
+	if conflictInboxStatus != http.StatusUnprocessableEntity {
+		t.Fatalf("conflicting action+decision on /v1/inbox resolve expected 422, got %d (%s)", conflictInboxStatus, string(conflictInboxBody))
 	}
 	clearStatus, clearBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+nullClearOffer.OfferID, rt.APIToken, map[string]any{
 		"action": "accept",

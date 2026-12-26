@@ -149,7 +149,7 @@ func (s *RunTokenStore) RegisterStatic(rawToken string, scope workitem.InternalC
 func (s *RunTokenStore) VerifyRunToken(_ context.Context, rawToken string) (*workitem.InternalCallerScope, error) {
 	trimmed := strings.TrimSpace(rawToken)
 	if trimmed == "" {
-		return nil, errno.Unauthorized.WithMessage("Missing ELLO_RUN_TOKEN.")
+		return nil, errno.AuthUnauthenticated.WithMessage("Missing ELLO_RUN_TOKEN.")
 	}
 	hash := hashRunToken(trimmed)
 	now := s.clock()
@@ -158,7 +158,7 @@ func (s *RunTokenStore) VerifyRunToken(_ context.Context, rawToken string) (*wor
 	entry, ok := s.byHash[hash]
 	if !ok || entry == nil {
 		s.mu.RUnlock()
-		return nil, errno.Unauthorized.WithMessage("Invalid or revoked ELLO_RUN_TOKEN.")
+		return nil, errno.AuthUnauthenticated.WithMessage("Invalid or revoked ELLO_RUN_TOKEN.")
 	}
 	expired := !now.Before(entry.expiresAt)
 	scopeCopy := cloneCallerScope(entry.scope)
@@ -166,7 +166,7 @@ func (s *RunTokenStore) VerifyRunToken(_ context.Context, rawToken string) (*wor
 
 	if expired {
 		s.Revoke(trimmed)
-		return nil, errno.Unauthorized.WithMessage("Expired ELLO_RUN_TOKEN.")
+		return nil, errno.AuthUnauthenticated.WithMessage("Expired ELLO_RUN_TOKEN.")
 	}
 	return &scopeCopy, nil
 }

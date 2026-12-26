@@ -50,7 +50,7 @@ type defaultTabVerifier struct {
 
 func (v defaultTabVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if rawToken != "ert_br_def_1" {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return &middleware.Principal{
 		Kind:       "agent_run",
@@ -61,7 +61,7 @@ func (v defaultTabVerifier) VerifyBearerToken(_ context.Context, rawToken, _ str
 }
 
 func (v defaultTabVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func TestAgentBrowserSnapshotAndScreenshotDefaultToLatestSessionTab(t *testing.T) {
@@ -158,19 +158,19 @@ func TestAgentBrowserSnapshotAndScreenshotDefaultToLatestSessionTab(t *testing.T
 		return w
 	}
 
-	// 1. Omitting browser_tab_id when session has no open tabs -> 400 INVALID_REQUEST + ello browser open hint.
+	// 1. Omitting browser_tab_id when session has no open tabs -> 400 common.invalid_request + ello browser open hint.
 	recNoTab := postAgent("/v1/browser/snapshot", `{}`)
 	if recNoTab.Code != http.StatusBadRequest ||
-		!strings.Contains(recNoTab.Body.String(), "INVALID_REQUEST") ||
+		!strings.Contains(recNoTab.Body.String(), "common.invalid_request") ||
 		!strings.Contains(recNoTab.Body.String(), "ello browser open --url") {
-		t.Fatalf("snapshot without open tab = (%d, %s), want 400 INVALID_REQUEST with open hint", recNoTab.Code, recNoTab.Body.String())
+		t.Fatalf("snapshot without open tab = (%d, %s), want 400 common.invalid_request with open hint", recNoTab.Code, recNoTab.Body.String())
 	}
 
 	recNoTabShot := postAgent("/v1/browser/action", `{"action":"screenshot"}`)
 	if recNoTabShot.Code != http.StatusBadRequest ||
-		!strings.Contains(recNoTabShot.Body.String(), "INVALID_REQUEST") ||
+		!strings.Contains(recNoTabShot.Body.String(), "common.invalid_request") ||
 		!strings.Contains(recNoTabShot.Body.String(), "ello browser open --url") {
-		t.Fatalf("screenshot without open tab = (%d, %s), want 400 INVALID_REQUEST with open hint", recNoTabShot.Code, recNoTabShot.Body.String())
+		t.Fatalf("screenshot without open tab = (%d, %s), want 400 common.invalid_request with open hint", recNoTabShot.Code, recNoTabShot.Body.String())
 	}
 
 	// 2. Open file:// without workspace roots -> 403 PATH_ACCESS_DENIED with 127.0.0.1 HTTP server alternative.

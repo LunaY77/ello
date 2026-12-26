@@ -35,7 +35,7 @@ func (e *Engine) InternalGetAutomationConstraints(
 	}
 	reqBotID := cleanOptionalTrimmed(opts.BotID)
 	if reqBotID != "" && reqBotID != callerBotID {
-		return nil, errno.Forbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q cannot inspect automation constraints for another bot %q.", callerBotID, reqBotID),
 		).WithDetails(map[string]string{
 			"caller_bot_id":    callerBotID,
@@ -78,7 +78,7 @@ func (e *Engine) InternalListAutomations(
 		return nil, err
 	}
 	if reqBotID := cleanOptionalTrimmed(opts.BotID); reqBotID != "" && reqBotID != callerBotID {
-		return nil, errno.Forbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q cannot list automations belonging to another bot %q.", callerBotID, reqBotID),
 		).WithDetails(map[string]string{
 			"caller_bot_id":    callerBotID,
@@ -98,14 +98,14 @@ func (e *Engine) InternalCreateAutomation(
 	in CreateAutomationInput,
 ) (*View, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	callerBotID, err := requireCallerBotID(scope)
 	if err != nil {
 		return nil, err
 	}
 	if reqBotID := strings.TrimSpace(in.BotID); reqBotID != "" && reqBotID != callerBotID {
-		return nil, errno.Forbidden.WithMessage(
+		return nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Bot %q cannot create automations for another bot %q.", callerBotID, reqBotID),
 		).WithDetails(map[string]string{
 			"caller_bot_id":    callerBotID,
@@ -153,10 +153,10 @@ func (e *Engine) InternalUpdateAutomation(
 	in UpdateAutomationInput,
 ) (*View, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	if in.ExpectedRevision < 1 {
-		return nil, errno.WorkflowValidationError.WithMessage("expected_revision must be >= 1.")
+		return nil, errno.ValidationError.WithMessage("expected_revision must be >= 1.")
 	}
 	callerBotID, err := requireCallerBotID(scope)
 	if err != nil {
@@ -200,7 +200,7 @@ func (e *Engine) InternalUpdateAutomation(
 		botRow, bErr := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(cur.BotID)).First()
 		if bErr != nil {
 			if errors.Is(bErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", cur.BotID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", cur.BotID))
 			}
 			return nil, bErr
 		}
@@ -291,7 +291,7 @@ func (e *Engine) InternalDeleteAutomation(
 	automationID string,
 ) error {
 	if e.IsDraining() {
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	callerBotID, err := requireCallerBotID(scope)
 	if err != nil {
@@ -350,7 +350,7 @@ func (e *Engine) InternalRunAutomation(
 	in TriggerAutomationInput,
 ) (*TriggerAutomationResponse, error) {
 	if e.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	if _, err := e.requireOwnedAutomation(ctx, scope, automationID); err != nil {
 		return nil, err
@@ -441,7 +441,7 @@ func classifyInternalUpdateMiss(ctx context.Context, tx *query.Query, automation
 func requireCallerBotID(scope ports.CallerScope) (string, error) {
 	botID := strings.TrimSpace(scope.BotID)
 	if botID == "" {
-		return "", errno.Forbidden.WithMessage("Authenticated run token scope is missing bot_id.")
+		return "", errno.AuthForbidden.WithMessage("Authenticated run token scope is missing bot_id.")
 	}
 	return botID, nil
 }
@@ -454,11 +454,11 @@ func cleanOptionalTrimmed(p *string) string {
 }
 
 func automationNotFoundErr(automationID string) error {
-	return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Automation %q was not found.", automationID))
+	return errno.NotFound.WithMessage(fmt.Sprintf("Automation %q was not found.", automationID))
 }
 
 func automationOwnershipForbiddenErr(callerBotID, automationID string) error {
-	return errno.Forbidden.WithMessage(
+	return errno.AuthForbidden.WithMessage(
 		fmt.Sprintf("Bot %q is not authorized to access automation %q.", callerBotID, automationID),
 	).WithDetails(map[string]string{
 		"caller_bot_id": callerBotID,

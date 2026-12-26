@@ -71,12 +71,12 @@ func (s *Service) ExecuteAutoTidy(ctx context.Context, tidyRunID string) (*TidyR
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory tidy run %q was not found.", tidyRunID))
 		}
 		return nil, err
 	}
 	if row.Status != string(TidyStatusRunning) {
-		return nil, errno.TidyRunStateConflict.WithMessage(
+		return nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Memory tidy run %q has status %q and cannot be executed (expected %q).", tidyRunID, row.Status, TidyStatusRunning),
 		)
 	}
@@ -248,7 +248,7 @@ func (s *Service) selectSessionsForAutoTidy(
 			First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q was not found for bot %q.", sid, botID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q was not found for bot %q.", sid, botID))
 			}
 			return nil, err
 		}

@@ -6,6 +6,7 @@ import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
 import "public/auth_options.proto";
+import "public/base.proto";
 
 option go_package = "public/orchestrate";
 
@@ -181,6 +182,8 @@ message AutomationRunView {
   optional string delivery_reason = 14;
   optional string output_preview = 15;
   optional string output_summary = 16;
+  optional string error_code = 17;
+  optional ello.public.base.ProblemDetail error = 18;
 }
 
 // AutomationRunPage returns cursor-paginated automation runs.

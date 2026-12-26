@@ -264,7 +264,7 @@ func DetectToSViolation(text string) *ToSMatch {
 	}
 	return &ToSMatch{
 		Reason:    reason,
-		ErrorCode: errno.TosViolation.Key,
+		ErrorCode: errno.HarnessPolicyViolation.Code,
 		AppealURL: appeal,
 	}
 }
@@ -274,24 +274,56 @@ func isGoogleSupportHost(host string) bool {
 	return h == "support.google.com" || h == "accounts.google.com" || h == "antigravity.google" || strings.HasSuffix(h, ".google.com")
 }
 
-// ClassifyError classifies AGY CLI/ACP error messages into canonical errno values.
-func ClassifyError(text string) *errno.ErrNo {
+// ClassifyError classifies AGY CLI/ACP error messages into canonical *errno.Error values.
+func ClassifyError(text string) *errno.Error {
 	if m := DetectToSViolation(text); m != nil {
-		e := errno.TosViolation.WithMessage(m.Reason)
-		return &e
+		return errno.HarnessPolicyViolation.
+			WithMessage(m.Reason).
+			WithDiag(errno.Diagnosis{
+				Category: errno.CategoryPolicy,
+				Stage:    errno.StageHarnessExec,
+				Reason:   "agy_tos_violation",
+				Provider: "agy",
+			})
 	}
 	lower := strings.ToLower(text)
 	if !isTransientAgyProbeError(nil, text) {
 		if isConfirmedAgyAuthMessage(text) || strings.Contains(lower, "oauth") {
-			e := errno.HarnessAuthRequired.WithMessage("AGY authentication required; sign in with Google via AGY auth flow.")
-			return &e
+			return errno.HarnessAuthRequired.
+				WithMessage("AGY authentication required; sign in with Google via AGY auth flow.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "agy_auth_required",
+					Provider: "agy",
+				})
 		}
 	}
 	quotaMarkers := []string{"429", "quota", "rate limit", "exhausted", "resource_exhausted"}
 	for _, m := range quotaMarkers {
 		if strings.Contains(lower, m) {
-			e := errno.HarnessQuotaExceeded.WithMessage("AGY quota or rate limit exceeded.")
-			return &e
+			return errno.UpstreamRateLimited.
+				WithMessage("AGY quota or rate limit exceeded.").
+				WithDetails(map[string]string{"provider": "agy"}).
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryUpstream,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "agy_rate_limited",
+					Provider: "agy",
+				})
+		}
+	}
+	overflowMarkers := []string{"context length", "context window", "maximum context", "too many tokens"}
+	for _, m := range overflowMarkers {
+		if strings.Contains(lower, m) {
+			return errno.HarnessContextOverflow.
+				WithMessage("AGY conversation context exceeds the model window.").
+				WithDiag(errno.Diagnosis{
+					Category: errno.CategoryValidation,
+					Stage:    errno.StageHarnessExec,
+					Reason:   "agy_context_overflow",
+					Provider: "agy",
+				})
 		}
 	}
 	return nil
@@ -326,7 +358,7 @@ func (cb *CircuitBreaker) Trip(reason, errorCode, appealURL string) core.Circuit
 	}
 	cb.reason = strings.TrimSpace(reason)
 	if errorCode == "" {
-		errorCode = errno.TosViolation.Key
+		errorCode = errno.HarnessPolicyViolation.Code
 	}
 	cb.errorCode = errorCode
 	if appealURL != "" {
@@ -337,7 +369,7 @@ func (cb *CircuitBreaker) Trip(reason, errorCode, appealURL string) core.Circuit
 	return cb.snapshotLocked()
 }
 
-// AssertClosed returns errno.TosViolation when tripped (incrementing blockedAttempts).
+// AssertClosed returns errno.HarnessPolicyViolation when tripped (incrementing blockedAttempts).
 func (cb *CircuitBreaker) AssertClosed() error {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
@@ -349,7 +381,7 @@ func (cb *CircuitBreaker) AssertClosed() error {
 	if msg == "" {
 		msg = "AGY circuit breaker is open; manual reset is required."
 	}
-	return errno.TosViolation.WithMessage(msg)
+	return errno.HarnessPolicyViolation.WithMessage(msg)
 }
 
 // IsOpen reports whether the breaker is currently tripped.

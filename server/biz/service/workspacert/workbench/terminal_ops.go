@@ -269,7 +269,7 @@ func (s *Service) TerminalWait(
 	// Handle already-reaped terminals gracefully when waiting for exit.
 	if term == nil {
 		if !req.WaitExit {
-			return nil, errno.WorkbenchProbeFailed.WithMessage("Terminal process has already exited.")
+			return nil, errno.UpstreamError.WithMessage("Terminal process has already exited.")
 		}
 		tail := ""
 		var exitCode *int
@@ -292,7 +292,7 @@ func (s *Service) TerminalWait(
 				if exitCode != nil {
 					details["exit_code"] = fmt.Sprintf("%d", *exitCode)
 				}
-				return nil, errno.WorkbenchProbeFailed.WithMessage(
+				return nil, errno.UpstreamError.WithMessage(
 					fmt.Sprintf("Process exited without matching wait_pattern %q.", waitRe.String()),
 				).WithDetails(details)
 			}
@@ -423,7 +423,7 @@ func (s *Service) TerminalKill(
 	var snap *wsterm.Snapshot
 	if term != nil {
 		snap, err = s.terminals.KillTerminal(ctx, termID, req.Grace)
-		if err != nil && !errors.Is(err, errno.ResourceNotFound) {
+		if err != nil && !errors.Is(err, errno.NotFound) {
 			return nil, err
 		}
 	}
@@ -686,7 +686,7 @@ func (s *Service) resolveScopedTerminal(
 
 	if meta != nil {
 		if meta.ownerScope != ownerScope {
-			return nil, nil, errno.WorkbenchScopeForbidden.WithMessage(
+			return nil, nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Terminal %q belongs to another bot/session scope.", terminalID),
 			)
 		}
@@ -703,7 +703,7 @@ func (s *Service) resolveScopedTerminal(
 		effWTID = "botws_" + botID
 	}
 	if term.WorktreeID() != effWTID {
-		return nil, nil, errno.WorkbenchScopeForbidden.WithMessage(
+		return nil, nil, errno.AuthForbidden.WithMessage(
 			fmt.Sprintf("Terminal %q belongs to another worktree scope.", terminalID),
 		)
 	}

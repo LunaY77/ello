@@ -219,7 +219,7 @@ func (s *Scanner) ScanWorktree(ctx context.Context, worktreeID string, forceRefr
 		w := s.db.ReaderQuery.Worktree
 		if _, err := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+				return nil, errno.NotFound.WithMessage("Worktree not found.").
 					WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 			}
 			return nil, fmt.Errorf("load worktree %q: %w", worktreeID, err)

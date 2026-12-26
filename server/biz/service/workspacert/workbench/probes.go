@@ -289,7 +289,7 @@ func (s *Service) prematureExitErr(terminalID string, exitCode int, acc []byte, 
 		raw = ring.Snapshot(true)
 	}
 	tail := extractTailLines(raw, s.redactor, MaxTailErrorLines)
-	return errno.WorkbenchProbeFailed.WithMessage(
+	return errno.UpstreamError.WithMessage(
 		fmt.Sprintf("Process exited prematurely (exit_code=%d) before readiness probe succeeded.", exitCode),
 	).WithDetails(map[string]string{
 		"terminal_id": terminalID,
@@ -306,7 +306,7 @@ func (s *Service) probeTimeoutErr(terminalID string, timeout time.Duration, acc 
 		}
 	}
 	tail := extractTailLines(raw, s.redactor, MaxTailErrorLines)
-	return errno.WorkbenchProbeFailed.WithMessage(
+	return errno.UpstreamError.WithMessage(
 		fmt.Sprintf("Readiness probe timed out after %.1fs.", timeout.Seconds()),
 	).WithDetails(map[string]string{
 		"terminal_id": terminalID,
@@ -441,7 +441,7 @@ func (s *Service) finishExitWait(
 	}
 	tail := wsterm.FormatTailOutput(raw, tailLines, s.redactor)
 	if waitPattern != nil && matchedPat == nil {
-		return exitProbeOutcome{}, errno.WorkbenchProbeFailed.WithMessage(
+		return exitProbeOutcome{}, errno.UpstreamError.WithMessage(
 			fmt.Sprintf("Process exited (exit_code=%d) without matching wait_pattern %q.", code, waitPattern.String()),
 		).WithDetails(map[string]string{
 			"terminal_id": terminalID,

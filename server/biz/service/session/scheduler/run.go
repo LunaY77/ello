@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,40 +29,30 @@ import (
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
-// ErrNoRecoverableRun is returned (HTTP 409 NO_RECOVERABLE_RUN) when
+// ErrNoRecoverableRun is returned (HTTP 409 common.conflict) when
 // ResumeSession is invoked on an idle session with no failed/interrupted run,
 // no pending queue items, and no fallback_model.
-var ErrNoRecoverableRun = errno.New(
-	40926,
-	"NO_RECOVERABLE_RUN",
-	http.StatusConflict,
-	false,
-	"Session has no interrupted or failed run to resume.",
-)
+var ErrNoRecoverableRun = errno.Conflict.
+	WithMessage("Session has no interrupted or failed run to resume.").
+	WithDetails(map[string]string{"reason": "no_recoverable_run"}).
+	WithDiagnosis(errno.CategoryConflict, errno.StageService, "no_recoverable_run")
 
 // ErrRunnerUnavailable is recorded when RunScheduler attempts to execute a run
 // without a wired RunnerPort implementation.
-var ErrRunnerUnavailable = errno.New(
-	50311,
-	"RUNNER_UNAVAILABLE",
-	http.StatusServiceUnavailable,
-	true,
-	"No harness runner is configured for this session scheduler.",
-)
+var ErrRunnerUnavailable = errno.ServiceUnavailable.
+	WithMessage("No harness runner is configured for this session scheduler.").
+	WithDetails(map[string]string{"reason": "runner_unavailable"}).
+	WithDiagnosis(errno.CategoryRuntime, errno.StageHarnessExec, "runner_unavailable")
 
-// ErrStopUnknown is returned (HTTP 503 STOP_UNKNOWN) when StopSession cannot
-// confirm that an active run or underlying harness process has exited after
-// graceful cancellation and ForceKill escalation.
-var ErrStopUnknown = errno.New(
-	50312,
-	"STOP_UNKNOWN",
-	http.StatusServiceUnavailable,
-	true,
-	"Could not confirm that the underlying run process exited after force kill.",
-)
+// ErrStopUnknown is returned (HTTP 503 session.stop_unknown) when StopSession
+// cannot confirm that an active run or underlying harness process has exited
+// after graceful cancellation and ForceKill escalation.
+var ErrStopUnknown = errno.SessionStopUnknown.
+	WithMessage("Could not confirm that the underlying run process exited after force kill.").
+	WithDiagnosis(errno.CategoryRuntime, errno.StageHarnessExec, "stop_unconfirmed")
 
 // ErrCodeServerRestarted is persisted on runs interrupted by an ello-server restart.
-const ErrCodeServerRestarted = "SERVER_RESTARTED"
+const ErrCodeServerRestarted = "common.service_unavailable"
 
 // IsNoReplyText reports whether an assistant response consists solely of the
 // single-turn silence marker NO_REPLY (ignoring surrounding whitespace).
@@ -566,14 +555,14 @@ func (s *RunScheduler) invokeRunner(
 	// an explicit RunStatusFailed with ErrRunnerUnavailable so callers and UI
 	// detect missing execution wiring immediately.
 	if s.runner == nil {
-		code := ErrRunnerUnavailable.Key
-		msg := ErrRunnerUnavailable.Message
+		code := ErrRunnerUnavailable.Code()
+		msg := ErrRunnerUnavailable.Detail()
 		s.logger.ErrorContext(ctx, "run cannot execute: scheduler runner is nil",
 			"run_id", active.runID,
 			"session_id", sessRow.ID,
 			"harness_id", string(active.harnessID),
 		)
-		s.publishError(sessRow.ID, active.harnessID, &active.runID, code, msg)
+		s.publishError(ctx, sessRow.ID, active.harnessID, &active.runID, ErrRunnerUnavailable)
 		return RunOutcome{
 			Status:       RunStatusFailed,
 			ErrorCode:    &code,
@@ -588,13 +577,21 @@ func (s *RunScheduler) invokeRunner(
 	handle, err := s.runner.StartRun(ctx, req)
 	if err != nil {
 		if traceID := tracer.ActiveTraceID(ctx); tracer.IsValidTraceID(traceID) {
+			active.mu.Lock()
+			active.traceID = traceID
+			active.mu.Unlock()
 			s.recordRunTraceID(ctx, active.runID, traceID, parentSpanID)
 		}
 		if ctx.Err() != nil {
-			return RunOutcome{Status: RunStatusCancelled}
+			code := errno.SessionRunCancelled.Code
+			return RunOutcome{Status: RunStatusCancelled, ErrorCode: &code}
+		}
+		appErr := errno.FromError(err)
+		code := appErr.Code()
+		if _, known := errno.AsError(err); !known {
+			code = errno.HarnessExecutionError.Code
 		}
 		msg := err.Error()
-		code := "HARNESS_PROCESS_ERROR"
 		return RunOutcome{Status: RunStatusFailed, ErrorCode: &code, ErrorMessage: &msg}
 	}
 
@@ -605,6 +602,9 @@ func (s *RunScheduler) invokeRunner(
 		}
 	}
 	if traceID := tracer.ActiveTraceID(spanCtx); tracer.IsValidTraceID(traceID) {
+		active.mu.Lock()
+		active.traceID = traceID
+		active.mu.Unlock()
 		s.recordRunTraceID(ctx, active.runID, traceID, parentSpanID)
 	}
 
@@ -629,11 +629,18 @@ func (s *RunScheduler) invokeRunner(
 		// persistence writes the interrupted output to the session journal.
 		if ctx.Err() != nil {
 			outcome.Status = RunStatusCancelled
+			if outcome.ErrorCode == nil {
+				code := errno.SessionRunCancelled.Code
+				outcome.ErrorCode = &code
+			}
 			return outcome
 		}
 		outcome.Status = RunStatusFailed
 		if outcome.ErrorCode == nil {
-			code := "HARNESS_PROCESS_ERROR"
+			code := errno.HarnessExecutionError.Code
+			if appErr, known := errno.AsError(waitErr); known {
+				code = appErr.Code()
+			}
 			outcome.ErrorCode = &code
 		}
 		if outcome.ErrorMessage == nil {
@@ -1418,7 +1425,7 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 	}
 	sessRow, err := s.RequireSession(ctx, sessionID)
 	if err != nil {
-		if !errors.Is(err, errno.ResourceNotFound) {
+		if !errors.Is(err, errno.NotFound) {
 			s.logger.ErrorContext(ctx, "failed to load session while draining queue", "session_id", sessionID, "error", err)
 		}
 		return
@@ -1430,7 +1437,9 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 		Find()
 	if err != nil {
 		s.logger.ErrorContext(ctx, "failed to query queued items for drain", "session_id", sessionID, "error", err)
-		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to load queued messages: %v", err))
+		s.publishError(ctx, sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil,
+			errno.InternalError.WithMessage("Failed to load queued messages.").WithCause(err).
+				WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "queue_dispatch_failed"))
 		return
 	}
 	now := s.db.NowISO()
@@ -1450,7 +1459,9 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 	consumedRows, consumedNodes, runID, err := s.consumeQueuedBatchLocked(ctx, sessRow, batchRows, batchInputs)
 	if err != nil {
 		s.logger.ErrorContext(ctx, "failed to consume queued batch for drain", "session_id", sessionID, "queue_item_id", batchRows[0].ID, "batch_size", len(batchRows), "error", err)
-		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to prepare queued message: %v", err))
+		s.publishError(ctx, sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), nil,
+			errno.InternalError.WithMessage("Failed to prepare queued message.").WithCause(err).
+				WithDiagnosis(errno.CategoryStorage, errno.StageDALTx, "queue_dispatch_failed"))
 		return
 	}
 	leadRow := consumedRows[0]
@@ -1465,7 +1476,8 @@ func (s *RunScheduler) drainNextQueuedItem(ctx context.Context, sessionID string
 		for _, row := range consumedRows {
 			s.rollbackConsumedQueueItemLocked(ctx, sessRow, row.ID, err)
 		}
-		s.publishError(sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), &runID, "QUEUE_DISPATCH_FAILED", fmt.Sprintf("Failed to start queued run: %v", err))
+		s.publishError(ctx, sessionID, sse.NormalizeHarnessID(sessRow.HarnessID), &runID,
+			errno.FromError(err).WithMessage("Failed to start queued run.").WithCause(err))
 		return
 	}
 	s.onQueueItemsDispatched(ctx, sessRow, consumedRows, runID, consumedNodes)

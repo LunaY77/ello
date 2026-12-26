@@ -377,7 +377,7 @@ func (m *botMemoryBridge) Read(ctx context.Context, name string) (builtin.Memory
 	if err == nil && detail != nil {
 		return toBuiltinMemoryEntry(detail, "global"), nil
 	}
-	if strings.TrimSpace(m.projectID) != "" && (errors.Is(err, errno.MemoryNotFound) || errors.Is(err, errno.ResourceNotFound)) {
+	if strings.TrimSpace(m.projectID) != "" && errors.Is(err, errno.NotFound) {
 		if projDetail, pErr := m.svc.GetProjectTopic(ctx, m.projectID, trimmed); pErr == nil && projDetail != nil {
 			return toBuiltinMemoryEntry(projDetail, "project"), nil
 		}
@@ -454,7 +454,7 @@ func (m *botMemoryBridge) Delete(ctx context.Context, name, expectedRevision str
 		return builtin.MemoryWriteResult{Name: cleanTopic, Operation: "deleted"}, nil
 	}
 	err := m.svc.DeleteBotTopic(ctx, m.botID, trimmed, expectedRevision)
-	if err != nil && strings.TrimSpace(m.projectID) != "" && (errors.Is(err, errno.MemoryNotFound) || errors.Is(err, errno.ResourceNotFound)) {
+	if err != nil && strings.TrimSpace(m.projectID) != "" && errors.Is(err, errno.NotFound) {
 		if pErr := m.svc.DeleteProjectTopic(ctx, m.projectID, trimmed, expectedRevision); pErr == nil {
 			return builtin.MemoryWriteResult{Name: trimmed, Operation: "deleted"}, nil
 		}

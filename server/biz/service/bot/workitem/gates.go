@@ -28,7 +28,7 @@ func assertLegalTransition(row *model.WorkItem, target Status, force, allowReope
 		if allowReopen && target == StatusInProgress {
 			return nil
 		}
-		return errno.WorkItemIllegalTransition.WithMessage(
+		return errno.Conflict.WithMessage(
 			fmt.Sprintf("Work item %q cannot transition from terminal status %q to %q.", row.ID, current, target),
 		).WithDetails(map[string]string{
 			"item_id":     row.ID,
@@ -37,7 +37,7 @@ func assertLegalTransition(row *model.WorkItem, target Status, force, allowReope
 		})
 	}
 	if current == StatusNeedsYou && target == StatusWaiting {
-		return errno.WorkItemIllegalTransition.WithMessage(
+		return errno.Conflict.WithMessage(
 			fmt.Sprintf("Work item %q is in 'needs_you' and cannot be overwritten by 'waiting'; answer or cancel the pending ask first.", row.ID),
 		).WithDetails(map[string]string{
 			"item_id":     row.ID,
@@ -114,7 +114,7 @@ func enforceDoneClosingGatesInTx(
 ) (string, error) {
 	if force {
 		if forceReason == nil || strings.TrimSpace(*forceReason) == "" {
-			return "", errno.WorkItemGateFailed.WithMessage("force=true requires a non-empty force_reason.")
+			return "", errno.Conflict.WithMessage("force=true requires a non-empty force_reason.")
 		}
 		return appendSystemEventWithIDInTx(
 			ctx,
@@ -133,7 +133,7 @@ func enforceDoneClosingGatesInTx(
 		return "", err
 	}
 	if len(failed) > 0 {
-		return "", errno.WorkItemGateFailed.WithMessage(
+		return "", errno.Conflict.WithMessage(
 			fmt.Sprintf("Work item %q cannot be marked done: %s", row.ID, strings.Join(failed, "; ")),
 		).WithDetails(map[string]string{
 			"item_id":       row.ID,

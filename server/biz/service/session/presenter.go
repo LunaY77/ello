@@ -123,7 +123,7 @@ func EncodeSessionCursor(pinned int64, updatedAt, sessionID string) string {
 	return base64.URLEncoding.EncodeToString([]byte(raw))
 }
 
-// DecodeSessionCursor strictly decodes a session list cursor or returns errno.InvalidCursor.
+// DecodeSessionCursor strictly decodes a session list cursor or returns errno.InvalidRequest.
 // When cursor is blank, it returns (Cursor{}, false, nil).
 func DecodeSessionCursor(cursor string) (Cursor, bool, error) {
 	if strings.TrimSpace(cursor) == "" {
@@ -131,15 +131,15 @@ func DecodeSessionCursor(cursor string) (Cursor, bool, error) {
 	}
 	decoded, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return Cursor{}, false, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
+		return Cursor{}, false, errno.InvalidRequest.WithMessage("Invalid session pagination cursor.")
 	}
 	parts := strings.Split(string(decoded), "|")
 	if len(parts) != 3 || parts[1] == "" || parts[2] == "" {
-		return Cursor{}, false, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
+		return Cursor{}, false, errno.InvalidRequest.WithMessage("Invalid session pagination cursor.")
 	}
 	pinned, err := strconv.ParseInt(parts[0], 10, 64)
 	if err != nil || (pinned != 0 && pinned != 1) {
-		return Cursor{}, false, errno.InvalidCursor.WithMessage("Invalid session pagination cursor.")
+		return Cursor{}, false, errno.InvalidRequest.WithMessage("Invalid session pagination cursor.")
 	}
 	return Cursor{
 		Pinned:    pinned,
@@ -153,7 +153,7 @@ func EncodeSeqCursor(seq int64) string {
 	return base64.URLEncoding.EncodeToString([]byte(strconv.FormatInt(seq, 10)))
 }
 
-// DecodeSeqCursor strictly decodes a record seq cursor or returns errno.InvalidCursor.
+// DecodeSeqCursor strictly decodes a record seq cursor or returns errno.InvalidRequest.
 // When cursor is blank, it returns (0, false, nil).
 func DecodeSeqCursor(cursor string) (int64, bool, error) {
 	if strings.TrimSpace(cursor) == "" {
@@ -161,11 +161,11 @@ func DecodeSeqCursor(cursor string) (int64, bool, error) {
 	}
 	decoded, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return 0, false, errno.InvalidCursor.WithMessage("Invalid record pagination cursor.")
+		return 0, false, errno.InvalidRequest.WithMessage("Invalid record pagination cursor.")
 	}
 	val, err := strconv.ParseInt(string(decoded), 10, 64)
 	if err != nil || val < 0 {
-		return 0, false, errno.InvalidCursor.WithMessage("Invalid record pagination cursor.")
+		return 0, false, errno.InvalidRequest.WithMessage("Invalid record pagination cursor.")
 	}
 	return val, true, nil
 }
@@ -982,7 +982,7 @@ func compileBotSegment(ctx context.Context, db *dal.DBPair, pos int, seg Message
 	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage("Mentioned bot was not found.")
+			return errno.NotFound.WithMessage("Mentioned bot was not found.")
 		}
 		return fmt.Errorf("resolve bot mention: %w", err)
 	}
@@ -1195,7 +1195,7 @@ func expandCodeCommentBatchPart(
 		return nil, nil, errno.InvalidRequest.WithMessage("Invalid code_comment_batch part.")
 	}
 	if len(wire.CommentIDs) == 0 || len(wire.CommentIDs) > maxCodeCommentBatchIDs {
-		return nil, nil, errno.InvalidCodeComment.WithMessage(
+		return nil, nil, errno.InvalidRequest.WithMessage(
 			fmt.Sprintf("code_comment_batch comment_ids must contain between 1 and %d entries.", maxCodeCommentBatchIDs),
 		)
 	}
@@ -1204,7 +1204,7 @@ func expandCodeCommentBatchPart(
 	for _, rawID := range wire.CommentIDs {
 		cid := strings.TrimSpace(rawID)
 		if cid == "" {
-			return nil, nil, errno.InvalidCodeComment.WithMessage("code_comment_batch comment_ids must not contain empty IDs.")
+			return nil, nil, errno.InvalidRequest.WithMessage("code_comment_batch comment_ids must not contain empty IDs.")
 		}
 		if _, dup := seen[cid]; !dup {
 			seen[cid] = struct{}{}
@@ -1240,12 +1240,12 @@ func expandCodeCommentBatchPart(
 	for _, cid := range uniqueIDs {
 		row, ok := byID[cid]
 		if !ok || row == nil {
-			return nil, nil, errno.ResourceNotFound.WithMessage("Code comment not found.").
+			return nil, nil, errno.NotFound.WithMessage("Code comment not found.").
 				WithDetails(map[string]string{"entity": "code_comment", "entity_id": cid})
 		}
 		if sessRow != nil && row.SessionID != sessRow.ID &&
 			(sessRow.ProjectID == nil || row.ProjectID != *sessRow.ProjectID) {
-			return nil, nil, errno.InvalidCodeComment.WithMessage(
+			return nil, nil, errno.InvalidRequest.WithMessage(
 				fmt.Sprintf("Code comment %q does not belong to session %q.", cid, sessRow.ID),
 			)
 		}

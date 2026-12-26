@@ -40,7 +40,6 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
-	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/github"
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
@@ -86,7 +85,6 @@ type App struct {
 	Mailbox        *mailbox.Service
 	Automations    *automation.Engine
 	Browser        *browser.Service
-	Computer       *computer.Service
 	Connectors     *core.Manager
 	GitHub         *github.Service
 	RecoveryReport scheduler.StartupRecoveryReport
@@ -378,7 +376,6 @@ func buildAppInstance(
 		Mailbox:        domains.mailboxSvc,
 		Automations:    domains.automationEngine,
 		Browser:        domains.browserSvc,
-		Computer:       domains.computerSvc,
 		Connectors:     domains.connectorMgr,
 		GitHub:         domains.githubSvc,
 		RecoveryReport: domains.recoveryReport,

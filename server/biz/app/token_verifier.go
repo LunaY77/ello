@@ -33,7 +33,7 @@ func newCompositeTokenVerifier(devices middleware.TokenVerifier, runTokens *RunT
 func (v *compositeTokenVerifier) VerifyBearerToken(ctx context.Context, rawToken, clientIP string) (*middleware.Principal, error) {
 	if strings.HasPrefix(rawToken, RunTokenPrefix) && v.runTokens != nil {
 		if !middleware.IsLoopbackIPString(clientIP) {
-			return nil, errno.Forbidden.
+			return nil, errno.AuthForbidden.
 				WithMessage("Agent run tokens are only accepted over loopback or Unix domain socket connections.").
 				WithDetails(map[string]string{"reason": "agent_run_loopback_required"})
 		}
@@ -49,7 +49,7 @@ func (v *compositeTokenVerifier) VerifyBearerToken(ctx context.Context, rawToken
 		}, nil
 	}
 	if v.devices == nil {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return v.devices.VerifyBearerToken(ctx, rawToken, clientIP)
 }
@@ -57,7 +57,7 @@ func (v *compositeTokenVerifier) VerifyBearerToken(ctx context.Context, rawToken
 // VerifyStreamTicket delegates short-lived SSE/WS ticket validation to DeviceAuthService.
 func (v *compositeTokenVerifier) VerifyStreamTicket(ctx context.Context, ticket, channel string) (*middleware.Principal, error) {
 	if v.devices == nil {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return v.devices.VerifyStreamTicket(ctx, ticket, channel)
 }

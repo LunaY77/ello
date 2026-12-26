@@ -61,7 +61,7 @@ func (m *Manager) StartEnabled(ctx context.Context) int {
 
 // Start hot-starts a connector adapter, updates persisted connection state,
 // and returns the refreshed view. Starting an already active connector returns
-// errno.ConnectorStateError; starting a disabled connector returns errno.ConnectorInvalidConfig.
+// errno.ResourceBusy; starting a disabled connector returns errno.ValidationError.
 func (m *Manager) Start(ctx context.Context, connectorID string) (*View, error) {
 	if err := m.assertAccepting(); err != nil {
 		return nil, err
@@ -74,12 +74,12 @@ func (m *Manager) Start(ctx context.Context, connectorID string) (*View, error) 
 		return nil, err
 	}
 	if row.Enabled == 0 {
-		return nil, errno.ConnectorInvalidConfig.
+		return nil, errno.ValidationError.
 			WithMessage(fmt.Sprintf("Connector %q is disabled; enable it before starting.", connectorID)).
 			WithDetails(map[string]string{"connector_id": connectorID})
 	}
 	if m.isRunning(connectorID) || row.ConnectionState == string(StateConnected) || row.ConnectionState == string(StateConnecting) {
-		return nil, errno.ConnectorStateError.
+		return nil, errno.ResourceBusy.
 			WithMessage(fmt.Sprintf("Connector %q is already %s.", connectorID, row.ConnectionState)).
 			WithDetails(map[string]string{"connector_id": connectorID, "state": row.ConnectionState})
 	}
@@ -95,7 +95,7 @@ func (m *Manager) Start(ctx context.Context, connectorID string) (*View, error) 
 
 // Stop hot-stops a running connector adapter and persists disconnected state.
 // Stopping a connector that is already disconnected and not running returns
-// errno.ConnectorStateError.
+// errno.ResourceBusy.
 func (m *Manager) Stop(ctx context.Context, connectorID string) (*View, error) {
 	unlock := m.lockConnector(connectorID)
 	defer unlock()
@@ -105,7 +105,7 @@ func (m *Manager) Stop(ctx context.Context, connectorID string) (*View, error) {
 		return nil, err
 	}
 	if !m.isRunning(connectorID) && row.ConnectionState == string(StateDisconnected) {
-		return nil, errno.ConnectorStateError.
+		return nil, errno.ResourceBusy.
 			WithMessage(fmt.Sprintf("Connector %q is already disconnected.", connectorID)).
 			WithDetails(map[string]string{"connector_id": connectorID, "state": row.ConnectionState})
 	}
@@ -132,7 +132,7 @@ func (m *Manager) Reconnect(ctx context.Context, connectorID string) (*View, err
 		return nil, err
 	}
 	if row.Enabled == 0 {
-		return nil, errno.ConnectorInvalidConfig.
+		return nil, errno.ValidationError.
 			WithMessage(fmt.Sprintf("Connector %q is disabled; enable it before reconnecting.", connectorID)).
 			WithDetails(map[string]string{"connector_id": connectorID})
 	}
@@ -267,7 +267,7 @@ func (m *Manager) isRunning(connectorID string) bool {
 //   - m.running[row.ID] is inserted before adapter.Connect so inbound callbacks
 //     or concurrent health probes see the active adapter immediately, and removed
 //     atomically if Connect returns any error.
-//   - Every non-nil Connect failure (whether errno.ErrNo or raw network/SDK/timeout
+//   - Every non-nil Connect failure (whether *errno.Error or raw network/SDK/timeout
 //     error) is scrubbed with extraSecrets, persisted as StateError (logging any
 //     DB write failure), and returned to the caller—never silently swallowed as nil.
 func (m *Manager) startAdapterUnlocked(ctx context.Context, row *model.Connector) error {
@@ -326,13 +326,13 @@ func (m *Manager) startAdapterUnlocked(ctx context.Context, row *model.Connector
 				"err", persistErr,
 			)
 		}
-		var appErr errno.ErrNo
-		if errors.As(connectErr, &appErr) {
-			return appErr.WithMessage(ScrubWithExtra(m.redactor, appErr.Message, extraSecrets...))
+		if appErr, ok := errno.AsError(connectErr); ok {
+			return appErr.WithMessage(ScrubWithExtra(m.redactor, appErr.Detail(), extraSecrets...))
 		}
 		return errno.ServiceUnavailable.
 			WithMessage(fmt.Sprintf("Failed to connect connector %q: %s", row.ID, safeErr)).
-			WithDetails(map[string]string{"connector_id": row.ID, "state": string(StateError)})
+			WithDetails(map[string]string{"connector_id": row.ID, "state": string(StateError), "reason": "connector_connect_failed"}).
+			WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, "connector_connect_failed")
 	}
 
 	health := adapter.Health(ctx)

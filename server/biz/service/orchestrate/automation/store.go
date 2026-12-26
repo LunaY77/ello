@@ -55,10 +55,10 @@ type automationMergedUpdate struct {
 func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationInput) (*model.Automation, bool, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" || utf8.RuneCountInString(name) > 120 {
-		return nil, false, errno.WorkflowValidationError.WithMessage("name length must be between 1 and 120 characters.")
+		return nil, false, errno.ValidationError.WithMessage("name length must be between 1 and 120 characters.")
 	}
 	if strings.TrimSpace(in.Prompt) == "" {
-		return nil, false, errno.WorkflowValidationError.WithMessage("prompt must not be empty.")
+		return nil, false, errno.ValidationError.WithMessage("prompt must not be empty.")
 	}
 	if !isValidTriggerKind(in.TriggerKind) {
 		return nil, false, invalidTriggerKindError(in.TriggerKind)
@@ -82,7 +82,7 @@ func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationI
 		precheckTimeout = DefaultPrecheckTimeoutS
 	}
 	if precheckTimeout < 1 || precheckTimeout > 300 {
-		return nil, false, errno.WorkflowValidationError.WithMessage("precheck_timeout_s must be between 1 and 300.")
+		return nil, false, errno.ValidationError.WithMessage("precheck_timeout_s must be between 1 and 300.")
 	}
 
 	botRow, err := e.requireBot(ctx, strings.TrimSpace(in.BotID))
@@ -125,7 +125,7 @@ func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationI
 	deadlineAt := ports.CleanOptionalText(in.DeadlineAt)
 	if deadlineAt != nil {
 		if _, pErr := dal.ParseISO(*deadlineAt); pErr != nil {
-			return nil, false, errno.WorkflowInvalidSchedule.WithMessage("deadline_at must be a valid RFC3339 timestamp.")
+			return nil, false, errno.ValidationError.WithMessage("deadline_at must be a valid RFC3339 timestamp.")
 		}
 	}
 	normFilter, fErr := ports.NormalizeJSONObject(in.EventFilter, true)
@@ -204,19 +204,19 @@ func (e *Engine) mergeAndValidateAutomationUpdateOnQuery(
 	if in.Name != nil {
 		trimmed := strings.TrimSpace(*in.Name)
 		if trimmed == "" || utf8.RuneCountInString(trimmed) > 120 {
-			return out, errno.WorkflowValidationError.WithMessage("name length must be between 1 and 120 characters.")
+			return out, errno.ValidationError.WithMessage("name length must be between 1 and 120 characters.")
 		}
 		out.name = &trimmed
 	}
 	if in.Prompt != nil {
 		if strings.TrimSpace(*in.Prompt) == "" {
-			return out, errno.WorkflowValidationError.WithMessage("prompt must not be empty.")
+			return out, errno.ValidationError.WithMessage("prompt must not be empty.")
 		}
 		out.prompt = in.Prompt
 	}
 	if in.PrecheckTimeoutS != nil {
 		if *in.PrecheckTimeoutS < 1 || *in.PrecheckTimeoutS > 300 {
-			return out, errno.WorkflowValidationError.WithMessage("precheck_timeout_s must be between 1 and 300.")
+			return out, errno.ValidationError.WithMessage("precheck_timeout_s must be between 1 and 300.")
 		}
 		out.precheckTimeoutS = in.PrecheckTimeoutS
 	}
@@ -369,12 +369,12 @@ func buildAutomationUpdateAssigns(tx *query.Query, m automationMergedUpdate, nex
 
 func (e *Engine) requireBot(ctx context.Context, botID string) (*model.Bot, error) {
 	if botID == "" {
-		return nil, errno.WorkflowValidationError.WithMessage("bot_id must not be empty.")
+		return nil, errno.ValidationError.WithMessage("bot_id must not be empty.")
 	}
 	row, err := e.db.ReaderQuery.Bot.WithContext(ctx).Where(e.db.ReaderQuery.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return nil, err
 	}
@@ -402,7 +402,7 @@ func (e *Engine) validateAutomationReferencesOnQuery(ctx context.Context, q *que
 	if projectID != nil {
 		if _, err := q.Project.WithContext(ctx).Where(q.Project.ID.Eq(*projectID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Project %q was not found.", *projectID))
+				return errno.NotFound.WithMessage(fmt.Sprintf("Project %q was not found.", *projectID))
 			}
 			return err
 		}
@@ -411,12 +411,12 @@ func (e *Engine) validateAutomationReferencesOnQuery(ctx context.Context, q *que
 		wt, err := q.Worktree.WithContext(ctx).Where(q.Worktree.ID.Eq(*worktreeID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Worktree %q was not found.", *worktreeID))
+				return errno.NotFound.WithMessage(fmt.Sprintf("Worktree %q was not found.", *worktreeID))
 			}
 			return err
 		}
 		if projectID != nil && wt.ProjectID != *projectID {
-			return errno.WorkflowValidationError.WithMessage(
+			return errno.ValidationError.WithMessage(
 				fmt.Sprintf("Worktree %q does not belong to project %q.", *worktreeID, *projectID),
 			)
 		}
@@ -424,7 +424,7 @@ func (e *Engine) validateAutomationReferencesOnQuery(ctx context.Context, q *que
 	if connectorID != nil {
 		if _, err := q.Connector.WithContext(ctx).Where(q.Connector.ID.Eq(*connectorID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", *connectorID))
+				return errno.NotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", *connectorID))
 			}
 			return err
 		}

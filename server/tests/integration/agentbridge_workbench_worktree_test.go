@@ -77,7 +77,7 @@ func (v runStoreTokenVerifier) VerifyBearerToken(ctx context.Context, rawToken, 
 }
 
 func (runStoreTokenVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func initBridgeTestGitRepo(t *testing.T, dir string) {

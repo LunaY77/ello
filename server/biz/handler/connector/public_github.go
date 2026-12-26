@@ -28,7 +28,7 @@ func callerPublicConnectorAgentScope(ctx context.Context, c *app.RequestContext)
 		scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 	}
 	if scope == nil || strings.TrimSpace(scope.BotID) == "" {
-		return nil, true, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+		return nil, true, errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 	}
 	return connScopeFromAgentScope(scope), true, nil
 }
@@ -70,7 +70,7 @@ func (h *Handler) GetGitHubPR(ctx context.Context, c *app.RequestContext) {
 	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *connmodel.PublicGitHubPRRequest) (conngh.PRViewResult, error) {
 		ref := strings.TrimSpace(req.GetRef())
 		if ref == "" {
-			return conngh.PRViewResult{}, errno.GitHubValidationError.WithMessage("Query parameter 'ref' is required.")
+			return conngh.PRViewResult{}, errno.ValidationError.WithMessage("Query parameter 'ref' is required.")
 		}
 		scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.pr_view", ref)
 		if err != nil {
@@ -125,7 +125,7 @@ func (h *Handler) execWatchGitHubPR(
 	}
 	subject := strings.TrimSpace(req.GetSubject())
 	if subject == "" {
-		return conngh.WatchPRView{}, errno.GitHubValidationError.WithMessage("subject is required.")
+		return conngh.WatchPRView{}, errno.ValidationError.WithMessage("subject is required.")
 	}
 	scope, check, err := h.authorizePublicGitHubAgent(ctx, c, "github.watch_pr", subject)
 	if err != nil {
@@ -169,7 +169,7 @@ func (h *Handler) resolveWatchPRTarget(
 ) (botID string, sessionID *string, err error) {
 	if scope == nil {
 		if rawBot == "" {
-			return "", nil, errno.GitHubValidationError.WithMessage("bot is required when registering watch-pr as an operator.")
+			return "", nil, errno.ValidationError.WithMessage("bot is required when registering watch-pr as an operator.")
 		}
 		resolvedID, rErr := h.github.ResolveBotIdentifier(ctx, rawBot)
 		if rErr != nil {
@@ -184,8 +184,8 @@ func (h *Handler) resolveWatchPRTarget(
 			return "", nil, rErr
 		}
 		if resolvedID != scope.BotID {
-			denied := errno.GitHubForbiddenOperation.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope.")
-			h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeDenied, denied.Message)
+			denied := errno.AuthForbidden.WithMessage("Cannot register watch-pr for a different bot than the authenticated scope.")
+			h.recordGitHubAudit(ctx, check, scope, "github.watch_pr", subject, conncore.AuditOutcomeDenied, denied.Detail())
 			return "", nil, denied
 		}
 	}
@@ -228,7 +228,7 @@ func (h *Handler) requireGitHub(checkDraining bool) error {
 		return errno.ServiceUnavailable.WithMessage("GitHub service is not configured.")
 	}
 	if checkDraining && h.checkDraining() {
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	return nil
 }

@@ -81,7 +81,7 @@ type ConstraintsView struct {
 }
 
 func invalidTriggerKindError(val TriggerKind) error {
-	return errno.WorkflowValidationError.WithMessage(
+	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Invalid trigger_kind %q. Allowed values: %s.", val, AllowedTriggerKindsPipe),
 	).WithDetails(map[string]string{
 		"field":      "trigger_kind",
@@ -91,7 +91,7 @@ func invalidTriggerKindError(val TriggerKind) error {
 }
 
 func invalidOverlapPolicyError(val OverlapPolicy) error {
-	return errno.WorkflowValidationError.WithMessage(
+	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Invalid overlap_policy %q. Allowed values: %s.", val, AllowedOverlapPoliciesPipe),
 	).WithDetails(map[string]string{
 		"field":      "overlap_policy",
@@ -101,7 +101,7 @@ func invalidOverlapPolicyError(val OverlapPolicy) error {
 }
 
 func invalidDeliveryPolicyError(val DeliveryPolicy) error {
-	return errno.WorkflowValidationError.WithMessage(
+	return errno.ValidationError.WithMessage(
 		fmt.Sprintf("Invalid delivery_policy %q. Allowed values: %s.", val, AllowedDeliveryPolicyPipe),
 	).WithDetails(map[string]string{
 		"field":      "delivery_policy",
@@ -168,7 +168,7 @@ func EnforceAutomationCLICompliance(
 	const remediationHint = "Use a >=15m schedule (e.g. '*/15 * * * *' or '15m') with overlap_policy 'skip'|'queue', switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'."
 
 	if overlapPolicy == OverlapParallel {
-		return errno.WorkflowCLIComplianceViolation.WithMessage(
+		return errno.ValidationError.WithMessage(
 			fmt.Sprintf(
 				"Ello automation safety guardrail: harness %q (auth_mode=%s) forbids overlap_policy='parallel' to protect subscription quotas and avoid upstream automation throttling. Use overlap_policy 'skip' or 'queue', switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'.",
 				harnessID, authLabel,
@@ -190,7 +190,7 @@ func EnforceAutomationCLICompliance(
 			return err
 		}
 		if sec < CLIMinCadenceSeconds {
-			return errno.WorkflowCLIComplianceViolation.WithMessage(
+			return errno.ValidationError.WithMessage(
 				fmt.Sprintf(
 					"Ello automation safety guardrail: harness %q (auth_mode=%s) requires scheduled intervals >= %ds (15m) to protect subscription quotas and avoid upstream automation throttling (got %ds). Use a >=15m interval, switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'.",
 					harnessID, authLabel, CLIMinCadenceSeconds, sec,
@@ -211,7 +211,7 @@ func EnforceAutomationCLICompliance(
 			return err
 		}
 		if ok && minGap < CLIMinCadenceSeconds {
-			return errno.WorkflowCLIComplianceViolation.WithMessage(
+			return errno.ValidationError.WithMessage(
 				fmt.Sprintf(
 					"Ello automation safety guardrail: harness %q (auth_mode=%s) requires cron cadence >= %ds (15m) to protect subscription quotas and avoid upstream automation throttling (cron %q fires every %ds). Use a >=15m schedule (e.g. '*/15 * * * *'), switch to API key auth or the 'native' engine, or trigger on-demand runs with 'ello automation run <id>'.",
 					harnessID, authLabel, CLIMinCadenceSeconds, expr, minGap,
@@ -255,7 +255,7 @@ func (e *Engine) GetAutomationConstraints(ctx context.Context, opts GetConstrain
 	if opts.HarnessID != nil && strings.TrimSpace(*opts.HarnessID) != "" {
 		hNorm, ok := normalizeCanonicalHarnessID(*opts.HarnessID)
 		if !ok {
-			return nil, errno.WorkflowValidationError.WithMessage(
+			return nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf("Invalid harness_id %q. Allowed values: %s.", strings.TrimSpace(*opts.HarnessID), AllowedHarnessesPipe),
 			).WithDetails(map[string]string{
 				"field":      "harness_id",
@@ -264,7 +264,7 @@ func (e *Engine) GetAutomationConstraints(ctx context.Context, opts GetConstrain
 			})
 		}
 		if resolvedHarnID != nil && *resolvedHarnID != hNorm {
-			return nil, errno.WorkflowValidationError.WithMessage(
+			return nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf(
 					"Conflicting filters: bot %q uses default harness %q, which does not match harness_id %q. Pass either bot_id or a matching harness_id.",
 					*botIDOut, *resolvedHarnID, hNorm,

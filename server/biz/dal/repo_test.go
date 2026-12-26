@@ -132,7 +132,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 	}
 
 	// Race 10 goroutines trying to consume the exact same one-time pairing code:
-	// strictly 1 must succeed and 9 must fail with errno.PairingCodeInvalid.
+	// strictly 1 must succeed and 9 must fail with errno.AuthPairingInvalid.
 	var wins atomic.Int64
 	var invalidCount atomic.Int64
 	var winningDevID atomic.Value
@@ -154,7 +154,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 			case consumeErr == nil:
 				wins.Add(1)
 				winningDevID.Store(created.ID)
-			case errors.Is(consumeErr, errno.PairingCodeInvalid):
+			case errors.Is(consumeErr, errno.AuthPairingInvalid):
 				invalidCount.Add(1)
 			default:
 				t.Errorf("unexpected error in pairing race: %v", consumeErr)
@@ -228,7 +228,7 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 		t.Fatalf("expected 1 device with IncludeRevoked=true, got %d err=%v", len(allAfter), err)
 	}
 
-	// Expired pairing session must fail with errno.PairingCodeInvalid, including
+	// Expired pairing session must fail with errno.AuthPairingInvalid, including
 	// when expires_at omits fractional seconds ("...T10:00:00Z") while clock has
 	// milliseconds ("...T10:00:00.500Z"), where raw string compare ('Z' > '.')
 	// previously bypassed expiration.
@@ -249,8 +249,8 @@ func TestPairedDeviceAndPairingSessionRepos(t *testing.T) {
 		TokenPrefix: "dev_01",
 		Platform:    "linux",
 	})
-	if !errors.Is(noMillisErr, errno.PairingCodeInvalid) {
-		t.Fatalf("expected errno.PairingCodeInvalid for 500ms-expired non-millis RFC3339 code, got: %v", noMillisErr)
+	if !errors.Is(noMillisErr, errno.AuthPairingInvalid) {
+		t.Fatalf("expected errno.AuthPairingInvalid for 500ms-expired non-millis RFC3339 code, got: %v", noMillisErr)
 	}
 
 	// PairingSessionRepo.Create must normalize RFC3339 offsets to canonical UTC
@@ -283,8 +283,8 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 	pair := dal.OpenMigratedMemoryDB(t)
 
 	repo := pair.Settings()
-	if _, err := repo.Get(ctx, "missing"); !errors.Is(err, errno.ResourceNotFound) {
-		t.Fatalf("expected errno.ResourceNotFound for missing setting, got: %v", err)
+	if _, err := repo.Get(ctx, "missing"); !errors.Is(err, errno.NotFound) {
+		t.Fatalf("expected errno.NotFound for missing setting, got: %v", err)
 	}
 
 	if _, err := repo.Set(ctx, "ui.bad", "{not-valid-json", nil); !errors.Is(err, errno.ValidationError) {
@@ -307,16 +307,16 @@ func TestAppSettingRepoOptimisticLockAndOutbox(t *testing.T) {
 		t.Fatalf("expected errno.RevisionConflict on stale revision, got: %v", err)
 	}
 
-	// Expected revision on non-existent key must return errno.ResourceNotFound.
-	if _, err := repo.Set(ctx, "ui.nonexistent", `"x"`, &rev1); !errors.Is(err, errno.ResourceNotFound) {
-		t.Fatalf("expected errno.ResourceNotFound on missing optimistic key, got: %v", err)
+	// Expected revision on non-existent key must return errno.NotFound.
+	if _, err := repo.Set(ctx, "ui.nonexistent", `"x"`, &rev1); !errors.Is(err, errno.NotFound) {
+		t.Fatalf("expected errno.NotFound on missing optimistic key, got: %v", err)
 	}
 
 	if err := repo.Delete(ctx, "ui.theme"); err != nil {
 		t.Fatalf("Delete failed: %v", err)
 	}
-	if err := repo.Delete(ctx, "ui.theme"); !errors.Is(err, errno.ResourceNotFound) {
-		t.Fatalf("expected errno.ResourceNotFound on double Delete, got: %v", err)
+	if err := repo.Delete(ctx, "ui.theme"); !errors.Is(err, errno.NotFound) {
+		t.Fatalf("expected errno.NotFound on double Delete, got: %v", err)
 	}
 
 	events, err := pair.ListChangeEventsAfter(ctx, 0, 10)

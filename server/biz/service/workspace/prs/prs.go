@@ -250,8 +250,7 @@ func unavailablePRResult(reason string) *wsmodel.PrListResult {
 func (s *Service) fetchPRs(ctx context.Context, worktreeID string, repoPath *string) (*wsmodel.PrListResult, error) {
 	repoDir, _, branch, remoteURL, provider, err := s.ws.GetWorktreeRepoContext(ctx, worktreeID, repoPath)
 	if err != nil {
-		var appErr errno.ErrNo
-		if errors.As(err, &appErr) && appErr.Key == errno.NotAGitRepo.Key {
+		if errors.Is(err, errno.WorkspaceGitError) {
 			return unavailablePRResult("unsupported_provider"), nil
 		}
 		return nil, err

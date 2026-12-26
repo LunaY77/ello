@@ -511,12 +511,28 @@ func (a *Adapter) classifyAndMaybeTrip(text string, cause error) error {
 	if match := DetectToSViolation(text); match != nil {
 		a.Breaker.Trip(match.Reason, match.ErrorCode, match.AppealURL)
 		a.Pool.EvictAll(false)
-		return errno.TosViolation.WithMessage(match.Reason).WithCause(cause)
+		return errno.HarnessPolicyViolation.
+			WithMessage(match.Reason).
+			WithCause(cause).
+			WithDiag(errno.Diagnosis{
+				Category: errno.CategoryPolicy,
+				Stage:    errno.StageHarnessExec,
+				Reason:   "agy_tos_violation",
+				Provider: "agy",
+			})
 	}
 	if classified := ClassifyError(text); classified != nil {
 		return classified.WithCause(cause)
 	}
-	return errno.HarnessProcessError.WithMessage(text).WithCause(cause)
+	return errno.HarnessExecutionError.
+		WithMessage(text).
+		WithCause(cause).
+		WithDiag(errno.Diagnosis{
+			Category: errno.CategoryUpstream,
+			Stage:    errno.StageHarnessExec,
+			Reason:   "agy_process_error",
+			Provider: "agy",
+		})
 }
 
 // --- Live AGY Run Handle ---
@@ -1578,12 +1594,11 @@ func (h *agyHandle) finishCancelled(ctx context.Context, sid string) {
 func (h *agyHandle) finishError(ctx context.Context, err error) {
 	combined := strings.TrimSpace(h.redactor.RedactText(err.Error() + " " + h.client.StderrText()))
 	classified := h.adapter.classifyAndMaybeTrip(combined, err)
-	code := core.ExtractErrKey(classified)
-	msg := h.redactor.RedactText(classified.Error())
-	core.EmitEvent(h.req, sse.EventError, core.ErrorEventPayload{
-		Code:    code,
-		Message: msg,
-	})
+	appErr := errno.FromError(classified)
+	safeMsg := h.redactor.RedactText(appErr.Detail())
+	appErr = appErr.WithMessage(safeMsg)
+	code := appErr.Code()
+	core.EmitErrorEvent(h.req, appErr)
 	text := h.joinedText()
 	journalRes, _ := h.recorder.FlushTerminal(ctx, nil, text)
 	h.outcome = scheduler.RunOutcome{
@@ -1593,7 +1608,7 @@ func (h *agyHandle) finishError(ctx context.Context, err error) {
 		HarnessRef:         core.StrPtr(h.acpSessionID),
 		HasFileChanges:     journalRes.HasFileChanges,
 		ErrorCode:          &code,
-		ErrorMessage:       &msg,
+		ErrorMessage:       &safeMsg,
 	}
 }
 

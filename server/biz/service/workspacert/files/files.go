@@ -249,7 +249,7 @@ func (s *FileService) resolveWritableWorktreeRoot(ctx context.Context, worktreeI
 		return "", err
 	}
 	if scope.ReadOnly || len(scope.Dirs) == 0 {
-		return "", errno.Forbidden.WithMessage("Virtual file scope roots are read-only.")
+		return "", errno.AuthForbidden.WithMessage("Virtual file scope roots are read-only.")
 	}
 	return scope.Dirs[0], nil
 }
@@ -287,7 +287,7 @@ func (s *FileService) GetTree(ctx context.Context, worktreeID string, in GetTree
 		}
 		res, gErr := s.GetTreeAt(ctx, dir, in)
 		if gErr != nil {
-			if !errors.Is(gErr, errno.ResourceNotFound) {
+			if !errors.Is(gErr, errno.NotFound) {
 				return nil, gErr
 			}
 			lastErr = gErr
@@ -317,7 +317,7 @@ func (s *FileService) GetTree(ctx context.Context, worktreeID string, in GetTree
 		return nil, lastErr
 	}
 	if strings.TrimSpace(in.Path) != "" && strings.TrimSpace(in.Path) != "." {
-		return nil, errno.ResourceNotFound.WithMessage("Directory not found.").
+		return nil, errno.NotFound.WithMessage("Directory not found.").
 			WithDetails(map[string]string{"entity": "directory", "entity_id": in.Path})
 	}
 	depth := in.Depth
@@ -342,7 +342,7 @@ func (s *FileService) GetTreeAt(ctx context.Context, root string, in GetTreeInpu
 		depth = s.cfg.DefaultTreeDepth
 	}
 	if depth < 1 || depth > s.cfg.MaxTreeDepth {
-		return nil, errno.InvalidWorkspacePath.WithMessage(
+		return nil, errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("depth must be between 1 and %d.", s.cfg.MaxTreeDepth),
 		).WithDetails(map[string]string{"path": in.Path})
 	}
@@ -351,7 +351,7 @@ func (s *FileService) GetTreeAt(ctx context.Context, root string, in GetTreeInpu
 		maxEntries = s.cfg.DefaultMaxTreeEntry
 	}
 	if maxEntries < 1 || maxEntries > s.cfg.MaxTreeEntries {
-		return nil, errno.InvalidWorkspacePath.WithMessage(
+		return nil, errno.WorkspaceInvalidPath.WithMessage(
 			fmt.Sprintf("max_entries must be between 1 and %d.", s.cfg.MaxTreeEntries),
 		).WithDetails(map[string]string{"path": in.Path})
 	}
@@ -361,7 +361,7 @@ func (s *FileService) GetTreeAt(ctx context.Context, root string, in GetTreeInpu
 		return nil, err
 	}
 	if IsSensitivePath(contained.Resolved, s.sensitiveElloHomes()) {
-		return nil, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+		return nil, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": in.Path})
 	}
 	if err := assertDirExistsInRoot(contained); err != nil {
@@ -404,17 +404,17 @@ func assertDirExistsInRoot(contained ContainedPath) error {
 			if disp == "" {
 				disp = "."
 			}
-			return errno.ResourceNotFound.WithMessage("Directory not found.").
+			return errno.NotFound.WithMessage("Directory not found.").
 				WithDetails(map[string]string{"entity": "directory", "entity_id": disp})
 		}
-		return errno.InvalidWorkspacePath.WithMessage(statErr.Error())
+		return errno.WorkspaceInvalidPath.WithMessage(statErr.Error())
 	}
 	if !fi.IsDir() {
 		disp := contained.RelPosix
 		if disp == "" {
 			disp = "."
 		}
-		return errno.InvalidPathKind.WithMessage("Expected a directory path.").
+		return errno.WorkspaceInvalidPath.WithMessage("Expected a directory path.").
 			WithDetails(map[string]string{"path": disp, "expected": "dir", "actual": "file"})
 	}
 	return nil
@@ -647,7 +647,7 @@ func (s *FileService) ReadFile(ctx context.Context, worktreeID string, in ReadFi
 	for _, dir := range scope.Dirs {
 		if scope.ReadOnly {
 			if _, statErr := os.Stat(dir); errors.Is(statErr, os.ErrNotExist) {
-				lastNotFound = errno.ResourceNotFound.WithMessage("File not found.").
+				lastNotFound = errno.NotFound.WithMessage("File not found.").
 					WithDetails(map[string]string{"entity": "file", "entity_id": effectivePath})
 				continue
 			}
@@ -658,7 +658,7 @@ func (s *FileService) ReadFile(ctx context.Context, worktreeID string, in ReadFi
 			res.RootID = scope.Root.ID
 			return res, nil
 		}
-		if !errors.Is(rErr, errno.ResourceNotFound) {
+		if !errors.Is(rErr, errno.NotFound) {
 			return nil, rErr
 		}
 		lastNotFound = rErr
@@ -666,7 +666,7 @@ func (s *FileService) ReadFile(ctx context.Context, worktreeID string, in ReadFi
 	if lastNotFound != nil {
 		return nil, lastNotFound
 	}
-	return nil, errno.ResourceNotFound.WithMessage("File not found.").
+	return nil, errno.NotFound.WithMessage("File not found.").
 		WithDetails(map[string]string{"entity": "file", "entity_id": effectivePath})
 }
 
@@ -681,7 +681,7 @@ func (s *FileService) ReadFileAt(ctx context.Context, root string, in ReadFileIn
 		return nil, err
 	}
 	if IsSensitivePath(in.Path, nil) || IsSensitivePath(contained.Resolved, s.sensitiveElloHomes()) {
-		return nil, errno.HardBlockedL3.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
+		return nil, errno.PolicyBlocked.WithMessage("Access to sensitive credential, key, or control-plane file is forbidden.").
 			WithDetails(map[string]string{"path": in.Path})
 	}
 	osRoot, err := OpenSafeRoot(contained.RootReal)
@@ -712,26 +712,26 @@ func (s *FileService) ReadFileAt(ctx context.Context, root string, in ReadFileIn
 
 func mapFileStatError(err error, relPosix string) error {
 	if errors.Is(err, os.ErrNotExist) {
-		return errno.ResourceNotFound.WithMessage("File not found.").
+		return errno.NotFound.WithMessage("File not found.").
 			WithDetails(map[string]string{"entity": "file", "entity_id": relPosix})
 	}
-	return errno.InvalidWorkspacePath.WithMessage(err.Error()).WithDetails(map[string]string{"path": relPosix})
+	return errno.WorkspaceInvalidPath.WithMessage(err.Error()).WithDetails(map[string]string{"path": relPosix})
 }
 
 func validateRegularFileKind(fi os.FileInfo, relPosix string) error {
 	if fi.IsDir() {
-		return errno.InvalidPathKind.WithMessage("Expected a regular file, got a directory.").
+		return errno.WorkspaceInvalidPath.WithMessage("Expected a regular file, got a directory.").
 			WithDetails(map[string]string{"path": relPosix, "expected": "file", "actual": "dir"})
 	}
 	if !fi.Mode().IsRegular() {
-		return errno.InvalidPathKind.WithMessage("Expected a regular file, got a special file.").
+		return errno.WorkspaceInvalidPath.WithMessage("Expected a regular file, got a special file.").
 			WithDetails(map[string]string{"path": relPosix, "expected": "file", "actual": "special"})
 	}
 	return nil
 }
 
 func fileTooLargeErr(relPosix string, sizeBytes, maxBytes int64) error {
-	return errno.FileTooLarge.WithMessage(
+	return errno.PayloadTooLarge.WithMessage(
 		fmt.Sprintf("File %q (%d bytes) exceeds maximum limit (%d bytes).", relPosix, sizeBytes, maxBytes),
 	).WithDetails(map[string]string{
 		"path":       relPosix,
@@ -877,7 +877,7 @@ func checkWriteTargetETag(osRoot *os.Root, rel, relPosix, expectedETag string) (
 			return 0, mapFileStatError(statErr, relPosix)
 		}
 		if expectedETag != "" {
-			return 0, errno.ResourceNotFound.WithMessage("File not found.").
+			return 0, errno.NotFound.WithMessage("File not found.").
 				WithDetails(map[string]string{"entity": "file", "entity_id": relPosix})
 		}
 		if err := ensureParentDirExistsInRoot(osRoot, rel, relPosix); err != nil {
@@ -898,7 +898,7 @@ func checkWriteTargetETag(osRoot *os.Root, rel, relPosix, expectedETag string) (
 		return 0, fmt.Errorf("hash existing file %q: %w", relPosix, hErr)
 	}
 	if currentETag != expectedETag {
-		return 0, errno.EtagConflict.WithDetails(map[string]string{
+		return 0, errno.RevisionConflict.WithDetails(map[string]string{
 			"path":          relPosix,
 			"expected_etag": expectedETag,
 			"current_etag":  currentETag,
@@ -915,11 +915,11 @@ func ensureParentDirExistsInRoot(osRoot *os.Root, rel, relPosix string) error {
 	parentRel := rel[:idx]
 	pfi, err := osRoot.Stat(parentRel)
 	if err != nil {
-		return errno.ResourceNotFound.WithMessage("Parent directory not found.").
+		return errno.NotFound.WithMessage("Parent directory not found.").
 			WithDetails(map[string]string{"entity": "directory", "entity_id": parentPosixOf(relPosix)})
 	}
 	if !pfi.IsDir() {
-		return errno.InvalidPathKind.WithMessage("Parent path is not a directory.").
+		return errno.WorkspaceInvalidPath.WithMessage("Parent path is not a directory.").
 			WithDetails(map[string]string{"path": relPosix, "expected": "dir", "actual": "file"})
 	}
 	return nil
@@ -1004,21 +1004,21 @@ func prepareCreateParentInRoot(osRoot *os.Root, rel, relPosix string, createPare
 	pfi, err := osRoot.Stat(parentRel)
 	if err == nil {
 		if !pfi.IsDir() {
-			return errno.InvalidPathKind.WithMessage("Parent path is not a directory.").
+			return errno.WorkspaceInvalidPath.WithMessage("Parent path is not a directory.").
 				WithDetails(map[string]string{"path": relPosix, "expected": "dir", "actual": "file"})
 		}
 		return nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return errno.InvalidPathKind.WithMessage("Parent path is not a directory.").
+		return errno.WorkspaceInvalidPath.WithMessage("Parent path is not a directory.").
 			WithDetails(map[string]string{"path": relPosix, "expected": "dir", "actual": "file"})
 	}
 	if !createParents {
-		return errno.ResourceNotFound.WithMessage("Parent directory not found.").
+		return errno.NotFound.WithMessage("Parent directory not found.").
 			WithDetails(map[string]string{"entity": "directory", "entity_id": parentPosixOf(relPosix)})
 	}
 	if mkErr := osRoot.MkdirAll(parentRel, 0o755); mkErr != nil {
-		return errno.InvalidPathKind.WithMessage("Failed to create parent directories.").WithCause(mkErr)
+		return errno.WorkspaceInvalidPath.WithMessage("Failed to create parent directories.").WithCause(mkErr)
 	}
 	return nil
 }
@@ -1075,7 +1075,7 @@ func (s *FileService) CreateDirAt(ctx context.Context, root string, in CreateDir
 			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Path %q already exists.", contained.RelPosix)).
 				WithDetails(map[string]string{"path": contained.RelPosix})
 		}
-		return nil, errno.InvalidPathKind.WithMessage("Failed to create directory.").WithCause(mkErr)
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Failed to create directory.").WithCause(mkErr)
 	}
 	return &DirectoryCreateResponse{Path: contained.RelPosix, Kind: "dir"}, nil
 }
@@ -1106,11 +1106,11 @@ func (s *FileService) RenamePathAt(ctx context.Context, root string, in RenamePa
 		return nil, err
 	}
 	if srcTarget.RelPosix == dstTarget.RelPosix {
-		return nil, errno.InvalidWorkspacePath.WithMessage("Source and destination paths must differ.").
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Source and destination paths must differ.").
 			WithDetails(map[string]string{"path": in.DstPath})
 	}
 	if strings.HasPrefix(dstTarget.RelPosix, srcTarget.RelPosix+"/") {
-		return nil, errno.InvalidWorkspacePath.WithMessage("Cannot move a directory into itself.").
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Cannot move a directory into itself.").
 			WithDetails(map[string]string{"path": in.DstPath})
 	}
 
@@ -1152,18 +1152,18 @@ func validateRenameEndpoints(
 	srcInfo, err := osRoot.Lstat(srcRel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", errno.ResourceNotFound.WithMessage("Source path not found.").
+			return "", errno.NotFound.WithMessage("Source path not found.").
 				WithDetails(map[string]string{"entity": "path", "entity_id": srcTarget.RelPosix})
 		}
 		return "", err
 	}
 	isLink, lErr := safefs.IsSymlinkOrReparsePoint(srcTarget.LogicalPath)
 	if lErr != nil {
-		return "", errno.HardBlockedL3.WithMessage("Failed to inspect source path.").
+		return "", errno.PolicyBlocked.WithMessage("Failed to inspect source path.").
 			WithDetails(map[string]string{"path": srcTarget.RelPosix}).WithCause(lErr)
 	}
 	if isLink {
-		return "", errno.HardBlockedL3.WithMessage("Renaming symlinks or NTFS junctions is forbidden.").
+		return "", errno.PolicyBlocked.WithMessage("Renaming symlinks or NTFS junctions is forbidden.").
 			WithDetails(map[string]string{"path": srcTarget.RelPosix})
 	}
 	if _, cErr := ResolveWorkspacePathWithElloHome(root, rawSrc, false, elloHome); cErr != nil {
@@ -1192,16 +1192,16 @@ func validateRenameDestination(
 		if errors.Is(dErr, os.ErrNotExist) {
 			return nil
 		}
-		return errno.HardBlockedL3.WithMessage("Failed to inspect destination path.").
+		return errno.PolicyBlocked.WithMessage("Failed to inspect destination path.").
 			WithDetails(map[string]string{"dst_path": dstTarget.RelPosix}).WithCause(dErr)
 	}
 	dstIsLink, dlErr := safefs.IsSymlinkOrReparsePoint(dstTarget.LogicalPath)
 	if dlErr != nil {
-		return errno.HardBlockedL3.WithMessage("Failed to inspect destination path.").
+		return errno.PolicyBlocked.WithMessage("Failed to inspect destination path.").
 			WithDetails(map[string]string{"dst_path": dstTarget.RelPosix}).WithCause(dlErr)
 	}
 	if dstIsLink {
-		return errno.HardBlockedL3.WithMessage(
+		return errno.PolicyBlocked.WithMessage(
 			fmt.Sprintf("Overwriting symlink or NTFS junction %q is forbidden.", dstTarget.RelPosix),
 		).WithDetails(map[string]string{"dst_path": dstTarget.RelPosix})
 	}
@@ -1252,7 +1252,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 	lst, err := osRoot.Lstat(rel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errno.ResourceNotFound.WithMessage("Path not found.").
+			return errno.NotFound.WithMessage("Path not found.").
 				WithDetails(map[string]string{"entity": "path", "entity_id": target.RelPosix})
 		}
 		return err
@@ -1260,7 +1260,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 
 	isLink, lErr := safefs.IsSymlinkOrReparsePoint(target.LogicalPath)
 	if lErr != nil {
-		return errno.HardBlockedL3.WithMessage("Failed to inspect path for deletion.").
+		return errno.PolicyBlocked.WithMessage("Failed to inspect path for deletion.").
 			WithDetails(map[string]string{"path": target.RelPosix}).WithCause(lErr)
 	}
 	if isLink {
@@ -1282,7 +1282,7 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 		}
 		return deleteDirectoryInRoot(osRoot, target.RootReal, rel, target.RelPosix, in.Recursive, maxNodes)
 	}
-	return errno.InvalidPathKind.WithMessage("Unsupported file kind for deletion.").
+	return errno.WorkspaceInvalidPath.WithMessage("Unsupported file kind for deletion.").
 		WithDetails(map[string]string{"path": target.RelPosix, "expected": "file_or_dir", "actual": "special"})
 }
 
@@ -1301,7 +1301,7 @@ func deleteRegularFileInRoot(osRoot *os.Root, rel, relPosix string, expectedETag
 		return fmt.Errorf("hash file for delete %q: %w", relPosix, hErr)
 	}
 	if currentETag != *expectedETag {
-		return errno.EtagConflict.WithDetails(map[string]string{
+		return errno.RevisionConflict.WithDetails(map[string]string{
 			"path":          relPosix,
 			"expected_etag": *expectedETag,
 			"current_etag":  currentETag,
@@ -1360,7 +1360,7 @@ func classifyDeleteEntryNoFollow(childAbs, childRel string, entry os.DirEntry) (
 		if errors.Is(lErr, os.ErrNotExist) {
 			return deleteEntrySkip, nil
 		}
-		return deleteEntrySkip, errno.HardBlockedL3.WithMessage("Failed to inspect directory entry for deletion.").
+		return deleteEntrySkip, errno.PolicyBlocked.WithMessage("Failed to inspect directory entry for deletion.").
 			WithDetails(map[string]string{"path": childRel}).WithCause(lErr)
 	}
 	if isLink {

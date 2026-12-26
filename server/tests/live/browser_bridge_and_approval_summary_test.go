@@ -434,11 +434,11 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 	gotOpenAuto := browserOpenAutoOut
 	mu.Unlock()
 
-	if strings.Contains(gotOpenZero, "MISSING_AUTH") || !strings.Contains(gotOpenZero, "RESOURCE_NOT_FOUND") {
-		t.Fatalf("Scenario A1 failed: expected RESOURCE_NOT_FOUND (never MISSING_AUTH) with zero profiles, got:\n%s", gotOpenZero)
+	if strings.Contains(gotOpenZero, "auth.unauthenticated") || !strings.Contains(gotOpenZero, "common.not_found") {
+		t.Fatalf("Scenario A1 failed: expected common.not_found (never auth.unauthenticated) with zero profiles, got:\n%s", gotOpenZero)
 	}
-	if strings.Contains(gotProfilesJSON, "MISSING_AUTH") || strings.Contains(gotProfilesJSON, "bprof_other_private") {
-		t.Fatalf("Scenario A2 failed: profiles leaked MISSING_AUTH or another bot's profile:\n%s", gotProfilesJSON)
+	if strings.Contains(gotProfilesJSON, "auth.unauthenticated") || strings.Contains(gotProfilesJSON, "bprof_other_private") {
+		t.Fatalf("Scenario A2 failed: profiles leaked auth.unauthenticated or another bot's profile:\n%s", gotProfilesJSON)
 	}
 	var parsedProfiles struct {
 		OK    bool             `json:"ok"`
@@ -464,8 +464,8 @@ func TestL1BrowserBridgeAndApprovalSummary(t *testing.T) {
 		t.Fatalf("Scenario A2 failed: --scope-kind global output unexpected:\n%s", gotProfilesText)
 	}
 
-	if strings.Contains(gotOpenAuto, "MISSING_AUTH") {
-		t.Fatalf("Scenario A3 failed: browser open without --profile-id hit MISSING_AUTH:\n%s", gotOpenAuto)
+	if strings.Contains(gotOpenAuto, "auth.unauthenticated") || strings.Contains(gotOpenAuto, "MISSING_AUTH") {
+		t.Fatalf("Scenario A3 failed: browser open without --profile-id hit unauthenticated error:\n%s", gotOpenAuto)
 	}
 	var parsedOpen struct {
 		OK           bool   `json:"ok"`
@@ -2163,9 +2163,9 @@ func TestL1Issue355BrowserHandoffCLIAndWorkbenchLeases(t *testing.T) {
 			}
 		}
 
-		// 2. handoff-resume without active handoff returned 409 NO_ACTIVE_HANDOFF & non-zero exit code.
-		if !strings.Contains(gotResumeIdle, "NO_ACTIVE_HANDOFF") || strings.Contains(gotResumeIdle, "EXIT_CODE=0") {
-			t.Fatalf("handoff-resume while idle expected non-zero exit + NO_ACTIVE_HANDOFF, got:\n%s", gotResumeIdle)
+		// 2. handoff-resume without active handoff returned 409 common.conflict & non-zero exit code.
+		if !strings.Contains(gotResumeIdle, "common.conflict") || strings.Contains(gotResumeIdle, "EXIT_CODE=0") {
+			t.Fatalf("handoff-resume while idle expected non-zero exit + common.conflict, got:\n%s", gotResumeIdle)
 		}
 
 		// 3. eval JS exception returned non-zero exit code, top-level ok=false, real JS error detail, and console_errors.

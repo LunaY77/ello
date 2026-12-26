@@ -69,7 +69,7 @@ func (h *Handler) GetBootstrap(ctx context.Context, c *app.RequestContext) {
 func (h *Handler) IssueStreamTicket(ctx context.Context, c *app.RequestContext) {
 	principal, ok := resolvePrincipal(ctx, c)
 	if !ok {
-		pack.Error(c, errno.MissingAuth)
+		pack.Error(c, errno.AuthUnauthenticated)
 		return
 	}
 	pack.RunJSON(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *authmodel.IssueStreamTicketRequest) (*authmodel.StreamTicketResponse, error) {

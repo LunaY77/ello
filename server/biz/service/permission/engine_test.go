@@ -162,12 +162,12 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			decision, err := engine.Enforce(ctx, policy, ModeSmartAuto, tc.tool, tc.args, tc.meta, ModeSmartAuto)
-			if !errors.Is(err, errno.HardBlockedL3) {
-				t.Fatalf("expected errno.HardBlockedL3 in controlled mode, got err=%v decision=%+v", err, decision)
+			if !errors.Is(err, errno.PolicyBlocked) {
+				t.Fatalf("expected errno.PolicyBlocked in controlled mode, got err=%v decision=%+v", err, decision)
 			}
 			errNo := errno.FromError(err)
-			if errNo.HTTPStatus != http.StatusForbidden {
-				t.Fatalf("expected HTTP 403, got %d", errNo.HTTPStatus)
+			if errNo.HTTPStatus() != http.StatusForbidden {
+				t.Fatalf("expected HTTP 403, got %d", errNo.HTTPStatus())
 			}
 			if decision.Action != ActionHardBlockedL3 || decision.RiskLevel != shell.RiskL3 {
 				t.Fatalf("expected HARD_BLOCKED_L3 / L3, got %+v", decision)

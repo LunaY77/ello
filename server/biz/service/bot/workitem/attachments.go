@@ -453,7 +453,7 @@ func (s *AttachmentStore) ReadBase64(ctx context.Context, itemID, filename strin
 		return nil, err
 	}
 	if !exists {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", safeFile))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", safeFile))
 	}
 	encoded := base64.StdEncoding.EncodeToString(data)
 	effectiveCT := classifySafeUploadMIME(safeFile, "", data)

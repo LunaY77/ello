@@ -87,7 +87,7 @@ func NewVisualScratchService(elloHome string) *VisualScratchService {
 func (v *VisualScratchService) ScratchDirFor(sessionID string) (string, error) {
 	dir := safefs.ScratchDirFor(v.elloHome, sessionID)
 	if dir == "" {
-		return "", errno.VisualInvalidRequest.WithMessage("Session ID must not be empty.")
+		return "", errno.InvalidRequest.WithMessage("Session ID must not be empty.")
 	}
 	return dir, nil
 }
@@ -126,7 +126,7 @@ func (v *VisualScratchService) DeleteScratchDir(sessionID string) error {
 		return fmt.Errorf("inspect scratch dir %q: %w", dir, lErr)
 	}
 	if isLink {
-		return errno.WorkbenchPathForbidden.WithMessage("Refused to delete symlink or NTFS junction scratch directory.")
+		return errno.WorkspacePathForbidden.WithMessage("Refused to delete symlink or NTFS junction scratch directory.")
 	}
 	if err := os.RemoveAll(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove session scratch dir %q: %w", dir, err)
@@ -137,27 +137,27 @@ func (v *VisualScratchService) DeleteScratchDir(sessionID string) error {
 // ValidateVisualFilename strictly validates a bare `.html` visual filename.
 func ValidateVisualFilename(raw string) (string, error) {
 	if raw == "" || len(raw) > VisualMaxFilenameLen {
-		return "", errno.VisualInvalidRequest.WithMessage(fmt.Sprintf("Invalid visual filename length: %q", raw))
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Invalid visual filename length: %q", raw))
 	}
 	if strings.HasPrefix(raw, " ") || strings.HasSuffix(raw, " ") || strings.HasSuffix(raw, ".") || strings.TrimSpace(raw) != raw {
-		return "", errno.VisualInvalidRequest.WithMessage(fmt.Sprintf("Visual filename has forbidden leading/trailing char: %q", raw))
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Visual filename has forbidden leading/trailing char: %q", raw))
 	}
 	if strings.ContainsAny(raw, "/\\:\x00") || strings.Contains(raw, "..") || !strings.HasSuffix(raw, ".html") {
-		return "", errno.VisualInvalidRequest.WithMessage(fmt.Sprintf("Visual filename must be a bare .html filename: %q", raw))
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Visual filename must be a bare .html filename: %q", raw))
 	}
 	if safefs.IsWindowsReservedDeviceName(raw) {
-		return "", errno.VisualInvalidRequest.WithMessage(fmt.Sprintf("Visual filename uses reserved device name: %q", raw))
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Visual filename uses reserved device name: %q", raw))
 	}
 	stem := strings.TrimSuffix(raw, ".html")
 	runes := []rune(stem)
 	if len(runes) == 0 || (!unicode.IsLetter(runes[0]) && !unicode.IsNumber(runes[0])) {
-		return "", errno.VisualInvalidRequest.WithMessage(fmt.Sprintf("Visual filename must start with a letter or digit: %q", raw))
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Visual filename must start with a letter or digit: %q", raw))
 	}
 	for _, r := range runes[1:] {
 		if r == '.' || r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r) {
 			continue
 		}
-		return "", errno.VisualInvalidRequest.WithMessage(fmt.Sprintf("Visual filename contains disallowed characters: %q", raw))
+		return "", errno.InvalidRequest.WithMessage(fmt.Sprintf("Visual filename contains disallowed characters: %q", raw))
 	}
 	return raw, nil
 }
@@ -215,7 +215,7 @@ func (v *VisualScratchService) ReadVisualHTML(
 		return nil, err
 	}
 	if !utf8.Valid(rawBytes) {
-		return nil, errno.VisualInvalidRequest.WithMessage("Visual HTML file must be valid UTF-8 text.")
+		return nil, errno.InvalidRequest.WithMessage("Visual HTML file must be valid UTF-8 text.")
 	}
 	allowedRoots := append([]string{scratch}, workspaceRoots...)
 	hydratedHTML, localImages, imgDigest, err := hydrateLocalImages(string(rawBytes), allowedRoots)
@@ -262,7 +262,7 @@ func readVisualImageFromRoots(rawPath string, allowedRoots []string, maxBytes in
 	}
 	mime := SniffImageMIME(data)
 	if mime == "" {
-		return nil, errno.VisualUnsupportedMedia.WithMessage(
+		return nil, errno.UnsupportedMedia.WithMessage(
 			fmt.Sprintf("Unsupported or unrecognized image magic bytes for %q.", rawPath),
 		)
 	}
@@ -292,7 +292,7 @@ func hydrateLocalImages(doc string, allowedRoots []string) (string, map[string]s
 			if errors.Is(tokenizer.Err(), io.EOF) {
 				break
 			}
-			return "", nil, "", errno.VisualInvalidRequest.WithMessage("Malformed visual HTML document.")
+			return "", nil, "", errno.InvalidRequest.WithMessage("Malformed visual HTML document.")
 		}
 		if tt != xnethtml.StartTagToken && tt != xnethtml.SelfClosingTagToken {
 			out.Write(tokenizer.Raw())
@@ -349,7 +349,7 @@ func rewriteImgToken(
 			continue
 		}
 		if len(hydrated) >= VisualMaxPageImagesCount {
-			return rewrittenImg{}, errno.VisualPayloadTooLarge.WithMessage(
+			return rewrittenImg{}, errno.PayloadTooLarge.WithMessage(
 				fmt.Sprintf("Visual card exceeds maximum %d embedded local images.", VisualMaxPageImagesCount),
 			)
 		}
@@ -359,7 +359,7 @@ func rewriteImgToken(
 		}
 		*totalBytes += len(img.Content)
 		if *totalBytes > VisualMaxPageImagesBytes {
-			return rewrittenImg{}, errno.VisualPayloadTooLarge.WithMessage(
+			return rewrittenImg{}, errno.PayloadTooLarge.WithMessage(
 				fmt.Sprintf("Visual card local images exceed %d byte page budget.", VisualMaxPageImagesBytes),
 			)
 		}
@@ -412,12 +412,12 @@ func isLocalImgSrc(src string) bool {
 func resolveImageRootAndParts(rawRef string, allowedRoots []string) (string, []string, error) {
 	cleaned := strings.TrimSpace(rawRef)
 	if cleaned == "" || strings.ContainsRune(cleaned, '\x00') {
-		return "", nil, errno.VisualInvalidRequest.WithMessage("Image path must not be empty.")
+		return "", nil, errno.InvalidRequest.WithMessage("Image path must not be empty.")
 	}
 	if strings.HasPrefix(strings.ToLower(cleaned), "file://") {
 		decoded, err := netguard.ValidateFileURI(cleaned)
 		if err != nil {
-			return "", nil, errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Unsafe or forbidden file:// URL: %q", rawRef)).WithCause(err)
+			return "", nil, errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Unsafe or forbidden file:// URL: %q", rawRef)).WithCause(err)
 		}
 		cleaned = decoded
 	}
@@ -427,7 +427,7 @@ func resolveImageRootAndParts(rawRef string, allowedRoots []string) (string, []s
 
 	realRoots := collectExistingRealRoots(allowedRoots)
 	if len(realRoots) == 0 {
-		return "", nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Visual image %q not found.", rawRef))
+		return "", nil, errno.NotFound.WithMessage(fmt.Sprintf("Visual image %q not found.", rawRef))
 	}
 
 	stripped := safefs.StripExtendedPrefix(cleaned)
@@ -448,17 +448,17 @@ func resolveImageRootAndParts(rawRef string, allowedRoots []string) (string, []s
 
 func assertSafeLocalRefSyntax(cleaned, rawRef string) error {
 	if err := safefs.RejectForbiddenRawSyntax(cleaned); err != nil {
-		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Forbidden image path syntax: %q", rawRef)).WithCause(err)
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Forbidden image path syntax: %q", rawRef)).WithCause(err)
 	}
 	if isWindowsRootRelative(cleaned) {
-		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Windows root-relative image path is forbidden: %q", rawRef))
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Windows root-relative image path is forbidden: %q", rawRef))
 	}
 	return nil
 }
 
 func matchAbsolutePathUnderRoots(stripped string, realRoots []string, rawRef string) (string, []string, error) {
 	if hasParentTraversalSeg(stripped) {
-		return "", nil, errno.WorkbenchPathForbidden.WithMessage("Absolute image path must not contain parent traversal segments.")
+		return "", nil, errno.WorkspacePathForbidden.WithMessage("Absolute image path must not contain parent traversal segments.")
 	}
 	normAbs := filepath.Clean(stripped)
 	if rootDir, parts, ok := findDirectRootMatch(normAbs, realRoots); ok {
@@ -470,7 +470,7 @@ func matchAbsolutePathUnderRoots(stripped string, realRoots []string, rawRef str
 	if rootDir, parts, ok := findParentRealRootMatch(normAbs, realRoots); ok {
 		return rootDir, parts, nil
 	}
-	return "", nil, errno.WorkbenchPathForbidden.WithMessage(
+	return "", nil, errno.WorkspacePathForbidden.WithMessage(
 		fmt.Sprintf("Image path %q escapes authorized session scratch and workspace boundaries.", rawRef),
 	)
 }
@@ -565,7 +565,7 @@ func splitAndValidateRelativeParts(raw, origRef string) ([]string, error) {
 			continue
 		}
 		if seg == ".." {
-			return nil, errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Relative image path %q escapes root.", origRef))
+			return nil, errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Relative image path %q escapes root.", origRef))
 		}
 		parts = append(parts, seg)
 	}
@@ -577,11 +577,11 @@ func splitAndValidateRelativeParts(raw, origRef string) ([]string, error) {
 
 func validateRelativeSegmentSlice(parts []string) error {
 	if len(parts) == 0 {
-		return errno.VisualInvalidRequest.WithMessage("Relative path must not be empty.")
+		return errno.InvalidRequest.WithMessage("Relative path must not be empty.")
 	}
 	for _, seg := range parts {
 		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "/\\:\x00") || safefs.HasUnsafeSegment(seg) {
-			return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Unsafe path segment rejected: %q", seg))
+			return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Unsafe path segment rejected: %q", seg))
 		}
 	}
 	return nil
@@ -638,7 +638,7 @@ func readConfinedRegularFile(rootDir string, relParts []string, maxBytes int, en
 		return nil, "", "", err
 	}
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(rootDir); err == nil && isLink {
-		return nil, "", "", errno.WorkbenchPathForbidden.WithMessage("Root directory must not be a symlink or NTFS junction.")
+		return nil, "", "", errno.WorkspacePathForbidden.WithMessage("Root directory must not be a symlink or NTFS junction.")
 	}
 	if err := walkCheckNoReparse(rootDir, relParts, entityLabel); err != nil {
 		return nil, "", "", err
@@ -647,7 +647,7 @@ func readConfinedRegularFile(rootDir string, relParts []string, maxBytes int, en
 	root, err := os.OpenRoot(rootDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, "", "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("%s not found.", entityLabel))
+			return nil, "", "", errno.NotFound.WithMessage(fmt.Sprintf("%s not found.", entityLabel))
 		}
 		return nil, "", "", fmt.Errorf("open os.Root %q: %w", rootDir, err)
 	}
@@ -659,7 +659,7 @@ func readConfinedRegularFile(rootDir string, relParts []string, maxBytes int, en
 		return nil, "", "", mapVisualRootErr(err, entityLabel, relSlash)
 	}
 	if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
-		return nil, "", "", errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Target %q is a symlink or non-regular file.", relSlash))
+		return nil, "", "", errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Target %q is a symlink or non-regular file.", relSlash))
 	}
 
 	f, err := root.Open(relSlash)
@@ -673,10 +673,10 @@ func readConfinedRegularFile(rootDir string, relParts []string, maxBytes int, en
 		return nil, "", "", fmt.Errorf("stat opened visual file %q: %w", relSlash, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, "", "", errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Target %q is not a regular file.", relSlash))
+		return nil, "", "", errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Target %q is not a regular file.", relSlash))
 	}
 	if fi.Size() > int64(maxBytes) {
-		return nil, "", "", errno.VisualPayloadTooLarge.WithMessage(
+		return nil, "", "", errno.PayloadTooLarge.WithMessage(
 			fmt.Sprintf("File exceeds %d byte safety limit (%d bytes).", maxBytes, fi.Size()),
 		)
 	}
@@ -685,7 +685,7 @@ func readConfinedRegularFile(rootDir string, relParts []string, maxBytes int, en
 		return nil, "", "", fmt.Errorf("read visual file %q: %w", relSlash, err)
 	}
 	if len(data) > maxBytes {
-		return nil, "", "", errno.VisualPayloadTooLarge.WithMessage(
+		return nil, "", "", errno.PayloadTooLarge.WithMessage(
 			fmt.Sprintf("File exceeds %d byte safety limit.", maxBytes),
 		)
 	}
@@ -710,7 +710,7 @@ func walkCheckNoReparse(rootDir string, relParts []string, entityLabel string) e
 func verifyPathComponent(fullPath, prefixRel, relFull, entityLabel string, isLeaf bool) error {
 	isLink, err := safefs.IsSymlinkOrReparsePoint(fullPath)
 	if isLink {
-		return errno.WorkbenchPathForbidden.WithMessage(
+		return errno.WorkspacePathForbidden.WithMessage(
 			fmt.Sprintf("Refused to follow symbolic link or NTFS junction at %q.", prefixRel),
 		)
 	}
@@ -722,34 +722,34 @@ func verifyPathComponent(fullPath, prefixRel, relFull, entityLabel string, isLea
 		return mapComponentStatErr(sErr, fullPath, relFull, entityLabel)
 	}
 	if !isLeaf && !fi.IsDir() {
-		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("%s %q not found.", entityLabel, relFull))
+		return errno.NotFound.WithMessage(fmt.Sprintf("%s %q not found.", entityLabel, relFull))
 	}
 	if isLeaf && !fi.Mode().IsRegular() {
-		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Target %q is not a regular file.", relFull))
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Target %q is not a regular file.", relFull))
 	}
 	return nil
 }
 
 func mapComponentStatErr(err error, fullPath, relFull, entityLabel string) error {
 	if errors.Is(err, os.ErrNotExist) {
-		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("%s %q not found.", entityLabel, relFull))
+		return errno.NotFound.WithMessage(fmt.Sprintf("%s %q not found.", entityLabel, relFull))
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return errno.WorkbenchPathForbidden.WithMessage("Permission denied while inspecting confined path.")
+		return errno.WorkspacePathForbidden.WithMessage("Permission denied while inspecting confined path.")
 	}
 	return fmt.Errorf("lstat %q: %w", fullPath, err)
 }
 
 func mapVisualRootErr(err error, entityLabel, relSlash string) error {
 	if errors.Is(err, os.ErrNotExist) {
-		return errno.ResourceNotFound.WithMessage(fmt.Sprintf("%s %q not found.", entityLabel, relSlash))
+		return errno.NotFound.WithMessage(fmt.Sprintf("%s %q not found.", entityLabel, relSlash))
 	}
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "escapes from parent") || strings.Contains(msg, "symlink") || strings.Contains(msg, "too many levels") {
-		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Path %q escapes root or traverses a symlink/junction.", relSlash)).WithCause(err)
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Path %q escapes root or traverses a symlink/junction.", relSlash)).WithCause(err)
 	}
 	if errors.Is(err, os.ErrPermission) {
-		return errno.WorkbenchPathForbidden.WithMessage(fmt.Sprintf("Access denied for %q.", relSlash))
+		return errno.WorkspacePathForbidden.WithMessage(fmt.Sprintf("Access denied for %q.", relSlash))
 	}
 	return fmt.Errorf("read confined visual %q: %w", relSlash, err)
 }

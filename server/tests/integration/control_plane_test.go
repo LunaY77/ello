@@ -83,17 +83,17 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated GET /v1/health = %d, want 401 (%s)", resp.StatusCode, string(raw))
 	}
-	var errEnv errno.Envelope
-	if err := json.Unmarshal(raw, &errEnv); err != nil || errEnv.Error.Key != errno.MissingAuth.Key {
-		t.Fatalf("expected MISSING_AUTH, got %s", string(raw))
+	var errPD errno.ProblemDetail
+	if err := json.Unmarshal(raw, &errPD); err != nil || errPD.Code != errno.AuthUnauthenticated.Code {
+		t.Fatalf("expected auth.unauthenticated, got %s", string(raw))
 	}
 
 	resp, raw = doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/health", "invalid-token", nil, nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("bad token GET /v1/health = %d, want 401 (%s)", resp.StatusCode, string(raw))
 	}
-	if err := json.Unmarshal(raw, &errEnv); err != nil || errEnv.Error.Key != errno.Unauthorized.Key {
-		t.Fatalf("expected UNAUTHORIZED, got %s", string(raw))
+	if err := json.Unmarshal(raw, &errPD); err != nil || errPD.Code != errno.AuthUnauthenticated.Code {
+		t.Fatalf("expected auth.unauthenticated, got %s", string(raw))
 	}
 
 	// Unified /v1/* control-plane routes require authentication (401 unauth), while
@@ -169,8 +169,8 @@ func TestHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("stale PATCH /v1/settings = %d, want 409 (%s)", resp.StatusCode, string(raw))
 	}
-	if err := json.Unmarshal(raw, &errEnv); err != nil || errEnv.Error.Key != errno.RevisionConflict.Key {
-		t.Fatalf("expected REVISION_CONFLICT, got %s", string(raw))
+	if err := json.Unmarshal(raw, &errPD); err != nil || errPD.Code != errno.RevisionConflict.Code {
+		t.Fatalf("expected common.revision_conflict, got %s", string(raw))
 	}
 
 	// Restart real ello-server against the same SQLite DB and verify persistence.
@@ -227,9 +227,9 @@ func TestPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("reused pairing code = %d, want 401 (%s)", resp.StatusCode, string(raw))
 	}
-	var env errno.Envelope
-	if err := json.Unmarshal(raw, &env); err != nil || env.Error.Key != errno.PairingCodeInvalid.Key {
-		t.Fatalf("expected PAIRING_CODE_INVALID on replay, got %s", string(raw))
+	var pd errno.ProblemDetail
+	if err := json.Unmarshal(raw, &pd); err != nil || pd.Code != errno.AuthPairingInvalid.Code {
+		t.Fatalf("expected auth.pairing_invalid on replay, got %s", string(raw))
 	}
 
 	// GET /v1/devices & PATCH /v1/devices/{id} (blank -> 422, valid -> 200).
@@ -576,19 +576,19 @@ func TestIdempotencyBodyLimitAndListenSecurity(t *testing.T) {
 	if respConflict.StatusCode != http.StatusConflict {
 		t.Fatalf("cross-resource Idempotency-Key = %d, want 409 (%s)", respConflict.StatusCode, string(rawConflict))
 	}
-	var env errno.Envelope
-	if err := json.Unmarshal(rawConflict, &env); err != nil || env.Error.Key != errno.IdempotencyConflict.Key {
-		t.Fatalf("expected IDEMPOTENCY_CONFLICT, got %s", string(rawConflict))
+	var pd errno.ProblemDetail
+	if err := json.Unmarshal(rawConflict, &pd); err != nil || pd.Code != errno.IdempotencyConflict.Code {
+		t.Fatalf("expected common.idempotency_conflict, got %s", string(rawConflict))
 	}
 
-	// 2. BodyLimit 413 PAYLOAD_TOO_LARGE against --max-body-bytes 2048.
+	// 2. BodyLimit 413 common.payload_too_large against --max-body-bytes 2048.
 	oversized := fmt.Sprintf(`{"expected_revision":2,"fallback_model":"%s"}`, strings.Repeat("x", 3000))
 	respLarge, rawLarge := doHTTPJSON(t, http.MethodPatch, srv.BaseURL+"/v1/settings", srv.APIToken, nil, oversized)
 	if respLarge.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body status = %d, want 413 (%s)", respLarge.StatusCode, string(rawLarge))
 	}
-	if err := json.Unmarshal(rawLarge, &env); err != nil || env.Error.Key != errno.PayloadTooLarge.Key {
-		t.Fatalf("expected PAYLOAD_TOO_LARGE, got %s", string(rawLarge))
+	if err := json.Unmarshal(rawLarge, &pd); err != nil || pd.Code != errno.PayloadTooLarge.Code {
+		t.Fatalf("expected common.payload_too_large, got %s", string(rawLarge))
 	}
 
 	// Verify Idempotency-Key persists in SQLite across restart.

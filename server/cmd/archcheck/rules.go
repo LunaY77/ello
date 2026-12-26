@@ -72,25 +72,34 @@ type Finding struct {
 }
 
 type scanState struct {
-	root        string
-	fset        *token.FileSet
-	findings    []Finding
-	diBindCalls map[string]int
-	diPkgSeen   map[string]bool
+	root          string
+	fset          *token.FileSet
+	findings      []Finding
+	diBindCalls   map[string]int
+	diPkgSeen     map[string]bool
+	catalogSpecs  []string
+	errnoRefCount map[string]int
 }
 
 // Scan inspects all non-test, non-generated production Go files under serverRoot.
 func Scan(serverRoot string) ([]Finding, error) {
+	catalogSpecs, err := loadCatalogSpecs(serverRoot)
+	if err != nil {
+		return nil, err
+	}
 	st := &scanState{
-		root:        serverRoot,
-		fset:        token.NewFileSet(),
-		diBindCalls: make(map[string]int, len(diHandlerPkgs)),
-		diPkgSeen:   make(map[string]bool, len(diHandlerPkgs)),
+		root:          serverRoot,
+		fset:          token.NewFileSet(),
+		diBindCalls:   make(map[string]int, len(diHandlerPkgs)),
+		diPkgSeen:     make(map[string]bool, len(diHandlerPkgs)),
+		catalogSpecs:  catalogSpecs,
+		errnoRefCount: make(map[string]int, len(catalogSpecs)),
 	}
 	if err := filepath.WalkDir(serverRoot, st.visit); err != nil {
 		return nil, err
 	}
 	st.appendMissingBindFindings()
+	st.appendOrphanErrnoFindings()
 	sortFindings(st.findings)
 	return st.findings, nil
 }
@@ -132,8 +141,22 @@ func (st *scanState) visit(path string, d fs.DirEntry, walkErr error) error {
 		st.diPkgSeen[pkgDir] = true
 		st.diBindCalls[pkgDir] += countBindCalls(fileAST)
 	}
+	recordErrnoSpecUsage(rel, fileAST, st.errnoRefCount)
 	st.findings = append(st.findings, scanFile(rel, pkgDir, raw, fileAST)...)
 	return nil
+}
+
+func (st *scanState) appendOrphanErrnoFindings() {
+	for _, specName := range st.catalogSpecs {
+		if st.errnoRefCount[specName] == 0 {
+			st.findings = append(st.findings, Finding{
+				Rule:   ruleNoOrphanErrno,
+				File:   "pkg/errno/catalog.go",
+				Count:  1,
+				Detail: fmt.Sprintf("registered errno.%s has zero production references", specName),
+			})
+		}
+	}
 }
 
 func (st *scanState) appendMissingBindFindings() {
@@ -171,6 +194,13 @@ func scanFile(rel, pkgDir string, raw []byte, f *ast.File) []Finding {
 		out = append(out, fnd)
 	}
 	if fnd, ok := checkInternalCodeIDsRule(rel, raw); ok {
+		out = append(out, fnd)
+	}
+	if fnd, ok := checkUnregisteredErrnoRule(rel, f); ok {
+		out = append(out, fnd)
+	}
+	out = append(out, checkErrnoOwnerBoundaryRule(rel, pkgDir, f)...)
+	if fnd, ok := checkNoRawHTTPErrorWriteRule(rel, f); ok {
 		out = append(out, fnd)
 	}
 	return out

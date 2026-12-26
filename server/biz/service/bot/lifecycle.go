@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 
 	"gorm.io/gorm"
@@ -20,17 +19,14 @@ import (
 
 // ErrHomeSessionBusy is returned with HTTP 409 when resetting a Bot's Home Chat
 // while active runs or pending inbox approvals exist and force_stop is false.
-var ErrHomeSessionBusy = errno.New(
-	40921,
-	"HOME_SESSION_BUSY",
-	http.StatusConflict,
-	false,
-	"Home session has an active run or pending inbox items.",
-)
+var ErrHomeSessionBusy = errno.ResourceBusy.
+	WithMessage("Home session has an active run or pending inbox items.").
+	WithDetails(map[string]string{"reason": "home_session_busy"}).
+	WithDiagnosis(errno.CategoryConflict, errno.StageService, "home_session_busy")
 
 // Delete removes or archives a Bot following strict safety policies:
 //   - mode="archive" (default): soft-archives the Bot and disables its automations.
-//   - mode="hard": rejects with errno.BotDeletePolicyViolation (400) unless either
+//   - mode="hard": rejects with errno.ValidationError (400) unless either
 //     ReassignToBotID is provided (different active Bot) or AllowOrphanArchive is true.
 func (s *Service) Delete(ctx context.Context, botID string, opts DeleteBotOptions) (*DeleteBotResult, error) {
 	mode := opts.Mode
@@ -54,7 +50,7 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 		existing, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 			}
 			return nil, fmt.Errorf("load bot for archive: %w", err)
 		}
@@ -113,12 +109,12 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 
 func (s *Service) hardDeleteBot(ctx context.Context, botID string, opts DeleteBotOptions) (*DeleteBotResult, error) {
 	if opts.ReassignToBotID == nil && !opts.AllowOrphanArchive {
-		return nil, errno.BotDeletePolicyViolation.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			"Hard delete rejected: specify reassign_to_bot_id or allow_orphan_archive=true.",
 		).WithDetails(map[string]string{"bot_id": botID, "mode": "hard"})
 	}
 	if opts.ReassignToBotID != nil && *opts.ReassignToBotID == botID {
-		return nil, errno.BotDeletePolicyViolation.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			"reassign_to_bot_id must be a different bot.",
 		).WithDetails(map[string]string{"bot_id": botID, "reassign_to_bot_id": *opts.ReassignToBotID})
 	}
@@ -149,7 +145,7 @@ func checkHardDeletePreconditionsInTx(ctx context.Context, tx *query.Query, botI
 	existing, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return nil, fmt.Errorf("load bot for hard delete: %w", err)
 	}
@@ -163,7 +159,7 @@ func checkHardDeletePreconditionsInTx(ctx context.Context, tx *query.Query, botI
 		return nil, fmt.Errorf("count active runs: %w", err)
 	}
 	if activeRuns > 0 {
-		return nil, errno.RunActive.WithMessage(
+		return nil, errno.ResourceBusy.WithMessage(
 			fmt.Sprintf("Bot %q has %d active run(s); cancel or wait before hard deletion.", botID, activeRuns),
 		)
 	}
@@ -186,12 +182,12 @@ func (s *Service) hardDeleteWithReassign(ctx context.Context, botID, targetBotID
 		target, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(targetBotID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Reassignment target bot %q was not found.", targetBotID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Reassignment target bot %q was not found.", targetBotID))
 			}
 			return nil, err
 		}
 		if target.ArchivedAt != nil {
-			return nil, errno.BotArchived.WithMessage(fmt.Sprintf("Reassignment target bot %q is archived.", targetBotID))
+			return nil, errno.Conflict.WithMessage(fmt.Sprintf("Reassignment target bot %q is archived.", targetBotID))
 		}
 		if err := reassignBotOwnedResourcesInTx(ctx, tx, botID, targetBotID, now, result); err != nil {
 			return nil, err
@@ -550,12 +546,12 @@ func (s *Service) cancelHomeRunsBeforeReset(
 	bRow, err := s.db.ReaderQuery.Bot.WithContext(ctx).Where(s.db.ReaderQuery.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return err
 	}
 	if bRow.ArchivedAt != nil {
-		return errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
+		return errno.Conflict.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
 	}
 	oldHome, err := s.db.ReaderQuery.Session.WithContext(ctx).
 		Where(
@@ -566,7 +562,7 @@ func (s *Service) cancelHomeRunsBeforeReset(
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
 		}
 		return err
 	}
@@ -619,19 +615,19 @@ func rotateHomeSessionInTx(
 	bRow, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return nil, nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return nil, nil, nil, nil, err
 	}
 	if bRow.ArchivedAt != nil {
-		return nil, nil, nil, nil, errno.BotArchived.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
+		return nil, nil, nil, nil, errno.Conflict.WithMessage(fmt.Sprintf("Archived bot %q cannot reset home session.", botID))
 	}
 	oldHome, err := tx.Session.WithContext(ctx).
 		Where(tx.Session.BotID.Eq(botID), tx.Session.SessionKind.Eq("home"), tx.Session.ArchivedAt.IsNull()).
 		First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
+			return nil, nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Home session for bot %q was not found.", botID))
 		}
 		return nil, nil, nil, nil, err
 	}

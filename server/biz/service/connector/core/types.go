@@ -143,12 +143,23 @@ func (e *DeliveryError) Error() string {
 // Unwrap exposes the underlying cause error.
 func (e *DeliveryError) Unwrap() error { return e.Cause }
 
-// ToErrNo converts a DeliveryError into canonical errno.DeliveryFailed.
-func (e *DeliveryError) ToErrNo() errno.ErrNo {
-	out := errno.DeliveryFailed.WithMessage(e.Message)
-	out.Retryable = e.Retryable
+// ToErrNo converts a DeliveryError into a canonical structured *errno.Error.
+func (e *DeliveryError) ToErrNo() *errno.Error {
+	spec := errno.UpstreamError
+	switch e.ErrorCode {
+	case errno.ConnectorAuthError.Code, "GITHUB_AUTH_ERROR", "FEISHU_CREDENTIALS_MISSING":
+		spec = errno.ConnectorAuthError
+	case errno.InternalError.Code, "OUTBOX_CORRUPT_PAYLOAD":
+		spec = errno.InternalError
+	case errno.ServiceUnavailable.Code, "CONNECTOR_OFFLINE", "GITHUB_SERVICE_UNAVAILABLE", "FEISHU_NOT_CONNECTED":
+		spec = errno.ServiceUnavailable
+	}
+	out := spec.WithMessage(e.Message).
+		WithCause(e.Cause).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, e.ErrorCode)
 	if e.ErrorCode != "" {
 		out = out.WithDetails(map[string]string{
+			"upstream":   "connector",
 			"outcome":    string(e.Outcome),
 			"error_code": e.ErrorCode,
 		})
@@ -444,11 +455,11 @@ func NewAdapterRegistry() *AdapterRegistry {
 // registering an already-present kind returns an error.
 func (r *AdapterRegistry) Register(factory AdapterFactory, replace bool) error {
 	if factory == nil {
-		return errno.ConnectorInvalidConfig.WithMessage("Adapter factory must not be nil.")
+		return errno.ValidationError.WithMessage("Adapter factory must not be nil.")
 	}
 	kind := strings.ToLower(strings.TrimSpace(factory.Kind()))
 	if kind == "" {
-		return errno.ConnectorInvalidConfig.WithMessage("Adapter factory kind must not be empty.")
+		return errno.ValidationError.WithMessage("Adapter factory kind must not be empty.")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -492,14 +503,14 @@ func (r *AdapterRegistry) Kinds() []string {
 	return out
 }
 
-// Get returns the factory registered for kind or errno.ConnectorAdapterNotRegistered.
+// Get returns the factory registered for kind or errno.ValidationError.
 func (r *AdapterRegistry) Get(kind string) (AdapterFactory, error) {
 	norm := strings.ToLower(strings.TrimSpace(kind))
 	r.mu.RLock()
 	factory, ok := r.factories[norm]
 	r.mu.RUnlock()
 	if !ok {
-		return nil, errno.ConnectorAdapterNotRegistered.
+		return nil, errno.ValidationError.
 			WithMessage(fmt.Sprintf("Connector adapter %q is not registered.", kind)).
 			WithDetails(map[string]string{"kind": kind})
 	}

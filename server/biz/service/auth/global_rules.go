@@ -51,7 +51,7 @@ func (s *SettingsService) GetGlobalRules(ctx context.Context) (*authmodel.Global
 	defer s.rulesMu.Unlock()
 
 	if isLink, lErr := safefs.IsSymlinkOrReparsePoint(homeDir); lErr == nil && isLink {
-		return nil, errno.SymlinkNotAllowed.WithMessage("Ello home directory must not be a symlink or junction.")
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Ello home directory must not be a symlink or junction.")
 	}
 	if _, statErr := os.Stat(homeDir); statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
@@ -135,7 +135,7 @@ func (s *SettingsService) PutGlobalRules(
 	}
 	currentETag := ComputeDocumentETag(currentBytes)
 	if currentETag != expectedETag {
-		return nil, errno.EtagConflict.WithMessage(
+		return nil, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("RULES.md ETag mismatch: expected %q, current %q.", expectedETag, currentETag),
 		).WithDetails(map[string]string{
 			"expected_etag": expectedETag,
@@ -166,13 +166,13 @@ func (s *SettingsService) requireElloHome() (string, error) {
 
 func ensureSafeElloHomeDir(homeDir string) error {
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(homeDir); err == nil && isLink {
-		return errno.SymlinkNotAllowed.WithMessage("Ello home directory must not be a symlink or junction.")
+		return errno.WorkspaceInvalidPath.WithMessage("Ello home directory must not be a symlink or junction.")
 	}
 	if err := os.MkdirAll(homeDir, 0o700); err != nil {
 		return fmt.Errorf("create ello home dir: %w", err)
 	}
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(homeDir); err == nil && isLink {
-		return errno.SymlinkNotAllowed.WithMessage("Ello home directory must not be a symlink or junction.")
+		return errno.WorkspaceInvalidPath.WithMessage("Ello home directory must not be a symlink or junction.")
 	}
 	return nil
 }
@@ -181,7 +181,7 @@ func openGlobalRulesSandbox(homeDir string) (*safefs.Sandbox, error) {
 	sb, err := safefs.Open(homeDir)
 	if err != nil {
 		if errors.Is(err, safefs.ErrUnsafePath) {
-			return nil, errno.SymlinkNotAllowed.WithMessage("Ello home directory failed sandbox validation.")
+			return nil, errno.WorkspaceInvalidPath.WithMessage("Ello home directory failed sandbox validation.")
 		}
 		return nil, fmt.Errorf("open ello home sandbox: %w", err)
 	}
@@ -190,7 +190,7 @@ func openGlobalRulesSandbox(homeDir string) (*safefs.Sandbox, error) {
 
 func readConfinedGlobalRules(sb *safefs.Sandbox) (data []byte, updatedAt string, exists bool, err error) {
 	if _, _, resolveErr := sb.Resolve(GlobalRulesFilename, false); resolveErr != nil {
-		return nil, "", false, errno.SymlinkNotAllowed.WithMessage("RULES.md must be a regular file inside $ELLO_HOME without symlinks or junctions.")
+		return nil, "", false, errno.WorkspaceInvalidPath.WithMessage("RULES.md must be a regular file inside $ELLO_HOME without symlinks or junctions.")
 	}
 	root := sb.OSRoot()
 	lfi, err := root.Lstat(GlobalRulesFilename)
@@ -201,7 +201,7 @@ func readConfinedGlobalRules(sb *safefs.Sandbox) (data []byte, updatedAt string,
 		return nil, "", false, fmt.Errorf("lstat RULES.md: %w", err)
 	}
 	if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
-		return nil, "", false, errno.SymlinkNotAllowed.WithMessage("RULES.md must be a regular file.")
+		return nil, "", false, errno.WorkspaceInvalidPath.WithMessage("RULES.md must be a regular file.")
 	}
 
 	f, err := root.Open(GlobalRulesFilename)
@@ -218,7 +218,7 @@ func readConfinedGlobalRules(sb *safefs.Sandbox) (data []byte, updatedAt string,
 		return nil, "", false, fmt.Errorf("stat RULES.md: %w", err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, "", false, errno.SymlinkNotAllowed.WithMessage("RULES.md must be a regular file.")
+		return nil, "", false, errno.WorkspaceInvalidPath.WithMessage("RULES.md must be a regular file.")
 	}
 
 	buf, err := io.ReadAll(io.LimitReader(f, MaxGlobalRulesBytes+1))
@@ -226,7 +226,7 @@ func readConfinedGlobalRules(sb *safefs.Sandbox) (data []byte, updatedAt string,
 		return nil, "", false, fmt.Errorf("read RULES.md: %w", err)
 	}
 	if len(buf) > MaxGlobalRulesBytes {
-		return nil, "", false, errno.FileTooLarge.WithMessage(
+		return nil, "", false, errno.PayloadTooLarge.WithMessage(
 			fmt.Sprintf("RULES.md exceeds maximum size of %d bytes.", MaxGlobalRulesBytes),
 		)
 	}
@@ -235,7 +235,7 @@ func readConfinedGlobalRules(sb *safefs.Sandbox) (data []byte, updatedAt string,
 
 func writeConfinedGlobalRulesAtomic(sb *safefs.Sandbox, data []byte, nowFunc func() time.Time) (string, error) {
 	if _, _, resolveErr := sb.Resolve(GlobalRulesFilename, false); resolveErr != nil {
-		return "", errno.SymlinkNotAllowed.WithMessage("RULES.md must be a regular file inside $ELLO_HOME without symlinks or junctions.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("RULES.md must be a regular file inside $ELLO_HOME without symlinks or junctions.")
 	}
 	root := sb.OSRoot()
 	tmpName := ".tmp-" + constants.MustNewPrefixedID("rules_")

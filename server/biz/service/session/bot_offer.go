@@ -307,14 +307,14 @@ func (s *Service) GetBotOffer(
 		).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in caller scope.", cleanID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in caller scope.", cleanID))
 		}
 		return nil, err
 	}
 	sameSession := callerSessionID != "" && row.SessionID != nil && *row.SessionID == callerSessionID
 	sameBot := callerBotID != "" && row.BotID == callerBotID
 	if (callerSessionID != "" || callerBotID != "") && !sameSession && !sameBot {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in caller scope.", cleanID))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in caller scope.", cleanID))
 	}
 	return s.rowToBotOfferStatusView(ctx, row), nil
 }
@@ -427,7 +427,7 @@ func (s *Service) CancelBotOffer(
 			return nil, rErr
 		}
 		if callerBotID != "" && row.BotID != "" && row.BotID != callerBotID {
-			return nil, errno.Forbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel offer %q proposed by another bot.", callerBotID, cleanOfferID))
+			return nil, errno.AuthForbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel offer %q proposed by another bot.", callerBotID, cleanOfferID))
 		}
 		if row.State != string(inbox.StatePending) {
 			return nil, errno.Conflict.WithMessage(
@@ -574,7 +574,7 @@ func (s *Service) ResolveBotOfferByID(
 		).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found.", cleanOfferID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found.", cleanOfferID))
 		}
 		return nil, err
 	}
@@ -751,7 +751,7 @@ func (s *Service) resolveBotOfferAtomically(
 				return nil, uErr
 			}
 			if upd.RowsAffected == 0 {
-				return nil, errno.InboxAlreadyResolved.WithMessage(
+				return nil, errno.CollabAlreadyResolved.WithMessage(
 					fmt.Sprintf("Bot offer %q is no longer pending.", offerID),
 				)
 			}
@@ -897,7 +897,7 @@ func (s *Service) resolveBotOfferTerminalTransition(
 			return nil, uErr
 		}
 		if upd.RowsAffected == 0 {
-			return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Bot offer %q is no longer pending.", offerID))
+			return nil, errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Bot offer %q is no longer pending.", offerID))
 		}
 		proposerBotID = row.BotID
 		return []dal.OutboxEvent{{
@@ -998,7 +998,7 @@ func (s *Service) loadPendingOfferPreflight(
 	}
 	var payload inbox.BotOfferPayload
 	if err := json.Unmarshal([]byte(row.PayloadJSON), &payload); err != nil {
-		return nil, nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Corrupted bot_offer payload: %v", err))
+		return nil, nil, errno.ValidationError.WithMessage(fmt.Sprintf("Corrupted bot_offer payload: %v", err))
 	}
 	return row, &payload, nil
 }
@@ -1011,12 +1011,12 @@ func loadBotOfferRowInTx(ctx context.Context, q *query.Query, sessionID, offerID
 		).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessionID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessionID))
 		}
 		return nil, err
 	}
 	if row.SessionID == nil || *row.SessionID != sessionID {
-		return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessionID))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot offer %q was not found in session %q.", offerID, sessionID))
 	}
 	return row, nil
 }
@@ -1028,13 +1028,13 @@ func verifyOfferRowPendingForResolve(
 	expectedArgsHash *string,
 ) error {
 	if row.State != string(inbox.StatePending) {
-		return errno.InboxAlreadyResolved.WithMessage(
+		return errno.CollabAlreadyResolved.WithMessage(
 			fmt.Sprintf("Bot offer %q is already in terminal state %q.", row.ID, row.State),
 		)
 	}
 	if row.ExpiresAt != nil && strings.TrimSpace(*row.ExpiresAt) != "" {
 		if exp, err := dal.ParseISO(*row.ExpiresAt); err == nil && !exp.After(nowTime.UTC()) {
-			return errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Bot offer %q has expired.", row.ID))
+			return errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Bot offer %q has expired.", row.ID))
 		}
 	}
 	if expectedRevision != nil && row.Revision != *expectedRevision {
@@ -1045,12 +1045,12 @@ func verifyOfferRowPendingForResolve(
 	if row.ArgsHash != nil && *row.ArgsHash != "" {
 		computed, err := inbox.ComputeArgsHash(inbox.KindBotOffer, json.RawMessage(row.PayloadJSON))
 		if err != nil || !inbox.VerifyArgsHash(*row.ArgsHash, computed) {
-			return errno.InboxHashMismatch.WithMessage(
+			return errno.Conflict.WithMessage(
 				fmt.Sprintf("Stored payload for bot offer %q failed args_hash integrity verification.", row.ID),
 			)
 		}
 		if expectedArgsHash != nil && strings.TrimSpace(*expectedArgsHash) != "" && !inbox.VerifyArgsHash(*row.ArgsHash, *expectedArgsHash) {
-			return errno.InboxHashMismatch.WithMessage(
+			return errno.Conflict.WithMessage(
 				fmt.Sprintf("Caller expected_args_hash does not match bot offer %q.", row.ID),
 			)
 		}
@@ -1440,7 +1440,7 @@ func (s *Service) validateOfferConnectorIDs(ctx context.Context, rawIDs []string
 	}
 	for _, cid := range cleaned {
 		if _, ok := found[cid]; !ok {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Connector %q was not found.", cid))
 		}
 	}
 	return cleaned, nil

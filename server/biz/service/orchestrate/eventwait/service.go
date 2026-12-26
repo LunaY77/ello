@@ -415,12 +415,12 @@ func (s *Service) Cancel(ctx context.Context, waitID, callerBotID string) (*View
 		row, err := ew.WithContext(ctx).Where(ew.ID.Eq(cleanID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Event wait %q was not found.", cleanID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Event wait %q was not found.", cleanID))
 			}
 			return nil, err
 		}
 		if strings.TrimSpace(callerBotID) != "" && row.TargetBotID != strings.TrimSpace(callerBotID) {
-			return nil, errno.SwarmScopeForbidden.WithMessage(
+			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Bot %q cannot cancel event wait %q owned by %q.", callerBotID, cleanID, row.TargetBotID),
 			)
 		}

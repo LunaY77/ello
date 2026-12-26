@@ -41,7 +41,7 @@ func resolveWorkbenchCaller(
 			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 		}
 		if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
-			return wswb.CallerScope{}, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+			return wswb.CallerScope{}, errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 		}
 		var projID, wtID, swarmID string
 		if scope.ProjectID != nil {
@@ -549,7 +549,7 @@ func resolveFocusCaller(ctx context.Context, c *app.RequestContext) (wswb.FocusC
 			scope, _ = middleware.AgentScopeFromRequest(ctx, c)
 		}
 		if scope == nil || strings.TrimSpace(scope.BotID) == "" || strings.TrimSpace(scope.SessionID) == "" {
-			return wswb.FocusCaller{}, errno.Forbidden.WithMessage("Authenticated agent run scope is required.")
+			return wswb.FocusCaller{}, errno.AuthForbidden.WithMessage("Authenticated agent run scope is required.")
 		}
 		var projID, wtID, swarmID string
 		if scope.ProjectID != nil {

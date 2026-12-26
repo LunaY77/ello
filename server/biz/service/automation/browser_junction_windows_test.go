@@ -114,7 +114,7 @@ func TestValidateNavigationURLRejectsNTFSJunction(t *testing.T) {
 	escapedURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(escapedFile), "/")
 
 	err := browser.ValidateNavigationURL(escapedURI, []string{wsRoot}, false)
-	if !errors.Is(err, errno.SymlinkNotAllowed) {
+	if !errors.Is(err, errno.WorkspaceInvalidPath) {
 		t.Fatalf("expected SymlinkNotAllowed for NTFS junction file:// URI %s, got %v", escapedURI, err)
 	}
 	_ = unsafe.Sizeof(0)
@@ -141,7 +141,7 @@ func TestHeadlessBrowserPoolRejectsProfileJunction(t *testing.T) {
 	}
 	createTestNTFSJunction(t, filepath.Join(profilesRoot1, "bprof_junc"), outside)
 	pool1 := browser.NewHeadlessBrowserPool(home1, driver, browser.HeadlessBrowserPoolConfig{}, nil)
-	if _, err := pool1.ExecuteAction(ctx, "bprof_junc", browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.SymlinkNotAllowed) {
+	if _, err := pool1.ExecuteAction(ctx, "bprof_junc", browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.WorkspaceInvalidPath) {
 		t.Fatalf("expected SymlinkNotAllowed for profileDir junction, got %v", err)
 	}
 
@@ -152,7 +152,7 @@ func TestHeadlessBrowserPoolRejectsProfileJunction(t *testing.T) {
 	}
 	createTestNTFSJunction(t, filepath.Join(home2, "browser", "profiles"), outside)
 	pool2 := browser.NewHeadlessBrowserPool(home2, driver, browser.HeadlessBrowserPoolConfig{}, nil)
-	if _, err := pool2.ExecuteAction(ctx, "bprof_under_root_junc", browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.SymlinkNotAllowed) {
+	if _, err := pool2.ExecuteAction(ctx, "bprof_under_root_junc", browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.WorkspaceInvalidPath) {
 		t.Fatalf("expected SymlinkNotAllowed for profilesRoot junction, got %v", err)
 	}
 	if invoked != 0 {
@@ -170,7 +170,7 @@ func TestHeadlessBrowserPoolRejectsProfileJunction(t *testing.T) {
 		t.Fatalf("remove profDir3: %v", err)
 	}
 	createTestNTFSJunction(t, profDir3, outside)
-	if _, err := pool3.ExecuteAction(ctx, "bprof_cached", browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.SymlinkNotAllowed) {
+	if _, err := pool3.ExecuteAction(ctx, "bprof_cached", browser.ActionRequest{Action: browser.ActionClick, Selector: &sel}, "", false); !errors.Is(err, errno.WorkspaceInvalidPath) {
 		t.Fatalf("expected SymlinkNotAllowed after cached profile replaced by junction, got %v", err)
 	}
 	if invoked != 1 {

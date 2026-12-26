@@ -171,6 +171,12 @@ func (h *bridgedRunHandle) finishRunSpan(out scheduler.RunOutcome, waitErr error
 		if len(attrs) > 0 {
 			h.runSpan.SetAttributes(attrs...)
 		}
+		if out.ErrorCode != nil && strings.TrimSpace(*out.ErrorCode) != "" {
+			tracer.AttachErrorCodeAttributes(h.runSpan, strings.TrimSpace(*out.ErrorCode), errno.Diagnosis{
+				Stage:    errno.StageHarnessExec,
+				Provider: string(h.harnessID),
+			})
+		}
 		if waitErr != nil {
 			tracer.RecordRedactedError(h.runSpan, waitErr)
 		}
@@ -315,6 +321,7 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 	}
 	handle, startErr := adapter.Start(runSpanCtx, core.RunRequest{
 		RunID:                   req.RunID,
+		TraceID:                 tracer.ActiveTraceID(runSpanCtx),
 		SessionID:               req.SessionID,
 		BotID:                   req.BotID,
 		BotName:                 req.BotName,

@@ -245,11 +245,11 @@ func (f *CredentialFilter) isSafePair(key, value string) bool {
 // validation for requestedCwd inside worktreeRoot.
 func ValidateTerminalCwd(worktreeRoot, requestedCwd string) (string, error) {
 	if strings.TrimSpace(worktreeRoot) == "" || strings.ContainsRune(worktreeRoot, '\x00') {
-		return "", errno.InvalidWorkspacePath.WithMessage("Worktree root path is empty or contains null bytes.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Worktree root path is empty or contains null bytes.")
 	}
 	rootReal, err := resolveRootReal(worktreeRoot)
 	if err != nil {
-		return "", errno.InvalidWorkspacePath.WithMessage("Worktree directory does not exist.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Worktree directory does not exist.")
 	}
 	trimmed := strings.TrimSpace(requestedCwd)
 	if trimmed == "" {
@@ -261,12 +261,12 @@ func ValidateTerminalCwd(worktreeRoot, requestedCwd string) (string, error) {
 	}
 	targetReal, err := wsgit.CanonicalizePath(candidate)
 	if err != nil || !wsgit.IsWithinRoot(rootReal, targetReal) {
-		return "", errno.HardBlockedL3.WithMessage("Requested terminal cwd escapes worktree boundary.").
+		return "", errno.PolicyBlocked.WithMessage("Requested terminal cwd escapes worktree boundary.").
 			WithDetails(map[string]string{"requested_cwd": requestedCwd})
 	}
 	fi, statErr := os.Stat(targetReal)
 	if statErr != nil || !fi.IsDir() {
-		return "", errno.InvalidWorkspacePath.WithMessage("Requested terminal cwd does not exist or is not a directory.").
+		return "", errno.WorkspaceInvalidPath.WithMessage("Requested terminal cwd does not exist or is not a directory.").
 			WithDetails(map[string]string{"requested_cwd": requestedCwd})
 	}
 	return targetReal, nil
@@ -279,21 +279,21 @@ func resolveRootReal(worktreeRoot string) (string, error) {
 	}
 	fi, statErr := os.Stat(realRoot)
 	if statErr != nil || !fi.IsDir() {
-		return "", errno.InvalidWorkspacePath.WithMessage("Worktree root directory does not exist.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Worktree root directory does not exist.")
 	}
 	return realRoot, nil
 }
 
 func resolveCwdCandidate(rootReal, trimmed, requestedCwd string) (string, error) {
 	if strings.ContainsRune(trimmed, '\x00') {
-		return "", errno.InvalidWorkspacePath.WithMessage("Requested cwd contains null bytes.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Requested cwd contains null bytes.")
 	}
 	if err := assertCwdSyntaxSafe(trimmed); err != nil {
 		return "", err
 	}
 	expanded, err := wsgit.ExpandHome(safefs.StripExtendedPrefix(trimmed))
 	if err != nil {
-		return "", errno.InvalidWorkspacePath.WithMessage(err.Error())
+		return "", errno.WorkspaceInvalidPath.WithMessage(err.Error())
 	}
 	if err := assertCwdSyntaxSafe(expanded); err != nil {
 		return "", err
@@ -306,8 +306,8 @@ func resolveCwdCandidate(rootReal, trimmed, requestedCwd string) (string, error)
 	}
 	resolved, rErr := wsgit.ResolveContainedPath(rootReal, expanded, "cwd")
 	if rErr != nil {
-		if errors.Is(rErr, errno.PathAccessDenied) {
-			return "", errno.HardBlockedL3.WithMessage(rErr.Error())
+		if errors.Is(rErr, errno.WorkspacePathForbidden) {
+			return "", errno.PolicyBlocked.WithMessage(rErr.Error())
 		}
 		return "", rErr
 	}
@@ -316,7 +316,7 @@ func resolveCwdCandidate(rootReal, trimmed, requestedCwd string) (string, error)
 
 func assertCwdSyntaxSafe(raw string) error {
 	if err := safefs.RejectForbiddenRawSyntax(raw); err != nil {
-		return errno.HardBlockedL3.WithMessage(err.Error()).WithDetails(map[string]string{"requested_cwd": raw})
+		return errno.PolicyBlocked.WithMessage(err.Error()).WithDetails(map[string]string{"requested_cwd": raw})
 	}
 	return nil
 }
@@ -324,12 +324,12 @@ func assertCwdSyntaxSafe(raw string) error {
 func walkAbsoluteCwd(rootReal, expanded, rawReq string) error {
 	norm := strings.ReplaceAll(expanded, `\`, "/")
 	if strings.Contains(norm, "/../") || strings.HasSuffix(norm, "/..") {
-		return errno.HardBlockedL3.WithMessage("Absolute terminal cwd must not contain parent traversal ('..').").
+		return errno.PolicyBlocked.WithMessage("Absolute terminal cwd must not contain parent traversal ('..').").
 			WithDetails(map[string]string{"requested_cwd": rawReq})
 	}
 	targetReal, err := wsgit.CanonicalizePath(expanded)
 	if err != nil || !wsgit.IsWithinRoot(rootReal, targetReal) {
-		return errno.HardBlockedL3.WithMessage("Requested terminal cwd escapes worktree boundary.").
+		return errno.PolicyBlocked.WithMessage("Requested terminal cwd escapes worktree boundary.").
 			WithDetails(map[string]string{"requested_cwd": rawReq})
 	}
 	return nil
@@ -340,11 +340,11 @@ func ResolveShell(requestedShell, configDefault string) (string, error) {
 	if strings.TrimSpace(requestedShell) != "" {
 		trimmed := strings.TrimSpace(requestedShell)
 		if strings.ContainsRune(trimmed, '\x00') {
-			return "", errno.InvalidParameter.WithMessage("Shell path must not contain null bytes.")
+			return "", errno.InvalidRequest.WithMessage("Shell path must not contain null bytes.")
 		}
 		found, ok := locateShellExecutable(trimmed)
 		if !ok {
-			return "", errno.InvalidParameter.WithMessage(
+			return "", errno.InvalidRequest.WithMessage(
 				fmt.Sprintf("Shell executable not found or not executable: %s", requestedShell),
 			)
 		}
@@ -355,7 +355,7 @@ func ResolveShell(requestedShell, configDefault string) (string, error) {
 			return found, nil
 		}
 	}
-	return "", errno.InvalidParameter.WithMessage("No usable shell executable found on host.")
+	return "", errno.InvalidRequest.WithMessage("No usable shell executable found on host.")
 }
 
 func defaultShellCandidates(configDefault string) []string {
@@ -420,7 +420,7 @@ func BuildShellArgs(shellPath string, args []string, loginShell bool) ([]string,
 	if args != nil {
 		for _, a := range args {
 			if strings.ContainsRune(a, '\x00') {
-				return nil, errno.InvalidParameter.WithMessage("Shell arguments must not contain null bytes.")
+				return nil, errno.InvalidRequest.WithMessage("Shell arguments must not contain null bytes.")
 			}
 		}
 		return append([]string(nil), args...), nil

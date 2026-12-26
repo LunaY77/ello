@@ -57,7 +57,7 @@ func TestFeishuVerificationTokenRefAndConnectLifecycle(t *testing.T) {
 	verTokRef, _ := store.Put(ctx, "con_fs_1:verification_token", "ver_tok_secret_999")
 
 	// Plaintext verification_token in config must be rejected; verification_token_ref is allowed.
-	if err := core.AssertConfigHasNoPlaintextSecrets(json.RawMessage(`{"verification_token":"raw"}`)); !errors.Is(err, errno.ConnectorSecretError) {
+	if err := core.AssertConfigHasNoPlaintextSecrets(json.RawMessage(`{"verification_token":"raw"}`)); !errors.Is(err, errno.ValidationError) {
 		t.Fatalf("plaintext verification_token err = %v, want ConnectorSecretError", err)
 	}
 	cfgBytes, _ := json.Marshal(map[string]any{

@@ -87,7 +87,7 @@ func (h *Handler) authenticateWS(ctx context.Context, r *http.Request) (*middlew
 	}
 
 	if err != nil || principal == nil {
-		if errors.Is(err, errno.Forbidden) {
+		if errors.Is(err, errno.AuthForbidden) {
 			return nil, constants.WSCloseForbidden, "Forbidden"
 		}
 		return nil, constants.WSCloseDeviceRevoked, "Unauthorized"

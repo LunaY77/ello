@@ -51,7 +51,7 @@ func (h *Handler) UpsertConnectorWhitelistMember(ctx context.Context, c *app.Req
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.UpsertConnectorWhitelistRequest
@@ -84,7 +84,7 @@ func (h *Handler) RemoveConnectorWhitelistMember(ctx context.Context, c *app.Req
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.RemoveConnectorWhitelistRequest
@@ -132,7 +132,7 @@ func (h *Handler) GrantConnectorBotACLPost(ctx context.Context, c *app.RequestCo
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.GrantConnectorBotACLRequest
@@ -160,7 +160,7 @@ func (h *Handler) GrantConnectorBotACLPut(ctx context.Context, c *app.RequestCon
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.PutConnectorBotACLRequest
@@ -183,7 +183,7 @@ func (h *Handler) RevokeConnectorBotACL(ctx context.Context, c *app.RequestConte
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.RevokeConnectorBotACLRequest
@@ -246,7 +246,7 @@ func (h *Handler) ReceiveGitHubWebhook(ctx context.Context, c *app.RequestContex
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.ReceiveGitHubWebhookRequest
@@ -348,7 +348,7 @@ func (h *Handler) UpdateGitHubPolicy(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	if h.checkDraining() {
-		h.writeError(c, errno.ServerDraining)
+		h.writeError(c, errno.ServiceUnavailable)
 		return
 	}
 	var req connmodel.UpdateGitHubPolicyRequest
@@ -388,10 +388,10 @@ func (h *Handler) ListConnectorAuditLogs(ctx context.Context, c *app.RequestCont
 		}
 		if scope != nil {
 			if filter.Kind != "" && !strings.EqualFold(filter.Kind, conngh.KindGitHub) {
-				return nil, errno.Forbidden.WithMessage("Agent run callers may only query github connector audit logs.")
+				return nil, errno.AuthForbidden.WithMessage("Agent run callers may only query github connector audit logs.")
 			}
 			if filter.BotID != "" && filter.BotID != scope.BotID {
-				return nil, errno.Forbidden.WithMessage("Agent run callers may only query audit logs for their own Bot.")
+				return nil, errno.AuthForbidden.WithMessage("Agent run callers may only query audit logs for their own Bot.")
 			}
 			filter.Kind = conngh.KindGitHub
 			filter.BotID = scope.BotID

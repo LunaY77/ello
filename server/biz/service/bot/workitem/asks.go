@@ -564,7 +564,7 @@ func (s *Service) CancelAsk(
 		row, rErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
 		if rErr != nil {
 			if errors.Is(rErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Ask inbox item %q was not found.", cleanID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Ask inbox item %q was not found.", cleanID))
 			}
 			return nil, rErr
 		}
@@ -572,12 +572,12 @@ func (s *Service) CancelAsk(
 			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Inbox item %q is not a choice ask.", cleanID))
 		}
 		if row.BotID != caller.BotID {
-			return nil, errno.WorkItemScopeForbidden.WithMessage(
+			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Bot %q cannot cancel ask %q belonging to another bot.", caller.BotID, cleanID),
 			)
 		}
 		if row.State != string(inbox.StatePending) {
-			return nil, errno.InboxAlreadyResolved.WithMessage(
+			return nil, errno.CollabAlreadyResolved.WithMessage(
 				fmt.Sprintf("Ask %q is already in terminal state %q.", cleanID, row.State),
 			)
 		}
@@ -600,7 +600,7 @@ func (s *Service) CancelAsk(
 			return nil, uErr
 		}
 		if upd.RowsAffected == 0 {
-			return nil, errno.InboxAlreadyResolved.WithMessage(
+			return nil, errno.CollabAlreadyResolved.WithMessage(
 				fmt.Sprintf("Concurrent modification on ask %q.", cleanID),
 			)
 		}
@@ -1019,18 +1019,18 @@ func (s *Service) executeAskAnswer(
 			return nil, locErr
 		}
 		if askPayload.State != AskStateOpen {
-			return nil, errno.InboxAlreadyResolved.WithMessage(
+			return nil, errno.CollabAlreadyResolved.WithMessage(
 				fmt.Sprintf("Question %q has already been %s.", askRow.ID, askPayload.State),
 			)
 		}
 		if inbRow != nil {
 			if inbRow.State != string(inbox.StatePending) {
-				return nil, errno.InboxAlreadyResolved.WithMessage(
+				return nil, errno.CollabAlreadyResolved.WithMessage(
 					fmt.Sprintf("Inbox item %q is already in terminal state %q.", inbRow.ID, inbRow.State),
 				)
 			}
 			if isInboxRowExpired(inbRow, nowTime) {
-				return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", inbRow.ID))
+				return nil, errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", inbRow.ID))
 			}
 			if in.ExpectedRevision != nil && inbRow.Revision != *in.ExpectedRevision {
 				return nil, errno.RevisionConflict.WithMessage(
@@ -1062,12 +1062,12 @@ func (s *Service) executeAskAnswer(
 				storedHash = *inbRow.ArgsHash
 			}
 			if !inbox.VerifyArgsHash(storedHash, computedHash) {
-				return nil, errno.InboxHashMismatch.WithMessage(
+				return nil, errno.Conflict.WithMessage(
 					fmt.Sprintf("Stored payload for inbox item %q failed args_hash integrity verification.", inbRow.ID),
 				).WithDetails(map[string]string{"reason": "stored_payload_tampered"})
 			}
 			if in.ExpectedArgsHash != nil && !inbox.VerifyArgsHash(storedHash, *in.ExpectedArgsHash) {
-				return nil, errno.InboxHashMismatch.WithMessage(
+				return nil, errno.Conflict.WithMessage(
 					fmt.Sprintf("Caller expected_args_hash does not match inbox item %q.", inbRow.ID),
 				).WithDetails(map[string]string{"reason": "expected_args_hash_mismatch"})
 			}
@@ -1308,7 +1308,7 @@ func locateAskAndInboxInTx(
 			First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, nil, nil, nil, errno.ResourceNotFound.WithMessage(
+				return nil, nil, nil, nil, errno.NotFound.WithMessage(
 					fmt.Sprintf("Ask comment %q was not found on work item %q.", askCommentID, itemID),
 				)
 			}
@@ -1335,7 +1335,7 @@ func locateAskAndInboxInTx(
 	inbRow, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(inboxItemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", inboxItemID))
+			return nil, nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", inboxItemID))
 		}
 		return nil, nil, nil, nil, err
 	}
@@ -1492,7 +1492,7 @@ func normalizeAskAnswerDecision(
 		candidate := strings.TrimSpace(rawEntry)
 		if candidate == "" {
 			return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
-				errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", rawEntry))
+				errno.ValidationError.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", rawEntry))
 		}
 		matchedID := ""
 		for _, opt := range askPayload.Options {
@@ -1503,7 +1503,7 @@ func normalizeAskAnswerDecision(
 		}
 		if matchedID == "" {
 			return inbox.ChoiceResolutionDecision{}, nil, "", "", nil, false,
-				errno.InboxInvalidResolution.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", candidate))
+				errno.ValidationError.WithMessage(fmt.Sprintf("Selected option %q is not present in ask options.", candidate))
 		}
 		pickedIDs[matchedID] = struct{}{}
 	}

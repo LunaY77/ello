@@ -318,7 +318,7 @@ func TestBrowserProfilesCRUDAndValidation(t *testing.T) {
 	for _, badID := range []string{"", "../escape", "a/b", "CON", "NUL", " padded "} {
 		id := badID
 		_, err := env.svc.CreateProfile(ctx, browser.CreateProfileInput{Name: "bad", ProfileID: &id})
-		if !errors.Is(err, errno.InvalidProfileID) {
+		if !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("expected InvalidProfileID for %q, got %v", badID, err)
 		}
 	}
@@ -359,7 +359,7 @@ func TestBrowserProfilesCRUDAndValidation(t *testing.T) {
 	if err := env.svc.DeleteProfile(ctx, customID); err != nil {
 		t.Fatalf("delete profile: %v", err)
 	}
-	if _, err := env.svc.GetProfile(ctx, customID); !errors.Is(err, errno.ResourceNotFound) {
+	if _, err := env.svc.GetProfile(ctx, customID); !errors.Is(err, errno.NotFound) {
 		t.Fatalf("expected ResourceNotFound after delete, got %v", err)
 	}
 }
@@ -412,11 +412,11 @@ func TestBrowserTabsOwnershipAndSQLNullClear(t *testing.T) {
 	}
 
 	// Tab ownership isolation: another bot cannot close bot:alpha's tab.
-	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:beta", true); !errors.Is(err, errno.TabOwnershipForbidden) {
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:beta", true); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected TAB_OWNERSHIP_FORBIDDEN for other bot, got %v", err)
 	}
 	// Owner bot cannot close pinned tab without force.
-	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:alpha", false); !errors.Is(err, errno.TabOwnershipForbidden) {
+	if err := env.svc.CloseTab(ctx, tab.BrowserTabID, "bot:alpha", false); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("expected TAB_OWNERSHIP_FORBIDDEN for pinned tab without force, got %v", err)
 	}
 	// Owner bot with force succeeds.
@@ -582,37 +582,37 @@ func TestNavigationURLAncestorSymlinkAndInteriorEscape(t *testing.T) {
 			name:    "interior symlink to ello.db via alias path",
 			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "evil_db.html")),
 			roots:   []string{worktreesRoot},
-			wantErr: errno.SymlinkNotAllowed,
+			wantErr: errno.WorkspaceInvalidPath,
 		},
 		{
 			name:    "interior symlink to /etc/passwd via alias path",
 			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "evil_passwd.html")),
 			roots:   []string{worktreesRoot},
-			wantErr: errno.SymlinkNotAllowed,
+			wantErr: errno.WorkspaceInvalidPath,
 		},
 		{
 			name:    "interior dir symlink escaping to $ELLO_HOME/ello.db",
 			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "evil_dir", "ello.db")),
 			roots:   []string{worktreesRoot},
-			wantErr: errno.SymlinkNotAllowed,
+			wantErr: errno.WorkspaceInvalidPath,
 		},
 		{
 			name:    "interior self-loop symlink back to worktreesRoot",
 			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "loop_root", "proj", "wt1", "index.html")),
 			roots:   []string{worktreesRoot},
-			wantErr: errno.SymlinkNotAllowed,
+			wantErr: errno.WorkspaceInvalidPath,
 		},
 		{
 			name:    "interior dangling symlink",
 			uri:     toFileURI(filepath.Join(aliasWorktreesRoot, "proj", "wt1", "dangling_link", "leak.html")),
 			roots:   []string{worktreesRoot},
-			wantErr: errno.SymlinkNotAllowed,
+			wantErr: errno.WorkspaceInvalidPath,
 		},
 		{
 			name:    "direct sibling $ELLO_HOME/ello.db via alias path",
 			uri:     toFileURI(filepath.Join(aliasHome, "ello.db")),
 			roots:   []string{worktreesRoot},
-			wantErr: errno.PathAccessDenied,
+			wantErr: errno.WorkspacePathForbidden,
 		},
 	}
 	for _, tc := range blockedCases {
@@ -814,7 +814,7 @@ func TestBrowserSecretRefZeroLeakAndHeadlessFallback(t *testing.T) {
 		Action:    browser.ActionClick,
 		Selector:  &sel,
 		ExpectURL: &wrongURL,
-	}, browser.ExecutionContext{BotID: env.botID, SessionID: &env.sessionID}); !errors.Is(err, errno.BrowserExpectedURLMismatch) {
+	}, browser.ExecutionContext{BotID: env.botID, SessionID: &env.sessionID}); !errors.Is(err, errno.Conflict) {
 		t.Fatalf("expected BROWSER_EXPECTED_URL_MISMATCH, got %v", err)
 	}
 
@@ -839,14 +839,14 @@ func TestBrowserSecretRefZeroLeakAndHeadlessFallback(t *testing.T) {
 		Action:    browser.ActionFill,
 		Selector:  &sel,
 		SecretRef: &ports.SecretRef{SecretRef: "vault://missing"},
-	}, bypassCtx); !errors.Is(err, errno.SecretRefResolutionFailed) {
+	}, bypassCtx); !errors.Is(err, errno.ConnectorAuthError) {
 		t.Fatalf("expected SECRET_REF_RESOLUTION_FAILED, got %v", err)
 	}
 
 	// Register online desktop host that disconnects mid-call -> must auto-degrade to headless!
 	env.dispatcher.registerHost(t, "desktop_1", []protocol.Capability{protocol.CapabilityWebviewBrowser}, "", "darwin")
 	env.dispatcher.callFunc = func(_ context.Context, _, _ string, _ any) (json.RawMessage, error) {
-		return nil, errno.DesktopHostUnavailable.WithMessage("host dropped")
+		return nil, errno.HostUnavailable.WithMessage("host dropped")
 	}
 
 	// Driver maliciously echoes rawSecret back in output & error; SecretRedactor must scrub it completely.
@@ -1161,7 +1161,7 @@ func TestBrowserDriverFailClosedEmptyHomeAndSnapshotRPC(t *testing.T) {
 	// 3. Missing workspace root MUST fail closed for file:// URLs.
 	missingRoot := filepath.Join(env.tmpDir, "does-not-exist-root")
 	missingFileURI := "file:///" + strings.TrimPrefix(filepath.ToSlash(filepath.Join(missingRoot, "index.html")), "/")
-	if err := browser.ValidateNavigationURL(missingFileURI, []string{missingRoot}, false); !errors.Is(err, errno.PathAccessDenied) {
+	if err := browser.ValidateNavigationURL(missingFileURI, []string{missingRoot}, false); !errors.Is(err, errno.WorkspacePathForbidden) {
 		t.Fatalf("expected PathAccessDenied when file:// workspace root does not exist, got %v", err)
 	}
 
@@ -1280,7 +1280,7 @@ func TestBrowserCaptureSnapshotRespectsDenyAndAskTools(t *testing.T) {
 			BotID:            env.botID,
 			SessionID:        &env.sessionID,
 			PermissionPolicy: tc.policy,
-		}); !errors.Is(err, errno.Forbidden) {
+		}); !errors.Is(err, errno.AuthForbidden) {
 			t.Fatalf("%s: expected Forbidden, got %v", tc.name, err)
 		}
 	}

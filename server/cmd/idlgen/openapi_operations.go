@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
+)
 
 func applyOptionalRequestBodies(doc, schemas map[string]any) {
 	paths, ok := doc["paths"].(map[string]any)
@@ -202,23 +206,115 @@ func applyOperationStatusCode(op map[string]any, status string) {
 	responses[status] = resp200
 }
 
-func ensureErrorSchemas(schemas map[string]any) {
-	schemas["ErrorDetail"] = map[string]any{
+func ensureErrorSchemas(doc, schemas map[string]any) {
+	specs := errno.All()
+	codeVals := make([]any, len(specs))
+	for i, s := range specs {
+		codeVals[i] = s.Code
+	}
+	schemas["ErrorCode"] = map[string]any{
+		"type":        "string",
+		"description": "Canonical stable domain.reason control-plane error code.",
+		"enum":        codeVals,
+	}
+	schemas["ErrorOrigin"] = map[string]any{
+		"type":        "string",
+		"description": "Fault attribution for error handling and retry decisions.",
+		"enum":        []any{string(errno.OriginClient), string(errno.OriginSystem), string(errno.OriginUpstream)},
+	}
+	schemas["FieldError"] = map[string]any{
 		"type":     "object",
-		"required": []any{"code", "message"},
+		"required": []any{"path", "reason", "message"},
 		"properties": map[string]any{
-			"code":       map[string]any{"type": "string"},
-			"message":    map[string]any{"type": "string"},
-			"retryable":  map[string]any{"type": "boolean"},
-			"request_id": map[string]any{"type": "string", "nullable": true},
-			"details":    map[string]any{"type": "object", "additionalProperties": true, "nullable": true},
+			"path":    map[string]any{"type": "string", "description": "RFC 6901 JSON Pointer referencing the invalid field."},
+			"reason":  map[string]any{"type": "string", "description": "Machine-readable validation failure reason."},
+			"message": map[string]any{"type": "string", "description": "Human-readable validation failure detail."},
+		},
+	}
+	schemas["ProblemDetail"] = map[string]any{
+		"type":        "object",
+		"description": "Flat RFC 9457 Problem Details error payload returned by all control-plane HTTP error responses.",
+		"required":    []any{"type", "title", "detail", "code", "origin", "retryable"},
+		"properties": map[string]any{
+			"type":                map[string]any{"type": "string", "description": "URN identifying the error code (urn:ello:error:<domain.reason>)."},
+			"title":               map[string]any{"type": "string", "description": "Short human-readable summary of the error type."},
+			"status":              map[string]any{"type": "integer", "format": "int32", "nullable": true},
+			"detail":              map[string]any{"type": "string", "description": "Specific human-readable explanation for this occurrence."},
+			"instance":            map[string]any{"type": "string", "nullable": true},
+			"code":                map[string]any{"$ref": "#/components/schemas/ErrorCode"},
+			"origin":              map[string]any{"$ref": "#/components/schemas/ErrorOrigin"},
+			"retryable":           map[string]any{"type": "boolean"},
+			"retry_after_seconds": map[string]any{"type": "integer", "format": "int32", "nullable": true},
+			"hint":                map[string]any{"type": "string", "nullable": true},
+			"request_id":          map[string]any{"type": "string", "nullable": true},
+			"trace_id":            map[string]any{"type": "string", "nullable": true, "description": "32-character OpenTelemetry trace ID when tracing is active."},
+			"fields": map[string]any{
+				"type":     "array",
+				"nullable": true,
+				"items":    map[string]any{"$ref": "#/components/schemas/FieldError"},
+			},
+			"details": map[string]any{
+				"type":                 "object",
+				"nullable":             true,
+				"additionalProperties": map[string]any{"type": "string"},
+			},
 		},
 	}
 	schemas["ErrorResponse"] = map[string]any{
-		"type":     "object",
-		"required": []any{"error"},
-		"properties": map[string]any{
-			"error": map[string]any{"$ref": "#/components/schemas/ErrorDetail"},
+		"$ref": "#/components/schemas/ProblemDetail",
+	}
+
+	components, ok := doc["components"].(map[string]any)
+	if !ok {
+		components = make(map[string]any)
+		doc["components"] = components
+	}
+	responses, ok := components["responses"].(map[string]any)
+	if !ok {
+		responses = make(map[string]any)
+		components["responses"] = responses
+	}
+	responses["DefaultError"] = map[string]any{
+		"description": "RFC 9457 Problem Details error response.",
+		"content": map[string]any{
+			"application/problem+json": map[string]any{
+				"schema": map[string]any{"$ref": "#/components/schemas/ProblemDetail"},
+			},
 		},
+	}
+
+	attachDefaultErrorResponses(doc)
+}
+
+func attachDefaultErrorResponses(doc map[string]any) {
+	httpMethods := map[string]bool{
+		"get": true, "post": true, "put": true, "patch": true, "delete": true, "options": true, "head": true,
+	}
+	paths, ok := doc["paths"].(map[string]any)
+	if !ok {
+		return
+	}
+	for _, rawOps := range paths {
+		ops, ok := rawOps.(map[string]any)
+		if !ok {
+			continue
+		}
+		for method, rawOp := range ops {
+			if !httpMethods[strings.ToLower(method)] {
+				continue
+			}
+			op, ok := rawOp.(map[string]any)
+			if !ok {
+				continue
+			}
+			opResps, ok := op["responses"].(map[string]any)
+			if !ok {
+				opResps = make(map[string]any)
+				op["responses"] = opResps
+			}
+			opResps["default"] = map[string]any{
+				"$ref": "#/components/responses/DefaultError",
+			}
+		}
 	}
 }

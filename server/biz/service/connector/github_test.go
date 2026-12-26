@@ -60,7 +60,7 @@ func TestGitHubGuardsAndSafeSubprocessEnv(t *testing.T) {
 		{"GET", "/repos/LunaY77/ello/pulls/1\\..\\merge", false},
 	}
 	for _, tc := range forbiddenHTTP {
-		if err := github.AssertGitHubHTTPOperationAllowed(tc.method, tc.path, tc.force); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if err := github.AssertGitHubHTTPOperationAllowed(tc.method, tc.path, tc.force); !errors.Is(err, errno.AuthForbidden) {
 			t.Errorf("AssertGitHubHTTPOperationAllowed(%s, %s, %v) = %v, want GitHubForbiddenOperation", tc.method, tc.path, tc.force, err)
 		}
 	}
@@ -78,7 +78,7 @@ func TestGitHubGuardsAndSafeSubprocessEnv(t *testing.T) {
 		{"git", "push", "origin", "+refs/heads/release/1.0"},
 	}
 	for _, argv := range forbiddenCLI {
-		if err := github.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if err := github.AssertGitHubCLIArgvAllowed(argv); !errors.Is(err, errno.AuthForbidden) {
 			t.Errorf("AssertGitHubCLIArgvAllowed(%v) = %v, want GitHubForbiddenOperation", argv, err)
 		}
 	}
@@ -89,7 +89,7 @@ func TestGitHubGuardsAndSafeSubprocessEnv(t *testing.T) {
 	// Ref & host validation rejects injection and non-positive PR numbers.
 	badRefs := []string{"", "owner/repo#0", "owner/repo#-1", "--flag/repo#1", "../repo#2", "bad host/a/b#3"}
 	for _, bad := range badRefs {
-		if _, err := github.ParseGitHubRef(bad, "github.com", "pr"); !errors.Is(err, errno.GitHubValidationError) {
+		if _, err := github.ParseGitHubRef(bad, "github.com", "pr"); !errors.Is(err, errno.ValidationError) {
 			t.Errorf("ParseGitHubRef(%q) err = %v, want GitHubValidationError", bad, err)
 		}
 	}
@@ -154,14 +154,14 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 	validSig := github.ComputeGitHubSignature256(secret, body)
 
 	// Invalid / missing / uppercase-hex signature fails closed.
-	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "sha256=deadbeef", nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
+	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "sha256=deadbeef", nil); !errors.Is(err, errno.AuthUnauthenticated) {
 		t.Fatalf("bad signature err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
-	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "", nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
+	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", "", nil); !errors.Is(err, errno.AuthUnauthenticated) {
 		t.Fatalf("missing signature err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
 	upperSig := "sha256=" + strings.ToUpper(strings.TrimPrefix(validSig, "sha256="))
-	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", upperSig, nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
+	if _, err := adapter.HandleWebhook(ctx, body, "pull_request", "deliv-1", upperSig, nil); !errors.Is(err, errno.AuthUnauthenticated) {
 		t.Fatalf("uppercase hex signature err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
 
@@ -177,7 +177,7 @@ func TestGitHubWebhookHMACDedupAndNormalization(t *testing.T) {
 		t.Fatalf("NewGitHubAdapter no secret: %v", err)
 	}
 	emptySig := github.ComputeGitHubSignature256("", body)
-	if _, err := noSecretAdapter.HandleWebhook(ctx, body, "pull_request", "deliv-x", emptySig, nil); !errors.Is(err, errno.GitHubWebhookSignatureInvalid) {
+	if _, err := noSecretAdapter.HandleWebhook(ctx, body, "pull_request", "deliv-x", emptySig, nil); !errors.Is(err, errno.AuthUnauthenticated) {
 		t.Fatalf("empty secret webhook err = %v, want GitHubWebhookSignatureInvalid", err)
 	}
 
@@ -305,7 +305,7 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 
 	// Rate limited response maps to GitHubRateLimited.
 	rateLimitMode.Store(true)
-	if _, err := ghSvc.ViewPR(ctx, "LunaY77/ello#221", "github.com", true); !errors.Is(err, errno.GitHubRateLimited) {
+	if _, err := ghSvc.ViewPR(ctx, "LunaY77/ello#221", "github.com", true); !errors.Is(err, errno.UpstreamRateLimited) {
 		t.Fatalf("rate limited ViewPR err = %v, want GitHubRateLimited", err)
 	}
 	rateLimitMode.Store(false)
@@ -313,7 +313,7 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 	// Unauthenticated gh CLI maps to GitHubAuthError when FailOnAuthError=true.
 	loggedIn.Store(false)
 	authSvc.ClearCache()
-	if _, err := ghSvc.BuildStatus(ctx, github.StatusOptions{FailOnAuthError: true}); !errors.Is(err, errno.GitHubAuthError) {
+	if _, err := ghSvc.BuildStatus(ctx, github.StatusOptions{FailOnAuthError: true}); !errors.Is(err, errno.ConnectorAuthError) {
 		t.Fatalf("unauthenticated BuildStatus err = %v, want GitHubAuthError", err)
 	}
 
@@ -326,7 +326,7 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 		MaxFix:                    2,
 		FixAttempt:                1,
 		EnforceWorkItemWriteScope: true,
-	}); !errors.Is(err, errno.WorkItemScopeForbidden) {
+	}); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("unauthorized cross-bot WatchPR err = %v, want WorkItemScopeForbidden", err)
 	}
 
@@ -344,13 +344,13 @@ func TestGitHubServiceStatusETag304RateLimitAndWatchPR(t *testing.T) {
 		t.Fatalf("WatchPR = (%+v, %v)", watch, err)
 	}
 	// Blank and cross-bot cancel must be rejected fail-closed with GitHubForbiddenOperation.
-	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, ""); !errors.Is(err, errno.GitHubForbiddenOperation) {
+	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, ""); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("empty caller CancelWatchPR err = %v, want GitHubForbiddenOperation", err)
 	}
-	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, "   "); !errors.Is(err, errno.GitHubForbiddenOperation) {
+	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, "   "); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("blank caller CancelWatchPR err = %v, want GitHubForbiddenOperation", err)
 	}
-	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, botB.ID); !errors.Is(err, errno.GitHubForbiddenOperation) {
+	if _, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, botB.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("cross-bot CancelWatchPR err = %v, want GitHubForbiddenOperation", err)
 	}
 	cancelled, err := ghSvc.CancelWatchPR(ctx, watch.WaitID, botA.ID)
@@ -376,7 +376,7 @@ func TestSignGitHubAppJWTKeySizeEnforcement(t *testing.T) {
 		t.Fatalf("generate 1024 key: %v", err)
 	}
 	pem1024 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key1024)}))
-	if _, err := github.SignGitHubAppJWT("12345", pem1024, time.Unix(1700000000, 0).UTC()); !errors.Is(err, errno.GitHubAuthError) {
+	if _, err := github.SignGitHubAppJWT("12345", pem1024, time.Unix(1700000000, 0).UTC()); !errors.Is(err, errno.ConnectorAuthError) {
 		t.Fatalf("SignGitHubAppJWT(1024) err = %v, want GitHubAuthError", err)
 	}
 }
@@ -435,7 +435,7 @@ func TestGitHubHTTPClientsBlockRedirectsWithoutLeakingAuth(t *testing.T) {
 	store, _ := core.NewPluggableSecretStore(vault)
 	ref, _ := store.Put(ctx, "app:key", pem2048)
 	authSvc := github.NewGhAuthService(nil, callerClient, nil)
-	if _, _, err := authSvc.ResolveToken(ctx, github.GitHubAuthApp, "github.com", nil, store, &ref, "12345", "67890"); !errors.Is(err, errno.GitHubAuthError) {
+	if _, _, err := authSvc.ResolveToken(ctx, github.GitHubAuthApp, "github.com", nil, store, &ref, "12345", "67890"); !errors.Is(err, errno.ConnectorAuthError) {
 		t.Fatalf("ResolveToken App redirect err = %v, want GitHubAuthError", err)
 	}
 
@@ -458,7 +458,7 @@ func TestGitHubMutateJSONBlocksForcePushAndRateLimitCircuit(t *testing.T) {
 
 	// Force-push payloads (including case-variant FORCE) on any branch must be rejected before HTTP send.
 	for _, body := range []string{`{"sha":"abc123","force":true}`, `{"sha":"abc123","FORCE":true}`} {
-		if _, err := ghHTTP.MutateJSON(ctx, "PATCH", "github.com", "acct", "tok", "/repos/LunaY77/ello/git/refs/heads/feat-branch", json.RawMessage(body)); !errors.Is(err, errno.GitHubForbiddenOperation) {
+		if _, err := ghHTTP.MutateJSON(ctx, "PATCH", "github.com", "acct", "tok", "/repos/LunaY77/ello/git/refs/heads/feat-branch", json.RawMessage(body)); !errors.Is(err, errno.AuthForbidden) {
 			t.Fatalf("MutateJSON(%s) err = %v, want GitHubForbiddenOperation", body, err)
 		}
 	}
@@ -476,7 +476,7 @@ func TestGitHubMutateJSONBlocksForcePushAndRateLimitCircuit(t *testing.T) {
 
 	// Open rate-limit circuit must reject MutateJSON immediately without sending HTTP.
 	rl.UpdateFromHeaders("github.com", "acct", http.Header{"Retry-After": []string{"60"}, "X-RateLimit-Remaining": []string{"0"}}, http.StatusTooManyRequests)
-	if _, err := ghHTTP.MutateJSON(ctx, "POST", "github.com", "acct", "tok", "/repos/LunaY77/ello/issues/1/comments", json.RawMessage(`{"body":"blocked"}`)); !errors.Is(err, errno.GitHubRateLimited) {
+	if _, err := ghHTTP.MutateJSON(ctx, "POST", "github.com", "acct", "tok", "/repos/LunaY77/ello/issues/1/comments", json.RawMessage(`{"body":"blocked"}`)); !errors.Is(err, errno.UpstreamRateLimited) {
 		t.Fatalf("rate-limited MutateJSON err = %v, want GitHubRateLimited", err)
 	}
 	if httpCalls.Load() != 1 {

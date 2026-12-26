@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/cloudwego/hertz/pkg/common/hlog"
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -101,7 +101,7 @@ func (s *Service) emitWatchActivity(ctx context.Context, sessionID string, ev se
 		return
 	}
 	if _, err := pub.PublishActivity(ctx, cleanSID, ev, nil); err != nil {
-		hlog.Warnf("github: failed to publish session.activity notice session_id=%s verb=%s: %v", cleanSID, ev.Verb, err)
+		slog.WarnContext(ctx, "github: failed to publish session.activity notice", "session_id", cleanSID, "verb", ev.Verb, "err", err)
 	}
 }
 
@@ -258,7 +258,7 @@ func (s *Service) wakePollers() {
 func (s *Service) ResolveBotIdentifier(ctx context.Context, raw string) (string, error) {
 	cleaned := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
 	if cleaned == "" {
-		return "", errno.GitHubValidationError.WithMessage("bot identifier must not be empty.")
+		return "", errno.ValidationError.WithMessage("bot identifier must not be empty.")
 	}
 	if s == nil || s.db == nil {
 		return cleaned, nil
@@ -271,7 +271,7 @@ func (s *Service) ResolveBotIdentifier(ctx context.Context, raw string) (string,
 	row, err := b.WithContext(ctx).Select(b.ID).Where(b.NameKey.Eq(nameKey)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", raw))
+			return "", errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", raw))
 		}
 		return "", err
 	}
@@ -381,7 +381,7 @@ func (s *Service) probeStatusRateLimit(
 	}
 	snap, rlErr := s.client.FetchRateLimit(ctx, effHost, accountLabel, token)
 	if rlErr != nil {
-		if errors.Is(rlErr, errno.GitHubRateLimited) || (opts.FailOnAuthError && errors.Is(rlErr, errno.GitHubAuthError)) {
+		if errors.Is(rlErr, errno.UpstreamRateLimited) || (opts.FailOnAuthError && errors.Is(rlErr, errno.ConnectorAuthError)) {
 			return nil, nil, false, rlErr
 		}
 		scrubbed := s.scrub(rlErr.Error())
@@ -506,17 +506,17 @@ func (s *Service) fetchPRCheckSummary(
 	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", parsed.Owner, parsed.Repo, headSHA)
 	checksResp, getErr := s.client.GetJSON(ctx, parsed.Host, account, token, checksEP, bypassCache)
 	if getErr != nil {
-		if errors.Is(getErr, errno.GitHubAuthError) || errors.Is(getErr, errno.GitHubRateLimited) {
+		if errors.Is(getErr, errno.ConnectorAuthError) || errors.Is(getErr, errno.UpstreamRateLimited) {
 			return nil, nil, 0, false, getErr
 		}
-		hlog.Warnf("github check-runs fetch degraded repo=%s/%s sha=%s: %v", parsed.Owner, parsed.Repo, headSHA, getErr)
+		slog.WarnContext(ctx, "github check-runs fetch degraded", "repo", parsed.Owner+"/"+parsed.Repo, "sha", headSHA, "err", getErr)
 		return nil, nil, 0, false, nil
 	}
 	var checksPayload struct {
 		CheckRuns []ghCheckRunPayload `json:"check_runs"`
 	}
 	if uErr := json.Unmarshal(checksResp.Body, &checksPayload); uErr != nil {
-		hlog.Warnf("github check-runs decode failed repo=%s/%s sha=%s: %v", parsed.Owner, parsed.Repo, headSHA, uErr)
+		slog.WarnContext(ctx, "github check-runs decode failed", "repo", parsed.Owner+"/"+parsed.Repo, "sha", headSHA, "err", uErr)
 		return nil, nil, checksResp.Spend, checksResp.NotModified, nil
 	}
 	st, sum := SummarizeCheckRuns(checksPayload.CheckRuns)
@@ -532,15 +532,15 @@ func (s *Service) fetchPRUnresolvedReviews(
 	reviewsEP := fmt.Sprintf("/repos/%s/%s/pulls/%d/reviews", parsed.Owner, parsed.Repo, parsed.Number)
 	revResp, getErr := s.client.GetJSON(ctx, parsed.Host, account, token, reviewsEP, bypassCache)
 	if getErr != nil {
-		if errors.Is(getErr, errno.GitHubAuthError) || errors.Is(getErr, errno.GitHubRateLimited) {
+		if errors.Is(getErr, errno.ConnectorAuthError) || errors.Is(getErr, errno.UpstreamRateLimited) {
 			return 0, false, 0, false, getErr
 		}
-		hlog.Warnf("github reviews fetch degraded repo=%s/%s pr=%d: %v", parsed.Owner, parsed.Repo, parsed.Number, getErr)
+		slog.WarnContext(ctx, "github reviews fetch degraded", "repo", parsed.Owner+"/"+parsed.Repo, "pr", parsed.Number, "err", getErr)
 		return 0, false, 0, false, nil
 	}
 	var reviews []ghReviewPayload
 	if uErr := json.Unmarshal(revResp.Body, &reviews); uErr != nil {
-		hlog.Warnf("github reviews decode failed repo=%s/%s pr=%d: %v", parsed.Owner, parsed.Repo, parsed.Number, uErr)
+		slog.WarnContext(ctx, "github reviews decode failed", "repo", parsed.Owner+"/"+parsed.Repo, "pr", parsed.Number, "err", uErr)
 		return 0, false, revResp.Spend, revResp.NotModified, nil
 	}
 	return CountUnresolvedReviewThreads(reviews), true, revResp.Spend, revResp.NotModified, nil
@@ -910,20 +910,20 @@ func (s *Service) CancelWatchPRAdmin(ctx context.Context, waitID string) (Cancel
 func (s *Service) cancelWatchPR(ctx context.Context, waitID, callerBotID string, enforceOwner bool) (CancelWatchResult, error) {
 	cleanID := strings.TrimSpace(waitID)
 	if cleanID == "" {
-		return CancelWatchResult{}, errno.GitHubValidationError.WithMessage("wait_id is required.")
+		return CancelWatchResult{}, errno.ValidationError.WithMessage("wait_id is required.")
 	}
 	tbl := s.db.ReaderQuery.OnceWait
 	existing, err := tbl.WithContext(ctx).Where(tbl.ID.Eq(cleanID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return CancelWatchResult{}, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
+			return CancelWatchResult{}, errno.NotFound.WithMessage(fmt.Sprintf("Watch %q was not found.", cleanID))
 		}
 		return CancelWatchResult{}, err
 	}
 	if enforceOwner {
 		cleanCaller := strings.TrimSpace(callerBotID)
 		if cleanCaller == "" || existing.OwnerBotID != cleanCaller {
-			return CancelWatchResult{}, errno.GitHubForbiddenOperation.
+			return CancelWatchResult{}, errno.AuthForbidden.
 				WithMessage(fmt.Sprintf("Caller bot %q does not own watch %q.", cleanCaller, cleanID)).
 				WithDetails(map[string]string{"wait_id": cleanID, "owner_bot_id": existing.OwnerBotID})
 		}
@@ -1133,17 +1133,17 @@ func validateWatchPRInput(in WatchPRInput) (ParsedGitHubRef, string, int, error)
 	}
 	botID := strings.TrimSpace(in.BotID)
 	if botID == "" {
-		return ParsedGitHubRef{}, "", 0, errno.GitHubValidationError.WithMessage("watch-pr owner bot_id is required.")
+		return ParsedGitHubRef{}, "", 0, errno.ValidationError.WithMessage("watch-pr owner bot_id is required.")
 	}
 	timeoutSec := in.TimeoutSeconds
 	if timeoutSec == 0 {
 		timeoutSec = DefaultWatchPRTimeoutSeconds
 	}
 	if timeoutSec < minWatchPRTimeoutSeconds || timeoutSec > maxWatchPRTimeoutSeconds {
-		return ParsedGitHubRef{}, "", 0, errno.GitHubValidationError.WithMessage("timeout_seconds must be between 30 and 604800.")
+		return ParsedGitHubRef{}, "", 0, errno.ValidationError.WithMessage("timeout_seconds must be between 30 and 604800.")
 	}
 	if in.MaxFix < 0 || in.MaxFix > 10 || in.FixAttempt < 1 || in.FixAttempt > 10 {
-		return ParsedGitHubRef{}, "", 0, errno.GitHubValidationError.WithMessage("Invalid max_fix or fix_attempt range.")
+		return ParsedGitHubRef{}, "", 0, errno.ValidationError.WithMessage("Invalid max_fix or fix_attempt range.")
 	}
 	return parsed, botID, timeoutSec, nil
 }
@@ -1157,7 +1157,7 @@ func ensureWatchPRRefsTx(
 ) error {
 	if _, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(botID)).First(); err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", botID))
 		}
 		return err
 	}
@@ -1167,7 +1167,7 @@ func ensureWatchPRRefsTx(
 	item, err := tx.WorkItem.WithContext(ctx).Where(tx.WorkItem.ID.Eq(*workItemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errno.ResourceNotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *workItemID))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Work item %q was not found.", *workItemID))
 		}
 		return err
 	}

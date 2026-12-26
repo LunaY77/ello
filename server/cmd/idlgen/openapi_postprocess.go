@@ -32,7 +32,7 @@ func postProcessPublicOpenAPI(doc map[string]any, fds *descriptorpb.FileDescript
 	applyResponseStatusCodes(doc)
 	applyProtoCommentsToOpenAPI(doc, schemas, fds)
 	ensureSecuritySchemes(doc)
-	ensureErrorSchemas(schemas)
+	ensureErrorSchemas(doc, schemas)
 }
 
 func ensureSchemasMap(doc map[string]any) map[string]any {

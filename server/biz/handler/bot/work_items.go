@@ -170,7 +170,7 @@ func (h *Handler) applyAgentWorkItemUpdateBounds(
 	in *workitem.UpdateInput,
 ) error {
 	if boolOrDefault(req.Force, false) {
-		return errno.Forbidden.WithMessage("force override is restricted to human operators.")
+		return errno.AuthForbidden.WithMessage("force override is restricted to human operators.")
 	}
 	if fields.Has("title") && (fields.IsNull("title") || trimmed(req.GetTitle()) == "") {
 		return errno.ValidationError.WithMessage("Work item title must not be empty.")

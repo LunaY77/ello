@@ -75,16 +75,16 @@ func (h *Handler) ListHosts(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.isDraining() {
-		pack.Error(c, errno.ServerDraining)
+		pack.Error(c, errno.ServiceUnavailable)
 		return
 	}
 	principal, ok := resolvePrincipal(ctx, c)
 	if !ok {
-		pack.Error(c, errno.MissingAuth)
+		pack.Error(c, errno.AuthUnauthenticated)
 		return
 	}
 	if !principal.CanManageControlPlane() {
-		pack.Error(c, errno.Forbidden.WithMessage("Caller role is not permitted to list hosts."))
+		pack.Error(c, errno.AuthForbidden.WithMessage("Caller role is not permitted to list hosts."))
 		return
 	}
 	var req hbmodel.ListHostsRequest
@@ -105,17 +105,17 @@ func (h *Handler) UploadArtifact(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.isDraining() {
-		pack.Error(c, errno.ServerDraining)
+		pack.Error(c, errno.ServiceUnavailable)
 		return
 	}
 
 	principal, ok := resolvePrincipal(ctx, c)
 	if !ok {
-		pack.Error(c, errno.MissingAuth)
+		pack.Error(c, errno.AuthUnauthenticated)
 		return
 	}
 	if !principal.CanConnectHostBridge() {
-		pack.Error(c, errno.Forbidden.WithMessage("Caller role is not permitted to upload host artifacts."))
+		pack.Error(c, errno.AuthForbidden.WithMessage("Caller role is not permitted to upload host artifacts."))
 		return
 	}
 
@@ -179,19 +179,19 @@ func (h *Handler) authorizeArtifactTarget(principal *middleware.Principal, safeH
 	activeHost, exists := h.bridge.Registry().Get(safeHostID, false)
 	if isNodeRole(principal.Role) {
 		if principal.HostID != "" && principal.HostID != safeHostID {
-			return errno.Forbidden.
+			return errno.AuthForbidden.
 				WithMessage("Execution node is not permitted to upload artifacts for this host.").
 				WithDetails(map[string]string{"host_id": safeHostID})
 		}
 		if !exists || activeHost.DeviceID == "" || principal.DeviceID == "" || activeHost.DeviceID != principal.DeviceID {
-			return errno.Forbidden.
+			return errno.AuthForbidden.
 				WithMessage("Execution node is not permitted to upload artifacts for this host.").
 				WithDetails(map[string]string{"host_id": safeHostID})
 		}
 		return nil
 	}
 	if !exists {
-		return errno.ResourceNotFound.WithMessage("Target host is not online.")
+		return errno.NotFound.WithMessage("Target host is not online.")
 	}
 	return nil
 }

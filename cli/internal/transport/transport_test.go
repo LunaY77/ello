@@ -343,3 +343,83 @@ func TestRequestErrorClassificationAndEndpoint(t *testing.T) {
 		t.Fatalf("expected timeout RequestError for %s, got %#v (err=%v)", slow.URL, trErr, err)
 	}
 }
+
+func TestDecodeAPIErrorFlatRFC9457AndHeaderFallbacks(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/problem":
+			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+			w.Header().Set("Retry-After", "12")
+			w.Header().Set("X-Request-ID", "req_hdr_1")
+			w.Header().Set("X-Trace-ID", "0123456789abcdef0123456789abcdef")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{
+				"type":"urn:ello:error:common.validation_error",
+				"title":"Validation Error",
+				"status":422,
+				"detail":"name is required",
+				"code":"common.validation_error",
+				"origin":"client",
+				"retryable":false,
+				"retry_after_seconds":12,
+				"hint":"Provide a non-empty name.",
+				"fields":[{"path":"/name","reason":"required","message":"name is required"}],
+				"details":{"field":"name"}
+			}`))
+		default:
+			w.Header().Set("Content-Type", "application/problem+json; charset=utf-8")
+			w.Header().Set("X-Trace-ID", "fedcba9876543210fedcba9876543210")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{
+				"type":"urn:ello:error:common.upstream_rate_limited",
+				"title":"Upstream Rate Limited",
+				"status":429,
+				"detail":"GitHub API rate limit exceeded.",
+				"code":"common.upstream_rate_limited",
+				"origin":"upstream",
+				"retryable":true,
+				"retry_after_seconds":30,
+				"request_id":"req_body_2",
+				"trace_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			}`))
+		}
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(Config{BaseURL: srv.URL, Token: "tok"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	err = c.DoJSON(context.Background(), http.MethodPost, "/v1/problem", nil, map[string]string{}, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T: %v", err, err)
+	}
+	if apiErr.Code != "common.validation_error" ||
+		apiErr.Message != "name is required" ||
+		apiErr.Origin != "client" ||
+		apiErr.Retryable ||
+		apiErr.Hint != "Provide a non-empty name." ||
+		apiErr.RequestID != "req_hdr_1" ||
+		apiErr.TraceID != "0123456789abcdef0123456789abcdef" ||
+		len(apiErr.Fields) != 1 || apiErr.Fields[0].Path != "/name" ||
+		apiErr.Details["field"] != "name" ||
+		apiErr.RetryAfterSeconds == nil || *apiErr.RetryAfterSeconds != 12 {
+		t.Fatalf("unexpected flat RFC 9457 APIError: %#v", apiErr)
+	}
+
+	err = c.DoJSON(context.Background(), http.MethodGet, "/v1/ratelimit", nil, nil, nil)
+	apiErr = nil
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("expected *APIError, got %T: %v", err, err)
+	}
+	if apiErr.Code != "common.upstream_rate_limited" ||
+		apiErr.Origin != "upstream" ||
+		!apiErr.Retryable ||
+		apiErr.RequestID != "req_body_2" ||
+		apiErr.TraceID != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" ||
+		apiErr.RetryAfterSeconds == nil || *apiErr.RetryAfterSeconds != 30 {
+		t.Fatalf("unexpected 429 flat RFC 9457 APIError: %#v", apiErr)
+	}
+}

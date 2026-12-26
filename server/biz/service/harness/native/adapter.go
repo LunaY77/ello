@@ -274,7 +274,7 @@ func (a *Adapter) IsProbeCacheStale() bool {
 // asynchronous in-process ReAct execution handle via gopool.CtxGo.
 func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandle, error) {
 	if req.PermissionMode == permission.ModeFullAccess && !req.Boundary.AllowFullAccess && !a.allowFullAccess {
-		return nil, errno.Forbidden.WithMessage("full_access permission mode is disabled for this native execution boundary.")
+		return nil, errno.AuthForbidden.WithMessage("full_access permission mode is disabled for this native execution boundary.")
 	}
 	if a.customResolver == nil && !a.staticCatalogOnly {
 		a.syncModelsFileOnDisk()
@@ -295,7 +295,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	}
 	if err != nil {
 		safeMsg := a.redactText(a.redactor, fmt.Sprintf("Native model %q is unavailable: %v", effectiveModel, err))
-		return nil, errno.ModelUnavailable.WithMessage(safeMsg)
+		return nil, errno.HarnessModelUnavailable.WithMessage(safeMsg)
 	}
 	return a.launchHandle(ctx, req, effectiveModel, resolved)
 }

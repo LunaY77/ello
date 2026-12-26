@@ -82,7 +82,7 @@ const (
 // ValidateTopicName enforces safe, non-reserved memory topic slugs.
 func ValidateTopicName(topic string) error {
 	if topic == "" || !topicNameRe.MatchString(topic) {
-		return errno.MemoryInvalid.WithMessage(
+		return errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid memory topic name %q. %s", topic, TopicNameRuleHint),
 		).WithDetails(map[string]string{
 			"topic":      topic,
@@ -91,7 +91,7 @@ func ValidateTopicName(topic string) error {
 		})
 	}
 	if _, reserved := reservedTopicNames[strings.ToLower(topic)]; reserved {
-		return errno.MemoryInvalid.WithMessage(
+		return errno.ValidationError.WithMessage(
 			fmt.Sprintf("Reserved memory topic name %q is not allowed. %s", topic, TopicNameRuleHint),
 		).WithDetails(map[string]string{
 			"topic":      topic,
@@ -100,7 +100,7 @@ func ValidateTopicName(topic string) error {
 		})
 	}
 	if err := checkWindowsSegmentRules(topic); err != nil {
-		return errno.MemoryInvalid.WithMessage(
+		return errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid or reserved memory topic name %q. %s", topic, TopicNameRuleHint),
 		).WithDetails(map[string]string{
 			"topic":      topic,

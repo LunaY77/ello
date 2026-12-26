@@ -28,7 +28,6 @@ import (
 	hbrouter "github.com/LunaY77/ello/server/biz/router/hostbridge"
 	orchrouter "github.com/LunaY77/ello/server/biz/router/orchestrate"
 	"github.com/LunaY77/ello/server/biz/service/automation/browser"
-	"github.com/LunaY77/ello/server/biz/service/automation/computer"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
 	"github.com/LunaY77/ello/server/biz/service/connector/feishu"
@@ -118,18 +117,8 @@ func initAutomationDomain(
 		_ = pool.Close(context.WithoutCancel(ctx))
 		return fmt.Errorf("ensure default browser profile: %w", err)
 	}
-	computerSvc := computer.NewComputerService(computer.ServiceConfig{
-		ElloHome:    dataDir,
-		Dispatcher:  b.hostBridge,
-		Permissions: b.permissionEng,
-		Inbox:       b.inboxSvc,
-		Waiters:     b.askWaiters,
-		Redactor:    redactor.Redactor(),
-	})
-
 	b.headlessPool = pool
 	b.browserSvc = browserSvc
-	b.computerSvc = computerSvc
 	if b.workbenchSvc != nil {
 		b.workbenchSvc.SetBrowserOpener(&workbenchBrowserOpenerAdapter{
 			db:      pair,
@@ -332,7 +321,6 @@ func mountExtendedPublicRouters(
 
 	autoHandler := autohandler.NewHandler(autohandler.Config{
 		Browser:                    domains.browserSvc,
-		Computer:                   domains.computerSvc,
 		ResolveInternalExecContext: makeAgentAutomationExecContextResolver(pair, domains.dataDir),
 		ApprovalWaitTimeout:        resolveBrowserApprovalWaitTimeout(),
 	})

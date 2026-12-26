@@ -87,6 +87,7 @@ type activeRunState struct {
 	dispatchID       *string
 	traceparent      string
 	tracestate       string
+	traceID          string
 	cancelFunc       context.CancelFunc
 	handle           RunHandle
 	cancelRequested  bool
@@ -625,7 +626,7 @@ func (s *RunScheduler) applyFallbackModel(
 		live, err := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(sessRow.ID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessRow.ID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Session %q not found.", sessRow.ID))
 			}
 			return nil, fmt.Errorf("load session for fallback model: %w", err)
 		}
@@ -888,6 +889,7 @@ type staleRunSnap struct {
 	sessionID  string
 	harnessID  string
 	prevStatus string
+	traceID    string
 }
 
 // RecoverOnStartup atomically marks leftover incomplete runs (queued, running,
@@ -1274,8 +1276,8 @@ func (s *RunScheduler) sweepPendingOrphanApprovals(ctx context.Context, pending 
 		if row.State == "resolved" && isApprovedInboxResolution(row.ResolutionJSON) {
 			if _, rErr := s.ResumeAfterApproval(ctx, row); rErr != nil &&
 				!errors.Is(rErr, ErrNoRecoverableRun) &&
-				!errors.Is(rErr, errno.RunActive) &&
-				!errors.Is(rErr, errno.ResourceNotFound) {
+				!errors.Is(rErr, errno.ResourceBusy) &&
+				!errors.Is(rErr, errno.NotFound) {
 				s.logger.WarnContext(ctx, "failed to trigger approval_resume for resolved startup approval item",
 					"inbox_item_id", row.ID,
 					"error", rErr,
@@ -1537,11 +1539,16 @@ func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunS
 		events := make([]dal.OutboxEvent, 0, len(rows)*2)
 		snaps = make([]staleRunSnap, 0, len(rows))
 		for _, row := range rows {
+			tid := ""
+			if row.TraceID != nil {
+				tid = strings.TrimSpace(*row.TraceID)
+			}
 			snaps = append(snaps, staleRunSnap{
 				runID:      row.ID,
 				sessionID:  row.SessionID,
 				harnessID:  row.HarnessID,
 				prevStatus: row.Status,
+				traceID:    tid,
 			})
 			if _, uErr := r.WithContext(ctx).
 				Where(r.ID.Eq(row.ID)).
@@ -1578,14 +1585,17 @@ func (s *RunScheduler) interruptIncompleteRuns(ctx context.Context) ([]staleRunS
 	if s.journal != nil {
 		for _, snap := range snaps {
 			rid := snap.runID
+			pd := errno.Project(errCode, errMsg)
+			pd.TraceID = snap.traceID
 			if _, jErr := s.journal.AppendRunLifecycleRecord(ctx, snap.sessionID, daljournal.KindRunEnded, &rid, runEndedRecordData{
 				RunID:        snap.runID,
 				At:           now,
 				Status:       string(RunStatusInterrupted),
 				ErrorCode:    &errCode,
 				ErrorMessage: &errMsg,
+				Error:        &pd,
 			}); jErr != nil {
-				s.logger.WarnContext(ctx, "failed to append SERVER_RESTARTED run.ended journal record",
+				s.logger.WarnContext(ctx, "failed to append interrupted run.ended journal record",
 					"run_id", snap.runID, "session_id", snap.sessionID, "error", jErr)
 			}
 		}

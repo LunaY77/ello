@@ -80,7 +80,7 @@ func derefTrimmed(p *string) string {
 
 // resolveScopedSwarmID enforces that whenever the authenticated run token is
 // bound to a swarm (scope.SwarmID != nil), any request-body swarm_id must match
-// it exactly (otherwise 403 SWARM_SCOPE_FORBIDDEN), and omitted body swarm_id
+// it exactly (otherwise 403 auth.forbidden), and omitted body swarm_id
 // inherits scope.SwarmID.
 func resolveScopedSwarmID(scope *orchports.CallerScope, reqSwarmID *string) (string, error) {
 	tokSwarm := ""
@@ -90,12 +90,13 @@ func resolveScopedSwarmID(scope *orchports.CallerScope, reqSwarmID *string) (str
 	bodySwarm := derefTrimmed(reqSwarmID)
 	if tokSwarm != "" {
 		if bodySwarm != "" && bodySwarm != tokSwarm {
-			return "", errno.SwarmScopeForbidden.WithMessage(
+			return "", errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Run token is scoped to swarm %q, cannot act on swarm %q.", tokSwarm, bodySwarm),
 			).WithDetails(map[string]string{
+				"scope_kind":         "swarm",
 				"token_swarm_id":     tokSwarm,
 				"requested_swarm_id": bodySwarm,
-			})
+			}).WithDiagnosis(errno.CategoryAuth, errno.StageAuthGate, "swarm_scope_mismatch")
 		}
 		return tokSwarm, nil
 	}
@@ -125,10 +126,16 @@ func extractTraceHeaders(c *app.RequestContext, bodyTP, bodyTS *string) (tp, ts 
 	return tp, ts
 }
 
-func rejectNullFields(fields pack.FieldSet, baseErr errno.ErrNo, keys ...string) error {
+func rejectNullFields(fields pack.FieldSet, baseErr errno.Spec, keys ...string) error {
 	for _, k := range keys {
 		if fields.IsNull(k) {
-			return baseErr.WithMessage(fmt.Sprintf("Field %q cannot be null.", k)).
+			msg := fmt.Sprintf("Field %q cannot be null.", k)
+			return baseErr.WithMessage(msg).
+				WithFields(errno.FieldError{
+					Path:    "/" + k,
+					Reason:  "null_not_allowed",
+					Message: msg,
+				}).
 				WithDetails(map[string]string{"field": k})
 		}
 	}
@@ -138,7 +145,7 @@ func rejectNullFields(fields pack.FieldSet, baseErr errno.ErrNo, keys ...string)
 func bindStrictOptionalObject(c *app.RequestContext, req any) (pack.FieldSet, error) {
 	trimmed := bytes.TrimSpace(c.Request.Body())
 	if bytes.Equal(trimmed, []byte("null")) {
-		return nil, errno.ValidationError.WithMessage("Request JSON body cannot be null.")
+		return nil, errno.InvalidRequest.WithMessage("Request JSON body cannot be null.")
 	}
 	return pack.BindOptional(c, req)
 }
@@ -149,7 +156,7 @@ func checkBlankIdempotencyHeader(c *app.RequestContext) error {
 		return nil
 	}
 	if strings.TrimSpace(string(raw)) == "" {
-		return errno.WorkflowValidationError.WithMessage("Idempotency-Key header must not be empty.").
+		return errno.ValidationError.WithMessage("Idempotency-Key header must not be empty.").
 			WithDetails(map[string]string{"header": middleware.IdempotencyKeyHeader})
 	}
 	return nil
@@ -227,7 +234,7 @@ func (h *Handler) requireAutomationWritable() error {
 		return err
 	}
 	if h.checkDraining() {
-		return errno.ServerDraining
+		return errno.ServiceUnavailable
 	}
 	return nil
 }

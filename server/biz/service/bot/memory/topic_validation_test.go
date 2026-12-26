@@ -22,21 +22,21 @@ func TestValidateTopicNameIncludesSlugRulesAndUsageHint(t *testing.T) {
 	}
 	for _, topic := range badTopics {
 		err := ValidateTopicName(topic)
-		if !errors.Is(err, errno.MemoryInvalid) {
+		if !errors.Is(err, errno.ValidationError) {
 			t.Fatalf("ValidateTopicName(%q) = %v, want MemoryInvalid", topic, err)
 		}
-		var eno errno.ErrNo
-		if !errors.As(err, &eno) {
-			t.Fatalf("ValidateTopicName(%q): expected errno.ErrNo, got %T", topic, err)
+		eno, ok := errno.AsError(err)
+		if !ok {
+			t.Fatalf("ValidateTopicName(%q): expected *errno.Error, got %T", topic, err)
 		}
 		for _, want := range []string{"[a-z0-9_-]", "1-64", ".md"} {
-			if !strings.Contains(eno.Message, want) {
-				t.Fatalf("ValidateTopicName(%q) message missing %q: %q", topic, want, eno.Message)
+			if !strings.Contains(eno.Detail(), want) {
+				t.Fatalf("ValidateTopicName(%q) detail missing %q: %q", topic, want, eno.Detail())
 			}
 		}
-		hint := eno.Details["usage_hint"]
+		hint := eno.Details()["usage_hint"]
 		if !strings.Contains(hint, "[a-z0-9_-]") || !strings.Contains(hint, ".md") {
-			t.Fatalf("ValidateTopicName(%q) details.usage_hint missing slug guidance: %+v", topic, eno.Details)
+			t.Fatalf("ValidateTopicName(%q) details.usage_hint missing slug guidance: %+v", topic, eno.Details())
 		}
 	}
 

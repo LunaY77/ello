@@ -218,7 +218,7 @@ func (t *ManagedTerminal) Resize(cols, rows int) error {
 	}
 	if err := t.managed.Session.Resize(cols, rows); err != nil {
 		if errors.Is(err, pty.ErrInvalidDimensions) {
-			return errno.InvalidParameter.WithMessage(err.Error())
+			return errno.InvalidRequest.WithMessage(err.Error())
 		}
 		if errors.Is(err, pty.ErrSessionClosed) {
 			return errno.Conflict.WithMessage("Terminal process has already exited.")
@@ -238,7 +238,7 @@ func (t *ManagedTerminal) SendSignal(sig pty.SignalName) error {
 	} = t.managed.Session
 	if err := signaler.SendSignal(sig); err != nil {
 		if errors.Is(err, pty.ErrUnsupportedSignal) {
-			return errno.InvalidParameter.WithMessage(err.Error())
+			return errno.InvalidRequest.WithMessage(err.Error())
 		}
 		if errors.Is(err, pty.ErrSessionClosed) {
 			return errno.Conflict.WithMessage("Terminal process has already exited.")
@@ -442,7 +442,7 @@ func (s *Service) IsDraining() bool {
 // CreateTerminal spawns a real cross-platform PTY terminal in worktreeID.
 func (s *Service) CreateTerminal(ctx context.Context, in CreateInput) (*Snapshot, error) {
 	if s.IsDraining() {
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	cols := in.Cols
 	if cols == 0 {
@@ -453,7 +453,7 @@ func (s *Service) CreateTerminal(ctx context.Context, in CreateInput) (*Snapshot
 		rows = s.defaultRows
 	}
 	if cols < pty.MinCols || cols > pty.MaxCols || rows < pty.MinRows || rows > pty.MaxRows {
-		return nil, errno.InvalidParameter.WithMessage("Terminal cols/rows out of allowed bounds.")
+		return nil, errno.InvalidRequest.WithMessage("Terminal cols/rows out of allowed bounds.")
 	}
 
 	wtRoot, err := s.resolveWorktreePath(ctx, in.WorktreeID, in.WorktreePath)
@@ -519,7 +519,7 @@ func (s *Service) CreateTerminal(ctx context.Context, in CreateInput) (*Snapshot
 	if s.draining {
 		s.mu.Unlock()
 		_ = s.ptyMgr.Delete(tid)
-		return nil, errno.ServerDraining
+		return nil, errno.ServiceUnavailable
 	}
 	s.terminals[tid] = term
 	s.wg.Add(1)
@@ -602,14 +602,14 @@ func (s *Service) resolveWorktreePath(ctx context.Context, worktreeID, explicitP
 		return explicitPath, nil
 	}
 	if s.db == nil {
-		return "", errno.ResourceNotFound.WithMessage("Worktree not found.").
+		return "", errno.NotFound.WithMessage("Worktree not found.").
 			WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 	}
 	w := s.db.ReaderQuery.Worktree
 	row, err := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", errno.ResourceNotFound.WithMessage("Worktree not found.").
+			return "", errno.NotFound.WithMessage("Worktree not found.").
 				WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 		}
 		return "", fmt.Errorf("load worktree %q: %w", worktreeID, err)
@@ -623,7 +623,7 @@ func (s *Service) GetManagedTerminal(terminalID string) (*ManagedTerminal, error
 	term, ok := s.terminals[terminalID]
 	s.mu.Unlock()
 	if !ok {
-		return nil, errno.ResourceNotFound.WithMessage("Terminal not found.").
+		return nil, errno.NotFound.WithMessage("Terminal not found.").
 			WithDetails(map[string]string{"entity": "terminal", "entity_id": terminalID})
 	}
 	return term, nil
@@ -648,7 +648,7 @@ func (s *Service) ListTerminals(
 		w := s.db.ReaderQuery.Worktree
 		if _, err := w.WithContext(ctx).Where(w.ID.Eq(worktreeID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage("Worktree not found.").
+				return nil, errno.NotFound.WithMessage("Worktree not found.").
 					WithDetails(map[string]string{"entity": "worktree", "entity_id": worktreeID})
 			}
 			return nil, fmt.Errorf("load worktree %q: %w", worktreeID, err)
@@ -809,7 +809,7 @@ func (s *Service) DeleteTerminal(ctx context.Context, terminalID string) (*Delet
 	}
 	s.mu.Unlock()
 	if !ok {
-		return nil, errno.ResourceNotFound.WithMessage("Terminal not found.").
+		return nil, errno.NotFound.WithMessage("Terminal not found.").
 			WithDetails(map[string]string{"entity": "terminal", "entity_id": terminalID})
 	}
 	_ = s.ptyMgr.Delete(terminalID)

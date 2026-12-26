@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func writeFixture(t *testing.T, root, rel, content string) {
@@ -30,7 +32,49 @@ func makeCleanRepoFixture(t *testing.T) (repoRoot, serverRoot string) {
 	writeFixture(t, repoRoot, "go.work", "go 1.25.0\n\nuse (\n\t./cli\n\t./server\n)\n")
 	writeFixture(t, repoRoot, "cli/go.mod", "module github.com/LunaY77/ello/cli\n\ngo 1.25.0\n\nrequire github.com/spf13/cobra v1.9.1\n")
 	writeFixture(t, repoRoot, "cli/cmd/ello/main.go", "package main\n\nfunc main() {}\n")
-	openAPIJSON := `{"openapi":"3.0.3","paths":{"/v1/health":{"get":{}}}}`
+	allSpecs := errno.All()
+	enumCodes := make([]string, 0, len(allSpecs))
+	for _, sp := range allSpecs {
+		enumCodes = append(enumCodes, sp.Code)
+	}
+	openAPIDoc := map[string]any{
+		"openapi": "3.0.3",
+		"paths": map[string]any{
+			"/v1/health": map[string]any{
+				"get": map[string]any{
+					"responses": map[string]any{
+						"200":     map[string]any{"description": "OK"},
+						"default": map[string]any{"$ref": "#/components/responses/DefaultError"},
+					},
+				},
+			},
+		},
+		"components": map[string]any{
+			"schemas": map[string]any{
+				"ErrorCode": map[string]any{
+					"type": "string",
+					"enum": enumCodes,
+				},
+				"ProblemDetail": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"code":     map[string]any{"$ref": "#/components/schemas/ErrorCode"},
+						"trace_id": map[string]any{"type": "string"},
+					},
+				},
+			},
+			"responses": map[string]any{
+				"DefaultError": map[string]any{
+					"description": "Error",
+				},
+			},
+		},
+	}
+	openAPIBytes, err := json.Marshal(openAPIDoc)
+	if err != nil {
+		t.Fatalf("marshal clean openapi: %v", err)
+	}
+	openAPIJSON := string(openAPIBytes)
 	writeFixture(t, repoRoot, "docs/openapi.json", openAPIJSON)
 	gzBytes, err := deterministicBestGzip([]byte(openAPIJSON))
 	if err != nil {
@@ -366,6 +410,74 @@ func TestArchcheckAllRulesInterceptViolations(t *testing.T) {
 				writeFixture(t, repoRoot, "resources/skills/released-digests.json", `{"schema_version":1,"skills":{"ello":["0000000000000000000000000000000000000000000000000000000000000001"]}}`)
 			},
 			wantRule: ruleReleasedDigests,
+		},
+		{
+			name: "unregistered_errno_new_call",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "biz/service/auth/shadow.go", `package auth
+
+import "github.com/LunaY77/ello/server/pkg/errno"
+
+func Shadow() error { return errno.New("auth.shadow") }
+`)
+			},
+			wantRule: ruleNoUnregisteredErrno,
+		},
+		{
+			name: "unregistered_errno_spec_literal",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "biz/service/auth/shadow_lit.go", `package auth
+
+import "github.com/LunaY77/ello/server/pkg/errno"
+
+var bad = errno.Spec{Code: "auth.fake"}
+`)
+			},
+			wantRule: ruleNoUnregisteredErrno,
+		},
+		{
+			name: "errno_owner_boundary_violation",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "biz/service/workspace/cross_domain.go", `package workspace
+
+import "github.com/LunaY77/ello/server/pkg/errno"
+
+func Bad() error { return errno.BrowserDriverError }
+`)
+			},
+			wantRule: ruleErrnoOwnerBoundary,
+		},
+		{
+			name: "raw_http_error_write_in_handler",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "biz/handler/auth/raw_err.go", `package auth
+
+import "net/http"
+
+func Raw(c interface{ JSON(int, any) }) { c.JSON(http.StatusBadRequest, map[string]string{"err": "no"}) }
+`)
+			},
+			wantRule: ruleNoRawHTTPErrorWrite,
+		},
+		{
+			name: "orphan_errno_spec_unused",
+			setup: func(t *testing.T, _, serverRoot string) {
+				writeFixture(t, serverRoot, "pkg/errno/catalog.go", `package errno
+
+var UnusedDemoSpec = register(Spec{Code: "common.unused_demo"})
+`)
+			},
+			wantRule: ruleNoOrphanErrno,
+		},
+		{
+			name: "openapi_missing_default_error_contract",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				raw := `{"openapi":"3.0.3","paths":{"/v1/health":{"get":{"responses":{"200":{"description":"OK"}}}}}}`
+				writeFixture(t, repoRoot, "docs/openapi.json", raw)
+				gz, _ := deterministicBestGzip([]byte(raw))
+				_ = os.WriteFile(filepath.Join(repoRoot, "cli", "internal", "schemadata", "openapi.json.gz"), gz, 0o644)
+			},
+			wantRule: ruleOpenAPIContract,
 		},
 	}
 

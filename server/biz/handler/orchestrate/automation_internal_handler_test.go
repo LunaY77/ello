@@ -39,7 +39,7 @@ type agentAutoVerifier struct {
 
 func (v agentAutoVerifier) VerifyBearerToken(_ context.Context, rawToken, _ string) (*middleware.Principal, error) {
 	if !v.bots[rawToken] {
-		return nil, errno.Unauthorized
+		return nil, errno.AuthUnauthenticated
 	}
 	return &middleware.Principal{
 		Kind:   "agent_run",
@@ -54,7 +54,7 @@ func (v agentAutoVerifier) VerifyBearerToken(_ context.Context, rawToken, _ stri
 }
 
 func (v agentAutoVerifier) VerifyStreamTicket(_ context.Context, _, _ string) (*middleware.Principal, error) {
-	return nil, errno.Unauthorized
+	return nil, errno.AuthUnauthenticated
 }
 
 func TestAgentRunAutomationRoutesFullLifecycleAndCrossBotForbidden(t *testing.T) {
@@ -153,23 +153,23 @@ func TestAgentRunAutomationRoutesFullLifecycleAndCrossBotForbidden(t *testing.T)
 	if cResp.Code != http.StatusOK || !strings.Contains(cResp.Body.String(), `"resolved_harness_id":"agy"`) {
 		t.Fatalf("GET constraints = %d %s", cResp.Code, cResp.Body.String())
 	}
-	if crossC := doReq(http.MethodGet, "/v1/automations/constraints?bot_id="+botB, botA, ""); crossC.Code != http.StatusForbidden || !strings.Contains(crossC.Body.String(), `"code":"FORBIDDEN"`) {
-		t.Fatalf("cross-Bot constraints = %d %s, want 403 FORBIDDEN", crossC.Code, crossC.Body.String())
+	if crossC := doReq(http.MethodGet, "/v1/automations/constraints?bot_id="+botB, botA, ""); crossC.Code != http.StatusForbidden || !strings.Contains(crossC.Body.String(), `"code":"auth.forbidden"`) {
+		t.Fatalf("cross-Bot constraints = %d %s, want 403 auth.forbidden", crossC.Code, crossC.Body.String())
 	}
 
 	// 2. POST /v1/automations omitting bot_id binds to botA; cross-Bot & unauthorized project -> 403.
-	if crossCreate := doReq(http.MethodPost, "/v1/automations", botA, `{"name":"Cross","bot_id":"`+botB+`","trigger_kind":"manual","prompt":"hi"}`); crossCreate.Code != http.StatusForbidden || !strings.Contains(crossCreate.Body.String(), `"code":"FORBIDDEN"`) {
-		t.Fatalf("cross-Bot create = %d %s, want 403 FORBIDDEN", crossCreate.Code, crossCreate.Body.String())
+	if crossCreate := doReq(http.MethodPost, "/v1/automations", botA, `{"name":"Cross","bot_id":"`+botB+`","trigger_kind":"manual","prompt":"hi"}`); crossCreate.Code != http.StatusForbidden || !strings.Contains(crossCreate.Body.String(), `"code":"auth.forbidden"`) {
+		t.Fatalf("cross-Bot create = %d %s, want 403 auth.forbidden", crossCreate.Code, crossCreate.Body.String())
 	}
-	if badProj := doReq(http.MethodPost, "/v1/automations", botA, `{"name":"BadProj","project_id":"`+projDenied+`","trigger_kind":"manual","prompt":"hi"}`); badProj.Code != http.StatusForbidden || !strings.Contains(badProj.Body.String(), `"code":"FORBIDDEN"`) {
-		t.Fatalf("unauthorized project create = %d %s, want 403 FORBIDDEN", badProj.Code, badProj.Body.String())
+	if badProj := doReq(http.MethodPost, "/v1/automations", botA, `{"name":"BadProj","project_id":"`+projDenied+`","trigger_kind":"manual","prompt":"hi"}`); badProj.Code != http.StatusForbidden || !strings.Contains(badProj.Body.String(), `"code":"auth.forbidden"`) {
+		t.Fatalf("unauthorized project create = %d %s, want 403 auth.forbidden", badProj.Code, badProj.Body.String())
 	}
 	// Zero-binding default botB can bind an unarchived project in Home Chat, but archived projects still return 403.
 	if openProj := doReq(http.MethodPost, "/v1/automations", botB, `{"name":"BotB OpenProj","project_id":"`+projDenied+`","trigger_kind":"manual","prompt":"hi"}`); openProj.Code != http.StatusCreated {
 		t.Fatalf("zero-binding default bot create on unarchived project = %d %s, want 201", openProj.Code, openProj.Body.String())
 	}
-	if archProj := doReq(http.MethodPost, "/v1/automations", botB, `{"name":"BotB ArchProj","project_id":"`+projArchived+`","trigger_kind":"manual","prompt":"hi"}`); archProj.Code != http.StatusForbidden || !strings.Contains(archProj.Body.String(), `"code":"FORBIDDEN"`) {
-		t.Fatalf("zero-binding default bot create on archived project = %d %s, want 403 FORBIDDEN", archProj.Code, archProj.Body.String())
+	if archProj := doReq(http.MethodPost, "/v1/automations", botB, `{"name":"BotB ArchProj","project_id":"`+projArchived+`","trigger_kind":"manual","prompt":"hi"}`); archProj.Code != http.StatusForbidden || !strings.Contains(archProj.Body.String(), `"code":"auth.forbidden"`) {
+		t.Fatalf("zero-binding default bot create on archived project = %d %s, want 403 auth.forbidden", archProj.Code, archProj.Body.String())
 	}
 
 	createResp := doReq(http.MethodPost, "/v1/automations", botA, `{"name":"BotA Cron","trigger_kind":"cron","schedule_expr":"*/15 * * * *","prompt":"Check health"}`)
@@ -234,8 +234,8 @@ func TestAgentRunAutomationRoutesFullLifecycleAndCrossBotForbidden(t *testing.T)
 		{http.MethodDelete, "/v1/automations/" + created.ID, ""},
 	} {
 		rec := doReq(tc.method, tc.path, botB, tc.body)
-		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"FORBIDDEN"`) {
-			t.Fatalf("cross-Bot %s %s = %d %s, want 403 FORBIDDEN", tc.method, tc.path, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"auth.forbidden"`) {
+			t.Fatalf("cross-Bot %s %s = %d %s, want 403 auth.forbidden", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
 	}
 

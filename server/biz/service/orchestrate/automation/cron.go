@@ -36,13 +36,13 @@ type CronSchedule struct {
 func ValidateTimezone(raw string) (*time.Location, string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "Local") {
-		return nil, "", errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, "", errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid IANA timezone %q.", raw),
 		).WithDetails(map[string]string{"timezone": raw})
 	}
 	loc, err := time.LoadLocation(trimmed)
 	if err != nil {
-		return nil, "", errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, "", errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid IANA timezone %q.", raw),
 		).WithDetails(map[string]string{"timezone": raw})
 	}
@@ -55,13 +55,13 @@ func ValidateTimezone(raw string) (*time.Location, string, error) {
 func ParseCron(expr string) (*CronSchedule, error) {
 	trimmed := strings.TrimSpace(expr)
 	if strings.HasPrefix(trimmed, "TZ=") || strings.HasPrefix(trimmed, "CRON_TZ=") {
-		return nil, errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			"Cron expression must not embed TZ= or CRON_TZ=; pass timezone separately.",
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
 	fields := strings.Fields(trimmed)
 	if len(fields) != 5 {
-		return nil, errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			"Cron expression must have exactly 5 fields (minute hour day-of-month month day-of-week).",
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -73,7 +73,7 @@ func ParseCron(expr string) (*CronSchedule, error) {
 	copy(parseFields, fields)
 	dowField, err := normalizeDowSeven(parseFields[4])
 	if err != nil {
-		return nil, errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid 5-field cron expression %q (day-of-week): %v", expr, err),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -81,7 +81,7 @@ func ParseCron(expr string) (*CronSchedule, error) {
 
 	spec, err := cronParser.Parse(strings.Join(parseFields, " "))
 	if err != nil {
-		return nil, errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid 5-field cron expression %q: %v", expr, err),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -90,7 +90,7 @@ func ParseCron(expr string) (*CronSchedule, error) {
 	// (rejecting impossible dates like Feb 30 or Apr 31).
 	anchor := time.Date(time.Now().UTC().Year(), 1, 1, 0, 0, 0, 0, time.UTC)
 	if spec.Next(anchor).IsZero() {
-		return nil, errno.WorkflowInvalidSchedule.WithMessage(
+		return nil, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Cron expression %q matches no valid calendar date.", expr),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -107,7 +107,7 @@ func (s *CronSchedule) NextFire(loc *time.Location, afterUTC time.Time) (time.Ti
 	}
 	next := s.spec.Next(afterUTC.UTC().In(loc))
 	if next.IsZero() {
-		return time.Time{}, errno.WorkflowInvalidSchedule.WithMessage(
+		return time.Time{}, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Cron expression %q has no valid next fire time.", s.Raw),
 		).WithDetails(map[string]string{"schedule_expr": s.Raw, "timezone": loc.String()})
 	}
@@ -171,13 +171,13 @@ func ParseIntervalSeconds(expr string) (int, error) {
 	cleaned := strings.TrimSpace(expr)
 	m := intervalExprRe.FindStringSubmatch(cleaned)
 	if m == nil {
-		return 0, errno.WorkflowInvalidSchedule.WithMessage(
+		return 0, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid interval expression %q; expected positive seconds or suffix s/m/h/d.", expr),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
 	amount, err := strconv.ParseInt(m[1], 10, 64)
 	if err != nil {
-		return 0, errno.WorkflowInvalidSchedule.WithMessage(
+		return 0, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Interval %q exceeds allowed range [1, %d] seconds.", expr, MaxIntervalSeconds),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -191,7 +191,7 @@ func ParseIntervalSeconds(expr string) (int, error) {
 		mult = 86400
 	}
 	if amount < 1 || amount > int64(MaxIntervalSeconds)/mult {
-		return 0, errno.WorkflowInvalidSchedule.WithMessage(
+		return 0, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Interval %q must be between 1 and %d seconds.", expr, MaxIntervalSeconds),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -202,7 +202,7 @@ func ParseIntervalSeconds(expr string) (int, error) {
 func ValidateEventPattern(expr string) (string, error) {
 	cleaned := strings.TrimSpace(expr)
 	if cleaned == "" || !eventPatternRe.MatchString(cleaned) {
-		return "", errno.WorkflowInvalidSchedule.WithMessage(
+		return "", errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid event trigger pattern %q.", expr),
 		).WithDetails(map[string]string{"schedule_expr": expr})
 	}
@@ -230,7 +230,7 @@ func ValidateScheduleForTrigger(triggerKind TriggerKind, scheduleExpr *string, t
 	switch triggerKind {
 	case TriggerCron:
 		if trimmed == nil {
-			return nil, "", errno.WorkflowInvalidSchedule.WithMessage("Cron automation requires a 5-field 'schedule_expr'.")
+			return nil, "", errno.ValidationError.WithMessage("Cron automation requires a 5-field 'schedule_expr'.")
 		}
 		sched, err := ParseCron(*trimmed)
 		if err != nil {
@@ -239,7 +239,7 @@ func ValidateScheduleForTrigger(triggerKind TriggerKind, scheduleExpr *string, t
 		return &sched.Raw, normTZ, nil
 	case TriggerInterval:
 		if trimmed == nil {
-			return nil, "", errno.WorkflowInvalidSchedule.WithMessage("Interval automation requires 'schedule_expr'.")
+			return nil, "", errno.ValidationError.WithMessage("Interval automation requires 'schedule_expr'.")
 		}
 		sec, err := ParseIntervalSeconds(*trimmed)
 		if err != nil {
@@ -249,7 +249,7 @@ func ValidateScheduleForTrigger(triggerKind TriggerKind, scheduleExpr *string, t
 		return &s, normTZ, nil
 	case TriggerEvent:
 		if trimmed == nil {
-			return nil, "", errno.WorkflowInvalidSchedule.WithMessage("Event automation requires an event name or pattern in 'schedule_expr'.")
+			return nil, "", errno.ValidationError.WithMessage("Event automation requires an event name or pattern in 'schedule_expr'.")
 		}
 		pat, err := ValidateEventPattern(*trimmed)
 		if err != nil {
@@ -258,7 +258,7 @@ func ValidateScheduleForTrigger(triggerKind TriggerKind, scheduleExpr *string, t
 		return &pat, normTZ, nil
 	case TriggerManual:
 		if trimmed != nil {
-			return nil, "", errno.WorkflowInvalidSchedule.WithMessage("Manual automation must not specify 'schedule_expr'.")
+			return nil, "", errno.ValidationError.WithMessage("Manual automation must not specify 'schedule_expr'.")
 		}
 		return nil, normTZ, nil
 	default:
@@ -275,7 +275,7 @@ func ComputeNextFireAt(triggerKind TriggerKind, scheduleExpr *string, timezone s
 	switch triggerKind {
 	case TriggerCron:
 		if scheduleExpr == nil || strings.TrimSpace(*scheduleExpr) == "" {
-			return time.Time{}, false, errno.WorkflowInvalidSchedule.WithMessage("Cron automation requires 'schedule_expr'.")
+			return time.Time{}, false, errno.ValidationError.WithMessage("Cron automation requires 'schedule_expr'.")
 		}
 		next, err := NextCronFire(*scheduleExpr, timezone, afterUTC)
 		if err != nil {
@@ -284,7 +284,7 @@ func ComputeNextFireAt(triggerKind TriggerKind, scheduleExpr *string, timezone s
 		return next, true, nil
 	case TriggerInterval:
 		if scheduleExpr == nil || strings.TrimSpace(*scheduleExpr) == "" {
-			return time.Time{}, false, errno.WorkflowInvalidSchedule.WithMessage("Interval automation requires 'schedule_expr'.")
+			return time.Time{}, false, errno.ValidationError.WithMessage("Interval automation requires 'schedule_expr'.")
 		}
 		sec, err := ParseIntervalSeconds(*scheduleExpr)
 		if err != nil {

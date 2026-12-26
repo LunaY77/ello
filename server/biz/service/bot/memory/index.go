@@ -87,7 +87,7 @@ func (s *Service) WriteMemoryIndex(
 	}
 	currentETag := ComputeETag(currentBytes)
 	if currentETag != expectedETag {
-		return nil, errno.EtagConflict.WithMessage(
+		return nil, errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("MEMORY.md ETag mismatch: expected %q, current %q.", expectedETag, currentETag),
 		).WithDetails(map[string]string{
 			"expected_etag": expectedETag,

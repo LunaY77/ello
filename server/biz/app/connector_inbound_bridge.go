@@ -115,7 +115,7 @@ func (b *connectorInboundAutomationBridge) HandleInbound(ctx context.Context, ms
 		if err != nil {
 			return res, err
 		}
-		if _, err := b.engine.TriggerEvent(ctx, eventName, raw); err != nil && !errors.Is(err, errno.ServerDraining) {
+		if _, err := b.engine.TriggerEvent(ctx, eventName, raw); err != nil && !errors.Is(err, errno.ServiceUnavailable) {
 			return res, err
 		}
 	}

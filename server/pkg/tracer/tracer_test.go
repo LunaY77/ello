@@ -29,6 +29,8 @@ import (
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
@@ -705,4 +707,100 @@ func TestGlobalW3CPropagatorInjectExtractAndMalformedFallback(t *testing.T) {
 	if freshStub := byName["fresh.root"]; freshStub.Parent.IsValid() {
 		t.Fatalf("expected fresh.root to have no parent span, got %+v", freshStub.Parent)
 	}
+}
+
+func TestRecordRedactedErrorTypedAttributesAndUnwrapScrubbing(t *testing.T) {
+	const dynSec = "sk-ant-api03-wrappedsecret1234567890abcdef"
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(eventbus.NewInMemorySecretRegistry(16, 4, dynSec)))
+	shutdown, err := tracer.Init(tracer.Config{
+		Exporter:      tracer.ExporterNone,
+		ContentPolicy: tracer.ContentPolicyFull,
+		Redactor:      redactor,
+	})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer func() { _ = shutdown(context.Background()) }()
+
+	memExp := tracetest.NewInMemoryExporter()
+	prevTP := otel.GetTracerProvider()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(memExp))
+	otel.SetTracerProvider(tp)
+	defer func() {
+		_ = tp.Shutdown(context.Background())
+		otel.SetTracerProvider(prevTP)
+	}()
+
+	// 1. Typed *errno.Error preserves *errno.Error exception.type, emits error.type/ello.error.*/langfuse metadata, and scrubs wrapped cause.
+	_, spErrno := tracer.StartSpan(context.Background(), "typed.errno")
+	appErr := errno.ConnectorAuthError.
+		WithMessage("GitHub auth rejected").
+		WithCause(errors.New("token failed: "+dynSec)).
+		WithDiagnosis(errno.CategoryUpstream, errno.StageConnectorIO, "github_auth_failed")
+	tracer.RecordRedactedError(spErrno, appErr)
+	spErrno.End()
+
+	// 2. Typed *agent.RuntimeError preserves *agent.RuntimeError exception.type and maps code attributes.
+	_, spAgent := tracer.StartSpan(context.Background(), "typed.agent")
+	rtErr := &agent.RuntimeError{
+		Kind:      agent.ErrKindRateLimited,
+		Message:   "429 upstream key=" + dynSec,
+		Retryable: true,
+	}
+	tracer.RecordRedactedError(spAgent, rtErr)
+	spAgent.End()
+
+	spans := memExp.GetSpans()
+	byName := make(map[string]tracetest.SpanStub, len(spans))
+	for _, s := range spans {
+		byName[s.Name] = s
+	}
+
+	assertAttrs := func(t *testing.T, sp tracetest.SpanStub, wantExType string, wantAttrs map[string]string) {
+		t.Helper()
+		if sp.Status.Code != codes.Error || strings.Contains(sp.Status.Description, dynSec) {
+			t.Fatalf("span %s bad status: %+v", sp.Name, sp.Status)
+		}
+		got := make(map[string]string, len(sp.Attributes))
+		for _, kv := range sp.Attributes {
+			got[string(kv.Key)] = kv.Value.String()
+		}
+		for k, want := range wantAttrs {
+			if got[k] != want {
+				t.Fatalf("span %s attr %q = %q, want %q (all=%+v)", sp.Name, k, got[k], want, got)
+			}
+		}
+		if len(sp.Events) == 0 {
+			t.Fatalf("span %s missing exception event", sp.Name)
+		}
+		evAttrs := make(map[string]string)
+		for _, kv := range sp.Events[0].Attributes {
+			evAttrs[string(kv.Key)] = kv.Value.String()
+		}
+		if evAttrs["exception.type"] != wantExType {
+			t.Fatalf("span %s exception.type = %q, want %q", sp.Name, evAttrs["exception.type"], wantExType)
+		}
+		if strings.Contains(evAttrs["exception.message"], dynSec) {
+			t.Fatalf("span %s leaked secret in exception.message: %q", sp.Name, evAttrs["exception.message"])
+		}
+	}
+
+	assertAttrs(t, byName["typed.errno"], "*errno.Error", map[string]string{
+		"error.type":          errno.ConnectorAuthError.Code,
+		"ello.error.code":     errno.ConnectorAuthError.Code,
+		"ello.error.origin":   string(errno.OriginUpstream),
+		"ello.error.category": string(errno.CategoryUpstream),
+		"ello.error.stage":    string(errno.StageConnectorIO),
+		"ello.error.reason":   "github_auth_failed",
+		"langfuse.observation.metadata.ello_error_code":     errno.ConnectorAuthError.Code,
+		"langfuse.observation.metadata.ello_error_stage":    string(errno.StageConnectorIO),
+		"langfuse.observation.metadata.ello_error_reason":   "github_auth_failed",
+		"langfuse.observation.metadata.ello_error_category": string(errno.CategoryUpstream),
+	})
+	assertAttrs(t, byName["typed.agent"], "*agent.RuntimeError", map[string]string{
+		"error.type":        errno.UpstreamRateLimited.Code,
+		"ello.error.code":   errno.UpstreamRateLimited.Code,
+		"ello.error.reason": string(agent.ErrKindRateLimited),
+		"langfuse.observation.metadata.ello_error_code": errno.UpstreamRateLimited.Code,
+	})
 }

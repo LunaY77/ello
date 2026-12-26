@@ -194,7 +194,9 @@ func handleIdempotentRequest(ctx context.Context, c *app.RequestContext, store I
 		return
 	}
 	if len(idemKey) > 256 {
-		WriteError(c, errno.InvalidRequest.WithMessage("Idempotency-Key exceeds maximum length."))
+		WriteError(ctx, c, errno.InvalidRequest.
+			WithMessage("Idempotency-Key exceeds maximum length.").
+			WithDiagnosis(errno.CategoryValidation, errno.StageHTTPBind, "idempotency_key_too_long"))
 		return
 	}
 
@@ -232,16 +234,17 @@ func tryReplayIdempotent(
 ) bool {
 	existing, found, err := store.Get(ctx, idemKey)
 	if err != nil {
-		WriteError(c, err)
+		WriteError(ctx, c, err)
 		return true
 	}
 	if !found || existing == nil {
 		return false
 	}
 	if existing.Method != method || existing.Route != route || existing.BodySHA256 != bodyHash {
-		WriteError(c, errno.IdempotencyConflict.
+		WriteError(ctx, c, errno.IdempotencyConflict.
 			WithMessage("Idempotency-Key was reused with conflicting request parameters.").
-			WithDetails(map[string]string{"idem_key": idemKey}))
+			WithDetails(map[string]string{"idem_key": idemKey}).
+			WithDiagnosis(errno.CategoryConflict, errno.StageService, "idempotency_payload_mismatch"))
 		return true
 	}
 	replayIdempotentResponse(c, existing)

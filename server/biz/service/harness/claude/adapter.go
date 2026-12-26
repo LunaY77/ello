@@ -242,7 +242,7 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	env := core.FilterSubprocessEnv(core.BaseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
 	mp, err := core.StartManagedProcess(ctx, a.cmdFactory, a.binary, a.BuildArgv(req), req.Boundary.CWD, env)
 	if err != nil {
-		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
+		return nil, errno.HarnessExecutionError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)
 	}
 
 	images := core.ExtractRunInputImages(req.Inputs, req.ScratchDir)
@@ -257,12 +257,12 @@ func (a *Adapter) Start(ctx context.Context, req core.RunRequest) (core.RunHandl
 	if mErr != nil {
 		_ = mp.ForceKill()
 		_, _ = mp.Wait()
-		return nil, errno.HarnessProcessError.WithMessage("failed to encode initial Claude user frame").WithCause(mErr)
+		return nil, errno.HarnessExecutionError.WithMessage("failed to encode initial Claude user frame").WithCause(mErr)
 	}
 	if wErr := mp.WriteLine(frameBytes); wErr != nil {
 		_ = mp.ForceKill()
 		_, _ = mp.Wait()
-		return nil, errno.HarnessProcessError.WithMessage("failed to send initial Claude user frame").WithCause(wErr)
+		return nil, errno.HarnessExecutionError.WithMessage("failed to send initial Claude user frame").WithCause(wErr)
 	}
 
 	recorder := core.NewProcessJournalRecorder(ctx, core.ProcessJournalConfig{

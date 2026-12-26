@@ -93,7 +93,7 @@ func (s *Service) EmitNotice(
 // persists the pending inbox_items row, and emits an atomic Outbox event.
 func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView, error) {
 	if strings.TrimSpace(in.Title) == "" {
-		return nil, errno.InboxInvalidPayload.WithMessage("Inbox item title must not be blank.")
+		return nil, errno.ValidationError.WithMessage("Inbox item title must not be blank.")
 	}
 	normalized, err := ValidatePayload(in.Kind, in.Payload)
 	if err != nil {
@@ -102,10 +102,10 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 	if in.Kind == KindSoulEdit {
 		var sp SoulEditPayload
 		if uErr := json.Unmarshal(normalized, &sp); uErr != nil {
-			return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", uErr))
+			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid soul_edit payload: %v", uErr))
 		}
 		if payloadBotID := strings.TrimSpace(sp.BotID); payloadBotID != "" && payloadBotID != strings.TrimSpace(in.BotID) {
-			return nil, errno.InboxInvalidPayload.WithMessage(
+			return nil, errno.ValidationError.WithMessage(
 				fmt.Sprintf("soul_edit payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, strings.TrimSpace(in.BotID)),
 			)
 		}
@@ -143,7 +143,7 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (*ItemView
 	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		if _, err := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(in.BotID)).First(); err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", in.BotID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", in.BotID))
 			}
 			return nil, err
 		}
@@ -406,7 +406,7 @@ func (s *Service) GetItem(ctx context.Context, itemID string) (*ItemView, error)
 	row, err := s.db.ReaderQuery.InboxItem.WithContext(ctx).Where(s.db.ReaderQuery.InboxItem.ID.Eq(itemID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
 		}
 		return nil, fmt.Errorf("get inbox item: %w", err)
 	}
@@ -486,18 +486,18 @@ func (s *Service) Resolve(ctx context.Context, itemID string, in ResolveInput) (
 		row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
 			}
 			return nil, err
 		}
 		if row.State != string(StatePending) {
-			return nil, errno.InboxAlreadyResolved.WithMessage(
+			return nil, errno.CollabAlreadyResolved.WithMessage(
 				fmt.Sprintf("Inbox item %q is already in terminal state %q.", row.ID, row.State),
 			)
 		}
 		if s.isExpired(ctx, row, nowTime) {
 			expiredItem = true
-			return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
+			return nil, errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
 		}
 		if in.ExpectedRevision != nil && row.Revision != *in.ExpectedRevision {
 			return nil, errno.RevisionConflict.WithMessage(
@@ -645,21 +645,21 @@ func (s *Service) ResolveSoulEdit(
 			First()
 		if preErr != nil {
 			if errors.Is(preErr, gorm.ErrRecordNotFound) {
-				txErr = errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+				txErr = errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
 				return
 			}
 			txErr = preErr
 			return
 		}
 		if Kind(preRow.Kind) != KindSoulEdit {
-			txErr = errno.InboxInvalidResolution.WithMessage(
+			txErr = errno.ValidationError.WithMessage(
 				fmt.Sprintf("Inbox item %q has kind %q, expected %q.", itemID, preRow.Kind, KindSoulEdit),
 			)
 			return
 		}
 		lockedBotID := strings.TrimSpace(preRow.BotID)
 		if lockedBotID == "" {
-			txErr = errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Inbox item %q is missing bot_id.", itemID))
+			txErr = errno.ValidationError.WithMessage(fmt.Sprintf("Inbox item %q is missing bot_id.", itemID))
 			return
 		}
 		if applier != nil {
@@ -678,23 +678,23 @@ func (s *Service) ResolveSoulEdit(
 			row, err := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(itemID)).First()
 			if err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
+					return nil, errno.NotFound.WithMessage(fmt.Sprintf("Inbox item %q was not found.", itemID))
 				}
 				return nil, err
 			}
 			if Kind(row.Kind) != KindSoulEdit {
-				return nil, errno.InboxInvalidResolution.WithMessage(
+				return nil, errno.ValidationError.WithMessage(
 					fmt.Sprintf("Inbox item %q has kind %q, expected %q.", row.ID, row.Kind, KindSoulEdit),
 				)
 			}
 			if row.State != string(StatePending) {
-				return nil, errno.InboxAlreadyResolved.WithMessage(
+				return nil, errno.CollabAlreadyResolved.WithMessage(
 					fmt.Sprintf("Inbox item %q is already in terminal state %q.", row.ID, row.State),
 				)
 			}
 			if s.isExpired(ctx, row, nowTime) {
 				expiredItem = true
-				return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
+				return nil, errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Inbox item %q has expired.", row.ID))
 			}
 			if in.ExpectedRevision != nil && row.Revision != *in.ExpectedRevision {
 				return nil, errno.RevisionConflict.WithMessage(
@@ -708,11 +708,11 @@ func (s *Service) ResolveSoulEdit(
 			}
 			var decodedPayload SoulEditPayload
 			if uErr := json.Unmarshal(parseStoredJSONObject(row.PayloadJSON), &decodedPayload); uErr != nil {
-				return nil, errno.InboxInvalidPayload.WithMessage(fmt.Sprintf("Corrupted soul_edit payload: %v", uErr))
+				return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Corrupted soul_edit payload: %v", uErr))
 			}
 			rowBotID := strings.TrimSpace(row.BotID)
 			if payloadBotID := strings.TrimSpace(decodedPayload.BotID); payloadBotID != "" && payloadBotID != rowBotID {
-				return nil, errno.Forbidden.WithMessage(
+				return nil, errno.AuthForbidden.WithMessage(
 					fmt.Sprintf("soul_edit payload bot_id %q does not match inbox item bot_id %q.", payloadBotID, rowBotID),
 				)
 			}
@@ -737,7 +737,7 @@ func (s *Service) ResolveSoulEdit(
 				botRow, bErr := tx.Bot.WithContext(ctx).Where(tx.Bot.ID.Eq(targetBotID)).First()
 				if bErr != nil {
 					if errors.Is(bErr, gorm.ErrRecordNotFound) {
-						return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", targetBotID))
+						return nil, errno.NotFound.WithMessage(fmt.Sprintf("Bot %q was not found.", targetBotID))
 					}
 					return nil, bErr
 				}
@@ -992,7 +992,7 @@ func (s *Service) CancelSoulEdit(
 		row, rErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
 		if rErr != nil {
 			if errors.Is(rErr, gorm.ErrRecordNotFound) {
-				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("SOUL edit proposal %q was not found.", cleanID))
+				return nil, errno.NotFound.WithMessage(fmt.Sprintf("SOUL edit proposal %q was not found.", cleanID))
 			}
 			return nil, rErr
 		}
@@ -1000,10 +1000,10 @@ func (s *Service) CancelSoulEdit(
 			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Inbox item %q is not a soul_edit proposal.", cleanID))
 		}
 		if callerBotID != "" && row.BotID != callerBotID {
-			return nil, errno.Forbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel SOUL edit proposal %q belonging to another bot.", callerBotID, cleanID))
+			return nil, errno.AuthForbidden.WithMessage(fmt.Sprintf("Bot %q cannot cancel SOUL edit proposal %q belonging to another bot.", callerBotID, cleanID))
 		}
 		if row.State != string(StatePending) {
-			return nil, errno.InboxAlreadyResolved.WithMessage(
+			return nil, errno.CollabAlreadyResolved.WithMessage(
 				fmt.Sprintf("SOUL edit proposal %q is already in terminal state %q.", cleanID, row.State),
 			)
 		}
@@ -1027,7 +1027,7 @@ func (s *Service) CancelSoulEdit(
 			return nil, uErr
 		}
 		if upd.RowsAffected == 0 {
-			return nil, errno.InboxAlreadyResolved.WithMessage(fmt.Sprintf("Concurrent modification on SOUL edit proposal %q.", cleanID))
+			return nil, errno.CollabAlreadyResolved.WithMessage(fmt.Sprintf("Concurrent modification on SOUL edit proposal %q.", cleanID))
 		}
 		updated, fErr := tx.InboxItem.WithContext(ctx).Where(tx.InboxItem.ID.Eq(cleanID)).First()
 		if fErr != nil {
@@ -1443,7 +1443,7 @@ func verifyHashesAndResolution(
 		storedHash = *row.ArgsHash
 	}
 	if !VerifyArgsHash(storedHash, computedHash) {
-		return "", "", nil, errno.InboxHashMismatch.WithMessage(
+		return "", "", nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Stored payload for inbox item %q failed args_hash integrity verification.", row.ID),
 		).WithDetails(map[string]string{"reason": "stored_payload_tampered"})
 	}
@@ -1459,7 +1459,7 @@ func verifyHashesAndResolution(
 		)
 	}
 	if in.ExpectedArgsHash != nil && !VerifyArgsHash(storedHash, *in.ExpectedArgsHash) {
-		return "", "", nil, errno.InboxHashMismatch.WithMessage(
+		return "", "", nil, errno.Conflict.WithMessage(
 			fmt.Sprintf("Caller expected_args_hash does not match inbox item %q.", row.ID),
 		).WithDetails(map[string]string{"reason": "expected_args_hash_mismatch"})
 	}
@@ -1640,15 +1640,15 @@ func DecodeCursor(cursor string, expectedParts int) ([]string, error) {
 	}
 	raw, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	parts := strings.Split(string(raw), "|")
 	if len(parts) != expectedParts {
-		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	for _, p := range parts {
 		if p == "" {
-			return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+			return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 		}
 	}
 	return parts, nil

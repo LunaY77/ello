@@ -27,7 +27,7 @@ var safeSegmentRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 // (e.g. bot_id, project_id, tidy_run_id) without traversal, NUL, or reserved names.
 func ValidateSafeSegment(value, label string) (string, error) {
 	if value == "" || value == "." || value == ".." || !safeSegmentRe.MatchString(value) {
-		return "", errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Invalid %s: %q", label, value)).WithDetails(map[string]string{
+		return "", errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Invalid %s: %q", label, value)).WithDetails(map[string]string{
 			"label": label,
 			"value": value,
 		})
@@ -42,19 +42,19 @@ func ValidateSafeSegment(value, label string) (string, error) {
 // os.Root sandbox, delegating Windows path smuggling checks to pkg/safefs.
 func validateRelativeSandboxPath(rawRel string) (string, error) {
 	if strings.TrimSpace(rawRel) == "" || strings.ContainsRune(rawRel, '\x00') {
-		return "", errno.InvalidPathSegment.WithMessage("Path must not be empty or contain NUL bytes.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Path must not be empty or contain NUL bytes.")
 	}
 	if safefs.HasExtendedOrNTPrefix(rawRel) {
-		return "", errno.InvalidPathSegment.WithMessage("Windows extended device prefix is forbidden.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Windows extended device prefix is forbidden.")
 	}
 	if safefs.IsWindowsDriveRelative(rawRel) || (len(rawRel) >= 2 && safefs.IsASCIIAlpha(rawRel[0]) && rawRel[1] == ':') {
-		return "", errno.InvalidPathSegment.WithMessage("Windows drive-relative path is forbidden.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Windows drive-relative path is forbidden.")
 	}
 	if strings.ContainsRune(rawRel, ':') || safefs.HasNTFSADS(rawRel) {
-		return "", errno.InvalidPathSegment.WithMessage("Colon or NTFS alternate data stream syntax is forbidden.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Colon or NTFS alternate data stream syntax is forbidden.")
 	}
 	if strings.HasPrefix(rawRel, "/") || strings.HasPrefix(rawRel, `\`) {
-		return "", errno.InvalidPathSegment.WithMessage("Absolute path is forbidden inside sandbox.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Absolute path is forbidden inside sandbox.")
 	}
 
 	slash := strings.ReplaceAll(rawRel, `\`, "/")
@@ -62,7 +62,7 @@ func validateRelativeSandboxPath(rawRel string) (string, error) {
 	cleaned := make([]string, 0, len(rawSegs))
 	for _, seg := range rawSegs {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Invalid path segment %q.", seg))
+			return "", errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Invalid path segment %q.", seg))
 		}
 		if err := checkWindowsSegmentRules(seg); err != nil {
 			return "", err
@@ -70,20 +70,20 @@ func validateRelativeSandboxPath(rawRel string) (string, error) {
 		cleaned = append(cleaned, seg)
 	}
 	if len(cleaned) == 0 {
-		return "", errno.InvalidPathSegment.WithMessage("Path must contain at least one segment.")
+		return "", errno.WorkspaceInvalidPath.WithMessage("Path must contain at least one segment.")
 	}
 	return strings.Join(cleaned, "/"), nil
 }
 
 func checkWindowsSegmentRules(seg string) error {
 	if strings.ContainsAny(seg, "\x00:") {
-		return errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Forbidden character in path segment %q.", seg))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Forbidden character in path segment %q.", seg))
 	}
 	if safefs.HasTrailingDotOrSpace(seg) {
-		return errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Trailing dot or space in path segment %q is forbidden.", seg))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Trailing dot or space in path segment %q is forbidden.", seg))
 	}
 	if safefs.IsWindowsReservedDeviceName(seg) {
-		return errno.InvalidPathSegment.WithMessage(fmt.Sprintf("Windows reserved device name %q is forbidden.", seg))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Windows reserved device name %q is forbidden.", seg))
 	}
 	return nil
 }
@@ -99,27 +99,27 @@ type RootSandbox struct {
 func NewRootSandbox(baseDir string) (*RootSandbox, error) {
 	cleaned := filepath.Clean(baseDir)
 	if cleaned == "" || strings.ContainsRune(cleaned, '\x00') {
-		return nil, errno.InvalidPathSegment.WithMessage("Sandbox root path is invalid.")
+		return nil, errno.WorkspaceInvalidPath.WithMessage("Sandbox root path is invalid.")
 	}
 	return &RootSandbox{baseDir: cleaned}, nil
 }
 
 func (s *RootSandbox) ensureBaseDir() error {
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(s.baseDir); err == nil && isLink {
-		return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Base directory must not be a symlink or junction: %s", s.baseDir))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Base directory must not be a symlink or junction: %s", s.baseDir))
 	}
 	if err := os.MkdirAll(s.baseDir, 0o700); err != nil {
 		return fmt.Errorf("create sandbox base dir: %w", err)
 	}
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(s.baseDir); err == nil && isLink {
-		return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Base directory must not be a symlink or junction: %s", s.baseDir))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Base directory must not be a symlink or junction: %s", s.baseDir))
 	}
 	return nil
 }
 
 func (s *RootSandbox) openRoot() (*os.Root, error) {
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(s.baseDir); err == nil && isLink {
-		return nil, errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Base directory must not be a symlink or junction: %s", s.baseDir))
+		return nil, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Base directory must not be a symlink or junction: %s", s.baseDir))
 	}
 	root, err := os.OpenRoot(s.baseDir)
 	if err != nil {
@@ -136,7 +136,7 @@ func (s *RootSandbox) openRoot() (*os.Root, error) {
 // and Windows NTFS Directory Junctions / reparse points).
 func (s *RootSandbox) assertNoLinksAlong(relSlash string) error {
 	if isLink, err := safefs.IsSymlinkOrReparsePoint(s.baseDir); err == nil && isLink {
-		return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Symlink or junction is not allowed at %s", s.baseDir))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Symlink or junction is not allowed at %s", s.baseDir))
 	}
 	cursor := s.baseDir
 	for _, seg := range strings.Split(relSlash, "/") {
@@ -149,7 +149,7 @@ func (s *RootSandbox) assertNoLinksAlong(relSlash string) error {
 			return fmt.Errorf("lstat %q: %w", cursor, err)
 		}
 		if isLink {
-			return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Symbolic link or NTFS junction is not allowed at %s", relSlash))
+			return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Symbolic link or NTFS junction is not allowed at %s", relSlash))
 		}
 	}
 	return nil
@@ -191,7 +191,7 @@ func (s *RootSandbox) EnsureDir(relPath string) error {
 			return mapRootError(lErr, cur)
 		}
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Directory component %q is a symlink or non-directory.", cur))
+			return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Directory component %q is a symlink or non-directory.", cur))
 		}
 	}
 	return nil
@@ -224,7 +224,7 @@ func (s *RootSandbox) ReadRegularFile(relPath string) (data []byte, updatedAt st
 		return nil, "", false, mapRootError(err, rel)
 	}
 	if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
-		return nil, "", false, errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", rel))
+		return nil, "", false, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", rel))
 	}
 
 	f, err := root.Open(rel)
@@ -238,7 +238,7 @@ func (s *RootSandbox) ReadRegularFile(relPath string) (data []byte, updatedAt st
 		return nil, "", false, fmt.Errorf("stat opened file %q: %w", rel, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, "", false, errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", rel))
+		return nil, "", false, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Target path %q is not a regular file.", rel))
 	}
 	buf, err := io.ReadAll(f)
 	if err != nil {
@@ -342,7 +342,7 @@ func (s *RootSandbox) RemoveRegularFile(relPath string) error {
 		return mapRootError(err, rel)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Refusing to remove non-regular or symlink path %q.", rel))
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Refusing to remove non-regular or symlink path %q.", rel))
 	}
 	if err := root.Remove(rel); err != nil {
 		return mapRootError(err, rel)
@@ -422,7 +422,7 @@ func (s *RootSandbox) OpenRegularFileForRange(relPath string) (*os.Root, *os.Fil
 	root, err := s.openRoot()
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", rel))
+			return nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", rel))
 		}
 		return nil, nil, nil, err
 	}
@@ -430,13 +430,13 @@ func (s *RootSandbox) OpenRegularFileForRange(relPath string) (*os.Root, *os.Fil
 	if err != nil {
 		_ = root.Close()
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil, nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", rel))
+			return nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Attachment %q was not found.", rel))
 		}
 		return nil, nil, nil, mapRootError(err, rel)
 	}
 	if lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular() {
 		_ = root.Close()
-		return nil, nil, nil, errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Attachment %q is not a regular file.", rel))
+		return nil, nil, nil, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Attachment %q is not a regular file.", rel))
 	}
 	f, err := root.Open(rel)
 	if err != nil {
@@ -447,7 +447,7 @@ func (s *RootSandbox) OpenRegularFileForRange(relPath string) (*os.Root, *os.Fil
 	if err != nil || !fi.Mode().IsRegular() {
 		_ = f.Close()
 		_ = root.Close()
-		return nil, nil, nil, errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Attachment %q is not a regular file.", rel))
+		return nil, nil, nil, errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Attachment %q is not a regular file.", rel))
 	}
 	return root, f, fi, nil
 }
@@ -455,7 +455,7 @@ func (s *RootSandbox) OpenRegularFileForRange(relPath string) (*os.Root, *os.Fil
 func mapRootError(err error, rel string) error {
 	msg := strings.ToLower(err.Error())
 	if strings.Contains(msg, "escapes from parent") || strings.Contains(msg, "symlink") || strings.Contains(msg, "too many levels") {
-		return errno.SymlinkNotAllowed.WithMessage(fmt.Sprintf("Path %q escapes sandbox or traverses a symlink/junction.", rel)).WithCause(err)
+		return errno.WorkspaceInvalidPath.WithMessage(fmt.Sprintf("Path %q escapes sandbox or traverses a symlink/junction.", rel)).WithCause(err)
 	}
 	return fmt.Errorf("sandbox operation on %q: %w", rel, err)
 }
@@ -483,14 +483,14 @@ func renderTopicMarkdown(draft TopicDraft) ([]byte, error) {
 		return nil, err
 	}
 	if _, ok := validTypes[draft.Type]; !ok {
-		return nil, errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid memory type %q.", draft.Type))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory type %q.", draft.Type))
 	}
 	maint := draft.Maintenance
 	if maint == "" {
 		maint = MaintenanceAuto
 	}
 	if maint != MaintenanceAuto && maint != MaintenanceManual {
-		return nil, errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid memory maintenance %q.", maint))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory maintenance %q.", maint))
 	}
 	fm := topicFrontmatter{
 		Name:        draft.Name,
@@ -512,7 +512,7 @@ func renderTopicMarkdown(draft TopicDraft) ([]byte, error) {
 func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*parsedTopicFile, error) {
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	if !strings.HasPrefix(text, "---\n") {
-		return nil, errno.MemoryInvalid.WithMessage("Topic file missing YAML frontmatter delimiter.")
+		return nil, errno.ValidationError.WithMessage("Topic file missing YAML frontmatter delimiter.")
 	}
 	rest := text[4:]
 	endIdx := strings.Index(rest, "\n---\n")
@@ -522,12 +522,12 @@ func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*par
 			endIdx = len(rest) - 4
 			bodyStart = len(rest)
 		} else {
-			return nil, errno.MemoryInvalid.WithMessage("Topic file missing closing YAML frontmatter delimiter.")
+			return nil, errno.ValidationError.WithMessage("Topic file missing closing YAML frontmatter delimiter.")
 		}
 	}
 	var fm topicFrontmatter
 	if err := yaml.Unmarshal([]byte(rest[:endIdx]), &fm); err != nil {
-		return nil, errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid topic frontmatter YAML: %v", err))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid topic frontmatter YAML: %v", err))
 	}
 	name := strings.TrimSpace(fm.Name)
 	if name == "" {
@@ -537,14 +537,14 @@ func parseTopicMarkdown(expectedName string, raw []byte, updatedAt string) (*par
 		return nil, err
 	}
 	if _, ok := validTypes[fm.Type]; !ok {
-		return nil, errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid memory type %q.", fm.Type))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid memory type %q.", fm.Type))
 	}
 	maint := fm.Maintenance
 	if maint == "" {
 		maint = MaintenanceAuto
 	}
 	if maint != MaintenanceAuto && maint != MaintenanceManual {
-		return nil, errno.MemoryInvalid.WithMessage(fmt.Sprintf("Invalid maintenance mode %q.", maint))
+		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid maintenance mode %q.", maint))
 	}
 	body := ""
 	if bodyStart < len(rest) {
@@ -593,7 +593,7 @@ func listTopicsInSandboxDir(sandbox *RootSandbox, relMemDir string, includeManua
 		fileRel := relMemDir + "/" + name
 		raw, updatedAt, exists, rErr := sandbox.ReadRegularFile(fileRel)
 		if rErr != nil {
-			if errors.Is(rErr, errno.SymlinkNotAllowed) {
+			if errors.Is(rErr, errno.WorkspaceInvalidPath) {
 				return nil, nil, rErr
 			}
 			problems = append(problems, ProblemItem{File: name, Message: rErr.Error()})
@@ -635,7 +635,7 @@ func readTopicInSandboxDir(sandbox *RootSandbox, relMemDir, topic string) (*pars
 		return nil, err
 	}
 	if !exists {
-		return nil, errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+		return nil, errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
 	}
 	return parseTopicMarkdown(topic, raw, updatedAt)
 }
@@ -664,20 +664,20 @@ func writeTopicInSandboxDir(
 		if autoTidy {
 			if existingParsed, pErr := parseTopicMarkdown(draft.Name, existingRaw, ""); pErr == nil &&
 				existingParsed.Maintenance == MaintenanceManual {
-				return nil, "", errno.MemoryConflict.WithMessage(
+				return nil, "", errno.RevisionConflict.WithMessage(
 					fmt.Sprintf("Topic %q has maintenance: manual and cannot be modified by auto tidy.", draft.Name),
 				)
 			}
 		}
 		if expectedRev == nil || *expectedRev != currentRev {
-			return nil, "", errno.MemoryConflict.WithMessage(
+			return nil, "", errno.RevisionConflict.WithMessage(
 				fmt.Sprintf("Topic %q revision conflict (current=%s).", draft.Name, currentRev),
 			)
 		}
 		operation = "updated"
 	} else {
 		if expectedRev != nil && *expectedRev != "" {
-			return nil, "", errno.MemoryConflict.WithMessage(
+			return nil, "", errno.RevisionConflict.WithMessage(
 				fmt.Sprintf("Topic %q does not exist, expected_revision must be omitted.", draft.Name),
 			)
 		}
@@ -709,25 +709,25 @@ func deleteTopicInSandboxDir(
 		return err
 	}
 	if !exists {
-		return errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+		return errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
 	}
 	if autoTidy {
 		if existingParsed, pErr := parseTopicMarkdown(topic, existingRaw, ""); pErr == nil &&
 			existingParsed.Maintenance == MaintenanceManual {
-			return errno.MemoryConflict.WithMessage(
+			return errno.RevisionConflict.WithMessage(
 				fmt.Sprintf("Topic %q has maintenance: manual and cannot be deleted by auto tidy.", topic),
 			)
 		}
 	}
 	currentRev := ComputeTopicRevision(existingRaw)
 	if currentRev != expectedRev {
-		return errno.MemoryConflict.WithMessage(
+		return errno.RevisionConflict.WithMessage(
 			fmt.Sprintf("Topic %q revision conflict (expected=%s, current=%s).", topic, expectedRev, currentRev),
 		)
 	}
 	if err := sandbox.RemoveRegularFile(fileRel); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errno.MemoryNotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
+			return errno.NotFound.WithMessage(fmt.Sprintf("Memory topic %q was not found.", topic))
 		}
 		return err
 	}
@@ -833,15 +833,15 @@ func decodeCursor(cursor string, expectedParts int) ([]string, error) {
 	}
 	raw, err := base64.URLEncoding.DecodeString(cursor)
 	if err != nil {
-		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	parts := strings.Split(string(raw), "|")
 	if len(parts) != expectedParts {
-		return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 	}
 	for _, p := range parts {
 		if p == "" {
-			return nil, errno.InvalidCursor.WithMessage("Invalid pagination cursor.")
+			return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
 		}
 	}
 	return parts, nil

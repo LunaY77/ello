@@ -198,7 +198,7 @@ func (o *Outbox) Enqueue(ctx context.Context, in OutboxEnqueueInput) (*model.Out
 }
 
 // DeliverItem delivers remaining chunks of outboxID through its active adapter,
-// persisting chunk progress and returning errno.DeliveryFailed when terminal.
+// persisting chunk progress and returning errno.UpstreamError when terminal.
 // Corrupted PayloadJSON aborts delivery immediately as OutboxStatusDead without
 // emitting an empty outbound message.
 func (o *Outbox) DeliverItem(ctx context.Context, outboxID string) (OutboxDeliveryResult, error) {
@@ -489,7 +489,7 @@ func (o *Outbox) getOutboxRow(ctx context.Context, outboxID string) (*model.Outb
 	row, err := tbl.WithContext(ctx).Where(tbl.ID.Eq(outboxID)).First()
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("Outbox item %q was not found.", outboxID))
+			return nil, errno.NotFound.WithMessage(fmt.Sprintf("Outbox item %q was not found.", outboxID))
 		}
 		return nil, err
 	}

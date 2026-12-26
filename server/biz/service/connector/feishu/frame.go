@@ -272,13 +272,13 @@ func parseFeishuAdapterConfig(raw json.RawMessage) (AdapterConfig, error) {
 		return cfg, nil
 	}
 	if err := json.Unmarshal([]byte(trimmed), &cfg); err != nil {
-		return AdapterConfig{}, errno.ConnectorInvalidConfig.WithMessage("Invalid Feishu connector config JSON.").WithCause(err)
+		return AdapterConfig{}, errno.ValidationError.WithMessage("Invalid Feishu connector config JSON.").WithCause(err)
 	}
 	if cfg.ChunkChars < 200 || cfg.ChunkChars > 20000 {
-		return AdapterConfig{}, errno.ConnectorInvalidConfig.WithMessage("Feishu chunk_chars must be between 200 and 20000.")
+		return AdapterConfig{}, errno.ValidationError.WithMessage("Feishu chunk_chars must be between 200 and 20000.")
 	}
 	if cfg.DedupeWindowMinutes < 1 || cfg.DedupeWindowMinutes > 1440 {
-		return AdapterConfig{}, errno.ConnectorInvalidConfig.WithMessage("Feishu dedupe_window_minutes must be between 1 and 1440.")
+		return AdapterConfig{}, errno.ValidationError.WithMessage("Feishu dedupe_window_minutes must be between 1 and 1440.")
 	}
 	if cfg.VerificationTokenRef != nil && strings.TrimSpace(*cfg.VerificationTokenRef) != "" {
 		if _, err := core.ValidateSecretRef(strings.TrimSpace(*cfg.VerificationTokenRef)); err != nil {

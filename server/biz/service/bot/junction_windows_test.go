@@ -110,7 +110,7 @@ func TestMemoryAndAttachmentBlockWindowsNTFSJunction(t *testing.T) {
 	createJunctionForTest(t, memDir, outside)
 
 	_, err = memSvc.GetBotTopic(ctx, b.ID, "leak")
-	if !errors.Is(err, errno.SymlinkNotAllowed) || errno.FromError(err).HTTPStatus != http.StatusBadRequest {
+	if !errors.Is(err, errno.WorkspaceInvalidPath) || errno.FromError(err).HTTPStatus() != http.StatusBadRequest {
 		t.Fatalf("expected SymlinkNotAllowed (400) for NTFS junction in memory/, got %v", err)
 	}
 
@@ -122,7 +122,7 @@ func TestMemoryAndAttachmentBlockWindowsNTFSJunction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAttachmentStore: %v", err)
 	}
-	if _, err := attStore.OpenRange(ctx, "mounted/leak.md", "bytes=0-3"); !errors.Is(err, errno.SymlinkNotAllowed) {
+	if _, err := attStore.OpenRange(ctx, "mounted/leak.md", "bytes=0-3"); !errors.Is(err, errno.WorkspaceInvalidPath) {
 		t.Fatalf("expected SymlinkNotAllowed for NTFS junction in attachments, got %v", err)
 	}
 }

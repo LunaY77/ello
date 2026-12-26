@@ -132,8 +132,8 @@ func TestInspectPathBlocksDanglingWindowsNTFSJunctionFailClosed(t *testing.T) {
 	engine := NewEngine(nil, nil)
 	decision, err := engine.Enforce(context.Background(), policy, ModeAcceptEdits, "write_file",
 		NewPathInput(`dangling_junc\secret.txt`), nil, ModeAcceptEdits)
-	if !errors.Is(err, errno.HardBlockedL3) || errno.FromError(err).HTTPStatus != http.StatusForbidden {
-		t.Fatalf("expected errno.HardBlockedL3 (403), got err=%v decision=%+v", err, decision)
+	if !errors.Is(err, errno.PolicyBlocked) || errno.FromError(err).HTTPStatus() != http.StatusForbidden {
+		t.Fatalf("expected errno.PolicyBlocked (403), got err=%v decision=%+v", err, decision)
 	}
 	// Under true full_access, execution auto-allows without secondary L3 junction blocks.
 	fullDec, fullErr := engine.Enforce(context.Background(), policy, ModeFullAccess, "write_file",
