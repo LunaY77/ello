@@ -87,7 +87,6 @@ func startFullAuthTestServerWithHeartbeat(t *testing.T, heartbeat time.Duration)
 	h.Use(
 		middleware.Recovery(),
 		middleware.RequestID(),
-		middleware.NetworkBoundary(middleware.DefaultPeerClassifier{AllowPublic: false, RefusePublic: true}),
 		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: middleware.DefaultMaxBodyBytes}),
 	)
 	authrouter.RegisterProtected(h, handler, middleware.RouteMiddlewareConfig{

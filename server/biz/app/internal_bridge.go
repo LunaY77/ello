@@ -25,7 +25,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
-	"github.com/LunaY77/ello/server/pkg/netguard"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // MintRunSubprocessEnv mints a single-run token and constructs the isolated
@@ -247,17 +247,8 @@ func buildInternalBridgeServer(
 		maxBody = middleware.DefaultMaxBodyBytes
 	}
 	// Security invariant: the Internal Agent Bridge accepts callbacks exclusively
-	// from local agent subprocesses over loopback TCP or Unix domain sockets.
-	// BindMode: netguard.BindModeLoopback ensures LAN and Tailscale peers are
-	// unconditionally rejected even if a socket is ever exposed beyond loopback.
-	loopbackOnly := NewNetGuardPeerClassifier(PeerClassifierConfig{
-		BindMode: netguard.BindModeLoopback,
-		Policy: netguard.SourcePolicy{
-			AllowPublic:  false,
-			RefusePublic: true,
-		},
-	})
-
+	// from local agent subprocesses over loopback TCP or Unix domain sockets,
+	// rejecting LAN, Tailscale, and public transport peers even if exposed.
 	ih := server.New(
 		server.WithListener(b.internalListener),
 		server.WithTransport(standard.NewTransporter),
@@ -271,7 +262,7 @@ func buildInternalBridgeServer(
 			_, _ = io.WriteString(errWriter, msg)
 		}),
 		middleware.RequestID(),
-		middleware.NetworkBoundary(loopbackOnly),
+		requireInternalLoopbackPeer(),
 		middleware.BodyLimit(middleware.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 	bridgeMWCfg := agentbridgerouter.MiddlewareConfig{
@@ -282,4 +273,19 @@ func buildInternalBridgeServer(
 	mountExtendedInternalRouters(ih, pair, b, drain, redactor, agentbridgerouter.AuthMiddleware(bridgeMWCfg))
 	registerJSONRouteErrorHandlers(ih)
 	return ih
+}
+
+// requireInternalLoopbackPeer rejects requests to the Internal Agent Bridge
+// whose transport peer is neither loopback (127.0.0.1 / ::1) nor a Unix domain
+// socket, strictly ignoring spoofable proxy headers.
+func requireInternalLoopbackPeer() hertzapp.HandlerFunc {
+	return func(ctx context.Context, c *hertzapp.RequestContext) {
+		if !middleware.IsLoopbackOrUnixPeer(c) {
+			middleware.WriteError(c, errno.Forbidden.
+				WithMessage("Internal Agent Bridge only accepts loopback or Unix domain socket connections.").
+				WithDetails(map[string]string{"reason": "internal_bridge_loopback_required"}))
+			return
+		}
+		c.Next(ctx)
+	}
 }

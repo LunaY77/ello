@@ -15,6 +15,7 @@ import (
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
 
 	"github.com/LunaY77/ello/server/biz/middleware"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 func TestBuildRouteMiddlewarePolicies(t *testing.T) {
@@ -136,5 +137,60 @@ func TestBuildRouteMiddlewarePolicies(t *testing.T) {
 		Idempotent: true,
 	}); len(chain) != 1 {
 		t.Fatalf("nil verifier idempotent policy produced %d middlewares, want 1", len(chain))
+	}
+}
+
+func TestBuildRouteMiddlewareFailsClosedOnEmptyRoles(t *testing.T) {
+	verifier := &fakeVerifier{
+		bearer: map[string]*middleware.Principal{
+			"tok-admin": middleware.LocalAdminPrincipal(),
+		},
+	}
+
+	cases := []struct {
+		name   string
+		cfg    middleware.RouteMiddlewareConfig
+		policy middleware.RoutePolicy
+	}{
+		{
+			name:   "configured_verifier_empty_policy",
+			cfg:    middleware.RouteMiddlewareConfig{Verifier: verifier},
+			policy: middleware.RoutePolicy{},
+		},
+		{
+			name:   "configured_verifier_blank_role",
+			cfg:    middleware.RouteMiddlewareConfig{Verifier: verifier},
+			policy: middleware.RoutePolicy{Roles: []middleware.Role{"   "}},
+		},
+		{
+			name:   "nil_verifier_empty_policy",
+			cfg:    middleware.RouteMiddlewareConfig{},
+			policy: middleware.RoutePolicy{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			h := server.New(server.WithTransport(standard.NewTransporter))
+			chain := append(middleware.BuildRouteMiddleware(tc.cfg, tc.policy), func(_ context.Context, c *app.RequestContext) {
+				called = true
+				c.JSON(consts.StatusOK, map[string]bool{"ok": true})
+			})
+			h.GET("/v1/misconfigured", chain...)
+
+			w := ut.PerformRequest(h.Engine, consts.MethodGet, "/v1/misconfigured", nil,
+				ut.Header{Key: "Authorization", Value: "Bearer tok-admin"})
+			if called {
+				t.Fatal("downstream handler executed despite missing route roles")
+			}
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body=%s)", w.Code, w.Body.String())
+			}
+			env := decodeErrEnvelope(t, w.Body.Bytes())
+			if env.Error.Key != errno.Forbidden.Key || env.Error.Details["reason"] != "route_policy_missing_roles" {
+				t.Fatalf("unexpected error envelope: %+v", env)
+			}
+		})
 	}
 }

@@ -39,23 +39,21 @@ func (d *DrainState) SetDraining(v bool) {
 
 // Options configures full assembly of the ello-server control-plane daemon.
 type Options struct {
-	Version               string
-	Config                *configs.Config
-	DataDir               string
-	IdentityPath          string
-	TokenPath             string
-	ConnectorKeyPath      string
-	TokenOverride         string
-	InternalAddr          string
-	ServerName            string
-	PairingEndpoint       string
-	AllowPublic           bool
-	RefusePublic          bool
-	RequireTailscaleWhoIs bool
-	TailscaleClient       *netguard.TailscaleClient
-	ReadyFile             string
-	ReadyWriter           io.Writer
-	ErrorWriter           io.Writer
+	Version          string
+	Config           *configs.Config
+	DataDir          string
+	IdentityPath     string
+	TokenPath        string
+	ConnectorKeyPath string
+	TokenOverride    string
+	InternalAddr     string
+	ServerName       string
+	PairingEndpoint  string
+	AllowPublic      bool
+	RefusePublic     bool
+	ReadyFile        string
+	ReadyWriter      io.Writer
+	ErrorWriter      io.Writer
 }
 
 // ReadyEvent is emitted to stdout / ready-file once ello-server is accepting requests.
@@ -154,7 +152,9 @@ func LoadEffectiveConfig(cfgPath, dbPath, dataDir string, explicitConfig bool) (
 	return cfg, nil
 }
 
-// ValidateListenAddress enforces Ello's network boundary policy on the bind host.
+// ValidateListenAddress validates the bind host before opening the public
+// listener, refusing direct public IP bind hosts unless explicitly opted in
+// via --allow-public (and not overridden by --refuse-public).
 func ValidateListenAddress(addr string, allowPublic, refusePublic bool) error {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {

@@ -1,9 +1,12 @@
 package middleware
 
 import (
+	"context"
 	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
+
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // RouteMiddlewareConfig bundles the shared authentication, write-drain, and
@@ -30,17 +33,22 @@ type RoutePolicy struct {
 // BuildRouteMiddleware assembles the ordered Hertz middleware chain for a
 // single public control-plane RPC from cfg and policy.
 //
-// Ordering invariants:
+// Ordering and fail-closed invariants:
 //   - Public routes skip Bearer authentication and optionally attach
 //     RequireWriteNotDraining followed by a per-route BodyLimit cap.
+//   - Non-public routes with an empty Roles list fail closed with HTTP 403
+//     FORBIDDEN so manually constructed empty policies can never bypass RBAC.
 //   - Protected routes run Auth -> RequireRole -> RequireScope -> Idempotency
 //     (when enabled) -> BodyLimit (when configured).
 //   - When cfg.Verifier is nil (unit tests mounting handlers without auth),
-//     auth/RBAC/scope middlewares are omitted while Idempotency and BodyLimit
-//     continue to function.
+//     auth/RBAC/scope middlewares are omitted for valid non-empty role policies
+//     while Idempotency and BodyLimit continue to function.
 func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {
 	if policy.Public {
 		return buildPublicRouteMiddleware(cfg, policy)
+	}
+	if !hasConfiguredRole(policy.Roles) {
+		return []app.HandlerFunc{denyUnconfiguredRoutePolicy()}
 	}
 	if cfg.Verifier == nil {
 		return buildUnverifiedRouteMiddleware(cfg, policy)
@@ -52,10 +60,7 @@ func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.H
 		opts = append(opts, WithDrainChecker(cfg.DrainCheck))
 	}
 	chain := make([]app.HandlerFunc, 0, 5)
-	chain = append(chain, Auth(cfg.Verifier, opts...))
-	if len(policy.Roles) > 0 {
-		chain = append(chain, RequireRole(policy.Roles...))
-	}
+	chain = append(chain, Auth(cfg.Verifier, opts...), RequireRole(policy.Roles...))
 	if sc := strings.TrimSpace(policy.Scope); sc != "" {
 		chain = append(chain, RequireScope(sc))
 	}
@@ -66,6 +71,23 @@ func BuildRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.H
 		chain = append(chain, BodyLimit(BodyLimitConfig{DefaultMaxBytes: policy.MaxBodyBytes}))
 	}
 	return chain
+}
+
+func hasConfiguredRole(roles []Role) bool {
+	for _, r := range roles {
+		if strings.TrimSpace(string(r)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func denyUnconfiguredRoutePolicy() app.HandlerFunc {
+	return func(_ context.Context, c *app.RequestContext) {
+		WriteError(c, errno.Forbidden.
+			WithMessage("Route authorization policy requires explicit roles or public access.").
+			WithDetails(map[string]string{"reason": "route_policy_missing_roles"}))
+	}
 }
 
 func buildPublicRouteMiddleware(cfg RouteMiddlewareConfig, policy RoutePolicy) []app.HandlerFunc {

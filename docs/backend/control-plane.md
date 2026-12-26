@@ -58,22 +58,21 @@ stateDiagram-v2
 
 ## 3. Hertz 公开中间件链与网络边界防护
 
-公开控制面与本机 Internal Agent Bridge 两个 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`RESOURCE_NOT_FOUND`）与 `NoMethod`（HTTP `405`，`METHOD_NOT_ALLOWED`）全局 JSON 错误信封处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。公开控制面请求从外向内依次穿过 7 层防线：
+公开控制面与本机 Internal Agent Bridge 两个 Hertz 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`RESOURCE_NOT_FOUND`）与 `NoMethod`（HTTP `405`，`METHOD_NOT_ALLOWED`）全局 JSON 错误信封处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。公开控制面请求从外向内依次穿过 6 层防线：
 
 ```mermaid
 flowchart LR
     Req["入站 HTTP / SSE / WS 请求"] --> M1["1. RecoveryWithHook\n捕获 Panic + SecretRedactor 脱敏写日志 -> 500"]
     M1 --> M2["2. RequestID\n校验/签发 X-Request-ID (剥离控制字符防头注入)"]
     M2 --> M3["3. NewOTelTracing\n传播 W3C traceparent / tracestate"]
-    M3 --> M4["4. NetworkBoundary\npkg/netguard 校验回环 / Tailscale WhoIs / 公网开关"]
-    M4 --> M5["5. loopbackCORSMiddleware\n受控放行本地与桌面端跨域头"]
-    M5 --> M6["6. BodyLimit\n全局默认 10 MiB (413) · 宿主产物路由覆写 50 MiB"]
-    M6 --> M7["7. 路由级安全链\nAuth -> RequireRole -> RequireScope -> DrainCheck -> Idempotency"]
-    M7 --> Handler["DI Handler (pack.StrictBinder)"]
+    M3 --> M4["4. loopbackCORSMiddleware\n受控放行本地与桌面端跨域头"]
+    M4 --> M5["5. BodyLimit\n全局默认 10 MiB (413) · 宿主产物路由覆写 50 MiB"]
+    M5 --> M6["6. 路由级安全链\nAuth -> RequireRole -> RequireScope -> DrainCheck -> Idempotency"]
+    M6 --> Handler["DI Handler (pack.StrictBinder)"]
 ```
 
 关键安全细节：
-- **默认回环封闭（`NetworkBoundary`）**：默认 `--refuse-public=true`，仅放行本机回环（`127.0.0.1` / `::1` / UDS）及受策略允许的私网/Tailscale 节点；未显式传入 `--allow-public` 时尝试绑定 `0.0.0.0` 或公网网卡会在启动期直接被 `ValidateListenAddress` 拦截退出。
+- **启动监听边界与非回环告警**：默认 `--refuse-public=true`，未显式传入 `--allow-public` 时尝试直接绑定公网网卡 IP 会在启动期被 `ValidateListenAddress` 拦截退出；当公开监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址（如 `0.0.0.0:18421`、`[::]:18421` 或局域网/公网网卡）时，启动期会输出一条不泄 token 的结构化 `non_loopback_listen_warning` 安全告警，提示确认宿主机防火墙或 TLS/反向代理保护。受保护业务接口统一依赖 Bearer Token 鉴权，不阻断合法反代转发流量；`middleware.ExtractRealClientIP` 严格从真实 socket `c.RemoteAddr()` 提取对端 IP，持续支撑 `RoleAgentRun` 与 Internal Agent Bridge 的物理回环约束。
 - **同 OS 账号下本机 `api.token` 信任边界**：`~/.ello/api.token` 以 `0600` 权限落盘并经 `pkg/safefs` 校验路径祖先链无软链/Junction，代表当前操作系统登录用户的全权限本地控制面凭据（`RoleLocalAdmin`，Scope 为 `*`）。与用户处于同一 OS 账号下的本地 CLI 与客户端可读取该文件；而运行中的 Agent 子进程必须仅接收作用域收敛的单 Run 临时令牌 `ert_`（`RoleAgentRun`），且通过最小权限 Scope 与服务端归属守卫防止越权访问管理接口或他人资源。对于同一 OS 账号下具备任意本地文件读权限的不可信进程，防御隔离属于 OS 账号/容器级边界，而非应用内令牌边界。
 - **四角色与 Scope 强制隔离（`RequireRole` + `RequireScope`）**：
   - `RoleLocalAdmin`（本机 `api.token`，`*`）与 `RoleUIClient`（配对客户端 `ello_dev_*`，默认 `api:read` + `api:write` 并隐式覆盖全部控制面读写与协作 Scope）拥有完整控制面访问能力；

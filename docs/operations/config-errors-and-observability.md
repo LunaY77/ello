@@ -49,7 +49,7 @@ telemetry:
 | `--internal-addr` | `ELLO_INTERNAL_ADDR` | 覆盖本机 Internal Agent Bridge 地址（非回环地址启动即拒） |
 | `--token` | `ELLO_API_TOKEN`（CLI 另兼容 `ELLO_TOKEN`） | 覆盖本机 `local_admin` Bearer Token |
 | `--pairing-endpoint` | `ELLO_PAIRING_ENDPOINT` | 覆盖生成 `ello://pair?v=1...` 二维码/配对链接时内嵌的可达地址（如 Tailscale MagicDNS 地址） |
-| `--allow-public` / `--refuse-public` | — | 控制是否允许非私网/非回环 IP 访问（`--refuse-public` 默认 `true` 且优先级高于 `--allow-public`） |
+| `--allow-public` / `--refuse-public` | — | 控制启动期是否允许直接绑定公网 IP 监听地址（`--refuse-public` 默认 `true` 且优先级高于 `--allow-public`；绑定任何非回环监听地址时均会输出一次结构化启动安全告警） |
 | `--ready-file` | — | 双监听均进入可连接态后，以临时文件 rename 方式原子写入 `ReadyEvent` JSON |
 | —（仅环境变量） | `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`LANGFUSE_PUBLIC_KEY`、`LANGFUSE_SECRET_KEY`、`LANGFUSE_BASE_URL` | 上游模型与追踪密钥**严禁写入 YAML 配置文件**；仅通过进程环境或加密凭据库按需读取 |
 
