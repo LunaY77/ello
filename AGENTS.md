@@ -18,7 +18,7 @@
 
 - **长期架构北极星（无头内核 + 不对称双面投影：AX-First CLI + 薄 GUI 投影）**：
   - `ello-server` 是唯一有状态控制面内核（全端统一默认数据目录 `~/.ello`、默认端口 `18421` 与 `~/.ello/run/server.json` 服务发现），对外提供**不对称双面投影**：
-    - **独立 `ello` CLI（100% AX-First，面向 Agent 与无 GUI 自动化）**：零服务端依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 `--fields` 投影、6 档语义退出码、RFC 7807 `stderr` 错误信封、不可信输入防线 + `--dry-run` + `--idempotency-key`、统一 `/v1/` Fail-Closed 凭据边界（绝不回退读宿主机 `api.token`），**不提供人类向 `--text` 美化表格或交互式 TTY 附着**；
+    - **独立 `ello` CLI（100% AX-First，面向 Agent 与无 GUI 自动化）**：零服务端依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 `--fields` 投影、7 档语义退出码、扁平 RFC 9457 `stderr` 错误信封、不可信输入防线 + `--dry-run` + `--idempotency-key`、统一 `/v1/` Fail-Closed 凭据边界（绝不回退读宿主机 `api.token`），**不提供人类向 `--text` 美化表格或交互式 TTY 附着**；
     - **Electron / Android GUI（薄投影，面向人类观察、审阅与拍板）**：复用 `idl/` 契约与 Global SSE，承接可视化分屏、Diff 批注、内联审批与交互式终端/浏览器，React / Zustand 严禁内置业务状态机、后台重试循环或跨步编排。
   - 所有新能力严格按 **`IDL -> ello-server -> ello CLI -> GUI`** 顺序交付，不制造 GUI 专属孤岛；能力权限统一通过 Token Scope（`local_admin` / `ui_client` / `agent_run`）在 `/v1/` 管控，具体 CLI 约束见 [cli/AGENTS.md](cli/AGENTS.md)。
 - **依赖严格单向流动**：前端（`@ello/app` + `@ello/desktop-electron`）→ HTTP/SSE/WS → 控制面（`server/biz/app` → `biz/router` → `biz/handler` → `biz/service` → `biz/dal`）→ `server/pkg/`（含领域无关工具箱 `server/pkg/agent/`）。

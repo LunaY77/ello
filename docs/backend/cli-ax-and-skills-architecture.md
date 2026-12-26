@@ -75,11 +75,11 @@ flowchart TB
 | :-: | :--- | :--- |
 | **1** | **零吞键紧凑 JSON 默认输出** | 除 `ello skills get`（默认输出原始 Markdown 省去 JSON 转义开销，显式传 `--json` 才封装 JSON）外，全部命令默认向 `stdout` 输出单行紧凑确定性 JSON，顶层携带 `"ok":true`，强制保留空数组（`"items":[]`）与零值/假布尔键，绝不因 `omitempty` 吞键；不提供人类向表格美化输出或交互式 `stdin` 确认提示。 |
 | **2** | **16 KiB 硬截断与 `--fields` 投影** | 所有输出经 `output.ProjectFields`（支持逗号分隔点路径如 `--fields id,title,owner.name`）与 `output.TruncateToBudget` 统一收敛在 **16 KiB** 以内；超出时按数组条目或 UTF-8 行边界安全截断，并附 `"truncated":true`、`next_cursor` 与 `next_command`，杜绝撑爆模型上下文。 |
-| **3** | **全局 6 档语义退出码** | `0` 成功；`1` 服务端/网络异常或托管子命令（`terminal run/wait --wait-exit`、`browser action/batch`）非零失败；`2` 参数错误、未知子命令/标志、互斥标志冲突或不可信输入拦截；`3` 鉴权失败、作用域越权或 `HOST_TOKEN_REQUIRED`；`4` 目标资源/路由/技能/参考册不存在；`5` 乐观锁冲突（`409`）或缺少显式安全确认标志（`--yes` / `--force` / `--offer`）。 |
-| **4** | **RFC 7807 自愈错误与 `guidance`** | 所有错误统一向 `stderr` 输出单行 RFC 7807 JSON：`{"ok":false,"error":{"type":"urn:ello:error:...","code":"...","message":"...","hint":"...","retryable":false}}`（服务端返回 `Retry-After` 时透传 `retry_after_seconds`）；关键成功与失败响应均按调用方真实身份内联 `guidance` 与 `next_actions`。 |
+| **3** | **全局 7 档语义退出码** | `0` 成功；`1` 非可重试内部/运行异常（`common.internal_error`、`session.run_cancelled`）或托管子命令（`terminal run/wait --wait-exit`、`browser action/batch`）非零失败；`2` 参数错误、`common.validation_error`、`common.method_not_allowed`、`harness.context_overflow`、未知子命令/标志、互斥标志冲突或不可信输入拦截；`3` 鉴权/策略/作用域拒绝（`auth.*`、`common.policy_blocked`、`workspace.path_forbidden`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`）；`4` `common.not_found`（资源/路由/技能/参考册不存在）；`5` 冲突（`409` `common.conflict`/`common.revision_conflict`/`common.resource_busy`/`common.idempotency_conflict`/`collab.already_resolved`）或缺少显式安全确认标志（`--yes` / `--force` / `--offer`）；`6` 可重试瞬态/限流/不可用/超时（`429`/`502`/`503`/`504` 与连接拒绝）。 |
+| **4** | **扁平 RFC 9457 自愈错误与 `guidance`** | 所有错误统一向 `stderr` 输出单行顶层扁平 RFC 9457 JSON：`{"type":"urn:ello:error:<domain.reason>","title":"...","status":403,"detail":"...","code":"<domain.reason>","origin":"client|system|upstream","retryable":false,"hint":"...","request_id":"...","trace_id":"..."}`（服务端返回 `Retry-After` 时透传 `retry_after_seconds`）；关键成功与失败响应均按调用方真实身份内联 `guidance` 与 `next_actions`。 |
 | **5** | **纵深输入防幻觉与路径沙箱** | 请求发往网络或落盘前本地拦截路径穿越 `..`、ASCII 控制字符（`< 0x20` 或 `0x7f`）、资源 ID 夹带 `?`/`#`/`%` 双重编码、UNC / 设备前缀（`\\?\` / `\\.\`）、Windows 盘符相对路径（`C:foo`）、NTFS ADS（`:stream`）、尾点/尾空格、Windows 保留设备名（`CON`/`NUL`/`COM1` 等），并通过 `os.Lstat` + 重解析点检查阻断符号链接与 Windows NTFS Directory Junction。 |
 | **6** | **`--dry-run` 预演与 `--idempotency-key`** | 任意写/删命令均支持全局 `--dry-run`（本地完整校验并打印计划请求的 `method`/`path`/`query`/`headers`/`body` 或技能同步计划 `plan_digest`，零网络/零写盘）；写/发消息命令支持 `--idempotency-key` 透传 HTTP `Idempotency-Key` 头，确保重试幂等。 |
-| **7** | **同 OS UID 本地信任与 Fail-Closed `ert_*`** | 宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并仅对本机回环/UDS 读取 `0600` 权限的 `api.token`（远端地址强制显式 `--token` / `ELLO_API_TOKEN`）；**只要环境出现任意 Agent Run 标记**（`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE`、`ELLO_ACP_SESSION_ENV_DIR`），立即进入 Fail-Closed 隔离态，客户端强制 `RequireLocal: true` 仅向本机回环/UDS `/v1/*` 发送 `ert_*` 令牌（绝不回退读宿主机 `api.token`，绝不向远端外泄运行令牌），且本地拦截 `token`/`devices`/`events watch`/`bot delete`/`github policy`/`session list\|new\|send\|stream\|stop` 并返回退出码 `3` + `HOST_TOKEN_REQUIRED`。 |
+| **7** | **同 OS UID 本地信任与 Fail-Closed `ert_*`** | 宿主机独立终端自动发现 `$ELLO_DATA_DIR/run/server.json` 并仅对本机回环/UDS 读取 `0600` 权限的 `api.token`（远端地址强制显式 `--token` / `ELLO_API_TOKEN`）；**只要环境出现任意 Agent Run 标记**（`ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE`、`ELLO_ACP_SESSION_ENV_DIR`），立即进入 Fail-Closed 隔离态，客户端强制 `RequireLocal: true` 仅向本机回环/UDS `/v1/*` 发送 `ert_*` 令牌（绝不回退读宿主机 `api.token`，绝不向远端外泄运行令牌），且本地拦截 `token`/`devices`/`events watch`/`bot delete`/`github policy`/`session list\|new\|send\|stream\|stop` 并返回退出码 `3` + `auth.host_token_required`。 |
 
 ---
 
@@ -88,7 +88,7 @@ flowchart TB
 ### 3.1 内嵌 `openapi.json.gz`：`ello schema` 与 `ello api --jq`
 
 - **离线生成与零漂移**：`bash server/script/gen_idl.sh` 生成 `docs/openapi.json` 的同时，将其压缩为确定性 gzip 资产 `cli/internal/schemadata/openapi.json.gz`（固定清空 `ModTime` 与设置 `OS = 255`，保证零 `/internal/` 路径且二次生成 0 diff）。
-- **`ello schema [query]`**：完全离线运行（断网可用），支持按关键词/标签过滤公开 `/v1/` 路由、按组件名展开强类型 Schema 并自动检测 `$ref` 循环引用（输出 `"$cycle":true` 防止无限递归），未知查询返回退出码 `4`（`SCHEMA_NOT_FOUND`）与候选建议。
+- **`ello schema [query]`**：完全离线运行（断网可用），支持按关键词/标签过滤公开 `/v1/` 路由、按组件名展开强类型 Schema 并自动检测 `$ref` 循环引用（输出 `"$cycle":true` 防止无限递归），未知查询返回退出码 `4`（`common.not_found`）与候选建议。
 - **`ello api <METHOD> <PATH>`**：受控调用任意公开 `/v1/*` 接口；严格拒绝 `/internal/*`、外域 URL、路径内夹带 `?` 查询串（须用 `-q k=v`）以及伪造 `Authorization` / `X-Ello-*` 头；内置纯 Go `gojq` 支持 `--jq` 表达式筛选（与 `--fields` 互斥，非法表达式或 `NaN`/`Inf` 返回退出码 `2`）。
 
 ### 3.2 `StreamSSE` 实时流与 `ello open` 防抢焦导航

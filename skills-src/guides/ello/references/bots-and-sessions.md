@@ -16,7 +16,7 @@ ello bot list --limit 50 --fields id,name,role,default_harness_id
 ## 2. Create or Propose a Bot
 
 <!-- capability: bot-session -->
-Inside an Agent Run, **never** create a Bot silently. Always pass `--offer` so Ello renders an inline confirmation card for the owner (omitting `--offer` exits `5` with `OFFER_REQUIRED`):
+Inside an Agent Run, **never** create a Bot silently. Always pass `--offer` so Ello renders an inline confirmation card for the owner (omitting `--offer` exits `5` with `common.conflict`):
 
 ```sh
 ello bot create --offer \
@@ -75,7 +75,7 @@ ello session delegations sess_01ABC
 <!-- capability: host-admin -->
 ## 5. Host Session Lifecycle & Live Streaming
 
-These session management subcommands are **host-only** (Agent Runs receive exit `3` `HOST_TOKEN_REQUIRED`):
+These session management subcommands are **host-only** (Agent Runs receive exit `3` `auth.host_token_required`):
 
 ```sh
 # List sessions (defaults: --limit 50, excludes archived unless --include-archived)

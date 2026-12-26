@@ -56,7 +56,16 @@ export class RecordBuilder {
 
   runEnded(
     status: RunEndStatus = 'completed',
-    error: { code: string; message: string } | null = null,
+    error: {
+      code: string;
+      message: string;
+      origin?: 'client' | 'system' | 'upstream';
+      retryable?: boolean;
+      hint?: string;
+      requestId?: string;
+      traceId?: string;
+      retryAfterSeconds?: number;
+    } | null = null,
   ): this {
     return this.#push('run.ended', {
       run_id: this.#run,
@@ -65,6 +74,30 @@ export class RecordBuilder {
       usage: null,
       error_code: error?.code ?? null,
       error_message: error?.message ?? null,
+      ...(error &&
+      (error.origin !== undefined ||
+        error.retryable !== undefined ||
+        error.hint !== undefined ||
+        error.requestId !== undefined ||
+        error.traceId !== undefined ||
+        error.retryAfterSeconds !== undefined)
+        ? {
+            error: {
+              type: `urn:ello:error:${error.code}`,
+              title: error.code,
+              detail: error.message,
+              code: error.code as never,
+              origin: error.origin ?? 'system',
+              retryable: error.retryable ?? false,
+              ...(error.hint ? { hint: error.hint } : {}),
+              ...(error.requestId ? { request_id: error.requestId } : {}),
+              ...(error.traceId ? { trace_id: error.traceId } : {}),
+              ...(error.retryAfterSeconds
+                ? { retry_after_seconds: error.retryAfterSeconds }
+                : {}),
+            },
+          }
+        : {}),
       aborted_usage: null,
     });
   }

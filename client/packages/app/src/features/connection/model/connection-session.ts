@@ -63,7 +63,7 @@ export class ConnectionSession {
       options.onUnauthorized?.();
       getConnectionActions().markUnauthorized(
         describeError(
-          error ?? new ApiError(401, 'UNAUTHORIZED', 'Unauthorized'),
+          error ?? new ApiError(401, 'auth.unauthenticated', 'Unauthorized'),
           getPrefsState().locale,
         ),
       );

@@ -33,7 +33,7 @@ ello items done witem_01ABC
 
 - **Guardrails**:
   - Never set `--status needs_you` directly via `items create` or `items update` — always emit a real question via `ello ask` so the owner receives an interactive decision card.
-  - Optimistic lock conflicts return exit `5` (`REVISION_CONFLICT`); re-read with `ello items show <id>` before retrying.
+  - Optimistic lock conflicts return exit `5` (`common.revision_conflict`); re-read with `ello items show <id>` before retrying.
   - `ello items delete <item_id>` requires `--yes` (exit `5` if omitted).
 <!-- capability: host-admin -->
   - Host operators may override closing/deletion gates with `--force --reason '<audit reason>'` on `items done` and `--force --yes` on `items delete`.

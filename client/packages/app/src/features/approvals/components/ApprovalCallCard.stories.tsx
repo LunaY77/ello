@@ -91,11 +91,11 @@ export const Error: Story = {
         setup={(backend) => {
           backend.failNext((req) => req.path.startsWith('/v1/inbox'), {
             status: 500,
-            code: 'A0001',
+            code: 'common.internal_error',
           });
           backend.failNext((req) => req.path.startsWith('/v1/inbox'), {
             status: 500,
-            code: 'A0001',
+            code: 'common.internal_error',
           });
         }}
       >

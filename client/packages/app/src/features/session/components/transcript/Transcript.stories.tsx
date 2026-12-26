@@ -213,8 +213,11 @@ export const ErrorState: Story = {
           'failed',
         )
         .runEnded('failed', {
-          code: 'C1003',
+          code: 'common.upstream_rate_limited',
           message: 'Rate limited by upstream (429)',
+          origin: 'upstream',
+          retryable: true,
+          retryAfterSeconds: 30,
         })
         .build(),
     ),
@@ -280,8 +283,11 @@ export const Failed: Story = {
         .runStarted()
         .owner('查一下报销进度', 1, { channel: 'feishu' })
         .runEnded('failed', {
-          code: 'C1003',
+          code: 'common.upstream_rate_limited',
           message: 'Rate limited by upstream (429)',
+          origin: 'upstream',
+          retryable: true,
+          retryAfterSeconds: 30,
         })
         .build(),
     ),

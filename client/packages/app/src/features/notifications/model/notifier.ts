@@ -1,13 +1,15 @@
-import type {
-  Bot,
-  BotMessage,
-  GlobalDeltaEvent,
-  Health,
-  InboxItem,
-  RecordLine,
-  Session,
-  WorkItemView,
+import {
+  extractProblemDetail,
+  type Bot,
+  type BotMessage,
+  type GlobalDeltaEvent,
+  type Health,
+  type InboxItem,
+  type RecordLine,
+  type Session,
+  type WorkItemView,
 } from '@/lib/api';
+import { errorText } from '@/lib/errors';
 import { healthReasons } from '@/lib/health';
 import { pickText, type Locale } from '@/lib/i18n';
 import type { NotificationSink } from '@/lib/notify';
@@ -168,37 +170,59 @@ export function extractCompletedRunPreview(
   return null;
 }
 
-/** 从失败运行事件或会话记录尾部提取真实错误原因。 */
+/** 从失败运行事件或会话记录尾部提取真实错误原因（支持扁平 RFC 9457 `ProblemDetail`）。 */
 export function extractFailedRunPreview(
   records: readonly RecordLine[] | undefined,
   session: Session | null,
   deltaPayload: Record<string, unknown>,
   locale: Locale = 'zh-CN',
 ): string | null {
+  const deltaProblem = extractProblemDetail(deltaPayload);
   const fromDelta =
+    readNonEmptyString(deltaProblem?.detail) ??
     readNonEmptyString(deltaPayload.error_message) ??
-    readNonEmptyString(deltaPayload.error) ??
+    readNonEmptyString(deltaPayload.detail) ??
+    (typeof deltaPayload.error === 'string'
+      ? readNonEmptyString(deltaPayload.error)
+      : null) ??
     readNonEmptyString(deltaPayload.message);
   if (fromDelta) return fromDelta;
+  if (deltaProblem?.code) {
+    return errorText(deltaProblem.code, deltaProblem.code, locale);
+  }
 
   if (records) {
     for (let i = records.length - 1; i >= 0; i -= 1) {
       const rec = records[i];
       if (!rec) continue;
       if (rec.kind === 'run.ended') {
-        const msg = readNonEmptyString(rec.data.error_message);
-        const code = readNonEmptyString(rec.data.error_code);
+        const problem = extractProblemDetail(rec.data);
+        const msg =
+          readNonEmptyString(problem?.detail) ??
+          readNonEmptyString(rec.data.error_message);
+        const code =
+          readNonEmptyString(problem?.code) ??
+          readNonEmptyString(rec.data.error_code);
         if (msg) return msg;
         if (code) {
-          return pickText(locale, {
-            zh: `错误码 ${code}`,
-            en: `Error ${code}`,
-          });
+          return errorText(
+            code,
+            pickText(locale, {
+              zh: `错误码 ${code}`,
+              en: `Error ${code}`,
+            }),
+            locale,
+          );
         }
       }
     }
   }
 
+  const activeProblem = extractProblemDetail(session?.active_run);
+  if (activeProblem?.detail) return activeProblem.detail;
+  if (activeProblem?.code) {
+    return errorText(activeProblem.code, activeProblem.code, locale);
+  }
   const activeErr = readNonEmptyString(
     (session?.active_run as { error_message?: unknown } | null)?.error_message,
   );

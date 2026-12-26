@@ -652,6 +652,11 @@ export interface MockOpenAIToolCall {
 
 /** Deterministic response plan emitted over OpenAI SSE by {@link MockOpenAIServer}. */
 export interface MockOpenAIPlan {
+  /** Optional non-200 HTTP error returned directly to exercise upstream failure translation. */
+  httpError?: {
+    status: number;
+    body: unknown;
+  };
   reasoning?: string;
   content?: string;
   toolCalls?: MockOpenAIToolCall[];
@@ -764,6 +769,13 @@ export async function startMockOpenAIServer(
           });
 
           if (isResponseClosed()) return;
+          if (plan.httpError) {
+            res.writeHead(plan.httpError.status, {
+              'Content-Type': 'application/json; charset=utf-8',
+            });
+            res.end(JSON.stringify(plan.httpError.body));
+            return;
+          }
           res.writeHead(200, {
             'Content-Type': 'text/event-stream; charset=utf-8',
             'Cache-Control': 'no-cache',

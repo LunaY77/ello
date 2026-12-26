@@ -197,6 +197,8 @@ interface Props {
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
   /** 请求编辑并分叉（`Edit & Fork`）。 */
   onEditAndFork?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  /** 当失败 Run 显式声明 `retryable: true` 时触发的重试回调。 */
+  onRetryRun?: () => void;
   /** 当前引擎是否支持原生任意节点回退。 */
   nativeRewindSupported?: boolean;
   /** 按 `forked_at_node_id` 索引的同源分支组映射（用于 `< 1 / 2 >` 胶囊）。 */
@@ -533,6 +535,7 @@ export function Transcript({
   sentReplies,
   onRequestRewind,
   onEditAndFork,
+  onRetryRun,
   nativeRewindSupported = true,
   branchGroupsByNodeId,
   onSelectBranch,
@@ -2055,6 +2058,7 @@ export function Transcript({
                           sentReplies={sentReplies}
                           onRequestRewind={onRequestRewind}
                           onEditAndFork={onEditAndFork}
+                          onRetryRun={onRetryRun}
                           nativeRewindSupported={nativeRewindSupported}
                           running={running}
                           branchGroupsByNodeId={branchGroupsByNodeId}
@@ -2341,6 +2345,13 @@ export function Transcript({
                           <RunErrorCard
                             errorCode={entry.error.code}
                             errorMessage={entry.error.message}
+                            origin={entry.error.origin}
+                            retryable={entry.error.retryable}
+                            retryAfterSeconds={entry.error.retryAfterSeconds}
+                            hint={entry.error.hint}
+                            requestId={entry.error.requestId}
+                            traceId={entry.error.traceId}
+                            onRetry={onRetryRun}
                             at={entry.error.at}
                           />
                         </div>
@@ -2443,6 +2454,7 @@ function TurnView({
   sentReplies,
   onRequestRewind,
   onEditAndFork,
+  onRetryRun,
   nativeRewindSupported,
   running,
   branchGroupsByNodeId,
@@ -2476,6 +2488,7 @@ function TurnView({
   sentReplies?: Record<string, ReplyQuote>;
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
   onEditAndFork?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  onRetryRun?: () => void;
   nativeRewindSupported: boolean;
   running: boolean;
   branchGroupsByNodeId?: ReadonlyMap<string, SessionBranchGroup>;
@@ -2692,6 +2705,7 @@ function TurnView({
           replyQuote={matchedReply}
           onRequestRewind={onRequestRewind}
           onEditAndFork={onEditAndFork}
+          onRetryRun={onRetryRun}
           nativeRewindSupported={nativeRewindSupported}
           running={running}
           branchGroup={

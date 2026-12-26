@@ -30,10 +30,10 @@ Ello separates a stateful control-plane daemon (`ello-server`) from the standalo
    - Pass multiline Markdown or JSON via `--body-file`, `--content-file`, `--instruction-file`, `--prompt-file`, `--input-file`, or `--stdin` — never shell heredocs.
    - **Never** print, echo, log, commit, or paste `ELLO_API_TOKEN`, `ELLO_RUN_TOKEN`, `ELLO_INTERNAL_TOKEN`, or `ello token` output.
 4. **Error self-healing**:
-   - All other `ello` commands emit compact JSON on `stdout` and RFC 7807 JSON envelopes on `stderr` with `guidance` and `next_actions`. Follow them instead of guessing:
-     - `SERVER_UNAVAILABLE` / `CONNECTION_REFUSED`: run `ello doctor --ping` and report connectivity honestly; never restart `ello-server` unprompted.
-     - `SANDBOX_ACCESS_DENIED`: stay inside your bound worktree, bot workspace, or scratch directory.
-     - `SCOPE_FORBIDDEN` / `FORBIDDEN`: inspect granted scopes with `ello whoami`.
-     - `HOST_TOKEN_REQUIRED`: command is restricted to host operators outside an Agent Run; use scoped alternatives.
+   - All other `ello` commands emit compact JSON on `stdout` and flat RFC 9457 JSON envelopes on `stderr` (`code`, `detail`, `origin`, `retryable`, `hint`, `trace_id`, `request_id`, `guidance`, `next_actions`). Follow them instead of guessing:
+     - `common.service_unavailable` / `host.unavailable` (exit `6`): run `ello doctor --ping` and report connectivity honestly; never restart `ello-server` unprompted.
+     - `workspace.path_forbidden` / `common.policy_blocked` (exit `3`): stay inside your bound worktree, bot workspace, or scratch directory.
+     - `auth.forbidden` (exit `3`): inspect granted scopes with `ello whoami`.
+     - `auth.host_token_required` (exit `3`): command is restricted to host operators outside an Agent Run; use scoped alternatives.
 5. **Never steal desktop focus**:
    - Never invoke `ello open` or pass `--focus` unless your owner explicitly asked to open or preview a target in the desktop UI.

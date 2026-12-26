@@ -142,7 +142,24 @@ func (h *Handler) Ping(c any) {
 }
 `)
 	writeFixture(t, serverRoot, "biz/service/auth/service.go", "package auth\n\ntype Service struct{}\n")
+	writeFixture(t, repoRoot, clientErrorsRelPath, makeCleanClientErrorsTS(allSpecs))
 	return repoRoot, serverRoot
+}
+
+func makeCleanClientErrorsTS(specs []errno.Spec) string {
+	var zh, en strings.Builder
+	for _, sp := range specs {
+		zh.WriteString("  '" + sp.Code + "': '错误 " + sp.Code + "',\n")
+		en.WriteString("  '" + sp.Code + "': 'Error " + sp.Code + "',\n")
+	}
+	return "const MESSAGES: Record<string, string> = {\n" +
+		zh.String() +
+		"  [DESKTOP_NOT_ELECTRON_CODE]: desktopNotElectronMessage('zh-CN'),\n" +
+		"};\n\n" +
+		"const MESSAGES_EN: Record<string, string> = {\n" +
+		en.String() +
+		"  [DESKTOP_NOT_ELECTRON_CODE]: desktopNotElectronMessage('en'),\n" +
+		"};\n"
 }
 
 func TestArchcheckPassesCleanFixture(t *testing.T) {
@@ -509,6 +526,63 @@ var UnusedDemoSpec = register(Spec{Code: "common.unused_demo"})
 				_ = os.WriteFile(filepath.Join(repoRoot, "cli", "internal", "schemadata", "openapi.json.gz"), gz, 0o644)
 			},
 			wantRule: ruleOpenAPIContract,
+		},
+		{
+			name: "errno_client_sync_missing_zh_code",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				specs := errno.All()
+				content := makeCleanClientErrorsTS(specs)
+				content = strings.Replace(content, "  'common.timeout': '错误 common.timeout',\n", "", 1)
+				writeFixture(t, repoRoot, clientErrorsRelPath, content)
+			},
+			wantRule: ruleErrnoClientSync,
+		},
+		{
+			name: "errno_client_sync_missing_en_code",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				specs := errno.All()
+				content := makeCleanClientErrorsTS(specs)
+				content = strings.Replace(content, "  'harness.context_overflow': 'Error harness.context_overflow',\n", "", 1)
+				writeFixture(t, repoRoot, clientErrorsRelPath, content)
+			},
+			wantRule: ruleErrnoClientSync,
+		},
+		{
+			name: "errno_client_sync_unregistered_stale_key",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				specs := errno.All()
+				content := makeCleanClientErrorsTS(specs)
+				content = strings.Replace(
+					content,
+					"const MESSAGES: Record<string, string> = {\n",
+					"const MESSAGES: Record<string, string> = {\n  INTERNAL_ERROR: 'stale key',\n",
+					1,
+				)
+				writeFixture(t, repoRoot, clientErrorsRelPath, content)
+			},
+			wantRule: ruleErrnoClientSync,
+		},
+		{
+			name: "errno_client_sync_unregistered_quoted_key",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				specs := errno.All()
+				content := makeCleanClientErrorsTS(specs)
+				content = strings.Replace(
+					content,
+					"const MESSAGES_EN: Record<string, string> = {\n",
+					"const MESSAGES_EN: Record<string, string> = {\n  'common.retired_fake': 'retired',\n",
+					1,
+				)
+				writeFixture(t, repoRoot, clientErrorsRelPath, content)
+			},
+			wantRule: ruleErrnoClientSync,
+		},
+		{
+			name: "errno_client_sync_missing_file",
+			setup: func(t *testing.T, repoRoot, _ string) {
+				_ = os.Remove(filepath.Join(repoRoot, filepath.FromSlash(clientErrorsRelPath)))
+			},
+			wantRule: ruleErrnoClientSync,
 		},
 	}
 

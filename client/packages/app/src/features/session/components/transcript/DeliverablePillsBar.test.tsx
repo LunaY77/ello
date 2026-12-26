@@ -446,15 +446,19 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       expect(onForceKill).toHaveBeenCalledWith('term_99');
     });
 
-    it('provides bilingual error messages for HARNESS_FULL_ACCESS_FORBIDDEN and RUN_TIMEOUT', () => {
-      expect(
-        errorText('HARNESS_FULL_ACCESS_FORBIDDEN', 'fallback', 'zh-CN'),
-      ).toContain('full_access');
-      expect(
-        errorText('HARNESS_FULL_ACCESS_FORBIDDEN', 'fallback', 'en'),
-      ).toContain('Full access mode is forbidden');
-      expect(errorText('RUN_TIMEOUT', 'fallback', 'zh-CN')).toContain('超时');
-      expect(errorText('RUN_TIMEOUT', 'fallback', 'en')).toContain('timed out');
+    it('provides bilingual error messages for common.policy_blocked and common.timeout', () => {
+      expect(errorText('common.policy_blocked', 'fallback', 'zh-CN')).toContain(
+        '安全策略',
+      );
+      expect(errorText('common.policy_blocked', 'fallback', 'en')).toContain(
+        'blocked by security policy',
+      );
+      expect(errorText('common.timeout', 'fallback', 'zh-CN')).toContain(
+        '超时',
+      );
+      expect(errorText('common.timeout', 'fallback', 'en')).toContain(
+        'timed out',
+      );
     });
   });
 

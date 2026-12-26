@@ -98,7 +98,7 @@ describe('features/session English locale regression (zero Chinese residue)', ()
     const session = backend.addSession({ title: 'Release check' });
     backend.failNext(
       (req) => req.path === `/v1/sessions/${session.id}/records`,
-      { status: 500, code: 'INTERNAL_ERROR' },
+      { status: 500, code: 'common.internal_error' },
     );
     const errorView = renderWithProviders(
       <SessionView sessionId={session.id} />,
@@ -168,7 +168,7 @@ describe('features/session English locale regression (zero Chinese residue)', ()
         arguments: JSON.stringify({ command: 'npm test' }),
         output: 'cancelled',
         outcome: 'failed',
-        metadata: { code: 'B2003', message: 'cancelled' },
+        metadata: { code: 'session.run_cancelled', message: 'cancelled' },
       },
     ];
 
@@ -447,7 +447,7 @@ describe('features/session English locale regression (zero Chinese residue)', ()
             runId: 'run-fail',
             startedAt: null,
             status: 'failed',
-            errorCode: 'INTERNAL_ERROR',
+            errorCode: 'common.internal_error',
             errorMessage: 'Model request failed',
             text: '',
             changedFiles: [],

@@ -429,7 +429,7 @@ describe('toolView', () => {
         call({
           outcome: 'failed',
           output: 'cancelled',
-          metadata: { code: 'B2003', message: 'Run cancelled' },
+          metadata: { code: 'session.run_cancelled', message: 'Run cancelled' },
         }),
       ).status,
     ).toBe('cancelled');
@@ -777,7 +777,7 @@ describe('incremental buildSteps & diff / toolView guards', () => {
         arguments: '{"command":"ls"}',
         output: 'cancelled',
         outcome: 'failed',
-        metadata: { code: 'B2003', message: 'cancelled' },
+        metadata: { code: 'session.run_cancelled', message: 'cancelled' },
       },
       'en',
     );
@@ -832,5 +832,47 @@ describe('incremental buildSteps & diff / toolView guards', () => {
     ]) {
       expect(s).not.toMatch(cjk);
     }
+  });
+
+  it('strips domain.reason prefixes on delegation rejection and unpacks flat ProblemDetail on run.ended', () => {
+    const records = new RecordBuilder()
+      .runStarted()
+      .calls({
+        id: 'd-err',
+        name: 'delegate',
+        args: { agent: 'worker', task: 'check path' },
+      })
+      .result(
+        'd-err',
+        'Error (workspace.path_forbidden): Target path escapes workspace sandbox',
+        null,
+        'failed',
+      )
+      .runEnded('failed', {
+        code: 'harness.context_overflow',
+        message: 'Context window exceeded',
+        origin: 'client',
+        retryable: false,
+        hint: 'Run /compact to compress history or start a new session.',
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+      })
+      .build();
+
+    const { steps } = buildSteps(records);
+    const delStep = steps.find((s) => s.kind === 'delegation');
+    expect(delStep?.kind === 'delegation' ? delStep.error : null).toBe(
+      'Target path escapes workspace sandbox',
+    );
+    const endedStep = steps.find((s) => s.kind === 'run.ended');
+    expect(endedStep).toMatchObject({
+      kind: 'run.ended',
+      status: 'failed',
+      errorCode: 'harness.context_overflow',
+      errorMessage: 'Context window exceeded',
+      errorOrigin: 'client',
+      errorRetryable: false,
+      errorHint: 'Run /compact to compress history or start a new session.',
+      errorTraceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+    });
   });
 });

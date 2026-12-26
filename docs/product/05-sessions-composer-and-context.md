@@ -33,7 +33,7 @@
 3. **运行中 `/btw` 旁问（`LiveSideQuestionPane` + `SideQuestionFoldRow`）**：
    - 在主会话运行或空闲时随时通过 `/btw <问题>` 或消息分叉在右分屏开启 `--paper-inset` 独立旁问面板（`POST /v1/sessions/:sid/fork`，`mode: 'btw'`），拥有独立 SSE 流（`GET /v1/sessions/:side_id/stream`）与底部轻输入条。
    - **真实 `inb_*` 命令审批**：旁问流收到 `approval.requested` 时严格消费后端携带的权威 `inbox_item_id`、`args_hash` 与 `revision` 并立即失效 `['inbox']` 缓存，在旁问内就地允许/拒绝；复开运行中旁问（`has_active_run = true`）时自动重新附着实时流并补拉挂起审批，绝不卡死在「回复中」。
-   - **三种清晰去处与原会话折叠行**：顶栏单行提供 **「转成会话」**（`POST /v1/sessions/:side_id/promote`）、**「带回结论」**（`POST /v1/sessions/:sid/side-chats/:side_id/merge`，遇到运行中或 `409` / `SESSION_BUSY` 冲突时禁用并以自然语言提示原因）与关闭；原会话对话流内保留轻量 **`SideQuestionFoldRow`**（未带回时单行可点复开；已带回时展开为带细边框的结论摘要轻卡，支持折起与再打开）。
+   - **三种清晰去处与原会话折叠行**：顶栏单行提供 **「转成会话」**（`POST /v1/sessions/:side_id/promote`）、**「带回结论」**（`POST /v1/sessions/:sid/side-chats/:side_id/merge`，遇到运行中或 `409 common.resource_busy` 冲突时禁用并以自然语言提示原因）与关闭；原会话对话流内保留轻量 **`SideQuestionFoldRow`**（未带回时单行可点复开；已带回时展开为带细边框的结论摘要轻卡，支持折起与再打开）。
 4. **主会话实时委派过程感知（`LiveDelegationPill` + `LiveDelegationPopover` + `LiveDelegationPeekPane`）**：
    - **底部活态脉搏胶囊（`LiveDelegationPill`）**：锚定于纯净 Composer 正上方 `8px`，与 `ScrolledAwayDecisionPill` 水平单行并排居中共存（宽度 `< 520px` 自动收短次要文案不折行）；无委派时彻底隐藏，全部完成后收敛为安静绿勾胶囊；支持点击或 **`⌥⇧D`（Win/Linux `Alt+Shift+D`）** 展开/收起。
    - **上弹协作者清单（`LiveDelegationPopover`）**：最大宽 `600px`、列表区 `max-h-[340px]` 内部纵滚，实时展示所有关联委派队友头像、纯名、任务标题、当前执行动词（由 Global SSE **`run.activity`** 纯内存节流流即时刷新）、耗时、分支与子 Worker 数；`needs_you` 行直显「处理 >」，其余行悬停/聚焦显示「分屏围观」与「↗ 打开完整会话」。
@@ -225,7 +225,7 @@ ello whoami [--fields <cols>]
 ello session show [session_id] [--fields <cols>]
 ello session delegations [session_id] [--fields <cols>]
 
-# 2. 宿主机独立会话生命周期（无 GUI 完整可用，Agent Run 内调用返回 exit 3 HOST_TOKEN_REQUIRED）
+# 2. 宿主机独立会话生命周期（无 GUI 完整可用，Agent Run 内调用返回 exit 3 auth.host_token_required）
 ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--automation <automation_id>] [--live|--live=false] [--q '<keyword>'] [--include-archived] [--limit 50] [--cursor <cur>] [--fields <cols>]
 ello session new --bot <name|id> [--title '<title>'] [--worktree <wid>] [--dry-run]
 ello session send <session_id> (--body '<msg>' | --body-file <path>) [--behavior auto|steer|queue|interrupt] [--idempotency-key <key>] [--dry-run]

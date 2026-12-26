@@ -5,6 +5,7 @@ import type { SoulEditProposalData } from '@/features/approvals';
 import type {
   BotCreateOfferProposal,
   BotOfferStatus,
+  ErrorOrigin,
   RunEndStatus,
   Timestamp,
 } from '@/lib/api';
@@ -128,6 +129,13 @@ export type Step =
       status: RunEndStatus;
       errorCode: string | null;
       errorMessage: string | null;
+      errorOrigin?: ErrorOrigin | null;
+      errorRetryable?: boolean | null;
+      errorRetryAfterSeconds?: number | null;
+      errorHint?: string | null;
+      errorRequestId?: string | null;
+      errorTraceId?: string | null;
+      errorDetails?: Record<string, string> | null;
       /** 这次运行里 Agent 说的全部文字，供“复制回答”。 */
       text: string;
       /** 本轮实际成功修改的文件快照列表（由四引擎在 Run 终态落盘）。 */
@@ -422,14 +430,16 @@ export const DELEGATION_FAILED_FALLBACK: LocalizedText = {
   en: 'Delegation failed',
 };
 
-/** 审批允许后执行器的失败（`执行失败（B2101）：<原因>`、`执行失败：<原因>`），去掉前缀。 */
+/** 审批允许后执行器的失败（`执行失败（common.validation_error）：<原因>`、`Error (common.validation_error): <原因>` 或 `执行失败：<原因>`），去掉前缀。 */
 export function executionFailure(
   raw: string,
   locale: Locale = 'zh-CN',
 ): string {
   const line = raw.trim().split('\n', 1)[0]?.trim() ?? '';
   return (
-    line.replace(/^执行失败(（[^）]*）)?：\s*/, '') ||
+    line
+      .replace(/^执行失败(（[^）]*）)?：\s*/, '')
+      .replace(/^Error \([a-z]+\.[a-z0-9_]+\):\s*/, '') ||
     line ||
     pickText(locale, EXECUTION_FAILED_FALLBACK)
   );

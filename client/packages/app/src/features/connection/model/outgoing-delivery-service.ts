@@ -31,7 +31,6 @@ export interface OutgoingDeliveryOptions {
   onUnauthorized: (error: ApiError) => void;
 }
 
-const REJECTED_STATUSES = new Set([400, 403, 413, 422]);
 const HOME_SESSION_ID_FROM_MSG_RE = /home session ['"]([^'"]+)['"]/i;
 
 function extractHomeSessionIdFromError(error: ApiError): string | null {
@@ -215,7 +214,7 @@ export class OutgoingDeliveryService {
     const isHomeRequest =
       createInput.session_kind === 'home' && Boolean(createInput.bot_id);
 
-    // 1. 源头阻断：Home Session 已存在于缓存时直接复用，避免盲调 POST /v1/sessions 撞 409 HOME_SESSION_EXISTS
+    // 1. 源头阻断：Home Session 已存在于缓存时直接复用，避免盲调 POST /v1/sessions 撞 409 冲突
     if (isHomeRequest && createInput.bot_id) {
       const cachedHomeId = findCachedHomeSessionId(
         this.#opts.queryClient,
@@ -244,13 +243,14 @@ export class OutgoingDeliveryService {
         `sess_${clientId}`,
       );
     } catch (error) {
-      // 2. 并发/陈旧缓存防御性恢复：收到 409 HOME_SESSION_EXISTS 时解析既有主会话并透明续发
+      // 2. 并发/陈旧缓存防御性恢复：收到 409（common.conflict / common.resource_busy）时解析既有主会话并透明续发
       if (
         isHomeRequest &&
         createInput.bot_id &&
         error instanceof ApiError &&
         error.status === 409 &&
-        error.code === 'HOME_SESSION_EXISTS'
+        (error.code === 'common.resource_busy' ||
+          error.code === 'common.conflict')
       ) {
         const recovered = await this.#recoverExistingHomeSession(
           createInput.bot_id,
@@ -367,8 +367,7 @@ export class OutgoingDeliveryService {
       this.#opts.onUnauthorized(error);
       return;
     }
-    const rejected =
-      error instanceof ApiError && REJECTED_STATUSES.has(error.status);
+    const rejected = error instanceof ApiError ? !error.retryable : false;
     getConnectionActions().outgoingFailed(
       clientId,
       describeError(error, getPrefsState().locale),

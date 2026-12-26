@@ -34,25 +34,30 @@ Default data directory is `~/.ello` (overridden by `--data-dir`, `ELLO_DATA_DIR`
 - `skills/ello/SKILL.md` & `skills/ello-help/SKILL.md`: minimal managed skill stubs materialized on server startup.
 - `bots/<bot_id>/{SOUL.md,MEMORY.md,memory/}` and `sessions/<sid>.v4.jsonl`: per-Bot files and append-only transcripts.
 
-When sharing diagnostic output in issues or chat, redact bearer tokens, `ert_*` run tokens, `ello_dev_*` device tokens, API keys, and absolute user paths containing sensitive names.
+When sharing diagnostic output in issues or chat, include the `trace_id` and `request_id` from the flat RFC 9457 `stderr` envelope (or `X-Trace-ID` / `X-Request-ID` HTTP response headers), and redact bearer tokens, `ert_*` run tokens, `ello_dev_*` device tokens, API keys, and absolute user paths containing sensitive names.
 
 ## 4. Operational Red Line: Never Restart `ello-server` Unprompted
 
 - Do **not** kill, restart, or re-launch `ello-server` on your own — live background runs, PTY leases, and SSE subscribers depend on the running daemon.
-- If `ello doctor --ping` shows `CONNECTION_REFUSED` or a stale `server.json` PID, report the exact `base_url`, `data_dir`, and `discovery` fields to the owner so they can start or restart `ello-server` cleanly.
+- If `ello doctor --ping` shows connection refused (`common.service_unavailable`, exit `6`) or a stale `server.json` PID, report the exact `base_url`, `data_dir`, and `discovery` fields to the owner so they can start or restart `ello-server` cleanly.
 
 ## 5. Common Failure Matrix
 
+All control-plane errors use 35 canonical `domain.reason` codes serialized as flat RFC 9457 JSON (`application/problem+json`) with `origin` (`client` | `system` | `upstream`), `retryable`, `hint`, `trace_id`, and `request_id`:
+
 | Symptom / Error Code | Root Cause | Safe Resolution |
 | :--- | :--- | :--- |
-| `CONNECTION_REFUSED` / `SERVER_UNAVAILABLE` | `ello-server` is stopped, listening on another port, or `--data-dir` mismatches | Run `ello doctor --ping`; verify `ELLO_URL` / `ELLO_DATA_DIR` matches the active instance |
-| `MISSING_AUTH` in Agent Run | Agent marker env var set without `ELLO_RUN_TOKEN` (Fail-Closed blocks `api.token` fallback) | Clear stale `ELLO_*` Agent env vars in a host shell, or verify run auth inside an active run |
-| `HOST_TOKEN_REQUIRED` (exit `3`) | Host-only command invoked inside an Agent Run or with an `ert_*` token | Use scoped Agent commands (`ello whoami`, `ello items`, `ello delegate`, `ello approvals`) |
-| `401 UNAUTHORIZED` | URL mistakenly includes `/v1` suffix, or `api.token` belongs to a different `--data-dir` | Ensure `ELLO_URL` is `http://127.0.0.1:18421` (no `/v1`); verify `data_dir` in `ello doctor` |
-| `403 SCOPE_FORBIDDEN` / `FORBIDDEN` | Scoped Agent Run lacks permission for target resource or cross-Bot private item | Run `ello whoami` to inspect bound Bot/Session/Scopes; request sharing if cross-Bot |
-| `409 REVISION_CONFLICT` / `ETAG_CONFLICT` | Concurrent update changed resource revision or ETag | Re-read resource (`show` / `read`) to obtain current revision/ETag and retry |
-| `409 STALE_DISPATCH` | Delegation was reassigned with a newer `dispatch_id` | Stop working on the stale dispatch immediately; do not retry submission |
-| `exit 2` (`VALIDATION_ERROR`) | Path traversal `..`, control chars, query/fragment in ID, unknown subcommand/flag, or mutually exclusive flags | Fix command syntax; run `ello <command> --help` or `ello schema` |
+| `common.service_unavailable` / `host.unavailable` (exit `6`) | `ello-server` is stopped, draining, listening on another port, target host is offline, or `--data-dir` mismatches | Run `ello doctor --ping`; verify `ELLO_URL` / `ELLO_DATA_DIR` matches the active instance; retry with backoff if draining |
+| `401 auth.unauthenticated` in Agent Run (exit `3`) | Agent marker env var set without `ELLO_RUN_TOKEN` (Fail-Closed blocks `api.token` fallback) | Clear stale `ELLO_*` Agent env vars in a host shell, or verify run auth inside an active run |
+| `403 auth.host_token_required` (exit `3`) | Host-only command invoked inside an Agent Run or with an `ert_*` token | Use scoped Agent commands (`ello whoami`, `ello items`, `ello delegate`, `ello approvals`) |
+| `401 auth.unauthenticated` / `auth.pairing_invalid` (exit `3`) | URL mistakenly includes `/v1` suffix, `api.token` belongs to another `--data-dir`, or pairing code expired | Ensure `ELLO_URL` is `http://127.0.0.1:18421` (no `/v1`); verify `data_dir` in `ello doctor` or mint a fresh pairing code |
+| `403 auth.forbidden` / `workspace.path_forbidden` / `common.policy_blocked` (exit `3`) | Scoped Agent Run lacks permission, path escapes workspace sandbox, or hard security guardrail triggered | Run `ello whoami` to inspect bound Bot/Session/Scopes; stay inside authorized workspace roots |
+| `409 common.revision_conflict` / `common.resource_busy` (exit `5`) | Concurrent update changed resource revision/ETag or target session/worktree is currently busy | Re-read resource (`show` / `read`) to obtain current revision/ETag, or wait for active operation before retrying |
+| `409 common.conflict` / `collab.already_resolved` (exit `5`) | Stale delegation dispatch, unmet closing gate, missing `--offer`/`--yes`, or approval already resolved | Inspect `detail`/`hint`; stop immediately on stale dispatch; refresh item on already resolved |
+| `422 common.validation_error` / `common.invalid_request` / `workspace.invalid_path` / `harness.context_overflow` (exit `2`) | Invalid fields, path traversal `..`, control chars, unknown subcommand/flag, or context window full | Fix command syntax (`ello <command> --help` or `ello schema`); run `/compact` on `harness.context_overflow` |
+| `429 common.rate_limited` / `common.upstream_rate_limited` / `503 harness.model_unavailable` / `504 common.timeout` (exit `6`) | Rate limit, quota exhaustion, overloaded model, or transient timeout (`retryable: true`) | Honor `retry_after_seconds`, retry with backoff, or switch to a fallback model |
+| `502 harness.auth_required` / `connector.auth_error` (exit `3`) | Upstream harness or external connector rejected credentials (does not invalidate Ello session auth) | Sign in to the harness provider or reconnect the external connector in settings |
+| `500 common.internal_error` (exit `1`) | Unexpected control-plane internal error (`origin: system`, `retryable: false`) | Capture `trace_id` and `request_id` from `stderr`, inspect server diagnostics, and report without blind retry |
 | `ello skills install` skipped file | Existing `SKILL.md` is unmanaged or locally edited | Inspect diff; pass `--dry-run` first, or `--force` to back up into `~/.ello/skill-backups/` before replacing |
 
 ## 6. Safe `PATH` & Binary Verification

@@ -1,6 +1,6 @@
-# 配置加载、五位错误码、全链路脱敏与可观测性
+# 配置加载、错误码规范、全链路脱敏与可观测性
 
-本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` 97 项五位结构化错误码信封、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/`、`deploy/` 与 `integrations/magpie/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
+本篇定义 `ello-server` 的分层配置加载优先级与统一 `~/.ello` / `18421` 默认约定、`server/pkg/errno/` **35 项规范 `domain.reason` 错误码**与顶层扁平 RFC 9457（`application/problem+json`）错误信封、全 HTTP 响应头 `X-Request-ID` / `X-Trace-ID`、`SecretRedactor` 与 `SpanAttributeRedactor` 全链路凭据擦除机制，以及零默认开销的 OpenTelemetry / Langfuse v4 追踪与常驻部署方案。源码位于 `server/pkg/{configs,errno,eventbus,tracer}/`、`server/conf/`、`server/biz/{app,middleware}/`、`deploy/` 与 `integrations/magpie/`。关联阅读：[系统总览](../architecture/overview.md) · [控制面架构](../backend/control-plane.md) · [启动连接与多机节点](../product/01-startup-connection-and-multihost.md) · [全局设置与用量](../product/13-settings-and-usage.md)。
 
 ---
 
@@ -53,7 +53,7 @@ telemetry:
 
 - **同账号本机 `api.token` 信任边界与 Fail-Closed Agent 隔离**：
   - `ello-server` 启动时在 `$ELLO_HOME/api.token` 以仅当前操作系统账号可读权限（`0600`）生成本机 `local_admin` 凭据；本机同 OS 账号下的独立终端与桌面应用可自动读取该凭据访问回环控制面（即**同账号本机信任边界**）。
-  - 凡处于 Agent Run 上下文（存在 `ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话凭据文件），`ello` CLI 严格执行 **Fail-Closed**：仅使用受限 `ert_*` 令牌访问本机回环/UDS `/v1/`，**严禁静默回退读取宿主机 `api.token`**，对 `ello token`、`ello devices` 等宿主专用命令直接本地阻断并返回 `HOST_TOKEN_REQUIRED`（退出码 `3`）。
+  - 凡处于 Agent Run 上下文（存在 `ELLO_RUN_TOKEN`、`ELLO_SESSION_ID`、`ELLO_BOT_ID`、`ELLO_RUN_ID`、`ELLO_RUN_AUTH_FILE` 或 ACP 会话凭据文件），`ello` CLI 严格执行 **Fail-Closed**：仅使用受限 `ert_*` 令牌访问本机回环/UDS `/v1/`，**严禁静默回退读取宿主机 `api.token`**，对 `ello token`、`ello devices` 等宿主专用命令直接本地阻断并返回 `auth.host_token_required`（退出码 `3`）。
 
 ### 1.4 `ello doctor [--ping]` 固定诊断 Schema
 
@@ -65,58 +65,93 @@ telemetry:
 
 ---
 
-## 2. `pkg/errno` 五位结构化错误码与 CLI RFC 7807 信封 / 6 档语义退出码
+## 2. `pkg/errno` 35 项规范错误码、扁平 RFC 9457 信封与 7 档 CLI 退出码
 
-控制面严禁向 HTTP 客户端裸抛 Go 原始 `error.Error()` 或内部 SQL 报错文本。所有业务与协议异常（含公开与内部双 Hertz 实例的全局 `404` / `405` 路由错误）统一收敛为 `server/pkg/errno/` 中的 **97 项强类型 `errno.ErrNo`**（每项绑定唯一 5 位数字编号、稳定字符串 `code`、标准 HTTP 状态码与布尔 `retryable` 属性），由 `middleware.WriteError` / `pack.Error` 序列化为统一信封：
+控制面严禁向 HTTP 客户端裸抛 Go 原始 `error.Error()` 或内部 SQL 报错文本。所有业务与协议异常（含全局 `404` / `405` 路由错误与 Per-Session SSE `event: error`）统一收敛为 `server/pkg/errno/` 中唯一注册的 **35 项 `domain.reason` 规范码**（格式严格满足 `^[a-z]+\.[a-z0-9_]+$`，按 `common` 与 8 个领域 owner 分域归属校验，由 `archcheck` 强制校验 100% 同步覆盖前端双语词典），由 `middleware.WriteError` / `pack.Error` 以 **`Content-Type: application/problem+json; charset=utf-8`** 序列化为顶层扁平 RFC 9457 `ProblemDetail`：
 
 ```json
 {
-  "error": {
-    "code": "ETAG_CONFLICT",
-    "message": "File was modified on disk; reload the latest content before saving.",
-    "retryable": true,
-    "details": {
-      "current_etag": "\"sha256:9f86d081884c7d659a2feaa0c55ad015...\""
-    }
+  "type": "urn:ello:error:common.revision_conflict",
+  "title": "Revision Conflict",
+  "status": 409,
+  "detail": "File was modified on disk; reload the latest content before saving.",
+  "instance": "/v1/bots/bot_01JEXAMPLE/soul",
+  "code": "common.revision_conflict",
+  "origin": "client",
+  "retryable": true,
+  "hint": "Fetch the latest resource snapshot and replay the update with the current revision.",
+  "request_id": "req_01JEXAMPLE",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "details": {
+    "current_etag": "\"sha256:9f86d081884c7d659a2feaa0c55ad015...\""
   }
 }
 ```
 
-> 当返回 `429 RATE_LIMITED` 时，响应中间件自动同步写入标准 HTTP `Retry-After` 头；领域无关内核 `server/pkg/agent` 产生的 `*agent.RuntimeError`（如认证失败、限流、上下文溢出、工具超时）在 `biz/service/harness/` 边界统一翻译为对应的 `errno.ErrNo`。
+> **响应头与跨层透传契约**：
+> - 所有 HTTP 响应（包括全部 `2xx` 成功响应，绝不改动既有 `2xx` JSON 响应体）统一携带 **`X-Request-ID`** 与 **`X-Trace-ID`** 响应头，便于客户端、CLI 与服务端追踪日志关联排障；
+> - 返回限流或退避类错误（如 `429 common.rate_limited` / `common.upstream_rate_limited`）时同步写入标准 HTTP **`Retry-After`** 头与 `retry_after_seconds` 字段；
+> - 领域无关内核 `server/pkg/agent` 产生的 `*agent.RuntimeError` 在 `biz/service/harness/` 边界统一映射为对应 `harness.*` / `common.*` 规范码；上游认证失败固定返回 `502`（`harness.auth_required` / `connector.auth_error`，`origin: "upstream"`），严禁返回 `401` 误触发控制面登出。
 
-### 分域错误码契约速查表
+### 35 项规范错误码全表（`server/pkg/errno/catalog.go`）
 
-| 编号段与分域 | 核心错误码 `code` 代表项 | HTTP 状态码 | `retryable` | 触发边界与前端/CLI 标准处理动作 |
-| :--- | :--- | :---: | :---: | :--- |
-| **`400xx / 413xx / 415xx / 422xx`<br>请求与契约校验** | `INVALID_REQUEST`、`INVALID_PROFILE_ID`、`SYMLINK_NOT_ALLOWED`、`PAYLOAD_TOO_LARGE`、`VISUAL_UNSUPPORTED_MEDIA`、`VALIDATION_ERROR` | `400` / `413` / `415` / `422` | `false` | `StrictBinder` 检出未知字段、Body 篡改路由参数、配置档 ID 非法、体积超限或路径命中软链/Junction；调用方应按提示修正参数 |
-| **`401xx / 403xx`<br>认证、配对、沙箱与合规红线** | `UNAUTHORIZED`、`MISSING_AUTH`、`PAIRING_CODE_INVALID`、`FORBIDDEN`、`WORK_ITEM_SCOPE_FORBIDDEN`、`WORKBENCH_PATH_FORBIDDEN`、`PATH_ACCESS_DENIED`、`HARD_BLOCKED_L3`、`TOS_VIOLATION` | `401` / `403` | `false` | Token/流票据失效、配对码无效或已过期（统一返回 `40103 PAIRING_CODE_INVALID`）、跨 Bot 越权写工作项、工作台路径逃逸沙箱（`40312`）、L3 安全护栏拦截或 AGY ToS 熔断；**严禁自动盲目重试** |
-| **`404xx / 405xx`<br>资源定位与方法校验** | `RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND`、`SWARM_TARGET_NOT_FOUND`、`METHOD_NOT_ALLOWED`（`40501`） | `404` / `405` | `false` | 目标会话、节点、工作项、终端、记忆条目、自动化运行记录或路由不存在（全局 `NoRoute`），或使用了不被该路由允许的 HTTP 方法（全局 `NoMethod`） |
-| **`409xx`（可重试）<br>并发乐观锁与活跃互斥** | `REVISION_CONFLICT`、`ETAG_CONFLICT`、`RUN_ACTIVE`、`MEMORY_CONFLICT`、`CONNECTOR_STATE_ERROR` | `409` | `true` | `revision` / 文件 `ETag` / 记忆文件发生并发修改或会话当前已有活跃 Run；刷新最新快照或等待当前 Run 结束后重试 |
-| **`409xx`（不可直接重试）<br>状态机围栏、基线过期与幂等冲突** | `CONFLICT`、`IDEMPOTENCY_CONFLICT`、`DIFF_STALE`（`40925`）、`STALE_DISPATCH`、`WORKSPACE_CONFLICT`、`WORKTREE_DIRTY`、`BROWSER_HANDOFF_ACTIVE`、`BROWSER_EXPECTED_URL_MISMATCH` | `409` | `false` | 同一 `Idempotency-Key` 参数冲突、Diff 基线已陈旧需重新拉取最新工作区改动、`STALE_DISPATCH` 旧 Worker 已被改派或受管标签页正处于人工接力期；禁止用原载荷原样重放 |
-| **`400xx / 409xx / 422xx`<br>工作项树、结项门禁与自动化规则** | `ITEM_TREE_DEPTH_EXCEEDED`、`ITEM_DEPENDENCY_CYCLE`、`ITEM_HIERARCHY_CYCLE`、`WORK_ITEM_GATE_FAILED`（`40916`）、`WORK_ITEM_ILLEGAL_TRANSITION` | `400` / `409` / `422` | `false` | 工作项超过 3 层、存在依赖环、未通过结项门禁（`WORK_ITEM_GATE_FAILED`，人类可通过 `--force --reason` 审计强关）或定时频率违反订阅 CLI 保护策略 |
-| **`429xx / 502xx / 503xx / 504xx`<br>限流、排水、宿主离线与瞬态驱动故障** | `RATE_LIMITED`、`HARNESS_QUOTA_EXCEEDED`、`BROWSER_DRIVER_ERROR`、`DELIVERY_FAILED`、`WORKBENCH_PROBE_FAILED`、`SERVICE_UNAVAILABLE`、`SERVER_DRAINING`（`50302`）、`MODEL_UNAVAILABLE`、`DESKTOP_HOST_UNAVAILABLE`、`SEARCH_TIMEOUT` | `429` / `502` / `503` / `504` | `true` | 命中限流/配额、`DrainState` 优雅停机拦截新写入（`503 SERVER_DRAINING`）、目标宿主离线或浏览器驱动瞬态异常；按 `Retry-After` 或指数退避重试 |
-| **`500xx / 502xx`<br>非瞬态内部异常与外部子进程崩溃** | `INTERNAL_ERROR`（`50001`）、`HARNESS_PROCESS_ERROR`（`50203`） | `500` / `502` | `false` | 服务端未预期内部错误或外部 CLI 子进程异常非零退出；不自动盲目重放，保留脱敏诊断信息供用户或编排器决策 |
+| 域 | 错误码 `code` | HTTP | `origin` | `retryable` | CLI 退出码 | 语义与标准处置 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
+| `common` | `common.invalid_request` | `400` | `client` | `false` | `2` | 请求 JSON 语法非法、缺少必需头或参数不可解析 |
+| `common` | `common.validation_error` | `422` | `client` | `false` | `2` | 字段值校验失败、`StrictBinder` 检出未知字段或路由参数覆盖（明细见 `fields`） |
+| `common` | `common.policy_blocked` | `403` | `client` | `false` | `3` | 命中不可绕过安全护栏（如受控模式 L3 敏感凭据/危险命令硬拦截） |
+| `common` | `common.not_found` | `404` | `client` | `false` | `4` | 目标资源、记录、记忆条目或路由不存在（全局 `NoRoute`） |
+| `common` | `common.method_not_allowed` | `405` | `client` | `false` | `2` | 当前路径不支持该 HTTP 方法（全局 `NoMethod`） |
+| `common` | `common.conflict` | `409` | `client` | `false` | `5` | 业务前置条件或状态机冲突（如重名、结项门禁未过、旧 `dispatch_id` 失效、工作树脏、缺少 `--offer`/`--yes`） |
+| `common` | `common.revision_conflict` | `409` | `client` | `true` | `5` | 乐观锁 `revision` / 文件 `ETag` / Diff 基线发生并发变更；刷新最新快照后重试 |
+| `common` | `common.resource_busy` | `409` | `client` | `true` | `5` | 目标资源正忙（如会话存在活跃 Run、旁问运行中不可合并、工作树租约占用） |
+| `common` | `common.idempotency_conflict` | `409` | `client` | `false` | `5` | 同一 `Idempotency-Key` 使用了不同请求载荷；需生成新的幂等键 |
+| `common` | `common.payload_too_large` | `413` | `client` | `false` | `2` | 请求体、附件或文件超出允许大小上限 |
+| `common` | `common.unsupported_media` | `415` | `client` | `false` | `2` | 不支持的 `Content-Type` 或媒体格式 |
+| `common` | `common.rate_limited` | `429` | `client` | `true` | `6` | 控制面本地限流（如配对换发限频）；按 `Retry-After` 等待后重试 |
+| `common` | `common.upstream_rate_limited` | `429` | `upstream` | `true` | `6` | 上游模型供应商或外部 API 限流/配额耗尽；按 `Retry-After` 退避或切换模型 |
+| `common` | `common.internal_error` | `500` | `system` | `false` | `1` | 控制面未预期内部错误；记录 `trace_id` / `request_id` 排查，不自动盲目重放 |
+| `common` | `common.upstream_error` | `502` | `upstream` | `true` | `6` | 上游服务或远端端点返回网关错误；检查网络并退避重试 |
+| `common` | `common.service_unavailable` | `503` | `system` | `true` | `6` | 控制面暂时不可用或处于 `DrainState` 优雅停机排水态；短暂等待后重试 |
+| `common` | `common.timeout` | `504` | `system` | `true` | `6` | 操作或请求在超时窗口内未完成；缩小查询范围或退避重试 |
+| `auth` | `auth.unauthenticated` | `401` | `client` | `false` | `3` | 控制面认证凭据缺失、无效、过期或设备已吊销（触发前端清理令牌与重配对卡） |
+| `auth` | `auth.pairing_invalid` | `401` | `client` | `false` | `3` | 一次性 `ello://pair` 配对码无效、已过期或已消费 |
+| `auth` | `auth.forbidden` | `403` | `client` | `false` | `3` | 当前角色、Token Scope、回环约束或跨 Bot 授权策略拒绝该操作 |
+| `auth` | `auth.host_token_required` | `403` | `client` | `false` | `3` | 宿主管理接口/命令拒绝 `RoleAgentRun`（`ert_*`）受限运行令牌调用 |
+| `workspace` | `workspace.invalid_path` | `400` | `client` | `false` | `2` | 工作区路径语法非法、含符号链接/NTFS Junction 或文件类型不符 |
+| `workspace` | `workspace.path_forbidden` | `403` | `client` | `false` | `3` | 目标路径越出已授权工作区或受管工作树沙箱边界 |
+| `workspace` | `workspace.git_error` | `400` | `client` | `false` | `2` | 本地 Git 仓库前置条件、分支或提交引用错误 |
+| `session` | `session.run_cancelled` | `409` | `client` | `false` | `1` | 会话运行或工具执行已被用户或协调者主动取消 |
+| `session` | `session.stop_unknown` | `503` | `system` | `true` | `6` | 已发送停止信号但尚未确认子进程树完全退出；重试停止或核查进程后再复用租约 |
+| `collab` | `collab.already_resolved` | `409` | `client` | `false` | `5` | 审批项或决策提问已被他端或此前操作处理，前端自动收敛为只读回执 |
+| `browser` | `browser.driver_error` | `502` | `upstream` | `true` | `6` | 受管浏览器驱动（CDP / 无头池）或 DOM 动作执行失败；重新抓取快照后重试 |
+| `connector` | `connector.auth_error` | `502` | `upstream` | `false` | `3` | 飞书/GitHub 外部连接器或 Git 远端拒绝所配凭据（不触发控制面 401 登出） |
+| `harness` | `harness.auth_required` | `502` | `upstream` | `false` | `3` | 上游大模型或外部 CLI 引擎（Claude/Codex/AGY）需要登录或有效 API Key |
+| `harness` | `harness.model_unavailable` | `503` | `upstream` | `true` | `6` | 所选模型暂时不可用或过载；退避重试或切换备用模型 |
+| `harness` | `harness.policy_violation` | `403` | `upstream` | `false` | `3` | 请求触发上游供应商安全策略或 ToS 合规熔断，禁止自动重试 |
+| `harness` | `harness.context_overflow` | `422` | `client` | `false` | `2` | 对话上下文超出所选模型窗口上限；执行 `/compact` 压缩历史或新开会话 |
+| `harness` | `harness.execution_error` | `502` | `upstream` | `true` | `6` | 执行引擎子进程或上游模型执行失败；重试或按 `trace_id` 排障 |
+| `host` | `host.unavailable` | `503` | `upstream` | `true` | `6` | 目标桌面宿主或远端 `ello-node` 执行节点离线或执行中途断连 |
 
-> **领域局部扩展错误码说明**：除 `server/pkg/errno/codes.go` 集中注册的 97 项主表错误码外，个别领域子包定义了相同 `errno.ErrNo` 结构的协议专有错误码——例如会话崩溃恢复无挂起任务时的 `NO_RECOVERABLE_RUN`（`biz/service/session/scheduler`，HTTP `409`，`retryable: false`），以及远端执行中途节点断连时的 `HOST_DISCONNECTED`（`50305`，`biz/service/hostbridge/protocol`，HTTP `503`，`retryable: true`，保留已回传的脱敏流分片）。
+### 2.1 `ello` CLI 扁平 RFC 9457 错误信封与 7 档语义退出码
 
-### 2.1 `ello` CLI RFC 7807 错误信封与 6 档语义退出码
-
-`ello` CLI 在任何本地校验失败或控制面错误响应时，均向 `stderr` 输出单行 RFC 7807 自愈错误信封（绝不混入 `stdout`）：
+`ello` CLI 在任何本地校验失败或控制面错误响应时，均向 `stderr` 输出单行顶层扁平 RFC 9457 自愈错误信封（绝不混入 `stdout`）：
 
 ```json
-{"ok":false,"error":{"type":"urn:ello:error:host_token_required","code":"HOST_TOKEN_REQUIRED","message":"ello devices list requires host control-plane credentials and cannot run inside an Agent Run.","hint":"Run from a standalone host terminal outside an Agent Run.","retryable":false,"guidance":"Request denied for the active Agent Run scope. Inspect your allowed scopes with 'ello whoami'."}}
+{"type":"urn:ello:error:auth.host_token_required","title":"Host Token Required","status":403,"detail":"ello devices list requires host control-plane credentials and cannot run inside an Agent Run.","code":"auth.host_token_required","origin":"client","retryable":false,"hint":"Run from a standalone host terminal outside an Agent Run.","request_id":"req_01JEXAMPLE","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","guidance":"Request denied for the active Agent Run scope. Inspect your allowed scopes with 'ello whoami'."}
 ```
 
-服务端附带 `Retry-After` 头（如 `429 RATE_LIMITED`）时，信封同步包含 `error.retry_after_seconds`。全 CLI 统一固化 6 档语义退出码：
+服务端附带 `Retry-After` 头（如 `429 common.rate_limited`）时，信封同步包含 `retry_after_seconds`。全 CLI 统一固化 **7 档语义退出码（`0–6`）**：
 
-| 退出码 | 语义类别 | 典型触发场景 |
+| 退出码 | 语义类别 | 典型触发场景与规范码 |
 | :-: | :--- | :--- |
 | **`0`** | 成功 | 请求成功或 `--dry-run` 预演通过 |
-| **`1`** | 运行时 / 服务端 / 子命令失败 | HTTP `5xx` / `429`、连接拒绝、`ello doctor` 体检不通过、`ello terminal run --wait-exit` 托管子命令非零退出（`command_ok:false`）、`ello browser action\|batch` 执行失败 |
-| **`2`** | 参数与不可信输入校验失败 | 缺失必填参数、未知命令/标志（含已移除命令或标志）、路径穿越 `..`、ASCII 控制字符、资源 ID 夹带 `?`/`#`/`%` 双重编码、`memory --scope` 非法值、多项目歧义 |
-| **`3`** | 鉴权与作用域拒绝 | HTTP `401`/`403`、`MISSING_AUTH`、Agent Run Fail-Closed 缺 `ELLO_RUN_TOKEN`、在 Agent Run 内调用 `ello token` / `ello devices` / `ello github policy` / `ello bot delete` 等宿主专用命令返回 `HOST_TOKEN_REQUIRED` |
-| **`4`** | 资源或路由不存在 | HTTP `404`、`RESOURCE_NOT_FOUND`、`MEMORY_NOT_FOUND` |
-| **`5`** | 乐观锁冲突或安全护栏拦截 | HTTP `409`（`REVISION_CONFLICT`、`ETAG_CONFLICT`、`WORK_ITEM_GATE_FAILED`）、缺失显式确认标志（如 `bot delete` 缺 `--yes`、Agent Run 中 `bot create` 缺 `--offer`） |
+| **`1`** | 非可重试运行/内部/子命令失败 | `500 common.internal_error`、`session.run_cancelled`、`ello doctor` 体检不通过、`ello terminal run --wait-exit` 托管子命令非零退出（`command_ok:false`）、`ello browser action\|batch` 动作失败 |
+| **`2`** | 参数、契约与不可信输入校验失败 | `common.invalid_request`、`common.validation_error`、`common.method_not_allowed`、`common.payload_too_large`、`common.unsupported_media`、`workspace.invalid_path`、`workspace.git_error`、`harness.context_overflow`、未知命令/标志、路径穿越 `..`、控制字符、多项目歧义 |
+| **`3`** | 鉴权、作用域与安全策略拒绝 | `auth.unauthenticated`、`auth.pairing_invalid`、`auth.forbidden`、`auth.host_token_required`、`common.policy_blocked`、`workspace.path_forbidden`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`、Agent Run Fail-Closed 缺 `ELLO_RUN_TOKEN` |
+| **`4`** | 资源或路由不存在 | `404 common.not_found`（含路由、工作项、会话、记忆条目、技能或 Schema 缺失） |
+| **`5`** | 冲突或安全确认缺失 | `409 common.conflict`、`common.revision_conflict`、`common.resource_busy`、`common.idempotency_conflict`、`collab.already_resolved`、缺失显式安全标志（如 `--yes` / `--force` / `--offer`） |
+| **`6`** | 可重试瞬态/限流/不可用/超时 | `429 common.rate_limited` / `common.upstream_rate_limited`、`502 common.upstream_error` / `browser.driver_error` / `harness.execution_error`、`503 common.service_unavailable` / `session.stop_unknown` / `harness.model_unavailable` / `host.unavailable`、`504 common.timeout`、本机连接拒绝或流意外断连 |
 
 ---
 

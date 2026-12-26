@@ -181,12 +181,12 @@ erDiagram
 
 | 门禁序号 | 校验规则 | 拦截错误码与人类强关处理 |
 | :---: | :--- | :--- |
-| **Gate 1：子项完结** | 名下所有第 2、3 层后代工作项均必须处于 `done` 或 `cancelled` | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`40916`，明细见 `details.failed_checks`） |
-| **Gate 2：前置依赖解阻** | `item_dependencies` 中全部上游前置项均处于 **`done` 或 `cancelled`**（上游取消自动解阻，不卡死下游） | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出未结依赖） |
-| **Gate 3：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出挂起交互） |
-| **Gate 4：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出未完赛任务） |
-| **Gate 5：验收回执达标** | 若配置了 `verification_policy_json`，`latest_receipt_id` 对应回执必须 `exit_code == 0` 且满足独立评审要求（畸形策略 JSON 失败关闭） | 未通过时统一返回 `409 WORK_ITEM_GATE_FAILED`（`details.failed_checks` 列出校验失败项） |
-| **人类 `--force` 通道** | **仅限宿主机 / UI 人工角色调用**传入 `force = true` 与非空 `force_reason`（缺失 `force_reason` 同样返 `409 WORK_ITEM_GATE_FAILED`；`RoleAgentRun` 请求永久剥离 `force` 与 `force_reason`） | 放行流转至 `done`，同事务写入不可删改的 `system` 强关审计评论，将残留 `open` 提问置 `voided` 并唤醒阻塞 `AskWaiter` |
+| **Gate 1：子项完结** | 名下所有第 2、3 层后代工作项均必须处于 `done` 或 `cancelled` | 未通过时统一返回 `409 common.conflict`（明细见 `details.failed_checks`） |
+| **Gate 2：前置依赖解阻** | `item_dependencies` 中全部上游前置项均处于 **`done` 或 `cancelled`**（上游取消自动解阻，不卡死下游） | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出未结依赖） |
+| **Gate 3：无挂起交互** | 当前工作项不存在 `state = 'open'` 的未答提问，也不存在关联的 `pending` 工具审批 | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出挂起交互） |
+| **Gate 4：Swarm 完赛** | 若关联了 `swarm_task_id`，对应 Swarm 任务组必须已全部完结且非全员取消 | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出未完赛任务） |
+| **Gate 5：验收回执达标** | 若配置了 `verification_policy_json`，`latest_receipt_id` 对应回执必须 `exit_code == 0` 且满足独立评审要求（畸形策略 JSON 失败关闭） | 未通过时统一返回 `409 common.conflict`（`details.failed_checks` 列出校验失败项） |
+| **人类 `--force` 通道** | **仅限宿主机 / UI 人工角色调用**传入 `force = true` 与非空 `force_reason`（缺失 `force_reason` 同样返 `409 common.conflict`；`RoleAgentRun` 请求永久剥离 `force` 与 `force_reason`） | 放行流转至 `done`，同事务写入不可删改的 `system` 强关审计评论，将残留 `open` 提问置 `voided` 并唤醒阻塞 `AskWaiter` |
 
 ### 4.3 核心领域不变量
 
@@ -211,7 +211,7 @@ erDiagram
   - `PATCH /v1/items/:item_id`：更新元数据、常规状态流转、终态重开为 `in_progress`，以及人类专属 `{ expected_revision, status: "done", force: true, force_reason: "..." }`。
   - `POST /v1/items/:item_id/dependencies` / `DELETE /v1/items/:item_id/dependencies/:depends_on_item_id`；`POST /v1/items/:item_id/links` / `DELETE /v1/items/:item_id/links/:link_id`。
 - **原子决策裁决、普通补充评论与沙箱附件**：
-  - `POST /v1/inbox/:item_id/resolve`（`kind = "choice"`）：携带 `Idempotency-Key`，支持 `{ kind: "choice", decision, selected_option_ids?, note?, attachments?, expected_revision?, decided_via? }`，单事务完成决策落盘、附件绑定与热/冷双模唤醒；重复抢答返 `409 INBOX_ALREADY_RESOLVED`（`40912`）。
+  - `POST /v1/inbox/:item_id/resolve`（`kind = "choice"`）：携带 `Idempotency-Key`，支持 `{ kind: "choice", decision, selected_option_ids?, note?, attachments?, expected_revision?, decided_via? }`，单事务完成决策落盘、附件绑定与热/冷双模唤醒；重复抢答返 `409 collab.already_resolved`。
   - `GET /v1/items/:item_id/comments` / `POST /v1/items/:item_id/comments`：支持 `{ author_kind, body, attachments[], reply_to_ask_id?, selected_option_id?, plain? }`；`plain = true` 仅记录普通评论，保持 `needs_you` 且不唤醒 Bot。
   - `POST /v1/items/:item_id/attachments`（支持 `multipart/form-data` 字段 `file` 或 JSON `{ filename, content_type, data_base64 }`，单文件上限 `20 MiB`）/ `GET /v1/items/:item_id/attachments/:filename`（`os.OpenRoot` 沙箱读取，支持 RFC 9110 `Range` 及 `?encoding=base64`，活跃脚本格式强制降级为 `application/octet-stream` + `Content-Disposition: attachment` + `X-Content-Type-Options: nosniff`）。
 

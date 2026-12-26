@@ -448,12 +448,20 @@ describe('LiveAllBotsCanvas', () => {
         return Promise.resolve(
           new Response(
             JSON.stringify({
-              error: {
-                code: 'INTERNAL_ERROR',
-                message: 'Control plane temporarily unavailable',
-              },
+              type: 'urn:ello:error:common.internal_error',
+              title: 'Internal Server Error',
+              status: 500,
+              code: 'common.internal_error',
+              detail: 'Control plane temporarily unavailable',
+              origin: 'system',
+              retryable: false,
             }),
-            { status: 500, headers: { 'Content-Type': 'application/json' } },
+            {
+              status: 500,
+              headers: {
+                'Content-Type': 'application/problem+json; charset=utf-8',
+              },
+            },
           ),
         );
       }
@@ -708,9 +716,20 @@ describe('LiveAllBotsCanvas', () => {
       ) {
         return new Response(
           JSON.stringify({
-            error: { code: 'INTERNAL_ERROR', message: 'Offline write failure' },
+            type: 'urn:ello:error:common.internal_error',
+            title: 'Internal Server Error',
+            status: 500,
+            code: 'common.internal_error',
+            detail: 'Offline write failure',
+            origin: 'system',
+            retryable: false,
           }),
-          { status: 500, headers: { 'Content-Type': 'application/json' } },
+          {
+            status: 500,
+            headers: {
+              'Content-Type': 'application/problem+json; charset=utf-8',
+            },
+          },
         );
       }
 
@@ -721,9 +740,20 @@ describe('LiveAllBotsCanvas', () => {
       ) {
         return new Response(
           JSON.stringify({
-            error: { code: 'CONFLICT', message: 'Revision conflict' },
+            type: 'urn:ello:error:common.revision_conflict',
+            title: 'Revision Conflict',
+            status: 409,
+            code: 'common.revision_conflict',
+            detail: 'Revision conflict',
+            origin: 'client',
+            retryable: true,
           }),
-          { status: 409, headers: { 'Content-Type': 'application/json' } },
+          {
+            status: 409,
+            headers: {
+              'Content-Type': 'application/problem+json; charset=utf-8',
+            },
+          },
         );
       }
 

@@ -462,10 +462,13 @@ describe('LiveUsageSection (live GET /v1/usage wiring tests)', () => {
         return Promise.resolve(
           jsonResponse(
             {
-              error: {
-                code: 'SERVICE_UNAVAILABLE',
-                message: 'SQLite usage ledger temporarily locked',
-              },
+              type: 'urn:ello:error:common.service_unavailable',
+              title: 'Service Unavailable',
+              status: 503,
+              code: 'common.service_unavailable',
+              detail: 'SQLite usage ledger temporarily locked',
+              origin: 'system',
+              retryable: true,
             },
             503,
           ),

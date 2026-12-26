@@ -127,7 +127,19 @@ export interface FakeRequest {
 type Matcher = (request: FakeRequest) => boolean;
 
 export type Failure =
-  { status: number; code: string; message?: string } | 'network';
+  | {
+      status: number;
+      code: string;
+      message?: string;
+      origin?: 'client' | 'system' | 'upstream';
+      retryable?: boolean;
+      hint?: string;
+      requestId?: string;
+      traceId?: string;
+      retryAfterSeconds?: number;
+      details?: Record<string, unknown>;
+    }
+  | 'network';
 
 export type BackendMode = 'up' | 'down' | 'unavailable' | 'shutting-down';
 
@@ -162,13 +174,106 @@ function jsonOk(body: unknown, status = 200): Response {
   });
 }
 
+const RETRYABLE_CODES = new Set([
+  'common.revision_conflict',
+  'common.resource_busy',
+  'common.rate_limited',
+  'common.upstream_rate_limited',
+  'common.upstream_error',
+  'common.service_unavailable',
+  'common.timeout',
+  'session.stop_unknown',
+  'browser.driver_error',
+  'harness.model_unavailable',
+  'harness.execution_error',
+  'host.unavailable',
+]);
+
+function inferProblemOrigin(
+  status: number,
+  code: string,
+): 'client' | 'system' | 'upstream' {
+  if (
+    code === 'common.upstream_rate_limited' ||
+    code === 'common.upstream_error' ||
+    code === 'browser.driver_error' ||
+    code === 'connector.auth_error' ||
+    code === 'harness.auth_required' ||
+    code === 'harness.model_unavailable' ||
+    code === 'harness.policy_violation' ||
+    code === 'harness.execution_error' ||
+    code === 'host.unavailable'
+  ) {
+    return 'upstream';
+  }
+  if (
+    code === 'common.internal_error' ||
+    code === 'common.service_unavailable' ||
+    code === 'common.timeout' ||
+    code === 'session.stop_unknown'
+  ) {
+    return 'system';
+  }
+  if (status === 502) return 'upstream';
+  if (status >= 500) return 'system';
+  return 'client';
+}
+
+function inferProblemRetryable(status: number, code: string): boolean {
+  if (RETRYABLE_CODES.has(code)) return true;
+  return status === 429 || status === 502 || status === 503 || status === 504;
+}
+
 function jsonErr(
   status: number,
   code: string,
-  message: string,
+  detail: string,
   details: Record<string, unknown> = {},
+  options: {
+    origin?: 'client' | 'system' | 'upstream';
+    retryable?: boolean;
+    hint?: string;
+    requestId?: string;
+    traceId?: string;
+    retryAfterSeconds?: number;
+  } = {},
 ): Response {
-  return jsonOk({ error: { code, message, details } }, status);
+  const origin = options.origin ?? inferProblemOrigin(status, code);
+  const retryable = options.retryable ?? inferProblemRetryable(status, code);
+  const stringDetails: Record<string, string> = {};
+  for (const [k, v] of Object.entries(details)) {
+    if (typeof v === 'string') stringDetails[k] = v;
+    else if (typeof v === 'number' || typeof v === 'boolean') {
+      stringDetails[k] = String(v);
+    }
+  }
+  const body: Record<string, unknown> = {
+    type: `urn:ello:error:${code}`,
+    title: code,
+    status,
+    detail,
+    code,
+    origin,
+    retryable,
+    ...(options.hint ? { hint: options.hint } : {}),
+    ...(options.retryAfterSeconds
+      ? { retry_after_seconds: options.retryAfterSeconds }
+      : {}),
+    ...(options.requestId ? { request_id: options.requestId } : {}),
+    ...(options.traceId ? { trace_id: options.traceId } : {}),
+    ...(Object.keys(stringDetails).length > 0
+      ? { details: stringDetails }
+      : {}),
+  };
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/problem+json; charset=utf-8',
+  };
+  if (options.requestId) headers['X-Request-ID'] = options.requestId;
+  if (options.traceId) headers['X-Trace-ID'] = options.traceId;
+  if (options.retryAfterSeconds) {
+    headers['Retry-After'] = String(options.retryAfterSeconds);
+  }
+  return new Response(JSON.stringify(body), { status, headers });
 }
 
 function makeSseChannel(signal?: AbortSignal): {
@@ -707,7 +812,16 @@ export class FakeBackend {
   endRun(
     sessionId: string,
     status: RunEndStatus = 'completed',
-    error: { code: string; message: string } | null = null,
+    error: {
+      code: string;
+      message: string;
+      origin?: 'client' | 'system' | 'upstream';
+      retryable?: boolean;
+      hint?: string;
+      requestId?: string;
+      traceId?: string;
+      retryAfterSeconds?: number;
+    } | null = null,
   ): void {
     const s = this.#sessions.get(sessionId);
     if (!s) return;
@@ -715,6 +829,22 @@ export class FakeBackend {
     const at = this.stamp();
     s.active_run = null;
     s.updated_at = at;
+    const projectedError = error
+      ? {
+          type: `urn:ello:error:${error.code}`,
+          title: error.code,
+          detail: error.message,
+          code: error.code as never,
+          origin: error.origin ?? inferProblemOrigin(500, error.code),
+          retryable: error.retryable ?? inferProblemRetryable(500, error.code),
+          ...(error.hint ? { hint: error.hint } : {}),
+          ...(error.requestId ? { request_id: error.requestId } : {}),
+          ...(error.traceId ? { trace_id: error.traceId } : {}),
+          ...(error.retryAfterSeconds
+            ? { retry_after_seconds: error.retryAfterSeconds }
+            : {}),
+        }
+      : null;
     this.appendRecord(sessionId, {
       kind: 'run.ended',
       data: {
@@ -724,6 +854,7 @@ export class FakeBackend {
         usage: null,
         error_code: error?.code ?? null,
         error_message: error?.message ?? null,
+        ...(projectedError ? { error: projectedError } : {}),
         aborted_usage: null,
       },
     });
@@ -734,6 +865,7 @@ export class FakeBackend {
         status,
         error_code: error?.code ?? null,
         error_message: error?.message ?? null,
+        ...(projectedError ? { error: projectedError } : {}),
       },
       runId,
     );
@@ -938,6 +1070,15 @@ export class FakeBackend {
           entry.failure.status,
           entry.failure.code,
           entry.failure.message ?? 'Injected failure',
+          entry.failure.details ?? {},
+          {
+            origin: entry.failure.origin,
+            retryable: entry.failure.retryable,
+            hint: entry.failure.hint,
+            requestId: entry.failure.requestId,
+            traceId: entry.failure.traceId,
+            retryAfterSeconds: entry.failure.retryAfterSeconds,
+          },
         );
       }
     }
@@ -946,7 +1087,7 @@ export class FakeBackend {
       throw new TypeError('Failed to fetch');
     }
     if (this.mode === 'unavailable') {
-      return jsonErr(503, 'A0003', 'Service unavailable');
+      return jsonErr(503, 'common.service_unavailable', 'Service unavailable');
     }
 
     // Auth check: Bearer token OR one-time ticket for SSE streams
@@ -958,7 +1099,7 @@ export class FakeBackend {
       request.authorization === `Bearer ${this.token}` ||
       (isStreamPath && ticket !== null && this.#streamTickets.has(ticket));
     if (!authOk) {
-      return jsonErr(401, 'UNAUTHORIZED', 'Unauthorized');
+      return jsonErr(401, 'auth.unauthenticated', 'Unauthorized');
     }
     if (isStreamPath && ticket && this.#streamTickets.has(ticket)) {
       this.#streamTickets.delete(ticket);
@@ -999,7 +1140,7 @@ export class FakeBackend {
       .filter(Boolean)
       .map((p) => decodeURIComponent(p));
     if (parts[0] !== 'v1') {
-      return jsonErr(404, 'A0007', `Route not found: ${req.path}`);
+      return jsonErr(404, 'common.not_found', `Route not found: ${req.path}`);
     }
     const [, r1, r2, r3, r4, r5] = parts;
 
@@ -1082,7 +1223,7 @@ export class FakeBackend {
       if (r2 && req.method === 'PATCH') {
         const target = this.devices.find((d) => d.id === r2);
         if (!target) {
-          return jsonErr(404, 'RESOURCE_NOT_FOUND', `Device not found: ${r2}`);
+          return jsonErr(404, 'common.not_found', `Device not found: ${r2}`);
         }
         const body = (req.body ?? {}) as { name?: string };
         if (typeof body.name === 'string' && body.name.trim()) {
@@ -1097,7 +1238,7 @@ export class FakeBackend {
       if (r2 && req.method === 'DELETE') {
         const target = this.devices.find((d) => d.id === r2);
         if (!target) {
-          return jsonErr(404, 'RESOURCE_NOT_FOUND', `Device not found: ${r2}`);
+          return jsonErr(404, 'common.not_found', `Device not found: ${r2}`);
         }
         target.revoked_at = new Date().toISOString();
         target.online = false;
@@ -1219,7 +1360,7 @@ export class FakeBackend {
 
     return jsonErr(
       404,
-      'A0007',
+      'common.not_found',
       `Endpoint not found: ${req.method} ${req.path}`,
     );
   }
@@ -1342,7 +1483,11 @@ export class FakeBackend {
       typeof patch.expected_revision === 'number' &&
       patch.expected_revision !== this.settings.revision
     ) {
-      return jsonErr(409, 'B2013', 'Settings revision conflict');
+      return jsonErr(
+        409,
+        'common.revision_conflict',
+        'Settings revision conflict',
+      );
     }
     const { expected_revision: _rev, ...rest } = patch;
     const clean = Object.fromEntries(
@@ -1410,14 +1555,14 @@ export class FakeBackend {
         if (!current || (body.flow_id && current.flow_id !== body.flow_id)) {
           return jsonErr(
             400,
-            'INVALID_PARAMETER',
+            'common.invalid_request',
             '登录流程不存在或已失效，请重新发起登录。',
           );
         }
         if (!codeOrUrl) {
           return jsonErr(
             400,
-            'INVALID_PARAMETER',
+            'common.invalid_request',
             '授权码或回调链接不能为空。',
           );
         }
@@ -1510,7 +1655,11 @@ export class FakeBackend {
         return updated;
       });
       if (!updated) {
-        return jsonErr(503, 'SERVICE_UNAVAILABLE', 'agy harness unavailable');
+        return jsonErr(
+          503,
+          'common.service_unavailable',
+          'agy harness unavailable',
+        );
       }
       this.#emitChange('harness', 'agy', 'updated', 1, {
         auth_changed: false,
@@ -1538,7 +1687,7 @@ export class FakeBackend {
         return jsonOk(this.agyQuota);
       }
     }
-    return jsonErr(404, 'A0007', `Route not found: ${req.path}`);
+    return jsonErr(404, 'common.not_found', `Route not found: ${req.path}`);
   }
 
   #listSkills(query: URLSearchParams): Response {
@@ -1689,7 +1838,11 @@ export class FakeBackend {
         typeof body.expected_control_epoch === 'number' &&
         body.expected_control_epoch !== tab.control_epoch
       ) {
-        return jsonErr(409, 'CONFLICT_EPOCH', 'control_epoch mismatch');
+        return jsonErr(
+          409,
+          'common.revision_conflict',
+          'control_epoch mismatch',
+        );
       }
       tab.control_owner = 'human';
       tab.handoff_active = true;
@@ -1706,7 +1859,11 @@ export class FakeBackend {
         typeof body.expected_control_epoch === 'number' &&
         body.expected_control_epoch !== tab.control_epoch
       ) {
-        return jsonErr(409, 'CONFLICT_EPOCH', 'control_epoch mismatch');
+        return jsonErr(
+          409,
+          'common.revision_conflict',
+          'control_epoch mismatch',
+        );
       }
       tab.control_owner = 'agent';
       tab.handoff_active = false;
@@ -1715,7 +1872,7 @@ export class FakeBackend {
       return jsonOk({ tab: { ...tab }, resolved_inbox_item_id: null });
     }
 
-    return jsonErr(404, 'A0007', `Route not found: ${req.path}`);
+    return jsonErr(404, 'common.not_found', `Route not found: ${req.path}`);
   }
 
   // ---- Bots, Soul, Memory ----
@@ -1746,7 +1903,7 @@ export class FakeBackend {
           .replace(/[ \t\u00a0]+/g, ' ')
           .trim();
         if (!name || name.length > 64 || /[@/\\`[\]<>]/.test(name)) {
-          return jsonErr(400, 'A0004', 'Invalid bot name');
+          return jsonErr(400, 'common.validation_error', 'Invalid bot name');
         }
         const nameKey = name.toLowerCase();
         if (
@@ -1754,7 +1911,7 @@ export class FakeBackend {
             (b) => b.name.toLowerCase() === nameKey && !b.archived_at,
           )
         ) {
-          return jsonErr(409, 'B2009', 'Bot name already exists');
+          return jsonErr(409, 'common.conflict', 'Bot name already exists');
         }
         const stamp = this.stamp();
         const id = this.#nextId('01JBOT');
@@ -1825,12 +1982,12 @@ export class FakeBackend {
       }
     }
 
-    if (!botId) return jsonErr(404, 'A0007', 'Bot not found');
+    if (!botId) return jsonErr(404, 'common.not_found', 'Bot not found');
     const botIdKey = botId.toLowerCase();
     const bot = this.bots.find(
       (b) => b.id === botId || b.name.toLowerCase() === botIdKey,
     );
-    if (!bot) return jsonErr(404, 'A0007', 'Bot not found');
+    if (!bot) return jsonErr(404, 'common.not_found', 'Bot not found');
 
     if (!sub) {
       if (req.method === 'GET') {
@@ -1862,7 +2019,11 @@ export class FakeBackend {
           typeof body.expected_revision === 'number' &&
           body.expected_revision !== bot.revision
         ) {
-          return jsonErr(409, 'B2013', 'Bot revision conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'Bot revision conflict',
+          );
         }
         const { expected_revision: _rev, ...rest } = body;
         const clean = Object.fromEntries(
@@ -2006,7 +2167,7 @@ export class FakeBackend {
       ) {
         return jsonErr(
           409,
-          'HOME_SESSION_BUSY',
+          'common.resource_busy',
           `Home session '${oldHome.id}' has an active run or pending inbox items.`,
           {
             session_id: oldHome.id,
@@ -2077,7 +2238,11 @@ export class FakeBackend {
           expected_etag?: string;
         };
         if (body.expected_etag && body.expected_etag !== etag) {
-          return jsonErr(409, 'B2013', 'SOUL.md ETag conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'SOUL.md ETag conflict',
+          );
         }
         const next = body.content ?? '';
         this.souls[bot.id] = next;
@@ -2108,7 +2273,11 @@ export class FakeBackend {
           expected_etag?: string;
         };
         if (body.expected_etag !== undefined && body.expected_etag !== etag) {
-          return jsonErr(409, 'CONFLICT', 'MEMORY.md ETag conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'MEMORY.md ETag conflict',
+          );
         }
         const next = body.content ?? '';
         this.memoryIndices[bot.id] = next;
@@ -2177,11 +2346,12 @@ export class FakeBackend {
           const found = runs.find((r) => r.id === subAction);
           return found
             ? jsonOk(found)
-            : jsonErr(404, 'A0007', 'Tidy run not found');
+            : jsonErr(404, 'common.not_found', 'Tidy run not found');
         }
         if (subAction && req.method === 'POST') {
           const found = runs.find((r) => r.id === subAction);
-          if (!found) return jsonErr(404, 'A0007', 'Tidy run not found');
+          if (!found)
+            return jsonErr(404, 'common.not_found', 'Tidy run not found');
           found.status = 'undone';
           found.undone_at = this.stamp();
           return jsonOk({
@@ -2202,7 +2372,7 @@ export class FakeBackend {
         if (req.method === 'GET') {
           return idx >= 0
             ? jsonOk(topics[idx])
-            : jsonErr(404, 'A0007', 'Memory topic not found');
+            : jsonErr(404, 'common.not_found', 'Memory topic not found');
         }
         if (req.method === 'PUT') {
           const body = (req.body ?? {}) as Partial<MemoryTopicDetail>;
@@ -2222,7 +2392,8 @@ export class FakeBackend {
           return jsonOk(next);
         }
         if (req.method === 'DELETE') {
-          if (idx < 0) return jsonErr(404, 'A0007', 'Memory topic not found');
+          if (idx < 0)
+            return jsonErr(404, 'common.not_found', 'Memory topic not found');
           topics.splice(idx, 1);
           this.memoryTopics[bot.id] = topics;
           return new Response(null, { status: 204 });
@@ -2230,7 +2401,7 @@ export class FakeBackend {
       }
     }
 
-    return jsonErr(404, 'A0007', 'Bot sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Bot sub-route not found');
   }
 
   // ---- FS, Projects, Worktrees ----
@@ -2306,9 +2477,9 @@ export class FakeBackend {
       }
     }
 
-    if (!pid) return jsonErr(404, 'A0007', 'Project not found');
+    if (!pid) return jsonErr(404, 'common.not_found', 'Project not found');
     const proj = this.projects.find((p) => p.id === pid);
-    if (!proj) return jsonErr(404, 'A0007', 'Project not found');
+    if (!proj) return jsonErr(404, 'common.not_found', 'Project not found');
 
     if (!sub) {
       if (req.method === 'GET') return jsonOk(proj);
@@ -2410,7 +2581,7 @@ export class FakeBackend {
       }
     }
 
-    return jsonErr(404, 'A0007', 'Project sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Project sub-route not found');
   }
 
   #handleWorktrees(
@@ -2420,7 +2591,7 @@ export class FakeBackend {
     sub2?: string,
   ): Response {
     const wt = this.worktrees.find((w) => w.id === wid);
-    if (!wt) return jsonErr(404, 'A0007', 'Worktree not found');
+    if (!wt) return jsonErr(404, 'common.not_found', 'Worktree not found');
 
     if (!sub) {
       if (req.method === 'GET') return jsonOk(wt);
@@ -2430,7 +2601,11 @@ export class FakeBackend {
           typeof body.expected_revision === 'number' &&
           body.expected_revision !== wt.revision
         ) {
-          return jsonErr(409, 'B2013', 'Worktree revision conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'Worktree revision conflict',
+          );
         }
         const { expected_revision: _r, ...rest } = body;
         Object.assign(wt, rest);
@@ -2501,7 +2676,8 @@ export class FakeBackend {
       if (req.method === 'GET') {
         const path = req.query.get('path') ?? '';
         const found = this.files[path];
-        if (!found) return jsonErr(404, 'A0007', `File not found: ${path}`);
+        if (!found)
+          return jsonErr(404, 'common.not_found', `File not found: ${path}`);
         return jsonOk(fileToContentResponse(found));
       }
       if (req.method === 'PUT') {
@@ -2517,7 +2693,7 @@ export class FakeBackend {
           body.expected_etag &&
           body.expected_etag !== existing.etag
         ) {
-          return jsonErr(409, 'B2013', 'File ETag conflict');
+          return jsonErr(409, 'common.revision_conflict', 'File ETag conflict');
         }
         const content = body.content ?? '';
         const updated: SeedFileEntry = {
@@ -2851,12 +3027,12 @@ export class FakeBackend {
       }
     }
 
-    return jsonErr(404, 'A0007', 'Worktree sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Worktree sub-route not found');
   }
 
   #handleTerminals(req: FakeRequest, tid: string, sub?: string): Response {
     const term = this.terminals.get(tid);
-    if (!term) return jsonErr(404, 'A0007', 'Terminal not found');
+    if (!term) return jsonErr(404, 'common.not_found', 'Terminal not found');
     if (!sub && req.method === 'DELETE') {
       this.terminals.delete(tid);
       return jsonOk({ id: tid, closed: true });
@@ -2870,7 +3046,7 @@ export class FakeBackend {
     if (sub === 'signal' && req.method === 'POST') {
       return jsonOk({ id: tid, sent: true });
     }
-    return jsonErr(404, 'A0007', 'Terminal sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Terminal sub-route not found');
   }
 
   // ---- Code Comments ----
@@ -2938,9 +3114,11 @@ export class FakeBackend {
     }
 
     const idx = this.codeComments.findIndex((c) => c.id === id);
-    if (idx < 0) return jsonErr(404, 'A0007', 'Code comment not found');
+    if (idx < 0)
+      return jsonErr(404, 'common.not_found', 'Code comment not found');
     const existing = this.codeComments[idx];
-    if (!existing) return jsonErr(404, 'A0007', 'Code comment not found');
+    if (!existing)
+      return jsonErr(404, 'common.not_found', 'Code comment not found');
 
     if (req.method === 'PATCH') {
       const body = (req.body ?? {}) as UpdateCodeCommentInput;
@@ -2955,7 +3133,7 @@ export class FakeBackend {
       this.codeComments.splice(idx, 1);
       return new Response(null, { status: 204 });
     }
-    return jsonErr(404, 'A0007', 'Code comment route not found');
+    return jsonErr(404, 'common.not_found', 'Code comment route not found');
   }
 
   // ---- Unified Sessions ----
@@ -3041,9 +3219,10 @@ export class FakeBackend {
       }
     }
 
-    if (!sid) return jsonErr(404, 'A0007', 'Session not found');
+    if (!sid) return jsonErr(404, 'common.not_found', 'Session not found');
     const session = this.#sessions.get(sid);
-    if (!session) return jsonErr(404, 'A0007', `Session not found: ${sid}`);
+    if (!session)
+      return jsonErr(404, 'common.not_found', `Session not found: ${sid}`);
 
     if (!sub) {
       if (req.method === 'GET') return jsonOk(session);
@@ -3053,7 +3232,11 @@ export class FakeBackend {
           typeof body.expected_revision === 'number' &&
           body.expected_revision !== session.revision
         ) {
-          return jsonErr(409, 'B2013', 'Session revision conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'Session revision conflict',
+          );
         }
         if (body.title !== undefined && body.title !== null)
           session.title = body.title;
@@ -3342,7 +3525,8 @@ export class FakeBackend {
       if (subId) {
         const idx = list.findIndex((i) => i.id === subId);
         const existingItem = idx >= 0 ? list[idx] : undefined;
-        if (!existingItem) return jsonErr(404, 'A0007', 'Queue item not found');
+        if (!existingItem)
+          return jsonErr(404, 'common.not_found', 'Queue item not found');
         if (!subAction && req.method === 'PATCH') {
           const body = (req.body ?? {}) as {
             text?: string;
@@ -3463,7 +3647,11 @@ export class FakeBackend {
       const bot =
         this.bots.find((b) => b.id === session.bot_id) ?? this.bots[0];
       if (!bot) {
-        return jsonErr(404, 'B2001', `Bot not found: ${session.bot_id}`);
+        return jsonErr(
+          404,
+          'common.not_found',
+          `Bot not found: ${session.bot_id}`,
+        );
       }
       return jsonOk(this.#buildPromptPreview(bot, session));
     }
@@ -3564,7 +3752,7 @@ export class FakeBackend {
       const body = (req.body ?? {}) as { rewind_id: string };
       const snap = this.#rewinds.get(body.rewind_id);
       if (!snap || snap.sessionId !== sid) {
-        return jsonErr(404, 'A0007', 'Rewind snapshot not found');
+        return jsonErr(404, 'common.not_found', 'Rewind snapshot not found');
       }
       this.#records.set(sid, structuredClone(snap.records));
       this.#rewinds.delete(body.rewind_id);
@@ -3874,7 +4062,11 @@ export class FakeBackend {
 
       const inboxItem = this.inbox.find((i) => i.id === offerId) ?? null;
       if (inboxItem && inboxItem.state !== 'pending') {
-        return jsonErr(409, 'CONFLICT', 'Bot offer has already been resolved.');
+        return jsonErr(
+          409,
+          'collab.already_resolved',
+          'Bot offer has already been resolved.',
+        );
       }
       if (
         inboxItem &&
@@ -3883,7 +4075,7 @@ export class FakeBackend {
       ) {
         return jsonErr(
           409,
-          'REVISION_CONFLICT',
+          'common.revision_conflict',
           'Bot offer revision mismatch.',
         );
       }
@@ -3893,11 +4085,7 @@ export class FakeBackend {
         inboxItem.args_hash &&
         body.expected_args_hash !== inboxItem.args_hash
       ) {
-        return jsonErr(
-          409,
-          'EXPECTED_ARGS_HASH_MISMATCH',
-          'args_hash mismatch.',
-        );
+        return jsonErr(409, 'common.conflict', 'args_hash mismatch.');
       }
       if (!inboxItem) {
         const existingResolved = this.recordsOf(sid)
@@ -3912,7 +4100,7 @@ export class FakeBackend {
         if (existingStatus && existingStatus !== 'pending') {
           return jsonErr(
             409,
-            'CONFLICT',
+            'collab.already_resolved',
             'Bot offer has already been resolved.',
           );
         }
@@ -3923,7 +4111,7 @@ export class FakeBackend {
       if (rawStatus === 'pending' || rawAction === 'reopen') {
         return jsonErr(
           409,
-          'CONFLICT',
+          'common.conflict',
           'Bot offers cannot transition back to pending.',
         );
       }
@@ -3942,7 +4130,7 @@ export class FakeBackend {
       if (!isAccept && !isRejectOrDismiss) {
         return jsonErr(
           422,
-          'VALIDATION_ERROR',
+          'common.validation_error',
           'Either a valid action or terminal status is required.',
         );
       }
@@ -3978,7 +4166,11 @@ export class FakeBackend {
             (typeof baseProposal.name === 'string' ? baseProposal.name : '')
           ).trim();
           if (!mergedName) {
-            return jsonErr(422, 'VALIDATION_ERROR', 'Bot name is required.');
+            return jsonErr(
+              422,
+              'common.validation_error',
+              'Bot name is required.',
+            );
           }
           const dupKey = mergedName.toLowerCase();
           if (
@@ -3988,7 +4180,7 @@ export class FakeBackend {
           ) {
             return jsonErr(
               409,
-              'BOT_NAME_CONFLICT',
+              'common.conflict',
               `Bot ${mergedName} already exists.`,
             );
           }
@@ -4222,10 +4414,15 @@ export class FakeBackend {
         typeof body.expected_revision === 'number' &&
         body.expected_revision !== session.revision
       ) {
-        return jsonErr(409, 'B2013', 'Session revision conflict');
+        return jsonErr(
+          409,
+          'common.revision_conflict',
+          'Session revision conflict',
+        );
       }
       const target = this.bots.find((b) => b.id === body.target_bot_id);
-      if (!target) return jsonErr(404, 'A0007', 'Target bot not found');
+      if (!target)
+        return jsonErr(404, 'common.not_found', 'Target bot not found');
       const previousBotId = session.bot_id;
       const sourceBot = this.bots.find((b) => b.id === previousBotId);
       const policy = body.harness_policy ?? 'fork_new_session';
@@ -4371,7 +4568,7 @@ export class FakeBackend {
       return response;
     }
 
-    return jsonErr(404, 'A0007', 'Session sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Session sub-route not found');
   }
 
   // ---- Inbox ----
@@ -4387,33 +4584,38 @@ export class FakeBackend {
       if (botId) items = items.filter((i) => i.bot_id === botId);
       return jsonOk({ items, has_more: false, next_cursor: null });
     }
-    if (!itemId) return jsonErr(404, 'A0007', 'Inbox item not found');
+    if (!itemId)
+      return jsonErr(404, 'common.not_found', 'Inbox item not found');
     const item = this.inbox.find((i) => i.id === itemId);
-    if (!item) return jsonErr(404, 'A0007', 'Inbox item not found');
+    if (!item) return jsonErr(404, 'common.not_found', 'Inbox item not found');
 
     if (!sub && req.method === 'GET') return jsonOk(item);
 
     if (sub === 'resolve' && req.method === 'POST') {
       if (item.state !== 'pending') {
-        return jsonErr(409, 'B2013', 'Inbox item already resolved');
+        return jsonErr(
+          409,
+          'collab.already_resolved',
+          'Inbox item already resolved',
+        );
       }
       const body = (req.body ?? {}) as InboxResolveRequest;
       if (
         body.expected_revision != null &&
         body.expected_revision !== item.revision
       ) {
-        return jsonErr(409, 'A0010', 'Inbox revision conflict');
+        return jsonErr(
+          409,
+          'common.revision_conflict',
+          'Inbox revision conflict',
+        );
       }
       if (
         item.args_hash &&
         body.expected_args_hash &&
         body.expected_args_hash !== item.args_hash
       ) {
-        return jsonErr(
-          409,
-          'EXPECTED_ARGS_HASH_MISMATCH',
-          'expected_args_hash mismatch',
-        );
+        return jsonErr(409, 'common.conflict', 'expected_args_hash mismatch');
       }
       const isHighRisk =
         body.kind === 'cmd' ||
@@ -4427,7 +4629,7 @@ export class FakeBackend {
         if (!body.expected_args_hash) {
           return jsonErr(
             400,
-            'EXPECTED_ARGS_HASH_REQUIRED',
+            'common.invalid_request',
             'expected_args_hash is required for high-risk approvals',
           );
         }
@@ -4438,7 +4640,7 @@ export class FakeBackend {
         if (rawKind !== 'soul_edit') {
           return jsonErr(
             422,
-            'VALIDATION_ERROR',
+            'common.validation_error',
             `Unsupported or missing inbox kind "${typeof rawKind === 'string' ? rawKind : ''}".`,
           );
         }
@@ -4446,7 +4648,7 @@ export class FakeBackend {
         if (rawDecision !== 'allow' && rawDecision !== 'deny') {
           return jsonErr(
             422,
-            'VALIDATION_ERROR',
+            'common.validation_error',
             `Unsupported soul_edit decision "${typeof rawDecision === 'string' ? rawDecision : ''}".`,
           );
         }
@@ -4517,7 +4719,7 @@ export class FakeBackend {
         already_resolved: false,
       });
     }
-    return jsonErr(404, 'A0007', 'Inbox sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Inbox sub-route not found');
   }
 
   // ---- Automations ----
@@ -4567,9 +4769,10 @@ export class FakeBackend {
       }
     }
 
-    if (!automationId) return jsonErr(404, 'A0007', 'Automation not found');
+    if (!automationId)
+      return jsonErr(404, 'common.not_found', 'Automation not found');
     const auto = this.automations.find((a) => a.id === automationId);
-    if (!auto) return jsonErr(404, 'A0007', 'Automation not found');
+    if (!auto) return jsonErr(404, 'common.not_found', 'Automation not found');
 
     if (!sub) {
       if (req.method === 'GET') return jsonOk(auto);
@@ -4579,7 +4782,11 @@ export class FakeBackend {
           typeof body.expected_revision === 'number' &&
           body.expected_revision !== auto.revision
         ) {
-          return jsonErr(409, 'B2013', 'Automation revision conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'Automation revision conflict',
+          );
         }
         const { expected_revision: _r, ...rest } = body;
         Object.assign(
@@ -4663,7 +4870,7 @@ export class FakeBackend {
       });
     }
 
-    return jsonErr(404, 'A0007', 'Automation sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Automation sub-route not found');
   }
 
   // ---- Connectors ----
@@ -4761,9 +4968,9 @@ export class FakeBackend {
       });
     }
 
-    if (!cid) return jsonErr(404, 'A0007', 'Connector not found');
+    if (!cid) return jsonErr(404, 'common.not_found', 'Connector not found');
     const conn = this.connectors.find((c) => c.id === cid);
-    if (!conn) return jsonErr(404, 'A0007', 'Connector not found');
+    if (!conn) return jsonErr(404, 'common.not_found', 'Connector not found');
 
     if (!sub) {
       if (req.method === 'GET') return jsonOk(conn);
@@ -4773,7 +4980,11 @@ export class FakeBackend {
           typeof body.expected_revision === 'number' &&
           body.expected_revision !== conn.revision
         ) {
-          return jsonErr(409, 'B2013', 'Connector revision conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'Connector revision conflict',
+          );
         }
         if (body.name !== undefined && body.name !== null)
           conn.name = body.name;
@@ -4969,7 +5180,7 @@ export class FakeBackend {
       }
     }
 
-    return jsonErr(404, 'A0007', 'Connector sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Connector sub-route not found');
   }
 
   // ---- Work Items (C26 / C27) ----
@@ -5525,7 +5736,7 @@ export class FakeBackend {
               }
             }
           } catch {
-            return jsonErr(400, 'A0005', 'Invalid cursor');
+            return jsonErr(400, 'common.invalid_request', 'Invalid cursor');
           }
         }
 
@@ -5557,12 +5768,12 @@ export class FakeBackend {
         }
         const body = (req.body ?? {}) as Partial<CreateWorkItemInput>;
         if (!body.title || !body.title.trim()) {
-          return jsonErr(422, 'A0005', 'title is required');
+          return jsonErr(422, 'common.validation_error', 'title is required');
         }
         const ownerBot =
           this.bots.find((b) => b.id === body.owner_bot_id) ?? this.bots[0];
         if (!ownerBot) {
-          return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Owner bot not found');
+          return jsonErr(404, 'common.not_found', 'Owner bot not found');
         }
         const originBot = body.origin_bot_id
           ? this.bots.find((b) => b.id === body.origin_bot_id)
@@ -5575,14 +5786,14 @@ export class FakeBackend {
           if (!parent) {
             return jsonErr(
               404,
-              'RESOURCE_NOT_FOUND',
+              'common.not_found',
               'Parent work item not found',
             );
           }
           if (parent.depth >= 3) {
             return jsonErr(
               400,
-              'ITEM_TREE_DEPTH_EXCEEDED',
+              'common.validation_error',
               'Max item tree depth is 3',
             );
           }
@@ -5654,9 +5865,9 @@ export class FakeBackend {
       }
     }
 
-    if (!itemId) return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Item not found');
+    if (!itemId) return jsonErr(404, 'common.not_found', 'Item not found');
     const item = this.workItems.find((w) => w.id === itemId);
-    if (!item) return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Item not found');
+    if (!item) return jsonErr(404, 'common.not_found', 'Item not found');
 
     if (!sub) {
       if (req.method === 'GET') {
@@ -5685,7 +5896,7 @@ export class FakeBackend {
         if (body.expected_revision !== item.revision) {
           return jsonErr(
             409,
-            'REVISION_CONFLICT',
+            'common.revision_conflict',
             `Expected revision ${body.expected_revision}, got ${item.revision}`,
           );
         }
@@ -5779,7 +5990,7 @@ export class FakeBackend {
         }
         const body = (req.body ?? {}) as Partial<CreateWorkItemCommentInput>;
         if (!body.body || !body.body.trim()) {
-          return jsonErr(422, 'A0005', 'body is required');
+          return jsonErr(422, 'common.validation_error', 'body is required');
         }
         const comment: WorkItemCommentView = {
           id: this.#nextId('wicmt'),
@@ -5818,7 +6029,7 @@ export class FakeBackend {
         if (!found) {
           return jsonErr(
             404,
-            'RESOURCE_NOT_FOUND',
+            'common.not_found',
             `Attachment ${decoded} not found`,
           );
         }
@@ -5873,7 +6084,7 @@ export class FakeBackend {
       if (!subId && req.method === 'POST') {
         const body = (req.body ?? {}) as Partial<CreateWorkItemDependencyInput>;
         if (!body.depends_on_item_id || body.depends_on_item_id === item.id) {
-          return jsonErr(409, 'ITEM_DEPENDENCY_CYCLE', 'Self-dependency');
+          return jsonErr(409, 'common.conflict', 'Self-dependency');
         }
         const dep: WorkItemDependencyView = {
           item_id: item.id,
@@ -5892,7 +6103,7 @@ export class FakeBackend {
       }
     }
 
-    return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Work item sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Work item sub-route not found');
   }
 
   // ---- B2. Bot Folders（左侧栏单层文件夹内存后端） ----
@@ -5962,7 +6173,7 @@ export class FakeBackend {
         if (!name || name.length > 64) {
           return jsonErr(
             400,
-            'INVALID_REQUEST',
+            'common.invalid_request',
             'Folder name must be 1..64 characters',
           );
         }
@@ -5972,7 +6183,7 @@ export class FakeBackend {
         for (const bid of rawBotIds) {
           const found = this.bots.find((b) => b.id === bid && !b.archived_at);
           if (!found) {
-            return jsonErr(404, 'RESOURCE_NOT_FOUND', `Bot not found: ${bid}`);
+            return jsonErr(404, 'common.not_found', `Bot not found: ${bid}`);
           }
         }
         const created = this.seedBotFolder({
@@ -6004,7 +6215,7 @@ export class FakeBackend {
         }
         return jsonOk(created, 201);
       }
-      return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+      return jsonErr(405, 'common.method_not_allowed', 'Method not allowed');
     }
 
     if (folderId === 'reorder' && !sub && req.method === 'POST') {
@@ -6015,7 +6226,11 @@ export class FakeBackend {
       const seen = new Set<string>();
       for (const fid of orderedIds) {
         if (seen.has(fid)) {
-          return jsonErr(400, 'INVALID_REQUEST', `Duplicate folder id: ${fid}`);
+          return jsonErr(
+            400,
+            'common.invalid_request',
+            `Duplicate folder id: ${fid}`,
+          );
         }
         seen.add(fid);
       }
@@ -6025,7 +6240,7 @@ export class FakeBackend {
         if (!byId.has(fid)) {
           return jsonErr(
             404,
-            'RESOURCE_NOT_FOUND',
+            'common.not_found',
             `Bot folder not found: ${fid}`,
           );
         }
@@ -6059,7 +6274,7 @@ export class FakeBackend {
     if (!folder) {
       return jsonErr(
         404,
-        'RESOURCE_NOT_FOUND',
+        'common.not_found',
         `Bot folder not found: ${folderId}`,
       );
     }
@@ -6071,7 +6286,11 @@ export class FakeBackend {
           typeof body.expected_revision === 'number' &&
           body.expected_revision !== folder.revision
         ) {
-          return jsonErr(409, 'REVISION_CONFLICT', 'Folder revision conflict');
+          return jsonErr(
+            409,
+            'common.revision_conflict',
+            'Folder revision conflict',
+          );
         }
         const now = this.stamp();
         let mutated = false;
@@ -6080,7 +6299,7 @@ export class FakeBackend {
           if (!trimmed || trimmed.length > 64) {
             return jsonErr(
               400,
-              'INVALID_REQUEST',
+              'common.invalid_request',
               'Folder name must be 1..64 characters',
             );
           }
@@ -6149,7 +6368,7 @@ export class FakeBackend {
         );
         return new Response(null, { status: 204 });
       }
-      return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+      return jsonErr(405, 'common.method_not_allowed', 'Method not allowed');
     }
 
     if (sub === 'mark-read' && req.method === 'POST') {
@@ -6201,7 +6420,7 @@ export class FakeBackend {
       return jsonOk({ folder_id: folderId, marked_session_count: marked });
     }
 
-    return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Bot folder sub-route not found');
+    return jsonErr(404, 'common.not_found', 'Bot folder sub-route not found');
   }
 
   #handleGlobalRules(req: FakeRequest): Response {
@@ -6220,7 +6439,11 @@ export class FakeBackend {
         expected_etag?: string;
       };
       if (body.expected_etag !== undefined && body.expected_etag !== etag) {
-        return jsonErr(409, 'CONFLICT', 'RULES.md ETag conflict');
+        return jsonErr(
+          409,
+          'common.revision_conflict',
+          'RULES.md ETag conflict',
+        );
       }
       const next = body.content ?? '';
       this.globalRulesContent = next;
@@ -6234,7 +6457,7 @@ export class FakeBackend {
         updated_at: this.globalRulesUpdatedAt,
       });
     }
-    return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Unsupported method');
+    return jsonErr(405, 'common.method_not_allowed', 'Unsupported method');
   }
 
   #estimateMockTokens(text: string): number {

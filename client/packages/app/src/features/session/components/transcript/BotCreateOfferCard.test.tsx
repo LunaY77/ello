@@ -762,14 +762,19 @@ describe('BotCreateOfferCard & steps aggregation', () => {
             }
             return new Response(
               JSON.stringify({
-                error: {
-                  code: 'CONFLICT',
-                  message: 'Offer already cancelled',
-                },
+                type: 'urn:ello:error:collab.already_resolved',
+                title: 'Already Resolved',
+                status: 409,
+                code: 'collab.already_resolved',
+                detail: 'Offer already cancelled',
+                origin: 'client',
+                retryable: false,
               }),
               {
                 status: 409,
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/problem+json; charset=utf-8',
+                },
               },
             );
           }

@@ -165,7 +165,9 @@ function extractConflictDetails(
 }
 
 function isIdempotencyConflictError(reason: unknown): boolean {
-  return reason instanceof ApiError && reason.code === 'IDEMPOTENCY_CONFLICT';
+  return (
+    reason instanceof ApiError && reason.code === 'common.idempotency_conflict'
+  );
 }
 
 function isChoiceConflictError(reason: unknown): boolean {
@@ -174,9 +176,8 @@ function isChoiceConflictError(reason: unknown): boolean {
   if (reason instanceof ApiError) {
     return (
       reason.status === 409 ||
-      reason.code === 'INBOX_ALREADY_RESOLVED' ||
-      reason.code === 'B2013' ||
-      reason.code === 'A0010'
+      reason.code === 'collab.already_resolved' ||
+      reason.code === 'common.revision_conflict'
     );
   }
   return false;
@@ -321,11 +322,11 @@ export function LiveDecisionCard({
           { idempotencyKey: params.idempotencyKey },
         );
       } catch (firstErr) {
-        // FakeBackend 单测要求非空 body（A0005），仅在纯附件提交命中时回退文件名列表
+        // 纯附件提交遇到后端非空 body 校验拒绝（common.validation_error）时，自动回退文件名列表
         if (
           firstErr instanceof ApiError &&
           firstErr.status === 422 &&
-          firstErr.code === 'A0005' &&
+          firstErr.code === 'common.validation_error' &&
           params.body === '' &&
           params.fallbackAttachmentNames
         ) {

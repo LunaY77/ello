@@ -129,6 +129,7 @@ flowchart LR
 | `no-duplicate-handler-helper` / `no-fake-model-anchor` / `no-dal-adapters` | `cmd/archcheck` | 禁止在 `biz/pack` 外重复手写 JSON 解码/响应辅助函数、禁止伪造空引用锚点、禁止 `biz/dal/adapters/` 二次包装 | 统一错误处理信封，消除冗余胶水层 |
 | `no-stubs` / `no-internal-code-ids` | `cmd/archcheck` | `server/` 与 `cli/` 非生成生产源码严禁残留未实现占位标记（如待办注释、`not implemented`、`ErrNotImplemented`）及内部跟踪编号 | 杜绝半截空壳接口合入主干 |
 | `max-main-lines` | `cmd/archcheck` | 仅限制 `server/cmd/ello-server/main.go <= 120` 行 | 保持二进制入口极薄，防止业务逻辑倒灌进 `main` |
+| `errno-no-inline-spec` / `errno-domain-owner` / `errno-openapi-sync` / `errno-client-sync` | `cmd/archcheck` | 禁止在 `pkg/errno` 外内联构造 `errno.Spec`、校验领域归属边界、校验 `server/pkg/errno` 35 项规范码与 `docs/openapi.json` `ErrorCode` 及前端 `client/packages/app/src/lib/errors.ts` 中英双语词典 100% 同步零残留 | 保证前后端错误码唯一真源、零私自造码与零漏译漂移 |
 | `ci-skills-paths` / `skills-generated-sync` / `skills-shared-stub-include` / `skills-token-budget` / `skills-released-digests` + `skillgen --check` | `cmd/archcheck` + `cli/tools/skillgen` + `cli` 单测 | 6 条技能与契约防漂移门禁：校验 CI 触发路径覆盖 `skills/**` / `skills-src/**` / `resources/skills/**`、`skills-src` 产物与 `openapi.json.gz` 字节零漂移、存根唯一共享块引用、Token 预算硬上限（存根 `<= 1,000` / `<= 800`、主指南 `<= 2,800`、参考册 `<= 3,200`）、命令树与引用交叉完整性，以及 `released-digests.json` 只增不减单调性（详见 [AX-First CLI 与技能分发架构](../backend/cli-ax-and-skills-architecture.md)） | 彻底消灭手写手册、内嵌 OpenAPI 与真实 CLI 命令树之间的漂移 |
 | `golangci-lint fmt --diff` | `check_arch.sh` | 双 Go 模块（`server/` 与 `cli/`）格式与导入分组（标准库 / 第三方 / 本模块三段式）必须零差异 | 保证全仓代码排版统一 |
 

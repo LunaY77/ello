@@ -198,15 +198,13 @@ export function sanitizeBotAvatarRef(
 }
 
 const RETRYABLE_BOT_REVISION_CONFLICT_CODES = new Set([
-  'REVISION_CONFLICT',
-  'CONFLICT_REVISION',
-  'B2013',
+  'common.revision_conflict',
 ]);
 
 /**
  * 精准判断 `PATCH /v1/bots/{id}` 返回的 409 是否属于可单次自愈重试的乐观锁版本冲突：
- * - 放行 `REVISION_CONFLICT` / `CONFLICT_REVISION` / `B2013` 或无细分码的可重试 409；
- * - 严格排除 `BOT_NAME_CONFLICT` / `B2009` / `BOT_ARCHIVED` 等非版本业务冲突 409，杜绝盲目重放。
+ * - 放行 `common.revision_conflict` 或无细分码且 `retryable: true` 的 409；
+ * - 严格排除 `common.conflict` / `common.idempotency_conflict` 等非版本业务冲突 409，杜绝盲目重放。
  */
 export function isRetryableBotRevisionConflict(err: unknown): boolean {
   if (!(err instanceof ApiError) || err.status !== 409) {
@@ -215,7 +213,7 @@ export function isRetryableBotRevisionConflict(err: unknown): boolean {
   if (RETRYABLE_BOT_REVISION_CONFLICT_CODES.has(err.code)) {
     return true;
   }
-  if (err.code && err.code !== 'HTTP_409') {
+  if (err.code) {
     return false;
   }
   return err.retryable;

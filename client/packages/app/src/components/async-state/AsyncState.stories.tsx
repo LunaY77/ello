@@ -48,7 +48,9 @@ export const ErrorState: Story = {
     error: {
       text: '连接服务超时',
       detail: null,
-      code: 'E1002',
+      code: 'common.timeout',
+      origin: 'system',
+      retryable: true,
     },
   },
 };
@@ -60,7 +62,9 @@ export const RefreshErrorWithContent: Story = {
     error: {
       text: '刷新失败',
       detail: null,
-      code: 'E1001',
+      code: 'common.service_unavailable',
+      origin: 'system',
+      retryable: true,
     },
   },
 };

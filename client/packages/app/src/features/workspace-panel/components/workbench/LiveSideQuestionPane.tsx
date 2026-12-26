@@ -7,7 +7,7 @@
  *   不会因模拟卸载中止 `fork -> attachStream -> sendMessage` 建链流程；
  * - 命令授权事件严格消费后端 `approval.requested` 携带的真实 `inbox_item_id` / `args_hash` / `revision`，
  *   并立即 invalidate `['inbox']`，不在前端伪造任何本地审批或假回复；
- * - 当后端返回 `409` / `SESSION_BUSY` 时切换为自然中文/英文温和阻断提示，绝不暴露原始错误码。
+ * - 当后端返回 `409` / `common.resource_busy` 时切换为自然中文/英文温和阻断提示，绝不暴露原始错误码。
  */
 
 import { useQueryClient } from '@tanstack/react-query';
@@ -154,7 +154,7 @@ function extractTurnsFromRecords(
 
 function isBusyConflictError(err: unknown): boolean {
   if (err instanceof ApiError) {
-    return err.status === 409 || err.code === 'SESSION_BUSY';
+    return err.status === 409 || err.code === 'common.resource_busy';
   }
   return false;
 }
@@ -609,7 +609,7 @@ export function LiveSideQuestionPane({
               !shell.signal.aborted &&
               reqSeq === modelPatchSeqRef.current
             ) {
-              // 409 REVISION_CONFLICT：刷新服务端最新会话版本并安全重试一次。
+              // 409 common.revision_conflict：刷新服务端最新会话版本并安全重试一次。
               const fresh = await shell.api.getSession(
                 targetSideId,
                 shell.signal,

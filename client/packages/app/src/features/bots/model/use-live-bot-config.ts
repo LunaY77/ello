@@ -220,7 +220,7 @@ async function fetchAllNonArchivedBots(
  * 生产级 Bot 配置页实时数据与变更 Hook：
  * 将 `BotConfigView` 全部 6 个分区完整接线至真实 Go 控制面 API：
  * - 按 `botId` 独立通道串行化所有 Revision/ETag 写入，切换 `botId` 零异步串台；
- * - 精准识别可重试版本冲突（`REVISION_CONFLICT`），严禁盲目重试 `BOT_NAME_CONFLICT` 等非版本 409；
+ * - 精准识别可重试版本冲突（`common.revision_conflict`），严禁盲目重试 `common.conflict` 等非版本 409；
  * - GitHub 策略双路径（全量分页 `mode="all" -> "allowlist"` + 串行队列 + 失败归 `null` 不锁死）与
  *   飞书 ACL 路径（按连接器串行队列）严格分治，杜绝双击竞态与误删 404；
  * - `SOUL.md`、`MEMORY.md` 索引遗忘/6s 撤销与 `memory/*.md` 主题笔记全链路带串行互斥与 ETag/Revision 保护。

@@ -351,11 +351,11 @@ export function heldAnswered(
   if (result) input.body = '';
 }
 
-/** 服务拒绝时工具结果的第一行，去掉错误码前缀（`Error (B2101): `）。 */
+/** 服务拒绝时工具结果的第一行，去掉 `domain.reason` 错误码前缀（如 `Error (common.validation_error): `）。 */
 function rejection(raw: string, locale: Locale = 'zh-CN'): string {
   const line = raw.split('\n', 1)[0]?.trim() ?? '';
   return (
-    line.replace(/^Error \([A-Z]\d+\):\s*/, '') ||
+    line.replace(/^Error \([a-z]+\.[a-z0-9_]+\):\s*/, '') ||
     pickText(locale, DELEGATION_FAILED_FALLBACK)
   );
 }

@@ -107,7 +107,10 @@ describe('SessionView', () => {
       { type: 'function_call_output', call_id: 'c1', output: 'cancelled' },
       {
         outcome: 'failed',
-        metadata: { code: 'B2003', message: 'Agent run cancelled' },
+        metadata: {
+          code: 'session.run_cancelled',
+          message: 'Agent run cancelled',
+        },
       },
     );
     const user = userEvent.setup();
@@ -117,7 +120,7 @@ describe('SessionView', () => {
     expect(screen.queryByText(/Agent run cancelled/)).toBeNull();
     await user.click(row);
     expect(
-      await screen.findByText(/Agent run cancelled（B2003）/),
+      await screen.findByText(/Agent run cancelled（session\.run_cancelled）/),
     ).toBeInTheDocument();
   });
 

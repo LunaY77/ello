@@ -204,7 +204,7 @@ erDiagram
 | **领域服务层** | `server/biz/service/` | 11 个顶层业务域及内聚子包（如 `bot/{inbox,memory,workitem}`、`harness/{core,native,claude,codex,agy,skills}`、`orchestrate/{swarm,mailbox,automation}`） | 跨领域调用通过 `ports` 窄接口解耦，禁止环形依赖 |
 | **数据访问层** | `server/biz/dal/` | `DBPair`、`WriteTx` + Outbox、`goose` 迁移、`gorm/gen` 强类型模型与 `journal.Store` | 禁止 `biz/dal/adapters/` 二次包装；所有查询强制 `.WithContext(ctx)` |
 | **Agent 内核层** | `server/pkg/agent/` | `loop`、`provider`、`tool`、`builtin`（17 工具）、`compaction`、`mcp`、`skill` | **严禁 import `server/biz/**`**；禁止引入黑盒 Agent 框架 |
-| **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、97 项错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
+| **通用基础库** | `server/pkg/{configs,constants,envguard,errno,eventbus,keylock,netguard,pairing,proc,pty,safefs,tracer,watcher}/` | 沙箱文件 `os.Root`、进程树/Job Object 回收、伪终端、防抖文件监听、SSRF 防护、35 项规范错误码与实时脱敏 | 跨包共享基础设施，零业务域依赖 |
 | **独立 CLI** | `cli/` | `cmd/ello`、`tools/skillgen` 与 `internal/{api,clictx,commands/{collab,workbench,automation,system},output,schemadata,skillsdata,transport}`（24 命令组 / 108 条子命令） | `cli/go.mod` 严禁依赖 `server/`、GORM、SQLite、Hertz 或各大 LLM SDK |
 | **无状态节点** | `server/cmd/ello-node/` | `join` / `start` / `status` / `doctor` / `probe` / `version` | 依赖图传递闭包严禁引入 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz |
 | **薄图形客户端与桌面壳** | `client/packages/{app,desktop-contract,desktop-electron}/` | 根壳层（`LiveAppSidebar` / `LiveTopBar` / `LiveProviderQuota` / `LiveDeckOverlay`）、三层变焦路由（`/` `LiveAllBotsCanvas`、`/b/:botId` `LiveBotOverviewPage`、`/s/:sessionId` `SessionWorkbench` + `SplitWorkbenchCanvas`）、`/settings/usage` `LiveUsageSection` 与 Electron 40 冻结帧生产链路 | 仅消费 `docs/openapi.json` 生成的 `schema.d.ts` 与 SSE/WS 流；严禁在 React/Zustand 中复刻后端状态机或绕过控制面直写本地状态 |
@@ -235,7 +235,7 @@ sequenceDiagram
     App->>App: 原子发布 ~/.ello/run/server.json 与 --ready-file
     Note over App,Listeners: 正常运行期（接收宿主机/客户端 HTTP/SSE/WS 与本机回环 Agent Run /v1/* 请求）
     CLI->>App: 收到 SIGINT / SIGTERM -> 触发 5s 有界 Shutdown
-    App->>App: 1. 开启 DrainState（新写请求立即返回 503 SERVER_DRAINING）
+    App->>App: 1. 开启 DrainState（新写请求立即返回 503 common.service_unavailable）
     App->>Listeners: 2. CloseAllWS(1001) + 关闭 Hertz 与活跃 SSE 流
     App->>Sched: 3. 停止自动化/连接器/Watcher + 按 PGID / Windows Job Object 回收子进程树
     App->>DB: 4. 清理自身 run/server.json -> 关闭 ReaderDB/WriterDB -> Flush OTel Spans
@@ -251,7 +251,7 @@ sequenceDiagram
    - 在多会话并发下改写宿主机 `~/.claude` 或 `~/.codex` 的 MCP 配置文件会污染用户自身环境，且无法按单次 Run 粒度吊销权限。
    - Ello 在单一控制面 `/v1/*` 监听器上通过声明式 `(ello.auth.route_auth)` 与物理回环约束接纳单次 Run 临时令牌 `ert_*`（`ELLO_RUN_TOKEN`，绑定不可变 `RunID / SessionID / BotID / ProjectID`，Run 结束即刻作废），并由 `ello` CLI 内嵌自包含离线手册（`ello skills get ello [--reference <topic>]` 与 `ello schema`），让四大引擎零污染调用宿主能力（详见 [AX-First CLI 与自包含技能分发架构](../backend/cli-ax-and-skills-architecture.md) 与 [控制面架构](../backend/control-plane.md)）。
 2. **Swarm 派发 `active_dispatch_id` 原子 Fencing**：
-   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 STALE_DISPATCH`（业务状态机见 [跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md)）。
+   - 跨 Bot 并行派发遇到超时改派时，迟到的旧 Worker 回写会覆盖新 Worker 成果。控制库在 `WriteTx` 内强制比对 `dispatch_id == swarm_tasks.active_dispatch_id`，过期回写直接拒为 `409 common.conflict`（业务状态机见 [跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md)）。
 3. **同会话跨引擎 `session_harness_threads` 增量交接**：
    - 按 `(session_id, harness_id)` 记录各外部引擎原生引用 `native_ref` 与已同步节点锚点 `synced_up_to_node_id`。用户在同会话内来回切换引擎时，复用已有外部线程并仅同步 `synced_up_to_node_id` 之后的新增对话节点（自动剥离厂商私有加密推理块），兼顾上游缓存命中率与上下文连续性（详见 [多引擎执行协议](../backend/harness-protocols.md)）。
 

@@ -40,7 +40,7 @@ stateDiagram-v2
     StartingListeners --> Serving: 监听器 Dial 探活通过并原子发布 ~/.ello/run/server.json 与 --ready-file
 
     Serving --> Draining: 收到 SIGINT / SIGTERM 或监听异常退出 (5s 有界停机上下文)
-    Draining --> ClosingRealtime: 1. DrainState.SetDraining(true) 拦截新写请求返回 503 SERVER_DRAINING
+    Draining --> ClosingRealtime: 1. DrainState.SetDraining(true) 拦截新写请求返回 503 common.service_unavailable
     ClosingRealtime --> ReclaimingSubsystems: 2. 取消全部 SSE 流，三路 WS 网关一次性发 1001 关闭帧并 WaitGroup 等待
     ReclaimingSubsystems --> PersistingFlush: 3. 核验 PID 清理 run/server.json，停自动化/连接器/租约/PTY/引擎并清空 RunTokenStore
     PersistingFlush --> Stopped: 4. 关闭 ReaderDB 与 WriterDB -> Flush OpenTelemetry Spans
@@ -49,7 +49,7 @@ stateDiagram-v2
 
 ### 无轮询停机四项并发不变量（`server/biz/app/`）
 
-1. **写流量前置挡板（`DrainState`）**：`Shutdown` 第一步原子置位 `Drain.SetDraining(true)`。控制面写路由中间件检测到排水态后立即返回 **`503 SERVER_DRAINING`（`50302`）**，确保后续连接排空与进程树回收期间不再产生新的数据库变更或子进程派生。
+1. **写流量前置挡板（`DrainState`）**：`Shutdown` 第一步原子置位 `Drain.SetDraining(true)`。控制面写路由中间件检测到排水态后立即返回 **`503 common.service_unavailable`**，确保后续连接排空与进程树回收期间不再产生新的数据库变更或子进程派生。
 2. **零轮询 WebSocket 排空（`wsShutdownTracker`）**：通过 `atomic.Bool` 同步拦截所有新握手（含正处于认证中途的升级请求，直接回 `1001 Going Away`），调用 `Hub.CloseAllWS(1001)`、`PTYWSGateway.Shutdown` 与 `HostBridge.Close` 在锁外一次性广播关闭控制帧，并直接阻塞在 `sync.WaitGroup` 与停机 `ctx.Done()` 上，**全链路零 `time.Sleep` / 零轮询定时器**。
 3. **防误删服务发现文件**：`cleanupServerDiscoveryFile` 在 `os.OpenRoot` 沙箱内读取 `~/.ello/run/server.json`（限长 `4096` 字节并拒绝软链/非常规文件），**仅当文件内记录的 `pid == os.Getpid()` 时才执行删除**，绝不误删新拉起的守护进程实例。
 4. **`sync.Once` 幂等兜底**：`cleanupResources` 由 `shutdownOnce` 保护，无论是正常信号退出还是启动中途某个监听器绑定失败触发回滚，所有子进程组（POSIX `PGID` / Windows Job Object）、UDS 套接字文件与数据库连接池均保证且仅被释放一次。
@@ -58,13 +58,13 @@ stateDiagram-v2
 
 ## 3. Hertz 统一控制面中间件链与网络边界防护
 
-控制面单一 `*server.Hertz` 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`RESOURCE_NOT_FOUND`）与 `NoMethod`（HTTP `405`，`METHOD_NOT_ALLOWED`）全局 JSON 错误信封处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。控制面请求从外向内依次穿过 6 层防线：
+控制面单一 `*server.Hertz` 实例在全平台统一强制绑定 **`standard.NewTransporter`**（禁用 Windows 不兼容的 `netpoll`）、开启 `server.WithStreamBody(true)` 与 `server.WithHandleMethodNotAllowed(true)`，并统一注册 `NoRoute`（HTTP `404`，`common.not_found`）与 `NoMethod`（HTTP `405`，`common.method_not_allowed`）全局扁平 RFC 9457（`application/problem+json`）错误处理器（彻底消灭 `text/plain` 裸错误体，同时保留 `OPTIONS` CORS 预检 `204`）。控制面请求从外向内依次穿过 6 层防线：
 
 ```mermaid
 flowchart LR
     Req["入站 HTTP / SSE / WS 请求"] --> M1["1. RecoveryWithHook\n捕获 Panic + SecretRedactor 脱敏写日志 -> 500"]
     M1 --> M2["2. RequestID\n校验/签发 X-Request-ID (剥离控制字符防头注入)"]
-    M2 --> M3["3. NewOTelTracing\n传播 W3C traceparent / tracestate"]
+    M2 --> M3["3. NewOTelTracing\n传播 W3C traceparent / tracestate 并统一写入 X-Trace-ID 响应头"]
     M3 --> M4["4. loopbackCORSMiddleware\n受控放行本地与桌面端跨域头"]
     M4 --> M5["5. BodyLimit\n全局默认 10 MiB (413) · 宿主产物路由覆写 50 MiB"]
     M5 --> M6["6. 路由级安全链\nAuth -> RequireRole -> RequireScope -> DrainCheck -> Idempotency"]
@@ -73,13 +73,13 @@ flowchart LR
 
 关键安全细节：
 - **启动监听边界与非回环告警**：默认 `--refuse-public=true`，未显式传入 `--allow-public` 时尝试直接绑定公网网卡 IP 会在启动期被 `ValidateListenAddress` 拦截退出；当监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址（如 `0.0.0.0:18421`、`[::]:18421` 或局域网/公网网卡）时，启动期会输出一条不泄 token 的结构化 `non_loopback_listen_warning` 安全告警，提示确认宿主机防火墙或 TLS/反向代理保护。受保护业务接口统一依赖 Bearer Token 鉴权，不阻断合法反代转发流量；`middleware.ExtractRealClientIP` 严格从真实 socket `c.RemoteAddr()` 提取对端 IP，持续支撑 `RoleAgentRun` 物理回环约束与本地焦点授权。
-- **Fail-Closed 鉴权与共享幂等中间件（`middleware/route_auth.go`）**：全部 10 个路由域在 `idl/public/*.proto` 通过 `(ello.auth.route_auth)` 声明角色、Scope、幂等、流通道与写排空规则；若非 `public: true` 路由未注入 `Verifier`（`Verifier == nil`），中间件严格 fail-closed 返回 `503 SERVICE_UNAVAILABLE`；全部路由组经 `RouteMiddlewareConfig.WithSharedIdempotency()` 共享同一 `Idempotency` 锁与存储实例，防止跨路由组内存分散。
+- **Fail-Closed 鉴权与共享幂等中间件（`middleware/route_auth.go`）**：全部 10 个路由域在 `idl/public/*.proto` 通过 `(ello.auth.route_auth)` 声明角色、Scope、幂等、流通道与写排空规则；若非 `public: true` 路由未注入 `Verifier`（`Verifier == nil`），中间件严格 fail-closed 返回 `503 common.service_unavailable`；全部路由组经 `RouteMiddlewareConfig.WithSharedIdempotency()` 共享同一 `Idempotency` 锁与存储实例，防止跨路由组内存分散。
 - **同 OS 账号下本机 `api.token` 信任边界**：`~/.ello/api.token` 以 `0600` 权限落盘并经 `pkg/safefs` 校验路径祖先链无软链/Junction，代表当前操作系统登录用户的全权限本地控制面凭据（`RoleLocalAdmin`，Scope 为 `*`）。与用户处于同一 OS 账号下的本地 CLI 与客户端可读取该文件；而运行中的 Agent 子进程必须仅接收作用域收敛的单 Run 临时令牌 `ert_`（`RoleAgentRun`），且通过最小权限 Scope 与服务端归属守卫防止越权访问管理接口或他人资源。对于同一 OS 账号下具备任意本地文件读权限的不可信进程，防御隔离属于 OS 账号/容器级边界，而非应用内令牌边界。
 - **四角色与 Scope 强制隔离（`RequireRole` + `RequireScope`）**：
   - `RoleLocalAdmin`（本机 `api.token`，`*`）与 `RoleUIClient`（配对客户端 `ello_dev_*`，默认 `api:read` + `api:write` 并隐式覆盖全部控制面读写与协作 Scope）拥有完整控制面访问能力；
-  - `RoleExecutionNode`（远端执行节点，`host:bridge` + `host:artifact_upload`）仅允许接入 `WS /v1/hosts/bridge`、流票据与产物上传，访问控制面管理或终端路由一律返回 `403 FORBIDDEN`（WS 关闭码 `4403`）；
+  - `RoleExecutionNode`（远端执行节点，`host:bridge` + `host:artifact_upload`）仅允许接入 `WS /v1/hosts/bridge`、流票据与产物上传，访问控制面管理或终端路由一律返回 `403 auth.forbidden`（WS 关闭码 `4403`）；
   - `RoleAgentRun`（单 Run 内存签发的 `ert_` 令牌）强制要求物理回环（`127.0.0.1` / `::1`）或 UDS 连接（非回环直接 `403`），并经 `middleware.AssertAgentScopeHeadersMatch` 统一校验 6 个作用域请求头防伪造，仅放行最小权限集合内的 `/v1/*` 路由（详见第 5.2 节权限矩阵）。
-- **写操作幂等缓存（`Idempotency`）**：对携带 `Idempotency-Key` 的写请求在 `idempotency_keys` 表按请求指纹校验并缓存响应；相同键但请求体哈希不一致时立即返回 `409 IDEMPOTENCY_CONFLICT`。
+- **写操作幂等缓存（`Idempotency`）**：对携带 `Idempotency-Key` 的写请求在 `idempotency_keys` 表按请求指纹校验并缓存响应；相同键但请求体哈希不一致时立即返回 `409 common.idempotency_conflict`。
 
 ---
 
@@ -96,9 +96,9 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | `pack.BindOptional(c, &req)` | 可选请求体动作端点 | 请求体为空或字面量 `null` 时仅绑定并校验 Path/Query/Header；请求体非空时自动升级执行完整 `BindPatch` |
 
 四条反走私硬规则：
-1. **禁止 Body 覆盖路由参数**：`inspectBodyFields` 反射扫描 DTO 标签，凡带 `path`、`query` 或 `header` 标签（且无 `form` 标签）的导出字段一律划入大小写不敏感的 `forbidden` 集合；只要 JSON Body 中出现同名（含任意大小写变体）键，立即拒为 **`422 VALIDATION_ERROR`**。
+1. **禁止 Body 覆盖路由参数**：`inspectBodyFields` 反射扫描 DTO 标签，凡带 `path`、`query` 或 `header` 标签（且无 `form` 标签）的导出字段一律划入大小写不敏感的 `forbidden` 集合；只要 JSON Body 中出现同名（含任意大小写变体）键，立即拒为 **`422 common.validation_error`**。
 2. **顶层键严格区分大小写**：在交给 `json.Decoder` 前，先核对顶层键是否 100% 精确命中 `allowed` 集合，彻底堵死利用大小写差异绕过字段过滤的行为。
-3. **禁止多段拼接尾随 Token**：解码首个 JSON 对象后再次执行 `dec.Decode(&struct{}{})`，若未立即返回 `io.EOF`（例如夹带第二段 `{...}`），直接返回 `422 VALIDATION_ERROR`。
+3. **禁止多段拼接尾随 Token**：解码首个 JSON 对象后再次执行 `dec.Decode(&struct{}{})`，若未立即返回 `io.EOF`（例如夹带第二段 `{...}`），直接返回 `422 common.validation_error`。
 4. **关闭松散零值转换**：固定 `LooseZeroMode = false`，防止空字符串静默转为数值 `0` 或布尔 `false`。
 
 ---
@@ -153,7 +153,7 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | 工作项与产物 | `/v1/items` CRUD、`/comments`（支持 `kind="progress"`）、`/share[/:bot_id]`、`/links`、`/dependencies`、`/attachments[/:filename]`、`/artifacts*` | `items:read`、`items:write` | 读写复用工作项归属/共享 ACL；禁止 `force` 强制覆写；删除仅限自身发起（`origin_bot_id`）的工作项；评论作者锁定为自身 Bot |
 | 自动化 | `/v1/automations/constraints`、`/v1/automations[/:automation_id]` CRUD、`/enable`、`/disable`、`/run`、`/runs[/:run_id]` | `automations:read`、`automations:write` | 仅限自身 `bot_id` 所属自动化与已授权资源；禁止触发 `POST /v1/automations/events/:event_name` |
 | 项目与工作树 | `GET /v1/projects`、`GET /v1/worktrees/ps`、`GET/POST /v1/projects/:pid/worktrees`、`POST /v1/worktrees/:wid/{handover,release}` | `projects:read`、`worktrees:read`、`worktrees:write` | 严格应用三层项目可见性；创建强制绑定自身 `owner_bot_id`（支持原子 `acquire_lease` 回滚）；`handover`/`release` 校验所有权或活跃租约 |
-| 工作台 | `/v1/workbench/{list,terminals/run,terminals/read,terminals/wait,terminals/kill,browser/open,file/open,focus,stage,cleanup}` | `workbench:read`、`workbench:write`、`workbench:focus` | 强制锁定在当前 `(bot_id, session_id, worktree_id)` 作用域，跨作用域返回 `403 WORKBENCH_SCOPE_FORBIDDEN`；`/v1/workbench/focus` 对 `RoleAgentRun` 无条件强制 `focus=false` 防抢焦点 |
+| 工作台 | `/v1/workbench/{list,terminals/run,terminals/read,terminals/wait,terminals/kill,browser/open,file/open,focus,stage,cleanup}` | `workbench:read`、`workbench:write`、`workbench:focus` | 强制锁定在当前 `(bot_id, session_id, worktree_id)` 作用域，跨作用域返回 `403 auth.forbidden`；`/v1/workbench/focus` 对 `RoleAgentRun` 无条件强制 `focus=false` 防抢焦点 |
 | 跨 Bot 协作与等待 | `/v1/mail/{send,ask,inbox,reply}`、`/v1/delegate/{start,followup,status,wait,done,cancel}`、`/v1/waits`、`POST /v1/waits/:wait_id/cancel` | `collab:mail`、`collab:delegate`、`collab:wait` | 锁定发件人/协调者身份为当前 `AgentScope`，任何伪造 `from_bot_id` / `from_session_id` 请求立即返回 `403` |
 | GitHub 与审计 | `GET /v1/github/{status,pr}`、`POST /v1/github/watch-pr`、`DELETE /v1/github/watch-pr/:wait_id`、`GET /v1/connectors/audit-logs` | `github:read`、`github:write` | 校验 Bot 级 GitHub 策略白名单并写入调用审计；`watch-pr` 仅允许操作自身 Bot；审计日志限定 `kind=github` 且为自身 `bot_id` |
 

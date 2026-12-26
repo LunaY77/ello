@@ -203,7 +203,10 @@ describe('Transcript', () => {
       new RecordBuilder()
         .runStarted()
         .owner('hi', 1)
-        .runEnded('failed', { code: 'C1003', message: 'rate limited' })
+        .runEnded('failed', {
+          code: 'common.upstream_rate_limited',
+          message: 'rate limited',
+        })
         .runStarted()
         .runEnded('cancelled')
         .runStarted()
@@ -212,7 +215,7 @@ describe('Transcript', () => {
     );
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent('rate limited');
-    expect(alert).toHaveTextContent('C1003');
+    expect(alert).toHaveTextContent('common.upstream_rate_limited');
     expect(screen.getByText(/任务已取消/)).toBeInTheDocument();
     expect(screen.getByText(/任务被服务重启打断/)).toBeInTheDocument();
   });
@@ -349,7 +352,10 @@ describe('Transcript', () => {
       )
       .result('apr-b', 'waiting', { approval_id: 77 })
       .text('需要你确认危险命令并修复失败用例。')
-      .runEnded('failed', { code: 'C1003', message: 'rate limited' })
+      .runEnded('failed', {
+        code: 'common.upstream_rate_limited',
+        message: 'rate limited',
+      })
       .build();
 
     const { unmount } = show(records, { noiseLevel: 'hide_successful' });
@@ -357,14 +363,18 @@ describe('Transcript', () => {
     expect(screen.getByText(/已隐藏 1 步常规过程/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('C1003');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'common.upstream_rate_limited',
+    );
     unmount();
 
     show(records, { noiseLevel: 'zen' });
     expect(screen.queryByText('README.md')).toBeNull();
     expect(screen.getByRole('button', { name: /pytest/ })).toBeInTheDocument();
     expect(screen.getByRole('group', { name: '审批 #77' })).toBeInTheDocument();
-    expect(screen.getByRole('alert')).toHaveTextContent('C1003');
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'common.upstream_rate_limited',
+    );
     expect(
       screen.getByText('需要你确认危险命令并修复失败用例。'),
     ).toBeInTheDocument();
@@ -605,9 +615,12 @@ describe('Transcript', () => {
     const runErrors: StreamRunError[] = [
       {
         runId,
-        code: 'INTERNAL_ERROR',
+        code: 'common.internal_error',
         message:
           'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+        origin: 'system',
+        retryable: false,
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
         at: '2026-12-11T10:21:00.000Z',
         seq: 12,
       },
@@ -625,7 +638,14 @@ describe('Transcript', () => {
 
     const card = screen.getByTestId('run-error-card');
     expect(card).toHaveTextContent('任务失败');
-    expect(card).toHaveTextContent('INTERNAL_ERROR');
+    expect(card).toHaveTextContent('common.internal_error');
+    expect(screen.getByTestId('run-error-origin')).toHaveTextContent(
+      '本机服务',
+    );
+    expect(screen.getByTestId('run-error-trace-anchor')).toHaveAttribute(
+      'title',
+      '4bf92f3577b34da6a3ce929d0e0e4736',
+    );
     expect(card).toHaveTextContent(
       'full_access mode requires ExecutionBoundary.allow_full_access=True.',
     );
@@ -763,14 +783,17 @@ describe('Transcript', () => {
     expect(screen.queryByRole('group', { name: '正在输出的回答' })).toBeNull();
   });
 
-  it('respects English locale without leaking Chinese status labels or INTERNAL_ERROR summary in Transcript', () => {
+  it('respects English locale without leaking Chinese status labels or common.internal_error summary in Transcript', () => {
     getPrefsActions().setLocale('en');
     const records = new RecordBuilder('s-en')
       .runStarted()
       .owner('Hello', 1)
       .runEnded('failed', {
-        code: 'INTERNAL_ERROR',
+        code: 'common.internal_error',
         message: 'full_access mode requires allow_full_access=True',
+        origin: 'system',
+        retryable: false,
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
       })
       .build();
 
@@ -786,6 +809,7 @@ describe('Transcript', () => {
     expect(screen.getByRole('log', { name: 'Transcript' })).toBeInTheDocument();
     const card = screen.getByTestId('run-error-card');
     expect(card).toHaveTextContent('Run failed');
+    expect(card).toHaveTextContent('Local service');
     expect(card).toHaveTextContent('Internal server error');
     expect(card).toHaveTextContent(
       'full_access mode requires allow_full_access=True',
@@ -795,6 +819,37 @@ describe('Transcript', () => {
 
     // 恢复默认中文避免影响后续用例
     getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('renders RunErrorCard origin badge, /compact hint, retry trigger, and copyable trace anchor', async () => {
+    getPrefsActions().setLocale('zh-CN');
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+
+    renderWithProviders(
+      <RunErrorCard
+        errorCode="harness.context_overflow"
+        errorMessage="Context window exceeded"
+        origin="client"
+        retryable={true}
+        retryAfterSeconds={10}
+        hint="Run /compact to compress history or start a new session."
+        traceId="4bf92f3577b34da6a3ce929d0e0e4736"
+        onRetry={onRetry}
+      />,
+    );
+
+    expect(screen.getByTestId('run-error-origin')).toHaveTextContent(
+      '用户/配置',
+    );
+    expect(screen.getByTestId('run-error-hint')).toHaveTextContent('/compact');
+    await user.click(screen.getByTestId('run-error-retry'));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    const anchor = screen.getByTestId('run-error-trace-anchor');
+    expect(anchor).toHaveAttribute('title', '4bf92f3577b34da6a3ce929d0e0e4736');
+    await user.click(anchor);
+    expect(anchor).toHaveTextContent('已复制');
   });
 
   it('collapses unknown errorCode long error messages by default and toggles expand/collapse', async () => {

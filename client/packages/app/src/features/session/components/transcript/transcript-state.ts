@@ -223,7 +223,7 @@ export interface AuthFailureBannerMatch {
 }
 
 /**
- * 判断当前会话的最新一轮 Run 是否因 `HARNESS_AUTH_REQUIRED` 失败：
+ * 判断当前会话的最新一轮 Run 是否因 `harness.auth_required` 失败：
  * - 优先采信最新落盘的 `lastEndedStep`；
  * - 历史 `runErrors` 中的流式认证报错仅在尚无 `lastEndedStep` 或 `runId` 精确匹配最新失败 Run 时生效，
  *   防止后续新 Run 正常完成后仍误弹旧的未登录拦截横幅。
@@ -243,7 +243,7 @@ export function resolveAuthRequiredFailure(
 ): AuthFailureBannerMatch | null {
   if (
     lastEndedStep?.status === 'failed' &&
-    lastEndedStep.errorCode === 'HARNESS_AUTH_REQUIRED'
+    lastEndedStep.errorCode === 'harness.auth_required'
   ) {
     return {
       runKey: lastEndedStep.runId ?? 'auth_required',
@@ -252,7 +252,7 @@ export function resolveAuthRequiredFailure(
   }
   const latestAuthStreamError = [...runErrors]
     .reverse()
-    .find((err) => err.code === 'HARNESS_AUTH_REQUIRED');
+    .find((err) => err.code === 'harness.auth_required');
   if (!latestAuthStreamError) return null;
   const belongsToLatestRun =
     lastEndedStep === null ||

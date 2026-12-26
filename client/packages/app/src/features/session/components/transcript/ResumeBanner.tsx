@@ -53,7 +53,7 @@ const DEFAULT_FALLBACKS: readonly FallbackModelOption[] = [
 ];
 
 /**
- * 中断 / `MODEL_UNAVAILABLE` / `HARNESS_AUTH_REQUIRED` 结构化恢复横幅（FE-P1-6 / D3 / D12 / RFC-1C §2.3）：
+ * 中断 / `harness.model_unavailable` / `harness.auth_required` 结构化恢复横幅：
  * - 服务重启中断时一键 `▶ Resume`；
  * - 模型不可用时支持原地切换 `fallback_model` 并诚实标注跨引擎 `Context handoff pending`；
  * - Antigravity `-32000` 未登录拦截时就地展开 `<AgySignInCard />`，登录成功后一键重试上一条消息。
@@ -133,7 +133,7 @@ export function ResumeBanner({
                   </span>
                   {!authCompleted && (
                     <span className="font-mono text-2xs text-muted-foreground">
-                      HARNESS_AUTH_REQUIRED
+                      harness.auth_required
                     </span>
                   )}
                 </div>
@@ -279,7 +279,7 @@ export function ResumeBanner({
                 <span className="font-medium text-foreground">{title}</span>
                 {isUnavailable && (
                   <span className="font-mono text-2xs text-destructive">
-                    MODEL_UNAVAILABLE
+                    harness.model_unavailable
                   </span>
                 )}
               </div>

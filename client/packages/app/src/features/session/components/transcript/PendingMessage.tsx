@@ -13,8 +13,8 @@ import { getConnectionActions, type Outgoing } from '@/store/connection';
  * 发出去、记录里还没出现的一条消息。状态：
  * - `sending`：请求还没回来；
  * - `queued`：服务收下了（202），等任务把它交给模型；
- * - `failed`：发送失败，可以用同一个 client_id 重发；
- * - `rejected`：服务拒绝（403、400、413），重发也不会成功，只能放弃；
+ * - `failed`：可重试发送失败（`error.retryable !== false` 或网络异常），可以用同一个 client_id 重发；
+ * - `rejected`：不可重试拒绝（`error.retryable === false`），重发也不会成功，只能放弃；
  * - `dropped`：服务收下了但没交给模型就结束了（例如模型配置出错）。同一个 client_id 重发会被当成重复消息，
  *   所以“重新发送”换一个新的 client_id 当作新消息发出，原来那条移除；也可以放弃。
  */
@@ -100,7 +100,13 @@ function Status({
     case 'failed':
     case 'rejected':
     case 'dropped': {
-      const statusLabel = pick(STATUS_TEXT[item.status]);
+      const canRetry =
+        item.status === 'failed' && item.error?.retryable !== false;
+      const statusLabel = pick(
+        STATUS_TEXT[
+          item.status === 'failed' && !canRetry ? 'rejected' : item.status
+        ],
+      );
       return (
         <span role="alert" className="flex items-center gap-2 text-destructive">
           <span>
@@ -111,7 +117,7 @@ function Status({
                 })
               : statusLabel}
           </span>
-          {item.status === 'failed' && (
+          {canRetry && (
             <button
               type="button"
               onClick={onRetry}

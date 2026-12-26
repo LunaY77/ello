@@ -132,7 +132,7 @@ export interface ToolView {
   input: unknown;
 }
 
-const RUN_CANCELLED = 'B2003';
+const RUN_CANCELLED = 'session.run_cancelled';
 /** 打开会话时给未配对调用补的结果（契约 §4.5）。 */
 export const INTERRUPTED_OUTPUT =
   'Session interrupted; the tool call may or may not have run.';

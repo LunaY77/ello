@@ -1022,7 +1022,7 @@ function LiveDeckOverlaySession({
         if (
           firstErr instanceof ApiError &&
           firstErr.status === 422 &&
-          firstErr.code === 'A0005' &&
+          firstErr.code === 'common.validation_error' &&
           params.body === '' &&
           params.fallbackNames
         ) {

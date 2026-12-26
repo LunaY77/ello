@@ -528,18 +528,22 @@ describe('deck-live-helpers', () => {
     resetPersistedDeckDrafts();
   });
 
-  it('distinguishes 409 IDEMPOTENCY_CONFLICT from already-resolved conflicts and includes revision in structured fingerprint', () => {
+  it('distinguishes 409 common.idempotency_conflict from already-resolved conflicts and includes revision in structured fingerprint', () => {
     const idemConflict = new ApiError(
       409,
-      'IDEMPOTENCY_CONFLICT',
+      'common.idempotency_conflict',
       'Body mismatch',
     );
     const alreadyResolved = new ApiError(
       409,
-      'INBOX_ALREADY_RESOLVED',
+      'collab.already_resolved',
       'Already resolved',
     );
-    const conflictCodeError = new ApiError(409, 'B2013', 'Conflict');
+    const conflictCodeError = new ApiError(
+      409,
+      'common.revision_conflict',
+      'Conflict',
+    );
 
     expect(isIdempotencyConflictError(idemConflict)).toBe(true);
     expect(isDeckConflictError(idemConflict)).toBe(false);

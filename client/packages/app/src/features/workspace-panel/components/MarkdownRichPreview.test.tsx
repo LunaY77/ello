@@ -269,11 +269,19 @@ flowchart LR
           return Promise.resolve(
             new Response(
               JSON.stringify({
-                error: { code: 'NOT_FOUND', message: 'AGENTS.md not found' },
+                type: 'urn:ello:error:common.not_found',
+                title: 'Not Found',
+                status: 404,
+                code: 'common.not_found',
+                detail: 'AGENTS.md not found',
+                origin: 'client',
+                retryable: false,
               }),
               {
                 status: 404,
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                  'Content-Type': 'application/problem+json; charset=utf-8',
+                },
               },
             ),
           );

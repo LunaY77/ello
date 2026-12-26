@@ -30,15 +30,16 @@ import {
   extractSoulEditProposalFromNotice,
   parseSoulProposalStatus,
 } from '@/features/approvals';
-import type {
-  BotCreateOfferProposal,
-  BotOfferStatus,
-  BotPermissionMode,
-  HarnessId,
-  InputContent,
-  ReasoningEffort,
-  RecordLine,
-  Timestamp,
+import {
+  extractProblemDetail,
+  type BotCreateOfferProposal,
+  type BotOfferStatus,
+  type BotPermissionMode,
+  type HarnessId,
+  type InputContent,
+  type ReasoningEffort,
+  type RecordLine,
+  type Timestamp,
 } from '@/lib/api';
 
 export * from './step-types';
@@ -569,8 +570,14 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
         at: line.data.at,
       });
       break;
-    case 'run.ended':
+    case 'run.ended': {
       if (state.openRun === line.data.run_id) state.openRun = null;
+      const problem = extractProblemDetail(line.data);
+      const errorCode = problem?.code ?? line.data.error_code ?? null;
+      const errorMessage =
+        (problem?.detail ? problem.detail : null) ??
+        line.data.error_message ??
+        null;
       state.steps.push({
         kind: 'run.ended',
         key,
@@ -579,13 +586,21 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
         at: line.data.at,
         startedAt: state.runStarts.get(line.data.run_id) ?? null,
         status: line.data.status,
-        errorCode: line.data.error_code ?? null,
-        errorMessage: line.data.error_message ?? null,
+        errorCode,
+        errorMessage,
+        errorOrigin: problem?.origin ?? null,
+        errorRetryable: problem?.retryable ?? null,
+        errorRetryAfterSeconds: problem?.retryAfterSeconds ?? null,
+        errorHint: problem?.hint ?? null,
+        errorRequestId: problem?.requestId ?? null,
+        errorTraceId: problem?.traceId ?? null,
+        errorDetails: problem?.details ?? null,
         text: state.runTexts.join('\n\n'),
         changedFiles: parseChangedFiles(line.data),
       });
       state.runTexts = [];
       break;
+    }
     case 'compaction':
       state.steps.push({
         kind: 'compaction',

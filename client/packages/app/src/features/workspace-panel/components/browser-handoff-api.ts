@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
 import {
-  ApiError,
   createIdempotencyKey,
+  errorFromResponse,
   isAbort,
   NetworkError,
   normalizeBaseUrl,
@@ -109,50 +109,6 @@ function parseMutationEnvelope(raw: unknown): {
   return { tab: parseTabState(raw) };
 }
 
-const ApiErrorEnvelopeSchema = z.object({
-  error: z.object({
-    code: z.string(),
-    message: z.string().optional(),
-    retryable: z.boolean().optional(),
-    details: z.unknown().optional(),
-  }),
-});
-
-async function apiErrorFromResponse(
-  response: Response,
-  signal?: AbortSignal,
-): Promise<ApiError> {
-  if (signal?.aborted) {
-    throw new DOMException('Aborted', 'AbortError');
-  }
-  let raw: unknown = null;
-  if (!response.bodyUsed) {
-    try {
-      raw = await response.json();
-    } catch (error) {
-      if (signal?.aborted || isAbort(error)) throw error;
-    }
-  }
-  const parsed = ApiErrorEnvelopeSchema.safeParse(raw);
-  if (parsed.success) {
-    const { code, message, details, retryable } = parsed.data.error;
-    return new ApiError(
-      response.status,
-      code,
-      message ?? response.statusText,
-      details,
-      retryable ?? response.status === 409,
-    );
-  }
-  return new ApiError(
-    response.status,
-    response.status === 409 ? 'CONFLICT' : 'HTTP_ERROR',
-    response.statusText || `HTTP ${response.status}`,
-    undefined,
-    response.status === 409 || response.status === 503,
-  );
-}
-
 export interface CreateBrowserHandoffApiOptions {
   baseUrl: string;
   getToken: () => Promise<string | null>;
@@ -221,7 +177,7 @@ export function createBrowserHandoffApi({
       { method: 'GET', signal },
     );
     if (!response.ok) {
-      throw await apiErrorFromResponse(response, signal);
+      throw await errorFromResponse(response, signal);
     }
     return parseTabState(await response.json());
   };
@@ -248,7 +204,7 @@ export function createBrowserHandoffApi({
       return { tab: latest, conflicted: true };
     }
     if (!response.ok) {
-      throw await apiErrorFromResponse(response, params.signal);
+      throw await errorFromResponse(response, params.signal);
     }
     const envelope = parseMutationEnvelope(await response.json());
     return {
@@ -280,7 +236,7 @@ export function createBrowserHandoffApi({
       return { tab: latest, conflicted: true };
     }
     if (!response.ok) {
-      throw await apiErrorFromResponse(response, params.signal);
+      throw await errorFromResponse(response, params.signal);
     }
     const envelope = parseMutationEnvelope(await response.json());
     return {

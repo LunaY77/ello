@@ -56,6 +56,7 @@ export function AsyncState({
     );
   }
   if (!hasContent && status === 'error') {
+    const showRetry = error?.retryable !== false;
     return (
       <div
         className={cn(
@@ -79,9 +80,11 @@ export function AsyncState({
             </span>
           )}
         </p>
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          {pick({ zh: '重试', en: 'Retry' })}
-        </Button>
+        {showRetry && (
+          <Button variant="outline" size="sm" onClick={onRetry}>
+            {pick({ zh: '重试', en: 'Retry' })}
+          </Button>
+        )}
       </div>
     );
   }
