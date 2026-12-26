@@ -1128,7 +1128,7 @@ export const STORY_MEMORY_FACTS: readonly BotConfigMemoryFact[] = [
   {
     id: 'm15',
     date: '2026-12-16',
-    source: { zh: '协作规范', en: 'Workflow' },
+    source: { zh: '协作规范', en: 'Collaboration' },
     text: {
       zh: 'SOUL.md 动辄 150–300 行，配置页中必须提供全幅无遮挡阅读/编辑画布与预览源码切换，不限高滚动。',
       en: 'SOUL.md regularly spans 150–300 lines and needs a full-bleed reading/editing canvas with Preview/Source toggle and no small fixed-height box.',

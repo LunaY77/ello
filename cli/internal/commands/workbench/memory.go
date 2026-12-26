@@ -121,7 +121,7 @@ func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 				resp, lErr := client.ListBotMemory(cmd.Context(), &api.ListBotMemoryRequest{
 					BotId:  botID,
 					Cursor: strings.TrimSpace(page.Cursor),
-					Limit:  page.Limit,
+					Limit:  api.PositiveInt32Ptr(page.Limit),
 				})
 				if lErr != nil {
 					return lErr
@@ -130,12 +130,12 @@ func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 					resp.Items = []api.MemoryTopicItem{}
 				}
 				payload = resp
-				nextCursor = resp.NextCursor
+				nextCursor = api.DerefStr(resp.NextCursor)
 			} else {
 				resp, lErr := client.ListProjectMemory(cmd.Context(), &api.ListProjectMemoryRequest{
 					ProjectId: projectID,
 					Cursor:    strings.TrimSpace(page.Cursor),
-					Limit:     page.Limit,
+					Limit:     api.PositiveInt32Ptr(page.Limit),
 				})
 				if lErr != nil {
 					return lErr
@@ -144,7 +144,7 @@ func newMemoryListCmd(rt *clictx.Runtime) *cobra.Command {
 					resp.Items = []api.MemoryTopicItem{}
 				}
 				payload = resp
-				nextCursor = resp.NextCursor
+				nextCursor = api.DerefStr(resp.NextCursor)
 			}
 			return rt.WriteResult(cmd, payload, clictx.NextPageOptions("ello memory list --scope "+scope, nextCursor, page.Limit))
 		}),
@@ -193,21 +193,21 @@ func newMemorySearchCmd(rt *clictx.Runtime) *cobra.Command {
 			req := &api.PublicMemorySearchRequest{
 				Query: resolvedQuery,
 				Scope: scope,
-				Limit: limit,
+				Limit: api.PositiveInt32Ptr(limit),
 			}
 			if !caller.IsAgentRun {
 				botID, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, scope, botRef, projectRef, "ello memory search")
 				if rErr != nil {
 					return rErr
 				}
-				req.BotId = botID
-				req.ProjectId = projectID
+				req.BotId = api.NonEmptyPtr(botID)
+				req.ProjectId = api.NonEmptyPtr(projectID)
 			} else if scope == "project" && strings.TrimSpace(projectRef) != "" {
 				_, projectID, rErr := resolveMemoryScopeTarget(cmd, rt, client, &caller, "project", "", projectRef, "ello memory search")
 				if rErr != nil {
 					return rErr
 				}
-				req.ProjectId = projectID
+				req.ProjectId = api.NonEmptyPtr(projectID)
 			}
 			resp, err := client.SearchPublicMemory(cmd.Context(), req)
 			if err != nil {
@@ -344,15 +344,15 @@ func newMemoryWriteCmd(rt *clictx.Runtime) *cobra.Command {
 					return client.PutBotMemoryTopic(cmd.Context(), &api.PutBotMemoryTopicRequest{
 						BotId:            botID,
 						Topic:            resolvedTopic,
-						Content:          resolvedContent,
-						ExpectedRevision: cleanRev,
+						Content:          api.Ptr(resolvedContent),
+						ExpectedRevision: api.NonEmptyPtr(cleanRev),
 					})
 				}
 				return client.PutProjectMemoryTopic(cmd.Context(), &api.PutProjectMemoryTopicRequest{
 					ProjectId:        projectID,
 					Topic:            resolvedTopic,
-					Content:          resolvedContent,
-					ExpectedRevision: cleanRev,
+					Content:          api.Ptr(resolvedContent),
+					ExpectedRevision: api.NonEmptyPtr(cleanRev),
 				})
 			})
 		}),

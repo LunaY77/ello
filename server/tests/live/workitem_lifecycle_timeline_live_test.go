@@ -247,7 +247,7 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 				writeChunk(toolCallSSE("l-369-9", "call_369_spawn", fmt.Sprintf(`ello delegate start --to WorkerTimeline369 --title "执行六类动态联调" --item %s`, curItem)))
 			case extractToolOut(reqPayload.Messages, "call_369_watch_cancel") == "":
 				// Explicit --item watch-pr followed by unwatch.
-				writeChunk(toolCallSSE("l-369-10", "call_369_watch_cancel", fmt.Sprintf(`ello github watch-pr LunaY77/ello#368 --item %s --json`, curItem)))
+				writeChunk(toolCallSSE("l-369-10", "call_369_watch_cancel", fmt.Sprintf(`ello automation watch-pr LunaY77/ello#368 --item %s --json`, curItem)))
 			case extractToolOut(reqPayload.Messages, "call_369_unwatch") == "":
 				// Simulate a slow step after swarm spawn so WorkerTimeline369's
 				// `swarm complete` deterministically injects `settled with status=completed`
@@ -259,10 +259,10 @@ func TestL1WorkItemAutoLifecycleTimelineAllSixCategories(t *testing.T) {
 					case <-time.After(15 * time.Second):
 					}
 				})
-				writeChunk(toolCallSSE("l-369-11", "call_369_unwatch", fmt.Sprintf(`ello github unwatch %s --json`, curCancelWID)))
+				writeChunk(toolCallSSE("l-369-11", "call_369_unwatch", fmt.Sprintf(`ello automation unwatch %s --json`, curCancelWID)))
 			case extractToolOut(reqPayload.Messages, "call_369_watch_fire") == "":
 				// Omit --item so server auto-resolves the unique active work item bound to this session!
-				writeChunk(toolCallSSE("l-369-12", "call_369_watch_fire", `ello github watch-pr LunaY77/ello#369 --json`))
+				writeChunk(toolCallSSE("l-369-12", "call_369_watch_fire", `ello automation watch-pr LunaY77/ello#369 --json`))
 			default:
 				mu.Lock()
 				phase1Completed = true

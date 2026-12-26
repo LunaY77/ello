@@ -56,7 +56,7 @@ ello/
 ### Go 服务层子包内聚与文件组织准则
 
 为保证业务代码高内聚与可读性、避免出现零注释的 `*_helpers.go` / `*_update.go` 碎片文件，`server/` 与 `cli/` 统一执行以下组织标准：
-- **按业务子域划分清晰子包**：复杂业务域按高内聚子域拆分子包（如 `biz/service/bot/{inbox,memory,workitem}/`、`biz/service/harness/{core,native,claude,codex,agy,skills}/`、`biz/service/orchestrate/{swarm,mailbox,workflow,routing,ports}/`、`biz/service/workspacert/{files,terminal,ports,workbench}/`），每个子包维持 3–5 个职责自然的源文件，严禁把几十个文件平铺在同一目录下。
+- **按业务子域划分清晰子包**：复杂业务域按高内聚子域拆分子包（如 `biz/service/bot/{inbox,memory,workitem}/`、`biz/service/harness/{core,native,claude,codex,agy,skills}/`、`biz/service/orchestrate/{swarm,mailbox,automation,routing,ports}/`、`biz/service/workspacert/{files,terminal,ports,workbench}/`），每个子包维持 3–5 个职责自然的源文件，严禁把几十个文件平铺在同一目录下。
 - **无单文件 500 行硬上限、无 `funlen` / `gocognit` 机械卡点**：常规生产 Go 文件仅将 **800–1,000 行**作为逻辑内聚软参考，严禁为了凑行数把紧密关联的状态流转硬拆成无注释碎片。
 - **充实的包头与不变量注释**：每个业务包在主文件顶部（或大型多入口包的 `doc.go`）写明包职责边界；所有导出符号、关键内部函数及非直观并发锁序、路径沙箱、协议状态机不变量必须附带准确注释。
 - **优先选用成熟开源库并集中至 `server/pkg/`**：TOML（`pelletier/go-toml/v2`）、YAML（`gopkg.in/yaml.v3`）、Glob（`bmatcuk/doublestar/v4`）、SQLite（`ncruces/go-sqlite3`）、PTY（`aymanbagabas/go-pty`）等通用能力一律复用成熟库，跨包原语统一放入 `server/pkg/`，禁止跨业务包复制粘贴。
@@ -80,7 +80,7 @@ ello/
 
 | 层次 | 技术选型 | 工程用途与约束 |
 | :--- | :--- | :--- |
-| **核心视图与状态** | React 19、React Compiler 1.0、React Router 8（`HashRouter`）、TypeScript 5.9、TanStack Query 5、Zustand 5 | 单向数据流组件架构：根壳层 `Root.tsx` 挂载 `LiveAppSidebar`、`LiveTopBar`、`LiveProviderQuota` 与全局唯一一叠 `LiveDeckOverlay`；`AppRouter` 挂载三层变焦路由（`/` `LiveAllBotsCanvas` ↔ `/b/:botId` `LiveBotOverviewPage` ↔ `/s/:sessionId` `SessionWorkbench` + `SplitWorkbenchCanvas`，`store/workbench-layout.ts` 上限 `4` 格）与全局页面（`/new`、`/mission-control`、`/workflows`、`/connectors`、`/settings/:tab?` 含 `/settings/usage` `LiveUsageSection`）；14 个 Feature 仅经各自 `index.ts` 暴露；每主机独立 `QueryClient`，本地状态收敛为 7 个扁平 Store（`connection` / `stream-buffer` / `composer-drafts` / `prefs` / `overlays` / `workbench` / `nav-history`） |
+| **核心视图与状态** | React 19、React Compiler 1.0、React Router 8（`HashRouter`）、TypeScript 5.9、TanStack Query 5、Zustand 5 | 单向数据流组件架构：根壳层 `Root.tsx` 挂载 `LiveAppSidebar`、`LiveTopBar`、`LiveProviderQuota` 与全局唯一一叠 `LiveDeckOverlay`；`AppRouter` 挂载三层变焦路由（`/` `LiveAllBotsCanvas` ↔ `/b/:botId` `LiveBotOverviewPage` ↔ `/s/:sessionId` `SessionWorkbench` + `SplitWorkbenchCanvas`，`store/workbench-layout.ts` 上限 `4` 格）与全局页面（`/new`、`/mission-control`、`/automations`、`/connectors`、`/settings/:tab?` 含 `/settings/usage` `LiveUsageSection`）；14 个 Feature 仅经各自 `index.ts` 暴露；每主机独立 `QueryClient`，本地状态收敛为 7 个扁平 Store（`connection` / `stream-buffer` / `composer-drafts` / `prefs` / `overlays` / `workbench` / `nav-history`） |
 | **契约与实时流** | `openapi-typescript`、`openapi-fetch`、`eventsource-parser`、Zod 4 | 由 `docs/openapi.json` 直接生成 `schema.d.ts`，消费 Global Delta SSE（含 `run.activity` 实时委派感知与 `workbench.command`）、Per-Session SSE、按需单流 `LiveDelegationPeekPane` 与一叠 `around_seq` 原话切片 |
 | **样式与专业工作台** | Vite 8、Tailwind CSS 4、Radix UI、Streamdown、TipTap 3、`@xterm/xterm`（WebGL）+ `ghostty-web`、`@pierre/diffs` | `--floor`（`[data-bot-floor]` OKLCH 微光）+ `--paper` 双层视觉体系、Light/Dark 双主题语义 Token、富文本/多模态输入、双渲染器真终端与行级代码差异审阅 |
 | **桌面宿主壳** | Electron 40 + `@ello/desktop-contract` | 自动发现与托管拉起内置 `ello-server`、macOS `44px` 红绿灯 `{ x: 12, y: 14 }` 校准、双 Preload 安全桥、`safeStorage` 凭据加密、`WebContentsView` 6-LRU 原生浏览器视口池与已生产接线的冻结帧遮挡过渡链路（`ello:desktop:browser:capture-freeze-frame` + `BrowserTab`） |

@@ -29,8 +29,9 @@ type cliField struct {
 	ParamName       string
 	GoType          string
 	IsInt           bool
+	IsFloat         bool
 	IsBool          bool
-	IsOptionalBool  bool
+	IsOptional      bool
 	IsNonBody       bool
 	NeedsEmptySlice bool
 }
@@ -185,10 +186,10 @@ func buildCLIMessage(m *descriptorpb.DescriptorProto, msgByFullName map[string]*
 
 func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) cliField {
 	goName := camelCase(f.GetName())
-	goType, isInt, isBool := protoToGoType(f, msgByFullName)
-	isOptionalBool := isBool && f.GetProto3Optional() && readStringExt(f.GetOptions(), extFieldQuery) != ""
-	if isOptionalBool {
-		goType = "*bool"
+	goType, isInt, isFloat, isBool, isScalar := protoToGoType(f, msgByFullName)
+	isOptional := f.GetProto3Optional() && isScalar
+	if isOptional {
+		goType = "*" + goType
 	}
 	nonBody := isNonBodyField(f.GetOptions())
 	jsonTag := resolveCLIJSONTag(f, nonBody)
@@ -202,8 +203,9 @@ func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*
 		JSONTag:         jsonTag,
 		GoType:          goType,
 		IsInt:           isInt,
+		IsFloat:         isFloat,
 		IsBool:          isBool,
-		IsOptionalBool:  isOptionalBool,
+		IsOptional:      isOptional,
 		IsNonBody:       nonBody,
 		NeedsEmptySlice: needsEmptySlice,
 	}
@@ -238,54 +240,62 @@ func extractJSONTagFromGoTag(rawGoTag string) (string, bool) {
 	return rest[:end], true
 }
 
-func protoToGoType(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) (string, bool, bool) {
+func protoToGoType(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) (goType string, isInt, isFloat, isBool, isScalar bool) {
 	isRepeated := f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED
 	var base string
-	var isInt, isBool bool
 	switch f.GetType() {
 	case descriptorpb.FieldDescriptorProto_TYPE_STRING:
 		base = "string"
+		isScalar = !isRepeated
 	case descriptorpb.FieldDescriptorProto_TYPE_INT32, descriptorpb.FieldDescriptorProto_TYPE_SINT32:
 		base = "int32"
 		isInt = true
+		isScalar = !isRepeated
 	case descriptorpb.FieldDescriptorProto_TYPE_INT64, descriptorpb.FieldDescriptorProto_TYPE_SINT64:
 		base = "int64"
 		isInt = true
+		isScalar = !isRepeated
 	case descriptorpb.FieldDescriptorProto_TYPE_DOUBLE:
 		base = "float64"
+		isFloat = true
+		isScalar = !isRepeated
 	case descriptorpb.FieldDescriptorProto_TYPE_FLOAT:
 		base = "float32"
+		isFloat = true
+		isScalar = !isRepeated
 	case descriptorpb.FieldDescriptorProto_TYPE_BOOL:
 		base = "bool"
 		isBool = true
+		isScalar = !isRepeated
 	case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
 		if f.GetTypeName() == ".google.protobuf.Struct" {
 			if isRepeated {
-				return "[]map[string]any", false, false
+				return "[]json.RawMessage", false, false, false, false
 			}
-			return "map[string]any", false, false
+			return "json.RawMessage", false, false, false, false
 		}
 		if f.GetTypeName() == ".google.protobuf.Value" {
 			if isRepeated {
-				return "[]any", false, false
+				return "[]any", false, false, false, false
 			}
-			return "any", false, false
+			return "any", false, false, false, false
 		}
 		if desc := msgByFullName[f.GetTypeName()]; desc != nil && desc.GetOptions().GetMapEntry() {
-			return mapEntryGoType(desc, msgByFullName), false, false
+			return mapEntryGoType(desc, msgByFullName), false, false, false, false
 		}
 		tn := shortTypeName(f.GetTypeName())
 		if isRepeated {
-			return "[]" + tn, false, false
+			return "[]" + tn, false, false, false, false
 		}
-		return "*" + tn, false, false
+		return "*" + tn, false, false, false, false
 	default:
 		base = "string"
+		isScalar = !isRepeated
 	}
 	if isRepeated {
-		return "[]" + base, false, false
+		return "[]" + base, false, false, false, false
 	}
-	return base, isInt, isBool
+	return base, isInt, isFloat, isBool, isScalar
 }
 
 func mapEntryGoType(desc *descriptorpb.DescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) string {
@@ -294,9 +304,9 @@ func mapEntryGoType(desc *descriptorpb.DescriptorProto, msgByFullName map[string
 	for _, f := range desc.GetField() {
 		switch f.GetNumber() {
 		case 1:
-			keyType, _, _ = protoToGoType(f, msgByFullName)
+			keyType, _, _, _, _ = protoToGoType(f, msgByFullName)
 		case 2:
-			valType, _, _ = protoToGoType(f, msgByFullName)
+			valType, _, _, _, _ = protoToGoType(f, msgByFullName)
 		}
 	}
 	return "map[" + keyType + "]" + valType
@@ -318,7 +328,7 @@ func renderCLIClientGo(messages []cliMessage, methods []cliMethod) ([]byte, erro
 	}
 
 	var b strings.Builder
-	writeCLIHeader(&b)
+	writeCLIHeader(&b, messagesUseRawMessage(messages))
 	for _, msg := range messages {
 		writeCLIMessage(&b, msg)
 		if _, needs := sliceInitTypes[msg.GoName]; needs {
@@ -361,11 +371,25 @@ func writeCLIEnsureSlicesMethod(b *strings.Builder, msg cliMessage) {
 	b.WriteString("}\n\n")
 }
 
-func writeCLIHeader(b *strings.Builder) {
+func messagesUseRawMessage(messages []cliMessage) bool {
+	for _, msg := range messages {
+		for _, f := range msg.Fields {
+			if strings.Contains(f.GoType, "json.RawMessage") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func writeCLIHeader(b *strings.Builder, needsJSON bool) {
 	b.WriteString("// Code generated by server/cmd/idlgen from top-level idl/. DO NOT EDIT.\n\n")
 	b.WriteString("package api\n\n")
 	b.WriteString("import (\n")
 	b.WriteString("\t\"context\"\n")
+	if needsJSON {
+		b.WriteString("\t\"encoding/json\"\n")
+	}
 	b.WriteString("\t\"fmt\"\n")
 	b.WriteString("\t\"net/url\"\n")
 	b.WriteString("\t\"strconv\"\n")
@@ -446,12 +470,25 @@ func writeCLIMethodParams(b *strings.Builder, m cliMethod) {
 }
 
 func writeCLIQueryParam(b *strings.Builder, qf cliField) {
+	if qf.IsOptional {
+		switch {
+		case qf.IsInt:
+			fmt.Fprintf(b, "\t\tif req.%s != nil {\n\t\t\tquery.Set(%q, strconv.FormatInt(int64(*req.%s), 10))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+		case qf.IsFloat:
+			fmt.Fprintf(b, "\t\tif req.%s != nil {\n\t\t\tquery.Set(%q, strconv.FormatFloat(float64(*req.%s), 'f', -1, 64))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+		case qf.IsBool:
+			fmt.Fprintf(b, "\t\tif req.%s != nil {\n\t\t\tquery.Set(%q, strconv.FormatBool(*req.%s))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+		default:
+			fmt.Fprintf(b, "\t\tif req.%s != nil && *req.%s != \"\" {\n\t\t\tquery.Set(%q, *req.%s)\n\t\t}\n", qf.GoName, qf.GoName, qf.ParamName, qf.GoName)
+		}
+		return
+	}
 	if qf.IsInt {
 		fmt.Fprintf(b, "\t\tif req.%s != 0 {\n\t\t\tquery.Set(%q, strconv.FormatInt(int64(req.%s), 10))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
 		return
 	}
-	if qf.IsOptionalBool {
-		fmt.Fprintf(b, "\t\tif req.%s != nil {\n\t\t\tquery.Set(%q, strconv.FormatBool(*req.%s))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
+	if qf.IsFloat {
+		fmt.Fprintf(b, "\t\tif req.%s != 0 {\n\t\t\tquery.Set(%q, strconv.FormatFloat(float64(req.%s), 'f', -1, 64))\n\t\t}\n", qf.GoName, qf.ParamName, qf.GoName)
 		return
 	}
 	if qf.IsBool {

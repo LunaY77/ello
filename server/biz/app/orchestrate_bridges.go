@@ -605,32 +605,34 @@ func (a *swarmWorktreeAdapter) ReleaseDispatchLeases(ctx context.Context, dispat
 	})
 }
 
-// workflowInboxAdapter records workflow trigger/delivery failures into the Bot Inbox.
-type workflowInboxAdapter struct {
+// automationInboxAdapter records automation trigger/delivery failures into the Bot Inbox.
+type automationInboxAdapter struct {
 	inbox *botinbox.Service
 }
 
-var _ ports.InboxFailureRecorder = (*workflowInboxAdapter)(nil)
+var _ ports.InboxFailureRecorder = (*automationInboxAdapter)(nil)
 
 // RecordFailure inserts a pending failure notice into the Inbox service.
-func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in ports.InboxFailureInput) error {
+func (a *automationInboxAdapter) RecordFailure(ctx context.Context, in ports.InboxFailureInput) error {
 	if a == nil || a.inbox == nil {
 		return nil
 	}
 	payload := struct {
-		RefID        string  `json:"ref_id"`
-		ErrorCode    string  `json:"error_code"`
-		ErrorMessage string  `json:"error_message"`
-		ConnectorID  *string `json:"connector_id,omitempty"`
-		HarnessID    *string `json:"harness_id,omitempty"`
-		Retryable    bool    `json:"retryable"`
+		FailureSource string  `json:"failure_source"`
+		RefID         string  `json:"ref_id"`
+		ErrorCode     string  `json:"error_code"`
+		ErrorMessage  string  `json:"error_message"`
+		ConnectorID   *string `json:"connector_id,omitempty"`
+		HarnessID     *string `json:"harness_id,omitempty"`
+		Retryable     bool    `json:"retryable"`
 	}{
-		RefID:        in.RefID,
-		ErrorCode:    in.ErrorCode,
-		ErrorMessage: in.ErrorMessage,
-		ConnectorID:  in.ConnectorID,
-		HarnessID:    in.HarnessID,
-		Retryable:    in.Retryable,
+		FailureSource: "automation",
+		RefID:         in.RefID,
+		ErrorCode:     in.ErrorCode,
+		ErrorMessage:  in.ErrorMessage,
+		ConnectorID:   in.ConnectorID,
+		HarnessID:     in.HarnessID,
+		Retryable:     in.Retryable,
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -648,37 +650,37 @@ func (a *workflowInboxAdapter) RecordFailure(ctx context.Context, in ports.Inbox
 	return err
 }
 
-// workflowDeliveryAdapter routes workflow summaries through connector.Outbox.
-type workflowDeliveryAdapter struct {
+// automationDeliveryAdapter routes automation summaries through connector.Outbox.
+type automationDeliveryAdapter struct {
 	outbox *core.Outbox
 }
 
-var _ ports.DeliveryPort = (*workflowDeliveryAdapter)(nil)
+var _ ports.DeliveryPort = (*automationDeliveryAdapter)(nil)
 
-// Deliver enqueues and attempts delivery of a workflow run summary.
-func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req ports.WorkflowDeliveryRequest) (ports.WorkflowDeliveryResult, error) {
+// Deliver enqueues and attempts delivery of an automation run summary.
+func (a *automationDeliveryAdapter) Deliver(ctx context.Context, req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error) {
 	if a == nil || a.outbox == nil {
 		msg := "Connector outbox is not configured."
 		code := errno.ServiceUnavailable.Key
-		return ports.WorkflowDeliveryResult{Delivered: false, ErrorCode: &code, ErrorMessage: &msg}, nil
+		return ports.AutomationDeliveryResult{Delivered: false, ErrorCode: &code, ErrorMessage: &msg}, nil
 	}
 	item, err := a.outbox.Enqueue(ctx, core.OutboxEnqueueInput{
 		ConnectorID: req.ConnectorID,
 		PeerID:      req.PeerID,
 		Text:        req.Summary,
 		IdemKey:     req.IdemKey,
-		Kind:        core.OutboxKindWorkflow,
+		Kind:        core.OutboxKindAutomation,
 		SessionID:   req.SessionID,
 		RunID:       req.RunID,
 		Metadata: map[string]string{
-			"workflow_id":     req.WorkflowID,
-			"workflow_run_id": req.WorkflowRunID,
-			"is_alert":        strconv.FormatBool(req.IsAlert),
+			"automation_id":     req.AutomationID,
+			"automation_run_id": req.AutomationRunID,
+			"is_alert":          strconv.FormatBool(req.IsAlert),
 		},
 	})
 	if err != nil {
 		appErr := errno.FromError(err)
-		return ports.WorkflowDeliveryResult{
+		return ports.AutomationDeliveryResult{
 			Delivered:    false,
 			ErrorCode:    &appErr.Key,
 			ErrorMessage: &appErr.Message,
@@ -688,46 +690,46 @@ func (a *workflowDeliveryAdapter) Deliver(ctx context.Context, req ports.Workflo
 	res, err := a.outbox.DeliverItem(ctx, item.ID)
 	if err != nil {
 		appErr := errno.FromError(err)
-		return ports.WorkflowDeliveryResult{
+		return ports.AutomationDeliveryResult{
 			Delivered:    false,
 			ErrorCode:    &appErr.Key,
 			ErrorMessage: &appErr.Message,
 			Retryable:    appErr.Retryable,
 		}, nil
 	}
-	return ports.WorkflowDeliveryResult{
+	return ports.AutomationDeliveryResult{
 		Delivered: res.Status == core.OutboxStatusSent,
 	}, nil
 }
 
-// workflowExecutorAdapter executes workflow runs through session.Service and
+// automationExecutorAdapter executes automation runs through session.Service and
 // awaits the triggered session Run's terminal outcome before returning.
-type workflowExecutorAdapter struct {
+type automationExecutorAdapter struct {
 	db        *dal.DBPair
 	sessions  *sessionsvc.Service
 	activity  sessionjournal.ActivityPublisher
 	workItems *workitem.Service
 }
 
-var _ ports.WorkflowExecutorPort = (*workflowExecutorAdapter)(nil)
+var _ ports.AutomationExecutorPort = (*automationExecutorAdapter)(nil)
 
-// Execute resolves or creates a workflow session, submits the prompt turn,
+// Execute resolves or creates an automation session, submits the prompt turn,
 // waits for the session Run to reach a terminal status, and extracts the
 // assistant's final output summary and alert classification.
-func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
+func (a *automationExecutorAdapter) Execute(ctx context.Context, req ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
 	if a == nil || a.sessions == nil || a.sessions.Scheduler() == nil {
-		return ports.WorkflowExecutionOutcome{}, errno.ServiceUnavailable.WithMessage("Session service is not configured.")
+		return ports.AutomationExecutionOutcome{}, errno.ServiceUnavailable.WithMessage("Session service is not configured.")
 	}
 	sessID, err := a.resolveOrCreateExecutionSession(ctx, req)
 	if err != nil {
-		return ports.WorkflowExecutionOutcome{}, err
+		return ports.AutomationExecutionOutcome{}, err
 	}
-	if strings.HasPrefix(req.WorkflowName, "once-wait:") {
+	if req.IsOnceWait || strings.HasPrefix(strings.TrimSpace(req.AutomationName), "once-wait:") {
 		a.handleOnceWaitTriggeredNotices(ctx, sessID, req)
 	}
 	if req.OnSessionCreated != nil {
 		if err := req.OnSessionCreated(ctx, sessID, nil); err != nil {
-			return ports.WorkflowExecutionOutcome{}, err
+			return ports.AutomationExecutionOutcome{}, err
 		}
 	}
 
@@ -742,16 +744,16 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	subRes, err := a.sessions.Scheduler().SubmitMessage(
 		ctx,
 		sessID, scheduler.RunInputItem{
-			InputID:     constants.MustNewPrefixedID(constants.PrefixWorkflowRun),
+			InputID:     constants.MustNewPrefixedID(constants.PrefixAutomationRun),
 			Text:        req.Prompt,
-			SourceKind:  "workflow",
+			SourceKind:  "automation",
 			Traceparent: derefTrimmedStr(req.Traceparent),
 			Tracestate:  derefTrimmedStr(req.Tracestate),
-		}, scheduler.DeliveryAuto, "workflow",
+		}, scheduler.DeliveryAuto, "automation",
 		nil,
 	)
 	if err != nil {
-		return ports.WorkflowExecutionOutcome{}, err
+		return ports.AutomationExecutionOutcome{}, err
 	}
 	isQueuedSubmission := subRes.Disposition == scheduler.DispositionQueued || subRes.Disposition == scheduler.DispositionInterrupting
 	var initialBoundRunID *string
@@ -764,7 +766,7 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 
 	finalRun, summary, waitErr := awaitSubmittedTurnCompletion(ctx, a.db, a.sessions, sessID, subRes, sub)
 	if waitErr != nil {
-		return ports.WorkflowExecutionOutcome{}, waitErr
+		return ports.AutomationExecutionOutcome{}, waitErr
 	}
 	var finalRunID *string
 	if finalRun != nil && finalRun.ID != "" {
@@ -794,7 +796,7 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 		summary = ""
 	}
 	isAlert := status != "completed" || summaryIndicatesAlert(summary)
-	return ports.WorkflowExecutionOutcome{
+	return ports.AutomationExecutionOutcome{
 		Status:       status,
 		SessionID:    &sessID,
 		RunID:        finalRunID,
@@ -805,15 +807,23 @@ func (a *workflowExecutorAdapter) Execute(ctx context.Context, req ports.Workflo
 	}, nil
 }
 
-func isRealWorkflowExecution(req ports.WorkflowExecutionRequest) bool {
-	wfID := strings.TrimSpace(req.WorkflowID)
-	if wfID == "" || !strings.HasPrefix(wfID, constants.PrefixWorkflow) {
+// isRealAutomationExecution reports whether req originates from a stored
+// automations row rather than a one-shot once_wait wake. Classification relies
+// on the explicit IsOnceWait flag and defensive once-wait guards instead of
+// requiring a specific automation ID prefix, so existing records with arbitrary
+// primary keys still create automation sessions linked via origin_automation_id.
+func isRealAutomationExecution(req ports.AutomationExecutionRequest) bool {
+	autoID := strings.TrimSpace(req.AutomationID)
+	if autoID == "" || req.IsOnceWait {
 		return false
 	}
-	return !strings.HasPrefix(strings.TrimSpace(req.WorkflowName), "once-wait:")
+	if strings.HasPrefix(autoID, constants.PrefixOnceWait) {
+		return false
+	}
+	return !strings.HasPrefix(strings.TrimSpace(req.AutomationName), "once-wait:")
 }
 
-func (a *workflowExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Context, req ports.WorkflowExecutionRequest) (string, error) {
+func (a *automationExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Context, req ports.AutomationExecutionRequest) (string, error) {
 	if req.SessionID != nil && strings.TrimSpace(*req.SessionID) != "" && a.db != nil {
 		candID := strings.TrimSpace(*req.SessionID)
 		s := a.db.ReaderQuery.Session
@@ -826,25 +836,25 @@ func (a *workflowExecutorAdapter) resolveOrCreateExecutionSession(ctx context.Co
 		hid := sse.NormalizeHarnessID(trimmed)
 		harnessPtr = &hid
 	}
-	var originWorkflowID *string
+	var originAutomationID *string
 	sessionKind := sessionsvc.KindProject
-	title := strings.TrimSpace(req.WorkflowName)
-	if isRealWorkflowExecution(req) {
-		wfID := strings.TrimSpace(req.WorkflowID)
-		originWorkflowID = &wfID
-		sessionKind = sessionsvc.KindWorkflow
-		title = fmt.Sprintf("Workflow: %s", title)
+	title := strings.TrimSpace(req.AutomationName)
+	if isRealAutomationExecution(req) {
+		autoID := strings.TrimSpace(req.AutomationID)
+		originAutomationID = &autoID
+		sessionKind = sessionsvc.KindAutomation
+		title = fmt.Sprintf("Automation: %s", title)
 	} else if title == "" {
 		title = "Once-wait"
 	}
 	sessResp, err := a.sessions.CreateSession(ctx, sessionsvc.CreateRequest{
-		BotID:            req.BotID,
-		SessionKind:      sessionKind,
-		OriginWorkflowID: originWorkflowID,
-		HarnessID:        harnessPtr,
-		ProjectID:        req.ProjectID,
-		WorktreeID:       req.WorktreeID,
-		Title:            title,
+		BotID:              req.BotID,
+		SessionKind:        sessionKind,
+		OriginAutomationID: originAutomationID,
+		HarnessID:          harnessPtr,
+		ProjectID:          req.ProjectID,
+		WorktreeID:         req.WorktreeID,
+		Title:              title,
 	}, "")
 	if err != nil {
 		return "", err
@@ -1073,15 +1083,15 @@ func summaryIndicatesAlert(summary string) bool {
 // handleOnceWaitTriggeredNotices records both the terminal watch_over
 // session.activity notice and the corresponding system lifecycle timeline entry
 // on any linked work item when a once_wait fires or reaches its deadline.
-func (a *workflowExecutorAdapter) handleOnceWaitTriggeredNotices(
+func (a *automationExecutorAdapter) handleOnceWaitTriggeredNotices(
 	ctx context.Context,
 	sessionID string,
-	req ports.WorkflowExecutionRequest,
+	req ports.AutomationExecutionRequest,
 ) {
 	if a == nil {
 		return
 	}
-	waitID := strings.TrimSpace(req.WorkflowID)
+	waitID := strings.TrimSpace(req.AutomationID)
 	if waitID == "" {
 		return
 	}
@@ -1100,11 +1110,11 @@ func (a *workflowExecutorAdapter) handleOnceWaitTriggeredNotices(
 // emitOnceWaitOverActivity records a terminal watch_over session.activity
 // notice on the originating session when a once_wait wakes it up due to a
 // matched event or deadline expiry.
-func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
+func (a *automationExecutorAdapter) emitOnceWaitOverActivity(
 	ctx context.Context,
 	sessionID, waitID string,
 	waitRow *model.OnceWait,
-	req ports.WorkflowExecutionRequest,
+	req ports.AutomationExecutionRequest,
 ) {
 	if a == nil || a.activity == nil {
 		return
@@ -1131,11 +1141,11 @@ func (a *workflowExecutorAdapter) emitOnceWaitOverActivity(
 	}
 }
 
-func (a *workflowExecutorAdapter) recordOnceWaitWorkItemEvent(
+func (a *automationExecutorAdapter) recordOnceWaitWorkItemEvent(
 	ctx context.Context,
 	waitID string,
 	waitRow *model.OnceWait,
-	req ports.WorkflowExecutionRequest,
+	req ports.AutomationExecutionRequest,
 ) {
 	if a == nil || waitRow == nil || waitRow.WorkItemID == nil || strings.TrimSpace(*waitRow.WorkItemID) == "" {
 		return
@@ -1178,7 +1188,7 @@ func extractOnceWaitPRSubject(row *model.OnceWait) string {
 	return subj
 }
 
-func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.AutomationExecutionRequest) string {
 	raw := strings.ToLower(strings.TrimSpace(resolveOnceWaitTriggerSummary(row, req)))
 	switch raw {
 	case "github.ci_passed":
@@ -1219,7 +1229,7 @@ func formatOnceWaitTriggerSummaryZH(row *model.OnceWait, req ports.WorkflowExecu
 	}
 }
 
-func extractOnceWaitReviewState(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+func extractOnceWaitReviewState(row *model.OnceWait, req ports.AutomationExecutionRequest) string {
 	parseState := func(raw []byte) string {
 		if len(raw) == 0 {
 			return ""
@@ -1278,7 +1288,7 @@ func describeOnceWaitActivityTarget(
 	return fallbackID, sessionjournal.ActivityTargetSession, sessionID
 }
 
-func resolveOnceWaitTriggerSummary(row *model.OnceWait, req ports.WorkflowExecutionRequest) string {
+func resolveOnceWaitTriggerSummary(row *model.OnceWait, req ports.AutomationExecutionRequest) string {
 	if row != nil && row.OutcomeJSON != nil && strings.TrimSpace(*row.OutcomeJSON) != "" {
 		var outcome struct {
 			EventType string `json:"event_type"`

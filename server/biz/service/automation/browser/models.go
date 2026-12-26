@@ -199,17 +199,17 @@ type TabView struct {
 
 // CreateTabInput captures inputs for opening a new controlled browser tab.
 type CreateTabInput struct {
-	ProfileID            string
-	SessionID            *string
-	ProjectID            *string
-	URL                  string
-	Title                string
-	IsPinned             bool
-	OpenedBy             string
-	ComputerTarget       *string
-	IsBackgroundWorkflow bool
-	PreferredHostID      *string
-	BrowserTabID         *string
+	ProfileID              string
+	SessionID              *string
+	ProjectID              *string
+	URL                    string
+	Title                  string
+	IsPinned               bool
+	OpenedBy               string
+	ComputerTarget         *string
+	IsBackgroundAutomation bool
+	PreferredHostID        *string
+	BrowserTabID           *string
 }
 
 // UpdateTabInput captures partial metadata updates for PATCH /v1/browser/tabs/:id.
@@ -440,17 +440,17 @@ type ExecutionContext struct {
 	// /v1/browser/* endpoints invoked without an Agent bot_id). Host calls
 	// execute directly as the authenticated host operator without looking up a
 	// synthetic bot row or creating human-facing Inbox approval cards.
-	HostControl           bool
-	SessionID             *string
-	RunID                 *string
-	SessionPermissionMode permission.Mode
-	BotPermissionMode     permission.Mode
-	PermissionPolicy      permission.Policy
-	ComputerTarget        *string
-	IsBackgroundWorkflow  bool
-	PreferredHostID       *string
-	Harness               sse.HarnessID
-	Actor                 string
+	HostControl            bool
+	SessionID              *string
+	RunID                  *string
+	SessionPermissionMode  permission.Mode
+	BotPermissionMode      permission.Mode
+	PermissionPolicy       permission.Policy
+	ComputerTarget         *string
+	IsBackgroundAutomation bool
+	PreferredHostID        *string
+	Harness                sse.HarnessID
+	Actor                  string
 	// WaitForApproval instructs browser_write approval gates to block inline
 	// on AskWaiterRegistry (when configured) until the human approves/denies
 	// or ctx is cancelled, instead of immediately returning APPROVAL_REQUIRED.

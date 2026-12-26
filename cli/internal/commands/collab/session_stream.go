@@ -2,6 +2,7 @@ package collab
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -162,7 +163,7 @@ func runSessionSendStream(
 	rt *clictx.Runtime,
 	client *api.Client,
 	sid string,
-	parts []map[string]any,
+	parts []json.RawMessage,
 	behavior string,
 	idempotencyKey string,
 	timeoutSecs float64,
@@ -277,7 +278,7 @@ func runSessionSendStream(
 	resp, err := client.WithIdempotencyKey(idempotencyKey).SendSessionMessage(streamCtx, &api.SendSessionMessageRequest{
 		Sid:          sid,
 		Parts:        parts,
-		DeliveryMode: behavior,
+		DeliveryMode: api.NonEmptyPtr(behavior),
 	})
 	if err != nil {
 		cancelStream()
@@ -286,7 +287,7 @@ func runSessionSendStream(
 	}
 
 	mu.Lock()
-	targetRunID = strings.TrimSpace(resp.RunId)
+	targetRunID = strings.TrimSpace(api.DerefStr(resp.RunId))
 	runIDReady = true
 	stopNow := false
 	for _, ev := range buffered {

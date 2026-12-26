@@ -135,7 +135,7 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   });
   const aclId = seeded.aclSessionId ?? '';
 
-  // Seed 1 real turn, 1 real code comment, and 1 real workflow on Go ello-server.
+  // Seed 1 real turn, 1 real code comment, and 1 real automation on Go ello-server.
   const turnResp = await server.sendMessage(aclId, '核查 AgentCatalog 权限');
   expect(turnResp.status).toBe(202);
   await server.waitForSessionIdle(aclId, { minSeq: 2 });
@@ -151,7 +151,7 @@ test('conversation actions, Composer model/context popovers, split terminal, and
   });
   expect(cmtResp.status).toBe(201);
 
-  const wfResp = await server.apiJson('POST', '/v1/workflows', {
+  const autoResp = await server.apiJson('POST', '/v1/automations', {
     name: '每日技术早报',
     bot_id: seeded.dailyBrief?.id ?? seeded.devLead.id,
     trigger_kind: 'cron',
@@ -162,7 +162,7 @@ test('conversation actions, Composer model/context popovers, split terminal, and
     overlap_policy: 'skip',
     enabled: true,
   });
-  expect(wfResp.status).toBe(201);
+  expect(autoResp.status).toBe(201);
 
   const connResp = await server.apiJson('POST', '/v1/connectors', {
     kind: 'feishu',

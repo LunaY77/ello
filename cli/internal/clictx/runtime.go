@@ -659,14 +659,14 @@ func (r *Runtime) ResolveCallerIdentity(ctx context.Context, client *api.Client,
 			caller.SessionID = strings.TrimSpace(who.Session.Id)
 		}
 		if caller.ProjectID == "" {
-			caller.ProjectID = strings.TrimSpace(who.Session.ProjectId)
+			caller.ProjectID = strings.TrimSpace(api.DerefStr(who.Session.ProjectId))
 		}
 	}
 	if caller.DispatchID == "" {
-		caller.DispatchID = strings.TrimSpace(who.DispatchId)
+		caller.DispatchID = strings.TrimSpace(api.DerefStr(who.DispatchId))
 	}
 	if caller.RunID == "" {
-		caller.RunID = strings.TrimSpace(who.RunId)
+		caller.RunID = strings.TrimSpace(api.DerefStr(who.RunId))
 	}
 	return nil
 }

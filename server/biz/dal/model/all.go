@@ -46,9 +46,9 @@ func AllModels() []any {
 		ConnectorRoute{},
 		OutboxItem{},
 		ConnectorAuditLog{},
-		// Workflows & OnceWaits (3)
-		Workflow{},
-		WorkflowRun{},
+		// Automations & OnceWaits (3)
+		Automation{},
+		AutomationRun{},
 		OnceWait{},
 		// Browser (2)
 		BrowserProfile{},

@@ -29,7 +29,7 @@ var ErrHomeSessionBusy = errno.New(
 )
 
 // Delete removes or archives a Bot following strict safety policies:
-//   - mode="archive" (default): soft-archives the Bot and disables its workflows.
+//   - mode="archive" (default): soft-archives the Bot and disables its automations.
 //   - mode="hard": rejects with errno.BotDeletePolicyViolation (400) unless either
 //     ReassignToBotID is provided (different active Bot) or AllowOrphanArchive is true.
 func (s *Service) Delete(ctx context.Context, botID string, opts DeleteBotOptions) (*DeleteBotResult, error) {
@@ -85,9 +85,9 @@ func (s *Service) archiveBot(ctx context.Context, botID string, expectedRev *int
 		if res.RowsAffected == 0 {
 			return nil, errno.RevisionConflict.WithMessage(fmt.Sprintf("Concurrent modification on bot %q.", botID))
 		}
-		if _, err := tx.Workflow.WithContext(ctx).
-			Where(tx.Workflow.BotID.Eq(botID), tx.Workflow.Enabled.Eq(1)).
-			UpdateSimple(tx.Workflow.Enabled.Value(0), tx.Workflow.UpdatedAt.Value(now)); err != nil {
+		if _, err := tx.Automation.WithContext(ctx).
+			Where(tx.Automation.BotID.Eq(botID), tx.Automation.Enabled.Eq(1)).
+			UpdateSimple(tx.Automation.Enabled.Value(0), tx.Automation.UpdatedAt.Value(now)); err != nil {
 			return nil, err
 		}
 		return []dal.OutboxEvent{{
@@ -238,13 +238,13 @@ func reassignBotOwnedResourcesInTx(ctx context.Context, tx *query.Query, botID, 
 	}
 	result.ReassignedWorktreeCount = rWT.RowsAffected
 
-	rWF, err := tx.Workflow.WithContext(ctx).
-		Where(tx.Workflow.BotID.Eq(botID)).
-		UpdateSimple(tx.Workflow.BotID.Value(targetBotID), tx.Workflow.Revision.Add(1), tx.Workflow.UpdatedAt.Value(now))
+	rAuto, err := tx.Automation.WithContext(ctx).
+		Where(tx.Automation.BotID.Eq(botID)).
+		UpdateSimple(tx.Automation.BotID.Value(targetBotID), tx.Automation.Revision.Add(1), tx.Automation.UpdatedAt.Value(now))
 	if err != nil {
 		return err
 	}
-	result.ReassignedWorkflowCount = rWF.RowsAffected
+	result.ReassignedAutomationCount = rAuto.RowsAffected
 
 	// Archive active home chats before transferring ownership so they cannot
 	// violate uq_sessions_bot_home on targetBotID while preserving existing
@@ -418,7 +418,7 @@ func clearBotExternalRefsInTx(ctx context.Context, tx *query.Query, botID, now s
 	if _, err := tx.BotProject.WithContext(ctx).Where(tx.BotProject.BotID.Eq(botID)).Delete(); err != nil {
 		return err
 	}
-	if _, err := tx.Workflow.WithContext(ctx).Where(tx.Workflow.BotID.Eq(botID)).Delete(); err != nil {
+	if _, err := tx.Automation.WithContext(ctx).Where(tx.Automation.BotID.Eq(botID)).Delete(); err != nil {
 		return err
 	}
 	if _, err := tx.ConnectorBotACL.WithContext(ctx).Where(tx.ConnectorBotACL.BotID.Eq(botID)).Delete(); err != nil {
@@ -1104,6 +1104,6 @@ func buildSessionView(sess *model.Session, bRow *model.Bot) SessionView {
 		SideChats:          []SideChatSummaryView{},
 		LastMessagePreview: sess.LastMessagePreview,
 		OriginBotID:        sess.OriginBotID,
-		OriginWorkflowID:   sess.OriginWorkflowID,
+		OriginAutomationID: sess.OriginAutomationID,
 	}
 }

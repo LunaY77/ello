@@ -60,6 +60,7 @@ import {
 } from '@/components/provider-quota';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
 import { LiveDeckOverlay, useAttention } from '@/features/approvals';
+import { NewAutomationDialog } from '@/features/automations';
 import {
   queryKeys,
   useBootstrap,
@@ -80,7 +81,6 @@ import {
 } from '@/features/home';
 import { NotificationHost } from '@/features/notifications';
 import { ShortcutsDialog } from '@/features/settings';
-import { NewWorkflowDialog } from '@/features/workflows';
 import {
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
@@ -323,7 +323,7 @@ function NavHistoryShortcutBridge() {
  * - 以 `--floor` 底板（支持 `[data-bot-floor]` Bot 环境底色微光）承载推开式 `LiveAppSidebar`、`LiveTopBar`、
  *   左下角 `LiveProviderQuota` 与圆角 `--paper` 主纸面；
  * - 统一承载三层变焦路由：`/`（所有 Bot 画布）↔ `/b/:botId`（单 Bot 三页签概览）↔ `/s/:sessionId`（单会话二叉树分屏工作台）；
- * - 切往全局页（`/mission-control`、`/workflows`、`/connectors`、`/settings`）时对活跃会话工作台保持恒定树位置 `w-0 h-0 inert` 零销毁保活；
+ * - 切往全局页（`/mission-control`、`/automations`、`/connectors`、`/settings`）时对活跃会话工作台保持恒定树位置 `w-0 h-0 inert` 零销毁保活；
  * - 挂接全局唯一 `LiveDeckOverlay`、全局快捷键、命令面板、侧栏动效冻结帧避让、系统托盘未读角标与后台终端回收。
  */
 export default function RootRoute() {
@@ -1802,7 +1802,7 @@ export default function RootRoute() {
         <CommandPaletteDialog />
         <NewBotDialog />
         <AddProjectDialog />
-        <NewWorkflowDialog />
+        <NewAutomationDialog />
         <ShortcutsDialog />
         <LiveDeckOverlay />
         <NotificationHost />

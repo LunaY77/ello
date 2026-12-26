@@ -544,7 +544,7 @@ func (s *Service) ResolveMatchingInTx(
 }
 
 // ResolveExternalEvent implements ports.EventWaitExternalResolver so
-// workflow.Engine.TriggerEvent resolves matching external_event waits atomically
+// automation.Engine.TriggerEvent resolves matching external_event waits atomically
 // and wakes their waiting sessions.
 func (s *Service) ResolveExternalEvent(
 	ctx context.Context,

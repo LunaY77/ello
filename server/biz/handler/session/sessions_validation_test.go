@@ -84,7 +84,7 @@ func TestCreateSessionRejectsInvalidSessionKindWith422(t *testing.T) {
 		t.Fatalf("invalid session_kind status = %d, want 422 (body=%s)", recBad.Code, recBad.Body.String())
 	}
 	bodyStr := recBad.Body.String()
-	for _, want := range []string{"VALIDATION_ERROR", "home", "project", "btw", "delegation", "workflow"} {
+	for _, want := range []string{"VALIDATION_ERROR", "home", "project", "btw", "delegation", "automation"} {
 		if !strings.Contains(bodyStr, want) {
 			t.Fatalf("422 response missing %q: %s", want, bodyStr)
 		}

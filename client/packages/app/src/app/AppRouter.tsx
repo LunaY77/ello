@@ -13,7 +13,7 @@ const NewChatRoute = lazy(() => import('./routes/NewChat'));
 const SessionRoute = lazy(() => import('./routes/Session'));
 const BotRoute = lazy(() => import('./routes/Bot'));
 const MissionControlRoute = lazy(() => import('./routes/MissionControl'));
-const WorkflowsRoute = lazy(() => import('./routes/Workflows'));
+const AutomationsRoute = lazy(() => import('./routes/Automations'));
 const ConnectorsRoute = lazy(() => import('./routes/Connectors'));
 const SettingsRoute = lazy(() => import('./routes/Settings'));
 
@@ -38,8 +38,8 @@ function createAppRouter() {
           element: withSuspense(<MissionControlRoute />),
         },
         {
-          path: paths.workflows.path,
-          element: withSuspense(<WorkflowsRoute />),
+          path: paths.automations.path,
+          element: withSuspense(<AutomationsRoute />),
         },
         {
           path: paths.connectors.path,

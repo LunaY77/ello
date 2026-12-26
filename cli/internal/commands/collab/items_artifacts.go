@@ -100,12 +100,12 @@ func newItemsArtifactsRegisterCmd(rt *clictx.Runtime) *cobra.Command {
 			req := &api.RegisterWorkItemArtifactRequest{
 				ItemId:      itemID,
 				RelPath:     cleanPath,
-				ContentType: strings.TrimSpace(contentType),
-				DataBase64:  dataB64,
+				ContentType: api.NonEmptyPtr(contentType),
+				DataBase64:  api.NonEmptyPtr(dataB64),
 			}
 			preview := map[string]any{
 				"rel_path":     req.RelPath,
-				"content_type": req.ContentType,
+				"content_type": strings.TrimSpace(contentType),
 				"has_data":     dataB64 != "",
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{

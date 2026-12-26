@@ -6,6 +6,7 @@
  */
 import type {
   AppSettings,
+  Automation,
   Bot,
   CodeComment,
   Connector,
@@ -22,7 +23,6 @@ import type {
   UsageReport,
   UsageWindow,
   WhitelistMember,
-  Workflow,
   Worktree,
 } from '../lib/api/types';
 
@@ -1243,10 +1243,10 @@ export function createDefaultInbox(stamp: string): InboxItem[] {
   ];
 }
 
-export function createDefaultWorkflows(stamp: string): Workflow[] {
+export function createDefaultAutomations(stamp: string): Automation[] {
   return [
     {
-      id: 'wf1',
+      id: 'auto1',
       name: '每日技术早报',
       bot_id: SEED_BOT_IDS.dailyBrief,
       project_id: null,
@@ -1269,7 +1269,7 @@ export function createDefaultWorkflows(stamp: string): Workflow[] {
       updated_at: stamp,
     },
     {
-      id: 'wf2',
+      id: 'auto2',
       name: 'PR 巡检',
       bot_id: SEED_BOT_IDS.devLead,
       project_id: SEED_PROJECT_IDS.ello,
@@ -1292,7 +1292,7 @@ export function createDefaultWorkflows(stamp: string): Workflow[] {
       updated_at: stamp,
     },
     {
-      id: 'wf3',
+      id: 'auto3',
       name: '依赖安全审计',
       bot_id: SEED_BOT_IDS.qaWatch,
       project_id: SEED_PROJECT_IDS.ello,
@@ -1656,8 +1656,8 @@ export function createSessionRecord(
     last_message_preview: partial.last_message_preview ?? '',
     origin_bot_id: partial.origin_bot_id ?? null,
     origin_bot_name: partial.origin_bot_name ?? null,
-    origin_workflow_id: partial.origin_workflow_id ?? null,
-    origin_workflow_name: partial.origin_workflow_name ?? null,
+    origin_automation_id: partial.origin_automation_id ?? null,
+    origin_automation_name: partial.origin_automation_name ?? null,
     active_run: partial.active_run ?? null,
     context: partial.context ?? {
       tokens: 52_800,

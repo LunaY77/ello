@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 )
 
 // TestPrecheckHelperProcess acts as a cross-platform subprocess target invoked
@@ -76,7 +76,7 @@ func TestExecPrecheckPipelineEarlyExitNoDeadlock(t *testing.T) {
 		"%s -test.run=^TestPrecheckHelperProcess$ -- --helper-mode flood | %s -test.run=^TestPrecheckHelperProcess$ -- --helper-mode early-exit",
 		qExe, qExe,
 	)
-	runner := workflow.NewExecPrecheckRunner(nil)
+	runner := automation.NewExecPrecheckRunner(nil)
 	start := time.Now()
 	res := runner.Run(context.Background(), cmd, t.TempDir(), 5*time.Second)
 	elapsed := time.Since(start)
@@ -99,7 +99,7 @@ func TestExecPrecheckPipelineConcurrentStderrNoRace(t *testing.T) {
 		"%s -test.run=^TestPrecheckHelperProcess$ -- --helper-mode stderr-1 | %s -test.run=^TestPrecheckHelperProcess$ -- --helper-mode stderr-2",
 		qExe, qExe,
 	)
-	runner := workflow.NewExecPrecheckRunner(nil)
+	runner := automation.NewExecPrecheckRunner(nil)
 	res := runner.Run(context.Background(), cmd, t.TempDir(), 5*time.Second)
 	if res.TimedOut || res.Error != "" || res.ExitCode != 0 {
 		t.Fatalf("expected clean exit, got %+v", res)
@@ -118,7 +118,7 @@ func TestExecPrecheckSanitizesHostSecrets(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 	cmd := fmt.Sprintf("%s -test.run=^TestPrecheckHelperProcess$ -- --helper-mode env-dump", quoteArgForPrecheck(exe))
-	runner := workflow.NewExecPrecheckRunner(nil)
+	runner := automation.NewExecPrecheckRunner(nil)
 	res := runner.Run(context.Background(), cmd, t.TempDir(), 5*time.Second)
 	if res.TimedOut || res.Error != "" || res.ExitCode != 0 {
 		t.Fatalf("expected clean env-dump exit, got %+v", res)

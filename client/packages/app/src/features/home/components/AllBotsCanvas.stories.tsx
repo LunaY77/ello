@@ -136,8 +136,8 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
           {
             id: 'sess-lead-daily',
             title: '每日迭代同步',
-            kind: 'workflow',
-            originWorkflowName: '定时 · 日报',
+            kind: 'automation',
+            originAutomationName: '定时 · 日报',
             modelLabel: 'Sonnet 4.5',
             lastMessagePreview:
               '今日 3 个 PR 已通过审查并合并到 dev，剩余 1 条等待明早确认。',
@@ -347,8 +347,8 @@ const MULTI_FOLDER_GROUPS: readonly AllBotsFolderGroup[] = [
           {
             id: 'sess-ops-patrol',
             title: '每日巡检',
-            kind: 'workflow',
-            originWorkflowName: '每日巡检',
+            kind: 'automation',
+            originAutomationName: '每日巡检',
             lastMessagePreview:
               '全部远端分支与本地工作树保持整洁，无残留进程。',
             state: 'quiet',
@@ -424,10 +424,10 @@ function buildScale20BotsData(): {
         sessions.push({
           id: sessionId,
           title: isFirst ? '主对话' : `并行任务会话 #${s}`,
-          kind: isFirst ? 'home' : s % 3 === 0 ? 'workflow' : 'delegation',
+          kind: isFirst ? 'home' : s % 3 === 0 ? 'automation' : 'delegation',
           originBotId: isFirst || s % 3 === 0 ? null : 'bot-lead',
           originBotName: isFirst || s % 3 === 0 ? null : '主控',
-          originWorkflowName: s % 3 === 0 ? '定时巡检' : null,
+          originAutomationName: s % 3 === 0 ? '定时巡检' : null,
           modelLabel: isFirst ? 'GPT-5.5 Codex' : null,
           lastMessagePreview: isAsking
             ? `已完成第 ${botCounter} 号模块改动与单测，需要确认默认策略后再合入。`
@@ -534,8 +534,8 @@ const LONG_UNBREAKABLE_GROUPS: readonly AllBotsFolderGroup[] = [
             id: 'long-s-3',
             title:
               'ContinuousIntegrationMultiPlatformArtifactVerificationPipeline',
-            kind: 'workflow',
-            originWorkflowName: 'Scheduled · NightlySecurityPatrol',
+            kind: 'automation',
+            originAutomationName: 'Scheduled · NightlySecurityPatrol',
             lastMessagePreview:
               'Zero critical advisories found across Go server, CLI, and Electron desktop client packages.',
             state: 'unread',

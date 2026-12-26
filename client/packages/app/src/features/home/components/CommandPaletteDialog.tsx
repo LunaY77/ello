@@ -707,7 +707,7 @@ export function CommandPaletteDialog({
       },
       {
         id: 'cmd:automations',
-        label: pick({ zh: '打开自动化工作流', en: 'Open Automations' }),
+        label: pick({ zh: '打开自动化', en: 'Open Automations' }),
         icon: (
           <CalendarClock
             aria-hidden="true"
@@ -716,7 +716,7 @@ export function CommandPaletteDialog({
         ),
         onSelect: () => {
           close();
-          navigateTo(paths.workflows.getHref());
+          navigateTo(paths.automations.getHref());
         },
       },
       {

@@ -12,7 +12,7 @@ export type Dialog =
   | 'palette'
   | 'new-bot'
   | 'add-project'
-  | 'new-workflow'
+  | 'new-automation'
   | null;
 
 /** 全页设置的分区标识（工作台 7 项 + 服务与用量 6 项）。 */

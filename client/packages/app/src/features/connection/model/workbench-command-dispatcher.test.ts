@@ -141,7 +141,7 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     usePtyStore.getState().reset();
   });
 
-  it('resolves HashRouter routes (#/, #/mission-control, #/workflows, #/b/:botId), deduplicates command_id, and releases keepAlive PTY pool resources on cleanup_lease', async () => {
+  it('resolves HashRouter routes (#/, #/mission-control, #/automations, #/b/:botId), deduplicates command_id, and releases keepAlive PTY pool resources on cleanup_lease', async () => {
     getWorkbenchActions().activateBotSpace('bot_dev', 'Dev');
 
     // Home route #/ MUST stage in background and raise StageReadyBanner even if activeSpaceKey still holds bot:bot_dev
@@ -194,10 +194,10 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     expect(dupRes.applied).toBe(false);
     expect(dupRes.deduped).toBe(true);
 
-    // Same for #/workflows with a leased terminal tab backed by a keepAlive PTY pool entry
+    // Same for #/automations with a leased terminal tab backed by a keepAlive PTY pool entry
     getWorkbenchActions().dismissStageReadyNotice();
     vi.stubGlobal('window', {
-      location: { pathname: '/index.html', hash: '#/workflows' },
+      location: { pathname: '/index.html', hash: '#/automations' },
     });
     const wfRes = dispatchWorkbenchCommand({
       command_id: 'cmd_hash_wf_2',

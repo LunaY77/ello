@@ -176,7 +176,7 @@ func TestL1CLISkillsBundledAndCapabilityGate(t *testing.T) {
 	}
 
 	refsOut, refsErr, code := runCLIWithExitCode(t, srv.Bins.CLI, srv.ElloHome, offlineEnv, "skills", "get", "ello", "--references")
-	if code != 0 || refsErr != "" || !strings.Contains(refsOut, "browser") || !strings.Contains(refsOut, "workflows-and-events") {
+	if code != 0 || refsErr != "" || !strings.Contains(refsOut, "browser") || !strings.Contains(refsOut, "automations-and-events") {
 		t.Fatalf("offline ello skills get ello --references = (exit=%d out=%s err=%s)", code, refsOut, refsErr)
 	}
 
@@ -252,7 +252,7 @@ func TestL1CLISkillsBundledAndCapabilityGate(t *testing.T) {
 	for _, want := range []string{
 		"AGENT_SKILLS_BOT_SESSION_OK=1",
 		"AGENT_SKILLS_HOST_ADMIN_HIDDEN=1",
-		"AGENT_WORKFLOWS_HOST_HIDDEN=1",
+		"AGENT_AUTOMATIONS_HOST_HIDDEN=1",
 	} {
 		if !strings.Contains(agentOut, want) {
 			t.Fatalf("Agent Run skills probe missing %q:\n%s", want, agentOut)
@@ -413,8 +413,8 @@ $r1 = Invoke-ElloRaw @('skills', 'get', 'ello', '--reference', 'bots-and-session
 if ($r1.Code -eq 0 -and $r1.Out -like '*ello bot create --offer*') { [Console]::WriteLine('AGENT_SKILLS_BOT_SESSION_OK=1') }
 if ($r1.Code -eq 0 -and $r1.Out -notlike '*Host Session Lifecycle*') { [Console]::WriteLine('AGENT_SKILLS_HOST_ADMIN_HIDDEN=1') }
 
-$r2 = Invoke-ElloRaw @('skills', 'get', 'ello', '--reference', 'workflows-and-events')
-if ($r2.Code -eq 0 -and $r2.Out -notlike '*Host-Only Real-Time Events*') { [Console]::WriteLine('AGENT_WORKFLOWS_HOST_HIDDEN=1') }
+$r2 = Invoke-ElloRaw @('skills', 'get', 'ello', '--reference', 'automations-and-events')
+if ($r2.Code -eq 0 -and $r2.Out -notlike '*Host-Only Real-Time Events*') { [Console]::WriteLine('AGENT_AUTOMATIONS_HOST_HIDDEN=1') }
 `, psSingleQuote(cliBin))
 	}
 	return fmt.Sprintf(`
@@ -426,10 +426,10 @@ if [ "$EC1" -eq 0 ]; then
   case "$OUT1" in *'Host Session Lifecycle'*) ;; *) printf 'AGENT_SKILLS_HOST_ADMIN_HIDDEN=1\n' ;; esac
 fi
 
-OUT2=$("$CLI" skills get ello --reference workflows-and-events)
+OUT2=$("$CLI" skills get ello --reference automations-and-events)
 EC2=$?
 if [ "$EC2" -eq 0 ]; then
-  case "$OUT2" in *'Host-Only Real-Time Events'*) ;; *) printf 'AGENT_WORKFLOWS_HOST_HIDDEN=1\n' ;; esac
+  case "$OUT2" in *'Host-Only Real-Time Events'*) ;; *) printf 'AGENT_AUTOMATIONS_HOST_HIDDEN=1\n' ;; esac
 fi
 `, cliBin)
 }

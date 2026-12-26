@@ -81,7 +81,7 @@ type Options struct {
 
 // Service is the unified Session control-plane facade:
 // session CRUD, DAG records, message compilation, fork/branch/rewind/handover/
-// side-chat workflows, inline bot offers, and Usage FinOps aggregation.
+// side-chat flows, inline bot offers, and Usage FinOps aggregation.
 type Service struct {
 	db                  *dal.DBPair
 	journal             *sessionjournal.Coordinator
@@ -309,7 +309,7 @@ func (s *Service) createSessionInner(ctx context.Context, req CreateRequest) (*R
 		WorktreeID:             wtID,
 		HarnessID:              string(harnessID),
 		OriginBotID:            sse.CloneStringPtr(req.OriginBotID),
-		OriginWorkflowID:       sse.CloneStringPtr(req.OriginWorkflowID),
+		OriginAutomationID:     sse.CloneStringPtr(req.OriginAutomationID),
 		Ephemeral:              boolToInt64(ephemeral),
 		Title:                  strings.TrimSpace(req.Title),
 		ModelOverride:          sse.CloneStringPtr(req.ModelOverride),
@@ -1264,8 +1264,8 @@ func applySessionListFilters(db *gorm.DB, req ListRequest) *gorm.DB {
 	if req.ParentSessionID != "" {
 		db = db.Where("parent_session_id = ?", req.ParentSessionID)
 	}
-	if req.OriginWorkflowID != "" {
-		db = db.Where("origin_workflow_id = ?", req.OriginWorkflowID)
+	if req.OriginAutomationID != "" {
+		db = db.Where("origin_automation_id = ?", req.OriginAutomationID)
 	}
 	if req.ProjectID != "" {
 		db = db.Where("project_id = ?", req.ProjectID)

@@ -10,59 +10,59 @@ const (
 
 	// Fine-grained domain scopes shared across local_admin, ui_client, and
 	// loopback-bound agent_run callers on unified /v1/* endpoints.
-	ScopeAuthWhoAmI     = "auth:whoami"
-	ScopeBotsRead       = "bots:read"
-	ScopeBotsSoulRead   = "bots:soul:read"
-	ScopeProjectsRead   = "projects:read"
-	ScopeSessionsRead   = "sessions:read"
-	ScopeItemsRead      = "items:read"
-	ScopeItemsWrite     = "items:write"
-	ScopeMemoryRead     = "memory:read"
-	ScopeMemoryWrite    = "memory:write"
-	ScopeWorkflowsRead  = "workflows:read"
-	ScopeWorkflowsWrite = "workflows:write"
-	ScopeWorktreesRead  = "worktrees:read"
-	ScopeWorktreesWrite = "worktrees:write"
-	ScopeWorkbenchRead  = "workbench:read"
-	ScopeWorkbenchWrite = "workbench:write"
-	ScopeWorkbenchFocus = "workbench:focus"
-	ScopeGitHubRead     = "github:read"
-	ScopeGitHubWrite    = "github:write"
-	ScopeMailAccess     = "collab:mail"
-	ScopeDelegateAccess = "collab:delegate"
-	ScopeWaitAccess     = "collab:wait"
+	ScopeAuthWhoAmI       = "auth:whoami"
+	ScopeBotsRead         = "bots:read"
+	ScopeBotsSoulRead     = "bots:soul:read"
+	ScopeProjectsRead     = "projects:read"
+	ScopeSessionsRead     = "sessions:read"
+	ScopeItemsRead        = "items:read"
+	ScopeItemsWrite       = "items:write"
+	ScopeMemoryRead       = "memory:read"
+	ScopeMemoryWrite      = "memory:write"
+	ScopeAutomationsRead  = "automations:read"
+	ScopeAutomationsWrite = "automations:write"
+	ScopeWorktreesRead    = "worktrees:read"
+	ScopeWorktreesWrite   = "worktrees:write"
+	ScopeWorkbenchRead    = "workbench:read"
+	ScopeWorkbenchWrite   = "workbench:write"
+	ScopeWorkbenchFocus   = "workbench:focus"
+	ScopeGitHubRead       = "github:read"
+	ScopeGitHubWrite      = "github:write"
+	ScopeMailAccess       = "collab:mail"
+	ScopeDelegateAccess   = "collab:delegate"
+	ScopeWaitAccess       = "collab:wait"
 )
 
 // apiReadImpliedScopes lists domain read scopes implicitly satisfied by a
 // control-plane ui_client token carrying "api:read". Execution-node scopes
 // ("host:*") and unknown prefixes are deliberately excluded.
 var apiReadImpliedScopes = map[string]struct{}{
-	ScopeAuthWhoAmI:    {},
-	ScopeBotsRead:      {},
-	ScopeBotsSoulRead:  {},
-	ScopeProjectsRead:  {},
-	ScopeSessionsRead:  {},
-	ScopeItemsRead:     {},
-	ScopeMemoryRead:    {},
-	ScopeWorkflowsRead: {},
-	ScopeWorktreesRead: {},
-	ScopeWorkbenchRead: {},
-	ScopeGitHubRead:    {},
+	ScopeAuthWhoAmI:      {},
+	ScopeBotsRead:        {},
+	ScopeBotsSoulRead:    {},
+	ScopeProjectsRead:    {},
+	ScopeSessionsRead:    {},
+	ScopeItemsRead:       {},
+	ScopeMemoryRead:      {},
+	ScopeAutomationsRead: {},
+	ScopeWorktreesRead:   {},
+	ScopeWorkbenchRead:   {},
+	ScopeGitHubRead:      {},
 }
 
 // apiWriteImpliedScopes lists domain write and collaboration scopes implicitly
 // satisfied by a control-plane ui_client token carrying "api:write".
 var apiWriteImpliedScopes = map[string]struct{}{
-	ScopeItemsWrite:     {},
-	ScopeMemoryWrite:    {},
-	ScopeWorkflowsWrite: {},
-	ScopeWorktreesWrite: {},
-	ScopeWorkbenchWrite: {},
-	ScopeWorkbenchFocus: {},
-	ScopeGitHubWrite:    {},
-	ScopeMailAccess:     {},
-	ScopeDelegateAccess: {},
-	ScopeWaitAccess:     {},
+	ScopeItemsWrite:       {},
+	ScopeMemoryWrite:      {},
+	ScopeAutomationsWrite: {},
+	ScopeWorktreesWrite:   {},
+	ScopeWorkbenchWrite:   {},
+	ScopeWorkbenchFocus:   {},
+	ScopeGitHubWrite:      {},
+	ScopeMailAccess:       {},
+	ScopeDelegateAccess:   {},
+	ScopeWaitAccess:       {},
 }
 
 // DefaultAgentRunScopes returns a fresh least-privilege scope list granted to
@@ -80,8 +80,8 @@ func DefaultAgentRunScopes() []string {
 		ScopeItemsWrite,
 		ScopeMemoryRead,
 		ScopeMemoryWrite,
-		ScopeWorkflowsRead,
-		ScopeWorkflowsWrite,
+		ScopeAutomationsRead,
+		ScopeAutomationsWrite,
 		ScopeWorktreesRead,
 		ScopeWorktreesWrite,
 		ScopeWorkbenchRead,

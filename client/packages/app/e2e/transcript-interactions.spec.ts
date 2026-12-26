@@ -54,7 +54,7 @@ async function seedMemoryTidyRun(
     'PUT',
     `/v1/bots/${botId}/memory/manual-rules`,
     {
-      description: 'Hand-curated workflow guardrails',
+      description: 'Hand-curated delivery guardrails',
       type: 'project',
       body: 'Never overwrite manual guardrails.',
       maintenance: 'manual',

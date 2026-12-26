@@ -62,7 +62,7 @@ func newSession(db *gorm.DB, opts ...gen.DOOption) session {
 	_session.LastSuggestion = field.NewString(tableName, "last_suggestion")
 	_session.LastMessagePreview = field.NewString(tableName, "last_message_preview")
 	_session.OriginBotID = field.NewString(tableName, "origin_bot_id")
-	_session.OriginWorkflowID = field.NewString(tableName, "origin_workflow_id")
+	_session.OriginAutomationID = field.NewString(tableName, "origin_automation_id")
 	_session.Revision = field.NewInt64(tableName, "revision")
 	_session.CreatedAt = field.NewString(tableName, "created_at")
 	_session.UpdatedAt = field.NewString(tableName, "updated_at")
@@ -110,7 +110,7 @@ type session struct {
 	LastSuggestion         field.String
 	LastMessagePreview     field.String
 	OriginBotID            field.String
-	OriginWorkflowID       field.String
+	OriginAutomationID     field.String
 	Revision               field.Int64
 	CreatedAt              field.String
 	UpdatedAt              field.String
@@ -164,7 +164,7 @@ func (s *session) updateTableName(table string) *session {
 	s.LastSuggestion = field.NewString(table, "last_suggestion")
 	s.LastMessagePreview = field.NewString(table, "last_message_preview")
 	s.OriginBotID = field.NewString(table, "origin_bot_id")
-	s.OriginWorkflowID = field.NewString(table, "origin_workflow_id")
+	s.OriginAutomationID = field.NewString(table, "origin_automation_id")
 	s.Revision = field.NewInt64(table, "revision")
 	s.CreatedAt = field.NewString(table, "created_at")
 	s.UpdatedAt = field.NewString(table, "updated_at")
@@ -227,7 +227,7 @@ func (s *session) fillFieldMap() {
 	s.fieldMap["last_suggestion"] = s.LastSuggestion
 	s.fieldMap["last_message_preview"] = s.LastMessagePreview
 	s.fieldMap["origin_bot_id"] = s.OriginBotID
-	s.fieldMap["origin_workflow_id"] = s.OriginWorkflowID
+	s.fieldMap["origin_automation_id"] = s.OriginAutomationID
 	s.fieldMap["revision"] = s.Revision
 	s.fieldMap["created_at"] = s.CreatedAt
 	s.fieldMap["updated_at"] = s.UpdatedAt

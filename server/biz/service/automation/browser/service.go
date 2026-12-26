@@ -463,7 +463,7 @@ func (s *Service) CreateTab(ctx context.Context, in CreateTabInput) (TabView, er
 	if err != nil {
 		return TabView{}, err
 	}
-	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(in.ComputerTarget), in.IsBackgroundWorkflow, ports.DerefStr(in.PreferredHostID))
+	route := ports.ResolveBrowserRoute(s.dispatcher, ports.DerefStr(in.ComputerTarget), in.IsBackgroundAutomation, ports.DerefStr(in.PreferredHostID))
 	hostKind := HostKind(route.Target)
 	now := s.db.NowISO()
 	row := &model.BrowserTab{
@@ -801,7 +801,7 @@ func (s *Service) TakeoverHandoff(
 // mismatch), resolves any pending browser_handoff Inbox item linked to the tab,
 // restores agent ownership, increments control_epoch, broadcasts
 // browser.tab_updated, and automatically wakes the linked session when idle so
-// the Bot resumes its browser workflow.
+// the Bot resumes its browser session.
 func (s *Service) ResumeHandoff(
 	ctx context.Context,
 	browserTabID string,

@@ -7,7 +7,7 @@
 在空间架构与视图边界上，桌面壳层严格遵循三项核心原则：
 - **底板微光 + 纸面层级（`--floor` + `--paper`）**：顶层外壳以 `--floor` 底板（在单 Bot 路由 `/b/:botId` 与 `/s/:sessionId` 启用 `[data-bot-floor]`，由 Bot 头像提取的 OKLCH `--bot-hue` / `--bot-chroma` 驱动环境微光；`/` 与 `/mission-control` 等跨 Bot 全局页采用中性 `--bot-chroma: 0`）承载推开式左侧栏、`44px` 顶栏与圆角 `--paper` 主纸面；全页没有固定右侧检查器栏，所有 Bot 配置、人设与记忆均归属 `/b/:botId` 的「配置」页签，任务审阅统一由全局唯一浮层 `LiveDeckOverlay` 承接。
 - **三层变焦导航（`/` ↔ `/b/:botId` ↔ `/s/:sessionId`）**：三层分别对应「所有 Bot 画布 → 单个 Bot 三页签总览 → 单个会话二叉树分屏工作台」，配合顶栏无框 `>` 面包屑与渐进式 `document.startViewTransition` 实现清晰的空间缩放定位。
-- **后台工作台保活与快捷键作用域隔离**：离开 `/s/:sessionId` 进入 `/`、`/b/:botId`、`/mission-control`、`/workflows`、`/connectors` 或 `/settings` 时，最近一次活跃的 `SessionWorkbench` 保持恒定树位置 `w-0 h-0 inert` 零销毁保活（保留 PTY、内置浏览器与滚动现场）；所有全局与工作台快捷键严格按前台可见路由、焦点上下文、前景弹窗与 IME 组字状态门控，绝不暗改后台隐藏分屏。
+- **后台工作台保活与快捷键作用域隔离**：离开 `/s/:sessionId` 进入 `/`、`/b/:botId`、`/mission-control`、`/automations`、`/connectors` 或 `/settings` 时，最近一次活跃的 `SessionWorkbench` 保持恒定树位置 `w-0 h-0 inert` 零销毁保活（保留 PTY、内置浏览器与滚动现场）；所有全局与工作台快捷键严格按前台可见路由、焦点上下文、前景弹窗与 IME 组字状态门控，绝不暗改后台隐藏分屏。
 
 **功能范围**：
 - **当前覆盖**：`--floor` / `--paper` 桌面外壳与 Bot 环境底色微光、推开式 `AppSidebar` / `LiveAppSidebar`（`72px` ↔ `272px`、`x = 36px` 零偏移锁轴、左下角 `LiveProviderQuota` 多供应商真实额度与主机切换器）、`44px` 无框 `>` 面包屑 `TopBar` / `LiveTopBar` 与 `←/→` 历史栈、三层变焦路由与 `⌘↑`/`⌘↓`（Win/Linux `Alt+↑`/`Alt+↓`）及 `⌘⇧H`/`⌘⇧L` 快捷键、`AllBotsCanvas` 泳道画布、`⌘K` `CommandPaletteDialog`，以及统一快捷键注册表。
@@ -26,7 +26,7 @@
    - **红绿灯安全区与悬停临时展开**：顶部预留 `44px` macOS 红绿灯安全区（`x: 12..64px` 留白 `8px` 零碰撞）；非固定态鼠标移入 `110ms` 临时推开（`hover-peek`）、移出 `220ms` 自动收回，键盘焦点进入、输入框聚焦、弹层打开（如额度浮层或主机菜单）或拖拽期间自动锁展不收回；点击收起后置 `suppressHoverUntilLeave` 防止指针仍在侧栏内时即刻重弹。
    - **Electron 冻结帧联动**：侧栏宽度过渡期间（`onAnimationTransition`）与弹层打开期间均对称调用 `useNativeBrowserOcclusion`，驱动内置 `BrowserTab` 经 `browserCaptureFreezeFrame` IPC 捕获静态冻结帧，彻底消除原生 `WebContentsView` 穿模或闪烁。
    - **自上而下四段结构**：
-     1. **全局导航**：`搜索`（附 `⌘K` / `Ctrl+K` 键帽）、`任务`（`/mission-control`）、`自动化`（`/workflows`）、`连接器`（`/connectors`）。
+     1. **全局导航**：`搜索`（附 `⌘K` / `Ctrl+K` 键帽）、`任务`（`/mission-control`）、`自动化`（`/automations`）、`连接器`（`/connectors`）。
      2. **`等你处理` 快捷区**：0 条时整块不渲染；存在待办时按等待时长升序最多展示 4 条（Bot 头像 + 标题 + Bot 纯名 + 等待时长），超出显示「还有 N 项」直达总控台；点击工作项直接唤起全局唯一 `LiveDeckOverlay`。
      3. **`Bots` 区**：标题右侧提供「新建 Bot（`+`）」与原地「新建分组（`FolderPlus`）」弹层；依次渲染未分组 Bot 与可折叠单层分组（折叠态展示成员缩略头像栈与组内待处理总数）；每个 Bot 行下方展开当前活跃会话与跨 Bot 委派子行（标注 `来自 <源 Bot 名>` 与单色未读数）。
      4. **底部两行区**：上方嵌入 **`LiveProviderQuota`** 多供应商实时额度入口（Antigravity 实时消费 `GET /v1/harnesses/agy/quota` 与 `auth/status`，其余已安装引擎消费 `GET /v1/harnesses` 与 `GET /v1/usage?window=24h` 真实计量；点击弹出 `376px` `ProviderQuotaPopover`，支持「剩余 | 已用」口径切换且健康色档位永不反转，底部直达「完整用量 `⌘U`」`/settings/usage` 与「管理供应商」`/settings/engines`）；下方为主机切换器 + 展开态免打扰（`Bell`/`BellOff`）、明暗主题（`Sun`/`Moon`）与全局设置（`Settings`）按钮。
@@ -95,7 +95,7 @@ stateDiagram-v2
     bot_overview --> all_bots: 点击面包屑所有 Bot / ⌘↑ / ⌘⇧H
     session_workbench --> all_bots: 点击面包屑所有 Bot / ⌘⇧H (工作台置 w-0 h-0 inert 保活)
 
-    session_workbench --> fullpage_view: 进入 /mission-control | /workflows | /connectors | /settings
+    session_workbench --> fullpage_view: 进入 /mission-control | /automations | /connectors | /settings
     fullpage_view --> session_workbench: 历史后退 / ⌘K 跳转 / 点回会话 (0ms 还原 PTY 与滚动现场)
 
     state "推开式左侧栏 (AppSidebar)" as sidebar_fsm {
@@ -219,8 +219,8 @@ erDiagram
 # 1. 按文件夹 ID 筛选 Bot 列表
 ello bot list [--folder-id <folder_id>] [--limit 1..200] [--json|--text]
 
-# 2. 按归属 Bot、来源 Bot、父会话、工作流或活跃状态筛选会话列表
-ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live] [--q '<keyword>'] [--include-archived] [--limit 50] [--json|--text]
+# 2. 按归属 Bot、来源 Bot、父会话、自动化或活跃状态筛选会话列表
+ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--automation <automation_id>] [--live] [--q '<keyword>'] [--include-archived] [--limit 50]
 
 # 3. 运行期查看当前会话身份与实时委派清单
 ello whoami [--json|--text]

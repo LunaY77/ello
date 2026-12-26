@@ -220,8 +220,8 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 		return
 	}
 	b.closeRealtime(ctx)
-	if b.workflowEngine != nil {
-		b.workflowEngine.Close()
+	if b.automationEngine != nil {
+		b.automationEngine.Close()
 	}
 	if b.swarmSvc != nil {
 		b.swarmSvc.Close()

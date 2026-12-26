@@ -76,24 +76,24 @@ message InternalBrowserTabsPayload {
 // When profile_id is empty, the server resolves a default managed profile within
 // the authenticated caller scope.
 message InternalBrowserOpenPayload {
-  string profile_id = 1 [(api.body) = "profile_id"];
-  string url = 2 [(api.body) = "url"];
+  string profile_id = 1 [(api.body) = "profile_id", (api.go_tag) = 'json:"profile_id"'];
+  string url = 2 [(api.body) = "url", (api.go_tag) = 'json:"url"'];
   string title = 3 [(api.body) = "title"];
-  bool is_pinned = 4 [(api.body) = "is_pinned"];
+  bool is_pinned = 4 [(api.body) = "is_pinned", (api.go_tag) = 'json:"is_pinned"'];
   optional string computer_target = 5 [(api.body) = "computer_target"];
-  bool is_background_workflow = 6 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 6 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 7 [(api.body) = "preferred_host_id"];
 }
 
 // InternalBrowserSnapshotPayload binds the JSON body for POST /internal/v1/browser/snapshot.
 message InternalBrowserSnapshotPayload {
-  string browser_tab_id = 1 [(api.body) = "browser_tab_id"];
+  string browser_tab_id = 1 [(api.body) = "browser_tab_id", (api.go_tag) = 'json:"browser_tab_id"'];
   optional bool delta = 2 [(api.body) = "delta"];
   optional bool interactive_only = 3 [(api.body) = "interactive_only"];
   optional bool compact = 4 [(api.body) = "compact"];
   optional string selector = 5 [(api.body) = "selector"];
   optional string computer_target = 6 [(api.body) = "computer_target"];
-  bool is_background_workflow = 7 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 7 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 8 [(api.body) = "preferred_host_id"];
 }
 
@@ -115,7 +115,7 @@ message InternalBrowserActionPayload {
   optional InternalBrowserCursorPosition cursor = 14 [(api.body) = "cursor"];
   optional InternalBrowserActionExtraArgs extra_args = 15 [(api.body) = "extra_args"];
   optional string computer_target = 16 [(api.body) = "computer_target"];
-  bool is_background_workflow = 17 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 17 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 18 [(api.body) = "preferred_host_id"];
 }
 
@@ -126,7 +126,7 @@ message InternalBrowserBatchPayload {
   optional bool bail = 3 [(api.body) = "bail"];
   optional string expect_url = 4 [(api.body) = "expect_url"];
   optional string computer_target = 5 [(api.body) = "computer_target"];
-  bool is_background_workflow = 6 [(api.body) = "is_background_workflow"];
+  bool is_background_automation = 6 [(api.body) = "is_background_automation"];
   optional string preferred_host_id = 7 [(api.body) = "preferred_host_id"];
 }
 

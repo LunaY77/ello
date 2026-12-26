@@ -45,9 +45,9 @@ import (
 	harnesssvc "github.com/LunaY77/ello/server/biz/service/harness"
 	"github.com/LunaY77/ello/server/biz/service/harness/skills"
 	hbhub "github.com/LunaY77/ello/server/biz/service/hostbridge/hub"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	sessionsvc "github.com/LunaY77/ello/server/biz/service/session"
 	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	wssvc "github.com/LunaY77/ello/server/biz/service/workspace"
@@ -87,7 +87,7 @@ type App struct {
 	HostBridge       *hbhub.Bridge
 	Swarm            *swarm.Service
 	Mailbox          *mailbox.Service
-	Workflows        *workflow.Engine
+	Automations      *automation.Engine
 	Browser          *browser.Service
 	Computer         *computer.Service
 	Connectors       *core.Manager
@@ -383,7 +383,7 @@ func buildAppInstance(
 		HostBridge:       domains.hostBridge,
 		Swarm:            domains.swarmSvc,
 		Mailbox:          domains.mailboxSvc,
-		Workflows:        domains.workflowEngine,
+		Automations:      domains.automationEngine,
 		Browser:          domains.browserSvc,
 		Computer:         domains.computerSvc,
 		Connectors:       domains.connectorMgr,

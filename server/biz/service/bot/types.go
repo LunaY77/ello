@@ -221,20 +221,20 @@ type DeleteBotOptions struct {
 
 // DeleteBotResult summarizes soft archival, hard reassignment, or orphan archival.
 type DeleteBotResult struct {
-	BotID                    string     `json:"bot_id"`
-	Mode                     DeleteMode `json:"mode"`
-	HardDeleted              bool       `json:"hard_deleted"`
-	BotArchived              bool       `json:"bot_archived"`
-	OrphanArchived           bool       `json:"orphan_archived"`
-	ArchivedAt               *string    `json:"archived_at,omitempty"`
-	ReassignToBotID          *string    `json:"reassign_to_bot_id,omitempty"`
-	ReassignedProjectCount   int64      `json:"reassigned_project_count"`
-	ReassignedConnectorCount int64      `json:"reassigned_connector_count"`
-	ReassignedWorktreeCount  int64      `json:"reassigned_worktree_count"`
-	ReassignedSessionCount   int64      `json:"reassigned_session_count"`
-	ReassignedRunCount       int64      `json:"reassigned_run_count"`
-	ReassignedWorkflowCount  int64      `json:"reassigned_workflow_count"`
-	ArchivedSessionCount     int64      `json:"archived_session_count"`
+	BotID                     string     `json:"bot_id"`
+	Mode                      DeleteMode `json:"mode"`
+	HardDeleted               bool       `json:"hard_deleted"`
+	BotArchived               bool       `json:"bot_archived"`
+	OrphanArchived            bool       `json:"orphan_archived"`
+	ArchivedAt                *string    `json:"archived_at,omitempty"`
+	ReassignToBotID           *string    `json:"reassign_to_bot_id,omitempty"`
+	ReassignedProjectCount    int64      `json:"reassigned_project_count"`
+	ReassignedConnectorCount  int64      `json:"reassigned_connector_count"`
+	ReassignedWorktreeCount   int64      `json:"reassigned_worktree_count"`
+	ReassignedSessionCount    int64      `json:"reassigned_session_count"`
+	ReassignedRunCount        int64      `json:"reassigned_run_count"`
+	ReassignedAutomationCount int64      `json:"reassigned_automation_count"`
+	ArchivedSessionCount      int64      `json:"archived_session_count"`
 }
 
 // RunCanceller terminates any in-flight runtime execution (such as active
@@ -302,43 +302,43 @@ type ActiveRunSummaryView struct {
 
 // SessionView matches SessionView in idl/public/session.proto.
 type SessionView struct {
-	ID                  string                     `json:"id"`
-	SessionKind         string                     `json:"session_kind"`
-	BotID               string                     `json:"bot_id"`
-	BotName             string                     `json:"bot_name"`
-	ProjectID           *string                    `json:"project_id"`
-	WorktreeID          *string                    `json:"worktree_id"`
-	Branch              *string                    `json:"branch"`
-	HarnessID           string                     `json:"harness_id"`
-	HarnessRefValid     bool                       `json:"harness_ref_valid"`
-	Title               string                     `json:"title"`
-	Pinned              bool                       `json:"pinned"`
-	Muted               bool                       `json:"muted"`
-	Ephemeral           bool                       `json:"ephemeral"`
-	ArchivedAt          *string                    `json:"archived_at"`
-	ParentSessionID     *string                    `json:"parent_session_id"`
-	ParentCallID        *string                    `json:"parent_call_id"`
-	ForkedFromSessionID *string                    `json:"forked_from_session_id"`
-	ForkedAtNodeID      *string                    `json:"forked_at_node_id"`
-	LatestSeq           int64                      `json:"latest_seq"`
-	LastReadSeq         int64                      `json:"last_read_seq"`
-	UnreadCount         int64                      `json:"unread_count"`
-	Revision            int64                      `json:"revision"`
-	CreatedAt           string                     `json:"created_at"`
-	UpdatedAt           string                     `json:"updated_at"`
-	Overrides           SessionOverridesView       `json:"overrides"`
-	EffectiveConfig     SessionEffectiveConfigView `json:"effective_config"`
-	Context             SessionContextStatsView    `json:"context"`
-	ActiveRun           *ActiveRunSummaryView      `json:"active_run"`
-	QueuedCount         int                        `json:"queued_count"`
-	SideChats           []SideChatSummaryView      `json:"side_chats"`
-	LastSuggestion      *string                    `json:"last_suggestion"`
-	CLIResumeCommand    *string                    `json:"cli_resume_command"`
-	LastMessagePreview  string                     `json:"last_message_preview"`
-	OriginBotID         *string                    `json:"origin_bot_id"`
-	OriginBotName       *string                    `json:"origin_bot_name"`
-	OriginWorkflowID    *string                    `json:"origin_workflow_id"`
-	OriginWorkflowName  *string                    `json:"origin_workflow_name"`
+	ID                   string                     `json:"id"`
+	SessionKind          string                     `json:"session_kind"`
+	BotID                string                     `json:"bot_id"`
+	BotName              string                     `json:"bot_name"`
+	ProjectID            *string                    `json:"project_id"`
+	WorktreeID           *string                    `json:"worktree_id"`
+	Branch               *string                    `json:"branch"`
+	HarnessID            string                     `json:"harness_id"`
+	HarnessRefValid      bool                       `json:"harness_ref_valid"`
+	Title                string                     `json:"title"`
+	Pinned               bool                       `json:"pinned"`
+	Muted                bool                       `json:"muted"`
+	Ephemeral            bool                       `json:"ephemeral"`
+	ArchivedAt           *string                    `json:"archived_at"`
+	ParentSessionID      *string                    `json:"parent_session_id"`
+	ParentCallID         *string                    `json:"parent_call_id"`
+	ForkedFromSessionID  *string                    `json:"forked_from_session_id"`
+	ForkedAtNodeID       *string                    `json:"forked_at_node_id"`
+	LatestSeq            int64                      `json:"latest_seq"`
+	LastReadSeq          int64                      `json:"last_read_seq"`
+	UnreadCount          int64                      `json:"unread_count"`
+	Revision             int64                      `json:"revision"`
+	CreatedAt            string                     `json:"created_at"`
+	UpdatedAt            string                     `json:"updated_at"`
+	Overrides            SessionOverridesView       `json:"overrides"`
+	EffectiveConfig      SessionEffectiveConfigView `json:"effective_config"`
+	Context              SessionContextStatsView    `json:"context"`
+	ActiveRun            *ActiveRunSummaryView      `json:"active_run"`
+	QueuedCount          int                        `json:"queued_count"`
+	SideChats            []SideChatSummaryView      `json:"side_chats"`
+	LastSuggestion       *string                    `json:"last_suggestion"`
+	CLIResumeCommand     *string                    `json:"cli_resume_command"`
+	LastMessagePreview   string                     `json:"last_message_preview"`
+	OriginBotID          *string                    `json:"origin_bot_id"`
+	OriginBotName        *string                    `json:"origin_bot_name"`
+	OriginAutomationID   *string                    `json:"origin_automation_id"`
+	OriginAutomationName *string                    `json:"origin_automation_name"`
 }
 
 // HomeSessionResetResult is returned by Service.ResetHomeSession.

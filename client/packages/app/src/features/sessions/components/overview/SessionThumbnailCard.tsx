@@ -91,7 +91,7 @@ export function SessionThumbnailCard({
   const dims = SIZE_CONFIG[size];
 
   const cleanOriginBotName = formatPureBotName(session.originBotName);
-  const workflowName = session.originWorkflowName?.trim() || null;
+  const automationName = session.originAutomationName?.trim() || null;
   const modelLabel = session.modelLabel?.trim() || null;
   const previewText = session.lastMessagePreview?.trim() || '';
   const userPromptPreview = session.lastUserPromptPreview?.trim() || '';
@@ -120,8 +120,8 @@ export function SessionThumbnailCard({
             zh: `${cleanOriginBotName} 交代`,
             en: `From ${cleanOriginBotName}`,
           })
-        : workflowName
-          ? workflowName
+        : automationName
+          ? automationName
           : pick({ zh: '会话', en: 'Session' });
 
   const stateAccessibleLabel = isAsking
@@ -193,7 +193,7 @@ export function SessionThumbnailCard({
               aria-hidden="true"
               className="size-3 shrink-0 text-muted-foreground/75"
             />
-          ) : session.kind !== 'home' && workflowName ? (
+          ) : session.kind !== 'home' && automationName ? (
             <CalendarClock
               aria-hidden="true"
               className="size-3 shrink-0 text-muted-foreground"

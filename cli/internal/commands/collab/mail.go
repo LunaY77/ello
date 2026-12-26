@@ -74,19 +74,19 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.MailSendRequest{
-				FromBotID:     strings.TrimSpace(fromBotID),
-				FromSessionID: strings.TrimSpace(fromSessionID),
+			req := &api.SendBotMailRequest{
+				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromSessionId: api.NonEmptyPtr(fromSessionID),
 				To:            strings.TrimSpace(to),
-				ItemID:        strings.TrimSpace(itemID),
-				SessionID:     strings.TrimSpace(sessionID),
+				ItemId:        api.NonEmptyPtr(itemID),
+				SessionId:     api.NonEmptyPtr(sessionID),
 				NewSession:    newSession,
 				Body:          resolvedBody,
 				Kind:          kind,
 				Payload:       extraPayload,
-				ThreadID:      strings.TrimSpace(threadID),
-				WorktreeID:    strings.TrimSpace(worktreeID),
-				WakeTarget:    wake,
+				ThreadId:      api.NonEmptyPtr(threadID),
+				WorktreeId:    api.NonEmptyPtr(worktreeID),
+				WakeTarget:    api.Ptr(wake),
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method:         http.MethodPost,
@@ -94,7 +94,7 @@ func newMailSendCmd(rt *clictx.Runtime) *cobra.Command {
 				IdempotencyKey: idempotencyKey,
 				Body:           req,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.MailSend(cmd.Context(), req)
+				return client.SendBotMail(cmd.Context(), req)
 			})
 		}),
 	}
@@ -154,21 +154,21 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.MailAskRequest{
-				FromBotID:     strings.TrimSpace(fromBotID),
-				FromSessionID: strings.TrimSpace(fromSessionID),
+			req := &api.AskBotMailRequest{
+				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromSessionId: api.NonEmptyPtr(fromSessionID),
 				To:            strings.TrimSpace(to),
-				ItemID:        strings.TrimSpace(itemID),
-				SessionID:     strings.TrimSpace(sessionID),
+				ItemId:        api.NonEmptyPtr(itemID),
+				SessionId:     api.NonEmptyPtr(sessionID),
 				NewSession:    newSession,
 				Question:      strings.TrimSpace(question),
 				Wait:          wait,
 				Payload:       extraPayload,
-				ThreadID:      strings.TrimSpace(threadID),
-				WorktreeID:    strings.TrimSpace(worktreeID),
+				ThreadId:      api.NonEmptyPtr(threadID),
+				WorktreeId:    api.NonEmptyPtr(worktreeID),
 			}
 			if timeoutChanged {
-				req.TimeoutSeconds = timeoutSeconds
+				req.TimeoutSeconds = api.Ptr(timeoutSeconds)
 			}
 			var httpTimeout time.Duration
 			if wait {
@@ -185,7 +185,7 @@ func newMailAskCmd(rt *clictx.Runtime) *cobra.Command {
 				Body:           req,
 				Timeout:        httpTimeout,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
-				resp, callErr := client.MailAsk(cmd.Context(), req)
+				resp, callErr := client.AskBotMail(cmd.Context(), req)
 				if callErr != nil {
 					return nil, clictx.ResultOptions{}, callErr
 				}
@@ -218,7 +218,7 @@ func newMailInboxCmd(rt *clictx.Runtime) *cobra.Command {
 		consume       bool
 		markConsumed  bool
 		includeQueued bool
-		limit         int
+		limit         int32
 		botID         string
 		sessionID     string
 	)
@@ -229,7 +229,7 @@ func newMailInboxCmd(rt *clictx.Runtime) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
 			if err := clictx.Check(
-				clictx.IntRange("--limit", limit, 1, 200),
+				clictx.IntRange("--limit", int(limit), 1, 200),
 				clictx.OptionalResourceID("--session", sessionID),
 			); err != nil {
 				return err
@@ -238,13 +238,12 @@ func newMailInboxCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			incQueued := includeQueued
-			resp, err := client.MailInbox(cmd.Context(), &api.MailInboxRequest{
-				BotID:         strings.TrimSpace(botID),
-				SessionID:     strings.TrimSpace(sessionID),
+			resp, err := client.ListBotMailInbox(cmd.Context(), &api.ListBotMailInboxRequest{
+				BotId:         api.NonEmptyPtr(botID),
+				SessionId:     api.NonEmptyPtr(sessionID),
 				MarkConsumed:  consume || markConsumed,
-				IncludeQueued: &incQueued,
-				Limit:         limit,
+				IncludeQueued: api.Ptr(includeQueued),
+				Limit:         api.PositiveInt32Ptr(limit),
 			})
 			if err != nil {
 				return err
@@ -255,7 +254,7 @@ func newMailInboxCmd(rt *clictx.Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&consume, "consume", false, "Atomically mark returned messages as consumed")
 	cmd.Flags().BoolVar(&markConsumed, "mark-consumed", false, "Alias for --consume")
 	cmd.Flags().BoolVar(&includeQueued, "include-queued", true, "Include messages currently queued for a busy session")
-	cmd.Flags().IntVar(&limit, "limit", 50, "Maximum messages to return (1-200)")
+	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum messages to return (1-200)")
 	cmd.Flags().StringVar(&botID, "bot", "", "Target Bot ID (standalone host mode)")
 	cmd.Flags().StringVar(&sessionID, "session", "", "Target session ID (standalone host mode)")
 	return cmd
@@ -302,10 +301,10 @@ func newMailReplyCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.MailReplyRequest{
-				FromBotID:     strings.TrimSpace(fromBotID),
-				FromSessionID: strings.TrimSpace(fromSessionID),
-				ReplyToMsgID:  resolvedMsgID,
+			req := &api.ReplyBotMailRequest{
+				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromSessionId: api.NonEmptyPtr(fromSessionID),
+				ReplyToMsgId:  resolvedMsgID,
 				Body:          resolvedBody,
 				Payload:       extraPayload,
 			}
@@ -315,7 +314,7 @@ func newMailReplyCmd(rt *clictx.Runtime) *cobra.Command {
 				IdempotencyKey: idempotencyKey,
 				Body:           req,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.MailReply(cmd.Context(), req)
+				return client.ReplyBotMail(cmd.Context(), req)
 			})
 		}),
 	}

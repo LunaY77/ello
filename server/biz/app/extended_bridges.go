@@ -176,7 +176,7 @@ func (w *browserHandoffSessionWaker) WakeIfIdle(
 	if req.Note != nil && strings.TrimSpace(*req.Note) != "" {
 		fmt.Fprintf(&b, "\nOwner note: %s", strings.TrimSpace(*req.Note))
 	}
-	b.WriteString("\nContinue your browser workflow on this tab.")
+	b.WriteString("\nContinue your browser automation on this tab.")
 
 	subRes, err := w.sessions.Scheduler().SubmitMessage(
 		ctx,

@@ -156,8 +156,8 @@ const QUIET_SESSIONS: readonly SessionThumbnailItem[] = [
   {
     id: 'q-7',
     title: '每日依赖巡检汇总',
-    kind: 'workflow',
-    originWorkflowName: '每日巡检',
+    kind: 'automation',
+    originAutomationName: '每日巡检',
     lastMessagePreview: '本周 Go 依赖无高危漏洞，go.sum 校验一致。',
     state: 'quiet',
     updatedAt: daysAgo(3, 2),
@@ -185,8 +185,8 @@ const QUIET_SESSIONS: readonly SessionThumbnailItem[] = [
   {
     id: 'q-arch-2',
     title: '每周备份演练归档',
-    kind: 'workflow',
-    originWorkflowName: '每周备份',
+    kind: 'automation',
+    originAutomationName: '每周备份',
     lastMessagePreview: 'SQLite 冷备恢复演练通过，校验和完全一致。',
     state: 'quiet',
     archived: true,
@@ -207,19 +207,19 @@ function createManySessions(count: number): SessionThumbnailItem[] {
     ...QUIET_SESSIONS,
   ];
   for (let i = 1; i <= count; i += 1) {
-    const isWorkflow = i % 7 === 0;
+    const isAutomation = i % 7 === 0;
     const isArchived = i % 15 === 0;
     const sender = originPool[i % originPool.length];
     generated.push({
       id: `q-gen-${i}`,
-      title: isWorkflow
+      title: isAutomation
         ? `自动化巡检报告 #${i}`
         : `后端接口迭代记录 ${i}：SQLite 事务与 SSE 稳定性优化`,
-      kind: isWorkflow ? 'workflow' : 'delegation',
-      originBotId: isWorkflow ? null : sender?.id,
-      originBotName: isWorkflow ? null : sender?.name,
-      originBotAvatar: isWorkflow ? null : sender?.avatar,
-      originWorkflowName: isWorkflow
+      kind: isAutomation ? 'automation' : 'delegation',
+      originBotId: isAutomation ? null : sender?.id,
+      originBotName: isAutomation ? null : sender?.name,
+      originBotAvatar: isAutomation ? null : sender?.avatar,
+      originAutomationName: isAutomation
         ? i % 14 === 0
           ? '每日巡检'
           : '每周备份'
@@ -313,7 +313,7 @@ const SAMPLE_ABOUT: BotOverviewAboutData = {
         maintenance: 'manual',
       },
       {
-        name: 'idl-zero-drift-workflow',
+        name: 'idl-zero-drift-pipeline',
         type: 'reference',
         description:
           '修改 Protobuf 后同步生成 OpenAPI、TS schema 与 CLI 客户端',

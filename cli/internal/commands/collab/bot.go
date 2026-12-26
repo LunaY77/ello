@@ -74,7 +74,7 @@ func newBotListCmd(rt *clictx.Runtime) *cobra.Command {
 			resp, err := client.ListBots(cmd.Context(), &api.ListBotsRequest{
 				FolderId: strings.TrimSpace(folderID),
 				Cursor:   strings.TrimSpace(page.Cursor),
-				Limit:    page.Limit,
+				Limit:    api.PositiveInt32Ptr(page.Limit),
 			})
 			if err != nil {
 				return err
@@ -82,7 +82,7 @@ func newBotListCmd(rt *clictx.Runtime) *cobra.Command {
 			if resp.Items == nil {
 				resp.Items = []api.BotView{}
 			}
-			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello bot list", resp.NextCursor, page.Limit))
+			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello bot list", api.DerefStr(resp.NextCursor), page.Limit))
 		}),
 	}
 	cmd.Flags().StringVar(&folderID, "folder-id", "", "Filter by folder ID")
@@ -167,12 +167,12 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 
 			req := &api.InternalProposeBotSoulEditRequest{
 				ProposedContent:  proposed,
-				Reason:           strings.TrimSpace(reason),
-				ExpectedRevision: strings.TrimSpace(expectedRevision),
+				Reason:           api.NonEmptyPtr(reason),
+				ExpectedRevision: api.NonEmptyPtr(expectedRevision),
 				Wait:             wait,
 			}
 			if timeoutChanged {
-				req.TimeoutSeconds = timeoutSeconds
+				req.TimeoutSeconds = api.Ptr(timeoutSeconds)
 			}
 			var httpTimeout time.Duration
 			if wait {
@@ -241,7 +241,7 @@ func newBotSoulCmd(rt *clictx.Runtime) *cobra.Command {
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 				return client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
 					InboxItemId: inboxID,
-					Reason:      cleanReason,
+					Reason:      api.NonEmptyPtr(cleanReason),
 				})
 			})
 		}),
@@ -401,10 +401,10 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 		payload := &api.InternalBotOfferRequest{
 			Name:                  name,
 			Role:                  opts.role,
-			AvatarRef:             strings.TrimSpace(opts.avatar),
+			AvatarRef:             api.NonEmptyPtr(opts.avatar),
 			InitialSoul:           resolvedSoul,
-			DefaultHarnessId:      resolvedHarness,
-			DefaultModel:          strings.TrimSpace(opts.model),
+			DefaultHarnessId:      api.NonEmptyPtr(resolvedHarness),
+			DefaultModel:          api.NonEmptyPtr(opts.model),
 			DefaultEffort:         opts.effort,
 			DefaultFast:           opts.fast,
 			DefaultPermissionMode: opts.perm,
@@ -434,14 +434,14 @@ func runBotCreate(cmd *cobra.Command, rt *clictx.Runtime, opts *botCreateOptions
 	createReq := &api.CreateBotRequest{
 		Name:                  name,
 		Role:                  opts.role,
-		AvatarRef:             strings.TrimSpace(opts.avatar),
+		AvatarRef:             api.NonEmptyPtr(opts.avatar),
 		DefaultHarnessId:      resolvedHarness,
-		DefaultModel:          strings.TrimSpace(opts.model),
+		DefaultModel:          api.NonEmptyPtr(opts.model),
 		DefaultEffort:         opts.effort,
 		DefaultFast:           opts.fast,
 		DefaultPermissionMode: opts.perm,
 		ProjectIds:            opts.projects,
-		InitialSoul:           resolvedSoul,
+		InitialSoul:           api.NonEmptyPtr(resolvedSoul),
 	}
 	return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 		Method:      http.MethodPost,

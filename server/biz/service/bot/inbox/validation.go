@@ -205,7 +205,7 @@ type computerForegroundPayload struct {
 
 var (
 	validRiskLevels            = map[string]struct{}{"L0": {}, "L1": {}, "L2": {}, "L3": {}}
-	validFailureSources        = map[string]struct{}{"outbox": {}, "workflow": {}, "run": {}, "harness": {}, "tos_violation": {}}
+	validFailureSources        = map[string]struct{}{"outbox": {}, "automation": {}, "run": {}, "harness": {}, "tos_violation": {}}
 	validFailPriorities        = map[string]struct{}{"normal": {}, "high": {}, "critical": {}}
 	validFailAlertTypes        = map[string]struct{}{"generic": {}, "tos_violation": {}}
 	validBrowserHandoffReasons = map[string]struct{}{

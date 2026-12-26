@@ -170,7 +170,7 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectNullFields(fields, "profile_id", "url", "title", "is_pinned", "is_background_workflow"); err != nil {
+	if err := rejectNullFields(fields, "profile_id", "url", "title", "is_pinned", "is_background_automation"); err != nil {
 		return nil, err
 	}
 	profileID := strings.TrimSpace(req.GetProfileId())
@@ -185,22 +185,22 @@ func (h *Handler) internalOpen(ctx context.Context, c *app.RequestContext, scope
 	if (computerTarget == nil || strings.TrimSpace(*computerTarget) == "") && h.resolveInternalExecCtx != nil {
 		computerTarget = h.resolveInternalExecCtx(ctx, scope).ComputerTarget
 	}
-	openExecCtx := h.buildInternalExecCtx(ctx, scope, computerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId)
+	openExecCtx := h.buildInternalExecCtx(ctx, scope, computerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId)
 	if err := h.browser.CheckOpenURLPolicy(ctx, req.GetUrl(), openExecCtx); err != nil {
 		return nil, err
 	}
 	sessionID := scope.SessionID
 	return h.browser.CreateTab(ctx, browser.CreateTabInput{
-		ProfileID:            profileID,
-		SessionID:            &sessionID,
-		ProjectID:            scope.ProjectID,
-		URL:                  req.GetUrl(),
-		Title:                req.GetTitle(),
-		IsPinned:             req.GetIsPinned(),
-		OpenedBy:             "bot:" + scope.BotID,
-		ComputerTarget:       computerTarget,
-		IsBackgroundWorkflow: req.GetIsBackgroundWorkflow(),
-		PreferredHostID:      req.PreferredHostId,
+		ProfileID:              profileID,
+		SessionID:              &sessionID,
+		ProjectID:              scope.ProjectID,
+		URL:                    req.GetUrl(),
+		Title:                  req.GetTitle(),
+		IsPinned:               req.GetIsPinned(),
+		OpenedBy:               "bot:" + scope.BotID,
+		ComputerTarget:         computerTarget,
+		IsBackgroundAutomation: req.GetIsBackgroundAutomation(),
+		PreferredHostID:        req.PreferredHostId,
 	})
 }
 
@@ -300,7 +300,7 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectNullFields(fields, "browser_tab_id", "delta", "interactive_only", "compact", "is_background_workflow"); err != nil {
+	if err := rejectNullFields(fields, "browser_tab_id", "delta", "interactive_only", "compact", "is_background_automation"); err != nil {
 		return nil, err
 	}
 	tabID := strings.TrimSpace(req.GetBrowserTabId())
@@ -316,7 +316,7 @@ func (h *Handler) internalSnapshot(ctx context.Context, c *app.RequestContext, s
 	compact := req.Compact == nil || *req.Compact
 	return h.browser.CaptureSnapshot(
 		ctx, tabID, delta, interactiveOnly, compact, req.Selector,
-		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
+		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId),
 	)
 }
 
@@ -329,7 +329,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectNullFields(fields, "browser_tab_id", "action", "delta", "interactive_only", "compact", "timeout_ms", "is_background_workflow"); err != nil {
+	if err := rejectNullFields(fields, "browser_tab_id", "action", "delta", "interactive_only", "compact", "timeout_ms", "is_background_automation"); err != nil {
 		return nil, err
 	}
 	tabID := strings.TrimSpace(req.GetBrowserTabId())
@@ -360,7 +360,7 @@ func (h *Handler) internalAction(ctx context.Context, c *app.RequestContext, sco
 			Cursor:          internalCursorToDomain(req.Cursor),
 			ExtraArgs:       internalExtraArgsToDomain(req.ExtraArgs),
 		},
-		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
+		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId),
 	)
 	if err != nil {
 		return nil, err
@@ -380,7 +380,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectNullFields(fields, "browser_tab_id", "steps", "bail", "is_background_workflow"); err != nil {
+	if err := rejectNullFields(fields, "browser_tab_id", "steps", "bail", "is_background_automation"); err != nil {
 		return nil, err
 	}
 	steps := make([]browser.ActionRequest, 0, len(req.GetSteps()))
@@ -414,7 +414,7 @@ func (h *Handler) internalBatch(ctx context.Context, c *app.RequestContext, scop
 			Bail:      req.Bail,
 			ExpectURL: req.ExpectUrl,
 		},
-		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundWorkflow(), req.PreferredHostId),
+		h.buildInternalExecCtx(ctx, scope, req.ComputerTarget, req.GetIsBackgroundAutomation(), req.PreferredHostId),
 	)
 	if err != nil {
 		return nil, err
@@ -496,7 +496,7 @@ func (h *Handler) buildInternalExecCtx(
 	ctx context.Context,
 	scope *workitem.InternalCallerScope,
 	computerTarget *string,
-	isBackgroundWorkflow bool,
+	isBackgroundAutomation bool,
 	preferredHostID *string,
 ) browser.ExecutionContext {
 	sessionID := scope.SessionID
@@ -504,15 +504,15 @@ func (h *Handler) buildInternalExecCtx(
 	execCtx := browser.ExecutionContext{
 		BotID: scope.BotID,
 		// Security invariant: internal Agent bridge requests NEVER obtain host control privileges.
-		HostControl:          false,
-		SessionID:            &sessionID,
-		RunID:                &runID,
-		ComputerTarget:       computerTarget,
-		IsBackgroundWorkflow: isBackgroundWorkflow,
-		PreferredHostID:      preferredHostID,
-		Actor:                "bot:" + scope.BotID,
-		WaitForApproval:      true,
-		ApprovalWaitTimeout:  h.approvalWaitTimeout,
+		HostControl:            false,
+		SessionID:              &sessionID,
+		RunID:                  &runID,
+		ComputerTarget:         computerTarget,
+		IsBackgroundAutomation: isBackgroundAutomation,
+		PreferredHostID:        preferredHostID,
+		Actor:                  "bot:" + scope.BotID,
+		WaitForApproval:        true,
+		ApprovalWaitTimeout:    h.approvalWaitTimeout,
 	}
 	if h.resolveInternalExecCtx != nil {
 		resolved := h.resolveInternalExecCtx(ctx, scope)

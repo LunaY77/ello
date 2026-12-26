@@ -11,8 +11,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/constants"
 )
 
@@ -223,29 +223,29 @@ func (r stubAuthResolver) ResolveAuthMode(_ context.Context, harnessID string) (
 }
 
 type stubPrecheckRunner struct {
-	fn func(ctx context.Context, cmd, cwd string, timeout time.Duration) workflow.PrecheckResult
+	fn func(ctx context.Context, cmd, cwd string, timeout time.Duration) automation.PrecheckResult
 }
 
-func (r stubPrecheckRunner) Run(ctx context.Context, cmd, cwd string, timeout time.Duration) workflow.PrecheckResult {
+func (r stubPrecheckRunner) Run(ctx context.Context, cmd, cwd string, timeout time.Duration) automation.PrecheckResult {
 	return r.fn(ctx, cmd, cwd, timeout)
 }
 
 type stubExecutor struct {
-	fn func(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error)
+	fn func(ctx context.Context, req ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error)
 }
 
-func (e stubExecutor) Execute(ctx context.Context, req ports.WorkflowExecutionRequest) (ports.WorkflowExecutionOutcome, error) {
+func (e stubExecutor) Execute(ctx context.Context, req ports.AutomationExecutionRequest) (ports.AutomationExecutionOutcome, error) {
 	return e.fn(ctx, req)
 }
 
 type stubDelivery struct {
 	mu       sync.Mutex
-	requests []ports.WorkflowDeliveryRequest
-	res      ports.WorkflowDeliveryResult
+	requests []ports.AutomationDeliveryRequest
+	res      ports.AutomationDeliveryResult
 	err      error
 }
 
-func (d *stubDelivery) Deliver(_ context.Context, req ports.WorkflowDeliveryRequest) (ports.WorkflowDeliveryResult, error) {
+func (d *stubDelivery) Deliver(_ context.Context, req ports.AutomationDeliveryRequest) (ports.AutomationDeliveryResult, error) {
 	d.mu.Lock()
 	d.requests = append(d.requests, req)
 	d.mu.Unlock()

@@ -112,8 +112,8 @@ message SessionView {
   string last_message_preview = 33 [(api.go_tag) = 'json:"last_message_preview"'];
   optional string origin_bot_id = 34;
   optional string origin_bot_name = 35;
-  optional string origin_workflow_id = 36;
-  optional string origin_workflow_name = 37;
+  optional string origin_automation_id = 36;
+  optional string origin_automation_name = 37;
   optional string worktree_path = 38;
   int32 pending_inbox_count = 39 [(api.go_tag) = 'json:"pending_inbox_count"'];
   int32 pending_ask_count = 40 [(api.go_tag) = 'json:"pending_ask_count"'];
@@ -136,7 +136,7 @@ message ListSessionsRequest {
   string origin_bot_id = 12 [(api.query) = "origin_bot_id"];
   optional bool live = 13 [(api.query) = "live"];
   string parent_session_id = 14 [(api.query) = "parent_session_id"];
-  string origin_workflow_id = 15 [(api.query) = "origin_workflow_id"];
+  string origin_automation_id = 15 [(api.query) = "origin_automation_id"];
 }
 
 // SessionListResponse returns keyset-paginated sessions.
@@ -875,7 +875,7 @@ message SessionDelegationsResponse {
 // SessionService exposes the public Session control-plane routes,
 // structured prompt preview routes, and GET /v1/usage.
 service SessionService {
-  // List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_workflow_id, live state, and search query.
+  // List sessions with filters and keyset pagination. Supports filtering by bot_id, project_id, worktree_id, parent_session_id, origin_automation_id, live state, and search query.
   rpc ListSessions(ListSessionsRequest) returns (SessionListResponse) {
     option (api.get) = "/v1/sessions";
     option (google.api.http) = {
@@ -887,7 +887,7 @@ service SessionService {
     };
   }
 
-  // Create a new session. Provisions a home, project, btw, delegation, or workflow session and initializes its JSONL journal and scratch directory.
+  // Create a new session. Provisions a home, project, btw, delegation, or automation session and initializes its JSONL journal and scratch directory.
   rpc CreateSession(CreateSessionRequest) returns (SessionView) {
     option (api.post) = "/v1/sessions";
     option (google.api.http) = {

@@ -104,7 +104,7 @@ function rememberCommandResult(
 
 /**
  * 读取当前真实前端路由路径：
- * 应用运行于 `HashRouter`（`#/b/:botId`、`#/s/:sid`、`#/mission-control`、`#/workflows` 等），
+ * 应用运行于 `HashRouter`（`#/b/:botId`、`#/s/:sid`、`#/mission-control`、`#/automations` 等），
  * `window.location.pathname` 在 Web / Electron 下恒为 `'/'` 或 `'/index.html'`，必须优先读取 `window.location.hash`。
  */
 export function resolveCurrentWorkbenchRoutePath(
@@ -136,7 +136,7 @@ export function resolveCurrentWorkbenchRoutePath(
 
 /**
  * 判断当前路由是否正停留在目标 `botId` 的 Bot 工作台内：
- * - 首页 `'/'`（所有 Bot 画布）与全局页 `/mission-control`、`/workflows`、`/connectors`、`/settings`、`/new`（及别名 `/tasks`、`/automations`）均不在会话工作台；
+ * - 首页 `'/'`（所有 Bot 画布）与全局页 `/mission-control`、`/automations`、`/connectors`、`/settings`、`/new`（及别名 `/tasks`）均不在会话工作台；
  * - `/b/:routeBotId` 必须与目标 `botId` 精确一致；
  * - 会话路由 `/s/:sessionId` 等工作台内路径按 `activeSpaceKey === bot:${botId}` 判定。
  */
@@ -150,16 +150,15 @@ export function isViewingTargetBotSpace(
     routePath === '/' ||
     routePath === '/mission-control' ||
     routePath.startsWith('/mission-control/') ||
-    routePath === '/workflows' ||
-    routePath.startsWith('/workflows/') ||
+    routePath === '/automations' ||
+    routePath.startsWith('/automations/') ||
     routePath === '/connectors' ||
     routePath.startsWith('/connectors/') ||
     routePath === '/settings' ||
     routePath.startsWith('/settings/') ||
     routePath === '/new' ||
     routePath.startsWith('/new/') ||
-    routePath.startsWith('/tasks') ||
-    routePath.startsWith('/automations')
+    routePath.startsWith('/tasks')
   ) {
     return false;
   }
@@ -195,7 +194,7 @@ function parseViewMode(raw: unknown): SpaceFileViewMode | undefined {
  * - **双通道幂等去重**：同一 `command_id` 经单会话 SSE 与全局 SSE 同时到达时仅执行一次；
  * - **焦点礼仪**：
  *   - 若用户正在当前目标 Bot Space，直接滑开右分屏并按 `focus` 聚焦；
- *   - 若用户正在其他 Bot Space 或 `/mission-control` / `/workflows` / `/connectors` / `/settings`，
+ *   - 若用户正在其他 Bot Space 或 `/mission-control` / `/automations` / `/connectors` / `/settings`，
  *     绝不强切抢屏，后台铺好后发顶部非打断 `StageReadyBanner`。
  */
 export function dispatchWorkbenchCommand(

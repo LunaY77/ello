@@ -324,7 +324,7 @@ func assertAgentExplicitScopeFields(caller FocusCaller, reqBotID, reqSessionID s
 func isSupportedFocusTargetType(t string) bool {
 	switch t {
 	case "session", "bot", "work_item", "diff", "terminal", "file", "browser", "url",
-		"mission_control", "workflows", "settings":
+		"mission_control", "automations", "settings":
 		return true
 	default:
 		return false
@@ -338,7 +338,7 @@ func (s *Service) resolveFocusTarget(
 	req FocusRequest,
 ) (resolvedFocusTarget, error) {
 	switch targetType {
-	case "mission_control", "workflows", "settings":
+	case "mission_control", "automations", "settings":
 		if caller.IsAgentRun {
 			return resolvedFocusTarget{}, errno.WorkbenchScopeForbidden.WithMessage(
 				fmt.Sprintf("Agent run cannot navigate to host global view %q.", targetType),

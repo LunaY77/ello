@@ -66,7 +66,7 @@ func newBrowserProfilesCmd(rt *clictx.Runtime) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				resp, err := client.InternalBrowserPost(cmd.Context(), "profiles", &api.InternalBrowserProfilesPayload{ScopeKind: trimmedScope})
+				resp, err := client.InternalBrowserPost(cmd.Context(), "profiles", &api.InternalBrowserProfilesPayload{ScopeKind: api.NonEmptyPtr(trimmedScope)})
 				if err != nil {
 					return err
 				}
@@ -85,15 +85,11 @@ func newBrowserProfilesCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{ScopeKind: trimmedScope})
+			resp, err := client.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{ScopeKind: api.NonEmptyPtr(trimmedScope)})
 			if err != nil {
 				return err
 			}
-			items := resp.Items
-			if items == nil {
-				items = []api.BrowserProfileView{}
-			}
-			return rt.WriteResult(cmd, map[string]any{"ok": true, "items": items})
+			return rt.WriteResult(cmd, map[string]any{"ok": true, "items": resp.Items})
 		}),
 	}
 	cmd.Flags().StringVar(&scopeKind, "scope-kind", "", "Optional profile scope filter: global|bot|project")
@@ -122,8 +118,8 @@ func newBrowserTabsCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			resp, err := client.InternalBrowserPost(cmd.Context(), "tabs", &api.InternalBrowserTabsPayload{
-				SessionId: strings.TrimSpace(sessionID),
-				ProjectId: strings.TrimSpace(projectID),
+				SessionId: api.NonEmptyPtr(sessionID),
+				ProjectId: api.NonEmptyPtr(projectID),
 			})
 			if err != nil {
 				return err
@@ -164,22 +160,15 @@ func newBrowserOpenCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.BrowserOpenRequest{
-				ProfileID:      strings.TrimSpace(profileID),
-				URL:            resolvedURL,
+			req := &api.InternalBrowserOpenPayload{
+				ProfileId:      strings.TrimSpace(profileID),
+				Url:            resolvedURL,
 				Title:          title,
 				IsPinned:       pinned,
-				ComputerTarget: strings.TrimSpace(computerTarget),
+				ComputerTarget: api.NonEmptyPtr(computerTarget),
 			}
 			if rt.IsDryRun() {
 				return rt.EmitDryRun(cmd, http.MethodPost, "/internal/v1/browser/open", nil, nil, req)
-			}
-			if req.ProfileID == "" && !rt.IsAgentRunEnv(cmd) {
-				autoID, err := resolveDefaultBrowserProfileID(cmd, rt, hint)
-				if err != nil {
-					return err
-				}
-				req.ProfileID = autoID
 			}
 			client, _, err := rt.BridgeClient(cmd, hint)
 			if err != nil {
@@ -192,67 +181,12 @@ func newBrowserOpenCmd(rt *clictx.Runtime) *cobra.Command {
 			return rt.WriteResult(cmd, clictx.EnsureSuccessOK(resp))
 		}),
 	}
-	cmd.Flags().StringVar(&profileID, "profile-id", "", "Browser profile ID (auto-selected when a single or unique global/default profile exists)")
+	cmd.Flags().StringVar(&profileID, "profile-id", "", "Browser profile ID (auto-selected by the server when omitted)")
 	cmd.Flags().StringVar(&targetURL, "url", "about:blank", "Initial URL to open (also accepted as positional <url>)")
 	cmd.Flags().StringVar(&title, "title", "", "Optional tab title")
 	cmd.Flags().BoolVar(&pinned, "pinned", false, "Pin the opened tab")
 	cmd.Flags().StringVar(&computerTarget, "computer-target", "", "Optional target host policy")
 	return cmd
-}
-
-func resolveDefaultBrowserProfileID(cmd *cobra.Command, rt *clictx.Runtime, hint string) (string, error) {
-	pubClient, err := rt.RequireHostV1Client(cmd, "ello browser open", hint)
-	if err != nil {
-		return "", err
-	}
-	resp, err := pubClient.ListBrowserProfiles(cmd.Context(), &api.ListBrowserProfilesRequest{})
-	if err != nil {
-		return "", rt.FailAPI(err, "Pass --profile-id '<pid>' explicitly or check server connectivity with 'ello doctor --ping'.")
-	}
-	if len(resp.Items) == 0 {
-		return "", clictx.RuntimeErr(
-			"NO_BROWSER_PROFILE",
-			"No managed browser profiles exist; create one first or pass --profile-id.",
-			"Run 'ello browser profiles' after creating a profile, or pass --profile-id '<pid>'.",
-			nil,
-		)
-	}
-	if len(resp.Items) == 1 {
-		return resp.Items[0].Id, nil
-	}
-
-	var globals, defaults []api.BrowserProfileView
-	for _, p := range resp.Items {
-		if strings.EqualFold(strings.TrimSpace(p.ScopeKind), "global") {
-			globals = append(globals, p)
-		}
-		if strings.EqualFold(strings.TrimSpace(p.Name), "default") || strings.EqualFold(strings.TrimSpace(p.Id), "default") {
-			defaults = append(defaults, p)
-		}
-	}
-	if len(globals) == 1 {
-		return globals[0].Id, nil
-	}
-	if len(defaults) == 1 {
-		return defaults[0].Id, nil
-	}
-
-	ids := make([]string, 0, len(resp.Items))
-	labels := make([]string, 0, len(resp.Items))
-	for _, p := range resp.Items {
-		ids = append(ids, p.Id)
-		label := p.Id
-		if p.Name != "" || p.ScopeKind != "" {
-			label = fmt.Sprintf("%s (%s, %s)", p.Id, p.Name, p.ScopeKind)
-		}
-		labels = append(labels, label)
-	}
-	return "", clictx.ValidationCodeErr(
-		"AMBIGUOUS_BROWSER_PROFILE",
-		fmt.Sprintf("Multiple browser profiles exist and no unique default/global profile could be selected; specify --profile-id explicitly. Available profiles: %s", strings.Join(labels, ", ")),
-		fmt.Sprintf("Pass --profile-id <id> (available: %s) or inspect with 'ello browser profiles'.", strings.Join(ids, ", ")),
-		map[string]any{"available_profile_ids": ids},
-	)
 }
 
 func newBrowserSnapshotCmd(rt *clictx.Runtime) *cobra.Command {
@@ -276,12 +210,12 @@ func newBrowserSnapshotCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client.InternalBrowserPost(cmd.Context(), "snapshot", &api.BrowserSnapshotRequest{
-				BrowserTabID:    strings.TrimSpace(tabID),
-				Delta:           delta,
-				InteractiveOnly: interactiveOnly,
-				Compact:         compact,
-				Selector:        selector,
+			resp, err := client.InternalBrowserPost(cmd.Context(), "snapshot", &api.InternalBrowserSnapshotPayload{
+				BrowserTabId:    strings.TrimSpace(tabID),
+				Delta:           api.Ptr(delta),
+				InteractiveOnly: api.Ptr(interactiveOnly),
+				Compact:         api.Ptr(compact),
+				Selector:        api.NonEmptyPtr(selector),
 			})
 			if err != nil {
 				return err
@@ -319,12 +253,12 @@ func newBrowserScreenshotCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			req := &api.BrowserActionRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
+			req := &api.InternalBrowserActionPayload{
+				BrowserTabId: strings.TrimSpace(tabID),
 				Action:       "screenshot",
-				Selector:     selector,
-				ExpectURL:    strings.TrimSpace(expectURL),
-				TimeoutMS:    timeoutMS,
+				Selector:     api.NonEmptyPtr(selector),
+				ExpectUrl:    api.NonEmptyPtr(expectURL),
+				TimeoutMs:    int32(timeoutMS),
 			}
 			actionTimeout := time.Duration(timeoutMS) * time.Millisecond
 			client, _, err := rt.BridgeClientWithTimeout(cmd, hint, browserApprovalWaitTimeout+actionTimeout+clictx.WaitTimeoutBuffer)
@@ -416,20 +350,19 @@ func newBrowserActionCmd(rt *clictx.Runtime) *cobra.Command {
 				ensureExtra().PromptText = promptText
 			}
 
-			req := &api.BrowserActionRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
+			req := &api.InternalBrowserActionPayload{
+				BrowserTabId: strings.TrimSpace(tabID),
 				Action:       trimmedAction,
-				URL:          strings.TrimSpace(targetURL),
-				Ref:          strings.TrimSpace(ref),
-				Selector:     selector,
-				Key:          key,
-				ExpectURL:    strings.TrimSpace(expectURL),
-				TimeoutMS:    timeoutMS,
+				Url:          api.NonEmptyPtr(targetURL),
+				Ref:          api.NonEmptyPtr(ref),
+				Selector:     api.NonEmptyPtr(selector),
+				Key:          api.NonEmptyPtr(key),
+				ExpectUrl:    api.NonEmptyPtr(expectURL),
+				TimeoutMs:    int32(timeoutMS),
 				ExtraArgs:    extra,
 			}
 			if cmd.Flags().Changed("value") {
-				v := value
-				req.Value = &v
+				req.Value = api.Ptr(value)
 			}
 			if strings.TrimSpace(secretRef) != "" {
 				req.SecretRef = &api.InternalBrowserSecretRef{SecretRef: strings.TrimSpace(secretRef)}
@@ -584,14 +517,13 @@ func newBrowserHandoffResumeCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			req := &api.BrowserHandoffResumeRequest{
-				BrowserTabID: strings.TrimSpace(tabID),
+			req := &api.InternalBrowserHandoffResumePayload{
+				BrowserTabId: strings.TrimSpace(tabID),
 				Action:       action,
-				Note:         note,
+				Note:         api.NonEmptyPtr(note),
 			}
 			if cmd.Flags().Changed("expected-control-epoch") {
-				epoch := expectedControlEpoch
-				req.ExpectedControlEpoch = &epoch
+				req.ExpectedControlEpoch = api.Ptr(expectedControlEpoch)
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,

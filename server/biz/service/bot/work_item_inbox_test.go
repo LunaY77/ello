@@ -404,7 +404,7 @@ func TestInboxAll7KindsArgsHashTamperAndOutbox(t *testing.T) {
 		BotID:     b.ID,
 		Title:     "Expiring alert",
 		ExpiresAt: &past,
-		Payload:   json.RawMessage(`{"failure_source":"workflow","ref_id":"wfr_1","error_code":"INTERNAL_ERROR","error_message":"boom"}`),
+		Payload:   json.RawMessage(`{"failure_source":"automation","ref_id":"arun_1","error_code":"INTERNAL_ERROR","error_message":"boom"}`),
 	})
 	if err != nil {
 		t.Fatalf("create expiring card: %v", err)

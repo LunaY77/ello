@@ -81,7 +81,7 @@ describe('composer pure helpers (flyout, queue filter, selection toolbar, quotes
     expect(isRowVisibleInScrollContainer(704, 740, 340, 700)).toBe(false);
   });
 
-  it('excludes mailbox/swarm/workflow source_kind and [mail:*]/[swarm:*] prefixes while keeping app messages', () => {
+  it('excludes mailbox/swarm/automation source_kind and [mail:*]/[swarm:*] prefixes while keeping app messages', () => {
     expect(
       isHumanComposerQueueItem({ source_kind: 'app', text: '继续分析下一步' }),
     ).toBe(true);
@@ -99,7 +99,7 @@ describe('composer pure helpers (flyout, queue filter, selection toolbar, quotes
     ).toBe(false);
     expect(
       isHumanComposerQueueItem({
-        source_kind: 'workflow',
+        source_kind: 'automation',
         text: 'cron trigger',
       }),
     ).toBe(false);

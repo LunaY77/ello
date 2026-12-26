@@ -17,55 +17,59 @@ type ServiceHandler interface {
 	CancelDelegation(ctx context.Context, c *app.RequestContext)
 	CancelEventWait(ctx context.Context, c *app.RequestContext)
 	CompleteDelegation(ctx context.Context, c *app.RequestContext)
+	CreateAutomation(ctx context.Context, c *app.RequestContext)
 	CreateEventWait(ctx context.Context, c *app.RequestContext)
-	CreateWorkflow(ctx context.Context, c *app.RequestContext)
-	DeleteWorkflow(ctx context.Context, c *app.RequestContext)
+	DeleteAutomation(ctx context.Context, c *app.RequestContext)
+	DisableAutomation(ctx context.Context, c *app.RequestContext)
+	EnableAutomation(ctx context.Context, c *app.RequestContext)
 	FollowupDelegation(ctx context.Context, c *app.RequestContext)
+	GetAutomation(ctx context.Context, c *app.RequestContext)
+	GetAutomationConstraints(ctx context.Context, c *app.RequestContext)
+	GetAutomationRun(ctx context.Context, c *app.RequestContext)
 	GetDelegationStatus(ctx context.Context, c *app.RequestContext)
-	GetWorkflow(ctx context.Context, c *app.RequestContext)
-	GetWorkflowConstraints(ctx context.Context, c *app.RequestContext)
-	GetWorkflowRun(ctx context.Context, c *app.RequestContext)
+	ListAutomationRuns(ctx context.Context, c *app.RequestContext)
+	ListAutomations(ctx context.Context, c *app.RequestContext)
 	ListBotMailInbox(ctx context.Context, c *app.RequestContext)
 	ListEventWaits(ctx context.Context, c *app.RequestContext)
 	ListSwarmMessages(ctx context.Context, c *app.RequestContext)
 	ListSwarmTasks(ctx context.Context, c *app.RequestContext)
-	ListWorkflowRuns(ctx context.Context, c *app.RequestContext)
-	ListWorkflows(ctx context.Context, c *app.RequestContext)
 	ReplyBotMail(ctx context.Context, c *app.RequestContext)
-	RunWorkflow(ctx context.Context, c *app.RequestContext)
+	RunAutomation(ctx context.Context, c *app.RequestContext)
 	SendBotMail(ctx context.Context, c *app.RequestContext)
 	StartDelegation(ctx context.Context, c *app.RequestContext)
-	TriggerEventWorkflows(ctx context.Context, c *app.RequestContext)
-	UpdateWorkflow(ctx context.Context, c *app.RequestContext)
+	TriggerEventAutomations(ctx context.Context, c *app.RequestContext)
+	UpdateAutomation(ctx context.Context, c *app.RequestContext)
 	WaitDelegation(ctx context.Context, c *app.RequestContext)
 }
 
 var routeAuthPolicies = map[string]middleware.RoutePolicy{
-	"AskBotMail":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess, Idempotent: true},
-	"CancelDelegation":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
-	"CancelEventWait":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWaitAccess},
-	"CompleteDelegation":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
-	"CreateEventWait":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWaitAccess, Idempotent: true},
-	"CreateWorkflow":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsWrite, Idempotent: true},
-	"DeleteWorkflow":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsWrite},
-	"FollowupDelegation":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
-	"GetDelegationStatus":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
-	"GetWorkflow":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsRead},
-	"GetWorkflowConstraints": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsRead},
-	"GetWorkflowRun":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsRead},
-	"ListBotMailInbox":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess},
-	"ListEventWaits":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWaitAccess},
-	"ListSwarmMessages":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
-	"ListSwarmTasks":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
-	"ListWorkflowRuns":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsRead},
-	"ListWorkflows":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsRead},
-	"ReplyBotMail":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess, Idempotent: true},
-	"RunWorkflow":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsWrite, Idempotent: true},
-	"SendBotMail":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess, Idempotent: true},
-	"StartDelegation":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess, Idempotent: true},
-	"TriggerEventWorkflows":  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
-	"UpdateWorkflow":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorkflowsWrite},
-	"WaitDelegation":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
+	"AskBotMail":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess, Idempotent: true},
+	"CancelDelegation":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
+	"CancelEventWait":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWaitAccess},
+	"CompleteDelegation":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
+	"CreateAutomation":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsWrite, Idempotent: true},
+	"CreateEventWait":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWaitAccess, Idempotent: true},
+	"DeleteAutomation":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsWrite},
+	"DisableAutomation":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsWrite},
+	"EnableAutomation":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsWrite},
+	"FollowupDelegation":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
+	"GetAutomation":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsRead},
+	"GetAutomationConstraints": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsRead},
+	"GetAutomationRun":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsRead},
+	"GetDelegationStatus":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
+	"ListAutomationRuns":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsRead},
+	"ListAutomations":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsRead},
+	"ListBotMailInbox":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess},
+	"ListEventWaits":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWaitAccess},
+	"ListSwarmMessages":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListSwarmTasks":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ReplyBotMail":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess, Idempotent: true},
+	"RunAutomation":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsWrite, Idempotent: true},
+	"SendBotMail":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeMailAccess, Idempotent: true},
+	"StartDelegation":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess, Idempotent: true},
+	"TriggerEventAutomations":  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"UpdateAutomation":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeAutomationsWrite},
+	"WaitDelegation":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeDelegateAccess},
 }
 
 // RouteAuthPolicy returns a copy of the declarative auth policy for a OrchestrateService RPC.
@@ -123,6 +127,18 @@ func RegisterWithMiddleware(
 		chain = append(chain, fn)
 		r.Handle(httpMethod, routePath, chain...)
 	}
+	mount("GET", "/v1/automations", "ListAutomations", h.ListAutomations)
+	mount("POST", "/v1/automations", "CreateAutomation", h.CreateAutomation)
+	mount("GET", "/v1/automations/constraints", "GetAutomationConstraints", h.GetAutomationConstraints)
+	mount("POST", "/v1/automations/events/:event_name", "TriggerEventAutomations", h.TriggerEventAutomations)
+	mount("DELETE", "/v1/automations/:automation_id", "DeleteAutomation", h.DeleteAutomation)
+	mount("GET", "/v1/automations/:automation_id", "GetAutomation", h.GetAutomation)
+	mount("PATCH", "/v1/automations/:automation_id", "UpdateAutomation", h.UpdateAutomation)
+	mount("POST", "/v1/automations/:automation_id/disable", "DisableAutomation", h.DisableAutomation)
+	mount("POST", "/v1/automations/:automation_id/enable", "EnableAutomation", h.EnableAutomation)
+	mount("POST", "/v1/automations/:automation_id/run", "RunAutomation", h.RunAutomation)
+	mount("GET", "/v1/automations/:automation_id/runs", "ListAutomationRuns", h.ListAutomationRuns)
+	mount("GET", "/v1/automations/:automation_id/runs/:run_id", "GetAutomationRun", h.GetAutomationRun)
 	mount("POST", "/v1/delegate/cancel", "CancelDelegation", h.CancelDelegation)
 	mount("POST", "/v1/delegate/done", "CompleteDelegation", h.CompleteDelegation)
 	mount("POST", "/v1/delegate/followup", "FollowupDelegation", h.FollowupDelegation)
@@ -138,14 +154,4 @@ func RegisterWithMiddleware(
 	mount("GET", "/v1/waits", "ListEventWaits", h.ListEventWaits)
 	mount("POST", "/v1/waits", "CreateEventWait", h.CreateEventWait)
 	mount("POST", "/v1/waits/:wait_id/cancel", "CancelEventWait", h.CancelEventWait)
-	mount("GET", "/v1/workflows", "ListWorkflows", h.ListWorkflows)
-	mount("POST", "/v1/workflows", "CreateWorkflow", h.CreateWorkflow)
-	mount("GET", "/v1/workflows/constraints", "GetWorkflowConstraints", h.GetWorkflowConstraints)
-	mount("POST", "/v1/workflows/events/:event_name", "TriggerEventWorkflows", h.TriggerEventWorkflows)
-	mount("DELETE", "/v1/workflows/:wf_id", "DeleteWorkflow", h.DeleteWorkflow)
-	mount("GET", "/v1/workflows/:wf_id", "GetWorkflow", h.GetWorkflow)
-	mount("PATCH", "/v1/workflows/:wf_id", "UpdateWorkflow", h.UpdateWorkflow)
-	mount("POST", "/v1/workflows/:wf_id/run", "RunWorkflow", h.RunWorkflow)
-	mount("GET", "/v1/workflows/:wf_id/runs", "ListWorkflowRuns", h.ListWorkflowRuns)
-	mount("GET", "/v1/workflows/:wf_id/runs/:wfr_id", "GetWorkflowRun", h.GetWorkflowRun)
 }

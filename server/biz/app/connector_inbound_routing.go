@@ -15,7 +15,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 )
 
-func (b *connectorInboundWorkflowBridge) resolveTargetBotAndQuotedSession(
+func (b *connectorInboundAutomationBridge) resolveTargetBotAndQuotedSession(
 	ctx context.Context,
 	connRow *model.Connector,
 	msg core.InboundMessage,
@@ -57,14 +57,14 @@ func peerBotCacheKey(connectorID, peerID, botID string) string {
 // RecordExternalMessageSession caches the (connectorID, peerID, externalMsgID) -> sessionID
 // association as soon as an outbound message receives an external ID so rapid quoted replies
 // resolve to the right conversation without racing SQLite outbox persistence.
-func (b *connectorInboundWorkflowBridge) RecordExternalMessageSession(connectorID, peerID, sessionID, externalMsgID string) {
+func (b *connectorInboundAutomationBridge) RecordExternalMessageSession(connectorID, peerID, sessionID, externalMsgID string) {
 	if b == nil {
 		return
 	}
 	b.recordSessionMapping(connectorID, peerID, "", externalMsgID, sessionID)
 }
 
-func (b *connectorInboundWorkflowBridge) lookupSessionForExternalMessage(ctx context.Context, connectorID, peerID, externalMsgID string) string {
+func (b *connectorInboundAutomationBridge) lookupSessionForExternalMessage(ctx context.Context, connectorID, peerID, externalMsgID string) string {
 	cleanPeer := strings.TrimSpace(peerID)
 	cleanExtID := strings.TrimSpace(externalMsgID)
 	if cleanExtID == "" {
@@ -196,7 +196,7 @@ func connectorConversationTitle(kind, connectorID, peerID string) string {
 	return fmt.Sprintf("%s: %s (%s)", label, strings.TrimSpace(peerID), strings.TrimSpace(connectorID))
 }
 
-func (b *connectorInboundWorkflowBridge) resolveOrCreateConnectorSession(
+func (b *connectorInboundAutomationBridge) resolveOrCreateConnectorSession(
 	ctx context.Context,
 	connRow *model.Connector,
 	msg core.InboundMessage,
@@ -238,7 +238,7 @@ func (b *connectorInboundWorkflowBridge) resolveOrCreateConnectorSession(
 	return created.ID, nil
 }
 
-func (b *connectorInboundWorkflowBridge) recordSessionMapping(connectorID, peerID, botID, messageID, sessionID string) {
+func (b *connectorInboundAutomationBridge) recordSessionMapping(connectorID, peerID, botID, messageID, sessionID string) {
 	cleanSID := strings.TrimSpace(sessionID)
 	if cleanSID == "" {
 		return

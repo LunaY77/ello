@@ -109,7 +109,7 @@ func TestSessionStandaloneLifecycleAndDelegations(t *testing.T) {
 		"--bot", "developer",
 		"--from", "lead",
 		"--parent-session", "sess_parent_1",
-		"--workflow", "wf_nightly_1",
+		"--automation", "auto_nightly_1",
 		"--live",
 		"--q", "contracts",
 		"--include-archived",
@@ -125,7 +125,7 @@ func TestSessionStandaloneLifecycleAndDelegations(t *testing.T) {
 	mu.Lock()
 	listReq := requests[len(requests)-1]
 	mu.Unlock()
-	for _, wantPart := range []string{"bot_id=bot_dev", "origin_bot_id=bot_lead", "parent_session_id=sess_parent_1", "origin_workflow_id=wf_nightly_1", "live=true", "q=contracts", "include_archived=true", "limit=10", "cursor=cur_1"} {
+	for _, wantPart := range []string{"bot_id=bot_dev", "origin_bot_id=bot_lead", "parent_session_id=sess_parent_1", "origin_automation_id=auto_nightly_1", "live=true", "q=contracts", "include_archived=true", "limit=10", "cursor=cur_1"} {
 		if !strings.Contains(listReq.Query, wantPart) {
 			t.Fatalf("expected query %q to contain %q", listReq.Query, wantPart)
 		}

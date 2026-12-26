@@ -72,7 +72,7 @@ function BrowserCommentsBarHost({
         }}
       />
       <div className="px-3 py-3 text-xs text-muted-foreground">
-        Ask anything, @ to mention, / for workflows
+        Ask anything, @ to mention, / for commands
       </div>
     </div>
   );

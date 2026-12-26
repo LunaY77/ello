@@ -54,38 +54,6 @@ type delegateStartOpts struct {
 	idempotencyKey  string
 }
 
-type delegateStartWireItem struct {
-	To             string          `json:"to"`
-	Title          string          `json:"title"`
-	Spec           json.RawMessage `json:"spec,omitempty"`
-	WorkItemID     string          `json:"work_item_id,omitempty"`
-	WorktreeID     string          `json:"worktree_id,omitempty"`
-	WorktreeMode   string          `json:"worktree_mode,omitempty"`
-	HarnessID      string          `json:"harness_id,omitempty"`
-	Model          string          `json:"model,omitempty"`
-	ThinkingEffort string          `json:"thinking_effort,omitempty"`
-	MaxAttempts    int64           `json:"max_attempts,omitempty"`
-}
-
-type delegateStartWireRequest struct {
-	To                 string                  `json:"to,omitempty"`
-	Title              string                  `json:"title,omitempty"`
-	Spec               json.RawMessage         `json:"spec,omitempty"`
-	WorkItemID         string                  `json:"work_item_id,omitempty"`
-	WorktreeID         string                  `json:"worktree_id,omitempty"`
-	WorktreeMode       string                  `json:"worktree_mode,omitempty"`
-	HarnessID          string                  `json:"harness_id,omitempty"`
-	Model              string                  `json:"model,omitempty"`
-	ThinkingEffort     string                  `json:"thinking_effort,omitempty"`
-	WaitTimeoutSeconds *float64                `json:"wait_timeout_seconds,omitempty"`
-	WaitNote           string                  `json:"wait_note,omitempty"`
-	MaxAttempts        int64                   `json:"max_attempts,omitempty"`
-	Items              []delegateStartWireItem `json:"items,omitempty"`
-	DispatchRun        bool                    `json:"dispatch_run"`
-	FromBotID          string                  `json:"from_bot_id,omitempty"`
-	FromSessionID      string                  `json:"from_session_id,omitempty"`
-}
-
 type delegateStartDefaults struct {
 	to           string
 	workItemID   string
@@ -95,6 +63,12 @@ type delegateStartDefaults struct {
 	model        string
 	thinking     string
 	maxAttempts  int64
+}
+
+type delegateStartResultEnvelope struct {
+	*api.StartDelegationResponse
+	ID           string `json:"id,omitempty"`
+	DelegationID string `json:"delegation_id,omitempty"`
 }
 
 func newDelegateCmd(rt *clictx.Runtime) *cobra.Command {
@@ -195,19 +169,19 @@ func runDelegateStart(cmd *cobra.Command, rt *clictx.Runtime, opts *delegateStar
 		IdempotencyKey: opts.idempotencyKey,
 		Body:           req,
 	}, func(client *api.Client, _ clictx.CallerContext) (any, clictx.ResultOptions, error) {
-		resp, callErr := client.DelegateStart(cmd.Context(), req)
+		resp, callErr := client.StartDelegation(cmd.Context(), req)
 		if callErr != nil {
 			return nil, clictx.ResultOptions{}, callErr
 		}
-		resp = clictx.EnsureSuccessOK(resp)
-		taskID := clictx.FirstNonEmpty(clictx.MapString(resp, "task_id"), clictx.NestedMapString(resp, "task", "id"))
-		if taskID != "" {
-			if _, exists := resp["id"]; !exists {
-				resp["id"] = taskID
-			}
-			if _, exists := resp["delegation_id"]; !exists {
-				resp["delegation_id"] = taskID
-			}
+		resp.Ok = true
+		taskID := api.DerefStr(resp.TaskId)
+		if taskID == "" && resp.Task != nil {
+			taskID = strings.TrimSpace(resp.Task.Id)
+		}
+		out := &delegateStartResultEnvelope{
+			StartDelegationResponse: resp,
+			ID:                      taskID,
+			DelegationID:            taskID,
 		}
 		resOpts := clictx.ResultOptions{
 			Guidance: "Delegation started. End this turn to wait for event wakeup rather than polling in a loop.",
@@ -218,11 +192,11 @@ func runDelegateStart(cmd *cobra.Command, rt *clictx.Runtime, opts *delegateStar
 				{Command: "ello delegate cancel " + taskID, Description: "Cancel delegation if needed"},
 			}
 		}
-		return resp, resOpts, nil
+		return out, resOpts, nil
 	})
 }
 
-func buildDelegateStartRequest(cmd *cobra.Command, opts *delegateStartOpts, wtMode string, baseSpec json.RawMessage) (*delegateStartWireRequest, error) {
+func buildDelegateStartRequest(cmd *cobra.Command, opts *delegateStartOpts, wtMode string, baseSpec json.RawMessage) (*api.StartDelegationRequest, error) {
 	defaults := delegateStartDefaults{
 		to:           strings.TrimSpace(opts.to),
 		workItemID:   strings.TrimSpace(opts.workItemID),
@@ -233,15 +207,14 @@ func buildDelegateStartRequest(cmd *cobra.Command, opts *delegateStartOpts, wtMo
 		thinking:     strings.TrimSpace(opts.thinking),
 		maxAttempts:  opts.maxAttempts,
 	}
-	req := &delegateStartWireRequest{
-		WaitNote:      strings.TrimSpace(opts.waitNote),
-		DispatchRun:   opts.dispatchRun,
-		FromBotID:     strings.TrimSpace(opts.fromBotID),
-		FromSessionID: strings.TrimSpace(opts.fromSessionID),
+	req := &api.StartDelegationRequest{
+		WaitNote:      api.NonEmptyPtr(opts.waitNote),
+		DispatchRun:   api.Ptr(opts.dispatchRun),
+		FromBotId:     api.NonEmptyPtr(opts.fromBotID),
+		FromSessionId: api.NonEmptyPtr(opts.fromSessionID),
 	}
 	if cmd.Flags().Changed("wait-timeout") {
-		tVal := opts.waitTimeout
-		req.WaitTimeoutSeconds = &tVal
+		req.WaitTimeoutSeconds = api.Ptr(opts.waitTimeout)
 	}
 	switch {
 	case opts.stdinJSONL:
@@ -260,15 +233,15 @@ func buildDelegateStartRequest(cmd *cobra.Command, opts *delegateStartOpts, wtMo
 		if defaults.to == "" || strings.TrimSpace(opts.title) == "" {
 			return nil, fmt.Errorf("--to and --title are required unless --stdin-jsonl or --stdin-lines is set")
 		}
-		req.To = defaults.to
-		req.Title = strings.TrimSpace(opts.title)
+		req.To = api.Ptr(defaults.to)
+		req.Title = api.Ptr(strings.TrimSpace(opts.title))
 		req.Spec = baseSpec
-		req.WorkItemID = defaults.workItemID
-		req.WorktreeID = defaults.worktreeID
+		req.WorkItemId = api.NonEmptyPtr(defaults.workItemID)
+		req.WorktreeId = api.NonEmptyPtr(defaults.worktreeID)
 		req.WorktreeMode = defaults.worktreeMode
-		req.HarnessID = defaults.harnessID
-		req.Model = defaults.model
-		req.ThinkingEffort = defaults.thinking
+		req.HarnessId = api.NonEmptyPtr(defaults.harnessID)
+		req.Model = api.NonEmptyPtr(defaults.model)
+		req.ThinkingEffort = api.NonEmptyPtr(defaults.thinking)
 		req.MaxAttempts = defaults.maxAttempts
 	}
 	return req, nil
@@ -289,7 +262,7 @@ func mergeInstructionIntoSpec(baseSpec json.RawMessage, instruction string) (jso
 	return json.RawMessage(raw), nil
 }
 
-func readStdinJSONLItems(in io.Reader, defaults delegateStartDefaults) ([]delegateStartWireItem, error) {
+func readStdinJSONLItems(in io.Reader, defaults delegateStartDefaults) ([]api.DelegationStartItemRequest, error) {
 	lines, err := readNonEmptyLines(in)
 	if err != nil {
 		return nil, err
@@ -297,19 +270,19 @@ func readStdinJSONLItems(in io.Reader, defaults delegateStartDefaults) ([]delega
 	if len(lines) == 0 {
 		return nil, fmt.Errorf("--stdin-jsonl received no non-empty JSONL lines from stdin")
 	}
-	items := make([]delegateStartWireItem, 0, len(lines))
+	items := make([]api.DelegationStartItemRequest, 0, len(lines))
 	for i, line := range lines {
-		var item delegateStartWireItem
+		var item api.DelegationStartItemRequest
 		if err := json.Unmarshal([]byte(line), &item); err != nil {
 			return nil, fmt.Errorf("invalid JSON on stdin line %d: %w", i+1, err)
 		}
 		item.To = clictx.FirstNonEmpty(item.To, defaults.to)
-		item.WorkItemID = clictx.FirstNonEmpty(item.WorkItemID, defaults.workItemID)
-		item.WorktreeID = clictx.FirstNonEmpty(item.WorktreeID, defaults.worktreeID)
+		item.WorkItemId = api.NonEmptyPtr(clictx.FirstNonEmpty(api.DerefStr(item.WorkItemId), defaults.workItemID))
+		item.WorktreeId = api.NonEmptyPtr(clictx.FirstNonEmpty(api.DerefStr(item.WorktreeId), defaults.worktreeID))
 		item.WorktreeMode = clictx.FirstNonEmpty(item.WorktreeMode, defaults.worktreeMode)
-		item.HarnessID = clictx.FirstNonEmpty(item.HarnessID, defaults.harnessID)
-		item.Model = clictx.FirstNonEmpty(item.Model, defaults.model)
-		item.ThinkingEffort = clictx.FirstNonEmpty(item.ThinkingEffort, defaults.thinking)
+		item.HarnessId = api.NonEmptyPtr(clictx.FirstNonEmpty(api.DerefStr(item.HarnessId), defaults.harnessID))
+		item.Model = api.NonEmptyPtr(clictx.FirstNonEmpty(api.DerefStr(item.Model), defaults.model))
+		item.ThinkingEffort = api.NonEmptyPtr(clictx.FirstNonEmpty(api.DerefStr(item.ThinkingEffort), defaults.thinking))
 		if item.MaxAttempts <= 0 && defaults.maxAttempts > 0 {
 			item.MaxAttempts = defaults.maxAttempts
 		}
@@ -327,7 +300,7 @@ func readStdinJSONLItems(in io.Reader, defaults delegateStartDefaults) ([]delega
 	return items, nil
 }
 
-func readStdinPlainLines(in io.Reader, titleTemplate string, baseSpec json.RawMessage, defaults delegateStartDefaults) ([]delegateStartWireItem, error) {
+func readStdinPlainLines(in io.Reader, titleTemplate string, baseSpec json.RawMessage, defaults delegateStartDefaults) ([]api.DelegationStartItemRequest, error) {
 	if defaults.to == "" {
 		return nil, fmt.Errorf("--stdin-lines requires --to <bot|session>")
 	}
@@ -342,7 +315,7 @@ func readStdinPlainLines(in io.Reader, titleTemplate string, baseSpec json.RawMe
 	if len(baseSpec) > 0 {
 		_ = json.Unmarshal(baseSpec, &baseMap)
 	}
-	items := make([]delegateStartWireItem, 0, len(lines))
+	items := make([]api.DelegationStartItemRequest, 0, len(lines))
 	for _, line := range lines {
 		specMap := make(map[string]any, len(baseMap)+1)
 		maps.Copy(specMap, baseMap)
@@ -351,16 +324,16 @@ func readStdinPlainLines(in io.Reader, titleTemplate string, baseSpec json.RawMe
 		if err != nil {
 			return nil, fmt.Errorf("encode line spec: %w", err)
 		}
-		items = append(items, delegateStartWireItem{
+		items = append(items, api.DelegationStartItemRequest{
 			To:             defaults.to,
 			Title:          strings.ReplaceAll(titleTemplate, "{item}", line),
 			Spec:           encodedSpec,
-			WorkItemID:     defaults.workItemID,
-			WorktreeID:     defaults.worktreeID,
+			WorkItemId:     api.NonEmptyPtr(defaults.workItemID),
+			WorktreeId:     api.NonEmptyPtr(defaults.worktreeID),
 			WorktreeMode:   defaults.worktreeMode,
-			HarnessID:      defaults.harnessID,
-			Model:          defaults.model,
-			ThinkingEffort: defaults.thinking,
+			HarnessId:      api.NonEmptyPtr(defaults.harnessID),
+			Model:          api.NonEmptyPtr(defaults.model),
+			ThinkingEffort: api.NonEmptyPtr(defaults.thinking),
 			MaxAttempts:    defaults.maxAttempts,
 		})
 	}
@@ -418,30 +391,29 @@ func newDelegateFollowupCmd(rt *clictx.Runtime) *cobra.Command {
 			); err != nil {
 				return err
 			}
-			req := &api.DelegationFollowupRequest{
-				TaskID:         delegationID,
-				To:             strings.TrimSpace(to),
-				FromBotID:      strings.TrimSpace(fromBotID),
-				FromSessionID:  strings.TrimSpace(fromSessionID),
-				WorktreeID:     strings.TrimSpace(worktreeID),
-				Instruction:    resolvedInstr,
+			req := &api.FollowupDelegationRequest{
+				TaskId:         delegationID,
+				To:             api.NonEmptyPtr(to),
+				FromBotId:      api.NonEmptyPtr(fromBotID),
+				FromSessionId:  api.NonEmptyPtr(fromSessionID),
+				WorktreeId:     api.NonEmptyPtr(worktreeID),
+				Instruction:    api.NonEmptyPtr(resolvedInstr),
 				Fresh:          fresh,
-				HarnessID:      strings.TrimSpace(harnessID),
-				Model:          strings.TrimSpace(model),
-				ThinkingEffort: strings.TrimSpace(thinking),
-				WaitNote:       strings.TrimSpace(waitNote),
-				DispatchRun:    dispatchRun,
+				HarnessId:      api.NonEmptyPtr(harnessID),
+				Model:          api.NonEmptyPtr(model),
+				ThinkingEffort: api.NonEmptyPtr(thinking),
+				WaitNote:       api.NonEmptyPtr(waitNote),
+				DispatchRun:    api.Ptr(dispatchRun),
 			}
 			if cmd.Flags().Changed("wait-timeout") {
-				tVal := waitTimeout
-				req.WaitTimeoutSeconds = &tVal
+				req.WaitTimeoutSeconds = api.Ptr(waitTimeout)
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
 				Path:   "/v1/delegate/followup",
 				Body:   req,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.DelegateFollowup(cmd.Context(), req)
+				return client.FollowupDelegation(cmd.Context(), req)
 			})
 		}),
 	}
@@ -489,11 +461,11 @@ func newDelegateStatusCmd(rt *clictx.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			resp, err := client.DelegateStatus(cmd.Context(), &api.DelegationStatusRequest{
-				TaskId:          delegationID,
-				CallerSessionId: strings.TrimSpace(callerSessionID),
-				Status:          status,
-				Limit:           limit,
+			resp, err := client.GetDelegationStatus(cmd.Context(), &api.DelegationStatusRequest{
+				TaskId:          api.NonEmptyPtr(delegationID),
+				CallerSessionId: api.NonEmptyPtr(callerSessionID),
+				Status:          api.NonEmptyPtr(status),
+				Limit:           api.PositiveInt32Ptr(limit),
 			})
 			if err != nil {
 				return err
@@ -541,14 +513,14 @@ func newDelegateWaitCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			req := &api.WaitDelegationRequest{
 				TaskId:        delegationID,
-				FromBotId:     strings.TrimSpace(fromBotID),
-				FromSessionId: strings.TrimSpace(fromSessionID),
-				Until:         cleanUntil,
+				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromSessionId: api.NonEmptyPtr(fromSessionID),
+				Until:         api.Ptr(cleanUntil),
 			}
 			if timeoutChanged {
-				req.TimeoutSeconds = timeoutSeconds
+				req.TimeoutSeconds = api.Ptr(timeoutSeconds)
 			}
-			resp, err := client.DelegateWait(cmd.Context(), req)
+			resp, err := client.WaitDelegation(cmd.Context(), req)
 			if err != nil {
 				return err
 			}
@@ -595,14 +567,14 @@ func newDelegateDoneCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			req := &api.DelegationDoneRequest{
-				TaskID:        delegationID,
-				DispatchID:    strings.TrimSpace(dispatchID),
-				FromBotID:     strings.TrimSpace(fromBotID),
-				FromSessionID: strings.TrimSpace(fromSessionID),
+			req := &api.CompleteDelegationRequest{
+				TaskId:        delegationID,
+				DispatchId:    api.NonEmptyPtr(dispatchID),
+				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromSessionId: api.NonEmptyPtr(fromSessionID),
 				Status:        status,
 				Result:        parsedResult,
-				Summary:       summary,
+				Summary:       api.NonEmptyPtr(summary),
 				Artifacts:     parsedArtifacts,
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
@@ -610,7 +582,7 @@ func newDelegateDoneCmd(rt *clictx.Runtime) *cobra.Command {
 				Path:   "/v1/delegate/done",
 				Body:   req,
 			}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
-				resolvedDispatch := clictx.FirstNonEmpty(req.DispatchID, caller.DispatchID)
+				resolvedDispatch := clictx.FirstNonEmpty(api.DerefStr(req.DispatchId), caller.DispatchID)
 				if resolvedDispatch == "" && caller.IsAgentRun {
 					if rErr := rt.ResolveCallerIdentity(cmd.Context(), client, &caller); rErr == nil {
 						resolvedDispatch = caller.DispatchID
@@ -619,8 +591,8 @@ func newDelegateDoneCmd(rt *clictx.Runtime) *cobra.Command {
 				if resolvedDispatch == "" {
 					return nil, clictx.ValidationErr("Missing --dispatch <dispatch_id> (and ELLO_DISPATCH_ID is not set).")
 				}
-				req.DispatchID = resolvedDispatch
-				return client.DelegateDone(cmd.Context(), req)
+				req.DispatchId = api.Ptr(resolvedDispatch)
+				return client.CompleteDelegation(cmd.Context(), req)
 			})
 		}),
 	}
@@ -655,16 +627,16 @@ func newDelegateCancelCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			req := &api.CancelDelegationRequest{
 				TaskId:        delegationID,
-				FromBotId:     strings.TrimSpace(fromBotID),
-				FromSessionId: strings.TrimSpace(fromSessionID),
-				Reason:        strings.TrimSpace(reason),
+				FromBotId:     api.NonEmptyPtr(fromBotID),
+				FromSessionId: api.NonEmptyPtr(fromSessionID),
+				Reason:        api.NonEmptyPtr(reason),
 			}
 			return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 				Method: http.MethodPost,
 				Path:   "/v1/delegate/cancel",
 				Body:   req,
 			}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
-				return client.DelegateCancel(cmd.Context(), req)
+				return client.CancelDelegation(cmd.Context(), req)
 			})
 		}),
 	}
@@ -699,7 +671,7 @@ func parseArtifactFlagSpecs(specs []string) ([]api.DelegationArtifactHandle, err
 				label = strings.TrimSpace(lbl)
 			}
 		}
-		out = append(out, api.DelegationArtifactHandle{Kind: k, Ref: ref, Label: label})
+		out = append(out, api.DelegationArtifactHandle{Kind: k, Ref: ref, Label: api.NonEmptyPtr(label)})
 	}
 	return out, nil
 }

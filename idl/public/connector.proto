@@ -299,8 +299,8 @@ message GetGitHubPolicyRequest {}
 
 // UpdateGitHubPolicyRequest updates the per-Bot GitHub credential access policy.
 message UpdateGitHubPolicyRequest {
-  string mode = 1 [(api.body) = "mode"];
-  repeated string allowed_bot_ids = 2 [(api.body) = "allowed_bot_ids"];
+  string mode = 1 [(api.body) = "mode", (api.go_tag) = 'json:"mode"'];
+  repeated string allowed_bot_ids = 2 [(api.body) = "allowed_bot_ids", (api.go_tag) = 'json:"allowed_bot_ids"'];
 }
 
 // ConnectorAuditLogView represents one persisted connector invocation audit entry.
@@ -643,7 +643,7 @@ service ConnectorService {
     };
   }
 
-  // Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching workflow events.
+  // Receive an HMAC-signed GitHub webhook event. Validates X-Hub-Signature-256 and deduplicates delivery IDs before dispatching automation events.
   rpc ReceiveGitHubWebhook(ReceiveGitHubWebhookRequest) returns (GitHubWebhookResponse) {
     option (api.post) = "/v1/connectors/:cid/webhooks/github";
     option (google.api.http) = {

@@ -1,6 +1,6 @@
 ---
 name: ello
-description: Operate the Ello control-plane and multi-Bot workbench via the standalone `ello` CLI. Use when managing Bots, sessions, work items, approvals, cross-Bot mail or delegations, managed PTY terminals, desktop navigation, controlled browser tabs, scoped memory, Git worktrees, workflows, waits, events, or GitHub PRs.
+description: Operate the Ello control-plane and multi-Bot workbench via the standalone `ello` CLI. Use when managing Bots, sessions, work items, approvals, cross-Bot mail or delegations, managed PTY terminals, desktop navigation, controlled browser tabs, scoped memory, Git worktrees, automations, waits, events, or GitHub PRs.
 ---
 
 # Ello CLI

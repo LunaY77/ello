@@ -1,6 +1,6 @@
 // Package session implements the unified Ello Session control-plane facade:
 // session CRUD, DAG records, message compilation, fork/branch/rewind/handover/
-// side-chat workflows, inline bot offers, and Usage FinOps aggregation.
+// side-chat flows, inline bot offers, and Usage FinOps aggregation.
 //
 // Core subsystems live in dedicated sub-packages:
 //   - session/sse: multiplexed per-session SSE bus with 512-frame replay and 15s pings
@@ -29,7 +29,7 @@ const (
 	KindProject    Kind = "project"
 	KindBtw        Kind = "btw"
 	KindDelegation Kind = "delegation"
-	KindWorkflow   Kind = "workflow"
+	KindAutomation Kind = "automation"
 )
 
 // ForkMode selects how a session fork is created.
@@ -184,67 +184,67 @@ type ContextStats struct {
 
 // Response is the hydrated control-plane view of a session.
 type Response struct {
-	ID                  string                    `json:"id"`
-	SessionKind         Kind                      `json:"session_kind"`
-	BotID               string                    `json:"bot_id"`
-	BotName             string                    `json:"bot_name"`
-	ProjectID           *string                   `json:"project_id"`
-	WorktreeID          *string                   `json:"worktree_id"`
-	Branch              *string                   `json:"branch"`
-	HarnessID           string                    `json:"harness_id"`
-	HarnessRefValid     bool                      `json:"harness_ref_valid"`
-	CLIResumeCommand    *string                   `json:"cli_resume_command"`
-	ParentSessionID     *string                   `json:"parent_session_id"`
-	ParentCallID        *string                   `json:"parent_call_id"`
-	ForkedFromSessionID *string                   `json:"forked_from_session_id"`
-	ForkedAtNodeID      *string                   `json:"forked_at_node_id"`
-	Ephemeral           bool                      `json:"ephemeral"`
-	Title               string                    `json:"title"`
-	Pinned              bool                      `json:"pinned"`
-	Muted               bool                      `json:"muted"`
-	ArchivedAt          *string                   `json:"archived_at"`
-	LatestSeq           int64                     `json:"latest_seq"`
-	LastReadSeq         int64                     `json:"last_read_seq"`
-	UnreadCount         int64                     `json:"unread_count"`
-	MailUnreadCount     int64                     `json:"mail_unread_count"`
-	ActiveRun           *ActiveRunSummary         `json:"active_run"`
-	QueuedCount         int64                     `json:"queued_count"`
-	SideChats           []SideChatSummary         `json:"side_chats"`
-	EffectiveConfig     scheduler.EffectiveConfig `json:"effective_config"`
-	Overrides           Overrides                 `json:"overrides"`
-	Context             ContextStats              `json:"context"`
-	LastSuggestion      *string                   `json:"last_suggestion"`
-	Revision            int64                     `json:"revision"`
-	CreatedAt           string                    `json:"created_at"`
-	UpdatedAt           string                    `json:"updated_at"`
-	LastMessagePreview  string                    `json:"last_message_preview"`
-	OriginBotID         *string                   `json:"origin_bot_id"`
-	OriginBotName       *string                   `json:"origin_bot_name"`
-	OriginWorkflowID    *string                   `json:"origin_workflow_id"`
-	OriginWorkflowName  *string                   `json:"origin_workflow_name"`
-	WorktreePath        *string                   `json:"worktree_path,omitempty"`
-	PendingInboxCount   int32                     `json:"pending_inbox_count"`
-	PendingAskCount     int32                     `json:"pending_ask_count"`
-	WorkItemCount       int32                     `json:"work_item_count"`
+	ID                   string                    `json:"id"`
+	SessionKind          Kind                      `json:"session_kind"`
+	BotID                string                    `json:"bot_id"`
+	BotName              string                    `json:"bot_name"`
+	ProjectID            *string                   `json:"project_id"`
+	WorktreeID           *string                   `json:"worktree_id"`
+	Branch               *string                   `json:"branch"`
+	HarnessID            string                    `json:"harness_id"`
+	HarnessRefValid      bool                      `json:"harness_ref_valid"`
+	CLIResumeCommand     *string                   `json:"cli_resume_command"`
+	ParentSessionID      *string                   `json:"parent_session_id"`
+	ParentCallID         *string                   `json:"parent_call_id"`
+	ForkedFromSessionID  *string                   `json:"forked_from_session_id"`
+	ForkedAtNodeID       *string                   `json:"forked_at_node_id"`
+	Ephemeral            bool                      `json:"ephemeral"`
+	Title                string                    `json:"title"`
+	Pinned               bool                      `json:"pinned"`
+	Muted                bool                      `json:"muted"`
+	ArchivedAt           *string                   `json:"archived_at"`
+	LatestSeq            int64                     `json:"latest_seq"`
+	LastReadSeq          int64                     `json:"last_read_seq"`
+	UnreadCount          int64                     `json:"unread_count"`
+	MailUnreadCount      int64                     `json:"mail_unread_count"`
+	ActiveRun            *ActiveRunSummary         `json:"active_run"`
+	QueuedCount          int64                     `json:"queued_count"`
+	SideChats            []SideChatSummary         `json:"side_chats"`
+	EffectiveConfig      scheduler.EffectiveConfig `json:"effective_config"`
+	Overrides            Overrides                 `json:"overrides"`
+	Context              ContextStats              `json:"context"`
+	LastSuggestion       *string                   `json:"last_suggestion"`
+	Revision             int64                     `json:"revision"`
+	CreatedAt            string                    `json:"created_at"`
+	UpdatedAt            string                    `json:"updated_at"`
+	LastMessagePreview   string                    `json:"last_message_preview"`
+	OriginBotID          *string                   `json:"origin_bot_id"`
+	OriginBotName        *string                   `json:"origin_bot_name"`
+	OriginAutomationID   *string                   `json:"origin_automation_id"`
+	OriginAutomationName *string                   `json:"origin_automation_name"`
+	WorktreePath         *string                   `json:"worktree_path,omitempty"`
+	PendingInboxCount    int32                     `json:"pending_inbox_count"`
+	PendingAskCount      int32                     `json:"pending_ask_count"`
+	WorkItemCount        int32                     `json:"work_item_count"`
 }
 
 // ListRequest defines filter and pagination parameters for GET /v1/sessions.
 type ListRequest struct {
-	BotID            string
-	OriginBotID      string
-	ParentSessionID  string
-	OriginWorkflowID string
-	ProjectID        string
-	WorktreeID       string
-	SessionKind      Kind
-	IncludeEphemeral bool
-	IncludeArchived  bool
-	IncludeHome      *bool
-	UnreadOnly       bool
-	Live             *bool
-	Query            string
-	Cursor           string
-	Limit            int
+	BotID              string
+	OriginBotID        string
+	ParentSessionID    string
+	OriginAutomationID string
+	ProjectID          string
+	WorktreeID         string
+	SessionKind        Kind
+	IncludeEphemeral   bool
+	IncludeArchived    bool
+	IncludeHome        *bool
+	UnreadOnly         bool
+	Live               *bool
+	Query              string
+	Cursor             string
+	Limit              int
 }
 
 // ListResponse is the keyset-paginated session list payload.
@@ -262,7 +262,7 @@ type CreateRequest struct {
 	ProjectID              *string        `json:"project_id,omitempty"`
 	WorktreeID             *string        `json:"worktree_id,omitempty"`
 	OriginBotID            *string        `json:"origin_bot_id,omitempty"`
-	OriginWorkflowID       *string        `json:"origin_workflow_id,omitempty"`
+	OriginAutomationID     *string        `json:"origin_automation_id,omitempty"`
 	HarnessID              *sse.HarnessID `json:"harness_id,omitempty"`
 	Title                  string         `json:"title,omitempty"`
 	Ephemeral              *bool          `json:"ephemeral,omitempty"`

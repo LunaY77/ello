@@ -41,13 +41,13 @@ func (r *Router) Registry() *Registry {
 // and the local headless browser pool.
 func (r *Router) ResolveBrowserRoute(
 	computerTarget string,
-	isBackgroundWorkflow bool,
+	isBackgroundAutomation bool,
 	preferredHostID string,
 ) protocol.RouteDecision {
-	if isBackgroundWorkflow {
+	if isBackgroundAutomation {
 		return protocol.RouteDecision{
 			Target: protocol.BrowserTargetHeadless,
-			Reason: "background_workflow_headless",
+			Reason: "background_automation_headless",
 		}
 	}
 	norm := strings.ToLower(strings.TrimSpace(computerTarget))
@@ -88,11 +88,11 @@ func (r *Router) DispatchBrowser(
 	params any,
 	headlessExec HeadlessExecutor,
 	computerTarget string,
-	isBackgroundWorkflow bool,
+	isBackgroundAutomation bool,
 	preferredHostID string,
 	timeout time.Duration,
 ) (protocol.RouteDecision, json.RawMessage, error) {
-	decision := r.ResolveBrowserRoute(computerTarget, isBackgroundWorkflow, preferredHostID)
+	decision := r.ResolveBrowserRoute(computerTarget, isBackgroundAutomation, preferredHostID)
 	if decision.Target == protocol.BrowserTargetDesktop && decision.HostID != "" {
 		res, err := r.bridge.CallHost(ctx, decision.HostID, method, params, timeout)
 		if err == nil {

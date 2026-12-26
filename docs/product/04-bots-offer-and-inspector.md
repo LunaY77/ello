@@ -26,11 +26,11 @@
    - **身份与指令区**：选择预设头像或上传图片、填写唯一纯名（`1..64` 字符，自动拦截重名与非法字符）与一句话职责 `role`、编写初始 `SOUL.md`（若正文已含一级标题则原样保留，不重复拼接双行 `# Name`）。
    - **三行自解释属性表**：依次配置执行引擎与默认模型（支持快速模式时显示 `fast` 开关）、推理深度与默认权限档位、以及关联工作目录与外部连接器授权。按下 `⌘↵`（Win/Linux `Ctrl+↵`）提交创建后，控制面立即初始化专属目录与 `Home` 主会话，普通新建直接导航进入 `/b/:botId`，来自提案卡「编辑…」则保持在原会话并同步更新卡片状态。
 2. **单一暂停态（`paused`）与重置主会话**：
-   - 在 `/b/:botId` 配置页切换「暂停 Bot」后更新 `bots.paused`，立即挂起该 Bot 名下定时/事件工作流与自动唤醒；`/b/:botId` 顶部展示中性暂停横幅与「已暂停」徽标（附一键「恢复启用」按钮），同时保留人类手动打开会话对话的能力。
+   - 在 `/b/:botId` 配置页切换「暂停 Bot」后更新 `bots.paused`，立即挂起该 Bot 名下定时/事件自动化与自动唤醒；`/b/:botId` 顶部展示中性暂停横幅与「已暂停」徽标（附一键「恢复启用」按钮），同时保留人类手动打开会话对话的能力。
    - 触发重置主会话（`ResetHomeChatDialog`）：空闲态直接归档旧 `Home` 并轮换全新 `Home` 主会话；若存在活跃运行或未决提问，弹出默认聚焦「取消」的二次确认框，确认强停后真实终止进程组、清空排队队列、归档附属旁问线程，并将关联的 `needs_you` 工作项作废提问后退回 `in_progress`。
 3. **安全删除流（`BotConfigGeneralSection` / `DeleteBotDialog`）**：
    - 存在活跃运行（`running / waiting_for_user / waiting_for_peer`）时阻止直接删除并提示先停止任务。
-   - 存在其他活跃 Bot 时，在「通用与身份」底部原位展开二次确认区（默认聚焦「取消」防误删），选择接管 Bot 后在单事务内把会话、工作项、Worktree、工作流、Swarm 派发与邮箱记录完整过户再删除，同步释放原名并清理前端工作台缓存；仅剩最后一个 Bot 时支持 `allow_orphan_archive` 单 Bot 安全清理，磁盘 `$ELLO_HOME/bots/<bot_id>/` 目录默认保留备查。
+   - 存在其他活跃 Bot 时，在「通用与身份」底部原位展开二次确认区（默认聚焦「取消」防误删），选择接管 Bot 后在单事务内把会话、工作项、Worktree、自动化、Swarm 派发与邮箱记录完整过户再删除，同步释放原名并清理前端工作台缓存；仅剩最后一个 Bot 时支持 `allow_orphan_archive` 单 Bot 安全清理，磁盘 `$ELLO_HOME/bots/<bot_id>/` 目录默认保留备查。
 
 ### 2.2 对话流原子建 Bot 提案卡、三页签 Bot 总览与 `BotConfigView` 配置大画布
 
@@ -66,7 +66,7 @@
 stateDiagram-v2
     state "Bot 实体生命周期" as BotLifecycle {
         [*] --> active: 人工 NewBotDialog 创建 / 批准 Bot Offer 原子创建
-        active --> paused: POST /v1/bots/:bot_id/pause (停工作流与自动唤醒，挂横幅，可手聊)
+        active --> paused: POST /v1/bots/:bot_id/pause (停自动化与自动唤醒，挂横幅，可手聊)
         paused --> active: POST /v1/bots/:bot_id/resume
         active --> deleted: DELETE /v1/bots/:bot_id (无活跃 Run，完成全表资产过户或孤儿归档清理)
         paused --> deleted: DELETE /v1/bots/:bot_id (释放唯一 name_key 并清理工作台缓存)
@@ -164,7 +164,7 @@ erDiagram
 | `sessions.bot_id` | 原活跃 `Home` 先置 `archived_at` 降为历史会话，再连同已归档 `Home` 及全部非 `Home` 子会话改绑至接管 Bot（`revision + 1`） | 若存在历史审计（`runs` / `work_items` / `swarm_dispatches` / `bot_messages` / 非空 `sessions`），保留全部历史会话并仅将活跃会话置 `archived_at`；无历史审计时物理删除空会话与 `bots` 行 |
 | `runs.bot_id` / `work_items.owner_bot_id` / `inbox_items.bot_id` | 全部执行记录、工作项与收件箱条目同事务过户至接管 Bot | 存在历史审计时完整保留，原 `bots` 行转为 `deleted-<suffix>` 墓碑归档行（`archived_at = now`、`enabled = 0`、`paused = 1`、`orphan_archived = true`）并释放原 `name_key` |
 | `worktrees.owner_bot_id` / `projects.default_bot_id` / `connectors.default_bot_id` | 归属权与默认路由目标无缝切换至接管 Bot（`revision + 1`） | 置为 `NULL`（保留代码仓库与磁盘 Worktree 文件），并删除 `bot_projects`、`connector_bot_acl` 与 `connector_routes` 关联行 |
-| `workflows.bot_id` & `once_waits.owner_bot_id` | `workflows.bot_id` 过户至接管 Bot（`revision + 1`，不修改 `enabled`）；`once_waits` 不执行过户，随原 `bots` 行删除由外键 `ON DELETE CASCADE` 级联清理 | 物理删除 `workflows`；无历史审计且删除 `bots` 行时 `once_waits` 随外键 `ON DELETE CASCADE` 级联清理，存在历史审计时原 Bot 转为 `paused = 1` 墓碑归档行 |
+| `automations.bot_id` & `once_waits.owner_bot_id` | `automations.bot_id` 过户至接管 Bot（`revision + 1`，不修改 `enabled`）；`once_waits` 不执行过户，随原 `bots` 行删除由外键 `ON DELETE CASCADE` 级联清理 | 物理删除 `automations`；无历史审计且删除 `bots` 行时 `once_waits` 随外键 `ON DELETE CASCADE` 级联清理，存在历史审计时原 Bot 转为 `paused = 1` 墓碑归档行 |
 | `swarm_dispatches.bot_id` & `bot_messages.{from_bot_id, to_bot_id}` | 同事务批量过户至接管 Bot，避免外键 `ON DELETE RESTRICT` 冲突 | 存在历史审计时完整保留记录并由 `deleted-<suffix>` 墓碑行承接外键引用，保证零外键报错 |
 
 ### 4.3 核心领域不变量

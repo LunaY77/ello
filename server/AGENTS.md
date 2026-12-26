@@ -47,7 +47,7 @@
   - 全部 10 个公开路由域均通过各自的 `RegisterProtected` 启用 **`middleware.Auth` → `middleware.RequireRole` → `middleware.RequireScope`** 强制链，统一识别 `RoleLocalAdmin`（本机 `api.token`）、`RoleUIClient`（配对客户端 `ello_dev_*`）、`RoleExecutionNode`（执行节点）与单 Run 作用域角色 **`RoleAgentRun`（`"agent_run"`，`ert_` 令牌）**；`middleware.BuildRouteMiddleware` 对 `!policy.Public && len(policy.Roles) == 0` 显式 fail-closed 返回 **`403 FORBIDDEN`**。
   - **非回环监听启动告警与传输层 IP 提取（`client_ip.go`）**：公开控制面全部受保护路由统一依赖 Bearer Token 鉴权（不逐请求拦截经反向代理转发的合法来源 IP）；当公开监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址时，在启动期打印一次不泄 token 的结构化 `non_loopback_listen_warning` 告警。`middleware.ExtractRealClientIP` 严格从传输层 `c.RemoteAddr()` 提取对端 IP（无视 `X-Forwarded-For` / `X-Real-IP`），用于 `RoleAgentRun` 与 Internal Agent Bridge 物理回环校验。
   - **物理回环硬约束**：任何 `ert_` 令牌与 `RoleAgentRun` 请求强制校验对端必须为本机回环地址（`127.0.0.1` / `::1`）或 UDS 连接，非回环请求一律直接返回 **`403 FORBIDDEN`**；并经由 `middleware.AssertAgentScopeHeadersMatch` 单点防伪造校验（`X-Ello-Bot-Id`、`X-Ello-Session-Id`、`X-Ello-Run-Id`、`X-Ello-Project-Id`、`X-Ello-Swarm-Id`、`X-Ello-Dispatch-Id`），严禁在各 Handler 包内重复硬编码 `"ello.internal_caller_scope"` 或重复实现 6-Header 校验逻辑。
-  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`workflows:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
+  - `RoleAgentRun` 仅授予最小权限领域 Scope（`auth:whoami`、`bots:read`、`bots:soul:read`、`projects:read`、`sessions:read`、`items:{read,write}`、`memory:{read,write}`、`automations:{read,write}`、`worktrees:{read,write}`、`workbench:{read,write,focus}`、`github:{read,write}`、`collab:{mail,delegate,wait}`），并在 Handler/Service 层叠加归属与可见性守卫（本人 Bot/Session、三层项目可见性、委派子树范围），明确禁止访问配对/设备管理、全局设置、Inbox 决议、Stream Ticket、Global SSE、PTY WS 与浏览器管理路由。
 - **Handler 瘦身与声明式校验约定**：
   - 新增公开请求 DTO 的数值边界、必填非空、长度与枚举约束优先在 `idl/public/*.proto` 通过 `[(api.vd) = "@:...; msg:'...'"]` 声明，由 `c.BindAndValidate` 统一返回 `422 VALIDATION_ERROR`（需保留特定业务错误码如 `GITHUB_VALIDATION_ERROR` / `WORKFLOW_VALIDATION_ERROR` 的字段除外）。
   - 公开 Handler 优先使用 `pack.RunJSON` / `pack.RunCreated` / `pack.RunJSONPatch` / `pack.RunOptional` / `pack.RunVoid` / `pack.RunNoBody` 消除重复绑定与错误写回样板，保持薄 HTTP 协议翻译层职责。
@@ -62,7 +62,7 @@
    - SSE 使用 Hertz 内置 `pkg/protocol/sse`，必须启用 **15 秒 `: ping\n\n` 心跳断连检测** + 显式 `/cancel` 路由（避免跨平台断连感知差异）。
    - WebSocket 统一采用 Hertz `pkg/common/adaptor.HertzHandler` + `github.com/gorilla/websocket`，优雅停机采用原子关闭标记 + 锁协调一次性踢出并等待 `wg`/`ctx` 完成；**严禁引入 `hertz-contrib/websocket` 或 `hertz-contrib/swagger`**。
 2. **IDL 驱动与 OpenAPI 零漂移**：
-   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（200 条路径 / 252 个操作，100% 操作 `summary` 覆盖率）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
+   - `idl/public/*.proto` 为公开控制面的唯一契约定义，驱动 `cmd/idlgen`（`server/biz/{router,model}`）、`docs/openapi.json`（100% 操作 `summary` 覆盖率）与 `cli/internal/api/`（遵循 proto `api.go_tag` 与 `proto3 optional`，响应切片与零计数键不丢失），连续运行两次必须 100% 幂等（零 `git diff`）。
    - `idl/internal/*.proto` 仅生成本机 Internal Agent Bridge（68 条内部路由）与 CLI 内部客户端，**严禁泄漏任何 `/internal/` 路径到 `docs/openapi.json`**。
    - 严禁使用 `cloudwego/cwgo`。
 3. **透明可控的自研 Agent 工具箱**：

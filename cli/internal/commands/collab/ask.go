@@ -64,28 +64,31 @@ func runAskCmd(cmd *cobra.Command, rt *clictx.Runtime, opts *askCmdOpts, hint st
 	}
 
 	req := &api.AskUserRequest{
-		ItemId:          strings.TrimSpace(opts.itemID),
-		Question:        strings.TrimSpace(opts.question),
-		Options:         opts.options,
-		Recommended:     strings.TrimSpace(opts.recommended),
-		Note:            opts.note,
-		MultiSelect:     opts.multi,
-		Wait:            opts.wait,
-		CancelOnTimeout: opts.cancelOnTimeout,
+		ItemId:      api.NonEmptyPtr(opts.itemID),
+		Question:    strings.TrimSpace(opts.question),
+		Options:     opts.options,
+		Recommended: api.NonEmptyPtr(opts.recommended),
+		Note:        api.NonEmptyPtr(opts.note),
+		MultiSelect: opts.multi,
+		Wait:        opts.wait,
 	}
+	if opts.cancelOnTimeout {
+		req.CancelOnTimeout = api.Ptr(true)
+	}
+	var waitCap float64
 	if opts.wait {
-		waitCap := 300.0
+		waitCap = 300.0
 		if timeoutChanged {
 			waitCap = opts.timeoutSeconds
 		}
-		req.TimeoutSeconds = waitCap
+		req.TimeoutSeconds = api.Ptr(waitCap)
 	} else if timeoutChanged {
-		req.TimeoutSeconds = opts.timeoutSeconds
+		req.TimeoutSeconds = api.Ptr(opts.timeoutSeconds)
 	}
 
 	var httpTimeout time.Duration
 	if opts.wait {
-		httpTimeout = time.Duration(req.TimeoutSeconds*float64(time.Second)) + askWaitTimeoutBuffer
+		httpTimeout = time.Duration(waitCap*float64(time.Second)) + askWaitTimeoutBuffer
 	}
 	return rt.ExecMutation(cmd, hint, clictx.MutationSpec{
 		Method:  http.MethodPost,

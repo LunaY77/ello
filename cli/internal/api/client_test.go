@@ -62,7 +62,7 @@ func TestGeneratedCLIClientOverLoopbackAndUDS(t *testing.T) {
 	}
 	client := NewClient(tr)
 
-	listResp, err := client.ListBots(context.Background(), &ListBotsRequest{FolderId: "bf_1", Limit: 10})
+	listResp, err := client.ListBots(context.Background(), &ListBotsRequest{FolderId: "bf_1", Limit: Ptr(int32(10))})
 	if err != nil {
 		t.Fatalf("ListBots: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestGeneratedCLIClientOverLoopbackAndUDS(t *testing.T) {
 		t.Fatalf("NewClient UDS: %v", err)
 	}
 	udsClient := NewClient(udsTr)
-	memResp, err := udsClient.SearchMemory(context.Background(), &MemorySearchRequest{Query: "hertz", Limit: 5})
+	memResp, err := udsClient.SearchMemory(context.Background(), &MemorySearchRequest{Query: "hertz", Limit: Ptr(int32(5))})
 	if err != nil {
 		t.Fatalf("SearchMemory over UDS: %v", err)
 	}

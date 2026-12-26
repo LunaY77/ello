@@ -221,7 +221,7 @@ func TestUnifiedV1RoleAgentRunAuthMatrixAndRootCauseFixes(t *testing.T) {
 		{"other Session read", http.MethodGet, "/v1/sessions/" + sessB, "", nil},
 		{"other Session delegations", http.MethodGet, "/v1/sessions/" + sessB + "/delegations", "", nil},
 		{"other Bot audit logs", http.MethodGet, "/v1/connectors/audit-logs?bot_id=" + botB, "", nil},
-		{"event workflow trigger", http.MethodPost, "/v1/workflows/events/test", `{}`, nil},
+		{"event automation trigger", http.MethodPost, "/v1/automations/events/test", `{}`, nil},
 		{"forged X-Ello-Bot-Id", http.MethodGet, "/v1/items", "", map[string]string{"X-Ello-Bot-Id": botB}},
 		{"forged X-Ello-Session-Id", http.MethodGet, "/v1/items", "", map[string]string{"X-Ello-Session-Id": sessB}},
 	}

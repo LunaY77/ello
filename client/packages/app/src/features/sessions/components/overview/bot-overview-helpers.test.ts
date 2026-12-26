@@ -108,7 +108,7 @@ describe('bot-overview-helpers', () => {
     );
   });
 
-  it('collects deduplicated bot and workflow origin filter chips and filters accurately', () => {
+  it('collects deduplicated bot and automation origin filter chips and filters accurately', () => {
     const sessions: SessionThumbnailItem[] = [
       makeSession({
         id: 's1',
@@ -124,8 +124,8 @@ describe('bot-overview-helpers', () => {
       }),
       makeSession({
         id: 's3',
-        kind: 'workflow',
-        originWorkflowName: '每日巡检',
+        kind: 'automation',
+        originAutomationName: '每日巡检',
       }),
     ];
 
@@ -138,8 +138,8 @@ describe('bot-overview-helpers', () => {
       count: 2,
     });
     expect(options[1]).toMatchObject({
-      kind: 'workflow',
-      key: 'workflow:每日巡检',
+      kind: 'automation',
+      key: 'automation:每日巡检',
       label: '每日巡检',
       count: 1,
     });

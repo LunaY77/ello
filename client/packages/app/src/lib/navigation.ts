@@ -126,7 +126,7 @@ const ROUTE_TABLE: RouteObject[] = [
   { id: 'bot', path: paths.bot.path },
   { id: 'session', path: paths.session.path },
   { id: 'missionControl', path: paths.missionControl.path },
-  { id: 'workflows', path: paths.workflows.path },
+  { id: 'automations', path: paths.automations.path },
   { id: 'connectors', path: paths.connectors.path },
   { id: 'settings', path: paths.settings.path },
 ];
@@ -152,8 +152,8 @@ export function useRoute(): Route | null {
     }
     case 'missionControl':
       return { kind: 'mission-control', sessionId: null, botId: null };
-    case 'workflows':
-      return { kind: 'workflows', sessionId: null, botId: null };
+    case 'automations':
+      return { kind: 'automations', sessionId: null, botId: null };
     case 'connectors':
       return { kind: 'connectors', sessionId: null, botId: null };
     case 'settings':

@@ -102,11 +102,11 @@ func newItemsListCmd(rt *clictx.Runtime) *cobra.Command {
 				OwnerBotId:   resolvedOwner,
 				ProjectId:    strings.TrimSpace(projectID),
 				ParentItemId: strings.TrimSpace(parentItemID),
-				SessionId:    strings.TrimSpace(sessionID),
+				SessionId:    api.NonEmptyPtr(sessionID),
 				RootOnly:     rootOnly,
 				Q:            q,
 				Cursor:       page.Cursor,
-				Limit:        page.Limit,
+				Limit:        api.PositiveInt32Ptr(page.Limit),
 			})
 			if err != nil {
 				return err
@@ -115,11 +115,12 @@ func newItemsListCmd(rt *clictx.Runtime) *cobra.Command {
 			if items == nil {
 				items = []api.WorkItemView{}
 			}
+			nextCur := api.DerefStr(resp.NextCursor)
 			return rt.WriteResult(cmd, workItemListJSONOutput{
 				Items:      items,
-				NextCursor: resp.NextCursor,
+				NextCursor: nextCur,
 				HasMore:    resp.HasMore,
-			}, clictx.NextPageOptions("ello items list", resp.NextCursor, page.Limit))
+			}, clictx.NextPageOptions("ello items list", nextCur, page.Limit))
 		}),
 	}
 	cmd.Flags().StringVar(&status, "status", "", "Filter by work item status")
@@ -213,11 +214,11 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				Description:      description,
 				DoneMeans:        doneMeans,
 				OwnerBotId:       cleanOwner,
-				Owner:            cleanOwner,
-				ParentItemId:     strings.TrimSpace(parentItemID),
-				ProjectId:        strings.TrimSpace(projectID),
-				WorktreeId:       strings.TrimSpace(worktreeID),
-				SwarmTaskId:      strings.TrimSpace(delegationID),
+				Owner:            api.NonEmptyPtr(cleanOwner),
+				ParentItemId:     api.NonEmptyPtr(parentItemID),
+				ProjectId:        api.NonEmptyPtr(projectID),
+				WorktreeId:       api.NonEmptyPtr(worktreeID),
+				SwarmTaskId:      api.NonEmptyPtr(delegationID),
 				Priority:         priority,
 				Status:           status,
 				DependsOnItemIds: normalizedDeps,
@@ -234,7 +235,7 @@ func newItemsCreateCmd(rt *clictx.Runtime) *cobra.Command {
 						return nil, err
 					}
 					req.OwnerBotId = resolvedOwner
-					req.Owner = resolvedOwner
+					req.Owner = api.Ptr(resolvedOwner)
 				}
 				return client.CreateWorkItem(cmd.Context(), req)
 			})
@@ -284,19 +285,22 @@ func updateWorkItem(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime,
 		)
 	}
 
+	cleanOwner := strings.TrimSpace(spec.owner)
 	req := &api.UpdateWorkItemRequest{
 		ItemId:           spec.itemID,
 		ExpectedRevision: spec.expectedRev,
-		Status:           spec.status,
-		OwnerBotId:       strings.TrimSpace(spec.owner),
-		Owner:            strings.TrimSpace(spec.owner),
-		Title:            spec.title,
-		Description:      spec.description,
-		DoneMeans:        spec.doneMeans,
-		WaitingNote:      spec.waitingNote,
-		Priority:         spec.priority,
-		Force:            spec.force,
-		ForceReason:      strings.TrimSpace(spec.forceReason),
+		Status:           api.NonEmptyPtr(spec.status),
+		OwnerBotId:       api.NonEmptyPtr(cleanOwner),
+		Owner:            api.NonEmptyPtr(cleanOwner),
+		Title:            api.NonEmptyPtr(spec.title),
+		Description:      api.NonEmptyPtr(spec.description),
+		DoneMeans:        api.NonEmptyPtr(spec.doneMeans),
+		WaitingNote:      api.NonEmptyPtr(spec.waitingNote),
+		Priority:         api.NonEmptyPtr(spec.priority),
+		ForceReason:      api.NonEmptyPtr(spec.forceReason),
+	}
+	if spec.force {
+		req.Force = api.Ptr(true)
 	}
 	if req.ExpectedRevision < 1 {
 		req.ExpectedRevision = 0
@@ -307,13 +311,13 @@ func updateWorkItem(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime,
 		Path:   "/v1/items/" + spec.itemID,
 		Body:   req,
 	}, func(client *api.Client, caller clictx.CallerContext) (any, error) {
-		if !caller.IsAgentRun && req.Owner != "" && !strings.HasPrefix(req.Owner, "bot_") {
-			resolvedOwner, err := clictx.ResolveBotRef(ctx, client, req.Owner, "--owner")
+		if !caller.IsAgentRun && cleanOwner != "" && !strings.HasPrefix(cleanOwner, "bot_") {
+			resolvedOwner, err := clictx.ResolveBotRef(ctx, client, cleanOwner, "--owner")
 			if err != nil {
 				return nil, err
 			}
-			req.OwnerBotId = resolvedOwner
-			req.Owner = resolvedOwner
+			req.OwnerBotId = api.Ptr(resolvedOwner)
+			req.Owner = api.Ptr(resolvedOwner)
 		}
 
 		if caller.IsAgentRun {
@@ -635,7 +639,7 @@ func newItemsProgressCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			req := &api.AddWorkItemCommentRequest{
 				ItemId: itemID,
-				Kind:   "progress",
+				Kind:   api.Ptr("progress"),
 				Body:   body,
 				Progress: &api.WorkItemProgressPayload{
 					Percent: int32(percent),
@@ -663,7 +667,7 @@ func newItemsProgressCmd(rt *clictx.Runtime) *cobra.Command {
 					"ok":         true,
 					"item_id":    itemID,
 					"comment_id": resp.Id,
-					"kind":       clictx.FirstNonEmpty(resp.Kind, "progress"),
+					"kind":       clictx.FirstNonEmpty(api.DerefStr(resp.Kind), "progress"),
 					"percent":    percent,
 					"body":       body,
 					"created_at": resp.CreatedAt,

@@ -1267,11 +1267,11 @@ func (s *Service) loadHydrationData(ctx context.Context, botIDs []string, m *bot
 	}
 
 	var sched []tsRow
-	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Workflow{}).
+	if err := s.db.ReaderDB.WithContext(ctx).Model(&model.Automation{}).
 		Select("bot_id, MIN(next_fire_at) AS ts").
 		Where("bot_id IN ? AND enabled = 1 AND next_fire_at IS NOT NULL", botIDs).
 		Group("bot_id").Scan(&sched).Error; err != nil {
-		return fmt.Errorf("hydrate workflow schedule: %w", err)
+		return fmt.Errorf("hydrate automation schedule: %w", err)
 	}
 	for _, r := range sched {
 		if r.TS != nil && *r.TS != "" {

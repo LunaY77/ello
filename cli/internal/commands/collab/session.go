@@ -1,6 +1,7 @@
 package collab
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"strings"
@@ -162,12 +163,12 @@ func newSessionNewCmd(rt *clictx.Runtime) *cobra.Command {
 				}
 				return client.CreateSession(cmd.Context(), &api.CreateSessionRequest{
 					BotId:         botID,
-					SessionKind:   sessKind,
-					ProjectId:     resolvedProjectID,
-					WorktreeId:    cleanWT,
-					HarnessId:     cleanHarness,
-					Title:         strings.TrimSpace(title),
-					ModelOverride: strings.TrimSpace(model),
+					SessionKind:   api.NonEmptyPtr(sessKind),
+					ProjectId:     api.NonEmptyPtr(resolvedProjectID),
+					WorktreeId:    api.NonEmptyPtr(cleanWT),
+					HarnessId:     api.NonEmptyPtr(cleanHarness),
+					Title:         api.NonEmptyPtr(title),
+					ModelOverride: api.NonEmptyPtr(model),
 				})
 			})
 		}),
@@ -217,7 +218,11 @@ func newSessionSendCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 
-			parts := []map[string]any{{"type": "text", "text": resolvedBody}}
+			partRaw, err := json.Marshal(map[string]any{"type": "text", "text": resolvedBody})
+			if err != nil {
+				return err
+			}
+			parts := []json.RawMessage{partRaw}
 			reqBody := map[string]any{"parts": parts}
 			if cleanBehavior != "" {
 				reqBody["delivery_mode"] = cleanBehavior
@@ -240,7 +245,7 @@ func newSessionSendCmd(rt *clictx.Runtime) *cobra.Command {
 			resp, err := client.WithIdempotencyKey(idempotencyKey).SendSessionMessage(cmd.Context(), &api.SendSessionMessageRequest{
 				Sid:          sid,
 				Parts:        parts,
-				DeliveryMode: cleanBehavior,
+				DeliveryMode: api.NonEmptyPtr(cleanBehavior),
 			})
 			if err != nil {
 				return err
@@ -318,16 +323,16 @@ func newSessionDelegationsCmd(rt *clictx.Runtime) *cobra.Command {
 
 func newSessionListCmd(rt *clictx.Runtime) *cobra.Command {
 	var (
-		botRef           string
-		fromRef          string
-		parentSessionID  string
-		originWorkflowID string
-		live             bool
-		q                string
-		includeArchived  bool
-		page             clictx.PaginationFlags
+		botRef             string
+		fromRef            string
+		parentSessionID    string
+		originAutomationID string
+		live               bool
+		q                  string
+		includeArchived    bool
+		page               clictx.PaginationFlags
 	)
-	const hint = "ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--workflow <wf_id>] [--live] [--q <query>] [--limit 50] [--cursor <c>] [--fields <cols>]"
+	const hint = "ello session list [--bot <id|name>] [--from <bot>] [--parent-session <sid>] [--automation <auto_id>] [--live] [--q <query>] [--limit 50] [--cursor <c>] [--fields <cols>]"
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List control-plane sessions with filters (host-only)",
@@ -340,7 +345,7 @@ func newSessionListCmd(rt *clictx.Runtime) *cobra.Command {
 				clictx.NoControl("--bot", botRef),
 				clictx.NoControl("--from", fromRef),
 				clictx.OptionalResourceID("--parent-session", parentSessionID),
-				clictx.OptionalResourceID("--workflow", originWorkflowID),
+				clictx.OptionalResourceID("--automation", originAutomationID),
 				clictx.NoControl("--q", q),
 			)
 			if err := clictx.Check(rules...); err != nil {
@@ -360,19 +365,18 @@ func newSessionListCmd(rt *clictx.Runtime) *cobra.Command {
 			}
 			var livePtr *bool
 			if cmd.Flags().Changed("live") {
-				v := live
-				livePtr = &v
+				livePtr = api.Ptr(live)
 			}
 			resp, err := client.ListSessions(cmd.Context(), &api.ListSessionsRequest{
-				BotId:            resolvedBotID,
-				OriginBotId:      resolvedOriginBotID,
-				ParentSessionId:  strings.TrimSpace(parentSessionID),
-				OriginWorkflowId: strings.TrimSpace(originWorkflowID),
-				Live:             livePtr,
-				Q:                strings.TrimSpace(q),
-				IncludeArchived:  includeArchived,
-				Limit:            page.Limit,
-				Cursor:           strings.TrimSpace(page.Cursor),
+				BotId:              resolvedBotID,
+				OriginBotId:        resolvedOriginBotID,
+				ParentSessionId:    strings.TrimSpace(parentSessionID),
+				OriginAutomationId: strings.TrimSpace(originAutomationID),
+				Live:               livePtr,
+				Q:                  strings.TrimSpace(q),
+				IncludeArchived:    includeArchived,
+				Limit:              api.PositiveInt32Ptr(page.Limit),
+				Cursor:             strings.TrimSpace(page.Cursor),
 			})
 			if err != nil {
 				return err
@@ -380,13 +384,13 @@ func newSessionListCmd(rt *clictx.Runtime) *cobra.Command {
 			if resp.Items == nil {
 				resp.Items = []api.SessionView{}
 			}
-			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello session list", resp.NextCursor, page.Limit))
+			return rt.WriteResult(cmd, resp, clictx.NextPageOptions("ello session list", api.DerefStr(resp.NextCursor), page.Limit))
 		}),
 	}
 	cmd.Flags().StringVar(&botRef, "bot", "", "Filter by owner Bot ID or name")
 	cmd.Flags().StringVar(&fromRef, "from", "", "Filter by originating Bot ID or name")
 	cmd.Flags().StringVar(&parentSessionID, "parent-session", "", "Filter by parent session ID")
-	cmd.Flags().StringVar(&originWorkflowID, "workflow", "", "Filter by originating workflow ID")
+	cmd.Flags().StringVar(&originAutomationID, "automation", "", "Filter by originating automation ID")
 	cmd.Flags().BoolVar(&live, "live", false, "Filter live sessions")
 	cmd.Flags().StringVar(&q, "q", "", "Filter sessions by title substring")
 	cmd.Flags().BoolVar(&includeArchived, "include-archived", false, "Include archived sessions")

@@ -99,7 +99,7 @@ sequenceDiagram
 ```
 
 **1.2 纯内存瞬态导航事件 `ui.navigate` 与 `POST /v1/workbench/focus`（不落 SQLite `change_events` 表）**：
-由 `POST /v1/workbench/focus`（放行 `RoleLocalAdmin`、`RoleUIClient` 与 `RoleAgentRun`，绑定 `workbench:focus` Scope）触发，用于从宿主机终端或受限 Agent Run 安全引导桌面端定位至 `session | bot | work_item | diff | terminal | file | browser | url | mission_control | workflows | settings`：
+由 `POST /v1/workbench/focus`（放行 `RoleLocalAdmin`、`RoleUIClient` 与 `RoleAgentRun`，绑定 `workbench:focus` Scope）触发，用于从宿主机终端或受限 Agent Run 安全引导桌面端定位至 `session | bot | work_item | diff | terminal | file | browser | url | mission_control | automations | settings`：
 
 ```text
 id: 1054

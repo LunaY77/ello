@@ -61,16 +61,16 @@ func newWaitCreateCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			req := &api.CreateEventWaitRequest{
-				BotId:      strings.TrimSpace(botID),
-				SessionId:  strings.TrimSpace(sessionID),
+				BotId:      api.NonEmptyPtr(botID),
+				SessionId:  api.NonEmptyPtr(sessionID),
 				WaitKind:   k,
-				MatchRefId: strings.TrimSpace(refID),
-				WorkItemId: strings.TrimSpace(itemID),
-				DeadlineAt: strings.TrimSpace(deadlineAt),
-				PromptNote: strings.TrimSpace(note),
+				MatchRefId: api.NonEmptyPtr(refID),
+				WorkItemId: api.NonEmptyPtr(itemID),
+				DeadlineAt: api.NonEmptyPtr(deadlineAt),
+				PromptNote: api.NonEmptyPtr(note),
 			}
 			if cmd.Flags().Changed("timeout") {
-				req.TimeoutSeconds = timeoutSec
+				req.TimeoutSeconds = api.Ptr(timeoutSec)
 			}
 			return rt.ExecMutation(cmd, hint, clictx.MutationSpec{
 				Method:         http.MethodPost,
@@ -128,12 +128,12 @@ func newWaitListCmd(rt *clictx.Runtime) *cobra.Command {
 				return err
 			}
 			resp, err := client.ListEventWaits(cmd.Context(), &api.ListEventWaitsRequest{
-				BotId:      strings.TrimSpace(botID),
-				WaitKind:   strings.TrimSpace(kind),
-				MatchRefId: strings.TrimSpace(refID),
-				WorkItemId: strings.TrimSpace(itemID),
-				State:      strings.TrimSpace(state),
-				Limit:      limit,
+				BotId:      api.NonEmptyPtr(botID),
+				WaitKind:   api.NonEmptyPtr(kind),
+				MatchRefId: api.NonEmptyPtr(refID),
+				WorkItemId: api.NonEmptyPtr(itemID),
+				State:      api.NonEmptyPtr(state),
+				Limit:      api.PositiveInt32Ptr(limit),
 			})
 			if err != nil {
 				return err

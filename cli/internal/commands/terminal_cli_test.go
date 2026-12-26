@@ -248,3 +248,138 @@ func TestTerminalLifecycleUnifiedV1AndRemovedSpaceCommand(t *testing.T) {
 	}
 	_ = requests
 }
+
+func TestTerminalReadTailRelativeCursorPagination(t *testing.T) {
+	allBuffer := []string{"line0", "line1", "line2", "line3", "line4", "line5"}
+	var requestedLines []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/workbench/terminals/read" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		linesParam := r.URL.Query().Get("lines")
+		requestedLines = append(requestedLines, linesParam)
+		n := len(allBuffer)
+		if linesParam != "" {
+			var parsed int
+			if err := json.Unmarshal([]byte(linesParam), &parsed); err == nil && parsed > 0 {
+				n = parsed
+			}
+		}
+		truncated := len(allBuffer) > n
+		window := allBuffer
+		if len(window) > n {
+			window = window[len(window)-n:]
+		}
+		joined := strings.Join(window, "\n")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"terminal_id": "term_page",
+			"name":        "pager",
+			"cmd":         "seq 0 5",
+			"alive":       false,
+			"pgid":        101,
+			"exit_code":   0,
+			"ports":       []int{},
+			"tail_output": joined,
+			"output":      joined,
+			"truncated":   truncated,
+			"started_at":  "2026-12-26T00:00:00Z",
+		})
+	}))
+	defer srv.Close()
+	setupBridgeEnv(t, srv.URL)
+
+	// Page 1 (offset 0, limit 2): newest two lines -> line4\nline5, truncated=true, next_cursor="2".
+	out1, _, err := runCLI([]string{"terminal", "read", "term_page", "--lines", "2"}, nil)
+	if err != nil {
+		t.Fatalf("page 1 failed: %v", err)
+	}
+	var p1 struct {
+		Output     string `json:"output"`
+		Truncated  bool   `json:"truncated"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(out1), &p1); err != nil {
+		t.Fatalf("decode page 1: %v (%s)", err, out1)
+	}
+	if p1.Output != "line4\nline5" || !p1.Truncated || p1.NextCursor != "2" {
+		t.Fatalf("page 1 = %+v, want output=line4\\nline5 truncated=true next_cursor=2", p1)
+	}
+
+	// Page 2 (cursor 2, limit 2): next older pair -> line2\nline3, truncated=true, next_cursor="4".
+	out2, _, err := runCLI([]string{"terminal", "read", "term_page", "--lines", "2", "--cursor", "2"}, nil)
+	if err != nil {
+		t.Fatalf("page 2 failed: %v", err)
+	}
+	var p2 struct {
+		Output     string `json:"output"`
+		Truncated  bool   `json:"truncated"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(out2), &p2); err != nil {
+		t.Fatalf("decode page 2: %v (%s)", err, out2)
+	}
+	if p2.Output != "line2\nline3" || !p2.Truncated || p2.NextCursor != "4" {
+		t.Fatalf("page 2 = %+v, want output=line2\\nline3 truncated=true next_cursor=4", p2)
+	}
+
+	// Page 3 (cursor 4, limit 2): oldest pair -> line0\nline1, truncated=false, next_cursor="".
+	out3, _, err := runCLI([]string{"terminal", "read", "term_page", "--lines", "2", "--cursor", "4"}, nil)
+	if err != nil {
+		t.Fatalf("page 3 failed: %v", err)
+	}
+	var p3 struct {
+		Output     string `json:"output"`
+		Truncated  bool   `json:"truncated"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(out3), &p3); err != nil {
+		t.Fatalf("decode page 3: %v (%s)", err, out3)
+	}
+	if p3.Output != "line0\nline1" || p3.Truncated || p3.NextCursor != "" {
+		t.Fatalf("page 3 = %+v, want output=line0\\nline1 truncated=false next_cursor=''", p3)
+	}
+
+	// Past-the-end cursor (cursor 6): returns empty output, truncated=false, no next_cursor.
+	out4, _, err := runCLI([]string{"terminal", "read", "term_page", "--lines", "2", "--cursor", "6"}, nil)
+	if err != nil {
+		t.Fatalf("past-end page failed: %v", err)
+	}
+	var p4 struct {
+		Output     string `json:"output"`
+		Truncated  bool   `json:"truncated"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(out4), &p4); err != nil {
+		t.Fatalf("decode past-end page: %v (%s)", err, out4)
+	}
+	if p4.Output != "" || p4.Truncated || p4.NextCursor != "" {
+		t.Fatalf("past-end page = %+v, want empty output truncated=false next_cursor=''", p4)
+	}
+
+	// Full read when buffer is smaller than --lines emits no next_cursor.
+	outFull, _, err := runCLI([]string{"terminal", "read", "term_page", "--lines", "20"}, nil)
+	if err != nil {
+		t.Fatalf("full read failed: %v", err)
+	}
+	var pFull struct {
+		Output     string `json:"output"`
+		Truncated  bool   `json:"truncated"`
+		NextCursor string `json:"next_cursor"`
+	}
+	if err := json.Unmarshal([]byte(outFull), &pFull); err != nil {
+		t.Fatalf("decode full read: %v (%s)", err, outFull)
+	}
+	if pFull.Output != strings.Join(allBuffer, "\n") || pFull.Truncated || pFull.NextCursor != "" {
+		t.Fatalf("full read = %+v, want all 6 lines truncated=false next_cursor=''", pFull)
+	}
+
+	// Verify expected server fetch sizes (2, 4, 6, 8, 20).
+	wantLines := []string{"2", "4", "6", "8", "20"}
+	if strings.Join(requestedLines, ",") != strings.Join(wantLines, ",") {
+		t.Fatalf("server fetch sizes = %v, want %v", requestedLines, wantLines)
+	}
+}

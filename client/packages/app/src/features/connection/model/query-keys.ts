@@ -105,13 +105,14 @@ export const queryKeys = {
     } = {},
   ) => ['code-comments', query] as const,
 
-  // Inbox, Workflows, Connectors, Swarms
+  // Inbox, Automations, Connectors, Swarms
   inbox: (query: Omit<InboxQuery, 'cursor'> = {}) => ['inbox', query] as const,
   inboxItem: (itemId: string) => ['inbox', 'item', itemId] as const,
-  workflows: (
+  automations: (
     query: { bot_id?: string; project_id?: string; enabled?: boolean } = {},
-  ) => ['workflows', query] as const,
-  workflowRuns: (wfId: string) => ['workflow', wfId, 'runs'] as const,
+  ) => ['automations', query] as const,
+  automationRuns: (automationId: string) =>
+    ['automation', automationId, 'runs'] as const,
   connectorsRoot: () => ['connectors'] as const,
   connectors: (query: { kind?: string } = {}) => ['connectors', query] as const,
   connectorWhitelist: (cid: string) => ['connector', cid, 'whitelist'] as const,

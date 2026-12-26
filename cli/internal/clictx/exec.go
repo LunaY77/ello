@@ -355,7 +355,7 @@ func ResolveBotRef(ctx context.Context, client *api.Client, rawRef, flagName str
 		resp, err := client.ListBots(ctx, &api.ListBotsRequest{
 			IncludeArchived: true,
 			Cursor:          cursor,
-			Limit:           200,
+			Limit:           api.Ptr(int32(200)),
 		})
 		if err != nil {
 			return "", APIErr(err)
@@ -365,10 +365,11 @@ func ResolveBotRef(ctx context.Context, client *api.Client, rawRef, flagName str
 				return bot.Id, nil
 			}
 		}
-		if !resp.HasMore || strings.TrimSpace(resp.NextCursor) == "" {
+		nextCur := strings.TrimSpace(api.DerefStr(resp.NextCursor))
+		if !resp.HasMore || nextCur == "" {
 			break
 		}
-		cursor = resp.NextCursor
+		cursor = nextCur
 	}
 	return "", NotFoundErr(
 		"RESOURCE_NOT_FOUND",
@@ -394,7 +395,7 @@ func ResolveBotExact(ctx context.Context, client *api.Client, idOrName string) (
 		page, err := client.ListBots(ctx, &api.ListBotsRequest{
 			IncludeArchived: true,
 			Cursor:          cursor,
-			Limit:           200,
+			Limit:           api.Ptr(int32(200)),
 		})
 		if err != nil {
 			return "", APIErr(err)
@@ -407,10 +408,11 @@ func ResolveBotExact(ctx context.Context, client *api.Client, idOrName string) (
 				nameMatch = b.Id
 			}
 		}
-		if !page.HasMore || strings.TrimSpace(page.NextCursor) == "" || page.NextCursor == cursor {
+		nextCur := strings.TrimSpace(api.DerefStr(page.NextCursor))
+		if !page.HasMore || nextCur == "" || nextCur == cursor {
 			break
 		}
-		cursor = page.NextCursor
+		cursor = nextCur
 	}
 	if nameMatch != "" {
 		return nameMatch, nil
@@ -495,16 +497,17 @@ func fetchAllVisibleProjects(ctx context.Context, client *api.Client) ([]api.Pro
 	for range 20 {
 		page, err := client.ListProjects(ctx, &api.ListProjectsRequest{
 			Cursor: cursor,
-			Limit:  100,
+			Limit:  api.Ptr(int32(100)),
 		})
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, page.Items...)
-		if !page.HasMore || strings.TrimSpace(page.NextCursor) == "" || page.NextCursor == cursor {
+		nextCur := strings.TrimSpace(api.DerefStr(page.NextCursor))
+		if !page.HasMore || nextCur == "" || nextCur == cursor {
 			break
 		}
-		cursor = page.NextCursor
+		cursor = nextCur
 	}
 	return all, nil
 }

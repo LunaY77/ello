@@ -1,6 +1,7 @@
 package collab
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -98,7 +99,7 @@ func listApprovalsViaPublicInbox(
 	}
 	req := &api.ListInboxItemsRequest{
 		Cursor: strings.TrimSpace(page.Cursor),
-		Limit:  page.Limit,
+		Limit:  api.PositiveInt32Ptr(page.Limit),
 	}
 	if normState != "" && normState != "all" {
 		req.State = normState
@@ -128,12 +129,13 @@ func listApprovalsViaPublicInbox(
 		}
 		items = append(items, rec)
 	}
+	nextCur := api.DerefStr(resp.NextCursor)
 	return rt.WriteResult(cmd, map[string]any{
 		"ok":          true,
 		"items":       items,
-		"next_cursor": resp.NextCursor,
+		"next_cursor": nextCur,
 		"has_more":    resp.HasMore,
-	}, clictx.NextPageOptions("ello approvals list --state "+normState, resp.NextCursor, page.Limit))
+	}, clictx.NextPageOptions("ello approvals list --state "+normState, nextCur, page.Limit))
 }
 
 func listApprovalsViaAgentBridge(
@@ -157,7 +159,7 @@ func listApprovalsViaAgentBridge(
 		askResp, aErr := client.InternalListAsks(cmd.Context(), &api.InternalListAsksRequest{
 			State:  normState,
 			Cursor: page.Cursor,
-			Limit:  page.Limit,
+			Limit:  api.PositiveInt32Ptr(page.Limit),
 		})
 		if aErr != nil {
 			return aErr
@@ -166,7 +168,7 @@ func listApprovalsViaAgentBridge(
 			items = append(items, normalizeInternalAsk(it))
 		}
 		if normKind == "choice_ask" {
-			nextCursor = askResp.NextCursor
+			nextCursor = api.DerefStr(askResp.NextCursor)
 			hasMore = askResp.HasMore
 		}
 	}
@@ -174,7 +176,7 @@ func listApprovalsViaAgentBridge(
 	if normKind == "" || normKind == "bot_offer" {
 		offerResp, oErr := client.InternalListBotOffers(cmd.Context(), &api.InternalListBotOffersRequest{
 			Status: normState,
-			Limit:  page.Limit,
+			Limit:  api.PositiveInt32Ptr(page.Limit),
 		})
 		if oErr != nil {
 			return oErr
@@ -242,7 +244,7 @@ func showApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approval
 	}
 	asks, aErr := client.InternalListAsks(cmd.Context(), &api.InternalListAsksRequest{
 		State: "all",
-		Limit: 200,
+		Limit: api.Ptr(int32(200)),
 	})
 	if aErr != nil {
 		return aErr
@@ -308,7 +310,7 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 		}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 			resp, err := client.InternalCancelBotOffer(cmd.Context(), &api.InternalCancelBotOfferRequest{
 				OfferId: approvalID,
-				Reason:  cleanReason,
+				Reason:  api.NonEmptyPtr(cleanReason),
 			})
 			if err != nil {
 				return nil, err
@@ -337,7 +339,7 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 	}, func(client *api.Client, _ clictx.CallerContext) (any, error) {
 		resp, err := client.InternalCancelAsk(cmd.Context(), &api.InternalCancelAskRequest{
 			InboxItemId: approvalID,
-			Reason:      cleanReason,
+			Reason:      api.NonEmptyPtr(cleanReason),
 		})
 		if err != nil {
 			// If the inbox item belongs to a soul_edit proposal rather than a
@@ -345,7 +347,7 @@ func cancelApprovalViaAgentBridge(cmd *cobra.Command, rt *clictx.Runtime, approv
 			if strings.Contains(err.Error(), "not a choice ask") {
 				soulResp, sErr := client.InternalCancelBotSoulEdit(cmd.Context(), &api.InternalCancelBotSoulEditRequest{
 					InboxItemId: approvalID,
-					Reason:      cleanReason,
+					Reason:      api.NonEmptyPtr(cleanReason),
 				})
 				if sErr != nil {
 					return nil, sErr
@@ -382,7 +384,7 @@ func cancelApprovalViaPublicAPI(cmd *cobra.Command, rt *clictx.Runtime, approval
 		req := &api.ResolveBotOfferRequest{
 			Sid:     sessionID,
 			OfferId: approvalID,
-			Action:  "dismiss",
+			Action:  api.Ptr("dismiss"),
 		}
 		return rt.ExecSimpleMutation(cmd, hint, clictx.MutationSpec{
 			Method:      http.MethodPost,
@@ -442,27 +444,27 @@ func buildCancelResolveRequest(approvalID string, item *api.InboxItemView, reaso
 	req := &api.ResolveInboxItemRequest{
 		ItemId:     approvalID,
 		Kind:       item.Kind,
-		DecidedVia: "cli",
-		Note:       reason,
+		DecidedVia: api.Ptr("cli"),
+		Note:       api.NonEmptyPtr(reason),
 	}
 	switch item.Kind {
 	case "choice":
-		req.Decision = "dismissed"
+		req.Decision = api.Ptr("dismissed")
 	case "soul_edit":
-		req.Decision = "reject"
+		req.Decision = api.Ptr("reject")
 	case "bot_offer":
-		req.Action = "dismiss"
+		req.Action = api.Ptr("dismiss")
 	case "cmd", "browser_write", "computer_foreground":
-		req.Decision = "deny"
-		req.ExpectedArgsHash = strings.TrimSpace(item.ArgsHash)
+		req.Decision = api.Ptr("deny")
+		req.ExpectedArgsHash = api.NonEmptyPtr(api.DerefStr(item.ArgsHash))
 	case "browser_handoff":
-		req.Action = "cancel"
+		req.Action = api.Ptr("cancel")
 	case "fail":
-		req.Action = "ignore"
+		req.Action = api.Ptr("ignore")
 	case "memory_candidate":
-		req.Action = "reject"
+		req.Action = api.Ptr("reject")
 	default:
-		req.Decision = "deny"
+		req.Decision = api.Ptr("deny")
 	}
 	return req
 }
@@ -483,25 +485,29 @@ func mapInboxKindToCLI(rawKind string) string {
 }
 
 func normalizeInboxItem(it api.InboxItemView) approvalRecord {
+	var payloadMap map[string]any
+	if len(it.Payload) > 0 {
+		_ = json.Unmarshal(it.Payload, &payloadMap)
+	}
 	rec := approvalRecord{
 		ID:         it.Id,
 		Kind:       mapInboxKindToCLI(it.Kind),
 		RawKind:    it.Kind,
 		State:      it.State,
-		Outcome:    it.Outcome,
+		Outcome:    api.DerefStr(it.Outcome),
 		BotID:      it.BotId,
-		SessionID:  it.SessionId,
+		SessionID:  api.DerefStr(it.SessionId),
 		Title:      it.Title,
 		Summary:    it.Summary,
 		CreatedAt:  it.CreatedAt,
-		ResolvedAt: it.ResolvedAt,
-		Payload:    it.Payload,
+		ResolvedAt: api.DerefStr(it.ResolvedAt),
+		Payload:    payloadMap,
 	}
-	if it.Payload != nil {
-		if q := clictx.MapString(it.Payload, "question"); q != "" {
+	if payloadMap != nil {
+		if q := clictx.MapString(payloadMap, "question"); q != "" {
 			rec.Question = q
 		}
-		if wi := clictx.FirstNonEmpty(clictx.MapString(it.Payload, "work_item_id"), clictx.MapString(it.Payload, "item_id")); wi != "" {
+		if wi := clictx.FirstNonEmpty(clictx.MapString(payloadMap, "work_item_id"), clictx.MapString(payloadMap, "item_id")); wi != "" {
 			rec.WorkItemID = wi
 		}
 	}
@@ -523,18 +529,18 @@ func normalizeInternalAsk(it api.InternalAskItemView) approvalRecord {
 		MultiSelect:   it.MultiSelect,
 		Options:       opts,
 		OptionDetails: it.OptionDetails,
-		Choice:        it.Choice,
-		ReplyText:     it.ReplyText,
+		Choice:        api.DerefStr(it.Choice),
+		ReplyText:     api.DerefStr(it.ReplyText),
 		CreatedAt:     it.CreatedAt,
-		ResolvedAt:    it.ResolvedAt,
+		ResolvedAt:    api.DerefStr(it.ResolvedAt),
 	}
 }
 
 func normalizeBotOffer(it *api.InternalBotOfferStatusResponse) approvalRecord {
 	title := ""
 	payload := map[string]any{"offer_id": it.OfferId}
-	if strings.TrimSpace(it.InboxItemId) != "" {
-		payload["inbox_item_id"] = it.InboxItemId
+	if inboxID := strings.TrimSpace(api.DerefStr(it.InboxItemId)); inboxID != "" {
+		payload["inbox_item_id"] = inboxID
 	}
 	if it.Proposal != nil {
 		if strings.TrimSpace(it.Proposal.Name) != "" {
@@ -542,12 +548,12 @@ func normalizeBotOffer(it *api.InternalBotOfferStatusResponse) approvalRecord {
 		}
 		payload["proposal"] = it.Proposal
 	}
-	if strings.TrimSpace(it.CreatedBotId) != "" {
-		payload["created_bot_id"] = it.CreatedBotId
+	if createdID := strings.TrimSpace(api.DerefStr(it.CreatedBotId)); createdID != "" {
+		payload["created_bot_id"] = createdID
 		payload["accepted"] = true
 	}
-	if strings.TrimSpace(it.CreatedBotName) != "" {
-		payload["created_bot_name"] = it.CreatedBotName
+	if createdName := strings.TrimSpace(api.DerefStr(it.CreatedBotName)); createdName != "" {
+		payload["created_bot_name"] = createdName
 	}
 	return approvalRecord{
 		ID:         it.OfferId,
@@ -558,7 +564,7 @@ func normalizeBotOffer(it *api.InternalBotOfferStatusResponse) approvalRecord {
 		SessionID:  it.SessionId,
 		Title:      title,
 		CreatedAt:  it.OfferedAt,
-		ResolvedAt: it.ResolvedAt,
+		ResolvedAt: api.DerefStr(it.ResolvedAt),
 		Payload:    payload,
 	}
 }

@@ -301,8 +301,8 @@ func TestCompiledPublicDescriptorsValidateRouteAuthAndMatchCommittedRouters(t *t
 			t.Fatalf("committed %s does not match generated output for %s (re-run bash server/script/gen_idl.sh)", committedPath, protoRel)
 		}
 	}
-	if totalRPCs != 252 {
-		t.Fatalf("validated %d public RPCs across 10 compiled descriptors, want 252", totalRPCs)
+	if totalRPCs != 254 {
+		t.Fatalf("validated %d public RPCs across 10 compiled descriptors, want 254", totalRPCs)
 	}
 }
 

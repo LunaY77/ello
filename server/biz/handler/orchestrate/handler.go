@@ -1,7 +1,7 @@
-// Package orchestrate provides thin Hertz HTTP handlers for the 12 public
-// Swarm & Workflow control-plane routes (/v1/swarms/*, /v1/workflows/*) and
-// the 21 internal Agent Bridge routes (/internal/v1/swarm/*, /internal/v1/mail/*,
-// /internal/v1/workflows/*).
+// Package orchestrate provides thin Hertz HTTP handlers for the public
+// Swarm & Automation control-plane routes (/v1/swarms/*, /v1/automations/*) and
+// the internal Agent Bridge routes (/internal/v1/swarm/*, /internal/v1/mail/*,
+// /internal/v1/automations/*).
 package orchestrate
 
 import (
@@ -21,11 +21,11 @@ import (
 	"github.com/LunaY77/ello/server/biz/middleware"
 	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/eventwait"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/mailbox"
 	orchports "github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
-	"github.com/LunaY77/ello/server/biz/service/orchestrate/workflow"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -39,18 +39,18 @@ const callerScopeKey callerScopeCtxKey = 1
 type Config struct {
 	Swarm        *swarm.Service
 	Mailbox      *mailbox.Service
-	Workflow     *workflow.Engine
+	Automation   *automation.Engine
 	EventWaits   *eventwait.Service
 	DrainChecker middleware.DrainChecker
 	Redactor     orchports.SecretRedactor
 }
 
 // Handler wires the public control-plane routes and internal Agent Bridge
-// routes to biz/service/orchestrate/{swarm,mailbox,workflow,eventwait}.
+// routes to biz/service/orchestrate/{swarm,mailbox,automation,eventwait}.
 type Handler struct {
 	swarm        *swarm.Service
 	mailbox      *mailbox.Service
-	workflow     *workflow.Engine
+	automation   *automation.Engine
 	eventWaits   *eventwait.Service
 	drainChecker middleware.DrainChecker
 	redactor     orchports.SecretRedactor
@@ -61,7 +61,7 @@ func NewHandler(cfg Config) *Handler {
 	return &Handler{
 		swarm:        cfg.Swarm,
 		mailbox:      cfg.Mailbox,
-		workflow:     cfg.Workflow,
+		automation:   cfg.Automation,
 		eventWaits:   cfg.EventWaits,
 		drainChecker: cfg.DrainChecker,
 		redactor:     cfg.Redactor,
@@ -301,7 +301,7 @@ func (h *Handler) checkDraining() bool {
 	if h.drainChecker != nil && h.drainChecker.IsDraining() {
 		return true
 	}
-	return h.workflow != nil && h.workflow.IsDraining()
+	return h.automation != nil && h.automation.IsDraining()
 }
 
 func structToRawJSON(st *structpb.Struct) (json.RawMessage, error) {
@@ -368,15 +368,15 @@ func (h *Handler) requireMailbox() error {
 	return nil
 }
 
-func (h *Handler) requireWorkflow() error {
-	if h.workflow == nil {
-		return errno.ServiceUnavailable.WithMessage("Workflow engine is not configured.")
+func (h *Handler) requireAutomation() error {
+	if h.automation == nil {
+		return errno.ServiceUnavailable.WithMessage("Automation engine is not configured.")
 	}
 	return nil
 }
 
-func (h *Handler) requireWorkflowWritable() error {
-	if err := h.requireWorkflow(); err != nil {
+func (h *Handler) requireAutomationWritable() error {
+	if err := h.requireAutomation(); err != nil {
 		return err
 	}
 	if h.checkDraining() {
