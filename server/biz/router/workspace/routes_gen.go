@@ -7,6 +7,8 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
+
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for WorkspaceGitService.
@@ -49,6 +51,80 @@ type ServiceHandler interface {
 	RescanProjectRepos(ctx context.Context, c *app.RequestContext)
 	SleepWorktree(ctx context.Context, c *app.RequestContext)
 	WakeWorktree(ctx context.Context, c *app.RequestContext)
+}
+
+var routeAuthPolicies = map[string]middleware.RoutePolicy{
+	"CloneProject":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateProject":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"CreateProjectWorktree": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorktreesWrite, Idempotent: true},
+	"DeleteProject":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"DeleteWorktree":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GetCloneJob":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetGitDiff":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetGitStatus":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetProject":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetWorktree":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GitCommit":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitCreateCheckpoint":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitDiscardFiles":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitDiscardHunk":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitDraftCommitMessage": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitMerge":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitPush":               {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitRestoreCheckpoint":  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitStage":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitStageHunk":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitUnstage":            {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"GitUnstageHunk":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"HandoverWorktree":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorktreesWrite, Idempotent: true},
+	"InitProject":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ListDirs":              {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListGitWorktrees":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListProjectRepos":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListProjectWorktrees":  {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorktreesRead},
+	"ListProjects":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeProjectsRead},
+	"ListWorktreePRs":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListWorktreePs":        {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorktreesRead},
+	"PatchProject":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"PatchWorktree":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"PruneProjectWorktrees": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"ReleaseWorktree":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient, middleware.RoleAgentRun}, Scope: middleware.ScopeWorktreesWrite, Idempotent: true},
+	"RescanProjectRepos":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"SleepWorktree":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+	"WakeWorktree":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite, Idempotent: true},
+}
+
+// RouteAuthPolicy returns a copy of the declarative auth policy for a WorkspaceGitService RPC.
+func RouteAuthPolicy(method string) (middleware.RoutePolicy, bool) {
+	policy, ok := routeAuthPolicies[method]
+	if !ok {
+		return middleware.RoutePolicy{}, false
+	}
+	if len(policy.Roles) > 0 {
+		policy.Roles = append([]middleware.Role(nil), policy.Roles...)
+	}
+	return policy, true
+}
+
+// RegisterProtected mounts all WorkspaceGitService routes onto r with declarative
+// authentication, RBAC, scope, idempotency, and drain policies from idl/public/workspace_git.proto.
+// Any extraMW handlers execute after the route auth policy and before the handler.
+func RegisterProtected(
+	r route.IRouter,
+	h ServiceHandler,
+	cfg middleware.RouteMiddlewareConfig,
+	extraMW ...app.HandlerFunc,
+) {
+	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
+		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
+		if len(extraMW) == 0 {
+			return chain
+		}
+		out := make([]app.HandlerFunc, 0, len(chain)+len(extraMW))
+		out = append(out, chain...)
+		out = append(out, extraMW...)
+		return out
+	})
 }
 
 // Register mounts all WorkspaceGitService routes onto r with optional common middleware.

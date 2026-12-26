@@ -7,6 +7,8 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/route"
+
+	"github.com/LunaY77/ello/server/biz/middleware"
 )
 
 // ServiceHandler defines the strongly typed Hertz handler contract for AutomationService.
@@ -25,6 +27,56 @@ type ServiceHandler interface {
 	PatchBrowserTab(ctx context.Context, c *app.RequestContext)
 	ResumeBrowserTabHandoff(ctx context.Context, c *app.RequestContext)
 	TakeoverBrowserTabHandoff(ctx context.Context, c *app.RequestContext)
+}
+
+var routeAuthPolicies = map[string]middleware.RoutePolicy{
+	"CreateBrowserProfile":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"CreateBrowserTab":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"DeleteBrowserProfile":      {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"DeleteBrowserTab":          {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"ExecuteBrowserTabAction":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"ExecuteBrowserTabBatch":    {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"GetBrowserProfile":         {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetBrowserTab":             {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"GetBrowserTabSnapshot":     {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListBrowserProfiles":       {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"ListBrowserTabs":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIRead},
+	"PatchBrowserTab":           {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"ResumeBrowserTabHandoff":   {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+	"TakeoverBrowserTabHandoff": {Roles: []middleware.Role{middleware.RoleLocalAdmin, middleware.RoleUIClient}, Scope: middleware.ScopeAPIWrite},
+}
+
+// RouteAuthPolicy returns a copy of the declarative auth policy for a AutomationService RPC.
+func RouteAuthPolicy(method string) (middleware.RoutePolicy, bool) {
+	policy, ok := routeAuthPolicies[method]
+	if !ok {
+		return middleware.RoutePolicy{}, false
+	}
+	if len(policy.Roles) > 0 {
+		policy.Roles = append([]middleware.Role(nil), policy.Roles...)
+	}
+	return policy, true
+}
+
+// RegisterProtected mounts all AutomationService routes onto r with declarative
+// authentication, RBAC, scope, idempotency, and drain policies from idl/public/automation.proto.
+// Any extraMW handlers execute after the route auth policy and before the handler.
+func RegisterProtected(
+	r route.IRouter,
+	h ServiceHandler,
+	cfg middleware.RouteMiddlewareConfig,
+	extraMW ...app.HandlerFunc,
+) {
+	RegisterWithMiddleware(r, h, func(op string) []app.HandlerFunc {
+		chain := middleware.BuildRouteMiddleware(cfg, routeAuthPolicies[op])
+		if len(extraMW) == 0 {
+			return chain
+		}
+		out := make([]app.HandlerFunc, 0, len(chain)+len(extraMW))
+		out = append(out, chain...)
+		out = append(out, extraMW...)
+		return out
+	})
 }
 
 // Register mounts all AutomationService routes onto r with optional common middleware.

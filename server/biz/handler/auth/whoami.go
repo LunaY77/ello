@@ -54,7 +54,8 @@ func (h *Handler) serveWhoAmI(ctx context.Context, c *app.RequestContext) {
 		if !ok {
 			return nil, errno.MissingAuth
 		}
-		scopes := append([]string(nil), principal.Scopes...)
+		scopes := make([]string, len(principal.Scopes))
+		copy(scopes, principal.Scopes)
 		resp := &authmodel.WhoAmIResponse{
 			Kind:             principal.Kind,
 			Role:             string(principal.Role),

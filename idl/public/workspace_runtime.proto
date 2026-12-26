@@ -4,6 +4,7 @@ package ello.public.workspacert;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/workspacert";
 
@@ -684,6 +685,10 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       get: "/v1/code-comments"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Create a code review comment. Attaches an inline review comment to a file and line range in a worktree.
@@ -692,6 +697,11 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       post: "/v1/code-comments"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -702,6 +712,11 @@ service WorkspaceRuntimeService {
       post: "/v1/code-comments/batch-send"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get a code review comment. Returns metadata, anchor line, and body for comment_id.
@@ -709,6 +724,10 @@ service WorkspaceRuntimeService {
     option (api.get) = "/v1/code-comments/:comment_id";
     option (google.api.http) = {
       get: "/v1/code-comments/{comment_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -719,6 +738,11 @@ service WorkspaceRuntimeService {
       patch: "/v1/code-comments/{comment_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete a code review comment. Permanently removes comment_id.
@@ -727,6 +751,11 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       delete: "/v1/code-comments/{comment_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List managed PTY terminals in a worktree. Returns running and optionally exited PTY sessions bound to wid.
@@ -734,6 +763,10 @@ service WorkspaceRuntimeService {
     option (api.get) = "/v1/worktrees/:wid/terminals";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/terminals"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -744,6 +777,11 @@ service WorkspaceRuntimeService {
       post: "/v1/worktrees/{wid}/terminals"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Terminate and remove a PTY terminal. Stops the process group of terminal tid and cleans up its session.
@@ -751,6 +789,11 @@ service WorkspaceRuntimeService {
     option (api.delete) = "/v1/terminals/:tid";
     option (google.api.http) = {
       delete: "/v1/terminals/{tid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -761,6 +804,11 @@ service WorkspaceRuntimeService {
       post: "/v1/terminals/{tid}/resize"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Send a signal to a PTY terminal. Delivers a portable POSIX/ConPTY signal (such as SIGINT or SIGTERM) to tid.
@@ -770,6 +818,11 @@ service WorkspaceRuntimeService {
       post: "/v1/terminals/{tid}/signal"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List listening TCP ports for a worktree. Scans active TCP sockets owned by PTY process trees in wid with TTL caching.
@@ -777,6 +830,10 @@ service WorkspaceRuntimeService {
     option (api.get) = "/v1/worktrees/:wid/ports";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/ports"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -786,6 +843,10 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       get: "/v1/worktrees/{worktree_id}/tree"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Search files and contents in a worktree. Runs sandboxed ripgrep filename or text search inside worktree_id.
@@ -794,6 +855,10 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       get: "/v1/worktrees/{worktree_id}/search"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Read file content from a worktree. Reads a sandboxed file inside worktree_id with strong ETag metadata.
@@ -801,6 +866,10 @@ service WorkspaceRuntimeService {
     option (api.get) = "/v1/worktrees/:worktree_id/files/content";
     option (google.api.http) = {
       get: "/v1/worktrees/{worktree_id}/files/content"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -811,6 +880,11 @@ service WorkspaceRuntimeService {
       put: "/v1/worktrees/{worktree_id}/files/content"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Create a new file in a worktree. Creates a file safely confined within worktree_id.
@@ -820,6 +894,11 @@ service WorkspaceRuntimeService {
       post: "/v1/worktrees/{worktree_id}/files"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete a file or directory in a worktree. Safely removes a regular file, symlink, or directory within worktree_id.
@@ -827,6 +906,11 @@ service WorkspaceRuntimeService {
     option (api.delete) = "/v1/worktrees/:worktree_id/files";
     option (google.api.http) = {
       delete: "/v1/worktrees/{worktree_id}/files"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -837,6 +921,11 @@ service WorkspaceRuntimeService {
       post: "/v1/worktrees/{worktree_id}/files/rename"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Create a directory in a worktree. Creates a new directory safely inside worktree_id.
@@ -845,6 +934,11 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       post: "/v1/worktrees/{worktree_id}/dirs"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -855,6 +949,11 @@ service WorkspaceRuntimeService {
       post: "/v1/workbench/ack"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List active workbench leases and managed service terminals. Returns active leases and terminals; agent_run callers are locked to their own Bot and Session.
@@ -862,6 +961,10 @@ service WorkspaceRuntimeService {
     option (api.get) = "/v1/workbench/list";
     option (google.api.http) = {
       get: "/v1/workbench/list"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:read"
     };
   }
 
@@ -872,6 +975,11 @@ service WorkspaceRuntimeService {
       post: "/v1/workbench/terminals/run"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
   }
 
   // Read tail logs from a managed workbench terminal. Returns redacted terminal output lines, process state, and detected listening ports.
@@ -879,6 +987,10 @@ service WorkspaceRuntimeService {
     option (api.get) = "/v1/workbench/terminals/read";
     option (google.api.http) = {
       get: "/v1/workbench/terminals/read"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:read"
     };
   }
 
@@ -889,6 +1001,11 @@ service WorkspaceRuntimeService {
       post: "/v1/workbench/terminals/wait"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
   }
 
   // Kill a managed workbench terminal. Terminates the terminal process group and reclaims idle leases and ports.
@@ -897,6 +1014,11 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       post: "/v1/workbench/terminals/kill"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
     };
   }
 
@@ -907,6 +1029,11 @@ service WorkspaceRuntimeService {
       post: "/v1/workbench/browser/open"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
   }
 
   // Open a file in a Bot Space editor pane. Opens a sandbox-verified file path and optional line number in the workbench UI.
@@ -915,6 +1042,11 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       post: "/v1/workbench/file/open"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
     };
   }
 
@@ -925,6 +1057,11 @@ service WorkspaceRuntimeService {
       post: "/v1/workbench/stage"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
   }
 
   // Clean up workbench leases. Releases one or all held workbench leases and terminates their managed service terminals.
@@ -934,6 +1071,11 @@ service WorkspaceRuntimeService {
       post: "/v1/workbench/cleanup"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:write"
+      idempotent: true
+    };
   }
 
   // Navigate desktop workbench to a target entity, file, URL, or view. Broadcasts a transient ui.navigate event to connected GUI clients and waits briefly for acknowledgement.
@@ -942,6 +1084,11 @@ service WorkspaceRuntimeService {
     option (google.api.http) = {
       post: "/v1/workbench/focus"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workbench:focus"
+      idempotent: true
     };
   }
 }

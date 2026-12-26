@@ -5,6 +5,7 @@ package ello.public.orchestrate;
 import "api/api.proto";
 import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/orchestrate";
 
@@ -758,6 +759,10 @@ service OrchestrateService {
     option (google.api.http) = {
       get: "/v1/swarms/{swarm_id}/tasks"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // List mailbox messages in a Swarm. Returns paginated persistent Bot messages scoped to swarm_id.
@@ -765,6 +770,10 @@ service OrchestrateService {
     option (api.get) = "/v1/swarms/:swarm_id/messages";
     option (google.api.http) = {
       get: "/v1/swarms/{swarm_id}/messages"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -775,6 +784,10 @@ service OrchestrateService {
       post: "/v1/workflows/events/{event_name}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+    };
   }
 
   // List workflows. Returns paginated workflow definitions; agent_run callers are restricted to workflows owned by their own Bot.
@@ -782,6 +795,10 @@ service OrchestrateService {
     option (api.get) = "/v1/workflows";
     option (google.api.http) = {
       get: "/v1/workflows"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
     };
   }
 
@@ -792,6 +809,11 @@ service OrchestrateService {
       post: "/v1/workflows"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+      idempotent: true
+    };
   }
 
   // Get a workflow definition. Returns workflow metadata and schedule state for wf_id; agent_run callers require ownership.
@@ -799,6 +821,10 @@ service OrchestrateService {
     option (api.get) = "/v1/workflows/:wf_id";
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
     };
   }
 
@@ -809,6 +835,10 @@ service OrchestrateService {
       patch: "/v1/workflows/{wf_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+    };
   }
 
   // Delete a workflow definition. Permanently removes wf_id; agent_run callers require ownership.
@@ -816,6 +846,10 @@ service OrchestrateService {
     option (api.delete) = "/v1/workflows/:wf_id";
     option (google.api.http) = {
       delete: "/v1/workflows/{wf_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
     };
   }
 
@@ -826,6 +860,11 @@ service OrchestrateService {
       post: "/v1/workflows/{wf_id}/run"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:write"
+      idempotent: true
+    };
   }
 
   // List execution runs for a workflow. Returns paginated historical and active workflow runs for wf_id.
@@ -833,6 +872,10 @@ service OrchestrateService {
     option (api.get) = "/v1/workflows/:wf_id/runs";
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}/runs"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
     };
   }
 
@@ -842,6 +885,10 @@ service OrchestrateService {
     option (google.api.http) = {
       get: "/v1/workflows/{wf_id}/runs/{wfr_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
+    };
   }
 
   // Get workflow validation constraints and guardrails. Returns legal workflow enums and per-harness cadence guardrails.
@@ -849,6 +896,10 @@ service OrchestrateService {
     option (api.get) = "/v1/workflows/constraints";
     option (google.api.http) = {
       get: "/v1/workflows/constraints"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "workflows:read"
     };
   }
 
@@ -859,6 +910,11 @@ service OrchestrateService {
       post: "/v1/mail/send"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+      idempotent: true
+    };
   }
 
   // Ask another Bot a question via peer mail. Sends a question and optionally blocks briefly for a hot inline reply.
@@ -867,6 +923,11 @@ service OrchestrateService {
     option (google.api.http) = {
       post: "/v1/mail/ask"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+      idempotent: true
     };
   }
 
@@ -877,6 +938,10 @@ service OrchestrateService {
       post: "/v1/mail/inbox"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+    };
   }
 
   // Reply to a peer mail message. Sends a threaded reply to reply_to_msg_id and wakes any waiting caller run.
@@ -885,6 +950,11 @@ service OrchestrateService {
     option (google.api.http) = {
       post: "/v1/mail/reply"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:mail"
+      idempotent: true
     };
   }
 
@@ -895,6 +965,11 @@ service OrchestrateService {
       post: "/v1/delegate/start"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+      idempotent: true
+    };
   }
 
   // Send a follow-up or reassignment on a delegated task. Resumes the worker session or starts a fresh attempt with new instructions.
@@ -903,6 +978,10 @@ service OrchestrateService {
     option (google.api.http) = {
       post: "/v1/delegate/followup"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
     };
   }
 
@@ -913,6 +992,10 @@ service OrchestrateService {
       post: "/v1/delegate/status"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
   }
 
   // Wait for a delegated task state transition. Blocks briefly until the target task reaches the requested condition or times out.
@@ -921,6 +1004,10 @@ service OrchestrateService {
     option (google.api.http) = {
       post: "/v1/delegate/wait"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
     };
   }
 
@@ -931,6 +1018,10 @@ service OrchestrateService {
       post: "/v1/delegate/done"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
+    };
   }
 
   // Cancel a delegated task. Stops the active worker run and transitions the delegation task to cancelled.
@@ -939,6 +1030,10 @@ service OrchestrateService {
     option (google.api.http) = {
       post: "/v1/delegate/cancel"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:delegate"
     };
   }
 
@@ -949,6 +1044,11 @@ service OrchestrateService {
       post: "/v1/waits"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:wait"
+      idempotent: true
+    };
   }
 
   // List persistent event waits. Returns active or historical event waits scoped to the caller Bot or optional filters.
@@ -957,6 +1057,10 @@ service OrchestrateService {
     option (google.api.http) = {
       get: "/v1/waits"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:wait"
+    };
   }
 
   // Cancel a persistent event wait. Transitions an active wait_id to cancelled so it no longer triggers a wake.
@@ -964,6 +1068,10 @@ service OrchestrateService {
     option (api.post) = "/v1/waits/:wait_id/cancel";
     option (google.api.http) = {
       post: "/v1/waits/{wait_id}/cancel"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "collab:wait"
     };
   }
 }

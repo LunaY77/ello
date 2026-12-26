@@ -244,11 +244,6 @@ func authenticateRequest(
 		if !ok {
 			return nil, errno.Unauthorized
 		}
-		if strings.HasPrefix(token, AgentRunTokenPrefix) && !IsLoopbackOrUnixPeer(c) {
-			return nil, errno.Forbidden.
-				WithMessage("Agent run tokens are only accepted over loopback or Unix domain socket connections.").
-				WithDetails(map[string]string{"reason": "agent_run_loopback_required"})
-		}
 		clientIP := peerIPString(c)
 		principal, err := verifier.VerifyBearerToken(ctx, token, clientIP)
 		if err != nil {

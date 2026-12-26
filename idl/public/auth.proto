@@ -4,6 +4,7 @@ package ello.public.auth;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/auth";
 
@@ -369,6 +370,9 @@ service AuthControlPlaneService {
     option (google.api.http) = {
       get: "/v1/health"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "execution_node", "agent_run"]
+    };
   }
 
   // Get authenticated caller identity and scopes. Returns role, granted scopes, and active Bot/Session/Worktree context for agent_run tokens.
@@ -376,6 +380,10 @@ service AuthControlPlaneService {
     option (api.get) = "/v1/auth/whoami";
     option (google.api.http) = {
       get: "/v1/auth/whoami"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "auth:whoami"
     };
   }
 
@@ -385,6 +393,10 @@ service AuthControlPlaneService {
     option (google.api.http) = {
       get: "/v1/whoami"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "auth:whoami"
+    };
   }
 
   // Get lightweight first-screen bootstrap snapshot. Aggregates Bots, folders, projects, pending inbox count, global settings, and harnesses.
@@ -392,6 +404,10 @@ service AuthControlPlaneService {
     option (api.get) = "/v1/bootstrap";
     option (google.api.http) = {
       get: "/v1/bootstrap"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -401,6 +417,9 @@ service AuthControlPlaneService {
     option (google.api.http) = {
       post: "/v1/auth/stream-ticket"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "execution_node"]
+    };
   }
 
   // List paired devices. Returns active paired UI clients and execution nodes, optionally including revoked devices.
@@ -408,6 +427,10 @@ service AuthControlPlaneService {
     option (api.get) = "/v1/devices";
     option (google.api.http) = {
       get: "/v1/devices"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -418,6 +441,11 @@ service AuthControlPlaneService {
       patch: "/v1/devices/{device_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Revoke a paired device. Immediately invalidates the device token and disconnects active SSE and WebSocket channels.
@@ -425,6 +453,11 @@ service AuthControlPlaneService {
     option (api.delete) = "/v1/devices/:device_id";
     option (google.api.http) = {
       delete: "/v1/devices/{device_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -435,6 +468,11 @@ service AuthControlPlaneService {
       post: "/v1/pairing/codes"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Revoke an unused pairing code. Invalidates a pending pairing session before expiration.
@@ -442,6 +480,11 @@ service AuthControlPlaneService {
     option (api.delete) = "/v1/pairing/codes/:pair_id";
     option (google.api.http) = {
       delete: "/v1/pairing/codes/{pair_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -452,6 +495,10 @@ service AuthControlPlaneService {
       post: "/v1/pairing/exchange"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      public: true
+      drain_guard: true
+    };
   }
 
   // Poll incremental control-plane change events. Returns ordered SQLite outbox deltas after the requested sequence number.
@@ -459,6 +506,10 @@ service AuthControlPlaneService {
     option (api.get) = "/v1/events/changes";
     option (google.api.http) = {
       get: "/v1/events/changes"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -468,6 +519,11 @@ service AuthControlPlaneService {
     option (google.api.http) = {
       get: "/v1/events/stream"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+      stream_channel: "events"
+    };
   }
 
   // Get global control-plane settings. Returns application defaults, concurrency limits, and optimistic lock revision.
@@ -475,6 +531,10 @@ service AuthControlPlaneService {
     option (api.get) = "/v1/settings";
     option (google.api.http) = {
       get: "/v1/settings"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -485,6 +545,11 @@ service AuthControlPlaneService {
       patch: "/v1/settings"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get host-level global rules document. Reads $ELLO_HOME/RULES.md along with its strong ETag.
@@ -492,6 +557,10 @@ service AuthControlPlaneService {
     option (api.get) = "/v1/settings/global-rules";
     option (google.api.http) = {
       get: "/v1/settings/global-rules"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -501,6 +570,11 @@ service AuthControlPlaneService {
     option (google.api.http) = {
       put: "/v1/settings/global-rules"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 }

@@ -4,6 +4,7 @@ package ello.public.workspace;
 
 import "api/api.proto";
 import "google/api/annotations.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/workspace";
 
@@ -751,6 +752,10 @@ service WorkspaceGitService {
     option (google.api.http) = {
       get: "/v1/fs/dirs"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Clone a Git repository asynchronously. Starts a background clone job into parent_dir and returns HTTP 202 Accepted.
@@ -760,6 +765,11 @@ service WorkspaceGitService {
       post: "/v1/projects/clone"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get async Git clone job status. Returns progress, target path, or error state for job_id.
@@ -767,6 +777,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/projects/clone/:job_id";
     option (google.api.http) = {
       get: "/v1/projects/clone/{job_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -777,6 +791,11 @@ service WorkspaceGitService {
       post: "/v1/projects/init"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List managed projects. Returns paginated projects; agent_run callers see only projects permitted by their three-tier visibility scope.
@@ -784,6 +803,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/projects";
     option (google.api.http) = {
       get: "/v1/projects"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "projects:read"
     };
   }
 
@@ -794,6 +817,11 @@ service WorkspaceGitService {
       post: "/v1/projects"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get managed project details. Returns root path, Git provider, default branch, and revision for pid.
@@ -801,6 +829,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/projects/:pid";
     option (google.api.http) = {
       get: "/v1/projects/{pid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -811,6 +843,11 @@ service WorkspaceGitService {
       patch: "/v1/projects/{pid}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete a managed project. Unregisters project pid from control-plane management without deleting user files on disk.
@@ -818,6 +855,11 @@ service WorkspaceGitService {
     option (api.delete) = "/v1/projects/:pid";
     option (google.api.http) = {
       delete: "/v1/projects/{pid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -827,6 +869,10 @@ service WorkspaceGitService {
     option (google.api.http) = {
       get: "/v1/projects/{pid}/repos"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Rescan nested Git repositories in a project. Walks project pid to refresh discovered nested repositories.
@@ -835,6 +881,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/projects/{pid}/repos/rescan"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List worktrees for a project. Returns paginated worktrees for pid; agent_run callers require visibility on pid.
@@ -842,6 +893,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/projects/:pid/worktrees";
     option (google.api.http) = {
       get: "/v1/projects/{pid}/worktrees"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "worktrees:read"
     };
   }
 
@@ -852,6 +907,11 @@ service WorkspaceGitService {
       post: "/v1/projects/{pid}/worktrees"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "worktrees:write"
+      idempotent: true
+    };
   }
 
   // List raw Git worktrees on disk. Executes git worktree list --porcelain for project pid.
@@ -859,6 +919,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/projects/:pid/worktrees/git";
     option (google.api.http) = {
       get: "/v1/projects/{pid}/worktrees/git"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -869,6 +933,11 @@ service WorkspaceGitService {
       post: "/v1/projects/{pid}/worktrees/prune"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List active worktrees from SQLite and in-memory port cache. Queries worktrees, projects, active leases, active sessions, and cached listening ports without disk or git scans.
@@ -877,6 +946,10 @@ service WorkspaceGitService {
     option (google.api.http) = {
       get: "/v1/worktrees/ps"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "worktrees:read"
+    };
   }
 
   // Get worktree details. Returns branch, path, owner Bot, kanban status, notes, and revision for wid.
@@ -884,6 +957,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/worktrees/:wid";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -894,6 +971,11 @@ service WorkspaceGitService {
       patch: "/v1/worktrees/{wid}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete a worktree. Removes a non-primary Git worktree and optionally deletes its local branch.
@@ -901,6 +983,11 @@ service WorkspaceGitService {
     option (api.delete) = "/v1/worktrees/:wid";
     option (google.api.http) = {
       delete: "/v1/worktrees/{wid}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -911,6 +998,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/sleep"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Wake a sleeping worktree. Restores worktree wid to active state under optional expected_revision.
@@ -919,6 +1011,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/wake"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -929,6 +1026,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/handover"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "worktrees:write"
+      idempotent: true
+    };
   }
 
   // Release a worktree lease. Releases active leases held on wid and optionally deletes a clean non-primary worktree.
@@ -938,6 +1040,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/release"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "worktrees:write"
+      idempotent: true
+    };
   }
 
   // Get Git status for a worktree. Returns branch tracking state, staged, unstaged, untracked, and conflicted files.
@@ -946,6 +1053,10 @@ service WorkspaceGitService {
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/git/status"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Get structured Git diff for a worktree. Computes 5-dimensional diffs (working, staged, branch, commit, range) with parsed hunks.
@@ -953,6 +1064,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/worktrees/:wid/git/diff";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/git/diff"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -963,6 +1078,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/stage"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Unstage files in a worktree. Removes specified paths from the Git index in wid.
@@ -971,6 +1091,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/git/unstage"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -981,6 +1106,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/commit"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Merge a worktree branch. Merges wid's branch into target_branch using merge, squash, or rebase strategy.
@@ -989,6 +1119,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/git/merge"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -999,6 +1134,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/push"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Create a Git checkpoint snapshot. Captures a restorable non-destructive snapshot of wid's working tree.
@@ -1007,6 +1147,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/git/checkpoints"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1017,6 +1162,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/restore"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Stage a single diff hunk. Applies a unified diff patch hunk to the Git index in wid.
@@ -1025,6 +1175,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/git/hunks/stage"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1035,6 +1190,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/hunks/unstage"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Discard a single diff hunk. Reverts a unified diff patch hunk in wid's working tree.
@@ -1043,6 +1203,11 @@ service WorkspaceGitService {
     option (google.api.http) = {
       post: "/v1/worktrees/{wid}/git/hunks/discard"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1053,6 +1218,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/discard"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Draft a commit message from staged diff. Summarizes staged changes in wid into a Conventional Commit draft.
@@ -1062,6 +1232,11 @@ service WorkspaceGitService {
       post: "/v1/worktrees/{wid}/git/commit-message"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List pull requests for a worktree branch. Queries GitHub PRs and CI check status associated with wid's branch.
@@ -1069,6 +1244,10 @@ service WorkspaceGitService {
     option (api.get) = "/v1/worktrees/:wid/prs";
     option (google.api.http) = {
       get: "/v1/worktrees/{wid}/prs"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 }

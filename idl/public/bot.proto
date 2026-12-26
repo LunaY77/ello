@@ -7,6 +7,7 @@ import "google/api/annotations.proto";
 import "google/protobuf/struct.proto";
 import "public/base.proto";
 import "public/session.proto";
+import "public/auth_options.proto";
 
 option go_package = "public/bot";
 
@@ -1203,6 +1204,10 @@ service BotService {
     option (google.api.http) = {
       get: "/v1/bot-folders"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Create Bot folder
@@ -1212,6 +1217,11 @@ service BotService {
     option (google.api.http) = {
       post: "/v1/bot-folders"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1223,6 +1233,11 @@ service BotService {
       post: "/v1/bot-folders/reorder"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Update Bot folder
@@ -1233,6 +1248,11 @@ service BotService {
       patch: "/v1/bot-folders/{folder_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete Bot folder
@@ -1241,6 +1261,11 @@ service BotService {
     option (api.delete) = "/v1/bot-folders/:folder_id";
     option (google.api.http) = {
       delete: "/v1/bot-folders/{folder_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1251,6 +1276,11 @@ service BotService {
     option (google.api.http) = {
       post: "/v1/bot-folders/{folder_id}/mark-read"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List Bots
@@ -1259,6 +1289,10 @@ service BotService {
     option (api.get) = "/v1/bots";
     option (google.api.http) = {
       get: "/v1/bots"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "bots:read"
     };
   }
 
@@ -1270,6 +1304,11 @@ service BotService {
       post: "/v1/bots"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get Bot detail
@@ -1278,6 +1317,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1289,6 +1332,11 @@ service BotService {
       patch: "/v1/bots/{bot_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Delete Bot
@@ -1297,6 +1345,11 @@ service BotService {
     option (api.delete) = "/v1/bots/:bot_id";
     option (google.api.http) = {
       delete: "/v1/bots/{bot_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1308,6 +1361,11 @@ service BotService {
       post: "/v1/bots/{bot_id}/home-session/reset"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Pause Bot
@@ -1317,6 +1375,11 @@ service BotService {
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/pause"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1328,6 +1391,11 @@ service BotService {
       post: "/v1/bots/{bot_id}/resume"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Mute Bot
@@ -1337,6 +1405,11 @@ service BotService {
     option (google.api.http) = {
       post: "/v1/bots/{bot_id}/mute"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 
@@ -1348,6 +1421,11 @@ service BotService {
       post: "/v1/bots/{bot_id}/unmute"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List Bot project grants
@@ -1356,6 +1434,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id/projects";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/projects"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1367,6 +1449,11 @@ service BotService {
       put: "/v1/bots/{bot_id}/projects/{project_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Revoke Bot project access
@@ -1376,6 +1463,11 @@ service BotService {
     option (google.api.http) = {
       delete: "/v1/bots/{bot_id}/projects/{project_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get Bot SOUL.md
@@ -1384,6 +1476,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id/soul";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/soul"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "bots:soul:read"
     };
   }
 
@@ -1395,6 +1491,11 @@ service BotService {
       put: "/v1/bots/{bot_id}/soul"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get Bot MEMORY.md index
@@ -1403,6 +1504,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id/memory-index";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory-index"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1414,6 +1519,11 @@ service BotService {
       put: "/v1/bots/{bot_id}/memory-index"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List Bot memory topics
@@ -1422,6 +1532,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id/memory";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
     };
   }
 
@@ -1433,6 +1547,11 @@ service BotService {
       post: "/v1/bots/{bot_id}/memory/tidy"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // List Bot memory tidy runs
@@ -1442,6 +1561,10 @@ service BotService {
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory/tidy-runs"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Get Bot memory tidy run
@@ -1450,6 +1573,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id/memory/tidy-runs/:run_id";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1461,6 +1588,11 @@ service BotService {
       post: "/v1/bots/{bot_id}/memory/tidy-runs/{run_id}/undo"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
+    };
   }
 
   // Get Bot memory topic
@@ -1469,6 +1601,10 @@ service BotService {
     option (api.get) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
       get: "/v1/bots/{bot_id}/memory/{topic}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
     };
   }
 
@@ -1480,6 +1616,11 @@ service BotService {
       put: "/v1/bots/{bot_id}/memory/{topic}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
   }
 
   // Delete Bot memory topic
@@ -1488,6 +1629,11 @@ service BotService {
     option (api.delete) = "/v1/bots/:bot_id/memory/:topic";
     option (google.api.http) = {
       delete: "/v1/bots/{bot_id}/memory/{topic}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
     };
   }
 
@@ -1498,6 +1644,10 @@ service BotService {
     option (google.api.http) = {
       get: "/v1/projects/{project_id}/memory"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
   }
 
   // Get Project memory topic
@@ -1506,6 +1656,10 @@ service BotService {
     option (api.get) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
       get: "/v1/projects/{project_id}/memory/{topic}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
     };
   }
 
@@ -1517,6 +1671,11 @@ service BotService {
       put: "/v1/projects/{project_id}/memory/{topic}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
+    };
   }
 
   // Delete Project memory topic
@@ -1525,6 +1684,11 @@ service BotService {
     option (api.delete) = "/v1/projects/:project_id/memory/:topic";
     option (google.api.http) = {
       delete: "/v1/projects/{project_id}/memory/{topic}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:write"
+      idempotent: true
     };
   }
 
@@ -1536,6 +1700,10 @@ service BotService {
       post: "/v1/memory/search"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "memory:read"
+    };
   }
 
   // List work items
@@ -1544,6 +1712,10 @@ service BotService {
     option (api.get) = "/v1/items";
     option (google.api.http) = {
       get: "/v1/items"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
     };
   }
 
@@ -1555,6 +1727,11 @@ service BotService {
       post: "/v1/items"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Get work item detail
@@ -1563,6 +1740,10 @@ service BotService {
     option (api.get) = "/v1/items/:item_id";
     option (google.api.http) = {
       get: "/v1/items/{item_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
     };
   }
 
@@ -1574,6 +1755,11 @@ service BotService {
       patch: "/v1/items/{item_id}"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Delete work item
@@ -1583,6 +1769,11 @@ service BotService {
     option (google.api.http) = {
       delete: "/v1/items/{item_id}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // List work item comments
@@ -1591,6 +1782,10 @@ service BotService {
     option (api.get) = "/v1/items/:item_id/comments";
     option (google.api.http) = {
       get: "/v1/items/{item_id}/comments"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
     };
   }
 
@@ -1602,6 +1797,11 @@ service BotService {
       post: "/v1/items/{item_id}/comments"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Share work item.
@@ -1612,6 +1812,11 @@ service BotService {
       post: "/v1/items/{item_id}/share"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Unshare work item.
@@ -1620,6 +1825,11 @@ service BotService {
     option (api.delete) = "/v1/items/:item_id/share/:bot_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/share/{bot_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
     };
   }
 
@@ -1631,6 +1841,11 @@ service BotService {
       post: "/v1/items/{item_id}/dependencies"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Remove work item dependency
@@ -1639,6 +1854,11 @@ service BotService {
     option (api.delete) = "/v1/items/:item_id/dependencies/:depends_on_item_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/dependencies/{depends_on_item_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
     };
   }
 
@@ -1650,6 +1870,11 @@ service BotService {
       post: "/v1/items/{item_id}/links"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Delete work item link
@@ -1658,6 +1883,11 @@ service BotService {
     option (api.delete) = "/v1/items/:item_id/links/:link_id";
     option (google.api.http) = {
       delete: "/v1/items/{item_id}/links/{link_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
     };
   }
 
@@ -1669,6 +1899,11 @@ service BotService {
       post: "/v1/items/{item_id}/attachments"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Get work item attachment
@@ -1678,6 +1913,10 @@ service BotService {
     option (google.api.http) = {
       get: "/v1/items/{item_id}/attachments/{filename}"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
+    };
   }
 
   // List work item artifacts
@@ -1686,6 +1925,10 @@ service BotService {
     option (api.get) = "/v1/items/:item_id/artifacts";
     option (google.api.http) = {
       get: "/v1/items/{item_id}/artifacts"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
     };
   }
 
@@ -1697,6 +1940,11 @@ service BotService {
       post: "/v1/items/{item_id}/artifacts"
       body: "*"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:write"
+      idempotent: true
+    };
   }
 
   // Get work item artifact metadata
@@ -1705,6 +1953,10 @@ service BotService {
     option (api.get) = "/v1/items/:item_id/artifacts/metadata";
     option (google.api.http) = {
       get: "/v1/items/{item_id}/artifacts/metadata"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client", "agent_run"]
+      scope: "items:read"
     };
   }
 
@@ -1715,6 +1967,10 @@ service BotService {
     option (google.api.http) = {
       get: "/v1/inbox"
     };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
+    };
   }
 
   // Get Inbox item
@@ -1723,6 +1979,10 @@ service BotService {
     option (api.get) = "/v1/inbox/:item_id";
     option (google.api.http) = {
       get: "/v1/inbox/{item_id}"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:read"
     };
   }
 
@@ -1733,6 +1993,11 @@ service BotService {
     option (google.api.http) = {
       post: "/v1/inbox/{item_id}/resolve"
       body: "*"
+    };
+    option (ello.auth.route_auth) = {
+      roles: ["local_admin", "ui_client"]
+      scope: "api:write"
+      idempotent: true
     };
   }
 }

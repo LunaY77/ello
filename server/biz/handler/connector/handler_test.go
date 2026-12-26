@@ -179,7 +179,7 @@ func setupTestEngine(t *testing.T) (*route.Engine, *dal.DBPair, *core.Manager, *
 		GitHub:   ghSvc,
 		Redactor: redactor,
 	})
-	connrouter.RegisterProtected(engine, h, connrouter.MiddlewareConfig{
+	connrouter.RegisterProtected(engine, h, middleware.RouteMiddlewareConfig{
 		Verifier: testVerifier{},
 	})
 

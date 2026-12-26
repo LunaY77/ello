@@ -15,7 +15,7 @@ ello/
 ├── AGENTS.md                       # 全仓架构红线、编码准则与提交流程
 ├── DESIGN.md                       # 全局视觉灰阶原则、Light/Dark Token 与动效曲线真值表
 ├── idl/                            # 唯一契约源（Protobuf）
-│   ├── public/                     # 11 份公开控制面契约 -> 生成 Go 路由/DTO、docs/openapi.json、cli/internal/api
+│   ├── public/                     # 公开控制面契约（含 auth_options.proto 路由鉴权选项）-> 生成 Go 路由/DTO、docs/openapi.json、cli/internal/api
 │   ├── internal/                   # 4 份本机内部桥接契约 -> 仅生成本机 /internal/v1/* 路由与 CLI 客户端
 │   └── third_party/                # google/api 与 Hertz api.proto 注解
 ├── server/                         # 控制面与执行节点模块（github.com/LunaY77/ello/server）
@@ -125,6 +125,7 @@ flowchart LR
 | `cli-module-isolation` | `cmd/archcheck` | `cli/go.mod` 严禁引用 `server`、Hertz、`eino`、`cwgo`、GORM、`go-sqlite3` 或三大模型 SDK | 防止 `ello` CLI 膨胀或混入直连数据库逻辑 |
 | `node-stateless-isolation` | `cmd/archcheck` | 递归扫描 `cmd/ello-node` 全部本地传递导入，严禁触碰 `biz/dal`、`hostbridge/hub`、GORM、SQLite 或 Hertz | 保证跨主机执行节点绝对无状态、可独立轻量分发 |
 | `openapi-public-contract` | `cmd/archcheck` | 校验 `docs/openapi.json` 为合法 OpenAPI 3.x、操作数非空，且**包含 `0` 条 `/internal/` 路径** | 杜绝本机 Agent 内部桥接接口泄漏到公开契约 |
+| `ello.auth.route_auth` 声明式鉴权 | `cmd/idlgen` | 公开路由鉴权在 `idl/public/*.proto` 通过 `option (ello.auth.route_auth)` 唯一声明；生成期强制校验全部公开 RPC 显式配置合法角色/Scope 或 `public: true`，由 `middleware.BuildRouteMiddleware` 统一生成 `RegisterProtected` | 消除手写路由策略表漂移与漏配鉴权风险 |
 | `pkg/agent` 领域隔离 | `depguard` | `server/pkg/agent/**` 严禁 import `github.com/LunaY77/ello/server/biz/**` | 保持 Agent 内核领域无关、可零数据库毫秒级单测 |
 | `biz/handler` 分层隔离 | `depguard` | `server/biz/handler/**` 严禁直接 import `server/biz/dal/**` | 强制 HTTP 处理器通过构造器注入的 Service 接口读写状态 |
 | `handler-map-string-any` | `cmd/archcheck` | `server/biz/handler/**` 严禁出现 `map[string]any`（注：`biz/service/**` 合法的动态 JSON 载荷不作机械阻断，由代码审查把关可读性） | 确保 HTTP 协议边界 100% 绑定 `idl/` 生成的强类型 Proto DTO |

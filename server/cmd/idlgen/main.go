@@ -37,16 +37,32 @@ func run() error {
 		return err
 	}
 	serviceProtos := make([]string, 0, len(publicProtos)+len(internalProtos))
+	openAPIProtos := make([]string, 0, len(publicProtos))
+	cliProtos := make([]string, 0, len(publicProtos)+len(internalProtos))
 	seenBasenames := make(map[string]string, len(publicProtos)+len(internalProtos))
-	for _, p := range append(append([]string{}, publicProtos...), internalProtos...) {
+	for _, p := range publicProtos {
 		base := filepath.Base(p)
 		if prev, dup := seenBasenames[base]; dup {
 			return fmt.Errorf("duplicate proto basename %q (%s and %s) would collide in protoregistry", base, prev, p)
 		}
 		seenBasenames[base] = p
+		if base == "auth_options.proto" {
+			continue
+		}
+		openAPIProtos = append(openAPIProtos, p)
+		cliProtos = append(cliProtos, p)
 		if base == "base.proto" {
 			continue
 		}
+		serviceProtos = append(serviceProtos, p)
+	}
+	for _, p := range internalProtos {
+		base := filepath.Base(p)
+		if prev, dup := seenBasenames[base]; dup {
+			return fmt.Errorf("duplicate proto basename %q (%s and %s) would collide in protoregistry", base, prev, p)
+		}
+		seenBasenames[base] = p
+		cliProtos = append(cliProtos, p)
 		serviceProtos = append(serviceProtos, p)
 	}
 
@@ -56,11 +72,10 @@ func run() error {
 	if err := generateDIRouters(serverDir, idlDir, thirdPartyDir, serviceProtos); err != nil {
 		return err
 	}
-	if err := generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir, publicProtos); err != nil {
+	if err := generatePublicOpenAPI(repoRoot, idlDir, thirdPartyDir, openAPIProtos); err != nil {
 		return err
 	}
-	allProtos := append(append([]string{}, publicProtos...), internalProtos...)
-	if err := generateCLIClient(repoRoot, idlDir, thirdPartyDir, allProtos); err != nil {
+	if err := generateCLIClient(repoRoot, idlDir, thirdPartyDir, cliProtos); err != nil {
 		return err
 	}
 	fmt.Println("idlgen completed successfully (server/biz, docs/openapi.json, cli/internal/schemadata/openapi.json.gz, cli/internal/api/client_gen.go)")
