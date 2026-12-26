@@ -344,14 +344,17 @@ func (h *Handler) InternalListBotOffers(ctx context.Context, c *app.RequestConte
 		return
 	}
 	filterStatus := strings.ToLower(strings.TrimSpace(req.GetStatus()))
-	if filterStatus == "accepted" || filterStatus == "approved" {
+	switch filterStatus {
+	case "accepted", "approved", "resolved":
 		filterStatus = "created"
+	case "ignored":
+		filterStatus = "dismissed"
 	}
 	switch filterStatus {
 	case "", "all", "pending", "created", "rejected", "dismissed", "cancelled", "expired", "superseded":
 	default:
 		WriteDomainError(c, errno.ValidationError.WithMessage(
-			fmt.Sprintf("Invalid offer status filter %q (allowed: pending, created, rejected, dismissed, cancelled, expired, superseded, all).", req.GetStatus()),
+			fmt.Sprintf("Invalid offer status filter %q (allowed: pending, created, resolved, rejected, dismissed, ignored, cancelled, expired, superseded, all).", req.GetStatus()),
 		))
 		return
 	}

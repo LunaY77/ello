@@ -342,8 +342,11 @@ func (s *Service) ListBotOffers(
 		return nil, fmt.Errorf("list bot offers: %w", err)
 	}
 	normFilter := strings.ToLower(strings.TrimSpace(filterStatus))
-	if normFilter == "accepted" || normFilter == "approved" {
+	switch normFilter {
+	case "accepted", "approved", "resolved":
 		normFilter = "created"
+	case "ignored":
+		normFilter = "dismissed"
 	}
 	out := make([]BotOfferStatusView, 0, min(len(rows), limit))
 	for _, row := range rows {
@@ -775,6 +778,9 @@ func (s *Service) resolveBotOfferAtomically(
 			return
 		}
 		committed = true
+		if prep.AfterCommit != nil {
+			prep.AfterCommit(ctx)
+		}
 
 		nodeID, seq := s.emitBotOfferResolvedNoticeBestEffort(
 			ctx, sessRow, offerID, targetStatus,

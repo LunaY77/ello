@@ -67,7 +67,13 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/soul/proposals/inb_soul_1/cancel":
 			_, _ = w.Write([]byte(`{"ok":true,"inbox_item_id":"inb_soul_1","state":"cancelled","bot_id":"bot_100","reason":"withdrawn"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/internal/v1/bots/offers":
-			_, _ = w.Write([]byte(`{"ok":true,"items":[{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","status":"pending","proposal":{"name":"qa","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}]}`))
+			switch r.URL.Query().Get("status") {
+			case "", "all", "pending", "created", "accepted", "approved", "resolved", "rejected", "dismissed", "ignored", "cancelled", "expired", "superseded":
+				_, _ = w.Write([]byte(`{"ok":true,"items":[{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","status":"pending","proposal":{"name":"qa","role":"QA"},"offered_at":"2026-12-21T00:00:00Z"}]}`))
+			default:
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"error":{"code":"VALIDATION_ERROR","message":"invalid offer status"}}`))
+			}
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offers/offer_1/cancel":
 			_, _ = w.Write([]byte(`{"offer_id":"offer_1","session_id":"sess_100","proposer_bot_id":"bot_100","status":"cancelled"}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/internal/v1/bots/offer":
@@ -286,6 +292,16 @@ func TestControlPlaneCLICommandsAndGuardrails(t *testing.T) {
 	}
 	if !strings.Contains(out, `"Fast path"`) {
 		t.Fatalf("expected option_details description in ask list output, got:\n%s", out)
+	}
+
+	// Unfiltered approvals list with unified states --state resolved and --state ignored
+	// must query both /internal/v1/ask and /internal/v1/bots/offers cleanly without 422.
+	for _, st := range []string{"resolved", "ignored"} {
+		out, stderr, err = runCLI([]string{"approvals", "list", "--state", st}, nil)
+		if err != nil {
+			t.Fatalf("approvals list --state %s failed: %v (stderr=%s)", st, err, stderr)
+		}
+		assertJSONHasOKTrue(t, out)
 	}
 
 	// 7. Worktree list auto-resolves sole project via GET /v1/projects.

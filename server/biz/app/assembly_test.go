@@ -1311,6 +1311,13 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	if err != nil || createdBot.Role != "Overridden Role" || len(createdBot.ProjectIDs) != 1 || createdBot.ProjectIDs[0] != projID {
 		t.Fatalf("created bot mismatch: bot=%+v err=%v", createdBot, err)
 	}
+	if createdBot.HomeSessionID == nil || *createdBot.HomeSessionID == "" {
+		t.Fatalf("expected created bot to have a HomeSessionID: %+v", createdBot)
+	}
+	createdScratchDir := filepath.Join(rt.domains.dataDir, "chat-scratch", *createdBot.HomeSessionID)
+	if statInfo, statErr := os.Stat(createdScratchDir); statErr != nil || !statInfo.IsDir() {
+		t.Fatalf("expected Home session chat-scratch dir %q pre-created after bot_offer approval, statErr=%v", createdScratchDir, statErr)
+	}
 	allowed, err := rt.Connectors.IsBotAllowed(ctx, conn.ID, createdBot.ID)
 	if err != nil || !allowed {
 		t.Fatalf("expected connector ACL granted for %s on %s, got allowed=%v err=%v", createdBot.ID, conn.ID, allowed, err)
@@ -1486,6 +1493,7 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	if err != nil {
 		t.Fatalf("CreateBotOffer tosOffer: %v", err)
 	}
+	scratchBeforeRollback, _ := os.ReadDir(filepath.Join(rt.domains.dataDir, "chat-scratch"))
 	failStatus, failBody := doAssembledJSON(t, http.MethodPost, rt.BaseURL+"/v1/sessions/"+homeSID+"/bot-offers/"+tosOffer.OfferID, rt.APIToken, map[string]any{
 		"action": "accept",
 	})
@@ -1494,6 +1502,10 @@ func TestAtomicBotOfferAcceptCreatesBotGrantsConnectorsAndWakesIdleSession(t *te
 	}
 	if _, lookupErr := rt.domains.botSvc.GetByName(ctx, "RollbackBot"); lookupErr == nil {
 		t.Fatal("expected RollbackBot to be rolled back after connector ACL failure")
+	}
+	scratchAfterRollback, _ := os.ReadDir(filepath.Join(rt.domains.dataDir, "chat-scratch"))
+	if len(scratchAfterRollback) != len(scratchBeforeRollback) {
+		t.Fatalf("rolled-back bot_offer must not leak chat-scratch directories: before=%d after=%d", len(scratchBeforeRollback), len(scratchAfterRollback))
 	}
 }
 

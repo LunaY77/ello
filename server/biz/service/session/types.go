@@ -713,10 +713,14 @@ type AtomicBotOfferCreatedBot struct {
 
 // PreparedOfferBot holds validated Bot metadata and disk setup ready to execute
 // inside the same SQLite WriteTx that claims the pending bot_offer inbox row.
+// AfterCommit, when non-nil, runs best-effort post-commit filesystem setup
+// (such as pre-creating the new Bot's Home session chat-scratch directory)
+// strictly after the surrounding SQLite transaction commits.
 type PreparedOfferBot struct {
-	Bot     *AtomicBotOfferCreatedBot
-	ApplyTx func(ctx context.Context, tx *query.Query, now string) ([]dal.OutboxEvent, error)
-	Cleanup func()
+	Bot         *AtomicBotOfferCreatedBot
+	ApplyTx     func(ctx context.Context, tx *query.Query, now string) ([]dal.OutboxEvent, error)
+	AfterCommit func(ctx context.Context)
+	Cleanup     func()
 }
 
 // BotOfferCreatorPort abstracts single-transaction Bot creation and connector

@@ -593,3 +593,143 @@ func TestInternalAskTimeoutConcurrentResolveZeroLostAnswer(t *testing.T) {
 		t.Fatal("timed out waiting for ask HTTP response after unblocking ReacquireSlot")
 	}
 }
+
+func TestInternalListBotOffersNormalizesUnifiedStatesAndRejectsInvalid(t *testing.T) {
+	middleware.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+
+	bundle, err := botsvc.OpenSQLiteBundle(ctx, botsvc.SQLiteBundleConfig{
+		DBPath:  ":memory:",
+		HomeDir: filepath.Join(t.TempDir(), "home"),
+	})
+	if err != nil {
+		t.Fatalf("OpenSQLiteBundle: %v", err)
+	}
+	defer func() { _ = bundle.Close() }()
+
+	botA, err := bundle.Bots.Create(ctx, botsvc.CreateBotInput{Name: "offer_lister", Role: "Proposer"})
+	if err != nil || botA.HomeSessionID == nil {
+		t.Fatalf("Create botA: %v", err)
+	}
+	createdTarget, err := bundle.Bots.Create(ctx, botsvc.CreateBotInput{Name: "offer_target", Role: "Target"})
+	if err != nil {
+		t.Fatalf("Create createdTarget: %v", err)
+	}
+	homeSID := *botA.HomeSessionID
+	seedTestRun(t, bundle, "run_offer_list", homeSID, botA.ID)
+
+	sessBus := sse.NewEventBus(sse.BusOptions{})
+	t.Cleanup(sessBus.Close)
+	jStore, err := journal.NewStore(journal.Options{BaseDir: filepath.Join(t.TempDir(), "sessions")})
+	if err != nil {
+		t.Fatalf("journal.NewStore: %v", err)
+	}
+	sessSvc, err := sessionsvc.NewService(sessionsvc.Options{
+		DB:           bundle.DB(),
+		JournalStore: jStore,
+		Bus:          sessBus,
+	})
+	if err != nil {
+		t.Fatalf("sessionsvc.NewService: %v", err)
+	}
+
+	createdOffer, err := sessSvc.CreateBotOffer(ctx, homeSID, botA.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "AcceptedBot",
+		Role: "QA",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer createdOffer: %v", err)
+	}
+	if _, err := sessSvc.ResolveBotOffer(ctx, homeSID, createdOffer.OfferID, sessionsvc.ResolveBotOfferRequest{
+		Status:         sessionsvc.BotOfferCreated,
+		CreatedBotID:   &createdTarget.ID,
+		CreatedBotName: &createdTarget.Name,
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer created: %v", err)
+	}
+
+	dismissedOffer, err := sessSvc.CreateBotOffer(ctx, homeSID, botA.ID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "DismissedBot",
+		Role: "Ignored QA",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer dismissedOffer: %v", err)
+	}
+	if _, err := sessSvc.ResolveBotOffer(ctx, homeSID, dismissedOffer.OfferID, sessionsvc.ResolveBotOfferRequest{
+		Action: "dismiss",
+	}); err != nil {
+		t.Fatalf("ResolveBotOffer dismiss: %v", err)
+	}
+
+	// Service-layer ListBotOffers alias normalization: resolved -> created, ignored -> dismissed.
+	svcResolved, err := sessSvc.ListBotOffers(ctx, homeSID, "resolved", 20)
+	if err != nil || len(svcResolved) != 1 || svcResolved[0].OfferID != createdOffer.OfferID {
+		t.Fatalf("ListBotOffers(resolved) = (%+v, %v), want [%s]", svcResolved, err, createdOffer.OfferID)
+	}
+	svcIgnored, err := sessSvc.ListBotOffers(ctx, homeSID, "ignored", 20)
+	if err != nil || len(svcIgnored) != 1 || svcIgnored[0].OfferID != dismissedOffer.OfferID {
+		t.Fatalf("ListBotOffers(ignored) = (%+v, %v), want [%s]", svcIgnored, err, dismissedOffer.OfferID)
+	}
+
+	verifier := mapRunVerifier{
+		scopes: map[string]*workitem.InternalCallerScope{
+			"run-tok-offer-list": {
+				RunID:     "run_offer_list",
+				SessionID: homeSID,
+				BotID:     botA.ID,
+			},
+		},
+	}
+	bh := bridgehandler.NewHandler(
+		sessSvc,
+		bundle.Memory,
+		bundle.Items,
+		bundle.Inbox,
+		bundle.Waiters,
+	)
+	bridgeBase, stopBridge := startHertz(t, func(h *server.Hertz) {
+		bridgerouter.RegisterProtected(h, bh, bridgerouter.MiddlewareConfig{
+			RunTokens:   verifier,
+			Idempotency: middleware.NewMemoryIdempotencyStore(),
+		})
+	})
+	defer stopBridge()
+
+	// Handler GET /internal/v1/bots/offers?status=resolved -> 200 with created offer.
+	resResp, resBody := doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots/offers?status=resolved", "run-tok-offer-list", nil, nil)
+	if resResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /internal/v1/bots/offers?status=resolved = %d (%s)", resResp.StatusCode, string(resBody))
+	}
+	var resList struct {
+		OK    bool `json:"ok"`
+		Items []struct {
+			OfferID string `json:"offer_id"`
+			Status  string `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(resBody, &resList); err != nil || !resList.OK || len(resList.Items) != 1 || resList.Items[0].OfferID != createdOffer.OfferID {
+		t.Fatalf("unexpected resolved offer list: %+v err=%v (%s)", resList, err, string(resBody))
+	}
+
+	// Handler GET /internal/v1/bots/offers?status=ignored -> 200 with dismissed offer.
+	ignResp, ignBody := doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots/offers?status=ignored", "run-tok-offer-list", nil, nil)
+	if ignResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /internal/v1/bots/offers?status=ignored = %d (%s)", ignResp.StatusCode, string(ignBody))
+	}
+	var ignList struct {
+		OK    bool `json:"ok"`
+		Items []struct {
+			OfferID string `json:"offer_id"`
+			Status  string `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(ignBody, &ignList); err != nil || !ignList.OK || len(ignList.Items) != 1 || ignList.Items[0].OfferID != dismissedOffer.OfferID {
+		t.Fatalf("unexpected ignored offer list: %+v err=%v (%s)", ignList, err, string(ignBody))
+	}
+
+	// Invalid status MUST still fail with 422 VALIDATION_ERROR.
+	badResp, badBody := doReq(t, http.MethodGet, bridgeBase+"/internal/v1/bots/offers?status=bogus", "run-tok-offer-list", nil, nil)
+	if badResp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("GET /internal/v1/bots/offers?status=bogus = %d (%s), want 422", badResp.StatusCode, string(badBody))
+	}
+}

@@ -41,7 +41,7 @@
    - **三种人类拍板动作**：
      - **一键「创建」**（无重名时）：携带 `expected_revision` / `expected_args_hash` 调用服务端原子接口，在同一 SQLite `WriteTx` 内以 `WHERE id = ? AND state = 'pending' AND revision = ?` 抢占 `inbox_items` 并完成建 Bot + 绑项目 + 授连接器 + 落盘终态，卡片原地收拢为单行回执并附「打开会话 ↗」；若发起会话此时空闲，服务端自动唤醒发起方继续后续编排。
      - **「编辑…」或重名冲突时的「重命名并创建…」**：携带全套提案与 `offer_id` / `expected_revision` 打开 `NewBotDialog`（底部注明提议来源 Bot），重名时自动聚焦并全选名称输入框，提交时同样经 `POST /v1/sessions/:sid/bot-offers/:offer_id` 携带 `override_proposal` 走统一原子校验与创建路径（绝不绕过 Offer 校验直接调 `POST /v1/bots`）。
-     - **「忽略」或 Agent 侧 `ello bot offer cancel`**：经 `WriteTx` CAS 落盘终态（`dismissed` / `rejected` / `cancelled`）并通过 `change_events` Global SSE 实时推送至前端，卡片即时切换为不可操作只读条；对任意已终态 Offer 再次发起创建或编辑创建一律返回 `HTTP 409 CONFLICT`。
+     - **「忽略」或 Agent 侧 `ello approvals cancel <offer_id>`**：经 `WriteTx` CAS 落盘终态（`dismissed` / `rejected` / `cancelled`）并通过 `change_events` Global SSE 实时推送至前端，卡片即时切换为不可操作只读条；对任意已终态 Offer 再次发起创建或编辑创建一律返回 `HTTP 409 CONFLICT`。
 2. **单 Bot 三页签总览（`/b/:botId` · `LiveBotOverviewPage` / `BotOverviewPage`）**：
    - 承接外层 `[data-bot-floor]` 环境底色微光，顶部呈现 `60px` 大号头像、纯 Bot 名、职责与 **`会话 | 任务 | 配置`** 三切页（支持键盘左右方向键切换，`key={botId}` 彻底隔离跨 Bot 状态）：
      - **`会话`（`BotOverviewChatsTab`）**：上方展示主对话大卡与活跃会话缩略卡，下方提供检索框、来源筛选与按日期分组的安静会话列表（首屏 6 条，点击「更早的 N 个」按 20 条增量展开），支持新建、重命名、归档、删除及「放到旁边」并排打开。
@@ -76,7 +76,7 @@ stateDiagram-v2
         [*] --> offer_pending: Agent 调用 POST /internal/v1/bots/offer (WriteTx 写入 inbox_items + Global SSE)
         offer_pending --> offer_created: 人类点击创建或编辑创建 (单 WriteTx CAS 抢占 + 建 Bot + 授连接器，终态不可逆)
         offer_pending --> offer_dismissed: 人类点击忽略或拒绝 (WriteTx CAS 落盘 rejected/dismissed，终态不可逆)
-        offer_pending --> offer_cancelled: Agent 调用 offer cancel (WriteTx CAS 落盘 cancelled + Global SSE，再提交必返 409)
+        offer_pending --> offer_cancelled: Agent 调用 approvals cancel (WriteTx CAS 落盘 cancelled + Global SSE，再提交必返 409)
     }
 ```
 
@@ -103,7 +103,7 @@ sequenceDiagram
     alt 发起会话当前无活跃 Run (空闲态)
         Server->>Agent: 自动触发会话级 [System Receipt] 唤醒新一轮 Run，注入已创建 Bot ID 与名称继续推进
     else 发起会话仍在运行中
-        Server->>DB: 保留 bot.create_offer.resolved 决议记录，供发起方经 ello bot offer status/list 读取
+        Server->>DB: 保留 bot.create_offer.resolved 决议记录，供发起方经 ello approvals show/list 读取
     end
 ```
 
@@ -212,17 +212,17 @@ ello bot create --offer \
   --connector conn_feishu_main \
   --soul '你是团队的专职安全巡检工程师...'
 
-ello bot offer list [--status pending|created|accepted|rejected|dismissed|cancelled|expired|superseded|all] [--limit 50] [--json|--text]
-ello bot offer status <offer_id> [--json|--text]
-ello bot offer cancel <offer_id> [--reason '已更新职责方案'] [--json|--text]
+ello approvals list --kind bot_offer [--state pending|resolved|approved|rejected|cancelled|ignored|superseded|expired|all] [--limit 50]
+ello approvals show <offer_id>
+ello approvals cancel <offer_id> [--reason '已更新职责方案']
 
-ello bot soul show [--json|--text]
-ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--expected-revision <etag_or_sha256>] [--wait] [--timeout 300] [--json|--text]
-ello bot soul cancel <inbox_item_id> [--reason '改为新方案'] [--json|--text]
+ello bot soul show
+ello bot soul propose-edit --content-file ./soul-next.md --reason '补充发布前校验步骤' [--expected-revision <etag_or_sha256>] [--wait] [--timeout 300]
+ello bot soul cancel <inbox_item_id> [--reason '改为新方案']
 
 # 2. 人类用户在宿主机终端管理 Bot（ello bot delete 仅宿主机公开令牌可用；Agent 运行令牌调用必返 HOST_TOKEN_REQUIRED / 403）
-ello bot list [--folder-id <id>] [--limit 50] [--json|--text]
-ello bot delete <bot_id_or_name> --yes [--mode archive|hard] [--reassign-to <target_bot>] [--allow-orphan-archive] [--json|--text]
+ello bot list [--folder-id <id>] [--limit 50]
+ello bot delete <bot_id_or_name> --yes [--mode archive|hard] [--reassign-to <target_bot>] [--allow-orphan-archive]
 ```
 
 ---

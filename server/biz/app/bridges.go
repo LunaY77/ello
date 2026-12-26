@@ -161,6 +161,9 @@ func (a *botOfferCreatorAdapter) PrepareBotForOffer(
 			}
 			return events, nil
 		},
+		AfterCommit: func(commitCtx context.Context) {
+			a.bundle.botSvc.EnsureSessionScratchDir(commitCtx, prep.HomeSessionID)
+		},
 		Cleanup: prep.Cleanup,
 	}, nil
 }

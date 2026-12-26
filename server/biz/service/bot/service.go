@@ -892,6 +892,12 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 	}
 }
 
+// EnsureSessionScratchDir pre-creates the isolated chat-scratch directory for
+// sessionID on disk after its session row has committed to SQLite.
+func (s *Service) EnsureSessionScratchDir(ctx context.Context, sessionID string) {
+	s.ensureSessionScratchDir(ctx, sessionID)
+}
+
 func (s *Service) ensureSessionScratchDir(ctx context.Context, sessionID string) {
 	if s == nil || s.homeDir == "" || strings.TrimSpace(sessionID) == "" {
 		return
