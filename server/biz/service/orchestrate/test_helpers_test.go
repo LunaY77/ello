@@ -143,40 +143,6 @@ func seedProjectWorktreeConnector(t *testing.T, db *dal.DBPair, rootPath string)
 	return projectID, worktreeID, connectorID
 }
 
-type recordedEvent struct {
-	EventName  string
-	EntityType string
-	EntityID   string
-	Op         string
-}
-
-type recordingEventPublisher struct {
-	mu     sync.Mutex
-	events []recordedEvent
-}
-
-func (p *recordingEventPublisher) PublishNamed(eventName, entityType, entityID, op string, _ *int64, _ any, _ map[string]string, _ int64) {
-	p.mu.Lock()
-	p.events = append(p.events, recordedEvent{
-		EventName:  eventName,
-		EntityType: entityType,
-		EntityID:   entityID,
-		Op:         op,
-	})
-	p.mu.Unlock()
-}
-
-func (p *recordingEventPublisher) hasEvent(eventName, entityID string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, ev := range p.events {
-		if ev.EventName == eventName && (entityID == "" || ev.EntityID == entityID) {
-			return true
-		}
-	}
-	return false
-}
-
 type stubScheduler struct {
 	mu          sync.Mutex
 	submissions []ports.RunSubmissionRequest

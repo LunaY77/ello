@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
@@ -23,7 +24,7 @@ import (
 //  1. Optimistic locking: UpdateAutomation filters by (id = ? AND revision = ?)
 //     and distinguishes missing rows (404) from stale revisions (409).
 //  2. Explicit SQL NULL resets: PATCH updates use GORM Gen col.Null() via
-//     ports.NullableStringAssign so explicit JSON null clears nullable columns.
+//     dalfield.NullableString so explicit JSON null clears nullable columns.
 //  3. Validation completeness: every 422 enum rejection lists all legal values
 //     so callers and Agents never have to guess valid options.
 
@@ -161,14 +162,14 @@ func (e *Engine) buildNewAutomationRow(ctx context.Context, in CreateAutomationI
 		DeliveryPolicy:    string(deliv),
 		TargetConnectorID: connID,
 		TargetPeerID:      ports.CleanOptionalText(in.TargetPeerID),
-		Enabled:           ports.BoolToInt64(enabled),
+		Enabled:           dalfield.BoolToInt64(enabled),
 		NextFireAt:        nextFireISO,
 		LastStatus:        string(LastIdle),
 		Revision:          1,
 		CreatedAt:         now,
 		UpdatedAt:         now,
 		EventFilterJSON:   eventFilterStr,
-		Once:              ports.BoolToInt64(in.Once),
+		Once:              dalfield.BoolToInt64(in.Once),
 		DeadlineAt:        deadlineAt,
 		WorkItemID:        ports.CleanOptionalText(in.WorkItemID),
 	}, enabled, nil
@@ -193,16 +194,16 @@ func (e *Engine) mergeAndValidateAutomationUpdateOnQuery(
 	in UpdateAutomationInput,
 ) (automationMergedUpdate, error) {
 	out := automationMergedUpdate{
-		setProjectID:         in.SetProjectID,
-		projectID:            ports.CleanOptionalText(in.ProjectID),
-		setWorktreeID:        in.SetWorktreeID,
-		worktreeID:           ports.CleanOptionalText(in.WorktreeID),
-		setPrecheckCmd:       in.SetPrecheckCmd,
-		precheckCmd:          ports.CleanOptionalText(in.PrecheckCmd),
-		setTargetConnectorID: in.SetTargetConnectorID,
-		targetConnectorID:    ports.CleanOptionalText(in.TargetConnectorID),
-		setTargetPeerID:      in.SetTargetPeerID,
-		targetPeerID:         ports.CleanOptionalText(in.TargetPeerID),
+		setProjectID:         in.ProjectID.Set,
+		projectID:            ports.CleanOptionalText(in.ProjectID.Ptr()),
+		setWorktreeID:        in.WorktreeID.Set,
+		worktreeID:           ports.CleanOptionalText(in.WorktreeID.Ptr()),
+		setPrecheckCmd:       in.PrecheckCmd.Set,
+		precheckCmd:          ports.CleanOptionalText(in.PrecheckCmd.Ptr()),
+		setTargetConnectorID: in.TargetConnectorID.Set,
+		targetConnectorID:    ports.CleanOptionalText(in.TargetConnectorID.Ptr()),
+		setTargetPeerID:      in.TargetPeerID.Set,
+		targetPeerID:         ports.CleanOptionalText(in.TargetPeerID.Ptr()),
 	}
 	if in.Name != nil {
 		trimmed := strings.TrimSpace(*in.Name)
@@ -255,8 +256,8 @@ func (e *Engine) mergeAndValidateAutomationUpdateOnQuery(
 		out.triggerKind = in.TriggerKind
 	}
 	rawSched := existing.ScheduleExpr
-	if in.SetScheduleExpr {
-		rawSched = in.ScheduleExpr
+	if in.ScheduleExpr.Set {
+		rawSched = in.ScheduleExpr.Ptr()
 	} else if in.TriggerKind != nil && effTrigger == TriggerManual {
 		rawSched = nil
 	}
@@ -268,7 +269,7 @@ func (e *Engine) mergeAndValidateAutomationUpdateOnQuery(
 	if err != nil {
 		return out, err
 	}
-	if in.SetScheduleExpr || in.TriggerKind != nil {
+	if in.ScheduleExpr.Set || in.TriggerKind != nil {
 		out.setScheduleExpr = true
 		out.scheduleExpr = effSched
 	}
@@ -303,7 +304,7 @@ func (e *Engine) mergeAndValidateAutomationUpdateOnQuery(
 		effEnabled = *in.Enabled
 		out.enabled = in.Enabled
 	}
-	if in.TriggerKind != nil || in.SetScheduleExpr || in.Timezone != nil || in.Enabled != nil {
+	if in.TriggerKind != nil || in.ScheduleExpr.Set || in.Timezone != nil || in.Enabled != nil {
 		nextFire, hasNext, nErr := ComputeNextFireAt(effTrigger, effSched, effTZ, e.db.Now(), effEnabled)
 		if nErr != nil {
 			return out, nErr
@@ -326,16 +327,16 @@ func buildAutomationUpdateAssigns(tx *query.Query, m automationMergedUpdate, nex
 		assigns = append(assigns, tx.Automation.Name.Value(*m.name))
 	}
 	if m.setProjectID {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.ProjectID, m.projectID))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.ProjectID, m.projectID))
 	}
 	if m.setWorktreeID {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.WorktreeID, m.worktreeID))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.WorktreeID, m.worktreeID))
 	}
 	if m.triggerKind != nil {
 		assigns = append(assigns, tx.Automation.TriggerKind.Value(string(*m.triggerKind)))
 	}
 	if m.setScheduleExpr {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.ScheduleExpr, m.scheduleExpr))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.ScheduleExpr, m.scheduleExpr))
 	}
 	if m.timezone != nil {
 		assigns = append(assigns, tx.Automation.Timezone.Value(*m.timezone))
@@ -344,7 +345,7 @@ func buildAutomationUpdateAssigns(tx *query.Query, m automationMergedUpdate, nex
 		assigns = append(assigns, tx.Automation.OverlapPolicy.Value(string(*m.overlapPolicy)))
 	}
 	if m.setPrecheckCmd {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.PrecheckCmd, m.precheckCmd))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.PrecheckCmd, m.precheckCmd))
 	}
 	if m.precheckTimeoutS != nil {
 		assigns = append(assigns, tx.Automation.PrecheckTimeoutS.Value(*m.precheckTimeoutS))
@@ -356,16 +357,16 @@ func buildAutomationUpdateAssigns(tx *query.Query, m automationMergedUpdate, nex
 		assigns = append(assigns, tx.Automation.DeliveryPolicy.Value(string(*m.deliveryPolicy)))
 	}
 	if m.setTargetConnectorID {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.TargetConnectorID, m.targetConnectorID))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.TargetConnectorID, m.targetConnectorID))
 	}
 	if m.setTargetPeerID {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.TargetPeerID, m.targetPeerID))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.TargetPeerID, m.targetPeerID))
 	}
 	if m.enabled != nil {
-		assigns = append(assigns, tx.Automation.Enabled.Value(ports.BoolToInt64(*m.enabled)))
+		assigns = append(assigns, tx.Automation.Enabled.Value(dalfield.BoolToInt64(*m.enabled)))
 	}
 	if m.setNextFireAt {
-		assigns = append(assigns, ports.NullableStringAssign(tx.Automation.NextFireAt, m.nextFireAt))
+		assigns = append(assigns, dalfield.NullableString(tx.Automation.NextFireAt, m.nextFireAt))
 	}
 	return assigns
 }

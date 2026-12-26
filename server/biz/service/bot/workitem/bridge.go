@@ -10,8 +10,8 @@ import (
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
-	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 // ---- Internal Agent Bridge Operations ----
@@ -49,8 +49,8 @@ func (s *Service) ResolveOwnerBotID(ctx context.Context, rawRef string) (string,
 
 // InternalListItems lists work items visible inside caller's Bot or Swarm scope.
 func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerScope, opts ListOptions) (*ListResponse, error) {
-	limit := inbox.ClampPageLimit(opts.Limit, DefaultItemsPageLimit, MaxItemsPageLimit)
-	curUpdated, curID, hasCursor, err := inbox.DecodePairCursor(opts.Cursor)
+	limit := page.ClampLimit(opts.Limit, DefaultItemsPageLimit, MaxItemsPageLimit)
+	curUpdated, curID, hasCursor, err := page.DecodePairCursor(opts.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -103,13 +103,13 @@ func (s *Service) InternalListItems(ctx context.Context, caller InternalCallerSc
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		enc := inbox.EncodeCursor(last.UpdatedAt, last.ID)
+		enc := page.EncodeCursor(last.UpdatedAt, last.ID)
 		nextCursor = &enc
 	}
 	return &ListResponse{Items: views, NextCursor: nextCursor, HasMore: hasMore}, nil
 }
 
-// InternalGetItem fetches a work item detail after asserting read scope (including child->parent readonly).
+// InternalGetItem fetches a work item detail after asserting read scope.
 func (s *Service) InternalGetItem(ctx context.Context, caller InternalCallerScope, itemID string) (*DetailView, error) {
 	row, err := s.loadReadRow(ctx, itemID)
 	if err != nil {
@@ -160,14 +160,15 @@ func (s *Service) InternalUpdateItem(ctx context.Context, caller InternalCallerS
 	if err := s.assertInternalScope(ctx, row, caller, false); err != nil {
 		return nil, err
 	}
-	if in.SetSwarmTaskID {
-		if row.SwarmTaskID != nil && !equalStrPtr(in.SwarmTaskID, row.SwarmTaskID) {
+	if in.SwarmTaskID.Set {
+		nextTaskID := in.SwarmTaskID.Ptr()
+		if row.SwarmTaskID != nil && !equalStrPtr(nextTaskID, row.SwarmTaskID) {
 			return nil, errno.AuthForbidden.WithMessage(
 				fmt.Sprintf("Bot %q cannot unbind or replace existing swarm_task_id %q on work item %q.", caller.BotID, *row.SwarmTaskID, itemID),
 			)
 		}
-		if in.SwarmTaskID != nil {
-			if err := s.assertSwarmTaskInScope(ctx, *in.SwarmTaskID, caller); err != nil {
+		if nextTaskID != nil {
+			if err := s.assertSwarmTaskInScope(ctx, *nextTaskID, caller); err != nil {
 				return nil, err
 			}
 		}
@@ -485,28 +486,55 @@ func (s *Service) resolveCallerSwarmID(ctx context.Context, caller InternalCalle
 	if caller.SwarmID != nil && strings.TrimSpace(*caller.SwarmID) != "" {
 		return strings.TrimSpace(*caller.SwarmID), nil
 	}
-	if caller.SessionID == "" {
+	sid := strings.TrimSpace(caller.SessionID)
+	if sid == "" {
 		return "", nil
 	}
-	task, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.DelegationTask.CoordinatorSessionID.Eq(caller.SessionID)).
-		First()
-	if err == nil {
-		return task.SwarmID, nil
+	var taskRow model.DelegationTask
+	err := s.db.ReaderDB.WithContext(ctx).
+		Select("swarm_id").
+		Where("coordinator_session_id = ? OR assigned_session_id = ?", sid, sid).
+		Order("updated_at DESC, id DESC").
+		Limit(1).
+		Take(&taskRow).Error
+	if err == nil && taskRow.SwarmID != "" {
+		return taskRow.SwarmID, nil
 	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
 	}
-	task2, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(caller.SessionID)).
-		First()
-	if err == nil {
-		return task2.SwarmID, nil
+	var dispRow struct {
+		SwarmID string `gorm:"column:swarm_id"`
 	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
+	err = s.db.ReaderDB.WithContext(ctx).
+		Table("delegation_tasks").
+		Select("delegation_tasks.swarm_id").
+		Joins("JOIN delegation_dispatches ON delegation_dispatches.task_id = delegation_tasks.id").
+		Where("delegation_dispatches.session_id = ?", sid).
+		Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
+		Limit(1).
+		Take(&dispRow).Error
+	if err == nil && dispRow.SwarmID != "" {
+		return dispRow.SwarmID, nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", err
+	}
+	sess, sErr := s.db.ReaderQuery.Session.WithContext(ctx).Where(s.db.ReaderQuery.Session.ID.Eq(sid)).First()
+	if errors.Is(sErr, gorm.ErrRecordNotFound) {
 		return "", nil
 	}
-	return "", err
+	if sErr != nil {
+		return "", sErr
+	}
+	if sess.ParentCallID == nil || !strings.HasPrefix(*sess.ParentCallID, "swarm:") {
+		return "", nil
+	}
+	parts := strings.SplitN(*sess.ParentCallID, ":", 3)
+	if len(parts) >= 2 && parts[1] != "" {
+		return parts[1], nil
+	}
+	return "", nil
 }
 
 func (s *Service) assertSwarmTaskInScope(ctx context.Context, swarmTaskID string, caller InternalCallerScope) error {

@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
@@ -120,9 +121,237 @@ func truncateAskRunes(s string, maxLen int) string {
 	return string(r[:maxLen])
 }
 
+// askPersistParams configures the shared transactional ask + choice inbox card
+// persistence helper used by both AskOnWorkItem and AskNeedsYou.
+type askPersistParams struct {
+	itemRow     *model.WorkItem
+	isNewItem   bool
+	newItemEv   dal.OutboxEvent
+	inboxID     string
+	commentID   string
+	linkID      string
+	question    string
+	commentBody string
+	contextNote *string
+	options     []AskOption
+	recommended *string
+	multiSelect bool
+	allowNote   *bool
+	authorBotID string
+	inboxBotID  string
+	inboxSessID *string
+	inboxRunID  *string
+	inboxTitle  string
+	inboxSumm   string
+}
+
+type askPersistResult struct {
+	comment       *model.WorkItemComment
+	inboxItem     *model.InboxItem
+	link          *model.WorkItemLink
+	supersededIDs []string
+}
+
+func resolveAskRecommended(explicit *string, opts []AskOption) *string {
+	if explicit != nil && strings.TrimSpace(*explicit) != "" {
+		rec := strings.TrimSpace(*explicit)
+		return &rec
+	}
+	for _, opt := range opts {
+		if opt.Recommended {
+			lbl := opt.Label
+			return &lbl
+		}
+	}
+	return nil
+}
+
+// persistAskAndChoiceCardInTx atomically supersedes any prior open ask on
+// p.itemRow (when updating an existing work item), creates the kind="ask"
+// comment, canonical choice inbox card, and work_item_links binding, moves
+// existing items to status="needs_you", and returns the matching Outbox events.
+func persistAskAndChoiceCardInTx(
+	ctx context.Context,
+	tx *query.Query,
+	p askPersistParams,
+	now string,
+) (askPersistResult, []dal.OutboxEvent, error) {
+	var (
+		res    askPersistResult
+		events []dal.OutboxEvent
+	)
+	if !p.isNewItem {
+		supEvs, supIDs, sErr := supersedeOrVoidOpenAsksInTx(
+			ctx, tx, p.itemRow.ID, AskStateSuperseded, "superseded_by_new_ask", now,
+		)
+		if sErr != nil {
+			return res, nil, sErr
+		}
+		events = append(events, supEvs...)
+		res.supersededIDs = supIDs
+	}
+
+	opts := p.options
+	if opts == nil {
+		opts = []AskOption{}
+	}
+	recommended := resolveAskRecommended(p.recommended, opts)
+
+	askPayload := AskPayload{
+		CommentID:   p.commentID,
+		InboxItemID: p.inboxID,
+		Question:    p.question,
+		Options:     opts,
+		Recommended: recommended,
+		State:       AskStateOpen,
+		MultiSelect: p.multiSelect,
+		CreatedAt:   now,
+	}
+	askBytes, err := inbox.EncodeJSONNoEscape(askPayload)
+	if err != nil {
+		return res, nil, err
+	}
+	askStr := string(askBytes)
+	authorBot := p.authorBotID
+	cmtRow := &model.WorkItemComment{
+		ID:              p.commentID,
+		ItemID:          p.itemRow.ID,
+		AuthorKind:      string(CommentAuthorBot),
+		AuthorBotID:     &authorBot,
+		Kind:            string(CommentKindAsk),
+		Body:            p.commentBody,
+		AttachmentsJSON: "[]",
+		AskJSON:         &askStr,
+		CreatedAt:       now,
+	}
+	if err := tx.WorkItemComment.WithContext(ctx).Create(cmtRow); err != nil {
+		return res, nil, err
+	}
+
+	itemIDCopy := p.itemRow.ID
+	commentIDCopy := p.commentID
+	rawInboxPayload, err := inbox.MarshalCanonicalJSON(struct {
+		ItemID      *string              `json:"item_id,omitempty"`
+		WorkItemID  *string              `json:"work_item_id,omitempty"`
+		CommentID   *string              `json:"comment_id,omitempty"`
+		Question    string               `json:"question"`
+		Context     *string              `json:"context,omitempty"`
+		Recommended *string              `json:"recommended,omitempty"`
+		MultiSelect bool                 `json:"multi_select"`
+		Options     []inbox.ChoiceOption `json:"options"`
+		AllowNote   *bool                `json:"allow_note,omitempty"`
+	}{
+		ItemID:      &itemIDCopy,
+		WorkItemID:  &itemIDCopy,
+		CommentID:   &commentIDCopy,
+		Question:    p.question,
+		Context:     p.contextNote,
+		Recommended: recommended,
+		MultiSelect: p.multiSelect,
+		Options:     askOptionsToInboxOptions(opts),
+		AllowNote:   p.allowNote,
+	})
+	if err != nil {
+		return res, nil, err
+	}
+	normPayload, err := inbox.ValidatePayload(inbox.KindChoice, json.RawMessage(rawInboxPayload))
+	if err != nil {
+		return res, nil, err
+	}
+	digest, err := inbox.ComputeArgsHash(inbox.KindChoice, normPayload)
+	if err != nil {
+		return res, nil, err
+	}
+
+	inbRow := &model.InboxItem{
+		ID:          p.inboxID,
+		Kind:        string(inbox.KindChoice),
+		State:       string(inbox.StatePending),
+		BotID:       p.inboxBotID,
+		SessionID:   p.inboxSessID,
+		RunID:       p.inboxRunID,
+		Title:       p.inboxTitle,
+		Summary:     p.inboxSumm,
+		PayloadJSON: string(normPayload),
+		ArgsHash:    &digest,
+		Revision:    1,
+		CreatedAt:   now,
+	}
+	if err := tx.InboxItem.WithContext(ctx).Create(inbRow); err != nil {
+		return res, nil, err
+	}
+
+	inboxIDCopy := p.inboxID
+	linkRow := &model.WorkItemLink{
+		ID:          p.linkID,
+		ItemID:      p.itemRow.ID,
+		LinkKind:    string(LinkKindInboxItem),
+		TargetRef:   p.inboxID,
+		InboxItemID: &inboxIDCopy,
+		Label:       p.question,
+		CreatedAt:   now,
+	}
+	if err := tx.WorkItemLink.WithContext(ctx).Create(linkRow); err != nil {
+		return res, nil, err
+	}
+
+	itemEvent := p.newItemEv
+	if !p.isNewItem {
+		if Status(p.itemRow.Status) == StatusWaiting {
+			p.itemRow.WaitingNote = nil
+		}
+		p.itemRow.Status = string(StatusNeedsYou)
+		p.itemRow.ClosedAt = nil
+		p.itemRow.Revision++
+		p.itemRow.UpdatedAt = now
+		if _, err := tx.WorkItem.WithContext(ctx).
+			Where(tx.WorkItem.ID.Eq(p.itemRow.ID)).
+			UpdateSimple(
+				tx.WorkItem.Status.Value(p.itemRow.Status),
+				dalfield.NullableString(tx.WorkItem.WaitingNote, p.itemRow.WaitingNote),
+				tx.WorkItem.ClosedAt.Null(),
+				tx.WorkItem.Revision.Value(p.itemRow.Revision),
+				tx.WorkItem.UpdatedAt.Value(now),
+			); err != nil {
+			return res, nil, err
+		}
+		rev := p.itemRow.Revision
+		itemEvent = dal.OutboxEvent{
+			Entity:   "work_item",
+			Action:   dal.ChangeActionStateChanged,
+			EntityID: p.itemRow.ID,
+			Scope:    workItemScope(p.itemRow),
+			Revision: &rev,
+			Patch:    workItemNeedsYouPatch{Status: StatusNeedsYou, InboxItemID: p.inboxID},
+		}
+	}
+
+	inbRev := int64(1)
+	inbScope := map[string]string{"bot_id": p.inboxBotID}
+	if p.inboxSessID != nil {
+		inbScope["session_id"] = *p.inboxSessID
+	}
+	events = append(events,
+		dal.OutboxEvent{
+			Entity:   "inbox",
+			Action:   dal.ChangeActionCreated,
+			EntityID: p.inboxID,
+			Scope:    inbScope,
+			Revision: &inbRev,
+			Patch:    inbox.CreatedPatch{Kind: inbox.KindChoice, State: inbox.StatePending, Title: inbRow.Title},
+		},
+		itemEvent,
+	)
+
+	res.comment = cmtRow
+	res.inboxItem = inbRow
+	res.link = linkRow
+	return res, events, nil
+}
+
 // AskOnWorkItem executes the unified Needs you ask transaction:
-//   - When in.ItemID is provided, it asserts caller write scope (covering all 3
-//     hierarchy levels and tightened Swarm ownership) and attaches the question
+//   - When in.ItemID is provided, it asserts caller write scope (Bot ownership,
+//     explicit work_item_shares, or Swarm ownership) and attaches the question
 //     to that work item.
 //   - When in.ItemID is omitted, it atomically creates a new work item bound to
 //     the caller's Bot and Session in the same write transaction.
@@ -150,20 +379,12 @@ func (s *Service) AskOnWorkItem(
 	if opts == nil {
 		opts = []AskOption{}
 	}
-	var recommended *string
-	if in.Recommended != nil && strings.TrimSpace(*in.Recommended) != "" {
-		rec := strings.TrimSpace(*in.Recommended)
-		recommended = &rec
-	}
 	for i := range opts {
 		if strings.TrimSpace(opts[i].ID) == "" {
 			opts[i].ID = fmt.Sprintf("opt_%d", i+1)
 		}
-		if opts[i].Recommended && recommended == nil {
-			lbl := opts[i].Label
-			recommended = &lbl
-		}
 	}
+	recommended := resolveAskRecommended(in.Recommended, opts)
 
 	var targetID string
 	if in.ItemID != nil && strings.TrimSpace(*in.ItemID) != "" {
@@ -280,89 +501,6 @@ func (s *Service) AskOnWorkItem(
 			}
 		}
 
-		var events []dal.OutboxEvent
-		if targetID != "" {
-			supEvs, supIDs, sErr := supersedeOrVoidOpenAsksInTx(
-				ctx, tx, itemRow.ID, AskStateSuperseded, "superseded_by_new_ask", now,
-			)
-			if sErr != nil {
-				return nil, sErr
-			}
-			events = append(events, supEvs...)
-			supersededIDs = supIDs
-		}
-
-		askPayload := AskPayload{
-			CommentID:   commentID,
-			InboxItemID: inboxID,
-			Question:    question,
-			Options:     opts,
-			Recommended: recommended,
-			State:       AskStateOpen,
-			MultiSelect: in.MultiSelect,
-			CreatedAt:   now,
-		}
-		askBytes, err := inbox.EncodeJSONNoEscape(askPayload)
-		if err != nil {
-			return nil, err
-		}
-		askStr := string(askBytes)
-		authorBot := caller.BotID
-		cmtRow := &model.WorkItemComment{
-			ID:              commentID,
-			ItemID:          itemRow.ID,
-			AuthorKind:      string(CommentAuthorBot),
-			AuthorBotID:     &authorBot,
-			Kind:            string(CommentKindAsk),
-			Body:            noteBody,
-			AttachmentsJSON: "[]",
-			AskJSON:         &askStr,
-			CreatedAt:       now,
-		}
-		if err := tx.WorkItemComment.WithContext(ctx).Create(cmtRow); err != nil {
-			return nil, err
-		}
-
-		var ctxPtr *string
-		if noteBody != "" {
-			ctxPtr = &noteBody
-		}
-		allowNote := true
-		itemIDCopy := itemRow.ID
-		commentIDCopy := commentID
-		rawInboxPayload, err := inbox.MarshalCanonicalJSON(struct {
-			ItemID      *string              `json:"item_id,omitempty"`
-			WorkItemID  *string              `json:"work_item_id,omitempty"`
-			CommentID   *string              `json:"comment_id,omitempty"`
-			Question    string               `json:"question"`
-			Context     *string              `json:"context,omitempty"`
-			Recommended *string              `json:"recommended,omitempty"`
-			MultiSelect bool                 `json:"multi_select"`
-			Options     []inbox.ChoiceOption `json:"options"`
-			AllowNote   *bool                `json:"allow_note,omitempty"`
-		}{
-			ItemID:      &itemIDCopy,
-			WorkItemID:  &itemIDCopy,
-			CommentID:   &commentIDCopy,
-			Question:    question,
-			Context:     ctxPtr,
-			Recommended: recommended,
-			MultiSelect: in.MultiSelect,
-			Options:     askOptionsToInboxOptions(opts),
-			AllowNote:   &allowNote,
-		})
-		if err != nil {
-			return nil, err
-		}
-		normPayload, err := inbox.ValidatePayload(inbox.KindChoice, json.RawMessage(rawInboxPayload))
-		if err != nil {
-			return nil, err
-		}
-		digest, err := inbox.ComputeArgsHash(inbox.KindChoice, normPayload)
-		if err != nil {
-			return nil, err
-		}
-
 		var inbSessID *string
 		if strings.TrimSpace(caller.SessionID) != "" {
 			if _, sErr := tx.Session.WithContext(ctx).Where(tx.Session.ID.Eq(strings.TrimSpace(caller.SessionID))).First(); sErr == nil {
@@ -380,92 +518,44 @@ func (s *Service) AskOnWorkItem(
 				inbRunID = &rid
 			}
 		}
+		var ctxPtr *string
+		if noteBody != "" {
+			ctxPtr = &noteBody
+		}
+		allowNote := true
 		summary := truncateAskRunes(question, 200)
 		if noteBody != "" {
 			summary = noteBody
 		}
-		inbRow := &model.InboxItem{
-			ID:          inboxID,
-			Kind:        string(inbox.KindChoice),
-			State:       string(inbox.StatePending),
-			BotID:       caller.BotID,
-			SessionID:   inbSessID,
-			RunID:       inbRunID,
-			Title:       truncateAskRunes(question, 120),
-			Summary:     summary,
-			PayloadJSON: string(normPayload),
-			ArgsHash:    &digest,
-			Revision:    1,
-			CreatedAt:   now,
+		res, events, pErr := persistAskAndChoiceCardInTx(ctx, tx, askPersistParams{
+			itemRow:     itemRow,
+			isNewItem:   targetID == "",
+			newItemEv:   itemEvent,
+			inboxID:     inboxID,
+			commentID:   commentID,
+			linkID:      linkID,
+			question:    question,
+			commentBody: noteBody,
+			contextNote: ctxPtr,
+			options:     opts,
+			recommended: recommended,
+			multiSelect: in.MultiSelect,
+			allowNote:   &allowNote,
+			authorBotID: caller.BotID,
+			inboxBotID:  caller.BotID,
+			inboxSessID: inbSessID,
+			inboxRunID:  inbRunID,
+			inboxTitle:  truncateAskRunes(question, 120),
+			inboxSumm:   summary,
+		}, now)
+		if pErr != nil {
+			return nil, pErr
 		}
-		if err := tx.InboxItem.WithContext(ctx).Create(inbRow); err != nil {
-			return nil, err
-		}
-
-		linkRow := &model.WorkItemLink{
-			ID:          linkID,
-			ItemID:      itemRow.ID,
-			LinkKind:    string(LinkKindInboxItem),
-			TargetRef:   inboxID,
-			InboxItemID: &inboxID,
-			Label:       question,
-			CreatedAt:   now,
-		}
-		if err := tx.WorkItemLink.WithContext(ctx).Create(linkRow); err != nil {
-			return nil, err
-		}
-
-		if targetID != "" {
-			if Status(itemRow.Status) == StatusWaiting {
-				itemRow.WaitingNote = nil
-			}
-			itemRow.Status = string(StatusNeedsYou)
-			itemRow.ClosedAt = nil
-			itemRow.Revision++
-			itemRow.UpdatedAt = now
-			if _, err := tx.WorkItem.WithContext(ctx).
-				Where(tx.WorkItem.ID.Eq(itemRow.ID)).
-				UpdateSimple(
-					tx.WorkItem.Status.Value(itemRow.Status),
-					nullableStringAssign(tx.WorkItem.WaitingNote, itemRow.WaitingNote),
-					tx.WorkItem.ClosedAt.Null(),
-					tx.WorkItem.Revision.Value(itemRow.Revision),
-					tx.WorkItem.UpdatedAt.Value(now),
-				); err != nil {
-				return nil, err
-			}
-			rev := itemRow.Revision
-			itemEvent = dal.OutboxEvent{
-				Entity:   "work_item",
-				Action:   dal.ChangeActionStateChanged,
-				EntityID: itemRow.ID,
-				Scope:    workItemScope(itemRow),
-				Revision: &rev,
-				Patch:    workItemNeedsYouPatch{Status: StatusNeedsYou, InboxItemID: inboxID},
-			}
-		}
-
 		persistedItem = itemRow
-		persistedComment = cmtRow
-		persistedInbox = inbRow
-		persistedLink = linkRow
-
-		inbRev := int64(1)
-		inbScope := map[string]string{"bot_id": caller.BotID}
-		if inbSessID != nil {
-			inbScope["session_id"] = *inbSessID
-		}
-		events = append(events,
-			dal.OutboxEvent{
-				Entity:   "inbox",
-				Action:   dal.ChangeActionCreated,
-				EntityID: inboxID,
-				Scope:    inbScope,
-				Revision: &inbRev,
-				Patch:    inbox.CreatedPatch{Kind: inbox.KindChoice, State: inbox.StatePending, Title: inbRow.Title},
-			},
-			itemEvent,
-		)
+		persistedComment = res.comment
+		persistedInbox = res.inboxItem
+		persistedLink = res.link
+		supersededIDs = res.supersededIDs
 		return events, nil
 	})
 	if err != nil {

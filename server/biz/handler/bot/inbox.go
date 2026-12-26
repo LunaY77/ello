@@ -53,14 +53,15 @@ func (h *Handler) GetInboxItem(ctx context.Context, c *app.RequestContext) {
 // ResolveInboxItem handles POST /v1/inbox/:item_id/resolve.
 func (h *Handler) ResolveInboxItem(ctx context.Context, c *app.RequestContext) {
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, c *app.RequestContext, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (any, error) {
-		in, kind, err := buildInboxResolveInput(req, fields)
+		itemID := req.GetItemId()
+		expectedWorkItemID := h.lookupChoiceBoundWorkItemID(ctx, inbox.Kind(trimmed(req.GetKind())), itemID, req.GetAttachments())
+		in, kind, err := buildInboxResolveInput(req, fields, expectedWorkItemID)
 		if err != nil {
 			return nil, err
 		}
 		if err := validateInboxIdempotencyHeader(c, kind); err != nil {
 			return nil, err
 		}
-		itemID := req.GetItemId()
 		if kind == inbox.KindChoice && h.items != nil {
 			return h.items.ResolveChoiceInbox(ctx, h.inbox, itemID, in, h.waiters)
 		}
@@ -139,9 +140,20 @@ func validateInboxIdempotencyHeader(c *app.RequestContext, kind inbox.Kind) erro
 	return nil
 }
 
-func buildInboxResolveInput(req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (inbox.ResolveInput, inbox.Kind, error) {
+func (h *Handler) lookupChoiceBoundWorkItemID(ctx context.Context, kind inbox.Kind, inboxItemID string, attachments []string) string {
+	if kind != inbox.KindChoice || len(attachments) == 0 || h.inbox == nil {
+		return ""
+	}
+	item, err := h.inbox.GetItem(ctx, inboxItemID)
+	if err != nil || item == nil {
+		return ""
+	}
+	return inbox.ExtractChoiceWorkItemID(item.Payload)
+}
+
+func buildInboxResolveInput(req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet, expectedWorkItemID string) (inbox.ResolveInput, inbox.Kind, error) {
 	kind := inbox.Kind(trimmed(req.GetKind()))
-	decision, err := buildKindSpecificDecision(kind, req, fields)
+	decision, err := buildKindSpecificDecision(kind, req, fields, expectedWorkItemID)
 	if err != nil {
 		return inbox.ResolveInput{}, "", err
 	}
@@ -182,7 +194,7 @@ func rejectDisallowedFields(fields pack.FieldSet, allowed ...string) error {
 	return nil
 }
 
-func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet) (any, error) {
+func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRequest, fields pack.FieldSet, expectedWorkItemID string) (any, error) {
 	switch kind {
 	case inbox.KindCmd:
 		if err := rejectDisallowedFields(fields, "decision", "remember_scope"); err != nil {
@@ -200,7 +212,7 @@ func buildKindSpecificDecision(kind inbox.Kind, req *botmodel.ResolveInboxItemRe
 		if fields.Has("attachments") && fields.IsNull("attachments") {
 			return nil, errno.ValidationError.WithMessage(`field "attachments" must not be null.`)
 		}
-		attachments, aErr := inbox.ValidateAttachmentRefs(req.GetAttachments(), "")
+		attachments, aErr := inbox.ValidateAttachmentRefs(req.GetAttachments(), expectedWorkItemID)
 		if aErr != nil {
 			return nil, aErr
 		}

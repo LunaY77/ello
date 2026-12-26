@@ -115,50 +115,30 @@ func (h *Handler) GetBot(ctx context.Context, c *app.RequestContext) {
 // UpdateBot handles PATCH /v1/bots/:bot_id.
 func (h *Handler) UpdateBot(ctx context.Context, c *app.RequestContext) {
 	pack.RunJSONPatch(ctx, c, func(ctx context.Context, _ *app.RequestContext, req *botmodel.UpdateBotRequest, fields pack.FieldSet) (*botsvc.View, error) {
-		var allowedSkillsPtr *[]string
-		if fields.Has("allowed_skills") && !fields.IsNull("allowed_skills") {
-			skills := req.GetAllowedSkills()
-			if skills == nil {
-				skills = []string{}
-			}
-			allowedSkillsPtr = &skills
-		}
-		var projectIDsPtr *[]string
-		if fields.Has("project_ids") && !fields.IsNull("project_ids") {
-			pids := req.GetProjectIds()
-			if pids == nil {
-				pids = []string{}
-			}
-			projectIDsPtr = &pids
-		}
 		return h.bots.Update(ctx, req.GetBotId(), botsvc.UpdateBotInput{
 			ExpectedRevision:      req.GetExpectedRevision(),
 			Name:                  req.Name,
 			Role:                  req.Role,
 			Icon:                  req.Icon,
 			Color:                 req.Color,
-			SetAvatarRef:          fields.Has("avatar_ref"),
-			AvatarRef:             req.AvatarRef,
+			AvatarRef:             pack.PatchPtr(fields, "avatar_ref", req.AvatarRef),
 			Enabled:               req.Enabled,
 			Paused:                req.Paused,
 			Muted:                 req.Muted,
 			DefaultHarnessID:      req.DefaultHarnessId,
-			SetDefaultModel:       fields.Has("default_model"),
-			DefaultModel:          req.DefaultModel,
-			SetFallbackModel:      fields.Has("fallback_model"),
-			FallbackModel:         req.FallbackModel,
+			DefaultModel:          pack.PatchPtr(fields, "default_model", req.DefaultModel),
+			FallbackModel:         pack.PatchPtr(fields, "fallback_model", req.FallbackModel),
 			DefaultEffort:         req.DefaultEffort,
 			DefaultFast:           req.DefaultFast,
 			DefaultPermissionMode: req.DefaultPermissionMode,
 			ComputerTarget:        req.ComputerTarget,
 			WhoCanAsk:             req.WhoCanAsk,
-			AllowedSkills:         allowedSkillsPtr,
+			AllowedSkills:         pack.PatchSlice(fields, "allowed_skills", req.GetAllowedSkills()),
 			PatrolConfig:          toBotPatrolConfig(req.PatrolConfig),
 			MemTidyConfig:         toBotMemTidyConfig(req.MemTidyConfig),
 			NotifyPrefs:           toBotNotifyPrefs(req.NotifyPrefs),
-			ProjectIDs:            projectIDsPtr,
-			SetFolderID:           fields.Has("folder_id"),
-			FolderID:              req.FolderId,
+			ProjectIDs:            pack.PatchSlice(fields, "project_ids", req.GetProjectIds()),
+			FolderID:              pack.PatchPtr(fields, "folder_id", req.FolderId),
 			FolderPosition:        req.FolderPosition,
 		})
 	})

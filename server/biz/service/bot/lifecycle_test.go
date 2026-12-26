@@ -250,7 +250,7 @@ func TestResetHomeSessionForceStopCancelsRunsClearsQueueArchivesBtwAndRevertsNee
 	}
 
 	// Seed pending run_queue_items on oldHomeID.
-	queueID := constants.MustNewPrefixedID("rqi_")
+	queueID := constants.MustNewPrefixedID(constants.PrefixRunQueue)
 	if err := db.WriterQuery.RunQueueItem.WithContext(ctx).Create(&model.RunQueueItem{
 		ID:           queueID,
 		SessionID:    oldHomeID,

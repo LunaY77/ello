@@ -1,6 +1,7 @@
 package workitem
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,13 +12,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/bot/memory"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/keylock"
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
@@ -31,11 +33,13 @@ const (
 )
 
 // ArtifactStore manages shared non-code deliverables under
-// <itemsRoot>/<item_id>/artifacts/ using Go 1.25 os.OpenRoot containment and
-// cross-platform symlink/NTFS-junction guards.
+// <itemsRoot>/<item_id>/artifacts/ using Go 1.25 os.OpenRoot containment,
+// cross-platform symlink/NTFS-junction guards, and per-item keylock
+// serialization for .manifest.json read-modify-write updates.
 type ArtifactStore struct {
 	baseDir string
 	sandbox *memory.RootSandbox
+	locks   *keylock.Map[string]
 }
 
 type artifactManifest struct {
@@ -61,7 +65,15 @@ func NewArtifactStore(itemsDir string) (*ArtifactStore, error) {
 	return &ArtifactStore{
 		baseDir: filepath.Clean(itemsDir),
 		sandbox: sandbox,
+		locks:   keylock.New[string](),
 	}, nil
+}
+
+func (s *ArtifactStore) lockManifest(safeItemID string) func() {
+	if s.locks == nil {
+		return func() {}
+	}
+	return s.locks.Lock(safeItemID)
 }
 
 // DirForItem returns the canonical absolute directory path
@@ -226,6 +238,9 @@ func (s *ArtifactStore) Register(
 	digest := hex.EncodeToString(sum[:])
 	effectiveCT := classifySafeUploadMIME(path.Base(relPath), in.ContentType, data)
 
+	unlock := s.lockManifest(safeItemID)
+	defer unlock()
+
 	manifest := s.loadManifest(safeItemID)
 	entry := manifest.Entries[relPath]
 	if lbl := strings.TrimSpace(in.Label); lbl != "" {
@@ -277,7 +292,9 @@ func (s *ArtifactStore) List(
 		return nil, "", err
 	}
 	dirPath := filepath.Join(s.baseDir, safeItemID, "artifacts")
+	unlock := s.lockManifest(safeItemID)
 	manifest := s.loadManifest(safeItemID)
+	unlock()
 	seen := make(map[string]struct{})
 	out := make([]ArtifactView, 0)
 
@@ -327,8 +344,8 @@ func (s *ArtifactStore) List(
 		}
 	}
 
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Path < out[j].Path
+	slices.SortFunc(out, func(a, b ArtifactView) int {
+		return cmp.Compare(a.Path, b.Path)
 	})
 	return out, dirPath, nil
 }
@@ -419,7 +436,9 @@ func (s *ArtifactStore) Metadata(
 	if err != nil {
 		return nil, err
 	}
+	unlock := s.lockManifest(safeItemID)
 	manifest := s.loadManifest(safeItemID)
+	unlock()
 	meta := manifest.Entries[relPath]
 
 	source := ArtifactSourceArtifacts

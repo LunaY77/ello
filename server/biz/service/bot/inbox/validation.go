@@ -951,6 +951,28 @@ func validateAllowDenyResolution(kind Kind, raw json.RawMessage) (State, Resolut
 	return state, outcome, json.RawMessage(out), nil
 }
 
+// ExtractChoiceWorkItemID returns the bound work_item_id (or alternate alias
+// item_id) recorded inside a stored choice Inbox payload, or "" when unbound.
+func ExtractChoiceWorkItemID(storedPayload json.RawMessage) string {
+	if len(bytes.TrimSpace(storedPayload)) == 0 {
+		return ""
+	}
+	var cp struct {
+		WorkItemID *string `json:"work_item_id"`
+		ItemID     *string `json:"item_id"`
+	}
+	if err := json.Unmarshal(storedPayload, &cp); err != nil {
+		return ""
+	}
+	if cp.WorkItemID != nil && strings.TrimSpace(*cp.WorkItemID) != "" {
+		return strings.TrimSpace(*cp.WorkItemID)
+	}
+	if cp.ItemID != nil && strings.TrimSpace(*cp.ItemID) != "" {
+		return strings.TrimSpace(*cp.ItemID)
+	}
+	return ""
+}
+
 func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
 	var r struct {
 		Kind              string   `json:"kind"`
@@ -973,7 +995,8 @@ func validateChoiceResolution(raw, storedPayload json.RawMessage) (State, Resolu
 		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid choice resolution: %v", err))
 	}
 	if len(r.Attachments) > 0 {
-		cleanAttachments, aErr := ValidateAttachmentRefs(r.Attachments, "")
+		expectedItemID := ExtractChoiceWorkItemID(storedPayload)
+		cleanAttachments, aErr := ValidateAttachmentRefs(r.Attachments, expectedItemID)
 		if aErr != nil {
 			return "", "", nil, aErr
 		}

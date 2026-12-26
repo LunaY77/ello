@@ -395,21 +395,21 @@ func (e *Engine) validateMergedInternalUpdateACLs(
 	in UpdateAutomationInput,
 ) error {
 	effProj := ports.CleanOptionalText(cur.ProjectID)
-	if in.SetProjectID {
-		effProj = ports.CleanOptionalText(in.ProjectID)
+	if in.ProjectID.Set {
+		effProj = ports.CleanOptionalText(in.ProjectID.Ptr())
 	}
 	effWT := ports.CleanOptionalText(cur.WorktreeID)
-	if in.SetWorktreeID {
-		effWT = ports.CleanOptionalText(in.WorktreeID)
+	if in.WorktreeID.Set {
+		effWT = ports.CleanOptionalText(in.WorktreeID.Ptr())
 	}
 	effWorkItem := ports.CleanOptionalText(cur.WorkItemID)
 	effConn := ports.CleanOptionalText(cur.TargetConnectorID)
-	if in.SetTargetConnectorID {
-		effConn = ports.CleanOptionalText(in.TargetConnectorID)
+	if in.TargetConnectorID.Set {
+		effConn = ports.CleanOptionalText(in.TargetConnectorID.Ptr())
 	}
 	effPeer := ports.CleanOptionalText(cur.TargetPeerID)
-	if in.SetTargetPeerID {
-		effPeer = ports.CleanOptionalText(in.TargetPeerID)
+	if in.TargetPeerID.Set {
+		effPeer = ports.CleanOptionalText(in.TargetPeerID.Ptr())
 	}
 	effDelivery := DeliveryPolicy(cur.DeliveryPolicy)
 	if in.DeliveryPolicy != nil {
@@ -417,7 +417,7 @@ func (e *Engine) validateMergedInternalUpdateACLs(
 	}
 
 	var connForACL, peerForACL *string
-	if effConn != nil && (effDelivery != DeliveryNever || in.SetTargetConnectorID || in.SetTargetPeerID) {
+	if effConn != nil && (effDelivery != DeliveryNever || in.TargetConnectorID.Set || in.TargetPeerID.Set) {
 		connForACL = effConn
 		peerForACL = effPeer
 	}

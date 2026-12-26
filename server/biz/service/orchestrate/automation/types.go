@@ -7,11 +7,11 @@
 package automation
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
@@ -251,29 +251,24 @@ type CreateAutomationInput struct {
 }
 
 // UpdateAutomationInput captures optimistic-locked partial automation updates.
-// Explicit Set* flags distinguish omitted PATCH keys from explicit JSON null.
+// Nullable fields use pack.Patch[string] to distinguish omitted keys from
+// explicit JSON null clears.
 type UpdateAutomationInput struct {
-	ExpectedRevision     int64
-	Name                 *string
-	SetProjectID         bool
-	ProjectID            *string
-	SetWorktreeID        bool
-	WorktreeID           *string
-	TriggerKind          *TriggerKind
-	SetScheduleExpr      bool
-	ScheduleExpr         *string
-	Timezone             *string
-	OverlapPolicy        *OverlapPolicy
-	SetPrecheckCmd       bool
-	PrecheckCmd          *string
-	PrecheckTimeoutS     *int64
-	Prompt               *string
-	DeliveryPolicy       *DeliveryPolicy
-	SetTargetConnectorID bool
-	TargetConnectorID    *string
-	SetTargetPeerID      bool
-	TargetPeerID         *string
-	Enabled              *bool
+	ExpectedRevision  int64
+	Name              *string
+	ProjectID         pack.Patch[string]
+	WorktreeID        pack.Patch[string]
+	TriggerKind       *TriggerKind
+	ScheduleExpr      pack.Patch[string]
+	Timezone          *string
+	OverlapPolicy     *OverlapPolicy
+	PrecheckCmd       pack.Patch[string]
+	PrecheckTimeoutS  *int64
+	Prompt            *string
+	DeliveryPolicy    *DeliveryPolicy
+	TargetConnectorID pack.Patch[string]
+	TargetPeerID      pack.Patch[string]
+	Enabled           *bool
 }
 
 // ListAutomationsOptions configures cursor-paginated automation listing.
@@ -337,29 +332,6 @@ type automationRunOutboxPatch struct {
 	DurationMS      *int64  `json:"duration_ms,omitempty"`
 	ErrorCode       *string `json:"error_code,omitempty"`
 	ErrorMessage    *string `json:"error_message,omitempty"`
-}
-
-// EncodePairCursor encodes a (timestamp, id) keyset pagination pair using
-// standard URL-safe base64.
-func EncodePairCursor(ts, entityID string) string {
-	return base64.URLEncoding.EncodeToString([]byte(ts + "|" + entityID))
-}
-
-// DecodePairCursor decodes a URL-safe base64 keyset cursor into (ts, id),
-// returning 400 invalid cursor error when malformed or tampered.
-func DecodePairCursor(cursor string) (ts, entityID string, hasCursor bool, err error) {
-	if cursor == "" {
-		return "", "", false, nil
-	}
-	raw, decErr := base64.URLEncoding.DecodeString(cursor)
-	if decErr != nil {
-		return "", "", false, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-	}
-	parts := strings.Split(string(raw), "|")
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return "", "", false, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-	}
-	return parts[0], parts[1], true, nil
 }
 
 func isValidTriggerKind(k TriggerKind) bool {

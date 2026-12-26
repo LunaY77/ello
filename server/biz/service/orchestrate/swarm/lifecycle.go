@@ -524,7 +524,7 @@ func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.
 				continue
 			}
 		}
-		converged, releasedDispID, resolvedWaits, cErr := s.convergeOrphanTaskToFailed(ctx, row.ID)
+		converged, failedTask, releasedDispID, resJSON, resolvedWaits, cErr := s.convergeOrphanTaskToFailed(ctx, row.ID)
 		if cErr != nil || !converged {
 			continue
 		}
@@ -532,10 +532,17 @@ func (s *Service) reconcileOrphanRows(ctx context.Context, runningRows []*model.
 		if releasedDispID != "" {
 			s.releaseExternalLeases(ctx, releasedDispID)
 		}
-		_, _ = s.wakeTaskWaiters(row, SwarmTaskFailed, "")
-		if s.eventWaits != nil && len(resolvedWaits) > 0 {
-			s.eventWaits.DispatchResolvedWakes(ctx, resolvedWaits, OrphanTaskFailureSummary)
+		workerBot := ""
+		if failedTask.AssignedBotID != nil {
+			workerBot = strings.TrimSpace(*failedTask.AssignedBotID)
 		}
+		coordNotified := false
+		if nErr := s.notifyCoordinatorSettled(ctx, failedTask, releasedDispID, sid, workerBot, SwarmTaskFailed, &resJSON); nErr != nil {
+			s.logger.Warn("swarm: notify coordinator on orphan failure failed", "task_id", failedTask.ID, "err", nErr)
+		} else if strings.TrimSpace(failedTask.CoordinatorSessionID) != "" && failedTask.CoordinatorSessionID != sid {
+			coordNotified = true
+		}
+		s.dispatchNonDuplicateEventWaits(ctx, resolvedWaits, failedTask.CoordinatorSessionID, coordNotified, OrphanTaskFailureSummary)
 	}
 	return recoveredIDs, nil
 }
@@ -566,19 +573,20 @@ func (s *Service) hasTerminatedRunEvidence(ctx context.Context, task *model.Dele
 	return false, nil
 }
 
-func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string) (bool, string, []ports.ResolvedEventWait, error) {
+func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string) (bool, *model.DelegationTask, string, string, []ports.ResolvedEventWait, error) {
 	now := s.db.NowISO()
 	resBytes, err := ports.MarshalJSONNoEscape(struct {
 		FailureSummary  string `json:"failure_summary"`
 		OrphanRecovered bool   `json:"orphan_recovered"`
 	}{FailureSummary: OrphanTaskFailureSummary, OrphanRecovered: true})
 	if err != nil {
-		return false, "", nil, err
+		return false, nil, "", "", nil, err
 	}
 	resStr := string(resBytes)
 
 	var (
 		converged      bool
+		failedTask     *model.DelegationTask
 		releasedDispID string
 		resolvedWaits  []ports.ResolvedEventWait
 	)
@@ -601,6 +609,11 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 			); uErr != nil {
 			return nil, uErr
 		}
+		task.Status = string(SwarmTaskFailed)
+		task.ResultJSON = &resStr
+		task.Revision = nextRev
+		task.UpdatedAt = now
+		failedTask = task
 		events := []dal.OutboxEvent{{
 			Entity: "swarm_task", Action: dal.ChangeActionUpdated, EntityID: task.ID,
 			Scope: swarmTaskOutboxScope(task), Revision: &nextRev,
@@ -651,7 +664,7 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 		converged = true
 		return events, nil
 	})
-	return converged, releasedDispID, resolvedWaits, err
+	return converged, failedTask, releasedDispID, resStr, resolvedWaits, err
 }
 
 func (s *Service) dispatchToScheduler(

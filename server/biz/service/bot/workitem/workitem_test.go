@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1272,5 +1273,172 @@ func TestSharedArtifactsStoreRegisterListMetadataAndCompatibility(t *testing.T) 
 		}); !errors.Is(err, errno.WorkspaceInvalidPath) {
 			t.Errorf("RegisterArtifact(%q): expected InvalidPathSegment, got %v", bad, err)
 		}
+	}
+}
+
+func TestArtifactStoreConcurrentRegisterManifestRaceFree(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	t.Setenv("HOME", dataDir)
+	t.Setenv("USERPROFILE", dataDir)
+
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := db.NowISO()
+	if err := db.WriterQuery.Bot.WithContext(ctx).Create(&model.Bot{
+		ID:                    "bot_art_race",
+		Name:                  "RaceArtBot",
+		NameKey:               "raceartbot",
+		Role:                  "Engineer",
+		DefaultHarnessID:      "native",
+		DefaultEffort:         "medium",
+		DefaultPermissionMode: "accept_edits",
+		ComputerTarget:        "local",
+		WhoCanAsk:             "owner_only",
+		Enabled:               1,
+		Revision:              1,
+		CreatedAt:             now,
+		UpdatedAt:             now,
+	}); err != nil {
+		t.Fatalf("seed bot: %v", err)
+	}
+
+	svc, err := workitem.NewService(db, filepath.Join(dataDir, "attachments"), nil)
+	if err != nil {
+		t.Fatalf("workitem.NewService: %v", err)
+	}
+	item, err := svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID: "bot_art_race",
+		Title:      "Concurrent manifest write guard",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	const workers = 12
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	errs := make([]error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			_, errs[idx] = svc.RegisterArtifact(ctx, item.ID, workitem.RegisterArtifactInput{
+				Path:  fmt.Sprintf("part-%02d.txt", idx),
+				Label: fmt.Sprintf("Artifact %02d", idx),
+				Kind:  "report",
+				Data:  []byte(fmt.Sprintf("payload-%02d", idx)),
+			})
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	for i, rErr := range errs {
+		if rErr != nil {
+			t.Fatalf("worker %d RegisterArtifact failed: %v", i, rErr)
+		}
+	}
+	listed, err := svc.ListArtifacts(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("ListArtifacts: %v", err)
+	}
+	if len(listed.Artifacts) != workers {
+		t.Fatalf("expected %d artifacts preserved in .manifest.json, got %d", workers, len(listed.Artifacts))
+	}
+	for _, a := range listed.Artifacts {
+		if a.Label == "" || a.Kind != "report" {
+			t.Fatalf("manifest metadata lost for %s: %+v", a.Path, a)
+		}
+	}
+}
+
+func TestInternalGetItemResolvesThreeSegmentParentCallIDSwarmScope(t *testing.T) {
+	ctx := context.Background()
+	fx := newTestFixture(t)
+
+	now := fx.db.NowISO()
+	swarmID := "swm_3seg_wi_1"
+	taskID := "stask_3seg_wi_1"
+	if err := fx.db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+		ID:                   taskID,
+		SwarmID:              swarmID,
+		CoordinatorSessionID: fx.sessA,
+		Title:                "Three-segment parent_call_id scope task",
+		Status:               "running",
+		AssignedBotID:        &fx.botA,
+		AssignedSessionID:    &fx.sessA,
+		OriginBotID:          &fx.botA,
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}); err != nil {
+		t.Fatalf("seed delegation_task: %v", err)
+	}
+
+	item, err := fx.svc.CreateItem(ctx, workitem.CreateInput{
+		OwnerBotID:  fx.botA,
+		SwarmTaskID: &taskID,
+		Title:       "Swarm-scoped work item",
+	})
+	if err != nil {
+		t.Fatalf("CreateItem: %v", err)
+	}
+
+	// Bot B has a session whose ONLY Swarm membership is 3-segment parent_call_id
+	// ("swarm:<swarm_id>:<bot_id>"), with no row in delegation_tasks/delegation_dispatches.
+	sameSwarmParent := "swarm:" + swarmID + ":" + fx.botB
+	sameSwarmSess := "sess_3seg_same_wi"
+	if err := fx.db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:           sameSwarmSess,
+		SessionKind:  "project",
+		BotID:        fx.botB,
+		HarnessID:    "native",
+		Title:        "Swarm peer session",
+		ParentCallID: &sameSwarmParent,
+		Revision:     1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed sameSwarmSess: %v", err)
+	}
+
+	got, err := fx.svc.InternalGetItem(ctx, workitem.InternalCallerScope{
+		BotID:     fx.botB,
+		SessionID: sameSwarmSess,
+	}, item.ID)
+	if err != nil {
+		t.Fatalf("InternalGetItem for same-swarm 3-segment parent_call_id failed: %v", err)
+	}
+	if got.ID != item.ID {
+		t.Fatalf("got item %q, want %q", got.ID, item.ID)
+	}
+
+	// Bot C with a different 3-segment swarm ID must still be rejected with 403.
+	otherSwarmParent := "swarm:swm_other_999:" + fx.botC
+	otherSwarmSess := "sess_3seg_other_wi"
+	if err := fx.db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:           otherSwarmSess,
+		SessionKind:  "project",
+		BotID:        fx.botC,
+		HarnessID:    "native",
+		Title:        "Other swarm session",
+		ParentCallID: &otherSwarmParent,
+		Revision:     1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed otherSwarmSess: %v", err)
+	}
+	if _, err := fx.svc.InternalGetItem(ctx, workitem.InternalCallerScope{
+		BotID:     fx.botC,
+		SessionID: otherSwarmSess,
+	}, item.ID); !errors.Is(err, errno.AuthForbidden) {
+		t.Fatalf("InternalGetItem for foreign-swarm 3-segment parent_call_id = %v, want 403 auth.forbidden", err)
 	}
 }

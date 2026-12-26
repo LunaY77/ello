@@ -19,7 +19,6 @@ package inbox
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +34,7 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 // Service manages Inbox card persistence, resolution, expiry, and session
@@ -189,6 +189,8 @@ type autoBoundAskPayload struct {
 	Options     []ChoiceOption `json:"options"`
 	Recommended *string        `json:"recommended,omitempty"`
 	State       string         `json:"state"`
+	MultiSelect bool           `json:"multi_select"`
+	CreatedAt   string         `json:"created_at"`
 }
 
 func (s *Service) ensureChoiceBoundWorkItemInTx(
@@ -263,8 +265,8 @@ func (s *Service) ensureChoiceBoundWorkItemInTx(
 	if rec == nil {
 		for _, opt := range opts {
 			if opt.Recommended {
-				id := opt.ID
-				rec = &id
+				lbl := opt.Label
+				rec = &lbl
 				break
 			}
 		}
@@ -276,6 +278,8 @@ func (s *Service) ensureChoiceBoundWorkItemInTx(
 		Options:     opts,
 		Recommended: rec,
 		State:       "open",
+		MultiSelect: cp.MultiSelect,
+		CreatedAt:   now,
 	})
 	if err != nil {
 		return nil, err
@@ -315,7 +319,10 @@ func (s *Service) ensureChoiceBoundWorkItemInTx(
 	row.ArgsHash = &digest
 
 	wiRev := int64(1)
-	scope := map[string]string{"owner_bot_id": in.BotID}
+	scope := map[string]string{"bot_id": in.BotID, "item_id": workItemID}
+	if projectID != nil {
+		scope["project_id"] = *projectID
+	}
 	if validSessionID != nil {
 		scope["session_id"] = *validSessionID
 	}
@@ -424,8 +431,8 @@ func (s *Service) CountPending(ctx context.Context, botID *string) (int64, error
 
 // ListItems returns filtered, keyset-paginated Inbox items ordered by (created_at DESC, id DESC).
 func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*Page, error) {
-	limit := ClampPageLimit(opts.Limit, 50, 200)
-	curCreatedAt, curID, hasCursor, err := DecodePairCursor(opts.Cursor)
+	limit := page.ClampLimit(opts.Limit, 50, 200)
+	curCreatedAt, curID, hasCursor, err := page.DecodePairCursor(opts.Cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -460,7 +467,7 @@ func (s *Service) ListItems(ctx context.Context, opts ListOptions) (*Page, error
 	var nextCursor *string
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
-		enc := EncodeCursor(last.CreatedAt, last.ID)
+		enc := page.EncodeCursor(last.CreatedAt, last.ID)
 		nextCursor = &enc
 	}
 	return &Page{Items: items, NextCursor: nextCursor, HasMore: hasMore}, nil
@@ -1625,53 +1632,4 @@ func (r *AskWaiterRegistry) Notify(inboxItemID string, res *ResolutionResult) bo
 		}
 	}
 	return true
-}
-
-// EncodeCursor encodes cursor tuple parts into URL-safe Base64.
-func EncodeCursor(parts ...string) string {
-	return base64.URLEncoding.EncodeToString([]byte(strings.Join(parts, "|")))
-}
-
-// DecodeCursor decodes a URL-safe Base64 cursor with an exact part count.
-func DecodeCursor(cursor string, expectedParts int) ([]string, error) {
-	if cursor == "" {
-		return nil, nil
-	}
-	raw, err := base64.URLEncoding.DecodeString(cursor)
-	if err != nil {
-		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-	}
-	parts := strings.Split(string(raw), "|")
-	if len(parts) != expectedParts {
-		return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-	}
-	for _, p := range parts {
-		if p == "" {
-			return nil, errno.InvalidRequest.WithMessage("Invalid pagination cursor.")
-		}
-	}
-	return parts, nil
-}
-
-// DecodePairCursor decodes a 2-part keyset cursor (timestamp, id).
-func DecodePairCursor(cursor string) (first, second string, present bool, err error) {
-	if cursor == "" {
-		return "", "", false, nil
-	}
-	parts, err := DecodeCursor(cursor, 2)
-	if err != nil {
-		return "", "", false, err
-	}
-	return parts[0], parts[1], true, nil
-}
-
-// ClampPageLimit constrains a caller-supplied page size to [1, max], falling back to def.
-func ClampPageLimit(limit, def, max int) int {
-	if limit <= 0 {
-		return def
-	}
-	if limit > max {
-		return max
-	}
-	return limit
 }

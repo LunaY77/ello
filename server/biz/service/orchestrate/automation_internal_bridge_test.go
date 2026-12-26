@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/pack"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/automation"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/pkg/constants"
@@ -355,19 +356,19 @@ func TestInternalAutomationAssociatedResourceACLEnforcement(t *testing.T) {
 	}{
 		{
 			name: "update_unauthorized_project",
-			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, SetProjectID: true, ProjectID: &projDenied},
+			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, ProjectID: pack.PatchSet(projDenied)},
 		},
 		{
 			name: "update_unauthorized_worktree",
-			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, SetWorktreeID: true, WorktreeID: &wtDenied},
+			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, WorktreeID: pack.PatchSet(wtDenied)},
 		},
 		{
 			name: "update_unauthorized_connector",
-			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, SetTargetConnectorID: true, TargetConnectorID: &connDenied},
+			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, TargetConnectorID: pack.PatchSet(connDenied)},
 		},
 		{
 			name: "update_non_whitelisted_peer",
-			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, SetTargetPeerID: true, TargetPeerID: strPtr("peer_stranger")},
+			in:   automation.UpdateAutomationInput{ExpectedRevision: autoView.Revision, TargetPeerID: pack.PatchSet("peer_stranger")},
 		},
 	}
 	for _, tc := range updateForbiddenCases {
@@ -452,10 +453,8 @@ func TestInternalAutomationZeroBindingDefaultBotProjectVisibility(t *testing.T) 
 	}
 	if _, err := eng.InternalUpdateAutomation(ctx, scopeZeroHome, autoZero.ID, automation.UpdateAutomationInput{
 		ExpectedRevision: autoZero.Revision,
-		SetProjectID:     true,
-		ProjectID:        &projB,
-		SetWorktreeID:    true,
-		WorktreeID:       &wtB,
+		ProjectID:        pack.PatchSet(projB),
+		WorktreeID:       pack.PatchSet(wtB),
 	}); err != nil {
 		t.Fatalf("zero-binding default Bot update to unarchived project/worktree failed: %v", err)
 	}
@@ -578,17 +577,15 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 			<-start
 			_, errPeer = eng.InternalUpdateAutomation(ctx, scopeA, autoView.ID, automation.UpdateAutomationInput{
 				ExpectedRevision: 1,
-				SetTargetPeerID:  true,
-				TargetPeerID:     strPtr("peer_stranger"),
+				TargetPeerID:     pack.PatchSet("peer_stranger"),
 			})
 		}()
 		go func() {
 			defer wg.Done()
 			<-start
 			_, errConn = eng.InternalUpdateAutomation(ctx, scopeA, autoView.ID, automation.UpdateAutomationInput{
-				ExpectedRevision:     2,
-				SetTargetConnectorID: true,
-				TargetConnectorID:    &connAllowed,
+				ExpectedRevision:  2,
+				TargetConnectorID: pack.PatchSet(connAllowed),
 			})
 		}()
 		close(start)
@@ -603,9 +600,8 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 
 		// Explicitly retrying rev=2 after rev=1 committed MUST deterministically return 403 FORBIDDEN.
 		if _, rErr := eng.InternalUpdateAutomation(ctx, scopeA, autoView.ID, automation.UpdateAutomationInput{
-			ExpectedRevision:     2,
-			SetTargetConnectorID: true,
-			TargetConnectorID:    &connAllowed,
+			ExpectedRevision:  2,
+			TargetConnectorID: pack.PatchSet(connAllowed),
 		}); !errors.Is(rErr, errno.AuthForbidden) {
 			t.Fatalf("iter %d follow-up rev=2 conn patch = %v, want 403 FORBIDDEN", iter, rErr)
 		}
@@ -683,5 +679,116 @@ func TestInternalAutomationUpdateTOCTOUAndMergedFieldACLReverification(t *testin
 	}
 	if err := eng.InternalDeleteAutomation(ctx, scopeA, autoReverify.ID); !errors.Is(err, errno.AuthForbidden) {
 		t.Fatalf("post-transfer delete by former owner = %v, want 403 FORBIDDEN", err)
+	}
+}
+
+func TestInternalCreateAutomationResolvesThreeSegmentParentCallIDSwarmScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+
+	botA := seedBotAndSession(t, db, "auto-3seg-a", "native", nil, nil)
+	botB := seedBotAndSession(t, db, "auto-3seg-b", "native", nil, nil)
+	botC := seedBotAndSession(t, db, "auto-3seg-c", "native", nil, nil)
+
+	eng, err := automation.NewAutomationEngine(db, automation.WithAutomationWorkspaceRoot(t.TempDir()))
+	if err != nil {
+		t.Fatalf("NewAutomationEngine: %v", err)
+	}
+	defer eng.Close()
+
+	now := db.NowISO()
+	swarmID := "swm_3seg_auto_1"
+	taskID := "stask_3seg_auto_1"
+	if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+		ID:                   taskID,
+		SwarmID:              swarmID,
+		CoordinatorSessionID: botA.SessionID,
+		Title:                "Three-segment automation scope task",
+		Status:               "running",
+		AssignedBotID:        &botA.BotID,
+		AssignedSessionID:    &botA.SessionID,
+		OriginBotID:          &botA.BotID,
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}); err != nil {
+		t.Fatalf("seed delegation_task: %v", err)
+	}
+
+	itemID := constants.MustNewPrefixedID(constants.PrefixWorkItem)
+	if err := db.WriterQuery.WorkItem.WithContext(ctx).Create(&model.WorkItem{
+		ID:          itemID,
+		OwnerBotID:  botA.BotID,
+		SwarmTaskID: &taskID,
+		Title:       "Swarm-linked work item for automation",
+		Status:      "in_progress",
+		Priority:    "p2",
+		Revision:    1,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}); err != nil {
+		t.Fatalf("seed work_item: %v", err)
+	}
+
+	// Bot B joins the same Swarm solely via 3-segment sessions.parent_call_id ("swarm:<swarm_id>:<bot_id>").
+	sameParent := "swarm:" + swarmID + ":" + botB.BotID
+	sameSessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	if err := db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:           sameSessID,
+		SessionKind:  "project",
+		BotID:        botB.BotID,
+		HarnessID:    "native",
+		Title:        "Bot B swarm peer session",
+		ParentCallID: &sameParent,
+		Revision:     1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed sameSessID: %v", err)
+	}
+
+	scopeSameSwarm := ports.CallerScope{
+		RunID:     "run_3seg_b",
+		SessionID: sameSessID,
+		BotID:     botB.BotID,
+	}
+	if _, err := eng.InternalCreateAutomation(ctx, scopeSameSwarm, automation.CreateAutomationInput{
+		Name:        "Same Swarm 3-Segment Auto",
+		WorkItemID:  &itemID,
+		TriggerKind: automation.TriggerManual,
+		Prompt:      "Follow up swarm item",
+	}); err != nil {
+		t.Fatalf("InternalCreateAutomation with matching 3-segment parent_call_id failed: %v", err)
+	}
+
+	// Bot C with a foreign 3-segment swarm ID must be rejected with 403.
+	otherParent := "swarm:swm_foreign_999:" + botC.BotID
+	otherSessID := constants.MustNewPrefixedID(constants.PrefixSession)
+	if err := db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+		ID:           otherSessID,
+		SessionKind:  "project",
+		BotID:        botC.BotID,
+		HarnessID:    "native",
+		Title:        "Bot C foreign swarm session",
+		ParentCallID: &otherParent,
+		Revision:     1,
+		CreatedAt:    now,
+		UpdatedAt:    now,
+	}); err != nil {
+		t.Fatalf("seed otherSessID: %v", err)
+	}
+	scopeOtherSwarm := ports.CallerScope{
+		RunID:     "run_3seg_c",
+		SessionID: otherSessID,
+		BotID:     botC.BotID,
+	}
+	if _, err := eng.InternalCreateAutomation(ctx, scopeOtherSwarm, automation.CreateAutomationInput{
+		Name:        "Foreign Swarm 3-Segment Auto",
+		WorkItemID:  &itemID,
+		TriggerKind: automation.TriggerManual,
+		Prompt:      "Should be forbidden",
+	}); !errors.Is(err, errno.AuthForbidden) {
+		t.Fatalf("InternalCreateAutomation with foreign 3-segment parent_call_id = %v, want 403 auth.forbidden", err)
 	}
 }

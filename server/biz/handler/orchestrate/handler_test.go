@@ -393,7 +393,7 @@ func TestUnifiedDelegateMailAndSwarmReadRoutes(t *testing.T) {
 	if spawnRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/delegate/start = %d, want 200: %s", spawnRec.Code, spawnRec.Body.String())
 	}
-	var spResp InternalSwarmSpawnResponse
+	var spResp DelegateStartResponse
 	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spResp); err != nil || spResp.Task == nil || spResp.Dispatch == nil {
 		t.Fatalf("unmarshal delegate start resp: %v (%s)", err, spawnRec.Body.String())
 	}
@@ -411,7 +411,7 @@ func TestUnifiedDelegateMailAndSwarmReadRoutes(t *testing.T) {
 	if reassRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/delegate/followup = %d, want 200: %s", reassRec.Code, reassRec.Body.String())
 	}
-	var reassResp InternalSwarmReassignResponse
+	var reassResp DelegateFollowupResponse
 	if err := json.Unmarshal(reassRec.Body.Bytes(), &reassResp); err != nil {
 		t.Fatalf("unmarshal followup: %v", err)
 	}
@@ -436,13 +436,13 @@ func TestUnifiedDelegateMailAndSwarmReadRoutes(t *testing.T) {
 	if delStartRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/delegate/start = %d, want 200: %s", delStartRec.Code, delStartRec.Body.String())
 	}
-	var sp2 InternalSwarmSpawnResponse
+	var sp2 DelegateStartResponse
 	_ = json.Unmarshal(delStartRec.Body.Bytes(), &sp2)
 	if rec := doJSON(env.engine, http.MethodPost, "/v1/delegate/followup",
 		`{"task_id":"`+sp2.Task.ID+`","instruction":"Add details","dispatch_run":false}`, leadHdr); rec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/delegate/followup = %d, want 200: %s", rec.Code, rec.Body.String())
 	} else {
-		var fuResp InternalSwarmReassignResponse
+		var fuResp DelegateFollowupResponse
 		_ = json.Unmarshal(rec.Body.Bytes(), &fuResp)
 		if fuResp.Dispatch.ID != "" {
 			d := fuResp.Dispatch
@@ -500,7 +500,7 @@ func TestUnifiedDelegateMailAndSwarmReadRoutes(t *testing.T) {
 	if askRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/mail/ask = %d, want 200: %s", askRec.Code, askRec.Body.String())
 	}
-	var askResp InternalMailAskResponse
+	var askResp MailAskResponse
 	_ = json.Unmarshal(askRec.Body.Bytes(), &askResp)
 
 	devHdr := authHeader("dev-run")
@@ -533,7 +533,7 @@ func TestUnifiedRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
 	if spRec.Code != http.StatusOK {
 		t.Fatalf("seed Swarm B task: %d %s", spRec.Code, spRec.Body.String())
 	}
-	var spB InternalSwarmSpawnResponse
+	var spB DelegateStartResponse
 	if err := json.Unmarshal(spRec.Body.Bytes(), &spB); err != nil || spB.Task == nil || spB.Dispatch == nil {
 		t.Fatalf("unmarshal spB: %v", err)
 	}
@@ -541,7 +541,7 @@ func TestUnifiedRoutesCrossSwarmTokenScopeAndZeroLeak(t *testing.T) {
 
 	askRec := doJSON(env.engine, http.MethodPost, "/v1/mail/ask",
 		`{"to":"`+env.dev.sessID+`","swarm_id":"`+swarmB+`","question":"Secret?","wait":false}`, leadHdr)
-	var askB InternalMailAskResponse
+	var askB MailAskResponse
 	if err := json.Unmarshal(askRec.Body.Bytes(), &askB); err != nil {
 		t.Fatalf("unmarshal askB: %v", err)
 	}
@@ -707,7 +707,7 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	if sendRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/mail/send by bot name = %d, want 200: %s", sendRec.Code, sendRec.Body.String())
 	}
-	var sendResp InternalMailSendResponse
+	var sendResp MailSendResponse
 	if err := json.Unmarshal(sendRec.Body.Bytes(), &sendResp); err != nil {
 		t.Fatalf("unmarshal send response: %v", err)
 	}
@@ -735,7 +735,7 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/mail/send by bot ID = %d, want 200: %s", statusRec.Code, statusRec.Body.String())
 	}
-	var statusResp InternalMailSendResponse
+	var statusResp MailSendResponse
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
 		t.Fatalf("unmarshal status response: %v", err)
 	}
@@ -752,7 +752,7 @@ func TestInternalMailOmittedSwarmBotRoutingWakeAndAskReply(t *testing.T) {
 	if askRec.Code != http.StatusOK {
 		t.Fatalf("POST /v1/mail/ask = %d, want 200: %s", askRec.Code, askRec.Body.String())
 	}
-	var askResp InternalMailAskResponse
+	var askResp MailAskResponse
 	if err := json.Unmarshal(askRec.Body.Bytes(), &askResp); err != nil {
 		t.Fatalf("unmarshal ask response: %v", err)
 	}
@@ -788,7 +788,7 @@ func TestDelegateStatusAndMailAskExposeRedactedApprovalSummary(t *testing.T) {
 	if spawnRec.Code != http.StatusOK {
 		t.Fatalf("delegate start = %d body=%s", spawnRec.Code, spawnRec.Body.String())
 	}
-	var spawnResp InternalSwarmSpawnResponse
+	var spawnResp DelegateStartResponse
 	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spawnResp); err != nil || spawnResp.Task == nil || spawnResp.Task.AssignedSessionID == nil {
 		t.Fatalf("decode delegate start response: err=%v body=%s", err, spawnRec.Body.String())
 	}
@@ -822,7 +822,7 @@ func TestDelegateStatusAndMailAskExposeRedactedApprovalSummary(t *testing.T) {
 	if strings.Contains(statusRec.Body.String(), leakedSecret) {
 		t.Fatalf("secret leaked in POST /v1/delegate/status response: %s", statusRec.Body.String())
 	}
-	var statusResp InternalSwarmStatusResponse
+	var statusResp DelegateStatusResponse
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil || len(statusResp.Tasks) != 1 || len(statusResp.Tasks[0].PendingApprovals) != 1 {
 		t.Fatalf("unexpected delegate status response: err=%v body=%s", err, statusRec.Body.String())
 	}
@@ -840,7 +840,7 @@ func TestDelegateStatusAndMailAskExposeRedactedApprovalSummary(t *testing.T) {
 	if strings.Contains(askRec.Body.String(), leakedSecret) {
 		t.Fatalf("secret leaked in POST /v1/mail/ask response: %s", askRec.Body.String())
 	}
-	var askResp InternalMailAskResponse
+	var askResp MailAskResponse
 	if err := json.Unmarshal(askRec.Body.Bytes(), &askResp); err != nil || len(askResp.TargetPendingApprovals) != 1 {
 		t.Fatalf("unexpected mail ask response: err=%v body=%s", err, askRec.Body.String())
 	}
@@ -868,7 +868,7 @@ func TestDelegateCancelAndUnknownFieldDiagnostics(t *testing.T) {
 	if spawnRec.Code != http.StatusOK {
 		t.Fatalf("delegate start = %d body=%s", spawnRec.Code, spawnRec.Body.String())
 	}
-	var spResp InternalSwarmSpawnResponse
+	var spResp DelegateStartResponse
 	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spResp); err != nil || spResp.Task == nil || spResp.Dispatch == nil {
 		t.Fatalf("decode delegate start response: err=%v body=%s", err, spawnRec.Body.String())
 	}
@@ -882,7 +882,7 @@ func TestDelegateCancelAndUnknownFieldDiagnostics(t *testing.T) {
 	if cancelRec.Code != http.StatusOK {
 		t.Fatalf("delegate cancel = %d, want 200: %s", cancelRec.Code, cancelRec.Body.String())
 	}
-	var cancelResp InternalSwarmCancelResponse
+	var cancelResp DelegateCancelResponse
 	if err := json.Unmarshal(cancelRec.Body.Bytes(), &cancelResp); err != nil {
 		t.Fatalf("decode cancel response: %v", err)
 	}
@@ -892,5 +892,102 @@ func TestDelegateCancelAndUnknownFieldDiagnostics(t *testing.T) {
 
 	if dupRec := doJSON(env.engine, http.MethodPost, "/v1/delegate/cancel", `{"task_id":"`+spResp.Task.ID+`"}`, leadHdr); dupRec.Code != http.StatusConflict {
 		t.Fatalf("duplicate cancel = %d, want 409: %s", dupRec.Code, dupRec.Body.String())
+	}
+}
+
+func TestOperatorUIClientDelegateMailAndWaitsRoutes(t *testing.T) {
+	t.Parallel()
+	env := newE2EEnv(t)
+	uiHdr := authHeader("ui-tok")
+
+	// 1. Operator RoleUIClient can start, inspect, follow up, and cancel a delegation
+	//    by explicitly supplying from_bot_id/from_session_id.
+	startRec := doJSON(env.engine, http.MethodPost, "/v1/delegate/start",
+		`{"from_bot_id":"`+env.lead.botID+`","from_session_id":"`+env.lead.sessID+`","to":"dev","title":"Operator UI delegation","dispatch_run":false}`,
+		uiHdr)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/delegate/start = %d, want 200: %s", startRec.Code, startRec.Body.String())
+	}
+	var sp DelegateStartResponse
+	if err := json.Unmarshal(startRec.Body.Bytes(), &sp); err != nil || !sp.OK || sp.Task == nil || sp.Dispatch == nil {
+		t.Fatalf("decode UI delegate start: err=%v body=%s", err, startRec.Body.String())
+	}
+
+	statusRec := doJSON(env.engine, http.MethodPost, "/v1/delegate/status",
+		`{"caller_session_id":"`+env.lead.sessID+`","swarm_id":"`+sp.SwarmID+`"}`,
+		uiHdr)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/delegate/status = %d, want 200: %s", statusRec.Code, statusRec.Body.String())
+	}
+	var st DelegateStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &st); err != nil || !st.OK || len(st.Tasks) != 1 {
+		t.Fatalf("decode UI delegate status: err=%v body=%s", err, statusRec.Body.String())
+	}
+
+	fuRec := doJSON(env.engine, http.MethodPost, "/v1/delegate/followup",
+		`{"from_bot_id":"`+env.lead.botID+`","from_session_id":"`+env.lead.sessID+`","task_id":"`+sp.Task.ID+`","instruction":"Check edge cases","dispatch_run":false}`,
+		uiHdr)
+	if fuRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/delegate/followup = %d, want 200: %s", fuRec.Code, fuRec.Body.String())
+	}
+
+	cancelRec := doJSON(env.engine, http.MethodPost, "/v1/delegate/cancel",
+		`{"from_bot_id":"`+env.lead.botID+`","from_session_id":"`+env.lead.sessID+`","task_id":"`+sp.Task.ID+`","reason":"Operator cancelled"}`,
+		uiHdr)
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/delegate/cancel = %d, want 200: %s", cancelRec.Code, cancelRec.Body.String())
+	}
+
+	// 2. Operator RoleUIClient can send and inspect mail via /v1/mail/*.
+	sendRec := doJSON(env.engine, http.MethodPost, "/v1/mail/send",
+		`{"from_bot_id":"`+env.lead.botID+`","from_session_id":"`+env.lead.sessID+`","to":"dev","kind":"handoff","body":"Operator handoff","wake_target":false}`,
+		uiHdr)
+	if sendRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/mail/send = %d, want 200: %s", sendRec.Code, sendRec.Body.String())
+	}
+	var mailRes MailSendResponse
+	if err := json.Unmarshal(sendRec.Body.Bytes(), &mailRes); err != nil || !mailRes.OK || mailRes.Message == nil {
+		t.Fatalf("decode UI mail send: err=%v body=%s", err, sendRec.Body.String())
+	}
+
+	inboxRec := doJSON(env.engine, http.MethodPost, "/v1/mail/inbox",
+		`{"bot_id":"`+env.dev.botID+`","session_id":"`+env.dev.sessID+`","mark_consumed":false}`,
+		uiHdr)
+	if inboxRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/mail/inbox = %d, want 200: %s", inboxRec.Code, inboxRec.Body.String())
+	}
+	var inboxRes MailInboxResponse
+	if err := json.Unmarshal(inboxRec.Body.Bytes(), &inboxRes); err != nil || !inboxRes.OK || len(inboxRes.Items) == 0 {
+		t.Fatalf("decode UI mail inbox: err=%v body=%s", err, inboxRec.Body.String())
+	}
+
+	// 3. Operator RoleUIClient can create, list, and cancel persistent /v1/waits*.
+	waitRec := doJSON(env.engine, http.MethodPost, "/v1/waits",
+		`{"bot_id":"`+env.lead.botID+`","session_id":"`+env.lead.sessID+`","wait_kind":"external_event","match_ref_id":"deploy.green","timeout_seconds":600,"prompt_note":"Notify operator"}`,
+		uiHdr)
+	if waitRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/waits = %d, want 200: %s", waitRec.Code, waitRec.Body.String())
+	}
+	var createdWait EventWaitResponse
+	if err := json.Unmarshal(waitRec.Body.Bytes(), &createdWait); err != nil || !createdWait.OK || createdWait.Wait.ID == "" {
+		t.Fatalf("decode UI wait create: err=%v body=%s", err, waitRec.Body.String())
+	}
+
+	listWaitsRec := doJSON(env.engine, http.MethodGet, "/v1/waits?target_bot_id="+env.lead.botID+"&state=active", "", uiHdr)
+	if listWaitsRec.Code != http.StatusOK {
+		t.Fatalf("UI GET /v1/waits = %d, want 200: %s", listWaitsRec.Code, listWaitsRec.Body.String())
+	}
+	var listedWaits EventWaitListResponse
+	if err := json.Unmarshal(listWaitsRec.Body.Bytes(), &listedWaits); err != nil || !listedWaits.OK || len(listedWaits.Items) == 0 {
+		t.Fatalf("decode UI wait list: err=%v body=%s", err, listWaitsRec.Body.String())
+	}
+
+	cancelWaitRec := doJSON(env.engine, http.MethodPost, "/v1/waits/"+createdWait.Wait.ID+"/cancel", "", uiHdr)
+	if cancelWaitRec.Code != http.StatusOK {
+		t.Fatalf("UI POST /v1/waits/:id/cancel = %d, want 200: %s", cancelWaitRec.Code, cancelWaitRec.Body.String())
+	}
+	var cancelledWait EventWaitResponse
+	if err := json.Unmarshal(cancelWaitRec.Body.Bytes(), &cancelledWait); err != nil || !cancelledWait.OK || cancelledWait.Wait.State != "cancelled" {
+		t.Fatalf("decode UI wait cancel: err=%v body=%s", err, cancelWaitRec.Body.String())
 	}
 }

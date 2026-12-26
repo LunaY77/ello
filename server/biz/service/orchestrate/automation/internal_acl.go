@@ -168,8 +168,8 @@ func (e *Engine) assertInternalWorktreeAccessOnQuery(
 }
 
 // assertInternalWorkItemAccessOnQuery verifies that workItemID exists and is
-// visible to scope.BotID (owner/origin, ancestor/descendant ownership, explicit
-// work_item_shares grant, or same-Swarm task association).
+// visible to scope.BotID (owner/origin, explicit work_item_shares grant, or
+// same-Swarm task association).
 func (e *Engine) assertInternalWorkItemAccessOnQuery(
 	ctx context.Context,
 	q *query.Query,
@@ -259,19 +259,53 @@ func (e *Engine) resolveCallerSwarmIDOnQuery(ctx context.Context, q *query.Query
 	if sw := cleanOptionalTrimmed(scope.SwarmID); sw != "" {
 		return sw, nil
 	}
-	if strings.TrimSpace(scope.SessionID) == "" {
+	sid := strings.TrimSpace(scope.SessionID)
+	if sid == "" {
 		return "", nil
 	}
-	st := q.DelegationTask
-	if task, err := st.WithContext(ctx).Where(st.CoordinatorSessionID.Eq(scope.SessionID)).First(); err == nil && task != nil {
-		return task.SwarmID, nil
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	var taskRow model.DelegationTask
+	err := q.UnderlyingDB().WithContext(ctx).
+		Select("swarm_id").
+		Where("coordinator_session_id = ? OR assigned_session_id = ?", sid, sid).
+		Order("updated_at DESC, id DESC").
+		Limit(1).
+		Take(&taskRow).Error
+	if err == nil && taskRow.SwarmID != "" {
+		return taskRow.SwarmID, nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
 	}
-	if task, err := st.WithContext(ctx).Where(st.AssignedSessionID.Eq(scope.SessionID)).First(); err == nil && task != nil {
-		return task.SwarmID, nil
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	var dispRow struct {
+		SwarmID string `gorm:"column:swarm_id"`
+	}
+	err = q.UnderlyingDB().WithContext(ctx).
+		Table("delegation_tasks").
+		Select("delegation_tasks.swarm_id").
+		Joins("JOIN delegation_dispatches ON delegation_dispatches.task_id = delegation_tasks.id").
+		Where("delegation_dispatches.session_id = ?", sid).
+		Order("delegation_dispatches.started_at DESC, delegation_dispatches.id DESC").
+		Limit(1).
+		Take(&dispRow).Error
+	if err == nil && dispRow.SwarmID != "" {
+		return dispRow.SwarmID, nil
+	}
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", err
+	}
+	sess, sErr := q.Session.WithContext(ctx).Where(q.Session.ID.Eq(sid)).First()
+	if errors.Is(sErr, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if sErr != nil {
+		return "", sErr
+	}
+	if sess.ParentCallID == nil || !strings.HasPrefix(*sess.ParentCallID, "swarm:") {
+		return "", nil
+	}
+	parts := strings.SplitN(*sess.ParentCallID, ":", 3)
+	if len(parts) >= 2 && parts[1] != "" {
+		return parts[1], nil
 	}
 	return "", nil
 }

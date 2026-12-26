@@ -9,9 +9,11 @@ import (
 	"gorm.io/gen/field"
 
 	"github.com/LunaY77/ello/server/biz/dal"
+	"github.com/LunaY77/ello/server/biz/dal/dalfield"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // automationRunUpdate captures mutable columns persisted on an automation_runs row
@@ -182,7 +184,7 @@ func (e *Engine) updateAutomationRuntimeFields(
 			patch.LastRunAt = lastRunAt
 		}
 		if setNextFire {
-			assigns = append(assigns, ports.NullableStringAssign(tx.Automation.NextFireAt, nextFireAt))
+			assigns = append(assigns, dalfield.NullableString(tx.Automation.NextFireAt, nextFireAt))
 			patch.NextFireAt = nextFireAt
 		}
 		if _, err := tx.Automation.WithContext(ctx).Where(tx.Automation.ID.Eq(automationID)).UpdateSimple(assigns...); err != nil {
@@ -229,6 +231,128 @@ func (e *Engine) claimOnceAutomation(ctx context.Context, auto *model.Automation
 		}}, nil
 	})
 	return claimed, err
+}
+
+// RecoverOrphanRuns converges any persisted automation_runs rows left in
+// queued/prechecking/running after a server restart (and not currently tracked
+// in memory) to failed so queued overlap runs never remain zombie records.
+func (e *Engine) RecoverOrphanRuns(ctx context.Context) ([]string, error) {
+	if e == nil || e.db == nil {
+		return nil, nil
+	}
+	ar := e.db.ReaderQuery.AutomationRun
+	nonTerminal := []string{string(RunQueued), string(RunPrechecking), string(RunRunning)}
+	rows, err := ar.WithContext(ctx).
+		Where(ar.Status.In(nonTerminal...)).
+		Order(ar.StartedAt.Asc(), ar.ID.Asc()).
+		Find()
+	if err != nil {
+		return nil, fmt.Errorf("scan non-terminal automation runs: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+
+	e.mu.Lock()
+	inMemory := make(map[string]struct{})
+	for _, set := range e.activeRuns {
+		for runID := range set {
+			inMemory[runID] = struct{}{}
+		}
+	}
+	for _, q := range e.queuedRuns {
+		for _, trig := range q {
+			inMemory[trig.automationRunID] = struct{}{}
+		}
+	}
+	e.mu.Unlock()
+
+	now := e.db.NowISO()
+	errCode := errno.InternalError.Code
+	errMsg := "Automation run interrupted by server restart before completion."
+	delivStatus := string(DeliveryStatusSkipped)
+	delivReason := string(DeliveryReasonRunFailed)
+	recovered := make([]string, 0, len(rows))
+
+	for _, r := range rows {
+		if _, live := inMemory[r.ID]; live {
+			continue
+		}
+		var converged bool
+		if txErr := e.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			upd, uErr := tx.AutomationRun.WithContext(ctx).
+				Where(
+					tx.AutomationRun.ID.Eq(r.ID),
+					tx.AutomationRun.Status.In(nonTerminal...),
+				).
+				UpdateSimple(
+					tx.AutomationRun.Status.Value(string(RunFailed)),
+					tx.AutomationRun.DeliveryStatus.Value(delivStatus),
+					tx.AutomationRun.DeliveryReason.Value(delivReason),
+					tx.AutomationRun.ErrorCode.Value(errCode),
+					tx.AutomationRun.ErrorMessage.Value(errMsg),
+					tx.AutomationRun.EndedAt.Value(now),
+				)
+			if uErr != nil {
+				return nil, uErr
+			}
+			if upd.RowsAffected == 0 {
+				return nil, nil
+			}
+			converged = true
+			events := []dal.OutboxEvent{{
+				Entity:   "automation_run",
+				Action:   dal.ChangeActionStateChanged,
+				EntityID: r.ID,
+				Scope:    map[string]string{"automation_id": r.AutomationID},
+				Patch: automationRunOutboxPatch{
+					AutomationID:    r.AutomationID,
+					AutomationRunID: r.ID,
+					SessionID:       r.SessionID,
+					RunID:           r.RunID,
+					TriggerSource:   r.TriggerSource,
+					Status:          string(RunFailed),
+					DeliveryStatus:  &delivStatus,
+					DeliveryReason:  &delivReason,
+					ErrorCode:       &errCode,
+					ErrorMessage:    &errMsg,
+				},
+			}}
+
+			if auto, aErr := tx.Automation.WithContext(ctx).
+				Where(tx.Automation.ID.Eq(r.AutomationID)).
+				First(); aErr == nil && auto != nil && auto.LastStatus == string(LastRunning) {
+				if _, auErr := tx.Automation.WithContext(ctx).
+					Where(tx.Automation.ID.Eq(auto.ID), tx.Automation.LastStatus.Eq(string(LastRunning))).
+					UpdateSimple(
+						tx.Automation.LastStatus.Value(string(LastFailed)),
+						tx.Automation.LastRunAt.Value(now),
+						tx.Automation.UpdatedAt.Value(now),
+					); auErr != nil {
+					return nil, auErr
+				}
+				events = append(events, dal.OutboxEvent{
+					Entity:   "automation",
+					Action:   dal.ChangeActionStateChanged,
+					EntityID: auto.ID,
+					Scope:    map[string]string{"bot_id": auto.BotID},
+					Patch: automationUpdatedPatch{
+						AutomationID: auto.ID,
+						LastStatus:   string(LastFailed),
+						LastRunAt:    &now,
+					},
+				})
+			}
+			return events, nil
+		}); txErr != nil {
+			e.logger.Warn("automation: failed to converge orphaned automation_run", "automation_run_id", r.ID, "err", txErr)
+			continue
+		}
+		if converged {
+			recovered = append(recovered, r.ID)
+		}
+	}
+	return recovered, nil
 }
 
 func (e *Engine) resolvePrecheckCWD(ctx context.Context, auto *model.Automation) string {

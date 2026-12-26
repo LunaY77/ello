@@ -6,8 +6,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 )
 
-// InternalSwarmSpawnResponse is the response envelope for delegate start and swarm spawn.
-type InternalSwarmSpawnResponse struct {
+// DelegateStartResponse is the response envelope for delegate start.
+type DelegateStartResponse struct {
 	OK               bool                   `json:"ok"`
 	SwarmID          string                 `json:"swarm_id"`
 	Items            []swarm.SpawnResult    `json:"items"`
@@ -17,8 +17,8 @@ type InternalSwarmSpawnResponse struct {
 	EventWaitID      *string                `json:"event_wait_id,omitempty"`
 }
 
-// InternalSwarmStatusResponse is the response envelope for delegate/swarm status.
-type InternalSwarmStatusResponse struct {
+// DelegateStatusResponse is the response envelope for delegate status.
+type DelegateStatusResponse struct {
 	OK             bool                 `json:"ok"`
 	SwarmID        string               `json:"swarm_id"`
 	Tasks          []swarm.TaskView     `json:"tasks"`
@@ -26,8 +26,8 @@ type InternalSwarmStatusResponse struct {
 	CountsByStatus map[string]int       `json:"counts_by_status"`
 }
 
-// InternalSwarmReassignResponse is the response envelope for delegate followup and swarm reassign.
-type InternalSwarmReassignResponse struct {
+// DelegateFollowupResponse is the response envelope for delegate followup.
+type DelegateFollowupResponse struct {
 	OK                  bool                   `json:"ok"`
 	Task                swarm.TaskView         `json:"task"`
 	Dispatch            swarm.DispatchView     `json:"dispatch"`
@@ -37,15 +37,15 @@ type InternalSwarmReassignResponse struct {
 	EventWaitID         *string                `json:"event_wait_id,omitempty"`
 }
 
-// InternalSwarmCompleteResponse is the response envelope for delegate done and swarm complete.
-type InternalSwarmCompleteResponse struct {
+// DelegateCompleteResponse is the response envelope for delegate done.
+type DelegateCompleteResponse struct {
 	OK       bool               `json:"ok"`
 	Task     swarm.TaskView     `json:"task"`
 	Dispatch swarm.DispatchView `json:"dispatch"`
 }
 
-// InternalSwarmCancelResponse is the response envelope for delegate/swarm cancel.
-type InternalSwarmCancelResponse struct {
+// DelegateCancelResponse is the response envelope for delegate cancel.
+type DelegateCancelResponse struct {
 	OK           bool                `json:"ok"`
 	TaskID       string              `json:"task_id"`
 	DispatchID   *string             `json:"dispatch_id,omitempty"`
@@ -56,8 +56,8 @@ type InternalSwarmCancelResponse struct {
 	Dispatch     *swarm.DispatchView `json:"dispatch,omitempty"`
 }
 
-// InternalSwarmWaitResponse is the response envelope for delegate/swarm wait.
-type InternalSwarmWaitResponse struct {
+// DelegateWaitResponse is the response envelope for delegate wait.
+type DelegateWaitResponse struct {
 	OK                      bool             `json:"ok"`
 	TaskID                  string           `json:"task_id"`
 	Status                  swarm.TaskStatus `json:"status"`
@@ -69,20 +69,20 @@ type InternalSwarmWaitResponse struct {
 	InlineConsumedMessageID *string          `json:"inline_consumed_message_id,omitempty"`
 }
 
-// InternalEventWaitResponse wraps a single persistent event_wait mutation.
-type InternalEventWaitResponse struct {
+// EventWaitResponse wraps a single persistent event_wait mutation.
+type EventWaitResponse struct {
 	OK   bool           `json:"ok"`
 	Wait eventwait.View `json:"wait"`
 }
 
-// InternalEventWaitListResponse wraps listed persistent event waits.
-type InternalEventWaitListResponse struct {
+// EventWaitListResponse wraps listed persistent event waits.
+type EventWaitListResponse struct {
 	OK    bool             `json:"ok"`
 	Items []eventwait.View `json:"items"`
 }
 
-// InternalMailSendResponse is the response envelope for POST /v1/mail/send.
-type InternalMailSendResponse struct {
+// MailSendResponse is the response envelope for POST /v1/mail/send.
+type MailSendResponse struct {
 	OK                  bool                    `json:"ok"`
 	Message             *mailbox.BotMessageView `json:"message,omitempty"`
 	Recorded            bool                    `json:"recorded"`
@@ -99,8 +99,8 @@ type InternalMailSendResponse struct {
 	RoutingNote         *string                 `json:"routing_note,omitempty"`
 }
 
-// InternalMailAskResponse is the response envelope for POST /v1/mail/ask.
-type InternalMailAskResponse struct {
+// MailAskResponse is the response envelope for POST /v1/mail/ask.
+type MailAskResponse struct {
 	OK                         bool                             `json:"ok"`
 	Status                     mailbox.MailAskStatus            `json:"status"`
 	WakeMode                   mailbox.MailWakeMode             `json:"wake_mode"`
@@ -116,15 +116,15 @@ type InternalMailAskResponse struct {
 	TargetLastActivityAt       *string                          `json:"target_last_activity_at,omitempty"`
 }
 
-// InternalMailInboxResponse is the response envelope for POST /v1/mail/inbox.
-type InternalMailInboxResponse struct {
+// MailInboxResponse is the response envelope for POST /v1/mail/inbox.
+type MailInboxResponse struct {
 	OK              bool                     `json:"ok"`
 	Items           []mailbox.BotMessageView `json:"items"`
 	MailUnreadCount int64                    `json:"mail_unread_count"`
 }
 
-// InternalMailReplyResponse is the response envelope for POST /v1/mail/reply.
-type InternalMailReplyResponse struct {
+// MailReplyResponse is the response envelope for POST /v1/mail/reply.
+type MailReplyResponse struct {
 	OK                  bool                   `json:"ok"`
 	Message             mailbox.BotMessageView `json:"message"`
 	WokeSessionID       *string                `json:"woke_session_id,omitempty"`

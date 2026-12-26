@@ -17,9 +17,11 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
+	"github.com/LunaY77/ello/server/pkg/page"
 )
 
 // Option customizes optional dependencies on Service.
@@ -41,9 +43,10 @@ func WithSwarmWorktreePort(wt ports.WorktreePort) Option {
 	return func(s *Service) { s.worktrees = wt }
 }
 
-// WithSwarmEvents attaches a real-time EventPublisher for domain SSE broadcasts.
-func WithSwarmEvents(pub ports.EventPublisher) Option {
-	return func(s *Service) { s.events = pub }
+// WithSwarmEvents is a compatibility no-op option; domain SSE broadcasts are
+// emitted solely via DBPair's post-commit Outbox listener.
+func WithSwarmEvents(_ ports.EventPublisher) Option {
+	return func(*Service) {}
 }
 
 // WithSwarmRedactor overrides the default SecretRedactor on Service.
@@ -99,7 +102,6 @@ type Service struct {
 	scheduler      ports.RunSchedulerPort
 	canceller      ports.RunCancelPort
 	worktrees      ports.WorktreePort
-	events         ports.EventPublisher
 	redactor       ports.SecretRedactor
 	logger         *slog.Logger
 	modelValidator ports.ModelPoolValidator
@@ -243,6 +245,16 @@ func (s *Service) SpawnBatch(ctx context.Context, in SpawnBatchInput) ([]SpawnRe
 // Previous dispatches are atomically marked stale (`active_dispatch_id` fencing),
 // and optional session-level harness/model/thinking overrides are applied only
 // to `sessions` without mutating the target Bot's global defaults.
+//
+// Session-switch & lease handoff invariants:
+//   - When Followup switches to a new session (fresh_blank, target Bot change,
+//     or Tier-3 fresh_with_handoff), any still-running prior dispatch MUST be
+//     terminated via RunCancelPort BEFORE releasing its worktree lease or
+//     starting the replacement worker. Failure to confirm exit fails closed
+//     with session.stop_unknown so two workers never mutate the same worktree.
+//   - The replacement dispatch inherits the prior dispatch's worktree lease mode
+//     (preserving shared_readonly on concurrent review tasks instead of forcing
+//     an exclusive lock).
 func (s *Service) Followup(ctx context.Context, in FollowupTaskInput) (*SpawnResult, error) {
 	existing, err := s.getTaskRow(ctx, in.TaskID)
 	if err != nil {
@@ -274,19 +286,35 @@ func (s *Service) Followup(ctx context.Context, in FollowupTaskInput) (*SpawnRes
 	if in.WorktreeID != nil {
 		effWorktree = ports.CleanOptionalText(in.WorktreeID)
 	}
+	leaseWorktreeMode := s.lookupTaskLeaseMode(ctx, existing)
 
-	target, reuseMode, extraPrompt, err := s.resolveFollowupSession(ctx, existing, targetBot, effWorktree, overrides, in)
+	// Validate overrides and stop any still-running prior dispatch BEFORE
+	// opening a replacement session or transferring worktree leases.
+	reusable, canReuse, err := s.checkFollowupSessionReuse(ctx, existing, targetBot, overrides, in)
+	if err != nil {
+		return nil, err
+	}
+	var reusableSess *followupReusableSession
+	if canReuse {
+		reusableSess = &reusable
+	} else {
+		if err := s.cancelPriorDispatchBeforeSessionSwitch(ctx, existing); err != nil {
+			return nil, err
+		}
+	}
+
+	target, reuseMode, extraPrompt, err := s.resolveFollowupSession(ctx, existing, targetBot, effWorktree, overrides, in, reusableSess)
 	if err != nil {
 		return nil, err
 	}
 
-	taskRow, newDispatch, prevDispatch, msgRow, eventWaitID, err := s.persistFollowup(ctx, existing, target, effWorktree, in)
+	taskRow, newDispatch, prevDispatch, msgRow, eventWaitID, err := s.persistFollowup(ctx, existing, target, effWorktree, leaseWorktreeMode, in)
 	if err != nil {
 		return nil, err
 	}
 	if taskRow.WorktreeID != nil && s.worktrees != nil {
-		if err := s.worktrees.AcquireLease(ctx, *taskRow.WorktreeID, newDispatch.ID, target.SessionID, "exclusive"); err != nil {
-			s.compensateFailedReassignLease(ctx, existing, newDispatch.ID, prevDispatch, msgRow.ID, eventWaitID)
+		if err := s.worktrees.AcquireLease(ctx, *taskRow.WorktreeID, newDispatch.ID, target.SessionID, worktreeModeToLeaseMode(leaseWorktreeMode)); err != nil {
+			s.compensateFailedReassignLease(ctx, existing, newDispatch.ID, prevDispatch, msgRow.ID, eventWaitID, leaseWorktreeMode)
 			return nil, err
 		}
 	}
@@ -418,7 +446,7 @@ func (s *Service) Complete(ctx context.Context, in CompleteTaskInput) (*Complete
 // Status returns a hydrated snapshot of tasks, dispatches, and status counts
 // scoped to an explicit task_id, swarm_id, or caller session.
 func (s *Service) Status(ctx context.Context, in StatusInput) (*StatusSnapshot, error) {
-	limit := ports.ClampLimit(in.Limit, 100, 200)
+	limit := page.ClampLimit(in.Limit, 100, 200)
 	if taskID := ports.CleanOptionalText(in.TaskID); taskID != nil {
 		row, err := s.getTaskRow(ctx, *taskID)
 		if err != nil {
@@ -477,11 +505,11 @@ func (s *Service) ListTasks(ctx context.Context, in ListSwarmTasksInput) (*TaskL
 	if swarmID == "" {
 		return nil, errno.InvalidRequest.WithMessage("swarm_id must not be empty.")
 	}
-	offset, err := ports.ParseOffsetCursor(in.Cursor)
+	offset, err := page.ParseOffsetCursor(in.Cursor)
 	if err != nil {
 		return nil, err
 	}
-	limit := ports.ClampLimit(in.Limit, 50, 200)
+	limit := page.ClampLimit(in.Limit, 50, 200)
 	rows, err := s.queryTasksBySwarm(ctx, swarmID, in.Status, limit+1, offset)
 	if err != nil {
 		return nil, err
@@ -514,6 +542,15 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Invalid worktree_mode %q (allowed: none|new_child|existing_exclusive|existing_shared_readonly).", in.Spec.WorktreeMode),
 		)
+	}
+	// Validate scalar bounds before creating child worktrees or sessions so
+	// rejected requests never leak orphan Git worktrees or empty session rows.
+	maxAttempts := in.Spec.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = DefaultMaxAttempts
+	}
+	if maxAttempts > MaxTaskAttempts {
+		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, errno.ValidationError.WithMessage("max_attempts must be between 1 and 10.")
 	}
 	parentDepth, err := s.getParentDepthForSession(ctx, in.CoordinatorSessionID)
 	if err != nil {
@@ -585,13 +622,6 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, err
 	}
 
-	maxAttempts := in.Spec.MaxAttempts
-	if maxAttempts <= 0 {
-		maxAttempts = DefaultMaxAttempts
-	}
-	if maxAttempts > MaxTaskAttempts {
-		return spawnPersistParams{}, routing.ResolvedPeerTarget{}, errno.ValidationError.WithMessage("max_attempts must be between 1 and 10.")
-	}
 	return spawnPersistParams{
 		swarmID:          resolvedSwarm,
 		coordinatorSID:   in.CoordinatorSessionID,
@@ -613,14 +643,39 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 	}, target, nil
 }
 
-func (s *Service) resolveFollowupSession(
+// lookupTaskLeaseMode inspects the existing active dispatch's persisted
+// worktree lease so Followup preserves shared_readonly leases instead of
+// forcing an exclusive lock that conflicts with sibling read-only reviewers.
+func (s *Service) lookupTaskLeaseMode(ctx context.Context, task *model.DelegationTask) WorktreeMode {
+	if task == nil || task.ActiveDispatchID == nil || strings.TrimSpace(*task.ActiveDispatchID) == "" {
+		return WorktreeModeExistingExclusive
+	}
+	dispID := strings.TrimSpace(*task.ActiveDispatchID)
+	row, err := s.db.ReaderQuery.WorktreeLease.WithContext(ctx).
+		Select(s.db.ReaderQuery.WorktreeLease.Mode).
+		Where(s.db.ReaderQuery.WorktreeLease.HolderDispatchID.Eq(dispID)).
+		First()
+	if err == nil && row != nil && strings.EqualFold(strings.TrimSpace(row.Mode), "shared_readonly") {
+		return WorktreeModeExistingSharedReadonly
+	}
+	return WorktreeModeExistingExclusive
+}
+
+type followupReusableSession struct {
+	sess   *model.Session
+	isLive bool
+}
+
+// checkFollowupSessionReuse validates session overrides and determines whether
+// Followup can reuse existing.AssignedSessionID in-place (returning ok=true)
+// or must spin up a replacement session (returning ok=false).
+func (s *Service) checkFollowupSessionReuse(
 	ctx context.Context,
 	existing *model.DelegationTask,
 	targetBot *model.Bot,
-	effWorktree *string,
 	overrides *routing.SessionOverrides,
 	in FollowupTaskInput,
-) (routing.ResolvedPeerTarget, SessionReuseMode, string, error) {
+) (followupReusableSession, bool, error) {
 	sameBot := existing.AssignedBotID != nil && *existing.AssignedBotID == targetBot.ID
 	if !in.Fresh && sameBot && existing.AssignedSessionID != nil && strings.TrimSpace(*existing.AssignedSessionID) != "" {
 		prevSID := strings.TrimSpace(*existing.AssignedSessionID)
@@ -629,27 +684,101 @@ func (s *Service) resolveFollowupSession(
 			First()
 		if err == nil && sess != nil && sess.ArchivedAt == nil && sess.BotID == targetBot.ID {
 			if err := s.validateSessionOverrides(ctx, sess.HarnessID, overrides); err != nil {
-				return routing.ResolvedPeerTarget{}, "", "", err
+				return followupReusableSession{}, false, err
 			}
 			isLive := s.scheduler != nil && strings.TrimSpace(s.scheduler.ActiveRunID(sess.ID)) != ""
 			if isLive || isSessionResumable(sess) {
-				if err := routing.ApplySessionOverrides(ctx, s.db, sess.ID, overrides); err != nil {
-					return routing.ResolvedPeerTarget{}, "", "", err
-				}
-				mode := SessionReuseResumed
-				if isLive {
-					mode = SessionReuseLive
-				}
-				return routing.ResolvedPeerTarget{
-					BotID:           targetBot.ID,
-					BotName:         targetBot.Name,
-					SessionID:       sess.ID,
-					SwarmID:         existing.SwarmID,
-					CreatedSession:  false,
-					ResolutionScope: routing.PeerScopeSwarmExisting,
-				}, mode, formatFollowupInstruction(in.Instruction), nil
+				return followupReusableSession{sess: sess, isLive: isLive}, true, nil
 			}
+			// Tier 3 (fresh_with_handoff): overrides validated above; replacement session required.
+			return followupReusableSession{}, false, nil
+		}
+	}
+	if err := s.validateSessionOverrides(ctx, targetBot.DefaultHarnessID, overrides); err != nil {
+		return followupReusableSession{}, false, err
+	}
+	return followupReusableSession{}, false, nil
+}
 
+// cancelPriorDispatchBeforeSessionSwitch terminates an active or pending prior
+// worker run before Followup creates a replacement session and transfers the
+// worktree lease. Mirrors Cancel's fail-closed STOP_UNKNOWN contract.
+func (s *Service) cancelPriorDispatchBeforeSessionSwitch(ctx context.Context, existing *model.DelegationTask) error {
+	if existing == nil || existing.ActiveDispatchID == nil || strings.TrimSpace(*existing.ActiveDispatchID) == "" {
+		return nil
+	}
+	canceller := s.runCanceller()
+	if canceller == nil {
+		return nil
+	}
+	prevDispID := strings.TrimSpace(*existing.ActiveDispatchID)
+	prevDisp, err := s.db.ReaderQuery.DelegationDispatch.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(prevDispID)).
+		First()
+	if err != nil || prevDisp == nil {
+		return nil
+	}
+	if prevDisp.Status != string(SwarmDispatchRunning) && prevDisp.Status != string(SwarmDispatchPending) {
+		return nil
+	}
+	prevSID := strings.TrimSpace(prevDisp.SessionID)
+	if prevSID == "" && existing.AssignedSessionID != nil {
+		prevSID = strings.TrimSpace(*existing.AssignedSessionID)
+	}
+	if prevSID == "" {
+		return nil
+	}
+	prevRunID := ""
+	if prevDisp.RunID != nil {
+		prevRunID = strings.TrimSpace(*prevDisp.RunID)
+	}
+	if _, cErr := canceller.CancelDispatchRun(ctx, prevSID, prevDisp.ID, prevRunID); cErr != nil {
+		s.logger.Warn("swarm: prior worker run did not confirm exit during followup session switch; retaining worktree lease",
+			"task_id", existing.ID, "dispatch_id", prevDisp.ID, "session_id", prevSID, "err", cErr)
+		if errors.Is(cErr, scheduler.ErrStopUnknown) {
+			return cErr
+		}
+		return scheduler.ErrStopUnknown.WithMessage(
+			fmt.Sprintf("Unable to confirm prior worker exit before followup session switch for task %q: %v", existing.ID, cErr),
+		)
+	}
+	return nil
+}
+
+func (s *Service) resolveFollowupSession(
+	ctx context.Context,
+	existing *model.DelegationTask,
+	targetBot *model.Bot,
+	effWorktree *string,
+	overrides *routing.SessionOverrides,
+	in FollowupTaskInput,
+	reusable *followupReusableSession,
+) (routing.ResolvedPeerTarget, SessionReuseMode, string, error) {
+	if reusable != nil && reusable.sess != nil {
+		if err := routing.ApplySessionOverrides(ctx, s.db, reusable.sess.ID, overrides); err != nil {
+			return routing.ResolvedPeerTarget{}, "", "", err
+		}
+		mode := SessionReuseResumed
+		if reusable.isLive {
+			mode = SessionReuseLive
+		}
+		return routing.ResolvedPeerTarget{
+			BotID:           targetBot.ID,
+			BotName:         targetBot.Name,
+			SessionID:       reusable.sess.ID,
+			SwarmID:         existing.SwarmID,
+			CreatedSession:  false,
+			ResolutionScope: routing.PeerScopeSwarmExisting,
+		}, mode, formatFollowupInstruction(in.Instruction), nil
+	}
+
+	sameBot := existing.AssignedBotID != nil && *existing.AssignedBotID == targetBot.ID
+	if !in.Fresh && sameBot && existing.AssignedSessionID != nil && strings.TrimSpace(*existing.AssignedSessionID) != "" {
+		prevSID := strings.TrimSpace(*existing.AssignedSessionID)
+		sess, err := s.db.ReaderQuery.Session.WithContext(ctx).
+			Where(s.db.ReaderQuery.Session.ID.Eq(prevSID)).
+			First()
+		if err == nil && sess != nil && sess.ArchivedAt == nil && sess.BotID == targetBot.ID {
 			// Tier 3 fallback: engine cannot resume the dormant external session,
 			// so open a fresh session with previous summary + artifacts prepended.
 			freshTarget, rErr := s.router.Resolve(ctx, routing.ResolvePeerOptions{
@@ -669,9 +798,6 @@ func (s *Service) resolveFollowupSession(
 		}
 	}
 
-	if err := s.validateSessionOverrides(ctx, targetBot.DefaultHarnessID, overrides); err != nil {
-		return routing.ResolvedPeerTarget{}, "", "", err
-	}
 	target, err := s.router.Resolve(ctx, routing.ResolvePeerOptions{
 		SwarmID:               existing.SwarmID,
 		Target:                targetBot.ID,
@@ -809,13 +935,19 @@ func (s *Service) verifyDispatchReportCaller(
 		Where(s.db.ReaderQuery.DelegationDispatch.ID.Eq(dispatchID)).
 		First()
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
+		// Reject unknown dispatches before fencedUpdateTask so unauthenticated
+		// or peer probes never learn the task's real active_dispatch_id.
+		return errno.NotFound.WithMessage(
+			fmt.Sprintf("Delegation dispatch %q was not found.", dispatchID),
+		)
 	}
 	if err != nil {
 		return err
 	}
 	if dispRow.TaskID != taskID {
-		return nil
+		return errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("Dispatch %q does not belong to task %q.", dispatchID, taskID),
+		)
 	}
 	isOwner := dispRow.BotID == callerBotID && dispRow.SessionID == callerSID
 	isCoordinator := taskRow.CoordinatorSessionID == callerSID

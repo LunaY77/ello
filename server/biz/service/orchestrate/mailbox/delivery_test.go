@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -866,7 +867,7 @@ func TestAskQueuedBehindBusyRunDoesNotBlameOldRunWhenWokenRunStillRunning(t *tes
 		if qErr == nil && len(qItems) > 0 {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		runtime.Gosched()
 	}
 	oldRun.handle.releaseCh <- scheduler.RunOutcome{Status: scheduler.RunStatusCompleted}
 

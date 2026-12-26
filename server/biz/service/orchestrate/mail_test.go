@@ -20,14 +20,13 @@ func TestMailboxSendScopeAndInbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openTestDB(t)
-	pub := &recordingEventPublisher{}
 	sched := newStubScheduler()
 
 	alice := seedBotAndSession(t, db, "alice", "native", nil, nil)
 	bob := seedBotAndSession(t, db, "bob", "native", nil, nil)
 	eve := seedBotAndSession(t, db, "eve", "native", nil, nil)
 
-	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxEvents(pub), mailbox.WithMailboxTimeouts(30*time.Second, 32, 2))
+	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxTimeouts(30*time.Second, 32, 2))
 	if err != nil {
 		t.Fatalf("NewMailboxService: %v", err)
 	}
@@ -94,9 +93,6 @@ func TestMailboxSendScopeAndInbox(t *testing.T) {
 	if countOutboxEvents(t, db, "bot_message", first.Message.ID) != 1 || len(committedMsgIDs) != 1 {
 		t.Fatalf("expected single SetOnCommittedChange outbox emit for %s, got committed=%d", first.Message.ID, len(committedMsgIDs))
 	}
-	if pub.hasEvent("bot.message_created", first.Message.ID) {
-		t.Fatalf("expected zero manual PublishNamed double-emit for %s", first.Message.ID)
-	}
 	second, err := mailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: alice.SessionID,
 		FromBotID:     alice.BotID,
@@ -144,8 +140,8 @@ func TestMailboxSendScopeAndInbox(t *testing.T) {
 	if err != nil || len(msgs) != 2 {
 		t.Fatalf("expected 2 inbox messages, got len=%d err=%v", len(msgs), err)
 	}
-	if len(committedMsgIDs) != beforeConsumed+2 || pub.hasEvent("bot.message_consumed", first.Message.ID) {
-		t.Fatalf("expected 2 Outbox consume events via SetOnCommittedChange and 0 manual double emits")
+	if len(committedMsgIDs) != beforeConsumed+2 {
+		t.Fatalf("expected 2 Outbox consume events via SetOnCommittedChange, got %d", len(committedMsgIDs)-beforeConsumed)
 	}
 
 	// 5. ListMessages paginates swarm history.
@@ -198,13 +194,12 @@ func TestMailboxAskTimeoutSynctest(t *testing.T) {
 func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)
-	pub := &recordingEventPublisher{}
 	alice := seedBotAndSession(t, db, "alice-hot", "native", nil, nil)
 	bob := seedBotAndSession(t, db, "bob-hot", "native", nil, nil)
 
 	synctest.Test(t, func(t *testing.T) {
 		sched := newStubScheduler()
-		mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxEvents(pub))
+		mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched))
 		if err != nil {
 			t.Fatalf("NewMailboxService: %v", err)
 		}
@@ -233,7 +228,8 @@ func TestMailboxAskConcurrentReplySynctest(t *testing.T) {
 			t.Fatalf("expected 1 active waiter, got %d", mailSvc.PendingWaiterCount())
 		}
 
-		// Bob reads pending question from inbox and replies immediately.
+		// Bob reads pending question from inbox and replies immediately while
+		// Ask is waiting inside the default 80ms delivery coalesce window.
 		inbox, err := mailSvc.Inbox(context.Background(), mailbox.MailInboxInput{
 			SessionID:    bob.SessionID,
 			BotID:        bob.BotID,
@@ -512,123 +508,122 @@ func TestMailboxAskTimeoutPopulatesTargetLiveDiagnostics(t *testing.T) {
 
 func TestMailboxConcurrentRepliesCoalesceIntoSingleWake(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	db := openTestDB(t)
-	sched := newStubScheduler()
 
-	coord := seedBotAndSession(t, db, "coord-batch", "native", nil, nil)
-	w1 := seedBotAndSession(t, db, "worker-batch-1", "native", nil, nil)
-	w2 := seedBotAndSession(t, db, "worker-batch-2", "native", nil, nil)
-	w3 := seedBotAndSession(t, db, "worker-batch-3", "native", nil, nil)
+	// Open SQLite inside the synctest bubble so all sql.DB pool channels and
+	// connectionOpener goroutines belong to the bubble (preventing cross-bubble
+	// pool contention and advancing the virtual 80ms default coalesce clock only
+	// once all 3 workers finish their WriteTx commits and block in delivery).
+	synctest.Test(t, func(t *testing.T) {
+		db := openTestDB(t)
+		sched := newStubScheduler()
 
-	// Use a 300ms coalescing window so all 3 concurrent Reply calls reliably
-	// land inside the same window even under heavy Windows CI -race load.
-	mailSvc, err := mailbox.NewMailboxService(
-		db,
-		mailbox.WithMailboxScheduler(sched),
-		mailbox.WithMailboxCoalesceWindow(300*time.Millisecond),
-	)
-	if err != nil {
-		t.Fatalf("NewMailboxService: %v", err)
-	}
-	defer mailSvc.Close()
+		coord := seedBotAndSession(t, db, "coord-batch", "native", nil, nil)
+		w1 := seedBotAndSession(t, db, "worker-batch-1", "native", nil, nil)
+		w2 := seedBotAndSession(t, db, "worker-batch-2", "native", nil, nil)
+		w3 := seedBotAndSession(t, db, "worker-batch-3", "native", nil, nil)
+		ctx := context.Background()
 
-	// Coordinator sends 3 non-blocking questions to 3 workers in the same Swarm.
-	swarmID := "swm_batch_coalesce_1"
-	workers := []seededActor{w1, w2, w3}
-	questionIDs := make([]string, len(workers))
-	for i, w := range workers {
-		sendRes, sErr := mailSvc.Send(ctx, mailbox.MailSendInput{
-			FromSessionID: coord.SessionID,
-			FromBotID:     coord.BotID,
-			To:            w.SessionID,
-			SwarmID:       &swarmID,
-			Kind:          mailbox.BotMessageKindQuestion,
-			Body:          fmt.Sprintf("Check shard %d", i+1),
-			WakeTarget:    false,
-		})
-		if sErr != nil {
-			t.Fatalf("Send question %d: %v", i+1, sErr)
+		mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched))
+		if err != nil {
+			t.Fatalf("NewMailboxService: %v", err)
 		}
-		questionIDs[i] = sendRes.Message.ID
-	}
+		defer mailSvc.Close()
 
-	// All 3 workers reply concurrently targeting coord.SessionID in the same window.
-	startGate := make(chan struct{})
-	var wg sync.WaitGroup
-	replyIDs := make([]string, len(workers))
-	replyErrs := make([]error, len(workers))
-	for i, w := range workers {
-		wg.Add(1)
-		go func(idx int, worker seededActor, qID string) {
-			defer wg.Done()
-			<-startGate
-			res, rErr := mailSvc.Reply(ctx, mailbox.MailReplyInput{
-				ReplyToMsgID:    qID,
-				FromSessionID:   worker.SessionID,
-				FromBotID:       worker.BotID,
-				Body:            fmt.Sprintf("Shard %d passed", idx+1),
-				ExpectedSwarmID: &swarmID,
+		// Coordinator sends 3 non-blocking questions to 3 workers in the same Swarm.
+		swarmID := "swm_batch_coalesce_1"
+		workers := []seededActor{w1, w2, w3}
+		questionIDs := make([]string, len(workers))
+		for i, w := range workers {
+			sendRes, sErr := mailSvc.Send(ctx, mailbox.MailSendInput{
+				FromSessionID: coord.SessionID,
+				FromBotID:     coord.BotID,
+				To:            w.SessionID,
+				SwarmID:       &swarmID,
+				Kind:          mailbox.BotMessageKindQuestion,
+				Body:          fmt.Sprintf("Check shard %d", i+1),
+				WakeTarget:    false,
 			})
-			replyErrs[idx] = rErr
-			if res != nil {
-				replyIDs[idx] = res.Message.ID
+			if sErr != nil {
+				t.Fatalf("Send question %d: %v", i+1, sErr)
 			}
-		}(i, w, questionIDs[i])
-	}
-	close(startGate)
-	wg.Wait()
-
-	for i, rErr := range replyErrs {
-		if rErr != nil {
-			t.Fatalf("worker %d Reply failed: %v", i+1, rErr)
+			questionIDs[i] = sendRes.Message.ID
 		}
-	}
 
-	// Verify SubmitMessage was triggered EXACTLY ONCE with a [mail:batch count=3] prompt.
-	sched.mu.Lock()
-	subs := append([]string(nil), make([]string, len(sched.submissions))...)
-	for i, sub := range sched.submissions {
-		subs[i] = sub.Text
-	}
-	sched.mu.Unlock()
-	if len(subs) != 1 {
-		t.Fatalf("expected exactly 1 coalesced scheduler wake for 3 concurrent replies, got %d: %v", len(subs), subs)
-	}
-	if !strings.HasPrefix(subs[0], "[mail:batch count=3]\n") {
-		t.Fatalf("expected [mail:batch count=3] header, got:\n%s", subs[0])
-	}
-	for i, rID := range replyIDs {
-		if !strings.Contains(subs[0], "msg_id="+rID) {
-			t.Fatalf("coalesced batch prompt missing reply %d (%s):\n%s", i+1, rID, subs[0])
+		// All 3 workers reply concurrently targeting coord.SessionID in the default 80ms window.
+		startGate := make(chan struct{})
+		var readyWG sync.WaitGroup
+		var wg sync.WaitGroup
+		replyIDs := make([]string, len(workers))
+		replyErrs := make([]error, len(workers))
+		for i, w := range workers {
+			readyWG.Add(1)
+			wg.Add(1)
+			go func(idx int, worker seededActor, qID string) {
+				defer wg.Done()
+				readyWG.Done()
+				<-startGate
+				res, rErr := mailSvc.Reply(ctx, mailbox.MailReplyInput{
+					ReplyToMsgID:    qID,
+					FromSessionID:   worker.SessionID,
+					FromBotID:       worker.BotID,
+					Body:            fmt.Sprintf("Shard %d passed", idx+1),
+					ExpectedSwarmID: &swarmID,
+				})
+				replyErrs[idx] = rErr
+				if res != nil {
+					replyIDs[idx] = res.Message.ID
+				}
+			}(i, w, questionIDs[i])
 		}
-		if !strings.Contains(subs[0], fmt.Sprintf("Shard %d passed", i+1)) {
-			t.Fatalf("coalesced batch prompt missing reply %d body:\n%s", i+1, subs[0])
-		}
-	}
+		readyWG.Wait()
+		close(startGate)
+		wg.Wait()
 
-	// Verify all 3 replies are marked consumed (with delivered_at and consumed_at)
-	// in bot_messages AND recorded in mailbox_deliveries after scheduler injection.
-	var consumedCnt int64
-	if err := db.ReaderDB.WithContext(ctx).
-		Model(&model.BotMessage{}).
-		Where("id IN ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL", replyIDs, string(mailbox.BotMessageStatusConsumed)).
-		Count(&consumedCnt).Error; err != nil {
-		t.Fatalf("count consumed replies: %v", err)
-	}
-	if consumedCnt != 3 {
-		t.Fatalf("expected 3 consumed bot_messages rows, got %d", consumedCnt)
-	}
-	var receiptCnt int64
-	if err := db.ReaderDB.WithContext(ctx).
-		Model(&model.MailboxDelivery{}).
-		Where("session_id = ? AND message_id IN ?", coord.SessionID, replyIDs).
-		Count(&receiptCnt).Error; err != nil {
-		t.Fatalf("count mailbox_deliveries: %v", err)
-	}
-	if receiptCnt != 3 {
-		t.Fatalf("expected 3 mailbox_deliveries receipts, got %d", receiptCnt)
-	}
+		for i, rErr := range replyErrs {
+			if rErr != nil {
+				t.Fatalf("worker %d Reply failed: %v", i+1, rErr)
+			}
+		}
+
+		// Verify SubmitMessage was triggered EXACTLY ONCE with a [mail:batch count=3] prompt.
+		sched.mu.Lock()
+		subs := make([]string, len(sched.submissions))
+		for i, sub := range sched.submissions {
+			subs[i] = sub.Text
+		}
+		sched.mu.Unlock()
+		if len(subs) != 1 {
+			t.Fatalf("expected exactly 1 coalesced scheduler wake for 3 concurrent replies, got %d: %v", len(subs), subs)
+		}
+		if !strings.HasPrefix(subs[0], "[mail:batch count=3]\n") {
+			t.Fatalf("expected [mail:batch count=3] header, got:\n%s", subs[0])
+		}
+		for i, rID := range replyIDs {
+			if !strings.Contains(subs[0], "msg_id="+rID) || !strings.Contains(subs[0], fmt.Sprintf("Shard %d passed", i+1)) {
+				t.Fatalf("coalesced batch prompt missing reply %d (%s):\n%s", i+1, rID, subs[0])
+			}
+		}
+
+		var consumedCnt, receiptCnt int64
+		if err := db.ReaderDB.WithContext(ctx).
+			Model(&model.BotMessage{}).
+			Where("id IN ? AND status = ? AND delivered_at IS NOT NULL AND consumed_at IS NOT NULL", replyIDs, string(mailbox.BotMessageStatusConsumed)).
+			Count(&consumedCnt).Error; err != nil {
+			t.Fatalf("count consumed replies: %v", err)
+		}
+		if consumedCnt != 3 {
+			t.Fatalf("expected 3 consumed bot_messages rows, got %d", consumedCnt)
+		}
+		if err := db.ReaderDB.WithContext(ctx).
+			Model(&model.MailboxDelivery{}).
+			Where("session_id = ? AND message_id IN ?", coord.SessionID, replyIDs).
+			Count(&receiptCnt).Error; err != nil {
+			t.Fatalf("count mailbox_deliveries: %v", err)
+		}
+		if receiptCnt != 3 {
+			t.Fatalf("expected 3 mailbox_deliveries receipts, got %d", receiptCnt)
+		}
+	})
 }
 
 func TestMailboxSendNewSessionAndExplicitSessionWithoutSwarmID(t *testing.T) {
@@ -804,98 +799,104 @@ func TestMailboxDeliveryLeaderCancelReleasesClaimsAndFollowerTakesOver(t *testin
 	w2 := seedBotAndSession(t, db, "cancel-w2", "native", nil, nil)
 
 	type callerKey struct{}
-	ctx1, cancel1 := context.WithCancel(context.WithValue(ctx, callerKey{}, 0))
-	defer cancel1()
-	ctx2, cancel2 := context.WithCancel(context.WithValue(ctx, callerKey{}, 1))
-	defer cancel2()
-	cancels := [2]context.CancelFunc{cancel1, cancel2}
 
 	var submitMu sync.Mutex
 	submitCalls := 0
 	cancelledIdx := -1
 	var successSubText string
 
-	sched := &funcScheduler{
-		stubScheduler: newStubScheduler(),
-		onSubmit: func(callCtx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
-			submitMu.Lock()
-			submitCalls++
-			callNum := submitCalls
-			submitMu.Unlock()
-
-			if callNum == 1 {
-				leaderIdx, _ := callCtx.Value(callerKey{}).(int)
-				submitMu.Lock()
-				cancelledIdx = leaderIdx
-				submitMu.Unlock()
-				cancels[leaderIdx]()
-				<-callCtx.Done()
-				return ports.RunSubmissionResult{}, callCtx.Err()
-			}
-			submitMu.Lock()
-			successSubText = req.Text
-			submitMu.Unlock()
-			runID := fmt.Sprintf("run_recovered_%d", callNum)
-			return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
-		},
-	}
-
-	// Use a 500ms coalescing window with an explicit goroutine readiness barrier
-	// so all 4 concurrent Reply SQLite writes reliably land inside one batch even
-	// under slow shared CI VMs with -race enabled.
-	mailSvc, err := mailbox.NewMailboxService(
-		db,
-		mailbox.WithMailboxScheduler(sched),
-		mailbox.WithMailboxCoalesceWindow(500*time.Millisecond),
-	)
+	seedMailSvc, err := mailbox.NewMailboxService(db)
 	if err != nil {
-		t.Fatalf("NewMailboxService: %v", err)
+		t.Fatalf("seed NewMailboxService: %v", err)
 	}
-	defer mailSvc.Close()
-
 	swarmID := "swm_cancel_takeover"
-	q1, err := mailSvc.Send(ctx, mailbox.MailSendInput{
+	q1, err := seedMailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: coord.SessionID, FromBotID: coord.BotID, To: w1.SessionID,
 		SwarmID: &swarmID, Kind: mailbox.BotMessageKindQuestion, Body: "q1", WakeTarget: false,
 	})
 	if err != nil {
+		seedMailSvc.Close()
 		t.Fatalf("send q1: %v", err)
 	}
-	q2, err := mailSvc.Send(ctx, mailbox.MailSendInput{
+	q2, err := seedMailSvc.Send(ctx, mailbox.MailSendInput{
 		FromSessionID: coord.SessionID, FromBotID: coord.BotID, To: w2.SessionID,
 		SwarmID: &swarmID, Kind: mailbox.BotMessageKindQuestion, Body: "q2", WakeTarget: false,
 	})
 	if err != nil {
+		seedMailSvc.Close()
 		t.Fatalf("send q2: %v", err)
 	}
+	seedMailSvc.Close()
 
-	// Launch both workers simultaneously; whichever becomes leader is cancelled
-	// inside SubmitMessage #1 while the healthy follower takes over and delivers both.
-	startGate := make(chan struct{})
 	var (
-		wg      sync.WaitGroup
 		results [2]*mailbox.MailSendResult
 		errs    [2]error
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		<-startGate
-		results[0], errs[0] = mailSvc.Reply(ctx1, mailbox.MailReplyInput{
-			ReplyToMsgID: q1.Message.ID, FromSessionID: w1.SessionID, FromBotID: w1.BotID,
-			Body: "reply-worker-1", ExpectedSwarmID: &swarmID,
-		})
-	}()
-	go func() {
-		defer wg.Done()
-		<-startGate
-		results[1], errs[1] = mailSvc.Reply(ctx2, mailbox.MailReplyInput{
-			ReplyToMsgID: q2.Message.ID, FromSessionID: w2.SessionID, FromBotID: w2.BotID,
-			Body: "reply-worker-2", ExpectedSwarmID: &swarmID,
-		})
-	}()
-	close(startGate)
-	wg.Wait()
+	synctest.Test(t, func(t *testing.T) {
+		ctx1, cancel1 := context.WithCancel(context.WithValue(ctx, callerKey{}, 0))
+		defer cancel1()
+		ctx2, cancel2 := context.WithCancel(context.WithValue(ctx, callerKey{}, 1))
+		defer cancel2()
+		cancels := [2]context.CancelFunc{cancel1, cancel2}
+
+		leaderInSubmit := make(chan struct{})
+		releaseCancel := make(chan struct{})
+		sched := &funcScheduler{
+			stubScheduler: newStubScheduler(),
+			onSubmit: func(callCtx context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+				submitMu.Lock()
+				submitCalls++
+				callNum := submitCalls
+				submitMu.Unlock()
+
+				if callNum == 1 {
+					leaderIdx, _ := callCtx.Value(callerKey{}).(int)
+					submitMu.Lock()
+					cancelledIdx = leaderIdx
+					submitMu.Unlock()
+					close(leaderInSubmit)
+					<-releaseCancel
+					cancels[leaderIdx]()
+					<-callCtx.Done()
+					return ports.RunSubmissionResult{}, callCtx.Err()
+				}
+				submitMu.Lock()
+				successSubText = req.Text
+				submitMu.Unlock()
+				runID := fmt.Sprintf("run_recovered_%d", callNum)
+				return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
+			},
+		}
+
+		mailSvc, mErr := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched))
+		if mErr != nil {
+			t.Fatalf("NewMailboxService: %v", mErr)
+		}
+		defer mailSvc.Close()
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			results[0], errs[0] = mailSvc.Reply(ctx1, mailbox.MailReplyInput{
+				ReplyToMsgID: q1.Message.ID, FromSessionID: w1.SessionID, FromBotID: w1.BotID,
+				Body: "reply-worker-1", ExpectedSwarmID: &swarmID,
+			})
+		}()
+		<-leaderInSubmit
+		go func() {
+			defer wg.Done()
+			results[1], errs[1] = mailSvc.Reply(ctx2, mailbox.MailReplyInput{
+				ReplyToMsgID: q2.Message.ID, FromSessionID: w2.SessionID, FromBotID: w2.BotID,
+				Body: "reply-worker-2", ExpectedSwarmID: &swarmID,
+			})
+		}()
+		// Wait until the follower has persisted its reply and is waiting on the
+		// leader's delivery cycle, then cancel the leader inside SubmitMessage #1.
+		synctest.Wait()
+		close(releaseCancel)
+		wg.Wait()
+	})
 
 	for i, rErr := range errs {
 		if rErr != nil {
@@ -1133,5 +1134,289 @@ func TestMailboxDeliveryFortyStaleClaimedRowsDoNotStarveFreshMessage(t *testing.
 	sched.mu.Unlock()
 	if subCount != 1 || !strings.Contains(gotText, "msg_id="+res41.Message.ID) || !strings.Contains(gotText, "fresh-msg-41") {
 		t.Fatalf("expected 1 submission delivering M41, got count=%d text=%q", subCount, gotText)
+	}
+}
+
+type slotTrackingScheduler struct {
+	*stubScheduler
+	activeRunID string
+	onRelease   func(ctx context.Context, runID string)
+	onReacquire func(ctx context.Context, runID string)
+}
+
+func (s *slotTrackingScheduler) IsRunActive(runID string) bool {
+	return s.activeRunID != "" && runID == s.activeRunID
+}
+
+func (s *slotTrackingScheduler) ReleaseLLMSlot(ctx context.Context, runID, _, _, _ string) error {
+	if s.onRelease != nil {
+		s.onRelease(ctx, runID)
+	}
+	return nil
+}
+
+func (s *slotTrackingScheduler) ReacquireLLMSlot(ctx context.Context, runID, _ string, _ int) error {
+	if s.onReacquire != nil {
+		s.onReacquire(ctx, runID)
+	}
+	return nil
+}
+
+func TestMailboxAskCancelReacquiresSlotWithDetachedContextAndDrainsReply(t *testing.T) {
+	t.Parallel()
+	db := openTestDB(t)
+	alice := seedBotAndSession(t, db, "alice-slot", "native", nil, nil)
+	bob := seedBotAndSession(t, db, "bob-slot", "native", nil, nil)
+
+	var (
+		reacquireMu     sync.Mutex
+		reacquireCalled bool
+		reacquireCtxErr error
+	)
+	slotReleasedCh := make(chan struct{}, 1)
+	callerRunID := "run_slot_cancel_1"
+	sched := &slotTrackingScheduler{
+		stubScheduler: newStubScheduler(),
+		activeRunID:   callerRunID,
+		onRelease: func(_ context.Context, _ string) {
+			select {
+			case slotReleasedCh <- struct{}{}:
+			default:
+			}
+		},
+		onReacquire: func(rCtx context.Context, _ string) {
+			reacquireMu.Lock()
+			reacquireCalled = true
+			reacquireCtxErr = rCtx.Err()
+			reacquireMu.Unlock()
+		},
+	}
+	sched.activeRuns[alice.SessionID] = callerRunID
+
+	// 1. Client HTTP context cancellation must STILL invoke ReacquireLLMSlot
+	//    with a non-cancelled detached context so the LLM slot never leaks.
+	mailSvc1, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched), mailbox.WithMailboxCoalesceWindow(0))
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	askCtx, cancelAsk := context.WithCancel(context.Background())
+	doneCh := make(chan *mailbox.MailAskResult, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		res, aErr := mailSvc1.Ask(askCtx, mailbox.MailAskInput{
+			FromSessionID: alice.SessionID,
+			FromBotID:     alice.BotID,
+			To:            bob.SessionID,
+			Question:      "Will slot survive cancel?",
+			CallerRunID:   &callerRunID,
+			Wait:          true,
+			Timeout:       30 * time.Second,
+		})
+		doneCh <- res
+		errCh <- aErr
+	}()
+
+	select {
+	case <-slotReleasedCh:
+	case <-time.After(5 * time.Second):
+		cancelAsk()
+		t.Fatal("timed out waiting for ReleaseLLMSlot")
+	}
+	cancelAsk()
+	res := <-doneCh
+	if err := <-errCh; err != nil {
+		mailSvc1.Close()
+		t.Fatalf("Ask returned error: %v", err)
+	}
+	if res == nil || res.Status != mailbox.MailAskCancelled {
+		mailSvc1.Close()
+		t.Fatalf("expected MailAskCancelled, got %+v", res)
+	}
+	reacquireMu.Lock()
+	called := reacquireCalled
+	ctxErr := reacquireCtxErr
+	reacquireMu.Unlock()
+	if !called {
+		mailSvc1.Close()
+		t.Fatal("expected ReacquireLLMSlot to be called on cancelled Ask")
+	}
+	if ctxErr != nil {
+		mailSvc1.Close()
+		t.Fatalf("ReacquireLLMSlot received cancelled context (%v); slot would leak", ctxErr)
+	}
+	if mailSvc1.PendingWaiterCount() != 0 {
+		mailSvc1.Close()
+		t.Fatalf("expected 0 pending waiters, got %d", mailSvc1.PendingWaiterCount())
+	}
+	mailSvc1.Close()
+
+	// 2. Concurrent Reply racing with cancelAsk() across real OS threads under
+	//    -race must either wake Ask with the reply OR deliver cold fallback —
+	//    never drop the reply silently.
+	for iter := 0; iter < 15; iter++ {
+		deliveredCh := make(chan string, 1)
+		raceSched := &funcScheduler{
+			stubScheduler: newStubScheduler(),
+			onSubmit: func(_ context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+				if idx := strings.Index(req.Text, "msg_id="); idx >= 0 {
+					qID := strings.Fields(req.Text[idx+len("msg_id="):])[0]
+					select {
+					case deliveredCh <- qID:
+					default:
+					}
+				}
+				runID := fmt.Sprintf("run_race_%d", iter)
+				return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
+			},
+		}
+		mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(raceSched), mailbox.WithMailboxCoalesceWindow(0))
+		if err != nil {
+			t.Fatalf("NewMailboxService: %v", err)
+		}
+
+		askCtx, cancelAsk := context.WithCancel(context.Background())
+		var askRes *mailbox.MailAskResult
+		var askErr error
+		askDone := make(chan struct{})
+		go func() {
+			defer close(askDone)
+			askRes, askErr = mailSvc.Ask(askCtx, mailbox.MailAskInput{
+				FromSessionID: alice.SessionID,
+				FromBotID:     alice.BotID,
+				To:            bob.SessionID,
+				Question:      fmt.Sprintf("Race check %d", iter),
+				Wait:          true,
+				Timeout:       5 * time.Second,
+			})
+		}()
+
+		var qID string
+		select {
+		case qID = <-deliveredCh:
+		case <-time.After(5 * time.Second):
+			cancelAsk()
+			<-askDone
+			mailSvc.Close()
+			t.Fatalf("iter %d timed out waiting for question delivery", iter)
+		}
+
+		var replyRes *mailbox.MailSendResult
+		var replyErr error
+		replyDone := make(chan struct{})
+		go func() {
+			defer close(replyDone)
+			replyRes, replyErr = mailSvc.Reply(context.Background(), mailbox.MailReplyInput{
+				ReplyToMsgID:  qID,
+				FromSessionID: bob.SessionID,
+				FromBotID:     bob.BotID,
+				Body:          fmt.Sprintf("late-reply-%d", iter),
+			})
+		}()
+		cancelAsk()
+		<-askDone
+		<-replyDone
+		mailSvc.Close()
+
+		if askErr != nil || replyErr != nil {
+			t.Fatalf("iter %d askErr=%v replyErr=%v", iter, askErr, replyErr)
+		}
+		gotHot := askRes != nil && askRes.Status == mailbox.MailAskReplied && askRes.Reply != nil && askRes.Reply.ID == replyRes.Message.ID
+		gotCold := replyRes != nil && replyRes.DeliveryDisposition != nil && *replyRes.DeliveryDisposition != "hot_woken"
+		if !gotHot && !gotCold {
+			t.Fatalf("iter %d LOST WAKEUP: ask=%+v replyDisp=%v", iter, askRes, replyRes.DeliveryDisposition)
+		}
+	}
+}
+
+func TestMailboxCoalescedBatchPreservesNonEmptyDispatchID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestDB(t)
+	sender := seedBotAndSession(t, db, "disp-sender", "native", nil, nil)
+	receiver := seedBotAndSession(t, db, "disp-receiver", "native", nil, nil)
+
+	var (
+		mu   sync.Mutex
+		subs []ports.RunSubmissionRequest
+	)
+	sched := &funcScheduler{
+		stubScheduler: newStubScheduler(),
+		onSubmit: func(_ context.Context, req ports.RunSubmissionRequest) (ports.RunSubmissionResult, error) {
+			mu.Lock()
+			subs = append(subs, req)
+			mu.Unlock()
+			runID := "run_disp_batch_1"
+			return ports.RunSubmissionResult{RunID: &runID, Disposition: "started"}, nil
+		},
+	}
+
+	mailSvc, err := mailbox.NewMailboxService(db, mailbox.WithMailboxScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewMailboxService: %v", err)
+	}
+	defer mailSvc.Close()
+
+	// Seed a delegation task + dispatch row to satisfy bot_messages.dispatch_id FK.
+	now := db.NowISO()
+	taskID := "stask_disp_batch_1"
+	dispID := "sdisp_keep_123"
+	if err := db.WriterQuery.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+		ID:                   taskID,
+		SwarmID:              "swm_disp_batch_1",
+		CoordinatorSessionID: sender.SessionID,
+		Title:                "Dispatch attribution batch check",
+		Status:               "running",
+		AssignedBotID:        &receiver.BotID,
+		AssignedSessionID:    &receiver.SessionID,
+		OriginBotID:          &sender.BotID,
+		Revision:             1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
+	}); err != nil {
+		t.Fatalf("seed delegation_task: %v", err)
+	}
+	if err := db.WriterQuery.DelegationDispatch.WithContext(ctx).Create(&model.DelegationDispatch{
+		ID:        dispID,
+		TaskID:    taskID,
+		SessionID: receiver.SessionID,
+		BotID:     receiver.BotID,
+		Attempt:   1,
+		Status:    "running",
+		StartedAt: now,
+	}); err != nil {
+		t.Fatalf("seed delegation_dispatch: %v", err)
+	}
+
+	// Seed a pending message without DispatchID first, then wake with a task
+	// message carrying DispatchID so both are claimed together.
+	if _, err := mailSvc.Send(ctx, mailbox.MailSendInput{
+		FromSessionID: sender.SessionID,
+		FromBotID:     sender.BotID,
+		To:            receiver.SessionID,
+		Kind:          mailbox.BotMessageKindHandoff,
+		Body:          "earlier handoff without dispatch",
+		WakeTarget:    false,
+	}); err != nil {
+		t.Fatalf("Send handoff: %v", err)
+	}
+	if _, err := mailSvc.Send(ctx, mailbox.MailSendInput{
+		FromSessionID: sender.SessionID,
+		FromBotID:     sender.BotID,
+		To:            receiver.SessionID,
+		Kind:          mailbox.BotMessageKindTask,
+		Body:          "task carrying dispatch id",
+		DispatchID:    &dispID,
+		WakeTarget:    true,
+	}); err != nil {
+		t.Fatalf("Send task: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(subs) != 1 {
+		t.Fatalf("expected 1 coalesced submission, got %d", len(subs))
+	}
+	if subs[0].DispatchID == nil || *subs[0].DispatchID != dispID {
+		t.Fatalf("coalesced batch dropped DispatchID: got %v want %q", subs[0].DispatchID, dispID)
 	}
 }

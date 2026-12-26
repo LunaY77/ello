@@ -377,3 +377,49 @@ func TestMemoryInternalSearchMatchesBodyAndReturnsSnippets(t *testing.T) {
 		t.Fatalf("expected matching body snippet in Hits, got %+v", res.Hits)
 	}
 }
+
+func TestGetMemoryStatsFrontmatterOnlyWithLargeBodies(t *testing.T) {
+	ctx := context.Background()
+	db := openTestDBPair(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	memSvc, err := memory.NewService(db, home, nil)
+	if err != nil {
+		t.Fatalf("NewService memory: %v", err)
+	}
+	botSvc, err := NewService(db, home, memSvc, nil)
+	if err != nil {
+		t.Fatalf("NewService bot: %v", err)
+	}
+	b, err := botSvc.Create(ctx, CreateBotInput{Name: "MemStatsBot"})
+	if err != nil {
+		t.Fatalf("Create bot: %v", err)
+	}
+
+	largeBody := strings.Repeat("architecture-notes-line-0123456789\n", 15000)
+	if _, err := memSvc.PutBotTopic(ctx, b.ID, "large-manual", memory.PutTopicInput{
+		Description: "Manual architecture doc with large body",
+		Type:        memory.TypeProject,
+		Maintenance: memory.MaintenanceManual,
+		Body:        largeBody,
+	}); err != nil {
+		t.Fatalf("PutBotTopic large-manual: %v", err)
+	}
+	if _, err := memSvc.PutBotTopic(ctx, b.ID, "auto-topic", memory.PutTopicInput{
+		Description: "Auto-managed note",
+		Type:        memory.TypeFeedback,
+		Body:        "concise note",
+	}); err != nil {
+		t.Fatalf("PutBotTopic auto-topic: %v", err)
+	}
+
+	stats, err := memSvc.GetMemoryStats(ctx, b.ID)
+	if err != nil {
+		t.Fatalf("GetMemoryStats: %v", err)
+	}
+	if stats.TopicCount != 2 || stats.ManualTopicCount != 1 {
+		t.Fatalf("unexpected GetMemoryStats: %+v (want topic_count=2, manual_topic_count=1)", stats)
+	}
+}

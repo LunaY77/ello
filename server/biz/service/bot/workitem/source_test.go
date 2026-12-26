@@ -430,7 +430,7 @@ func TestWorkItemSourceAnchorsFourUserWakePaths(t *testing.T) {
 
 	// 4. Wake Path C (Queued drain async callback): WakeSession returns queued item (nil NodeID),
 	//    comment initially has source=nil, then AttachCommentSourceFromWake attaches source without bumping revision.
-	qID := "rqi_1"
+	qID := "rq_1"
 	wake.setNext(workitem.CommentWakeResult{
 		SessionID:   fx.sessA,
 		QueueItemID: &qID,

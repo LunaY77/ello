@@ -2,14 +2,19 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
-// Start launches the gopool-managed background Cron and OnceWait scheduler loop.
-// Calling Start on an already-started engine is an idempotent no-op.
+// Start reconciles any orphaned queued/prechecking/running automation runs left
+// behind by a prior server shutdown and launches the gopool-managed background
+// Cron and OnceWait scheduler loop. Calling Start on an already-started engine
+// is an idempotent no-op.
 func (e *Engine) Start(ctx context.Context) error {
 	if e.IsDraining() {
 		return errno.ServiceUnavailable
@@ -26,6 +31,12 @@ func (e *Engine) Start(ctx context.Context) error {
 	e.schedCancel = cancel
 	e.schedWG.Add(1)
 	e.mu.Unlock()
+
+	if recovered, err := e.RecoverOrphanRuns(loopCtx); err != nil {
+		e.logger.Warn("automation: failed to recover orphaned automation_runs on start", "err", err)
+	} else if len(recovered) > 0 {
+		e.logger.Info("automation: converged orphaned automation_runs to failed on start", "count", len(recovered))
+	}
 
 	e.spawn(loopCtx, func() {
 		defer e.schedWG.Done()
@@ -113,24 +124,45 @@ func (e *Engine) computeNextSleepDuration(ctx context.Context) time.Duration {
 	now := e.db.Now()
 	best := e.pollInterval
 
-	rows, err := e.db.ReaderQuery.Automation.WithContext(ctx).
-		Select(e.db.ReaderQuery.Automation.NextFireAt, e.db.ReaderQuery.Automation.DeadlineAt, e.db.ReaderQuery.Automation.Once).
-		Where(e.db.ReaderQuery.Automation.Enabled.Eq(1)).
-		Find()
-	if err == nil {
-		for _, r := range rows {
-			if r.NextFireAt != nil {
-				if t, pErr := dal.ParseISO(*r.NextFireAt); pErr == nil {
-					best = minPositiveDuration(best, t.Sub(now))
-				}
-			}
-			if r.Once != 0 && r.DeadlineAt != nil {
-				if t, pErr := dal.ParseISO(*r.DeadlineAt); pErr == nil {
-					best = minPositiveDuration(best, t.Sub(now))
-				}
-			}
-		}
+	// Filter through active bots (enabled=1, paused=0, archived_at IS NULL) so
+	// overdue automations owned by paused/disabled/archived bots neither trigger
+	// a 10ms busy-spin loop nor head-of-line mask active bots' upcoming triggers.
+	var nextRow struct {
+		NextFireAt *string `gorm:"column:next_fire_at"`
 	}
+	if err := e.db.ReaderDB.WithContext(ctx).
+		Table("automations").
+		Select("automations.next_fire_at").
+		Joins("JOIN bots ON bots.id = automations.bot_id").
+		Where("automations.enabled = 1 AND automations.next_fire_at IS NOT NULL AND bots.enabled = 1 AND bots.paused = 0 AND bots.archived_at IS NULL").
+		Order("automations.next_fire_at ASC").
+		Limit(1).
+		Take(&nextRow).Error; err == nil && nextRow.NextFireAt != nil {
+		if t, pErr := dal.ParseISO(*nextRow.NextFireAt); pErr == nil {
+			best = minPositiveDuration(best, t.Sub(now))
+		}
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		e.logger.Warn("automation: failed to query earliest next_fire_at", "err", err)
+	}
+
+	var dlRow struct {
+		DeadlineAt *string `gorm:"column:deadline_at"`
+	}
+	if err := e.db.ReaderDB.WithContext(ctx).
+		Table("automations").
+		Select("automations.deadline_at").
+		Joins("JOIN bots ON bots.id = automations.bot_id").
+		Where("automations.enabled = 1 AND automations.once = 1 AND automations.deadline_at IS NOT NULL AND bots.enabled = 1 AND bots.paused = 0 AND bots.archived_at IS NULL").
+		Order("automations.deadline_at ASC").
+		Limit(1).
+		Take(&dlRow).Error; err == nil && dlRow.DeadlineAt != nil {
+		if t, pErr := dal.ParseISO(*dlRow.DeadlineAt); pErr == nil {
+			best = minPositiveDuration(best, t.Sub(now))
+		}
+	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		e.logger.Warn("automation: failed to query earliest once deadline_at", "err", err)
+	}
+
 	if dl, ok, err := e.onceWaits.EarliestDeadline(ctx); err == nil && ok {
 		best = minPositiveDuration(best, dl.Sub(now))
 	}

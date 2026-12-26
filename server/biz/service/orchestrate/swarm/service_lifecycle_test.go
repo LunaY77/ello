@@ -550,7 +550,7 @@ func TestSwarmSpawnAndTerminalSettlementRecordWorkItemTimelineEvents(t *testing.
 	}).Error; err != nil {
 		t.Fatalf("seed worktree: %v", err)
 	}
-	svcFailLease, err := swarm.NewSwarmService(db, swarm.WithSwarmWorktreePort(failingSwarmLeasePort{}))
+	svcFailLease, err := swarm.NewSwarmService(db, swarm.WithSwarmWorktreePort(&failingSwarmLeasePort{failAcquire: true}))
 	if err != nil {
 		t.Fatalf("NewSwarmService failing lease: %v", err)
 	}
@@ -598,17 +598,37 @@ func TestSwarmSpawnAndTerminalSettlementRecordWorkItemTimelineEvents(t *testing.
 	}
 }
 
-type failingSwarmLeasePort struct{}
-
-func (failingSwarmLeasePort) CreateChildWorktree(_ context.Context, _ string, _ *string, _, _ string) (string, error) {
-	return "", nil
+type failingSwarmLeasePort struct {
+	mu          sync.Mutex
+	failAcquire bool
+	acquireErr  error
+	createCalls int
+	lastMode    string
 }
 
-func (failingSwarmLeasePort) AcquireLease(_ context.Context, _, _, _, _ string) error {
-	return errors.New("simulated external worktree lease conflict")
+func (f *failingSwarmLeasePort) CreateChildWorktree(_ context.Context, _ string, _ *string, _, _ string) (string, error) {
+	f.mu.Lock()
+	f.createCalls++
+	f.mu.Unlock()
+	return "wt_child_unused", nil
 }
 
-func (failingSwarmLeasePort) ReleaseDispatchLeases(_ context.Context, _ string) error {
+func (f *failingSwarmLeasePort) AcquireLease(_ context.Context, _, _, _, mode string) error {
+	f.mu.Lock()
+	f.lastMode = mode
+	fail := f.failAcquire
+	err := f.acquireErr
+	f.mu.Unlock()
+	if fail {
+		if err != nil {
+			return err
+		}
+		return errno.Conflict.WithMessage("worktree lease conflict")
+	}
+	return nil
+}
+
+func (f *failingSwarmLeasePort) ReleaseDispatchLeases(_ context.Context, _ string) error {
 	return nil
 }
 
@@ -1079,29 +1099,6 @@ func TestDelegateEventWaitAtomicDedupAndOwnerChildSessionSilence(t *testing.T) {
 	}
 }
 
-type failingLeaseWorktreePort struct {
-	failAcquire bool
-	acquireErr  error
-}
-
-func (f *failingLeaseWorktreePort) CreateChildWorktree(_ context.Context, _ string, _ *string, _, _ string) (string, error) {
-	return "wt_child_unused", nil
-}
-
-func (f *failingLeaseWorktreePort) AcquireLease(_ context.Context, _, _, _, _ string) error {
-	if f.failAcquire {
-		if f.acquireErr != nil {
-			return f.acquireErr
-		}
-		return errno.Conflict.WithMessage("worktree lease conflict")
-	}
-	return nil
-}
-
-func (f *failingLeaseWorktreePort) ReleaseDispatchLeases(_ context.Context, _ string) error {
-	return nil
-}
-
 func TestWorktreeLeaseFailureCancelsOrphanEventWait(t *testing.T) {
 	ctx := context.Background()
 	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
@@ -1132,7 +1129,7 @@ func TestWorktreeLeaseFailureCancelsOrphanEventWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("eventwait.NewService: %v", err)
 	}
-	wtPort := &failingLeaseWorktreePort{failAcquire: true}
+	wtPort := &failingSwarmLeasePort{failAcquire: true}
 	svc, err := swarm.NewSwarmService(
 		db,
 		swarm.WithSwarmScheduler(sched),
@@ -1401,5 +1398,322 @@ func TestSwarmCompleteTraceparentFallbackWhenNoInboundHeader(t *testing.T) {
 			got = *sub2.Traceparent
 		}
 		t.Fatalf("expected coordinator notification to prefer inbound traceparent %q, got %q", expectedInboundTP, got)
+	}
+}
+
+func TestFollowupSessionSwitchCancelsPriorRunAndPreservesReadOnlyLeaseMode(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lead := seedSwarmActor(t, db, "LeadFU")
+	workerA := seedSwarmActor(t, db, "WorkerFUA")
+	workerB := seedSwarmActor(t, db, "WorkerFUB")
+
+	now := db.NowISO()
+	projID := constants.MustNewPrefixedID(constants.PrefixProject)
+	wtID := constants.MustNewPrefixedID(constants.PrefixWorktree)
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "ReadonlyProj", RootPath: t.TempDir(), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if err := db.WriterQuery.Worktree.WithContext(ctx).Create(&model.Worktree{
+		ID: wtID, ProjectID: projID, Branch: "dev", Path: t.TempDir(),
+		IsPrimary: 1, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed worktree: %v", err)
+	}
+
+	sched := &stubSwarmScheduler{}
+	canceller := &controllableRunCanceller{stopped: true}
+	wtPort := &failingSwarmLeasePort{failAcquire: false}
+	svc, err := swarm.NewSwarmService(
+		db,
+		swarm.WithSwarmScheduler(sched),
+		swarm.WithSwarmRunCanceller(canceller),
+		swarm.WithSwarmWorktreePort(wtPort),
+	)
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	// 1. Spawn a shared_readonly task on wtID.
+	sp1, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:           workerA.BotName,
+			Title:        "Readonly review A",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingSharedReadonly,
+		},
+		DispatchRun: true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn readonly A: %v", err)
+	}
+
+	// 2. If CancelDispatchRun fails with ErrStopUnknown during Fresh session switch,
+	//    Followup MUST fail closed and leave prior dispatch running.
+	canceller.mu.Lock()
+	canceller.errToReturn = scheduler.ErrStopUnknown
+	canceller.mu.Unlock()
+	instrFail := "Switch session while stop fails"
+	if _, err := svc.Followup(ctx, swarm.FollowupTaskInput{
+		TaskID:          sp1.Task.ID,
+		CallerSessionID: lead.SessionID,
+		CallerBotID:     lead.BotID,
+		Instruction:     &instrFail,
+		Fresh:           true,
+		DispatchRun:     true,
+	}); err == nil {
+		t.Fatal("expected Followup(Fresh=true) to fail closed when CancelDispatchRun returns ErrStopUnknown")
+	}
+
+	// 3. When CancelDispatchRun succeeds, Followup(Fresh=true) cancels prior
+	//    dispatch AND preserves shared_readonly lease mode so a sibling readonly
+	//    worker can still share wtID concurrently!
+	canceller.mu.Lock()
+	canceller.errToReturn = nil
+	canceller.calls = 0
+	canceller.mu.Unlock()
+
+	instrOK := "Re-check in fresh session"
+	fu, err := svc.Followup(ctx, swarm.FollowupTaskInput{
+		TaskID:          sp1.Task.ID,
+		CallerSessionID: lead.SessionID,
+		CallerBotID:     lead.BotID,
+		Instruction:     &instrOK,
+		Fresh:           true,
+		DispatchRun:     true,
+	})
+	if err != nil {
+		t.Fatalf("Followup(Fresh=true): %v", err)
+	}
+	canceller.mu.Lock()
+	cancelCalls := canceller.calls
+	canceller.mu.Unlock()
+	if cancelCalls != 1 {
+		t.Fatalf("expected CancelDispatchRun called once on session switch, got %d", cancelCalls)
+	}
+	wtPort.mu.Lock()
+	gotMode := wtPort.lastMode
+	wtPort.mu.Unlock()
+	if gotMode != "shared_readonly" {
+		t.Fatalf("Followup overwrote lease mode: got %q want shared_readonly", gotMode)
+	}
+
+	// Sibling shared_readonly task on the same wtID MUST succeed (no exclusive lock regression).
+	if _, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		SwarmID:              &sp1.Task.SwarmID,
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:           workerB.BotName,
+			Title:        "Readonly review B",
+			WorktreeID:   &wtID,
+			WorktreeMode: swarm.WorktreeModeExistingSharedReadonly,
+		},
+		DispatchRun: false,
+	}); err != nil {
+		t.Fatalf("sibling shared_readonly Spawn failed after Followup (lease mode likely degraded to exclusive): %v", err)
+	}
+	if fu.Dispatch.SessionID == sp1.Dispatch.SessionID {
+		t.Fatalf("expected new session on Fresh=true followup, still %s", fu.Dispatch.SessionID)
+	}
+}
+
+func TestSpawnInvalidMaxAttemptsPreValidatedBeforeWorktreeCreation(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lead := seedSwarmActor(t, db, "LeadPreval")
+	worker := seedSwarmActor(t, db, "WorkerPreval")
+	now := db.NowISO()
+	projID := constants.MustNewPrefixedID(constants.PrefixProject)
+	if err := db.WriterQuery.Project.WithContext(ctx).Create(&model.Project{
+		ID: projID, Name: "PrevalProj", RootPath: t.TempDir(), CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	if _, err := db.WriterQuery.Session.WithContext(ctx).
+		Where(db.WriterQuery.Session.ID.Eq(lead.SessionID)).
+		UpdateSimple(db.WriterQuery.Session.ProjectID.Value(projID)); err != nil {
+		t.Fatalf("bind lead session project: %v", err)
+	}
+
+	wtPort := &failingSwarmLeasePort{}
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmWorktreePort(wtPort))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	var beforeSessions int64
+	_ = db.ReaderDB.WithContext(ctx).Model(&model.Session{}).Count(&beforeSessions).Error
+
+	_, err = svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec: swarm.SpawnSpec{
+			To:           worker.BotName,
+			Title:        "Invalid attempts",
+			MaxAttempts:  99,
+			WorktreeMode: swarm.WorktreeModeNewChild,
+		},
+	})
+	if !errors.Is(err, errno.ValidationError) {
+		t.Fatalf("expected 422 ValidationError for max_attempts=99, got %v", err)
+	}
+	wtPort.mu.Lock()
+	creates := wtPort.createCalls
+	wtPort.mu.Unlock()
+	if creates != 0 {
+		t.Fatalf("CreateChildWorktree called %d times on invalid max_attempts, want 0", creates)
+	}
+	var afterSessions int64
+	_ = db.ReaderDB.WithContext(ctx).Model(&model.Session{}).Count(&afterSessions).Error
+	if afterSessions != beforeSessions {
+		t.Fatalf("orphan sessions created on invalid max_attempts: before=%d after=%d", beforeSessions, afterSessions)
+	}
+}
+
+func TestCompleteRejectsUnknownAndCrossTaskDispatchWithoutLeakingActiveID(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lead := seedSwarmActor(t, db, "LeadLeak")
+	workerA := seedSwarmActor(t, db, "WorkerLeakA")
+	workerB := seedSwarmActor(t, db, "WorkerLeakB")
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(&stubSwarmScheduler{}))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	spA, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID, CoordinatorBotID: lead.BotID,
+		Spec: swarm.SpawnSpec{To: workerA.BotName, Title: "Victim task A"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn A: %v", err)
+	}
+	spB, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		SwarmID: &spA.Task.SwarmID, CoordinatorSessionID: lead.SessionID, CoordinatorBotID: lead.BotID,
+		Spec: swarm.SpawnSpec{To: workerB.BotName, Title: "Attacker task B"},
+	})
+	if err != nil {
+		t.Fatalf("Spawn B: %v", err)
+	}
+
+	assertNoActiveIDLeak := func(label string, gotErr error, wantSentinel error) {
+		t.Helper()
+		if !errors.Is(gotErr, wantSentinel) {
+			t.Fatalf("%s: got %v, want %v", label, gotErr, wantSentinel)
+		}
+		if strings.Contains(gotErr.Error(), spA.Dispatch.ID) {
+			t.Fatalf("%s leaked victim active_dispatch_id %q in error string: %v", label, spA.Dispatch.ID, gotErr)
+		}
+		if eno, ok := errno.AsError(gotErr); ok {
+			for k, v := range eno.Details() {
+				if strings.Contains(v, spA.Dispatch.ID) {
+					t.Fatalf("%s leaked victim active_dispatch_id %q in detail[%q]=%q", label, spA.Dispatch.ID, k, v)
+				}
+			}
+		}
+	}
+
+	// 1. Unknown dispatch_id targeting victim task A -> 404 NotFound, zero active_dispatch_id leak.
+	_, errUnknown := svc.Complete(ctx, swarm.CompleteTaskInput{
+		TaskID:          spA.Task.ID,
+		DispatchID:      "sdisp_nonexistent_probe",
+		CallerSessionID: workerB.SessionID,
+		CallerBotID:     workerB.BotID,
+		Status:          swarm.SwarmTaskCompleted,
+	})
+	assertNoActiveIDLeak("unknown_dispatch", errUnknown, errno.NotFound)
+
+	// 2. Valid dispatch_id belonging to task B used against task A -> 403 AuthForbidden, zero leak.
+	_, errCross := svc.Complete(ctx, swarm.CompleteTaskInput{
+		TaskID:          spA.Task.ID,
+		DispatchID:      spB.Dispatch.ID,
+		CallerSessionID: spB.Target.SessionID,
+		CallerBotID:     workerB.BotID,
+		Status:          swarm.SwarmTaskCompleted,
+	})
+	assertNoActiveIDLeak("cross_task_dispatch", errCross, errno.AuthForbidden)
+}
+
+func TestRecoverOrphanRunningTasksNotifiesCoordinator(t *testing.T) {
+	ctx := context.Background()
+	db, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+
+	lead := seedSwarmActor(t, db, "LeadOrphanNotify")
+	worker := seedSwarmActor(t, db, "WorkerOrphanNotify")
+	sched := &stubSwarmScheduler{}
+	svc, err := swarm.NewSwarmService(db, swarm.WithSwarmScheduler(sched))
+	if err != nil {
+		t.Fatalf("NewSwarmService: %v", err)
+	}
+
+	sp, err := svc.Spawn(ctx, swarm.SpawnTaskInput{
+		CoordinatorSessionID: lead.SessionID,
+		CoordinatorBotID:     lead.BotID,
+		Spec:                 swarm.SpawnSpec{To: worker.BotName, Title: "Orphan crash task"},
+		DispatchRun:          true,
+	})
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	// Mark the run row terminal in SQLite while leaving task/dispatch running (simulates server restart).
+	now := db.NowISO()
+	runID := "run_dead_orphan_1"
+	if err := db.WriterQuery.Run.WithContext(ctx).Create(&model.Run{
+		ID:          runID,
+		SessionID:   sp.Target.SessionID,
+		BotID:       worker.BotID,
+		HarnessID:   "native",
+		TriggerKind: "delegation",
+		Status:      "failed",
+		Priority:    100,
+		CreatedAt:   now,
+		EndedAt:     &now,
+	}); err != nil {
+		t.Fatalf("seed dead run: %v", err)
+	}
+	if _, err := db.WriterQuery.DelegationDispatch.WithContext(ctx).
+		Where(db.WriterQuery.DelegationDispatch.ID.Eq(sp.Dispatch.ID)).
+		UpdateSimple(db.WriterQuery.DelegationDispatch.RunID.Value(runID)); err != nil {
+		t.Fatalf("attach dead run to dispatch: %v", err)
+	}
+
+	beforeSubs := sched.count()
+	recovered, err := svc.RecoverOrphanRunningTasks(ctx)
+	if err != nil {
+		t.Fatalf("RecoverOrphanRunningTasks: %v", err)
+	}
+	if len(recovered) != 1 || recovered[0] != sp.Task.ID {
+		t.Fatalf("expected 1 recovered orphan task (%s), got %+v", sp.Task.ID, recovered)
+	}
+	if sched.count() <= beforeSubs {
+		t.Fatalf("expected RecoverOrphanRunningTasks to notify coordinator session, subs stayed at %d", sched.count())
+	}
+	lastSub := sched.lastSubmission()
+	if lastSub.SessionID != lead.SessionID || !strings.Contains(lastSub.Text, sp.Task.ID) {
+		t.Fatalf("unexpected coordinator orphan wake: session=%s text=%q", lastSub.SessionID, lastSub.Text)
 	}
 }
