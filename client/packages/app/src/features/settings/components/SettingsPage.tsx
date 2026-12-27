@@ -50,7 +50,7 @@ import { cn } from '@/utils/cn';
 /** 供跨分区全文搜索匹配的补充关键词表（与 `SETTINGS_NAV_GROUPS` 8 项分区 1:1 对齐）。 */
 const EXTRA_TAB_SEARCH_KEYWORDS: Record<ActiveSettingsTab, string> = {
   general:
-    'sendKeyMode enter cmd-enter 发送 消息快捷键 shortcuts 快捷键 keyboard keymap kbd permission 权限 ask accept_edits smart_auto full_access co-authored-by strip git 署名 continue restart 重启 续跑 keep_awake quit_hold',
+    'sendKeyMode enter cmd-enter 发送 消息快捷键 shortcuts 快捷键 keyboard keymap kbd permission 权限 ask accept_edits smart_auto full_access co-authored-by strip git 署名 continue restart 重启 续跑 keep_awake quit_hold about version update release 关于 版本 更新',
   appearance:
     'appearance 外观 语言 theme 主题 light 浅色 dark 深色 system 跟随系统 language locale 简体中文 English font size zoom 字号 缩放 bot floor tint 底色 微光',
   terminal:

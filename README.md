@@ -57,10 +57,33 @@ ello/
 - **Node.js >= 22.18**（推荐 Node 24 LTS）与 **pnpm 10**（`client/`）
 - 运行真实大模型或外部引擎时：配置对应 Provider API Key（OpenAI / Anthropic / Gemini）或本机安装登录 `claude`、`codex`、`agy` CLI（详见 [本地快速上手与排障](docs/guides/getting-started-and-troubleshooting.md)）
 
-## 快速开始
+## 快速安装与升级
+
+支持通过一键脚本、原地 `ello upgrade` 或多架构 Docker 镜像快速安装与更新（全程强制校验 `SHA256SUMS.txt`，完整产物矩阵与签名说明见 [跨平台双二进制打包与持续发行指南](docs/operations/packaging-and-release.md)）：
 
 ```bash
-# 1. 编译三二进制（ello-server、ello、ello-node；CGO_ENABLED=0，禁用 UPX）并安装前端依赖
+# macOS / Linux：安装 ello 与 ello-server 至 ~/.local/bin（加 --pre 取最新 Nightly，macOS 加 --with-desktop 同步安装 /Applications/Ello.app）
+curl -fsSL https://raw.githubusercontent.com/LunaY77/ello/master/scripts/install.sh | sh
+
+# 原地检查或升级 CLI（加 --all 在服务停止时同步更新同目录 ello-server）
+ello upgrade --check
+ello upgrade
+```
+
+```powershell
+# Windows PowerShell（用户态免管理员安装至 %LOCALAPPDATA%\Ello\bin 并写入用户 PATH）
+irm https://raw.githubusercontent.com/LunaY77/ello/master/scripts/install.ps1 | iex
+```
+
+```bash
+# Docker 多架构容器（linux/amd64, linux/arm64）
+docker run -d --name ello-server -p 127.0.0.1:18421:18421 -v ello-data:/data ghcr.io/lunay77/ello:latest
+```
+
+## 本地源码开发
+
+```bash
+# 1. 编译 Go 二进制（CGO_ENABLED=0，禁用 UPX）并安装前端依赖
 make build
 pnpm --dir client install
 
@@ -96,7 +119,8 @@ pnpm --dir client --filter @ello/app dev
 
 ## 文档导航
 
-- [**全仓文档总导航（`docs/README.md`）**](docs/README.md)：**纵向 `docs/product/01..13` 全栈业务模块规范 + 横向 20 篇技术基础设施**双轨地图与速查表。
+- [**全仓文档总导航（`docs/README.md`）**](docs/README.md)：**纵向 `docs/product/01..13` 全栈业务模块规范 + 横向 21 篇技术基础设施**双轨地图与速查表。
+- [跨平台双二进制打包与持续发行指南](docs/operations/packaging-and-release.md)：5 架构 `ello-server` + `ello` 归档、Electron 40 安装包、一键安装与 `ello upgrade` 以及 GitHub Actions `release.yml` 双通道 CD。
 - [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约、`ello schema` / `ello api --jq`、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 能力门控与 6 条防漂移门禁。
 - [本地快速上手、服务发现与排障指南](docs/guides/getting-started-and-troubleshooting.md)：环境准备、`run/server.json` 服务发现、四引擎配置与高频故障排查。
 - [系统总览与宏观架构](docs/architecture/overview.md)：三二进制进程拓扑、44 张 SQLite 控制表 + JSONL v4 双存储分工与容灾恢复。

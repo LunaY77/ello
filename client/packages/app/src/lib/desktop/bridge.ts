@@ -24,6 +24,7 @@ import type {
   DesktopTitlebarDoubleClickResult,
   DesktopUnreadBadgeRequest,
   DesktopUnreadBadgeResult,
+  DesktopUpdateStatus,
   ElloDesktopBridge,
   OpenInOutcome,
   OpenInTarget,
@@ -1207,5 +1208,62 @@ export function subscribeDesktopBrowserEvents(handlers: {
     for (const unsub of unsubs) {
       unsub();
     }
+  };
+}
+
+/**
+ * 读取桌面主进程缓存的轻量 GitHub Release 更新检测状态；
+ * 纯 Web 环境、桥接未暴露或异常时安全返回 `null`。
+ */
+export async function desktopGetUpdateStatus(): Promise<DesktopUpdateStatus | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.getUpdateStatus !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.getUpdateStatus();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 订阅桌面主进程转发的 `ello://` 自定义协议深链（含冷启动排队深链一次性消费与运行期实时监听）；
+ * 纯 Web 环境返回空清理函数。
+ */
+export function subscribeDesktopDeepLinks(
+  onUrl: (url: string) => void,
+): () => void {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge) {
+    return () => undefined;
+  }
+  let cancelled = false;
+  const unsub =
+    typeof bridge.onDeepLink === 'function'
+      ? bridge.onDeepLink((payload) => {
+          if (!cancelled && payload.url.trim()) {
+            onUrl(payload.url);
+          }
+        })
+      : undefined;
+
+  if (typeof bridge.consumePendingDeepLinks === 'function') {
+    void bridge
+      .consumePendingDeepLinks()
+      .then((pending) => {
+        if (cancelled) return;
+        for (const url of pending) {
+          if (url.trim()) {
+            onUrl(url);
+          }
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  return () => {
+    cancelled = true;
+    unsub?.();
   };
 }

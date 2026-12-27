@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -49,9 +50,39 @@ type telemetryExportOptions struct {
 	until  string
 }
 
+type buildMeta struct {
+	Version   string
+	Commit    string
+	BuildTime string
+}
+
+func normalizeBuildMeta(meta buildMeta) buildMeta {
+	if strings.TrimSpace(meta.Version) == "" {
+		meta.Version = "0.1.0"
+	} else {
+		meta.Version = strings.TrimSpace(meta.Version)
+	}
+	if strings.TrimSpace(meta.Commit) == "" {
+		meta.Commit = "dev"
+	} else {
+		meta.Commit = strings.TrimSpace(meta.Commit)
+	}
+	if strings.TrimSpace(meta.BuildTime) == "" {
+		meta.BuildTime = "unknown"
+	} else {
+		meta.BuildTime = strings.TrimSpace(meta.BuildTime)
+	}
+	return meta
+}
+
 type versionOutput struct {
-	OK      bool   `json:"ok"`
-	Version string `json:"version"`
+	OK        bool   `json:"ok"`
+	Binary    string `json:"binary"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildTime string `json:"build_time"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
 }
 
 type migrateOutput struct {
@@ -66,40 +97,77 @@ type revokeOutput struct {
 	Device *authmodel.DeviceView `json:"device"`
 }
 
-// newCLI builds the root Cobra command tree for ello-server.
+// newCLI builds the root Cobra command tree for ello-server using package-level
+// Commit and BuildTime defaults.
 func newCLI(version string, stdout, stderr io.Writer) *cobra.Command {
+	return newCLIWithMeta(buildMeta{
+		Version:   version,
+		Commit:    Commit,
+		BuildTime: BuildTime,
+	}, stdout, stderr)
+}
+
+// newCLIWithMeta builds the root Cobra command tree for ello-server with
+// explicit version, commit, and build timestamp metadata.
+func newCLIWithMeta(meta buildMeta, stdout, stderr io.Writer) *cobra.Command {
+	meta = normalizeBuildMeta(meta)
 	opts := &globalCLIOptions{}
 	root := &cobra.Command{
 		Use:           "ello-server",
 		Short:         "Ello control-plane daemon and direct-SQLite maintenance CLI",
+		Version:       meta.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
+	root.SetVersionTemplate(fmt.Sprintf(
+		"ello-server {{.Version}} (commit %s, built %s, %s/%s)\n",
+		meta.Commit,
+		meta.BuildTime,
+		runtime.GOOS,
+		runtime.GOARCH,
+	))
 
 	root.PersistentFlags().StringVar(&opts.cfgPath, "config", envOrDefault("ELLO_CONFIG", app.DefaultConfigPath), "Path to YAML server configuration")
 	root.PersistentFlags().StringVar(&opts.dbPath, "db", strings.TrimSpace(os.Getenv("ELLO_DB_PATH")), "Override SQLite database file path")
 	root.PersistentFlags().StringVar(&opts.dataDir, "data-dir", firstNonEmpty(os.Getenv("ELLO_DATA_DIR"), os.Getenv("ELLO_HOME")), "Override runtime data directory for api.token and server_identity.json")
 	root.PersistentFlags().BoolVar(&opts.asJSON, "json", false, "Emit structured JSON output")
 
-	root.AddCommand(newVersionCmd(version, opts, stdout))
-	root.AddCommand(newServeCmd(version, opts, stdout, stderr))
+	root.AddCommand(newVersionCmd(meta, opts, stdout))
+	root.AddCommand(newServeCmd(meta.Version, opts, stdout, stderr))
 	root.AddCommand(newDBCmd(opts, stdout))
 	root.AddCommand(newDevicesCmd(opts, stdout))
 	root.AddCommand(newTelemetryCmd(opts, stdout))
 	return root
 }
 
-func newVersionCmd(version string, gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
+func newVersionCmd(meta buildMeta, gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "version",
 		Short: "Print ello-server build version",
+		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			if gopts.asJSON {
-				return writeJSONOutput(stdout, versionOutput{OK: true, Version: version})
+				return writeJSONOutput(stdout, versionOutput{
+					OK:        true,
+					Binary:    "ello-server",
+					Version:   meta.Version,
+					Commit:    meta.Commit,
+					BuildTime: meta.BuildTime,
+					OS:        runtime.GOOS,
+					Arch:      runtime.GOARCH,
+				})
 			}
-			_, err := fmt.Fprintf(stdout, "ello-server %s\n", version)
+			_, err := fmt.Fprintf(
+				stdout,
+				"ello-server %s (commit %s, built %s, %s/%s)\n",
+				meta.Version,
+				meta.Commit,
+				meta.BuildTime,
+				runtime.GOOS,
+				runtime.GOARCH,
+			)
 			return err
 		},
 	}

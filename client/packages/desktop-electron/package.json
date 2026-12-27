@@ -24,13 +24,18 @@
     "test": "vitest run",
     "lint": "eslint --cache --cache-location .eslintcache src --max-warnings 0",
     "lint:fix": "eslint --cache --cache-location .eslintcache src --fix",
-    "format": "prettier --write \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\"",
-    "format:check": "prettier --cache --cache-location .prettiercache --cache-strategy content --check \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.mjs\""
+    "format": "prettier --write \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.{mjs,cjs}\"",
+    "format:check": "prettier --cache --cache-location .prettiercache --cache-strategy content --check \"src/**/*.ts\" \"*.{ts,js}\" \"scripts/**/*.{mjs,cjs}\"",
+    "generate:icons": "node scripts/generate-icons.mjs",
+    "pack:dir": "node scripts/run-builder.mjs --dir",
+    "pack:mac": "node scripts/run-builder.mjs --mac",
+    "pack:win": "node scripts/run-builder.mjs --win"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "24.19.2",
     "electron": "40.10.6",
+    "electron-builder": "26.18.0",
     "eslint": "10.13.0",
     "globals": "17.13.0",
     "prettier": "3.9.10",

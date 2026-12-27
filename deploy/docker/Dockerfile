@@ -2,6 +2,8 @@
 
 FROM golang:1.25-bookworm AS build
 ARG ELLO_VERSION=0.1.0
+ARG ELLO_COMMIT=dev
+ARG ELLO_BUILD_TIME=unknown
 WORKDIR /src
 
 # 先复制模块声明以最大化 Go 依赖层缓存
@@ -15,11 +17,15 @@ COPY idl/ ./idl/
 COPY server/ ./server/
 COPY cli/ ./cli/
 
-# 编译静态 Go 二进制（CGO_ENABLED=0，-trimpath，禁用 UPX）
+# 编译静态 Go 双二进制（CGO_ENABLED=0，-trimpath，禁用 UPX）
 RUN cd /src/server \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.Version=${ELLO_VERSION}" -o /out/ello-server ./cmd/ello-server \
+    && CGO_ENABLED=0 go build -trimpath \
+        -ldflags="-s -w -X main.Version=${ELLO_VERSION} -X main.Commit=${ELLO_COMMIT} -X main.BuildTime=${ELLO_BUILD_TIME}" \
+        -o /out/ello-server ./cmd/ello-server \
     && cd /src/cli \
-    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/LunaY77/ello/cli/internal/commands.Version=${ELLO_VERSION}" -o /out/ello ./cmd/ello
+    && CGO_ENABLED=0 go build -trimpath \
+        -ldflags="-s -w -X github.com/LunaY77/ello/cli/internal/commands.Version=${ELLO_VERSION} -X github.com/LunaY77/ello/cli/internal/commands.Commit=${ELLO_COMMIT} -X github.com/LunaY77/ello/cli/internal/commands.BuildTime=${ELLO_BUILD_TIME}" \
+        -o /out/ello ./cmd/ello
 
 FROM debian:bookworm-slim
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

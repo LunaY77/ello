@@ -27,6 +27,7 @@ import {
   resolveDesktopLocale,
   resolveStartupBackgroundColor,
   type ElectronBeforeQuitEvent,
+  type ElectronOpenUrlEvent,
   type ElectronRuntime,
   type ElectronTrayHandle,
 } from './electron-types.js';
@@ -38,7 +39,15 @@ import {
   ManagedElloServerSupervisor,
   type ManagedElloServerOptions,
 } from './managed-server.js';
+import {
+  extractElloProtocolUrlsFromArgv,
+  sanitizeElloProtocolUrl,
+} from './protocol-url.js';
 import { DesktopTokenStore } from './token-store.js';
+import {
+  DesktopUpdateChecker,
+  type DesktopUpdateCheckerOptions,
+} from './update-checker.js';
 import { WindowManager } from './window-manager.js';
 
 export interface ElloDesktopAppOptions {
@@ -57,6 +66,15 @@ export interface ElloDesktopAppOptions {
   hostBridgeFetchImpl?: typeof fetch;
   enableTray?: boolean;
   enableSingleInstanceLock?: boolean;
+  /** 是否向操作系统注册 `ello://` 默认协议处理器（默认跟随生产入口开启，单测可关闭）。 */
+  enableProtocolClient?: boolean;
+  /** 进程启动参数（用于提取 Windows/Linux 冷启动传入的 `ello://` 深链）。 */
+  initialArgv?: readonly string[];
+  /** 应用版本号（默认读取 `runtime.app.getVersion()`，缺省 `'0.1.0'`）。 */
+  appVersion?: string;
+  /** 是否启用启动后延迟非阻塞的 GitHub Release 更新检测（单测默认 `false`，生产入口开启）。 */
+  enableUpdateCheck?: boolean;
+  updateCheckerOptions?: Partial<DesktopUpdateCheckerOptions>;
   /**
    * 启动时是否自动检查 `$ELLO_HOME/run/server.json` 并在未运行时托管拉起随包 `ello-server`
    * （默认 `false` 供纯前端 Mock 单测隔离使用，生产与开发主入口 `entry.ts` 默认开启）。
@@ -89,6 +107,7 @@ export interface ElloDesktopAppHandle {
   readonly tokenStore: DesktopTokenStore;
   readonly apiProxy: DesktopApiProxy;
   readonly managedServer: ManagedElloServerSupervisor;
+  readonly updateChecker: DesktopUpdateChecker;
   readonly hostBridge: HostBridgeClient | null;
   start(): Promise<{ cdpPort: number; acquiredLock: boolean }>;
   dispose(): Promise<void>;
@@ -338,6 +357,48 @@ export function createElloDesktopApp(
     onLog: options.onLog,
     ...options.managedServerOptions,
   });
+  const rawRuntimeVersion = runtime.app.getVersion?.();
+  const resolvedAppVersion =
+    options.appVersion?.trim() ||
+    (typeof rawRuntimeVersion === 'string' ? rawRuntimeVersion.trim() : '') ||
+    '0.1.0';
+  const updateChecker = new DesktopUpdateChecker({
+    currentVersion: resolvedAppVersion,
+    enabled: options.enableUpdateCheck ?? false,
+    onLog: options.onLog,
+    ...options.updateCheckerOptions,
+  });
+
+  const MAX_PENDING_DEEP_LINKS = 16;
+  const pendingDeepLinks: string[] = [];
+  let rendererSubscribedDeepLinks = false;
+
+  const enqueueOrDispatchDeepLink = (rawUrl: unknown): boolean => {
+    const cleanUrl = sanitizeElloProtocolUrl(rawUrl);
+    if (!cleanUrl) {
+      return false;
+    }
+    if (!pendingDeepLinks.includes(cleanUrl)) {
+      if (pendingDeepLinks.length >= MAX_PENDING_DEEP_LINKS) {
+        pendingDeepLinks.shift();
+      }
+      pendingDeepLinks.push(cleanUrl);
+    }
+    if (windowManager.getMainWindow()) {
+      windowManager.showAndFocusMainWindow();
+      if (rendererSubscribedDeepLinks) {
+        pendingDeepLinks.length = 0;
+        windowManager.sendToRenderer(DESKTOP_IPC_CHANNELS.eventDeepLink, {
+          url: cleanUrl,
+        });
+      }
+    }
+    return true;
+  };
+
+  for (const coldUrl of extractElloProtocolUrlsFromArgv(options.initialArgv)) {
+    enqueueOrDispatchDeepLink(coldUrl);
+  }
 
   let startupThemeSource: DesktopThemeSource | undefined;
   let currentLocale: DesktopLocale = resolveDesktopLocale(
@@ -450,8 +511,24 @@ export function createElloDesktopApp(
     }
   };
 
-  const handleSecondInstance = () => {
+  const handleSecondInstance = (
+    _event?: unknown,
+    commandLine?: readonly string[],
+  ) => {
     windowManager.showAndFocusMainWindow();
+    for (const url of extractElloProtocolUrlsFromArgv(commandLine)) {
+      enqueueOrDispatchDeepLink(url);
+    }
+  };
+
+  const handleOpenUrl = (event: ElectronOpenUrlEvent, url: string) => {
+    event.preventDefault();
+    if (!windowManager.getMainWindow() && !disposed) {
+      enqueueOrDispatchDeepLink(url);
+      void ensureMainWindow();
+      return;
+    }
+    enqueueOrDispatchDeepLink(url);
   };
 
   const handleActivate = () => {
@@ -476,7 +553,29 @@ export function createElloDesktopApp(
     }
 
     runtime.app.on('second-instance', handleSecondInstance);
+    runtime.app.on('open-url', handleOpenUrl);
     await runtime.app.whenReady();
+
+    if (
+      options.enableProtocolClient &&
+      typeof runtime.app.setAsDefaultProtocolClient === 'function'
+    ) {
+      const procWithDefaultApp = process as NodeJS.Process & {
+        defaultApp?: boolean;
+      };
+      const entryScript = options.initialArgv?.[1] ?? process.argv[1];
+      if (
+        !runtime.app.isPackaged &&
+        procWithDefaultApp.defaultApp &&
+        entryScript
+      ) {
+        runtime.app.setAsDefaultProtocolClient('ello', process.execPath, [
+          path.resolve(entryScript),
+        ]);
+      } else {
+        runtime.app.setAsDefaultProtocolClient('ello');
+      }
+    }
     // 安装应用菜单（移除默认缩放快捷键，注册 History 前进/后退并通过 IPC 转发至主渲染进程）。
     runtime.configureApplicationMenu?.({
       onNavHistory: (direction) => {
@@ -538,6 +637,16 @@ export function createElloDesktopApp(
       },
       onUnreadBadgeChanged: (badge) => {
         trayHandle?.setToolTip?.(badge.windowTitle);
+      },
+      getUpdateStatus: () => updateChecker.getStatus(),
+      consumePendingDeepLinks: () => {
+        rendererSubscribedDeepLinks = true;
+        if (pendingDeepLinks.length === 0) {
+          return [];
+        }
+        const drained = [...pendingDeepLinks];
+        pendingDeepLinks.length = 0;
+        return drained;
       },
       onLocalServerConnected: (baseUrl) => {
         void ensureLocalHostBridgeConnected(baseUrl).catch(() => undefined);
@@ -606,6 +715,10 @@ export function createElloDesktopApp(
       void windowManager.prewarmPool().catch(() => undefined);
     }
 
+    if (!isDisposed()) {
+      updateChecker.scheduleStartupCheck();
+    }
+
     return { cdpPort: port, acquiredLock: true };
   };
 
@@ -620,7 +733,10 @@ export function createElloDesktopApp(
       runtime.app.removeListener('before-quit', handleBeforeQuit);
       runtime.app.removeListener('window-all-closed', handleWindowAllClosed);
       runtime.app.removeListener('second-instance', handleSecondInstance);
+      runtime.app.removeListener('open-url', handleOpenUrl);
       runtime.app.removeListener('activate', handleActivate);
+
+      updateChecker.dispose();
 
       trayHandle?.destroy();
       trayHandle = null;
@@ -650,6 +766,7 @@ export function createElloDesktopApp(
     tokenStore,
     apiProxy,
     managedServer,
+    updateChecker,
     get hostBridge() {
       return hostBridge;
     },

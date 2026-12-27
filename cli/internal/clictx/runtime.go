@@ -115,21 +115,45 @@ type ResultOptions struct {
 // local control-plane discovery, API client construction, and structured JSON
 // output rendering.
 type Runtime struct {
-	out     io.Writer
-	errOut  io.Writer
-	flags   *GlobalFlags
-	version string
+	out       io.Writer
+	errOut    io.Writer
+	flags     *GlobalFlags
+	version   string
+	commit    string
+	buildTime string
 }
 
 // NewRuntime constructs a Runtime bound to explicit I/O streams, flags, and
 // CLI version string.
 func NewRuntime(out, errOut io.Writer, flags *GlobalFlags, version string) *Runtime {
-	return &Runtime{
-		out:     out,
-		errOut:  errOut,
-		flags:   flags,
-		version: version,
+	v := strings.TrimSpace(version)
+	if v == "" {
+		v = "0.1.0"
 	}
+	return &Runtime{
+		out:       out,
+		errOut:    errOut,
+		flags:     flags,
+		version:   v,
+		commit:    "dev",
+		buildTime: "unknown",
+	}
+}
+
+// WithBuildMeta attaches commit and build timestamp metadata to Runtime and
+// returns the same Runtime instance for chaining.
+func (r *Runtime) WithBuildMeta(commit, buildTime string) *Runtime {
+	if c := strings.TrimSpace(commit); c != "" {
+		r.commit = c
+	} else {
+		r.commit = "dev"
+	}
+	if bt := strings.TrimSpace(buildTime); bt != "" {
+		r.buildTime = bt
+	} else {
+		r.buildTime = "unknown"
+	}
+	return r
 }
 
 // Out returns the stdout writer bound to this runtime.
@@ -150,6 +174,22 @@ func (r *Runtime) Flags() *GlobalFlags {
 // Version returns the CLI binary version metadata string.
 func (r *Runtime) Version() string {
 	return r.version
+}
+
+// Commit returns the CLI build commit identifier (defaults to "dev").
+func (r *Runtime) Commit() string {
+	if strings.TrimSpace(r.commit) == "" {
+		return "dev"
+	}
+	return r.commit
+}
+
+// BuildTime returns the CLI build timestamp string (defaults to "unknown").
+func (r *Runtime) BuildTime() string {
+	if strings.TrimSpace(r.buildTime) == "" {
+		return "unknown"
+	}
+	return r.buildTime
 }
 
 // Printer constructs an output.Printer targeting the runtime's streams.

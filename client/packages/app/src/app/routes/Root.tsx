@@ -101,6 +101,7 @@ import {
   desktopSetUnreadBadge,
   isElectronDesktop,
   closeDesktopBrowserTab,
+  subscribeDesktopDeepLinks,
 } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import {
@@ -374,6 +375,44 @@ export default function RootRoute() {
       );
     });
   }, [pick]);
+
+  useEffect(() => {
+    if (!isElectronDesktop()) return undefined;
+    return subscribeDesktopDeepLinks((rawUrl) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        return;
+      }
+      if (parsed.protocol !== 'ello:') return;
+      const target = parsed.hostname.toLowerCase();
+      const pathSegments = parsed.pathname
+        .split('/')
+        .map((seg) => seg.trim())
+        .filter(Boolean);
+
+      if (target === 'pair') {
+        openAddHost?.();
+        return;
+      }
+      if ((target === 'sessions' || target === 'session') && pathSegments[0]) {
+        navigateTo(paths.session.getHref(pathSegments[0]));
+        return;
+      }
+      if ((target === 'bots' || target === 'bot') && pathSegments[0]) {
+        navigateTo(paths.bot.getHref(pathSegments[0]));
+        return;
+      }
+      if (target === 'settings') {
+        navigateTo(paths.settings.getHref(pathSegments[0]));
+        return;
+      }
+      if (target === 'mission-control') {
+        navigateTo(paths.missionControl.getHref());
+      }
+    });
+  }, [openAddHost]);
 
   const { sessions: allSessions, isPending: sessionsPending } = useSessions({
     include_home: true,

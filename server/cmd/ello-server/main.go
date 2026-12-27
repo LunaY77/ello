@@ -13,11 +13,19 @@ import (
 	"os"
 )
 
-// Version is injected at release build time via ldflags.
-var Version = "0.1.0"
+// Build metadata injected at release build time via -ldflags.
+var (
+	Version   = "0.1.0"
+	Commit    = "dev"
+	BuildTime = "unknown"
+)
 
 func main() {
-	root := newCLI(Version, os.Stdout, os.Stderr)
+	root := newCLIWithMeta(buildMeta{
+		Version:   Version,
+		Commit:    Commit,
+		BuildTime: BuildTime,
+	}, os.Stdout, os.Stderr)
 	if err := root.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "ello-server error: %v\n", err)
 		os.Exit(1)

@@ -354,3 +354,7 @@ CONTEXT.md
 # Go binaries & Electron staged runtime binaries
 /dist/bin/
 client/packages/desktop-electron/resources/bin/
+client/packages/desktop-electron/.pack-stage/
+client/packages/desktop-electron/release/
+!client/packages/desktop-electron/build/
+!client/packages/desktop-electron/build/**

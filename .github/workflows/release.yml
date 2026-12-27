@@ -1,0 +1,768 @@
+name: Release & Continuous Delivery
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Release channel (nightly updates rolling nightly tag; prerelease creates timestamped pre-release)"
+        required: true
+        type: choice
+        options:
+          - nightly
+          - prerelease
+        default: nightly
+      macos_include_x64:
+        description: "Also build Intel macOS (x64) desktop DMG/ZIP alongside Apple Silicon (arm64)"
+        required: false
+        type: boolean
+        default: false
+      publish_docker:
+        description: "Build and push multi-arch linux/amd64,linux/arm64 image to ghcr.io"
+        required: false
+        type: boolean
+        default: true
+  schedule:
+    - cron: "0 20 * * *"
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  prepare-meta:
+    name: Prepare Release Metadata & Change Gate
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
+      channel: ${{ steps.meta.outputs.channel }}
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      build_time: ${{ steps.meta.outputs.build_time }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      macos_include_x64: ${{ steps.meta.outputs.macos_include_x64 }}
+      publish_docker: ${{ steps.meta.outputs.publish_docker }}
+      build_android: ${{ steps.meta.outputs.build_android }}
+      mac_signed: ${{ steps.meta.outputs.mac_signed }}
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve channel, version, ancestry, and nightly delta
+        id: meta
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_MACOS_X64: ${{ inputs.macos_include_x64 }}
+          INPUT_PUBLISH_DOCKER: ${{ inputs.publish_docker }}
+          HAS_ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_MAC_CSC: ${{ secrets.CSC_LINK != '' }}
+        run: |
+          set -euo pipefail
+
+          BUILD_TIME="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          DATE_STAMP="$(date -u +"%Y%m%d")"
+          SHOULD_BUILD="true"
+          MACOS_INCLUDE_X64="false"
+          PUBLISH_DOCKER="true"
+
+          if [[ "${EVENT_NAME}" == "push" ]]; then
+            RAW_TAG="${REF_NAME}"
+            if [[ ! "${RAW_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::Tag '${RAW_TAG}' must follow SemVer vX.Y.Z or vX.Y.Z-<prerelease>."
+              exit 1
+            fi
+
+            COMMIT_SHA="$(git rev-parse HEAD)"
+            VERSION="${RAW_TAG#v}"
+            RELEASE_TAG="${RAW_TAG}"
+
+            if [[ "${RAW_TAG}" =~ -(alpha|beta|rc)([.-]|$)|- ]]; then
+              CHANNEL="prerelease"
+              IS_PRERELEASE="true"
+            else
+              CHANNEL="stable"
+              IS_PRERELEASE="false"
+              git fetch --no-tags origin master:refs/remotes/origin/master
+              if ! git merge-base --is-ancestor "${COMMIT_SHA}" refs/remotes/origin/master; then
+                echo "::error::Formal release tag '${RAW_TAG}' (${COMMIT_SHA}) is not on origin/master history."
+                exit 1
+              fi
+            fi
+          else
+            if [[ "${EVENT_NAME}" == "schedule" ]]; then
+              CHANNEL="nightly"
+              git fetch --no-tags origin dev:refs/remotes/origin/dev
+              COMMIT_SHA="$(git rev-parse refs/remotes/origin/dev)"
+            else
+              CHANNEL="${INPUT_CHANNEL:-nightly}"
+              if [[ "${INPUT_MACOS_X64}" == "true" ]]; then
+                MACOS_INCLUDE_X64="true"
+              fi
+              if [[ "${INPUT_PUBLISH_DOCKER}" == "false" ]]; then
+                PUBLISH_DOCKER="false"
+              fi
+              if [[ "${REF_NAME}" == "master" && "${CHANNEL}" == "nightly" ]]; then
+                git fetch --no-tags origin dev:refs/remotes/origin/dev
+                COMMIT_SHA="$(git rev-parse refs/remotes/origin/dev)"
+              else
+                COMMIT_SHA="$(git rev-parse HEAD)"
+              fi
+            fi
+
+            SHORT_TMP="$(git rev-parse --short=7 "${COMMIT_SHA}")"
+            BASE_VER="$(git show "${COMMIT_SHA}:client/packages/desktop-electron/package.json" | node -e '
+              const fs = require("node:fs");
+              const pkg = JSON.parse(fs.readFileSync(0, "utf8"));
+              const clean = String(pkg.version || "0.1.0").trim().replace(/^[vV]/, "").split("-")[0];
+              process.stdout.write(clean || "0.1.0");
+            ')"
+
+            IS_PRERELEASE="true"
+            if [[ "${CHANNEL}" == "nightly" ]]; then
+              VERSION="${BASE_VER}-nightly.${DATE_STAMP}.${SHORT_TMP}"
+              RELEASE_TAG="nightly"
+
+              if [[ "${EVENT_NAME}" == "schedule" ]]; then
+                LAST_NIGHTLY_BODY="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/nightly" --jq '.body // ""' 2>/dev/null || true)"
+                LAST_NIGHTLY_COMMITISH="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/nightly" --jq '.target_commitish // ""' 2>/dev/null || true)"
+                if [[ "${LAST_NIGHTLY_BODY}" == *"ello-commit: ${COMMIT_SHA}"* || "${LAST_NIGHTLY_COMMITISH}" == "${COMMIT_SHA}" ]]; then
+                  echo "No new commits on origin/dev (${COMMIT_SHA}) since last nightly release; skipping heavy build jobs."
+                  SHOULD_BUILD="false"
+                fi
+              fi
+            else
+              VERSION="${BASE_VER}-pre.${DATE_STAMP}.${SHORT_TMP}"
+              RELEASE_TAG="v${VERSION}"
+            fi
+          fi
+
+          SHORT_SHA="$(git rev-parse --short=12 "${COMMIT_SHA}")"
+
+          BUILD_ANDROID="false"
+          if [[ "${HAS_ANDROID_KEYSTORE}" == "true" ]] && git cat-file -e "${COMMIT_SHA}:mobile/android/gradlew" 2>/dev/null; then
+            BUILD_ANDROID="true"
+          fi
+
+          MAC_SIGNED="false"
+          if [[ "${HAS_MAC_CSC}" == "true" ]]; then
+            MAC_SIGNED="true"
+          fi
+
+          {
+            echo "should_build=${SHOULD_BUILD}"
+            echo "channel=${CHANNEL}"
+            echo "version=${VERSION}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "commit_sha=${COMMIT_SHA}"
+            echo "short_sha=${SHORT_SHA}"
+            echo "build_time=${BUILD_TIME}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "macos_include_x64=${MACOS_INCLUDE_X64}"
+            echo "publish_docker=${PUBLISH_DOCKER}"
+            echo "build_android=${BUILD_ANDROID}"
+            echo "mac_signed=${MAC_SIGNED}"
+          } | tee -a "${GITHUB_OUTPUT}"
+
+  build-go-binaries:
+    name: Build 5-Arch Go Dual Binaries (ubuntu-latest)
+    needs: prepare-meta
+    if: needs.prepare-meta.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.commit_sha }}
+
+      - name: Setup Go 1.25.x
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+          cache-dependency-path: |
+            cli/go.sum
+            server/go.sum
+
+      - name: Cross-compile and package 5-arch dual binaries (ello-server + ello)
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SHORT_SHA: ${{ needs.prepare-meta.outputs.short_sha }}
+          BUILD_TIME: ${{ needs.prepare-meta.outputs.build_time }}
+        run: |
+          set -euo pipefail
+          BIN_OUT="${RUNNER_TEMP}/ello-go-bin"
+          PKG_OUT="${RUNNER_TEMP}/ello-go-packages"
+
+          bash server/script/build.sh \
+            --all \
+            --dual-binary \
+            --version "${VERSION}" \
+            --commit "${SHORT_SHA}" \
+            --build-time "${BUILD_TIME}" \
+            --out-dir "${BIN_OUT}" \
+            --package-dir "${PKG_OUT}"
+
+          # Verify 10/10 binaries exist and zero ello-node binary was produced.
+          if find "${BIN_OUT}" "${PKG_OUT}" -iname "*ello-node*" | grep -q .; then
+            echo "::error::Unexpected ello-node artifact found in dual-binary build output"
+            exit 1
+          fi
+
+          for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
+            ext=""
+            [[ "${target}" == windows-* ]] && ext=".exe"
+            test -f "${BIN_OUT}/${target}/ello-server${ext}"
+            test -f "${BIN_OUT}/${target}/ello${ext}"
+          done
+
+          # Live smoke verification on linux/amd64 binaries.
+          LINUX_CLI="${BIN_OUT}/linux-amd64/ello"
+          LINUX_SRV="${BIN_OUT}/linux-amd64/ello-server"
+          "${LINUX_CLI}" --version | grep -F "${VERSION}"
+          "${LINUX_CLI}" --version | grep -F "${SHORT_SHA}"
+          "${LINUX_SRV}" --version | grep -F "${VERSION}"
+          "${LINUX_SRV}" --version | grep -F "${SHORT_SHA}"
+
+          CLI_JSON="$("${LINUX_CLI}" version --json)"
+          SRV_JSON="$("${LINUX_SRV}" version --json)"
+          echo "ello version --json: ${CLI_JSON}"
+          echo "ello-server version --json: ${SRV_JSON}"
+          echo "${CLI_JSON}" | grep -F "\"version\":\"${VERSION}\""
+          echo "${CLI_JSON}" | grep -F "\"commit\":\"${SHORT_SHA}\""
+          echo "${SRV_JSON}" | grep -F "\"version\": \"${VERSION}\""
+          echo "${SRV_JSON}" | grep -F "\"commit\": \"${SHORT_SHA}\""
+
+      - name: Upload raw Go binaries for desktop bundlers
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-raw-binaries
+          path: ${{ runner.temp }}/ello-go-bin/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload packaged Go binary archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-go-archives
+          path: |
+            ${{ runner.temp }}/ello-go-packages/ello-binaries_*.tar.gz
+            ${{ runner.temp }}/ello-go-packages/ello-binaries_*.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  package-desktop-macos:
+    name: Package Desktop macOS (macos-14)
+    needs: [prepare-meta, build-go-binaries]
+    if: needs.prepare-meta.outputs.should_build == 'true'
+    runs-on: macos-14
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.commit_sha }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Download prebuilt Go binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: go-raw-binaries
+          path: ${{ runner.temp }}/go-raw-binaries
+
+      - name: Stage darwin Go dual binaries with 0755 permissions
+        shell: bash
+        env:
+          INCLUDE_X64: ${{ needs.prepare-meta.outputs.macos_include_x64 }}
+        run: |
+          set -euo pipefail
+          RES_BIN="client/packages/desktop-electron/resources/bin"
+          mkdir -p "${RES_BIN}/darwin-arm64"
+          cp -f "${RUNNER_TEMP}/go-raw-binaries/darwin-arm64/ello-server" "${RES_BIN}/darwin-arm64/ello-server"
+          cp -f "${RUNNER_TEMP}/go-raw-binaries/darwin-arm64/ello" "${RES_BIN}/darwin-arm64/ello"
+          chmod 0755 "${RES_BIN}/darwin-arm64/ello-server" "${RES_BIN}/darwin-arm64/ello"
+
+          if [[ "${INCLUDE_X64}" == "true" ]]; then
+            mkdir -p "${RES_BIN}/darwin-x64"
+            cp -f "${RUNNER_TEMP}/go-raw-binaries/darwin-amd64/ello-server" "${RES_BIN}/darwin-x64/ello-server"
+            cp -f "${RUNNER_TEMP}/go-raw-binaries/darwin-amd64/ello" "${RES_BIN}/darwin-x64/ello"
+            chmod 0755 "${RES_BIN}/darwin-x64/ello-server" "${RES_BIN}/darwin-x64/ello"
+          fi
+
+      - name: Build client packages and package macOS DMG/ZIP
+        shell: bash
+        env:
+          ELLO_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          INCLUDE_X64: ${{ needs.prepare-meta.outputs.macos_include_x64 }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          pnpm --dir client --filter @ello/desktop-contract build
+          pnpm --dir client --filter @ello/desktop-electron build:only
+          pnpm --dir client --filter @ello/app build
+
+          ARCH_FLAGS=(--arm64)
+          if [[ "${INCLUDE_X64}" == "true" ]]; then
+            ARCH_FLAGS+=(--x64)
+          fi
+          node client/packages/desktop-electron/scripts/run-builder.mjs --mac dmg zip "${ARCH_FLAGS[@]}"
+
+      - name: Verify macOS code signature and bundled dual binaries
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SHORT_SHA: ${{ needs.prepare-meta.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          APP_BUNDLE="client/packages/desktop-electron/release/mac-arm64/Ello.app"
+          test -d "${APP_BUNDLE}"
+          codesign --verify --deep --strict "${APP_BUNDLE}"
+
+          BUNDLED_DIR="${APP_BUNDLE}/Contents/Resources/bin/darwin-arm64"
+          test ! -e "${BUNDLED_DIR}/ello-node"
+          test -x "${BUNDLED_DIR}/ello-server"
+          test -x "${BUNDLED_DIR}/ello"
+          "${BUNDLED_DIR}/ello-server" --version | grep -F "${VERSION}"
+          "${BUNDLED_DIR}/ello-server" --version | grep -F "${SHORT_SHA}"
+          "${BUNDLED_DIR}/ello" --version | grep -F "${VERSION}"
+          "${BUNDLED_DIR}/ello" --version | grep -F "${SHORT_SHA}"
+
+      - name: Upload macOS desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-macos
+          path: |
+            client/packages/desktop-electron/release/Ello-*.dmg
+            client/packages/desktop-electron/release/Ello-*.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  package-desktop-windows:
+    name: Package Desktop Windows (windows-latest)
+    needs: [prepare-meta, build-go-binaries]
+    if: needs.prepare-meta.outputs.should_build == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        run: git config --global core.autocrlf false
+
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.commit_sha }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Download prebuilt Go binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: go-raw-binaries
+          path: ${{ runner.temp }}/go-raw-binaries
+
+      - name: Stage win32-x64 Go dual binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          RES_BIN="client/packages/desktop-electron/resources/bin/win32-x64"
+          mkdir -p "${RES_BIN}"
+          cp -f "${RUNNER_TEMP}/go-raw-binaries/windows-amd64/ello-server.exe" "${RES_BIN}/ello-server.exe"
+          cp -f "${RUNNER_TEMP}/go-raw-binaries/windows-amd64/ello.exe" "${RES_BIN}/ello.exe"
+
+      - name: Build client packages and package Windows NSIS + Portable ZIP
+        shell: bash
+        env:
+          ELLO_BUILD_VERSION: ${{ needs.prepare-meta.outputs.version }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          pnpm --dir client --filter @ello/desktop-contract build
+          pnpm --dir client --filter @ello/desktop-electron build:only
+          pnpm --dir client --filter @ello/app build
+          node client/packages/desktop-electron/scripts/run-builder.mjs --win nsis zip --x64
+
+      - name: Smoke-test bundled Windows dual binaries
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+          SHORT_SHA: ${{ needs.prepare-meta.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          BUNDLED_DIR="client/packages/desktop-electron/release/win-unpacked/resources/bin/win32-x64"
+          test ! -e "${BUNDLED_DIR}/ello-node.exe"
+          "${BUNDLED_DIR}/ello-server.exe" --version | grep -F "${VERSION}"
+          "${BUNDLED_DIR}/ello-server.exe" --version | grep -F "${SHORT_SHA}"
+          "${BUNDLED_DIR}/ello.exe" --version | grep -F "${VERSION}"
+          "${BUNDLED_DIR}/ello.exe" --version | grep -F "${SHORT_SHA}"
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-desktop-windows
+          path: |
+            client/packages/desktop-electron/release/Ello-Setup-*.exe
+            client/packages/desktop-electron/release/Ello-*-portable.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  publish-ghcr:
+    name: Publish Multi-Arch GHCR Image (linux/amd64,linux/arm64)
+    needs: [prepare-meta, build-go-binaries]
+    if: >-
+      needs.prepare-meta.outputs.should_build == 'true' &&
+      needs.prepare-meta.outputs.publish_docker == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.commit_sha }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: image-meta
+        shell: bash
+        env:
+          RAW_REPO: ${{ github.repository }}
+          CHANNEL: ${{ needs.prepare-meta.outputs.channel }}
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/$(echo "${RAW_REPO}" | tr '[:upper:]' '[:lower:]')"
+          TAGS="${IMAGE}:${VERSION}"
+          if [[ "${CHANNEL}" == "stable" ]]; then
+            TAGS="${TAGS},${IMAGE}:latest"
+          elif [[ "${CHANNEL}" == "nightly" ]]; then
+            TAGS="${TAGS},${IMAGE}:nightly"
+          fi
+          echo "tags=${TAGS}" | tee -a "${GITHUB_OUTPUT}"
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image-meta.outputs.tags }}
+          build-args: |
+            ELLO_VERSION=${{ needs.prepare-meta.outputs.version }}
+            ELLO_COMMIT=${{ needs.prepare-meta.outputs.short_sha }}
+            ELLO_BUILD_TIME=${{ needs.prepare-meta.outputs.build_time }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  package-android-apk:
+    name: Package Android Release APK (Auto-Mounted)
+    needs: prepare-meta
+    if: >-
+      needs.prepare-meta.outputs.should_build == 'true' &&
+      needs.prepare-meta.outputs.build_android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.commit_sha }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Build signed Android Release APK
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/ello-release.keystore"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+          chmod +x mobile/android/gradlew
+          (
+            cd mobile/android
+            ANDROID_KEYSTORE_PATH="${KEYSTORE_PATH}" ./gradlew assembleRelease --no-daemon
+          )
+          rm -f "${KEYSTORE_PATH}"
+
+          APK_FOUND="$(find mobile/android -path "*/outputs/apk/release/*.apk" ! -name "*-unsigned.apk" | head -n 1)"
+          if [[ -z "${APK_FOUND}" ]]; then
+            echo "::error::Signed Android release APK not found under mobile/android"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/android-out"
+          cp -f "${APK_FOUND}" "${RUNNER_TEMP}/android-out/ello-android-${VERSION}-release.apk"
+
+      - name: Upload Android Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-apk
+          path: ${{ runner.temp }}/android-out/ello-android-*-release.apk
+          if-no-files-found: error
+          retention-days: 5
+
+  publish-release:
+    name: Generate SHA256SUMS & Publish GitHub Release
+    needs:
+      - prepare-meta
+      - build-go-binaries
+      - package-desktop-macos
+      - package-desktop-windows
+      - package-android-apk
+    if: >-
+      !cancelled() &&
+      needs.prepare-meta.outputs.should_build == 'true' &&
+      needs.build-go-binaries.result == 'success' &&
+      needs.package-desktop-macos.result == 'success' &&
+      needs.package-desktop-windows.result == 'success' &&
+      (needs.package-android-apk.result == 'success' || needs.package-android-apk.result == 'skipped')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout target commit with history for changelog
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-meta.outputs.commit_sha }}
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: ${{ runner.temp }}/collected-artifacts
+          merge-multiple: true
+
+      - name: Verify artifacts and generate unified SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIST_DIR="${RUNNER_TEMP}/dist-release"
+          mkdir -p "${DIST_DIR}"
+          find "${RUNNER_TEMP}/collected-artifacts" -maxdepth 2 -type f -exec cp -f {} "${DIST_DIR}/" \;
+
+          if find "${DIST_DIR}" -iname "*ello-node*" | grep -q .; then
+            echo "::error::Forbidden ello-node file detected in final release bundle"
+            exit 1
+          fi
+
+          (
+            cd "${DIST_DIR}"
+            rm -f SHA256SUMS.txt
+            LC_ALL=C sha256sum -- * | sort -k2 > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat "${DIST_DIR}/SHA256SUMS.txt"
+
+      - name: Generate categorized Release Notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.prepare-meta.outputs.channel }}
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare-meta.outputs.release_tag }}
+          COMMIT_SHA: ${{ needs.prepare-meta.outputs.commit_sha }}
+          SHORT_SHA: ${{ needs.prepare-meta.outputs.short_sha }}
+          MAC_SIGNED: ${{ needs.prepare-meta.outputs.mac_signed }}
+          PUBLISH_DOCKER: ${{ needs.prepare-meta.outputs.publish_docker }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="${RUNNER_TEMP}/RELEASE_NOTES.md"
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
+          PREV_REF=""
+          if [[ "${CHANNEL}" == "nightly" ]]; then
+            PREV_NIGHTLY_BODY="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/nightly" --jq '.body // ""' 2>/dev/null || true)"
+            PREV_CAND="$(printf '%s\n' "${PREV_NIGHTLY_BODY}" | sed -n 's/.*ello-commit: \([0-9a-f]\{40\}\).*/\1/p' | head -n 1)"
+            if [[ -n "${PREV_CAND}" && "${PREV_CAND}" != "${COMMIT_SHA}" ]] && git cat-file -e "${PREV_CAND}^{commit}" 2>/dev/null; then
+              PREV_REF="${PREV_CAND}"
+            fi
+          fi
+          if [[ -z "${PREV_REF}" ]]; then
+            PREV_REF="$(git tag --list 'v*.*.*' --sort=-version:refname | grep -vxF "${RELEASE_TAG}" | head -n 1 || true)"
+          fi
+
+          if [[ -n "${PREV_REF}" ]]; then
+            RAW_LOG="$(git log --no-merges --pretty=format:'%s (%h)' "${PREV_REF}..${COMMIT_SHA}" | head -n 80 || true)"
+          else
+            RAW_LOG="$(git log --no-merges -n 30 --pretty=format:'%s (%h)' "${COMMIT_SHA}" || true)"
+          fi
+
+          {
+            echo "<!-- ello-commit: ${COMMIT_SHA} -->"
+            echo "## Ello \`${VERSION}\` (\`${SHORT_SHA}\`)"
+            echo ""
+            FEAT_LINES="$(printf '%s\n' "${RAW_LOG}" | grep -E '^feat(\([^)]+\))?!?: ' || true)"
+            FIX_LINES="$(printf '%s\n' "${RAW_LOG}" | grep -E '^fix(\([^)]+\))?!?: ' || true)"
+            OTHER_LINES="$(printf '%s\n' "${RAW_LOG}" | grep -vE '^(feat|fix)(\([^)]+\))?!?: ' | sed '/^$/d' || true)"
+
+            if [[ -n "${FEAT_LINES}" ]]; then
+              echo "### Features"
+              printf '%s\n' "${FEAT_LINES}" | sed 's/^/- /'
+              echo ""
+            fi
+            if [[ -n "${FIX_LINES}" ]]; then
+              echo "### Fixes"
+              printf '%s\n' "${FIX_LINES}" | sed 's/^/- /'
+              echo ""
+            fi
+            if [[ -n "${OTHER_LINES}" ]]; then
+              echo "### Engineering & Docs"
+              printf '%s\n' "${OTHER_LINES}" | sed 's/^/- /'
+              echo ""
+            fi
+
+            echo "### Quick Install & Upgrade"
+            if [[ "${CHANNEL}" == "stable" ]]; then
+              echo "- **macOS / Linux CLI & Server**: \`curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/scripts/install.sh | sh\`"
+              echo "- **macOS with Desktop App**: \`curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/scripts/install.sh | sh -s -- --with-desktop\`"
+              echo "- **Windows PowerShell**: \`irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/master/scripts/install.ps1 | iex\`"
+              echo "- **In-place CLI Upgrade**: \`ello upgrade\` (or \`ello upgrade --all\` when \`ello-server\` is stopped)"
+            else
+              echo "- **macOS / Linux Pre-release**: \`curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/dev/scripts/install.sh | sh -s -- --pre\`"
+              echo "- **macOS with Desktop App**: \`curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/dev/scripts/install.sh | sh -s -- --pre --with-desktop\`"
+              echo "- **Windows PowerShell**: \`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/dev/scripts/install.ps1))) -Pre\`"
+              echo "- **In-place CLI Upgrade**: \`ello upgrade --pre\`"
+            fi
+            if [[ "${PUBLISH_DOCKER}" == "true" ]]; then
+              echo "- **Docker**: \`docker pull ghcr.io/${REPO_LOWER}:${VERSION}\`"
+            fi
+
+            if [[ "${MAC_SIGNED}" != "true" ]]; then
+              echo ""
+              echo "### macOS First-Launch Note (Ad-Hoc Signed Build)"
+              echo "If you manually drag \`Ello.app\` from the DMG/ZIP into \`/Applications\` on macOS 15+, clear the download quarantine attribute once before first launch (automated when installing via \`install.sh --with-desktop\`):"
+              echo "\`\`\`bash"
+              echo "xattr -cr /Applications/Ello.app"
+              echo "\`\`\`"
+            fi
+          } > "${NOTES_FILE}"
+
+          cat "${NOTES_FILE}"
+
+      - name: Publish or rolling-update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.prepare-meta.outputs.channel }}
+          VERSION: ${{ needs.prepare-meta.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare-meta.outputs.release_tag }}
+          COMMIT_SHA: ${{ needs.prepare-meta.outputs.commit_sha }}
+          IS_PRERELEASE: ${{ needs.prepare-meta.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          DIST_DIR="${RUNNER_TEMP}/dist-release"
+          NOTES_FILE="${RUNNER_TEMP}/RELEASE_NOTES.md"
+
+          if [[ "${CHANNEL}" == "nightly" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f nightly "${COMMIT_SHA}"
+            git push -f origin refs/tags/nightly
+
+            if gh release view nightly >/dev/null 2>&1; then
+              OLD_ASSETS="$(gh release view nightly --json assets --jq '.assets[].name' || true)"
+              if [[ -n "${OLD_ASSETS}" ]]; then
+                while IFS= read -r asset_name; do
+                  [[ -n "${asset_name}" ]] && gh release delete-asset nightly "${asset_name}" --yes || true
+                done <<< "${OLD_ASSETS}"
+              fi
+              gh release edit nightly \
+                --title "Ello Nightly (${VERSION})" \
+                --notes-file "${NOTES_FILE}" \
+                --prerelease
+              gh release upload nightly "${DIST_DIR}"/* --clobber
+            else
+              gh release create nightly "${DIST_DIR}"/* \
+                --target "${COMMIT_SHA}" \
+                --title "Ello Nightly (${VERSION})" \
+                --notes-file "${NOTES_FILE}" \
+                --prerelease
+            fi
+          else
+            PRE_FLAGS=()
+            if [[ "${IS_PRERELEASE}" == "true" ]]; then
+              PRE_FLAGS+=(--prerelease)
+            else
+              PRE_FLAGS+=(--latest)
+            fi
+
+            if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+              gh release edit "${RELEASE_TAG}" \
+                --title "Ello ${RELEASE_TAG}" \
+                --notes-file "${NOTES_FILE}" \
+                "${PRE_FLAGS[@]}"
+              gh release upload "${RELEASE_TAG}" "${DIST_DIR}"/* --clobber
+            else
+              gh release create "${RELEASE_TAG}" "${DIST_DIR}"/* \
+                --target "${COMMIT_SHA}" \
+                --title "Ello ${RELEASE_TAG}" \
+                --notes-file "${NOTES_FILE}" \
+                "${PRE_FLAGS[@]}"
+            fi
+          fi

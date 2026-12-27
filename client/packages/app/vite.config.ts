@@ -15,7 +15,10 @@ export default defineConfig({
     tailwindcss(),
   ],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_VERSION__: JSON.stringify(
+      process.env.ELLO_BUILD_VERSION?.trim().replace(/^[vV]/, '') ||
+        pkg.version,
+    ),
   },
   resolve: { alias: { '@': resolve(import.meta.dirname, 'src') } },
   // 只绑定 loopback；App 直接请求服务的 HTTP API，不经过 dev server 转发。

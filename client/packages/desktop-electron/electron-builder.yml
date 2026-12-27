@@ -1,0 +1,95 @@
+appId: ai.ello.desktop
+productName: Ello
+copyright: Copyright © 2026 Ello
+asar: true
+npmRebuild: false
+
+directories:
+  app: .pack-stage
+  buildResources: build
+  output: release
+
+files:
+  - dist/**/*
+  - renderer/**/*
+  - node_modules/@ello/desktop-contract/**/*
+  - package.json
+
+protocols:
+  - name: Ello
+    schemes:
+      - ello
+
+publish:
+  provider: github
+  owner: LunaY77
+  repo: ello
+
+afterPack: scripts/after-pack.cjs
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  darkModeSupport: true
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  artifactName: Ello-${version}-${arch}.${ext}
+  extraResources:
+    - from: resources/bin/darwin-${arch}
+      to: bin/darwin-${arch}
+      filter:
+        - ello-server
+        - ello
+  target:
+    - target: dmg
+      arch:
+        - arm64
+    - target: zip
+      arch:
+        - arm64
+
+dmg:
+  artifactName: Ello-${version}-${arch}.${ext}
+  sign: false
+
+win:
+  icon: build/icon.ico
+  artifactName: Ello-${version}-${arch}-portable.${ext}
+  extraResources:
+    - from: resources/bin/win32-${arch}
+      to: bin/win32-${arch}
+      filter:
+        - ello-server.exe
+        - ello.exe
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+
+nsis:
+  artifactName: Ello-Setup-${version}-${arch}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Ello
+
+linux:
+  icon: build/icon.png
+  category: Development
+  artifactName: Ello-${version}-${arch}.${ext}
+  extraResources:
+    - from: resources/bin/linux-${arch}
+      to: bin/linux-${arch}
+      filter:
+        - ello-server
+        - ello
+  target:
+    - target: tar.gz
+      arch:
+        - x64
+        - arm64

@@ -18,6 +18,7 @@ import {
   type DesktopTitlebarDoubleClickResult,
   type DesktopUnreadBadgeRequest,
   type DesktopUnreadBadgeResult,
+  type DesktopUpdateStatus,
   type DesktopWindowFocusResult,
   type OpenInTarget,
 } from '@ello/desktop-contract';
@@ -495,6 +496,8 @@ export interface DesktopIpcDependencies {
   onThemeSourceChanged?: (themeSource: DesktopThemeSource) => void;
   onLocaleChanged?: (locale: DesktopLocale) => void;
   onUnreadBadgeChanged?: (badge: DesktopUnreadBadgeResult) => void;
+  getUpdateStatus?: () => DesktopUpdateStatus | Promise<DesktopUpdateStatus>;
+  consumePendingDeepLinks?: () => readonly string[];
   /** 渲染进程经主进程代理成功访问本机 `ello-server` 时触发，供主进程按需拉起本机 `HostBridgeClient`。 */
   onLocalServerConnected?: (baseUrl: string) => void;
   showNotification?: (options: {
@@ -636,6 +639,8 @@ export function registerDesktopIpcHandlers(
     onThemeSourceChanged,
     onLocaleChanged,
     onUnreadBadgeChanged,
+    getUpdateStatus,
+    consumePendingDeepLinks,
     onLocalServerConnected,
     showNotification,
     onLog,
@@ -1281,6 +1286,31 @@ export function registerDesktopIpcHandlers(
       }
       const zoomFactor = windowManager.setRendererZoomFactor(rawFactor);
       return { zoomFactor };
+    },
+  );
+
+  // 只读获取桌面端轻量 GitHub Release 更新检测缓存快照
+  register(
+    DESKTOP_IPC_CHANNELS.getUpdateStatus,
+    async (): Promise<DesktopUpdateStatus> => {
+      if (getUpdateStatus) {
+        return await getUpdateStatus();
+      }
+      return {
+        currentVersion: app.getVersion?.() ?? '0.1.0',
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: null,
+        checkedAt: null,
+      };
+    },
+  );
+
+  // 一次性读取并清空冷启动或主渲染层挂载前排队的 ello:// 深链队列
+  register(
+    DESKTOP_IPC_CHANNELS.consumePendingDeepLinks,
+    (): readonly string[] => {
+      return consumePendingDeepLinks ? consumePendingDeepLinks() : [];
     },
   );
 

@@ -71,6 +71,7 @@ export {
   type ElectronIpcMain,
   type ElectronIpcRenderer,
   type ElectronNativeTheme,
+  type ElectronOpenUrlEvent,
   type ElectronPowerSaveBlocker,
   type ElectronProtocol,
   type ElectronRectangle,
@@ -197,6 +198,22 @@ export {
   type ParsedInspectConsoleMessage,
   type ParsedPinConsoleMessage,
 } from './inspect-script.js';
+export {
+  DEFAULT_DEV_APP_URL,
+  extractElloProtocolUrlsFromArgv,
+  resolveDesktopEntryTarget,
+  sanitizeElloProtocolUrl,
+  type DesktopEntryTarget,
+  type ResolveDesktopEntryTargetOptions,
+} from './protocol-url.js';
+export {
+  DEFAULT_UPDATE_CHECK_DELAY_MS,
+  DesktopUpdateChecker,
+  compareSemverVersions,
+  isUpdateCheckDisabledByEnv,
+  normalizeSemverString,
+  type DesktopUpdateCheckerOptions,
+} from './update-checker.js';
 export {
   DEFAULT_FREEZE_FRAME_CAPTURE_TIMEOUT_MS,
   FREEZE_FRAME_JPEG_QUALITY,

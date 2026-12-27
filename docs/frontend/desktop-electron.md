@@ -186,3 +186,28 @@ sequenceDiagram
 1. 编译真实 Go `ello-server` 与 `@ello/desktop-electron` / `@ello/app` 生产构建产物（直接通过 `file://.../app/dist/index.html` 加载，零 Vite 开发服）；
 2. 在隔离临时 `ELLO_HOME` 与非 `18421` 动态端口启动 `ello-server`，并启用 `ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1` 与独立 `user-data-dir`；
 3. 端到端验证：零白屏与零 `ERR_FILE_NOT_FOUND`、Preload 沙箱单文件正常挂载、非 `18421` 端口经 `run/server.json` 自动发现、`DesktopApiProxy` 无 CORS 代理请求与零明文 Token 泄漏、`webFrame` 缩放生效、`WebContentsView` 本地 HTML 围栏放行与敏感目录拒绝，退出时 `trap` 按精确 PID 清场零残留。
+
+---
+
+## 6. `electron-builder` 安装包构建、`ello://` 深链协议与轻量更新检测
+
+### 6.1 安装包构建与无悬空链接组装（`electron-builder.yml` & `scripts/stage-electron-app.mjs`）
+
+- **应用标识与品牌图标**：`appId: ai.ello.desktop`、`productName: Ello`，品牌图标资产位于 `packages/desktop-electron/build/{icon.png,icon.icns,icon.ico}`（可由 `pnpm --filter @ello/desktop-electron generate:icons` 确定性生成）。
+- **零悬空符号链接组装**：`scripts/stage-electron-app.mjs` 在执行 `electron-builder` 前将 `dist/`（主进程与单文件 `preload-entry.cjs`）、`../app/dist`（映射至 `renderer/`）以及 `../desktop-contract/dist` 解引用复制至临时 `.pack-stage/` 目录，`entry.ts`（`resolveDesktopEntryTarget`）在 `app.isPackaged` 模式下优先加载 `app.asar/renderer/index.html`，若静态资源缺失则直接报错终止，绝不回退至 `127.0.0.1:5173`。
+- **`extraResources` 双二进制与签名钩子（`scripts/after-pack.cjs` & `scripts/run-builder.mjs`）**：
+  - 严格仅将 `resources/bin/<platform>-<arch>/{ello-server,ello}`（Windows 带 `.exe`）打入安装包 `Resources/bin/<platform>-<arch>/`，并在 `afterPack` 阶段强校验 Unix `0755` 权限与零 `ello-node` 混入；
+  - macOS 输出 `.dmg` + `.zip`（默认 `arm64`，支持追加 `--x64`）：未配置 `CSC_LINK` 时自动关闭本地随机证书搜索并执行 `codesign --force --deep -s -` 补齐 Apple Silicon ad-hoc 签名；配置 `CSC_LINK` 与 `APPLE_API_KEY`（含 `APPLE_API_KEY_ID` / `APPLE_API_ISSUER`）时自动启用 Developer ID 签名与 Apple 公证；
+  - Windows 输出用户态自选目录 NSIS 安装器 `Ello-Setup-<ver>-x64.exe` 与免安装便携包 `Ello-<ver>-x64-portable.zip`（配置 `WIN_CSC_LINK` 时自动签名）。
+- **常用打包脚本**：`pack:dir`（未压缩目录包）、`pack:mac`（macOS `.dmg` + `.zip`）、`pack:win`（Windows NSIS + 便携 `.zip`），完整发行链路见 [跨平台双二进制打包与持续发行指南](../operations/packaging-and-release.md)。
+
+### 6.2 `ello://` 自定义协议深链（`protocol-url.ts` & `main.ts`）
+
+- `electron-builder.yml` 注册 `ello://` 系统协议，主进程通过 `app.setAsDefaultProtocolClient('ello')` 兼容打包态与开发态协议绑定；
+- 统一监听冷启动 `process.argv`、macOS `open-url` 与 Windows/Linux `second-instance` 参数，经 `sanitizeElloProtocolUrl` 严格校验 `ello://` scheme、拒绝控制字符/空白符/反斜杠/userinfo 后排入有界队列；
+- 渲染层挂载后经 `consumePendingDeepLinks` + `onDeepLink` IPC 消费深链并路由至配对弹窗（`ello://pair`）、目标会话（`ello://sessions/<id>`）、目标 Bot（`ello://bots/<id>`）或设置分区（`ello://settings/<tab>`）。
+
+### 6.3 无证书友好的轻量更新检测（`update-checker.ts`）
+
+- 主进程 `DesktopUpdateChecker` 在窗口启动后延迟 5 秒非阻塞查询一次 GitHub Releases API（设置 `ELLO_DISABLE_UPDATE_CHECK=1` 或在测试环境中自动禁用），校验 `releaseUrl` 严格指向 `https://github.com/...` 并缓存只读状态 `{ currentVersion, latestVersion, updateAvailable, releaseUrl, checkedAt }`；
+- 渲染层在「设置 -> 通用 -> 关于」分区通过 `desktopGetUpdateStatus` 低调展示当前版本与可用更新下载外链，无干扰弹窗，也不在无证书 macOS 上触发 `Squirrel.Mac` 签名报错；`electron-builder.yml` 已预置 `publish: github` 配置槽位供后续正式签名证书无缝切换增量自动更新。

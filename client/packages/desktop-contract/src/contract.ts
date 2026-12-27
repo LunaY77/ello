@@ -13,6 +13,7 @@ import type {
   BrowserTabBounds,
   BrowserTabSnapshot,
   DesktopBrowserDownloadDecision,
+  DesktopDeepLinkEvent,
   DesktopLocale,
   DesktopLogLevel,
   DesktopNavHistoryEvent,
@@ -26,6 +27,7 @@ import type {
   DesktopTitlebarDoubleClickResult,
   DesktopUnreadBadgeRequest,
   DesktopUnreadBadgeResult,
+  DesktopUpdateStatus,
   DesktopWindowFocusResult,
   OpenInTarget,
   ProxyHttpRequest,
@@ -236,6 +238,16 @@ export interface DesktopInvokeMap {
     [factor: number],
     { zoomFactor: number }
   >;
+  getUpdateStatus: DesktopInvokeRoute<
+    'ello:desktop:get-update-status',
+    [],
+    DesktopUpdateStatus
+  >;
+  consumePendingDeepLinks: DesktopInvokeRoute<
+    'ello:desktop:consume-deep-links',
+    [],
+    readonly string[]
+  >;
 }
 
 /** 全部受控主进程推送事件 IPC 契约映射表（唯一事实源）。 */
@@ -279,6 +291,10 @@ export interface DesktopEventMap {
   eventNavHistory: DesktopEventRoute<
     'ello:desktop:event:nav-history',
     DesktopNavHistoryEvent
+  >;
+  eventDeepLink: DesktopEventRoute<
+    'ello:desktop:event:deep-link',
+    DesktopDeepLinkEvent
   >;
 }
 
@@ -408,6 +424,8 @@ export interface ElloDesktopBridge {
   setUnreadBadge?(
     request: DesktopUnreadBadgeRequest,
   ): Promise<DesktopUnreadBadgeResult>;
+  getUpdateStatus?(): Promise<DesktopUpdateStatus>;
+  consumePendingDeepLinks?(): Promise<readonly string[]>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;
@@ -436,4 +454,5 @@ export interface ElloDesktopBridge {
   onNavHistory?(
     listener: (payload: DesktopNavHistoryEvent) => void,
   ): () => void;
+  onDeepLink?(listener: (payload: DesktopDeepLinkEvent) => void): () => void;
 }

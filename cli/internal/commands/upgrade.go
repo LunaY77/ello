@@ -1,0 +1,1298 @@
+package commands
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/LunaY77/ello/cli/internal/clictx"
+	"github.com/LunaY77/ello/cli/internal/output"
+)
+
+const (
+	defaultUpgradeRepo      = "LunaY77/ello"
+	defaultGitHubAPIBase    = "https://api.github.com"
+	checksumAssetName       = "SHA256SUMS.txt"
+	maxGitHubJSONBytes      = 4 * 1024 * 1024
+	maxChecksumFileBytes    = 1 * 1024 * 1024
+	maxUpgradeArchiveBytes  = 256 * 1024 * 1024
+	maxExtractedBinaryBytes = 256 * 1024 * 1024
+	upgradeHTTPTimeout      = 120 * time.Second
+	localServerProbeTimeout = 800 * time.Millisecond
+)
+
+var (
+	githubRepoPattern   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	versionTagSafeRe    = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,128}$`)
+	sha256Hex64Pattern  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	binaryArchiveNameRe = regexp.MustCompile(`^ello-binaries_(.+)_(darwin|linux|windows)_(amd64|arm64)\.(tar\.gz|zip)$`)
+)
+
+type githubReleaseAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Size               int64  `json:"size"`
+}
+
+type githubRelease struct {
+	TagName     string               `json:"tag_name"`
+	Name        string               `json:"name"`
+	HTMLURL     string               `json:"html_url"`
+	Draft       bool                 `json:"draft"`
+	Prerelease  bool                 `json:"prerelease"`
+	PublishedAt string               `json:"published_at"`
+	Assets      []githubReleaseAsset `json:"assets"`
+}
+
+// upgradeCheckResponse is the deterministic AX JSON payload emitted by `ello upgrade --check`.
+type upgradeCheckResponse struct {
+	OK              bool   `json:"ok"`
+	CurrentVersion  string `json:"current_version"`
+	LatestVersion   string `json:"latest_version"`
+	UpdateAvailable bool   `json:"update_available"`
+	Prerelease      bool   `json:"prerelease"`
+	TagName         string `json:"tag_name"`
+	ReleaseURL      string `json:"release_url"`
+	AssetName       string `json:"asset_name"`
+	DownloadURL     string `json:"download_url"`
+}
+
+// upgradeApplyResponse is the deterministic AX JSON payload emitted by `ello upgrade`.
+type upgradeApplyResponse struct {
+	OK              bool     `json:"ok"`
+	Upgraded        bool     `json:"upgraded"`
+	CurrentVersion  string   `json:"current_version"`
+	LatestVersion   string   `json:"latest_version"`
+	UpdateAvailable bool     `json:"update_available"`
+	Prerelease      bool     `json:"prerelease"`
+	TagName         string   `json:"tag_name"`
+	ReleaseURL      string   `json:"release_url"`
+	AssetName       string   `json:"asset_name"`
+	DownloadURL     string   `json:"download_url"`
+	SHA256          string   `json:"sha256"`
+	UpdatedBinaries []string `json:"updated_binaries"`
+}
+
+type upgradeOptions struct {
+	checkOnly  bool
+	prerelease bool
+	version    string
+	all        bool
+	repo       string
+
+	// Injectable hooks for deterministic cross-platform unit tests.
+	goos           string
+	goarch         string
+	apiBase        string
+	executablePath string
+	httpClient     *http.Client
+	isServerActive func(ctx context.Context, rt *clictx.Runtime) (bool, string)
+}
+
+func newUpgradeCmd(rt *clictx.Runtime) *cobra.Command {
+	const hint = "ello upgrade [--check] [--pre] [--version vX.Y.Z] [--all] [--repo LunaY77/ello]"
+	opts := &upgradeOptions{
+		repo: defaultUpgradeRepo,
+	}
+
+	cmd := &cobra.Command{
+		Use:   "upgrade",
+		Short: "Check for updates or self-upgrade ello (and optionally ello-server) from verified releases",
+		Args:  cobra.NoArgs,
+		RunE: rt.Run(hint, func(cmd *cobra.Command, _ []string) error {
+			if rt.IsHostRestricted(cmd) {
+				return clictx.HostOnlyErr("ello upgrade")
+			}
+			return runUpgrade(cmd.Context(), cmd, rt, *opts, hint)
+		}),
+	}
+
+	f := cmd.Flags()
+	f.BoolVar(&opts.checkOnly, "check", false, "Query release metadata and emit update status JSON without modifying binaries")
+	f.BoolVar(&opts.prerelease, "pre", false, "Include pre-release and nightly builds when resolving the latest version")
+	f.StringVar(&opts.version, "version", "", "Target a specific release version or tag (e.g. v0.2.0)")
+	f.BoolVar(&opts.all, "all", false, "Also upgrade the sibling ello-server binary in the same directory when stopped")
+	f.StringVar(&opts.repo, "repo", defaultUpgradeRepo, "GitHub owner/repository hosting release artifacts")
+	return cmd
+}
+
+func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opts upgradeOptions, hint string) error {
+	goos := opts.goos
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	goarch := opts.goarch
+	if goarch == "" {
+		goarch = runtime.GOARCH
+	}
+
+	repo := strings.TrimSpace(opts.repo)
+	if !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
+		return clictx.InvalidRequestErr(
+			fmt.Sprintf("Invalid --repo %q: expected 'owner/name'.", opts.repo),
+			hint,
+			map[string]any{"repo": opts.repo},
+		)
+	}
+
+	requestedVersion := strings.TrimSpace(opts.version)
+	if requestedVersion != "" && (!versionTagSafeRe.MatchString(requestedVersion) || strings.Contains(requestedVersion, "..")) {
+		return clictx.InvalidRequestErr(
+			fmt.Sprintf("Invalid --version %q.", opts.version),
+			hint,
+			map[string]any{"version": opts.version},
+		)
+	}
+
+	apiBase := strings.TrimSpace(opts.apiBase)
+	if apiBase == "" {
+		apiBase = strings.TrimSpace(os.Getenv("ELLO_UPGRADE_API_BASE"))
+	}
+	if apiBase == "" {
+		apiBase = defaultGitHubAPIBase
+	}
+	parsedBase, err := validateUpgradeHTTPSURL(apiBase, "ELLO_UPGRADE_API_BASE")
+	if err != nil {
+		return err
+	}
+	cleanBase := strings.TrimRight(parsedBase.String(), "/")
+
+	if !opts.checkOnly && rt.IsDryRun() {
+		planPath := fmt.Sprintf("/repos/%s/releases/latest", repo)
+		var q url.Values
+		if requestedVersion != "" {
+			tag := requestedVersion
+			if tag != "nightly" && !strings.HasPrefix(tag, "v") {
+				tag = "v" + tag
+			}
+			planPath = fmt.Sprintf("/repos/%s/releases/tags/%s", repo, tag)
+		} else if opts.prerelease {
+			planPath = fmt.Sprintf("/repos/%s/releases", repo)
+			q = url.Values{"per_page": []string{"30"}}
+		}
+		return rt.EmitDryRun(cmd, http.MethodGet, planPath, q, nil, map[string]any{
+			"repo":       repo,
+			"prerelease": opts.prerelease,
+			"version":    requestedVersion,
+			"all":        opts.all,
+			"os":         goos,
+			"arch":       goarch,
+		})
+	}
+
+	client := opts.httpClient
+	if client == nil {
+		client = newUpgradeHTTPClient(parsedBase.Host)
+	}
+	authToken := resolveGitHubToken()
+
+	rel, latestVer, asset, err := resolveTargetRelease(ctx, client, cleanBase, parsedBase.Host, authToken, repo, requestedVersion, opts.prerelease, goos, goarch, hint)
+	if err != nil {
+		return err
+	}
+
+	currentVer := normalizeVersionNumber(rt.Version())
+	if currentVer == "" {
+		currentVer = rt.Version()
+	}
+
+	var updateAvailable bool
+	if requestedVersion != "" {
+		updateAvailable = normalizeVersionNumber(requestedVersion) != currentVer || compareReleaseVersions(currentVer, latestVer) != 0
+	} else {
+		updateAvailable = compareReleaseVersions(currentVer, latestVer) < 0
+	}
+
+	releaseURL := strings.TrimSpace(rel.HTMLURL)
+	if releaseURL == "" {
+		releaseURL = fmt.Sprintf("https://github.com/%s/releases/tag/%s", repo, rel.TagName)
+	}
+
+	var assetName, downloadURL string
+	if asset != nil {
+		assetName = asset.Name
+		downloadURL = asset.BrowserDownloadURL
+	}
+
+	if opts.checkOnly {
+		if asset == nil {
+			return clictx.NotFoundErr(
+				output.CodeNotFound,
+				fmt.Sprintf("Release %s does not publish a binary archive for %s/%s.", rel.TagName, goos, goarch),
+				hint,
+				map[string]any{"tag_name": rel.TagName, "os": goos, "arch": goarch},
+			)
+		}
+		if _, err := validateUpgradeHTTPSURL(downloadURL, "asset download_url"); err != nil {
+			return err
+		}
+		return rt.WriteResult(cmd, upgradeCheckResponse{
+			OK:              true,
+			CurrentVersion:  currentVer,
+			LatestVersion:   latestVer,
+			UpdateAvailable: updateAvailable,
+			Prerelease:      rel.Prerelease,
+			TagName:         rel.TagName,
+			ReleaseURL:      releaseURL,
+			AssetName:       assetName,
+			DownloadURL:     downloadURL,
+		})
+	}
+
+	if asset == nil {
+		return clictx.NotFoundErr(
+			output.CodeNotFound,
+			fmt.Sprintf("Release %s does not publish a binary archive for %s/%s.", rel.TagName, goos, goarch),
+			hint,
+			map[string]any{"tag_name": rel.TagName, "os": goos, "arch": goarch},
+		)
+	}
+
+	if !updateAvailable && requestedVersion == "" {
+		return rt.WriteResult(cmd, upgradeApplyResponse{
+			OK:              true,
+			Upgraded:        false,
+			CurrentVersion:  currentVer,
+			LatestVersion:   latestVer,
+			UpdateAvailable: false,
+			Prerelease:      rel.Prerelease,
+			TagName:         rel.TagName,
+			ReleaseURL:      releaseURL,
+			AssetName:       assetName,
+			DownloadURL:     downloadURL,
+			SHA256:          "",
+			UpdatedBinaries: []string{},
+		})
+	}
+
+	checksumAsset := findReleaseAssetByName(rel.Assets, checksumAssetName)
+	if checksumAsset == nil {
+		return clictx.NotFoundErr(
+			output.CodeNotFound,
+			fmt.Sprintf("Release %s is missing required %s manifest; refusing unverified binary upgrade.", rel.TagName, checksumAssetName),
+			hint,
+			map[string]any{"tag_name": rel.TagName, "missing_asset": checksumAssetName},
+		)
+	}
+
+	if _, err := validateUpgradeHTTPSURL(checksumAsset.BrowserDownloadURL, "SHA256SUMS.txt download_url"); err != nil {
+		return err
+	}
+	if _, err := validateUpgradeHTTPSURL(downloadURL, "archive download_url"); err != nil {
+		return err
+	}
+
+	cliPath, err := resolveTargetCLIExecutable(opts.executablePath)
+	if err != nil {
+		return err
+	}
+	cleanupStaleOldBackup(cliPath)
+
+	var serverPath string
+	if opts.all {
+		serverPath = filepath.Join(filepath.Dir(cliPath), binaryFilename("ello-server", goos))
+		if err := clictx.ValidateLocalFilePath(serverPath); err != nil {
+			return clictx.ValidationErr(err.Error())
+		}
+		cleanupStaleOldBackup(serverPath)
+
+		probeActive := opts.isServerActive
+		if probeActive == nil {
+			probeActive = detectActiveLocalServer
+		}
+		if active, activeDetail := probeActive(ctx, rt); active {
+			return clictx.ConflictErr(
+				output.CodeResourceBusy,
+				fmt.Sprintf("Local ello-server is currently running (%s); refusing to overwrite active daemon.", activeDetail),
+				"Stop ello-server first (or quit Ello Desktop so its managed daemon exits), then re-run 'ello upgrade --all'. To update only the CLI now, run 'ello upgrade' without '--all'.",
+				map[string]any{
+					"reason":      "server_running",
+					"server_path": serverPath,
+					"detail":      activeDetail,
+				},
+			)
+		}
+	}
+
+	checksumRaw, err := downloadAssetBytes(ctx, client, parsedBase.Host, authToken, checksumAsset.BrowserDownloadURL, maxChecksumFileBytes, hint)
+	if err != nil {
+		return err
+	}
+	expectedSHA, ok := lookupExpectedSHA256(string(checksumRaw), assetName)
+	if !ok {
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			fmt.Sprintf("%s in release %s does not contain an entry for %s.", checksumAssetName, rel.TagName, assetName),
+			hint,
+			map[string]any{"reason": "checksum_entry_missing", "asset_name": assetName, "tag_name": rel.TagName},
+		)
+	}
+
+	archiveBytes, err := downloadAssetBytes(ctx, client, parsedBase.Host, authToken, downloadURL, maxUpgradeArchiveBytes, hint)
+	if err != nil {
+		return err
+	}
+	actualSum := sha256.Sum256(archiveBytes)
+	actualSHA := hex.EncodeToString(actualSum[:])
+	if !strings.EqualFold(actualSHA, expectedSHA) {
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			fmt.Sprintf("SHA-256 verification failed for %s: expected %s, got %s.", assetName, expectedSHA, actualSHA),
+			"Aborting upgrade because the downloaded archive did not match SHA256SUMS.txt. Retry later or inspect the GitHub Release assets.",
+			map[string]any{
+				"reason":          "checksum_mismatch",
+				"asset_name":      assetName,
+				"expected_sha256": expectedSHA,
+				"actual_sha256":   actualSHA,
+			},
+		)
+	}
+
+	wantBins := map[string]bool{
+		binaryFilename("ello", goos): true,
+	}
+	if opts.all {
+		wantBins[binaryFilename("ello-server", goos)] = true
+	}
+
+	extracted, err := extractVerifiedBinaries(archiveBytes, assetName, wantBins)
+	if err != nil {
+		return err
+	}
+
+	updatedPaths := make([]string, 0, 2)
+	if opts.all {
+		srvName := binaryFilename("ello-server", goos)
+		if err := replaceExecutableFile(serverPath, extracted[srvName], goos, true); err != nil {
+			return err
+		}
+		updatedPaths = append(updatedPaths, serverPath)
+	}
+
+	cliName := binaryFilename("ello", goos)
+	if err := replaceExecutableFile(cliPath, extracted[cliName], goos, false); err != nil {
+		return err
+	}
+	updatedPaths = append(updatedPaths, cliPath)
+
+	return rt.WriteResult(cmd, upgradeApplyResponse{
+		OK:              true,
+		Upgraded:        true,
+		CurrentVersion:  currentVer,
+		LatestVersion:   latestVer,
+		UpdateAvailable: updateAvailable,
+		Prerelease:      rel.Prerelease,
+		TagName:         rel.TagName,
+		ReleaseURL:      releaseURL,
+		AssetName:       assetName,
+		DownloadURL:     downloadURL,
+		SHA256:          actualSHA,
+		UpdatedBinaries: updatedPaths,
+	})
+}
+
+func newUpgradeHTTPClient(trustedAPIHost string) *http.Client {
+	return &http.Client{
+		Timeout: upgradeHTTPTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			if _, err := validateUpgradeHTTPSURL(req.URL.String(), "redirect target"); err != nil {
+				return err
+			}
+			if !strings.EqualFold(req.URL.Host, trustedAPIHost) {
+				req.Header.Del("Authorization")
+			}
+			return nil
+		},
+	}
+}
+
+// validateUpgradeHTTPSURL enforces HTTPS for all GitHub API and asset URLs,
+// permitting cleartext HTTP strictly for loopback test servers (127.0.0.1,
+// localhost, ::1) while blocking userinfo, fragments, and control characters.
+func validateUpgradeHTTPSURL(rawURL, field string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, fmt.Sprintf("%s must not be empty.", field), "", nil)
+	}
+	if err := clictx.ValidateNoControlChars(trimmed, field); err != nil {
+		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, err.Error(), "", nil)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Host == "" {
+		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, fmt.Sprintf("Invalid %s URL %q.", field, rawURL), "", nil)
+	}
+	if parsed.User != nil {
+		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, fmt.Sprintf("%s must not embed URL userinfo credentials.", field), "", nil)
+	}
+	if parsed.Fragment != "" {
+		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, fmt.Sprintf("%s must not contain a URL fragment.", field), "", nil)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "https":
+		return parsed, nil
+	case "http":
+		if isLoopbackUpgradeHost(parsed.Hostname()) {
+			return parsed, nil
+		}
+		return nil, clictx.ValidationCodeErr(
+			output.CodeInvalidRequest,
+			fmt.Sprintf("Refusing insecure HTTP %s %q: HTTPS is required (loopback 127.0.0.1/localhost permitted for local tests only).", field, rawURL),
+			"Use an https:// release endpoint.",
+			map[string]any{"reason": "https_required", "field": field},
+		)
+	default:
+		return nil, clictx.ValidationCodeErr(
+			output.CodeInvalidRequest,
+			fmt.Sprintf("Unsupported URL scheme %q in %s.", parsed.Scheme, field),
+			"",
+			map[string]any{"reason": "unsupported_scheme", "scheme": parsed.Scheme},
+		)
+	}
+}
+
+func isLoopbackUpgradeHost(hostname string) bool {
+	h := strings.TrimSpace(strings.ToLower(hostname))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func resolveGitHubToken() string {
+	for _, key := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func resolveTargetRelease(
+	ctx context.Context,
+	client *http.Client,
+	apiBase, trustedAPIHost, authToken, repo, requestedVersion string,
+	includePre bool,
+	goos, goarch, hint string,
+) (*githubRelease, string, *githubReleaseAsset, error) {
+	if requestedVersion != "" {
+		candidates := tagCandidates(requestedVersion)
+		var lastErr error
+		for i, tag := range candidates {
+			endpoint := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, repo, url.PathEscape(tag))
+			var rel githubRelease
+			status, err := fetchGitHubJSON(ctx, client, trustedAPIHost, authToken, endpoint, &rel, hint)
+			if err == nil {
+				ver, asset := matchPlatformReleaseAsset(&rel, goos, goarch)
+				return &rel, ver, asset, nil
+			}
+			lastErr = err
+			if status != http.StatusNotFound || i == len(candidates)-1 {
+				return nil, "", nil, lastErr
+			}
+		}
+		return nil, "", nil, lastErr
+	}
+
+	if !includePre {
+		endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
+		var rel githubRelease
+		if _, err := fetchGitHubJSON(ctx, client, trustedAPIHost, authToken, endpoint, &rel, hint); err != nil {
+			return nil, "", nil, err
+		}
+		ver, asset := matchPlatformReleaseAsset(&rel, goos, goarch)
+		return &rel, ver, asset, nil
+	}
+
+	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=30", apiBase, repo)
+	var releases []githubRelease
+	if _, err := fetchGitHubJSON(ctx, client, trustedAPIHost, authToken, endpoint, &releases, hint); err != nil {
+		return nil, "", nil, err
+	}
+
+	var bestRel *githubRelease
+	var bestVer string
+	var bestAsset *githubReleaseAsset
+	for i := range releases {
+		rel := &releases[i]
+		if rel.Draft {
+			continue
+		}
+		ver, asset := matchPlatformReleaseAsset(rel, goos, goarch)
+		if bestRel == nil {
+			bestRel = rel
+			bestVer = ver
+			bestAsset = asset
+			continue
+		}
+		// Prefer releases that actually carry an asset for this os/arch when comparing ties,
+		// otherwise pick the highest semantic version across published releases.
+		cmp := compareReleaseVersions(bestVer, ver)
+		if cmp < 0 || (cmp == 0 && bestAsset == nil && asset != nil) {
+			bestRel = rel
+			bestVer = ver
+			bestAsset = asset
+		}
+	}
+	if bestRel == nil {
+		return nil, "", nil, clictx.NotFoundErr(
+			output.CodeNotFound,
+			fmt.Sprintf("No published releases found for %s.", repo),
+			hint,
+			map[string]any{"repo": repo},
+		)
+	}
+	return bestRel, bestVer, bestAsset, nil
+}
+
+func tagCandidates(raw string) []string {
+	v := strings.TrimSpace(raw)
+	if v == "nightly" {
+		return []string{"nightly"}
+	}
+	if strings.HasPrefix(v, "v") {
+		return []string{v, strings.TrimPrefix(v, "v")}
+	}
+	return []string{"v" + v, v}
+}
+
+func matchPlatformReleaseAsset(rel *githubRelease, goos, goarch string) (string, *githubReleaseAsset) {
+	ext := "tar.gz"
+	if goos == "windows" {
+		ext = "zip"
+	}
+	tagVer := normalizeVersionNumber(rel.TagName)
+
+	// 1. Exact match if tag carries a clean SemVer number.
+	if tagVer != "" && tagVer != "nightly" {
+		exactName := fmt.Sprintf("ello-binaries_%s_%s_%s.%s", tagVer, goos, goarch, ext)
+		if a := findReleaseAssetByName(rel.Assets, exactName); a != nil {
+			return tagVer, a
+		}
+	}
+
+	// 2. Pattern match `ello-binaries_<ver>_<goos>_<goarch>.<ext>` (supports rolling `nightly` tags).
+	suffix := fmt.Sprintf("_%s_%s.%s", goos, goarch, ext)
+	for i := range rel.Assets {
+		a := &rel.Assets[i]
+		if strings.HasPrefix(a.Name, "ello-binaries_") && strings.HasSuffix(a.Name, suffix) {
+			extractedVer := strings.TrimSuffix(strings.TrimPrefix(a.Name, "ello-binaries_"), suffix)
+			if extractedVer != "" {
+				return normalizeVersionNumber(extractedVer), a
+			}
+		}
+	}
+
+	// 3. Fallback: derive version from any architecture's `ello-binaries_<ver>_*` asset or tag name.
+	for _, a := range rel.Assets {
+		if m := binaryArchiveNameRe.FindStringSubmatch(a.Name); len(m) == 5 {
+			return normalizeVersionNumber(m[1]), nil
+		}
+	}
+	if tagVer != "" {
+		return tagVer, nil
+	}
+	return strings.TrimSpace(rel.TagName), nil
+}
+
+func findReleaseAssetByName(assets []githubReleaseAsset, want string) *githubReleaseAsset {
+	for i := range assets {
+		if assets[i].Name == want {
+			return &assets[i]
+		}
+	}
+	return nil
+}
+
+func fetchGitHubJSON(
+	ctx context.Context,
+	client *http.Client,
+	trustedAPIHost, authToken, endpoint string,
+	dst any,
+	hint string,
+) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return 0, clictx.ValidationCodeErr(output.CodeInvalidRequest, err.Error(), hint, nil)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "ello-cli-upgrade")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if authToken != "" && strings.EqualFold(req.URL.Host, trustedAPIHost) {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, clictx.RetryableErr(
+			output.CodeUpstreamError,
+			fmt.Sprintf("Failed to query release metadata from %s: %v", req.URL.Host, err),
+			hint,
+			map[string]any{"reason": "github_api_unreachable"},
+		)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGitHubJSONBytes+1))
+	if readErr != nil {
+		return resp.StatusCode, clictx.RetryableErr(output.CodeUpstreamError, readErr.Error(), hint, nil)
+	}
+	if int64(len(raw)) > maxGitHubJSONBytes {
+		return resp.StatusCode, clictx.RuntimeErr(output.CodeInternalError, "GitHub release metadata exceeded 4 MiB limit.", hint, nil)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return resp.StatusCode, mapGitHubHTTPError(resp.StatusCode, endpoint, raw, hint)
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return resp.StatusCode, clictx.RuntimeErr(
+			output.CodeInternalError,
+			fmt.Sprintf("Invalid JSON in GitHub release metadata: %v", err),
+			hint,
+			nil,
+		)
+	}
+	return resp.StatusCode, nil
+}
+
+func downloadAssetBytes(
+	ctx context.Context,
+	client *http.Client,
+	trustedAPIHost, authToken, assetURL string,
+	maxBytes int64,
+	hint string,
+) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, err.Error(), hint, nil)
+	}
+	req.Header.Set("User-Agent", "ello-cli-upgrade")
+	if authToken != "" && strings.EqualFold(req.URL.Host, trustedAPIHost) {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, clictx.RetryableErr(
+			output.CodeUpstreamError,
+			fmt.Sprintf("Failed to download release asset %s: %v", assetURL, err),
+			hint,
+			map[string]any{"reason": "download_failed"},
+		)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, mapGitHubHTTPError(resp.StatusCode, assetURL, errBody, hint)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, clictx.RetryableErr(output.CodeUpstreamError, fmt.Sprintf("Interrupted while downloading asset: %v", err), hint, nil)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, clictx.RuntimeErr(
+			output.CodePayloadTooLarge,
+			fmt.Sprintf("Downloaded asset exceeded %d byte safety ceiling.", maxBytes),
+			hint,
+			map[string]any{"max_bytes": maxBytes},
+		)
+	}
+	return data, nil
+}
+
+func mapGitHubHTTPError(status int, endpoint string, body []byte, hint string) error {
+	var msgPayload struct {
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(body, &msgPayload)
+	detail := strings.TrimSpace(msgPayload.Message)
+	if detail == "" {
+		detail = fmt.Sprintf("GitHub endpoint returned HTTP %d", status)
+	}
+
+	switch status {
+	case http.StatusNotFound:
+		return clictx.NotFoundErr(
+			output.CodeNotFound,
+			fmt.Sprintf("Release or asset not found (%s).", detail),
+			hint,
+			map[string]any{"status": status, "endpoint": endpoint},
+		)
+	case http.StatusUnauthorized:
+		return clictx.AuthErr(
+			output.CodeAuthUnauthenticated,
+			fmt.Sprintf("GitHub authentication failed: %s", detail),
+			"Verify or unset GITHUB_TOKEN / GH_TOKEN and retry.",
+			map[string]any{"status": status},
+		)
+	case http.StatusForbidden, http.StatusTooManyRequests:
+		if strings.Contains(strings.ToLower(detail), "rate limit") || status == http.StatusTooManyRequests {
+			return clictx.RetryableErr(
+				output.CodeUpstreamRateLimited,
+				fmt.Sprintf("GitHub API rate limit exceeded: %s", detail),
+				"Set GITHUB_TOKEN to raise the GitHub API rate limit, or retry later.",
+				map[string]any{"status": status},
+			)
+		}
+		return clictx.AuthErr(
+			output.CodeAuthForbidden,
+			fmt.Sprintf("GitHub access denied: %s", detail),
+			"Check GITHUB_TOKEN repository permissions.",
+			map[string]any{"status": status},
+		)
+	default:
+		if status >= 500 {
+			return clictx.RetryableErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("GitHub upstream error (HTTP %d): %s", status, detail),
+				hint,
+				map[string]any{"status": status},
+			)
+		}
+		return clictx.RuntimeErr(
+			output.CodeInternalError,
+			fmt.Sprintf("Unexpected GitHub response (HTTP %d): %s", status, detail),
+			hint,
+			map[string]any{"status": status},
+		)
+	}
+}
+
+// lookupExpectedSHA256 parses GNU/BSD sha256sum lines (`<64-hex>  <name>` or
+// `<64-hex> *<name>`) and returns the lowercase hex digest for targetAsset.
+func lookupExpectedSHA256(manifest, targetAsset string) (string, bool) {
+	for _, rawLine := range strings.Split(manifest, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		digest := fields[0]
+		if !sha256Hex64Pattern.MatchString(digest) {
+			continue
+		}
+		namePart := strings.TrimSpace(strings.TrimPrefix(line, digest))
+		namePart = strings.TrimPrefix(namePart, "*")
+		namePart = strings.TrimSpace(namePart)
+		namePart = strings.TrimPrefix(namePart, "./")
+		if namePart == targetAsset || path.Base(strings.ReplaceAll(namePart, `\`, "/")) == targetAsset {
+			return strings.ToLower(digest), true
+		}
+	}
+	return "", false
+}
+
+// extractVerifiedBinaries extracts only the expected top-level binary filenames
+// (`ello`/`ello.exe` and optional `ello-server`/`ello-server.exe`) from a
+// `.tar.gz` or `.zip` archive in memory while strictly blocking path traversal
+// (`..`, absolute paths, drive letters) and symbolic/hard links.
+func extractVerifiedBinaries(archiveBytes []byte, assetName string, wantBins map[string]bool) (map[string][]byte, error) {
+	var (
+		found map[string][]byte
+		err   error
+	)
+	switch {
+	case strings.HasSuffix(assetName, ".tar.gz") || strings.HasSuffix(assetName, ".tgz"):
+		found, err = extractTarGzBinaries(archiveBytes, wantBins)
+	case strings.HasSuffix(assetName, ".zip"):
+		found, err = extractZipBinaries(archiveBytes, wantBins)
+	default:
+		return nil, clictx.ValidationCodeErr(
+			output.CodeInvalidRequest,
+			fmt.Sprintf("Unsupported archive format %q.", assetName),
+			"",
+			map[string]any{"asset_name": assetName},
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for name := range wantBins {
+		if len(found[name]) == 0 {
+			return nil, clictx.RuntimeErr(
+				output.CodeInternalError,
+				fmt.Sprintf("Verified archive %s did not contain expected binary %q.", assetName, name),
+				"",
+				map[string]any{"reason": "missing_binary_in_archive", "binary": name, "asset_name": assetName},
+			)
+		}
+	}
+	return found, nil
+}
+
+func validateArchiveEntryPath(rawName string) (string, error) {
+	if rawName == "" || strings.ContainsRune(rawName, '\x00') {
+		return "", errors.New("archive entry contains empty or NUL filename")
+	}
+	norm := strings.ReplaceAll(rawName, `\`, "/")
+	if strings.HasPrefix(norm, "/") || strings.Contains(norm, ":") {
+		return "", fmt.Errorf("unsafe absolute or drive-qualified archive entry %q", rawName)
+	}
+	trimmed := strings.TrimPrefix(norm, "./")
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("zip-slip path traversal archive entry %q", rawName)
+		}
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains(cleaned, "/") {
+		// Reject nested directory entries for binary extraction; release archives are flat top-level files.
+		if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return "", fmt.Errorf("zip-slip path traversal archive entry %q", rawName)
+		}
+		return "", nil
+	}
+	return cleaned, nil
+}
+
+func extractTarGzBinaries(archiveBytes []byte, wantBins map[string]bool) (map[string][]byte, error) {
+	gzr, err := gzip.NewReader(bytes.NewReader(archiveBytes))
+	if err != nil {
+		return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Open tar.gz stream: %v", err), "", map[string]any{"reason": "corrupt_archive"})
+	}
+	defer func() { _ = gzr.Close() }()
+
+	tr := tar.NewReader(gzr)
+	out := make(map[string][]byte, len(wantBins))
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Read tar entry: %v", err), "", map[string]any{"reason": "corrupt_archive"})
+		}
+		if hdr.Typeflag == tar.TypeDir || hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			if _, pErr := validateArchiveEntryPath(strings.TrimSuffix(hdr.Name, "/")); pErr != nil && strings.Contains(pErr.Error(), "traversal") {
+				return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": hdr.Name})
+			}
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			return nil, clictx.RuntimeErr(
+				output.CodeInternalError,
+				fmt.Sprintf("Refusing archive containing non-regular entry %q (type=%d).", hdr.Name, hdr.Typeflag),
+				"",
+				map[string]any{"reason": "unsafe_archive_entry", "entry": hdr.Name},
+			)
+		}
+		baseName, pErr := validateArchiveEntryPath(hdr.Name)
+		if pErr != nil {
+			return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": hdr.Name})
+		}
+		if !wantBins[baseName] {
+			continue
+		}
+		data, rErr := io.ReadAll(io.LimitReader(tr, maxExtractedBinaryBytes+1))
+		if rErr != nil {
+			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Read binary %s from tar: %v", baseName, rErr), "", nil)
+		}
+		if int64(len(data)) > maxExtractedBinaryBytes {
+			return nil, clictx.RuntimeErr(output.CodePayloadTooLarge, fmt.Sprintf("Extracted binary %s exceeds safety limit.", baseName), "", nil)
+		}
+		out[baseName] = data
+	}
+	return out, nil
+}
+
+func extractZipBinaries(archiveBytes []byte, wantBins map[string]bool) (map[string][]byte, error) {
+	zr, err := zip.NewReader(bytes.NewReader(archiveBytes), int64(len(archiveBytes)))
+	if err != nil {
+		return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Open zip archive: %v", err), "", map[string]any{"reason": "corrupt_archive"})
+	}
+	out := make(map[string][]byte, len(wantBins))
+	for _, zf := range zr.File {
+		mode := zf.Mode()
+		if mode&os.ModeSymlink != 0 {
+			return nil, clictx.RuntimeErr(
+				output.CodeInternalError,
+				fmt.Sprintf("Refusing zip archive containing symlink entry %q.", zf.Name),
+				"",
+				map[string]any{"reason": "unsafe_archive_entry", "entry": zf.Name},
+			)
+		}
+		if zf.FileInfo().IsDir() {
+			if _, pErr := validateArchiveEntryPath(strings.TrimSuffix(zf.Name, "/")); pErr != nil && strings.Contains(pErr.Error(), "traversal") {
+				return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": zf.Name})
+			}
+			continue
+		}
+		if !mode.IsRegular() {
+			return nil, clictx.RuntimeErr(
+				output.CodeInternalError,
+				fmt.Sprintf("Refusing zip archive containing special file %q.", zf.Name),
+				"",
+				map[string]any{"reason": "unsafe_archive_entry", "entry": zf.Name},
+			)
+		}
+		baseName, pErr := validateArchiveEntryPath(zf.Name)
+		if pErr != nil {
+			return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": zf.Name})
+		}
+		if !wantBins[baseName] {
+			continue
+		}
+		rc, oErr := zf.Open()
+		if oErr != nil {
+			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Open zip entry %s: %v", baseName, oErr), "", nil)
+		}
+		data, rErr := io.ReadAll(io.LimitReader(rc, maxExtractedBinaryBytes+1))
+		_ = rc.Close()
+		if rErr != nil {
+			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Read zip entry %s: %v", baseName, rErr), "", nil)
+		}
+		if int64(len(data)) > maxExtractedBinaryBytes {
+			return nil, clictx.RuntimeErr(output.CodePayloadTooLarge, fmt.Sprintf("Extracted binary %s exceeds safety limit.", baseName), "", nil)
+		}
+		out[baseName] = data
+	}
+	return out, nil
+}
+
+func resolveTargetCLIExecutable(override string) (string, error) {
+	exePath := strings.TrimSpace(override)
+	if exePath == "" {
+		exePath = strings.TrimSpace(os.Getenv("ELLO_UPGRADE_TARGET_BIN"))
+	}
+	if exePath == "" {
+		resolved, err := os.Executable()
+		if err != nil {
+			return "", clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Locate current ello executable: %v", err), "", nil)
+		}
+		// Resolve symlinks for standard user-bin symlinks (e.g. /usr/local/bin/ello -> Cellar)
+		// before validating the real binary target path.
+		if realExe, rErr := filepath.EvalSymlinks(resolved); rErr == nil {
+			exePath = realExe
+		} else {
+			exePath = resolved
+		}
+	}
+	if err := clictx.ValidateLocalFilePath(exePath); err != nil {
+		return "", clictx.ValidationErr(err.Error())
+	}
+	absExe, err := filepath.Abs(exePath)
+	if err != nil {
+		return "", clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Resolve executable path: %v", err), "", nil)
+	}
+	if err := clictx.AssertSafeParentDirs(filepath.Dir(absExe)); err != nil {
+		return "", clictx.ValidationErr(err.Error())
+	}
+	return absExe, nil
+}
+
+func detectActiveLocalServer(ctx context.Context, rt *clictx.Runtime) (bool, string) {
+	disc := rt.InspectLiveServerDiscovery()
+	if disc.Found && disc.Alive {
+		return true, fmt.Sprintf("pid=%d url=%s", disc.PID, disc.URL)
+	}
+	probeURL := disc.URL
+	if probeURL == "" {
+		probeURL = clictx.DefaultControlPlaneURL
+	}
+	parsed, err := url.Parse(probeURL)
+	if err != nil || !isLoopbackUpgradeHost(parsed.Hostname()) {
+		return false, ""
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, localServerProbeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, strings.TrimRight(probeURL, "/")+"/healthz", nil)
+	if err != nil {
+		return false, ""
+	}
+	resp, err := (&http.Client{Timeout: localServerProbeTimeout}).Do(req)
+	if err != nil {
+		return false, ""
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		return true, fmt.Sprintf("url=%s /healthz=200", probeURL)
+	}
+	return false, ""
+}
+
+// replaceExecutableFile atomically installs newBytes at targetPath with 0755
+// permissions. On Unix it renames a sibling temporary file directly over
+// targetPath; on Windows it rotates an existing `.exe` to `.exe.old` first so
+// the running CLI binary can replace itself without sharing violations.
+func replaceExecutableFile(targetPath string, newBytes []byte, goos string, isServerBinary bool) error {
+	if err := clictx.ValidateLocalFilePath(targetPath); err != nil {
+		return clictx.ValidationErr(err.Error())
+	}
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return clictx.RuntimeErr(output.CodeInternalError, err.Error(), "", nil)
+	}
+	parent := filepath.Dir(absTarget)
+	if err := clictx.AssertSafeParentDirs(parent); err != nil {
+		return clictx.ValidationErr(err.Error())
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Prepare target directory %s: %v", parent, err), "", nil)
+	}
+
+	targetExists := false
+	if fi, statErr := os.Lstat(absTarget); statErr == nil {
+		if err := clictx.AssertNotReparseOrSymlink(absTarget, fi); err != nil {
+			return clictx.ValidationErr(err.Error())
+		}
+		if fi.IsDir() {
+			return clictx.ValidationErr(fmt.Sprintf("Target executable path is a directory: %s", absTarget))
+		}
+		targetExists = true
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return clictx.RuntimeErr(output.CodeInternalError, statErr.Error(), "", nil)
+	}
+
+	tmpFile, err := os.CreateTemp(parent, ".ello-upgrade-*")
+	if err != nil {
+		return clictx.AuthErr(
+			output.CodeWorkspacePathForbidden,
+			fmt.Sprintf("Cannot write temporary binary in %s: %v", parent, err),
+			fmt.Sprintf("Verify write permissions on %s (avoid sudo if installed in ~/.local/bin).", parent),
+			map[string]any{"dir": parent},
+		)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(newBytes); err != nil {
+		_ = tmpFile.Close()
+		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Write upgraded binary: %v", err), "", nil)
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Sync upgraded binary: %v", err), "", nil)
+	}
+	if err := tmpFile.Close(); err != nil {
+		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Close upgraded binary: %v", err), "", nil)
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Chmod upgraded binary: %v", err), "", nil)
+	}
+
+	if goos == "windows" {
+		oldBackup := absTarget + ".old"
+		cleanupStaleOldBackup(absTarget)
+		if targetExists {
+			if err := os.Rename(absTarget, oldBackup); err != nil {
+				if isServerBinary {
+					return clictx.ConflictErr(
+						output.CodeResourceBusy,
+						fmt.Sprintf("Cannot replace %s because it is locked by a running process: %v", absTarget, err),
+						"Stop ello-server (or quit Ello Desktop) before running 'ello upgrade --all'.",
+						map[string]any{"reason": "file_in_use", "server_path": absTarget},
+					)
+				}
+				return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Rotate active Windows executable %s: %v", absTarget, err), "", nil)
+			}
+		}
+		if err := os.Rename(tmpPath, absTarget); err != nil {
+			if targetExists {
+				_ = os.Rename(oldBackup, absTarget)
+			}
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Install upgraded Windows executable %s: %v", absTarget, err), "", nil)
+		}
+		cleanupTmp = false
+		if isServerBinary {
+			_ = os.Remove(oldBackup)
+		}
+		return nil
+	}
+
+	if err := os.Rename(tmpPath, absTarget); err != nil {
+		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Atomically replace %s: %v", absTarget, err), "", nil)
+	}
+	cleanupTmp = false
+	return nil
+}
+
+func binaryFilename(stem, goos string) string {
+	if goos == "windows" {
+		return stem + ".exe"
+	}
+	return stem
+}
+
+// cleanupCurrentExecutableOldBackup silently removes a leftover `<ello.exe>.old`
+// sibling file created by a prior self-upgrade on Windows.
+func cleanupCurrentExecutableOldBackup() {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return
+	}
+	cleanupStaleOldBackup(exe)
+}
+
+func cleanupStaleOldBackup(targetPath string) {
+	oldPath := strings.TrimSpace(targetPath) + ".old"
+	if err := clictx.ValidateLocalFilePath(oldPath); err != nil {
+		return
+	}
+	fi, err := os.Lstat(oldPath)
+	if err != nil {
+		return
+	}
+	if clictx.AssertNotReparseOrSymlink(oldPath, fi) != nil || !fi.Mode().IsRegular() {
+		return
+	}
+	_ = os.Remove(oldPath)
+}
+
+type parsedSemver struct {
+	major int
+	minor int
+	patch int
+	pre   string
+}
+
+func normalizeVersionNumber(raw string) string {
+	v := strings.TrimSpace(raw)
+	v = strings.TrimPrefix(v, "v")
+	v = strings.TrimPrefix(v, "V")
+	return v
+}
+
+func parseSemver(raw string) (parsedSemver, bool) {
+	clean := normalizeVersionNumber(raw)
+	if clean == "" {
+		return parsedSemver{}, false
+	}
+	if plusIdx := strings.IndexByte(clean, '+'); plusIdx >= 0 {
+		clean = clean[:plusIdx]
+	}
+	var pre string
+	if dashIdx := strings.IndexByte(clean, '-'); dashIdx >= 0 {
+		pre = clean[dashIdx+1:]
+		clean = clean[:dashIdx]
+		if pre == "" {
+			return parsedSemver{}, false
+		}
+	}
+	parts := strings.Split(clean, ".")
+	if len(parts) != 3 {
+		return parsedSemver{}, false
+	}
+	maj, err1 := strconv.Atoi(parts[0])
+	minV, err2 := strconv.Atoi(parts[1])
+	pat, err3 := strconv.Atoi(parts[2])
+	if err1 != nil || err2 != nil || err3 != nil || maj < 0 || minV < 0 || pat < 0 {
+		return parsedSemver{}, false
+	}
+	return parsedSemver{major: maj, minor: minV, patch: pat, pre: pre}, true
+}
+
+// compareReleaseVersions compares two SemVer 2.0.0 version strings:
+// returns -1 when a < b, 0 when a == b, and +1 when a > b.
+// Non-SemVer development placeholders (e.g. "dev") sort below valid releases.
+func compareReleaseVersions(a, b string) int {
+	sa, okA := parseSemver(a)
+	sb, okB := parseSemver(b)
+	if !okA && !okB {
+		return strings.Compare(normalizeVersionNumber(a), normalizeVersionNumber(b))
+	}
+	if !okA {
+		return -1
+	}
+	if !okB {
+		return 1
+	}
+	if sa.major != sb.major {
+		if sa.major < sb.major {
+			return -1
+		}
+		return 1
+	}
+	if sa.minor != sb.minor {
+		if sa.minor < sb.minor {
+			return -1
+		}
+		return 1
+	}
+	if sa.patch != sb.patch {
+		if sa.patch < sb.patch {
+			return -1
+		}
+		return 1
+	}
+	if sa.pre == sb.pre {
+		return 0
+	}
+	// Normal release outranks pre-release of the same major.minor.patch.
+	if sa.pre == "" {
+		return 1
+	}
+	if sb.pre == "" {
+		return -1
+	}
+	aParts := strings.Split(sa.pre, ".")
+	bParts := strings.Split(sb.pre, ".")
+	limit := len(aParts)
+	if len(bParts) < limit {
+		limit = len(bParts)
+	}
+	for i := range limit {
+		if aParts[i] == bParts[i] {
+			continue
+		}
+		ai, aNumErr := strconv.Atoi(aParts[i])
+		bi, bNumErr := strconv.Atoi(bParts[i])
+		switch {
+		case aNumErr == nil && bNumErr == nil:
+			if ai < bi {
+				return -1
+			}
+			return 1
+		case aNumErr == nil && bNumErr != nil:
+			return -1
+		case aNumErr != nil && bNumErr == nil:
+			return 1
+		default:
+			return strings.Compare(aParts[i], bParts[i])
+		}
+	}
+	if len(aParts) < len(bParts) {
+		return -1
+	}
+	if len(aParts) > len(bParts) {
+		return 1
+	}
+	return 0
+}

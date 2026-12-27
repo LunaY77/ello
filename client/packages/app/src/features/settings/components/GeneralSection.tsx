@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -11,8 +11,10 @@ import {
   SettingsGroup,
   SettingsRow,
   SettingsSectionHeader,
+  SettingsStatusBadge,
 } from './SettingsParts';
 
+import { Button } from '@/components/ui/button';
 import { Kbd } from '@/components/ui/kbd';
 import {
   Select,
@@ -22,6 +24,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { env } from '@/config/env';
 import { queryKeys, useSettings, useShell } from '@/features/connection';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import type {
@@ -30,9 +33,12 @@ import type {
   SessionPermissionMode,
 } from '@/lib/api';
 import {
+  desktopGetUpdateStatus,
+  desktopOpenExternalUrl,
   desktopSetKeepAwake,
   desktopSetQuitHold,
   isElectronDesktop,
+  type DesktopUpdateStatus,
 } from '@/lib/desktop';
 import { describeError, isConflict } from '@/lib/errors';
 import { isDesktop, isMac } from '@/lib/platform';
@@ -83,6 +89,22 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
   const { data: settings, refetch } = useSettings();
   const { query, sectionMatched } = useSettingsSearch();
   const [saving, setSaving] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(
+    null,
+  );
+
+  useEffect(() => {
+    if (!isElectronDesktop()) return undefined;
+    let cancelled = false;
+    void desktopGetUpdateStatus().then((next) => {
+      if (!cancelled && next) {
+        setUpdateStatus(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const showShortcutsEntry =
     query.trim().length === 0 ||
@@ -385,6 +407,61 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
             </button>
           </div>
         )}
+      </SettingsGroup>
+
+      <SettingsGroup title={pick({ zh: '关于', en: 'About' })}>
+        <SettingsRow
+          data-testid="general-about-version-row"
+          title={pick({ zh: '当前版本', en: 'Version' })}
+          searchText="about version update release 关于 版本 更新 下载 ello"
+          control={
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="general-about-current-version"
+                className="font-mono text-xs text-muted-foreground"
+              >
+                {`v${(updateStatus?.currentVersion ?? env.appVersion).replace(/^[vV]/, '')}`}
+              </span>
+              {updateStatus?.updateAvailable &&
+              updateStatus.latestVersion &&
+              updateStatus.releaseUrl ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="general-about-update-link"
+                  className="h-7 gap-1.5 text-xs"
+                  onClick={() => {
+                    if (!updateStatus.releaseUrl) return;
+                    if (isElectronDesktop()) {
+                      void desktopOpenExternalUrl(
+                        updateStatus.releaseUrl,
+                      ).catch(() => undefined);
+                    } else if (typeof window !== 'undefined') {
+                      window.open(
+                        updateStatus.releaseUrl,
+                        '_blank',
+                        'noopener,noreferrer',
+                      );
+                    }
+                  }}
+                >
+                  <span>
+                    {pick({
+                      zh: `发现可用更新 v${updateStatus.latestVersion.replace(/^[vV]/, '')} · 查看下载`,
+                      en: `v${updateStatus.latestVersion.replace(/^[vV]/, '')} available · View download`,
+                    })}
+                  </span>
+                  <ExternalLink aria-hidden="true" className="size-3.5" />
+                </Button>
+              ) : updateStatus?.checkedAt ? (
+                <SettingsStatusBadge tone="neutral">
+                  {pick({ zh: '已是最新', en: 'Up to date' })}
+                </SettingsStatusBadge>
+              ) : null}
+            </div>
+          }
+        />
       </SettingsGroup>
     </div>
   );

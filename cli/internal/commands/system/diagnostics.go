@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -65,9 +66,13 @@ func newVersionCmd(rt *clictx.Runtime) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return rt.WriteResult(cmd, map[string]any{
-				"ok":      true,
-				"binary":  "ello",
-				"version": rt.Version(),
+				"ok":         true,
+				"binary":     "ello",
+				"version":    rt.Version(),
+				"commit":     rt.Commit(),
+				"build_time": rt.BuildTime(),
+				"os":         runtime.GOOS,
+				"arch":       runtime.GOARCH,
 			})
 		},
 	}
