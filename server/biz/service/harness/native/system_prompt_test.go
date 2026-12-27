@@ -17,8 +17,10 @@ import (
 	"github.com/LunaY77/ello/server/biz/service/harness/core"
 	sessjournal "github.com/LunaY77/ello/server/biz/service/session/journal"
 	sessionprompt "github.com/LunaY77/ello/server/biz/service/session/prompt"
+	"github.com/LunaY77/ello/server/biz/service/session/scheduler"
 	"github.com/LunaY77/ello/server/biz/service/session/sse"
 	"github.com/LunaY77/ello/server/pkg/agent"
+	"github.com/LunaY77/ello/server/pkg/agent/provider"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/eventbus"
 )
@@ -82,37 +84,52 @@ func TestNativeBuildSystemMessagesSingleSoulInjectionAndRedaction(t *testing.T) 
 		domain: DomainServices{Memory: memSvc},
 	}
 
-	// Case 1: Host prompt already assembled -> SOUL.md MUST appear exactly once, zero raw secret, First Run included on Turn 1.
-	msgs1 := adapter.buildSystemMessages(ctx, core.RunRequest{
-		BotID:          botID,
-		SystemPrompt:   assembled.PersistentText,
-		FirstRunPrompt: assembled.FirstRunText,
-	}, redactor)
+	// Case 1: Host prompt already assembled -> System message holds ONLY frozen SystemPrompt
+	// (SOUL.md appears once, zero raw secret, and FirstRunPrompt/ContextDeltaMarkdown/HandoffMarkdown
+	// stay strictly out of System message and ride along on the inbound user turn).
+	req1 := core.RunRequest{
+		BotID:                botID,
+		SystemPrompt:         assembled.PersistentText,
+		FirstRunPrompt:       assembled.FirstRunText,
+		ContextDeltaMarkdown: "[Ello memory update]\n<<<\nAdded:\n- note\n>>>",
+		HandoffMarkdown:      "## Handoff\nPrior summary",
+		Inputs:               []scheduler.RunInputItem{{Text: "Hello turn 1"}},
+	}
+	msgs1 := adapter.buildSystemMessages(ctx, req1, redactor)
 	if len(msgs1) != 1 {
 		t.Fatalf("len(msgs1) = %d, want 1", len(msgs1))
 	}
 	sys1 := msgs1[0].Content
+	if sys1 != strings.TrimSpace(assembled.PersistentText) {
+		t.Fatalf("System message must equal frozen PersistentText verbatim")
+	}
 	if got := strings.Count(sys1, soulMarker); got != 1 {
 		t.Fatalf("SOUL marker occurrences = %d, want 1", got)
 	}
 	if strings.Contains(sys1, rawSecret) {
 		t.Fatalf("raw secret leaked into Native system message!")
 	}
-	if !strings.Contains(sys1, "## First Run") {
-		t.Fatalf("Turn 1 Native system message missing ## First Run")
+	for _, forbiddenInSys := range []string{"## First Run", "[Ello memory update]", "## Handoff"} {
+		if strings.Contains(sys1, forbiddenInSys) {
+			t.Fatalf("Native system message must NOT contain turn-scoped block %q", forbiddenInSys)
+		}
+	}
+	_, turn1UserText := prepareNativeTurnInput(req1)
+	for _, wantInUser := range []string{"<ello_first_run>", "## First Run", "[Ello memory update]", "## Handoff", "Hello turn 1"} {
+		if !strings.Contains(turn1UserText, wantInUser) {
+			t.Fatalf("Turn 1 inbound user text missing %q:\n%s", wantInUser, turn1UserText)
+		}
 	}
 
-	// Case 2: Turn 2 (FirstRunPrompt empty) -> no ## First Run, still exactly 1 SOUL.md.
+	// Case 2: Turn 2 -> System message stays 100% byte-for-byte identical to Turn 1.
 	msgs2 := adapter.buildSystemMessages(ctx, core.RunRequest{
-		BotID:        botID,
-		SystemPrompt: assembled.PersistentText,
+		BotID:                botID,
+		SystemPrompt:         assembled.PersistentText,
+		ContextDeltaMarkdown: "[Ello soul update]\n<<<\nUpdated soul\n>>>",
 	}, redactor)
 	sys2 := msgs2[0].Content
-	if strings.Contains(sys2, "## First Run") {
-		t.Fatalf("Turn 2 Native system message must not include ## First Run")
-	}
-	if got := strings.Count(sys2, soulMarker); got != 1 {
-		t.Fatalf("Turn 2 SOUL marker occurrences = %d, want 1", got)
+	if sys2 != sys1 {
+		t.Fatalf("Turn 2 Native system message drifted from Turn 1 frozen prefix")
 	}
 
 	// Case 3: Standalone caller with empty SystemPrompt falls back to redacted SOUL.md (zero raw secret).
@@ -272,5 +289,180 @@ func TestClassifyAgentErrorAll16Kinds(t *testing.T) {
 				t.Fatalf("kind %s RetryAfterHeader = (%q, %v), want (15, true)", tc.kind, hdr, ok)
 			}
 		})
+	}
+}
+
+func TestNativeCacheControl20xDeterminismAndBuiltinMemorySearch(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
+
+	pair := dal.OpenMigratedMemoryDB(t)
+	memSvc, err := memory.NewService(pair, tmp, nil)
+	if err != nil {
+		t.Fatalf("memory.NewService: %v", err)
+	}
+
+	botID := "bot_01NAT_DET"
+	projID := "proj_01NAT_DET"
+	now := pair.NowISO()
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if cErr := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "Det Bot", NameKey: "det bot", CreatedAt: now, UpdatedAt: now,
+		}); cErr != nil {
+			return nil, cErr
+		}
+		return nil, tx.Project.WithContext(ctx).Create(&model.Project{
+			ID: projID, Name: "ello", RootPath: tmp, DefaultBotID: &botID, CreatedAt: now, UpdatedAt: now,
+		})
+	}); err != nil {
+		t.Fatalf("seed bot and project: %v", err)
+	}
+	if _, err := memSvc.EnsureBotLayout(ctx, botID, "# Det Bot\n"); err != nil {
+		t.Fatalf("EnsureBotLayout: %v", err)
+	}
+
+	script := provider.NewScriptedProvider(
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index:          0,
+					ID:             "tc_w1",
+					Name:           "memory_write",
+					ArgumentsDelta: `{"name":"wal-rule","description":"SQLite WAL rule","type":"project","body":"Separate WriterDB and ReaderDB pools","scope":"bot"}`,
+				}},
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index:          1,
+					ID:             "tc_w2",
+					Name:           "memory_write",
+					ArgumentsDelta: `{"name":"proj-arch","description":"Project transport","type":"project","body":"Always use standard.NewTransporter","scope":"project"}`,
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index:          0,
+					ID:             "tc_s1",
+					Name:           "memory_search",
+					ArgumentsDelta: `{"query":"WriterDB","scope":"bot","limit":5}`,
+				}},
+				{ToolCallDelta: &agent.ToolCallDelta{
+					Index:          1,
+					ID:             "tc_s2",
+					Name:           "memory_search",
+					ArgumentsDelta: `{"query":"NewTransporter","scope":"project","limit":5}`,
+				}},
+				{StopReason: agent.StopReasonToolUse, Done: true},
+			},
+		},
+		provider.ScriptTurn{
+			Deltas: []agent.StreamDelta{
+				{TextDelta: "Verified memory_search."},
+				{Usage: &agent.Usage{InputTokens: 100, OutputTokens: 20}, StopReason: agent.StopReasonEndTurn, Done: true},
+			},
+		},
+	)
+
+	resolved := provider.ResolvedModel{
+		Provider: script,
+		Profile: provider.ModelProfile{
+			Name:            "claude-sonnet-4-5",
+			Vendor:          provider.VendorAnthropic,
+			APIModel:        "claude-sonnet-4-5",
+			ContextWindow:   200000,
+			MaxOutputTokens: 4096,
+		},
+	}
+	adapter := NewAdapter(Options{
+		ElloHome:        tmp,
+		DB:              pair,
+		Domain:          DomainServices{Memory: memSvc},
+		Resolver:        provider.StaticResolver{Model: resolved},
+		Catalog:         &ModelCatalog{},
+		DefaultWorkDir:  tmp,
+		AllowFullAccess: true,
+	})
+
+	runReq := core.RunRequest{
+		RunID:                "run_det_1",
+		SessionID:            "sess_det_1",
+		BotID:                botID,
+		ProjectID:            projID,
+		HarnessID:            sse.HarnessNative,
+		Model:                "claude-sonnet-4-5",
+		SystemPrompt:         "FROZEN_NATIVE_SYSTEM_PROMPT",
+		ContextDeltaMarkdown: "[Ello memory update]\n<<<\nAdded:\n- external note\n>>>",
+		Inputs:               []scheduler.RunInputItem{{InputID: "in_det_1", Text: "Run memory tools"}},
+		Boundary:             core.ExecutionBoundary{CWD: tmp, Roots: []string{tmp}, AllowFullAccess: true},
+	}
+
+	// Verify 20 consecutive tool registry + system message serializations produce 100% identical bytes.
+	var baselineBytes string
+	for iter := range 20 {
+		reg, bErr := adapter.buildToolRegistry(runReq, tmp, adapter.redactor, resolved, nil, nil)
+		if bErr != nil {
+			t.Fatalf("iter %d buildToolRegistry: %v", iter, bErr)
+		}
+		sysMsgs := adapter.buildSystemMessages(ctx, runReq, adapter.redactor)
+		raw, mErr := json.Marshal(struct {
+			System []agent.Message        `json:"system"`
+			Tools  []agent.ToolDefinition `json:"tools"`
+		}{
+			System: sysMsgs,
+			Tools:  reg.Definitions(),
+		})
+		if mErr != nil {
+			t.Fatalf("iter %d marshal: %v", iter, mErr)
+		}
+		if iter == 0 {
+			baselineBytes = string(raw)
+			continue
+		}
+		if string(raw) != baselineBytes {
+			t.Fatalf("Native tool/system serialization drifted at iter %d:\ngot:  %s\nwant: %s", iter, raw, baselineBytes)
+		}
+	}
+
+	h, err := adapter.Start(ctx, runReq)
+	if err != nil {
+		t.Fatalf("adapter.Start: %v", err)
+	}
+	out, err := h.Wait(ctx)
+	if err != nil || out.Status != scheduler.RunStatusCompleted {
+		t.Fatalf("adapter.Wait: out=%+v err=%v", out, err)
+	}
+
+	reqs := script.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 provider requests, got %d", len(reqs))
+	}
+	for i, pr := range reqs {
+		if pr.CacheControl == nil || pr.CacheControl.Type != "ephemeral" {
+			t.Fatalf("request[%d] missing ephemeral CacheControl: %+v", i, pr.CacheControl)
+		}
+		if len(pr.Messages) == 0 || pr.Messages[0].Role != agent.RoleSystem || pr.Messages[0].Content != "FROZEN_NATIVE_SYSTEM_PROMPT" {
+			t.Fatalf("request[%d] system prefix drifted: %+v", i, pr.Messages)
+		}
+	}
+	// ContextDeltaMarkdown rode along on the first user message, not System.
+	if !strings.Contains(reqs[0].Messages[1].Content, "[Ello memory update]") ||
+		!strings.Contains(reqs[0].Messages[1].Content, "Run memory tools") {
+		t.Fatalf("expected ContextDeltaMarkdown prepended to user message: %q", reqs[0].Messages[1].Content)
+	}
+	// Verify both bot and project memory_search tool calls returned matching snippets.
+	var searchOutputs strings.Builder
+	for _, m := range reqs[2].Messages {
+		if m.Role == agent.RoleTool && m.ToolName == "memory_search" {
+			searchOutputs.WriteString(m.Text())
+			searchOutputs.WriteByte('\n')
+		}
+	}
+	for _, want := range []string{"wal-rule", "WriterDB", "proj-arch", "NewTransporter"} {
+		if !strings.Contains(searchOutputs.String(), want) {
+			t.Fatalf("memory_search output missing %q:\n%s", want, searchOutputs.String())
+		}
 	}
 }

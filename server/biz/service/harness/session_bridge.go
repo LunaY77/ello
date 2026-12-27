@@ -340,6 +340,8 @@ func (b *SessionRunnerBridge) StartRun(ctx context.Context, req scheduler.RunExe
 		SystemPrompt:            req.SystemPrompt,
 		FirstRunPrompt:          req.FirstRunPrompt,
 		HandoffMarkdown:         req.HandoffMarkdown,
+		ContextDeltaMarkdown:    req.ContextDeltaMarkdown,
+		RefreshSystemPrompt:     req.RefreshSystemPrompt,
 		Inputs:                  req.Inputs,
 		Boundary:                boundary,
 		EventSink:               otelSink,

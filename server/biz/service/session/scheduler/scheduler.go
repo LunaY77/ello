@@ -71,20 +71,22 @@ type RunSchedulerOptions struct {
 }
 
 type activeRunState struct {
-	mu               sync.Mutex
-	runID            string
-	sessionID        string
-	botID            string
-	harnessID        sse.HarnessID
-	dispatchID       *string
-	traceparent      string
-	tracestate       string
-	traceID          string
-	cancelFunc       context.CancelFunc
-	handle           RunHandle
-	cancelRequested  bool
-	drainQueueOnExit bool
-	done             chan struct{}
+	mu                   sync.Mutex
+	runID                string
+	sessionID            string
+	botID                string
+	harnessID            sse.HarnessID
+	dispatchID           *string
+	traceparent          string
+	tracestate           string
+	traceID              string
+	startBotSeq          uint64
+	hadPeerBotRunAtStart bool
+	cancelFunc           context.CancelFunc
+	handle               RunHandle
+	cancelRequested      bool
+	drainQueueOnExit     bool
+	done                 chan struct{}
 }
 
 // RunScheduler coordinates single-session serial run execution, multi-axis
@@ -115,6 +117,7 @@ type RunScheduler struct {
 	closing                 bool
 	activeBySession         map[string]*activeRunState
 	activeByRun             map[string]*activeRunState
+	botRunSeq               map[string]uint64
 	orphanCancels           []context.CancelFunc
 	consumedOrphanApprovals map[string]struct{}
 	orphanWakeCh            chan struct{}
@@ -186,6 +189,7 @@ func NewRunScheduler(opts RunSchedulerOptions) *RunScheduler {
 		sessionLocks:            keylock.New[string](),
 		activeBySession:         make(map[string]*activeRunState),
 		activeByRun:             make(map[string]*activeRunState),
+		botRunSeq:               make(map[string]uint64),
 		consumedOrphanApprovals: make(map[string]struct{}),
 		orphanWakeCh:            make(chan struct{}, 1),
 		warnedDelayedQueueItems: make(map[string]struct{}),

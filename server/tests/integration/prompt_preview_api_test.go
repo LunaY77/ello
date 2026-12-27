@@ -296,8 +296,12 @@ func assertEditableETags(
 	wantRules, wantSoul, wantMem string,
 ) {
 	t.Helper()
-	found := make(map[string]string, 3)
+	found := make(map[string]string, 2)
+	var memLayer *sessionmodel.PromptPreviewLayer
 	for _, l := range layers {
+		if l.GetCategory() == "memory" {
+			memLayer = l
+		}
 		if l.GetEditable() {
 			found[l.GetEditTarget()] = l.GetEtag()
 		}
@@ -308,8 +312,8 @@ func assertEditableETags(
 	if found["bot_soul"] != wantSoul {
 		t.Fatalf("bot_soul etag = %q, want %q", found["bot_soul"], wantSoul)
 	}
-	if found["bot_memory"] != wantMem {
-		t.Fatalf("bot_memory etag = %q, want %q", found["bot_memory"], wantMem)
+	if memLayer == nil || memLayer.GetEditable() || memLayer.GetEtag() != wantMem {
+		t.Fatalf("memory preview layer = %+v, want Editable=false and etag=%q", memLayer, wantMem)
 	}
 }
 
