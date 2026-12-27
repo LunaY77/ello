@@ -225,8 +225,10 @@ func TestManagerStdioSanitizesHostEnvAndPreservesExplicitOverrides(t *testing.T)
 
 func TestManagerHTTPClientRedirectStripsCredentialsAndBlocksUnsafeTarget(t *testing.T) {
 	t.Parallel()
+	var victimHits atomic.Int32
 	var victimAuth, victimCookie, victimCustom atomic.Value
 	victim := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		victimHits.Add(1)
 		victimAuth.Store(r.Header.Get("Authorization"))
 		victimCookie.Store(r.Header.Get("Cookie"))
 		victimCustom.Store(r.Header.Get("X-Custom-Token"))
@@ -243,38 +245,47 @@ func TestManagerHTTPClientRedirectStripsCredentialsAndBlocksUnsafeTarget(t *test
 	}))
 	defer redirector.Close()
 
-	cfg := ServerConfig{
-		Name:      "http-redir",
-		Transport: TransportStreamableHTTP,
-		URL:       redirector.URL,
-		Headers: map[string]string{
-			"Authorization":  "Bearer mcp-secret-bearer-token",
-			"Cookie":         "session=supersecret",
-			"X-Custom-Token": "custom-secret-value",
-		},
-	}
-	client := buildHTTPClient(cfg)
+	for _, transport := range []TransportKind{TransportStreamableHTTP, TransportSSE} {
+		beforeHits := victimHits.Load()
+		cfg := ServerConfig{
+			Name:      "http-redir-" + string(transport),
+			Transport: transport,
+			URL:       redirector.URL,
+			Headers: map[string]string{
+				"Authorization":  "Bearer mcp-secret-bearer-token",
+				"Cookie":         "session=supersecret",
+				"X-Custom-Token": "custom-secret-value",
+			},
+		}
+		client := buildHTTPClient(cfg)
 
-	resp, err := client.Get(redirector.URL + "/to-victim")
-	if err != nil {
-		t.Fatalf("cross-origin loopback redirect failed: %v", err)
-	}
-	_ = resp.Body.Close()
+		resp, err := client.Get(redirector.URL + "/to-victim")
+		if err != nil {
+			t.Fatalf("%s cross-origin loopback redirect failed: %v", transport, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s expected 302 redirect to follow through to 200 OK, got status %d", transport, resp.StatusCode)
+		}
+		if gotHits := victimHits.Load() - beforeHits; gotHits != 1 {
+			t.Fatalf("%s expected victim server to receive 1 redirected request, got %d", transport, gotHits)
+		}
 
-	if auth, _ := victimAuth.Load().(string); auth != "" {
-		t.Fatalf("302 redirect leaked Authorization header: %q", auth)
-	}
-	if cookie, _ := victimCookie.Load().(string); cookie != "" {
-		t.Fatalf("302 redirect leaked Cookie header: %q", cookie)
-	}
-	if custom, _ := victimCustom.Load().(string); custom != "" {
-		t.Fatalf("302 redirect leaked custom configured header: %q", custom)
-	}
+		if auth, _ := victimAuth.Load().(string); auth != "" {
+			t.Fatalf("%s 302 redirect leaked Authorization header: %q", transport, auth)
+		}
+		if cookie, _ := victimCookie.Load().(string); cookie != "" {
+			t.Fatalf("%s 302 redirect leaked Cookie header: %q", transport, cookie)
+		}
+		if custom, _ := victimCustom.Load().(string); custom != "" {
+			t.Fatalf("%s 302 redirect leaked custom configured header: %q", transport, custom)
+		}
 
-	// Redirect to cloud metadata IP must be rejected fail-closed.
-	if resp2, err2 := client.Get(redirector.URL + "/to-metadata"); err2 == nil {
-		_ = resp2.Body.Close()
-		t.Fatal("expected redirect to 169.254.169.254 metadata IP to be blocked")
+		// Redirect to cloud metadata IP must be rejected fail-closed.
+		if resp2, err2 := client.Get(redirector.URL + "/to-metadata"); err2 == nil {
+			_ = resp2.Body.Close()
+			t.Fatalf("%s expected redirect to 169.254.169.254 metadata IP to be blocked", transport)
+		}
 	}
 }
 

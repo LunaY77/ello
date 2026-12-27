@@ -33,10 +33,14 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func buildHTTPClient(cfg ServerConfig) *http.Client {
-	baseClient := newBaseHTTPClient(cfg)
 	initialURL, _ := url.Parse(cfg.URL)
 	initialOrigin := netguard.OriginOf(initialURL)
-	baseClient.CheckRedirect = buildRedirectPolicy(cfg, initialURL, initialOrigin, baseClient.CheckRedirect)
+	var callerPrev func(*http.Request, []*http.Request) error
+	if cfg.HTTPClient != nil {
+		callerPrev = cfg.HTTPClient.CheckRedirect
+	}
+	redirectPolicy := buildRedirectPolicy(cfg, initialURL, initialOrigin, callerPrev)
+	baseClient := newBaseHTTPClient(cfg, initialURL, redirectPolicy)
 
 	if len(cfg.Headers) == 0 {
 		return baseClient
@@ -64,22 +68,19 @@ func mcpDialPolicy(initialURL *url.URL) netguard.DialPolicy {
 	}
 }
 
-func newBaseHTTPClient(cfg ServerConfig) *http.Client {
-	initialURL, _ := url.Parse(cfg.URL)
+func newBaseHTTPClient(
+	cfg ServerConfig,
+	initialURL *url.URL,
+	checkRedirect func(*http.Request, []*http.Request) error,
+) *http.Client {
 	policy := mcpDialPolicy(initialURL)
 
 	if cfg.HTTPClient != nil {
 		// External HTTPClients must never bypass Proxy: nil or SSRF dial policy.
-		var callerRedirect func(*http.Request, []*http.Request) error
-		if cfg.HTTPClient.CheckRedirect != nil {
-			callerRedirect = cfg.HTTPClient.CheckRedirect
-		} else {
-			callerRedirect = func(*http.Request, []*http.Request) error { return nil }
-		}
 		return netguard.NewHTTPClient(netguard.HTTPClientOptions{
 			Base:          cfg.HTTPClient,
 			Policy:        policy,
-			CheckRedirect: callerRedirect,
+			CheckRedirect: checkRedirect,
 		})
 	}
 	if cfg.Transport == TransportSSE {
@@ -88,11 +89,13 @@ func newBaseHTTPClient(cfg ServerConfig) *http.Client {
 		return netguard.NewHTTPClient(netguard.HTTPClientOptions{
 			Policy:                policy,
 			ResponseHeaderTimeout: cfg.EffectiveTimeout(),
+			CheckRedirect:         checkRedirect,
 		})
 	}
 	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
-		Policy:  policy,
-		Timeout: cfg.EffectiveTimeout(),
+		Policy:        policy,
+		Timeout:       cfg.EffectiveTimeout(),
+		CheckRedirect: checkRedirect,
 	})
 }
 

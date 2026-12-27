@@ -207,23 +207,33 @@ func checkNoRawHTTPClientRule(rel string, f *ast.File) (Finding, bool) {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch node := n.(type) {
 			case *ast.CompositeLit:
-				if alias, ok := matchHTTPClientType(node.Type, aliases); ok {
+				if alias, ok := matchHTTPClientValueOrContainerType(node.Type, aliases); ok {
 					violations = append(violations, alias+".Client{}")
 				}
 			case *ast.CallExpr:
-				if id, ok := unparenExpr(node.Fun).(*ast.Ident); ok && id.Name == "new" && len(node.Args) == 1 {
-					if alias, ok := matchHTTPClientType(node.Args[0], aliases); ok {
-						violations = append(violations, "new("+alias+".Client)")
+				if id, ok := unparenExpr(node.Fun).(*ast.Ident); ok && len(node.Args) >= 1 {
+					if id.Name == "new" && len(node.Args) == 1 {
+						if alias, ok := matchHTTPClientValueOrContainerType(node.Args[0], aliases); ok {
+							violations = append(violations, "new("+alias+".Client)")
+						}
+					} else if id.Name == "make" {
+						if alias, ok := matchHTTPClientValueOrContainerType(node.Args[0], aliases); ok {
+							violations = append(violations, "make("+alias+".Client)")
+						}
 					}
 				}
+			case *ast.TypeSpec:
+				if alias, ok := matchHTTPClientValueOrContainerType(node.Type, aliases); ok {
+					violations = append(violations, "type "+node.Name.Name+" "+alias+".Client")
+				}
 			case *ast.ValueSpec:
-				if alias, ok := matchHTTPClientType(node.Type, aliases); ok {
+				if alias, ok := matchHTTPClientValueOrContainerType(node.Type, aliases); ok {
 					violations = append(violations, "var "+alias+".Client")
 				}
 			case *ast.StructType:
 				if node.Fields != nil {
 					for _, field := range node.Fields.List {
-						if alias, ok := matchHTTPClientType(field.Type, aliases); ok {
+						if alias, ok := matchHTTPClientValueOrContainerType(field.Type, aliases); ok {
 							violations = append(violations, "field "+alias+".Client")
 						}
 					}
@@ -271,19 +281,32 @@ func netHTTPImportAliases(f *ast.File) (aliases map[string]bool, hasDotImport bo
 	return aliases, hasDotImport
 }
 
-func matchHTTPClientType(expr ast.Expr, aliases map[string]bool) (string, bool) {
+// matchHTTPClientValueOrContainerType matches value-typed net/http.Client
+// expressions directly or as the element/value type of slices, arrays, and
+// maps (catching elided composite literals such as []http.Client{{}} and
+// map[string]http.Client{"x": {}}), while permitting pointer types (*http.Client,
+// []*http.Client, map[string]*http.Client) used for dependency injection.
+func matchHTTPClientValueOrContainerType(expr ast.Expr, aliases map[string]bool) (string, bool) {
 	if expr == nil {
 		return "", false
 	}
-	sel, ok := unparenExpr(expr).(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "Client" {
+	switch t := unparenExpr(expr).(type) {
+	case *ast.SelectorExpr:
+		if t.Sel.Name != "Client" {
+			return "", false
+		}
+		id, ok := unparenExpr(t.X).(*ast.Ident)
+		if !ok || !aliases[id.Name] {
+			return "", false
+		}
+		return id.Name, true
+	case *ast.ArrayType:
+		return matchHTTPClientValueOrContainerType(t.Elt, aliases)
+	case *ast.MapType:
+		return matchHTTPClientValueOrContainerType(t.Value, aliases)
+	default:
 		return "", false
 	}
-	id, ok := unparenExpr(sel.X).(*ast.Ident)
-	if !ok || !aliases[id.Name] {
-		return "", false
-	}
-	return id.Name, true
 }
 
 func unparenExpr(expr ast.Expr) ast.Expr {

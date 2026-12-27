@@ -10,8 +10,8 @@ check: go-check client-check magpie-check
 pre-pr: pre-pr-go pre-pr-client
 	@printf '\n[pre-pr] All static, contract-sync, and lint preflight checks passed.\n'
 	@printf '[pre-pr] Run Go -race unit tests and L1 compiled-binary live suite on cloud runner via:\n'
-	@printf '  go-test-cloud -race ./...\n'
-	@printf '  cd server && go-test-cloud -tags live_l1 -v -count=1 -parallel 4 -timeout 180s ./tests/live/...\n'
+	@printf '  (cd server && go-test-cloud -race ./...)\n'
+	@printf '  (cd server && go-test-cloud -tags live_l1 -v -count=1 -parallel 4 -timeout 180s ./tests/live/...)\n'
 
 pre-pr-go:
 	cd server && golangci-lint fmt ./...

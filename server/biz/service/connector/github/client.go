@@ -342,7 +342,7 @@ type HTTPClient struct {
 func newNoRedirectHTTPClient(base *http.Client, timeout time.Duration) *http.Client {
 	return netguard.NewHTTPClient(netguard.HTTPClientOptions{
 		Base:                       base,
-		Policy:                     netguard.DialPolicy{AllowLoopback: true, AllowPrivate: true},
+		Policy:                     netguard.DialPolicy{AllowLoopback: base != nil, AllowPrivate: true},
 		Timeout:                    timeout,
 		PreserveCustomRoundTripper: true,
 	})

@@ -777,7 +777,7 @@ func TestArchcheckNewASTStaticGuards(t *testing.T) {
 	t.Run("legitimate_http_pointer_gopool_and_disjoint_test_funcs_pass", func(t *testing.T) {
 		_, serverRoot := makeCleanRepoFixture(t)
 		writeFixture(t, serverRoot, "pkg/netguard/client.go", "package netguard\nimport \"net/http\"\nfunc NewSafe() *http.Client { return &http.Client{} }\n")
-		writeFixture(t, serverRoot, "biz/service/demo/caller.go", "package demo\nimport \"net/http\"\ntype Caller struct { c *http.Client }\nfunc NewCaller(c *http.Client) *Caller { return &Caller{c: c} }\n")
+		writeFixture(t, serverRoot, "biz/service/demo/caller.go", "package demo\nimport \"net/http\"\ntype Caller struct { c *http.Client; pool []*http.Client; byKey map[string]*http.Client }\nfunc NewCaller(c *http.Client) *Caller { return &Caller{c: c, pool: []*http.Client{c}, byKey: map[string]*http.Client{\"a\": c}} }\n")
 		writeFixture(t, serverRoot, "biz/handler/demo/async.go", "package demo\nfunc Dispatch(run func(func())) { run(func() {}) }\n")
 		writeFixture(t, serverRoot, "biz/handler/demo/async_test.go", `package demo
 import ("net/http"; "testing")
@@ -799,6 +799,10 @@ func TestSubtestSiblingsDisjoint(t *testing.T) {
 	}{
 		{"raw_http_client_lit", "biz/service/demo/raw.go", "package demo\nimport \"net/http\"\nfunc Bad() *http.Client { return &http.Client{} }\n", ruleNoRawHTTPClient},
 		{"raw_http_client_aliased", "pkg/demo/raw.go", "package demo\nimport h \"net/http\"\nfunc Bad() h.Client { return h.Client{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_type_alias", "biz/service/demo/type_alias.go", "package demo\nimport \"net/http\"\ntype myClient = http.Client\nfunc Bad() *http.Client { return &myClient{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_defined_type", "biz/service/demo/defined_type.go", "package demo\nimport \"net/http\"\ntype myClient http.Client\nfunc Bad() myClient { return myClient{} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_slice_elided", "biz/service/demo/slice_elided.go", "package demo\nimport \"net/http\"\nfunc Bad() []http.Client { return []http.Client{{}} }\n", ruleNoRawHTTPClient},
+		{"raw_http_client_map_elided", "pkg/demo/map_elided.go", "package demo\nimport \"net/http\"\nfunc Bad() map[string]http.Client { return map[string]http.Client{\"x\": {}} }\n", ruleNoRawHTTPClient},
 		{"raw_http_new_client", "biz/service/demo/new.go", "package demo\nimport \"net/http\"\nfunc Bad() *http.Client { return new(http.Client) }\n", ruleNoRawHTTPClient},
 		{"raw_http_default_client", "biz/service/demo/def.go", "package demo\nimport \"net/http\"\nvar Bad = http.DefaultClient\n", ruleNoRawHTTPClient},
 		{"raw_http_direct_funcs", "pkg/demo/calls.go", "package demo\nimport \"net/http\"\nfunc Bad() { _, _ = http.Get(\"https://x\"); _, _ = http.Post(\"https://x\", \"\", nil); _, _ = http.PostForm(\"https://x\", nil); _, _ = http.Head(\"https://x\") }\n", ruleNoRawHTTPClient},
