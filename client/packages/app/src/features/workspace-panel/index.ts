@@ -73,7 +73,9 @@ export {
 } from './components/PtyTerminalPane';
 export { TerminalTab, type TerminalTabProps } from './components/TerminalTab';
 export {
+  collectBrowserSessionTabIds,
   deleteBrowserSessionSnapshot,
+  disposeBrowserSessionViews,
   getBrowserSessionSnapshot,
   resetBrowserSessionSnapshots,
   setBrowserSessionSnapshot,

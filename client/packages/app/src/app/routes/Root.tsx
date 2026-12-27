@@ -84,6 +84,7 @@ import { ShortcutsDialog } from '@/features/settings';
 import {
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
+  disposeBrowserSessionViews,
   getPtyBackendTerminalIdByPrefix,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcessByPrefix,
@@ -100,7 +101,6 @@ import {
   desktopSetQuitHold,
   desktopSetUnreadBadge,
   isElectronDesktop,
-  closeDesktopBrowserTab,
 } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import {
@@ -832,9 +832,9 @@ export default function RootRoute() {
           }
         }
         usePtyStore.getState().closeSession(tid);
-      } else if (tab.kind === 'browser' && isElectronDesktop()) {
+      } else if (tab.kind === 'browser') {
         const btabId = tab.browserTabId ?? tab.id;
-        void closeDesktopBrowserTab(btabId).catch(() => undefined);
+        disposeBrowserSessionViews(btabId);
       }
     },
     [shell],

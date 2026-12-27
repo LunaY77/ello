@@ -3,76 +3,26 @@ import { useState } from 'react';
 
 import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 
-import { useI18n } from '@/hooks/use-i18n';
-
 interface BrowserTabStoryHostProps extends Omit<
   BrowserTabProps,
   'url' | 'onUrlChange'
 > {
   initialUrl: string;
   widthClass?: string;
-  withLocalizedHeadlessSnapshot?: boolean;
 }
 
 function BrowserTabStoryHost({
   initialUrl,
   widthClass = 'w-[540px]',
-  withLocalizedHeadlessSnapshot = false,
-  headlessSnapshot,
   ...props
 }: BrowserTabStoryHostProps) {
   const [url, setUrl] = useState(initialUrl);
-  const { locale } = useI18n();
-
-  const resolvedSnapshot = withLocalizedHeadlessSnapshot
-    ? {
-        url: 'http://localhost:5173/settings/auth',
-        title:
-          locale === 'en'
-            ? 'Ello Workbench — Auth Settings'
-            : 'Ello 工作台 · 认证设置',
-        capturedAt: '09:42:18',
-        summary:
-          locale === 'en'
-            ? 'Captured 4 interactive landmarks from the current page.'
-            : '已从当前页面捕获 4 个可交互控件。',
-        elements: [
-          {
-            ref: 'e1',
-            role: 'button',
-            name:
-              locale === 'en' ? 'Sign in with Passkey' : '使用 Passkey 登录',
-          },
-          {
-            ref: 'e2',
-            role: 'link',
-            name: locale === 'en' ? 'API Tokens & Keys' : 'API 令牌与密钥',
-            href: 'http://localhost:5173/settings/tokens',
-          },
-          {
-            ref: 'e3',
-            role: 'textbox',
-            name: locale === 'en' ? 'Workspace domain' : '工作区域名',
-          },
-          {
-            ref: 'e4',
-            role: 'button',
-            name: locale === 'en' ? 'Save changes' : '保存更改',
-          },
-        ],
-      }
-    : headlessSnapshot;
 
   return (
     <div
       className={`h-[640px] max-w-full overflow-hidden rounded-lg border border-border bg-background ${widthClass}`}
     >
-      <BrowserTab
-        {...props}
-        url={url}
-        onUrlChange={setUrl}
-        headlessSnapshot={resolvedSnapshot}
-      />
+      <BrowserTab {...props} url={url} onUrlChange={setUrl} />
     </div>
   );
 }
@@ -202,14 +152,13 @@ export const InspectModeActive: Story = {
   },
 };
 
-export const HeadlessFallback: Story = {
+export const WebGuidanceFallback: Story = {
   args: {
     sessionId: 'sess-main',
-    browserTabId: 'btab_story_headless',
+    browserTabId: 'btab_story_web_fallback',
     initialUrl: 'http://localhost:5173/settings/auth',
     modeOverride: 'headless',
     devServers: SAMPLE_DEV_SERVERS,
-    withLocalizedHeadlessSnapshot: true,
   },
 };
 
@@ -237,6 +186,5 @@ export const WorstCase: Story = {
         title: 'Ello OpenAPI',
       },
     ],
-    withLocalizedHeadlessSnapshot: true,
   },
 };

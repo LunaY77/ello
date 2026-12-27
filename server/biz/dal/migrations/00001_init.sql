@@ -39,8 +39,6 @@ CREATE TABLE IF NOT EXISTS bots (
         CONSTRAINT ck_bots_default_permission_mode CHECK (
             default_permission_mode IN ('inherit', 'ask', 'accept_edits', 'smart_auto', 'full_access')
         ),
-    computer_target TEXT NOT NULL DEFAULT 'local'
-        CONSTRAINT ck_bots_computer_target CHECK (computer_target IN ('local', 'cloud')),
     who_can_ask TEXT NOT NULL DEFAULT 'owner_only'
         CONSTRAINT ck_bots_who_can_ask CHECK (
             who_can_ask IN ('owner_only', 'whitelist', 'any_connector_peer')
@@ -184,11 +182,6 @@ CREATE TABLE IF NOT EXISTS sessions (
         CONSTRAINT ck_sessions_permission_mode_override CHECK (
             permission_mode_override IS NULL
             OR permission_mode_override IN ('ask', 'accept_edits', 'smart_auto', 'full_access')
-        ),
-    computer_target_override TEXT
-        CONSTRAINT ck_sessions_computer_target_override CHECK (
-            computer_target_override IS NULL
-            OR computer_target_override IN ('local', 'cloud')
         ),
     context_tokens INTEGER NOT NULL DEFAULT 0
         CONSTRAINT ck_sessions_context_tokens_nonneg CHECK (context_tokens >= 0),
@@ -435,7 +428,6 @@ CREATE TABLE IF NOT EXISTS inbox_items (
         CONSTRAINT ck_inbox_items_kind CHECK (
             kind IN (
                 'cmd', 'choice', 'fail', 'memory_candidate',
-                'browser_handoff', 'browser_write', 'computer_foreground',
                 'soul_edit', 'bot_offer'
             )
         ),
@@ -632,7 +624,7 @@ CREATE TABLE IF NOT EXISTS work_item_links (
         CONSTRAINT ck_work_item_links_kind CHECK (
             link_kind IN (
                 'session', 'inbox_item', 'swarm_task', 'swarm_dispatch',
-                'github_pr', 'github_issue', 'browser_tab', 'url'
+                'github_pr', 'github_issue', 'url'
             )
         ),
     target_ref TEXT NOT NULL,
@@ -1007,38 +999,7 @@ CREATE INDEX IF NOT EXISTS idx_automation_runs_session_id
     ON automation_runs (session_id);
 
 -- ============================================================================
--- 8. Browser Domain (browser_profiles, browser_tabs)
--- ============================================================================
-
-CREATE TABLE IF NOT EXISTS browser_profiles (
-    id TEXT PRIMARY KEY NOT NULL,
-    name TEXT NOT NULL,
-    scope_kind TEXT NOT NULL
-        CONSTRAINT ck_browser_profiles_scope_kind CHECK (scope_kind IN ('global', 'project', 'bot')),
-    owner_id TEXT,
-    partition_key TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS browser_tabs (
-    id TEXT PRIMARY KEY NOT NULL,
-    session_id TEXT REFERENCES sessions (id) ON DELETE CASCADE,
-    project_id TEXT REFERENCES projects (id) ON DELETE SET NULL,
-    profile_id TEXT NOT NULL REFERENCES browser_profiles (id) ON DELETE CASCADE,
-    url TEXT NOT NULL DEFAULT 'about:blank',
-    title TEXT NOT NULL DEFAULT '',
-    host_kind TEXT NOT NULL DEFAULT 'desktop'
-        CONSTRAINT ck_browser_tabs_host_kind CHECK (host_kind IN ('desktop', 'headless')),
-    is_pinned INTEGER NOT NULL DEFAULT 0,
-    last_active_at TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_browser_tabs_session
-    ON browser_tabs (session_id, last_active_at DESC);
-
--- ============================================================================
--- 9. GitHub Snapshot Domain (github_object_snapshots)
+-- 8. GitHub Snapshot Domain (github_object_snapshots)
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS github_object_snapshots (
@@ -1178,9 +1139,6 @@ DROP TABLE IF EXISTS pairing_sessions;
 DROP TABLE IF EXISTS paired_devices;
 
 DROP TABLE IF EXISTS github_object_snapshots;
-
-DROP TABLE IF EXISTS browser_tabs;
-DROP TABLE IF EXISTS browser_profiles;
 
 DROP TABLE IF EXISTS automation_runs;
 DROP TABLE IF EXISTS automations;

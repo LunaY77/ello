@@ -84,7 +84,6 @@ describe('WebContentsViewPool', () => {
     const customConsole = () => undefined;
     mockWc.on('did-navigate', customNav);
     mockWc.on('console-message', customConsole);
-    mockWc.debugger.attach('1.3');
     mockWc.openDevTools({ mode: 'detach' });
     mockWc.setWindowOpenHandler?.(() => ({ action: 'allow' }));
     view.setBounds({ x: 10, y: 20, width: 800, height: 600 });
@@ -108,8 +107,6 @@ describe('WebContentsViewPool', () => {
     expect(externalDetachCalled).toBe(1);
     expect(pool.getStats().recycled).toBe(1);
     expect(mockWc.isDestroyed()).toBe(false);
-    expect(mockWc.mockDebugger.isAttached()).toBe(false);
-    expect(mockWc.mockDebugger.detachCalls).toBe(1);
     expect(mockWc.isDevToolsOpened()).toBe(false);
     // 关键：严禁无参 removeAllListeners()，内置 -console-message 监听必须保持完整
     expect(mockWc.internalListenerIntact).toBe(true);

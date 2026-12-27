@@ -26,17 +26,12 @@ type Category string
 
 // Canonical action categories evaluated by the 4-tier permission matrix.
 const (
-	CategoryReadOnly                Category = "read_only"
-	CategoryWorkspaceFileEdit       Category = "workspace_file_edit"
-	CategoryShellCommand            Category = "shell_command"
-	CategoryBrowserLocalhostWrite   Category = "browser_localhost_write"
-	CategoryBrowserExternalWrite    Category = "browser_external_write"
-	CategoryBrowserHandoff          Category = "browser_handoff"
-	CategoryComputerBackgroundWrite Category = "computer_background_write"
-	CategoryComputerForeground      Category = "computer_foreground"
-	CategorySensitivePath           Category = "sensitive_path"
-	CategoryOutOfRootAccess         Category = "out_of_root_access"
-	CategoryHardBlocked             Category = "hard_blocked"
+	CategoryReadOnly          Category = "read_only"
+	CategoryWorkspaceFileEdit Category = "workspace_file_edit"
+	CategoryShellCommand      Category = "shell_command"
+	CategorySensitivePath     Category = "sensitive_path"
+	CategoryOutOfRootAccess   Category = "out_of_root_access"
+	CategoryHardBlocked       Category = "hard_blocked"
 )
 
 // Mode represents the configured bot or session permission mode.
@@ -53,16 +48,11 @@ const (
 )
 
 // RiskMetadata carries contextual metadata attached to a tool invocation for
-// Browser, Computer, path containment, and harness capability checks.
+// path containment and harness capability checks.
 type RiskMetadata struct {
-	URLOrigin                string
-	AppBundleID              string
-	AppName                  string
-	RequiresForeground       bool
 	TargetPaths              []string
 	HarnessSupportsSmartAuto *bool
 	IsWriteAction            *bool
-	HandoffReason            string
 }
 
 // SupportsSmartAuto reports whether the active harness supports smart_auto mode.
@@ -76,17 +66,16 @@ func (m RiskMetadata) SupportsSmartAuto() bool {
 
 // Policy defines host and session execution boundary security settings.
 type Policy struct {
-	DefaultMode             Mode
-	ProjectDefaultMode      Mode
-	AllowFullAccess         bool
-	AllowedRoots            []string
-	CWD                     string
-	ElloHome                string
-	DenyTools               map[string]struct{}
-	AskTools                map[string]struct{}
-	WhitelistedComputerApps map[string]struct{}
-	ExtraSafeCommands       map[string]struct{}
-	RaiseOnL3               bool
+	DefaultMode        Mode
+	ProjectDefaultMode Mode
+	AllowFullAccess    bool
+	AllowedRoots       []string
+	CWD                string
+	ElloHome           string
+	DenyTools          map[string]struct{}
+	AskTools           map[string]struct{}
+	ExtraSafeCommands  map[string]struct{}
+	RaiseOnL3          bool
 	// PreserveWinBackslash optionally overrides OS detection for shell lexer
 	// backslash handling (nil defaults to runtime.GOOS == "windows").
 	PreserveWinBackslash *bool

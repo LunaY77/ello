@@ -48,7 +48,7 @@ flowchart TB
 - [全栈开发实战：端到端消息链路与新功能交付流程](guides/fullstack-feature-walkthrough.md)：一条消息穿越双通道 SSE 与双存储的完整时序，以及从 `idl/` 到 `ello` CLI 与 GUI 的标准交付链路。
 
 ### 3.2 宏观架构与工程边界（`docs/architecture/` · 2 篇）
-- [系统总览与宏观架构](architecture/overview.md)：`ello-server` / `ello` / `ello-node` 三二进制进程拓扑、44 张 SQLite 控制表 + JSONL v4 双存储分工、三层变焦桌面壳层、组合根装配停机顺序与跨进程容灾。
+- [系统总览与宏观架构](architecture/overview.md)：`ello-server` / `ello` / `ello-node` 三二进制进程拓扑、39 张 SQLite 控制表 + JSONL v4 双存储分工、三层变焦桌面壳层、组合根装配停机顺序与跨进程容灾。
 - [工程基础](architecture/engineering.md)：`go.work` + `pnpm` 多模块目录、技术栈版本、`check_arch.sh` 包依赖机械防线、子包内聚规范及全仓命令表。
 
 ### 3.3 领域无关 Agent 内核（`docs/kernel/` · 4 篇）
@@ -59,7 +59,7 @@ flowchart TB
 
 ### 3.4 控制面、存储、协议、CLI 与四引擎（`docs/backend/` · 5 篇）
 - [控制面与服务架构](backend/control-plane.md)：`cmd/ello-server` 薄入口、`biz/app` 显式构造函数 DI、单一 `/v1/*` 监听器与 `RoleAgentRun` 回环隔离、`(ello.auth.route_auth)` 声明式鉴权、9 域路由装配、`SlotReleaser` 并发槽让出协议与 `pack.NewStrictBinder()` 反走私绑定。
-- [控制面数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md)：`ncruces/go-sqlite3` WAL 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` + `SetOnCommittedChange` 单点有序 Outbox、`goose` 嵌入式迁移与 44 张表分域总表。
+- [控制面数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md)：`ncruces/go-sqlite3` WAL 显式读写双池（`WriterDB(1)` / `ReaderDB(4)`）、`WriteTx` + `SetOnCommittedChange` 单点有序 Outbox、`goose` 嵌入式迁移与 39 张表分域总表。
 - [实时流式同步协议](backend/realtime-streaming-protocols.md)：30s 一次性流票据、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE 事件帧、终端与宿主桥接 WebSocket 控制帧（含 `4401` 在线踢线）与 `SecretRedactor` 实时脱敏。
 - [AX-First CLI 与自包含技能分发架构](backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约（紧凑 JSON / 16 KiB 截断 / 7 档退出码 / 扁平 RFC 9457 自愈 / 输入防线 / `--dry-run` 与幂等键 / Fail-Closed `ert_*` 与 `ELLO_RUN_AUTH_FILE`）、内嵌 `openapi.json.gz`（`ello schema` / `ello api --jq`）、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 300ms 能力门控与 6 条防漂移门禁。
 - [多引擎执行协议（Harness）](backend/harness-protocols.md)：`biz/service/harness/{core,native,claude,codex,agy,skills}` 四引擎子进程协议（`claude` `stream-json`、`codex app-server` JSON-RPC、`agy acp` ACP）与 `SessionHarnessThread` 增量同步。
@@ -104,7 +104,7 @@ flowchart TB
 | 新增接口贯穿 `idl/ -> server/ -> openapi.json -> cli/ -> client/` | [全栈开发实战](guides/fullstack-feature-walkthrough.md)、[公开 OpenAPI 3.1 契约](openapi.json) |
 | 三二进制进程职责、双存储架构或优雅停机恢复全景 | [系统总览与宏观架构](architecture/overview.md)、[工程基础](architecture/engineering.md) |
 | 自研 `server/pkg/agent/` 循环、17 工具、JSONL v4、MCP 或 `SKILL.md` 加载 | [Agent 循环](kernel/agent-loop.md)、[17 个内置工具](kernel/builtin-tools.md)、[JSONL v4 与压缩](kernel/journal-and-compaction.md)、[运行时与 MCP](kernel/runtime-and-extensions.md) |
-| Hertz 路由装配、`StrictBinder`、SQLite WAL 读写双池或 `goose` 44 表总览 | [控制面与服务架构](backend/control-plane.md)、[数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md) |
+| Hertz 路由装配、`StrictBinder`、SQLite WAL 读写双池或 `goose` 39 表总览 | [控制面与服务架构](backend/control-plane.md)、[数据库 Schema 与迁移机制](backend/database-schema-and-migrations.md) |
 | 流票据、Global/Session SSE 帧协议、WebSocket 控制帧或实时密钥脱敏 | [实时流式同步协议](backend/realtime-streaming-protocols.md) |
 | AX-First `ello` CLI 7 项硬契约、`schema`/`api --jq`、`StreamSSE`、单 Run `ert_*` 环境注入、`skills-src` 与 6 条防漂移门禁 | [AX-First CLI 与自包含技能分发架构](backend/cli-ax-and-skills-architecture.md)、[控制面与服务架构](backend/control-plane.md) |
 | Native / Claude / Codex (`app-server`) / Antigravity (`agy acp`) 底层协议适配 | [多引擎执行协议（Harness）](backend/harness-protocols.md) |

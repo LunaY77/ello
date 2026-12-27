@@ -1763,10 +1763,9 @@ describe('WindowManager', () => {
         isEmpty: () => false,
       });
 
-    // 模拟页面处于加载态且存在未完成的 loadURL，验证 captureTabFreezeFrame 立即完成且零 executeJavaScript / CDP 调度
+    // 模拟页面处于加载态且存在未完成的 loadURL，验证 captureTabFreezeFrame 立即完成且零 executeJavaScript 调度
     tabWc.setLoadingState({ loading: true, mainFrame: true });
     const scriptsBefore = tabWc.executedScripts.length;
-    const cdpBefore = tabWc.mockDebugger.commands.length;
     const jpegFrame = await manager.captureTabFreezeFrame('btab_freeze_png');
     expect(jpegQualityUsed).toBe(85);
     expect(jpegFrame).toEqual({
@@ -1775,7 +1774,6 @@ describe('WindowManager', () => {
       height: 600,
     });
     expect(tabWc.executedScripts.length).toBe(scriptsBefore);
-    expect(tabWc.mockDebugger.commands.length).toBe(cdpBefore);
 
     // 4. 空图像 / 0x0 尺寸 / capturePage 异常均安全降级返回 null
     tabWc.capturePage = () =>

@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  collectBrowserSessionTabIds,
   deleteBrowserSessionSnapshot,
+  disposeBrowserSessionViews,
   getBrowserSessionSnapshot,
   resetBrowserSessionSnapshots,
   setBrowserSessionSnapshot,
@@ -10,6 +12,10 @@ import {
 describe('browser-session-store', () => {
   beforeEach(() => {
     resetBrowserSessionSnapshots();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('preserves cloned browser session state across switches and deletes cleanly on close', () => {
@@ -48,6 +54,92 @@ describe('browser-session-store', () => {
 
     deleteBrowserSessionSnapshot('btab_1');
     expect(getBrowserSessionSnapshot('btab_1')).toBeUndefined();
+  });
+
+  it('collects deduplicated primary and sub-tab IDs and closes every WebContentsView before deleting snapshot', () => {
+    const closeBrowserTab = vi.fn().mockResolvedValue({ closed: true });
+    vi.stubGlobal('window', {
+      elloDesktop: {
+        isElectron: true,
+        platform: 'darwin',
+        closeBrowserTab,
+      },
+    });
+
+    setBrowserSessionSnapshot('btab_main', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_main',
+          url: 'http://localhost:5173',
+          title: 'Main',
+        },
+        {
+          browser_tab_id: 'btab_sub_1',
+          url: 'http://localhost:6006',
+          title: 'Storybook',
+        },
+        {
+          browser_tab_id: 'btab_sub_2',
+          url: 'http://localhost:8765/docs',
+          title: 'Docs',
+        },
+        {
+          browser_tab_id: 'btab_sub_1',
+          url: 'http://localhost:6006',
+          title: 'Duplicate',
+        },
+      ],
+      activeSubTabId: 'btab_sub_2',
+      history: ['http://localhost:5173'],
+      historyIndex: 0,
+    });
+
+    expect(collectBrowserSessionTabIds('btab_main')).toEqual([
+      'btab_main',
+      'btab_sub_1',
+      'btab_sub_2',
+    ]);
+
+    const disposedIds = disposeBrowserSessionViews('btab_main');
+    expect(disposedIds).toEqual(['btab_main', 'btab_sub_1', 'btab_sub_2']);
+    expect(closeBrowserTab).toHaveBeenCalledTimes(3);
+    expect(closeBrowserTab).toHaveBeenNthCalledWith(1, 'btab_main');
+    expect(closeBrowserTab).toHaveBeenNthCalledWith(2, 'btab_sub_1');
+    expect(closeBrowserTab).toHaveBeenNthCalledWith(3, 'btab_sub_2');
+    expect(getBrowserSessionSnapshot('btab_main')).toBeUndefined();
+  });
+
+  it('deletes snapshot without closing desktop views when closeDesktopViews is false', () => {
+    const closeBrowserTab = vi.fn().mockResolvedValue({ closed: true });
+    vi.stubGlobal('window', {
+      elloDesktop: {
+        isElectron: true,
+        platform: 'darwin',
+        closeBrowserTab,
+      },
+    });
+
+    setBrowserSessionSnapshot('btab_keep_check', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_keep_check',
+          url: 'http://localhost:5173',
+          title: 'Main',
+        },
+        {
+          browser_tab_id: 'btab_keep_sub',
+          url: 'http://localhost:6006',
+          title: 'Sub',
+        },
+      ],
+      activeSubTabId: 'btab_keep_sub',
+      history: ['http://localhost:5173'],
+      historyIndex: 0,
+    });
+
+    disposeBrowserSessionViews('btab_keep_check', { closeDesktopViews: false });
+    expect(closeBrowserTab).not.toHaveBeenCalled();
+    expect(getBrowserSessionSnapshot('btab_keep_check')).toBeUndefined();
   });
 
   it('evicts oldest snapshots when exceeding the bounded LRU capacity', () => {

@@ -28,10 +28,6 @@ export const UNPAINTED_FRAME_RETRY_DELAY_MS = 120;
 /** 触发纯色未绘制帧像素校验的 PNG 最大字节上限（真实渲染页面通常远大于此值，O(1) 快速跳过）。 */
 export const UNPAINTED_SOLID_PNG_MAX_BYTES = 16_384;
 
-/** 未挂载或零尺寸隐藏视图走 CDP 兜底截图时采用的默认逻辑视口尺寸。 */
-export const DEFAULT_OFFSCREEN_CAPTURE_WIDTH = 1280;
-export const DEFAULT_OFFSCREEN_CAPTURE_HEIGHT = 800;
-
 const PNG_SIGNATURE = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 ]);

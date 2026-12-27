@@ -336,7 +336,7 @@ describe('BrowserTab', () => {
     const urlInput = screen.getByLabelText('页面地址');
     expect(urlInput).toHaveValue('http://localhost:3000');
 
-    // Pure Web mode without headlessSnapshot shows honest guidance with actionable buttons and never exposes internal dev commands
+    // Pure Web mode shows honest guidance with actionable buttons and never exposes internal dev commands
     const webGuidance = screen.getByTestId('browser-web-guidance');
     expect(webGuidance).toHaveTextContent('http://localhost:3000');
     expect(webGuidance.textContent).not.toMatch(
@@ -574,43 +574,6 @@ describe('BrowserTab', () => {
         expect.objectContaining({ visible: true }),
       );
     });
-  });
-
-  it('renders honest Headless fallback viewport in Web mode with interactive snapshot elements', async () => {
-    const user = userEvent.setup();
-    const onSelect = vi.fn();
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_web01"
-        initialUrl="http://localhost:5173"
-        headlessSnapshot={{
-          url: 'http://localhost:5173',
-          title: 'Local App',
-          capturedAt: '09:30:00',
-          summary: 'Captured 1 interactive control.',
-          elements: [
-            {
-              ref: 'e1',
-              role: 'link',
-              name: 'Open Settings',
-              href: 'http://localhost:5173/settings',
-            },
-          ],
-        }}
-        onHeadlessElementSelect={onSelect}
-      />,
-    );
-
-    expect(screen.getByTestId('browser-tab')).toHaveAttribute(
-      'data-browser-mode',
-      'headless',
-    );
-    await user.click(screen.getByRole('button', { name: /Open Settings/ }));
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText('页面地址')).toHaveValue(
-      'http://localhost:5173/settings',
-    );
   });
 
   it('keeps WebContentsView visible for data-ello-allow-native-browser popovers while hiding for regular dialogs', async () => {
@@ -1270,7 +1233,6 @@ describe('BrowserTab', () => {
             slowLoading={false}
             error={null}
             devServers={[]}
-            headlessSnapshot={null}
             freezeFrameDataUrl={freezeFrame}
             onJumpToUrl={noop}
             onRetry={noop}

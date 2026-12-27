@@ -145,6 +145,12 @@ func TestAssemblerSevenSectionOrderAndMetadata(t *testing.T) {
 	if strings.Contains(res.FullText, "ello browser") {
 		t.Fatalf("host system prompt must not reference removed ello browser command:\n%s", res.Layers[1].Content)
 	}
+	if strings.Contains(res.FullText, "built-in browser") {
+		t.Fatalf("host system prompt must not advertise a built-in browser:\n%s", res.Layers[0].Content)
+	}
+	if !strings.Contains(res.Layers[0].Content, "split-pane web preview") {
+		t.Fatalf("runtime context layer must describe split-pane web preview:\n%s", res.Layers[0].Content)
+	}
 	if !strings.Contains(res.Layers[1].Content, "`ello open`") {
 		t.Fatalf("tools layer must guide agents to `ello open`:\n%s", res.Layers[1].Content)
 	}

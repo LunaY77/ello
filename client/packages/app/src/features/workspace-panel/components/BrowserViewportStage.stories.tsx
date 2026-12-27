@@ -60,7 +60,6 @@ export const Empty: Story = {
     slowLoading: false,
     error: null,
     devServers: [],
-    headlessSnapshot: null,
   },
 };
 
@@ -76,7 +75,6 @@ export const PortOffline: Story = {
       url: 'http://localhost:5173',
     },
     devServers: [],
-    headlessSnapshot: null,
   },
 };
 
@@ -92,7 +90,6 @@ export const RendererCrashed: Story = {
       url: 'https://staging.ello.dev/heavy-canvas',
     },
     devServers: [],
-    headlessSnapshot: null,
   },
 };
 
@@ -108,7 +105,6 @@ export const TimedOut: Story = {
       url: 'http://localhost:8765/slow-report',
     },
     devServers: [],
-    headlessSnapshot: null,
   },
 };
 
@@ -127,6 +123,5 @@ export const WorstCase: Story = {
         'Chromium renderer process exited with code 137 (OOM) while rendering a very large DOM tree.',
     },
     devServers: [],
-    headlessSnapshot: null,
   },
 };

@@ -198,8 +198,8 @@ func TestListSkillsResolvesBotIDAndProjectIDQueryParams(t *testing.T) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: "bot_sk_1", Name: "SkillBot", NameKey: "skillbot",
 			DefaultHarnessID: "native", DefaultEffort: "medium",
-			DefaultPermissionMode: "accept_edits", ComputerTarget: "local",
-			WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
+			DefaultPermissionMode: "accept_edits",
+			WhoCanAsk:             "owner_only", AllowedSkillsJSON: "[]", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err

@@ -909,7 +909,7 @@ func buildDelegationPendingDecision(inb *model.InboxItem, redactor *eventbus.Sec
 				}
 			}
 		}
-	case "cmd", "browser_write", "computer_foreground", "soul_edit":
+	case "cmd", "soul_edit":
 		if inb.CallID != nil && strings.TrimSpace(*inb.CallID) != "" {
 			askID = strings.TrimSpace(*inb.CallID)
 		}
@@ -917,11 +917,6 @@ func buildDelegationPendingDecision(inb *model.InboxItem, redactor *eventbus.Sec
 			question = s
 		}
 		options = []string{"allow", "deny"}
-	case "browser_handoff":
-		if s := strings.TrimSpace(inb.Summary); s != "" {
-			question = s
-		}
-		options = []string{"completed", "cancel"}
 	default:
 		if s := strings.TrimSpace(inb.Summary); s != "" {
 			question = s

@@ -869,7 +869,6 @@ func buildNewBotRow(botID, name, nameKey, soulETag string, d normalizedBotDefaul
 		DefaultEffort:         d.effort,
 		DefaultFast:           dalfield.BoolToInt64(in.DefaultFast),
 		DefaultPermissionMode: d.permMode,
-		ComputerTarget:        "local",
 		WhoCanAsk:             d.whoCanAsk,
 		AllowedSkillsJSON:     marshalJSONOrDefault(skills, "[]"),
 		MemTidyConfigJSON:     marshalOptionalJSON(in.MemTidyConfig, "{}"),

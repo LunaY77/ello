@@ -1190,7 +1190,7 @@ func (s *RunScheduler) scanPendingStartupApprovalItems(ctx context.Context) ([]o
 		Where(
 			ib.State.Eq("pending"),
 			ib.SessionID.IsNotNull(),
-			ib.Kind.In("cmd", "browser_write", "computer_foreground"),
+			ib.Kind.Eq("cmd"),
 		).
 		Find()
 	if err != nil || len(rows) == 0 {
@@ -1455,7 +1455,7 @@ func (s *RunScheduler) findRecentlyApprovedOrphanCard(ctx context.Context, sessi
 			ib.SessionID.Eq(sessionID),
 			ib.RunID.Eq(latestRun.ID),
 			ib.State.Eq("resolved"),
-			ib.Kind.In("cmd", "browser_write", "computer_foreground"),
+			ib.Kind.Eq("cmd"),
 		).
 		Order(ib.ResolvedAt.Desc()).
 		First()
@@ -1479,14 +1479,7 @@ func (s *RunScheduler) preApproveRunnerForInboxItem(ctx context.Context, sessRow
 	_ = json.Unmarshal([]byte(inboxRow.PayloadJSON), &payload)
 	toolName := strings.TrimSpace(payload.Tool)
 	if toolName == "" {
-		switch inboxRow.Kind {
-		case "browser_write":
-			toolName = "browser_act"
-		case "computer_foreground":
-			toolName = "computer_act"
-		default:
-			toolName = "bash"
-		}
+		toolName = "bash"
 	}
 	rawArgs := payload.CommandOrArgs
 	if len(rawArgs) == 0 {

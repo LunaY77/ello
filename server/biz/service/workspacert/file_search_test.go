@@ -104,7 +104,6 @@ func seedWorktreeAndSession(t *testing.T, db *dal.DBPair, rootPath string) (proj
 		DefaultHarnessID:      "native",
 		DefaultEffort:         "medium",
 		DefaultPermissionMode: "inherit",
-		ComputerTarget:        "local",
 		WhoCanAsk:             "owner_only",
 		AllowedSkillsJSON:     "[]",
 		MemTidyConfigJSON:     "{}",

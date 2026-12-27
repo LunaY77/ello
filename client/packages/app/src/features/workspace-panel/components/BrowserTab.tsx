@@ -25,8 +25,6 @@ import {
   type BrowserLoadError,
   type BrowserRenderMode,
   type BrowserSubTabSeed,
-  type HeadlessBrowserSnapshot,
-  type HeadlessSnapshotElement,
 } from './browser-types';
 import { BrowserToolbar } from './BrowserToolbar';
 import { BrowserViewportStage } from './BrowserViewportStage';
@@ -182,15 +180,12 @@ export interface BrowserTabProps {
   devServers?: readonly BrowserDevServer[];
   /** 显式覆盖渲染模式（Storybook / 单测使用）；缺省按 `window.elloDesktop` 自动探测。 */
   modeOverride?: BrowserRenderMode;
-  /** Web / Headless 降级模式下的交互快照数据。 */
-  headlessSnapshot?: HeadlessBrowserSnapshot | null;
   initialLoading?: boolean;
   initialSlowLoading?: boolean;
   initialError?: BrowserLoadError | null;
   initialInspectMode?: boolean;
   initialDevToolsOpen?: boolean;
   onOpenTerminal?: () => void;
-  onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
 }
 
 export function BrowserTab({
@@ -204,14 +199,12 @@ export function BrowserTab({
   initialTabs,
   devServers: devServersProp,
   modeOverride,
-  headlessSnapshot = null,
   initialLoading = false,
   initialSlowLoading = false,
   initialError = null,
   initialInspectMode = false,
   initialDevToolsOpen = false,
   onOpenTerminal,
-  onHeadlessElementSelect,
 }: BrowserTabProps) {
   const { t } = useI18n();
   const paneActive = usePaneActive();
@@ -1426,22 +1419,6 @@ export function BrowserTab({
       return;
     }
 
-    if (headlessSnapshot?.screenshotDataUrl) {
-      const attachment = buildBrowserScreenshotAttachment(
-        headlessSnapshot.screenshotDataUrl,
-        headlessSnapshot.url || effectiveUrl,
-      );
-      if (attachment) {
-        const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
-        getComposerDraftsActions().setDraft(key, {
-          ...current,
-          attachments: [...current.attachments, attachment],
-        });
-        toast.success(t('browser.screenshotAdded'));
-        return;
-      }
-    }
-
     toast.info(t('browser.screenshotDesktopOnly'));
   };
 
@@ -1610,7 +1587,6 @@ export function BrowserTab({
           slowLoading={slowLoading}
           error={loadError}
           devServers={devServers}
-          headlessSnapshot={headlessSnapshot}
           freezeFrameDataUrl={freezeFrameDataUrl}
           onJumpToUrl={(targetUrl) => {
             startNavigation(targetUrl, { pushHistory: true });
@@ -1629,7 +1605,6 @@ export function BrowserTab({
           }}
           onOpenTerminal={handleOpenTerminal}
           onChangeUrl={handleFocusUrlInput}
-          onHeadlessElementSelect={onHeadlessElementSelect}
         />
       </div>
     </div>

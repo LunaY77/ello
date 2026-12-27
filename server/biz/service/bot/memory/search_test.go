@@ -37,7 +37,6 @@ func TestPublicSearchScopeResolution(t *testing.T) {
 			DefaultHarnessID:      "native",
 			DefaultEffort:         "medium",
 			DefaultPermissionMode: "inherit",
-			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
 			MemTidyConfigJSON:     "{}",

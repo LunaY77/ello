@@ -4,7 +4,7 @@ Ello 是面向软件研发与多 Agent 协作的 AI-Native 工作台，基于 **
 
 ## 核心运行形态
 
-- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听单一控制面地址 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供统一 `/v1/*` HTTP REST（247 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、44 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
+- **有状态控制面守护进程（`ello-server`）**：默认使用 `~/.ello` 数据目录并监听单一控制面地址 `http://127.0.0.1:18421`（启动就绪后原子发布 `~/.ello/run/server.json`），提供统一 `/v1/*` HTTP REST（247 个操作 / 0 条 `/internal/` 路径）、Global Delta SSE（含 `run.activity`、`workbench.command` 与 `ui.navigate`）、Per-Session SSE、真 PTY 与宿主桥接 WebSocket、39 张 SQLite 控制表 + JSONL v4 会话日志双存储，以及 `db migrate`、`devices`、`telemetry export` 等本地运维子命令（详见 [控制面与服务架构](docs/backend/control-plane.md)）。
 - **独立命令行工具（`ello`）**：`cli/` 独立 Go 模块编译的 AX-First 轻量客户端二进制（零 `server/` 依赖、默认紧凑单行确定性 JSON、16 KiB 硬截断与 7 档语义退出码），内置 **24 个命令组 / 101 条可执行子命令**、离线 `openapi.json.gz` 契约自省（`ello schema` / `ello api --jq`）、实时 `StreamSSE` 订阅与内嵌按需技能手册（`ello skills list|get|install|update`，支持 300ms 非阻塞能力门控），统一通过 `/v1/*` 面向人类终端与运行中 Agent（详见 [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md) 与 [`skills/ello/SKILL.md`](skills/ello/SKILL.md)）。
 - **无状态跨主机执行节点（`ello-node`）**：零 SQLite / Hertz / `biz/dal` 依赖的独立二进制，通过 `ello://pair` 安全配对后建立反向 `WS /v1/hosts/bridge` 长连接，在远端主机受控执行终端、文件监听与子进程任务。
 - **Electron 40 桌面端与 Web 控制台（`client/`）**：由 `@ello/desktop-contract`、`@ello/desktop-electron`（`extraResources` 仅内置 `ello-server` 与 `ello`，自动发现 `run/server.json` 或拉起内置 `ello-server`，支持 macOS `44px` 无框红绿灯校准与 `WebContentsView` 冻结帧捕获）与 `@ello/app`（React 19 + React Compiler 1.0）三包组成（详见 [`client/README.md`](client/README.md)）。
@@ -99,7 +99,7 @@ pnpm --dir client --filter @ello/app dev
 - [**全仓文档总导航（`docs/README.md`）**](docs/README.md)：**纵向 `docs/product/01..13` 全栈业务模块规范 + 横向 20 篇技术基础设施**双轨地图与速查表。
 - [AX-First CLI 与自包含技能分发架构](docs/backend/cli-ax-and-skills-architecture.md)：7 项 AX 硬契约、`ello schema` / `ello api --jq`、`StreamSSE`、`skills-src` → `skillgen` → `ello skills` 能力门控与 6 条防漂移门禁。
 - [本地快速上手、服务发现与排障指南](docs/guides/getting-started-and-troubleshooting.md)：环境准备、`run/server.json` 服务发现、四引擎配置与高频故障排查。
-- [系统总览与宏观架构](docs/architecture/overview.md)：三二进制进程拓扑、44 张 SQLite 控制表 + JSONL v4 双存储分工与容灾恢复。
+- [系统总览与宏观架构](docs/architecture/overview.md)：三二进制进程拓扑、39 张 SQLite 控制表 + JSONL v4 双存储分工与容灾恢复。
 - [前端与桌面端架构总览](docs/frontend/client-architecture.md) · [Electron 40 桌面端实现](docs/frontend/desktop-electron.md) · [前端数据流与实时同步](docs/frontend/data-flow-and-realtime-sync.md)：三层变焦路由、7 个扁平 Store、14 个 Feature 出口、冻结帧 IPC 与双通道实时同步。
 - [Go 后端与 CLI 工程规范](server/AGENTS.md) · [Client 开发规范](client/AGENTS.md)：跨端分层红线、4 项静态 UI 守卫与状态边界。
 - [桌面端设计规范（`DESIGN.md`）](DESIGN.md)：底板纸面层次、Light/Dark 语义 Token、6 条视觉硬禁令、四档响应宽度与动效曲线。

@@ -362,7 +362,7 @@ func TestSessionRunnerBridgeEndToEndWithScheduler(t *testing.T) {
 			ID: botID, Name: "BridgeBot", NameKey: "bridgebot", Enabled: 1,
 			DefaultHarnessID: string(sse.HarnessClaude), DefaultModel: &modelName,
 			DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
-			ComputerTarget: "local", WhoCanAsk: "owner_only",
+			WhoCanAsk:         "owner_only",
 			AllowedSkillsJSON: "[]",
 			MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,

@@ -1231,16 +1231,6 @@ export const MESSAGES = {
     '页面运行在原生内嵌浏览器中，支持截图与点选元素批注直连对话。',
     'Page runs in the embedded native browser with direct screenshot and element commenting.',
   ],
-  'browser.headlessStageTitle': [
-    '无头浏览器交互视口',
-    'Headless browser viewport',
-  ],
-  'browser.headlessSnapshotEmpty': [
-    '尚未捕获页面快照，点击重新加载获取最新画面。',
-    'No snapshot captured yet. Reload to fetch the latest view.',
-  ],
-  'browser.headlessUpdatedAt': ['快照更新于 {time}', 'Snapshot updated {time}'],
-  'browser.headlessElements': ['可交互元素', 'Interactive elements'],
   'browser.emptyTitle': ['打开本地服务或网页', 'Open a dev server or web page'],
   'browser.emptyDesc': [
     '在上方输入网址，或选择下方检测到的本地开发端口开始实时预览与调试。',

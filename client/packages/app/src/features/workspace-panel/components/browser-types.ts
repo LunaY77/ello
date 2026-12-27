@@ -8,22 +8,6 @@ export type BrowserRenderMode = 'desktop' | 'headless';
 
 export type UrlTrustKind = 'https' | 'localhost' | 'file' | 'http' | 'invalid';
 
-export interface HeadlessSnapshotElement {
-  ref: string;
-  role: string;
-  name: string;
-  href?: string;
-}
-
-export interface HeadlessBrowserSnapshot {
-  url: string;
-  title: string;
-  capturedAt?: string;
-  screenshotDataUrl?: string;
-  summary?: string;
-  elements?: readonly HeadlessSnapshotElement[];
-}
-
 export interface BrowserLoadError {
   code: string;
   message?: string;

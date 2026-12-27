@@ -52,7 +52,6 @@ export {
   type ElectronBrowserWindow,
   type ElectronContentView,
   type ElectronContextBridge,
-  type ElectronDebugger,
   type ElectronDock,
   type ElectronIpcMain,
   type ElectronIpcRenderer,

@@ -39,8 +39,8 @@ import {
   BrowserTab,
   computeCanvasContentViewport,
   createBrowserSubTabId,
-  deleteBrowserSessionSnapshot,
   destroyPtyEntriesByPrefix,
+  disposeBrowserSessionViews,
   extractLauncherGitChanges,
   formatCompactHost,
   getPtyBackendTerminalIdByPrefix,
@@ -63,11 +63,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { Bot, Session, Worktree } from '@/lib/api';
-import {
-  buildLocalFileUrl,
-  closeDesktopBrowserTab,
-  isElectronDesktop,
-} from '@/lib/desktop';
+import { buildLocalFileUrl } from '@/lib/desktop';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { getOverlaysActions } from '@/store/overlays';
@@ -104,15 +100,14 @@ import { relativeTime } from '@/utils/format';
 const HTML_EXT_RE = /\.(html|htm)$/i;
 const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
 
-// 模块级注册工作台标签资源回收器：关闭浏览器或裁剪已删会话/Bot 时同步释放保活态与 PTY 池
+// 模块级注册工作台标签资源回收器：关闭浏览器或裁剪已删会话/Bot 时同步释放主标签与全部子标签原生视图及 PTY 池
 registerWorkbenchTabDisposer((tabs, reason) => {
   for (const tab of tabs) {
     if (tab.kind === 'browser') {
       const btabId = tab.browserTabId ?? tab.id;
-      deleteBrowserSessionSnapshot(btabId);
-      if (reason !== 'close' && isElectronDesktop()) {
-        void closeDesktopBrowserTab(btabId).catch(() => undefined);
-      }
+      disposeBrowserSessionViews(btabId, {
+        closeDesktopViews: reason !== 'close' && reason !== 'lease',
+      });
     } else if (tab.kind === 'terminal' && reason !== 'close') {
       const tid = tab.terminalId ?? tab.id;
       destroyPtyEntriesByPrefix(tid, undefined, { preserveBackend: true });
@@ -1416,10 +1411,7 @@ export function SessionWorkbench({
           usePtyStore.getState().closeSession(tid);
         } else if (closedTab.kind === 'browser') {
           const btabId = closedTab.browserTabId ?? closedTab.id;
-          deleteBrowserSessionSnapshot(btabId);
-          if (isElectronDesktop()) {
-            void closeDesktopBrowserTab(btabId).catch(() => undefined);
-          }
+          disposeBrowserSessionViews(btabId);
         }
       }
       const wbActions = getWorkbenchActions();
