@@ -8,7 +8,11 @@ import {
   resolveBotAvatarSrc,
   resolveBotAvatarWithFallback,
 } from './avatar-presets';
-import { sanitizeAvatarRef, type SafeAvatarUrl } from './avatar-ref';
+import {
+  sanitizeAvatarRef,
+  sanitizeAvatarStorageRef,
+  type SafeAvatarUrl,
+} from './avatar-ref';
 import { BotAvatar } from './BotAvatar';
 
 describe('bot avatar system', () => {
@@ -123,6 +127,24 @@ describe('bot avatar system', () => {
     expect(resolveBotAvatarSrc('./assets/custom-bot.jpg')).toBe(
       './assets/custom-bot.jpg',
     );
+    // 规范化网络 URL 输出（scheme 与 host 小写归一化）
+    expect(sanitizeAvatarRef('HTTPS://CDN.EXAMPLE.COM/avatars/lead.png')).toBe(
+      'https://cdn.example.com/avatars/lead.png',
+    );
+    expect(
+      sanitizeAvatarStorageRef('HTTPS://CDN.EXAMPLE.COM/avatars/lead.png'),
+    ).toBe('https://cdn.example.com/avatars/lead.png');
+    // 预设键大小写对称归一化：存储与渲染保持一致语义
+    expect(sanitizeAvatarStorageRef('PRESET:LEAD')).toBe('preset:lead');
+    expect(sanitizeAvatarRef('PRESET:LEAD')).toBe(
+      sanitizeAvatarRef('preset:lead'),
+    );
+    expect(sanitizeAvatarStorageRef('  PreSet:Turtle  ')).toBe('preset:turtle');
+    expect(sanitizeAvatarRef('  PreSet:Turtle  ')).toBe(
+      sanitizeAvatarRef('preset:turtle'),
+    );
+    expect(normalizeBotAvatarPresetKey('PRESET:LEAD')).toBe('preset:turtle');
+    expect(getBotAvatarPreset('PRESET:LEAD')?.key).toBe('preset:turtle');
 
     // 拦截恶意/高风险载荷
     const blocked: readonly string[] = [
@@ -145,6 +167,16 @@ describe('bot avatar system', () => {
       'https://user:pass@cdn.example.com/avatar.png',
       'https://user@cdn.example.com/avatar.png',
       'https://@cdn.example.com/avatar.png',
+      'https:///@evil.com/a.png',
+      'http:///localhost/a.png',
+      'https:////cdn.example.com/a.png',
+      'https://?foo=1/a.png',
+      'https://#frag/a.png',
+      'https://cdn.example.com/a.png")background:url(x)',
+      "https://cdn.example.com/a.png'onerror=alert(1)",
+      'https://cdn.example.com/a b.png',
+      'https://cdn.example.com/<script>.png',
+      'https://cdn.example.com/a(1).png',
       'https:\\@cdn.example.com/a.png',
       'https:\\\\@cdn.example.com/a.png',
       'https:/@cdn.example.com/a.png',
@@ -168,6 +200,10 @@ describe('bot avatar system', () => {
       expect(
         sanitizeAvatarRef(bad),
         `expected blocked by sanitizeAvatarRef: ${bad.slice(0, 60)}`,
+      ).toBeNull();
+      expect(
+        sanitizeAvatarStorageRef(bad),
+        `expected blocked by sanitizeAvatarStorageRef: ${bad.slice(0, 60)}`,
       ).toBeNull();
       expect(
         resolveBotAvatarSrc(bad),

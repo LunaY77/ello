@@ -70,6 +70,8 @@ const SAFE_RASTER_DATA_URL_RE =
   /^data:image\/(?:png|jpeg|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/i;
 const SAFE_RELATIVE_RASTER_PATH_RE =
   /^(?:\/(?!\/)|\.\/)[A-Za-z0-9._/-]+\.(?:png|jpe?g|webp|gif)$/i;
+const STRICT_HTTP_URL_RE = /^https?:\/\/[^/?#\\@]/i;
+const UNSAFE_NETWORK_URL_CHARS_RE = /[\s"'<>()\\]/;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 function hasAsciiControlChar(value: string): boolean {
@@ -127,8 +129,12 @@ function sanitizeNonPresetAvatarUrl(trimmed: string): SafeAvatarUrl | null {
     return trimmed as SafeAvatarUrl;
   }
 
-  // 网络地址强制校验严格 `http(s)://` 前缀并拒绝反斜杠，封堵 `https:/@host` / `https:\@host` / `https:host` 绕过
-  if (!/^https?:\/\//i.test(trimmed) || trimmed.includes('\\')) {
+  // 网络地址强制校验严格 `http(s)://` 后紧接合法主机首字符，并拒绝空白/引号/尖括号/未编码括号/反斜杠，
+  // 封堵 `https:///@host`、`http:///localhost`、`https:/@host` 与 CSS/HTML 上下文逃逸载荷。
+  if (
+    !STRICT_HTTP_URL_RE.test(trimmed) ||
+    UNSAFE_NETWORK_URL_CHARS_RE.test(trimmed)
+  ) {
     return null;
   }
 
@@ -138,15 +144,15 @@ function sanitizeNonPresetAvatarUrl(trimmed: string): SafeAvatarUrl | null {
 
   try {
     const parsed = new URL(trimmed);
-    if (parsed.username || parsed.password) return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
     if (parsed.protocol === 'https:') {
-      return trimmed as SafeAvatarUrl;
+      return parsed.href as SafeAvatarUrl;
     }
     if (
       parsed.protocol === 'http:' &&
       LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
     ) {
-      return trimmed as SafeAvatarUrl;
+      return parsed.href as SafeAvatarUrl;
     }
   } catch {
     return null;
@@ -160,13 +166,13 @@ function sanitizeNonPresetAvatarUrl(trimmed: string): SafeAvatarUrl | null {
  * 将原始 `avatar_ref` / `avatarRef` 严格校验并解析为可安全渲染的品牌类型 `SafeAvatarUrl`。
  *
  * 白名单放行规则：
- * 1. 受信任内置预设标识（`preset:*` 主键与语义别名）→ 解析为打包态静态 PNG 资源地址；
+ * 1. 受信任内置预设标识（`preset:*` 主键与语义别名，大小写不敏感归一化）→ 解析为打包态静态 PNG 资源地址；
  * 2. 2 MiB 以内的安全栅格图片 Base64 DataURL（`png` / `jpeg` / `webp` / `gif`）；
- * 3. 无凭据的 `https://` 或本机回环 `http://`（`localhost` / `127.0.0.1` / `[::1]`）；
+ * 3. 无凭据、无空白/引号/尖括号/未编码括号的 `https://` 或本机回环 `http://`（`localhost` / `127.0.0.1` / `[::1]`），返回规范化 `parsed.href`；
  * 4. 无 `..` / `%2e` / 反斜杠 / 冒号与控制字符的受控站内相对栅格资产路径（`/` 或 `./` 开头）。
  *
  * 严格拒绝 `javascript:`、`vbscript:`、`data:image/svg+xml`、`data:text/html`、`blob:`、`file:`、
- * 非回环明文 `http:`、含凭据 URL、协议相对 `//` 及非字符串异常载荷，违规一律返回 `null`。
+ * 三斜杠畸形地址、非回环明文 `http:`、含凭据 URL、协议相对 `//` 及非字符串异常载荷，违规一律返回 `null`。
  */
 export function sanitizeAvatarRef(
   avatar?: string | null,
@@ -177,7 +183,7 @@ export function sanitizeAvatarRef(
   const trimmed = avatar.trim();
   if (!trimmed) return null;
 
-  const presetSrc = PRESET_KEY_TO_ASSET.get(trimmed);
+  const presetSrc = PRESET_KEY_TO_ASSET.get(trimmed.toLowerCase());
   if (presetSrc) return presetSrc;
 
   return sanitizeNonPresetAvatarUrl(trimmed);
@@ -185,7 +191,7 @@ export function sanitizeAvatarRef(
 
 /**
  * 清洗用于配置存储与 API 提交的 `avatar_ref` 引用值：
- * 合法 `preset:<slug>` 原样保留其预设标识字符串，其余自定义地址复用 `sanitizeAvatarRef` 同一套白名单校验。
+ * 合法 `preset:<slug>` 统一小写归一化保留其预设标识字符串，其余自定义地址复用 `sanitizeAvatarRef` 同一套白名单校验。
  */
 export function sanitizeAvatarStorageRef(
   avatar?: string | null,
@@ -197,7 +203,7 @@ export function sanitizeAvatarStorageRef(
   if (!trimmed) return null;
 
   if (PRESET_STORAGE_KEY_RE.test(trimmed)) {
-    return trimmed;
+    return trimmed.toLowerCase();
   }
 
   return sanitizeNonPresetAvatarUrl(trimmed);

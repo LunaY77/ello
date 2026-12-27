@@ -274,14 +274,7 @@ export function SelectionActionToolbar({
       document.removeEventListener('mousedown', handleDocumentMouseDown);
       window.removeEventListener('resize', handleScroll);
     };
-  }, [
-    clearSelectionAndClose,
-    containerRef,
-    onQuote,
-    onSideQuestion,
-    readActiveSelection,
-    syncSelection,
-  ]);
+  }, [containerRef, syncSelection]);
 
   useGlobalKeydown(
     (event) => {

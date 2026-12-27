@@ -21,7 +21,10 @@ export type SafeRecord<V> = Record<string, V>;
 function isEntryIterable<V>(
   input: Iterable<readonly [string, V]> | Readonly<Record<string, V>>,
 ): input is Iterable<readonly [string, V]> {
-  return Symbol.iterator in input;
+  return (
+    typeof (input as { [Symbol.iterator]?: unknown })[Symbol.iterator] ===
+    'function'
+  );
 }
 
 /**

@@ -115,20 +115,32 @@ for (const preset of BOT_AVATAR_PRESETS) {
   PRESET_CANONICAL_KEY_MAP.set(preset.alias, preset.key);
 }
 
-/** 按主键（`preset:turtle`）或语义别名（`preset:lead`）O(1) 查找预设头像元数据；未命中返回 `null`。 */
+function normalizePresetLookupKey(avatar?: string | null): string | null {
+  if (typeof avatar !== 'string' || !avatar) return null;
+  for (let i = 0; i < avatar.length; i += 1) {
+    const code = avatar.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
+  const normalized = avatar.trim().toLowerCase();
+  return normalized || null;
+}
+
+/** 按主键（`preset:turtle`）或语义别名（`preset:lead`，大小写不敏感）O(1) 查找预设头像元数据；未命中返回 `null`。 */
 export function getBotAvatarPreset(
   avatar?: string | null,
 ): BotAvatarPreset | null {
-  if (typeof avatar !== 'string' || !avatar) return null;
-  return PRESET_MAP.get(avatar) ?? null;
+  const key = normalizePresetLookupKey(avatar);
+  if (!key) return null;
+  return PRESET_MAP.get(key) ?? null;
 }
 
-/** 将语义别名或主键统一归一化为标准主键（用于 Picker 选中态对齐）。 */
+/** 将语义别名或主键统一归一化为标准小写主键（用于 Picker 选中态对齐）。 */
 export function normalizeBotAvatarPresetKey(
   avatar?: string | null,
 ): string | null {
-  if (typeof avatar !== 'string' || !avatar) return null;
-  return PRESET_CANONICAL_KEY_MAP.get(avatar) ?? null;
+  const key = normalizePresetLookupKey(avatar);
+  if (!key) return null;
+  return PRESET_CANONICAL_KEY_MAP.get(key) ?? null;
 }
 
 /**

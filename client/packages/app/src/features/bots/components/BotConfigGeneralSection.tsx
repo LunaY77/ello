@@ -244,6 +244,7 @@ export function BotConfigGeneralSection({
     profile.name.replace(/^@+/, ''),
   );
 
+  const sectionRef = useRef<HTMLDivElement>(null);
   const avatarAnchorRef = useRef<HTMLDivElement>(null);
   const avatarBtnRef = useRef<HTMLButtonElement>(null);
   const folderAnchorRef = useRef<HTMLDivElement>(null);
@@ -305,6 +306,7 @@ export function BotConfigGeneralSection({
     {
       enabled: avatarPopOpen || folderPopOpen,
       target: 'document',
+      scopeRef: sectionRef,
       allowInEditable: true,
       allowWhenModalOpen: true,
     },
@@ -349,6 +351,7 @@ export function BotConfigGeneralSection({
 
   return (
     <div
+      ref={sectionRef}
       id={sectionId}
       data-testid="bot-config-section-general"
       className={

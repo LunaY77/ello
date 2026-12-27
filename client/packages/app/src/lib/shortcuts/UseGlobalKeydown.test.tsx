@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  findTopmostOpenOverlay,
   useGlobalKeydown,
   type UseGlobalKeydownOptions,
 } from './use-global-keydown';
@@ -228,6 +229,75 @@ describe('useGlobalKeydown five-layer guards', () => {
     expect(backgroundHandler).toHaveBeenCalledTimes(1);
     expect(modalInternalHandler).toHaveBeenCalledTimes(1);
     expect(modalOverrideHandler).toHaveBeenCalledTimes(3);
+
+    view.unmount();
+  });
+
+  it('guard 5A-nested: keeps modal Dialog scopeRef active when containing inline listbox/menu while letting popper child menu take over', () => {
+    const backgroundHandler = vi.fn();
+    const dialogHandler = vi.fn();
+    const childMenuHandler = vi.fn();
+
+    function NestedListboxDialogHarness({
+      showPopperMenu = false,
+    }: {
+      showPopperMenu?: boolean;
+    }) {
+      const bgRef = useRef<HTMLDivElement>(null);
+      const dialogRef = useRef<HTMLDivElement>(null);
+      const childMenuRef = useRef<HTMLDivElement>(null);
+
+      useGlobalKeydown(backgroundHandler, { scopeRef: bgRef });
+      useGlobalKeydown(dialogHandler, { scopeRef: dialogRef });
+      useGlobalKeydown(childMenuHandler, { scopeRef: childMenuRef });
+
+      return (
+        <div>
+          <div ref={bgRef}>Background surface</div>
+          <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            data-testid="palette-dialog"
+          >
+            <div role="listbox" data-testid="inner-listbox">
+              <div role="option" aria-selected="true">
+                Option A
+              </div>
+            </div>
+            <div role="menu" data-testid="inner-inline-menu">
+              <div role="menuitem">Inline action</div>
+            </div>
+          </div>
+          {showPopperMenu ? (
+            <div
+              data-radix-popper-content-wrapper=""
+              data-testid="child-popper"
+            >
+              <div ref={childMenuRef} role="menu" data-state="open">
+                <div role="menuitem">Popper child action</div>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    const view = render(<NestedListboxDialogHarness />);
+
+    // Inline listbox/menu inside Dialog must NOT shrink topmost overlay away from Dialog root
+    expect(findTopmostOpenOverlay()).toBe(screen.getByTestId('palette-dialog'));
+    dispatchWindowKey('ArrowDown');
+    expect(dialogHandler).toHaveBeenCalledTimes(1);
+    expect(backgroundHandler).not.toHaveBeenCalled();
+
+    // Independent floating DropdownMenu/Popover above Dialog takes priority cleanly
+    view.rerender(<NestedListboxDialogHarness showPopperMenu />);
+    expect(findTopmostOpenOverlay()).toBe(screen.getByTestId('child-popper'));
+    dispatchWindowKey('ArrowDown');
+    expect(dialogHandler).toHaveBeenCalledTimes(1);
+    expect(childMenuHandler).toHaveBeenCalledTimes(1);
+    expect(backgroundHandler).not.toHaveBeenCalled();
 
     view.unmount();
   });

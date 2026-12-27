@@ -8,6 +8,9 @@ const EDITABLE_TARGET_SELECTOR =
 const FOREGROUND_OVERLAY_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]:not([data-mc-list]), [aria-modal="true"], [data-radix-popper-content-wrapper]';
 
+const INDEPENDENT_OVERLAY_ROOT_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [data-radix-popper-content-wrapper]';
+
 export interface UseGlobalKeydownOptions {
   /** 是否挂载全局监听（默认 `true`；为 `false` 时不注册监听器）。 */
   readonly enabled?: boolean;
@@ -134,6 +137,16 @@ export function findTopmostOpenOverlay(): HTMLElement | null {
 
     if (el.getAttribute('data-state') === 'closed') continue;
     if (isInertOrHiddenSubtree(el)) continue;
+    // 模态弹窗或浮层容器内部的内联 role="listbox" / role="menu" 属于同一层内容，
+    // 不应覆盖外层浮层根，避免反向锁死外层模态窗自身 scopeRef 快捷键；
+    // 独立嵌套模态框或独立 Radix Popper 子浮层仍可正常接管最顶层优先级。
+    if (
+      topmost !== null &&
+      topmost.contains(el) &&
+      !el.matches(INDEPENDENT_OVERLAY_ROOT_SELECTOR)
+    ) {
+      continue;
+    }
     topmost = el;
   }
 

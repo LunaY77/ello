@@ -5,7 +5,9 @@ import { toast } from 'sonner';
 import { NEW_BOT_COPY } from './new-bot-copy';
 
 import {
+  AVATAR_ACCEPT_ATTR,
   BOT_AVATAR_PRESETS,
+  isAllowedAvatarMime,
   MAX_AVATAR_BYTES,
   normalizeBotAvatarPresetKey,
   resolveBotAvatarWithFallback,
@@ -66,6 +68,10 @@ export function NewBotIdentityStage({
 
   const handleFileChange = (file: File | undefined) => {
     if (!file) return;
+    if (!isAllowedAvatarMime(file.type)) {
+      toast.error(pick(NEW_BOT_COPY.avatarUnsupportedType));
+      return;
+    }
     if (file.size > MAX_AVATAR_BYTES) {
       toast.error(pick(NEW_BOT_COPY.avatarTooLarge));
       return;
@@ -79,6 +85,8 @@ export function NewBotIdentityStage({
       if (safeUrl) {
         onAvatarChange(safeUrl);
         onAvatarOpenChange(false);
+      } else {
+        toast.error(pick(NEW_BOT_COPY.avatarUnsupportedType));
       }
     };
     reader.readAsDataURL(file);
@@ -178,7 +186,7 @@ export function NewBotIdentityStage({
             <input
               ref={fileRef}
               type="file"
-              accept="image/*"
+              accept={AVATAR_ACCEPT_ATTR}
               className="hidden"
               onChange={(event) => {
                 handleFileChange(event.target.files?.[0]);

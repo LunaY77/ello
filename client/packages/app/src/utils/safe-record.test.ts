@@ -79,4 +79,15 @@ describe('safe-record prototype pollution defense', () => {
     expect(typeof {}.toString).toBe('function');
     expect(typeof {}.valueOf).toBe('function');
   });
+
+  it('treats plain records with non-function Symbol.iterator property as plain dictionaries without throwing', () => {
+    const pseudoIterable = {
+      [Symbol.iterator]: undefined,
+      normal_id: 42,
+    } as unknown as Readonly<Record<string, number>>;
+
+    const safe = createSafeRecord(pseudoIterable);
+    expect(Object.getPrototypeOf(safe)).toBeNull();
+    expect(getSafeRecord(safe, 'normal_id')).toBe(42);
+  });
 });
