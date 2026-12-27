@@ -31,15 +31,17 @@ import (
 )
 
 const (
-	defaultUpgradeRepo      = "LunaY77/ello"
-	defaultGitHubAPIBase    = "https://api.github.com"
-	checksumAssetName       = "SHA256SUMS.txt"
-	maxGitHubJSONBytes      = 4 * 1024 * 1024
-	maxChecksumFileBytes    = 1 * 1024 * 1024
-	maxUpgradeArchiveBytes  = 256 * 1024 * 1024
-	maxExtractedBinaryBytes = 256 * 1024 * 1024
-	upgradeHTTPTimeout      = 120 * time.Second
-	localServerProbeTimeout = 800 * time.Millisecond
+	defaultUpgradeRepo        = "LunaY77/ello"
+	defaultGitHubAPIBase      = "https://api.github.com"
+	checksumAssetName         = "SHA256SUMS.txt"
+	maxGitHubJSONBytes        = 4 * 1024 * 1024
+	maxChecksumFileBytes      = 1 * 1024 * 1024
+	maxUpgradeArchiveBytes    = 256 * 1024 * 1024
+	maxExtractedBinaryBytes   = 256 * 1024 * 1024
+	maxTotalDecompressedBytes = 512 * 1024 * 1024
+	maxArchiveEntries         = 256
+	upgradeHTTPTimeout        = 120 * time.Second
+	localServerProbeTimeout   = 800 * time.Millisecond
 )
 
 var (
@@ -172,10 +174,11 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 	if apiBase == "" {
 		apiBase = defaultGitHubAPIBase
 	}
-	parsedBase, err := validateUpgradeHTTPSURL(apiBase, "ELLO_UPGRADE_API_BASE")
+	parsedBase, err := validateUpgradeHTTPSURL(apiBase, "ELLO_UPGRADE_API_BASE", true)
 	if err != nil {
 		return err
 	}
+	allowLoopbackHTTP := strings.EqualFold(parsedBase.Scheme, "http")
 	cleanBase := strings.TrimRight(parsedBase.String(), "/")
 
 	if !opts.checkOnly && rt.IsDryRun() {
@@ -203,11 +206,11 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 
 	client := opts.httpClient
 	if client == nil {
-		client = newUpgradeHTTPClient(parsedBase.Host)
+		client = newUpgradeHTTPClient(parsedBase.Scheme, parsedBase.Host, allowLoopbackHTTP)
 	}
 	authToken := resolveGitHubToken()
 
-	rel, latestVer, asset, err := resolveTargetRelease(ctx, client, cleanBase, parsedBase.Host, authToken, repo, requestedVersion, opts.prerelease, goos, goarch, hint)
+	rel, latestVer, asset, err := resolveTargetRelease(ctx, client, cleanBase, parsedBase.Scheme, parsedBase.Host, authToken, repo, requestedVersion, opts.prerelease, goos, goarch, hint)
 	if err != nil {
 		return err
 	}
@@ -219,7 +222,7 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 
 	var updateAvailable bool
 	if requestedVersion != "" {
-		updateAvailable = normalizeVersionNumber(requestedVersion) != currentVer || compareReleaseVersions(currentVer, latestVer) != 0
+		updateAvailable = compareReleaseVersions(currentVer, latestVer) != 0
 	} else {
 		updateAvailable = compareReleaseVersions(currentVer, latestVer) < 0
 	}
@@ -244,7 +247,7 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 				map[string]any{"tag_name": rel.TagName, "os": goos, "arch": goarch},
 			)
 		}
-		if _, err := validateUpgradeHTTPSURL(downloadURL, "asset download_url"); err != nil {
+		if _, err := validateUpgradeHTTPSURL(downloadURL, "asset download_url", allowLoopbackHTTP); err != nil {
 			return err
 		}
 		return rt.WriteResult(cmd, upgradeCheckResponse{
@@ -296,10 +299,10 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 		)
 	}
 
-	if _, err := validateUpgradeHTTPSURL(checksumAsset.BrowserDownloadURL, "SHA256SUMS.txt download_url"); err != nil {
+	if _, err := validateUpgradeHTTPSURL(checksumAsset.BrowserDownloadURL, "SHA256SUMS.txt download_url", allowLoopbackHTTP); err != nil {
 		return err
 	}
-	if _, err := validateUpgradeHTTPSURL(downloadURL, "archive download_url"); err != nil {
+	if _, err := validateUpgradeHTTPSURL(downloadURL, "archive download_url", allowLoopbackHTTP); err != nil {
 		return err
 	}
 
@@ -335,7 +338,7 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 		}
 	}
 
-	checksumRaw, err := downloadAssetBytes(ctx, client, parsedBase.Host, authToken, checksumAsset.BrowserDownloadURL, maxChecksumFileBytes, hint)
+	checksumRaw, err := downloadAssetBytes(ctx, client, parsedBase.Scheme, parsedBase.Host, authToken, checksumAsset.BrowserDownloadURL, maxChecksumFileBytes, hint)
 	if err != nil {
 		return err
 	}
@@ -349,7 +352,7 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 		)
 	}
 
-	archiveBytes, err := downloadAssetBytes(ctx, client, parsedBase.Host, authToken, downloadURL, maxUpgradeArchiveBytes, hint)
+	archiveBytes, err := downloadAssetBytes(ctx, client, parsedBase.Scheme, parsedBase.Host, authToken, downloadURL, maxUpgradeArchiveBytes, hint)
 	if err != nil {
 		return err
 	}
@@ -412,17 +415,20 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 	})
 }
 
-func newUpgradeHTTPClient(trustedAPIHost string) *http.Client {
+func newUpgradeHTTPClient(trustedAPIScheme, trustedAPIHost string, allowLoopbackHTTP bool) *http.Client {
 	return &http.Client{
 		Timeout: upgradeHTTPTimeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
 			}
-			if _, err := validateUpgradeHTTPSURL(req.URL.String(), "redirect target"); err != nil {
+			if _, err := validateUpgradeHTTPSURL(req.URL.String(), "redirect target", allowLoopbackHTTP); err != nil {
 				return err
 			}
-			if !strings.EqualFold(req.URL.Host, trustedAPIHost) {
+			if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("refusing HTTPS to HTTP downgrade during redirect")
+			}
+			if !strings.EqualFold(req.URL.Scheme, trustedAPIScheme) || !strings.EqualFold(req.URL.Host, trustedAPIHost) {
 				req.Header.Del("Authorization")
 			}
 			return nil
@@ -431,9 +437,10 @@ func newUpgradeHTTPClient(trustedAPIHost string) *http.Client {
 }
 
 // validateUpgradeHTTPSURL enforces HTTPS for all GitHub API and asset URLs,
-// permitting cleartext HTTP strictly for loopback test servers (127.0.0.1,
-// localhost, ::1) while blocking userinfo, fragments, and control characters.
-func validateUpgradeHTTPSURL(rawURL, field string) (*url.URL, error) {
+// permitting cleartext loopback HTTP strictly when allowLoopbackHTTP is true
+// (i.e. when ELLO_UPGRADE_API_BASE itself is configured to a local loopback
+// test server). HTTPS API sessions never allow downgrade to loopback HTTP.
+func validateUpgradeHTTPSURL(rawURL, field string, allowLoopbackHTTP bool) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
 		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, fmt.Sprintf("%s must not be empty.", field), "", nil)
@@ -456,12 +463,12 @@ func validateUpgradeHTTPSURL(rawURL, field string) (*url.URL, error) {
 	case "https":
 		return parsed, nil
 	case "http":
-		if isLoopbackUpgradeHost(parsed.Hostname()) {
+		if allowLoopbackHTTP && isLoopbackUpgradeHost(parsed.Hostname()) {
 			return parsed, nil
 		}
 		return nil, clictx.ValidationCodeErr(
 			output.CodeInvalidRequest,
-			fmt.Sprintf("Refusing insecure HTTP %s %q: HTTPS is required (loopback 127.0.0.1/localhost permitted for local tests only).", field, rawURL),
+			fmt.Sprintf("Refusing insecure HTTP %s %q: HTTPS is required.", field, rawURL),
 			"Use an https:// release endpoint.",
 			map[string]any{"reason": "https_required", "field": field},
 		)
@@ -496,7 +503,7 @@ func resolveGitHubToken() string {
 func resolveTargetRelease(
 	ctx context.Context,
 	client *http.Client,
-	apiBase, trustedAPIHost, authToken, repo, requestedVersion string,
+	apiBase, trustedAPIScheme, trustedAPIHost, authToken, repo, requestedVersion string,
 	includePre bool,
 	goos, goarch, hint string,
 ) (*githubRelease, string, *githubReleaseAsset, error) {
@@ -506,7 +513,7 @@ func resolveTargetRelease(
 		for i, tag := range candidates {
 			endpoint := fmt.Sprintf("%s/repos/%s/releases/tags/%s", apiBase, repo, url.PathEscape(tag))
 			var rel githubRelease
-			status, err := fetchGitHubJSON(ctx, client, trustedAPIHost, authToken, endpoint, &rel, hint)
+			status, err := fetchGitHubJSON(ctx, client, trustedAPIScheme, trustedAPIHost, authToken, endpoint, &rel, hint)
 			if err == nil {
 				ver, asset := matchPlatformReleaseAsset(&rel, goos, goarch)
 				return &rel, ver, asset, nil
@@ -522,7 +529,7 @@ func resolveTargetRelease(
 	if !includePre {
 		endpoint := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
 		var rel githubRelease
-		if _, err := fetchGitHubJSON(ctx, client, trustedAPIHost, authToken, endpoint, &rel, hint); err != nil {
+		if _, err := fetchGitHubJSON(ctx, client, trustedAPIScheme, trustedAPIHost, authToken, endpoint, &rel, hint); err != nil {
 			return nil, "", nil, err
 		}
 		ver, asset := matchPlatformReleaseAsset(&rel, goos, goarch)
@@ -531,8 +538,23 @@ func resolveTargetRelease(
 
 	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=30", apiBase, repo)
 	var releases []githubRelease
-	if _, err := fetchGitHubJSON(ctx, client, trustedAPIHost, authToken, endpoint, &releases, hint); err != nil {
+	if _, err := fetchGitHubJSON(ctx, client, trustedAPIScheme, trustedAPIHost, authToken, endpoint, &releases, hint); err != nil {
 		return nil, "", nil, err
+	}
+
+	hasNightly := false
+	for i := range releases {
+		if strings.EqualFold(strings.TrimSpace(releases[i].TagName), "nightly") {
+			hasNightly = true
+			break
+		}
+	}
+	if !hasNightly {
+		nightlyEndpoint := fmt.Sprintf("%s/repos/%s/releases/tags/nightly", apiBase, repo)
+		var nightlyRel githubRelease
+		if _, err := fetchGitHubJSON(ctx, client, trustedAPIScheme, trustedAPIHost, authToken, nightlyEndpoint, &nightlyRel, hint); err == nil && !nightlyRel.Draft {
+			releases = append(releases, nightlyRel)
+		}
 	}
 
 	var bestRel *githubRelease
@@ -632,7 +654,7 @@ func findReleaseAssetByName(assets []githubReleaseAsset, want string) *githubRel
 func fetchGitHubJSON(
 	ctx context.Context,
 	client *http.Client,
-	trustedAPIHost, authToken, endpoint string,
+	trustedAPIScheme, trustedAPIHost, authToken, endpoint string,
 	dst any,
 	hint string,
 ) (int, error) {
@@ -643,7 +665,7 @@ func fetchGitHubJSON(
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "ello-cli-upgrade")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if authToken != "" && strings.EqualFold(req.URL.Host, trustedAPIHost) {
+	if authToken != "" && strings.EqualFold(req.URL.Scheme, trustedAPIScheme) && strings.EqualFold(req.URL.Host, trustedAPIHost) {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
@@ -683,7 +705,7 @@ func fetchGitHubJSON(
 func downloadAssetBytes(
 	ctx context.Context,
 	client *http.Client,
-	trustedAPIHost, authToken, assetURL string,
+	trustedAPIScheme, trustedAPIHost, authToken, assetURL string,
 	maxBytes int64,
 	hint string,
 ) ([]byte, error) {
@@ -692,7 +714,7 @@ func downloadAssetBytes(
 		return nil, clictx.ValidationCodeErr(output.CodeInvalidRequest, err.Error(), hint, nil)
 	}
 	req.Header.Set("User-Agent", "ello-cli-upgrade")
-	if authToken != "" && strings.EqualFold(req.URL.Host, trustedAPIHost) {
+	if authToken != "" && strings.EqualFold(req.URL.Scheme, trustedAPIScheme) && strings.EqualFold(req.URL.Host, trustedAPIHost) {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
@@ -718,7 +740,7 @@ func downloadAssetBytes(
 	}
 	if int64(len(data)) > maxBytes {
 		return nil, clictx.RuntimeErr(
-			output.CodePayloadTooLarge,
+			output.CodeUpstreamError,
 			fmt.Sprintf("Downloaded asset exceeded %d byte safety ceiling.", maxBytes),
 			hint,
 			map[string]any{"max_bytes": maxBytes},
@@ -875,25 +897,102 @@ func validateArchiveEntryPath(rawName string) (string, error) {
 	return cleaned, nil
 }
 
+type boundedStreamReader struct {
+	r        io.Reader
+	limit    int64
+	read     int64
+	exceeded bool
+}
+
+var errDecompressedLimitExceeded = errors.New("archive decompressed stream exceeded safety ceiling")
+
+func (b *boundedStreamReader) Read(p []byte) (int, error) {
+	if b.exceeded {
+		return 0, errDecompressedLimitExceeded
+	}
+	remaining := b.limit - b.read
+	if remaining <= 0 {
+		// Probe one byte to distinguish exact-limit EOF from overflow.
+		var probe [1]byte
+		n, err := b.r.Read(probe[:])
+		if n > 0 {
+			b.exceeded = true
+			return 0, errDecompressedLimitExceeded
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > remaining {
+		p = p[:remaining]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
+func validateArchiveDirPath(rawName string) error {
+	if rawName == "" || strings.ContainsRune(rawName, '\x00') {
+		return errors.New("archive directory entry contains empty or NUL filename")
+	}
+	norm := strings.ReplaceAll(rawName, `\`, "/")
+	if norm == "." || norm == "./" {
+		return nil
+	}
+	if strings.HasPrefix(norm, "/") || strings.Contains(norm, ":") {
+		return fmt.Errorf("unsafe absolute or drive-qualified archive directory entry %q", rawName)
+	}
+	trimmed := strings.TrimSuffix(norm, "/")
+	_, err := validateArchiveEntryPath(trimmed)
+	return err
+}
+
 func extractTarGzBinaries(archiveBytes []byte, wantBins map[string]bool) (map[string][]byte, error) {
+	return extractTarGzBinariesWithLimits(archiveBytes, wantBins, maxTotalDecompressedBytes, maxArchiveEntries)
+}
+
+func extractTarGzBinariesWithLimits(archiveBytes []byte, wantBins map[string]bool, maxTotalBytes int64, maxEntries int) (map[string][]byte, error) {
 	gzr, err := gzip.NewReader(bytes.NewReader(archiveBytes))
 	if err != nil {
 		return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Open tar.gz stream: %v", err), "", map[string]any{"reason": "corrupt_archive"})
 	}
 	defer func() { _ = gzr.Close() }()
 
-	tr := tar.NewReader(gzr)
+	bounded := &boundedStreamReader{r: gzr, limit: maxTotalBytes}
+	tr := tar.NewReader(bounded)
 	out := make(map[string][]byte, len(wantBins))
+	entryCount := 0
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
+		if errors.Is(err, errDecompressedLimitExceeded) || bounded.exceeded {
+			return nil, clictx.RuntimeErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("Tar.gz archive exceeded %d byte total decompressed safety ceiling.", maxTotalBytes),
+				"",
+				map[string]any{"reason": "archive_decompression_limit"},
+			)
+		}
 		if err != nil {
 			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Read tar entry: %v", err), "", map[string]any{"reason": "corrupt_archive"})
 		}
-		if hdr.Typeflag == tar.TypeDir || hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
-			if _, pErr := validateArchiveEntryPath(strings.TrimSuffix(hdr.Name, "/")); pErr != nil && strings.Contains(pErr.Error(), "traversal") {
+		entryCount++
+		if entryCount > maxEntries {
+			return nil, clictx.RuntimeErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("Tar.gz archive exceeded maximum allowed entry count (%d).", maxEntries),
+				"",
+				map[string]any{"reason": "archive_entry_limit"},
+			)
+		}
+		if hdr.Typeflag == tar.TypeXGlobalHeader || hdr.Typeflag == tar.TypeXHeader {
+			continue
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			if pErr := validateArchiveDirPath(hdr.Name); pErr != nil {
 				return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": hdr.Name})
 			}
 			continue
@@ -910,15 +1009,31 @@ func extractTarGzBinaries(archiveBytes []byte, wantBins map[string]bool) (map[st
 		if pErr != nil {
 			return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": hdr.Name})
 		}
+		if hdr.Size < 0 || hdr.Size > maxExtractedBinaryBytes {
+			return nil, clictx.RuntimeErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("Archive entry %q declares unsafe size %d.", hdr.Name, hdr.Size),
+				"",
+				map[string]any{"reason": "archive_decompression_limit"},
+			)
+		}
 		if !wantBins[baseName] {
 			continue
 		}
 		data, rErr := io.ReadAll(io.LimitReader(tr, maxExtractedBinaryBytes+1))
+		if errors.Is(rErr, errDecompressedLimitExceeded) || bounded.exceeded {
+			return nil, clictx.RuntimeErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("Tar.gz archive exceeded %d byte total decompressed safety ceiling.", maxTotalBytes),
+				"",
+				map[string]any{"reason": "archive_decompression_limit"},
+			)
+		}
 		if rErr != nil {
 			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Read binary %s from tar: %v", baseName, rErr), "", nil)
 		}
 		if int64(len(data)) > maxExtractedBinaryBytes {
-			return nil, clictx.RuntimeErr(output.CodePayloadTooLarge, fmt.Sprintf("Extracted binary %s exceeds safety limit.", baseName), "", nil)
+			return nil, clictx.RuntimeErr(output.CodeUpstreamError, fmt.Sprintf("Extracted binary %s exceeds safety limit.", baseName), "", nil)
 		}
 		out[baseName] = data
 	}
@@ -926,11 +1041,24 @@ func extractTarGzBinaries(archiveBytes []byte, wantBins map[string]bool) (map[st
 }
 
 func extractZipBinaries(archiveBytes []byte, wantBins map[string]bool) (map[string][]byte, error) {
+	return extractZipBinariesWithLimits(archiveBytes, wantBins, maxTotalDecompressedBytes, maxArchiveEntries)
+}
+
+func extractZipBinariesWithLimits(archiveBytes []byte, wantBins map[string]bool, maxTotalBytes int64, maxEntries int) (map[string][]byte, error) {
 	zr, err := zip.NewReader(bytes.NewReader(archiveBytes), int64(len(archiveBytes)))
 	if err != nil {
 		return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Open zip archive: %v", err), "", map[string]any{"reason": "corrupt_archive"})
 	}
+	if len(zr.File) > maxEntries {
+		return nil, clictx.RuntimeErr(
+			output.CodeUpstreamError,
+			fmt.Sprintf("Zip archive exceeded maximum allowed entry count (%d).", maxEntries),
+			"",
+			map[string]any{"reason": "archive_entry_limit"},
+		)
+	}
 	out := make(map[string][]byte, len(wantBins))
+	var totalDecompressed int64
 	for _, zf := range zr.File {
 		mode := zf.Mode()
 		if mode&os.ModeSymlink != 0 {
@@ -942,7 +1070,7 @@ func extractZipBinaries(archiveBytes []byte, wantBins map[string]bool) (map[stri
 			)
 		}
 		if zf.FileInfo().IsDir() {
-			if _, pErr := validateArchiveEntryPath(strings.TrimSuffix(zf.Name, "/")); pErr != nil && strings.Contains(pErr.Error(), "traversal") {
+			if pErr := validateArchiveDirPath(zf.Name); pErr != nil {
 				return nil, clictx.RuntimeErr(output.CodeInternalError, pErr.Error(), "", map[string]any{"reason": "unsafe_archive_entry", "entry": zf.Name})
 			}
 			continue
@@ -962,18 +1090,40 @@ func extractZipBinaries(archiveBytes []byte, wantBins map[string]bool) (map[stri
 		if !wantBins[baseName] {
 			continue
 		}
+		if zf.UncompressedSize64 > uint64(maxExtractedBinaryBytes) {
+			return nil, clictx.RuntimeErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("Zip entry %s exceeds safety limit.", baseName),
+				"",
+				map[string]any{"reason": "archive_decompression_limit"},
+			)
+		}
 		rc, oErr := zf.Open()
 		if oErr != nil {
 			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Open zip entry %s: %v", baseName, oErr), "", nil)
 		}
-		data, rErr := io.ReadAll(io.LimitReader(rc, maxExtractedBinaryBytes+1))
+		remaining := maxTotalBytes - totalDecompressed
+		if remaining < 0 {
+			remaining = 0
+		}
+		readCap := int64(maxExtractedBinaryBytes)
+		if remaining < readCap {
+			readCap = remaining
+		}
+		data, rErr := io.ReadAll(io.LimitReader(rc, readCap+1))
 		_ = rc.Close()
 		if rErr != nil {
 			return nil, clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Read zip entry %s: %v", baseName, rErr), "", nil)
 		}
-		if int64(len(data)) > maxExtractedBinaryBytes {
-			return nil, clictx.RuntimeErr(output.CodePayloadTooLarge, fmt.Sprintf("Extracted binary %s exceeds safety limit.", baseName), "", nil)
+		if int64(len(data)) > readCap {
+			return nil, clictx.RuntimeErr(
+				output.CodeUpstreamError,
+				fmt.Sprintf("Zip archive exceeded %d byte decompressed safety ceiling.", maxTotalBytes),
+				"",
+				map[string]any{"reason": "archive_decompression_limit"},
+			)
 		}
+		totalDecompressed += int64(len(data))
 		out[baseName] = data
 	}
 	return out, nil
@@ -981,9 +1131,6 @@ func extractZipBinaries(archiveBytes []byte, wantBins map[string]bool) (map[stri
 
 func resolveTargetCLIExecutable(override string) (string, error) {
 	exePath := strings.TrimSpace(override)
-	if exePath == "" {
-		exePath = strings.TrimSpace(os.Getenv("ELLO_UPGRADE_TARGET_BIN"))
-	}
 	if exePath == "" {
 		resolved, err := os.Executable()
 		if err != nil {
@@ -1029,7 +1176,13 @@ func detectActiveLocalServer(ctx context.Context, rt *clictx.Runtime) (bool, str
 	if err != nil {
 		return false, ""
 	}
-	resp, err := (&http.Client{Timeout: localServerProbeTimeout}).Do(req)
+	probeClient := &http.Client{
+		Timeout: localServerProbeTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := probeClient.Do(req)
 	if err != nil {
 		return false, ""
 	}
@@ -1149,7 +1302,8 @@ func binaryFilename(stem, goos string) string {
 }
 
 // cleanupCurrentExecutableOldBackup silently removes a leftover `<ello.exe>.old`
-// sibling file created by a prior self-upgrade on Windows.
+// sibling file created by a prior self-upgrade on Windows, resolving symlinks
+// and verifying parent directory safety before touching the filesystem.
 func cleanupCurrentExecutableOldBackup() {
 	if runtime.GOOS != "windows" {
 		return
@@ -1158,7 +1312,11 @@ func cleanupCurrentExecutableOldBackup() {
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return
 	}
-	cleanupStaleOldBackup(exe)
+	realExe, err := filepath.EvalSymlinks(exe)
+	if err != nil || strings.TrimSpace(realExe) == "" {
+		return
+	}
+	cleanupStaleOldBackup(realExe)
 }
 
 func cleanupStaleOldBackup(targetPath string) {
@@ -1166,14 +1324,21 @@ func cleanupStaleOldBackup(targetPath string) {
 	if err := clictx.ValidateLocalFilePath(oldPath); err != nil {
 		return
 	}
-	fi, err := os.Lstat(oldPath)
+	absOld, err := filepath.Abs(oldPath)
 	if err != nil {
 		return
 	}
-	if clictx.AssertNotReparseOrSymlink(oldPath, fi) != nil || !fi.Mode().IsRegular() {
+	if clictx.AssertSafeParentDirs(filepath.Dir(absOld)) != nil {
 		return
 	}
-	_ = os.Remove(oldPath)
+	fi, err := os.Lstat(absOld)
+	if err != nil {
+		return
+	}
+	if clictx.AssertNotReparseOrSymlink(absOld, fi) != nil || !fi.Mode().IsRegular() {
+		return
+	}
+	_ = os.Remove(absOld)
 }
 
 type parsedSemver struct {

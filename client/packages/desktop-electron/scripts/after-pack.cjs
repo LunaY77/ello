@@ -66,7 +66,7 @@ exports.default = async function afterPack(context) {
   if (
     nodePlatform === 'darwin' &&
     process.platform === 'darwin' &&
-    !process.env.CSC_LINK
+    !process.env.CSC_LINK?.trim()
   ) {
     const appBundlePath = path.join(appOutDir, `${appName}.app`);
     execFileSync('codesign', ['--force', '-s', '-', serverBin], {

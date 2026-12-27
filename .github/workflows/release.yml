@@ -28,8 +28,7 @@ on:
     - cron: "0 20 * * *"
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 concurrency:
   group: release-${{ github.workflow }}-${{ github.ref }}
@@ -126,17 +125,22 @@ jobs:
               fi
             fi
 
-            SHORT_TMP="$(git rev-parse --short=7 "${COMMIT_SHA}")"
-            BASE_VER="$(git show "${COMMIT_SHA}:client/packages/desktop-electron/package.json" | node -e '
+            RUN_NUM="${GITHUB_RUN_NUMBER:-0}"
+            NEXT_PATCH_VER="$(git show "${COMMIT_SHA}:client/packages/desktop-electron/package.json" | node -e '
               const fs = require("node:fs");
               const pkg = JSON.parse(fs.readFileSync(0, "utf8"));
               const clean = String(pkg.version || "0.1.0").trim().replace(/^[vV]/, "").split("-")[0];
-              process.stdout.write(clean || "0.1.0");
+              const parts = clean.split(".").map((n) => Number.parseInt(n, 10));
+              if (parts.length === 3 && parts.every((n) => Number.isInteger(n) && n >= 0)) {
+                process.stdout.write(`${parts[0]}.${parts[1]}.${parts[2] + 1}`);
+              } else {
+                process.stdout.write("0.1.1");
+              }
             ')"
 
             IS_PRERELEASE="true"
             if [[ "${CHANNEL}" == "nightly" ]]; then
-              VERSION="${BASE_VER}-nightly.${DATE_STAMP}.${SHORT_TMP}"
+              VERSION="${NEXT_PATCH_VER}-nightly.${DATE_STAMP}.${RUN_NUM}"
               RELEASE_TAG="nightly"
 
               if [[ "${EVENT_NAME}" == "schedule" ]]; then
@@ -148,7 +152,7 @@ jobs:
                 fi
               fi
             else
-              VERSION="${BASE_VER}-pre.${DATE_STAMP}.${SHORT_TMP}"
+              VERSION="${NEXT_PATCH_VER}-pre.${DATE_STAMP}.${RUN_NUM}"
               RELEASE_TAG="v${VERSION}"
             fi
           fi
@@ -461,6 +465,9 @@ jobs:
       needs.prepare-meta.outputs.should_build == 'true' &&
       needs.prepare-meta.outputs.publish_docker == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout target commit
         uses: actions/checkout@v4
@@ -544,13 +551,13 @@ jobs:
         run: |
           set -euo pipefail
           KEYSTORE_PATH="${RUNNER_TEMP}/ello-release.keystore"
+          trap 'rm -f "${KEYSTORE_PATH}"' EXIT
           printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
           chmod +x mobile/android/gradlew
           (
             cd mobile/android
             ANDROID_KEYSTORE_PATH="${KEYSTORE_PATH}" ./gradlew assembleRelease --no-daemon
           )
-          rm -f "${KEYSTORE_PATH}"
 
           APK_FOUND="$(find mobile/android -path "*/outputs/apk/release/*.apk" ! -name "*-unsigned.apk" | head -n 1)"
           if [[ -z "${APK_FOUND}" ]]; then
@@ -575,15 +582,20 @@ jobs:
       - build-go-binaries
       - package-desktop-macos
       - package-desktop-windows
+      - publish-ghcr
       - package-android-apk
     if: >-
       !cancelled() &&
+      needs.prepare-meta.result == 'success' &&
       needs.prepare-meta.outputs.should_build == 'true' &&
       needs.build-go-binaries.result == 'success' &&
       needs.package-desktop-macos.result == 'success' &&
       needs.package-desktop-windows.result == 'success' &&
+      (needs.publish-ghcr.result == 'success' || needs.publish-ghcr.result == 'skipped') &&
       (needs.package-android-apk.result == 'success' || needs.package-android-apk.result == 'skipped')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout target commit with history for changelog
         uses: actions/checkout@v4
@@ -629,7 +641,7 @@ jobs:
           COMMIT_SHA: ${{ needs.prepare-meta.outputs.commit_sha }}
           SHORT_SHA: ${{ needs.prepare-meta.outputs.short_sha }}
           MAC_SIGNED: ${{ needs.prepare-meta.outputs.mac_signed }}
-          PUBLISH_DOCKER: ${{ needs.prepare-meta.outputs.publish_docker }}
+          DOCKER_PUBLISHED: ${{ needs.publish-ghcr.result == 'success' }}
         run: |
           set -euo pipefail
           NOTES_FILE="${RUNNER_TEMP}/RELEASE_NOTES.md"
@@ -689,7 +701,7 @@ jobs:
               echo "- **Windows PowerShell**: \`& ([scriptblock]::Create((irm https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/dev/scripts/install.ps1))) -Pre\`"
               echo "- **In-place CLI Upgrade**: \`ello upgrade --pre\`"
             fi
-            if [[ "${PUBLISH_DOCKER}" == "true" ]]; then
+            if [[ "${DOCKER_PUBLISHED}" == "true" ]]; then
               echo "- **Docker**: \`docker pull ghcr.io/${REPO_LOWER}:${VERSION}\`"
             fi
 
@@ -720,30 +732,18 @@ jobs:
           NOTES_FILE="${RUNNER_TEMP}/RELEASE_NOTES.md"
 
           if [[ "${CHANNEL}" == "nightly" ]]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f nightly "${COMMIT_SHA}"
-            git push -f origin refs/tags/nightly
-
+            # Recreate the nightly release and tag atomically so created_at, published_at,
+            # and target_commitish stay fresh and assets never have a partial-delete window.
             if gh release view nightly >/dev/null 2>&1; then
-              OLD_ASSETS="$(gh release view nightly --json assets --jq '.assets[].name' || true)"
-              if [[ -n "${OLD_ASSETS}" ]]; then
-                while IFS= read -r asset_name; do
-                  [[ -n "${asset_name}" ]] && gh release delete-asset nightly "${asset_name}" --yes || true
-                done <<< "${OLD_ASSETS}"
-              fi
-              gh release edit nightly \
-                --title "Ello Nightly (${VERSION})" \
-                --notes-file "${NOTES_FILE}" \
-                --prerelease
-              gh release upload nightly "${DIST_DIR}"/* --clobber
+              gh release delete nightly --yes --cleanup-tag
             else
-              gh release create nightly "${DIST_DIR}"/* \
-                --target "${COMMIT_SHA}" \
-                --title "Ello Nightly (${VERSION})" \
-                --notes-file "${NOTES_FILE}" \
-                --prerelease
+              git push origin --delete nightly 2>/dev/null || true
             fi
+            gh release create nightly "${DIST_DIR}"/* \
+              --target "${COMMIT_SHA}" \
+              --title "Ello Nightly (${VERSION})" \
+              --notes-file "${NOTES_FILE}" \
+              --prerelease
           else
             PRE_FLAGS=()
             if [[ "${IS_PRERELEASE}" == "true" ]]; then

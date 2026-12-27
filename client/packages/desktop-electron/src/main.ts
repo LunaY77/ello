@@ -27,6 +27,7 @@ import {
   resolveDesktopLocale,
   resolveStartupBackgroundColor,
   type ElectronBeforeQuitEvent,
+  type ElectronBrowserWindow,
   type ElectronOpenUrlEvent,
   type ElectronRuntime,
   type ElectronTrayHandle,
@@ -371,27 +372,40 @@ export function createElloDesktopApp(
 
   const MAX_PENDING_DEEP_LINKS = 16;
   const pendingDeepLinks: string[] = [];
+  let startupReady = false;
   let rendererSubscribedDeepLinks = false;
+  let observedMainWindow: ElectronBrowserWindow | null = null;
 
   const enqueueOrDispatchDeepLink = (rawUrl: unknown): boolean => {
     const cleanUrl = sanitizeElloProtocolUrl(rawUrl);
     if (!cleanUrl) {
       return false;
     }
+    if (startupReady && windowManager.getMainWindow()) {
+      windowManager.showAndFocusMainWindow();
+      if (rendererSubscribedDeepLinks) {
+        if (pendingDeepLinks.length > 0) {
+          const queued = [...pendingDeepLinks];
+          pendingDeepLinks.length = 0;
+          for (const queuedUrl of queued) {
+            if (queuedUrl !== cleanUrl) {
+              windowManager.sendToRenderer(DESKTOP_IPC_CHANNELS.eventDeepLink, {
+                url: queuedUrl,
+              });
+            }
+          }
+        }
+        windowManager.sendToRenderer(DESKTOP_IPC_CHANNELS.eventDeepLink, {
+          url: cleanUrl,
+        });
+        return true;
+      }
+    }
     if (!pendingDeepLinks.includes(cleanUrl)) {
       if (pendingDeepLinks.length >= MAX_PENDING_DEEP_LINKS) {
         pendingDeepLinks.shift();
       }
       pendingDeepLinks.push(cleanUrl);
-    }
-    if (windowManager.getMainWindow()) {
-      windowManager.showAndFocusMainWindow();
-      if (rendererSubscribedDeepLinks) {
-        pendingDeepLinks.length = 0;
-        windowManager.sendToRenderer(DESKTOP_IPC_CHANNELS.eventDeepLink, {
-          url: cleanUrl,
-        });
-      }
     }
     return true;
   };
@@ -474,16 +488,28 @@ export function createElloDesktopApp(
   };
 
   const ensureMainWindow = async () => {
+    if (!windowManager.getMainWindow()) {
+      rendererSubscribedDeepLinks = false;
+    }
     const backgroundColor = resolveStartupBackgroundColor(
       startupThemeSource,
       runtime.nativeTheme,
     );
-    await windowManager.createMainWindow({
+    const win = await windowManager.createMainWindow({
       appUrl: options.appUrl,
       distHtmlPath: options.distHtmlPath,
       preloadPath: options.preloadPath,
       backgroundColor,
     });
+    if (observedMainWindow !== win) {
+      observedMainWindow = win;
+      win.on('closed', () => {
+        if (observedMainWindow === win) {
+          observedMainWindow = null;
+        }
+        rendererSubscribedDeepLinks = false;
+      });
+    }
   };
 
   const handleBeforeQuit = (event: ElectronBeforeQuitEvent) => {
@@ -506,6 +532,7 @@ export function createElloDesktopApp(
   };
 
   const handleWindowAllClosed = () => {
+    rendererSubscribedDeepLinks = false;
     if (platform !== 'darwin') {
       runtime.app.quit();
     }
@@ -515,7 +542,13 @@ export function createElloDesktopApp(
     _event?: unknown,
     commandLine?: readonly string[],
   ) => {
-    windowManager.showAndFocusMainWindow();
+    if (startupReady) {
+      if (windowManager.getMainWindow()) {
+        windowManager.showAndFocusMainWindow();
+      } else if (!disposed) {
+        void ensureMainWindow();
+      }
+    }
     for (const url of extractElloProtocolUrlsFromArgv(commandLine)) {
       enqueueOrDispatchDeepLink(url);
     }
@@ -523,18 +556,24 @@ export function createElloDesktopApp(
 
   const handleOpenUrl = (event: ElectronOpenUrlEvent, url: string) => {
     event.preventDefault();
-    if (!windowManager.getMainWindow() && !disposed) {
-      enqueueOrDispatchDeepLink(url);
-      void ensureMainWindow();
+    const accepted = enqueueOrDispatchDeepLink(url);
+    // 冷启动未完成 app.whenReady()、本机服务启动与 IPC 注册前，绝不提前创建主窗口；
+    // 已校验通过的深链保留在 pendingDeepLinks 队列中，待主窗口初始化就绪后由渲染进程消费。
+    if (!startupReady || disposed || !accepted) {
       return;
     }
-    enqueueOrDispatchDeepLink(url);
+    if (!windowManager.getMainWindow()) {
+      void ensureMainWindow();
+    }
   };
 
   const handleActivate = () => {
+    if (!startupReady || disposed) {
+      return;
+    }
     if (windowManager.getMainWindow()) {
       windowManager.showAndFocusMainWindow();
-    } else if (!disposed) {
+    } else {
       void ensureMainWindow();
     }
   };
@@ -669,9 +708,12 @@ export function createElloDesktopApp(
       trayHandle = runtime.createTray({
         locale: currentLocale,
         onShow: () => {
+          if (!startupReady || disposed) {
+            return;
+          }
           if (windowManager.getMainWindow()) {
             windowManager.showAndFocusMainWindow();
-          } else if (!disposed) {
+          } else {
             void ensureMainWindow();
           }
         },
@@ -683,6 +725,7 @@ export function createElloDesktopApp(
       });
     }
 
+    startupReady = true;
     await ensureMainWindow();
 
     // 显式配置了远端宿主桥接地址时按需连接；否则若本机 ello-server 已就绪，自动建立桌面 HostBridgeClient 连接实现同屏浏览器联动。
@@ -727,6 +770,10 @@ export function createElloDesktopApp(
       return disposePromise;
     }
     disposed = true;
+    startupReady = false;
+    rendererSubscribedDeepLinks = false;
+    observedMainWindow = null;
+    pendingDeepLinks.length = 0;
     disposePromise = (async () => {
       windowManager.setQuitting(true);
 

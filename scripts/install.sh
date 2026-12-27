@@ -87,10 +87,31 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+case "$REPO" in
+  *..*)
+    die "Invalid --repo '$REPO' (must match owner/repo without '..')"
+    ;;
+esac
+if ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+  die "Invalid --repo '$REPO' (expected owner/name)"
+fi
+
+if [ -n "$TARGET_VERSION" ]; then
+  case "$TARGET_VERSION" in
+    *..*)
+      die "Invalid --version '$TARGET_VERSION' (must not contain '..')"
+      ;;
+  esac
+  if ! printf '%s' "$TARGET_VERSION" | grep -Eq '^[A-Za-z0-9._+-]+$'; then
+    die "Invalid --version '$TARGET_VERSION' (allowed characters: A-Za-z0-9._+-)"
+  fi
+fi
+
 INSTALL_CLI=0
 INSTALL_SERVER=0
 OLD_IFS="$IFS"
 IFS=','
+set -f
 for comp in $COMPONENTS; do
   case "$comp" in
     cli|ello)
@@ -102,11 +123,13 @@ for comp in $COMPONENTS; do
     "")
       ;;
     *)
+      set +f
       IFS="$OLD_IFS"
       die "Unsupported component '$comp' (valid components: cli, server)"
       ;;
   esac
 done
+set +f
 IFS="$OLD_IFS"
 
 if [ "$INSTALL_CLI" -eq 0 ] && [ "$INSTALL_SERVER" -eq 0 ] && [ "$WITH_DESKTOP" -eq 0 ]; then
@@ -148,6 +171,34 @@ esac
 command -v curl >/dev/null 2>&1 || die "'curl' is required to download Ello releases"
 command -v tar >/dev/null 2>&1 || die "'tar' is required to extract Ello release archives"
 
+API_ROOT="$(printf '%s' "$API_BASE" | sed 's:/*$::')"
+case "$API_ROOT" in
+  https://*)
+    REQUIRE_HTTPS=1
+    ;;
+  http://127.0.0.1:*|http://127.0.0.1/*|http://127.0.0.1|http://localhost:*|http://localhost/*|http://localhost|http://\[::1\]:*|http://\[::1\]/*|http://\[::1\])
+    REQUIRE_HTTPS=0
+    ;;
+  *)
+    die "Refusing insecure API base URL '$API_ROOT' (must use https://; http:// is permitted only for loopback testing)"
+    ;;
+esac
+
+assert_safe_url() {
+  check_url="$1"
+  if [ "$REQUIRE_HTTPS" -eq 1 ]; then
+    case "$check_url" in
+      https://*) ;;
+      *) die "Refusing non-HTTPS URL '$check_url'" ;;
+    esac
+  else
+    case "$check_url" in
+      https://*|http://127.0.0.1:*|http://127.0.0.1/*|http://localhost:*|http://localhost/*|http://\[::1\]:*|http://\[::1\]/*) ;;
+      *) die "Refusing non-HTTPS URL '$check_url'" ;;
+    esac
+  fi
+}
+
 compute_sha256() {
   target_file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -168,11 +219,14 @@ compute_sha256() {
 lookup_expected_sha256() {
   sums_file="$1"
   asset_filename="$2"
-  awk -v want="$asset_filename" '
+  ELLO_WANT_ASSET="$asset_filename" awk '
+    BEGIN { want = ENVIRON["ELLO_WANT_ASSET"] }
+    { sub(/\r$/, "", $0) }
     /^[[:space:]]*#/ || NF < 2 { next }
     {
       hash = tolower($1)
       name = $2
+      sub(/\r$/, "", name)
       sub(/^\*/, "", name)
       sub(/^\.\//, "", name)
       n = split(name, parts, "/")
@@ -201,45 +255,108 @@ verify_file_sha256() {
 curl_api() {
   api_url="$1"
   out_file="$2"
-  if [ -n "${GITHUB_TOKEN:-}" ]; then
-    curl -fsSL \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-      -H "User-Agent: ello-install-sh" \
-      "$api_url" -o "$out_file"
-  else
-    curl -fsSL \
-      -H "Accept: application/vnd.github+json" \
-      -H "User-Agent: ello-install-sh" \
-      "$api_url" -o "$out_file"
-  fi
+  assert_safe_url "$api_url"
+  case "$api_url" in
+    https://*)
+      if [ -n "${GITHUB_TOKEN:-}" ]; then
+        curl -fsSL --proto '=https' --tlsv1.2 \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+          -H "User-Agent: ello-install-sh" \
+          "$api_url" -o "$out_file"
+      else
+        curl -fsSL --proto '=https' --tlsv1.2 \
+          -H "Accept: application/vnd.github+json" \
+          -H "User-Agent: ello-install-sh" \
+          "$api_url" -o "$out_file"
+      fi
+      ;;
+    *)
+      if [ -n "${GITHUB_TOKEN:-}" ]; then
+        curl -fsSL \
+          -H "Accept: application/vnd.github+json" \
+          -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+          -H "User-Agent: ello-install-sh" \
+          "$api_url" -o "$out_file"
+      else
+        curl -fsSL \
+          -H "Accept: application/vnd.github+json" \
+          -H "User-Agent: ello-install-sh" \
+          "$api_url" -o "$out_file"
+      fi
+      ;;
+  esac
 }
 
 curl_download() {
   dl_url="$1"
   out_file="$2"
-  curl -fsSL -H "User-Agent: ello-install-sh" "$dl_url" -o "$out_file"
+  assert_safe_url "$dl_url"
+  case "$dl_url" in
+    https://*)
+      curl -fsSL --proto '=https' --tlsv1.2 -H "User-Agent: ello-install-sh" "$dl_url" -o "$out_file"
+      ;;
+    *)
+      curl -fsSL -H "User-Agent: ello-install-sh" "$dl_url" -o "$out_file"
+      ;;
+  esac
 }
 
 extract_asset_url() {
   json_file="$1"
   asset_regex="$2"
-  # Flatten JSON onto lines per string field so POSIX awk can pair name and browser_download_url reliably.
-  tr '{},' '\n\n\n' < "$json_file" | awk -v pat="$asset_regex" '
-    /"draft"[[:space:]]*:[[:space:]]*true/ { in_draft = 1 }
-    /"tag_name"[[:space:]]*:/ { in_draft = 0 }
+  if command -v jq >/dev/null 2>&1; then
+    jq -r --arg pat "$asset_regex" '
+      (if type == "array" then . else [.] end)
+      | map(select((.draft // false) == false))
+      | .[] | (.assets // [])[]
+      | select((.name // "") | test($pat))
+      | select((.browser_download_url // "") != "")
+      | "\(.name)\t\(.browser_download_url)"
+    ' "$json_file" | head -n 1
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    ELLO_ASSET_REGEX="$asset_regex" python3 -c '
+import json, os, re, sys
+pat = re.compile(os.environ["ELLO_ASSET_REGEX"])
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+rels = data if isinstance(data, list) else [data]
+for rel in rels:
+    if not isinstance(rel, dict) or rel.get("draft"):
+        continue
+    for asset in rel.get("assets") or []:
+        if not isinstance(asset, dict):
+            continue
+        name = asset.get("name") or ""
+        url = asset.get("browser_download_url") or ""
+        if name and url and pat.search(name):
+            print(f"{name}\t{url}")
+            sys.exit(0)
+' "$json_file"
+    return 0
+  fi
+  # POSIX awk fallback: pass regex via ENVIRON so BSD awk never double-unescapes backslashes,
+  # and record matched_name only when it satisfies pat so nested uploader.name cannot clobber it.
+  tr '{},' '\n\n\n' < "$json_file" | ELLO_ASSET_REGEX="$asset_regex" awk '
+    BEGIN { pat = ENVIRON["ELLO_ASSET_REGEX"] }
+    /"draft"[[:space:]]*:[[:space:]]*true/ { in_draft = 1; matched_name = "" }
+    /"tag_name"[[:space:]]*:/ { in_draft = 0; matched_name = "" }
     /"name"[[:space:]]*:/ {
       line = $0
       sub(/^.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
       sub(/".*$/, "", line)
-      cur_name = line
+      if (!in_draft && line ~ pat) {
+        matched_name = line
+      }
     }
     /"browser_download_url"[[:space:]]*:/ {
-      if (!in_draft && cur_name ~ pat) {
+      if (!in_draft && matched_name != "") {
         url = $0
         sub(/^.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", url)
         sub(/".*$/, "", url)
-        print cur_name "\t" url
+        print matched_name "\t" url
         exit 0
       }
     }
@@ -247,13 +364,29 @@ extract_asset_url() {
 }
 
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/ello-install.XXXXXX")"
+BACKUP_APP=""
+TARGET_APP=""
+DESKTOP_SWAP_COMMITTED=1
+
+restore_desktop_backup() {
+  if [ "$DESKTOP_SWAP_COMMITTED" -eq 0 ] && [ -n "$BACKUP_APP" ] && [ -d "$BACKUP_APP" ] && [ -n "$TARGET_APP" ]; then
+    rm -rf "$TARGET_APP" 2>/dev/null || true
+    mv "$BACKUP_APP" "$TARGET_APP" 2>/dev/null || true
+    BACKUP_APP=""
+    DESKTOP_SWAP_COMMITTED=1
+    log_err "Restored previous macOS desktop bundle at ${TARGET_APP}"
+  fi
+}
+
 cleanup() {
+  restore_desktop_backup
   rm -rf "$TMP_WORK"
 }
 trap cleanup EXIT INT TERM
 
 RELEASE_JSON="${TMP_WORK}/release.json"
-API_ROOT="$(printf '%s' "$API_BASE" | sed 's:/*$::')"
+NIGHTLY_JSON="${TMP_WORK}/nightly.json"
+ASSET_PATTERN="^ello-binaries_.*_${OS}_${ARCH}\\.tar\\.gz$"
 
 if [ -n "$TARGET_VERSION" ]; then
   case "$TARGET_VERSION" in
@@ -269,17 +402,52 @@ if [ -n "$TARGET_VERSION" ]; then
     curl_api "${API_ROOT}/repos/${REPO}/releases/tags/${TARGET_VERSION}" "$RELEASE_JSON" \
       || die "Could not find release '${TARGET_VERSION}' in ${REPO}"
   fi
+  BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "$ASSET_PATTERN")"
 elif [ "$USE_PRE" -eq 1 ]; then
   log_info "Resolving latest pre-release / nightly from ${REPO}..."
   curl_api "${API_ROOT}/repos/${REPO}/releases?per_page=20" "$RELEASE_JSON" \
     || die "Failed to query releases from ${API_ROOT}/repos/${REPO}/releases"
+  BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "$ASSET_PATTERN")"
+  # Also probe /releases/tags/nightly explicitly when absent from the recent releases page,
+  # then pick whichever candidate has the higher SemVer (or nightly if the page had no match).
+  if ! grep -Eq '"tag_name"[[:space:]]*:[[:space:]]*"nightly"' "$RELEASE_JSON"; then
+    if curl_api "${API_ROOT}/repos/${REPO}/releases/tags/nightly" "$NIGHTLY_JSON" 2>/dev/null; then
+      NIGHTLY_MATCH="$(extract_asset_url "$NIGHTLY_JSON" "$ASSET_PATTERN")"
+      if [ -n "$NIGHTLY_MATCH" ]; then
+        if [ -z "$BIN_MATCH" ]; then
+          BIN_MATCH="$NIGHTLY_MATCH"
+        elif command -v python3 >/dev/null 2>&1; then
+          BIN_MATCH="$(
+            ELLO_MATCH_A="$BIN_MATCH" ELLO_MATCH_B="$NIGHTLY_MATCH" ELLO_OS="$OS" ELLO_ARCH="$ARCH" python3 -c '
+import os
+suffix = "_" + os.environ["ELLO_OS"] + "_" + os.environ["ELLO_ARCH"] + ".tar.gz"
+def parse_ver(match_line):
+    name = match_line.split("\t", 1)[0]
+    ver = name[len("ello-binaries_"):] if name.startswith("ello-binaries_") else name
+    if ver.endswith(suffix):
+        ver = ver[:-len(suffix)]
+    ver = ver.lstrip("vV").split("+", 1)[0]
+    core, _, pre = ver.partition("-")
+    parts = core.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return (0, 0, 0, 0, ())
+    pre_ids = tuple((0, int(x)) if x.isdigit() else (1, x) for x in pre.split(".")) if pre else ()
+    return (int(parts[0]), int(parts[1]), int(parts[2]), 1 if not pre else 0, pre_ids)
+a, b = os.environ["ELLO_MATCH_A"], os.environ["ELLO_MATCH_B"]
+print(b if parse_ver(b) > parse_ver(a) else a)
+'
+          )"
+        fi
+      fi
+    fi
+  fi
 else
   log_info "Resolving latest stable release from ${REPO}..."
   curl_api "${API_ROOT}/repos/${REPO}/releases/latest" "$RELEASE_JSON" \
     || die "Failed to query latest stable release (pass --pre if only pre-releases are published)"
+  BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "$ASSET_PATTERN")"
 fi
 
-BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "^ello-binaries_.*_${OS}_${ARCH}\\.tar\\.gz$")"
 [ -n "$BIN_MATCH" ] || die "No binary archive matching ello-binaries_*_${OS}_${ARCH}.tar.gz found in release"
 
 BIN_ASSET_NAME="$(printf '%s' "$BIN_MATCH" | awk -F '\t' '{print $1}')"
@@ -345,16 +513,35 @@ if [ "$WITH_DESKTOP" -eq 1 ]; then
   [ -d "${DESKTOP_STAGE}/Ello.app" ] || die "${DESKTOP_ASSET_NAME} did not contain Ello.app"
   mkdir -p "$DESKTOP_APP_DIR"
   TARGET_APP="${DESKTOP_APP_DIR}/Ello.app"
-  rm -rf "$TARGET_APP"
-  mv "${DESKTOP_STAGE}/Ello.app" "$TARGET_APP"
+
+  if [ -e "$TARGET_APP" ]; then
+    BACKUP_APP="${DESKTOP_APP_DIR}/.Ello.app.bak.$$"
+    rm -rf "$BACKUP_APP"
+    mv "$TARGET_APP" "$BACKUP_APP"
+    DESKTOP_SWAP_COMMITTED=0
+  fi
+
+  if ! mv "${DESKTOP_STAGE}/Ello.app" "$TARGET_APP"; then
+    restore_desktop_backup
+    die "Failed to move Ello.app into ${DESKTOP_APP_DIR}"
+  fi
 
   if command -v xattr >/dev/null 2>&1; then
     xattr -rd com.apple.quarantine "$TARGET_APP" 2>/dev/null || true
   fi
   if command -v codesign >/dev/null 2>&1; then
-    if ! codesign -dv "$TARGET_APP" 2>&1 | grep -q "Authority=Developer ID Application"; then
-      codesign --force --deep -s - "$TARGET_APP"
+    if ! codesign --verify --deep --strict "$TARGET_APP" >/dev/null 2>&1; then
+      if ! codesign --force --deep -s - "$TARGET_APP"; then
+        restore_desktop_backup
+        die "Ad-hoc codesign failed for ${TARGET_APP}"
+      fi
     fi
+  fi
+
+  DESKTOP_SWAP_COMMITTED=1
+  if [ -n "$BACKUP_APP" ] && [ -e "$BACKUP_APP" ]; then
+    rm -rf "$BACKUP_APP"
+    BACKUP_APP=""
   fi
   log_info "Installed macOS desktop app at ${TARGET_APP}"
 fi

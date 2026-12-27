@@ -6,7 +6,9 @@ import type {
 const DEFAULT_GITHUB_REPO = 'LunaY77/ello';
 const DEFAULT_GITHUB_API_BASE = 'https://api.github.com';
 export const DEFAULT_UPDATE_CHECK_DELAY_MS = 5_000;
+export const MAX_UPDATE_RESPONSE_BYTES = 4 * 1024 * 1024;
 const UPDATE_CHECK_REQUEST_TIMEOUT_MS = 10_000;
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
 interface GitHubReleasePayload {
   tag_name?: unknown;
@@ -128,24 +130,166 @@ function extractReleaseVersion(payload: GitHubReleasePayload): string | null {
   return null;
 }
 
-function sanitizeGitHubReleaseUrl(
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '[::1]'
+  );
+}
+
+/**
+ * 校验并规范化 GitHub 仓库标识（`owner/repo`），非法输入回退至默认仓库 `LunaY77/ello`。
+ */
+export function normalizeGitHubRepo(rawRepo: string | undefined): string {
+  const candidate = rawRepo?.trim() ?? '';
+  if (
+    candidate &&
+    GITHUB_REPO_RE.test(candidate) &&
+    !candidate.includes('..')
+  ) {
+    return candidate;
+  }
+  return DEFAULT_GITHUB_REPO;
+}
+
+/**
+ * 校验更新检测所用的 API 基地址：强制 `https:` 协议并禁止携带 userinfo / query / fragment；
+ * 仅允许显式本地回环地址（`http://127.0.0.1` / `http://localhost` / `http://[::1]`）供本地测试注入。
+ */
+export function validateUpdateApiBaseUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed || /[\r\n\t\0]/.test(trimmed)) {
+    return null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    !parsed.hostname
+  ) {
+    return null;
+  }
+  if (parsed.protocol === 'https:') {
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  if (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)) {
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  return null;
+}
+
+/**
+ * 校验 GitHub Release 跳转链接：强制 `https://github.com/<repo>/...` 且禁止 userinfo、非默认端口与路径穿越；
+ * 任一校验不通过时回退到受控的当前仓库 Release 兜底链接，防止外部响应诱导打开第三方仓库。
+ */
+export function sanitizeGitHubReleaseUrl(
   rawUrl: unknown,
   repo: string,
   tagName: string,
 ): string {
-  const fallback = `https://github.com/${repo}/releases/tag/${encodeURIComponent(tagName || 'latest')}`;
+  const safeRepo = normalizeGitHubRepo(repo);
+  const fallback = `https://github.com/${safeRepo}/releases/tag/${encodeURIComponent(tagName || 'latest')}`;
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return fallback;
   }
   try {
     const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol === 'https:' && parsed.hostname === 'github.com') {
-      return parsed.toString();
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname.toLowerCase() !== 'github.com' ||
+      parsed.port !== '' ||
+      parsed.username !== '' ||
+      parsed.password !== ''
+    ) {
+      return fallback;
     }
+    const segments = parsed.pathname.split('/');
+    if (segments.some((seg) => seg === '..')) {
+      return fallback;
+    }
+    const expectedPrefix = `/${safeRepo.toLowerCase()}/releases/`;
+    if (!parsed.pathname.toLowerCase().startsWith(expectedPrefix)) {
+      return fallback;
+    }
+    return parsed.toString();
   } catch {
     // ignore malformed URL
   }
   return fallback;
+}
+
+async function readResponseTextWithLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const rawContentLength = response.headers.get('content-length');
+  if (rawContentLength !== null) {
+    const declaredBytes = Number(rawContentLength.trim());
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore cancel failure
+      }
+      throw new Error(
+        `Update API response exceeds maximum allowed size (${String(maxBytes)} bytes)`,
+      );
+    }
+  }
+
+  if (response.body) {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      for (;;) {
+        const readResult = await reader.read();
+        if (readResult.done) {
+          break;
+        }
+        const rawChunk: unknown = readResult.value;
+        const chunk =
+          rawChunk instanceof Uint8Array
+            ? rawChunk
+            : new TextEncoder().encode(String(rawChunk));
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel();
+          throw new Error(
+            `Update API response exceeds maximum allowed size (${String(maxBytes)} bytes)`,
+          );
+        }
+        chunks.push(chunk);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder('utf-8').decode(merged);
+  }
+
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    throw new Error(
+      `Update API response exceeds maximum allowed size (${String(maxBytes)} bytes)`,
+    );
+  }
+  return text;
 }
 
 export interface DesktopUpdateCheckerOptions {
@@ -174,7 +318,7 @@ export class DesktopUpdateChecker {
   private readonly currentVersion: string;
   private readonly enabled: boolean;
   private readonly repo: string;
-  private readonly apiBaseUrl: string;
+  private readonly apiBaseUrl: string | null;
   private readonly delayMs: number;
   private readonly includePrerelease: boolean;
   private readonly fetchImpl: typeof fetch;
@@ -191,10 +335,10 @@ export class DesktopUpdateChecker {
     const cleanVer = normalizeSemverString(options.currentVersion) || '0.1.0';
     this.currentVersion = cleanVer;
     this.enabled = options.enabled ?? true;
-    this.repo = options.repo?.trim() || DEFAULT_GITHUB_REPO;
-    this.apiBaseUrl = (
-      options.apiBaseUrl?.trim() || DEFAULT_GITHUB_API_BASE
-    ).replace(/\/+$/, '');
+    this.repo = normalizeGitHubRepo(options.repo);
+    this.apiBaseUrl = validateUpdateApiBaseUrl(
+      options.apiBaseUrl?.trim() || DEFAULT_GITHUB_API_BASE,
+    );
     this.delayMs = Math.max(
       0,
       options.delayMs ?? DEFAULT_UPDATE_CHECK_DELAY_MS,
@@ -258,6 +402,13 @@ export class DesktopUpdateChecker {
   }
 
   private async performCheck(): Promise<DesktopUpdateStatus> {
+    if (!this.apiBaseUrl) {
+      this.onLog?.('debug', 'Background update check skipped', {
+        reason: 'Unsafe or non-HTTPS apiBaseUrl',
+      });
+      return this.status;
+    }
+
     const controller = new AbortController();
     this.abortController = controller;
     const timeoutTimer = setTimeout(() => {
@@ -269,7 +420,7 @@ export class DesktopUpdateChecker {
 
     try {
       const endpoint = this.includePrerelease
-        ? `${this.apiBaseUrl}/repos/${this.repo}/releases?per_page=10`
+        ? `${this.apiBaseUrl}/repos/${this.repo}/releases?per_page=20`
         : `${this.apiBaseUrl}/repos/${this.repo}/releases/latest`;
       const response = await this.fetchImpl(endpoint, {
         method: 'GET',
@@ -283,8 +434,32 @@ export class DesktopUpdateChecker {
       if (!response.ok) {
         return this.status;
       }
+      if (this.apiBaseUrl.startsWith('https://') && response.url) {
+        let finalUrl: URL;
+        try {
+          finalUrl = new URL(response.url);
+        } catch {
+          await response.body?.cancel().catch(() => undefined);
+          return this.status;
+        }
+        if (
+          finalUrl.protocol !== 'https:' ||
+          finalUrl.username !== '' ||
+          finalUrl.password !== ''
+        ) {
+          await response.body?.cancel().catch(() => undefined);
+          this.onLog?.('debug', 'Background update check skipped', {
+            reason: 'Blocked HTTPS downgrade on update response redirect',
+          });
+          return this.status;
+        }
+      }
 
-      const rawJson: unknown = await response.json();
+      const rawText = await readResponseTextWithLimit(
+        response,
+        MAX_UPDATE_RESPONSE_BYTES,
+      );
+      const rawJson: unknown = JSON.parse(rawText);
       const candidate = this.pickBestRelease(rawJson);
       const checkedAt = this.now().toISOString();
 

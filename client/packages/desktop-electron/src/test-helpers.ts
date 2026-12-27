@@ -447,6 +447,7 @@ export interface MockElectronRuntimeHandle {
   trayLocale: DesktopLocale;
   mainWindowVisible: boolean;
   mainWindowFocusCount: number;
+  browserWindowCreatedCount: number;
   mainWindowBackgroundColor: string;
   mainWindowTitle: string;
   nativeThemeState: {
@@ -484,6 +485,7 @@ export function createMockElectronRuntime(options?: {
   userDataDir?: string;
   systemDark?: boolean;
   appLocale?: string;
+  whenReadyPromise?: Promise<void>;
 }): MockElectronRuntimeHandle {
   const ipcHandlers = new Map<
     string,
@@ -525,6 +527,7 @@ export function createMockElectronRuntime(options?: {
   let mainWebContents: MockWebContents | null = null;
   let mainWindowVisible = true;
   let mainWindowFocusCount = 0;
+  let browserWindowCreatedCount = 0;
   let mainWindowBackgroundColor = '#0a0a0b';
   let mainWindowTitle = 'Ello';
   const systemDark = options?.systemDark ?? true;
@@ -579,7 +582,7 @@ export function createMockElectronRuntime(options?: {
   };
 
   const app: ElectronApp = {
-    whenReady: () => Promise.resolve(),
+    whenReady: () => options?.whenReadyPromise ?? Promise.resolve(),
     quit: () => {
       quitCalls += 1;
     },
@@ -750,6 +753,7 @@ export function createMockElectronRuntime(options?: {
       },
     },
     createBrowserWindow: (winOpts) => {
+      browserWindowCreatedCount += 1;
       const wc = createMockWebContents();
       mainWebContents = wc;
       mainWindowVisible = true;
@@ -921,6 +925,9 @@ export function createMockElectronRuntime(options?: {
     },
     get mainWindowFocusCount() {
       return mainWindowFocusCount;
+    },
+    get browserWindowCreatedCount() {
+      return browserWindowCreatedCount;
     },
     get mainWindowBackgroundColor() {
       return mainWindowBackgroundColor;

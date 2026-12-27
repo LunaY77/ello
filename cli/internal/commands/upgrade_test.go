@@ -161,6 +161,10 @@ func TestCompareReleaseVersionsSemver(t *testing.T) {
 		{"0.2.0-alpha.1", "0.2.0-alpha.2", -1},
 		{"0.2.0-rc.2", "0.2.0-rc.10", -1},
 		{"0.2.0-alpha.1", "0.2.0-beta.1", -1},
+		{"0.1.0", "0.1.1-nightly.20261227.42", -1},
+		{"0.1.1-nightly.20261227.42", "0.1.1-nightly.20261227.43", -1},
+		{"0.1.1-nightly.20261227.9", "0.1.1-nightly.20261227.10", -1},
+		{"0.1.1-nightly.20261227.42", "0.1.1-nightly.20261227.42", 0},
 		{"0.2.0-nightly.20261226", "0.2.0-nightly.20261227", -1},
 		{"0.2.0+build1", "0.2.0+build2", 0},
 		{"dev", "0.1.0", -1},
@@ -292,7 +296,7 @@ func TestUpgradeSecurityGuards(t *testing.T) {
 		}
 	})
 
-	// 2. Non-loopback cleartext HTTP rejected -> exit code 2
+	// 2. Non-loopback cleartext HTTP rejected -> exit code 2, AND HTTPS sessions forbid downgrade to loopback HTTP
 	t.Run("https_enforced", func(t *testing.T) {
 		t.Setenv("ELLO_UPGRADE_API_BASE", "http://releases.example.com/api")
 		var outBuf, errBuf bytes.Buffer
@@ -300,6 +304,51 @@ func TestUpgradeSecurityGuards(t *testing.T) {
 		var exitErr *ExitError
 		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitValidation {
 			t.Fatalf("expected exit 2 for cleartext non-loopback HTTP, got err=%v stderr=%s", err, errBuf.String())
+		}
+
+		// When allowLoopbackHTTP is false (production HTTPS API base), loopback HTTP downgrade must be rejected.
+		if _, err := validateUpgradeHTTPSURL("http://127.0.0.1:8080/ello.tar.gz", "asset download_url", false); err == nil {
+			t.Fatal("expected HTTPS API mode to refuse loopback http://127.0.0.1 asset downgrade")
+		}
+		if _, err := validateUpgradeHTTPSURL("http://localhost:8080/ello.tar.gz", "redirect target", false); err == nil {
+			t.Fatal("expected HTTPS API mode to refuse loopback http://localhost redirect downgrade")
+		}
+		if _, err := validateUpgradeHTTPSURL("https://objects.githubusercontent.com/asset.tar.gz", "asset download_url", false); err != nil {
+			t.Fatalf("expected valid https asset URL to pass, got %v", err)
+		}
+	})
+
+	// 2b. Archive decompression size and entry count bombs rejected
+	t.Run("archive_limits_enforced", func(t *testing.T) {
+		bigTar := buildTestTarGz(t, []struct {
+			name     string
+			typeflag byte
+			linkname string
+			body     []byte
+		}{
+			{name: "junk.txt", body: bytes.Repeat([]byte("A"), 2048)},
+			{name: "ello", body: []byte("ok")},
+		})
+		if _, err := extractTarGzBinariesWithLimits(bigTar, map[string]bool{"ello": true}, 1024, 10); err == nil {
+			t.Fatal("expected tar.gz exceeding total decompressed byte ceiling to fail")
+		}
+		if _, err := extractTarGzBinariesWithLimits(bigTar, map[string]bool{"ello": true}, 64*1024, 1); err == nil {
+			t.Fatal("expected tar.gz exceeding entry count ceiling to fail")
+		}
+
+		bigZip := buildTestZip(t, []struct {
+			name    string
+			mode    os.FileMode
+			content []byte
+		}{
+			{name: "a.txt", content: []byte("x")},
+			{name: "ello.exe", content: bytes.Repeat([]byte("B"), 2048)},
+		})
+		if _, err := extractZipBinariesWithLimits(bigZip, map[string]bool{"ello.exe": true}, 1024, 10); err == nil {
+			t.Fatal("expected zip exceeding total decompressed byte ceiling to fail")
+		}
+		if _, err := extractZipBinariesWithLimits(bigZip, map[string]bool{"ello.exe": true}, 64*1024, 1); err == nil {
+			t.Fatal("expected zip exceeding entry count ceiling to fail")
 		}
 	})
 
@@ -621,5 +670,275 @@ func TestUpgradeEndToEndReplaceUnixWindowsAndRunningServerGuard(t *testing.T) {
 	}
 	if _, err := os.Stat(winServer + ".old"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected stopped server .old backup to be cleaned up immediately, stat err=%v", err)
+	}
+}
+
+func TestUpgradeNightlyVersionProgressionAndIdempotentTagCheck(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_DATA_DIR", filepath.Join(home, ".ello"))
+
+	nightlyAsset42 := "ello-binaries_0.1.1-nightly.20261227.42_darwin_arm64.tar.gz"
+	nightlyAsset43 := "ello-binaries_0.1.1-nightly.20261227.43_darwin_arm64.tar.gz"
+
+	activeAsset := nightlyAsset42
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/LunaY77/ello/releases/tags/nightly":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:    "nightly",
+				HTMLURL:    "https://github.com/LunaY77/ello/releases/tag/nightly",
+				Prerelease: true,
+				Assets: []githubReleaseAsset{
+					{Name: activeAsset, BrowserDownloadURL: srv.URL + "/dl/" + activeAsset},
+				},
+			})
+		case "/repos/LunaY77/ello/releases":
+			_ = json.NewEncoder(w).Encode([]githubRelease{
+				{
+					TagName:    "v0.1.0",
+					HTMLURL:    "https://github.com/LunaY77/ello/releases/tag/v0.1.0",
+					Prerelease: false,
+					Assets: []githubReleaseAsset{
+						{Name: "ello-binaries_0.1.0_darwin_arm64.tar.gz", BrowserDownloadURL: srv.URL + "/dl/v0.1.0"},
+					},
+				},
+				{
+					TagName:    "nightly",
+					HTMLURL:    "https://github.com/LunaY77/ello/releases/tag/nightly",
+					Prerelease: true,
+					Assets: []githubReleaseAsset{
+						{Name: activeAsset, BrowserDownloadURL: srv.URL + "/dl/" + activeAsset},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	// 1. Base 0.1.0 -> 0.1.1-nightly.20261227.42 reports update_available=true.
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.0")
+	if err := runUpgrade(context.Background(), nil, rt, upgradeOptions{
+		checkOnly:  true,
+		prerelease: true,
+		repo:       defaultUpgradeRepo,
+		goos:       "darwin",
+		goarch:     "arm64",
+		apiBase:    srv.URL,
+	}, "ello upgrade --check --pre"); err != nil {
+		t.Fatalf("0.1.0 -> nightly.42 check failed: %v", err)
+	}
+	var r1 upgradeCheckResponse
+	if err := json.Unmarshal(outBuf.Bytes(), &r1); err != nil {
+		t.Fatalf("decode r1: %v", err)
+	}
+	if !r1.UpdateAvailable || r1.LatestVersion != "0.1.1-nightly.20261227.42" {
+		t.Fatalf("expected update_available=true for 0.1.0 -> 0.1.1-nightly.20261227.42, got %+v", r1)
+	}
+
+	// 2. Same-version installed nightly with `--version nightly` reports update_available=false.
+	outBuf.Reset()
+	errBuf.Reset()
+	rtSame := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.1-nightly.20261227.42")
+	if err := runUpgrade(context.Background(), nil, rtSame, upgradeOptions{
+		checkOnly: true,
+		version:   "nightly",
+		repo:      defaultUpgradeRepo,
+		goos:      "darwin",
+		goarch:    "arm64",
+		apiBase:   srv.URL,
+	}, "ello upgrade --check --version nightly"); err != nil {
+		t.Fatalf("same-version --version nightly check failed: %v", err)
+	}
+	var r2 upgradeCheckResponse
+	if err := json.Unmarshal(outBuf.Bytes(), &r2); err != nil {
+		t.Fatalf("decode r2: %v", err)
+	}
+	if r2.UpdateAvailable {
+		t.Fatalf("expected update_available=false when already on 0.1.1-nightly.20261227.42, got %+v", r2)
+	}
+
+	// 3. Same-day monotonic run 42 -> 43 reports update_available=true.
+	activeAsset = nightlyAsset43
+	outBuf.Reset()
+	errBuf.Reset()
+	if err := runUpgrade(context.Background(), nil, rtSame, upgradeOptions{
+		checkOnly:  true,
+		prerelease: true,
+		repo:       defaultUpgradeRepo,
+		goos:       "darwin",
+		goarch:     "arm64",
+		apiBase:    srv.URL,
+	}, "ello upgrade --check --pre"); err != nil {
+		t.Fatalf("nightly.42 -> nightly.43 check failed: %v", err)
+	}
+	var r3 upgradeCheckResponse
+	if err := json.Unmarshal(outBuf.Bytes(), &r3); err != nil {
+		t.Fatalf("decode r3: %v", err)
+	}
+	if !r3.UpdateAvailable || r3.LatestVersion != "0.1.1-nightly.20261227.43" {
+		t.Fatalf("expected update_available=true for run 42 -> 43, got %+v", r3)
+	}
+}
+
+func TestUpgradePreFallbackToNightlyTagEndpoint(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_DATA_DIR", filepath.Join(home, ".ello"))
+
+	nightlyAsset := "ello-binaries_0.1.1-nightly.20261227.42_darwin_arm64.tar.gz"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/repos/LunaY77/ello/releases":
+			// Simulate /releases page containing only older stable release without nightly.
+			_ = json.NewEncoder(w).Encode([]githubRelease{
+				{
+					TagName:    "v0.1.0",
+					HTMLURL:    "https://github.com/LunaY77/ello/releases/tag/v0.1.0",
+					Prerelease: false,
+					Assets: []githubReleaseAsset{
+						{Name: "ello-binaries_0.1.0_darwin_arm64.tar.gz", BrowserDownloadURL: srv.URL + "/dl/v0.1.0"},
+					},
+				},
+			})
+		case "/repos/LunaY77/ello/releases/tags/nightly":
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName:    "nightly",
+				HTMLURL:    "https://github.com/LunaY77/ello/releases/tag/nightly",
+				Prerelease: true,
+				Assets: []githubReleaseAsset{
+					{Name: nightlyAsset, BrowserDownloadURL: srv.URL + "/dl/" + nightlyAsset},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.0")
+	if err := runUpgrade(context.Background(), nil, rt, upgradeOptions{
+		checkOnly:  true,
+		prerelease: true,
+		repo:       defaultUpgradeRepo,
+		goos:       "darwin",
+		goarch:     "arm64",
+		apiBase:    srv.URL,
+	}, "ello upgrade --check --pre"); err != nil {
+		t.Fatalf("--pre nightly fallback failed: %v", err)
+	}
+	var res upgradeCheckResponse
+	if err := json.Unmarshal(outBuf.Bytes(), &res); err != nil {
+		t.Fatalf("decode res: %v", err)
+	}
+	if !res.UpdateAvailable || res.TagName != "nightly" || res.LatestVersion != "0.1.1-nightly.20261227.42" {
+		t.Fatalf("expected nightly 0.1.1-nightly.20261227.42 from fallback tag query, got %+v", res)
+	}
+}
+
+func TestUpgradeArchiveDirectoryAndErrorCodeHardening(t *testing.T) {
+	// 1. Unsafe directory entries (absolute, Windows drive-qualified, traversal) must be rejected in both tar.gz and zip.
+	badDirs := []string{"/etc/", "C:/Windows/", "../escape/", "/"}
+	for _, dirName := range badDirs {
+		var tarBuf bytes.Buffer
+		gzw := gzip.NewWriter(&tarBuf)
+		tw := tar.NewWriter(gzw)
+		if err := tw.WriteHeader(&tar.Header{Name: dirName, Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+			t.Fatalf("write tar dir %q: %v", dirName, err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatalf("close tar: %v", err)
+		}
+		if err := gzw.Close(); err != nil {
+			t.Fatalf("close gzip: %v", err)
+		}
+		if _, err := extractTarGzBinaries(tarBuf.Bytes(), map[string]bool{"ello": true}); err == nil {
+			t.Fatalf("expected tar directory %q to be rejected", dirName)
+		}
+
+		var zipBuf bytes.Buffer
+		zw := zip.NewWriter(&zipBuf)
+		hdr := &zip.FileHeader{Name: dirName, Method: zip.Store}
+		hdr.SetMode(os.ModeDir | 0o755)
+		if _, err := zw.CreateHeader(hdr); err != nil {
+			t.Fatalf("write zip dir %q: %v", dirName, err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatalf("close zip: %v", err)
+		}
+		if _, err := extractZipBinaries(zipBuf.Bytes(), map[string]bool{"ello": true}); err == nil {
+			t.Fatalf("expected zip directory %q to be rejected", dirName)
+		}
+	}
+
+	// 2. Upstream archive decompression & entry-count limits must report output.CodeUpstreamError (not CodePayloadTooLarge).
+	bigTar := buildTestTarGz(t, []struct {
+		name     string
+		typeflag byte
+		linkname string
+		body     []byte
+	}{
+		{name: "ello", typeflag: tar.TypeReg, body: bytes.Repeat([]byte("A"), 2048)},
+	})
+	_, err := extractTarGzBinariesWithLimits(bigTar, map[string]bool{"ello": true}, 1024, 10)
+	if err == nil {
+		t.Fatal("expected tar size limit error")
+	}
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.0")
+	_ = rt.HandleError(err, "ello upgrade")
+	prob := decodeProblemDetail(t, errBuf.String())
+	if prob.Code != output.CodeUpstreamError {
+		t.Fatalf("expected %s for upstream archive limit, got %+v", output.CodeUpstreamError, prob)
+	}
+
+	// 3. CheckRedirect must strip Authorization on scheme/host mismatch and block HTTPS->HTTP downgrade.
+	client := newUpgradeHTTPClient("https", "api.github.com", false)
+	prevReq, _ := http.NewRequest(http.MethodGet, "https://api.github.com/repos/LunaY77/ello/releases/latest", nil)
+	prevReq.Header.Set("Authorization", "Bearer secret-token")
+
+	downgradeReq, _ := http.NewRequest(http.MethodGet, "http://api.github.com/repos/LunaY77/ello/releases/latest", nil)
+	downgradeReq.Header.Set("Authorization", "Bearer secret-token")
+	if err := client.CheckRedirect(downgradeReq, []*http.Request{prevReq}); err == nil {
+		t.Fatal("expected HTTPS->HTTP redirect downgrade to be rejected")
+	}
+
+	crossHostReq, _ := http.NewRequest(http.MethodGet, "https://objects.githubusercontent.com/asset.tar.gz", nil)
+	crossHostReq.Header.Set("Authorization", "Bearer secret-token")
+	if err := client.CheckRedirect(crossHostReq, []*http.Request{prevReq}); err != nil {
+		t.Fatalf("expected HTTPS cross-host asset redirect to succeed, got %v", err)
+	}
+	if got := crossHostReq.Header.Get("Authorization"); got != "" {
+		t.Fatalf("expected Authorization header to be stripped on cross-host redirect, got %q", got)
+	}
+
+	// Even when allowLoopbackHTTP is true, CheckRedirect must block HTTPS->HTTP downgrade and strip auth on scheme mismatch.
+	loopbackClient := newUpgradeHTTPClient("https", "127.0.0.1:8443", true)
+	loopbackPrev, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:8443/api", nil)
+	loopbackDowngrade, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8443/dl", nil)
+	loopbackDowngrade.Header.Set("Authorization", "Bearer secret-token")
+	if err := loopbackClient.CheckRedirect(loopbackDowngrade, []*http.Request{loopbackPrev}); err == nil {
+		t.Fatal("expected HTTPS->HTTP downgrade on loopback to be rejected")
+	}
+
+	// 4. resolveTargetCLIExecutable ignores any ELLO_UPGRADE_TARGET_BIN env var.
+	hijackPath := filepath.Join(t.TempDir(), "hijack-bin")
+	t.Setenv("ELLO_UPGRADE_TARGET_BIN", hijackPath)
+	resolved, err := resolveTargetCLIExecutable("")
+	if err != nil {
+		t.Fatalf("resolveTargetCLIExecutable failed: %v", err)
+	}
+	if resolved == hijackPath {
+		t.Fatalf("resolveTargetCLIExecutable must not honor ELLO_UPGRADE_TARGET_BIN (%q)", hijackPath)
 	}
 }
