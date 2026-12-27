@@ -155,29 +155,76 @@ func sanitizeUntrustedEventFenceContent(text, nonce string) string {
 	return out
 }
 
+const (
+	maxPromptDigestFailedChecks = 10
+	maxPromptDigestReviews      = 8
+)
+
+// sanitizeCaseInsensitiveMarker replaces every ASCII case-insensitive match of
+// markerLower in src with replacement by scanning raw UTF-8 bytes directly.
+//
+// Security invariant: never index or slice src using byte offsets computed on
+// strings.ToLower(src), because Unicode case folding can change UTF-8 byte
+// lengths (e.g., U+023A 'Ⱥ' 2->3 bytes, U+212A 'K' 3->1 byte), causing out-of-
+// bounds panics, corrupted UTF-8, or security-fence escapes. Since all fence
+// markers are pure ASCII (bytes < 0x80) and UTF-8 multi-byte sequences contain
+// only bytes >= 0x80, byte-level ASCII folding cannot split multi-byte runes.
 func sanitizeCaseInsensitiveMarker(src, markerLower, replacement string) string {
 	if src == "" || markerLower == "" {
 		return src
 	}
-	needle := strings.ToLower(markerLower)
-	lower := strings.ToLower(src)
-	if !strings.Contains(lower, needle) {
+	needle := foldASCIIBytesToLower(markerLower)
+	if len(needle) == 0 || len(src) < len(needle) {
 		return src
 	}
+	first := needle[0]
 	var b strings.Builder
-	b.Grow(len(src) + 16)
-	cursor := 0
-	for cursor < len(src) {
-		idx := strings.Index(lower[cursor:], needle)
-		if idx < 0 {
-			b.WriteString(src[cursor:])
-			break
+	lastCopied := 0
+	for i := 0; i <= len(src)-len(needle); {
+		if foldASCIIByte(src[i]) == first && matchASCIIFoldAt(src, i, needle) {
+			if b.Len() == 0 {
+				b.Grow(len(src) + 16)
+			}
+			b.WriteString(src[lastCopied:i])
+			b.WriteString(replacement)
+			i += len(needle)
+			lastCopied = i
+			continue
 		}
-		b.WriteString(src[cursor : cursor+idx])
-		b.WriteString(replacement)
-		cursor += idx + len(needle)
+		i++
 	}
+	if lastCopied == 0 {
+		return src
+	}
+	b.WriteString(src[lastCopied:])
 	return b.String()
+}
+
+func foldASCIIByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func foldASCIIBytesToLower(s string) string {
+	buf := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		buf[i] = foldASCIIByte(s[i])
+	}
+	return string(buf)
+}
+
+func matchASCIIFoldAt(src string, pos int, needleLower string) bool {
+	if pos+len(needleLower) > len(src) {
+		return false
+	}
+	for j := 0; j < len(needleLower); j++ {
+		if foldASCIIByte(src[pos+j]) != needleLower[j] {
+			return false
+		}
+	}
+	return true
 }
 
 type promptWakeupEnvelope struct {
@@ -259,8 +306,13 @@ func formatUntrustedWakeupDigest(redactedPayload json.RawMessage, redactor ports
 
 	if len(w.FailedChecks) > 0 {
 		total := max(w.TotalFailedChecks, len(w.FailedChecks))
-		fmt.Fprintf(&b, "Failed Checks (%d/%d):\n", len(w.FailedChecks), total)
-		for i, chk := range w.FailedChecks {
+		checksToRender := w.FailedChecks
+		if len(checksToRender) > maxPromptDigestFailedChecks {
+			checksToRender = checksToRender[:maxPromptDigestFailedChecks]
+		}
+		omitted := max(w.FailedChecksOmitted, total-len(checksToRender))
+		fmt.Fprintf(&b, "Failed Checks (%d/%d):\n", len(checksToRender), total)
+		for i, chk := range checksToRender {
 			name := clean(chk.Name, 120)
 			conc := clean(chk.Conclusion, 32)
 			fmt.Fprintf(&b, "  %d. %s [conclusion=%s]", i+1, name, conc)
@@ -272,15 +324,20 @@ func formatUntrustedWakeupDigest(redactedPayload json.RawMessage, redactor ports
 			}
 			b.WriteByte('\n')
 		}
-		if w.FailedChecksOmitted > 0 {
-			fmt.Fprintf(&b, "  ... %d additional failed checks omitted\n", w.FailedChecksOmitted)
+		if omitted > 0 {
+			fmt.Fprintf(&b, "  ... %d additional failed checks omitted\n", omitted)
 		}
 	}
 
 	if len(w.Reviews) > 0 {
 		total := max(w.TotalReviews, len(w.Reviews))
-		fmt.Fprintf(&b, "Actionable Reviews & Unresolved Threads (%d/%d):\n", len(w.Reviews), total)
-		for i, rev := range w.Reviews {
+		reviewsToRender := w.Reviews
+		if len(reviewsToRender) > maxPromptDigestReviews {
+			reviewsToRender = reviewsToRender[:maxPromptDigestReviews]
+		}
+		omitted := max(w.ReviewsOmitted, total-len(reviewsToRender))
+		fmt.Fprintf(&b, "Actionable Reviews & Unresolved Threads (%d/%d):\n", len(reviewsToRender), total)
+		for i, rev := range reviewsToRender {
 			author := clean(rev.Author, 80)
 			st := clean(rev.State, 40)
 			fmt.Fprintf(&b, "  %d. @%s [%s]", i+1, author, st)
@@ -295,8 +352,8 @@ func formatUntrustedWakeupDigest(redactedPayload json.RawMessage, redactor ports
 			}
 			b.WriteByte('\n')
 		}
-		if w.ReviewsOmitted > 0 {
-			fmt.Fprintf(&b, "  ... %d additional review items omitted\n", w.ReviewsOmitted)
+		if omitted > 0 {
+			fmt.Fprintf(&b, "  ... %d additional review items omitted\n", omitted)
 		}
 	}
 

@@ -13,7 +13,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/service/bot/inbox"
 	"github.com/LunaY77/ello/server/biz/service/bot/workitem"
@@ -688,7 +690,8 @@ func TestFeishuNeedsYouBotOfferApproveRejectAndDesktopAlreadyResolvedRace(t *tes
 		t.Fatalf("onFrame reject offer2: %v", err)
 	}
 	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
-		return strings.Contains(r.payload.Text, "✓ 已确认：拒绝创建 Bot temp_helper（备注：暂不需要新增角色），会话继续执行。")
+		return strings.Contains(r.payload.Text, "✓ 已拒绝该提案（拒绝创建 Bot temp_helper（备注：暂不需要新增角色））。") &&
+			!strings.Contains(r.payload.Text, "会话继续执行")
 	})
 	offerView2, err := h.rt.domains.inboxSvc.GetItem(ctx, offer2.InboxItemID)
 	if err != nil || offerView2.State != inbox.StateRejected {
@@ -783,6 +786,257 @@ func TestFeishuNeedsYouBotOfferApproveRejectAndDesktopAlreadyResolvedRace(t *tes
 	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
 		return strings.Contains(r.payload.Text, "NORMAL_CHAT_PASSTHROUGH_OK")
 	})
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID)
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.desktopSID)
+}
+
+func TestFeishuNeedsYouSecurityAndEdgeCaseRegressions(t *testing.T) {
+	ctx := context.Background()
+	h := setupFeishuNeedsYouHarness(t)
+
+	// 1. P1 #6: stripLeadingMentionedBot with Unicode case-folding length changes
+	// ('Ⱥ' 2->3 bytes, 'K' 3->1 byte) must never panic and must keep valid UTF-8.
+	unicodeBots := []*model.Bot{
+		{ID: "bot_u1", Name: "ȺBot", NameKey: "ⱥbot"},
+		{ID: "bot_u2", Name: "KBot", NameKey: "kbot"},
+	}
+	if gotBot, rest := stripLeadingMentionedBot("@ȺBot 1", unicodeBots); gotBot == nil || gotBot.ID != "bot_u1" || rest != "1" || !utf8.ValidString(rest) {
+		t.Fatalf("unexpected @ȺBot strip result: bot=%v rest=%q", gotBot, rest)
+	}
+	if _, rest := stripLeadingMentionedBot("@Ⱥ", unicodeBots); !utf8.ValidString(rest) {
+		t.Fatalf("unexpected invalid UTF-8 from @Ⱥ strip: %q", rest)
+	}
+	if gotBot, rest := stripLeadingMentionedBot("@KBot：1", unicodeBots); gotBot == nil || gotBot.ID != "bot_u2" || rest != "1" {
+		t.Fatalf("unexpected @KBot strip result: bot=%v rest=%q", gotBot, rest)
+	}
+
+	// 2. P1 #5: Single pending choice reply "1：15 分钟后执行" parses as option 1 + note
+	// "15 分钟后执行" (never misclassified as multi-question syntax with option 15 out-of-range).
+	colonAsk, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: h.desktopSID,
+	}, workitem.AskOnWorkItemInput{
+		Question: "选择定时任务策略？",
+		Options: []workitem.AskOption{
+			{ID: "opt_delay", Label: "延迟执行"},
+			{ID: "opt_now", Label: "立即执行"},
+		},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem colonAsk: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "选择定时任务策略？")
+	})
+
+	// 3. P1 #3: While desktopSID has a pending choice (Tier-2 pushed to Feishu DM),
+	// normal Feishu DM chat must NOT hijack or free-text resolve desktopSID's choice!
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_normal_chat_with_desktop_pending",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"normal-chat-after-approvals"}`,
+	}); err != nil {
+		t.Fatalf("onFrame normal chat while desktop choice pending: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "NORMAL_CHAT_PASSTHROUGH_OK")
+	})
+	colonStillPending, err := h.rt.domains.inboxSvc.GetItem(ctx, colonAsk.InboxItem.ID)
+	if err != nil || colonStillPending.State != inbox.StatePending {
+		t.Fatalf("normal Feishu DM chat must never resolve Tier-2 desktop pending choice, got %+v err=%v", colonStillPending, err)
+	}
+
+	// Now resolve colonAsk with "1：15 分钟后执行".
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_single_colon_note",
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1：15 分钟后执行"}`,
+	}); err != nil {
+		t.Fatalf("onFrame 1：15 分钟后执行: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "延迟执行（备注：15 分钟后执行）")
+	})
+	colonResolved, err := h.rt.domains.inboxSvc.GetItem(ctx, colonAsk.InboxItem.ID)
+	if err != nil || colonResolved.State != inbox.StateResolved {
+		t.Fatalf("expected colonAsk resolved via option 1 + note, got %+v err=%v", colonResolved, err)
+	}
+
+	// 4. P1 #4: Narrow isStrictQuickReplyAttempt & 5-minute window on findJustResolvedPromptItem.
+	// Natural sentences right after resolution must NOT trigger needsYouAlreadyDoneText!
+	for _, phrase := range []string{"1 月份的报表帮我拉一下", "2 点开会", "OK 帮我查日志"} {
+		if isStrictQuickReplyAttempt(colonResolved, phrase) {
+			t.Fatalf("natural sentence %q must NOT match isStrictQuickReplyAttempt", phrase)
+		}
+	}
+	if !isStrictQuickReplyAttempt(colonResolved, "1") || !isStrictQuickReplyAttempt(colonResolved, "1,2") || !isStrictQuickReplyAttempt(colonResolved, "批准") {
+		t.Fatalf("expected strict bare approval inputs to match isStrictQuickReplyAttempt")
+	}
+
+	// Backdate resolved_at beyond 5 minutes -> bare "1" is no longer intercepted by findJustResolvedPromptItem.
+	staleTime := dal.FormatISO(h.rt.DB.Now().Add(-10 * time.Minute))
+	if err := h.rt.DB.WriterDB.Model(&model.InboxItem{}).
+		Where("id = ?", colonAsk.InboxItem.ID).
+		Update("resolved_at", staleTime).Error; err != nil {
+		t.Fatalf("backdate resolved_at: %v", err)
+	}
+	var botRow model.Bot
+	if err := h.rt.DB.ReaderDB.Where("id = ?", h.botID).First(&botRow).Error; err != nil {
+		t.Fatalf("load bot: %v", err)
+	}
+	if stale := h.coord.findJustResolvedPromptItem(ctx, h.connID, "ou_owner_ny", map[string]*model.Bot{h.botID: &botRow}); stale != nil {
+		t.Fatalf("expected resolved item older than 5m to return nil from findJustResolvedPromptItem, got %+v", stale)
+	}
+
+	// 5. P1 #2: Quoted non-command text on KindBotOffer sends friendly format hint (err==nil, item stays pending),
+	// and non-retryable conflict error (duplicate bot name) sends concise failure notice with err==nil (no WS retry storm).
+	offerDup, err := h.rt.Sessions.CreateBotOffer(ctx, h.feishuSID, h.botID, nil, sessionsvc.BotCreateOfferRequest{
+		Name: "dup_conflict_bot",
+		Role: "冲突回归测试",
+	})
+	if err != nil {
+		t.Fatalf("CreateBotOffer dup_conflict_bot: %v", err)
+	}
+	offerDupPrompt := h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "dup_conflict_bot")
+	})
+
+	// 5a. Quoted non-command question -> format hint, no error, stays pending.
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_quote_offer_question",
+		ParentID:     offerDupPrompt.messageID,
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"这个 Bot 需要什么权限？"}`,
+	}); err != nil {
+		t.Fatalf("quoted non-command on bot_offer must return nil err: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "请回复 1（批准创建）或 2（拒绝提案）") &&
+			r.payload.Metadata["inbound_message_id"] == "om_quote_offer_question"
+	})
+	dupStillPending, _ := h.rt.domains.inboxSvc.GetItem(ctx, offerDup.InboxItemID)
+	if dupStillPending == nil || dupStillPending.State != inbox.StatePending {
+		t.Fatalf("quoted question on bot_offer must leave item pending, got %+v", dupStillPending)
+	}
+
+	// 5b. Pre-create a Bot with identical name_key so ResolveBotOfferByID fails with non-retryable conflict.
+	now := h.rt.DB.NowISO()
+	if err := h.rt.DB.WriterDB.Create(&model.Bot{
+		ID:               "bot_preexisting_dup",
+		Name:             "dup_conflict_bot",
+		NameKey:          "dup_conflict_bot",
+		DefaultHarnessID: "native",
+		WhoCanAsk:        "owner_only",
+		Enabled:          1,
+		Revision:         1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
+	}).Error; err != nil {
+		t.Fatalf("seed conflicting bot: %v", err)
+	}
+	if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+		SenderOpenID: "ou_owner_ny",
+		MessageID:    "om_quote_offer_conflict",
+		ParentID:     offerDupPrompt.messageID,
+		MessageType:  "text",
+		ChatType:     "p2p",
+		Content:      `{"text":"1"}`,
+	}); err != nil {
+		t.Fatalf("non-retryable conflict error must be ACKed with nil err (no WS retry storm), got %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return strings.Contains(r.payload.Text, "操作未完成：") &&
+			r.payload.Metadata["inbound_message_id"] == "om_quote_offer_conflict"
+	})
+
+	// 6. P1 #7: locateChoiceWakeSubmission never replays a historical completed Run when no new Run exists.
+	if err := h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID); err != nil {
+		t.Fatalf("WaitActiveRun: %v", err)
+	}
+	latestRunID := h.coord.lookupLatestRunIDForSession(ctx, h.feishuSID)
+	if latestRunID == "" {
+		t.Fatalf("expected existing completed run on feishuSID")
+	}
+	if subRes, ok := h.coord.locateChoiceWakeSubmission(
+		ctx, h.feishuSID, "", latestRunID, "wicmt_none", h.rt.DB.NowISO(), "durable_resume", nil,
+	); ok {
+		t.Fatalf("locateChoiceWakeSubmission must never return historical run %q, got %+v", latestRunID, subRes)
+	}
+
+	// 7. P2 #8: DispatchInboxItem respects Outbox exponential backoff (Attempts > 0, NextRetryAt != nil).
+	backoffAsk, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+		BotID:     h.botID,
+		SessionID: h.desktopSID,
+	}, workitem.AskOnWorkItemInput{
+		Question: "验证退避保护？",
+		Options:  []workitem.AskOption{{ID: "b1", Label: "是"}, {ID: "b2", Label: "否"}},
+	}, h.rt.domains.askWaiters)
+	if err != nil {
+		t.Fatalf("AskOnWorkItem backoffAsk: %v", err)
+	}
+	h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "验证退避保护？")
+	})
+	idemKey := fmt.Sprintf("needs_you:%s:%s:rev1", h.connID, backoffAsk.InboxItem.ID)
+	futureRetry := dal.FormatISO(h.rt.DB.Now().Add(2 * time.Minute))
+	if err := h.rt.DB.WriterDB.Model(&model.OutboxItem{}).
+		Where("idem_key = ?", idemKey).
+		Updates(map[string]any{
+			"status":        string(conncore.OutboxStatusPending),
+			"attempts":      1,
+			"next_retry_at": futureRetry,
+		}).Error; err != nil {
+		t.Fatalf("simulate backoff outbox row: %v", err)
+	}
+	beforeCount := h.feishuAPI.countMatching(func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "验证退避保护？")
+	})
+	h.coord.DispatchInboxItem(ctx, backoffAsk.InboxItem.ID)
+	afterCount := h.feishuAPI.countMatching(func(r recordedFeishuOutbound) bool {
+		return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "验证退避保护？")
+	})
+	if afterCount != beforeCount {
+		t.Fatalf("DispatchInboxItem must not bypass exponential backoff (before=%d after=%d)", beforeCount, afterCount)
+	}
+
+	// 8. P2 #12b: Quoted reply targeting a Bot revoked from ConnectorBotACL is silently consumed
+	// and never leaks "1" into normal chat on default_bot_id.
+	var runsBeforeACL int64
+	h.rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", h.feishuSID).Count(&runsBeforeACL)
+	if err := h.rt.DB.WriterDB.Where("connector_id = ? AND bot_id = ?", h.connID, h.botID).
+		Delete(&model.ConnectorBotACL{}).Error; err != nil {
+		t.Fatalf("revoke bot ACL: %v", err)
+	}
+	if _, _, handled, err := h.coord.handleQuotedInboxReply(
+		ctx,
+		&model.Connector{ID: h.connID, Kind: feishu.KindFeishu},
+		conncore.InboundMessage{
+			ConnectorID: h.connID,
+			PeerID:      "ou_owner_ny",
+			MessageID:   "om_revoked_acl",
+			ReplyToID:   &offerDupPrompt.messageID,
+			Text:        "1",
+		},
+		conncore.PeerKindDM,
+		nil,
+		map[string]*model.Bot{},
+		offerDup.InboxItemID,
+		"1",
+	); err != nil || !handled {
+		t.Fatalf("expected quoted reply for ACL-revoked bot to return handled=true, err=nil; got handled=%v err=%v", handled, err)
+	}
+	var runsAfterACL int64
+	h.rt.DB.ReaderDB.Model(&model.Run{}).Where("session_id = ?", h.feishuSID).Count(&runsAfterACL)
+	if runsAfterACL != runsBeforeACL {
+		t.Fatalf("revoked-ACL quoted reply must not spawn normal chat run (before=%d after=%d)", runsBeforeACL, runsAfterACL)
+	}
+
 	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID)
 	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.desktopSID)
 }

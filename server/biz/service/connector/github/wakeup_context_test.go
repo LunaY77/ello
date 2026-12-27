@@ -509,3 +509,135 @@ func TestWatchPollerIdleETag304ZeroExtraCallsAndFailureEnrichment(t *testing.T) 
 		t.Fatalf("expected failing check details in polled wakeup, got %+v", wake.FailedChecks)
 	}
 }
+
+func TestEnrichEventsForWakeupGHESGraphQLPerPage100AndDegradedFlags(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openGHTestDB(t)
+	vault, err := core.NewAESGCMVault(db, []byte("gh-ghes-test-key"))
+	if err != nil {
+		t.Fatalf("NewAESGCMVault: %v", err)
+	}
+	secrets, err := core.NewPluggableSecretStore(vault)
+	if err != nil {
+		t.Fatalf("NewPluggableSecretStore: %v", err)
+	}
+	patRef, err := secrets.Put(ctx, "gh:ghes:pat", "ghp_ghes_token_999")
+	if err != nil {
+		t.Fatalf("secrets.Put: %v", err)
+	}
+
+	// 1. GHES host ("ghe.corp.internal") uses /api/v3 for REST and /api/graphql for GraphQL,
+	// and check-runs requests include per_page=100.
+	var (
+		sawCheckRunsPerPage100 atomic.Bool
+		sawAPIGraphQL          atomic.Bool
+		sawBadV3GraphQL        atomic.Bool
+		statusFailMode         atomic.Bool
+		reviewThreadsFailMode  atomic.Bool
+	)
+	transport := rtFunc(func(req *http.Request) (*http.Response, error) {
+		headers := make(http.Header)
+		headers.Set("Content-Type", "application/json")
+		headers.Set("X-RateLimit-Limit", "5000")
+		headers.Set("X-RateLimit-Remaining", "4990")
+
+		switch req.URL.Path {
+		case "/api/v3/repos/corp/app/pulls/77":
+			body := `{"number":77,"title":"GHES PR","html_url":"https://ghe.corp.internal/corp/app/pull/77","state":"open","mergeable":true,"head":{"sha":"ghes77sha"},"base":{"ref":"dev"}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+
+		case "/api/v3/repos/corp/app/commits/ghes77sha/check-runs":
+			if req.URL.Query().Get("per_page") == "100" {
+				sawCheckRunsPerPage100.Store(true)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"check_runs":[]}`))}, nil
+
+		case "/api/v3/repos/corp/app/commits/ghes77sha/status":
+			if statusFailMode.Load() {
+				return &http.Response{StatusCode: http.StatusInternalServerError, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"message":"err"}`))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"statuses":[]}`))}, nil
+
+		case "/api/v3/repos/corp/app/pulls/77/reviews":
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`[]`))}, nil
+
+		case "/api/v3/graphql":
+			sawBadV3GraphQL.Store(true)
+			return &http.Response{StatusCode: http.StatusNotFound, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{}`))}, nil
+
+		case "/api/graphql":
+			sawAPIGraphQL.Store(true)
+			if reviewThreadsFailMode.Load() {
+				return &http.Response{StatusCode: http.StatusInternalServerError, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"errors":[{"message":"boom"}]}`))}, nil
+			}
+			body := `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":false,"path":"pkg/ghes.go","line":42,"comments":{"nodes":[{"author":{"login":"ghes-reviewer"},"body":"Handle GHES timeout","url":"https://ghe.corp.internal/corp/app/pull/77#discussion_r1"}]}}]}}}}}`
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+
+		case "/api/v3/repos/corp/app/pulls/77/comments":
+			if reviewThreadsFailMode.Load() {
+				return &http.Response{StatusCode: http.StatusInternalServerError, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{"message":"err"}`))}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`[]`))}, nil
+
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Header: headers, Body: io.NopCloser(bytes.NewBufferString(`{}`))}, nil
+		}
+	})
+
+	ghClient := gh.NewGitHubHTTPClient(&http.Client{Transport: transport}, nil, nil)
+	svc := gh.NewGitHubService(db, nil, ghClient, nil)
+
+	sha77 := "ghes77sha"
+	ev := gh.NormalizedEvent{
+		EventType: "github.pr_review_submitted",
+		Host:      "ghe.corp.internal",
+		Owner:     "corp",
+		Repo:      "app",
+		Number:    77,
+		Subject:   "corp/app#77",
+		HeadSHA:   &sha77,
+		Extra:     map[string]string{"review_state": "changes_requested"},
+	}
+	enriched := svc.EnrichEventsForWakeup(ctx, []gh.NormalizedEvent{ev}, gh.EnrichWakeupOptions{
+		AuthMode:  gh.GitHubAuthPAT,
+		Secrets:   secrets,
+		SecretRef: &patRef,
+	})
+	if !sawCheckRunsPerPage100.Load() {
+		t.Fatalf("expected /commits/{sha}/check-runs to pass per_page=100")
+	}
+	if !sawAPIGraphQL.Load() || sawBadV3GraphQL.Load() {
+		t.Fatalf("expected GHES GraphQL to hit /api/graphql (not /api/v3/graphql); api=%v v3=%v",
+			sawAPIGraphQL.Load(), sawBadV3GraphQL.Load())
+	}
+	if enriched[0].Wakeup == nil || enriched[0].Wakeup.PartialDegraded {
+		t.Fatalf("expected clean non-degraded GHES wakeup, got %+v", enriched[0].Wakeup)
+	}
+	if len(enriched[0].Wakeup.Reviews) != 1 || enriched[0].Wakeup.Reviews[0].Location != "pkg/ghes.go:42" {
+		t.Fatalf("expected GHES GraphQL unresolved thread at pkg/ghes.go:42, got %+v", enriched[0].Wakeup.Reviews)
+	}
+
+	// 2. Commit /status failure marks PartialDegraded=true.
+	statusFailMode.Store(true)
+	degradedStatus := svc.EnrichEventsForWakeup(ctx, []gh.NormalizedEvent{ev}, gh.EnrichWakeupOptions{
+		AuthMode:  gh.GitHubAuthPAT,
+		Secrets:   secrets,
+		SecretRef: &patRef,
+	})
+	if degradedStatus[0].Wakeup == nil || !degradedStatus[0].Wakeup.PartialDegraded {
+		t.Fatalf("expected /status failure to set PartialDegraded=true, got %+v", degradedStatus[0].Wakeup)
+	}
+
+	// 3. GraphQL + REST review comments double failure marks PartialDegraded=true.
+	statusFailMode.Store(false)
+	reviewThreadsFailMode.Store(true)
+	degradedThreads := svc.EnrichEventsForWakeup(ctx, []gh.NormalizedEvent{ev}, gh.EnrichWakeupOptions{
+		AuthMode:  gh.GitHubAuthPAT,
+		Secrets:   secrets,
+		SecretRef: &patRef,
+	})
+	if degradedThreads[0].Wakeup == nil || !degradedThreads[0].Wakeup.PartialDegraded {
+		t.Fatalf("expected GraphQL + REST review comments double failure to set PartialDegraded=true, got %+v", degradedThreads[0].Wakeup)
+	}
+}

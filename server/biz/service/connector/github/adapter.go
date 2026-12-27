@@ -25,8 +25,9 @@ import (
 )
 
 const (
-	githubWebhookDeliveryCap = 4096
-	githubWebhookIdemTTL     = 24 * time.Hour
+	githubWebhookDeliveryCap   = 4096
+	githubWebhookIdemTTL       = 24 * time.Hour
+	githubWebhookEnrichTimeout = 4 * time.Second
 )
 
 // Adapter implements core.Adapter for GitHub connectors, supporting
@@ -361,13 +362,15 @@ func (a *Adapter) HandleWebhook(
 			}
 			a.ghService.RecordWebhookDelivery(snap.Host, fmt.Sprintf("%s/%s#%d", snap.Owner, snap.Repo, snap.Number), nowUTC)
 		}
-		events = a.ghService.EnrichEventsForWakeup(ctx, events, EnrichWakeupOptions{
+		enrichCtx, cancelEnrich := context.WithTimeout(ctx, githubWebhookEnrichTimeout)
+		events = a.ghService.EnrichEventsForWakeup(enrichCtx, events, EnrichWakeupOptions{
 			AuthMode:       a.adapterCfg.AuthMode,
 			Secrets:        a.secrets,
 			SecretRef:      a.cfg.SecretRef,
 			AppID:          core.DerefString(a.cfg.AppID),
 			InstallationID: a.adapterCfg.InstallationID,
 		})
+		cancelEnrich()
 	}
 	for _, ev := range events {
 		if a.ghService != nil {

@@ -1,14 +1,18 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/LunaY77/ello/server/biz/service/connector/core"
+	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
 // Wakeup diagnostic truncation limits to keep agent wakeup prompts compact and
@@ -346,7 +350,7 @@ func (s *Service) collectLiveFailedChecks(
 	}
 	var failed []WakeupFailedCheck
 
-	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", target.owner, target.repo, cleanSHA)
+	checksEP := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs?per_page=100", target.owner, target.repo, cleanSHA)
 	if checksResp, err := s.client.GetJSON(ctx, target.host, account, token, checksEP, false); err != nil {
 		slog.DebugContext(ctx, "github wakeup check-runs fetch degraded", "endpoint", checksEP, "err", err)
 		wake.PartialDegraded = true
@@ -379,9 +383,14 @@ func (s *Service) collectLiveFailedChecks(
 	}
 
 	statusEP := fmt.Sprintf("/repos/%s/%s/commits/%s/status", target.owner, target.repo, cleanSHA)
-	if stResp, err := s.client.GetJSON(ctx, target.host, account, token, statusEP, false); err == nil {
+	if stResp, err := s.client.GetJSON(ctx, target.host, account, token, statusEP, false); err != nil {
+		slog.DebugContext(ctx, "github wakeup commit status fetch degraded", "endpoint", statusEP, "err", err)
+		wake.PartialDegraded = true
+	} else {
 		var stPayload ghCommitStatusListPayload
-		if json.Unmarshal(stResp.Body, &stPayload) == nil {
+		if uErr := json.Unmarshal(stResp.Body, &stPayload); uErr != nil {
+			wake.PartialDegraded = true
+		} else {
 			for _, st := range stPayload.Statuses {
 				state := strings.ToLower(strings.TrimSpace(st.State))
 				if state != "failure" && state != "error" {
@@ -427,8 +436,69 @@ func (s *Service) collectLiveActionableReviews(
 		out = append(out, threads...)
 	} else if restThreads, restOK := s.fetchRESTReviewCommentThreads(ctx, target, account, token); restOK {
 		out = append(out, restThreads...)
+	} else {
+		wake.PartialDegraded = true
 	}
 	return out
+}
+
+func resolveGitHubGraphQLURL(apiBase string) (targetURL, policyPath string) {
+	trimmed := strings.TrimRight(strings.TrimSpace(apiBase), "/")
+	if strings.HasSuffix(trimmed, "/api/v3") {
+		return strings.TrimSuffix(trimmed, "/api/v3") + "/api/graphql", "/api/graphql"
+	}
+	return trimmed + "/graphql", "/graphql"
+}
+
+func (s *Service) postReadOnlyGraphQL(
+	ctx context.Context,
+	host, account, token string,
+	reqBody []byte,
+) (json.RawMessage, error) {
+	apiBase, err := s.client.apiBaseFn(host)
+	if err != nil {
+		return nil, err
+	}
+	targetURL, policyPath := resolveGitHubGraphQLURL(apiBase)
+	if policyPath == "/graphql" {
+		return s.client.MutateJSON(ctx, http.MethodPost, host, account, token, "/graphql", reqBody)
+	}
+	// GHES REST apiBase ends in /api/v3 while GraphQL lives at /api/graphql.
+	trimmedPayload := bytes.TrimSpace(reqBody)
+	isForce, err := payloadHasForceTrue(trimmedPayload)
+	if err != nil {
+		return nil, errno.ValidationError.WithMessage("GitHub GraphQL payload must be valid JSON.").WithCause(err)
+	}
+	if _, err := prepareSafeEndpoint(http.MethodPost, policyPath, isForce, trimmedPayload); err != nil {
+		return nil, err
+	}
+	if retry := s.client.rateLimits.RetryAfter(host, account); retry > 0 {
+		return nil, rateLimitedErr(host, account, retry)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(trimmedPayload))
+	if err != nil {
+		return nil, err
+	}
+	applyGitHubHeaders(req, token, "")
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := s.client.httpClient.Do(req)
+	if err != nil {
+		return nil, errno.ServiceUnavailable.WithMessage("GitHub GraphQL request failed.").WithCause(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	snap := s.client.rateLimits.UpdateFromHeaders(host, account, resp.Header, resp.StatusCode)
+	if err := checkMutateStatus(host, account, resp, snap, s.client.rateLimits); err != nil {
+		return nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubResponseBytes))
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	return json.RawMessage(raw), nil
 }
 
 func (s *Service) fetchGraphQLUnresolvedThreads(
@@ -450,7 +520,7 @@ func (s *Service) fetchGraphQLUnresolvedThreads(
 	if err != nil {
 		return nil, false
 	}
-	raw, err := s.client.MutateJSON(ctx, "POST", target.host, account, token, "/graphql", reqBody)
+	raw, err := s.postReadOnlyGraphQL(ctx, target.host, account, token, reqBody)
 	if err != nil {
 		return nil, false
 	}
