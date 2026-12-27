@@ -64,12 +64,8 @@ export interface DeckUploadedAttachment extends DecisionAttachment {
   uri?: string;
 }
 
-/** 严禁进入一叠决策表单的高危命令/接管审批种类（必须留在原会话 `.security-surface` 处理）。 */
-const COMMAND_APPROVAL_INBOX_KINDS = new Set<string>([
-  'cmd',
-  'browser_write',
-  'computer_foreground',
-]);
+/** 严禁进入一叠决策表单的高危命令审批种类（必须留在原会话 `.security-surface` 处理）。 */
+const COMMAND_APPROVAL_INBOX_KINDS = new Set<string>(['cmd']);
 
 /** 判断收件箱卡片是否属于严禁进一叠的命令/写入授权审批。 */
 export function isCommandApprovalInboxKind(
@@ -1172,7 +1168,7 @@ export function buildLiveDeckItem({
     item.active_ask?.comment_id ?? null,
   );
 
-  // 组装决策提问区：严格隔离高危命令授权（cmd / browser_write / computer_foreground 留在原会话）
+  // 组装决策提问区：严格隔离高危命令授权（cmd 留在原会话）
   let question: DeckDecisionQuestion | null = null;
   if (
     !hasCommandApprovalOnly &&

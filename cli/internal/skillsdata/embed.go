@@ -99,8 +99,8 @@ func (b Bundle) TopicNames() []string {
 	return out
 }
 
-// ReferenceByName resolves a reference by bare name (e.g. "browser") or
-// canonical path (e.g. "references/browser.md").
+// ReferenceByName resolves a reference by bare name (e.g. "terminal-and-open") or
+// canonical path (e.g. "references/terminal-and-open.md").
 func (t Topic) ReferenceByName(query string) (Reference, bool) {
 	clean := normalizeReferenceQuery(query)
 	if clean == "" {

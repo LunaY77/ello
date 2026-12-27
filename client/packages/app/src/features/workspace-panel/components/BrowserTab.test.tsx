@@ -10,17 +10,14 @@ import userEvent from '@testing-library/user-event';
 import { createRef, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type BrowserHandoffApi } from './browser-handoff-api';
 import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 import { BrowserViewportStage } from './BrowserViewportStage';
 
 import { PaneActiveContext } from '@/components/layouts';
 import type {
-  BrowserAgentCursorEvent,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
   BrowserElementCommentUpdatedEvent,
-  BrowserHandoffEvent,
   BrowserTabSnapshot,
   ElloDesktopBridge,
 } from '@/lib/desktop';
@@ -48,8 +45,6 @@ function ControlledBrowserTab({
 }
 
 function installMockElectronBridge() {
-  let onCursor: ((ev: BrowserAgentCursorEvent) => void) | null = null;
-  let onHandoff: ((ev: BrowserHandoffEvent) => void) | null = null;
   let onTabUpdated: ((snap: BrowserTabSnapshot) => void) | null = null;
   let onElementCommentAdded: ((ev: BrowserElementCommentEvent) => void) | null =
     null;
@@ -192,18 +187,6 @@ function installMockElectronBridge() {
     focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
       Promise.resolve({ focused: true }),
     ),
-    onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
-      onCursor = cb;
-      return () => {
-        onCursor = null;
-      };
-    }),
-    onHandoffRequired: vi.fn<ElloDesktopBridge['onHandoffRequired']>((cb) => {
-      onHandoff = cb;
-      return () => {
-        onHandoff = null;
-      };
-    }),
     onTabUpdated: vi.fn<ElloDesktopBridge['onTabUpdated']>((cb) => {
       onTabUpdated = cb;
       return () => {
@@ -290,8 +273,6 @@ function installMockElectronBridge() {
     bridge,
     makeSnap,
     setHostRect,
-    emitCursor: (ev: BrowserAgentCursorEvent) => onCursor?.(ev),
-    emitHandoff: (ev: BrowserHandoffEvent) => onHandoff?.(ev),
     emitTabUpdated: (snap: BrowserTabSnapshot) => onTabUpdated?.(snap),
     emitElementCommentAdded: (ev: BrowserElementCommentEvent) =>
       onElementCommentAdded?.(ev),
@@ -355,7 +336,7 @@ describe('BrowserTab', () => {
     const urlInput = screen.getByLabelText('页面地址');
     expect(urlInput).toHaveValue('http://localhost:3000');
 
-    // Pure Web mode without headlessSnapshot shows honest guidance with actionable buttons and never exposes internal dev commands
+    // Pure Web mode shows honest guidance with actionable buttons and never exposes internal dev commands
     const webGuidance = screen.getByTestId('browser-web-guidance');
     expect(webGuidance).toHaveTextContent('http://localhost:3000');
     expect(webGuidance.textContent).not.toMatch(
@@ -394,8 +375,6 @@ describe('BrowserTab', () => {
     const {
       bridge,
       makeSnap,
-      emitCursor,
-      emitHandoff,
       emitTabUpdated,
       emitElementCommentAdded,
       emitElementCommentUpdated,
@@ -595,138 +574,6 @@ describe('BrowserTab', () => {
         expect.objectContaining({ visible: true }),
       );
     });
-
-    // 4. Live Electron agent_cursor & handoff_required events render overlays
-    act(() => {
-      emitCursor({
-        browser_tab_id: 'btab_test01',
-        x: 50,
-        y: 40,
-        action: 'click',
-        label: 'Clicking Submit',
-      });
-      emitHandoff({
-        browser_tab_id: 'btab_test01',
-        reason: 'passkey',
-        origin: 'https://github.com',
-      });
-    });
-    expect(await screen.findByTestId('browser-agent-cursor')).toHaveTextContent(
-      'Clicking Submit',
-    );
-    expect(await screen.findByTestId('browser-handoff-banner')).toHaveAttribute(
-      'data-browser-tab-id',
-      'btab_test01',
-    );
-  });
-
-  it('renders honest Headless fallback viewport in Web mode with interactive snapshot elements', async () => {
-    const user = userEvent.setup();
-    const onSelect = vi.fn();
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_web01"
-        initialUrl="http://localhost:5173"
-        headlessSnapshot={{
-          url: 'http://localhost:5173',
-          title: 'Local App',
-          capturedAt: '09:30:00',
-          summary: 'Captured 1 interactive control.',
-          elements: [
-            {
-              ref: 'e1',
-              role: 'link',
-              name: 'Open Settings',
-              href: 'http://localhost:5173/settings',
-            },
-          ],
-        }}
-        onHeadlessElementSelect={onSelect}
-      />,
-    );
-
-    expect(screen.getByTestId('browser-tab')).toHaveAttribute(
-      'data-browser-mode',
-      'headless',
-    );
-    await user.click(screen.getByRole('button', { name: /Open Settings/ }));
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText('页面地址')).toHaveValue(
-      'http://localhost:5173/settings',
-    );
-  });
-
-  it('handles Needs You handoff Continue Agent and Cancel actions in both zh-CN and en', async () => {
-    const user = userEvent.setup();
-    const onContinue = vi.fn();
-    const onCancel = vi.fn();
-
-    getPrefsActions().setLocale('en');
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_auth01"
-        initialUrl="https://github.com/login"
-        handoff={{
-          browser_tab_id: 'btab_auth01',
-          reason: 'passkey',
-          origin: 'https://github.com',
-        }}
-        onHandoffContinue={onContinue}
-        onHandoffCancel={onCancel}
-      />,
-    );
-
-    const banner = screen.getByTestId('browser-handoff-banner');
-    expect(banner.className).toContain('security-surface');
-    expect(banner.className).not.toContain('warning-surface');
-    expect(
-      within(banner).getByTestId('browser-handoff-warning-dot').className,
-    ).toContain('bg-warning-dot');
-    expect(banner).toHaveTextContent('Needs You');
-    expect(banner).toHaveTextContent('Passkey / biometric auth');
-    expect(banner).toHaveTextContent('github.com');
-    expect(banner.textContent).not.toContain('https://github.com');
-
-    await user.click(screen.getByRole('button', { name: 'Continue Agent' }));
-    expect(onContinue).toHaveBeenCalledWith(
-      expect.objectContaining({
-        browser_tab_id: 'btab_auth01',
-        reason: 'passkey',
-      }),
-    );
-    expect(
-      screen.queryByTestId('browser-handoff-banner'),
-    ).not.toBeInTheDocument();
-  });
-
-  it('handles Needs You handoff Cancel action cleanly', async () => {
-    const user = userEvent.setup();
-    const onCancel = vi.fn();
-
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_captcha01"
-        initialUrl="https://checkout.example.com"
-        handoff={{
-          browser_tab_id: 'btab_captcha01',
-          reason: 'captcha',
-          origin: 'https://checkout.example.com',
-        }}
-        onHandoffCancel={onCancel}
-      />,
-    );
-
-    expect(screen.getByTestId('browser-handoff-banner')).toHaveTextContent(
-      '需要你接管',
-    );
-    await user.click(screen.getByRole('button', { name: '取消' }));
-    expect(onCancel).toHaveBeenCalledTimes(1);
-    expect(
-      screen.queryByTestId('browser-handoff-banner'),
-    ).not.toBeInTheDocument();
   });
 
   it('keeps WebContentsView visible for data-ello-allow-native-browser popovers while hiding for regular dialogs', async () => {
@@ -874,74 +721,6 @@ describe('BrowserTab', () => {
       expect(bridge.closeBrowserTab).toHaveBeenCalledWith(activeTabId);
     });
     expect(screen.queryByTestId('browser-subtabs')).not.toBeInTheDocument();
-  });
-
-  it('handles atomic takeover, 409 epoch conflict sync, and handoff resume via handoffApi', async () => {
-    const user = userEvent.setup();
-    const handoffApi: BrowserHandoffApi = {
-      getTab: vi.fn(),
-      takeover: vi.fn<BrowserHandoffApi['takeover']>().mockResolvedValueOnce({
-        conflicted: true,
-        tab: {
-          browser_tab_id: 'btab_ctrl01',
-          control_owner: 'human',
-          control_epoch: 5,
-          handoff_active: true,
-          handoff_inbox_item_id: null,
-        },
-      }),
-      resume: vi.fn<BrowserHandoffApi['resume']>().mockResolvedValueOnce({
-        conflicted: false,
-        tab: {
-          browser_tab_id: 'btab_ctrl01',
-          control_owner: 'agent',
-          control_epoch: 6,
-          handoff_active: false,
-          handoff_inbox_item_id: null,
-        },
-        resolved_inbox_item_id: null,
-      }),
-    };
-
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_ctrl01"
-        initialUrl="http://localhost:5173"
-        initialControlOwner="agent"
-        initialControlEpoch={2}
-        agentActive
-        handoffApi={handoffApi}
-      />,
-    );
-
-    const agentBar = screen.getByTestId('browser-agent-control-bar');
-    expect(agentBar).toHaveAttribute('data-control-owner', 'agent');
-    expect(agentBar).toHaveAttribute('data-control-epoch', '2');
-
-    // Click takeover -> returns 409 conflicted -> smoothly syncs to human + epoch 5
-    await user.click(screen.getByTestId('browser-takeover-btn'));
-    expect(handoffApi.takeover).toHaveBeenCalledWith({
-      browserTabId: 'btab_ctrl01',
-      expectedControlEpoch: 2,
-    });
-
-    const humanBanner = await screen.findByTestId('browser-handoff-banner');
-    expect(humanBanner).toHaveAttribute('data-control-owner', 'human');
-    expect(humanBanner).toHaveAttribute('data-control-epoch', '5');
-
-    // Click resume -> hands back to agent + epoch 6
-    await user.click(screen.getByTestId('browser-handoff-resume-btn'));
-    expect(handoffApi.resume).toHaveBeenCalledWith({
-      browserTabId: 'btab_ctrl01',
-      action: 'completed',
-      expectedControlEpoch: 5,
-    });
-
-    const syncedAgentBar = await screen.findByTestId(
-      'browser-agent-control-bar',
-    );
-    expect(syncedAgentBar).toHaveAttribute('data-control-epoch', '6');
   });
 
   it('renders quiet recoverable empty states for port offline and renderer crash with terminal and change-url actions', async () => {
@@ -1271,86 +1050,6 @@ describe('BrowserTab', () => {
     }
   });
 
-  it('guards handoff actions with synchronous lock, catches cancel errors, and preserves handoff banner on 409 when still active', async () => {
-    const user = userEvent.setup();
-    let resolveTakeover:
-      | ((val: Awaited<ReturnType<BrowserHandoffApi['takeover']>>) => void)
-      | null = null;
-    const handoffApi: BrowserHandoffApi = {
-      getTab: vi.fn(),
-      takeover: vi.fn<BrowserHandoffApi['takeover']>(
-        () =>
-          new Promise((resolve) => {
-            resolveTakeover = resolve;
-          }),
-      ),
-      resume: vi
-        .fn<BrowserHandoffApi['resume']>()
-        .mockRejectedValueOnce(new Error('network blip'))
-        .mockResolvedValueOnce({
-          conflicted: true,
-          tab: {
-            browser_tab_id: 'btab_guard01',
-            control_owner: 'human',
-            control_epoch: 9,
-            handoff_active: true,
-            handoff_inbox_item_id: 'inb_still_pending',
-          },
-        }),
-    };
-
-    const first = renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_guard01"
-        initialUrl="http://localhost:5173"
-        initialControlOwner="agent"
-        initialControlEpoch={1}
-        agentActive
-        handoffApi={handoffApi}
-      />,
-    );
-
-    const takeoverBtn = screen.getByTestId('browser-takeover-btn');
-    // Double-click in rapid succession should only invoke takeover once
-    await user.click(takeoverBtn);
-    await user.click(takeoverBtn);
-    expect(handoffApi.takeover).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      resolveTakeover?.({
-        conflicted: false,
-        tab: {
-          browser_tab_id: 'btab_guard01',
-          control_owner: 'human',
-          control_epoch: 2,
-          handoff_active: true,
-          handoff_inbox_item_id: null,
-        },
-      });
-    });
-
-    await screen.findByTestId('browser-handoff-banner');
-
-    // First cancel rejects -> handled gracefully without unhandled rejection, banner stays visible
-    await user.click(screen.getByTestId('browser-handoff-cancel-btn'));
-    await waitFor(() => {
-      expect(handoffApi.resume).toHaveBeenCalledTimes(1);
-    });
-    expect(screen.getByTestId('browser-handoff-banner')).toBeInTheDocument();
-
-    // Second resume returns 409 with handoff_active still true -> banner preserved and synced to epoch 9
-    await user.click(screen.getByTestId('browser-handoff-resume-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('browser-handoff-banner')).toHaveAttribute(
-        'data-control-epoch',
-        '9',
-      );
-    });
-
-    first.unmount();
-  });
-
   it('routes element comments to draftKeyOverride (draft sub-session) without leaking to Home sessionId', async () => {
     const mock = installMockElectronBridge();
     const draftKey = 'draft:tab-sub-42';
@@ -1416,169 +1115,6 @@ describe('BrowserTab', () => {
     ).toHaveLength(0);
 
     unmount();
-  });
-
-  it('displays compact bot/action/reason attribution without raw rule codes and renders BrowserDownloadBanner for agent downloads', async () => {
-    const user = userEvent.setup();
-    const onAllow = vi.fn();
-    const onBlock = vi.fn();
-
-    const { unmount } = renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_pay01"
-        initialUrl="https://billing.stripe.com/checkout"
-        handoff={{
-          browser_tab_id: 'btab_pay01',
-          reason: 'payment',
-          category: 'payment',
-          reason_label: 'RULE_PAYMENT_INTERCEPT_V2',
-          trigger_action: 'click',
-          initiated_by_bot_name: '@coder',
-          domain: 'billing.stripe.com',
-          origin: 'https://billing.stripe.com',
-        }}
-      />,
-    );
-
-    const banner = screen.getByTestId('browser-handoff-banner');
-    expect(banner).toHaveClass('security-surface');
-    expect(banner).toHaveTextContent('coder');
-    expect(banner.textContent).not.toContain('@coder');
-    expect(banner).toHaveTextContent('click');
-    expect(banner).toHaveTextContent('命中支付确认规则');
-    expect(banner.textContent).not.toContain('RULE_PAYMENT_INTERCEPT_V2');
-    unmount();
-
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_dl01"
-        initialUrl="https://github.com/releases"
-        handoff={{
-          browser_tab_id: 'btab_dl01',
-          reason: 'permission',
-          category: 'download',
-          trigger_action: 'download',
-          initiated_by_bot_name: '@coder',
-          domain: 'github.com',
-          origin: 'https://github.com',
-          filename: 'report-2026.csv',
-          size_bytes: 1_468_006,
-        }}
-        onHandoffContinue={onAllow}
-        onHandoffCancel={onBlock}
-      />,
-    );
-
-    const dlBanner = screen.getByTestId('browser-download-banner');
-    expect(dlBanner).toHaveClass('security-surface');
-    expect(dlBanner).toHaveTextContent('确认下载文件');
-    expect(dlBanner).toHaveTextContent('coder');
-    expect(dlBanner).toHaveTextContent('report-2026.csv');
-    expect(dlBanner).toHaveTextContent('1.4 MB');
-    await user.click(screen.getByTestId('browser-download-allow-btn'));
-    expect(onAllow).toHaveBeenCalledTimes(1);
-  });
-
-  it('routes local desktop download allow/block to desktop IPC resolveBrowserDownload and never calls server /resume', async () => {
-    const user = userEvent.setup();
-    const resolveBrowserDownload = vi.fn().mockResolvedValue({
-      ok: true,
-      download_id: 'dl_local_1',
-      decision: 'allow',
-      reason: 'resolved',
-    });
-    const { bridge } = installMockElectronBridge();
-    bridge.resolveBrowserDownload = resolveBrowserDownload;
-
-    const handoffApi: BrowserHandoffApi = {
-      getTab: vi.fn().mockResolvedValue({
-        browser_tab_id: 'btab_dl_ipc',
-        control_owner: 'agent',
-        control_epoch: 0,
-      }),
-      takeover: vi.fn(),
-      resume: vi.fn(),
-    };
-
-    const { unmount } = renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_dl_ipc"
-        initialUrl="https://github.com/releases"
-        handoffApi={handoffApi}
-        handoff={{
-          browser_tab_id: 'btab_dl_ipc',
-          download_id: 'dl_local_1',
-          reason: 'permission',
-          category: 'download',
-          trigger_action: 'download',
-          initiated_by_bot_name: 'coder',
-          domain: 'github.com',
-          origin: 'https://github.com',
-          filename: 'release.tar.gz',
-          size_bytes: 2_048_000,
-          inbox_item_id: null,
-        }}
-      />,
-    );
-
-    await user.click(screen.getByTestId('browser-download-allow-btn'));
-    await waitFor(() => {
-      expect(resolveBrowserDownload).toHaveBeenCalledWith(
-        'btab_dl_ipc',
-        'dl_local_1',
-        'allow',
-      );
-    });
-    expect(handoffApi.resume).not.toHaveBeenCalled();
-    expect(
-      screen.queryByTestId('browser-download-banner'),
-    ).not.toBeInTheDocument();
-    unmount();
-
-    resolveBrowserDownload.mockResolvedValueOnce({
-      ok: true,
-      download_id: 'dl_local_2',
-      decision: 'cancel',
-      reason: 'resolved',
-    });
-
-    renderWithProviders(
-      <ControlledBrowserTab
-        sessionId="s1"
-        browserTabId="btab_dl_ipc"
-        initialUrl="https://github.com/releases"
-        handoffApi={handoffApi}
-        handoff={{
-          browser_tab_id: 'btab_dl_ipc',
-          download_id: 'dl_local_2',
-          reason: 'permission',
-          category: 'download',
-          trigger_action: 'download',
-          initiated_by_bot_name: 'coder',
-          domain: 'github.com',
-          origin: 'https://github.com',
-          filename: 'blocked.bin',
-          size_bytes: 512,
-          inbox_item_id: null,
-        }}
-      />,
-    );
-
-    await user.click(screen.getByTestId('browser-download-block-btn'));
-    await waitFor(() => {
-      expect(resolveBrowserDownload).toHaveBeenCalledWith(
-        'btab_dl_ipc',
-        'dl_local_2',
-        'cancel',
-      );
-    });
-    expect(handoffApi.resume).not.toHaveBeenCalled();
-    expect(
-      screen.queryByTestId('browser-download-banner'),
-    ).not.toBeInTheDocument();
   });
 
   it('forces setBrowserTabBounds resync on fontSize changes across 12/13/14/15/18 even when CSS rect stays identical, and keeps hidden tab hidden', async () => {
@@ -1697,8 +1233,6 @@ describe('BrowserTab', () => {
             slowLoading={false}
             error={null}
             devServers={[]}
-            agentCursor={null}
-            headlessSnapshot={null}
             freezeFrameDataUrl={freezeFrame}
             onJumpToUrl={noop}
             onRetry={noop}

@@ -939,7 +939,7 @@ func TestNativeHistoryReconstructionAndRecursiveToolRedaction(t *testing.T) {
 		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
 			ID: "bot_hist", Name: "HistBot", NameKey: "histbot", Enabled: 1,
 			DefaultHarnessID: "native", DefaultPermissionMode: "accept_edits", DefaultEffort: "medium",
-			ComputerTarget: "local", WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
+			WhoCanAsk: "owner_only", AllowedSkillsJSON: "[]", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}", Revision: 1,
 			CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err
@@ -1532,8 +1532,7 @@ func TestNativeAdapterMultimodalCompactionNoticesProjectMemoryAndSkills(t *testi
 			ID: botID, Name: "Native326Bot", NameKey: "native326bot",
 			DefaultHarnessID: "native", DefaultEffort: "medium",
 			DefaultPermissionMode: "full_access", AllowedSkillsJSON: `["allowed-skill"]`,
-			ComputerTarget: "local",
-			WhoCanAsk:      "owner_only", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
+			WhoCanAsk: "owner_only", MemTidyConfigJSON: "{}", NotifyPrefsJSON: "{}",
 			Revision: 1, CreatedAt: now, UpdatedAt: now,
 		}); err != nil {
 			return nil, err

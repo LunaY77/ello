@@ -99,7 +99,6 @@ func seedBot(t *testing.T, db *dal.DBPair, botID, name, harness string, archived
 			DefaultHarnessID:      harness,
 			DefaultEffort:         "medium",
 			DefaultPermissionMode: "inherit",
-			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
 			MemTidyConfigJSON:     "{}",

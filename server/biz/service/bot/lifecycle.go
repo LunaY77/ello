@@ -1212,7 +1212,6 @@ func buildSessionView(sess *model.Session, bRow *model.Bot) SessionView {
 			Effort:         bRow.DefaultEffort,
 			Fast:           bRow.DefaultFast != 0,
 			PermissionMode: permMode,
-			ComputerTarget: bRow.ComputerTarget,
 		},
 		Context:            SessionContextStatsView{},
 		SideChats:          []SideChatSummaryView{},

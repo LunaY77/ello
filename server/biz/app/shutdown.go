@@ -243,9 +243,6 @@ func (b *domainBundle) closeAll(ctx context.Context) {
 	if b.connectorMgr != nil {
 		_ = b.connectorMgr.Close(ctx)
 	}
-	if b.headlessPool != nil {
-		_ = b.headlessPool.Close(ctx)
-	}
 	if b.workbenchSvc != nil {
 		_ = b.workbenchSvc.ReclaimAll(ctx, "server_shutdown")
 	}

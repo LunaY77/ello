@@ -172,45 +172,11 @@ type memoryCandidatePayload struct {
 	Confidence      *float64 `json:"confidence"`
 }
 
-type browserHandoffPayload struct {
-	Reason             string  `json:"reason"`
-	BrowserTabID       string  `json:"browser_tab_id"`
-	Origin             string  `json:"origin"`
-	Instruction        string  `json:"instruction"`
-	Category           *string `json:"category,omitempty"`
-	ReasonLabel        *string `json:"reason_label,omitempty"`
-	TriggerAction      *string `json:"trigger_action,omitempty"`
-	TriggerSelector    *string `json:"trigger_selector,omitempty"`
-	MatchedRule        *string `json:"matched_rule,omitempty"`
-	InitiatedByBotID   *string `json:"initiated_by_bot_id,omitempty"`
-	InitiatedByBotName *string `json:"initiated_by_bot_name,omitempty"`
-	Domain             *string `json:"domain,omitempty"`
-}
-
-type browserWritePayload struct {
-	BrowserTabID   string          `json:"browser_tab_id"`
-	Origin         string          `json:"origin"`
-	ActionSummary  string          `json:"action_summary"`
-	TargetSelector *string         `json:"target_selector,omitempty"`
-	ActionArgs     json.RawMessage `json:"action_args"`
-}
-
-type computerForegroundPayload struct {
-	AppName            string          `json:"app_name"`
-	BundleID           string          `json:"bundle_id"`
-	ActionSummary      string          `json:"action_summary"`
-	RequiresForeground *bool           `json:"requires_foreground,omitempty"`
-	ActionArgs         json.RawMessage `json:"action_args"`
-}
-
 var (
-	validRiskLevels            = map[string]struct{}{"L0": {}, "L1": {}, "L2": {}, "L3": {}}
-	validFailureSources        = map[string]struct{}{"outbox": {}, "automation": {}, "run": {}, "harness": {}, "tos_violation": {}}
-	validFailPriorities        = map[string]struct{}{"normal": {}, "high": {}, "critical": {}}
-	validFailAlertTypes        = map[string]struct{}{"generic": {}, "tos_violation": {}}
-	validBrowserHandoffReasons = map[string]struct{}{
-		"passkey": {}, "2fa": {}, "captcha": {}, "login": {}, "payment": {}, "permission": {}, "other": {},
-	}
+	validRiskLevels     = map[string]struct{}{"L0": {}, "L1": {}, "L2": {}, "L3": {}}
+	validFailureSources = map[string]struct{}{"outbox": {}, "automation": {}, "run": {}, "harness": {}, "tos_violation": {}}
+	validFailPriorities = map[string]struct{}{"normal": {}, "high": {}, "critical": {}}
+	validFailAlertTypes = map[string]struct{}{"generic": {}, "tos_violation": {}}
 	validRememberScopes = map[string]struct{}{"once": {}, "session": {}, "project": {}}
 )
 
@@ -342,42 +308,13 @@ func validateChoiceOptionRawEntries(fields map[string]json.RawMessage) error {
 	return nil
 }
 
-func normalizeActionArgsField(fields map[string]json.RawMessage, current json.RawMessage) (json.RawMessage, error) {
-	val, ok := fields["action_args"]
-	if !ok {
-		return json.RawMessage("{}"), nil
-	}
-	trimmed := bytes.TrimSpace(val)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, errors.New(`field "action_args" must be a JSON object`)
-	}
-	canonical, err := canonicalizeJSON(current)
-	if err != nil {
-		return nil, err
-	}
-	return json.RawMessage(canonical), nil
-}
-
 // ValidatePayload strictly validates raw JSON object payload fields for one of
-// the 9 canonical Kind values (rejecting unknown fields, wrong-case keys, JSON
-// null smuggling, and forbidden browser_page_id) and returns canonical sorted JSON.
+// the 6 canonical Kind values (rejecting unknown fields, wrong-case keys, and
+// JSON null smuggling) and returns canonical sorted JSON.
 func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Payload JSON object is required for inbox kind %q.", kind))
-	}
-	if kind == KindBrowserHandoff || kind == KindBrowserWrite {
-		var topFields map[string]json.RawMessage
-		if err := json.Unmarshal(trimmed, &topFields); err != nil {
-			return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s payload: %v", kind, err))
-		}
-		for k := range topFields {
-			if strings.EqualFold(k, "browser_page_id") {
-				return nil, errno.ValidationError.WithMessage(
-					"Use 'browser_tab_id' instead of forbidden 'browser_page_id'.",
-				)
-			}
-		}
 	}
 	switch kind {
 	case KindCmd:
@@ -388,12 +325,6 @@ func ValidatePayload(kind Kind, raw json.RawMessage) (json.RawMessage, error) {
 		return validateFailPayload(trimmed)
 	case KindMemoryCandidate:
 		return validateMemoryCandidatePayload(trimmed)
-	case KindBrowserHandoff:
-		return validateBrowserHandoffPayload(trimmed)
-	case KindBrowserWrite:
-		return validateBrowserWritePayload(trimmed)
-	case KindComputerForeground:
-		return validateComputerForegroundPayload(trimmed)
 	case KindSoulEdit:
 		return validateSoulEditPayload(trimmed)
 	case KindBotOffer:
@@ -559,72 +490,6 @@ func validateMemoryCandidatePayload(raw json.RawMessage) (json.RawMessage, error
 	return MarshalCanonicalJSON(p)
 }
 
-func validateBrowserHandoffPayload(raw json.RawMessage) (json.RawMessage, error) {
-	var p browserHandoffPayload
-	fields, err := decodeStrictJSONObject(raw, &p)
-	if err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
-	}
-	if err := rejectNullFields(fields,
-		"reason", "browser_tab_id", "origin", "instruction",
-		"category", "reason_label", "trigger_action", "trigger_selector",
-		"matched_rule", "initiated_by_bot_id", "initiated_by_bot_name", "domain",
-	); err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff payload: %v", err))
-	}
-	if _, ok := validBrowserHandoffReasons[p.Reason]; !ok {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff reason %q.", p.Reason))
-	}
-	if strings.TrimSpace(p.BrowserTabID) == "" || strings.TrimSpace(p.Origin) == "" || strings.TrimSpace(p.Instruction) == "" {
-		return nil, errno.ValidationError.WithMessage("browser_handoff payload requires browser_tab_id, origin, and instruction.")
-	}
-	return MarshalCanonicalJSON(p)
-}
-
-func validateBrowserWritePayload(raw json.RawMessage) (json.RawMessage, error) {
-	var p browserWritePayload
-	fields, err := decodeStrictJSONObject(raw, &p)
-	if err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
-	}
-	if err := rejectNullFields(fields, "browser_tab_id", "origin", "action_summary", "action_args"); err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
-	}
-	if strings.TrimSpace(p.BrowserTabID) == "" || strings.TrimSpace(p.Origin) == "" || strings.TrimSpace(p.ActionSummary) == "" {
-		return nil, errno.ValidationError.WithMessage("browser_write payload requires browser_tab_id, origin, and action_summary.")
-	}
-	args, err := normalizeActionArgsField(fields, p.ActionArgs)
-	if err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_write payload: %v", err))
-	}
-	p.ActionArgs = args
-	return MarshalCanonicalJSON(p)
-}
-
-func validateComputerForegroundPayload(raw json.RawMessage) (json.RawMessage, error) {
-	var p computerForegroundPayload
-	fields, err := decodeStrictJSONObject(raw, &p)
-	if err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
-	}
-	if err := rejectNullFields(fields, "app_name", "bundle_id", "action_summary", "requires_foreground", "action_args"); err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
-	}
-	if strings.TrimSpace(p.AppName) == "" || strings.TrimSpace(p.BundleID) == "" || strings.TrimSpace(p.ActionSummary) == "" {
-		return nil, errno.ValidationError.WithMessage("computer_foreground payload requires app_name, bundle_id, and action_summary.")
-	}
-	if p.RequiresForeground == nil {
-		t := true
-		p.RequiresForeground = &t
-	}
-	args, err := normalizeActionArgsField(fields, p.ActionArgs)
-	if err != nil {
-		return nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid computer_foreground payload: %v", err))
-	}
-	p.ActionArgs = args
-	return MarshalCanonicalJSON(p)
-}
-
 func validateSoulEditPayload(raw json.RawMessage) (json.RawMessage, error) {
 	var p SoulEditPayload
 	fields, err := decodeStrictJSONObject(raw, &p)
@@ -688,16 +553,12 @@ func ValidateAndNormalizeResolution(
 	switch kind {
 	case KindCmd:
 		return validateCmdResolution(resRaw)
-	case KindBrowserWrite, KindComputerForeground:
-		return validateAllowDenyResolution(kind, resRaw)
 	case KindChoice:
 		return validateChoiceResolution(resRaw, storedPayload)
 	case KindFail:
 		return validateFailResolution(resRaw)
 	case KindMemoryCandidate:
 		return validateMemoryCandidateResolution(resRaw)
-	case KindBrowserHandoff:
-		return validateBrowserHandoffResolution(resRaw)
 	case KindSoulEdit:
 		return validateSoulEditResolution(resRaw)
 	case KindBotOffer:
@@ -784,7 +645,7 @@ func shorthandToRaw(kind Kind, text string, note *string) (json.RawMessage, erro
 	lower := strings.ToLower(strings.TrimSpace(text))
 	var obj any
 	switch kind {
-	case KindCmd, KindBrowserWrite, KindComputerForeground, KindSoulEdit, KindBotOffer:
+	case KindCmd, KindSoulEdit, KindBotOffer:
 		switch lower {
 		case "allow", "approved", "approve", "accept", "accepted":
 			obj = struct {
@@ -798,21 +659,6 @@ func shorthandToRaw(kind Kind, text string, note *string) (json.RawMessage, erro
 				Decision string  `json:"decision"`
 				Note     *string `json:"note,omitempty"`
 			}{Kind: string(kind), Decision: "deny", Note: note}
-		}
-	case KindBrowserHandoff:
-		switch lower {
-		case "completed", "approved", "approve", "allow":
-			obj = struct {
-				Kind   string  `json:"kind"`
-				Action string  `json:"action"`
-				Note   *string `json:"note,omitempty"`
-			}{Kind: string(kind), Action: "completed", Note: note}
-		case "cancel", "denied", "deny", "dismissed":
-			obj = struct {
-				Kind   string  `json:"kind"`
-				Action string  `json:"action"`
-				Note   *string `json:"note,omitempty"`
-			}{Kind: string(kind), Action: "cancel", Note: note}
 		}
 	case KindFail:
 		switch lower {
@@ -906,44 +752,6 @@ func validateCmdResolution(raw json.RawMessage) (State, ResolutionOutcome, json.
 		RememberScope: r.RememberScope,
 		Note:          r.Note,
 		Outcome:       outcome,
-	})
-	if err != nil {
-		return "", "", nil, err
-	}
-	return state, outcome, json.RawMessage(out), nil
-}
-
-func validateAllowDenyResolution(kind Kind, raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
-	var r struct {
-		Kind          string  `json:"kind"`
-		Decision      string  `json:"decision"`
-		RememberScope string  `json:"remember_scope,omitempty"`
-		Note          *string `json:"note,omitempty"`
-	}
-	fields, err := decodeStrictJSONObject(raw, &r)
-	if err != nil {
-		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
-	}
-	if err := rejectNullFields(fields, "kind", "decision", "remember_scope"); err != nil {
-		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid %s resolution: %v", kind, err))
-	}
-	if r.RememberScope != "" && r.RememberScope != "once" {
-		return "", "", nil, errno.ValidationError.WithMessage(
-			fmt.Sprintf("High-risk %s approval does not allow persistent remember_scope %q; only \"once\" or omitted is permitted.", kind, r.RememberScope),
-		)
-	}
-	if r.Decision != "allow" && r.Decision != "deny" {
-		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("%s resolution decision must be 'allow' or 'deny'.", kind))
-	}
-	state, outcome := StateRejected, OutcomeDenied
-	if r.Decision == "allow" {
-		state, outcome = StateResolved, OutcomeApproved
-	}
-	out, err := MarshalCanonicalJSON(allowDenyResolutionNormalized{
-		Kind:     r.Kind,
-		Decision: r.Decision,
-		Note:     r.Note,
-		Outcome:  outcome,
 	})
 	if err != nil {
 		return "", "", nil, err
@@ -1151,38 +959,6 @@ func validateMemoryCandidateResolution(raw json.RawMessage) (State, ResolutionOu
 		EditedBody: r.EditedBody,
 		Note:       r.Note,
 		Outcome:    outcome,
-	})
-	if err != nil {
-		return "", "", nil, err
-	}
-	return state, outcome, json.RawMessage(out), nil
-}
-
-func validateBrowserHandoffResolution(raw json.RawMessage) (State, ResolutionOutcome, json.RawMessage, error) {
-	var r struct {
-		Kind   string  `json:"kind"`
-		Action string  `json:"action"`
-		Note   *string `json:"note,omitempty"`
-	}
-	fields, err := decodeStrictJSONObject(raw, &r)
-	if err != nil {
-		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff resolution: %v", err))
-	}
-	if err := rejectNullFields(fields, "kind", "action"); err != nil {
-		return "", "", nil, errno.ValidationError.WithMessage(fmt.Sprintf("Invalid browser_handoff resolution: %v", err))
-	}
-	if r.Action != "completed" && r.Action != "cancel" {
-		return "", "", nil, errno.ValidationError.WithMessage("browser_handoff action must be 'completed' or 'cancel'.")
-	}
-	state, outcome := StateRejected, OutcomeDenied
-	if r.Action == "completed" {
-		state, outcome = StateResolved, OutcomeApproved
-	}
-	out, err := MarshalCanonicalJSON(browserHandoffResolutionNormalized{
-		Kind:    r.Kind,
-		Action:  r.Action,
-		Note:    r.Note,
-		Outcome: outcome,
 	})
 	if err != nil {
 		return "", "", nil, err

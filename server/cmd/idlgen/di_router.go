@@ -52,11 +52,6 @@ var diRouterTargets = map[string]diRouterTarget{
 		pkgName:   "auth",
 		isPublic:  true,
 	},
-	"public/automation.proto": {
-		routerDir: "biz/router/automation",
-		pkgName:   "automation",
-		isPublic:  true,
-	},
 	"public/bot.proto": {
 		routerDir: "biz/router/bot",
 		pkgName:   "bot",
@@ -129,8 +124,6 @@ var allowedRouteScopes = map[string]string{
 	middleware.ScopeWorkbenchFocus:     "middleware.ScopeWorkbenchFocus",
 	middleware.ScopeApprovalsRead:      "middleware.ScopeApprovalsRead",
 	middleware.ScopeApprovalsWrite:     "middleware.ScopeApprovalsWrite",
-	middleware.ScopeBrowserRead:        "middleware.ScopeBrowserRead",
-	middleware.ScopeBrowserWrite:       "middleware.ScopeBrowserWrite",
 	middleware.ScopeGitHubRead:         "middleware.ScopeGitHubRead",
 	middleware.ScopeGitHubWrite:        "middleware.ScopeGitHubWrite",
 	middleware.ScopeMailAccess:         "middleware.ScopeMailAccess",

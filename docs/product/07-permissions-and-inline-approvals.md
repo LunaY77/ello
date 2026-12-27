@@ -2,12 +2,12 @@
 
 ## 1. 业务背景与概念边界
 
-Agent 在执行研发、网页自动化与桌面操控时需要调用文件读写、Shell 命令、浏览器写操作与系统前台动作。权限体系既要在日常受控模式下守住工作目录边界与高危命令人工确认，又要在用户显式切到全放行模式时提供零弹窗无阻断的执行体验，并在服务重启后仍能接续未决审批。
+Agent 在执行研发任务时需要调用文件读写、代码检索与 Shell 命令。权限体系既要在日常受控模式下守住工作目录边界与高危命令人工确认，又要在用户显式切到全放行模式时提供零弹窗无阻断的执行体验，并在服务重启后仍能接续未决审批。
 
 在权限架构与审批归属上，本规范确立三项核心边界：
 - **`会话 > Bot > 全局默认` 三层继承（出厂默认 `accept_edits`）**：生效权限严格按会话覆盖、Bot 默认、全局设置三层链条解析，并支持一键恢复继承。
 - **`full_access` 真正全放行 vs 受控三档严格沙箱**：用户显式选择 **`full_access`** 时，Native、Claude Code、Codex 与 Antigravity 四引擎统一全放行（零工具审批弹窗、零宿主额外 L3 工具/路径二次拦截）；`AllowedRoots` 目录边界校验、跨平台路径逃逸防御与 Shell AST 风险分级在 **`ask` / `accept_edits` / `smart_auto`** 受控模式下严格生效。
-- **一次性安全审批内联于对话流（`.security-surface`，不建工作项）**：`cmd`、`browser_write`、`computer_foreground` 与 `browser_handoff` 属于单次动作安全放行，直接在当前会话流内（含 `/btw` 旁问与右侧分屏委派围观）就地点击允许或拒绝，与归属工作项、进入全局 `LiveDeckOverlay` 的业务决策 `Needs you`（见 [06 工作项树、会话决策卡、全局一叠与总控台规范](./06-work-items-needs-you-and-mission-control.md)）严格物理分离。
+- **一次性安全审批内联于对话流（`.security-surface`，不建工作项）**：`cmd` 属于单次命令动作安全放行，直接在当前会话流内（含 `/btw` 旁问与右侧分屏委派围观）就地点击允许或拒绝，与归属工作项、进入全局 `LiveDeckOverlay` 的业务决策 `Needs you`（见 [06 工作项树、会话决策卡、全局一叠与总控台规范](./06-work-items-needs-you-and-mission-control.md)）严格物理分离。
 
 **功能范围**：
 - **当前覆盖**：三层权限继承与恢复继承、四档权限语义（含 Bot 配置页 3 档结构化单选卡与会话底栏 `PermissionPopover`）、受控模式下的 `AllowedRoots` 跨平台路径沙箱与 Shell AST `L0–L3` 矩阵、对话流 `.security-surface` 内联审批卡（`ApprovalCallCard`）、同会话安全审批与决策快捷键 `1–9` Fail-Closed 互斥保护、`expected_args_hash` 防篡改校验、挂起释放并发槽、四引擎统一的会话级记住放行（`remember_scope = 'session'`），以及服务重启后的 `approval_resume` 自动续跑。
@@ -23,7 +23,7 @@ Agent 在执行研发、网页自动化与桌面操控时需要调用文件读�
 
 1. **三处配置入口与继承优先级**：
    - **全局默认层**（`Settings → 通用 → 默认执行权限`）：持久化于服务端 `app_settings` 表 `key = 'global'` 的 `value_json.default_permission_mode`，出厂默认值为 **`accept_edits`（自动编辑）**。
-   - **Bot 默认层**（`NewBotDialog` 或 `/b/:botId` 的 `BotConfigView → 权限与工作区`）：`BotConfigPermissionsSection` 提供 **3 档精致结构化权限单选卡**（`每次询问 / ask`、`自动编辑 / accept_edits`、`完全放行 / full_access`——零灰色解释小字、零 `> 20px` 琥珀底色铺底、零布尔工具开关），同时集中管理运行主机（`local | cloud`）、谁能调用（`owner_only | whitelist | any_connector_peer`）与逐工作目录的 `读写 (member) | 只读 (readonly)` 授权；未指定专属档位时 Bot 默认继承全局设置（`inherit`）。
+   - **Bot 默认层**（`NewBotDialog` 或 `/b/:botId` 的 `BotConfigView → 权限与工作区`）：`BotConfigPermissionsSection` 提供 **3 档精致结构化权限单选卡**（`每次询问 / ask`、`自动编辑 / accept_edits`、`完全放行 / full_access`——零灰色解释小字、零 `> 20px` 琥珀底色铺底、零布尔工具开关），同时集中管理谁能调用（`owner_only | whitelist | any_connector_peer`）与逐工作目录的 `读写 (member) | 只读 (readonly)` 授权；未指定专属档位时 Bot 默认继承全局设置（`inherit`）。
    - **会话覆盖层**（输入框底栏 `PermissionPopover`，上图）：位于 `ContextPopover` 右侧，以单图标触发器展现当前实时生效档位（`full_access` 使用轻语义琥珀描边微签提醒）；展开竖向菜单支持在 `ask`、`accept_edits`、`smart_auto`（当当前引擎原生不支持智能代审时诚实呈现回退说明）与 `full_access` 间按会话临时覆盖，并将 `permission_mode_override` 置 `null` 即可恢复继承。
 
 ### 2.2 对话流内联审批卡（`ApprovalCallCard`）与安全互斥保护
@@ -32,7 +32,7 @@ Agent 在执行研发、网页自动化与桌面操控时需要调用文件读�
 
 1. **克制高辨识度 `.security-surface` 视觉规范（上图）**：
    - 严格禁止高度超过 `20px` 的容器铺涂大面积琥珀警告底色，统一采用 `--sec-surface` 中性底色 + `--sec-border` 描边 + 左上角 `7px` 暖琥珀状态圆点 + 紧凑审批编号微标（`#inb_…xxxxxx`，完整 ID 见悬浮提示）+ 等宽代码块完整呈现待执行命令、工作目录、超时时间或目标网址。
-   - **安全互斥 Fail-Closed 快捷键守卫**：只要当前会话存在任意一条挂起的 `.security-surface` 审批（`cmd`、`browser_write`、`computer_foreground`、`browser_handoff`），或待审批列表尚未加载就绪，同会话所有 `LiveDecisionCard` 自动禁用并隐藏 `1–9` 数字快捷键，彻底防止用户盲按数字键误触安全审批现场。
+   - **安全互斥 Fail-Closed 快捷键守卫**：只要当前会话存在任意一条挂起的 `.security-surface` 审批（`cmd`），或待审批列表尚未加载就绪，同会话所有 `LiveDecisionCard` 自动禁用并隐藏 `1–9` 数字快捷键，彻底防止用户盲按数字键误触安全审批现场。
 2. **三种人类裁决动作（`AnswerButtons`）与多场景一致体验**：
    - **「允许」（单次放行）**：携带卡片上的 `expected_args_hash` 与 `expected_revision` 提交批准，服务端验签通过后重获并发槽继续执行该工具调用，卡片原地收拢为可展开回看的紧凑「已允许」留痕行（展示裁决来源渠道与时间）。
    - **「本会话允许」（`remember_scope = 'session'`）**：放行本次调用，并在控制面会话缓存中登记该工具与命令前缀/域名模式，当前会话后续同类调用在四引擎上共享自动放行。
@@ -47,7 +47,7 @@ Agent 在执行研发、网页自动化与桌面操控时需要调用文件读�
 
 ```mermaid
 stateDiagram-v2
-    [*] --> mode_check: 拦截四引擎工具调用 / 网页写操作 / 前台桌面动作
+    [*] --> mode_check: 拦截四引擎工具调用与高危 Shell 命令
 
     mode_check --> auto_allow_exec: effective_mode == full_access (四引擎真正全放行，零弹窗零宿主 L3 工具拦截)
     mode_check --> controlled_classify: effective_mode in [ask, accept_edits, smart_auto]
@@ -116,7 +116,6 @@ erDiagram
     BOTS {
         string id PK
         string default_permission_mode "inherit | ask | accept_edits | smart_auto | full_access"
-        string computer_target "local | cloud"
         string who_can_ask "owner_only | whitelist | any_connector_peer"
         int revision
     }
@@ -128,7 +127,7 @@ erDiagram
     }
     INBOX_ITEMS {
         string id PK "inb_* 前缀唯一标识"
-        string kind "cmd | browser_write | computer_foreground | browser_handoff | soul_edit"
+        string kind "cmd | choice | fail | memory_candidate | soul_edit | bot_offer"
         string state "pending | resolved | rejected | ignored | expired"
         string bot_id FK
         string session_id FK
@@ -148,15 +147,15 @@ erDiagram
 | :--- | :---: | :---: | :---: | :---: |
 | **`L0` 只读与安全内置原语**：工作区内 `read/glob/grep`、`ello whoami/items/ask/session show` | 自动放行 | 自动放行 | 自动放行 | **自动放行** |
 | **`L1a` 工作区内文件写改**：`AllowedRoots` 内的 `write / edit / file_edit`（含 Codex 映射） | 弹内联审批 | **自动放行** | 自动放行 | **自动放行** |
-| **`L1b` 低风险辅助动作**：本地回环 `127.0.0.1` 浏览器读取、白名单只读测试/检查 Shell 命令 | 弹内联审批 | 弹内联审批 | **自动放行** | **自动放行** |
-| **`L2` 越界与高影响操作**：`AllowedRoots` 外文件读写、`.env / .git/hooks` 修改、常规与写远端 Shell（如 `git push`）、外站 `browser_write`、前台 `computer_foreground` | 弹内联审批 | 弹内联审批 | 弹内联审批 | **自动放行**（四引擎零弹窗直通） |
+| **`L1b` 低风险辅助动作**：白名单只读测试/检查 Shell 命令 | 弹内联审批 | 弹内联审批 | **自动放行** | **自动放行** |
+| **`L2` 越界与高影响操作**：`AllowedRoots` 外文件读写、`.env / .git/hooks` 修改、常规与写远端 Shell（如 `git push`） | 弹内联审批 | 弹内联审批 | 弹内联审批 | **自动放行**（四引擎零弹窗直通） |
 | **受控模式 `L3` 硬护栏**：`~/.ssh` 等宿主私钥、`ello.db / api.token`、符号链接与 NTFS Junction 越界逃逸、Windows 扩展路径/ADS/保留设备名走私、深层嵌套混淆 Shell | **硬阻断拒绝** | **硬阻断拒绝** | **硬阻断拒绝** | **不启用宿主额外工具拦截**（交由引擎全权直跑） |
 
 ### 4.3 核心领域不变量
 
 1. **三层继承确定性不变量**：任意会话的生效权限恒由纯函数 `coalesce(session.permission_mode_override, nullIfInherit(bot.default_permission_mode), settings.default_permission_mode, 'accept_edits')` 唯一决定，前端展示与后端调度完全同源。
 2. **受控模式跨平台路径沙箱不变量**：在 `ask / accept_edits / smart_auto` 三档下，控制面为四引擎统一注入会话绑定项目与专属工作区的真实 `AllowedRoots`，先剥离 `\\?\` / `\\.\` / `\\?\UNC\` 前缀并拒绝驱动器相对路径、NTFS ADS（`::$DATA`）、尾部点空格及 Windows 保留设备名，再经 `os.Lstat` 重解析点检测与 `os.Root` 阻断符号链接/NTFS Junction 逃逸。
-3. **高危审批参数哈希绑定不变量**：任何 `kind IN ('cmd', 'browser_write', 'computer_foreground', 'soul_edit')` 的批准请求必须携带非空 `expected_args_hash` 且与入库 `args_hash` 字节级恒等，缺失返 `400 common.invalid_request`，不匹配返 `409 common.conflict`。
+3. **高危审批参数哈希绑定不变量**：任何 `kind IN ('cmd', 'soul_edit')` 的批准请求必须携带非空 `expected_args_hash` 且与入库 `args_hash` 字节级恒等，缺失返 `400 common.invalid_request`，不匹配返 `409 common.conflict`。
 4. **拒绝后有界续跑防死循环不变量**：当工具被人类拒绝或受控 `L3` 拦截后，若外部引擎未生成文本回复即静默结束回合，控制面注入拒绝说明触发自动续跑的次数在单轮内严格不超过 **`2` 次**，超出即输出明确提示并终止。
 
 ---
@@ -167,12 +166,12 @@ erDiagram
 
 - **三层权限读写与恢复继承**：
   - `PATCH /v1/settings`：更新全局 `{ default_permission_mode: "ask" | "accept_edits" | "smart_auto" | "full_access", expected_revision }`。
-  - `PATCH /v1/bots/:bot_id`：更新 Bot 默认 `{ default_permission_mode: "inherit" | "ask" | ..., computer_target?, who_can_ask?, expected_revision }`。
+  - `PATCH /v1/bots/:bot_id`：更新 Bot 默认 `{ default_permission_mode: "inherit" | "ask" | ..., who_can_ask?, expected_revision }`。
   - `PATCH /v1/sessions/:sid`：更新会话级 `{ permission_mode_override: "ask" | ... | null, expected_revision }`（传 `null` 即恢复继承）。
 - **内联审批查询与防篡改裁决**：
-  - `GET /v1/inbox`：支持 `state=pending|resolved|all`、`kind=cmd|browser_write|computer_foreground|browser_handoff|soul_edit`、`bot_id`、`session_id` 过滤。
+  - `GET /v1/inbox`：支持 `state=pending|resolved|all`、`kind=cmd|choice|fail|memory_candidate|soul_edit|bot_offer`、`bot_id`、`session_id` 过滤。
   - `GET /v1/inbox/:item_id`：获取单条审批详情、`revision` 与 `args_hash`。
-  - `POST /v1/inbox/:item_id/resolve`：携带 `Idempotency-Key` 头，请求 `{ kind: "cmd" | "browser_write" | "computer_foreground", decision: "allow" | "deny", expected_args_hash: string, remember_scope?: "once" | "session", expected_revision?: number, decided_via?: string, note?: string }`；缺少哈希返 `400 common.invalid_request`，哈希不匹配返 `409 common.conflict`，已被他端处理返 `409 collab.already_resolved`；响应 `{ item, outcome, resolution, resumed_via }` 标识热唤醒或重启冷恢复（`approval_resume`）路径。
+  - `POST /v1/inbox/:item_id/resolve`：携带 `Idempotency-Key` 头，请求 `{ kind: "cmd", decision: "allow" | "deny", expected_args_hash: string, remember_scope?: "once" | "session", expected_revision?: number, decided_via?: string, note?: string }`；缺少哈希返 `400 common.invalid_request`，哈希不匹配返 `409 common.conflict`，已被他端处理返 `409 collab.already_resolved`；响应 `{ item, outcome, resolution, resumed_via }` 标识热唤醒或重启冷恢复（`approval_resume`）路径。
 
 ### 5.2 实时同步事件
 

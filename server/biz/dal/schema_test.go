@@ -189,8 +189,6 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 	obxID := constants.MustNewPrefixedID(constants.PrefixOutboxItem)
 	autoID := constants.MustNewPrefixedID(constants.PrefixAutomation)
 	arunID := constants.MustNewPrefixedID(constants.PrefixAutomationRun)
-	profID := constants.MustNewPrefixedID(constants.PrefixBrowserProfile)
-	tabID := constants.MustNewPrefixedID(constants.PrefixBrowserTab)
 	ghID := constants.MustNewPrefixedID(constants.PrefixGitHubSnapshot)
 	devID := constants.MustNewPrefixedID(constants.PrefixDevice)
 	pairID := constants.MustNewPrefixedID(constants.PrefixPairingSession)
@@ -371,16 +369,7 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		t.Fatalf("bind automations.last_run_id: %v", err)
 	}
 
-	// 8. browser_profiles, browser_tabs
-	must("browser_profiles", q.BrowserProfile.WithContext(ctx).Create(&model.BrowserProfile{
-		ID: profID, Name: "Global", ScopeKind: "global", PartitionKey: "persist:global", CreatedAt: now,
-	}))
-	must("browser_tabs", q.BrowserTab.WithContext(ctx).Create(&model.BrowserTab{
-		ID: tabID, SessionID: &sessID, ProjectID: &projID, ProfileID: profID,
-		LastActiveAt: now, CreatedAt: now,
-	}))
-
-	// 9. github_object_snapshots
+	// 8. github_object_snapshots
 	must("github_object_snapshots", q.GitHubObjectSnapshot.WithContext(ctx).Create(&model.GitHubObjectSnapshot{
 		ID: ghID, Owner: "LunaY77", Repo: "ello", Kind: "pr", Number: 171, SyncedAt: now, UpdatedAt: now,
 	}))
@@ -540,6 +529,42 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 			},
 		},
 		{
+			name: "inbox_items rejects browser_handoff kind",
+			fn: func() error {
+				return q.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+					ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "browser_handoff", BotID: botID,
+					Title: "Invalid", PayloadJSON: `{}`, CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "inbox_items rejects browser_write kind",
+			fn: func() error {
+				return q.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+					ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "browser_write", BotID: botID,
+					Title: "Invalid", PayloadJSON: `{}`, CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "inbox_items rejects computer_foreground kind",
+			fn: func() error {
+				return q.InboxItem.WithContext(ctx).Create(&model.InboxItem{
+					ID: constants.MustNewPrefixedID(constants.PrefixInboxItem), Kind: "computer_foreground", BotID: botID,
+					Title: "Invalid", PayloadJSON: `{}`, CreatedAt: now,
+				})
+			},
+		},
+		{
+			name: "work_item_links rejects browser_tab link_kind",
+			fn: func() error {
+				return q.WorkItemLink.WithContext(ctx).Create(&model.WorkItemLink{
+					ID: constants.MustNewPrefixedID(constants.PrefixWorkItemLink), ItemID: item1ID,
+					LinkKind: "browser_tab", TargetRef: "btab_invalid", CreatedAt: now,
+				})
+			},
+		},
+		{
 			name: "connector_audit_logs invalid outcome",
 			fn: func() error {
 				return q.ConnectorAuditLog.WithContext(ctx).Create(&model.ConnectorAuditLog{
@@ -614,6 +639,7 @@ func TestAllTablesCRUDConstraintsAndHotIndexes(t *testing.T) {
 		"idx_pairing_sessions_expires_at",
 		"idx_pairing_sessions_consumed_at",
 		"idx_bot_messages_swarm_created",
+		"idx_browser_tabs_session",
 	}
 	for _, idx := range deadIndexes {
 		if _, ok := gotIndexes[idx]; ok {
@@ -788,8 +814,6 @@ var _ = func(q *query.Query) {
 	_ = q.BotMessage
 	_ = q.BotProject
 	_ = q.Bot
-	_ = q.BrowserProfile
-	_ = q.BrowserTab
 	_ = q.ChangeEvent
 	_ = q.CodeComment
 	_ = q.ConnectorAuditLog

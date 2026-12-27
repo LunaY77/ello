@@ -1,6 +1,6 @@
 # 实时流与 WebSocket 通信协议（Global/Session SSE + 3 路 WS）
 
-本篇完整定义 Ello 控制面的实时传输协议栈：30 秒一次性流票据鉴权、Global Delta SSE 增量同步帧、Per-Session SSE 全部 20 种流式事件契约、3 条双向 WebSocket（`/v1/ws`、`/v1/terminals/:tid/ws`、`/v1/hosts/bridge` JSON-RPC 2.0）帧格式与关闭码，以及递归 JSON 安全的 `SecretRedactor` 实时脱敏管线。源码位于 `server/biz/handler/realtime/`、`server/biz/service/session/sse/`、`server/biz/service/auth/`、`server/biz/service/hostbridge/{hub,protocol}/` 与 `server/pkg/eventbus/`。关联阅读：[控制面架构](./control-plane.md) · [前端数据流与实时同步](../frontend/data-flow-and-realtime-sync.md) · [分屏工作台与真终端](../product/08-workbench-code-and-terminal.md) · [内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md)。
+本篇完整定义 Ello 控制面的实时传输协议栈：30 秒一次性流票据鉴权、Global Delta SSE 增量同步帧、Per-Session SSE 全部 18 种流式事件契约、3 条双向 WebSocket（`/v1/ws`、`/v1/terminals/:tid/ws`、`/v1/hosts/bridge` JSON-RPC 2.0）帧格式与关闭码，以及递归 JSON 安全的 `SecretRedactor` 实时脱敏管线。源码位于 `server/biz/handler/realtime/`、`server/biz/service/session/sse/`、`server/biz/service/auth/`、`server/biz/service/hostbridge/{hub,protocol}/` 与 `server/pkg/eventbus/`。关联阅读：[控制面架构](./control-plane.md) · [前端数据流与实时同步](../frontend/data-flow-and-realtime-sync.md) · [分屏工作台与真终端](../product/08-workbench-code-and-terminal.md) · [桌面分屏网页预览板](../product/09-builtin-browser-and-handoff.md)。
 
 ---
 
@@ -178,7 +178,7 @@ sequenceDiagram
 }
 ```
 
-### 3.2 全部 20 种规范单会话事件契约真值表
+### 3.2 全部 18 种规范单会话事件契约真值表
 
 | # | `event` 名称 | 所属类别 | `payload` 核心字段结构与校验不变量 |
 | :-: | :--- | :--- | :--- |
@@ -195,13 +195,11 @@ sequenceDiagram
 | 11 | `subagent.progress` | 子代理协作 | 子代理轮次与工具执行阶段进度 |
 | 12 | `subagent.completed` | 子代理协作 | 子代理汇总结论、总轮次与 Token 消耗 |
 | 13 | `queue.updated` | 排队与转向 | `{queue_item_id, status, delivery_mode, position}`，反映 `run_queue_items` 入队、插队转向或取消 |
-| 14 | `browser.agent_cursor` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id`**（严禁废弃别名 `browser_page_id`），携带目标元素/坐标驱动桌面同屏虚拟光标 |
-| 15 | `browser.handoff_required` | 受管浏览器 | **强校验必填精确小写 `browser_tab_id` 与枚举 `reason`**（仅允许 `passkey \| captcha \| login \| payment \| permission \| other`），通知用户人工接管登录/验证码 |
-| 16 | `workbench.command` | 工作台铺场 | 载荷结构为 `{command_id, action, bot_id, bot_name?, session_id?, tab_kind?, pane?, focus, terminal_id?, browser_tab_id?, lease_id?, url?, reuse_origin?, file_path?, view_mode?, line?, title?, summary?}`；服务端自动从 `caller.SessionID`（或租约元数据）透传 `session_id`，同步发布至单会话 SSE 与 Global SSE（`scope: {bot_id, session_id?}`），驱动每会话二叉树分屏工作台精准落位，前端完成后通过 `POST /v1/workbench/ack` 回执确认 |
-| 17 | `suggestion.generated` | 交互辅助 | 单轮完成后推送的后续快捷追问建议 |
-| 18 | `system.notice` | 系统时间线 | 时间线结构化通知（含 `session.activity` 统一活动流动词 `item_updated\|asked\|commented\|handed\|spawned\|watch_armed\|watch_over\|watch_cancelled`、`bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并）；工作项活动行与唤醒节点落盘后经不递增 `revision` 的小事务回写原话锚点并广播 `work_item` `entity.changed` 增量刷新 |
-| 19 | `error` | 异常上报 | 顶层扁平 RFC 9457 `ProblemDetail`（含 `code`、`detail`、`origin`、`retryable`、`hint`、`request_id`、`trace_id`、`details`） |
-| 20 | `resync_required` | 断线重同步 | 无 `id:` 行：`{event: "resync_required", session_id, reason: "cursor_evicted\|cursor_ahead\|invalid_cursor", requested_seq, oldest_available_seq, latest_seq, at}` |
+| 14 | `workbench.command` | 工作台铺场 | 载荷结构为 `{command_id, action, bot_id, bot_name?, session_id?, tab_kind?, pane?, focus, terminal_id?, lease_id?, url?, reuse_origin?, file_path?, view_mode?, line?, title?, summary?}`；服务端自动从 `caller.SessionID`（或租约元数据）透传 `session_id`，同步发布至单会话 SSE 与 Global SSE（`scope: {bot_id, session_id?}`），驱动每会话二叉树分屏工作台精准落位，前端完成后通过 `POST /v1/workbench/ack` 回执确认 |
+| 15 | `suggestion.generated` | 交互辅助 | 单轮完成后推送的后续快捷追问建议 |
+| 16 | `system.notice` | 系统时间线 | 时间线结构化通知（含 `session.activity` 统一活动流动词 `item_updated\|asked\|commented\|handed\|spawned\|watch_armed\|watch_over\|watch_cancelled`、`bot.create_offer`、`bot.create_offer.resolved`、引擎切换、旁路合并）；工作项活动行与唤醒节点落盘后经不递增 `revision` 的小事务回写原话锚点并广播 `work_item` `entity.changed` 增量刷新 |
+| 17 | `error` | 异常上报 | 顶层扁平 RFC 9457 `ProblemDetail`（含 `code`、`detail`、`origin`、`retryable`、`hint`、`request_id`、`trace_id`、`details`） |
+| 18 | `resync_required` | 断线重同步 | 无 `id:` 行：`{event: "resync_required", session_id, reason: "cursor_evicted\|cursor_ahead\|invalid_cursor", requested_seq, oldest_available_seq, latest_seq, at}` |
 
 ### 3.3 CLI 纯标准库 `StreamSSE` 游标与断流消费规范
 
@@ -275,7 +273,7 @@ sequenceDiagram
 
 ### 4.3 宿主桥接双向 JSON-RPC 2.0 隧道（`WS /v1/hosts/bridge`）
 
-本机 Electron 40 桌面端（提供 `webview_browser` 同屏操控能力）与远端无状态执行节点 `ello-node`（提供跨主机文件/进程执行能力）共享同一套基于 **JSON-RPC 2.0**（`server/biz/service/hostbridge/protocol/`）的多路复用隧道：
+本机 Electron 40 桌面端与远端无状态执行节点 `ello-node`（提供跨主机文件/进程执行能力）共享同一套基于 **JSON-RPC 2.0**（`server/biz/service/hostbridge/protocol/`）的多路复用隧道：
 
 - **传输参数与租约代次（`LeaseEpoch`）**：宿主每 **`15s`** 发送心跳，超过 **`45s`** 未续期判定失活，单次 RPC 默认超时 **`30s`**，单主控默认最多同时挂载 **`16` 台**宿主；每次 `host.register` 分配单调递增 `lease_epoch`，旧连接延迟到达的心跳、流分片或注销帧因 `lease_epoch` 过期自动忽略；JSON-RPC `id` 通过 `"s:<str>"` / `"n:<int64>"` 前缀隔离映射，彻底消除字符串 `"1"` 与整数 `1` 的响应串线。
 
@@ -283,10 +281,9 @@ sequenceDiagram
 
 | 呼叫方向 | `method` 名称 | 类型 | 请求 `params` 核心字段 | 响应 `result` / 机制说明 |
 | :--- | :--- | :---: | :--- | :--- |
-| **宿主 → 服务端** | `host.register` | Request | `{host_id, capabilities[], cdp_ws_url?, lease?, node_kind: "desktop\|headless_node", os?, arch?, display_name?, transport: "direct\|relay"}` | `{host_id, connection_id, capabilities, status, connected_at, lease_epoch, node_kind, transport}`；能力枚举严格限定 8 项：`webview_browser`、`design_mode`、`macos_computer_use`、`windows_computer_use`、`linux_shell`、`docker_ops`、`local_git`、`local_fs` |
-| **宿主 → 服务端** | `host.heartbeat` | Request | `{host_id, lease_epoch?, capabilities?, cdp_ws_url?, active_tab_count?, active_jobs?, at?}` | `{ok: true, host_id, lease_epoch, last_heartbeat_at}` |
+| **宿主 → 服务端** | `host.register` | Request | `{host_id, capabilities[], lease?, node_kind: "desktop\|headless_node", os?, arch?, display_name?, transport: "direct\|relay"}` | `{host_id, connection_id, capabilities, status, connected_at, lease_epoch, node_kind, transport}`；能力枚举严格限定 5 项：`design_mode`、`linux_shell`、`docker_ops`、`local_git`、`local_fs` |
+| **宿主 → 服务端** | `host.heartbeat` | Request | `{host_id, lease_epoch?, capabilities?, active_jobs?, at?}` | `{ok: true, host_id, lease_epoch, last_heartbeat_at}` |
 | **宿主 → 服务端** | `host.unregister` | Request | `{host_id, lease_epoch?, reason?}` | `{ok: true, host_id, lease_epoch}`，主动优雅下线 |
-| **服务端 ↔ 桌面宿主** | `browser.action` / `browser.snapshot` / `browser.event` | Request & Notify | 目标标签页动作、无障碍语义快照拉取及桌面端页面状态上报（`{event, payload}`） | 实现本机桌面在线时 `ello browser *` 优先同屏操控用户可见的 `BrowserTab`（离线自动回退服务端无头池） |
 | **服务端 → 远端节点** | `host.exec.start` | Request | `{call_id, idempotency_key, capability, action, args: {argv?, command?, path?}, cwd?, env_overrides?, timeout_sec (<=3600), stream?, max_inline_bytes?}` | `{accepted: true, pid_group?, deduplicated}`，按 `idempotency_key` 防网络抖动重复拉起命令 |
 | **远端节点 → 服务端** | `host.exec.chunk` | Notify | `{call_id, lease_epoch, seq (>=1), stream: "stdout\|stderr\|progress", data}` | 实时回传远端执行流式分片 |
 | **远端节点 → 服务端** | `host.exec.finish` | Notify | `{call_id, lease_epoch, status: "ok\|error\|cancelled\|timeout", exit_code?, result?, artifacts[]?, duration_ms}` | **大小分流产物机制**：`<= 256 KiB` 小产物以 Base64 + `SHA-256` 内联；`> 256 KiB`（上限 **`50 MiB`**）大产物先走 `POST /v1/hosts/:host_id/artifacts` 上传，仅在通知帧中回传 `artifact_id` |

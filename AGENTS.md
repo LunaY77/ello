@@ -26,7 +26,7 @@
   - `cli/`（独立二进制 `ello`）独立维护 `cli/go.mod`，严禁依赖 `github.com/LunaY77/ello/server`、Hertz、GORM、SQLite 或任何模型 SDK；
   - `server/cmd/ello-node/`（二进制 `ello-node`）无状态运行，严禁 import `server/biz/dal/**`、GORM、SQLite 或 Hertz；
   - `server/pkg/agent/` 保持领域无关，严禁 import `server/biz/**`。
-- **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（11 份控制面业务域契约）是统一 `/v1/*` 控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（0 条 `/internal/` 路径）和 `cli/internal/api/`。
+- **IDL 驱动零漂移**：顶层 `idl/public/*.proto`（10 份控制面业务域契约）是统一 `/v1/*` 控制面的唯一契约定义，经 `make openapi`（`bash server/script/gen_idl.sh`）统一生成 Go DI 路由与 DTO、`docs/openapi.json`（0 条 `/internal/` 路径）和 `cli/internal/api/`。
 
 ---
 
@@ -34,7 +34,7 @@
 
 - **Go 后端与 CLI**：
   - 全平台统一使用 CloudWeGo Hertz + `standard.NewTransporter`（严禁在 Windows 引入 `netpoll`）；SSE 统一使用 `pkg/protocol/sse` 并启用 15 秒 `: ping\n\n` 心跳与 `/cancel` 路由；WebSocket 统一使用 `adaptor.HertzHandler` + `gorilla/websocket`。
-  - 数据库使用 GORM + `gorm/gen` + `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1, _txlock=immediate)` 与 `ReaderDB(4, query_only=1)`，通过 `goose` 管理 44 张控制表迁移，并在 `WriteTx` 内原子落盘 `change_events` 配合 `DBPair.SetOnCommittedChange` 有序广播；禁止使用 `gorm.io/plugin/dbresolver`。
+  - 数据库使用 GORM + `gorm/gen` + `ncruces/go-sqlite3/gormlite`（`CGO_ENABLED=0`）显式分离 `WriterDB(1, _txlock=immediate)` 与 `ReaderDB(4, query_only=1)`，通过 `goose` 管理 39 张控制表迁移，并在 `WriteTx` 内原子落盘 `change_events` 配合 `DBPair.SetOnCommittedChange` 有序广播；禁止使用 `gorm.io/plugin/dbresolver`。
   - `biz/handler/**` 必须经 `server/biz/pack/` 的 `StrictBinder`（`pack.Bind` / `pack.BindPatch`）完成强类型绑定，严禁手写私有请求结构体或 `map[string]any`；`biz/service/**` 允许在动态 JSON 载荷场景下合法使用 `map[string]any`，核心领域配置保持强类型 struct。
   - **四项 Go 工程品质要求**：
     1. **优先成熟开源库**：TOML、Cron、POSIX Shell AST、`.gitignore`、Unified Diff 等通用能力优先选用成熟 Go 开源库，不重复造轮子；

@@ -2,7 +2,6 @@ package permission
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,79 +11,9 @@ import (
 	"github.com/LunaY77/ello/server/pkg/safefs"
 )
 
-// L3 desktop application, browser vault, and sensitive filesystem guardrail
-// tables enforced across controlled permission modes (ask / accept_edits / smart_auto).
+// Sensitive filesystem guardrail tables enforced across controlled permission
+// modes (ask / accept_edits / smart_auto).
 var (
-	l3AppBundlePrefixes = []string{
-		"com.1password.",
-		"com.agilebits.onepassword",
-		"2bua8c4s2c.com.1password",
-		"com.bitwarden.",
-		"com.apple.keychainaccess",
-		"com.apple.passwords",
-		"com.apple.systempreferences",
-		"com.apple.systemsettings",
-		"com.apple.securityagent",
-		"com.apple.authorizationhost",
-		"com.apple.localauthentication",
-		"org.keepassxc.",
-		"org.keepassx.",
-		"com.dashlane.",
-		"com.lastpass.",
-		"in.sinew.enpass",
-		"com.nordpass.",
-		"me.proton.pass",
-		"com.siber.roboform",
-	}
-
-	l3AppNames = map[string]struct{}{
-		"1password":          {},
-		"1password 7":        {},
-		"1password 8":        {},
-		"bitwarden":          {},
-		"keychain access":    {},
-		"passwords":          {},
-		"keepassxc":          {},
-		"keepass":            {},
-		"dashlane":           {},
-		"lastpass":           {},
-		"enpass":             {},
-		"nordpass":           {},
-		"proton pass":        {},
-		"roboform":           {},
-		"system settings":    {},
-		"system preferences": {},
-		"privacy & security": {},
-		"securityagent":      {},
-	}
-
-	l3OriginHosts = map[string]struct{}{
-		"vault.bitwarden.com": {},
-		"vault.bitwarden.eu":  {},
-		"my.1password.com":    {},
-		"start.1password.com": {},
-		"app.1password.com":   {},
-		"lastpass.com":        {},
-		"www.lastpass.com":    {},
-		"app.dashlane.com":    {},
-		"pass.proton.me":      {},
-	}
-
-	l3BrowserInternalPrefixes = []string{
-		"chrome://settings/passwords",
-		"chrome://password-manager",
-		"edge://settings/passwords",
-		"edge://wallet",
-		"brave://settings/passwords",
-		"about:logins",
-	}
-
-	localhostHosts = map[string]struct{}{
-		"localhost": {},
-		"127.0.0.1": {},
-		"::1":       {},
-	}
-
 	// L3 Ello control-plane SQLite database filenames (main DB plus WAL/SHM/journal).
 	elloDBFilenames = map[string]struct{}{
 		"ello.db":         {},
@@ -106,75 +35,6 @@ var (
 		"id_ed25519_sk":    {},
 	}
 )
-
-// IsLocalhostOrigin strictly checks whether urlOrigin points to a local
-// loopback HTTP(S) origin (rejecting lookalikes like localhost.evil.com).
-func IsLocalhostOrigin(urlOrigin string) bool {
-	trimmed := strings.TrimSpace(urlOrigin)
-	if trimmed == "" {
-		return false
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return false
-	}
-	_, ok := localhostHosts[strings.ToLower(u.Hostname())]
-	return ok
-}
-
-// CheckL3Metadata inspects target app bundle IDs, app names, and URL origins
-// against L3 credential/vault/privacy guardrails enforced in controlled
-// permission modes (ask / accept_edits / smart_auto; bypassed in full_access).
-func CheckL3Metadata(meta RiskMetadata) (code, reason string, hit bool) {
-	if bundle := strings.ToLower(strings.TrimSpace(meta.AppBundleID)); bundle != "" {
-		for _, pref := range l3AppBundlePrefixes {
-			if bundle == pref || strings.HasPrefix(bundle, pref) {
-				return "l3_protected_app_bundle",
-					fmt.Sprintf("Hard-blocked L3 target app bundle '%s' (vault/keychain/privacy settings).", meta.AppBundleID),
-					true
-			}
-		}
-	}
-	if appName := strings.ToLower(strings.TrimSpace(meta.AppName)); appName != "" {
-		_, exact := l3AppNames[appName]
-		if exact || containsAnySubstring(appName, "1password", "bitwarden", "keepass", "keychain") {
-			return "l3_protected_app_name",
-				fmt.Sprintf("Hard-blocked L3 target application '%s' (vault/keychain/privacy settings).", meta.AppName),
-				true
-		}
-	}
-	return checkL3Origin(strings.TrimSpace(meta.URLOrigin))
-}
-
-func checkL3Origin(origin string) (string, string, bool) {
-	if origin == "" {
-		return "", "", false
-	}
-	lowered := strings.ToLower(origin)
-	for _, pref := range l3BrowserInternalPrefixes {
-		if strings.HasPrefix(lowered, pref) {
-			return "l3_browser_vault_url",
-				fmt.Sprintf("Hard-blocked L3 browser credential settings URL '%s'.", origin),
-				true
-		}
-	}
-	u, err := url.Parse(origin)
-	if err != nil {
-		return "", "", false
-	}
-	host := strings.ToLower(u.Hostname())
-	_, exact := l3OriginHosts[host]
-	if exact || strings.HasSuffix(host, ".1password.com") || strings.HasSuffix(host, ".bitwarden.com") {
-		return "l3_vault_origin",
-			fmt.Sprintf("Hard-blocked L3 credential manager origin '%s'.", origin),
-			true
-	}
-	return "", "", false
-}
 
 // InspectPath evaluates a single filesystem path across all L0–L3 boundaries:
 //  1. L3: NUL bytes, protected credentials/keychains/DPAPI/SSH/GPG/Ello DB,

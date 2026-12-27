@@ -159,17 +159,16 @@ type SpaceBrowserOpenRequest struct {
 
 // SpaceBrowserOpenResponse is returned by POST /v1/workbench/browser/open.
 type SpaceBrowserOpenResponse struct {
-	OK           bool    `json:"ok"`
-	CommandID    string  `json:"command_id"`
-	URL          string  `json:"url"`
-	Pane         string  `json:"pane"`
-	TabKind      string  `json:"tab_kind"`
-	ReuseOrigin  bool    `json:"reuse_origin"`
-	Reused       bool    `json:"reused"`
-	NoOpen       bool    `json:"no_open,omitempty"`
-	BrowserTabID *string `json:"browser_tab_id,omitempty"`
-	LeaseID      *string `json:"lease_id"`
-	AckStatus    string  `json:"ack_status"`
+	OK          bool    `json:"ok"`
+	CommandID   string  `json:"command_id"`
+	URL         string  `json:"url"`
+	Pane        string  `json:"pane"`
+	TabKind     string  `json:"tab_kind"`
+	ReuseOrigin bool    `json:"reuse_origin"`
+	Reused      bool    `json:"reused"`
+	NoOpen      bool    `json:"no_open,omitempty"`
+	LeaseID     *string `json:"lease_id"`
+	AckStatus   string  `json:"ack_status"`
 }
 
 // SpaceFileOpenRequest configures POST /v1/workbench/file/open.
@@ -237,7 +236,6 @@ type SpaceStageResponse struct {
 	ReusedTerminal    bool            `json:"reused_terminal"`
 	Reused            bool            `json:"reused"`
 	NoOpen            bool            `json:"no_open,omitempty"`
-	BrowserTabID      *string         `json:"browser_tab_id,omitempty"`
 	TerminalCommandID *string         `json:"terminal_command_id"`
 	BrowserCommandID  string          `json:"browser_command_id"`
 	AckStatus         string          `json:"ack_status"`
@@ -299,7 +297,6 @@ type workbenchCommandPayload struct {
 	Pane             string `json:"pane,omitempty"`
 	Focus            bool   `json:"focus"`
 	TerminalID       string `json:"terminal_id,omitempty"`
-	BrowserTabID     string `json:"browser_tab_id,omitempty"`
 	LeaseID          string `json:"lease_id,omitempty"`
 	URL              string `json:"url,omitempty"`
 	ReuseOrigin      *bool  `json:"reuse_origin,omitempty"`
@@ -320,7 +317,6 @@ type ServiceConfig struct {
 	ScratchBaseDir   string
 	Terminals        *wsterm.Service
 	PortScanner      *wsports.Scanner
-	BrowserOpener    ManagedBrowserOpener
 	Leases           *proc.LeaseManager
 	SessionPublisher SessionEventPublisher
 	GlobalPublisher  GlobalEventPublisher
@@ -387,7 +383,6 @@ type Service struct {
 	ackWaiters map[string]chan AckRecord
 
 	metaMu         sync.Mutex
-	browserOpener  ManagedBrowserOpener
 	browserTabs    map[string]int
 	activeLeaseIDs map[string]struct{}
 	namedTerms     map[string]reusableTerminalRef // key: ownerScope + "::" + name
@@ -457,7 +452,6 @@ func NewService(cfg ServiceConfig) *Service {
 		probeInterval:   probeInt,
 		httpClient:      client,
 		shellResolver:   shellResolver,
-		browserOpener:   cfg.BrowserOpener,
 		ackWaiters:      make(map[string]chan AckRecord),
 		browserTabs:     make(map[string]int),
 		activeLeaseIDs:  make(map[string]struct{}),
@@ -968,10 +962,9 @@ func (s *Service) clearNamedTerm(ownerScope, name, termID string) {
 // BrowserOpen, FileOpen, and Stage
 // ---------------------------------------------------------------------------
 
-// BrowserOpen validates a browser URL (http(s) or managed worktree / bot
-// workspace / item artifacts local .html), optionally opens or reuses a managed
-// browser tab via ManagedBrowserOpener, and emits a workbench.command open_tab
-// event unless req.NoOpen is true.
+// BrowserOpen validates a preview URL (http(s) or managed worktree / bot
+// workspace / item artifacts local .html), tracks origin reuse in memory, and
+// emits a workbench.command open_tab event unless req.NoOpen is true.
 func (s *Service) BrowserOpen(
 	ctx context.Context,
 	caller CallerScope,
@@ -1012,32 +1005,7 @@ func (s *Service) BrowserOpen(
 		}, nil
 	}
 
-	var browserTabID *string
-	reused := false
-	if opener := s.getBrowserOpener(); opener != nil {
-		openRes, oErr := opener.OpenOrReuseTab(ctx, ManagedBrowserOpenInput{
-			URL:         safeURL,
-			ReuseOrigin: req.ReuseOrigin,
-			Title:       req.Title,
-			BotID:       caller.BotID,
-			SessionID:   caller.SessionID,
-			RunID:       caller.RunID,
-			WorktreeID:  wtID,
-			LeaseID:     strings.TrimSpace(req.LeaseID),
-		})
-		if oErr != nil {
-			return nil, oErr
-		}
-		reused = openRes.Reused
-		if tid := strings.TrimSpace(openRes.BrowserTabID); tid != "" {
-			browserTabID = &tid
-		}
-		if u := strings.TrimSpace(openRes.URL); u != "" {
-			safeURL = u
-		}
-	} else {
-		reused = s.trackOpenedOrigin(ownerScope, strings.TrimSpace(req.LeaseID), safeURL, req.ReuseOrigin)
-	}
+	reused := s.trackOpenedOrigin(ownerScope, strings.TrimSpace(req.LeaseID), safeURL, req.ReuseOrigin)
 
 	if leaseIDPtr != nil && !reused {
 		s.metaMu.Lock()
@@ -1061,25 +1029,21 @@ func (s *Service) BrowserOpen(
 		Title:            req.Title,
 		Summary:          req.Summary,
 	}
-	if browserTabID != nil {
-		payload.BrowserTabID = *browserTabID
-	}
 	if leaseIDPtr != nil {
 		payload.LeaseID = *leaseIDPtr
 	}
 	cmdID, ackStatus := s.emitCommandAndAwaitAck(ctx, caller, payload)
 	return &SpaceBrowserOpenResponse{
-		OK:           true,
-		CommandID:    cmdID,
-		URL:          safeURL,
-		Pane:         pane,
-		TabKind:      "browser",
-		ReuseOrigin:  req.ReuseOrigin,
-		Reused:       reused,
-		NoOpen:       false,
-		BrowserTabID: browserTabID,
-		LeaseID:      leaseIDPtr,
-		AckStatus:    ackStatus,
+		OK:          true,
+		CommandID:   cmdID,
+		URL:         safeURL,
+		Pane:        pane,
+		TabKind:     "browser",
+		ReuseOrigin: req.ReuseOrigin,
+		Reused:      reused,
+		NoOpen:      false,
+		LeaseID:     leaseIDPtr,
+		AckStatus:   ackStatus,
 	}, nil
 }
 
@@ -1282,7 +1246,6 @@ func (s *Service) Stage(
 		ReusedTerminal:    termRes.Reused,
 		Reused:            browserRes.Reused,
 		NoOpen:            false,
-		BrowserTabID:      browserRes.BrowserTabID,
 		TerminalCommandID: termRes.CommandID,
 		BrowserCommandID:  browserRes.CommandID,
 		AckStatus:         browserRes.AckStatus,

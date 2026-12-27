@@ -72,26 +72,24 @@ type EventType string
 
 // Canonical single-session SSE event types emitted on the session event stream.
 const (
-	EventRunState               EventType = "run.state"
-	EventTextDelta              EventType = "text.delta"
-	EventThinkingDelta          EventType = "thinking.delta"
-	EventToolStarted            EventType = "tool.started"
-	EventToolDelta              EventType = "tool.delta"
-	EventToolFinished           EventType = "tool.finished"
-	EventApprovalRequested      EventType = "approval.requested"
-	EventApprovalResolved       EventType = "approval.resolved"
-	EventContextUpdated         EventType = "context.updated"
-	EventSubagentStarted        EventType = "subagent.started"
-	EventSubagentProgress       EventType = "subagent.progress"
-	EventSubagentCompleted      EventType = "subagent.completed"
-	EventQueueUpdated           EventType = "queue.updated"
-	EventBrowserAgentCursor     EventType = "browser.agent_cursor"
-	EventBrowserHandoffRequired EventType = "browser.handoff_required"
-	EventWorkbenchCommand       EventType = "workbench.command"
-	EventSuggestionGenerated    EventType = "suggestion.generated"
-	EventSystemNotice           EventType = "system.notice"
-	EventError                  EventType = "error"
-	EventResyncRequired         EventType = "resync_required"
+	EventRunState            EventType = "run.state"
+	EventTextDelta           EventType = "text.delta"
+	EventThinkingDelta       EventType = "thinking.delta"
+	EventToolStarted         EventType = "tool.started"
+	EventToolDelta           EventType = "tool.delta"
+	EventToolFinished        EventType = "tool.finished"
+	EventApprovalRequested   EventType = "approval.requested"
+	EventApprovalResolved    EventType = "approval.resolved"
+	EventContextUpdated      EventType = "context.updated"
+	EventSubagentStarted     EventType = "subagent.started"
+	EventSubagentProgress    EventType = "subagent.progress"
+	EventSubagentCompleted   EventType = "subagent.completed"
+	EventQueueUpdated        EventType = "queue.updated"
+	EventWorkbenchCommand    EventType = "workbench.command"
+	EventSuggestionGenerated EventType = "suggestion.generated"
+	EventSystemNotice        EventType = "system.notice"
+	EventError               EventType = "error"
+	EventResyncRequired      EventType = "resync_required"
 )
 
 // ResyncReason explains why a session SSE stream requires client resync.
@@ -120,35 +118,24 @@ const (
 // ErrSessionBusClosed indicates an operation against a closed EventBus.
 var ErrSessionBusClosed = errors.New("session event bus is closed")
 
-var validHandoffReasons = map[string]struct{}{
-	"passkey":    {},
-	"captcha":    {},
-	"login":      {},
-	"payment":    {},
-	"permission": {},
-	"other":      {},
-}
-
 var validSessionEventTypes = map[EventType]struct{}{
-	EventRunState:               {},
-	EventTextDelta:              {},
-	EventThinkingDelta:          {},
-	EventToolStarted:            {},
-	EventToolDelta:              {},
-	EventToolFinished:           {},
-	EventApprovalRequested:      {},
-	EventApprovalResolved:       {},
-	EventContextUpdated:         {},
-	EventSubagentStarted:        {},
-	EventSubagentProgress:       {},
-	EventSubagentCompleted:      {},
-	EventQueueUpdated:           {},
-	EventBrowserAgentCursor:     {},
-	EventBrowserHandoffRequired: {},
-	EventWorkbenchCommand:       {},
-	EventSuggestionGenerated:    {},
-	EventSystemNotice:           {},
-	EventError:                  {},
+	EventRunState:            {},
+	EventTextDelta:           {},
+	EventThinkingDelta:       {},
+	EventToolStarted:         {},
+	EventToolDelta:           {},
+	EventToolFinished:        {},
+	EventApprovalRequested:   {},
+	EventApprovalResolved:    {},
+	EventContextUpdated:      {},
+	EventSubagentStarted:     {},
+	EventSubagentProgress:    {},
+	EventSubagentCompleted:   {},
+	EventQueueUpdated:        {},
+	EventWorkbenchCommand:    {},
+	EventSuggestionGenerated: {},
+	EventSystemNotice:        {},
+	EventError:               {},
 }
 
 // StreamEvent is the strongly-typed envelope emitted on the single-session SSE
@@ -261,8 +248,8 @@ type BotOfferResolvedEventPayload struct {
 	Seq          int64   `json:"seq"`
 }
 
-// Validate checks StreamEvent invariants, including JSON object payload
-// structure and the browser_tab_id contract.
+// Validate checks StreamEvent invariants, including session_id, event type,
+// harness identifier, and JSON object payload structure.
 func (e *StreamEvent) Validate() error {
 	if e == nil {
 		return errno.ValidationError.WithMessage("session stream event must not be nil")
@@ -276,40 +263,8 @@ func (e *StreamEvent) Validate() error {
 	if !IsValidHarnessID(string(e.Harness)) {
 		return errno.ValidationError.WithMessage(fmt.Sprintf("unsupported harness %q", e.Harness))
 	}
-	return validateBrowserEventPayload(e.Event, e.Payload)
-}
-
-func validateBrowserEventPayload(ev EventType, payload json.RawMessage) error {
-	if ev != EventBrowserAgentCursor && ev != EventBrowserHandoffRequired {
-		return nil
-	}
-	fields, ok := decodeJSONObjectFields(payload)
-	if !ok {
-		return errno.ValidationError.WithMessage(fmt.Sprintf("%s payload requires non-empty browser_tab_id", ev))
-	}
-	for k := range fields {
-		if strings.EqualFold(k, "browser_page_id") {
-			return errno.ValidationError.WithMessage("use 'browser_tab_id' instead of forbidden 'browser_page_id'")
-		}
-		if k != "browser_tab_id" && strings.EqualFold(k, "browser_tab_id") {
-			return errno.ValidationError.WithMessage("browser_tab_id key must use exact lowercase spelling")
-		}
-		if ev == EventBrowserHandoffRequired && k != "reason" && strings.EqualFold(k, "reason") {
-			return errno.ValidationError.WithMessage("reason key must use exact lowercase spelling")
-		}
-	}
-	tabID, ok := ExtractStrictJSONString(fields["browser_tab_id"])
-	if !ok || strings.TrimSpace(tabID) == "" {
-		return errno.ValidationError.WithMessage(fmt.Sprintf("%s payload requires non-empty browser_tab_id", ev))
-	}
-	if ev == EventBrowserHandoffRequired {
-		reason, hasReason := ExtractStrictJSONString(fields["reason"])
-		if !hasReason {
-			return errno.ValidationError.WithMessage("invalid browser handoff reason \"\"")
-		}
-		if _, allowed := validHandoffReasons[reason]; !allowed {
-			return errno.ValidationError.WithMessage(fmt.Sprintf("invalid browser handoff reason %q", reason))
-		}
+	if _, err := normalizeRawObject(e.Payload); err != nil {
+		return err
 	}
 	return nil
 }
@@ -506,18 +461,6 @@ func MarshalCanonicalJSON(v any) (string, error) {
 		return "", err
 	}
 	return string(raw), nil
-}
-
-func decodeJSONObjectFields(raw json.RawMessage) (map[string]json.RawMessage, bool) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return nil, false
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
-		return nil, false
-	}
-	return fields, true
 }
 
 // ExtractStrictJSONString decodes raw strictly when it is a JSON string token.

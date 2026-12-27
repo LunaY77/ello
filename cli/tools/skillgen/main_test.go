@@ -28,7 +28,7 @@ func seedSkillgenFixture(t *testing.T) string {
 	writeFile("skills-src/stubs/ello-help.md", "---\nname: ello-help\ndescription: Troubleshoot Ello.\n---\n\n# Ello Help\n\n"+sharedIncludeDirective+"\n")
 	writeFile("skills-src/guides/ello.md", "# Ello Guide\n\nUse `ello whoami`.\n")
 	writeFile("skills-src/guides/ello-help.md", "# Ello Help Guide\n\nRun `ello doctor --ping`.\n")
-	writeFile("skills-src/guides/ello/references/browser.md", "# Browser\n\nUse `ello browser tabs`.\n")
+	writeFile("skills-src/guides/ello/references/terminal-and-open.md", "# Managed Terminals & Desktop Navigation Reference\n\nUse `ello open url`.\n")
 
 	// Seed matching docs/openapi.json and cli/internal/schemadata/openapi.json.gz.
 	openAPI := `{"openapi":"3.1.0","paths":{"/v1/health":{"get":{}}}}`

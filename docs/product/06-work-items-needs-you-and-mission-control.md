@@ -180,7 +180,7 @@ erDiagram
 1. **`needs_you` 与 `open` 提问双向一一对应不变量**：禁止任何接口在无 `state = 'open'` 提问时把工作项改成 `needs_you`；同一工作项任意时刻最多 1 条 `open` 提问，新提问写入（置旧问为 `superseded`）、工作项取消或人类强关 `done`（置为 `voided`）及改离 `needs_you` 均在同一事务内终结旧提问、更新关联收件箱并唤醒阻塞 `AskWaiter`。
 2. **原子附件提交与跨平台路径校验不变量**：`POST /v1/inbox/:id/resolve`（`kind = "choice"`）允许直接携带 `attachments[]` 一次落盘，服务端严格校验所有附件引用归属当前工作项沙箱且不含路径穿越、跨单 URI、查询串走私、Windows 保留设备名、尾部点空格与 NTFS ADS（`::$DATA`），`attachments: null` 一律拒绝。
 3. **跨 Bot 严格作用域隔离不变量**：外部引擎经统一 `/v1/items*`（`RoleAgentRun` 回环鉴权）与 Native 内置工具统一执行作用域鉴权——仅 `owner_bot_id`、其第 1–2 层祖先根负责人或 `work_item_shares(access_level='write')` 协作者具备写权限；Swarm 协作者默认仅授予只读视图。
-4. **同步等待零死锁占槽与一叠纯净队列不变量**：`POST /v1/ask` 携带 `wait = true` 挂起期间经 `SlotReleaser` 归还引擎并发槽；`LiveDeckOverlay` 队列严格只收纳工作项决策，绝不把 `cmd` / `browser_write` / `computer_foreground` 安全审批混入一叠批处理。
+4. **同步等待零死锁占槽与一叠纯净队列不变量**：`POST /v1/ask` 携带 `wait = true` 挂起期间经 `SlotReleaser` 归还引擎并发槽；`LiveDeckOverlay` 队列严格只收纳工作项决策，绝不把 `cmd` 安全审批混入一叠批处理。
 
 ---
 

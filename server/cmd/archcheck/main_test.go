@@ -113,7 +113,7 @@ on:
 	writeFixture(t, repoRoot, "skills-src/stubs/ello.md", "---\nname: ello\n---\n"+sharedStubIncludeMarker+"\n")
 	writeFixture(t, repoRoot, "skills-src/stubs/ello-help.md", "---\nname: ello-help\n---\n"+sharedStubIncludeMarker+"\n")
 	writeFixture(t, repoRoot, "skills-src/guides/ello.md", "# Ello Guide\nUse `ello whoami`.\n")
-	writeFixture(t, repoRoot, "skills-src/guides/ello/references/browser.md", "# Browser\nUse `ello browser tabs`.\n")
+	writeFixture(t, repoRoot, "skills-src/guides/ello/references/terminal-and-open.md", "# Terminal and Open\nUse `ello open url <url>`.\n")
 	writeFixture(t, repoRoot, "skills/ello/SKILL.md", elloStub)
 	writeFixture(t, repoRoot, "skills/ello-help/SKILL.md", helpStub)
 	writeFixture(t, serverRoot, "biz/service/session/prompt/bundled/ello/SKILL.md", elloStub)
@@ -459,7 +459,7 @@ var bad = errno.Spec{Code: "auth.fake"}
 
 import "github.com/LunaY77/ello/server/pkg/errno"
 
-func Bad() error { return errno.BrowserDriverError }
+func Bad() error { return errno.HostUnavailable }
 `)
 			},
 			wantRule: ruleErrnoOwnerBoundary,
@@ -471,7 +471,7 @@ func Bad() error { return errno.BrowserDriverError }
 
 import . "github.com/LunaY77/ello/server/pkg/errno"
 
-func BadDot() error { return BrowserDriverError }
+func BadDot() error { return HostUnavailable }
 `)
 			},
 			wantRule: ruleErrnoOwnerBoundary,

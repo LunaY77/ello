@@ -919,11 +919,6 @@
         ],
         "type": "string"
       },
-      "AutomationEmptyResponse": {
-        "description": "AutomationEmptyResponse represents an empty HTTP 204 No Content response.",
-        "properties": {},
-        "type": "object"
-      },
       "AutomationHarnessConstraintView": {
         "description": "AutomationHarnessConstraintView describes the resolved auth mode and active\n Ello automation safety guardrails for a single execution harness.",
         "properties": {
@@ -1721,9 +1716,6 @@
           "color": {
             "type": "string"
           },
-          "computer_target": {
-            "$ref": "#/components/schemas/ComputerTarget"
-          },
           "created_at": {
             "type": "string"
           },
@@ -1821,7 +1813,6 @@
         "required": [
           "allowed_skills",
           "color",
-          "computer_target",
           "created_at",
           "default_effort",
           "default_fast",
@@ -2475,9 +2466,6 @@
           "color": {
             "type": "string"
           },
-          "computer_target": {
-            "$ref": "#/components/schemas/ComputerTarget"
-          },
           "created_at": {
             "type": "string"
           },
@@ -2572,7 +2560,6 @@
         "required": [
           "allowed_skills",
           "color",
-          "computer_target",
           "created_at",
           "default_effort",
           "default_fast",
@@ -2665,745 +2652,6 @@
           "session_id",
           "title",
           "updated_at"
-        ],
-        "type": "object"
-      },
-      "BrowserActionEffects": {
-        "description": "BrowserActionEffects summarizes redacted side effects of a browser action.",
-        "properties": {
-          "blocked_print": {
-            "type": "boolean"
-          },
-          "console_errors": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "delta_snapshot": {
-            "nullable": true,
-            "type": "string"
-          },
-          "dialogs": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "downloads": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserDownloadEffect"
-            },
-            "type": "array"
-          },
-          "handoff_detected": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserHandoffDetection"
-              }
-            ],
-            "nullable": true
-          },
-          "navigated": {
-            "type": "boolean"
-          },
-          "new_tab_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "blocked_print",
-          "console_errors",
-          "dialogs",
-          "downloads",
-          "navigated",
-          "new_tab_ids",
-          "title",
-          "url"
-        ],
-        "type": "object"
-      },
-      "BrowserActionExtraArgs": {
-        "description": "BrowserActionExtraArgs carries typed action-specific options.",
-        "properties": {
-          "amount": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "annotate": {
-            "type": "boolean"
-          },
-          "direction": {
-            "type": "string"
-          },
-          "ms": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "prompt_text": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "BrowserActionKind": {
-        "enum": [
-          "goto",
-          "click",
-          "fill",
-          "type",
-          "select",
-          "press",
-          "scroll",
-          "hover",
-          "wait",
-          "upload",
-          "dialog",
-          "eval",
-          "read",
-          "screenshot",
-          "snapshot"
-        ],
-        "type": "string"
-      },
-      "BrowserActionResult": {
-        "description": "BrowserActionResult is the redacted outcome of a single browser action.",
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/BrowserActionKind"
-          },
-          "approval_inbox_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "approval_required": {
-            "type": "boolean"
-          },
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "effects": {
-            "$ref": "#/components/schemas/BrowserActionEffects"
-          },
-          "error_code": {
-            "nullable": true,
-            "type": "string"
-          },
-          "error_message": {
-            "nullable": true,
-            "type": "string"
-          },
-          "handoff_inbox_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "host_kind": {
-            "$ref": "#/components/schemas/BrowserHostKind"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "output": {
-            "type": "string"
-          },
-          "paused_for_handoff": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "action",
-          "approval_required",
-          "browser_tab_id",
-          "effects",
-          "host_kind",
-          "ok",
-          "output",
-          "paused_for_handoff"
-        ],
-        "type": "object"
-      },
-      "BrowserActionStep": {
-        "description": "BrowserActionStep describes a single browser action step inside a batch request.",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "compact": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "cursor": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserCursorPosition"
-              }
-            ],
-            "nullable": true
-          },
-          "delta": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "expect_url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "extra_args": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserActionExtraArgs"
-              }
-            ],
-            "nullable": true
-          },
-          "interactive_only": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "key": {
-            "nullable": true,
-            "type": "string"
-          },
-          "ref": {
-            "nullable": true,
-            "type": "string"
-          },
-          "secret_ref": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserSecretRefPayload"
-              }
-            ],
-            "nullable": true
-          },
-          "selector": {
-            "nullable": true,
-            "type": "string"
-          },
-          "timeout_ms": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "value": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "BrowserBatchResult": {
-        "description": "BrowserBatchResult aggregates step results and final effects for a batch.",
-        "properties": {
-          "approval_inbox_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "approval_required": {
-            "type": "boolean"
-          },
-          "bail": {
-            "type": "boolean"
-          },
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "completed_steps": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "error_code": {
-            "nullable": true,
-            "type": "string"
-          },
-          "error_message": {
-            "nullable": true,
-            "type": "string"
-          },
-          "final_effects": {
-            "$ref": "#/components/schemas/BrowserActionEffects"
-          },
-          "handoff_inbox_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "host_kind": {
-            "$ref": "#/components/schemas/BrowserHostKind"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "paused_for_handoff": {
-            "type": "boolean"
-          },
-          "results": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserBatchStepResult"
-            },
-            "type": "array"
-          },
-          "stopped_at_index": {
-            "format": "int32",
-            "nullable": true,
-            "type": "integer"
-          },
-          "total_steps": {
-            "format": "int32",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "approval_required",
-          "bail",
-          "browser_tab_id",
-          "completed_steps",
-          "final_effects",
-          "host_kind",
-          "ok",
-          "paused_for_handoff",
-          "results",
-          "total_steps"
-        ],
-        "type": "object"
-      },
-      "BrowserBatchStepResult": {
-        "description": "BrowserBatchStepResult records a single step inside a batch execution.",
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/BrowserActionKind"
-          },
-          "effects": {
-            "$ref": "#/components/schemas/BrowserActionEffects"
-          },
-          "error_code": {
-            "nullable": true,
-            "type": "string"
-          },
-          "error_message": {
-            "nullable": true,
-            "type": "string"
-          },
-          "index": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "ok": {
-            "type": "boolean"
-          },
-          "output": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "action",
-          "effects",
-          "index",
-          "ok",
-          "output"
-        ],
-        "type": "object"
-      },
-      "BrowserControlOwner": {
-        "enum": [
-          "agent",
-          "human"
-        ],
-        "type": "string"
-      },
-      "BrowserCursorPosition": {
-        "description": "BrowserCursorPosition carries optional virtual cursor coordinates.",
-        "properties": {
-          "label": {
-            "nullable": true,
-            "type": "string"
-          },
-          "x": {
-            "format": "double",
-            "type": "number"
-          },
-          "y": {
-            "format": "double",
-            "type": "number"
-          }
-        },
-        "type": "object"
-      },
-      "BrowserDownloadEffect": {
-        "description": "BrowserDownloadEffect describes a browser file download triggered during an\n action along with its initiating Bot attribution metadata.",
-        "properties": {
-          "filename": {
-            "type": "string"
-          },
-          "initiated_by_bot_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "initiated_by_bot_name": {
-            "nullable": true,
-            "type": "string"
-          },
-          "mime_type": {
-            "nullable": true,
-            "type": "string"
-          },
-          "size_bytes": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "filename",
-          "url"
-        ],
-        "type": "object"
-      },
-      "BrowserHandoffDetection": {
-        "description": "BrowserHandoffDetection describes a matched human-handoff boundary event.",
-        "properties": {
-          "category": {
-            "type": "string"
-          },
-          "domain": {
-            "nullable": true,
-            "type": "string"
-          },
-          "inbox_reason": {
-            "type": "string"
-          },
-          "initiated_by_bot_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "initiated_by_bot_name": {
-            "nullable": true,
-            "type": "string"
-          },
-          "instruction": {
-            "type": "string"
-          },
-          "matched_rule": {
-            "nullable": true,
-            "type": "string"
-          },
-          "matched_signal": {
-            "type": "string"
-          },
-          "origin": {
-            "type": "string"
-          },
-          "realtime_reason": {
-            "type": "string"
-          },
-          "reason": {
-            "type": "string"
-          },
-          "reason_label": {
-            "type": "string"
-          },
-          "trigger_action": {
-            "nullable": true,
-            "type": "string"
-          },
-          "trigger_selector": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "category",
-          "inbox_reason",
-          "instruction",
-          "matched_signal",
-          "origin",
-          "realtime_reason",
-          "reason",
-          "reason_label"
-        ],
-        "type": "object"
-      },
-      "BrowserHandoffReason": {
-        "enum": [
-          "passkey",
-          "2fa",
-          "captcha",
-          "login",
-          "payment",
-          "permission",
-          "other"
-        ],
-        "type": "string"
-      },
-      "BrowserHandoffResumeResponse": {
-        "description": "BrowserHandoffResumeResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/resume\n and POST /v1/browser/handoff-resume.",
-        "properties": {
-          "resolved_inbox_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_woken": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "tab": {
-            "$ref": "#/components/schemas/BrowserTabView"
-          },
-          "wake_run_id": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "required": [
-          "tab"
-        ],
-        "type": "object"
-      },
-      "BrowserHandoffTakeoverResponse": {
-        "description": "BrowserHandoffTakeoverResponse is returned by POST /v1/browser/tabs/:browser_tab_id/handoff/takeover.",
-        "properties": {
-          "tab": {
-            "$ref": "#/components/schemas/BrowserTabView"
-          }
-        },
-        "required": [
-          "tab"
-        ],
-        "type": "object"
-      },
-      "BrowserHostKind": {
-        "enum": [
-          "desktop",
-          "headless"
-        ],
-        "type": "string"
-      },
-      "BrowserProfileListResponse": {
-        "description": "BrowserProfileListResponse wraps browser profile summaries.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserProfileView"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "BrowserProfileScope": {
-        "enum": [
-          "global",
-          "project",
-          "bot"
-        ],
-        "type": "string"
-      },
-      "BrowserProfileView": {
-        "description": "BrowserProfileView is the read-only projection of a browser profile partition.",
-        "properties": {
-          "created_at": {
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "owner_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "partition_key": {
-            "type": "string"
-          },
-          "scope_kind": {
-            "$ref": "#/components/schemas/BrowserProfileScope"
-          }
-        },
-        "required": [
-          "created_at",
-          "id",
-          "name",
-          "partition_key",
-          "scope_kind"
-        ],
-        "type": "object"
-      },
-      "BrowserSecretRefPayload": {
-        "description": "BrowserSecretRefPayload wraps an opaque credential handle for fill/type actions.",
-        "properties": {
-          "secret_ref": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "BrowserSnapshotResult": {
-        "description": "BrowserSnapshotResult holds a compacted or delta DOM/accessibility snapshot.",
-        "properties": {
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "changed_lines": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "full_char_count": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "host_kind": {
-            "$ref": "#/components/schemas/BrowserHostKind"
-          },
-          "is_delta": {
-            "type": "boolean"
-          },
-          "output_char_count": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "preserved_refs": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "savings_ratio": {
-            "format": "double",
-            "type": "number"
-          },
-          "snapshot": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "browser_tab_id",
-          "changed_lines",
-          "full_char_count",
-          "host_kind",
-          "is_delta",
-          "output_char_count",
-          "preserved_refs",
-          "savings_ratio",
-          "snapshot",
-          "title",
-          "url"
-        ],
-        "type": "object"
-      },
-      "BrowserTabListResponse": {
-        "description": "BrowserTabListResponse wraps controlled browser tab summaries.",
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserTabView"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "BrowserTabView": {
-        "description": "BrowserTabView is the read-only projection of a controlled browser tab.",
-        "properties": {
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "control_epoch": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "control_owner": {
-            "$ref": "#/components/schemas/BrowserControlOwner"
-          },
-          "created_at": {
-            "type": "string"
-          },
-          "handoff_active": {
-            "type": "boolean"
-          },
-          "handoff_detection": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserHandoffDetection"
-              }
-            ],
-            "nullable": true
-          },
-          "handoff_inbox_item_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "host_kind": {
-            "$ref": "#/components/schemas/BrowserHostKind"
-          },
-          "is_pinned": {
-            "type": "boolean"
-          },
-          "last_active_at": {
-            "type": "string"
-          },
-          "opened_by": {
-            "type": "string"
-          },
-          "profile_id": {
-            "type": "string"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "browser_tab_id",
-          "control_epoch",
-          "control_owner",
-          "created_at",
-          "handoff_active",
-          "host_kind",
-          "is_pinned",
-          "last_active_at",
-          "opened_by",
-          "profile_id",
-          "title",
-          "url"
         ],
         "type": "object"
       },
@@ -3572,46 +2820,6 @@
           "status",
           "task_id"
         ],
-        "type": "object"
-      },
-      "CaptureBrowserSnapshotRequest": {
-        "description": "CaptureBrowserSnapshotRequest captures a semantic DOM snapshot via POST /v1/browser/snapshot.\n When browser_tab_id is empty inside an Agent Run, the latest active session tab is used.",
-        "properties": {
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "compact": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
-          },
-          "delta": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "interactive_only": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "selector": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
         "type": "object"
       },
       "ChangeEventItem": {
@@ -3807,38 +3015,6 @@
           "cancelled"
         ],
         "type": "string"
-      },
-      "CloseBrowserTabRequest": {
-        "description": "CloseBrowserTabRequest closes a managed browser tab via POST /v1/browser/close.",
-        "properties": {
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "force": {
-            "type": "boolean"
-          }
-        },
-        "type": "object"
-      },
-      "CloseBrowserTabResponse": {
-        "description": "CloseBrowserTabResponse confirms tab closure via POST /v1/browser/close.",
-        "properties": {
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "closed": {
-            "type": "boolean"
-          },
-          "ok": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "browser_tab_id",
-          "closed",
-          "ok"
-        ],
-        "type": "object"
       },
       "CodeCommentListResponse": {
         "description": "CodeCommentListResponse returns keyset-paginated code review comments.",
@@ -4070,13 +3246,6 @@
           "task"
         ],
         "type": "object"
-      },
-      "ComputerTarget": {
-        "enum": [
-          "local",
-          "cloud"
-        ],
-        "type": "string"
       },
       "ConnectorAuditLogListResponse": {
         "description": "ConnectorAuditLogListResponse returns keyset-paginated connector invocation audit entries.",
@@ -4853,9 +4022,6 @@
           "color": {
             "type": "string"
           },
-          "computer_target": {
-            "$ref": "#/components/schemas/ComputerTarget"
-          },
           "default_effort": {
             "$ref": "#/components/schemas/ReasoningEffortLevel"
           },
@@ -4933,70 +4099,6 @@
           },
           "who_can_ask": {
             "$ref": "#/components/schemas/WhoCanAskMode"
-          }
-        },
-        "type": "object"
-      },
-      "CreateBrowserProfileRequest": {
-        "description": "CreateBrowserProfileRequest creates a new isolated browser profile.",
-        "properties": {
-          "name": {
-            "type": "string"
-          },
-          "owner_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "partition_key": {
-            "nullable": true,
-            "type": "string"
-          },
-          "profile_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "scope_kind": {
-            "$ref": "#/components/schemas/BrowserProfileScope"
-          }
-        },
-        "type": "object"
-      },
-      "CreateBrowserTabRequest": {
-        "description": "CreateBrowserTabRequest opens a new controlled browser tab.",
-        "properties": {
-          "computer_target": {
-            "nullable": true,
-            "type": "string"
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "is_pinned": {
-            "type": "boolean"
-          },
-          "opened_by": {
-            "type": "string"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "profile_id": {
-            "type": "string"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
           }
         },
         "type": "object"
@@ -5212,14 +4314,6 @@
         "properties": {
           "bot_id": {
             "type": "string"
-          },
-          "computer_target_override": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
           },
           "effort_override": {
             "nullable": true,
@@ -6007,9 +5101,6 @@
       "EffectiveConfigView": {
         "description": "EffectiveConfigView reports resolved runtime configuration for a session.",
         "properties": {
-          "computer_target": {
-            "$ref": "#/components/schemas/ComputerTarget"
-          },
           "effort": {
             "type": "string"
           },
@@ -6029,7 +5120,6 @@
           }
         },
         "required": [
-          "computer_target",
           "effort",
           "fast",
           "permission_mode"
@@ -6071,7 +5161,6 @@
           "session.run_cancelled",
           "session.stop_unknown",
           "collab.already_resolved",
-          "browser.driver_error",
           "connector.auth_error",
           "harness.auth_required",
           "harness.model_unavailable",
@@ -6197,173 +5286,6 @@
           "target_session_id",
           "wait_kind"
         ],
-        "type": "object"
-      },
-      "ExecuteBrowserTabActionRequest": {
-        "description": "ExecuteBrowserTabActionRequest executes a single controlled browser action.",
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/BrowserActionKind"
-          },
-          "actor": {
-            "type": "string"
-          },
-          "allow_full_access": {
-            "type": "boolean"
-          },
-          "bot_id": {
-            "type": "string"
-          },
-          "bot_permission_mode": {
-            "$ref": "#/components/schemas/BotPermissionMode"
-          },
-          "compact": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "computer_target": {
-            "nullable": true,
-            "type": "string"
-          },
-          "cursor": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserCursorPosition"
-              }
-            ],
-            "nullable": true
-          },
-          "delta": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "expect_url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "extra_args": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserActionExtraArgs"
-              }
-            ],
-            "nullable": true
-          },
-          "harness": {
-            "$ref": "#/components/schemas/HarnessId"
-          },
-          "interactive_only": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "key": {
-            "nullable": true,
-            "type": "string"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "ref": {
-            "nullable": true,
-            "type": "string"
-          },
-          "run_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "secret_ref": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserSecretRefPayload"
-              }
-            ],
-            "nullable": true
-          },
-          "selector": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_permission_mode": {
-            "$ref": "#/components/schemas/SessionPermissionMode"
-          },
-          "timeout_ms": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "value": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "ExecuteBrowserTabBatchRequest": {
-        "description": "ExecuteBrowserTabBatchRequest executes an ordered sequence of browser actions.",
-        "properties": {
-          "actor": {
-            "type": "string"
-          },
-          "allow_full_access": {
-            "type": "boolean"
-          },
-          "bail": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "bot_id": {
-            "type": "string"
-          },
-          "bot_permission_mode": {
-            "$ref": "#/components/schemas/BotPermissionMode"
-          },
-          "computer_target": {
-            "nullable": true,
-            "type": "string"
-          },
-          "expect_url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "harness": {
-            "$ref": "#/components/schemas/HarnessId"
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "run_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_permission_mode": {
-            "$ref": "#/components/schemas/SessionPermissionMode"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserActionStep"
-            },
-            "type": "array"
-          }
-        },
         "type": "object"
       },
       "ExportHealthView": {
@@ -7663,29 +6585,6 @@
         },
         "type": "object"
       },
-      "HandoffCategory": {
-        "enum": [
-          "passkey_webauthn",
-          "oauth_sso",
-          "two_factor_otp",
-          "captcha_turnstile",
-          "payment_checkout",
-          "file_picker",
-          "os_permission_notifications",
-          "os_permission_geolocation",
-          "os_permission_camera",
-          "os_permission_microphone",
-          "os_permission_clipboard",
-          "os_permission_usb_bluetooth",
-          "os_permission_local_network",
-          "password_manager_dialog",
-          "login_wall",
-          "native_dialog_print",
-          "certificate_client_auth",
-          "manual_takeover"
-        ],
-        "type": "string"
-      },
       "HandoffStrategy": {
         "enum": [
           "latest_status",
@@ -8083,9 +6982,11 @@
       },
       "HostCapability": {
         "enum": [
-          "webview_browser",
           "design_mode",
-          "macos_computer_use"
+          "linux_shell",
+          "docker_ops",
+          "local_git",
+          "local_fs"
         ],
         "type": "string"
       },
@@ -8104,9 +7005,6 @@
               "$ref": "#/components/schemas/HostCapability"
             },
             "type": "array"
-          },
-          "cdp_ws_url": {
-            "type": "string"
           },
           "connected_at": {
             "type": "string"
@@ -8162,15 +7060,9 @@
         "type": "object"
       },
       "HostLeaseMetadata": {
-        "description": "HostLeaseMetadata holds desktop CDP lease details and host runtime metadata.",
+        "description": "HostLeaseMetadata holds execution host lease details and runtime metadata.",
         "properties": {
           "app_version": {
-            "type": "string"
-          },
-          "cdp_token_header": {
-            "type": "string"
-          },
-          "cdp_ws_url": {
             "type": "string"
           },
           "electron_version": {
@@ -8310,9 +7202,6 @@
           "choice",
           "fail",
           "memory_candidate",
-          "browser_handoff",
-          "browser_write",
-          "computer_foreground",
           "soul_edit",
           "bot_offer"
         ],
@@ -9220,39 +8109,6 @@
         ],
         "type": "object"
       },
-      "OpenBrowserTabRequest": {
-        "description": "OpenBrowserTabRequest opens a managed browser tab via POST /v1/browser/open.\n When profile_id is empty, the server resolves a default managed profile within\n the authenticated caller scope.",
-        "properties": {
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "is_pinned": {
-            "type": "boolean"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "profile_id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "OrchestrateEmptyResponse": {
         "description": "OrchestrateEmptyResponse represents an empty HTTP 204 No Content response.",
         "properties": {},
@@ -9374,40 +8230,6 @@
         ],
         "type": "string"
       },
-      "PatchBrowserTabRequest": {
-        "description": "PatchBrowserTabRequest partially updates controlled browser tab metadata.",
-        "properties": {
-          "host_kind": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserHostKind"
-              }
-            ],
-            "nullable": true
-          },
-          "is_pinned": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "project_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "session_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "title": {
-            "nullable": true,
-            "type": "string"
-          },
-          "url": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "PatchSessionQueueItemRequest": {
         "description": "PatchSessionQueueItemRequest edits a queued message item.",
         "properties": {
@@ -9441,14 +8263,6 @@
           "archived": {
             "nullable": true,
             "type": "boolean"
-          },
-          "computer_target_override": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
           },
           "effort_override": {
             "nullable": true,
@@ -10860,17 +9674,6 @@
         ],
         "type": "object"
       },
-      "RealtimeHandoffReason": {
-        "enum": [
-          "passkey",
-          "captcha",
-          "login",
-          "payment",
-          "permission",
-          "other"
-        ],
-        "type": "string"
-      },
       "ReasoningEffortLevel": {
         "enum": [
           "none",
@@ -11529,59 +10332,6 @@
         ],
         "type": "object"
       },
-      "ResumeBrowserHandoffRequest": {
-        "description": "ResumeBrowserHandoffRequest resumes a browser tab after human intervention via\n POST /v1/browser/handoff-resume.",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "decided_via": {
-            "$ref": "#/components/schemas/InboxDecidedVia"
-          },
-          "expected_args_hash": {
-            "nullable": true,
-            "type": "string"
-          },
-          "expected_control_epoch": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "note": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "ResumeBrowserTabHandoffRequest": {
-        "description": "ResumeBrowserTabHandoffRequest returns tab control from human back to agent.",
-        "properties": {
-          "action": {
-            "type": "string"
-          },
-          "decided_via": {
-            "$ref": "#/components/schemas/InboxDecidedVia"
-          },
-          "expected_args_hash": {
-            "nullable": true,
-            "type": "string"
-          },
-          "expected_control_epoch": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "note": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "ResumeMode": {
         "enum": [
           "inline",
@@ -11699,135 +10449,6 @@
           "override_prompt": {
             "nullable": true,
             "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "RunBrowserActionRequest": {
-        "description": "RunBrowserActionRequest executes a single browser action via POST /v1/browser/action.",
-        "properties": {
-          "action": {
-            "$ref": "#/components/schemas/BrowserActionKind"
-          },
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "compact": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
-          },
-          "cursor": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserCursorPosition"
-              }
-            ],
-            "nullable": true
-          },
-          "delta": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "expect_url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "extra_args": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserActionExtraArgs"
-              }
-            ],
-            "nullable": true
-          },
-          "interactive_only": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "key": {
-            "nullable": true,
-            "type": "string"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "ref": {
-            "nullable": true,
-            "type": "string"
-          },
-          "secret_ref": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/BrowserSecretRefPayload"
-              }
-            ],
-            "nullable": true
-          },
-          "selector": {
-            "nullable": true,
-            "type": "string"
-          },
-          "timeout_ms": {
-            "format": "int32",
-            "type": "integer"
-          },
-          "url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "value": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "RunBrowserBatchRequest": {
-        "description": "RunBrowserBatchRequest executes a sequence of browser actions via POST /v1/browser/batch.",
-        "properties": {
-          "bail": {
-            "nullable": true,
-            "type": "boolean"
-          },
-          "browser_tab_id": {
-            "type": "string"
-          },
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
-          },
-          "expect_url": {
-            "nullable": true,
-            "type": "string"
-          },
-          "is_background_automation": {
-            "type": "boolean"
-          },
-          "preferred_host_id": {
-            "nullable": true,
-            "type": "string"
-          },
-          "steps": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserActionStep"
-            },
-            "type": "array"
           }
         },
         "type": "object"
@@ -12345,14 +10966,6 @@
       "SessionOverridesView": {
         "description": "SessionOverridesView captures explicit per-session overrides.",
         "properties": {
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
-          },
           "effort": {
             "nullable": true,
             "type": "string"
@@ -13384,25 +11997,6 @@
         ],
         "type": "object"
       },
-      "TakeoverBrowserTabHandoffRequest": {
-        "description": "TakeoverBrowserTabHandoffRequest transfers control of a tab to a human operator.",
-        "properties": {
-          "expected_control_epoch": {
-            "format": "int64",
-            "nullable": true,
-            "type": "integer"
-          },
-          "note": {
-            "nullable": true,
-            "type": "string"
-          },
-          "reason": {
-            "nullable": true,
-            "type": "string"
-          }
-        },
-        "type": "object"
-      },
       "TerminalListResponse": {
         "description": "TerminalListResponse returns managed PTY terminals for a worktree.",
         "properties": {
@@ -14021,14 +12615,6 @@
           "color": {
             "nullable": true,
             "type": "string"
-          },
-          "computer_target": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/ComputerTarget"
-              }
-            ],
-            "nullable": true
           },
           "default_effort": {
             "allOf": [
@@ -15519,7 +14105,6 @@
           "swarm_dispatch",
           "github_pr",
           "github_issue",
-          "browser_tab",
           "url"
         ],
         "type": "string"
@@ -15946,13 +14531,9 @@
         "type": "object"
       },
       "WorkbenchBrowserOpenResponse": {
-        "description": "WorkbenchBrowserOpenResponse reports the opened preview tab and UI acknowledgement status.",
+        "description": "WorkbenchBrowserOpenResponse reports the opened preview URL and UI acknowledgement status.",
         "properties": {
           "ack_status": {
-            "type": "string"
-          },
-          "browser_tab_id": {
-            "nullable": true,
             "type": "string"
           },
           "ok": {
@@ -16175,12 +14756,6 @@
       "WorkbenchLeaseView": {
         "description": "WorkbenchLeaseView describes one active managed workbench lease.",
         "properties": {
-          "browser_tab_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
           "created_at": {
             "type": "string"
           },
@@ -16208,7 +14783,6 @@
           }
         },
         "required": [
-          "browser_tab_ids",
           "created_at",
           "lease_id",
           "level",
@@ -16330,10 +14904,6 @@
         "description": "WorkbenchStageResponse summarizes the staged terminal, lease, preview URL, and ack status.",
         "properties": {
           "ack_status": {
-            "type": "string"
-          },
-          "browser_tab_id": {
-            "nullable": true,
             "type": "string"
           },
           "lease_id": {
@@ -19738,828 +18308,6 @@
         "summary": "Unmute Bot Restores desktop notifications for the Bot",
         "tags": [
           "BotService"
-        ]
-      }
-    },
-    "/v1/browser/action": {
-      "post": {
-        "description": "Execute a guarded browser action. Runs a single action on browser_tab_id (or the latest session tab for screenshot/snapshot) with fail-closed agent security.",
-        "operationId": "AutomationService_RunBrowserAction",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunBrowserActionRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserActionResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Execute a guarded browser action",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/batch": {
-      "post": {
-        "description": "Execute a batch of guarded browser actions. Runs ordered action steps sequentially with fail-closed agent security.",
-        "operationId": "AutomationService_RunBrowserBatch",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RunBrowserBatchRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserBatchResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Execute a batch of guarded browser actions",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/close": {
-      "post": {
-        "description": "Close a managed browser tab by ID. Enforces caller ownership and removes the tab registration.",
-        "operationId": "AutomationService_CloseBrowserTab",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CloseBrowserTabRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CloseBrowserTabResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Close a managed browser tab by ID",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/handoff-resume": {
-      "post": {
-        "description": "Resume a browser tab after human intervention. Resolves any pending handoff card and returns tab control to the agent or caller.",
-        "operationId": "AutomationService_ResumeBrowserHandoff",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResumeBrowserHandoffRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserHandoffResumeResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Resume a browser tab after human intervention",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/open": {
-      "post": {
-        "description": "Open a managed browser tab with default profile resolution. Auto-selects the highest-priority visible profile when profile_id is omitted.",
-        "operationId": "AutomationService_OpenBrowserTab",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OpenBrowserTabRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserTabView"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Open a managed browser tab with default profile resolution",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/profiles": {
-      "get": {
-        "description": "List managed browser profiles. Optionally filters profiles by scope_kind (global, bot, project); agent_run callers see only profiles visible to their scope.",
-        "operationId": "AutomationService_ListBrowserProfiles",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "scope_kind",
-            "schema": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/BrowserProfileScope"
-                }
-              ],
-              "nullable": true
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserProfileListResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "List managed browser profiles",
-        "tags": [
-          "AutomationService"
-        ]
-      },
-      "post": {
-        "description": "Create a managed browser profile. Allocates an isolated browser partition for global, bot, or project use.",
-        "operationId": "AutomationService_CreateBrowserProfile",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateBrowserProfileRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserProfileView"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Create a managed browser profile",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/profiles/{profile_id}": {
-      "delete": {
-        "description": "Delete a managed browser profile. Removes the profile configuration by profile_id.",
-        "operationId": "AutomationService_DeleteBrowserProfile",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "profile_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Delete a managed browser profile",
-        "tags": [
-          "AutomationService"
-        ]
-      },
-      "get": {
-        "description": "Get browser profile details. Returns metadata for a single managed browser profile by profile_id.",
-        "operationId": "AutomationService_GetBrowserProfile",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "profile_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserProfileView"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Get browser profile details",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/snapshot": {
-      "post": {
-        "description": "Capture a semantic browser snapshot. Defaults to the current session's latest active open tab when browser_tab_id is omitted in an Agent Run.",
-        "operationId": "AutomationService_CaptureBrowserSnapshot",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CaptureBrowserSnapshotRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserSnapshotResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Capture a semantic browser snapshot",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs": {
-      "get": {
-        "description": "List controlled browser tabs. Optionally filters open tabs by session_id or project_id; agent_run callers are confined to their own run scope.",
-        "operationId": "AutomationService_ListBrowserTabs",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "session_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "project_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserTabListResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "List controlled browser tabs",
-        "tags": [
-          "AutomationService"
-        ]
-      },
-      "post": {
-        "description": "Open a new controlled browser tab. Launches a tab under the target profile and optional session or project scope.",
-        "operationId": "AutomationService_CreateBrowserTab",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateBrowserTabRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserTabView"
-                }
-              }
-            },
-            "description": "Created"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Open a new controlled browser tab",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs/{browser_tab_id}": {
-      "delete": {
-        "description": "Close a controlled browser tab. Closes the active page and removes its runtime registration.",
-        "operationId": "AutomationService_DeleteBrowserTab",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "actor",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "force",
-            "schema": {
-              "nullable": true,
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Close a controlled browser tab",
-        "tags": [
-          "AutomationService"
-        ]
-      },
-      "get": {
-        "description": "Get controlled browser tab details. Returns URL, title, control owner, control epoch, and handoff status.",
-        "operationId": "AutomationService_GetBrowserTab",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserTabView"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Get controlled browser tab details",
-        "tags": [
-          "AutomationService"
-        ]
-      },
-      "patch": {
-        "description": "Update controlled browser tab metadata. Partially updates URL, title, pin state, host kind, or bindings.",
-        "operationId": "AutomationService_PatchBrowserTab",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PatchBrowserTabRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserTabView"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Update controlled browser tab metadata",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs/{browser_tab_id}/action": {
-      "post": {
-        "description": "Execute a single browser tab action. Runs a guarded DOM or navigation action and returns redacted effects.",
-        "operationId": "AutomationService_ExecuteBrowserTabAction",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExecuteBrowserTabActionRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserActionResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Execute a single browser tab action",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs/{browser_tab_id}/batch": {
-      "post": {
-        "description": "Execute a batch of browser tab actions. Runs ordered action steps sequentially with optional bail-on-error semantics.",
-        "operationId": "AutomationService_ExecuteBrowserTabBatch",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExecuteBrowserTabBatchRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserBatchResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Execute a batch of browser tab actions",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs/{browser_tab_id}/handoff/resume": {
-      "post": {
-        "description": "Resume automated control after human handoff. Resolves any pending handoff inbox card and returns tab control to the agent.",
-        "operationId": "AutomationService_ResumeBrowserTabHandoff",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ResumeBrowserTabHandoffRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserHandoffResumeResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Resume automated control after human handoff",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs/{browser_tab_id}/handoff/takeover": {
-      "post": {
-        "description": "Take over browser tab control for a human operator. Advances control_epoch and pauses automated actions on the tab.",
-        "operationId": "AutomationService_TakeoverBrowserTabHandoff",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TakeoverBrowserTabHandoffRequest"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserHandoffTakeoverResponse"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Take over browser tab control for a human operator",
-        "tags": [
-          "AutomationService"
-        ]
-      }
-    },
-    "/v1/browser/tabs/{browser_tab_id}/snapshot": {
-      "get": {
-        "description": "Capture a semantic browser tab snapshot. Returns full, compact, interactive-only, or delta DOM accessibility text.",
-        "operationId": "AutomationService_GetBrowserTabSnapshot",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "browser_tab_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "delta",
-            "schema": {
-              "nullable": true,
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "query",
-            "name": "interactive_only",
-            "schema": {
-              "nullable": true,
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "query",
-            "name": "compact",
-            "schema": {
-              "nullable": true,
-              "type": "boolean"
-            }
-          },
-          {
-            "in": "query",
-            "name": "selector",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "bot_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "session_id",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "session_permission_mode",
-            "schema": {
-              "allOf": [
-                {
-                  "$ref": "#/components/schemas/SessionPermissionMode"
-                }
-              ],
-              "nullable": true
-            }
-          },
-          {
-            "in": "query",
-            "name": "computer_target",
-            "schema": {
-              "nullable": true,
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserSnapshotResult"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "default": {
-            "$ref": "#/components/responses/DefaultError"
-          }
-        },
-        "summary": "Capture a semantic browser tab snapshot",
-        "tags": [
-          "AutomationService"
         ]
       }
     },
@@ -28801,10 +26549,6 @@
     {
       "description": "AuthControlPlaneService exposes the public control-plane routes for health, caller identity, bootstrap, stream tickets, paired devices, Ed25519 pairing, global change events, global settings, and host-level RULES.md.",
       "name": "AuthControlPlaneService"
-    },
-    {
-      "description": "AutomationService exposes all 20 browser profile, tab, action, batch, snapshot, and human-handoff routes under /v1/browser.",
-      "name": "AutomationService"
     },
     {
       "description": "BotService manages Bots, Bot folders, memory topics, work items, shared artifacts, and unified Inbox approvals.",

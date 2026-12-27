@@ -702,7 +702,6 @@ func buildOverrides(row *model.Session) Overrides {
 		Effort:         sse.CloneStringPtr(row.EffortOverride),
 		Fast:           fastPtr,
 		PermissionMode: sse.CloneStringPtr(row.PermissionModeOverride),
-		ComputerTarget: sse.CloneStringPtr(row.ComputerTargetOverride),
 	}
 }
 

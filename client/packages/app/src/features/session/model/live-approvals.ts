@@ -5,13 +5,11 @@ import type { InboxItem } from '@/lib/api';
 
 /**
  * 需要在对话流中就地挂载决策卡片的实时 `/v1/inbox` 审批类型。
- * 忽略 `fail` / `memory_candidate` / `browser_handoff` 等非内联决策卡项，
+ * 忽略 `fail` / `memory_candidate` 等非内联决策卡项，
  * 以及已被 `ToolRound` / `ProcessTrace` / `DelegationCard` / `SoulEditProposalStep` 渲染过的审批。
  */
 const LIVE_DECISION_INBOX_KINDS: ReadonlySet<string> = new Set<string>([
   'cmd',
-  'browser_write',
-  'computer_foreground',
   'choice',
   'soul_edit',
 ]);

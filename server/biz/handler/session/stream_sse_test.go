@@ -88,7 +88,6 @@ func TestSessionSSEEmptyStreamImmediateConnectedHeaderAndFirstEvent(t *testing.T
 			DefaultHarnessID:      string(sse.HarnessClaude),
 			DefaultPermissionMode: "accept_edits",
 			DefaultEffort:         "medium",
-			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
 			MemTidyConfigJSON:     "{}",

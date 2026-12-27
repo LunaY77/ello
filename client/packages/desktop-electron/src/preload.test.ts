@@ -100,7 +100,6 @@ describe('preload & main bootstrap', () => {
     await api.setLocale('en');
     await api.setUnreadBadge({ count: 2, hasNeedsYou: true });
     await api.focusWindow();
-    await api.resolveBrowserDownload('btab_01', 'dl_1', 'allow');
     await api.captureBrowserFreezeFrame('btab_01');
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
@@ -121,7 +120,6 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.setLocale,
       DESKTOP_IPC_CHANNELS.setUnreadBadge,
       DESKTOP_IPC_CHANNELS.windowFocus,
-      DESKTOP_IPC_CHANNELS.browserResolveDownload,
       DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
     ]);
     expect(invoked.slice(0, 3)).toEqual([
@@ -130,26 +128,25 @@ describe('preload & main bootstrap', () => {
       { channel: DESKTOP_IPC_CHANNELS.setZoomFactor, args: [1.5] },
     ]);
 
-    const handoffs: unknown[] = [];
-    const unsub = api.onHandoffRequired((payload) => {
-      handoffs.push(payload);
+    const tabUpdates: unknown[] = [];
+    const unsub = api.onTabUpdated((payload) => {
+      tabUpdates.push(payload);
     });
-    for (const cb of listeners.get(DESKTOP_IPC_CHANNELS.eventHandoffRequired) ??
+    for (const cb of listeners.get(DESKTOP_IPC_CHANNELS.eventTabUpdated) ??
       []) {
       cb(
         {},
         {
           browser_tab_id: 'btab_01',
-          reason: 'passkey',
-          origin: 'https://a.test',
+          url: 'https://a.test',
         },
       );
     }
-    expect(handoffs).toHaveLength(1);
+    expect(tabUpdates).toHaveLength(1);
     unsub();
-    expect(
-      listeners.get(DESKTOP_IPC_CHANNELS.eventHandoffRequired)?.size ?? 0,
-    ).toBe(0);
+    expect(listeners.get(DESKTOP_IPC_CHANNELS.eventTabUpdated)?.size ?? 0).toBe(
+      0,
+    );
   });
 
   it('keeps sandbox preload-entry.ts consuming @ello/desktop-contract and bundles into a zero-external-require CJS file', async () => {
@@ -339,9 +336,8 @@ describe('preload & main bootstrap', () => {
         platform: 'darwin',
       });
 
-      const { cdpPort, acquiredLock } = await appHandle.start();
+      const { acquiredLock } = await appHandle.start();
       expect(acquiredLock).toBe(true);
-      expect(cdpPort).toBeGreaterThan(0);
       expect(appHandle.windowManager.getMainWindow()).not.toBeNull();
       expect(mock.trayCreatedCount).toBe(1);
       expect(mock.trayLocale).toBe('zh-CN');
@@ -424,7 +420,6 @@ describe('preload & main bootstrap', () => {
       expect(firstQuit.prevented).toBe(true);
 
       await appHandle.dispose();
-      expect(appHandle.cdpProxy.port).toBeNull();
       expect(mock.ipcHandlers.size).toBe(0);
       expect(mock.trayDestroyedCount).toBe(1);
     } finally {
@@ -441,7 +436,7 @@ describe('preload & main bootstrap', () => {
     });
 
     const res = await appHandle.start();
-    expect(res).toEqual({ cdpPort: 0, acquiredLock: false });
+    expect(res).toEqual({ acquiredLock: false });
     expect(mock.quitCalls).toBe(1);
     expect(appHandle.windowManager.getMainWindow()).toBeNull();
   });

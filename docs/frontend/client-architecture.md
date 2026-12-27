@@ -108,7 +108,7 @@ app  ──▶  features/* (跨包仅限导入顶层 @/features/<name>)  ──�
 | **`settings`** | `SettingsPage`、`ShortcutsDialog`、`AgySignInCard` | 全页 `12+1` 设置中心（含跨分区全文搜索与窄屏紧凑条）及快捷键面板 |
 | **`usage`** | `LiveUsageSection`、`UsageSection`、`UsageTrendCard`、`UsageHeatmap`、`UsageProviderMixCard`、`UsageLimitsCard`、`UsageBreakdownTable`、`useLiveUsage` | 内嵌于 `/settings/usage` 的真实 Token/估算成本趋势、44 周活跃热力图与供应商限额分析 |
 | **`automations`** | `AutomationsView`、`NewAutomationDialog` | Cron/Interval/Event 常驻自动化与一次性条件等待管理 |
-| **`workspace-panel`** | `SplitWorkbenchCanvas`、`LiveSideQuestionPane`、`SideQuestionPane`、`SideQuestionFoldRow`、`BrowserTab`、`BrowserHandoffBanner`、`TerminalTab`、`PtyTerminalPane`、`TerminalPortPill`、`MarkdownRichPreview`、`PromptContextTab`、`StageReadyBanner`、`usePtyStore` | 每会话 1–4 格二叉树分屏画布、`/btw` 旁问、原生/无头浏览器、真 PTY 终端池、Markdown 预览与上下文透视 |
+| **`workspace-panel`** | `SplitWorkbenchCanvas`、`LiveSideQuestionPane`、`SideQuestionPane`、`SideQuestionFoldRow`、`BrowserTab`、`TerminalTab`、`PtyTerminalPane`、`TerminalPortPill`、`MarkdownRichPreview`、`PromptContextTab`、`StageReadyBanner`、`usePtyStore` | 每会话 1–4 格二叉树分屏画布、`/btw` 旁问、原生/无头网页预览板、真 PTY 终端池、Markdown 预览与上下文透视 |
 
 ---
 

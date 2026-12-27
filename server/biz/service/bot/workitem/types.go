@@ -219,7 +219,6 @@ const (
 	LinkKindSwarmDispatch LinkKind = "swarm_dispatch"
 	LinkKindGitHubPR      LinkKind = "github_pr"
 	LinkKindGitHubIssue   LinkKind = "github_issue"
-	LinkKindBrowserTab    LinkKind = "browser_tab"
 	LinkKindURL           LinkKind = "url"
 )
 
@@ -239,7 +238,7 @@ var (
 	validLinkKinds = map[LinkKind]struct{}{
 		LinkKindSession: {}, LinkKindInboxItem: {}, LinkKindSwarmTask: {},
 		LinkKindSwarmDispatch: {}, LinkKindGitHubPR: {}, LinkKindGitHubIssue: {},
-		LinkKindBrowserTab: {}, LinkKindURL: {},
+		LinkKindURL: {},
 	}
 )
 

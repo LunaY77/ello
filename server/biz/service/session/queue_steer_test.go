@@ -54,7 +54,6 @@ func newQueueSteerFixture(t *testing.T, runner scheduler.RunnerPort) *queueSteer
 			DefaultModel:          strPtr("claude-sonnet-4-6"),
 			DefaultPermissionMode: "accept_edits",
 			DefaultEffort:         "medium",
-			ComputerTarget:        "local",
 			WhoCanAsk:             "owner_only",
 			AllowedSkillsJSON:     "[]",
 			MemTidyConfigJSON:     "{}",

@@ -30,9 +30,9 @@ import (
 //     [System Receipt: Bot Offer Accepted] wake-up with zero self-sent status
 //     pollution in `ello mail inbox` and zero empty delegations.
 //  3. `ello terminal run --wait-exit`, `read`, `wait`, `kill`,
-//     `stage --no-open`, `stage` + `stage --reuse` (real `browser_tab_id` +
-//     `reused` same-origin semantics), and automatic lease reconciliation on
-//     `ello terminal list` after a short-lived background process exits.
+//     `stage --no-open`, `stage` + `stage --reuse` (`reused` same-origin
+//     semantics), and automatic lease reconciliation on `ello terminal list`
+//     after a short-lived background process exits.
 func TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI(t *testing.T) {
 	ctx := t.Context()
 
@@ -69,7 +69,7 @@ func TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI(t *testing.T) {
 		offerDismissDoneCh    = make(chan struct{})
 		offerDismissDoneOnce  sync.Once
 
-		// Scenario C (WorkbenchBot): terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile
+		// Scenario C (WorkbenchBot): terminal read/wait/kill, run --wait-exit, stage --no-open, stage same-origin reuse, exited lease reconcile
 		wbTurn        int
 		wbRunExitOut  string
 		wbReadOut     string
@@ -243,7 +243,7 @@ func TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI(t *testing.T) {
 				}
 			}
 
-		// --- Scenario C: WorkbenchBot (terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile) ---
+		// --- Scenario C: WorkbenchBot (terminal read/wait/kill, run --wait-exit, stage --no-open, stage same-origin reuse, exited lease reconcile) ---
 		case strings.Contains(firstUser, "SCENARIO_WORKBENCH_LIVE"):
 			mu.Lock()
 			wbTurn++
@@ -683,7 +683,7 @@ func TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI(t *testing.T) {
 		}
 	}
 
-	// ---- Scenario C: workbench terminal read/wait/kill, run --wait-exit, stage --no-open, browser_tab_id + reused, exited lease reconcile ----
+	// ---- Scenario C: workbench terminal read/wait/kill, run --wait-exit, stage --no-open, stage same-origin reuse, exited lease reconcile ----
 	sendUserMsg(wbHomeSID, "SCENARIO_WORKBENCH_LIVE")
 	waitCh(wbDoneCh, "WorkbenchBotLive full workbench CLI flow")
 	waitIdle(wbHomeSID, 1)
@@ -766,37 +766,34 @@ func TestL1FourDomainActivityOfferSilenceAndWorkbenchCLI(t *testing.T) {
 	}
 
 	var stageNoOpenRes struct {
-		OK           bool    `json:"ok"`
-		NoOpen       bool    `json:"no_open"`
-		BrowserTabID *string `json:"browser_tab_id"`
-		Reused       bool    `json:"reused"`
+		OK     bool `json:"ok"`
+		NoOpen bool `json:"no_open"`
+		Reused bool `json:"reused"`
 	}
 	decodeFirstJSONObject(gotStageNoOpen, &stageNoOpenRes)
-	if !stageNoOpenRes.OK || !stageNoOpenRes.NoOpen || stageNoOpenRes.BrowserTabID != nil || stageNoOpenRes.Reused {
+	if !stageNoOpenRes.OK || !stageNoOpenRes.NoOpen || stageNoOpenRes.Reused {
 		t.Fatalf("Scenario C5 (stage --no-open) failed: %+v\nraw:\n%s", stageNoOpenRes, gotStageNoOpen)
 	}
 
 	var stageOpenRes struct {
-		OK           bool    `json:"ok"`
-		BrowserTabID *string `json:"browser_tab_id"`
-		Reused       bool    `json:"reused"`
+		OK     bool `json:"ok"`
+		Reused bool `json:"reused"`
 	}
 	decodeFirstJSONObject(gotStageOpen, &stageOpenRes)
-	if !stageOpenRes.OK || stageOpenRes.BrowserTabID == nil || !strings.HasPrefix(*stageOpenRes.BrowserTabID, "btab_") || stageOpenRes.Reused {
-		t.Fatalf("Scenario C6 (stage managed browser tab) failed: %+v\nraw:\n%s", stageOpenRes, gotStageOpen)
+	if !stageOpenRes.OK || stageOpenRes.Reused {
+		t.Fatalf("Scenario C6 (stage initial preview open) failed: %+v\nraw:\n%s", stageOpenRes, gotStageOpen)
 	}
 
 	var browserOpenRes struct {
-		OK           bool    `json:"ok"`
-		BrowserTabID *string `json:"browser_tab_id"`
-		Reused       bool    `json:"reused"`
+		OK     bool `json:"ok"`
+		Reused bool `json:"reused"`
 	}
 	decodeFirstJSONObject(gotBrowserOpen, &browserOpenRes)
-	if !browserOpenRes.OK || browserOpenRes.BrowserTabID == nil || *browserOpenRes.BrowserTabID != *stageOpenRes.BrowserTabID || !browserOpenRes.Reused {
-		t.Fatalf("Scenario C6 (stage --reuse same-origin reuse) failed: %+v (want %s)\nraw:\n%s", browserOpenRes, *stageOpenRes.BrowserTabID, gotBrowserOpen)
+	if !browserOpenRes.OK || !browserOpenRes.Reused {
+		t.Fatalf("Scenario C6 (stage --reuse same-origin reuse) failed: %+v\nraw:\n%s", browserOpenRes, gotBrowserOpen)
 	}
 
-	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified: 4-domain session.activity (work_item/mail/swarm/watch incl. watch_over), bot offer zero inbox/delegation spam + [System Receipt], and workbench terminal run --wait-exit / read / wait / kill / stage --no-open / stage --reuse browser_tab_id=%s reused=true / exited-lease auto-reconcile",
-		srv.PID, *stageOpenRes.BrowserTabID)
+	t.Logf("L1 live compiled ello-server pid=%d + ello CLI verified: 4-domain session.activity (work_item/mail/swarm/watch incl. watch_over), bot offer zero inbox/delegation spam + [System Receipt], and workbench terminal run --wait-exit / read / wait / kill / stage --no-open / stage --reuse reused=true / exited-lease auto-reconcile",
+		srv.PID)
 	srv.Stop(t)
 }

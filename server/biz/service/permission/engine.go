@@ -3,19 +3,16 @@
 //   - full_access: when permitted by host policy (AllowFullAccess=true),
 //     unconditionally auto-allows all tool, path, and shell executions with zero
 //     approval prompts and zero secondary host L3 blocks (only explicit
-//     policy.DenyTools and interactive human browser handoffs for 2FA/CAPTCHA
-//     take precedence).
+//     policy.DenyTools takes precedence).
 //   - Controlled modes (ask / accept_edits / smart_auto) enforce four ascending
 //     risk tiers (L0–L3) and AllowedRoots containment:
-//   - L0: strictly read-only workspace/browser/computer queries and allowlisted
-//     built-in `ello` host primitives (auto-allowed in all modes).
-//   - L1: workspace-contained file edits, localhost browser actions, whitelisted
-//     background computer actions, and allowlisted read-only/verification shell
-//     commands (auto-allowed in accept_edits for file edits, or smart_auto).
+//   - L0: strictly read-only workspace/memory queries and allowlisted built-in
+//     `ello` host primitives (auto-allowed in all modes).
+//   - L1: workspace-contained file edits and allowlisted read-only/verification
+//     shell commands (auto-allowed in accept_edits for file edits, or smart_auto).
 //   - L2: out-of-root paths, sensitive worktree files (.env*, .git/hooks,
-//     .git/config, key/cert files), Windows path smuggling, non-allowlisted or
-//     structurally complex shell commands, external browser writes, and
-//     foreground/unlisted desktop actions (require approval in controlled modes).
+//     .git/config, key/cert files), Windows path smuggling, and non-allowlisted
+//     or structurally complex shell commands (require approval in controlled modes).
 //   - L3 (HARD_BLOCKED_L3): hard security boundaries enforced across all
 //     controlled modes (ask / accept_edits / smart_auto) — credential vaults,
 //     OS keychains/DPAPI/privacy settings, SSH/GPG private keys, Ello
@@ -86,11 +83,10 @@ func (e *Engine) ResolveMode(policy Policy, sessionMode, botMode Mode) Mode {
 }
 
 // Decide evaluates a tool invocation and returns the resulting Decision.
-// Under effective ModeFullAccess, Stages 1-3 (L3 guardrails) are bypassed and
-// only explicit policy.DenyTools and interactive browser handoffs apply.
-// In controlled modes (ask / accept_edits / smart_auto), when policy.RaiseOnL3
-// is true and an L3 guardrail is triggered, Decide also returns
-// errno.PolicyBlocked (HTTP 403).
+// Under effective ModeFullAccess, L3 guardrails are bypassed and only explicit
+// policy.DenyTools applies. In controlled modes (ask / accept_edits /
+// smart_auto), when policy.RaiseOnL3 is true and an L3 guardrail is triggered,
+// Decide also returns errno.PolicyBlocked (HTTP 403).
 func (e *Engine) Decide(
 	ctx context.Context,
 	policy Policy,
@@ -106,7 +102,7 @@ func (e *Engine) Decide(
 // Enforce evaluates a tool invocation and returns errno.PolicyBlocked (HTTP
 // 403) when an L3 guardrail is triggered in controlled modes (ask /
 // accept_edits / smart_auto). Under effective ModeFullAccess, L3 guardrails
-// are skipped and only explicit policy.DenyTools and browser handoffs apply.
+// are skipped and only explicit policy.DenyTools applies.
 func (e *Engine) Enforce(
 	ctx context.Context,
 	policy Policy,
@@ -143,7 +139,7 @@ func (e *Engine) decideInternal(
 	// True full_access fast path: when full_access is active and permitted by
 	// host policy, auto-allow all tool, path, and shell executions without
 	// secondary host L3 blocks or approval prompts (preserving only explicit
-	// policy.DenyTools and interactive human browser handoffs for 2FA/CAPTCHA).
+	// policy.DenyTools).
 	if effectiveMode == ModeFullAccess {
 		if isToolInSet(tool, normalizedTool, policy.DenyTools) {
 			return Decision{
@@ -154,18 +150,6 @@ func (e *Engine) decideInternal(
 				Category:        CategoryHardBlocked,
 				Reason:          fmt.Sprintf("Tool '%s' is explicitly denied by policy.", tool),
 				ReasonCode:      "policy_deny_tool",
-				FallbackApplied: fallbackApplied,
-			}, nil
-		}
-		if cat, risk, code, reason, ok := classifyBrowser(normalizedTool, meta); ok && cat == CategoryBrowserHandoff {
-			return Decision{
-				Action:          ActionAsk,
-				RiskLevel:       risk,
-				EffectiveMode:   effectiveMode,
-				RequestedMode:   requestedMode,
-				Category:        cat,
-				Reason:          reason,
-				ReasonCode:      code,
 				FallbackApplied: fallbackApplied,
 			}, nil
 		}
@@ -181,14 +165,8 @@ func (e *Engine) decideInternal(
 		}, nil
 	}
 
-	// Controlled modes (ask / accept_edits / smart_auto) enforce Stages 1–4.
-	// Stage 1: L3 metadata guardrails (vault apps, keychains, browser vaults).
-	if code, reason, hit := CheckL3Metadata(meta); hit {
-		d := buildL3Decision(requestedMode, effectiveMode, code, reason, nil, nil, fallbackApplied)
-		return e.finalizeL3(ctx, d, raiseOnL3, tool)
-	}
-
-	// Stage 2: Target path inspection (symlink/junction escape, L3 protected paths, L2 sensitivity).
+	// Controlled modes (ask / accept_edits / smart_auto) enforce path, shell, and matrix checks.
+	// Stage 1: Target path inspection (symlink/junction escape, L3 protected paths, L2 sensitivity).
 	pathChecks := inspectTargetPaths(arguments, meta, normalizedTool, policy)
 	for _, chk := range pathChecks {
 		if chk.RiskLevel == shell.RiskL3 {
@@ -212,8 +190,8 @@ func (e *Engine) decideInternal(
 		}
 	}
 
-	// Stage 4: Explicit deny/ask overrides and 4-tier permission matrix.
-	return decidePostL3(tool, normalizedTool, policy, meta, requestedMode, effectiveMode, fallbackApplied, fallbackCode, pathChecks, shellAnalysis), nil
+	// Stage 3: Explicit deny/ask overrides and 4-tier permission matrix.
+	return decidePostL3(tool, normalizedTool, policy, requestedMode, effectiveMode, fallbackApplied, fallbackCode, pathChecks, shellAnalysis), nil
 }
 
 // analyzeShellCandidates evaluates every candidate shell command extracted from
@@ -257,7 +235,6 @@ func inspectTargetPaths(arguments ToolInput, meta RiskMetadata, normalizedTool s
 func decidePostL3(
 	tool, normalizedTool string,
 	policy Policy,
-	meta RiskMetadata,
 	requestedMode, effectiveMode Mode,
 	fallbackApplied bool,
 	fallbackCode string,
@@ -280,7 +257,7 @@ func decidePostL3(
 	}
 
 	category, riskLevel, detailCode, detailReason := ClassifyAction(
-		normalizedTool, policy, meta, pathChecks, shellAnalysis,
+		normalizedTool, pathChecks, shellAnalysis,
 	)
 
 	if isToolInSet(tool, normalizedTool, policy.AskTools) && riskLevel != shell.RiskL3 {

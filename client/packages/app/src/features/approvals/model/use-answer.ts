@@ -15,8 +15,7 @@ export function alreadyAnsweredText(locale: Locale = 'zh-CN'): string {
 
 export type ApprovalDecision = 'allow' | 'deny';
 
-export type HighRiskApprovalKind =
-  'cmd' | 'browser_write' | 'computer_foreground';
+export type HighRiskApprovalKind = 'cmd';
 
 export interface UseAnswerOptions {
   kind?: InboxKind;
@@ -33,8 +32,7 @@ function createStableKey(id: string, decision: ApprovalDecision): string {
   return `inbox-resolve-${id}-${decision}-${rand}`;
 }
 
-function toHighRiskKind(kind?: InboxKind): HighRiskApprovalKind {
-  if (kind === 'browser_write' || kind === 'computer_foreground') return kind;
+function toHighRiskKind(_kind?: InboxKind): HighRiskApprovalKind {
   return 'cmd';
 }
 
@@ -84,8 +82,7 @@ export function useAnswer(
       const payload: InboxResolveRequest = {
         kind: resolveKind,
         decision,
-        // 仅 cmd 审批允许携带 remember_scope；browser_write / computer_foreground 高危审批禁止持久化免审字段。
-        ...(resolveKind === 'cmd' ? { remember_scope: 'once' } : {}),
+        remember_scope: 'once',
         decided_via: 'app',
         ...(expectedRevision !== undefined
           ? { expected_revision: expectedRevision }

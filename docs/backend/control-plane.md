@@ -1,6 +1,6 @@
 # `ello-server` 控制面装配、中间件与路由架构
 
-本篇阐述控制面守护进程 `ello-server` 的薄命令入口、构造器依赖注入（DI）组合根、无轮询 `DrainState` 优雅停机、单一 `/v1/*` 监听器的 Hertz 安全中间件链、`RoleAgentRun`（`ert_*`）物理回环约束与 `SlotReleaser` 并发槽让出协议、`pack.NewStrictBinder()` 反走私参数绑定及 10 个强类型路由域。源码位于 `server/cmd/ello-server/` 与 `server/biz/{app,router,handler,middleware,pack}/`。关联阅读：[系统总览与宏观架构](../architecture/overview.md) · [数据库 Schema 与双池](../backend/database-schema-and-migrations.md) · [实时流与 WebSocket 协议](./realtime-streaming-protocols.md) · [AX-First CLI 与技能分发架构](./cli-ax-and-skills-architecture.md)。
+本篇阐述控制面守护进程 `ello-server` 的薄命令入口、构造器依赖注入（DI）组合根、无轮询 `DrainState` 优雅停机、单一 `/v1/*` 监听器的 Hertz 安全中间件链、`RoleAgentRun`（`ert_*`）物理回环约束与 `SlotReleaser` 并发槽让出协议、`pack.NewStrictBinder()` 反走私参数绑定及 9 个强类型路由域。源码位于 `server/cmd/ello-server/` 与 `server/biz/{app,router,handler,middleware,pack}/`。关联阅读：[系统总览与宏观架构](../architecture/overview.md) · [数据库 Schema 与双池](../backend/database-schema-and-migrations.md) · [实时流与 WebSocket 协议](./realtime-streaming-protocols.md) · [AX-First CLI 与技能分发架构](./cli-ax-and-skills-architecture.md)。
 
 ---
 
@@ -21,7 +21,7 @@
 | `ello-server version` | 纯内存元数据 | 输出构建版本号（支持 `--json`） |
 
 - **`server/biz/app/`（唯一组合根）**：
-  - 通过 `app.New(ctx, opts)` 按确定性拓扑顺序实例化配置、密钥文件（`api.token`、`connector.key`、`server_identity.json`，全部经 `pkg/safefs` 校验祖先链无软链/Junction 并以 `0600` 保护）、`dal.DBPair`、11 个业务域 Service、10 个控制面 DI Handler 以及单一 `*server.Hertz` 控制面实例；
+  - 通过 `app.New(ctx, opts)` 按确定性拓扑顺序实例化配置、密钥文件（`api.token`、`connector.key`、`server_identity.json`，全部经 `pkg/safefs` 校验祖先链无软链/Junction 并以 `0600` 保护）、`dal.DBPair`、10 个业务域 Service、9 个控制面 DI Handler 以及单一 `*server.Hertz` 控制面实例；
   - 跨业务域协作（如自动化触发会话调度、邮箱释放并发槽、设备吊销跨通道踢线）统一在 `server/biz/app/` 组合根内以窄接口桥接器显式接线，消除服务包之间的循环依赖。
 
 ---
@@ -73,7 +73,7 @@ flowchart LR
 
 关键安全细节：
 - **启动监听边界与非回环告警**：默认 `--refuse-public=true`，未显式传入 `--allow-public` 时尝试直接绑定公网网卡 IP 会在启动期被 `ValidateListenAddress` 拦截退出；当监听器绑定超出 `127.0.0.1` / `::1` / Unix Socket 的非回环地址（如 `0.0.0.0:18421`、`[::]:18421` 或局域网/公网网卡）时，启动期会输出一条不泄 token 的结构化 `non_loopback_listen_warning` 安全告警，提示确认宿主机防火墙或 TLS/反向代理保护。受保护业务接口统一依赖 Bearer Token 鉴权，不阻断合法反代转发流量；`middleware.ExtractRealClientIP` 严格从真实 socket `c.RemoteAddr()` 提取对端 IP，持续支撑 `RoleAgentRun` 物理回环约束与本地焦点授权。
-- **Fail-Closed 鉴权与共享幂等中间件（`middleware/route_auth.go`）**：全部 10 个路由域在 `idl/public/*.proto` 通过 `(ello.auth.route_auth)` 声明角色、Scope、幂等、流通道与写排空规则；若非 `public: true` 路由未注入 `Verifier`（`Verifier == nil`），中间件严格 fail-closed 返回 `503 common.service_unavailable`；全部路由组经 `RouteMiddlewareConfig.WithSharedIdempotency()` 共享同一 `Idempotency` 锁与存储实例，防止跨路由组内存分散。
+- **Fail-Closed 鉴权与共享幂等中间件（`middleware/route_auth.go`）**：全部 9 个路由域在 `idl/public/*.proto` 通过 `(ello.auth.route_auth)` 声明角色、Scope、幂等、流通道与写排空规则；若非 `public: true` 路由未注入 `Verifier`（`Verifier == nil`），中间件严格 fail-closed 返回 `503 common.service_unavailable`；全部路由组经 `RouteMiddlewareConfig.WithSharedIdempotency()` 共享同一 `Idempotency` 锁与存储实例，防止跨路由组内存分散。
 - **同 OS 账号下本机 `api.token` 信任边界**：`~/.ello/api.token` 以 `0600` 权限落盘并经 `pkg/safefs` 校验路径祖先链无软链/Junction，代表当前操作系统登录用户的全权限本地控制面凭据（`RoleLocalAdmin`，Scope 为 `*`）。与用户处于同一 OS 账号下的本地 CLI 与客户端可读取该文件；而运行中的 Agent 子进程必须仅接收作用域收敛的单 Run 临时令牌 `ert_`（`RoleAgentRun`），且通过最小权限 Scope 与服务端归属守卫防止越权访问管理接口或他人资源。对于同一 OS 账号下具备任意本地文件读权限的不可信进程，防御隔离属于 OS 账号/容器级边界，而非应用内令牌边界。
 - **四角色与 Scope 强制隔离（`RequireRole` + `RequireScope`）**：
   - `RoleLocalAdmin`（本机 `api.token`，`*`）与 `RoleUIClient`（配对客户端 `ello_dev_*`，默认 `api:read` + `api:write` 并隐式覆盖全部控制面读写与协作 Scope）拥有完整控制面访问能力；
@@ -87,7 +87,7 @@ flowchart LR
 
 Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构体字段名匹配依然是**大小写不敏感**的；同时常规 Web 框架默认允许 JSON Body 中的同名字段静默覆盖 URL Path（如 `:bot_id`）或 Header 参数，极易造成权限校验绕过（参数走私）。
 
-`server/biz/pack/` 实现自定义 `StrictBinder` 并强制全仓 10 个 Handler 域统一通过 `pack.Bind`、`pack.BindPatch` 或 `pack.BindOptional` 解码：
+`server/biz/pack/` 实现自定义 `StrictBinder` 并强制全仓 9 个 Handler 域统一通过 `pack.Bind`、`pack.BindPatch` 或 `pack.BindOptional` 解码：
 
 | 绑定入口 | 适用 HTTP 方法 | 核心校验与返回契约 |
 | :--- | :--- | :--- |
@@ -103,9 +103,9 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 
 ---
 
-## 5. 10 个强类型生成式 DI 路由域全景
+## 5. 9 个强类型生成式 DI 路由域全景
 
-所有路由均由 `server/cmd/idlgen` 从 `idl/public/*.proto` 自动生成强类型接口与注册函数（零全局单例），并统一挂载于单一控制面 Hertz 监听器。控制面共暴露 **269 个 `/v1/*` 操作**（`docs/openapi.json` 严格保持 `0` 条 `/internal/` 路径且操作 `summary` 覆盖率 100%），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向规范：
+所有路由均由 `server/cmd/idlgen` 从 `idl/public/*.proto` 自动生成强类型接口与注册函数（零全局单例），并统一挂载于单一控制面 Hertz 监听器。控制面共暴露 **247 个 `/v1/*` 操作**（`docs/openapi.json` 严格保持 `0` 条 `/internal/` 路径且操作 `summary` 覆盖率 100%），具体业务状态机与前后端交互详见对应的 `docs/product/` 纵向规范：
 
 | # | 路由与 Handler 域 | 挂载监听器 | 基础设施与核心接口范围 | 对应纵向业务规范 |
 | :-: | :--- | :--- | :--- | :--- |
@@ -115,12 +115,11 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | 4 | `harness` | 统一控制面 (`/v1/*`) | 四大执行引擎健康探测、AGY 登录与配额查询、五级 `SKILL.md` 扫描、OTel 可观测状态与运行评分 | [多引擎执行协议](./harness-protocols.md) · [13 全局设置与用量](../product/13-settings-and-usage.md) |
 | 5 | `orchestrate` | 统一控制面 (`/v1/*`) | Swarm 任务与派发查询、跨 Bot 邮箱（`/v1/mail/{send,ask,inbox,reply}`）、子委派编排（`/v1/delegate/{start,followup,status,wait,done,cancel}`）、持久化事件等待（`/v1/waits`、`/v1/waits/:wait_id/cancel`，含跨 Bot `traceparent` 透传）以及 Cron/Interval/Event/Manual 自动化管理（含 `/v1/automations/:automation_id/{enable,disable,run,runs,runs/:run_id}` 与 `/v1/automations/constraints`） | [10 跨 Bot 邮箱与委派编排](../product/10-mailbox-and-delegation.md) · [12 自动化与连接器](../product/12-automations-and-connectors.md) |
 | 6 | `workspace` | 统一控制面 (`/v1/*`) | 本地目录浏览、项目注册与克隆、纯 SQLite 活跃工作树总览（`GET /v1/worktrees/ps`）、Git Worktree 生命周期（创建/休眠/按 Bot 名称移交 `handover`/租约释放 `release`）、结构化 Git Diff / Hunk 暂存 / 提交 / PR 摘要 | [08 分屏工作台、代码与终端](../product/08-workbench-code-and-terminal.md) |
-| 7 | `workspacert` | 统一控制面 (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与完整 `/v1/workbench/*` 分屏工作台控制面（`list`、`terminals/{run,read,wait,kill}`、`browser/open`、`file/open`、`focus`、`stage`、`cleanup`、`ack`） | [08 分屏工作台、代码与终端](../product/08-workbench-code-and-terminal.md) |
-| 8 | `automation` | 统一控制面 (`/v1/*`) | 受管浏览器配置档（自动初始化 `default`）、统一 `/v1/browser/{open,snapshot,action,batch,close,handoff-resume}` 与 `/v1/browser/tabs/*` 控制面、语义快照与批处理、`control_epoch` 人工接力 `takeover/resume` | [09 内置浏览器与人工接力](../product/09-builtin-browser-and-handoff.md) |
-| 9 | `hostbridge` | 统一控制面 (`/v1/*`) | 在线执行宿主列表、最大 `50 MiB` 远端产物上传下载与 `WS /v1/hosts/bridge` JSON-RPC 2.0 双向隧道 | [实时流与 WS 协议](./realtime-streaming-protocols.md) · [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) |
-| 10 | `connector` | 统一控制面 (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、GitHub 诊断与 PR 监听（`/v1/github/{status,pr,watch-pr,watch-pr/:wait_id}`）、Webhook 接入、审计日志（`/v1/connectors/audit-logs`）与 `outbox_items` 重试队列 | [12 自动化与连接器](../product/12-automations-and-connectors.md) |
+| 7 | `workspacert` | 统一控制面 (`/v1/*`) | `os.Root` 沙箱文件读写（强 ETag）、`rg` 代码搜索、行级 `code_comments`、真 PTY 终端管理、监听端口发现与完整 `/v1/workbench/*` 分屏工作台控制面（`list`、`terminals/{run,read,wait,kill}`、`browser/open`、`file/open`、`focus`、`stage`、`cleanup`、`ack`） | [08 分屏工作台、代码与终端](../product/08-workbench-code-and-terminal.md) · [09 桌面分屏网页预览板](../product/09-builtin-browser-and-handoff.md) |
+| 8 | `hostbridge` | 统一控制面 (`/v1/*`) | 在线执行宿主列表、最大 `50 MiB` 远端产物上传下载与 `WS /v1/hosts/bridge` JSON-RPC 2.0 双向隧道 | [实时流与 WS 协议](./realtime-streaming-protocols.md) · [01 启动连接与多机](../product/01-startup-connection-and-multihost.md) |
+| 9 | `connector` | 统一控制面 (`/v1/*`) | 飞书与 GitHub 连接器配置启停、联系人白名单、Bot ACL、GitHub 诊断与 PR 监听（`/v1/github/{status,pr,watch-pr,watch-pr/:wait_id}`）、Webhook 接入、审计日志（`/v1/connectors/audit-logs`）与 `outbox_items` 重试队列 | [12 自动化与连接器](../product/12-automations-and-connectors.md) |
 
-> 统一控制面监听器在 10 个生成路由域之外额外挂载 4 个基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。
+> 统一控制面监听器在 9 个生成路由域之外额外挂载 4 个基础端点：无鉴权存活探针 `GET /healthz`、SSE 显式断流端点 `POST /v1/events/cancel`，以及两路 WebSocket 升级端点 `GET /v1/ws` 与 `GET /v1/terminals/:tid/ws`。
 
 ### 5.1 委派聚合、跨维筛选与 `choice` 附件决议契约
 
@@ -146,7 +145,6 @@ Go 标准库 `encoding/json` 即使开启 `DisallowUnknownFields()`，其结构�
 | 身份与健康 | `GET /v1/health`、`GET /v1/auth/whoami`、`GET /v1/whoami` | `auth:whoami`（`/v1/health` 仅需已认证） | 仅返回当前 Run/Bot/Session 上下文；拒绝 `POST /v1/auth/stream-ticket`、设备管理、配对、设置与全局 SSE/WS |
 | Bot 目录、SOUL 与提案 | `GET /v1/bots`、`GET /v1/bots/:bot_id/soul`、`POST /v1/bots/soul/propose`、`POST /v1/bots/soul/proposals/:inbox_item_id/cancel`、`POST /v1/bots/offer`、`GET /v1/bots/offers`、`GET /v1/bots/offers/:offer_id`、`POST /v1/bots/offers/:offer_id/cancel` | `bots:read`、`bots:soul:read`、`bots:soul:propose`、`bots:offer` | `ListBots` 返回脱敏只读目录投影；`GetBotSoul` 与 SOUL 提案/撤回严格限定自身 `bot_id`（他人返回 `403`）；`PUT /v1/bots/:bot_id/soul` 仅限人工管理角色 |
 | 提问拍板 | `POST /v1/ask`、`GET /v1/ask`、`POST /v1/ask/:inbox_item_id/cancel` | `ask:read`、`ask:write` | 锁定当前 `(bot_id, session_id)` 作用域，`--wait` 阻塞期间经 `SlotReleaser` 归还引擎并发槽防止多 Bot 并发槽活锁，取消仅限本人发起提问 |
-| 受管浏览器 | `GET /v1/browser/profiles`、`GET /v1/browser/tabs`、`POST /v1/browser/{open,snapshot,action,batch,close,handoff-resume}` | `browser:read`、`browser:write` | 硬覆写 `HostControl=false`，仅返回可见 Profile 安全字段，禁止读写人类或他人 Bot 标签页，强制 8 处敏感文件上传拦截与禁止建删 Profile |
 | 会话与委派 | `GET /v1/sessions/:sid`、`GET /v1/sessions/:sid/delegations` | `sessions:read` | `GetSession` 严格限制自身 `session_id`；`ListSessionDelegations` 允许自身及深度 `<= 8` 的后代委派会话（越权返回 `403`） |
 | 记忆读写与检索 | `/v1/bots/:bot_id/memory[/:topic]`、`/v1/projects/:project_id/memory[/:topic]`、`POST /v1/memory/search` | `memory:read`、`memory:write` | Bot 记忆仅限自身 `bot_id`；Project 记忆校验三层项目可见性（跨 Bot / 未授权项目返回 `403`）；支持 `content` Markdown 简写 |
 | 工作项与产物 | `/v1/items` CRUD、`/comments`（支持 `kind="progress"`）、`/share[/:bot_id]`、`/links`、`/attachments[/:filename]`、`/artifacts*` | `items:read`、`items:write` | 读写复用工作项归属/共享 ACL；禁止 `force` 强制覆写；删除仅限自身发起（`origin_bot_id`）的工作项；评论作者锁定为自身 Bot |

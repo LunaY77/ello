@@ -91,6 +91,6 @@ make app-go-e2e
 
 ## 4. 跨端联调排障定位法
 
-1. **核查响应头与扁平 RFC 9457 错误信封**：`ello-server` 每个 HTTP 响应均携带 `X-Request-ID` 与 `X-Trace-ID`，业务失败统一返回 `application/problem+json` 顶层扁平 `ProblemDetail`（含 `type`、`title`、`status`、`detail`、`code`、`origin`、`retryable`、`hint`、`request_id`、`trace_id`、`fields`、`details`，完整 35 项 `domain.reason` 规范码表见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md)）。
+1. **核查响应头与扁平 RFC 9457 错误信封**：`ello-server` 每个 HTTP 响应均携带 `X-Request-ID` 与 `X-Trace-ID`，业务失败统一返回 `application/problem+json` 顶层扁平 `ProblemDetail`（含 `type`、`title`、`status`、`detail`、`code`、`origin`、`retryable`、`hint`、`request_id`、`trace_id`、`fields`、`details`，完整 34 项 `domain.reason` 规范码表见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md)）。
 2. **定位缓存未刷新问题**：若数据库已更新但界面未变化，按顺序检查：① `WriteTx` 是否返回了对应 `EntityType` 的 `dal.OutboxEvent`；② `GET /v1/events/changes?after=0` 能否查到最新 `seq`；③ `change-sync-bridge.ts` 是否将该 `entity_type` 映射到了目标 `queryKeys`。
 3. **追踪跨层耗时与模型调用**：开启 OTLP 导出（`make langfuse-up`）后，前端请求注入的 W3C `traceparent` 会贯穿 Hertz Handler、Run Scheduler、Harness 子进程与 Tool 执行，可在 Langfuse v4 按 `trace_id` 检视完整调用树。

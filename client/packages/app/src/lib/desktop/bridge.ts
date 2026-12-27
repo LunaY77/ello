@@ -1,24 +1,20 @@
 import type { Locale } from '../i18n';
 
 import type {
-  BrowserAgentCursorEvent,
   BrowserCaptureFreezeFrameResult,
   BrowserElementCommentDeletedEvent,
   BrowserElementCommentEvent,
   BrowserElementCommentUpdatedEvent,
-  BrowserHandoffEvent,
   BrowserInspectLabels,
   BrowserScreenshotRect,
   BrowserScreenshotResult,
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
-  DesktopBrowserDownloadDecision,
   DesktopLocale,
   DesktopLogLevel,
   DesktopQuitHoldPromptEvent,
   DesktopReadLocalTextFileResult,
-  DesktopResolveBrowserDownloadResult,
   DesktopThemeSource,
   DesktopThemeState,
   DesktopTitlebarDoubleClickResult,
@@ -1104,30 +1100,6 @@ export async function readDesktopLocalTextFile(
   }
 }
 
-/**
- * 决策由 Electron `will-download` 挂起的 Agent 触发文件下载（允许续传或取消拦截）；
- * 纯 Web 环境或旧版桥接不支持时返回 `null`。
- */
-export async function resolveDesktopBrowserDownload(
-  browserTabId: string,
-  downloadId: string,
-  decision: DesktopBrowserDownloadDecision,
-): Promise<DesktopResolveBrowserDownloadResult | null> {
-  const bridge = getElectronDesktopBridge();
-  if (!bridge || typeof bridge.resolveBrowserDownload !== 'function') {
-    return null;
-  }
-  try {
-    return await bridge.resolveBrowserDownload(
-      browserTabId,
-      downloadId,
-      decision,
-    );
-  } catch (error) {
-    throw normalizeBridgeError(error);
-  }
-}
-
 /** 触发 Electron 窗口标题栏空白区双击缩放/最小化（遵循 macOS 系统偏好）；纯 Web 环境静默返回 null。 */
 export async function desktopTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult | null> {
   const bridge = getElectronDesktopBridge();
@@ -1157,10 +1129,8 @@ export function handleTitlebarDoubleClick(event: {
   void desktopTitlebarDoubleClick();
 }
 
-/** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注增删改），返回统一清理函数。 */
+/** 订阅来自桌面主进程的分屏网页预览事件（标签状态更新 / 元素批注增删改），返回统一清理函数。 */
 export function subscribeDesktopBrowserEvents(handlers: {
-  onAgentCursor?: (payload: BrowserAgentCursorEvent) => void;
-  onHandoffRequired?: (payload: BrowserHandoffEvent) => void;
   onTabUpdated?: (payload: BrowserTabSnapshot) => void;
   onElementCommentAdded?: (payload: BrowserElementCommentEvent) => void;
   onElementCommentUpdated?: (
@@ -1175,12 +1145,6 @@ export function subscribeDesktopBrowserEvents(handlers: {
     return () => undefined;
   }
   const unsubs: (() => void)[] = [];
-  if (handlers.onAgentCursor) {
-    unsubs.push(bridge.onAgentCursor(handlers.onAgentCursor));
-  }
-  if (handlers.onHandoffRequired) {
-    unsubs.push(bridge.onHandoffRequired(handlers.onHandoffRequired));
-  }
   if (handlers.onTabUpdated) {
     unsubs.push(bridge.onTabUpdated(handlers.onTabUpdated));
   }

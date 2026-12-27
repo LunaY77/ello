@@ -22,6 +22,9 @@ import {
 const LEASE_TERMINAL_CLEANUP_SYMBOL = Symbol.for(
   'ello.workbench.leaseTerminalCleanup',
 );
+const BROWSER_SESSION_CLEANUP_SYMBOL = Symbol.for(
+  'ello.workbench.browserSessionCleanup',
+);
 
 function cleanupLeasedTerminalResources(tid: string): void {
   const handler: unknown = Reflect.get(
@@ -33,16 +36,30 @@ function cleanupLeasedTerminalResources(tid: string): void {
   }
 }
 
-/** 释放服务端指令关闭的工具标签底层资源（PTY 池/Store 与桌面原生浏览器视图），不误杀后端受管终端进程。 */
+function cleanupBrowserSessionResources(primaryBrowserTabId: string): void {
+  const handler: unknown = Reflect.get(
+    globalThis,
+    BROWSER_SESSION_CLEANUP_SYMBOL,
+  );
+  if (typeof handler === 'function') {
+    (handler as (browserTabId: string) => void)(primaryBrowserTabId);
+    return;
+  }
+  if (isElectronDesktop()) {
+    void closeDesktopBrowserTab(primaryBrowserTabId).catch(() => undefined);
+  }
+}
+
+/** 释放服务端指令关闭的工具标签底层资源（PTY 池/Store 与桌面原生网页预览主/子标签视图），不误杀后端受管终端进程。 */
 function cleanupClosedToolTabResources(
   tab: Pick<SpaceTab, 'kind' | 'id' | 'terminalId' | 'browserTabId'>,
 ): void {
   if (tab.kind === 'terminal') {
     const tid = tab.terminalId ?? tab.id;
     cleanupLeasedTerminalResources(tid);
-  } else if (tab.kind === 'browser' && isElectronDesktop()) {
+  } else if (tab.kind === 'browser') {
     const btabId = tab.browserTabId ?? tab.id;
-    void closeDesktopBrowserTab(btabId).catch(() => undefined);
+    cleanupBrowserSessionResources(btabId);
   }
 }
 
@@ -68,7 +85,6 @@ export interface WorkbenchCommandPayload {
   line?: number;
   view_mode?: SpaceFileViewMode;
   terminal_id?: string;
-  browser_tab_id?: string;
   lease_id?: string;
   title?: string;
   reuse_origin?: boolean;
@@ -341,9 +357,12 @@ export function dispatchWorkbenchCommand(
     if (!tabId) {
       return { applied: false, backgroundStaged: false, tabId: null };
     }
+    const targetTab = state.spacesByKey[targetSpaceKey]?.tabsById[tabId];
+    if (targetTab && !targetTab.pinned && targetTab.kind !== 'home') {
+      cleanupClosedToolTabResources(targetTab);
+    }
     const closedTab = actions.closeSpaceTab(targetSpaceKey, tabId);
     if (closedTab) {
-      cleanupClosedToolTabResources(closedTab);
       context.onBeforeCloseLeaseTab?.(closedTab);
     }
     return rememberCommandResult(commandId, {
@@ -405,7 +424,7 @@ export function dispatchWorkbenchCommand(
     });
   }
 
-  // 默认：open_tab；若服务端仍下发旧值 'preview'，平滑映射为内置浏览器 'browser'
+  // 默认：open_tab；若服务端下发 'preview'，统一映射为分屏网页预览标签 'browser'
   const rawTabKind = payload.tab_kind;
   const tabKind: 'terminal' | 'browser' | 'file' =
     rawTabKind === 'terminal' ||
@@ -479,10 +498,6 @@ export function dispatchWorkbenchCommand(
       terminalId:
         typeof payload.terminal_id === 'string'
           ? payload.terminal_id
-          : undefined,
-      browserTabId:
-        typeof payload.browser_tab_id === 'string'
-          ? payload.browser_tab_id
           : undefined,
       leaseId:
         typeof payload.lease_id === 'string' ? payload.lease_id : undefined,

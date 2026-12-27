@@ -28,8 +28,6 @@ const (
 	ScopeWorkbenchFocus   = "workbench:focus"
 	ScopeApprovalsRead    = "approvals:read"
 	ScopeApprovalsWrite   = "approvals:write"
-	ScopeBrowserRead      = "browser:read"
-	ScopeBrowserWrite     = "browser:write"
 	ScopeGitHubRead       = "github:read"
 	ScopeGitHubWrite      = "github:write"
 	ScopeMailAccess       = "collab:mail"
@@ -52,7 +50,6 @@ var apiReadImpliedScopes = map[string]struct{}{
 	ScopeWorktreesRead:   {},
 	ScopeWorkbenchRead:   {},
 	ScopeApprovalsRead:   {},
-	ScopeBrowserRead:     {},
 	ScopeGitHubRead:      {},
 }
 
@@ -66,7 +63,6 @@ var apiWriteImpliedScopes = map[string]struct{}{
 	ScopeWorkbenchWrite:   {},
 	ScopeWorkbenchFocus:   {},
 	ScopeApprovalsWrite:   {},
-	ScopeBrowserWrite:     {},
 	ScopeGitHubWrite:      {},
 	ScopeMailAccess:       {},
 	ScopeDelegateAccess:   {},
@@ -75,8 +71,8 @@ var apiWriteImpliedScopes = map[string]struct{}{
 
 // DefaultAgentRunScopes returns a fresh least-privilege scope list granted to
 // single-run ert_ tokens on the unified /v1/* listener. Admin, pairing, device,
-// settings, stream-ticket, global SSE, interactive PTY WS, browser profile
-// management, and owner approval-resolution endpoints remain restricted by role.
+// settings, stream-ticket, global SSE, interactive PTY WS, and owner
+// approval-resolution endpoints remain restricted by role.
 func DefaultAgentRunScopes() []string {
 	return []string{
 		ScopeAuthWhoAmI,
@@ -97,8 +93,6 @@ func DefaultAgentRunScopes() []string {
 		ScopeWorkbenchFocus,
 		ScopeApprovalsRead,
 		ScopeApprovalsWrite,
-		ScopeBrowserRead,
-		ScopeBrowserWrite,
 		ScopeGitHubRead,
 		ScopeGitHubWrite,
 		ScopeMailAccess,

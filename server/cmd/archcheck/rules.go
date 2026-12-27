@@ -36,7 +36,6 @@ const (
 var (
 	diHandlerPkgs = map[string]bool{
 		"biz/handler/auth":        true,
-		"biz/handler/automation":  true,
 		"biz/handler/bot":         true,
 		"biz/handler/connector":   true,
 		"biz/handler/harness":     true,

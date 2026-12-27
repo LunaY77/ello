@@ -136,20 +136,13 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 
 /**
  * 彻底销毁单个 `WebContentsView` 的底层 `WebContents`：
- * 先判护 Electron 40 销毁后 `view.webContents === undefined`，分离可能残留的 `debugger` 会话
- * 与 DevTools，再调用 `close()` / `destroy()`，防止 Detached DOM 或 GPU 上下文泄漏。
+ * 先判护 Electron 40 销毁后 `view.webContents === undefined`，关闭 DevTools 与停止加载，
+ * 再调用 `close()` / `destroy()`，防止 Detached DOM 或 GPU 上下文泄漏。
  * 注意：严禁无参调用 `wc.removeAllListeners()`，避免误删 Electron 内部 `-*` 桥接监听。
  */
 export function disposeWebContentsView(view: ElectronWebContentsView): void {
   const wc = getWebContentsSafe(view);
   if (!wc || isWebContentsDestroyed(wc)) return;
-  try {
-    if (wc.debugger.isAttached()) {
-      wc.debugger.detach();
-    }
-  } catch {
-    // 忽略关闭阶段 debugger 分离异常
-  }
   try {
     if (wc.isDevToolsOpened()) {
       wc.closeDevTools();
@@ -181,7 +174,7 @@ export function disposeWebContentsView(view: ElectronWebContentsView): void {
  * - 按 `partitionKey` 严格分桶（隔离不同 Profile 的 `session`，绝不跨分区串 Cookie/Storage）；
  * - 预热新建视图保持纯净零导航状态，不污染后退历史、不产生尾随加载事件；
  * - 归还复用前仅通过调用方 `detachListeners()` 精确解绑 Ello 业务监听（绝不调用无参 `removeAllListeners()`），
- *   分离 `debugger`、关闭 DevTools、重置 `windowOpenHandler`、导航至中性空白页并等待 `did-stop-loading` 静止且校验落地 URL；
+ *   关闭 DevTools、重置 `windowOpenHandler`、导航至中性空白页并等待 `did-stop-loading` 静止且校验落地 URL；
  * - 监听 `render-process-gone` 并统一校验 `isCrashed()`，绝不交出崩溃死视图；
  * - 对同一 `view` 的重复 `release()` 去重防重入，所有访问 `view.webContents` 均做空值判护。
  */
@@ -480,13 +473,6 @@ export class WebContentsViewPool {
     this.prepareHiddenNeutralState(view);
     const wc = getWebContentsSafe(view);
     if (!isWebContentsAlive(wc)) return;
-    try {
-      if (wc.debugger.isAttached()) {
-        wc.debugger.detach();
-      }
-    } catch {
-      // 忽略 debugger 分离异常
-    }
     try {
       if (wc.isDevToolsOpened()) {
         wc.closeDevTools();

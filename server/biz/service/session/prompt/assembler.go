@@ -469,7 +469,7 @@ func renderRuntimeContextLayer(
 	var b strings.Builder
 	fmt.Fprintf(
 		&b,
-		"You are %s, a persistent bot running inside Ello — a local-first AI workbench where humans collaborate with specialized bots across persistent sessions, work items, shared memory, worktrees, terminals, and a built-in browser.\n\n",
+		"You are %s, a persistent bot running inside Ello — a local-first AI workbench where humans collaborate with specialized bots across persistent sessions, work items, shared memory, worktrees, terminals, and a split-pane web preview.\n\n",
 		botName,
 	)
 	b.WriteString("## Runtime Context\n\n")

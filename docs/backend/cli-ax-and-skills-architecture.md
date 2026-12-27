@@ -22,7 +22,7 @@ flowchart TB
 
     subgraph Embedded["内嵌进 ello 二进制的纯离线资产（CGO_ENABLED=0）"]
         OpenAPIGz["cli/internal/schemadata/openapi.json.gz\n(ModTime=0, OS=255, 0 条 /internal/)"]
-        SkillBundle["cli/internal/skillsdata/bundle.json.gz\n(指南 + 7 篇参考册 + 存根 + 历史指纹)"]
+        SkillBundle["cli/internal/skillsdata/bundle.json.gz\n(指南 + 6 篇参考册 + 存根 + 历史指纹)"]
         APIGen["cli/internal/api/client_gen.go"]
     end
 
@@ -32,15 +32,15 @@ flowchart TB
         Digests["resources/skills/released-digests.json\n(只增不减官方 SHA-256 指纹清单)"]
     end
 
-    subgraph Runtime["独立 ello CLI（24 命令组 / 108 条子命令）"]
+    subgraph Runtime["独立 ello CLI（24 命令组 / 101 条子命令）"]
         Offline["纯离线自省\nello schema [query] · ello skills list|get|install|update"]
         Hybrid["通用调用与实时流\nello api <METHOD> <PATH> [--jq] · StreamSSE (events watch / session stream)"]
-        Domain["领域命令族\nbot / session / items / ask / approvals / mail / delegate / terminal / browser / memory / worktree / automation / wait / github / open"]
+        Domain["领域命令族\nbot / session / items / ask / approvals / mail / delegate / terminal / memory / worktree / automation / wait / github / open"]
         Gate["300ms 非阻塞能力门控\ndesktop-ui (/healthz) · bot-session · host-admin"]
     end
 
     subgraph Daemon["ello-server 单一控制面守护进程"]
-        PubAPI["统一 /v1/* 控制面监听器\n(/healthz, /v1/* 269 操作 · local_admin / ui_client / 回环 ert_* agent_run)"]
+        PubAPI["统一 /v1/* 控制面监听器\n(/healthz, /v1/* 247 操作 · local_admin / ui_client / 回环 ert_* agent_run)"]
     end
 
     IDL --> IDLGen --> OpenAPIGz
@@ -75,7 +75,7 @@ flowchart TB
 | :-: | :--- | :--- |
 | **1** | **零吞键紧凑 JSON 默认输出** | 除 `ello skills get`（默认输出原始 Markdown 省去 JSON 转义开销，显式传 `--json` 才封装 JSON）外，全部命令默认向 `stdout` 输出单行紧凑确定性 JSON，顶层携带 `"ok":true`，强制保留空数组（`"items":[]`）与零值/假布尔键，绝不因 `omitempty` 吞键；不提供人类向表格美化输出或交互式 `stdin` 确认提示。 |
 | **2** | **16 KiB 硬截断与 `--fields` 投影** | 所有输出经 `output.ProjectFields`（支持逗号分隔点路径如 `--fields id,title,owner.name`）与 `output.TruncateToBudget` 统一收敛在 **16 KiB** 以内；超出时按数组条目或 UTF-8 行边界安全截断，并附 `"truncated":true`、`next_cursor` 与 `next_command`，杜绝撑爆模型上下文。 |
-| **3** | **全局 7 档语义退出码** | `0` 成功；`1` 非可重试内部/运行异常（`common.internal_error`、`session.run_cancelled`）或托管子命令（`terminal run/wait --wait-exit`、`browser action/batch`）非零失败；`2` 参数错误、`common.validation_error`、`common.method_not_allowed`、`harness.context_overflow`、未知子命令/标志、互斥标志冲突或不可信输入拦截；`3` 鉴权/策略/作用域拒绝（`auth.*`、`common.policy_blocked`、`workspace.path_forbidden`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`）；`4` `common.not_found`（资源/路由/技能/参考册不存在）；`5` 冲突（`409` `common.conflict`/`common.revision_conflict`/`common.resource_busy`/`common.idempotency_conflict`/`collab.already_resolved`）或缺少显式安全确认标志（`--yes` / `--force` / `--offer`）；`6` 可重试瞬态/限流/不可用/超时（`429`/`502`/`503`/`504` 与连接拒绝）。 |
+| **3** | **全局 7 档语义退出码** | `0` 成功；`1` 非可重试内部/运行异常（`common.internal_error`、`session.run_cancelled`）或托管子命令（`terminal run/wait --wait-exit`、`doctor`）非零失败；`2` 参数错误、`common.validation_error`、`common.method_not_allowed`、`harness.context_overflow`、未知子命令/标志、互斥标志冲突或不可信输入拦截；`3` 鉴权/策略/作用域拒绝（`auth.*`、`common.policy_blocked`、`workspace.path_forbidden`、`connector.auth_error`、`harness.auth_required`、`harness.policy_violation`）；`4` `common.not_found`（资源/路由/技能/参考册不存在）；`5` 冲突（`409` `common.conflict`/`common.revision_conflict`/`common.resource_busy`/`common.idempotency_conflict`/`collab.already_resolved`）或缺少显式安全确认标志（`--yes` / `--force` / `--offer`）；`6` 可重试瞬态/限流/不可用/超时（`429`/`502`/`503`/`504` 与连接拒绝）。 |
 | **4** | **扁平 RFC 9457 自愈错误与 `guidance`** | 所有错误统一向 `stderr` 输出单行顶层扁平 RFC 9457 JSON：`{"type":"urn:ello:error:<domain.reason>","title":"...","status":403,"detail":"...","code":"<domain.reason>","origin":"client|system|upstream","retryable":false,"hint":"...","request_id":"...","trace_id":"..."}`（服务端返回 `Retry-After` 时透传 `retry_after_seconds`）；关键成功与失败响应均按调用方真实身份内联 `guidance` 与 `next_actions`。 |
 | **5** | **纵深输入防幻觉与路径沙箱** | 请求发往网络或落盘前本地拦截路径穿越 `..`、ASCII 控制字符（`< 0x20` 或 `0x7f`）、资源 ID 夹带 `?`/`#`/`%` 双重编码、UNC / 设备前缀（`\\?\` / `\\.\`）、Windows 盘符相对路径（`C:foo`）、NTFS ADS（`:stream`）、尾点/尾空格、Windows 保留设备名（`CON`/`NUL`/`COM1` 等），并通过 `os.Lstat` + 重解析点检查阻断符号链接与 Windows NTFS Directory Junction。 |
 | **6** | **`--dry-run` 预演与 `--idempotency-key`** | 任意写/删命令均支持全局 `--dry-run`（本地完整校验并打印计划请求的 `method`/`path`/`query`/`headers`/`body` 或技能同步计划 `plan_digest`，零网络/零写盘）；写/发消息命令支持 `--idempotency-key` 透传 HTTP `Idempotency-Key` 头，确保重试幂等。 |
@@ -108,7 +108,7 @@ flowchart TB
 
 - `skills-src/stubs/_shared/cli-resolution.md`：共享存根安全块（可执行名解析梯 `ELLO_CLI_COMMAND` → `ELLO_DEV_REPO_ROOT` → `ello`、`ello skills get` 禁 `--json`、单引号与 `--*-file` 禁 heredoc、错误自愈与禁擅自抢焦点）。
 - `skills-src/stubs/{ello,ello-help}.md`：通过唯一指令 `<!-- include: _shared/cli-resolution.md -->` 引入共享块，经 `cli/tools/skillgen --write` 生成两份极简存根（~5.4 KB 总计）同步写入 `skills/{ello,ello-help}/SKILL.md` 与 `server/biz/service/session/prompt/bundled/{ello,ello-help}/SKILL.md`。
-- `skills-src/guides/{ello.md, ello-help.md, ello/references/*.md}`（主指南 + 排障指南 + 7 篇按需主题参考册）连同历史指纹表 `resources/skills/released-digests.json` 打包进 `cli/internal/skillsdata/bundle.json.gz`（~18 KB），随 `ello` 二进制原子交付。
+- `skills-src/guides/{ello.md, ello-help.md, ello/references/*.md}`（主指南 + 排障指南 + 6 篇按需主题参考册）连同历史指纹表 `resources/skills/released-digests.json` 打包进 `cli/internal/skillsdata/bundle.json.gz`，随 `ello` 二进制原子交付。
 - 服务端 Bot 宿主提示词 `## Tools` 同步瘦身至 **~330 tokens**，直接引导 Bot 按需执行 `ello skills get ello [--reference <topic>]` 与 `ello schema`，不再读取庞大静态参考册。
 
 ### 4.2 300ms 非阻塞能力门控（`ello skills get`）

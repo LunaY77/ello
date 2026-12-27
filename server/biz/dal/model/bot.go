@@ -35,7 +35,6 @@ type Bot struct {
 	DefaultEffort         string  `gorm:"column:default_effort;not null;default:'medium'"`
 	DefaultFast           int64   `gorm:"column:default_fast;not null"`
 	DefaultPermissionMode string  `gorm:"column:default_permission_mode;not null;default:'inherit'"`
-	ComputerTarget        string  `gorm:"column:computer_target;not null;default:'local'"`
 	WhoCanAsk             string  `gorm:"column:who_can_ask;not null;default:'owner_only'"`
 	AllowedSkillsJSON     string  `gorm:"column:allowed_skills_json;not null;default:'[]'"`
 	MemTidyConfigJSON     string  `gorm:"column:mem_tidy_config_json;not null;default:'{}'"`

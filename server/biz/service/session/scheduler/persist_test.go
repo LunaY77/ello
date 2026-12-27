@@ -220,7 +220,6 @@ func setupSchedulerTestEnv(
 			DefaultHarnessID:      string(sse.HarnessAgy),
 			DefaultEffort:         "medium",
 			DefaultPermissionMode: "accept_edits",
-			ComputerTarget:        "local",
 			CreatedAt:             now,
 			UpdatedAt:             now,
 		}); err != nil {

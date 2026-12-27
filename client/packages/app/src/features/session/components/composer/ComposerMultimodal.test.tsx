@@ -636,7 +636,6 @@ describe('Composer Multimodal, Queue, Quotes, BrowserComments & Workbench flows'
         effort: 'high',
         fast: false,
         permission_mode: 'accept_edits',
-        computer_target: 'local',
       },
       context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
     });

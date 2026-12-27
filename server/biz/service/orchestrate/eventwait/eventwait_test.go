@@ -59,7 +59,6 @@ func seedBotAndSession(t *testing.T, db *dal.DBPair, botID, sessID string) {
 		DefaultHarnessID:      "native",
 		DefaultEffort:         "medium",
 		DefaultPermissionMode: "accept_edits",
-		ComputerTarget:        "local",
 		WhoCanAsk:             "owner_only",
 		Enabled:               1,
 		Revision:              1,

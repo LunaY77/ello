@@ -39,7 +39,6 @@ type HostEventPayload struct {
 	Transport    protocol.TransportKind `json:"transport"`
 	ActiveJobs   int                    `json:"active_jobs"`
 	LeaseEpoch   int64                  `json:"lease_epoch"`
-	HasCDPWSURL  bool                   `json:"has_cdp_ws_url"`
 	Healthy      bool                   `json:"healthy"`
 }
 
@@ -238,11 +237,6 @@ func (r *Registry) Heartbeat(params protocol.HeartbeatParams, connID string) (pr
 	}
 	if params.Lease != nil {
 		entry.info.Lease = *params.Lease
-	}
-	if params.CDPWSURL != "" {
-		entry.info.CDPWSURL = params.CDPWSURL
-	} else if params.Lease != nil && params.Lease.CDPWSURL != "" {
-		entry.info.CDPWSURL = params.Lease.CDPWSURL
 	}
 	if params.ActiveJobs != nil {
 		entry.info.ActiveJobs = *params.ActiveJobs
@@ -559,7 +553,6 @@ func (r *Registry) publishHostEvent(op string, info protocol.HostInfo) {
 		Transport:    info.Transport,
 		ActiveJobs:   info.ActiveJobs,
 		LeaseEpoch:   info.LeaseEpoch,
-		HasCDPWSURL:  info.CDPWSURL != "",
 		Healthy:      info.Healthy,
 	})
 }
@@ -606,7 +599,6 @@ func buildHostInfo(params protocol.RegisterParams, conn PeerConn, leaseEpoch int
 		HostID:          params.HostID,
 		ConnectionID:    conn.ID(),
 		Capabilities:    protocol.DedupCapabilities(params.Capabilities),
-		CDPWSURL:        params.EffectiveCDPWSURL(),
 		Lease:           params.Lease,
 		ConnectedAt:     nowISO,
 		LastHeartbeatAt: nowISO,

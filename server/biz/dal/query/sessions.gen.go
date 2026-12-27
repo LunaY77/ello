@@ -54,7 +54,6 @@ func newSession(db *gorm.DB, opts ...gen.DOOption) session {
 	_session.EffortOverride = field.NewString(tableName, "effort_override")
 	_session.FastOverride = field.NewInt64(tableName, "fast_override")
 	_session.PermissionModeOverride = field.NewString(tableName, "permission_mode_override")
-	_session.ComputerTargetOverride = field.NewString(tableName, "computer_target_override")
 	_session.ContextTokens = field.NewInt64(tableName, "context_tokens")
 	_session.ContextPrevTokens = field.NewInt64(tableName, "context_prev_tokens")
 	_session.ContextWindow = field.NewInt64(tableName, "context_window")
@@ -102,7 +101,6 @@ type session struct {
 	EffortOverride         field.String
 	FastOverride           field.Int64
 	PermissionModeOverride field.String
-	ComputerTargetOverride field.String
 	ContextTokens          field.Int64
 	ContextPrevTokens      field.Int64
 	ContextWindow          field.Int64
@@ -156,7 +154,6 @@ func (s *session) updateTableName(table string) *session {
 	s.EffortOverride = field.NewString(table, "effort_override")
 	s.FastOverride = field.NewInt64(table, "fast_override")
 	s.PermissionModeOverride = field.NewString(table, "permission_mode_override")
-	s.ComputerTargetOverride = field.NewString(table, "computer_target_override")
 	s.ContextTokens = field.NewInt64(table, "context_tokens")
 	s.ContextPrevTokens = field.NewInt64(table, "context_prev_tokens")
 	s.ContextWindow = field.NewInt64(table, "context_window")
@@ -192,7 +189,7 @@ func (s *session) GetFieldByName(fieldName string) (field.OrderExpr, bool) {
 }
 
 func (s *session) fillFieldMap() {
-	s.fieldMap = make(map[string]field.Expr, 38)
+	s.fieldMap = make(map[string]field.Expr, 37)
 	s.fieldMap["id"] = s.ID
 	s.fieldMap["session_kind"] = s.SessionKind
 	s.fieldMap["bot_id"] = s.BotID
@@ -219,7 +216,6 @@ func (s *session) fillFieldMap() {
 	s.fieldMap["effort_override"] = s.EffortOverride
 	s.fieldMap["fast_override"] = s.FastOverride
 	s.fieldMap["permission_mode_override"] = s.PermissionModeOverride
-	s.fieldMap["computer_target_override"] = s.ComputerTargetOverride
 	s.fieldMap["context_tokens"] = s.ContextTokens
 	s.fieldMap["context_prev_tokens"] = s.ContextPrevTokens
 	s.fieldMap["context_window"] = s.ContextWindow

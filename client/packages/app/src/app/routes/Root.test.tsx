@@ -505,8 +505,6 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
       activeSubTabId: 'btab_recycle_1',
       history: ['https://example.com/docs'],
       historyIndex: 0,
-      controlOwner: 'human',
-      controlEpoch: 1,
     });
 
     const shell = createTestShell(backend);
@@ -554,6 +552,162 @@ describe('RootRoute outer tab close semantics for attached Agent PTY', () => {
     await waitFor(() => {
       expect(getBrowserSessionSnapshot('btab_recycle_1')).toBeUndefined();
     });
+  });
+
+  it('closes every sub-tab WebContentsView and clears snapshot when closing or pruning an outer multi-subtab Browser SpaceTab', async () => {
+    const user = userEvent.setup();
+    const closeBrowserTab = vi.fn().mockResolvedValue({ closed: true });
+    const makeBrowserSnap = (id: string, url: string) => ({
+      browser_tab_id: id,
+      profile_id: 'default',
+      partition_key: 'persist:ello-profile-default',
+      url,
+      title: 'Preview',
+      can_go_back: false,
+      can_go_forward: false,
+      is_loading: false,
+      devtools_open: false,
+      inspect_mode: false,
+      load_error: null,
+      visible: true,
+      bounds: { x: 0, y: 40, width: 520, height: 640 },
+    });
+    window.elloDesktop = {
+      isElectron: true,
+      platform: 'darwin',
+      closeBrowserTab,
+      createBrowserTab: vi
+        .fn()
+        .mockImplementation((req: { browser_tab_id: string; url: string }) =>
+          Promise.resolve(makeBrowserSnap(req.browser_tab_id, req.url)),
+        ),
+      navigateBrowserTab: vi
+        .fn()
+        .mockImplementation((id: string, url: string) =>
+          Promise.resolve(makeBrowserSnap(id, url)),
+        ),
+      setBrowserTabBounds: vi
+        .fn()
+        .mockImplementation((id: string) =>
+          Promise.resolve(makeBrowserSnap(id, 'http://localhost:5173')),
+        ),
+      syncBrowserComments: vi.fn().mockResolvedValue({ syncedCount: 0 }),
+      onTabUpdated: vi.fn().mockReturnValue(() => undefined),
+      onElementCommentAdded: vi.fn().mockReturnValue(() => undefined),
+      onElementCommentUpdated: vi.fn().mockReturnValue(() => undefined),
+      onElementCommentDeleted: vi.fn().mockReturnValue(() => undefined),
+      setKeepAwake: vi.fn().mockResolvedValue({ enabled: false }),
+      setQuitHold: vi.fn().mockResolvedValue({ enabled: false }),
+      setUnreadBadge: vi.fn().mockResolvedValue({ count: 0 }),
+      onQuitHoldPrompt: vi.fn().mockReturnValue(() => undefined),
+    } as unknown as ElloDesktopBridge;
+
+    const backend = new FakeBackend();
+    const botId = SEED_BOT_IDS.devLead;
+    const homeSessionId = backend.bots.find(
+      (b) => b.id === botId,
+    )?.home_session_id;
+    if (!homeSessionId) throw new Error('expected devLead home_session_id');
+    const spaceKey = botSpaceKey(botId);
+
+    const wb = getWorkbenchActions();
+    wb.bindBotHomeSession(botId, homeSessionId);
+    wb.openHomeTab(botId);
+    const browserTab = wb.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'Preview',
+        browserTabId: 'btab_multi_main',
+        url: 'http://localhost:5173',
+      },
+      'secondary',
+    );
+    setBrowserSessionSnapshot('btab_multi_main', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_multi_main',
+          url: 'http://localhost:5173',
+          title: 'Main',
+        },
+        {
+          browser_tab_id: 'btab_multi_sub_1',
+          url: 'http://localhost:6006',
+          title: 'Storybook',
+        },
+        {
+          browser_tab_id: 'btab_multi_sub_2',
+          url: 'http://localhost:8765/docs',
+          title: 'API Docs',
+        },
+      ],
+      activeSubTabId: 'btab_multi_sub_2',
+      history: ['http://localhost:5173'],
+      historyIndex: 0,
+    });
+
+    const shell = createTestShell(backend);
+    renderWithProviders(<RootRoute />, {
+      route: `/s/${homeSessionId}`,
+      shell,
+    });
+
+    const closeBrowserBtn = await screen.findByTestId(
+      `pane-tab-close-${browserTab.id}`,
+    );
+    await user.click(closeBrowserBtn);
+
+    await waitFor(() => {
+      expect(getBrowserSessionSnapshot('btab_multi_main')).toBeUndefined();
+    });
+    expect(closeBrowserTab).toHaveBeenCalledTimes(3);
+    expect(closeBrowserTab).toHaveBeenCalledWith('btab_multi_main');
+    expect(closeBrowserTab).toHaveBeenCalledWith('btab_multi_sub_1');
+    expect(closeBrowserTab).toHaveBeenCalledWith('btab_multi_sub_2');
+
+    // Removing the whole Bot space (reason !== 'close') MUST also dispose every sub-tab view
+    closeBrowserTab.mockClear();
+    wb.openToolTab(
+      botId,
+      {
+        kind: 'browser',
+        title: 'Preview 2',
+        browserTabId: 'btab_prune_main',
+        url: 'http://localhost:5173',
+      },
+      'secondary',
+    );
+    setBrowserSessionSnapshot('btab_prune_main', {
+      subTabs: [
+        {
+          browser_tab_id: 'btab_prune_main',
+          url: 'http://localhost:5173',
+          title: 'Main',
+        },
+        {
+          browser_tab_id: 'btab_prune_sub_1',
+          url: 'http://localhost:3000',
+          title: 'Sub 1',
+        },
+        {
+          browser_tab_id: 'btab_prune_sub_2',
+          url: 'http://localhost:4173',
+          title: 'Sub 2',
+        },
+      ],
+      activeSubTabId: 'btab_prune_sub_1',
+      history: ['http://localhost:5173'],
+      historyIndex: 0,
+    });
+    expect(getWorkbenchState().spacesByKey[spaceKey]).toBeDefined();
+    act(() => {
+      wb.removeBotSpace(botId);
+    });
+    expect(closeBrowserTab).toHaveBeenCalledTimes(3);
+    expect(closeBrowserTab).toHaveBeenCalledWith('btab_prune_main');
+    expect(closeBrowserTab).toHaveBeenCalledWith('btab_prune_sub_1');
+    expect(closeBrowserTab).toHaveBeenCalledWith('btab_prune_sub_2');
+    expect(getBrowserSessionSnapshot('btab_prune_main')).toBeUndefined();
   });
 
   it('wires three-level zoom routes (/ -> /b/:botId?tab=about -> /s/:sessionId) and navigates back to / when deleting a Bot', async () => {

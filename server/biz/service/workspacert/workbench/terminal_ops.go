@@ -17,35 +17,6 @@ import (
 	"github.com/LunaY77/ello/server/pkg/proc"
 )
 
-// ManagedBrowserOpenInput describes a request from Workbench Stage or
-// BrowserOpen to open or reuse a managed browser tab controllable via
-// `ello browser`.
-type ManagedBrowserOpenInput struct {
-	URL         string
-	ReuseOrigin bool
-	Title       string
-	BotID       string
-	SessionID   string
-	RunID       string
-	WorktreeID  string
-	LeaseID     string
-}
-
-// ManagedBrowserOpenResult reports the managed browser tab opened or reused by
-// a ManagedBrowserOpener implementation.
-type ManagedBrowserOpenResult struct {
-	BrowserTabID string
-	URL          string
-	Reused       bool
-}
-
-// ManagedBrowserOpener is an optional port interface on Service that bridges
-// Workbench Stage and BrowserOpen with Ello's managed browser tab service so
-// staged services can return a real browser_tab_id controllable by `ello browser`.
-type ManagedBrowserOpener interface {
-	OpenOrReuseTab(ctx context.Context, in ManagedBrowserOpenInput) (ManagedBrowserOpenResult, error)
-}
-
 // TerminalView describes a workbench-managed PTY terminal's runtime state for
 // ListSpace responses and lease inspection.
 type TerminalView struct {
@@ -153,23 +124,6 @@ type SpaceTerminalKillResponse struct {
 	LeaseID       string `json:"lease_id,omitempty"`
 	LeaseReleased bool   `json:"lease_released"`
 	ReleasedPorts []int  `json:"released_ports"`
-}
-
-// SetBrowserOpener attaches or replaces the optional ManagedBrowserOpener port
-// interface used by Stage and BrowserOpen.
-func (s *Service) SetBrowserOpener(opener ManagedBrowserOpener) {
-	if s == nil {
-		return
-	}
-	s.metaMu.Lock()
-	s.browserOpener = opener
-	s.metaMu.Unlock()
-}
-
-func (s *Service) getBrowserOpener() ManagedBrowserOpener {
-	s.metaMu.Lock()
-	defer s.metaMu.Unlock()
-	return s.browserOpener
 }
 
 // TerminalRead reads the last N lines (default 100, capped at 2000, redacted

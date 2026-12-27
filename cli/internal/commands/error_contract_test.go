@@ -20,10 +20,10 @@ import (
 	"github.com/LunaY77/ello/cli/internal/output"
 )
 
-func TestCLIAll35CodesAnd7TierExitCodesEndToEnd(t *testing.T) {
+func TestCLIAll34CodesAnd7TierExitCodesEndToEnd(t *testing.T) {
 	specs := output.AllErrorSpecs()
-	if len(specs) != 35 {
-		t.Fatalf("expected 35 canonical error specs, got %d", len(specs))
+	if len(specs) != 34 {
+		t.Fatalf("expected 34 canonical error specs, got %d", len(specs))
 	}
 
 	specsByCode := make(map[string]output.ErrorSpec, len(specs))
@@ -187,7 +187,7 @@ func TestCLINoUppercaseLocalErrorCodesDrift(t *testing.T) {
 	}
 	cliRoot := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 
-	// Uppercase error identifiers retired in favor of the 35 domain.reason codes.
+	// Uppercase error identifiers not permitted outside the 34 domain.reason codes.
 	bannedCodes := map[string]struct{}{
 		"INVALID_ARGS":               {},
 		"INVALID_BASE_URL":           {},

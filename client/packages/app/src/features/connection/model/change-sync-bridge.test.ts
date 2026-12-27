@@ -530,84 +530,6 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     expect(selectSpaceTabsByKind(workerSpace, 'terminal')).toHaveLength(0);
     expect(selectActiveSessionLayout(workerSpace)?.type).toBe('group');
 
-    // 5. Global browser entity created/updated/deleted keeps same-screen BrowserTab synced
-    handlers.onFrame({
-      kind: 'delta',
-      data: {
-        seq: 47,
-        event: 'entity.changed',
-        entity: 'browser',
-        entity_id: 'btab_sync_343',
-        op: 'created',
-        revision: 1,
-        payload: {
-          browser_tab_id: 'btab_sync_343',
-          url: 'https://example.com/start',
-          title: 'Start Page',
-        },
-        scope: { bot_id: 'bot_lead' },
-        at: '2026-12-20T00:00:04Z',
-      },
-    });
-    const openedBrowserTab = selectSpaceTabsByKind(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_lead')],
-      'browser',
-    ).find((t) => t.browserTabId === 'btab_sync_343');
-    expect(openedBrowserTab).toMatchObject({
-      kind: 'browser',
-      browserTabId: 'btab_sync_343',
-      url: 'https://example.com/start',
-      title: 'Start Page',
-    });
-
-    handlers.onFrame({
-      kind: 'delta',
-      data: {
-        seq: 48,
-        event: 'entity.changed',
-        entity: 'browser',
-        entity_id: 'btab_sync_343',
-        op: 'updated',
-        revision: 2,
-        payload: {
-          browser_tab_id: 'btab_sync_343',
-          url: 'https://example.com/after',
-          title: 'After Nav',
-        },
-        scope: { bot_id: 'bot_lead' },
-        at: '2026-12-20T00:00:05Z',
-      },
-    });
-    const updatedBrowserTab = selectSpaceTabsByKind(
-      getWorkbenchState().spacesByKey[botSpaceKey('bot_lead')],
-      'browser',
-    ).find((t) => t.browserTabId === 'btab_sync_343');
-    expect(updatedBrowserTab).toMatchObject({
-      url: 'https://example.com/after',
-      title: 'After Nav',
-    });
-
-    handlers.onFrame({
-      kind: 'delta',
-      data: {
-        seq: 49,
-        event: 'entity.changed',
-        entity: 'browser',
-        entity_id: 'btab_sync_343',
-        op: 'deleted',
-        revision: 3,
-        payload: {},
-        scope: { bot_id: 'bot_lead' },
-        at: '2026-12-20T00:00:06Z',
-      },
-    });
-    expect(
-      selectSpaceTabsByKind(
-        getWorkbenchState().spacesByKey[botSpaceKey('bot_lead')],
-        'browser',
-      ).some((t) => t.browserTabId === 'btab_sync_343'),
-    ).toBeFalsy();
-
     bridge.stop();
     controller.abort();
   });
@@ -1072,7 +994,7 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     controller.abort();
   });
 
-  it('enforces monotonic revision guard, syncs all entity caches (event_wait, terminal, project memory, github_snapshot, browser handoff), and dispatches ui.navigate with ack', () => {
+  it('enforces monotonic revision guard, syncs all entity caches (event_wait, terminal, project memory, github_snapshot), and dispatches ui.navigate with ack', () => {
     const backend = new FakeBackend();
     const session = {
       ...backend.addSession({ id: 'sess_rev_1', title: 'Latest Title' }),
@@ -1254,17 +1176,6 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
       at: nowISO,
     });
     emit({
-      seq: 309,
-      event: 'entity.changed',
-      entity: 'browser',
-      entity_id: 'btab_handoff_1',
-      op: 'updated',
-      revision: 1,
-      payload: { browser_tab_id: 'btab_handoff_1', url: 'https://example.com' },
-      scope: { bot_id: bot.id, session_id: session.id },
-      at: nowISO,
-    });
-    emit({
       seq: 310,
       event: 'entity.changed',
       entity: 'inbox',
@@ -1285,12 +1196,6 @@ describe('ChangeSyncBridge state_changed delta handling', () => {
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.worktreePrs('wt_9'),
-    });
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ['browser-handoff-by-tab', 'btab_handoff_1'],
-    });
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ['session', session.id, 'browser-handoffs'],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.botSoul(bot.id),

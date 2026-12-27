@@ -100,10 +100,10 @@ func TestPrinterWriteErrorFlatRFC9457(t *testing.T) {
 	}
 }
 
-func TestCanonical35ErrorCatalogAnd7TierExitCodes(t *testing.T) {
+func TestCanonical34ErrorCatalogAnd7TierExitCodes(t *testing.T) {
 	specs := AllErrorSpecs()
-	if len(specs) != 35 {
-		t.Fatalf("expected exactly 35 canonical error codes, got %d", len(specs))
+	if len(specs) != 34 {
+		t.Fatalf("expected exactly 34 canonical error codes, got %d", len(specs))
 	}
 	seen := make(map[string]struct{}, len(specs))
 	for _, sp := range specs {

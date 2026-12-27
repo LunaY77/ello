@@ -114,8 +114,7 @@ func listApprovalsViaPublicInbox(
 	case "bot_offer":
 		req.Kind = "bot_offer"
 	case "tool_approval":
-		// Tool approvals cover cmd, browser_write, and computer_foreground;
-		// fetch unfiltered and filter locally so none are dropped.
+		req.Kind = "cmd"
 		filterToolApproval = true
 	}
 	resp, err := client.ListInboxItems(cmd.Context(), req)
@@ -455,11 +454,9 @@ func buildCancelResolveRequest(approvalID string, item *api.InboxItemView, reaso
 		req.Decision = api.Ptr("reject")
 	case "bot_offer":
 		req.Action = api.Ptr("dismiss")
-	case "cmd", "browser_write", "computer_foreground":
+	case "cmd":
 		req.Decision = api.Ptr("deny")
 		req.ExpectedArgsHash = api.NonEmptyPtr(api.DerefStr(item.ArgsHash))
-	case "browser_handoff":
-		req.Action = api.Ptr("cancel")
 	case "fail":
 		req.Action = api.Ptr("ignore")
 	case "memory_candidate":
@@ -478,7 +475,7 @@ func mapInboxKindToCLI(rawKind string) string {
 		return "soul_edit"
 	case "bot_offer":
 		return "bot_offer"
-	case "cmd", "browser_write", "computer_foreground":
+	case "cmd":
 		return "tool_approval"
 	default:
 		return rawKind

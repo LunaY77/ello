@@ -680,7 +680,6 @@ export function createStoryDefaultProfile(
     defaultFast: false,
     fallbackModel: 'claude-sonnet-4-6',
     defaultPermissionMode: 'accept_edits',
-    computerTarget: 'local',
     whoCanAsk: 'owner_only',
     chatsCount: 12,
     itemsCount: 3,

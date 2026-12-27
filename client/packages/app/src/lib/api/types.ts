@@ -23,7 +23,6 @@ export type BotPermissionMode = components['schemas']['BotPermissionMode'];
 export type SessionPermissionMode =
   components['schemas']['SessionPermissionMode'];
 export type ReasoningEffort = components['schemas']['ReasoningEffortLevel'];
-export type ComputerTarget = components['schemas']['ComputerTarget'];
 export type WhoCanAskMode = components['schemas']['WhoCanAskMode'];
 export type BotDeleteMode = components['schemas']['BotDeleteMode'];
 export type RunStatus = components['schemas']['RunStatus'];
@@ -805,8 +804,6 @@ export type SessionEventType =
   | 'approval.resolved'
   | 'context.updated'
   | 'queue.updated'
-  | 'browser.agent_cursor'
-  | 'browser.handoff_required'
   | 'suggestion.generated'
   | 'system.notice'
   | 'workbench.command'

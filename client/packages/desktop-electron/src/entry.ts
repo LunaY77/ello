@@ -80,7 +80,7 @@ async function bootstrap(): Promise<void> {
       : `${serverStatus.mode}:${serverStatus.reason}`;
 
   console.info(
-    `[ello-desktop] ready (cdpPort=${String(result.cdpPort)}, server=${serverNote}, source=${appUrl ?? distHtmlPath ?? 'unknown'})`,
+    `[ello-desktop] ready (server=${serverNote}, source=${appUrl ?? distHtmlPath ?? 'unknown'})`,
   );
 }
 

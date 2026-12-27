@@ -89,7 +89,6 @@ const RAW_PIXEL_RATCHET_MAX: Readonly<Record<string, number>> = {
   'features/settings/components/TimePickerInput.tsx': 12,
   'features/settings/components/WorkspacesSection.tsx': 20,
   'features/automations/components/AutomationsView.tsx': 5,
-  'features/workspace-panel/components/BrowserHandoffBanner.tsx': 5,
   'features/workspace-panel/components/BrowserTab.tsx': 2,
   'features/workspace-panel/components/BrowserToolbar.tsx': 2,
   'features/workspace-panel/components/MarkdownRichPreview.tsx': 3,

@@ -52,42 +52,9 @@ export interface ElectronRectangle {
   height: number;
 }
 
-/** Electron `webContents.debugger` 最小受控接口。 */
-export interface ElectronDebugger {
-  isAttached(): boolean;
-  attach(protocolVersion?: string): void;
-  detach(): void;
-  sendCommand(
-    method: string,
-    commandParams?: Record<string, unknown>,
-  ): Promise<unknown>;
-  on(
-    event: 'message',
-    listener: (
-      event: unknown,
-      method: string,
-      params: Record<string, unknown>,
-    ) => void,
-  ): void;
-  on(event: 'detach', listener: (event: unknown, reason: string) => void): void;
-  removeListener(
-    event: 'message',
-    listener: (
-      event: unknown,
-      method: string,
-      params: Record<string, unknown>,
-    ) => void,
-  ): void;
-  removeListener(
-    event: 'detach',
-    listener: (event: unknown, reason: string) => void,
-  ): void;
-}
-
 /** Electron `WebContents` 最小受控接口。 */
 export interface ElectronWebContents {
   readonly id: number;
-  readonly debugger: ElectronDebugger;
   readonly navigationHistory?: {
     canGoBack(): boolean;
     canGoForward(): boolean;

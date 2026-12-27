@@ -98,8 +98,6 @@ const SESSION_EVENT_TYPES: readonly [SessionEventType, ...SessionEventType[]] =
     'approval.resolved',
     'context.updated',
     'queue.updated',
-    'browser.agent_cursor',
-    'browser.handoff_required',
     'suggestion.generated',
     'system.notice',
     'workbench.command',

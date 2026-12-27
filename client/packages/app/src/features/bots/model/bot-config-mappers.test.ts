@@ -43,7 +43,6 @@ function makeBot(overrides: Partial<Bot> & { id: string; name: string }): Bot {
     archived_at: null,
     avatar_ref: 'preset:lead',
     color: 'indigo',
-    computer_target: 'local',
     created_at: '2026-12-01T00:00:00Z',
     default_effort: 'high',
     default_fast: false,

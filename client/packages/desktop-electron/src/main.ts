@@ -13,7 +13,6 @@ import path from 'node:path';
 import type { DesktopLocale, DesktopThemeSource } from '@ello/desktop-contract';
 
 import { DesktopApiProxy } from './api-proxy.js';
-import { CdpWsProxy } from './cdp-proxy.js';
 import {
   DESKTOP_IPC_CHANNELS,
   KeepAwakeController,
@@ -53,7 +52,7 @@ export interface ElloDesktopAppOptions {
    * 连接至本机 `/v1/hosts/bridge`（默认跟随 `manageLocalServer`，生产主入口 `entry.ts` 默认开启）。
    */
   autoConnectLocalHostBridge?: boolean;
-  /** 可选覆盖本机 HostBridge 签发一次性流票据及标签 URL 查询所用的 `fetch` 实现（供单测注入）。 */
+  /** 可选覆盖本机 HostBridge 签发一次性流票据所用的 `fetch` 实现（供单测注入）。 */
   hostBridgeFetchImpl?: typeof fetch;
   enableTray?: boolean;
   enableSingleInstanceLock?: boolean;
@@ -83,14 +82,13 @@ export interface ElloDesktopAppOptions {
 
 export interface ElloDesktopAppHandle {
   readonly windowManager: WindowManager;
-  readonly cdpProxy: CdpWsProxy;
   readonly keepAwake: KeepAwakeController;
   readonly quitHold: QuitHoldGuard;
   readonly tokenStore: DesktopTokenStore;
   readonly apiProxy: DesktopApiProxy;
   readonly managedServer: ManagedElloServerSupervisor;
   readonly hostBridge: HostBridgeClient | null;
-  start(): Promise<{ cdpPort: number; acquiredLock: boolean }>;
+  start(): Promise<{ acquiredLock: boolean }>;
   dispose(): Promise<void>;
 }
 
@@ -155,35 +153,6 @@ async function requestLocalHostBridgeTicket(
   const payload = (await res.json()) as { ticket?: unknown };
   return typeof payload.ticket === 'string' && payload.ticket.trim()
     ? payload.ticket.trim()
-    : null;
-}
-
-async function lookupLocalBrowserTabUrl(
-  httpBaseUrl: string,
-  browserTabId: string,
-  tokenStore: DesktopTokenStore,
-  fetchImpl: typeof fetch,
-): Promise<string | null> {
-  let token: string;
-  try {
-    token = tokenStore.readLocalToken();
-  } catch {
-    return null;
-  }
-  const origin = new URL(httpBaseUrl).origin;
-  const res = await fetchImpl(
-    `${origin}/v1/browser/tabs/${encodeURIComponent(browserTabId)}`,
-    {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}` },
-    },
-  );
-  if (!res.ok) {
-    return null;
-  }
-  const payload = (await res.json()) as { url?: unknown };
-  return typeof payload.url === 'string' && payload.url.trim()
-    ? payload.url.trim()
     : null;
 }
 
@@ -299,7 +268,7 @@ export function persistLocale(
 
 /**
  * 组装并启动 Ello Electron 桌面壳层：托管/发现本机 `ello-server`、主窗口（首帧防白屏）、
- * `WebContentsView` 标签池、256-bit 令牌认证 `CdpWsProxy`、受控 Token/HTTP/SSE 代理、桌面 IPC 与宿主桥接。
+ * `WebContentsView` 分屏网页预览标签池、受控 Token/HTTP/SSE 代理、桌面 IPC 与宿主桥接。
  */
 export function createElloDesktopApp(
   options: ElloDesktopAppOptions,
@@ -311,7 +280,6 @@ export function createElloDesktopApp(
     elloHome: options.elloHome,
     maxIdlePooledViews: options.maxIdlePooledViews,
   });
-  const cdpProxy = new CdpWsProxy(windowManager);
   const keepAwake = new KeepAwakeController(runtime.powerSaveBlocker);
   const quitHold = new QuitHoldGuard({
     onPrompt: (remainingMs) => {
@@ -350,7 +318,6 @@ export function createElloDesktopApp(
   const bridgeFetchImpl = options.hostBridgeFetchImpl ?? globalThis.fetch;
 
   let unregisterIpc: (() => void) | null = null;
-  let unsubscribeTabClosed: (() => void) | null = null;
   let trayHandle: ElectronTrayHandle | null = null;
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
@@ -392,15 +359,6 @@ export function createElloDesktopApp(
             tokenStore,
             bridgeFetchImpl,
           ),
-        lookupTabUrl: (tabId) =>
-          lookupLocalBrowserTabUrl(
-            normalizedHttpOrigin,
-            tabId,
-            tokenStore,
-            bridgeFetchImpl,
-          ),
-        windowManager,
-        cdpProxy,
         webSocketFactory: options.webSocketFactory,
         onLog: options.onLog,
       });
@@ -463,7 +421,6 @@ export function createElloDesktopApp(
   };
 
   const start = async (): Promise<{
-    cdpPort: number;
     acquiredLock: boolean;
   }> => {
     const useSingleInstance = options.enableSingleInstanceLock ?? true;
@@ -471,7 +428,7 @@ export function createElloDesktopApp(
       const gotLock = runtime.app.requestSingleInstanceLock();
       if (!gotLock) {
         runtime.app.quit();
-        return { cdpPort: 0, acquiredLock: false };
+        return { acquiredLock: false };
       }
     }
 
@@ -503,24 +460,14 @@ export function createElloDesktopApp(
       await managedServer.ensureStarted();
     }
     if (isDisposed()) {
-      return { cdpPort: 0, acquiredLock: true };
+      return { acquiredLock: true };
     }
-
-    const { port } = await cdpProxy.start();
-    if (isDisposed()) {
-      return { cdpPort: 0, acquiredLock: true };
-    }
-
-    unsubscribeTabClosed = windowManager.onTabClosed((browserTabId) => {
-      cdpProxy.disconnectTab(browserTabId);
-    });
 
     unregisterIpc = registerDesktopIpcHandlers({
       ipcMain: runtime.ipcMain,
       app: runtime.app,
       shell: runtime.shell,
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       tokenStore,
@@ -576,7 +523,7 @@ export function createElloDesktopApp(
 
     await ensureMainWindow();
 
-    // 显式配置了远端宿主桥接地址时按需连接；否则若本机 ello-server 已就绪，自动建立桌面 HostBridgeClient 连接实现同屏浏览器联动。
+    // 显式配置了远端宿主桥接地址时按需连接；否则若本机 ello-server 已就绪，自动建立桌面 HostBridgeClient 会话。
     if (options.hostBridgeUrl && !isDisposed()) {
       const { HostBridgeClient: HostBridgeClientCtor } =
         await import('./host-bridge-client.js');
@@ -584,8 +531,6 @@ export function createElloDesktopApp(
         hostBridge = new HostBridgeClientCtor({
           bridgeUrl: options.hostBridgeUrl,
           ticket: options.hostBridgeTicket,
-          windowManager,
-          cdpProxy,
           webSocketFactory: options.webSocketFactory,
           onLog: options.onLog,
         });
@@ -606,7 +551,7 @@ export function createElloDesktopApp(
       void windowManager.prewarmPool().catch(() => undefined);
     }
 
-    return { cdpPort: port, acquiredLock: true };
+    return { acquiredLock: true };
   };
 
   const dispose = (): Promise<void> => {
@@ -630,12 +575,9 @@ export function createElloDesktopApp(
       apiProxy.dispose();
       unregisterIpc?.();
       unregisterIpc = null;
-      unsubscribeTabClosed?.();
-      unsubscribeTabClosed = null;
 
       keepAwake.dispose();
       windowManager.disposeAllTabs();
-      await cdpProxy.close();
       await managedServer.stop();
       disposeFinished = true;
     })();
@@ -644,7 +586,6 @@ export function createElloDesktopApp(
 
   return {
     windowManager,
-    cdpProxy,
     keepAwake,
     quitHold,
     tokenStore,

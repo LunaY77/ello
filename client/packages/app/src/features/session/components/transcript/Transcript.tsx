@@ -1,9 +1,9 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   measureElement as defaultMeasureElement,
   useVirtualizer,
 } from '@tanstack/react-virtual';
-import { ArrowDown, ArrowUpRight, GitFork } from 'lucide-react';
+import { ArrowDown, GitFork } from 'lucide-react';
 import {
   memo,
   useCallback,
@@ -77,11 +77,6 @@ import {
 } from '@/features/approvals';
 import { queryKeys, useBootstrapWorktrees } from '@/features/connection';
 import {
-  extractBrowserHandoffAttribution,
-  extractHandoffDomain,
-  formatDownloadBytes,
-  isDownloadHandoffEvent,
-  resolveHandoffReasonLabel,
   SideQuestionFoldRow,
   type SideQuestionFoldRowData,
 } from '@/features/workspace-panel';
@@ -94,7 +89,6 @@ import type {
   WorkItemView,
   Worktree,
 } from '@/lib/api';
-import type { AttributedBrowserHandoffEvent } from '@/lib/desktop';
 import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
 import {
@@ -103,12 +97,7 @@ import {
   type StreamBuffer as Draft,
   type StreamRunError,
 } from '@/store/stream-buffer';
-import {
-  botSpaceKey,
-  getWorkbenchActions,
-  getWorkbenchState,
-  selectSpaceTabsByKind,
-} from '@/store/workbench';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 /** 带父会话分叉锚点信息的旁问折叠行（用于在对话时间线中严格原位锚定）。 */
@@ -270,11 +259,6 @@ type VirtualEntry =
       kind: 'superseded-choices';
       key: string;
       items: readonly DecisionSupersededItem[];
-    }
-  | {
-      kind: 'browser-handoff';
-      key: string;
-      handoff: AttributedBrowserHandoffEvent;
     }
   | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
@@ -550,8 +534,7 @@ export function Transcript({
   // 不可由 React Compiler 自动缓存整个 Transcript 函数（子组件 TurnRow/MarkdownMessage 仍正常编译优化）。
   'use no memo';
 
-  const { t, pick, locale } = useI18n();
-  const lang = locale.startsWith('en') ? 'en' : 'zh';
+  const { t, pick } = useI18n();
   const queryClient = useQueryClient();
   // 未由调用方显式传入 drafts 时，仅在 Transcript 内部订阅流式缓冲，避免每个 Token 驱动外层 SessionPane 整树重渲染。
   const subscribedDrafts = useStreamBuffers(
@@ -680,110 +663,6 @@ export function Transcript({
     () => liveApprovals.filter((item) => item.state === 'pending').length,
     [liveApprovals],
   );
-  const sseBrowserHandoffsQuery = useQuery<
-    readonly AttributedBrowserHandoffEvent[]
-  >({
-    queryKey: ['session', sessionId, 'browser-handoffs'],
-    queryFn: () =>
-      queryClient.getQueryData<readonly AttributedBrowserHandoffEvent[]>([
-        'session',
-        sessionId,
-        'browser-handoffs',
-      ]) ?? [],
-    initialData: () =>
-      queryClient.getQueryData<readonly AttributedBrowserHandoffEvent[]>([
-        'session',
-        sessionId,
-        'browser-handoffs',
-      ]) ?? [],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-  const liveBrowserHandoffs = useMemo<AttributedBrowserHandoffEvent[]>(() => {
-    const out: AttributedBrowserHandoffEvent[] = [];
-    const seen = new Set<string>();
-    const pendingHandoffInboxIds = new Set<string>();
-    const resolvedHandoffInboxIds = new Set<string>();
-    for (const item of approvals.history.items) {
-      if (item.kind === 'browser_handoff') {
-        resolvedHandoffInboxIds.add(item.id);
-      }
-    }
-    for (const item of approvals.pending.items) {
-      if (
-        item.state !== 'pending' ||
-        item.kind !== 'browser_handoff' ||
-        item.session_id !== sessionId
-      ) {
-        continue;
-      }
-      pendingHandoffInboxIds.add(item.id);
-      const rawPayload =
-        typeof item.payload === 'object'
-          ? (item.payload as Record<string, unknown>)
-          : {};
-      const browserTabId =
-        typeof rawPayload.browser_tab_id === 'string' &&
-        rawPayload.browser_tab_id.trim().length > 0
-          ? rawPayload.browser_tab_id.trim()
-          : '';
-      const rawReason = rawPayload.reason;
-      const reason: AttributedBrowserHandoffEvent['reason'] =
-        rawReason === 'passkey' ||
-        rawReason === 'captcha' ||
-        rawReason === 'login' ||
-        rawReason === 'payment' ||
-        rawReason === 'permission' ||
-        rawReason === 'other'
-          ? rawReason
-          : 'login';
-      const origin =
-        typeof rawPayload.origin === 'string' ? rawPayload.origin.trim() : '';
-      const message =
-        typeof rawPayload.message === 'string' &&
-        rawPayload.message.trim().length > 0
-          ? rawPayload.message.trim()
-          : item.summary.trim();
-      const attribution = extractBrowserHandoffAttribution(rawPayload);
-      const dedupeKey = item.id || browserTabId;
-      if (!dedupeKey || seen.has(dedupeKey)) continue;
-      seen.add(dedupeKey);
-      if (browserTabId) seen.add(`tab:${browserTabId}`);
-      out.push({
-        browser_tab_id: browserTabId || item.id,
-        reason,
-        origin,
-        inbox_item_id: item.id,
-        message,
-        ...attribution,
-      });
-    }
-    for (const evt of sseBrowserHandoffsQuery.data) {
-      if (
-        evt.inbox_item_id &&
-        resolvedHandoffInboxIds.has(evt.inbox_item_id) &&
-        !pendingHandoffInboxIds.has(evt.inbox_item_id)
-      ) {
-        continue;
-      }
-      const dedupeKey = evt.inbox_item_id || evt.browser_tab_id;
-      if (
-        !dedupeKey ||
-        seen.has(dedupeKey) ||
-        seen.has(`tab:${evt.browser_tab_id}`)
-      ) {
-        continue;
-      }
-      seen.add(dedupeKey);
-      seen.add(`tab:${evt.browser_tab_id}`);
-      out.push(evt);
-    }
-    return out;
-  }, [
-    approvals.history.items,
-    approvals.pending.items,
-    sessionId,
-    sseBrowserHandoffsQuery.data,
-  ]);
   const persistedMergedSideChatIds = useMemo(() => {
     const ids = new Set<string>();
     for (const step of steps) {
@@ -1073,13 +952,6 @@ export function Transcript({
       });
     }
     pushApprovalEntries(approvalPlacement.tail, 'tail');
-    for (const handoff of liveBrowserHandoffs) {
-      list.push({
-        kind: 'browser-handoff',
-        key: `browser-handoff:${handoff.inbox_item_id || handoff.browser_tab_id}`,
-        handoff,
-      });
-    }
     for (const item of outgoing) {
       if (item.inputId !== null && deliveredInputIds.has(item.inputId)) {
         continue;
@@ -1100,7 +972,6 @@ export function Transcript({
     promotedTurns,
     sessionId,
     unpersistedRunErrors,
-    liveBrowserHandoffs,
     outgoing,
     deliveredInputIds,
   ]);
@@ -1196,22 +1067,13 @@ export function Transcript({
 
   const hasSecuritySurfaceInSession = useMemo(() => {
     if (approvals.pending.status !== 'ready') return true;
-    if (liveBrowserHandoffs.length > 0) return true;
     return approvals.pending.items.some(
       (item) =>
         item.state === 'pending' &&
         item.session_id === sessionId &&
-        (item.kind === 'cmd' ||
-          item.kind === 'browser_write' ||
-          item.kind === 'computer_foreground' ||
-          item.kind === 'browser_handoff'),
+        item.kind === 'cmd',
     );
-  }, [
-    approvals.pending.items,
-    approvals.pending.status,
-    liveBrowserHandoffs.length,
-    sessionId,
-  ]);
+  }, [approvals.pending.items, approvals.pending.status, sessionId]);
 
   useEffect(() => {
     return () => {
@@ -1802,52 +1664,6 @@ export function Transcript({
     [queryClient, sessionId, steps, t],
   );
 
-  const handleOpenBrowserHandoff = useCallback(
-    (handoff: AttributedBrowserHandoffEvent) => {
-      const currentSession = queryClient.getQueryData<Session>(
-        queryKeys.session(sessionId),
-      );
-      const wb = getWorkbenchState();
-      const activeSpace = wb.activeSpaceKey ?? wb.lastBotSpaceKey;
-      const fallbackBotId =
-        activeSpace && activeSpace.startsWith('bot:')
-          ? activeSpace.slice(4)
-          : null;
-      const targetBotId = currentSession?.bot_id ?? fallbackBotId;
-      if (!targetBotId) {
-        getWorkbenchActions().openPanelTab({
-          id: `browser:${handoff.browser_tab_id}`,
-          kind: 'browser',
-          title: handoff.origin || 'Browser',
-        });
-        return;
-      }
-      const space = wb.spacesByKey[botSpaceKey(targetBotId)];
-      const existing = selectSpaceTabsByKind(space, 'browser').find(
-        (item) =>
-          item.browserTabId === handoff.browser_tab_id ||
-          item.id === `browser:${handoff.browser_tab_id}`,
-      );
-      getWorkbenchActions().openToolTab(
-        targetBotId,
-        {
-          kind: 'browser',
-          id: existing?.id ?? `browser:${handoff.browser_tab_id}`,
-          browserTabId: existing?.browserTabId ?? handoff.browser_tab_id,
-          title:
-            existing?.title ??
-            (handoff.origin || pick({ zh: '内置浏览器', en: 'Browser' })),
-          url: existing?.url ?? (handoff.origin || undefined),
-          sessionId,
-          worktreeId: worktreeId ?? undefined,
-          focus: true,
-        },
-        'secondary',
-      );
-    },
-    [pick, queryClient, sessionId, worktreeId],
-  );
-
   const handleOwnerCommentsOpenChange = useCallback(
     (step: Extract<Step, { kind: 'owner' }>, nextOpen: boolean) => {
       setOpenCommentsTarget((prev) => {
@@ -2219,127 +2035,6 @@ export function Transcript({
                             )}
                           </div>
                         )}
-                      {entry.kind === 'browser-handoff' &&
-                        (() => {
-                          const h = entry.handoff;
-                          const isDownload = isDownloadHandoffEvent(h);
-                          const domain = extractHandoffDomain(h);
-                          const botName =
-                            h.initiated_by_bot_name
-                              ?.trim()
-                              .replace(/^@+/, '') || '';
-                          const triggerAction =
-                            h.trigger_action?.trim() ||
-                            (isDownload ? 'download' : '');
-                          const reasonPhrase = resolveHandoffReasonLabel(
-                            h,
-                            lang,
-                          );
-                          const sizeLabel = formatDownloadBytes(h.size_bytes);
-                          return (
-                            <div
-                              data-testid="transcript-browser-handoff-row"
-                              data-browser-tab-id={h.browser_tab_id}
-                              className="security-surface mt-3 flex min-w-0 items-center justify-between gap-2.5 px-3 py-2 text-xs"
-                            >
-                              <div className="flex min-w-0 flex-1 items-start gap-2">
-                                <span
-                                  aria-hidden
-                                  className="mt-1.5 size-[7px] shrink-0 rounded-full bg-warning-dot"
-                                />
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-                                    <span className="shrink-0 font-semibold text-foreground">
-                                      {isDownload
-                                        ? pick({
-                                            zh: '确认下载文件',
-                                            en: 'Confirm file download',
-                                          })
-                                        : pick({
-                                            zh: '需要人工接管浏览器',
-                                            en: 'Browser handoff required',
-                                          })}
-                                    </span>
-                                    {domain ? (
-                                      <span className="truncate font-mono text-[11px] text-muted-foreground">
-                                        {domain}
-                                      </span>
-                                    ) : null}
-                                  </div>
-                                  <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground">
-                                    {botName ? (
-                                      <>
-                                        <span>
-                                          {pick({ zh: '由', en: 'By' })}{' '}
-                                          <span className="font-medium text-foreground">
-                                            {botName}
-                                          </span>{' '}
-                                          {pick({ zh: '发起', en: '' })}
-                                        </span>
-                                        <span aria-hidden>·</span>
-                                      </>
-                                    ) : null}
-                                    {triggerAction ? (
-                                      <>
-                                        <span className="inline-flex items-center gap-1">
-                                          <span>
-                                            {pick({
-                                              zh: '动作:',
-                                              en: 'Action:',
-                                            })}
-                                          </span>
-                                          <code className="rounded bg-muted px-1 py-0.25 font-mono text-[11px] text-foreground">
-                                            {triggerAction}
-                                          </code>
-                                        </span>
-                                        <span aria-hidden>·</span>
-                                      </>
-                                    ) : null}
-                                    {isDownload && h.filename ? (
-                                      <span className="truncate">
-                                        <span className="font-medium text-foreground">
-                                          {h.filename}
-                                        </span>
-                                        {sizeLabel ? ` ${sizeLabel}` : ''}
-                                      </span>
-                                    ) : (
-                                      <span className="truncate">
-                                        {pick({ zh: '原因: ', en: 'Reason: ' })}
-                                        {reasonPhrase}
-                                        {h.message?.trim() &&
-                                        !/^[A-Z][A-Z0-9_]{2,}$/.test(
-                                          h.message.trim(),
-                                        ) &&
-                                        h.message.trim() !== reasonPhrase
-                                          ? ` · ${h.message.trim()}`
-                                          : ''}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                data-testid="transcript-browser-handoff-open-btn"
-                                onClick={() => {
-                                  handleOpenBrowserHandoff(h);
-                                }}
-                                className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[6px] border border-border bg-popover px-2 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-                              >
-                                <span>
-                                  {pick({
-                                    zh: '打开内置浏览器',
-                                    en: 'Open browser',
-                                  })}
-                                </span>
-                                <ArrowUpRight
-                                  aria-hidden
-                                  className="size-3 shrink-0"
-                                />
-                              </button>
-                            </div>
-                          );
-                        })()}
                       {entry.kind === 'run-error' && (
                         <div className="mt-3">
                           <RunErrorCard

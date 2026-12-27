@@ -107,16 +107,13 @@ export function ApprovalCallCard({
     );
   }
   // 安全互斥 Fail-Closed：待处理审批列表未就绪前默认禁用 `1–9`，
-  // 同会话存在任一高危授权或浏览器人工接管（.security-surface）时同步隐藏键帽并禁键。
+  // 同会话存在任一高危命令授权（.security-surface）时同步隐藏键帽并禁键。
   const pendingListReady = lists.pending.status === 'ready';
   const hasPendingSecuritySurfaceInSession = lists.pending.items.some(
     (item) =>
       item.state === 'pending' &&
       item.session_id === approval.session_id &&
-      (item.kind === 'cmd' ||
-        item.kind === 'browser_write' ||
-        item.kind === 'computer_foreground' ||
-        item.kind === 'browser_handoff'),
+      item.kind === 'cmd',
   );
   // 独立渲染（未由 Transcript 显式裁决归属）时，仅允许同会话最新一条 pending choice 持有 1–9 键帽
   let standaloneLatestChoiceAllowed = true;

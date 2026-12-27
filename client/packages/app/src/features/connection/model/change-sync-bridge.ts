@@ -25,7 +25,6 @@ import {
   type Visibility,
   type Watcher,
 } from '@/lib/api';
-import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import {
@@ -34,13 +33,6 @@ import {
   type OfflineReason,
 } from '@/store/connection';
 import { getPrefsState } from '@/store/prefs';
-import {
-  extractBotIdFromSpaceKey,
-  getWorkbenchActions,
-  getWorkbenchState,
-  selectSpaceTabsByKind,
-  type SpaceKey,
-} from '@/store/workbench';
 
 export type ChangeListener = (deltas: GlobalDeltaEvent[] | 'reset') => void;
 
@@ -859,12 +851,9 @@ export class ChangeSyncBridge {
           needsBots = true;
           void qc.invalidateQueries({ queryKey: ['inbox'] });
           void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
-          void qc.invalidateQueries({ queryKey: ['browser-handoff-by-tab'] });
           void qc.invalidateQueries({
             predicate: (q) =>
-              q.queryKey[0] === 'session' &&
-              (q.queryKey[2] === 'delegations' ||
-                q.queryKey[2] === 'browser-handoffs'),
+              q.queryKey[0] === 'session' && q.queryKey[2] === 'delegations',
           });
           if (payload.kind === 'soul_edit' && scope.bot_id) {
             void qc.invalidateQueries({
@@ -1133,114 +1122,6 @@ export class ChangeSyncBridge {
           needsHealth = true;
           void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
           void qc.invalidateQueries({ queryKey: queryKeys.devices() });
-          break;
-        }
-        case 'browser': {
-          const browserTabId =
-            typeof payload.browser_tab_id === 'string' &&
-            payload.browser_tab_id.startsWith('btab_')
-              ? payload.browser_tab_id
-              : id.startsWith('btab_')
-                ? id
-                : '';
-          if (browserTabId) {
-            void qc.invalidateQueries({
-              queryKey: ['browser-handoff-by-tab', browserTabId],
-            });
-          } else {
-            void qc.invalidateQueries({ queryKey: ['browser-handoff-by-tab'] });
-          }
-          if (scope.session_id) {
-            void qc.invalidateQueries({
-              queryKey: ['session', scope.session_id, 'browser-handoffs'],
-            });
-          }
-          if (!browserTabId) break;
-          const wbState = getWorkbenchState();
-          const wbActions = getWorkbenchActions();
-
-          if (op === 'deleted') {
-            if (isElectronDesktop()) {
-              void closeDesktopBrowserTab(browserTabId).catch(() => undefined);
-            }
-            for (const spaceKey of Object.keys(
-              wbState.spacesByKey,
-            ) as SpaceKey[]) {
-              const space = wbState.spacesByKey[spaceKey];
-              for (const tab of selectSpaceTabsByKind(space, 'browser')) {
-                if (tab.browserTabId === browserTabId) {
-                  wbActions.closeSpaceTab(spaceKey, tab.id);
-                }
-              }
-            }
-            break;
-          }
-
-          const rawUrl =
-            typeof payload.url === 'string' ? payload.url.trim() : '';
-          const effectiveUrl =
-            rawUrl && rawUrl.toLowerCase() !== 'about:blank' ? rawUrl : '';
-          const rawTitle =
-            typeof payload.title === 'string' ? payload.title.trim() : '';
-
-          let updatedExisting = false;
-          for (const spaceKey of Object.keys(
-            wbState.spacesByKey,
-          ) as SpaceKey[]) {
-            const space = wbState.spacesByKey[spaceKey];
-            const existingTab = selectSpaceTabsByKind(space, 'browser').find(
-              (tab) => tab.browserTabId === browserTabId,
-            );
-            if (existingTab) {
-              wbActions.updateSpaceTab(spaceKey, existingTab.id, {
-                ...(effectiveUrl ? { url: effectiveUrl } : {}),
-                ...(rawTitle ? { title: rawTitle } : {}),
-              });
-              updatedExisting = true;
-            }
-          }
-
-          if (!updatedExisting && (op === 'created' || Boolean(effectiveUrl))) {
-            const sid = scope.session_id;
-            const cachedSession = sid
-              ? qc.getQueryData<Session>(queryKeys.session(sid))
-              : undefined;
-            const cachedBootstrap = qc.getQueryData<Bootstrap>(
-              queryKeys.bootstrap(),
-            );
-            const fallbackBotId =
-              scope.bot_id ??
-              cachedSession?.bot_id ??
-              extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
-              extractBotIdFromSpaceKey(wbState.lastBotSpaceKey) ??
-              cachedBootstrap?.bots[0]?.id ??
-              null;
-            if (fallbackBotId) {
-              const botsPage = qc.getQueryData<{ items?: Bot[] }>(['bots']);
-              const matchedBot = botsPage?.items?.find(
-                (b) => b.id === fallbackBotId,
-              );
-              dispatchWorkbenchCommand(
-                {
-                  action: 'open_tab',
-                  bot_id: fallbackBotId,
-                  ...(sid ? { session_id: sid } : {}),
-                  tab_kind: 'browser',
-                  browser_tab_id: browserTabId,
-                  ...(effectiveUrl ? { url: effectiveUrl } : {}),
-                  ...(rawTitle ? { title: rawTitle } : {}),
-                  pane: 'secondary',
-                  focus: true,
-                },
-                {
-                  fallbackBotId,
-                  fallbackBotName:
-                    matchedBot?.name ?? cachedSession?.bot_name ?? null,
-                  fallbackSessionId: sid ?? null,
-                },
-              );
-            }
-          }
           break;
         }
         default:

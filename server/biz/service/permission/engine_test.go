@@ -17,7 +17,6 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 	worktree, _, basePolicy := setupTestWorkspace(t)
 	basePolicy.DefaultMode = ModeAcceptEdits
 	basePolicy.AllowFullAccess = false
-	basePolicy.WhitelistedComputerApps = map[string]struct{}{"com.apple.TextEdit": {}}
 
 	engine := NewEngine(nil, nil)
 	ctx := context.Background()
@@ -80,36 +79,15 @@ func TestPermissionEngineModeResolutionAndMatrix(t *testing.T) {
 		t.Fatalf("expected accept_edits ask on L1 shell, got %+v err=%v", dShellAsk, err)
 	}
 
-	// smart_auto allows L1 shell, L1 localhost browser write, and L1 whitelisted computer background write.
+	// smart_auto allows L1 shell and escalates unclassified tools to L2 ask.
 	dShellAuto, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "bash",
 		NewCommandInput("git status"), nil, ModeInherit)
 	if err != nil || dShellAuto.Action != ActionAllow {
 		t.Fatalf("expected smart_auto allow L1 shell, got %+v err=%v", dShellAuto, err)
 	}
-	dBrowserLocal, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", ToolInput{}, &RiskMetadata{
-		URLOrigin: "http://127.0.0.1:3000",
-	}, ModeInherit)
-	if err != nil || dBrowserLocal.Action != ActionAllow || dBrowserLocal.Category != CategoryBrowserLocalhostWrite {
-		t.Fatalf("expected localhost browser L1 allow, got %+v err=%v", dBrowserLocal, err)
-	}
-	dBrowserExt, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "browser_act", ToolInput{}, &RiskMetadata{
-		URLOrigin: "https://localhost.evil.com",
-	}, ModeInherit)
-	if err != nil || dBrowserExt.Action != ActionAsk || dBrowserExt.RiskLevel != shell.RiskL2 {
-		t.Fatalf("expected external lookalike origin to ask L2, got %+v err=%v", dBrowserExt, err)
-	}
-	dHandoff, err := engine.Decide(ctx, Policy{AllowFullAccess: true}, ModeFullAccess, "browser_handoff", ToolInput{}, &RiskMetadata{
-		HandoffReason: "2fa",
-	}, ModeInherit)
-	if err != nil || dHandoff.Action != ActionAsk || dHandoff.Category != CategoryBrowserHandoff {
-		t.Fatalf("browser_handoff must always ask even under full_access, got %+v err=%v", dHandoff, err)
-	}
-	dCompBG, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "computer_act", ToolInput{}, &RiskMetadata{
-		AppBundleID:        "com.apple.TextEdit",
-		RequiresForeground: false,
-	}, ModeInherit)
-	if err != nil || dCompBG.Action != ActionAllow || dCompBG.RiskLevel != shell.RiskL1 {
-		t.Fatalf("expected whitelisted background computer action allow, got %+v err=%v", dCompBG, err)
+	dUnknown, err := engine.Decide(ctx, basePolicy, ModeSmartAuto, "custom_external_tool", ToolInput{}, nil, ModeInherit)
+	if err != nil || dUnknown.Action != ActionAsk || dUnknown.RiskLevel != shell.RiskL2 {
+		t.Fatalf("expected unclassified tool to ask L2, got %+v err=%v", dUnknown, err)
 	}
 }
 
@@ -125,16 +103,6 @@ func TestPermissionEngineEnforceHardBlocksL3With403(t *testing.T) {
 		args ToolInput
 		meta *RiskMetadata
 	}{
-		{
-			name: "l3_vault_app_bundle",
-			tool: "computer_act",
-			meta: &RiskMetadata{AppBundleID: "com.1password.mac"},
-		},
-		{
-			name: "l3_browser_password_settings",
-			tool: "browser_goto",
-			meta: &RiskMetadata{URLOrigin: "chrome://settings/passwords"},
-		},
 		{
 			name: "l3_ello_db_read",
 			tool: "read_file",

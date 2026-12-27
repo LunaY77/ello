@@ -12,17 +12,13 @@ import {
   type BrowserTabBounds,
   type BrowserTabLoadError,
   type BrowserTabSnapshot,
-  type DesktopBrowserDownloadDecision,
   type DesktopLocale,
-  type DesktopResolveBrowserDownloadResult,
 } from '@ello/desktop-contract';
 
-import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
 import {
   resolveDesktopLocale,
   resolveStartupBackgroundColor,
   type ElectronBrowserWindow,
-  type ElectronDownloadItem,
   type ElectronRectangle,
   type ElectronRuntime,
   type ElectronSession,
@@ -34,8 +30,6 @@ import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
 import {
   DEFAULT_CAPTURE_LOAD_WAIT_TIMEOUT_MS,
   DEFAULT_LOAD_SETTLE_AFTER_COMMIT_MS,
-  DEFAULT_OFFSCREEN_CAPTURE_HEIGHT,
-  DEFAULT_OFFSCREEN_CAPTURE_WIDTH,
   FIRST_PAINT_RAF_TIMEOUT_MS,
   UNPAINTED_FRAME_RETRY_DELAY_MS,
   isLikelyUnpaintedSolidPng,
@@ -93,7 +87,6 @@ interface ManagedBrowserTab {
   profileId: string;
   partitionKey: string;
   view: ElectronWebContentsView;
-  lease: ElectronDebuggerLease;
   attachedToWindow: boolean;
   visible: boolean;
   /** 渲染进程上报的未乘缩放 CSS 逻辑像素矩形（用于缩放倍率变更或切分区时无损重算）。 */
@@ -122,19 +115,8 @@ interface ManagedBrowserTab {
   needsFirstPaintSync: boolean;
   /** 正在等待该标签页加载或首帧就绪的全部取消/解绑钩子（销毁或切分区时统一回收防泄漏）。 */
   pendingWaitCleanups: Set<() => void>;
-  /** 最近一次经 HostBridge 驱动该标签页的 Agent 归属上下文（用于将 `will-download` 下载拦截归属到发起 Bot）。 */
-  lastAgentAction: {
-    action: string;
-    selector?: string;
-    botId?: string;
-    botName?: string;
-    recordedAt: number;
-  } | null;
   detachWebContentsListeners: () => void;
 }
-
-/** `will-download` 拦截后归属给最近 Agent 动作的时间窗（毫秒）。 */
-const AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS = 15_000;
 
 /** 将内部中性空白地址（`about:blank` / 空白 `data:text/html,...`）归一为空串，绝不泄露到对外快照或校验流程。 */
 function normalizeTabUrl(url: string | null | undefined): string {
@@ -927,35 +909,15 @@ function isMainWindowZoomInput(rawInput: unknown): boolean {
   return ZOOM_INPUT_KEYS.has(key) || ZOOM_INPUT_CODES.has(code);
 }
 
-/** 生成统一 `btab_` 前缀的标签页唯一标识（遵循 A2 裁决）。 */
+/** 生成统一 `btab_` 前缀的标签页唯一标识。 */
 export function generateBrowserTabId(): string {
   return `btab_${randomBytes(8).toString('hex')}`;
 }
 
-/** Agent 触发 `will-download` 拦截确认事件的双语原因标签。 */
-export function downloadHandoffReasonLabel(locale: DesktopLocale): string {
-  return locale === 'en' ? 'File download triggered' : '触发文件下载';
-}
-
-export interface TabDownloadNotification {
-  browserTabId: string;
-  filename: string;
-  url: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  initiatedByBotId?: string;
-  initiatedByBotName?: string;
-}
-
-export interface TabWindowOpenNotification {
-  browserTabId: string;
-  url: string;
-}
-
 /**
- * 管理 Ello 主 `BrowserWindow` 与基于 Electron 30+ `WebContentsView` 的隔离内嵌浏览器池。
+ * 管理 Ello 主 `BrowserWindow` 与基于 Electron 30+ `WebContentsView` 的隔离分屏网页预览池。
  */
-export class WindowManager implements CdpTargetResolver {
+export class WindowManager {
   private readonly runtime: ElectronRuntime;
   private readonly platform: NodeJS.Platform;
   private readonly homeDirectory: string;
@@ -975,33 +937,8 @@ export class WindowManager implements CdpTargetResolver {
   private readonly tabs = new Map<string, ManagedBrowserTab>();
   private readonly tabOpQueues = new Map<string, Promise<unknown>>();
   private readonly guardedPartitions = new Set<string>();
-  private readonly downloadGuardedPartitions = new Set<string>();
-  private readonly pendingDownloads = new Map<
-    string,
-    {
-      downloadId: string;
-      browserTabId: string;
-      item: ElectronDownloadItem;
-      url: string;
-      paused: boolean;
-      createdAt: number;
-      timer: ReturnType<typeof setTimeout>;
-    }
-  >();
-  private readonly oneTimeDownloadBypass = new Map<
-    string,
-    { url: string; expiresAt: number }
-  >();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
-  >();
-  private readonly tabDownloadObservers = new Map<
-    string,
-    Set<(info: TabDownloadNotification) => void>
-  >();
-  private readonly tabWindowOpenObservers = new Map<
-    string,
-    Set<(info: TabWindowOpenNotification) => void>
   >();
 
   constructor(
@@ -1081,318 +1018,6 @@ export class WindowManager implements CdpTargetResolver {
     };
   }
 
-  /** 按当前实例隔离 `homeDirectory`/`elloHome` 策略校验并解析 `upload` 本地文件路径。 */
-  validateUploadFilePath(rawPath: string): string {
-    return validateLocalUploadFilePath(
-      rawPath,
-      this.homeDirectory,
-      this.pathGuardOptions(),
-    );
-  }
-
-  /** 订阅指定标签页的 `will-download` 下载副作用事件（用于 HostBridge `effects.downloads` 实时采集）。 */
-  onTabDownload(
-    browserTabId: string,
-    listener: (info: TabDownloadNotification) => void,
-  ): () => void {
-    let set = this.tabDownloadObservers.get(browserTabId);
-    if (!set) {
-      set = new Set();
-      this.tabDownloadObservers.set(browserTabId, set);
-    }
-    set.add(listener);
-    return () => {
-      const current = this.tabDownloadObservers.get(browserTabId);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) {
-        this.tabDownloadObservers.delete(browserTabId);
-      }
-    };
-  }
-
-  /** 订阅指定标签页拦截到的新窗口/弹窗打开事件（用于 HostBridge `effects.new_tab_ids` 采集）。 */
-  onTabWindowOpen(
-    browserTabId: string,
-    listener: (info: TabWindowOpenNotification) => void,
-  ): () => void {
-    let set = this.tabWindowOpenObservers.get(browserTabId);
-    if (!set) {
-      set = new Set();
-      this.tabWindowOpenObservers.set(browserTabId, set);
-    }
-    set.add(listener);
-    return () => {
-      const current = this.tabWindowOpenObservers.get(browserTabId);
-      if (!current) return;
-      current.delete(listener);
-      if (current.size === 0) {
-        this.tabWindowOpenObservers.delete(browserTabId);
-      }
-    };
-  }
-
-  /** 记录某浏览器标签最近一次 Agent 驱动动作及发起 Bot 归属，供 `will-download` 拦截时填充来源提示。 */
-  recordTabAgentAction(
-    browserTabId: string,
-    attribution: {
-      action: string;
-      selector?: string;
-      botId?: string;
-      botName?: string;
-    },
-  ): void {
-    const tab = this.tabs.get(browserTabId);
-    if (!tab) return;
-    tab.lastAgentAction = {
-      action: attribution.action,
-      ...(attribution.selector ? { selector: attribution.selector } : {}),
-      ...(attribution.botId ? { botId: attribution.botId } : {}),
-      ...(attribution.botName
-        ? { botName: attribution.botName.replace(/^@+/, '') }
-        : {}),
-      recordedAt: Date.now(),
-    };
-  }
-
-  /**
-   * 清理单条挂起的 Agent 下载上下文；`cancelItem=true` 时同步中止底层 `DownloadItem`。
-   */
-  private clearPendingDownload(downloadId: string, cancelItem: boolean): void {
-    const entry = this.pendingDownloads.get(downloadId);
-    if (!entry) return;
-    this.pendingDownloads.delete(downloadId);
-    clearTimeout(entry.timer);
-    if (cancelItem) {
-      entry.item.cancel?.();
-    }
-  }
-
-  /** 关闭指定浏览器标签时，自动中止并清理其全部未确认的 Agent 下载上下文。 */
-  private cancelPendingDownloadsForTab(browserTabId: string): void {
-    this.oneTimeDownloadBypass.delete(browserTabId);
-    for (const [downloadId, entry] of [...this.pendingDownloads.entries()]) {
-      if (entry.browserTabId === browserTabId) {
-        this.clearPendingDownload(downloadId, true);
-      }
-    }
-  }
-
-  /** 关窗/退出时中止并清理全部未确认的 Agent 下载上下文与 TTL 定时器。 */
-  private cancelAllPendingDownloads(): void {
-    this.oneTimeDownloadBypass.clear();
-    for (const downloadId of [...this.pendingDownloads.keys()]) {
-      this.clearPendingDownload(downloadId, true);
-    }
-  }
-
-  /**
-   * 处理渲染进程来自 `BrowserDownloadBanner` 的人工确认决策：
-   * - 校验 `downloadId` 归属 `browserTabId` 且尚未过期（一次性消费，杜绝跨标签伪造或重复触发）；
-   * - `allow`：优先对挂起的 `DownloadItem` 调用 `resume()` 原地续传（保留 POST/鉴权上下文），
-   *   在无 `pause/resume` 的环境下则以一次性放行令牌经 `webContents.downloadURL` 触发下载；
-   * - `cancel`：立即调用 `item.cancel()` 中止并清理临时状态。
-   */
-  resolveBrowserDownload(
-    browserTabId: string,
-    downloadId: string,
-    decision: DesktopBrowserDownloadDecision,
-  ): DesktopResolveBrowserDownloadResult {
-    const cleanTabId = browserTabId.trim();
-    const cleanDownloadId = downloadId.trim();
-    const pending = this.pendingDownloads.get(cleanDownloadId);
-    if (!pending || pending.browserTabId !== cleanTabId) {
-      return {
-        ok: false,
-        download_id: cleanDownloadId,
-        decision,
-        reason: 'not_found',
-      };
-    }
-
-    this.pendingDownloads.delete(cleanDownloadId);
-    clearTimeout(pending.timer);
-
-    if (decision === 'cancel') {
-      pending.item.cancel?.();
-      return {
-        ok: true,
-        download_id: cleanDownloadId,
-        decision: 'cancel',
-        reason: 'resolved',
-      };
-    }
-
-    if (pending.paused) {
-      pending.item.resume?.();
-    } else if (pending.url) {
-      const tab = this.tabs.get(cleanTabId);
-      const wc = tab ? getWebContentsSafe(tab.view) : undefined;
-      if (wc && !isWebContentsDestroyed(wc) && wc.downloadURL) {
-        this.oneTimeDownloadBypass.set(cleanTabId, {
-          url: pending.url,
-          expiresAt: Date.now() + AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS,
-        });
-        wc.downloadURL(pending.url);
-      }
-    }
-    return {
-      ok: true,
-      download_id: cleanDownloadId,
-      decision: 'allow',
-      reason: 'resolved',
-    };
-  }
-
-  /**
-   * 在隔离分区注册 `will-download` 拦截钩子：
-   * 当最近 15s 内存在 Agent 驱动的点击/跳转动作触发下载时，先暂停下载并保留带 `download_id`
-   * 与 TTL 定时器的待确认上下文（无 `pause` 能力时降级为取消 + URL 一次性放行令牌），
-   * 再通过 `eventHandoffRequired` 向渲染进程广播结构化归属与文件元数据，交由用户显式允许或拦截。
-   */
-  private ensurePartitionDownloadGuard(
-    partitionKey: string,
-    session: ElectronSession,
-  ): void {
-    if (this.downloadGuardedPartitions.has(partitionKey)) return;
-    if (typeof session.on !== 'function') return;
-    this.downloadGuardedPartitions.add(partitionKey);
-
-    const PENDING_DOWNLOAD_TTL_MS = 5 * 60 * 1000;
-
-    session.on('will-download', (_event, item, webContents) => {
-      let ownerTab: ManagedBrowserTab | undefined;
-      for (const candidate of this.tabs.values()) {
-        const candidateWc = getWebContentsSafe(candidate.view);
-        if (
-          candidate.partitionKey === partitionKey &&
-          candidateWc &&
-          !isWebContentsDestroyed(candidateWc) &&
-          candidateWc.id === webContents.id
-        ) {
-          ownerTab = candidate;
-          break;
-        }
-      }
-      if (!ownerTab) return;
-
-      const rawUrl = item.getURL?.() || ownerTab.lastUrl || '';
-
-      // 消费用户点击「允许下载」后由降级路径颁发的一次性放行令牌，直接放行该次下载。
-      const bypass = this.oneTimeDownloadBypass.get(ownerTab.browserTabId);
-      if (bypass) {
-        this.oneTimeDownloadBypass.delete(ownerTab.browserTabId);
-        if (Date.now() <= bypass.expiresAt && bypass.url === rawUrl) {
-          return;
-        }
-      }
-
-      if (!ownerTab.lastAgentAction) return;
-      if (
-        Date.now() - ownerTab.lastAgentAction.recordedAt >
-        AGENT_DOWNLOAD_ATTRIBUTION_WINDOW_MS
-      ) {
-        return;
-      }
-
-      const downloadId = `dl_${randomBytes(6).toString('hex')}`;
-      const canPauseAndResume =
-        typeof item.pause === 'function' && typeof item.resume === 'function';
-      if (canPauseAndResume) {
-        item.pause?.();
-      } else {
-        item.cancel?.();
-      }
-
-      const timer = setTimeout(() => {
-        this.clearPendingDownload(downloadId, true);
-      }, PENDING_DOWNLOAD_TTL_MS);
-      if (typeof timer.unref === 'function') {
-        timer.unref();
-      }
-
-      this.pendingDownloads.set(downloadId, {
-        downloadId,
-        browserTabId: ownerTab.browserTabId,
-        item,
-        url: rawUrl,
-        paused: canPauseAndResume,
-        createdAt: Date.now(),
-        timer,
-      });
-      item.once?.('done', () => {
-        this.clearPendingDownload(downloadId, false);
-      });
-
-      let domain = '';
-      let origin = rawUrl || ownerTab.lastUrl || 'unknown';
-      try {
-        const parsed = new URL(rawUrl || ownerTab.lastUrl);
-        domain = parsed.host;
-        origin = parsed.origin;
-      } catch {
-        // 保留回退 origin
-      }
-      const filename = item.getFilename?.().trim() || 'download';
-      const totalBytes = item.getTotalBytes?.();
-      const sizeBytes =
-        typeof totalBytes === 'number' &&
-        Number.isFinite(totalBytes) &&
-        totalBytes > 0
-          ? totalBytes
-          : undefined;
-
-      const downloadObservers = this.tabDownloadObservers.get(
-        ownerTab.browserTabId,
-      );
-      if (downloadObservers && downloadObservers.size > 0) {
-        const notice: TabDownloadNotification = {
-          browserTabId: ownerTab.browserTabId,
-          filename,
-          url: rawUrl,
-          ...(sizeBytes !== undefined ? { sizeBytes } : {}),
-          ...(ownerTab.lastAgentAction.botId
-            ? { initiatedByBotId: ownerTab.lastAgentAction.botId }
-            : {}),
-          ...(ownerTab.lastAgentAction.botName
-            ? { initiatedByBotName: ownerTab.lastAgentAction.botName }
-            : {}),
-        };
-        for (const observer of [...downloadObservers]) {
-          try {
-            observer(notice);
-          } catch {
-            // 忽略单个观察者异常，确保后续下载确认横幅推送必达。
-          }
-        }
-      }
-
-      this.sendToRenderer(DESKTOP_IPC_CHANNELS.eventHandoffRequired, {
-        browser_tab_id: ownerTab.browserTabId,
-        download_id: downloadId,
-        reason: 'permission',
-        category: 'download',
-        reason_label: downloadHandoffReasonLabel(this.locale),
-        trigger_action: 'download',
-        ...(ownerTab.lastAgentAction.selector
-          ? { trigger_selector: ownerTab.lastAgentAction.selector }
-          : {}),
-        ...(ownerTab.lastAgentAction.botId
-          ? { initiated_by_bot_id: ownerTab.lastAgentAction.botId }
-          : {}),
-        ...(ownerTab.lastAgentAction.botName
-          ? { initiated_by_bot_name: ownerTab.lastAgentAction.botName }
-          : {}),
-        origin,
-        ...(domain ? { domain } : {}),
-        filename,
-        ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
-        inbox_item_id: null,
-        message: null,
-      });
-    });
-  }
-
   /**
    * 在隔离分区的 `session.webRequest.onBeforeRequest` 挂载不可绕过的本地 `file://` 硬门禁：
    * 1. 硬拦截 `file://` 且 `resourceType === 'xhr'`（阻止本地 HTML 脚本通过 fetch/XHR 读取任意本地文件）；
@@ -1402,7 +1027,6 @@ export class WindowManager implements CdpTargetResolver {
     partitionKey: string,
     session: ElectronSession,
   ): void {
-    this.ensurePartitionDownloadGuard(partitionKey, session);
     if (this.guardedPartitions.has(partitionKey)) return;
     if (!session.webRequest?.onBeforeRequest) return;
     this.guardedPartitions.add(partitionKey);
@@ -1482,7 +1106,7 @@ export class WindowManager implements CdpTargetResolver {
     this.quitting = quitting;
   }
 
-  /** 注册标签页销毁回调（用于联动清理 `CdpWsProxy` 连接）。 */
+  /** 注册标签页销毁回调，在视图释放时通知外部监听方同步清理关联状态。 */
   onTabClosed(callback: (browserTabId: string) => void): () => void {
     this.onTabClosedCallbacks.add(callback);
     return () => {
@@ -1854,7 +1478,6 @@ export class WindowManager implements CdpTargetResolver {
         disposeWebContentsView(view);
         throw new Error('Acquired WebContentsView is already destroyed');
       }
-      const lease = new ElectronDebuggerLease(acquiredWc);
       const initialLiveUrl = acquiredWc.getURL();
       const shouldTrimBlankHistory = Boolean(
         needsHistoryTrim ||
@@ -1866,7 +1489,6 @@ export class WindowManager implements CdpTargetResolver {
         profileId,
         partitionKey,
         view,
-        lease,
         attachedToWindow: false,
         visible: false,
         cssBounds: { x: 0, y: 0, width: 0, height: 0 },
@@ -1887,7 +1509,6 @@ export class WindowManager implements CdpTargetResolver {
         activeLoadPromise: null,
         needsFirstPaintSync: Boolean(targetUrl),
         pendingWaitCleanups: new Set(),
-        lastAgentAction: null,
         detachWebContentsListeners: () => undefined,
       };
       this.tabs.set(browserTabId, managed);
@@ -2135,13 +1756,11 @@ export class WindowManager implements CdpTargetResolver {
       };
       const oldPartitionKey = existing.partitionKey;
       const oldView = existing.view;
-      const oldLease = existing.lease;
       const oldAttached = existing.attachedToWindow;
       const oldDetach = existing.detachWebContentsListeners;
       existing.detachWebContentsListeners = () => undefined;
       this.cancelTabPendingWaits(existing);
 
-      const nextLease = new ElectronDebuggerLease(nextWc);
       const nextLiveUrl = nextWc.getURL();
       const shouldTrimBlankHistory = Boolean(
         needsHistoryTrim || (nextLiveUrl && isInternalBlankUrl(nextLiveUrl)),
@@ -2151,7 +1770,6 @@ export class WindowManager implements CdpTargetResolver {
       existing.profileId = profileId;
       existing.partitionKey = partitionKey;
       existing.view = nextView;
-      existing.lease = nextLease;
       existing.attachedToWindow = false;
       existing.isLoading = false;
       existing.loadError = null;
@@ -2168,7 +1786,6 @@ export class WindowManager implements CdpTargetResolver {
       } catch {
         // 忽略旧监听解绑异常
       }
-      oldLease.forceDetach();
       const mainWindow = this.getMainWindow();
       if (mainWindow && oldAttached) {
         mainWindow.contentView.removeChildView(oldView);
@@ -2308,7 +1925,7 @@ export class WindowManager implements CdpTargetResolver {
       tab.bounds.height > 0;
 
     // 对已挂载可见视图执行超时保护的双 requestAnimationFrame，确保渲染进程完成首帧光栅化合成后再截图。
-    // 未挂载或隐藏视图上 Chromium 会节流挂起 rAF，跳过 rAF 直接交由下方 CDP 视口截图驱动 BeginMainFrame。
+    // 未挂载或隐藏视图上 Chromium 会节流挂起 rAF，此时跳过等待直接调用 capturePage 捕获当前缓冲帧。
     if (isVisibleAttached) {
       await waitForWebContentsFirstPaint(wc, {
         timeoutMs: Math.min(
@@ -2338,7 +1955,7 @@ export class WindowManager implements CdpTargetResolver {
         const parsedDims = parsePngDimensions(png);
         const width = size?.width ?? parsedDims?.width ?? fallbackWidth;
         const height = size?.height ?? parsedDims?.height ?? fallbackHeight;
-        // 隐藏或尚未挂载到窗口的 WebContentsView 可能返回 0x0 空图像，触发 CDP 兜底截图。
+        // 隐藏或尚未挂载到窗口的 WebContentsView 可能返回 0x0 空图像。
         if (
           png.length > 0 &&
           (size === undefined || (width > 0 && height > 0))
@@ -2348,136 +1965,30 @@ export class WindowManager implements CdpTargetResolver {
         throw new Error('capturePage returned empty image');
       };
 
-      try {
-        let captured = await captureNativeOnce();
-        // 刚完成初始加载时若首次捕获仍命中极小纯色未就绪合成帧（如 ~4KB 纯暗缓冲帧），短间隔重采一次兜底。
-        if (shouldVerifyFirstPaint && isLikelyUnpaintedSolidPng(captured.png)) {
-          const retryDelay = Math.min(
-            UNPAINTED_FRAME_RETRY_DELAY_MS,
-            Math.max(0, deadline - Date.now()),
-          );
-          if (retryDelay > 0) {
-            await sleepCancellable(retryDelay, tab.pendingWaitCleanups);
-          }
-          if (isVisibleAttached && !isWebContentsDestroyed(wc)) {
-            await waitForWebContentsFirstPaint(wc, {
-              timeoutMs: Math.min(400, Math.max(0, deadline - Date.now())),
-              pendingWaitCleanups: tab.pendingWaitCleanups,
-            });
-          }
-          try {
-            captured = await captureNativeOnce();
-          } catch {
-            // 重采异常时保留首次有效截图结果，不降级报错
-          }
+      let captured = await captureNativeOnce();
+      // 刚完成初始加载时若首次捕获仍命中极小纯色未就绪合成帧（如 ~4KB 纯暗缓冲帧），短间隔重采一次兜底。
+      if (shouldVerifyFirstPaint && isLikelyUnpaintedSolidPng(captured.png)) {
+        const retryDelay = Math.min(
+          UNPAINTED_FRAME_RETRY_DELAY_MS,
+          Math.max(0, deadline - Date.now()),
+        );
+        if (retryDelay > 0) {
+          await sleepCancellable(retryDelay, tab.pendingWaitCleanups);
         }
-        tab.needsFirstPaintSync = false;
-        return captured;
-      } catch (captureErr) {
-        // 若标签页在等待或截图期间已被关闭/销毁，直接向外抛错，绝不复用已归还预热池的视图执行 CDP 截图。
-        if (
-          this.tabs.get(tab.browserTabId) !== tab ||
-          isWebContentsDestroyed(getWebContentsSafe(tab.view))
-        ) {
-          throw captureErr;
+        if (isVisibleAttached && !isWebContentsDestroyed(wc)) {
+          await waitForWebContentsFirstPaint(wc, {
+            timeoutMs: Math.min(400, Math.max(0, deadline - Date.now())),
+            pendingWaitCleanups: tab.pendingWaitCleanups,
+          });
         }
-        // macOS 锁屏/后台 Space 或未挂载视图下 `capturePage` 不可用时，临时租用 CDP 降级到 Page.captureScreenshot 保障零中断。
-        // 未挂载且无有效布局尺寸的 WebContentsView 必须先临时设置设备视口度量，否则 Chromium 不会触发 BeginMainFrame 导致截图挂起。
-        const needsOffscreenMetrics = !isVisibleAttached;
-        const captureViewportWidth =
-          clipped && clipped.width > 0
-            ? clipped.width
-            : tab.bounds.width > 0
-              ? tab.bounds.width
-              : DEFAULT_OFFSCREEN_CAPTURE_WIDTH;
-        const captureViewportHeight =
-          clipped && clipped.height > 0
-            ? clipped.height
-            : tab.bounds.height > 0
-              ? tab.bounds.height
-              : DEFAULT_OFFSCREEN_CAPTURE_HEIGHT;
-
-        const consumerId = `screenshot-${randomBytes(4).toString('hex')}`;
-        let acquired = false;
-        let appliedMetricsOverride = false;
         try {
-          tab.lease.acquire(consumerId);
-          acquired = true;
-          if (needsOffscreenMetrics) {
-            await tab.lease.sendCommand('Emulation.setDeviceMetricsOverride', {
-              width: captureViewportWidth,
-              height: captureViewportHeight,
-              deviceScaleFactor: 1,
-              mobile: false,
-            });
-            appliedMetricsOverride = true;
-          }
-          const cdpParams: Record<string, unknown> = {
-            format: 'png',
-            ...(clipped
-              ? {
-                  clip: {
-                    x: clipped.x,
-                    y: clipped.y,
-                    width: clipped.width,
-                    height: clipped.height,
-                    scale: 1,
-                  },
-                }
-              : {}),
-          };
-          const res = (await tab.lease.sendCommand(
-            'Page.captureScreenshot',
-            cdpParams,
-          )) as { data?: unknown } | null;
-
-          if (res && typeof res.data === 'string' && res.data.length > 0) {
-            let png = Buffer.from(res.data, 'base64');
-            if (shouldVerifyFirstPaint && isLikelyUnpaintedSolidPng(png)) {
-              const retryDelay = Math.min(
-                UNPAINTED_FRAME_RETRY_DELAY_MS,
-                Math.max(0, deadline - Date.now()),
-              );
-              if (retryDelay > 0) {
-                await sleepCancellable(retryDelay, tab.pendingWaitCleanups);
-              }
-              const retryRes = (await tab.lease
-                .sendCommand('Page.captureScreenshot', cdpParams)
-                .catch(() => null)) as { data?: unknown } | null;
-              if (
-                retryRes &&
-                typeof retryRes.data === 'string' &&
-                retryRes.data.length > 0
-              ) {
-                png = Buffer.from(retryRes.data, 'base64');
-              }
-            }
-            const parsedDims = parsePngDimensions(png);
-            tab.needsFirstPaintSync = false;
-            return {
-              png,
-              width:
-                parsedDims?.width ??
-                (fallbackWidth > 0 ? fallbackWidth : captureViewportWidth),
-              height:
-                parsedDims?.height ??
-                (fallbackHeight > 0 ? fallbackHeight : captureViewportHeight),
-            };
-          }
+          captured = await captureNativeOnce();
         } catch {
-          // CDP 兜底失败时落回原始 captureErr，确保调用方拿到明确错误原因
-        } finally {
-          if (appliedMetricsOverride && !isWebContentsDestroyed(wc)) {
-            await tab.lease
-              .sendCommand('Emulation.clearDeviceMetricsOverride')
-              .catch(() => undefined);
-          }
-          if (acquired) {
-            tab.lease.release(consumerId);
-          }
+          // 重采异常时保留首次有效截图结果，不降级报错
         }
-        throw captureErr;
       }
+      tab.needsFirstPaintSync = false;
+      return captured;
     }
     throw new Error('capturePage is unavailable on this WebContents');
   }
@@ -2815,9 +2326,6 @@ export class WindowManager implements CdpTargetResolver {
   destroyTab(browserTabId: string): boolean {
     const tab = this.tabs.get(browserTabId);
     if (!tab) return false;
-    this.cancelPendingDownloadsForTab(browserTabId);
-    this.tabDownloadObservers.delete(browserTabId);
-    this.tabWindowOpenObservers.delete(browserTabId);
     this.tabs.delete(browserTabId);
     this.releaseOrDestroyTabViewOnly(tab, !this.quitting);
     for (const cb of this.onTabClosedCallbacks) {
@@ -2826,13 +2334,12 @@ export class WindowManager implements CdpTargetResolver {
     return true;
   }
 
-  /** 清理全部托管的 `WebContentsView` 标签页、租约与预热隐藏池（退出/关窗时调用）。 */
+  /** 清理全部托管的 `WebContentsView` 标签页与预热隐藏池（退出/关窗时调用）。 */
   disposeAllTabs(): void {
     this.disposeEpoch += 1;
     const prevQuitting = this.quitting;
     this.quitting = true;
     try {
-      this.cancelAllPendingDownloads();
       for (const browserTabId of [...this.tabs.keys()]) {
         this.destroyTab(browserTabId);
       }
@@ -2874,19 +2381,9 @@ export class WindowManager implements CdpTargetResolver {
     return wc;
   }
 
-  /** 实现 `CdpTargetResolver.listTabIds`。 */
+  /** 列出全部活跃标签页 ID。 */
   listTabIds(): string[] {
     return [...this.tabs.keys()];
-  }
-
-  /** 实现 `CdpTargetResolver.getLease`。 */
-  getLease(browserTabId: string): ElectronDebuggerLease | null {
-    const tab = this.tabs.get(browserTabId);
-    const wc = tab ? getWebContentsSafe(tab.view) : undefined;
-    if (!tab || !wc || isWebContentsDestroyed(wc)) {
-      return null;
-    }
-    return tab.lease;
   }
 
   /** 判断当前是否有可见且附着在主窗口的原生浏览器 `WebContentsView` 持有键盘焦点。 */
@@ -2901,7 +2398,7 @@ export class WindowManager implements CdpTargetResolver {
     return false;
   }
 
-  /** 向主窗口渲染器推送桌面端事件（如 `browser.agent_cursor`、`browser.handoff_required`、`tab-updated`）。 */
+  /** 向主窗口渲染器推送桌面端事件（如 `tab-updated`、`element-comment-added`）。 */
   sendToRenderer(channel: string, payload: unknown): void {
     const win = this.getMainWindow();
     if (!win) return;
@@ -2934,18 +2431,6 @@ export class WindowManager implements CdpTargetResolver {
           homeDirectory: this.homeDirectory,
           ...this.pathGuardOptions(),
         });
-        const popupObservers = this.tabWindowOpenObservers.get(
-          tab.browserTabId,
-        );
-        if (popupObservers && popupObservers.size > 0) {
-          for (const observer of [...popupObservers]) {
-            try {
-              observer({ browserTabId: tab.browserTabId, url: validUrl });
-            } catch {
-              // 忽略单个弹窗观察者异常。
-            }
-          }
-        }
         void this.navigate(
           tab.browserTabId,
           validUrl,
@@ -3454,7 +2939,6 @@ export class WindowManager implements CdpTargetResolver {
     const detachListeners = tab.detachWebContentsListeners;
     tab.detachWebContentsListeners = () => undefined;
     detachListeners();
-    tab.lease.forceDetach();
     const mainWindow = this.getMainWindow();
     if (mainWindow && tab.attachedToWindow) {
       mainWindow.contentView.removeChildView(tab.view);

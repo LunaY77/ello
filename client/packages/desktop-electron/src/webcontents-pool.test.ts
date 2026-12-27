@@ -84,7 +84,6 @@ describe('WebContentsViewPool', () => {
     const customConsole = () => undefined;
     mockWc.on('did-navigate', customNav);
     mockWc.on('console-message', customConsole);
-    mockWc.debugger.attach('1.3');
     mockWc.openDevTools({ mode: 'detach' });
     mockWc.setWindowOpenHandler?.(() => ({ action: 'allow' }));
     view.setBounds({ x: 10, y: 20, width: 800, height: 600 });
@@ -108,8 +107,6 @@ describe('WebContentsViewPool', () => {
     expect(externalDetachCalled).toBe(1);
     expect(pool.getStats().recycled).toBe(1);
     expect(mockWc.isDestroyed()).toBe(false);
-    expect(mockWc.mockDebugger.isAttached()).toBe(false);
-    expect(mockWc.mockDebugger.detachCalls).toBe(1);
     expect(mockWc.isDevToolsOpened()).toBe(false);
     // 关键：严禁无参 removeAllListeners()，内置 -console-message 监听必须保持完整
     expect(mockWc.internalListenerIntact).toBe(true);
@@ -274,10 +271,7 @@ describe('WebContentsViewPool', () => {
 
     // 2. 归还回收后再打开新标签：内部空白页历史自动裁剪，can_go_back === false
     const firstWc = mock.createdViews[0]?.webContents;
-    const lease1 = appHandle.windowManager.getLease('btab_warm_1');
-    lease1?.acquire('cdp-check');
     expect(appHandle.windowManager.destroyTab('btab_warm_1')).toBe(true);
-    expect(lease1?.isAttached).toBe(false);
 
     const tab2 = await appHandle.windowManager.createTab({
       browserTabId: 'btab_warm_2',

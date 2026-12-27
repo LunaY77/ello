@@ -12,7 +12,6 @@ import { pathToFileURL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { CdpWsProxy } from './cdp-proxy.js';
 import {
   DESKTOP_IPC_CHANNELS,
   KeepAwakeController,
@@ -237,8 +236,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     const windowManager = new WindowManager(mock.runtime);
     await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
     const mainEvent = createTrustedMainEvent(windowManager);
-    const cdpProxy = new CdpWsProxy(windowManager);
-    await cdpProxy.start();
     const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
     const quitHold = new QuitHoldGuard();
 
@@ -247,7 +244,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       app: mock.runtime.app,
       shell: mock.runtime.shell,
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       homeDirectory: '/Users/alice',
@@ -264,7 +260,7 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     expect(createTab).toBeDefined();
     expect(closeTab).toBeDefined();
 
-    // 安全红线与死 IPC 清理：明文 Token 读取与 4 个零调用死通道均不得注册任何处理器
+    // 安全红线与无用 IPC 约束：明文 Token 读取与非预览通道均不得注册任何处理器
     expect(mock.ipcHandlers.has('ello:desktop:token:local')).toBe(false);
     expect(mock.ipcHandlers.has('ello:desktop:token:remote-load')).toBe(false);
     expect(mock.ipcHandlers.has('ello:desktop:confirm-quit')).toBe(false);
@@ -275,6 +271,9 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     expect(mock.ipcHandlers.has('ello:desktop:browser:switch-profile')).toBe(
       false,
     );
+    expect(mock.ipcHandlers.has('ello:desktop:browser:resolve-download')).toBe(
+      false,
+    );
     expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxyHasToken)).toBe(true);
     expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxyHttp)).toBe(true);
     expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxySseStart)).toBe(true);
@@ -283,9 +282,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       browserTabId: 'btab_ipc01',
       url: 'http://localhost:3000',
     });
-    expect(cdpProxy.getCdpUrl('btab_ipc01')).toMatch(
-      /^ws:\/\/127\.0\.0\.1:\d+\/cdp\/btab_ipc01\?token=[0-9a-f]{64}$/,
-    );
     expect(closeTab?.(mainEvent, 'btab_ipc01')).toEqual({ closed: true });
 
     const awakeRes = setKeepAwake?.(mainEvent, true);
@@ -293,13 +289,11 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
 
     unregister();
     expect(mock.ipcHandlers.size).toBe(0);
-    await cdpProxy.close();
   });
 
   it('rejects all privileged IPC handlers when sender is not mainWindow.webContents or senderFrame is not mainFrame', async () => {
     const mock = createMockElectronRuntime();
     const windowManager = new WindowManager(mock.runtime);
-    const cdpProxy = new CdpWsProxy(windowManager);
     const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
     const quitHold = new QuitHoldGuard();
 
@@ -308,7 +302,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       app: mock.runtime.app,
       shell: mock.runtime.shell,
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       homeDirectory: '/Users/alice',
@@ -405,7 +398,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       const windowManager = new WindowManager(mock.runtime);
       await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
       const mainEvent = createTrustedMainEvent(windowManager);
-      const cdpProxy = new CdpWsProxy(windowManager);
       const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
       const quitHold = new QuitHoldGuard();
 
@@ -414,7 +406,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
         app: mock.runtime.app,
         shell: mock.runtime.shell,
         windowManager,
-        cdpProxy,
         keepAwake,
         quitHold,
       });
@@ -472,7 +463,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
 
       unregister();
       windowManager.disposeAllTabs();
-      await cdpProxy.close();
     } finally {
       rmSync(rootDir, { recursive: true, force: true });
       rmSync(outsideDir, { recursive: true, force: true });
@@ -593,7 +583,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       const windowManager = new WindowManager(mock.runtime);
       await windowManager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
       const mainEvent = createTrustedMainEvent(windowManager);
-      const cdpProxy = new CdpWsProxy(windowManager);
       const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
       const quitHold = new QuitHoldGuard();
       const unregister = registerDesktopIpcHandlers({
@@ -601,7 +590,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
         app: mock.runtime.app,
         shell: mock.runtime.shell,
         windowManager,
-        cdpProxy,
         keepAwake,
         quitHold,
         homeDirectory: baseDir,
@@ -644,7 +632,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       unmaximizeCount += 1;
     };
 
-    const cdpProxy = new CdpWsProxy(windowManager);
     const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
     const quitHold = new QuitHoldGuard();
     const unregister = registerDesktopIpcHandlers({
@@ -655,7 +642,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
         getUserDefault: () => doubleClickPref,
       },
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       platform: 'darwin',
@@ -697,7 +683,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     // systemDark=false + initial themeSource='system' -> light #ffffff background
     expect(mock.mainWindowBackgroundColor).toBe('#ffffff');
 
-    const cdpProxy = new CdpWsProxy(windowManager);
     const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
     const quitHold = new QuitHoldGuard();
     const trayTooltips: string[] = [];
@@ -708,7 +693,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       shell: mock.runtime.shell,
       nativeTheme: mock.runtime.nativeTheme,
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       platform: 'darwin',
@@ -833,7 +817,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       appUrl: 'http://127.0.0.1:4198',
     });
 
-    const cdpProxy = new CdpWsProxy(windowManager);
     const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
     const quitHold = new QuitHoldGuard();
     const unregister = registerDesktopIpcHandlers({
@@ -841,7 +824,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       app: mock.runtime.app,
       shell: mock.runtime.shell,
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       platform: 'darwin',
@@ -916,7 +898,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     });
     const mainEvent = createTrustedMainEvent(windowManager);
 
-    const cdpProxy = new CdpWsProxy(windowManager);
     const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
     const quitHold = new QuitHoldGuard();
     const unregister = registerDesktopIpcHandlers({
@@ -924,7 +905,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       app: mock.runtime.app,
       shell: mock.runtime.shell,
       windowManager,
-      cdpProxy,
       keepAwake,
       quitHold,
       platform: 'darwin',

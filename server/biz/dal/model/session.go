@@ -28,7 +28,6 @@ type Session struct {
 	EffortOverride         *string `gorm:"column:effort_override"`
 	FastOverride           *int64  `gorm:"column:fast_override"`
 	PermissionModeOverride *string `gorm:"column:permission_mode_override"`
-	ComputerTargetOverride *string `gorm:"column:computer_target_override"`
 	ContextTokens          int64   `gorm:"column:context_tokens;not null"`
 	ContextPrevTokens      int64   `gorm:"column:context_prev_tokens;not null"`
 	ContextWindow          int64   `gorm:"column:context_window;not null"`

@@ -24,8 +24,6 @@ var (
 	BotFolder            *botFolder
 	BotMessage           *botMessage
 	BotProject           *botProject
-	BrowserProfile       *browserProfile
-	BrowserTab           *browserTab
 	ChangeEvent          *changeEvent
 	CodeComment          *codeComment
 	Connector            *connector
@@ -69,8 +67,6 @@ func SetDefault(db *gorm.DB, opts ...gen.DOOption) {
 	BotFolder = &Q.BotFolder
 	BotMessage = &Q.BotMessage
 	BotProject = &Q.BotProject
-	BrowserProfile = &Q.BrowserProfile
-	BrowserTab = &Q.BrowserTab
 	ChangeEvent = &Q.ChangeEvent
 	CodeComment = &Q.CodeComment
 	Connector = &Q.Connector
@@ -115,8 +111,6 @@ func Use(db *gorm.DB, opts ...gen.DOOption) *Query {
 		BotFolder:            newBotFolder(db, opts...),
 		BotMessage:           newBotMessage(db, opts...),
 		BotProject:           newBotProject(db, opts...),
-		BrowserProfile:       newBrowserProfile(db, opts...),
-		BrowserTab:           newBrowserTab(db, opts...),
 		ChangeEvent:          newChangeEvent(db, opts...),
 		CodeComment:          newCodeComment(db, opts...),
 		Connector:            newConnector(db, opts...),
@@ -162,8 +156,6 @@ type Query struct {
 	BotFolder            botFolder
 	BotMessage           botMessage
 	BotProject           botProject
-	BrowserProfile       browserProfile
-	BrowserTab           browserTab
 	ChangeEvent          changeEvent
 	CodeComment          codeComment
 	Connector            connector
@@ -212,8 +204,6 @@ func (q *Query) clone(db *gorm.DB) *Query {
 		BotFolder:            q.BotFolder.clone(db),
 		BotMessage:           q.BotMessage.clone(db),
 		BotProject:           q.BotProject.clone(db),
-		BrowserProfile:       q.BrowserProfile.clone(db),
-		BrowserTab:           q.BrowserTab.clone(db),
 		ChangeEvent:          q.ChangeEvent.clone(db),
 		CodeComment:          q.CodeComment.clone(db),
 		Connector:            q.Connector.clone(db),
@@ -267,8 +257,6 @@ func (q *Query) ReplaceDB(db *gorm.DB) *Query {
 		BotFolder:            q.BotFolder.replaceDB(db),
 		BotMessage:           q.BotMessage.replaceDB(db),
 		BotProject:           q.BotProject.replaceDB(db),
-		BrowserProfile:       q.BrowserProfile.replaceDB(db),
-		BrowserTab:           q.BrowserTab.replaceDB(db),
 		ChangeEvent:          q.ChangeEvent.replaceDB(db),
 		CodeComment:          q.CodeComment.replaceDB(db),
 		Connector:            q.Connector.replaceDB(db),
@@ -312,8 +300,6 @@ type queryCtx struct {
 	BotFolder            IBotFolderDo
 	BotMessage           IBotMessageDo
 	BotProject           IBotProjectDo
-	BrowserProfile       IBrowserProfileDo
-	BrowserTab           IBrowserTabDo
 	ChangeEvent          IChangeEventDo
 	CodeComment          ICodeCommentDo
 	Connector            IConnectorDo
@@ -357,8 +343,6 @@ func (q *Query) WithContext(ctx context.Context) *queryCtx {
 		BotFolder:            q.BotFolder.WithContext(ctx),
 		BotMessage:           q.BotMessage.WithContext(ctx),
 		BotProject:           q.BotProject.WithContext(ctx),
-		BrowserProfile:       q.BrowserProfile.WithContext(ctx),
-		BrowserTab:           q.BrowserTab.WithContext(ctx),
 		ChangeEvent:          q.ChangeEvent.WithContext(ctx),
 		CodeComment:          q.CodeComment.WithContext(ctx),
 		Connector:            q.Connector.WithContext(ctx),
