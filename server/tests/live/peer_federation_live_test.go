@@ -97,7 +97,24 @@ func TestLiveDualServerPeerFederationCLI(t *testing.T) {
 		t.Fatalf("expected both mac-lead and win-worker in --all-peers output: %s", botsOut)
 	}
 
-	// 5. Verify operator `ello --target win-node bot list` proxies over WS tunnel and returns win-worker.
+	// 5. Verify operator `ello --target win-node bot list` is fail-closed (403)
+	// before B grants global always_allow, succeeds after B grants global
+	// always_allow, and ALWAYS blocks host-trust/inbox endpoints (/v1/inbox).
+	deniedOut, deniedErr, err := runBinaryCmd(ctx, t, srvA.Bins.CLI, srvA.ElloHome, envA,
+		"--base-url", srvA.BaseURL, "--token", srvA.APIToken,
+		"--target", "win-node", "bot", "list",
+	)
+	if err == nil || (!strings.Contains(deniedOut+deniedErr, "auth.forbidden") && !strings.Contains(deniedOut+deniedErr, "always_allow")) {
+		t.Fatalf("expected --target proxy denied before global always_allow, err=%v out=%s stderr=%s", err, deniedOut, deniedErr)
+	}
+	allowOut, allowErr, err := runBinaryCmd(ctx, t, srvB.Bins.CLI, srvB.ElloHome, envB,
+		"--base-url", srvB.BaseURL, "--token", srvB.APIToken,
+		"peer", "allow", "mac-node", "--policy", "always_allow",
+	)
+	if err != nil {
+		t.Fatalf("ello peer allow mac-node on B failed: %v\nstdout=%s\nstderr=%s", err, allowOut, allowErr)
+	}
+
 	targetOut, targetErr, err := runBinaryCmd(ctx, t, srvA.Bins.CLI, srvA.ElloHome, envA,
 		"--base-url", srvA.BaseURL, "--token", srvA.APIToken,
 		"--target", "win-node", "bot", "list",
@@ -107,6 +124,13 @@ func TestLiveDualServerPeerFederationCLI(t *testing.T) {
 	}
 	if !strings.Contains(targetOut, "win-worker") || strings.Contains(targetOut, "mac-lead") {
 		t.Fatalf("expected only win-worker from --target proxy, got: %s", targetOut)
+	}
+	inboxProxyOut, inboxProxyErr, err := runBinaryCmd(ctx, t, srvA.Bins.CLI, srvA.ElloHome, envA,
+		"--base-url", srvA.BaseURL, "--token", srvA.APIToken,
+		"--target", "win-node", "approvals", "list",
+	)
+	if err == nil || !strings.Contains(inboxProxyOut+inboxProxyErr, "auth.forbidden") {
+		t.Fatalf("expected --target proxy on /v1/inbox blocked with auth.forbidden, err=%v out=%s stderr=%s", err, inboxProxyOut, inboxProxyErr)
 	}
 
 	// 6. Revoke win-node via real `ello peer revoke win-node` and confirm kick >= 1.

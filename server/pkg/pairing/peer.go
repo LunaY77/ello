@@ -23,7 +23,7 @@ const (
 
 // BuildPeerExchangeInitMessage builds the canonical byte payload signed by the
 // initiator server's Ed25519 private key when joining a peer:
-// peer_exchange_init_v1|<code_sha256_hex>|<server_id>|<public_key>|<challenge>|<endpoint>|<inbound_token_sha256_hex>.
+// peer_exchange_init_v1|<code_sha256_hex>|<server_id>|<public_key>|<challenge>|<endpoint>|<inbound_token_sha256_hex>|<known_trust_revision>.
 func BuildPeerExchangeInitMessage(
 	codeSHA256Hex string,
 	serverID string,
@@ -31,6 +31,7 @@ func BuildPeerExchangeInitMessage(
 	challenge string,
 	endpoint string,
 	inboundTokenSHA256Hex string,
+	knownTrustRevision int64,
 ) []byte {
 	return []byte(strings.Join([]string{
 		PeerExchangeInitPrefix,
@@ -40,6 +41,7 @@ func BuildPeerExchangeInitMessage(
 		strings.TrimSpace(challenge),
 		strings.TrimSpace(endpoint),
 		strings.TrimSpace(inboundTokenSHA256Hex),
+		strconv.FormatInt(knownTrustRevision, 10),
 	}, "|"))
 }
 
@@ -52,8 +54,9 @@ func SignPeerExchangeInit(
 	challenge string,
 	endpoint string,
 	inboundTokenSHA256Hex string,
+	knownTrustRevision int64,
 ) string {
-	msg := BuildPeerExchangeInitMessage(codeSHA256Hex, serverID, publicKey, challenge, endpoint, inboundTokenSHA256Hex)
+	msg := BuildPeerExchangeInitMessage(codeSHA256Hex, serverID, publicKey, challenge, endpoint, inboundTokenSHA256Hex, knownTrustRevision)
 	return B64URLEncodeNoPad(ed25519.Sign(privateKey, msg))
 }
 
@@ -67,6 +70,7 @@ func VerifyPeerExchangeInit(
 	challenge string,
 	endpoint string,
 	inboundTokenSHA256Hex string,
+	knownTrustRevision int64,
 	signature string,
 ) (string, bool) {
 	rawPub, okPub := B64URLDecodeNoPad(strings.TrimSpace(publicKey))
@@ -78,7 +82,7 @@ func VerifyPeerExchangeInit(
 	if err != nil {
 		return "", false
 	}
-	msg := BuildPeerExchangeInitMessage(codeSHA256Hex, serverID, publicKey, challenge, endpoint, inboundTokenSHA256Hex)
+	msg := BuildPeerExchangeInitMessage(codeSHA256Hex, serverID, publicKey, challenge, endpoint, inboundTokenSHA256Hex, knownTrustRevision)
 	if !ed25519.Verify(ed25519.PublicKey(rawPub), msg, rawSig) {
 		return "", false
 	}

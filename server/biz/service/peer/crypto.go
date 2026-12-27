@@ -26,6 +26,7 @@ var (
 	markdownRefRe   = regexp.MustCompile(`\[([^\]]+)\]\[[^\]]*\]`)
 	htmlTagRe       = regexp.MustCompile(`<[^>]*>`)
 	rawURLRe        = regexp.MustCompile(`(?i)\b(?:https?|ftp|file)://[^\s<>'"()]+`)
+	dangerSchemeRe  = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data):`)
 )
 
 // TokenCipher encrypts and decrypts outbound peer tunnel credentials using
@@ -161,8 +162,7 @@ func SanitizePeerPlainText(raw string, maxRunes int, singleLine bool) string {
 	s = markdownRefRe.ReplaceAllString(s, "$1")
 	s = htmlTagRe.ReplaceAllString(s, "")
 	s = rawURLRe.ReplaceAllString(s, "[link stripped]")
-	s = strings.ReplaceAll(s, "javascript:", "")
-	s = strings.ReplaceAll(s, "data:", "")
+	s = dangerSchemeRe.ReplaceAllString(s, "")
 
 	var b strings.Builder
 	b.Grow(len(s))
@@ -182,7 +182,7 @@ func SanitizePeerPlainText(raw string, maxRunes int, singleLine bool) string {
 			}
 			continue
 		}
-		if unicode.IsControl(r) && r != '\t' {
+		if (unicode.IsControl(r) && r != '\t') || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if unicode.IsSpace(r) {

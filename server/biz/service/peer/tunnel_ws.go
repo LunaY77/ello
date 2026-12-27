@@ -30,6 +30,7 @@ import (
 const (
 	peerHeaderServerID = "X-Ello-Peer-Server-ID"
 	maxHelloSkew       = 5 * time.Minute
+	maxSeenHelloNonces = 16384
 )
 
 type pendingTunnelCall struct {
@@ -49,6 +50,7 @@ type tunnelSession struct {
 	pending      map[string]*pendingTunnelCall
 	lastRecvNano atomic.Int64
 	closed       atomic.Bool
+	closeCode    atomic.Int32
 	doneCh       chan struct{}
 	closeOnce    sync.Once
 }
@@ -99,7 +101,32 @@ func (s *tunnelSession) writeFrame(frame TunnelFrame) error {
 
 func (s *tunnelSession) closeWithCode(code int, reason string) {
 	s.closeOnce.Do(func() {
+		s.closeCode.Store(int32(code))
 		s.closed.Store(true)
+
+		s.pendingMu.Lock()
+		waiters := s.pending
+		s.pending = make(map[string]*pendingTunnelCall)
+		s.pendingMu.Unlock()
+
+		errCode := errno.HostUnavailable.Code
+		errStatus := http.StatusServiceUnavailable
+		errMsg := "Peer tunnel disconnected."
+		if code == constants.WSCloseDeviceRevoked || code == constants.WSCloseForbidden {
+			errCode = errno.AuthForbidden.Code
+			errStatus = http.StatusForbidden
+			errMsg = "Peer tunnel revoked or forbidden."
+		}
+		for _, w := range waiters {
+			select {
+			case w.ch <- TunnelFrame{Error: &TunnelRPCError{
+				Code:    errCode,
+				Status:  errStatus,
+				Message: errMsg,
+			}}:
+			default:
+			}
+		}
 		close(s.doneCh)
 
 		s.writeMu.Lock()
@@ -107,21 +134,6 @@ func (s *tunnelSession) closeWithCode(code int, reason string) {
 		_ = s.conn.WriteControl(websocket.CloseMessage, msg, time.Now().Add(time.Second))
 		s.writeMu.Unlock()
 		_ = s.conn.Close()
-
-		s.pendingMu.Lock()
-		waiters := s.pending
-		s.pending = make(map[string]*pendingTunnelCall)
-		s.pendingMu.Unlock()
-		for _, w := range waiters {
-			select {
-			case w.ch <- TunnelFrame{Error: &TunnelRPCError{
-				Code:    errno.HostUnavailable.Code,
-				Status:  http.StatusServiceUnavailable,
-				Message: "Peer tunnel disconnected.",
-			}}:
-			default:
-			}
-		}
 	})
 }
 
@@ -143,12 +155,16 @@ type WSPeerTransport struct {
 	seq    atomic.Uint64
 	rpcSeq atomic.Uint64
 
-	mu       sync.Mutex
-	baseCtx  context.Context
-	closed   bool
-	sessions map[string]*tunnelSession
-	workers  map[string]*peerDialWorker
-	wg       sync.WaitGroup
+	mu         sync.Mutex
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+	closed     bool
+	sessions   map[string]*tunnelSession
+	workers    map[string]*peerDialWorker
+	wg         sync.WaitGroup
+
+	nonceMu    sync.Mutex
+	seenNonces map[string]time.Time
 }
 
 var _ Transport = (*WSPeerTransport)(nil)
@@ -167,9 +183,10 @@ func NewWSPeerTransport(svc *Service) *WSPeerTransport {
 			ReadBufferSize:   64 * 1024,
 			WriteBufferSize:  64 * 1024,
 		},
-		baseCtx:  context.Background(),
-		sessions: make(map[string]*tunnelSession),
-		workers:  make(map[string]*peerDialWorker),
+		baseCtx:    context.Background(),
+		sessions:   make(map[string]*tunnelSession),
+		workers:    make(map[string]*peerDialWorker),
+		seenNonces: make(map[string]time.Time),
 	}
 }
 
@@ -180,7 +197,10 @@ func (t *WSPeerTransport) Start(ctx context.Context) error {
 	if t.closed {
 		return errno.ServiceUnavailable.WithMessage("Peer WebSocket transport is closed.")
 	}
-	t.baseCtx = ctx
+	if t.baseCancel != nil {
+		t.baseCancel()
+	}
+	t.baseCtx, t.baseCancel = context.WithCancel(ctx)
 	return nil
 }
 
@@ -193,6 +213,7 @@ func (t *WSPeerTransport) Close(ctx context.Context) error {
 		return nil
 	}
 	t.closed = true
+	baseCancel := t.baseCancel
 	workers := make([]*peerDialWorker, 0, len(t.workers))
 	for _, w := range t.workers {
 		workers = append(workers, w)
@@ -205,6 +226,9 @@ func (t *WSPeerTransport) Close(ctx context.Context) error {
 	clear(t.sessions)
 	t.mu.Unlock()
 
+	if baseCancel != nil {
+		baseCancel()
+	}
 	for _, w := range workers {
 		w.cancel()
 	}
@@ -265,6 +289,13 @@ func (t *WSPeerTransport) EnsurePeerLoopAfter(peerID string, initialDelay time.D
 	go func() {
 		defer t.wg.Done()
 		defer close(w.done)
+		defer func() {
+			t.mu.Lock()
+			if t.workers[peerID] == w {
+				delete(t.workers, peerID)
+			}
+			t.mu.Unlock()
+		}()
 		t.runOutboundLoop(wCtx, peerID, w)
 	}()
 }
@@ -328,6 +359,10 @@ func (t *WSPeerTransport) SendRPC(
 	reqID := "prpc_" + strconv.FormatUint(t.rpcSeq.Add(1), 10)
 	waiter := &pendingTunnelCall{ch: make(chan TunnelFrame, 1)}
 	sess.pendingMu.Lock()
+	if sess.closed.Load() {
+		sess.pendingMu.Unlock()
+		return nil, errno.HostUnavailable.WithMessage("Paired server tunnel closed.")
+	}
 	sess.pending[reqID] = waiter
 	sess.pendingMu.Unlock()
 	defer func() {
@@ -361,6 +396,18 @@ func (t *WSPeerTransport) SendRPC(
 		}
 		return resp.Payload, nil
 	case <-sess.doneCh:
+		select {
+		case resp := <-waiter.ch:
+			if resp.Error != nil {
+				return nil, mapTunnelRPCError(resp.Error)
+			}
+			return resp.Payload, nil
+		default:
+		}
+		cc := int(sess.closeCode.Load())
+		if cc == constants.WSCloseDeviceRevoked || cc == constants.WSCloseForbidden {
+			return nil, errno.AuthForbidden.WithMessage("Peer tunnel revoked or forbidden.")
+		}
 		return nil, errno.HostUnavailable.WithMessage("Peer tunnel disconnected during RPC.")
 	case <-timer.C:
 		return nil, errno.Timeout.WithMessage(fmt.Sprintf("Peer RPC %q timed out.", method))
@@ -409,12 +456,14 @@ func mapTunnelRPCError(e *TunnelRPCError) error {
 func (t *WSPeerTransport) ServeInboundWS(ctx context.Context, r *http.Request, conn *websocket.Conn) {
 	conn.SetReadLimit(TunnelMaxFrameBytes)
 	t.mu.Lock()
-	closing := t.closed
-	t.mu.Unlock()
-	if closing {
+	if t.closed {
+		t.mu.Unlock()
 		writeCloseAndDrain(conn, constants.WSCloseGoingAway, "Server draining")
 		return
 	}
+	t.wg.Add(1)
+	t.mu.Unlock()
+	defer t.wg.Done()
 
 	rawServerID := strings.TrimSpace(r.Header.Get(peerHeaderServerID))
 	bearer, hasBearer := extractBearerToken(r.Header.Get("Authorization"))
@@ -469,13 +518,9 @@ func (t *WSPeerTransport) ServeInboundWS(ctx context.Context, r *http.Request, c
 		writeCloseAndDrain(conn, constants.WSCloseDeviceRevoked, "Peer identity mismatch")
 		return
 	}
-	if hello.TrustRevision > 0 && hello.TrustRevision != peerRow.TrustRevision {
-		// Allow lower trust_revision only when local row was freshly re-paired on
-		// this responder; reject any stale revision if local was revoked/bumped past dialer.
-		if hello.TrustRevision < peerRow.TrustRevision {
-			writeCloseAndDrain(conn, constants.WSCloseDeviceRevoked, "Stale trust_revision")
-			return
-		}
+	if hello.TrustRevision <= 0 || hello.TrustRevision != peerRow.TrustRevision {
+		writeCloseAndDrain(conn, constants.WSCloseDeviceRevoked, "Stale or invalid trust_revision")
+		return
 	}
 	if !pairing.VerifyPeerTunnelHello(
 		peerRow.PublicKey,
@@ -487,6 +532,10 @@ func (t *WSPeerTransport) ServeInboundWS(ctx context.Context, r *http.Request, c
 		hello.Signature,
 	) {
 		writeCloseAndDrain(conn, constants.WSCloseDeviceRevoked, "Invalid Ed25519 tunnel signature")
+		return
+	}
+	if !t.recordHelloNonceIfFresh(peerRow.ServerID, hello.DialerNonce, now) {
+		writeCloseAndDrain(conn, constants.WSCloseDeviceRevoked, "Replayed peer tunnel handshake nonce")
 		return
 	}
 
@@ -531,9 +580,21 @@ func (t *WSPeerTransport) ServeInboundWS(ctx context.Context, r *http.Request, c
 	if !t.attachSessionWithTieBreak(ctx, identity.ServerID, peerRow, sess) {
 		return
 	}
-	t.wg.Add(1)
-	defer t.wg.Done()
-	t.serveSession(context.WithoutCancel(ctx), peerRow.ID, sess)
+	sessionCtx, sessionCancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer sessionCancel()
+	stopAfter := t.onShutdown(sessionCancel)
+	defer stopAfter()
+	t.serveSession(sessionCtx, peerRow.ID, sess)
+}
+
+func (t *WSPeerTransport) onShutdown(fn func()) func() bool {
+	t.mu.Lock()
+	base := t.baseCtx
+	t.mu.Unlock()
+	if base == nil {
+		return func() bool { return false }
+	}
+	return context.AfterFunc(base, fn)
 }
 
 func (t *WSPeerTransport) runOutboundLoop(ctx context.Context, peerID string, w *peerDialWorker) {
@@ -688,9 +749,13 @@ func (t *WSPeerTransport) dialOnce(ctx context.Context, peerRow *model.PairedSer
 		return true, 0, err
 	}
 	if ack.ResponderServerID != peerRow.ServerID || ack.DialerServerID != identity.ServerID ||
-		ack.DialerNonce != nonce || !pairing.IsValidChallenge(ack.ResponderNonce) {
+		ack.DialerNonce != nonce || !pairing.IsValidChallenge(ack.ResponderNonce) || ack.ResponderNonce == nonce {
 		sess.closeWithCode(constants.WSCloseDeviceRevoked, "Peer hello_ack mismatch")
 		return true, 0, errors.New("peer hello_ack identity mismatch")
+	}
+	if ack.TrustRevision <= 0 || ack.TrustRevision != peerRow.TrustRevision {
+		sess.closeWithCode(constants.WSCloseDeviceRevoked, "Stale or invalid responder trust_revision")
+		return true, 0, errors.New("peer hello_ack trust_revision mismatch")
 	}
 	if !pairing.VerifyPeerTunnelAck(
 		peerRow.PublicKey,
@@ -803,20 +868,77 @@ func (t *WSPeerTransport) serveSession(ctx context.Context, peerID string, sess 
 				}
 			}
 		case FrameTypeReq:
+			t.mu.Lock()
+			if t.closed {
+				t.mu.Unlock()
+				continue
+			}
+			t.wg.Add(1)
+			t.mu.Unlock()
+
 			reqFrame := frame
 			gopool.CtxGo(ctx, func() {
+				defer t.wg.Done()
 				resp := t.svc.handleInboundTunnelRequest(ctx, peerID, sess.peerServerID, reqFrame)
 				_ = sess.writeFrame(resp)
 			})
 		}
 	}
 
-	sess.closeWithCode(constants.WSCloseNormal, "tunnel_closed")
+	closeCode := constants.WSCloseNormal
+	closeReason := "tunnel_closed"
+	if fatalAuth {
+		closeCode = constants.WSCloseDeviceRevoked
+		closeReason = "peer_revoked"
+	}
+	sess.closeWithCode(closeCode, closeReason)
 	<-hbDone
 	if t.detachIfCurrent(peerID, sess) {
 		t.svc.onPeerTunnelDisconnected(ctx, peerID)
 	}
 	return fatalAuth
+}
+
+// recordHelloNonceIfFresh records (serverID, nonce) in a bounded TTL replay
+// cache covering 2*maxHelloSkew (10 minutes). Must be called ONLY after
+// Ed25519 signature verification succeeds so unauthenticated traffic cannot
+// exhaust or poison the replay cache.
+func (t *WSPeerTransport) recordHelloNonceIfFresh(serverID, nonce string, now time.Time) bool {
+	key := serverID + "|" + nonce
+	ttl := 2 * maxHelloSkew
+
+	t.nonceMu.Lock()
+	defer t.nonceMu.Unlock()
+	if t.seenNonces == nil {
+		t.seenNonces = make(map[string]time.Time)
+	}
+	if exp, exists := t.seenNonces[key]; exists && exp.After(now) {
+		return false
+	}
+	if len(t.seenNonces) >= maxSeenHelloNonces {
+		for k, exp := range t.seenNonces {
+			if !exp.After(now) {
+				delete(t.seenNonces, k)
+			}
+		}
+		// If still at capacity under high legitimate churn, evict the earliest
+		// expiring entry so memory remains strictly bounded.
+		if len(t.seenNonces) >= maxSeenHelloNonces {
+			var oldestKey string
+			var oldestExp time.Time
+			for k, exp := range t.seenNonces {
+				if oldestKey == "" || exp.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = exp
+				}
+			}
+			if oldestKey != "" {
+				delete(t.seenNonces, oldestKey)
+			}
+		}
+	}
+	t.seenNonces[key] = now.Add(ttl)
+	return true
 }
 
 // runHeartbeatAndSleepWatchdog ticks every HeartbeatInterval (15s), enforces

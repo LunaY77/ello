@@ -9917,6 +9917,11 @@
           "inbound_token": {
             "type": "string"
           },
+          "known_trust_revision": {
+            "format": "int64",
+            "nullable": true,
+            "type": "integer"
+          },
           "public_key": {
             "type": "string"
           },

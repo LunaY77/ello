@@ -18,11 +18,13 @@
 package swarm
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal/model"
+	"github.com/LunaY77/ello/server/biz/dal/query"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
 	"github.com/LunaY77/ello/server/biz/service/orchestrate/routing"
 	"github.com/LunaY77/ello/server/pkg/errno"
@@ -195,6 +197,9 @@ type SpawnTaskInput struct {
 	Traceparent          *string
 	Tracestate           *string
 	DispatchRun          bool
+	// OnPersistedTx runs inside the same WriteTx that persists the task and
+	// dispatch, before any scheduler Run is started.
+	OnPersistedTx func(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error
 }
 
 // SpawnBatchInput captures parameters for starting a batch of delegation tasks.
@@ -241,6 +246,9 @@ type FollowupTaskInput struct {
 	Traceparent     *string
 	Tracestate      *string
 	DispatchRun     bool
+	// OnPersistedTx runs inside the same WriteTx that persists the followup
+	// dispatch, before any scheduler Run is started.
+	OnPersistedTx func(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error
 }
 
 // ReassignTaskInput captures parameters for reassigning a task (compatibility

@@ -257,6 +257,17 @@ func (s *Service) Join(
 	myInboundHash := ComputePeerTokenHash(myInboundToken)
 	codeHash := pairing.ComputeCodeHash(parsed.Code)
 
+	// Read any existing local trust_revision for this peer fingerprint so both
+	// peers negotiate one identical monotonic trust_revision on re-pair after
+	// revocation without split-brain.
+	var knownLocalRev int64
+	if prevPeer, qErr := s.db.ReaderQuery.PairedServer.WithContext(ctx).
+		Where(s.db.ReaderQuery.PairedServer.Fingerprint.Eq(parsed.Fingerprint)).
+		Order(s.db.ReaderQuery.PairedServer.TrustRevision.Desc()).
+		First(); qErr == nil && prevPeer != nil && prevPeer.TrustRevision > 0 {
+		knownLocalRev = prevPeer.TrustRevision
+	}
+
 	epForSig := ""
 	if advEndpoint != nil {
 		epForSig = *advEndpoint
@@ -269,18 +280,24 @@ func (s *Service) Join(
 		challenge,
 		epForSig,
 		myInboundHash,
+		knownLocalRev,
 	)
 
+	var knownRevPtr *int64
+	if knownLocalRev > 0 {
+		knownRevPtr = &knownLocalRev
+	}
 	exReq := &peermodel.PeerExchangeRequest{
-		Code:         parsed.Code,
-		ServerId:     identity.ServerID,
-		ServerName:   identity.ServerName,
-		PublicKey:    identity.ServerPublicKey,
-		Challenge:    challenge,
-		Endpoint:     advEndpoint,
-		InboundToken: myInboundToken,
-		Signature:    sig,
-		Bots:         s.collectLocalBotSummaries(ctx),
+		Code:               parsed.Code,
+		ServerId:           identity.ServerID,
+		ServerName:         identity.ServerName,
+		PublicKey:          identity.ServerPublicKey,
+		Challenge:          challenge,
+		Endpoint:           advEndpoint,
+		InboundToken:       myInboundToken,
+		Signature:          sig,
+		Bots:               s.collectLocalBotSummaries(ctx),
+		KnownTrustRevision: knownRevPtr,
 	}
 	exResp, err := s.postRemotePeerExchange(ctx, parsed.Endpoint, exReq)
 	if err != nil {
@@ -290,6 +307,9 @@ func (s *Service) Join(
 
 	if strings.TrimSpace(exResp.GetServerId()) == "" || exResp.GetServerId() == identity.ServerID {
 		return nil, errno.AuthPairingInvalid.WithMessage("Remote peer returned invalid server_id.")
+	}
+	if exResp.GetTrustRevision() <= 0 || exResp.GetTrustRevision() <= knownLocalRev {
+		return nil, errno.AuthPairingInvalid.WithMessage("Remote peer returned stale or invalid trust_revision.")
 	}
 	respTokenHash := ComputePeerTokenHash(exResp.GetInboundToken())
 	if !pairing.VerifyPeerExchangeResp(
@@ -338,7 +358,7 @@ func (s *Service) Join(
 			transportHint:       parsed.TransportHint,
 			inboundTokenHash:    myInboundHash,
 			outboundTokenCipher: outboundCipher,
-			minTrustRevision:    max(exResp.GetTrustRevision(), 1),
+			exactTrustRevision:  exResp.GetTrustRevision(),
 			cachedBotsJSON:      botsJSON,
 			nowISO:              nowISO,
 		})
@@ -465,6 +485,11 @@ func (s *Service) Exchange(
 		return nil, errno.AuthPairingInvalid
 	}
 
+	knownRemoteRev := req.GetKnownTrustRevision()
+	if knownRemoteRev < 0 {
+		return nil, errno.AuthPairingInvalid
+	}
+
 	codeHash := pairing.ComputeCodeHash(code)
 	initTokHash := ComputePeerTokenHash(initInboundTok)
 	initFP, validSig := pairing.VerifyPeerExchangeInit(
@@ -474,6 +499,7 @@ func (s *Service) Exchange(
 		challenge,
 		epForSig,
 		initTokHash,
+		knownRemoteRev,
 		initSig,
 	)
 	if !validSig {
@@ -553,7 +579,7 @@ func (s *Service) Exchange(
 			transportHint:       sessRow.TransportHint,
 			inboundTokenHash:    myInboundHash,
 			outboundTokenCipher: outboundCipher,
-			minTrustRevision:    1,
+			knownRemoteTrustRev: knownRemoteRev,
 			cachedBotsJSON:      botsJSON,
 			tailscaleNode:       tailscaleNode,
 			nowISO:              nowISO,
@@ -648,7 +674,8 @@ type upsertPeerParams struct {
 	transportHint       string
 	inboundTokenHash    string
 	outboundTokenCipher string
-	minTrustRevision    int64
+	knownRemoteTrustRev int64
+	exactTrustRevision  int64
 	cachedBotsJSON      string
 	tailscaleNode       *string
 	nowISO              string
@@ -682,7 +709,13 @@ func (s *Service) upsertPairedServerInTx(
 		if idErr != nil {
 			return nil, idErr
 		}
-		rev := max(p.minTrustRevision, int64(1))
+		rev := int64(1)
+		switch {
+		case p.exactTrustRevision > 0:
+			rev = p.exactTrustRevision
+		case p.knownRemoteTrustRev > 0:
+			rev = p.knownRemoteTrustRev + 1
+		}
 		row := &model.PairedServer{
 			ID:                  peerID,
 			ServerID:            p.serverID,
@@ -708,7 +741,13 @@ func (s *Service) upsertPairedServerInTx(
 		return row, nil
 	}
 
-	nextRev := max(existing.TrustRevision+1, p.minTrustRevision)
+	nextRev := max(existing.TrustRevision, p.knownRemoteTrustRev) + 1
+	if p.exactTrustRevision > 0 {
+		if p.exactTrustRevision <= existing.TrustRevision {
+			return nil, errno.AuthPairingInvalid.WithMessage("Negotiated trust_revision did not advance past local revision.")
+		}
+		nextRev = p.exactTrustRevision
+	}
 	existing.Name = p.name
 	existing.PublicKey = p.publicKey
 	existing.Fingerprint = p.fingerprint

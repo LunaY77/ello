@@ -121,6 +121,7 @@ type Service struct {
 	lifecycleMu sync.Mutex
 	started     bool
 	closed      bool
+	bgCtx       context.Context
 	bgCancel    context.CancelFunc
 	bgWg        sync.WaitGroup
 }
@@ -252,6 +253,7 @@ func (s *Service) Start(ctx context.Context) error {
 	}
 	s.started = true
 	bgCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.bgCtx = bgCtx
 	s.bgCancel = cancel
 	s.lifecycleMu.Unlock()
 
@@ -423,6 +425,7 @@ func unmarshalCachedBotsJSON(raw string) []*peermodel.PeerCachedBotSummary {
 
 func (s *Service) runMaintenanceTick(ctx context.Context) {
 	now := s.nowFunc()
+	_ = s.expireDueOutboxItems(ctx, "", dal.FormatISO(now))
 	_ = s.SweepExpiredLinks(ctx, now)
 	_ = s.PruneMutationReceipts(ctx, now)
 

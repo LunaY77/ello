@@ -55,6 +55,7 @@ type spawnPersistParams struct {
 	waitNote         *string
 	traceparent      *string
 	tracestate       *string
+	onPersistedTx    func(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error
 }
 
 type fencedUpdateParams struct {
@@ -246,6 +247,11 @@ func (s *Service) persistSpawnedTask(
 				Patch:    botMessageOutboxPatch{Kind: "task", Status: "pending"},
 			},
 		)
+		if p.onPersistedTx != nil {
+			if cbErr := p.onPersistedTx(ctx, tx, taskRow, dispatchRow); cbErr != nil {
+				return nil, cbErr
+			}
+		}
 		return events, nil
 	})
 	if err != nil {
@@ -478,6 +484,11 @@ func (s *Service) persistFollowup(
 				Patch:    botMessageOutboxPatch{Kind: "handoff", Status: "pending"},
 			},
 		)
+		if in.OnPersistedTx != nil {
+			if cbErr := in.OnPersistedTx(ctx, tx, updatedTask, newDispatch); cbErr != nil {
+				return nil, cbErr
+			}
+		}
 		return events, nil
 	})
 	if err != nil {

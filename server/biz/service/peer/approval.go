@@ -23,6 +23,14 @@ const (
 	PeerAskDecisionDeny        = "deny"
 )
 
+func (s *Service) hasGlobalAlwaysAllow(ctx context.Context, peerFingerprint string) bool {
+	pa := s.db.ReaderQuery.PeerAllowance
+	row, err := pa.WithContext(ctx).
+		Where(pa.PeerFingerprint.Eq(peerFingerprint), pa.LocalBotID.Eq("*")).
+		First()
+	return err == nil && row != nil && row.Policy == policyAlwaysAllow
+}
+
 func (s *Service) lookupInboundPolicy(ctx context.Context, peerFingerprint, localBotID string) string {
 	pa := s.db.ReaderQuery.PeerAllowance
 	if localBotID != "" {
@@ -143,9 +151,43 @@ func (s *Service) ResolvePeerAskInbox(
 	if s.cfg.Inbox == nil {
 		return nil, errno.ServiceUnavailable.WithMessage("Inbox service is not configured.")
 	}
+
+	var reqDec struct {
+		Decision      string `json:"decision"`
+		RememberScope string `json:"remember_scope"`
+	}
+	if rawDec, mErr := marshalAnyJSON(in.Decision); mErr == nil {
+		_ = json.Unmarshal(rawDec, &reqDec)
+	}
+	wantsApprove := reqDec.Decision != PeerAskDecisionDeny
+
+	pl := s.db.ReaderQuery.PeerLink
+	link, linkErr := pl.WithContext(ctx).Where(pl.InboxItemID.Eq(itemID)).First()
+	if linkErr != nil && !errors.Is(linkErr, gorm.ErrRecordNotFound) {
+		return nil, linkErr
+	}
+	var peerRow *model.PairedServer
+	if link != nil {
+		pr, pErr := s.db.ReaderQuery.PairedServer.WithContext(ctx).
+			Where(s.db.ReaderQuery.PairedServer.ID.Eq(link.PeerID)).
+			First()
+		if pErr != nil && !errors.Is(pErr, gorm.ErrRecordNotFound) {
+			return nil, pErr
+		}
+		peerRow = pr
+		// Pre-check revocation BEFORE mutating inbox_items so approving a card
+		// from a revoked peer fails closed without leaving an approved card.
+		if wantsApprove && (peerRow == nil || peerRow.RevokedAt != nil) {
+			return nil, errno.AuthForbidden.WithMessage("Paired server has been revoked; cannot approve deferred request.")
+		}
+	}
+
 	res, err := s.cfg.Inbox.Resolve(ctx, itemID, in)
 	if err != nil {
 		return nil, err
+	}
+	if link == nil || peerRow == nil {
+		return res, nil
 	}
 
 	var parsedDec struct {
@@ -153,21 +195,6 @@ func (s *Service) ResolvePeerAskInbox(
 		RememberScope string `json:"remember_scope"`
 	}
 	_ = json.Unmarshal(res.Resolution, &parsedDec)
-
-	pl := s.db.ReaderQuery.PeerLink
-	link, err := pl.WithContext(ctx).Where(pl.InboxItemID.Eq(itemID)).First()
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return res, nil
-		}
-		return nil, err
-	}
-	peerRow, err := s.db.ReaderQuery.PairedServer.WithContext(ctx).
-		Where(s.db.ReaderQuery.PairedServer.ID.Eq(link.PeerID)).
-		First()
-	if err != nil || peerRow == nil {
-		return res, nil
-	}
 
 	now := s.nowFunc()
 	nowISO := dal.FormatISO(now)
@@ -178,24 +205,37 @@ func (s *Service) ResolvePeerAskInbox(
 		if link.LocalBotID != nil && strings.TrimSpace(*link.LocalBotID) != "" {
 			targetBotID = strings.TrimSpace(*link.LocalBotID)
 		}
-		_ = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			_, aErr := s.upsertAllowanceInTx(ctx, tx, peerRow.Fingerprint, targetBotID, policyAlwaysAllow, nowISO)
+		if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+			freshPeer, qErr := tx.PairedServer.WithContext(ctx).
+				Where(tx.PairedServer.ID.Eq(peerRow.ID)).
+				First()
+			if qErr != nil {
+				return nil, qErr
+			}
+			if freshPeer.RevokedAt != nil {
+				return nil, errno.AuthForbidden.WithMessage("Paired server was revoked; cannot grant always_allow.")
+			}
+			_, aErr := s.upsertAllowanceInTx(ctx, tx, freshPeer.Fingerprint, targetBotID, policyAlwaysAllow, nowISO)
 			return nil, aErr
-		})
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	if !isApproved {
-		_ = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 			errCode := errno.AuthForbidden.Code
 			errMsg := "Remote peer request was denied by host owner."
-			_, _ = tx.PeerLink.WithContext(ctx).
+			if _, uErr := tx.PeerLink.WithContext(ctx).
 				Where(tx.PeerLink.ID.Eq(link.ID)).
 				UpdateSimple(
 					tx.PeerLink.State.Value("failed"),
 					tx.PeerLink.ErrorCode.Value(errCode),
 					tx.PeerLink.ErrorMessage.Value(errMsg),
 					tx.PeerLink.UpdatedAt.Value(nowISO),
-				)
+				); uErr != nil {
+				return nil, uErr
+			}
 			switch link.Kind {
 			case "delegate":
 				var wire peerDelegateStartWire
@@ -240,19 +280,24 @@ func (s *Service) ResolvePeerAskInbox(
 				}
 			}
 			return nil, nil
-		})
+		}); err != nil {
+			return nil, err
+		}
 		s.TriggerOutboxDrain(ctx, peerRow.ID)
 		return res, nil
 	}
 
-	// Approved: execute the deferred inbound mail or delegation now.
-	if peerRow.RevokedAt != nil {
+	// Re-check latest revocation status before executing the deferred request.
+	freshPeer, pErr := s.db.ReaderQuery.PairedServer.WithContext(ctx).
+		Where(s.db.ReaderQuery.PairedServer.ID.Eq(peerRow.ID)).
+		First()
+	if pErr != nil || freshPeer == nil || freshPeer.RevokedAt != nil {
 		return nil, errno.AuthForbidden.WithMessage("Paired server has been revoked; cannot execute deferred request.")
 	}
 	if link.StopOwed != 0 || link.State == "cancelled" {
 		return res, nil
 	}
-	if execErr := s.executeApprovedInboundLink(ctx, peerRow, link); execErr != nil {
+	if execErr := s.executeApprovedInboundLink(ctx, freshPeer, link); execErr != nil {
 		return nil, execErr
 	}
 	return res, nil

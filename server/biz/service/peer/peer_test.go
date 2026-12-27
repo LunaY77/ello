@@ -2,6 +2,7 @@ package peer
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
+	"github.com/LunaY77/ello/server/pkg/pairing"
 )
 
 func openTestPeerService(t *testing.T, clock *syncClock, maxOutbox int) (*Service, *dal.DBPair) {
@@ -187,6 +189,13 @@ func TestSanitizePeerPlainTextAntiInjection(t *testing.T) {
 			singleLine: true,
 			wantHas:    "Visit",
 			wantNotHas: []string{"https://attacker.example", "http://10.0.0.1"},
+		},
+		{
+			name:       "strips case-insensitive dangerous schemes and unicode Cf bidi controls",
+			input:      "Check JAVASCRIPT:alert(1) DATA:text/html,x VbScript:msg \u202e\u200b\u2066safe",
+			singleLine: true,
+			wantHas:    "safe",
+			wantNotHas: []string{"JAVASCRIPT:", "DATA:", "VbScript:", "\u202e", "\u200b", "\u2066"},
 		},
 	}
 
@@ -403,4 +412,582 @@ func TestTunnelSleepJumpWatchdogSynctest(t *testing.T) {
 			t.Fatal("expected tunnelSession to be closed after sleep-jump detection")
 		}
 	})
+}
+
+func TestValidateProxyPathAndQuerySecurity(t *testing.T) {
+	allowed := []struct {
+		raw  string
+		want string
+	}{
+		{"/v1/bots", "/v1/bots"},
+		{"/v1/bots?limit=20&enabled=true", "/v1/bots?limit=20&enabled=true"},
+		{"/v1/sessions/sess_123/messages", "/v1/sessions/sess_123/messages"},
+		{"/v1/health", "/v1/health"},
+	}
+	for _, tc := range allowed {
+		got, err := ValidateProxyPathAndQuery(tc.raw)
+		if err != nil {
+			t.Fatalf("expected %q allowed, got err: %v", tc.raw, err)
+		}
+		if got != tc.want {
+			t.Fatalf("ValidateProxyPathAndQuery(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	denied := []string{
+		"",
+		"/healthz",
+		"http://127.0.0.1/v1/bots",
+		"//127.0.0.1/v1/bots",
+		"/v1/peers",
+		"/v1/peers/psrv_123",
+		"/v1/peers/codes",
+		"/v1/pairing",
+		"/v1/pairing/codes",
+		"/v1/pairing/exchange",
+		"/v1/devices",
+		"/v1/devices/dev_1",
+		"/v1/inbox",
+		"/v1/inbox/inb_1/resolve",
+		"/v1/approvals",
+		"/v1/approvals/inb_1/resolve",
+		"/v1/settings",
+		"/v1/settings/global-rules",
+		"/v1/INBOX/inb_1/resolve",
+		"/v1/bots/../inbox/inb_1/resolve",
+		"/v1/bots/%2e%2e/inbox/inb_1/resolve",
+		"/v1/bots/%2E%2E/peers",
+		"/v1/%69nbox/inb_1/resolve",
+		"/v1/bots//inbox",
+		"/v1/bots/%2f..%2fdevices",
+		"/v1/bots\\..\\settings",
+		"/v1/bots/%5csettings",
+		"/v1/bots\x00/inbox",
+		"/v1/bots#frag",
+	}
+	for _, raw := range denied {
+		got, err := ValidateProxyPathAndQuery(raw)
+		if !errors.Is(err, errno.AuthForbidden) {
+			t.Fatalf("expected 403 auth.forbidden for %q, got path=%q err=%v", raw, got, err)
+		}
+	}
+}
+
+func TestConcurrentIdempotentReceiptRollsBackDuplicateTx(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 100)
+	peerRow := seedPairedServer(t, pair, "srv_race", "race-peer", "sha256:fprace")
+	ctx := context.Background()
+
+	// Both callers pass the initial reader check simultaneously via a barrier
+	// before entering WriteTx, forcing one WriteTx to hit UNIQUE on
+	// peer_mutation_receipts and roll back its duplicate peer_links insert.
+	startBarrier := make(chan struct{})
+	var readyWG sync.WaitGroup
+	readyWG.Add(2)
+
+	rawPayload := json.RawMessage(`{"request_id":"req_concurrent_1","body":"once"}`)
+	runOne := func(idx int) (json.RawMessage, error) {
+		return svc.ExecuteIdempotentMutation(ctx, "srv_race", "req_concurrent_1", rpcMethodMailDeliver, rawPayload,
+			func(ctx context.Context, payloadHash string) (json.RawMessage, error) {
+				readyWG.Done()
+				<-startBarrier
+				linkID, err := constants.NewPrefixedID(constants.PrefixPeerLink)
+				if err != nil {
+					return nil, err
+				}
+				nowISO := dal.FormatISO(clk.Now())
+				var out json.RawMessage
+				wErr := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+					if err := tx.PeerLink.WithContext(ctx).Create(&model.PeerLink{
+						ID:              linkID,
+						PeerID:          peerRow.ID,
+						PeerServerID:    peerRow.ServerID,
+						Direction:       "inbound",
+						Kind:            "mail",
+						OriginHop:       1,
+						ConversationKey: "conv_concurrent_1",
+						State:           "running",
+						Freshness:       freshnessLive,
+						PayloadJSON:     "{}",
+						CreatedAt:       nowISO,
+						UpdatedAt:       nowISO,
+					}); err != nil {
+						return nil, err
+					}
+					rr, rErr := svc.WriteReceiptInTx(ctx, tx, "srv_race", "req_concurrent_1", rpcMethodMailDeliver, payloadHash, map[string]any{"winner": idx, "link_id": linkID}, clk.Now())
+					if rErr != nil {
+						return nil, rErr
+					}
+					out = rr
+					return nil, nil
+				})
+				return out, wErr
+			})
+	}
+
+	type result struct {
+		raw json.RawMessage
+		err error
+	}
+	resCh := make(chan result, 2)
+	for i := range 2 {
+		go func(idx int) {
+			r, err := runOne(idx)
+			resCh <- result{raw: r, err: err}
+		}(i)
+	}
+	readyWG.Wait()
+	close(startBarrier)
+
+	r1 := <-resCh
+	r2 := <-resCh
+	if r1.err != nil || r2.err != nil {
+		t.Fatalf("expected both concurrent idempotent calls to succeed, got err1=%v err2=%v", r1.err, r2.err)
+	}
+	if string(r1.raw) != string(r2.raw) {
+		t.Fatalf("expected identical cached receipt response, got %s vs %s", r1.raw, r2.raw)
+	}
+	linkCnt, err := pair.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(pair.ReaderQuery.PeerLink.ConversationKey.Eq("conv_concurrent_1")).
+		Count()
+	if err != nil {
+		t.Fatalf("count peer_links: %v", err)
+	}
+	if linkCnt != 1 {
+		t.Fatalf("expected exactly 1 committed peer_links row after duplicate tx rollback, got %d", linkCnt)
+	}
+}
+
+func TestOfflineOutboxExpirationConvergesShadowTask(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 16)
+	peerRow := seedPairedServer(t, pair, "srv_offline_exp", "offline-exp", "sha256:fpexp")
+	ctx := context.Background()
+	nowISO := dal.FormatISO(clk.Now())
+
+	// Seed a local bot + session + queued_offline shadow delegation_task + peer_link + peer_outbox.
+	botID := "bot_offline_exp_1"
+	sessID := "sess_offline_exp_1"
+	taskID := "task_offline_exp_1"
+	linkID, _ := constants.NewPrefixedID(constants.PrefixPeerLink)
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "ExpLead", NameKey: "explead",
+			DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
+			Enabled: 1, Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessID, BotID: botID, SessionKind: "home", Title: "Home",
+			HarnessID: "native", Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+			ID: taskID, SwarmID: "swm_exp_1", CoordinatorSessionID: sessID, OriginBotID: &botID,
+			Title: "Queued task that expires offline", SpecJSON: "{}", Status: "pending",
+			MaxAttempts: 1, Depth: 1, Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.PeerLink.WithContext(ctx).Create(&model.PeerLink{
+			ID: linkID, PeerID: peerRow.ID, PeerServerID: peerRow.ServerID,
+			Direction: "outbound", Kind: "delegate", OriginHop: 0,
+			ConversationKey: linkID, LocalRefID: taskID, LocalBotID: &botID, LocalSessionID: &sessID,
+			RemoteBotRef: "win-worker", State: "queued_offline", Freshness: freshnessUnverifiable,
+			PayloadJSON: "{}", CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		_, oErr := svc.EnqueueOutboxInTx(ctx, tx, OutboxEnqueueInput{
+			PeerID:          peerRow.ID,
+			ConversationKey: linkID,
+			RequestID:       "req_exp_1",
+			Method:          rpcMethodDelegateStart,
+			Payload:         map[string]any{"task_id": taskID},
+			TTL:             1 * time.Hour,
+		}, clk.Now())
+		return nil, oErr
+	}); err != nil {
+		t.Fatalf("seed offline queued task: %v", err)
+	}
+
+	// Advance clock past 1h TTL while peer remains OFFLINE and run maintenance tick.
+	clk.Advance(2 * time.Hour)
+	svc.runMaintenanceTick(ctx)
+
+	outRow, err := pair.ReaderQuery.PeerOutbox.WithContext(ctx).
+		Where(pair.ReaderQuery.PeerOutbox.ConversationKey.Eq(linkID)).First()
+	if err != nil || outRow.Status != OutboxStatusExpired {
+		t.Fatalf("expected peer_outbox status=expired while peer offline, got row=%+v err=%v", outRow, err)
+	}
+	linkRow, err := pair.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(pair.ReaderQuery.PeerLink.ID.Eq(linkID)).First()
+	if err != nil || linkRow.State != "failed" {
+		t.Fatalf("expected peer_links state=failed on offline TTL expiry, got row=%+v err=%v", linkRow, err)
+	}
+	taskRow, err := pair.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(pair.ReaderQuery.DelegationTask.ID.Eq(taskID)).First()
+	if err != nil || taskRow.Status != "failed" {
+		t.Fatalf("expected shadow delegation_tasks status=failed on offline TTL expiry, got row=%+v err=%v", taskRow, err)
+	}
+}
+
+func TestWSPeerTransportServeInboundConcurrentCloseRace(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	svc, _ := openTestPeerService(t, clk, 16)
+	wst := NewWSPeerTransport(svc)
+	if err := wst.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	enteredCh := make(chan struct{}, 16)
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		select {
+		case enteredCh <- struct{}{}:
+		default:
+		}
+		wst.ServeInboundWS(r.Context(), r, c)
+	}))
+	t.Cleanup(srv.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	var dialWG sync.WaitGroup
+	for range 12 {
+		dialWG.Add(1)
+		go func() {
+			defer dialWG.Done()
+			c, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if err == nil && c != nil {
+				_, _, _ = c.ReadMessage()
+				_ = c.Close()
+			}
+		}()
+	}
+
+	<-enteredCh
+	closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := wst.Close(closeCtx); err != nil {
+		t.Fatalf("concurrent Close returned error: %v", err)
+	}
+	dialWG.Wait()
+}
+
+func TestWSPeerTransportReplayNonceRejection(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 16)
+	wst := NewWSPeerTransport(svc)
+	if err := wst.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = wst.Close(ctx)
+	})
+
+	srvIdentity, err := svc.ensureIdentity()
+	if err != nil {
+		t.Fatalf("ensureIdentity: %v", err)
+	}
+	dialerPub, dialerPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	dialerFP, err := pairing.ComputePublicKeyFingerprint(dialerPub)
+	if err != nil {
+		t.Fatalf("ComputePublicKeyFingerprint: %v", err)
+	}
+	const dialerToken = "ept_replay_test_token_0123456789abcdef"
+	nowISO := dal.FormatISO(clk.Now())
+	if err := pair.WriterQuery.PairedServer.WithContext(context.Background()).Create(&model.PairedServer{
+		ID:               "psrv_replay_1",
+		ServerID:         "srv_replay_dialer",
+		Name:             "replay-dialer",
+		PublicKey:        pairing.B64URLEncodeNoPad(dialerPub),
+		Fingerprint:      dialerFP,
+		TransportHint:    "direct",
+		InboundTokenHash: ComputePeerTokenHash(dialerToken),
+		TrustRevision:    1,
+		CapabilitiesJSON: `["peer"]`,
+		CachedBotsJSON:   `[]`,
+		CreatedAt:        nowISO,
+		UpdatedAt:        nowISO,
+	}); err != nil {
+		t.Fatalf("seed replay peer: %v", err)
+	}
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, uErr := upgrader.Upgrade(w, r, nil)
+		if uErr != nil {
+			return
+		}
+		wst.ServeInboundWS(r.Context(), r, c)
+	}))
+	t.Cleanup(srv.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	hdr := http.Header{
+		"Authorization":         []string{"Bearer " + dialerToken},
+		"X-Ello-Peer-Server-ID": []string{"srv_replay_dialer"},
+	}
+
+	// Build ONE signed hello frame and attempt to use it twice within the 5m skew window.
+	nonce, err := GenerateChallenge128()
+	if err != nil {
+		t.Fatalf("GenerateChallenge128: %v", err)
+	}
+	tsMS := clk.Now().UnixMilli()
+	sig := pairing.SignPeerTunnelHello(dialerPriv, "srv_replay_dialer", srvIdentity.ServerID, 1, tsMS, nonce)
+	helloPayload, _ := json.Marshal(TunnelHelloPayload{
+		DialerServerID:  "srv_replay_dialer",
+		TargetServerID:  srvIdentity.ServerID,
+		TrustRevision:   1,
+		TimestampUnixMS: tsMS,
+		DialerNonce:     nonce,
+		Signature:       sig,
+	})
+	frame := TunnelFrame{
+		Type:      FrameTypeHello,
+		TrustRev:  1,
+		Timestamp: tsMS,
+		Payload:   helloPayload,
+	}
+
+	// First handshake succeeds with hello_ack.
+	c1, resp1, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if resp1 != nil && resp1.Body != nil {
+		_ = resp1.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("first dial: %v", err)
+	}
+	if err := c1.WriteJSON(frame); err != nil {
+		t.Fatalf("write first hello: %v", err)
+	}
+	var ackFrame TunnelFrame
+	if err := c1.ReadJSON(&ackFrame); err != nil || ackFrame.Type != FrameTypeHelloAck {
+		t.Fatalf("expected hello_ack on first handshake, got type=%q err=%v", ackFrame.Type, err)
+	}
+	_ = c1.Close()
+
+	// Replay the EXACT same signed hello frame 1 minute later -> MUST be rejected with 4401!
+	clk.Advance(1 * time.Minute)
+	c2, resp2, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if resp2 != nil && resp2.Body != nil {
+		_ = resp2.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("replay dial: %v", err)
+	}
+	if err := c2.WriteJSON(frame); err != nil {
+		t.Fatalf("write replayed hello: %v", err)
+	}
+	_, _, replayReadErr := c2.ReadMessage()
+	_ = c2.Close()
+	if !websocket.IsCloseError(replayReadErr, constants.WSCloseDeviceRevoked) {
+		t.Fatalf("expected WS 4401 close on replayed hello nonce, got %v", replayReadErr)
+	}
+}
+
+func TestWSPeerTransportTieBreakAndInFlightRPCCleanup(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 16)
+	wst := NewWSPeerTransport(svc)
+	if err := wst.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = wst.Close(ctx)
+	})
+
+	// Seed peer with ServerID > localServerID so local prefers OUTBOUND on tie-break.
+	peerRow := seedPairedServer(t, pair, "srv_zzzz_remote", "remote-z", "sha256:fpz")
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		// Hold connection open without replying to RPC requests so SendRPC stays in-flight.
+		for {
+			if _, _, err := c.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	dialPair := func() *websocket.Conn {
+		c, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err != nil {
+			t.Fatalf("dial ws: %v", err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+
+	// Attach preferred outbound winner first.
+	winner := newTunnelSession("ptun_winner", peerRow.ID, peerRow.ServerID, 1, true, dialPair(), clk.Now())
+	if !wst.attachSessionWithTieBreak(context.Background(), "srv_aaaa_local", peerRow, winner) {
+		t.Fatal("expected winner session to attach")
+	}
+
+	// Attempt to attach non-preferred inbound loser -> rejected by tie-break,
+	// and detaching loser MUST NOT erase winner from sessions[peerRow.ID]!
+	loser := newTunnelSession("ptun_loser", peerRow.ID, peerRow.ServerID, 1, false, dialPair(), clk.Now())
+	if wst.attachSessionWithTieBreak(context.Background(), "srv_aaaa_local", peerRow, loser) {
+		t.Fatal("expected inbound loser session to be superseded by outbound winner")
+	}
+	if wst.detachIfCurrent(peerRow.ID, loser) {
+		t.Fatal("detachIfCurrent must return false for superseded loser session")
+	}
+	if !wst.IsOnline(peerRow.ID) {
+		t.Fatal("winner session must remain online after loser closed")
+	}
+
+	// Launch an in-flight SendRPC on winner, then immediately kick via StopPeerLoop(4401).
+	// The blocked SendRPC MUST wake promptly with errno.AuthForbidden (zero goroutine hang).
+	rpcErrCh := make(chan error, 1)
+	go func() {
+		_, err := wst.SendRPC(context.Background(), peerRow.ID, TunnelChannelPeer, "peer.bots.sync", json.RawMessage(`{}`), 30*time.Second)
+		rpcErrCh <- err
+	}()
+
+	// Wait until the pending call is registered on winner.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		winner.pendingMu.Lock()
+		n := len(winner.pending)
+		winner.pendingMu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	kicked := wst.StopPeerLoop(peerRow.ID, constants.WSCloseDeviceRevoked, "Peer revoked")
+	if kicked != 1 {
+		t.Fatalf("expected kicked=1, got %d", kicked)
+	}
+	select {
+	case rpcErr := <-rpcErrCh:
+		if !errors.Is(rpcErr, errno.AuthForbidden) {
+			t.Fatalf("expected in-flight SendRPC to wake with errno.AuthForbidden on 4401 kick, got %v", rpcErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight SendRPC hung after StopPeerLoop(4401)")
+	}
+}
+
+func TestLateDelegateEventAfterGraceExpiryPreservesTerminalState(t *testing.T) {
+	clk := newSyncClock(time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC))
+	svc, pair := openTestPeerService(t, clk, 16)
+	peerRow := seedPairedServer(t, pair, "srv_late_worker", "late-worker", "sha256:fplate")
+	ctx := context.Background()
+	nowISO := dal.FormatISO(clk.Now())
+	deadlineISO := dal.FormatISO(clk.Now().Add(3 * time.Hour))
+
+	botID := "bot_late_mono_1"
+	sessID := "sess_late_mono_1"
+	taskID := "task_late_mono_1"
+	linkID, _ := constants.NewPrefixedID(constants.PrefixPeerLink)
+	if err := pair.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.Bot.WithContext(ctx).Create(&model.Bot{
+			ID: botID, Name: "MonoLead", NameKey: "monolead",
+			DefaultHarnessID: "native", DefaultEffort: "medium", DefaultPermissionMode: "accept_edits",
+			Enabled: 1, Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.Session.WithContext(ctx).Create(&model.Session{
+			ID: sessID, BotID: botID, SessionKind: "home", Title: "Home",
+			HarnessID: "native", Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		if err := tx.DelegationTask.WithContext(ctx).Create(&model.DelegationTask{
+			ID: taskID, SwarmID: "swm_mono_1", CoordinatorSessionID: sessID, OriginBotID: &botID,
+			Title: "Task that times out during 3h lid-sleep", SpecJSON: "{}", Status: "running",
+			MaxAttempts: 1, Depth: 1, Revision: 1, CreatedAt: nowISO, UpdatedAt: nowISO,
+		}); err != nil {
+			return nil, err
+		}
+		return nil, tx.PeerLink.WithContext(ctx).Create(&model.PeerLink{
+			ID: linkID, PeerID: peerRow.ID, PeerServerID: peerRow.ServerID,
+			Direction: "outbound", Kind: "delegate", OriginHop: 0,
+			ConversationKey: linkID, LocalRefID: taskID, LocalBotID: &botID, LocalSessionID: &sessID,
+			RemoteBotRef: "win-worker", State: "running", Freshness: freshnessUnverifiable,
+			ReconnectDeadlineAt: &deadlineISO,
+			PayloadJSON:         "{}", CreatedAt: nowISO, UpdatedAt: nowISO,
+		})
+	}); err != nil {
+		t.Fatalf("seed running task: %v", err)
+	}
+
+	// 1. Advance 4h past the 3h lid-sleep grace deadline -> SweepExpiredLinks fails task & link.
+	clk.Advance(4 * time.Hour)
+	if err := svc.SweepExpiredLinks(ctx, clk.Now()); err != nil {
+		t.Fatalf("SweepExpiredLinks: %v", err)
+	}
+
+	// 2. Five hours later, remote opens lid and delivers late "completed" AND out-of-order "running" events.
+	clk.Advance(1 * time.Hour)
+	for _, ev := range []peerDelegateEventWire{
+		{
+			RequestID:       "req_late_complete_1",
+			InitiatorLinkID: linkID,
+			InitiatorTaskID: taskID,
+			Status:          "completed",
+			Summary:         "Finished 5 hours later",
+		},
+		{
+			RequestID:       "req_late_running_2",
+			InitiatorLinkID: linkID,
+			InitiatorTaskID: taskID,
+			Status:          "running",
+			Summary:         "Stale progress",
+		},
+	} {
+		raw, _ := json.Marshal(ev)
+		ackRaw, err := svc.handleInboundDelegateEvent(ctx, peerRow, raw)
+		if err != nil {
+			t.Fatalf("late %s event should ack cleanly without error, got %v", ev.Status, err)
+		}
+		if !strings.Contains(string(ackRaw), `"ignored_stale":true`) {
+			t.Fatalf("expected ignored_stale=true ack for late %s event, got %s", ev.Status, ackRaw)
+		}
+	}
+
+	// Verify BOTH peer_links and delegation_tasks remained monotonically failed!
+	linkRow, err := pair.ReaderQuery.PeerLink.WithContext(ctx).
+		Where(pair.ReaderQuery.PeerLink.ID.Eq(linkID)).First()
+	if err != nil || linkRow.State != "failed" {
+		t.Fatalf("expected peer_links.state to stay 'failed', got %+v err=%v", linkRow, err)
+	}
+	taskRow, err := pair.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(pair.ReaderQuery.DelegationTask.ID.Eq(taskID)).First()
+	if err != nil || taskRow.Status != "failed" {
+		t.Fatalf("expected delegation_tasks.status to stay 'failed', got %+v err=%v", taskRow, err)
+	}
 }

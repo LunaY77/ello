@@ -373,7 +373,11 @@ func makeLocalPeerProxyDispatcher(b *domainBundle, apiToken string) peersvc.Loca
 		if baseURL == "" {
 			return 0, nil, nil, errno.ServiceUnavailable.WithMessage("Local control-plane URL is unavailable.")
 		}
-		targetURL := strings.TrimRight(baseURL, "/") + pathAndQuery
+		cleanPathAndQuery, pathErr := peersvc.ValidateProxyPathAndQuery(pathAndQuery)
+		if pathErr != nil {
+			return 0, nil, nil, pathErr
+		}
+		targetURL := strings.TrimRight(baseURL, "/") + cleanPathAndQuery
 		var bodyReader io.Reader
 		if len(body) > 0 {
 			bodyReader = bytes.NewReader(body)
@@ -384,7 +388,15 @@ func makeLocalPeerProxyDispatcher(b *domainBundle, apiToken string) peersvc.Loca
 		}
 		req.Header.Set("Authorization", "Bearer "+apiToken)
 		for k, v := range headers {
-			if strings.EqualFold(k, "Authorization") || strings.EqualFold(k, peersvc.TargetPeerHeader) {
+			lower := strings.ToLower(strings.TrimSpace(k))
+			if lower == "" ||
+				lower == "authorization" ||
+				lower == strings.ToLower(peersvc.TargetPeerHeader) ||
+				lower == "cookie" ||
+				lower == "host" ||
+				lower == "x-real-ip" ||
+				strings.HasPrefix(lower, "x-forwarded-") ||
+				strings.HasPrefix(lower, "x-ello-") {
 				continue
 			}
 			req.Header.Set(k, v)
@@ -438,6 +450,7 @@ func mountExtendedPublicRouters(
 	if domains.peerSvc != nil {
 		pHandler := peerhandler.NewHandler(peerhandler.Config{
 			Service:      domains.peerSvc,
+			Verifier:     verifier,
 			DrainChecker: drain,
 		})
 		peerrouter.RegisterPeerProtected(h, pHandler, mwCfg)

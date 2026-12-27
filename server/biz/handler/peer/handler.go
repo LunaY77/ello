@@ -6,6 +6,7 @@ package peer
 
 import (
 	"context"
+	"strings"
 
 	"github.com/cloudwego/hertz/pkg/app"
 
@@ -20,12 +21,14 @@ import (
 // Config configures the Peer HTTP and WebSocket Handler via constructor DI.
 type Config struct {
 	Service      *peersvc.Service
+	Verifier     middleware.TokenVerifier
 	DrainChecker middleware.DrainChecker
 }
 
 // Handler wires PeerService /v1/peers/* routes and GET /v1/peers/tunnel.
 type Handler struct {
 	svc          *peersvc.Service
+	verifier     middleware.TokenVerifier
 	drainChecker middleware.DrainChecker
 }
 
@@ -35,6 +38,7 @@ var _ peerrouter.TunnelServiceHandler = (*Handler)(nil)
 func NewHandler(cfg Config) *Handler {
 	return &Handler{
 		svc:          cfg.Service,
+		verifier:     cfg.Verifier,
 		drainChecker: cfg.DrainChecker,
 	}
 }
@@ -73,7 +77,14 @@ func (h *Handler) JoinPeer(ctx context.Context, c *app.RequestContext) {
 }
 
 // ExchangePeer handles POST /v1/peers/exchange.
+// Cross-machine unauthenticated pairing-code exchanges proceed via Ed25519
+// challenge verification, while any RoleAgentRun (ert_*) caller is explicitly
+// blocked with 403 auth.host_token_required.
 func (h *Handler) ExchangePeer(ctx context.Context, c *app.RequestContext) {
+	if h.isAgentRunCaller(ctx, c) {
+		pack.Error(c, errno.AuthHostTokenRequired.WithMessage("Agent runs cannot exchange peer pairing codes."))
+		return
+	}
 	pack.RunJSON(ctx, c, func(ctx context.Context, c *app.RequestContext, req *peermodel.PeerExchangeRequest) (*peermodel.PeerExchangeResponse, error) {
 		if h == nil || h.svc == nil {
 			return nil, errno.ServiceUnavailable.WithMessage("Peer federation service is not configured.")
@@ -84,6 +95,34 @@ func (h *Handler) ExchangePeer(ctx context.Context, c *app.RequestContext) {
 		}
 		return h.svc.Exchange(ctx, req, clientIP)
 	})
+}
+
+func (h *Handler) isAgentRunCaller(ctx context.Context, c *app.RequestContext) bool {
+	if p, ok := middleware.PrincipalFromRequest(c); ok && p != nil && p.IsAgentRun() {
+		return true
+	}
+	rawAuth := strings.TrimSpace(string(c.Request.Header.Peek("Authorization")))
+	if rawAuth == "" {
+		return false
+	}
+	scheme, tok, ok := strings.Cut(rawAuth, " ")
+	if !ok || !strings.EqualFold(strings.TrimSpace(scheme), "Bearer") {
+		return false
+	}
+	tok = strings.TrimSpace(tok)
+	if strings.HasPrefix(tok, "ert_") {
+		return true
+	}
+	if h != nil && h.verifier != nil && tok != "" {
+		clientIP := "127.0.0.1"
+		if addr, isUnix, ipOK := middleware.ExtractRealClientIP(c); !isUnix && ipOK {
+			clientIP = addr.String()
+		}
+		if principal, err := h.verifier.VerifyBearerToken(ctx, tok, clientIP); err == nil && principal != nil && principal.IsAgentRun() {
+			return true
+		}
+	}
+	return false
 }
 
 // ListPeers handles GET /v1/peers.

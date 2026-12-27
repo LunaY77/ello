@@ -611,7 +611,9 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 		failedTask     *model.DelegationTask
 		releasedDispID string
 		resolvedWaits  []ports.ResolvedEventWait
+		drainPeerID    string
 	)
+	hook := s.peerSyncHook()
 	err = s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		task, qErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(taskID)).First()
 		if qErr != nil || task.Status != string(SwarmTaskRunning) {
@@ -642,6 +644,7 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 			Patch: swarmTaskUpdatedPatch{Status: string(SwarmTaskFailed), ActiveDispatchID: task.ActiveDispatchID},
 		}}
 		matchRefs := []string{task.ID}
+		var failedDisp *model.DelegationDispatch
 		if task.ActiveDispatchID != nil && strings.TrimSpace(*task.ActiveDispatchID) != "" {
 			dispID := strings.TrimSpace(*task.ActiveDispatchID)
 			releasedDispID = dispID
@@ -654,6 +657,13 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 					tx.DelegationDispatch.ProgressNote.Value(OrphanTaskFailureSummary),
 				); uErr != nil {
 				return nil, uErr
+			}
+			note := OrphanTaskFailureSummary
+			failedDisp = &model.DelegationDispatch{
+				ID:           dispID,
+				TaskID:       task.ID,
+				Status:       string(SwarmDispatchFailed),
+				ProgressNote: &note,
 			}
 			if _, dErr := tx.WorktreeLease.WithContext(ctx).Where(tx.WorktreeLease.HolderDispatchID.Eq(dispID)).Delete(); dErr != nil {
 				return nil, dErr
@@ -683,9 +693,19 @@ func (s *Service) convergeOrphanTaskToFailed(ctx context.Context, taskID string)
 			resolvedWaits = rWaits
 			events = append(events, ewEvs...)
 		}
+		if hook != nil {
+			pID, hErr := hook.NotifyTaskUpdatedInTx(ctx, tx, task, failedDisp, now)
+			if hErr != nil {
+				return nil, hErr
+			}
+			drainPeerID = pID
+		}
 		converged = true
 		return events, nil
 	})
+	if err == nil && drainPeerID != "" && hook != nil {
+		hook.TriggerOutboxDrain(ctx, drainPeerID)
+	}
 	return converged, failedTask, releasedDispID, resStr, resolvedWaits, err
 }
 
@@ -879,16 +899,33 @@ func (s *Service) deliverCoordinatorNotification(
 	}
 
 	now := s.db.NowISO()
+	var fromSessPtr *string
+	if strings.TrimSpace(workerSID) != "" {
+		ws := strings.TrimSpace(workerSID)
+		fromSessPtr = &ws
+	}
+	fromBotID := strings.TrimSpace(workerBotID)
+	if fromBotID == "" || fromSessPtr == nil {
+		// External federated completions have no local worker session or local
+		// worker Bot row; bind from_bot_id to the local coordinator Bot so
+		// bot_messages satisfies PRAGMA foreign_keys = ON cleanly.
+		fromBotID = coordBotID
+	}
+	var dispPtr *string
+	if strings.TrimSpace(dispatchID) != "" {
+		d := strings.TrimSpace(dispatchID)
+		dispPtr = &d
+	}
 	msgRow := &model.BotMessage{
 		ID:            msgID,
-		FromSessionID: &workerSID,
-		FromBotID:     workerBotID,
+		FromSessionID: fromSessPtr,
+		FromBotID:     fromBotID,
 		ToSessionID:   &task.CoordinatorSessionID,
 		ToBotID:       coordBotID,
 		Kind:          "reply",
 		PayloadJSON:   payloadJSON,
 		Status:        "pending",
-		DispatchID:    &dispatchID,
+		DispatchID:    dispPtr,
 		Traceparent:   tpPtr,
 		Tracestate:    tsPtr,
 		AwaitsAnswer:  0,

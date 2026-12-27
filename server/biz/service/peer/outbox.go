@@ -15,6 +15,8 @@ import (
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/ports"
+	"github.com/LunaY77/ello/server/biz/service/orchestrate/swarm"
 	"github.com/LunaY77/ello/server/pkg/constants"
 	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/logger"
@@ -148,22 +150,33 @@ func (s *Service) EnqueueOutboxInTx(
 }
 
 // TriggerOutboxDrain asynchronously drains ready peer_outbox entries for peerID
-// with per-peer single-flight coordination.
+// with per-peer single-flight coordination and lifecycle WaitGroup tracking so
+// Close drains in-flight workers before SQLite pools close.
 func (s *Service) TriggerOutboxDrain(ctx context.Context, peerID string) {
 	cleanID := strings.TrimSpace(peerID)
 	if cleanID == "" {
 		return
 	}
+	s.lifecycleMu.Lock()
+	if s.closed {
+		s.lifecycleMu.Unlock()
+		return
+	}
+	bgParent := s.bgCtx
 	s.drainMu.Lock()
 	if s.drainingPeers[cleanID] {
 		s.drainMu.Unlock()
+		s.lifecycleMu.Unlock()
 		return
 	}
 	s.drainingPeers[cleanID] = true
 	s.drainMu.Unlock()
+	s.bgWg.Add(1)
+	s.lifecycleMu.Unlock()
 
 	detachedCtx := context.WithoutCancel(ctx)
 	gopool.CtxGo(detachedCtx, func() {
+		defer s.bgWg.Done()
 		defer func() {
 			s.drainMu.Lock()
 			delete(s.drainingPeers, cleanID)
@@ -171,6 +184,10 @@ func (s *Service) TriggerOutboxDrain(ctx context.Context, peerID string) {
 		}()
 		runCtx, cancel := context.WithTimeout(detachedCtx, 2*time.Minute)
 		defer cancel()
+		if bgParent != nil {
+			stopAfter := context.AfterFunc(bgParent, cancel)
+			defer stopAfter()
+		}
 		_ = s.DrainPeerOutboxSync(runCtx, cleanID)
 	})
 }
@@ -337,43 +354,161 @@ func (s *Service) markOutboxHeld(ctx context.Context, item *model.PeerOutbox, re
 		)
 }
 
+// expireDueOutboxItems marks expired pending peer_outbox entries as expired
+// (for peerID if non-empty, or across ALL peers when peerID == "" during
+// offline maintenance sweeps), converges any associated queued_offline
+// peer_links and local shadow delegation_tasks to failed, resolves waiting
+// event_waits, and wakes local task/ask waiters.
 func (s *Service) expireDueOutboxItems(ctx context.Context, peerID, nowISO string) error {
 	po := s.db.ReaderQuery.PeerOutbox
-	expiredRows, err := po.WithContext(ctx).
+	q := po.WithContext(ctx).
 		Where(
-			po.PeerID.Eq(peerID),
 			po.Status.Eq(OutboxStatusPending),
 			po.ExpiresAt.Lte(nowISO),
-		).
-		Find()
+		)
+	if strings.TrimSpace(peerID) != "" {
+		q = q.Where(po.PeerID.Eq(strings.TrimSpace(peerID)))
+	}
+	expiredRows, err := q.Find()
 	if err != nil || len(expiredRows) == 0 {
 		return err
 	}
-	return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+
+	const expireMsg = "Offline queue TTL expired before peer reconnected."
+	resJSON := mustMarshalJSONString(map[string]any{
+		"error_code":      errno.Timeout.Code,
+		"failure_summary": expireMsg,
+	})
+
+	type expiredTaskNotice struct {
+		task       *model.DelegationTask
+		dispatchID string
+		remoteBot  string
+	}
+	var (
+		expiredTasks  []expiredTaskNotice
+		expiredLinks  []string
+		resolvedWaits []ports.ResolvedEventWait
+	)
+	if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		var events []dal.OutboxEvent
 		for _, r := range expiredRows {
-			_, _ = tx.PeerOutbox.WithContext(ctx).
+			upd, uErr := tx.PeerOutbox.WithContext(ctx).
 				Where(tx.PeerOutbox.ID.Eq(r.ID), tx.PeerOutbox.Status.Eq(OutboxStatusPending)).
 				UpdateSimple(
 					tx.PeerOutbox.Status.Value(OutboxStatusExpired),
-					tx.PeerOutbox.LastError.Value("Outbox TTL expired before peer reconnected."),
+					tx.PeerOutbox.LastError.Value(expireMsg),
 					tx.PeerOutbox.UpdatedAt.Value(nowISO),
 				)
-			if r.ConversationKey != "" {
-				_, _ = tx.PeerLink.WithContext(ctx).
-					Where(
-						tx.PeerLink.ID.Eq(r.ConversationKey),
-						tx.PeerLink.State.Eq("queued_offline"),
-					).
-					UpdateSimple(
-						tx.PeerLink.State.Value("failed"),
-						tx.PeerLink.ErrorCode.Value(errno.Timeout.Code),
-						tx.PeerLink.ErrorMessage.Value("Offline queue TTL expired before peer reconnected."),
-						tx.PeerLink.UpdatedAt.Value(nowISO),
-					)
+			if uErr != nil {
+				return nil, uErr
+			}
+			if upd.RowsAffected == 0 || r.ConversationKey == "" {
+				continue
+			}
+
+			link, lErr := tx.PeerLink.WithContext(ctx).
+				Where(
+					tx.PeerLink.ID.Eq(r.ConversationKey),
+					tx.PeerLink.State.Eq("queued_offline"),
+				).
+				First()
+			if lErr != nil {
+				if errors.Is(lErr, gorm.ErrRecordNotFound) {
+					continue
+				}
+				return nil, lErr
+			}
+			if _, luErr := tx.PeerLink.WithContext(ctx).
+				Where(tx.PeerLink.ID.Eq(link.ID), tx.PeerLink.State.Eq("queued_offline")).
+				UpdateSimple(
+					tx.PeerLink.State.Value("failed"),
+					tx.PeerLink.ErrorCode.Value(errno.Timeout.Code),
+					tx.PeerLink.ErrorMessage.Value(expireMsg),
+					tx.PeerLink.UpdatedAt.Value(nowISO),
+				); luErr != nil {
+				return nil, luErr
+			}
+			expiredLinks = append(expiredLinks, link.ID)
+
+			if link.Direction == "outbound" && link.Kind == "delegate" && link.LocalRefID != "" {
+				taskRow, tErr := tx.DelegationTask.WithContext(ctx).
+					Where(tx.DelegationTask.ID.Eq(link.LocalRefID)).
+					First()
+				if tErr == nil && taskRow != nil &&
+					(taskRow.Status == string(swarm.SwarmTaskPending) || taskRow.Status == string(swarm.SwarmTaskRunning)) {
+					nextRev := taskRow.Revision + 1
+					if _, tuErr := tx.DelegationTask.WithContext(ctx).
+						Where(tx.DelegationTask.ID.Eq(taskRow.ID)).
+						UpdateSimple(
+							tx.DelegationTask.Status.Value(string(swarm.SwarmTaskFailed)),
+							tx.DelegationTask.ResultJSON.Value(resJSON),
+							tx.DelegationTask.Revision.Value(nextRev),
+							tx.DelegationTask.UpdatedAt.Value(nowISO),
+						); tuErr != nil {
+						return nil, tuErr
+					}
+					taskRow.Status = string(swarm.SwarmTaskFailed)
+					taskRow.ResultJSON = &resJSON
+					taskRow.Revision = nextRev
+					taskRow.UpdatedAt = nowISO
+					expiredTasks = append(expiredTasks, expiredTaskNotice{
+						task:       taskRow,
+						dispatchID: derefStr(taskRow.ActiveDispatchID),
+						remoteBot:  link.RemoteBotRef,
+					})
+
+					matchRefs := []string{taskRow.ID}
+					if taskRow.ActiveDispatchID != nil && *taskRow.ActiveDispatchID != "" {
+						matchRefs = append(matchRefs, *taskRow.ActiveDispatchID)
+						_, _ = tx.DelegationDispatch.WithContext(ctx).
+							Where(tx.DelegationDispatch.ID.Eq(*taskRow.ActiveDispatchID)).
+							UpdateSimple(
+								tx.DelegationDispatch.Status.Value(string(swarm.SwarmDispatchFailed)),
+								tx.DelegationDispatch.EndedAt.Value(nowISO),
+								tx.DelegationDispatch.ProgressNote.Value(expireMsg),
+							)
+					}
+					if s.cfg.EventWaits != nil {
+						rw, ewEvs, ewErr := s.cfg.EventWaits.ResolveMatchingInTx(ctx, tx, "delegate_settled", matchRefs, nowISO)
+						if ewErr != nil {
+							return nil, ewErr
+						}
+						resolvedWaits = append(resolvedWaits, rw...)
+						events = append(events, ewEvs...)
+					}
+				}
+			} else if link.Direction == "outbound" && link.Kind == "mail" && link.LocalRefID != "" && s.cfg.EventWaits != nil {
+				rw, ewEvs, ewErr := s.cfg.EventWaits.ResolveMatchingInTx(ctx, tx, "mail_reply", []string{link.LocalRefID}, nowISO)
+				if ewErr != nil {
+					return nil, ewErr
+				}
+				resolvedWaits = append(resolvedWaits, rw...)
+				events = append(events, ewEvs...)
 			}
 		}
-		return nil, nil
-	})
+		return events, nil
+	}); err != nil {
+		return err
+	}
+
+	if s.cfg.Swarm != nil {
+		for _, et := range expiredTasks {
+			s.cfg.Swarm.NotifyExternalTaskState(ctx, et.task, et.dispatchID, et.remoteBot, swarm.SwarmTaskFailed, et.task.ResultJSON)
+		}
+	}
+	for _, lid := range expiredLinks {
+		s.wakeAskWaiter(lid, &peerMailReplyWire{
+			InitiatorLinkID: lid,
+			FromBotName:     "system",
+			Body:            expireMsg,
+			Rejected:        true,
+		})
+	}
+	if len(resolvedWaits) > 0 && s.cfg.EventWaits != nil {
+		s.cfg.EventWaits.DispatchResolvedWakes(ctx, resolvedWaits, expireMsg)
+	}
+	return nil
 }
 
 func isPermanentOutboxError(err error) bool {
@@ -427,11 +562,31 @@ func (s *Service) ExecuteIdempotentMutation(
 		return nil, err
 	}
 
-	return mutationFn(ctx, payloadHash)
+	resp, mutErr := mutationFn(ctx, payloadHash)
+	if mutErr == nil {
+		return resp, nil
+	}
+	// If a concurrent request committed the same (caller_server_id, request_id)
+	// receipt while mutationFn ran, mutationFn's WriteTx rolled back cleanly
+	// without committing duplicate domain rows; check the committed receipt now.
+	dup, qErr := pmr.WithContext(ctx).
+		Where(pmr.CallerServerID.Eq(cleanCaller), pmr.RequestID.Eq(cleanReqID)).
+		First()
+	if qErr == nil && dup != nil {
+		if dup.PayloadHash != payloadHash {
+			return nil, errno.IdempotencyConflict.WithMessage(
+				fmt.Sprintf("Peer request_id %q reused with different payload hash.", cleanReqID),
+			)
+		}
+		return json.RawMessage(dup.ResponseJSON), nil
+	}
+	return nil, mutErr
 }
 
 // WriteReceiptInTx persists an idempotency receipt inside the same WriteTx as
-// the receiver's business state mutation.
+// the receiver's business state mutation. Any duplicate-key error is always
+// returned so the outer WriteTx rolls back cleanly without leaving duplicate
+// business rows; ExecuteIdempotentMutation then resolves the committed receipt.
 func (s *Service) WriteReceiptInTx(
 	ctx context.Context,
 	tx *query.Query,
@@ -459,18 +614,6 @@ func (s *Service) WriteReceiptInTx(
 		ExpiresAt:      expISO,
 	}
 	if err := tx.PeerMutationReceipt.WithContext(ctx).Create(row); err != nil {
-		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			pmr := tx.PeerMutationReceipt
-			dup, qErr := pmr.WithContext(ctx).
-				Where(pmr.CallerServerID.Eq(row.CallerServerID), pmr.RequestID.Eq(row.RequestID)).
-				First()
-			if qErr == nil && dup != nil {
-				if dup.PayloadHash != payloadHash {
-					return nil, errno.IdempotencyConflict.WithMessage("Concurrent peer request_id payload hash conflict.")
-				}
-				return json.RawMessage(dup.ResponseJSON), nil
-			}
-		}
 		return nil, err
 	}
 	return respRaw, nil

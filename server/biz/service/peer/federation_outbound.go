@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -279,9 +280,11 @@ type DelegateFollowupInput struct {
 	TaskID           string
 	OnPeer           string
 	QueueIfOffline   bool
+	IsAgentCaller    bool
 	CallerBotID      string
 	CallerSessionID  string
 	CallerDispatchID *string
+	ExpectedSwarmID  *string
 	To               string
 	Instruction      *string
 	Fresh            bool
@@ -300,9 +303,11 @@ type DelegateCancelInput struct {
 	TaskID           string
 	OnPeer           string
 	QueueIfOffline   bool
+	IsAgentCaller    bool
 	CallerBotID      string
 	CallerSessionID  string
 	CallerDispatchID *string
+	ExpectedSwarmID  *string
 	Reason           *string
 }
 
@@ -323,8 +328,11 @@ type DelegateCancelResult struct {
 // DelegateStatusInput carries POST /v1/delegate/status --on <peer> filters.
 type DelegateStatusInput struct {
 	OnPeer          string
+	IsAgentCaller   bool
 	SwarmID         *string
+	ExpectedSwarmID *string
 	TaskID          *string
+	CallerBotID     string
 	CallerSessionID string
 	Status          *swarm.TaskStatus
 	Limit           int
@@ -347,9 +355,17 @@ func (s *Service) IsOutboundPeerTask(ctx context.Context, taskID string) (bool, 
 	return cnt > 0, nil
 }
 
-// checkOutboundOneHopAllowed enforces the strict 1-hop federation invariant:
-// a session or dispatch spawned by an inbound peer request (origin_hop >= 1)
-// cannot forward mail or delegations onto a third peer (forbidding A -> B -> C).
+// checkOutboundOneHopAllowed enforces the strict 1-hop federation invariant
+// (forbidding A -> B -> C forwarding) without permanently locking a Bot's
+// persistent Home Session after receiving cross-peer mail:
+//   - Any callerDispatchID linked to an inbound peer_links row is blocked.
+//   - Any non-home session (e.g. session_kind == "delegation" or a dedicated
+//     inbound mail session) that is directly referenced by an inbound peer_links
+//     row — OR belongs to a local child-delegation chain spawned from an
+//     inbound federated delegation — is blocked with 403 common.policy_blocked.
+//   - Persistent Home Sessions (session_kind == "home") remain free to initiate
+//     fresh 1-hop outbound mail or delegations even after receiving/replying to
+//     prior cross-peer mail.
 func (s *Service) checkOutboundOneHopAllowed(ctx context.Context, callerSessionID string, callerDispatchID *string) error {
 	cleanSID := strings.TrimSpace(callerSessionID)
 	cleanDisp := ""
@@ -359,24 +375,94 @@ func (s *Service) checkOutboundOneHopAllowed(ctx context.Context, callerSessionI
 	if cleanSID == "" && cleanDisp == "" {
 		return nil
 	}
-	var cnt int64
-	db := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
-		Where("direction = ? AND origin_hop >= 1", "inbound")
-	switch {
-	case cleanSID != "" && cleanDisp != "":
-		db = db.Where("(local_session_id = ? OR local_dispatch_id = ?)", cleanSID, cleanDisp)
-	case cleanSID != "":
-		db = db.Where("local_session_id = ?", cleanSID)
-	default:
-		db = db.Where("local_dispatch_id = ?", cleanDisp)
+	if cleanDisp != "" {
+		var dispCnt int64
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
+			Where("direction = ? AND origin_hop >= 1 AND local_dispatch_id = ?", "inbound", cleanDisp).
+			Count(&dispCnt).Error; err != nil {
+			return err
+		}
+		if dispCnt > 0 {
+			return errno.PolicyBlocked.WithMessage(
+				"Cross-peer federation is limited to 1 hop; dispatches originating from a remote peer cannot forward mail or delegations to another peer.",
+			)
+		}
 	}
-	if err := db.Count(&cnt).Error; err != nil {
-		return err
+	if cleanSID == "" {
+		return nil
 	}
-	if cnt > 0 {
-		return errno.PolicyBlocked.WithMessage(
-			"Cross-peer federation is limited to 1 hop; sessions originating from a remote peer cannot forward mail or delegations to another peer.",
-		)
+
+	sessRow, sErr := s.db.ReaderQuery.Session.WithContext(ctx).
+		Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.SessionKind).
+		Where(s.db.ReaderQuery.Session.ID.Eq(cleanSID)).
+		First()
+	if sErr != nil && !errors.Is(sErr, gorm.ErrRecordNotFound) {
+		return sErr
+	}
+	// Persistent Home Sessions are never permanently locked by historical
+	// inbound cross-peer mail.
+	if sessRow != nil && strings.EqualFold(strings.TrimSpace(sessRow.SessionKind), "home") {
+		return nil
+	}
+
+	// Non-home session: check direct inbound link AND walk any transitive
+	// local child-delegation ancestor chain (bounded to 16 hops).
+	curSID := cleanSID
+	visited := make(map[string]bool, 4)
+	for range 16 {
+		if curSID == "" || visited[curSID] {
+			break
+		}
+		visited[curSID] = true
+
+		var linkCnt int64
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
+			Where("direction = ? AND origin_hop >= 1 AND local_session_id = ?", "inbound", curSID).
+			Count(&linkCnt).Error; err != nil {
+			return err
+		}
+		if linkCnt > 0 {
+			return errno.PolicyBlocked.WithMessage(
+				"Cross-peer federation is limited to 1 hop; sessions originating from a remote peer cannot forward mail or delegations to another peer.",
+			)
+		}
+
+		// Check if curSID is a local delegation worker session whose parent
+		// task (or ancestor session) originated from an inbound peer delegation.
+		parentTask, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+			Select(s.db.ReaderQuery.DelegationTask.ID, s.db.ReaderQuery.DelegationTask.CoordinatorSessionID).
+			Where(s.db.ReaderQuery.DelegationTask.AssignedSessionID.Eq(curSID)).
+			Order(s.db.ReaderQuery.DelegationTask.CreatedAt.Desc()).
+			First()
+		if tErr != nil {
+			if errors.Is(tErr, gorm.ErrRecordNotFound) {
+				break
+			}
+			return tErr
+		}
+		var taskLinkCnt int64
+		if err := s.db.ReaderDB.WithContext(ctx).Model(&model.PeerLink{}).
+			Where("direction = ? AND kind = ? AND origin_hop >= 1 AND local_ref_id = ?", "inbound", "delegate", parentTask.ID).
+			Count(&taskLinkCnt).Error; err != nil {
+			return err
+		}
+		if taskLinkCnt > 0 {
+			return errno.PolicyBlocked.WithMessage(
+				"Cross-peer federation is limited to 1 hop; child delegations spawned by a remote peer task cannot forward to another peer.",
+			)
+		}
+		coordSID := strings.TrimSpace(parentTask.CoordinatorSessionID)
+		if coordSID == "" {
+			break
+		}
+		coordRow, cErr := s.db.ReaderQuery.Session.WithContext(ctx).
+			Select(s.db.ReaderQuery.Session.ID, s.db.ReaderQuery.Session.SessionKind).
+			Where(s.db.ReaderQuery.Session.ID.Eq(coordSID)).
+			First()
+		if cErr != nil || coordRow == nil || strings.EqualFold(strings.TrimSpace(coordRow.SessionKind), "home") {
+			break
+		}
+		curSID = coordSID
 	}
 	return nil
 }
@@ -1059,7 +1145,12 @@ func (s *Service) FollowupDelegateOnPeer(ctx context.Context, in DelegateFollowu
 	if err := s.checkOutboundOneHopAllowed(ctx, in.CallerSessionID, in.CallerDispatchID); err != nil {
 		return nil, err
 	}
-	link, peerRow, taskRow, err := s.loadOutboundDelegateLink(ctx, in.TaskID, in.OnPeer)
+	link, peerRow, taskRow, err := s.loadOutboundDelegateLink(ctx, in.TaskID, in.OnPeer, outboundDelegateCaller{
+		isAgent:         in.IsAgentCaller,
+		callerBotID:     in.CallerBotID,
+		callerSessionID: in.CallerSessionID,
+		expectedSwarmID: in.ExpectedSwarmID,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1211,7 +1302,12 @@ func (s *Service) FollowupDelegateOnPeer(ctx context.Context, in DelegateFollowu
 //     Returns 200 with stop_owed=true when QueueIfOffline is set, or honestly
 //     reports session.stop_unknown otherwise.
 func (s *Service) CancelDelegateOnPeer(ctx context.Context, in DelegateCancelInput) (*DelegateCancelResult, error) {
-	link, peerRow, taskRow, err := s.loadOutboundDelegateLink(ctx, in.TaskID, in.OnPeer)
+	link, peerRow, taskRow, err := s.loadOutboundDelegateLink(ctx, in.TaskID, in.OnPeer, outboundDelegateCaller{
+		isAgent:         in.IsAgentCaller,
+		callerBotID:     in.CallerBotID,
+		callerSessionID: in.CallerSessionID,
+		expectedSwarmID: in.ExpectedSwarmID,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1221,8 +1317,12 @@ func (s *Service) CancelDelegateOnPeer(ctx context.Context, in DelegateCancelInp
 
 	now := s.nowFunc()
 	nowISO := dal.FormatISO(now)
+	cancelReqID, idErr := constants.NewPrefixedIDAt(constants.PrefixPeerOutbox, now)
+	if idErr != nil {
+		return nil, idErr
+	}
 	wire := peerDelegateCancelWire{
-		RequestID:       "cancel_" + link.ID,
+		RequestID:       "cancel_" + cancelReqID,
 		InitiatorLinkID: link.ID,
 		InitiatorTaskID: taskRow.ID,
 		RemoteLinkID:    link.RemoteRefID,
@@ -1316,6 +1416,9 @@ func (s *Service) CancelDelegateOnPeer(ctx context.Context, in DelegateCancelInp
 }
 
 // StatusDelegateOnPeer lists outbound federated tasks for a specific paired peer.
+// When called by RoleAgentRun (in.IsAgentCaller == true), results and single
+// task lookups are strictly scoped to the caller's Bot, session, and swarm so
+// an agent run can never read or enumerate another Bot's cross-peer delegations.
 func (s *Service) StatusDelegateOnPeer(ctx context.Context, in DelegateStatusInput) (*swarm.StatusSnapshot, error) {
 	peerRow, err := s.ResolvePeer(ctx, in.OnPeer, true)
 	if err != nil {
@@ -1327,7 +1430,8 @@ func (s *Service) StatusDelegateOnPeer(ctx context.Context, in DelegateStatusInp
 	}
 	pl := s.db.ReaderQuery.PeerLink
 	q := pl.WithContext(ctx).Where(pl.PeerID.Eq(peerRow.ID), pl.Direction.Eq("outbound"), pl.Kind.Eq("delegate"))
-	if in.TaskID != nil && strings.TrimSpace(*in.TaskID) != "" {
+	hasExplicitTask := in.TaskID != nil && strings.TrimSpace(*in.TaskID) != ""
+	if hasExplicitTask {
 		q = q.Where(pl.LocalRefID.Eq(strings.TrimSpace(*in.TaskID)))
 	}
 	links, err := q.Order(pl.UpdatedAt.Desc(), pl.ID.Desc()).Limit(limit).Find()
@@ -1359,6 +1463,26 @@ func (s *Service) StatusDelegateOnPeer(ctx context.Context, in DelegateStatusInp
 	taskRows, err := tq.Order(dt.UpdatedAt.Desc(), dt.ID.Desc()).Limit(limit).Find()
 	if err != nil {
 		return nil, err
+	}
+
+	caller := outboundDelegateCaller{
+		isAgent:         in.IsAgentCaller,
+		callerBotID:     in.CallerBotID,
+		callerSessionID: in.CallerSessionID,
+		expectedSwarmID: in.ExpectedSwarmID,
+	}
+	if caller.isAgent {
+		filtered := make([]*model.DelegationTask, 0, len(taskRows))
+		for _, tr := range taskRows {
+			if ownerErr := verifyOutboundDelegateOwner(tr, caller); ownerErr != nil {
+				if hasExplicitTask {
+					return nil, ownerErr
+				}
+				continue
+			}
+			filtered = append(filtered, tr)
+		}
+		taskRows = filtered
 	}
 
 	views := make([]swarm.TaskView, 0, len(taskRows))
@@ -1424,8 +1548,12 @@ func (s *Service) onPeerTunnelConnected(callerCtx context.Context, peerID string
 					).
 					Count()
 				if cnt == 0 {
+					replayID, idErr := constants.NewPrefixedIDAt(constants.PrefixPeerOutbox, now)
+					if idErr != nil {
+						replayID = link.ID + "_" + strconv.FormatInt(now.UnixNano(), 36)
+					}
 					wire := peerDelegateCancelWire{
-						RequestID:       "cancel_" + link.ID,
+						RequestID:       "cancel_" + replayID,
 						InitiatorLinkID: link.ID,
 						InitiatorTaskID: link.LocalRefID,
 						RemoteLinkID:    link.RemoteRefID,
@@ -1945,9 +2073,53 @@ func (s *Service) commitConfirmedPeerCancel(
 	}, nil
 }
 
+type outboundDelegateCaller struct {
+	isAgent         bool
+	callerBotID     string
+	callerSessionID string
+	expectedSwarmID *string
+}
+
+func verifyOutboundDelegateOwner(taskRow *model.DelegationTask, caller outboundDelegateCaller) error {
+	if !caller.isAgent {
+		return nil
+	}
+	if caller.expectedSwarmID != nil && strings.TrimSpace(*caller.expectedSwarmID) != "" &&
+		strings.TrimSpace(*caller.expectedSwarmID) != taskRow.SwarmID {
+		return errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("Federated delegation task %q belongs to a different swarm.", taskRow.ID),
+		)
+	}
+	cleanBot := strings.TrimSpace(caller.callerBotID)
+	cleanSID := strings.TrimSpace(caller.callerSessionID)
+	if cleanBot == "" && cleanSID == "" {
+		return errno.AuthForbidden.WithMessage("Agent run caller identity is required to access federated delegations.")
+	}
+	if taskRow.OriginBotID != nil && strings.TrimSpace(*taskRow.OriginBotID) != "" &&
+		cleanBot != "" && strings.TrimSpace(*taskRow.OriginBotID) != cleanBot {
+		return errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("Federated delegation task %q belongs to another Bot.", taskRow.ID),
+		)
+	}
+	if strings.TrimSpace(taskRow.CoordinatorSessionID) != "" &&
+		cleanSID != "" && strings.TrimSpace(taskRow.CoordinatorSessionID) != cleanSID {
+		return errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("Federated delegation task %q belongs to another session.", taskRow.ID),
+		)
+	}
+	if (cleanSID == "" || strings.TrimSpace(taskRow.CoordinatorSessionID) == "") &&
+		(cleanBot == "" || taskRow.OriginBotID == nil || strings.TrimSpace(*taskRow.OriginBotID) == "") {
+		return errno.AuthForbidden.WithMessage(
+			fmt.Sprintf("Caller is not authorized to access federated delegation task %q.", taskRow.ID),
+		)
+	}
+	return nil
+}
+
 func (s *Service) loadOutboundDelegateLink(
 	ctx context.Context,
 	taskID, explicitPeer string,
+	caller outboundDelegateCaller,
 ) (*model.PeerLink, *model.PairedServer, *model.DelegationTask, error) {
 	cleanTaskID := strings.TrimSpace(taskID)
 	if cleanTaskID == "" {
@@ -1963,6 +2135,14 @@ func (s *Service) loadOutboundDelegateLink(
 		}
 		return nil, nil, nil, err
 	}
+	taskRow, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+		Where(s.db.ReaderQuery.DelegationTask.ID.Eq(cleanTaskID)).First()
+	if err != nil {
+		return nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", cleanTaskID))
+	}
+	if err := verifyOutboundDelegateOwner(taskRow, caller); err != nil {
+		return nil, nil, nil, err
+	}
 	peerSelector := link.PeerID
 	if strings.TrimSpace(explicitPeer) != "" {
 		peerSelector = strings.TrimSpace(explicitPeer)
@@ -1975,11 +2155,6 @@ func (s *Service) loadOutboundDelegateLink(
 		return nil, nil, nil, errno.ValidationError.WithMessage(
 			fmt.Sprintf("Task %q belongs to peer %q, not %q.", cleanTaskID, link.PeerID, peerRow.Name),
 		)
-	}
-	taskRow, err := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
-		Where(s.db.ReaderQuery.DelegationTask.ID.Eq(cleanTaskID)).First()
-	if err != nil {
-		return nil, nil, nil, errno.NotFound.WithMessage(fmt.Sprintf("Delegation task %q was not found.", cleanTaskID))
 	}
 	return link, peerRow, taskRow, nil
 }

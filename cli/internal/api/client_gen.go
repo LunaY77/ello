@@ -3789,15 +3789,16 @@ type PeerCachedBotSummary struct {
 
 // PeerExchangeRequest is an IDL-generated DTO for the Ello CLI.
 type PeerExchangeRequest struct {
-	Code         string                 `json:"code,omitempty"`
-	ServerId     string                 `json:"server_id,omitempty"`
-	ServerName   string                 `json:"server_name,omitempty"`
-	PublicKey    string                 `json:"public_key,omitempty"`
-	Challenge    string                 `json:"challenge,omitempty"`
-	Endpoint     *string                `json:"endpoint,omitempty"`
-	InboundToken string                 `json:"inbound_token,omitempty"`
-	Signature    string                 `json:"signature,omitempty"`
-	Bots         []PeerCachedBotSummary `json:"bots,omitempty"`
+	Code               string                 `json:"code,omitempty"`
+	ServerId           string                 `json:"server_id,omitempty"`
+	ServerName         string                 `json:"server_name,omitempty"`
+	PublicKey          string                 `json:"public_key,omitempty"`
+	Challenge          string                 `json:"challenge,omitempty"`
+	Endpoint           *string                `json:"endpoint,omitempty"`
+	InboundToken       string                 `json:"inbound_token,omitempty"`
+	Signature          string                 `json:"signature,omitempty"`
+	Bots               []PeerCachedBotSummary `json:"bots,omitempty"`
+	KnownTrustRevision *int64                 `json:"known_trust_revision,omitempty"`
 }
 
 // PeerExchangeResponse is an IDL-generated DTO for the Ello CLI.

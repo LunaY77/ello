@@ -47,8 +47,8 @@ func (s *Service) handleInboundTunnelRequest(
 		respFrame.Error = toTunnelRPCError(errno.AuthForbidden.WithMessage("Paired server is unknown or revoked."))
 		return respFrame
 	}
-	if frame.TrustRev > 0 && frame.TrustRev < peerRow.TrustRevision {
-		respFrame.Error = toTunnelRPCError(errno.AuthForbidden.WithMessage("Stale peer trust_revision."))
+	if frame.TrustRev <= 0 || frame.TrustRev != peerRow.TrustRevision {
+		respFrame.Error = toTunnelRPCError(errno.AuthForbidden.WithMessage("Invalid or stale peer trust_revision."))
 		return respFrame
 	}
 
@@ -95,7 +95,7 @@ func (s *Service) handleInboundTunnelRequest(
 	case rpcMethodBotsSync:
 		outPayload, rpcErr = s.handleInboundBotsSync(ctx)
 	case rpcMethodProxyHTTP:
-		outPayload, rpcErr = s.handleInboundProxyHTTP(ctx, frame.Payload)
+		outPayload, rpcErr = s.handleInboundProxyHTTP(ctx, peerRow, frame.Payload)
 	default:
 		rpcErr = errno.NotFound.WithMessage(fmt.Sprintf("Unknown peer RPC method %q.", frame.Method))
 	}
@@ -532,49 +532,50 @@ func (s *Service) handleInboundDelegateStart(
 				return receiptResp, nil
 			}
 
-			spawnRes, err := s.spawnInboundDelegation(ctx, router, targetBot, wire)
-			if err != nil {
-				return nil, err
-			}
-			linkRow := &model.PeerLink{
-				ID:              linkID,
-				PeerID:          peerRow.ID,
-				PeerServerID:    peerRow.ServerID,
-				Direction:       "inbound",
-				Kind:            "delegate",
-				OriginHop:       wire.OriginHop,
-				ConversationKey: wire.InitiatorLinkID,
-				LocalRefID:      spawnRes.Task.ID,
-				RemoteRefID:     wire.InitiatorTaskID,
-				LocalDispatchID: &spawnRes.Dispatch.ID,
-				LocalBotID:      &targetBot.ID,
-				LocalSessionID:  &spawnRes.Target.SessionID,
-				RemoteBotRef:    targetBot.Name,
-				State:           "running",
-				Freshness:       freshnessLive,
-				PayloadJSON:     string(raw),
-				CreatedAt:       nowISO,
-				UpdatedAt:       nowISO,
-			}
-			ack := peerDelegateStartAck{
-				OK:               true,
-				Status:           string(spawnRes.Task.Status),
-				RemoteLinkID:     linkID,
-				RemoteTaskID:     spawnRes.Task.ID,
-				RemoteDispatchID: spawnRes.Dispatch.ID,
-			}
+			// Persist delegation_tasks + delegation_dispatches + peer_links +
+			// peer_mutation_receipts in ONE atomic WriteTx BEFORE Swarm.Spawn
+			// dispatches any worker Run, eliminating the fast-completion race.
 			var receiptResp json.RawMessage
-			if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-				if err := tx.PeerLink.WithContext(ctx).Create(linkRow); err != nil {
-					return nil, err
-				}
-				rr, rErr := s.WriteReceiptInTx(ctx, tx, peerRow.ServerID, wire.RequestID, rpcMethodDelegateStart, payloadHash, ack, now)
-				if rErr != nil {
-					return nil, rErr
-				}
-				receiptResp = rr
-				return nil, nil
-			}); err != nil {
+			if _, err := s.spawnInboundDelegation(ctx, router, targetBot, wire,
+				func(txCtx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error {
+					linkRow := &model.PeerLink{
+						ID:              linkID,
+						PeerID:          peerRow.ID,
+						PeerServerID:    peerRow.ServerID,
+						Direction:       "inbound",
+						Kind:            "delegate",
+						OriginHop:       wire.OriginHop,
+						ConversationKey: wire.InitiatorLinkID,
+						LocalRefID:      task.ID,
+						RemoteRefID:     wire.InitiatorTaskID,
+						LocalDispatchID: &disp.ID,
+						LocalBotID:      &targetBot.ID,
+						LocalSessionID:  &disp.SessionID,
+						RemoteBotRef:    targetBot.Name,
+						State:           "running",
+						Freshness:       freshnessLive,
+						PayloadJSON:     string(raw),
+						CreatedAt:       nowISO,
+						UpdatedAt:       nowISO,
+					}
+					if cErr := tx.PeerLink.WithContext(txCtx).Create(linkRow); cErr != nil {
+						return cErr
+					}
+					ack := peerDelegateStartAck{
+						OK:               true,
+						Status:           task.Status,
+						RemoteLinkID:     linkID,
+						RemoteTaskID:     task.ID,
+						RemoteDispatchID: disp.ID,
+					}
+					rr, rErr := s.WriteReceiptInTx(txCtx, tx, peerRow.ServerID, wire.RequestID, rpcMethodDelegateStart, payloadHash, ack, now)
+					if rErr != nil {
+						return rErr
+					}
+					receiptResp = rr
+					return nil
+				},
+			); err != nil {
 				return nil, err
 			}
 			return receiptResp, nil
@@ -603,44 +604,67 @@ func (s *Service) handleInboundDelegateFollowup(
 			if link.LocalRefID == "" {
 				return nil, errno.Conflict.WithMessage("Inbound peer delegation is still pending approval.")
 			}
-			fuRes, err := s.cfg.Swarm.Followup(ctx, swarm.FollowupTaskInput{
-				TaskID:         link.LocalRefID,
-				To:             wire.To,
-				Instruction:    wire.Instruction,
-				Fresh:          wire.Fresh,
-				HarnessID:      wire.HarnessID,
-				Model:          wire.Model,
-				ThinkingEffort: wire.ThinkingEffort,
-				Traceparent:    wire.Traceparent,
-				Tracestate:     wire.Tracestate,
-				DispatchRun:    wire.DispatchRun,
-			})
-			if err != nil {
-				return nil, err
+
+			// Resolve the local coordinator Bot & session persisted on the
+			// inbound task so Swarm.Followup writes a FK-valid bot_messages row
+			// (from_bot_id != "").
+			taskRow, tErr := s.db.ReaderQuery.DelegationTask.WithContext(ctx).
+				Where(s.db.ReaderQuery.DelegationTask.ID.Eq(link.LocalRefID)).
+				First()
+			if tErr != nil {
+				if errors.Is(tErr, gorm.ErrRecordNotFound) {
+					return nil, errno.NotFound.WithMessage("Inbound peer delegation task was not found.")
+				}
+				return nil, tErr
 			}
+			callerBotID := strings.TrimSpace(derefStr(taskRow.OriginBotID))
+			if callerBotID == "" {
+				callerBotID = strings.TrimSpace(derefStr(link.LocalBotID))
+			}
+			if callerBotID == "" {
+				callerBotID = strings.TrimSpace(derefStr(taskRow.AssignedBotID))
+			}
+			callerSessionID := strings.TrimSpace(taskRow.CoordinatorSessionID)
+
 			now := s.nowFunc()
 			nowISO := dal.FormatISO(now)
-			ack := peerDelegateStartAck{
-				OK:               true,
-				Status:           string(fuRes.Task.Status),
-				RemoteLinkID:     link.ID,
-				RemoteTaskID:     fuRes.Task.ID,
-				RemoteDispatchID: fuRes.Dispatch.ID,
-			}
 			var receiptResp json.RawMessage
-			if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-				_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
-					tx.PeerLink.LocalDispatchID.Value(fuRes.Dispatch.ID),
-					tx.PeerLink.LocalSessionID.Value(fuRes.Target.SessionID),
-					tx.PeerLink.State.Value("running"),
-					tx.PeerLink.UpdatedAt.Value(nowISO),
-				)
-				rr, rErr := s.WriteReceiptInTx(ctx, tx, peerRow.ServerID, wire.RequestID, rpcMethodDelegateFollowup, payloadHash, ack, now)
-				if rErr != nil {
-					return nil, rErr
-				}
-				receiptResp = rr
-				return nil, nil
+			if _, err := s.cfg.Swarm.Followup(ctx, swarm.FollowupTaskInput{
+				TaskID:          link.LocalRefID,
+				To:              wire.To,
+				CallerSessionID: callerSessionID,
+				CallerBotID:     callerBotID,
+				Instruction:     wire.Instruction,
+				Fresh:           wire.Fresh,
+				HarnessID:       wire.HarnessID,
+				Model:           wire.Model,
+				ThinkingEffort:  wire.ThinkingEffort,
+				Traceparent:     wire.Traceparent,
+				Tracestate:      wire.Tracestate,
+				DispatchRun:     wire.DispatchRun,
+				OnPersistedTx: func(txCtx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error {
+					if _, uErr := tx.PeerLink.WithContext(txCtx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
+						tx.PeerLink.LocalDispatchID.Value(disp.ID),
+						tx.PeerLink.LocalSessionID.Value(disp.SessionID),
+						tx.PeerLink.State.Value("running"),
+						tx.PeerLink.UpdatedAt.Value(nowISO),
+					); uErr != nil {
+						return uErr
+					}
+					ack := peerDelegateStartAck{
+						OK:               true,
+						Status:           task.Status,
+						RemoteLinkID:     link.ID,
+						RemoteTaskID:     task.ID,
+						RemoteDispatchID: disp.ID,
+					}
+					rr, rErr := s.WriteReceiptInTx(txCtx, tx, peerRow.ServerID, wire.RequestID, rpcMethodDelegateFollowup, payloadHash, ack, now)
+					if rErr != nil {
+						return rErr
+					}
+					receiptResp = rr
+					return nil
+				},
 			}); err != nil {
 				return nil, err
 			}
@@ -775,15 +799,58 @@ func (s *Service) handleInboundDelegateEvent(
 				updatedTask   *model.DelegationTask
 				resolvedWaits []ports.ResolvedEventWait
 				receiptResp   json.RawMessage
+				ignoredStale  bool
 			)
 			ack := map[string]any{"ok": true, "task_id": link.LocalRefID, "status": string(newStatus)}
 
 			if err := s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+				freshLink, flErr := tx.PeerLink.WithContext(ctx).
+					Where(tx.PeerLink.ID.Eq(link.ID)).
+					First()
+				if flErr != nil {
+					return nil, flErr
+				}
+				var tRow *model.DelegationTask
+				if freshLink.LocalRefID != "" {
+					tr, tErr := tx.DelegationTask.WithContext(ctx).
+						Where(tx.DelegationTask.ID.Eq(freshLink.LocalRefID)).
+						First()
+					if tErr == nil {
+						tRow = tr
+					} else if !errors.Is(tErr, gorm.ErrRecordNotFound) {
+						return nil, tErr
+					}
+				}
+
+				// Enforce strict terminal-state monotonicity: once a local
+				// link or shadow task has settled (completed, failed — e.g.
+				// via 3h lid-sleep grace expiry — or cancelled), late or
+				// out-of-order remote events MUST NEVER regress its state or
+				// trigger duplicate wakes. Persist the receipt cleanly so the
+				// sender's outbox drains without poisoning.
+				if isTerminalPeerState(freshLink.State) || (tRow != nil && isTerminalPeerState(tRow.Status)) {
+					ignoredStale = true
+					curState := freshLink.State
+					if tRow != nil && isTerminalPeerState(tRow.Status) {
+						curState = tRow.Status
+					}
+					staleAck := map[string]any{
+						"ok":            true,
+						"ignored_stale": true,
+						"task_id":       freshLink.LocalRefID,
+						"status":        curState,
+					}
+					rr, rErr := s.WriteReceiptInTx(ctx, tx, peerRow.ServerID, wire.RequestID, rpcMethodDelegateEvent, payloadHash, staleAck, now)
+					if rErr != nil {
+						return nil, rErr
+					}
+					receiptResp = rr
+					return nil, nil
+				}
+
 				linkState := string(newStatus)
-				plAssigns := []any{}
-				_ = plAssigns
 				if resStr != "" {
-					_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
+					if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
 						tx.PeerLink.State.Value(linkState),
 						tx.PeerLink.Freshness.Value(freshnessLive),
 						tx.PeerLink.ReconnectDeadlineAt.Null(),
@@ -792,83 +859,88 @@ func (s *Service) handleInboundDelegateEvent(
 						tx.PeerLink.ErrorMessage.Value(wire.ErrorMessage),
 						tx.PeerLink.LastSyncedAt.Value(nowISO),
 						tx.PeerLink.UpdatedAt.Value(nowISO),
-					)
+					); uErr != nil {
+						return nil, uErr
+					}
 				} else {
-					_, _ = tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
+					if _, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(freshLink.ID)).UpdateSimple(
 						tx.PeerLink.State.Value(linkState),
 						tx.PeerLink.Freshness.Value(freshnessLive),
 						tx.PeerLink.ReconnectDeadlineAt.Null(),
 						tx.PeerLink.LastSyncedAt.Value(nowISO),
 						tx.PeerLink.UpdatedAt.Value(nowISO),
-					)
+					); uErr != nil {
+						return nil, uErr
+					}
 				}
 
 				var events []dal.OutboxEvent
-				if link.LocalRefID != "" {
-					tRow, tErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(link.LocalRefID)).First()
-					if tErr == nil && tRow != nil {
-						nextRev := tRow.Revision + 1
-						if resStr != "" {
-							_, _ = tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(tRow.ID)).UpdateSimple(
-								tx.DelegationTask.Status.Value(string(newStatus)),
-								tx.DelegationTask.ResultJSON.Value(resStr),
-								tx.DelegationTask.Revision.Value(nextRev),
-								tx.DelegationTask.UpdatedAt.Value(nowISO),
-							)
-							tRow.ResultJSON = &resStr
-						} else {
-							_, _ = tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(tRow.ID)).UpdateSimple(
-								tx.DelegationTask.Status.Value(string(newStatus)),
-								tx.DelegationTask.Revision.Value(nextRev),
-								tx.DelegationTask.UpdatedAt.Value(nowISO),
-							)
+				if tRow != nil {
+					nextRev := tRow.Revision + 1
+					if resStr != "" {
+						if _, uErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(tRow.ID)).UpdateSimple(
+							tx.DelegationTask.Status.Value(string(newStatus)),
+							tx.DelegationTask.ResultJSON.Value(resStr),
+							tx.DelegationTask.Revision.Value(nextRev),
+							tx.DelegationTask.UpdatedAt.Value(nowISO),
+						); uErr != nil {
+							return nil, uErr
 						}
-						tRow.Status = string(newStatus)
-						tRow.Revision = nextRev
-						tRow.UpdatedAt = nowISO
-						updatedTask = tRow
-
-						if tRow.ActiveDispatchID != nil && *tRow.ActiveDispatchID != "" {
-							if isTerminal {
-								_, _ = tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*tRow.ActiveDispatchID)).UpdateSimple(
-									tx.DelegationDispatch.Status.Value(string(newStatus)),
-									tx.DelegationDispatch.EndedAt.Value(nowISO),
-									tx.DelegationDispatch.ProgressNote.Value(wire.Summary),
-								)
-							} else if wire.Summary != "" {
-								_, _ = tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*tRow.ActiveDispatchID)).UpdateSimple(
-									tx.DelegationDispatch.ProgressNote.Value(wire.Summary),
-								)
-							}
+						tRow.ResultJSON = &resStr
+					} else {
+						if _, uErr := tx.DelegationTask.WithContext(ctx).Where(tx.DelegationTask.ID.Eq(tRow.ID)).UpdateSimple(
+							tx.DelegationTask.Status.Value(string(newStatus)),
+							tx.DelegationTask.Revision.Value(nextRev),
+							tx.DelegationTask.UpdatedAt.Value(nowISO),
+						); uErr != nil {
+							return nil, uErr
 						}
-						if isTerminal && tRow.WorkItemID != nil && strings.TrimSpace(*tRow.WorkItemID) != "" {
-							label := link.RemoteBotRef
-							if label == "" {
-								label = peerRow.Name
-							}
-							body := workitem.FormatSwarmTaskSettledEvent(string(newStatus), label, tRow.Title)
-							if wiEvs, wiErr := workitem.RecordSystemEventInTx(ctx, tx, *tRow.WorkItemID, body, nowISO); wiErr == nil {
-								events = append(events, wiEvs...)
-							}
-						}
-						events = append(events, dal.OutboxEvent{
-							Entity:   "swarm_task",
-							Action:   dal.ChangeActionUpdated,
-							EntityID: tRow.ID,
-							Scope:    map[string]string{"swarm_id": tRow.SwarmID, "peer_id": peerRow.ID},
-							Revision: &nextRev,
-							Patch:    map[string]any{"status": string(newStatus), "peer_id": peerRow.ID},
-						})
 					}
+					tRow.Status = string(newStatus)
+					tRow.Revision = nextRev
+					tRow.UpdatedAt = nowISO
+					updatedTask = tRow
+
+					if tRow.ActiveDispatchID != nil && *tRow.ActiveDispatchID != "" {
+						if isTerminal {
+							_, _ = tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*tRow.ActiveDispatchID)).UpdateSimple(
+								tx.DelegationDispatch.Status.Value(string(newStatus)),
+								tx.DelegationDispatch.EndedAt.Value(nowISO),
+								tx.DelegationDispatch.ProgressNote.Value(wire.Summary),
+							)
+						} else if wire.Summary != "" {
+							_, _ = tx.DelegationDispatch.WithContext(ctx).Where(tx.DelegationDispatch.ID.Eq(*tRow.ActiveDispatchID)).UpdateSimple(
+								tx.DelegationDispatch.ProgressNote.Value(wire.Summary),
+							)
+						}
+					}
+					if isTerminal && tRow.WorkItemID != nil && strings.TrimSpace(*tRow.WorkItemID) != "" {
+						label := freshLink.RemoteBotRef
+						if label == "" {
+							label = peerRow.Name
+						}
+						body := workitem.FormatSwarmTaskSettledEvent(string(newStatus), label, tRow.Title)
+						if wiEvs, wiErr := workitem.RecordSystemEventInTx(ctx, tx, *tRow.WorkItemID, body, nowISO); wiErr == nil {
+							events = append(events, wiEvs...)
+						}
+					}
+					events = append(events, dal.OutboxEvent{
+						Entity:   "swarm_task",
+						Action:   dal.ChangeActionUpdated,
+						EntityID: tRow.ID,
+						Scope:    map[string]string{"swarm_id": tRow.SwarmID, "peer_id": peerRow.ID},
+						Revision: &nextRev,
+						Patch:    map[string]any{"status": string(newStatus), "peer_id": peerRow.ID},
+					})
 				}
 
 				if isTerminal && s.cfg.EventWaits != nil {
-					refs := []string{link.ID}
-					if link.LocalRefID != "" {
-						refs = append(refs, link.LocalRefID)
+					refs := []string{freshLink.ID}
+					if freshLink.LocalRefID != "" {
+						refs = append(refs, freshLink.LocalRefID)
 					}
-					if link.LocalDispatchID != nil && *link.LocalDispatchID != "" {
-						refs = append(refs, *link.LocalDispatchID)
+					if freshLink.LocalDispatchID != nil && *freshLink.LocalDispatchID != "" {
+						refs = append(refs, *freshLink.LocalDispatchID)
 					}
 					rw, ewEvs, ewErr := s.cfg.EventWaits.ResolveMatchingInTx(ctx, tx, "delegate_settled", refs, nowISO)
 					if ewErr != nil {
@@ -886,6 +958,9 @@ func (s *Service) handleInboundDelegateEvent(
 				return events, nil
 			}); err != nil {
 				return nil, err
+			}
+			if ignoredStale {
+				return receiptResp, nil
 			}
 
 			// Wake local coordinator / wait callers BEFORE sending ACK to sender peer.
@@ -982,20 +1057,19 @@ func (s *Service) executeApprovedInboundLink(ctx context.Context, peerRow *model
 		if err != nil {
 			return err
 		}
-		spawnRes, err := s.spawnInboundDelegation(ctx, router, targetBot, wire)
-		if err != nil {
-			return err
-		}
-		return s.db.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
-			_, uErr := tx.PeerLink.WithContext(ctx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
-				tx.PeerLink.LocalRefID.Value(spawnRes.Task.ID),
-				tx.PeerLink.LocalDispatchID.Value(spawnRes.Dispatch.ID),
-				tx.PeerLink.LocalSessionID.Value(spawnRes.Target.SessionID),
-				tx.PeerLink.State.Value("running"),
-				tx.PeerLink.UpdatedAt.Value(nowISO),
-			)
-			return nil, uErr
-		})
+		_, err = s.spawnInboundDelegation(ctx, router, targetBot, wire,
+			func(txCtx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error {
+				_, uErr := tx.PeerLink.WithContext(txCtx).Where(tx.PeerLink.ID.Eq(link.ID)).UpdateSimple(
+					tx.PeerLink.LocalRefID.Value(task.ID),
+					tx.PeerLink.LocalDispatchID.Value(disp.ID),
+					tx.PeerLink.LocalSessionID.Value(disp.SessionID),
+					tx.PeerLink.State.Value("running"),
+					tx.PeerLink.UpdatedAt.Value(nowISO),
+				)
+				return uErr
+			},
+		)
+		return err
 	default:
 		return nil
 	}
@@ -1027,9 +1101,12 @@ func (s *Service) enqueueInboundTaskUpdateInTx(
 	var wire peerDelegateStartWire
 	_ = json.Unmarshal([]byte(link.PayloadJSON), &wire)
 
-	isTerminal := task.Status == string(swarm.SwarmTaskCompleted) ||
-		task.Status == string(swarm.SwarmTaskFailed) ||
-		task.Status == string(swarm.SwarmTaskCancelled)
+	isTerminal := isTerminalPeerState(task.Status)
+	// Never enqueue stale non-terminal progress once the inbound link has
+	// already entered a terminal state.
+	if !isTerminal && isTerminalPeerState(link.State) {
+		return "", nil
+	}
 
 	summary := ""
 	if disp != nil && disp.ProgressNote != nil {
@@ -1053,9 +1130,22 @@ func (s *Service) enqueueInboundTaskUpdateInTx(
 
 	var coalescePtr *string
 	reqID := fmt.Sprintf("delev_%s_r%d", link.ID, task.Revision)
+	progressKey := "progress:" + link.ID
 	if !isTerminal {
-		ck := "progress:" + link.ID
-		coalescePtr = &ck
+		coalescePtr = &progressKey
+	} else {
+		// Supersede any queued non-terminal progress update so stale "running"
+		// frames never trail or waste bandwidth ahead of a terminal event.
+		_, _ = tx.PeerOutbox.WithContext(ctx).
+			Where(
+				tx.PeerOutbox.PeerID.Eq(link.PeerID),
+				tx.PeerOutbox.CoalesceKey.Eq(progressKey),
+				tx.PeerOutbox.Status.Eq(OutboxStatusPending),
+			).
+			UpdateSimple(
+				tx.PeerOutbox.Status.Value(OutboxStatusAcked),
+				tx.PeerOutbox.UpdatedAt.Value(nowISO),
+			)
 	}
 	now, pErr := dal.ParseISO(nowISO)
 	if pErr != nil {
@@ -1152,6 +1242,7 @@ func (s *Service) spawnInboundDelegation(
 	router *routing.ScopedBotRouter,
 	targetBot *model.Bot,
 	wire peerDelegateStartWire,
+	onPersistedTx func(ctx context.Context, tx *query.Query, task *model.DelegationTask, disp *model.DelegationDispatch) error,
 ) (*swarm.SpawnResult, error) {
 	homeTarget, err := router.ResolveMailTarget(ctx, routing.ResolveMailTargetOptions{
 		Target:    targetBot.ID,
@@ -1173,9 +1264,10 @@ func (s *Service) spawnInboundDelegation(
 			ThinkingEffort: wire.ThinkingEffort,
 			MaxAttempts:    wire.MaxAttempts,
 		},
-		Traceparent: wire.Traceparent,
-		Tracestate:  wire.Tracestate,
-		DispatchRun: wire.DispatchRun,
+		Traceparent:   wire.Traceparent,
+		Tracestate:    wire.Tracestate,
+		DispatchRun:   wire.DispatchRun,
+		OnPersistedTx: onPersistedTx,
 	})
 }
 
@@ -1201,6 +1293,15 @@ func (s *Service) findInboundDelegateLink(
 		}
 	}
 	return nil, errno.NotFound.WithMessage("Inbound federated delegation link was not found.")
+}
+
+func isTerminalPeerState(st string) bool {
+	switch strings.TrimSpace(st) {
+	case string(swarm.SwarmTaskCompleted), string(swarm.SwarmTaskFailed), string(swarm.SwarmTaskCancelled):
+		return true
+	default:
+		return false
+	}
 }
 
 func buildInboundPeerMailRow(

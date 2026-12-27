@@ -701,6 +701,7 @@ func (s *Service) prepareSpawnParams(ctx context.Context, in SpawnTaskInput) (sp
 		waitNote:         ports.CleanOptionalText(in.WaitNote),
 		traceparent:      ports.CleanOptionalText(in.Traceparent),
 		tracestate:       ports.CleanOptionalText(in.Tracestate),
+		onPersistedTx:    in.OnPersistedTx,
 	}, target, nil
 }
 

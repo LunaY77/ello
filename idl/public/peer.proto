@@ -85,6 +85,7 @@ message PeerExchangeRequest {
   string inbound_token = 7 [(api.body) = "inbound_token"];
   string signature = 8 [(api.body) = "signature"];
   repeated PeerCachedBotSummary bots = 9 [(api.body) = "bots"];
+  optional int64 known_trust_revision = 10 [(api.body) = "known_trust_revision"];
 }
 
 // PeerExchangeResponse returns the responder's mutual Ed25519 proof and tunnel credentials.

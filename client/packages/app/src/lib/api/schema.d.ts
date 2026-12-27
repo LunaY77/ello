@@ -7627,6 +7627,8 @@ export interface components {
       code?: string;
       endpoint?: string | null;
       inbound_token?: string;
+      /** Format: int64 */
+      known_trust_revision?: number | null;
       public_key?: string;
       server_id?: string;
       server_name?: string;

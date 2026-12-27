@@ -122,7 +122,7 @@ func buildPublicServer(
 	}
 	verifier := newCompositeTokenVerifier(deviceSvc, runTokens)
 	if domains != nil && domains.peerSvc != nil {
-		h.Use(domains.peerSvc.TargetProxyMiddleware(verifier))
+		h.Use(domains.peerSvc.TargetProxyMiddleware(verifier, drain))
 	}
 
 	mountPublicDomainRouters(h, pair, verifier, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, domains, hub, drain, idemStore, redactor)
