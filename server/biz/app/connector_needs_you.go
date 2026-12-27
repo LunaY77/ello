@@ -2261,30 +2261,213 @@ func isValidMultiQuestionPairToken(tok string) bool {
 	return ok
 }
 
+// normalizeMultiQuestionTokens normalizes multi-question Feishu reply inputs
+// into space-delimited tokens shared by looksLikeMultiQuestionSyntax,
+// parseMultiQuestionReplies, and isPureMultiQuestionQuickReply:
+//   - Replaces semicolons and newlines with spaces.
+//   - Splits ASCII/full-width commas ("," / "，") into spaces when followed by
+//     either another question header ("<digits>\s*[:：]") or non-numeric prose
+//     (e.g. trailing note), while preserving intra-option multi-select commas
+//     such as ",3" in "1:1,3，2:2" and "1:1,3,2:2".
+//   - When at least 2 question headers ("<digits>\s*[:：]") are present, folds
+//     whitespace around the colon (and after intra-option commas) so inputs
+//     such as "1: 1 2: 2", "1: 1，2: 2", and "1： 1，2： 2" tokenize cleanly into
+//     ["1:1", "2:2"] without affecting single-question colon notes such as
+//     "1: 先灰度观察".
+func normalizeMultiQuestionTokens(text string) []string {
+	s := strings.NewReplacer("；", " ", ";", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(text))
+	if s == "" {
+		return nil
+	}
+	s = splitMultiQuestionDelimiters(s)
+	if countQuestionColonHeaders(s) >= 2 {
+		s = foldMultiQuestionHeaderSpaces(s)
+	}
+	fields := strings.Fields(s)
+	// Also normalize a single bare "<q>:" / "<q>：" header followed by a valid
+	// option token (e.g. "2: 1", "1: 2", "1: 2 先灰度") into "<q>:<opt>", while
+	// leaving prose notes like "1: 先灰度观察" untouched (and letting
+	// looksLikeMultiQuestionSyntax exclude time/quantifier notes such as
+	// "1: 15 分钟后执行").
+	if len(fields) >= 2 && isBareQuestionColonHeader(fields[0]) && isValidMultiQuestionPairToken(fields[0]+fields[1]) {
+		merged := make([]string, 0, len(fields)-1)
+		merged = append(merged, fields[0]+fields[1])
+		merged = append(merged, fields[2:]...)
+		return merged
+	}
+	return fields
+}
+
+func isBareQuestionColonHeader(tok string) bool {
+	qPart, right, hasColon := cutColonPair(tok)
+	if !hasColon || qPart == "" || right != "" {
+		return false
+	}
+	_, overflow, ok := parseUnsignedIntStrict(qPart)
+	return ok && !overflow
+}
+
+func splitMultiQuestionDelimiters(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == ',' || r == '，' {
+			afterWS := skipSpaceRunes(s, i+w)
+			if matchesQuestionColonHeaderAt(s, afterWS) || !startsWithSignedDigitAt(s, afterWS) {
+				b.WriteByte(' ')
+				i += w
+				continue
+			}
+		}
+		if r == '、' {
+			afterWS := skipSpaceRunes(s, i+w)
+			if matchesQuestionColonHeaderAt(s, afterWS) {
+				b.WriteByte(' ')
+				i += w
+				continue
+			}
+		}
+		b.WriteString(s[i : i+w])
+		i += w
+	}
+	return b.String()
+}
+
+func countQuestionColonHeaders(s string) int {
+	count := 0
+	atBoundary := true
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			atBoundary = true
+			i += w
+			continue
+		}
+		if atBoundary && matchesQuestionColonHeaderAt(s, i) {
+			count++
+			// Advance past digits + optional spaces + colon.
+			j := i
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			j = skipSpaceRunes(s, j)
+			if j < len(s) {
+				_, cw := utf8.DecodeRuneInString(s[j:])
+				j += cw
+			}
+			i = j
+			atBoundary = false
+			continue
+		}
+		atBoundary = false
+		i += w
+	}
+	return count
+}
+
+func foldMultiQuestionHeaderSpaces(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	atBoundary := true
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			b.WriteByte(' ')
+			i = skipSpaceRunes(s, i)
+			atBoundary = true
+			continue
+		}
+		if atBoundary && matchesQuestionColonHeaderAt(s, i) {
+			j := i
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				b.WriteByte(s[j])
+				j++
+			}
+			j = skipSpaceRunes(s, j)
+			cr, cw := utf8.DecodeRuneInString(s[j:])
+			b.WriteRune(cr)
+			j = skipSpaceRunes(s, j+cw)
+			i = j
+			atBoundary = false
+			continue
+		}
+		if (r == ',' || r == '，' || r == '、') && !atBoundary {
+			afterWS := skipSpaceRunes(s, i+w)
+			if startsWithSignedDigitAt(s, afterWS) && !matchesQuestionColonHeaderAt(s, afterWS) {
+				b.WriteRune(r)
+				i = afterWS
+				continue
+			}
+		}
+		b.WriteString(s[i : i+w])
+		i += w
+		atBoundary = false
+	}
+	return b.String()
+}
+
+func skipSpaceRunes(s string, pos int) int {
+	for pos < len(s) {
+		r, w := utf8.DecodeRuneInString(s[pos:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		pos += w
+	}
+	return pos
+}
+
+func matchesQuestionColonHeaderAt(s string, pos int) bool {
+	if pos >= len(s) || s[pos] < '0' || s[pos] > '9' {
+		return false
+	}
+	j := pos
+	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+		j++
+	}
+	j = skipSpaceRunes(s, j)
+	if j >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[j:])
+	return r == ':' || r == '：'
+}
+
+func startsWithSignedDigitAt(s string, pos int) bool {
+	if pos >= len(s) {
+		return false
+	}
+	if s[pos] == '-' {
+		pos++
+	}
+	return pos < len(s) && s[pos] >= '0' && s[pos] <= '9'
+}
+
 // looksLikeMultiQuestionSyntax detects explicit multi-question reply grammar
 // regardless of the current live pending count so racing Desktop resolutions
-// can never cause "1:1 2:2" or "2:1" to fall through into single-question
-// parsing and mis-approve the remaining card.
+// can never cause "1:1 2:2", "1:1,2:2", "1:1，2:2", "1: 1 2: 2", "2:1", or
+// "1:2 先灰度" to fall through into single-question parsing and mis-approve the
+// remaining card.
 //
 // Matched forms:
-//   - Two or more leading "<q>:<opt>" pairs (e.g. "1:1 2:2", "1:1,3 2:1 备注").
+//   - Two or more leading "<q>:<opt>" pairs (including ASCII/full-width comma
+//     separators without spaces and spaces after colons when >=2 headers exist).
 //   - A standalone single "<q>:<opt>" token with no trailing prose (e.g. "2:1",
 //     "1:2", "1:1,3", "1:批准").
-//   - A single "<q>:<opt>" with q > 1 followed by non-quantifier note text
-//     (e.g. "2:1 先灰度").
+//   - A single "<q>:<opt>" (q >= 1) with tight colon + option/keyword followed
+//     by non-quantifier note text (e.g. "1:2 先灰度", "1:1,3 先灰度",
+//     "1:批准 先灰度", "2:1 先灰度").
 //
 // Explicitly NOT matched (allowed through as single-question option + note):
-//   - "1：15 分钟后执行" (q == 1 with trailing prose note after colon).
-//   - "1: 先灰度观察" (space immediately after colon).
-//   - "2：15 分钟后执行" (trailing time/measure unit starting with "分钟").
+//   - "1：15 分钟后执行" / "1:15 分钟后执行" / "1: 15 分钟后执行" (time/quantifier unit).
+//   - "1：先灰度观察" / "1: 先灰度观察" (free-form note after colon).
 func looksLikeMultiQuestionSyntax(text string) bool {
-	normalized := strings.NewReplacer("；", " ", ";", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(text))
-	fields := strings.Fields(normalized)
+	fields := normalizeMultiQuestionTokens(text)
 	if len(fields) == 0 {
 		return false
 	}
-	q1, _, ok1 := parseMultiQuestionPairToken(fields[0])
-	if !ok1 {
+	if _, _, ok1 := parseMultiQuestionPairToken(fields[0]); !ok1 {
 		return false
 	}
 	if len(fields) == 1 {
@@ -2293,18 +2476,14 @@ func looksLikeMultiQuestionSyntax(text string) bool {
 	if isValidMultiQuestionPairToken(fields[1]) {
 		return true
 	}
-	if q1 > 1 && !startsWithNaturalQuantifierOrTimeUnit(fields[1]) {
-		return true
-	}
-	return false
+	return !startsWithNaturalQuantifierOrTimeUnit(fields[1])
 }
 
 func parseMultiQuestionReplies(
 	pendingItems []inbox.ItemView,
 	text string,
 ) ([]multiQuestionReplyPlan, error) {
-	normalized := strings.NewReplacer("；", " ", ";", " ", "\n", " ", "\r", " ").Replace(strings.TrimSpace(text))
-	tokens := strings.Fields(normalized)
+	tokens := normalizeMultiQuestionTokens(text)
 	if len(tokens) == 0 {
 		return nil, &replyParseHintError{hint: "请按 1:选项编号 2:选项编号 格式回复。"}
 	}
@@ -2859,8 +3038,7 @@ func isStrictQuickReplyAttempt(item *inbox.ItemView, cleanedText string) bool {
 }
 
 func isPureMultiQuestionQuickReply(trimmed string) bool {
-	normalized := strings.NewReplacer("；", " ", ";", " ", "\n", " ", "\r", " ").Replace(trimmed)
-	fields := strings.Fields(normalized)
+	fields := normalizeMultiQuestionTokens(trimmed)
 	if len(fields) == 0 {
 		return false
 	}

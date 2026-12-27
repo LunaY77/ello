@@ -1196,6 +1196,17 @@ func TestFeishuNeedsYouDeepAuditProtocolRaceReplayAndAuthRegressions(t *testing.
 	}{
 		{id: "om_p02_race_1122", text: "1:1 2:2"},
 		{id: "om_p02_race_21", text: "2:1"},
+		{id: "om_p02_race_ascii_comma", text: "1:1,2:2"},
+		{id: "om_p02_race_cjk_comma", text: "1:1，2:2"},
+		{id: "om_p02_race_cjk_colon_comma", text: "1：1，2：2"},
+		{id: "om_p02_race_cjk_enum_comma", text: "1:1、2:2"},
+		{id: "om_p02_race_colon_space", text: "1: 1 2: 2"},
+		{id: "om_p02_race_colon_space_cjk", text: "1： 1，2： 2"},
+		{id: "om_p02_race_single_colon_space", text: "2: 1"},
+		{id: "om_p02_race_q1_note", text: "1:2 先灰度"},
+		{id: "om_p02_race_q1_space_note", text: "1: 2 先灰度"},
+		{id: "om_p02_race_q1_multi_note", text: "1:1,3 先灰度"},
+		{id: "om_p02_race_q1_kw_note", text: "1:批准 先灰度"},
 	} {
 		if err := h.runner.onFrame(ctx, feishu.InboundFrame{
 			SenderOpenID: "ou_owner_ny",
@@ -1522,6 +1533,188 @@ func TestFeishuNeedsYouDeepAuditProtocolRaceReplayAndAuthRegressions(t *testing.
 	}
 
 	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, grpRoute.ActiveSessionID)
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID)
+	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.desktopSID)
+}
+
+func TestFeishuNeedsYouMultiQuestionNormalizationAndSingleColonNotes(t *testing.T) {
+	ctx := context.Background()
+	h := setupFeishuNeedsYouHarness(t)
+
+	// 1. Dual-pending batch resolution across Feishu punctuation & spacing variants:
+	//    "1:1，2:2", "1:1,2:2", "1: 1 2: 2", "1:1,2，2:1".
+	dualCases := []struct {
+		name      string
+		msgID     string
+		replyText string
+		wantQ1IDs []string
+		wantQ2IDs []string
+	}{
+		{
+			name:      "cjk_comma_no_space",
+			msgID:     "om_norm_dual_1",
+			replyText: "1:1，2:2",
+			wantQ1IDs: []string{"dq1_a"},
+			wantQ2IDs: []string{"dq2_b"},
+		},
+		{
+			name:      "ascii_comma_no_space",
+			msgID:     "om_norm_dual_2",
+			replyText: "1:1,2:2",
+			wantQ1IDs: []string{"dq1_a"},
+			wantQ2IDs: []string{"dq2_b"},
+		},
+		{
+			name:      "space_after_colon",
+			msgID:     "om_norm_dual_3",
+			replyText: "1: 1 2: 2",
+			wantQ1IDs: []string{"dq1_a"},
+			wantQ2IDs: []string{"dq2_b"},
+		},
+		{
+			name:      "multi_select_q1_cjk_comma_q2",
+			msgID:     "om_norm_dual_4",
+			replyText: "1:1,2，2:1",
+			wantQ1IDs: []string{"dq1_a", "dq1_b"},
+			wantQ2IDs: []string{"dq2_a"},
+		},
+		{
+			name:      "multi_select_q1_ascii_comma_q2",
+			msgID:     "om_norm_dual_5",
+			replyText: "1:1,2,2:1",
+			wantQ1IDs: []string{"dq1_a", "dq1_b"},
+			wantQ2IDs: []string{"dq2_a"},
+		},
+		{
+			name:      "cjk_enum_comma_separator",
+			msgID:     "om_norm_dual_6",
+			replyText: "1:1、2:2",
+			wantQ1IDs: []string{"dq1_a"},
+			wantQ2IDs: []string{"dq2_b"},
+		},
+	}
+
+	for _, tc := range dualCases {
+		q1, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+			BotID:     h.botID,
+			SessionID: h.desktopSID,
+		}, workitem.AskOnWorkItemInput{
+			Question:    "批量题1-" + tc.name,
+			MultiSelect: true,
+			Options: []workitem.AskOption{
+				{ID: "dq1_a", Label: "甲"},
+				{ID: "dq1_b", Label: "乙"},
+			},
+		}, h.rt.domains.askWaiters)
+		if err != nil {
+			t.Fatalf("%s AskOnWorkItem q1: %v", tc.name, err)
+		}
+		q2, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+			BotID:     h.botID,
+			SessionID: h.desktopSID,
+		}, workitem.AskOnWorkItemInput{
+			Question: "批量题2-" + tc.name,
+			Options: []workitem.AskOption{
+				{ID: "dq2_a", Label: "一"},
+				{ID: "dq2_b", Label: "二"},
+			},
+		}, h.rt.domains.askWaiters)
+		if err != nil {
+			t.Fatalf("%s AskOnWorkItem q2: %v", tc.name, err)
+		}
+		h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+			return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "批量题2-"+tc.name)
+		})
+
+		if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+			SenderOpenID: "ou_owner_ny",
+			MessageID:    tc.msgID,
+			MessageType:  "text",
+			ChatType:     "p2p",
+			Content:      fmt.Sprintf(`{"text":%q}`, tc.replyText),
+		}); err != nil {
+			t.Fatalf("%s onFrame(%q): %v", tc.name, tc.replyText, err)
+		}
+		h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+			return r.payload.Metadata["inbound_message_id"] == tc.msgID &&
+				strings.Contains(r.payload.Text, "问题1=") && strings.Contains(r.payload.Text, "问题2=")
+		})
+
+		v1, _ := h.rt.domains.inboxSvc.GetItem(ctx, q1.InboxItem.ID)
+		v2, _ := h.rt.domains.inboxSvc.GetItem(ctx, q2.InboxItem.ID)
+		if v1 == nil || v1.State != inbox.StateResolved || v2 == nil || v2.State != inbox.StateResolved {
+			t.Fatalf("%s expected both resolved, got q1=%+v q2=%+v", tc.name, v1, v2)
+		}
+		var d1, d2 struct {
+			SelectedOptionIDs []string `json:"selected_option_ids"`
+		}
+		_ = json.Unmarshal(v1.Resolution, &d1)
+		_ = json.Unmarshal(v2.Resolution, &d2)
+		if strings.Join(d1.SelectedOptionIDs, ",") != strings.Join(tc.wantQ1IDs, ",") ||
+			strings.Join(d2.SelectedOptionIDs, ",") != strings.Join(tc.wantQ2IDs, ",") {
+			t.Fatalf("%s selections mismatch: got q1=%v q2=%v, want q1=%v q2=%v",
+				tc.name, d1.SelectedOptionIDs, d2.SelectedOptionIDs, tc.wantQ1IDs, tc.wantQ2IDs)
+		}
+	}
+
+	// 2. Single-pending valid colon notes must still resolve cleanly as option 1 + note:
+	//    "1：15 分钟后执行", "1：先灰度观察", "1: 先灰度观察".
+	singleCases := []struct {
+		name      string
+		msgID     string
+		replyText string
+		wantNote  string
+	}{
+		{name: "cjk_colon_time_unit", msgID: "om_norm_single_1", replyText: "1：15 分钟后执行", wantNote: "15 分钟后执行"},
+		{name: "ascii_colon_space_time_unit", msgID: "om_norm_single_2", replyText: "1: 15 分钟后执行", wantNote: "15 分钟后执行"},
+		{name: "cjk_colon_prose", msgID: "om_norm_single_3", replyText: "1：先灰度观察", wantNote: "先灰度观察"},
+		{name: "ascii_colon_space_prose", msgID: "om_norm_single_4", replyText: "1: 先灰度观察", wantNote: "先灰度观察"},
+	}
+
+	for _, tc := range singleCases {
+		ask, err := h.rt.domains.workItemSvc.AskOnWorkItem(ctx, workitem.InternalCallerScope{
+			BotID:     h.botID,
+			SessionID: h.desktopSID,
+		}, workitem.AskOnWorkItemInput{
+			Question: "单题备注-" + tc.name,
+			Options: []workitem.AskOption{
+				{ID: "sq_1", Label: "灰度"},
+				{ID: "sq_2", Label: "全量"},
+			},
+		}, h.rt.domains.askWaiters)
+		if err != nil {
+			t.Fatalf("%s AskOnWorkItem: %v", tc.name, err)
+		}
+		h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+			return r.payload.Kind == conncore.OutboxKindInboxPrompt && strings.Contains(r.payload.Text, "单题备注-"+tc.name)
+		})
+		if err := h.runner.onFrame(ctx, feishu.InboundFrame{
+			SenderOpenID: "ou_owner_ny",
+			MessageID:    tc.msgID,
+			MessageType:  "text",
+			ChatType:     "p2p",
+			Content:      fmt.Sprintf(`{"text":%q}`, tc.replyText),
+		}); err != nil {
+			t.Fatalf("%s onFrame(%q): %v", tc.name, tc.replyText, err)
+		}
+		h.feishuAPI.waitForMatch(t, func(r recordedFeishuOutbound) bool {
+			return r.payload.Metadata["inbound_message_id"] == tc.msgID &&
+				strings.Contains(r.payload.Text, "灰度（备注："+tc.wantNote+"）")
+		})
+		view, _ := h.rt.domains.inboxSvc.GetItem(ctx, ask.InboxItem.ID)
+		if view == nil || view.State != inbox.StateResolved {
+			t.Fatalf("%s expected single-question resolved, got %+v", tc.name, view)
+		}
+		var dec struct {
+			SelectedOptionIDs []string `json:"selected_option_ids"`
+			Note              *string  `json:"note"`
+		}
+		_ = json.Unmarshal(view.Resolution, &dec)
+		if len(dec.SelectedOptionIDs) != 1 || dec.SelectedOptionIDs[0] != "sq_1" || dec.Note == nil || *dec.Note != tc.wantNote {
+			t.Fatalf("%s expected [sq_1] + note %q, got ids=%v note=%v", tc.name, tc.wantNote, dec.SelectedOptionIDs, dec.Note)
+		}
+	}
+
 	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.feishuSID)
 	_ = h.rt.Sessions.Scheduler().WaitActiveRun(ctx, h.desktopSID)
 }
