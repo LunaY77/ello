@@ -301,6 +301,8 @@ export interface DesktopUpdateCheckerOptions {
   includePrerelease?: boolean;
   fetchImpl?: typeof fetch;
   now?: () => Date;
+  /** 每次状态快照更新完成后主动回调（供主进程通过 IPC 推送给渲染层设置页）。 */
+  onStatusChanged?: (status: DesktopUpdateStatus) => void;
   onLog?: (
     level: DesktopLogLevel,
     message: string,
@@ -323,6 +325,7 @@ export class DesktopUpdateChecker {
   private readonly includePrerelease: boolean;
   private readonly fetchImpl: typeof fetch;
   private readonly now: () => Date;
+  private readonly onStatusChanged?: (status: DesktopUpdateStatus) => void;
   private readonly onLog?: DesktopUpdateCheckerOptions['onLog'];
 
   private status: DesktopUpdateStatus;
@@ -347,6 +350,7 @@ export class DesktopUpdateChecker {
       options.includePrerelease ?? cleanVer.includes('-');
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
     this.now = options.now ?? (() => new Date());
+    this.onStatusChanged = options.onStatusChanged;
     this.onLog = options.onLog;
 
     this.status = Object.freeze({
@@ -377,10 +381,31 @@ export class DesktopUpdateChecker {
     }
   }
 
-  /** 执行单次 GitHub Releases 查询并刷新内存缓存快照。 */
+  /** 执行单次 GitHub Releases 查询并刷新内存缓存快照（受 `enabled` 控制，供后台启动调度）。 */
   checkOnce(): Promise<DesktopUpdateStatus> {
     if (!this.enabled || this.disposed) {
       return Promise.resolve(this.status);
+    }
+    if (this.inFlightPromise) {
+      return this.inFlightPromise;
+    }
+    this.inFlightPromise = this.performCheck().finally(() => {
+      this.inFlightPromise = null;
+    });
+    return this.inFlightPromise;
+  }
+
+  /**
+   * 显式手动触发一次更新检查（自带并发防重入折叠，并取消尚未触发的延迟启动定时器）；
+   * 即使启动后台检查处于关闭态仍响应用户主动点击，仅在实例已销毁后跳过。
+   */
+  checkNow(): Promise<DesktopUpdateStatus> {
+    if (this.disposed) {
+      return Promise.resolve(this.status);
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
     }
     if (this.inFlightPromise) {
       return this.inFlightPromise;
@@ -399,6 +424,59 @@ export class DesktopUpdateChecker {
     }
     this.abortController?.abort();
     this.abortController = null;
+  }
+
+  private async fetchReleaseJson(
+    endpoint: string,
+    signal: AbortSignal,
+  ): Promise<unknown> {
+    const response = await this.fetchImpl(endpoint, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `ello-desktop/${this.currentVersion}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      signal,
+    });
+    if (!response.ok) {
+      return null;
+    }
+    if (this.apiBaseUrl?.startsWith('https://') && response.url) {
+      let finalUrl: URL;
+      try {
+        finalUrl = new URL(response.url);
+      } catch {
+        await response.body?.cancel().catch(() => undefined);
+        return null;
+      }
+      if (
+        finalUrl.protocol !== 'https:' ||
+        finalUrl.username !== '' ||
+        finalUrl.password !== ''
+      ) {
+        await response.body?.cancel().catch(() => undefined);
+        this.onLog?.('debug', 'Background update check skipped', {
+          reason: 'Blocked HTTPS downgrade on update response redirect',
+        });
+        return null;
+      }
+    }
+
+    const rawText = await readResponseTextWithLimit(
+      response,
+      MAX_UPDATE_RESPONSE_BYTES,
+    );
+    return JSON.parse(rawText) as unknown;
+  }
+
+  private commitStatus(next: DesktopUpdateStatus): DesktopUpdateStatus {
+    if (this.disposed) {
+      return this.status;
+    }
+    this.status = Object.freeze(next);
+    this.onStatusChanged?.(this.status);
+    return this.status;
   }
 
   private async performCheck(): Promise<DesktopUpdateStatus> {
@@ -422,72 +500,67 @@ export class DesktopUpdateChecker {
       const endpoint = this.includePrerelease
         ? `${this.apiBaseUrl}/repos/${this.repo}/releases?per_page=20`
         : `${this.apiBaseUrl}/repos/${this.repo}/releases/latest`;
-      const response = await this.fetchImpl(endpoint, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `ello-desktop/${this.currentVersion}`,
-          'X-GitHub-Api-Version': '2022-11-28',
-        },
-        signal: controller.signal,
-      });
-      if (!response.ok) {
+      const rawJson = await this.fetchReleaseJson(endpoint, controller.signal);
+      if (rawJson === null) {
         return this.status;
       }
-      if (this.apiBaseUrl.startsWith('https://') && response.url) {
-        let finalUrl: URL;
-        try {
-          finalUrl = new URL(response.url);
-        } catch {
-          await response.body?.cancel().catch(() => undefined);
-          return this.status;
+
+      const candidates: unknown[] = [];
+      if (Array.isArray(rawJson)) {
+        for (const entry of rawJson) {
+          candidates.push(entry);
         }
-        if (
-          finalUrl.protocol !== 'https:' ||
-          finalUrl.username !== '' ||
-          finalUrl.password !== ''
-        ) {
-          await response.body?.cancel().catch(() => undefined);
-          this.onLog?.('debug', 'Background update check skipped', {
-            reason: 'Blocked HTTPS downgrade on update response redirect',
-          });
-          return this.status;
+      } else {
+        candidates.push(rawJson);
+      }
+
+      // 预发布通道显式补查 /releases/tags/nightly，确保与 CLI / 安装脚本四端候选一致。
+      if (this.includePrerelease) {
+        const hasNightly = candidates.some((item) => {
+          if (!item || typeof item !== 'object') return false;
+          const tagName = (item as GitHubReleasePayload).tag_name;
+          return (
+            typeof tagName === 'string' &&
+            tagName.trim().toLowerCase() === 'nightly'
+          );
+        });
+        if (!hasNightly) {
+          try {
+            const nightlyJson = await this.fetchReleaseJson(
+              `${this.apiBaseUrl}/repos/${this.repo}/releases/tags/nightly`,
+              controller.signal,
+            );
+            if (nightlyJson && typeof nightlyJson === 'object') {
+              candidates.push(nightlyJson);
+            }
+          } catch {
+            // 忽略 nightly 兜底补查异常，保留主列表结果。
+          }
         }
       }
 
-      const rawText = await readResponseTextWithLimit(
-        response,
-        MAX_UPDATE_RESPONSE_BYTES,
-      );
-      const rawJson: unknown = JSON.parse(rawText);
-      const candidate = this.pickBestRelease(rawJson);
+      const candidate = this.pickBestRelease(candidates);
       const checkedAt = this.now().toISOString();
 
       if (!candidate) {
-        if (!this.disposed) {
-          this.status = Object.freeze({
-            currentVersion: this.currentVersion,
-            latestVersion: null,
-            updateAvailable: false,
-            releaseUrl: null,
-            checkedAt,
-          });
-        }
-        return this.status;
+        return this.commitStatus({
+          currentVersion: this.currentVersion,
+          latestVersion: null,
+          updateAvailable: false,
+          releaseUrl: null,
+          checkedAt,
+        });
       }
 
       const updateAvailable =
         compareSemverVersions(this.currentVersion, candidate.version) < 0;
-      if (!this.disposed) {
-        this.status = Object.freeze({
-          currentVersion: this.currentVersion,
-          latestVersion: candidate.version,
-          updateAvailable,
-          releaseUrl: candidate.releaseUrl,
-          checkedAt,
-        });
-      }
-      return this.status;
+      return this.commitStatus({
+        currentVersion: this.currentVersion,
+        latestVersion: candidate.version,
+        updateAvailable,
+        releaseUrl: candidate.releaseUrl,
+        checkedAt,
+      });
     } catch (error) {
       this.onLog?.('debug', 'Background update check skipped', {
         reason: error instanceof Error ? error.message : String(error),

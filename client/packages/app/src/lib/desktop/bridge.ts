@@ -1228,6 +1228,36 @@ export async function desktopGetUpdateStatus(): Promise<DesktopUpdateStatus | nu
 }
 
 /**
+ * 显式触发一次桌面端 GitHub Release 更新检测（主进程自带并发防重入折叠）；
+ * 纯 Web 环境、桥接未暴露或异常时安全返回 `null`。
+ */
+export async function desktopCheckForUpdates(): Promise<DesktopUpdateStatus | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.checkForUpdates !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.checkForUpdates();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 订阅桌面主进程推送的更新状态变更事件（启动延迟检查完成或手动触发完成后即时同步至设置页）；
+ * 纯 Web 环境或桥接未暴露时返回空清理函数。
+ */
+export function subscribeDesktopUpdateStatus(
+  listener: (status: DesktopUpdateStatus) => void,
+): () => void {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.onUpdateStatus !== 'function') {
+    return () => undefined;
+  }
+  return bridge.onUpdateStatus(listener);
+}
+
+/**
  * 订阅桌面主进程转发的 `ello://` 自定义协议深链（含冷启动排队深链一次性消费与运行期实时监听）；
  * 纯 Web 环境返回空清理函数。
  */

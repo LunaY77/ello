@@ -52,6 +52,8 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
         previous={boot.previous}
         canGoBack={boot.canGoBack}
         replaceProfileId={boot.replaceProfileId}
+        initialPairingUri={boot.initialPairingUri}
+        pairingUriNonce={boot.pairingUriNonce}
       />
     );
   if (boot.kind === 'loading')

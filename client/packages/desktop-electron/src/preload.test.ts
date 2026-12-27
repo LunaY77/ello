@@ -103,6 +103,7 @@ describe('preload & main bootstrap', () => {
     await api.resolveBrowserDownload('btab_01', 'dl_1', 'allow');
     await api.captureBrowserFreezeFrame('btab_01');
     await api.getUpdateStatus();
+    await api.checkForUpdates();
     await api.consumePendingDeepLinks();
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
@@ -126,6 +127,7 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.browserResolveDownload,
       DESKTOP_IPC_CHANNELS.browserCaptureFreezeFrame,
       DESKTOP_IPC_CHANNELS.getUpdateStatus,
+      DESKTOP_IPC_CHANNELS.checkForUpdates,
       DESKTOP_IPC_CHANNELS.consumePendingDeepLinks,
     ]);
     expect(invoked.slice(0, 3)).toEqual([

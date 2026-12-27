@@ -66,7 +66,7 @@ CD 流水线默认支持**零证书全自动出包**，同时预留正式代码�
 
 | 平台 | 未配置证书时的默认行为 | 预留 GitHub Secrets 槽位 | 配置 Secrets 后的自动行为 |
 | :--- | :--- | :--- | :--- |
-| **macOS Desktop** | 自动关闭钥匙串身份探测（`CSC_IDENTITY_AUTO_DISCOVERY=false`），在 `afterPack` 钩子中对内置 `ello-server`、`ello` 及外层 `Ello.app` 执行 `codesign --force --deep -s -`（Apple Silicon ad-hoc 签名），并在 Release 说明附上 `xattr -cr` 指引 | `CSC_LINK`（Developer ID `.p12` Base64）<br>`CSC_KEY_PASSWORD`<br>`APPLE_API_KEY`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER` | 使用 Developer ID Application 正式签名并自动提交 Apple Notary Service 公证 |
+| **macOS Desktop** | 自动关闭钥匙串身份探测（`CSC_IDENTITY_AUTO_DISCOVERY=false`），在 `afterPack` 钩子中对内置 `ello-server`、`ello` 及外层 `Ello.app` 执行 `codesign --force --deep -s -`（Apple Silicon ad-hoc 签名），并在 Release 说明附上 `xattr -cr` 指引 | `CSC_LINK`（Developer ID `.p12` Base64）<br>`CSC_KEY_PASSWORD`<br>`APPLE_API_KEY`（App Store Connect `.p8` 私钥 PEM 原文、Base64 内容或本地 `.p8` 文件路径，构建脚本自动落地为 `0600` 临时 `.p8` 并在结束时擦除）<br>`APPLE_API_KEY_ID`、`APPLE_API_ISSUER` | 使用 Developer ID Application 正式签名并自动提交 Apple Notary Service 公证 |
 | **Windows Desktop** | 直接产出免签用户态 NSIS 安装器与便携 `.zip` | `WIN_CSC_LINK`<br>`WIN_CSC_KEY_PASSWORD` | `electron-builder` 自动对内置 `.exe` 与 NSIS 安装包执行 Authenticode 签名 |
 | **Android APK** | 自动跳过 `package-android-apk` Job，零报错 | `ANDROID_KEYSTORE_BASE64`<br>`ANDROID_KEYSTORE_PASSWORD`<br>`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` | 检测到 `mobile/android/gradlew` 时自动编译签名 Release APK 并汇入 Release |
 

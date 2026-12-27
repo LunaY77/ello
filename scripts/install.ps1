@@ -387,19 +387,38 @@ try {
                 throw "Archive '$($BinAsset.name)' did not contain '$exeName'."
             }
             $dstExe = Join-Path $Dir $exeName
-            $oldExe = "$dstExe.old"
-            if (Test-Path -LiteralPath $oldExe) {
-                Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
-            }
-            if (Test-Path -LiteralPath $dstExe) {
-                try {
-                    Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
-                } catch {
+            $tmpExe = Join-Path $Dir (".$exeName.tmp." + [Guid]::NewGuid().ToString("N"))
+            $oldExe = $null
+            $movedOld = $false
+
+            try {
+                Copy-Item -LiteralPath $srcExe -Destination $tmpExe -Force
+                if (Test-Path -LiteralPath $dstExe) {
+                    $primaryOld = "$dstExe.old"
+                    if (Test-Path -LiteralPath $primaryOld -PathType Leaf) {
+                        Remove-Item -LiteralPath $primaryOld -Force -ErrorAction SilentlyContinue
+                    }
+                    if (-not (Test-Path -LiteralPath $primaryOld)) {
+                        $oldExe = $primaryOld
+                    } else {
+                        $oldExe = "$dstExe.$PID.$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()).old"
+                    }
                     Move-Item -LiteralPath $dstExe -Destination $oldExe -Force
-                    Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
+                    $movedOld = $true
                 }
-            } else {
-                Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
+
+                Move-Item -LiteralPath $tmpExe -Destination $dstExe -Force
+                if ($movedOld -and $null -ne $oldExe -and (Test-Path -LiteralPath $oldExe -PathType Leaf)) {
+                    Remove-Item -LiteralPath $oldExe -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                if (Test-Path -LiteralPath $tmpExe) {
+                    Remove-Item -LiteralPath $tmpExe -Force -ErrorAction SilentlyContinue
+                }
+                if ($movedOld -and $null -ne $oldExe -and (Test-Path -LiteralPath $oldExe) -and (-not (Test-Path -LiteralPath $dstExe))) {
+                    Move-Item -LiteralPath $oldExe -Destination $dstExe -Force -ErrorAction SilentlyContinue
+                }
+                throw
             }
             Write-ElloInfo "Installed $dstExe"
         }
@@ -431,12 +450,42 @@ try {
         Assert-FileSha256 -FilePath $DesktopDownloadPath -AssetName $DesktopAsset.name -SumsContent $SumsContent
 
         if ($DesktopAsset.name.EndsWith(".zip")) {
-            $PortableDir = Join-Path $env:LOCALAPPDATA "Ello\app"
-            if (Test-Path -LiteralPath $PortableDir) {
-                Remove-Item -LiteralPath $PortableDir -Recurse -Force
+            $PortableParent = Join-Path $env:LOCALAPPDATA "Ello"
+            $PortableDir = Join-Path $PortableParent "app"
+            New-Item -ItemType Directory -Path $PortableParent -Force | Out-Null
+
+            $StageId = [Guid]::NewGuid().ToString("N")
+            $StageDir = Join-Path $PortableParent (".app.stage." + $StageId)
+            $BackupDir = Join-Path $PortableParent (".app.bak." + $StageId)
+            $MovedBackup = $false
+
+            try {
+                New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+                Expand-Archive -Path $DesktopDownloadPath -DestinationPath $StageDir -Force
+
+                $FoundExe = Get-ChildItem -LiteralPath $StageDir -Recurse -Filter "*.exe" -File | Select-Object -First 1
+                if ($null -eq $FoundExe) {
+                    throw "Portable desktop archive '$($DesktopAsset.name)' did not contain an executable."
+                }
+
+                if (Test-Path -LiteralPath $PortableDir) {
+                    Move-Item -LiteralPath $PortableDir -Destination $BackupDir -Force
+                    $MovedBackup = $true
+                }
+
+                Move-Item -LiteralPath $StageDir -Destination $PortableDir -Force
+                if ($MovedBackup -and (Test-Path -LiteralPath $BackupDir)) {
+                    Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            } catch {
+                if (Test-Path -LiteralPath $StageDir) {
+                    Remove-Item -LiteralPath $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                if ($MovedBackup -and (Test-Path -LiteralPath $BackupDir) -and (-not (Test-Path -LiteralPath $PortableDir))) {
+                    Move-Item -LiteralPath $BackupDir -Destination $PortableDir -Force -ErrorAction SilentlyContinue
+                }
+                throw
             }
-            New-Item -ItemType Directory -Path $PortableDir -Force | Out-Null
-            Expand-Archive -Path $DesktopDownloadPath -DestinationPath $PortableDir -Force
             Write-ElloInfo "Extracted portable Ello Desktop to $PortableDir"
         } else {
             Write-ElloInfo "Launching Ello Desktop installer ($($DesktopAsset.name))..."

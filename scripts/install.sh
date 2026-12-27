@@ -302,7 +302,9 @@ curl_download() {
   esac
 }
 
-extract_asset_url() {
+# Emit every non-draft matching "<asset_name>\t<browser_download_url>" from a GitHub
+# Release object or Release list JSON, independent of JSON key ordering.
+extract_all_asset_matches() {
   json_file="$1"
   asset_regex="$2"
   if command -v jq >/dev/null 2>&1; then
@@ -313,7 +315,7 @@ extract_asset_url() {
       | select((.name // "") | test($pat))
       | select((.browser_download_url // "") != "")
       | "\(.name)\t\(.browser_download_url)"
-    ' "$json_file" | head -n 1
+    ' "$json_file"
     return 0
   fi
   if command -v python3 >/dev/null 2>&1; then
@@ -333,37 +335,234 @@ for rel in rels:
         url = asset.get("browser_download_url") or ""
         if name and url and pat.search(name):
             print(f"{name}\t{url}")
-            sys.exit(0)
 ' "$json_file"
     return 0
   fi
-  # POSIX awk fallback: pass regex via ENVIRON so BSD awk never double-unescapes backslashes,
-  # and record matched_name only when it satisfies pat so nested uploader.name cannot clobber it.
-  tr '{},' '\n\n\n' < "$json_file" | ELLO_ASSET_REGEX="$asset_regex" awk '
-    BEGIN { pat = ENVIRON["ELLO_ASSET_REGEX"] }
-    /"draft"[[:space:]]*:[[:space:]]*true/ { in_draft = 1; matched_name = "" }
-    /"tag_name"[[:space:]]*:/ { in_draft = 0; matched_name = "" }
-    /"name"[[:space:]]*:/ {
+  # Pure POSIX awk fallback:
+  # - Passes regex via ENVIRON so BSD awk never double-unescapes backslashes.
+  # - Tracks brace depth across string-aware tokenization: release objects live at depth 1,
+  #   asset objects at depth 2, and nested uploader objects at depth 3.
+  # - Buffers both "name" and "browser_download_url" until the closing "}" of each asset
+  #   and buffers matches until the closing "}" of each release so key ordering (e.g.
+  #   browser_download_url before name, or draft after assets) never affects extraction.
+  ELLO_ASSET_REGEX="$asset_regex" awk '
+    BEGIN {
+      pat = ENVIRON["ELLO_ASSET_REGEX"]
+      depth = 0
+      in_str = 0
+      esc = 0
+      cur_str = ""
+      expect_val = 0
+      bare_val = ""
+      rel_draft = 0
+      rel_buf_n = 0
+    }
+    function commit_bare() {
+      if (expect_val && bare_val != "") {
+        if (depth == 1 && key_at[1] == "draft" && bare_val == "true") {
+          rel_draft = 1
+        }
+        expect_val = 0
+        key_at[depth] = ""
+        bare_val = ""
+      }
+    }
+    {
       line = $0
-      sub(/^.*"name"[[:space:]]*:[[:space:]]*"/, "", line)
-      sub(/".*$/, "", line)
-      if (!in_draft && line ~ pat) {
-        matched_name = line
+      n = length(line)
+      for (i = 1; i <= n; i++) {
+        c = substr(line, i, 1)
+        if (in_str) {
+          if (esc) {
+            cur_str = cur_str c
+            esc = 0
+          } else if (c == "\\") {
+            esc = 1
+          } else if (c == "\"") {
+            in_str = 0
+            if (expect_val) {
+              if (depth == 2) {
+                if (key_at[2] == "name") {
+                  obj_name[2] = cur_str
+                } else if (key_at[2] == "browser_download_url") {
+                  obj_url[2] = cur_str
+                }
+              }
+              expect_val = 0
+              key_at[depth] = ""
+            } else {
+              last_str[depth] = cur_str
+            }
+            cur_str = ""
+          } else {
+            cur_str = cur_str c
+          }
+          continue
+        }
+
+        if (c == "\"") {
+          in_str = 1
+          esc = 0
+          cur_str = ""
+          bare_val = ""
+          continue
+        }
+        if (c == ":") {
+          key_at[depth] = last_str[depth]
+          expect_val = 1
+          bare_val = ""
+          continue
+        }
+        if (c == "{") {
+          expect_val = 0
+          bare_val = ""
+          depth++
+          key_at[depth] = ""
+          last_str[depth] = ""
+          obj_name[depth] = ""
+          obj_url[depth] = ""
+          if (depth == 1) {
+            rel_draft = 0
+            rel_buf_n = 0
+          }
+          continue
+        }
+        if (c == "}") {
+          commit_bare()
+          if (depth == 2) {
+            if (obj_name[2] != "" && obj_url[2] != "" && obj_name[2] ~ pat) {
+              rel_buf[++rel_buf_n] = obj_name[2] "\t" obj_url[2]
+            }
+          } else if (depth == 1) {
+            if (!rel_draft) {
+              for (k = 1; k <= rel_buf_n; k++) {
+                print rel_buf[k]
+              }
+            }
+            rel_draft = 0
+            rel_buf_n = 0
+          }
+          key_at[depth] = ""
+          last_str[depth] = ""
+          obj_name[depth] = ""
+          obj_url[depth] = ""
+          if (depth > 0) depth--
+          continue
+        }
+        if (c == "," || c == "]") {
+          commit_bare()
+          expect_val = 0
+          bare_val = ""
+          continue
+        }
+        if (c == "[") {
+          expect_val = 0
+          bare_val = ""
+          continue
+        }
+        if (expect_val && c !~ /[ \t\r\n]/) {
+          bare_val = bare_val c
+        }
       }
     }
-    /"browser_download_url"[[:space:]]*:/ {
-      if (!in_draft && matched_name != "") {
-        url = $0
-        sub(/^.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", url)
-        sub(/".*$/, "", url)
-        print matched_name "\t" url
-        exit 0
+  ' "$json_file"
+}
+
+# Pick the single "<asset_name>\t<url>" line with the highest SemVer 2.0.0 version
+# using pure POSIX awk (works identically with or without jq/python3).
+pick_highest_semver_match() {
+  matches_file="$1"
+  target_os="$2"
+  target_arch="$3"
+  ELLO_SUFFIX="_${target_os}_${target_arch}.tar.gz" awk -F '\t' '
+    BEGIN {
+      suffix = ENVIRON["ELLO_SUFFIX"]
+      has_best = 0
+      best_line = ""
+      best_ver = ""
+    }
+    function extract_ver(asset_name,   v, suf_len) {
+      v = asset_name
+      sub(/^ello-binaries_/, "", v)
+      suf_len = length(suffix)
+      if (length(v) > suf_len && substr(v, length(v) - suf_len + 1) == suffix) {
+        v = substr(v, 1, length(v) - suf_len)
+      }
+      sub(/^[vV]/, "", v)
+      sub(/\+.*$/, "", v)
+      return v
+    }
+    function parse_semver(raw, out,   dash, core, pre, n, parts) {
+      out["valid"] = 0
+      out["maj"] = 0
+      out["min"] = 0
+      out["pat"] = 0
+      out["pre"] = ""
+      if (raw == "") return 0
+      dash = index(raw, "-")
+      if (dash > 0) {
+        core = substr(raw, 1, dash - 1)
+        pre = substr(raw, dash + 1)
+        if (pre == "") return 0
+      } else {
+        core = raw
+        pre = ""
+      }
+      n = split(core, parts, ".")
+      if (n != 3) return 0
+      if (parts[1] !~ /^[0-9]+$/ || parts[2] !~ /^[0-9]+$/ || parts[3] !~ /^[0-9]+$/) return 0
+      out["valid"] = 1
+      out["maj"] = parts[1] + 0
+      out["min"] = parts[2] + 0
+      out["pat"] = parts[3] + 0
+      out["pre"] = pre
+      return 1
+    }
+    function cmp_semver(va, vb,   pa, pb, na, nb, a_ids, b_ids, lim, i, ai, bi, a_num, b_num) {
+      parse_semver(va, pa)
+      parse_semver(vb, pb)
+      if (!pa["valid"] && !pb["valid"]) return (va < vb ? -1 : (va > vb ? 1 : 0))
+      if (!pa["valid"]) return -1
+      if (!pb["valid"]) return 1
+      if (pa["maj"] != pb["maj"]) return (pa["maj"] < pb["maj"] ? -1 : 1)
+      if (pa["min"] != pb["min"]) return (pa["min"] < pb["min"] ? -1 : 1)
+      if (pa["pat"] != pb["pat"]) return (pa["pat"] < pb["pat"] ? -1 : 1)
+      if (pa["pre"] == pb["pre"]) return 0
+      if (pa["pre"] == "") return 1
+      if (pb["pre"] == "") return -1
+      na = split(pa["pre"], a_ids, ".")
+      nb = split(pb["pre"], b_ids, ".")
+      lim = (na < nb ? na : nb)
+      for (i = 1; i <= lim; i++) {
+        ai = a_ids[i]
+        bi = b_ids[i]
+        if (ai == bi) continue
+        a_num = (ai ~ /^[0-9]+$/)
+        b_num = (bi ~ /^[0-9]+$/)
+        if (a_num && b_num) return ((ai + 0) < (bi + 0) ? -1 : 1)
+        if (a_num && !b_num) return -1
+        if (!a_num && b_num) return 1
+        return (ai < bi ? -1 : 1)
+      }
+      if (na == nb) return 0
+      return (na < nb ? -1 : 1)
+    }
+    NF >= 2 {
+      ver = extract_ver($1)
+      if (!has_best || cmp_semver(best_ver, ver) < 0) {
+        has_best = 1
+        best_line = $0
+        best_ver = ver
       }
     }
-  '
+    END {
+      if (has_best) print best_line
+    }
+  ' "$matches_file"
 }
 
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/ello-install.XXXXXX")"
+ACTIVE_BIN_TMP=""
 BACKUP_APP=""
 TARGET_APP=""
 DESKTOP_SWAP_COMMITTED=1
@@ -379,6 +578,10 @@ restore_desktop_backup() {
 }
 
 cleanup() {
+  if [ -n "$ACTIVE_BIN_TMP" ]; then
+    rm -f "$ACTIVE_BIN_TMP" 2>/dev/null || true
+    ACTIVE_BIN_TMP=""
+  fi
   restore_desktop_backup
   rm -rf "$TMP_WORK"
 }
@@ -386,6 +589,8 @@ trap cleanup EXIT INT TERM
 
 RELEASE_JSON="${TMP_WORK}/release.json"
 NIGHTLY_JSON="${TMP_WORK}/nightly.json"
+CANDIDATES_FILE="${TMP_WORK}/candidates.tsv"
+: > "$CANDIDATES_FILE"
 ASSET_PATTERN="^ello-binaries_.*_${OS}_${ARCH}\\.tar\\.gz$"
 
 if [ -n "$TARGET_VERSION" ]; then
@@ -402,50 +607,25 @@ if [ -n "$TARGET_VERSION" ]; then
     curl_api "${API_ROOT}/repos/${REPO}/releases/tags/${TARGET_VERSION}" "$RELEASE_JSON" \
       || die "Could not find release '${TARGET_VERSION}' in ${REPO}"
   fi
-  BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "$ASSET_PATTERN")"
+  extract_all_asset_matches "$RELEASE_JSON" "$ASSET_PATTERN" > "$CANDIDATES_FILE"
+  BIN_MATCH="$(pick_highest_semver_match "$CANDIDATES_FILE" "$OS" "$ARCH")"
 elif [ "$USE_PRE" -eq 1 ]; then
   log_info "Resolving latest pre-release / nightly from ${REPO}..."
   curl_api "${API_ROOT}/repos/${REPO}/releases?per_page=20" "$RELEASE_JSON" \
     || die "Failed to query releases from ${API_ROOT}/repos/${REPO}/releases"
-  BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "$ASSET_PATTERN")"
-  # Also probe /releases/tags/nightly explicitly when absent from the recent releases page,
-  # then pick whichever candidate has the higher SemVer (or nightly if the page had no match).
-  if ! grep -Eq '"tag_name"[[:space:]]*:[[:space:]]*"nightly"' "$RELEASE_JSON"; then
-    if curl_api "${API_ROOT}/repos/${REPO}/releases/tags/nightly" "$NIGHTLY_JSON" 2>/dev/null; then
-      NIGHTLY_MATCH="$(extract_asset_url "$NIGHTLY_JSON" "$ASSET_PATTERN")"
-      if [ -n "$NIGHTLY_MATCH" ]; then
-        if [ -z "$BIN_MATCH" ]; then
-          BIN_MATCH="$NIGHTLY_MATCH"
-        elif command -v python3 >/dev/null 2>&1; then
-          BIN_MATCH="$(
-            ELLO_MATCH_A="$BIN_MATCH" ELLO_MATCH_B="$NIGHTLY_MATCH" ELLO_OS="$OS" ELLO_ARCH="$ARCH" python3 -c '
-import os
-suffix = "_" + os.environ["ELLO_OS"] + "_" + os.environ["ELLO_ARCH"] + ".tar.gz"
-def parse_ver(match_line):
-    name = match_line.split("\t", 1)[0]
-    ver = name[len("ello-binaries_"):] if name.startswith("ello-binaries_") else name
-    if ver.endswith(suffix):
-        ver = ver[:-len(suffix)]
-    ver = ver.lstrip("vV").split("+", 1)[0]
-    core, _, pre = ver.partition("-")
-    parts = core.split(".")
-    if len(parts) != 3 or not all(p.isdigit() for p in parts):
-        return (0, 0, 0, 0, ())
-    pre_ids = tuple((0, int(x)) if x.isdigit() else (1, x) for x in pre.split(".")) if pre else ()
-    return (int(parts[0]), int(parts[1]), int(parts[2]), 1 if not pre else 0, pre_ids)
-a, b = os.environ["ELLO_MATCH_A"], os.environ["ELLO_MATCH_B"]
-print(b if parse_ver(b) > parse_ver(a) else a)
-'
-          )"
-        fi
-      fi
-    fi
+  extract_all_asset_matches "$RELEASE_JSON" "$ASSET_PATTERN" >> "$CANDIDATES_FILE"
+  # Also probe /releases/tags/nightly explicitly so the rolling nightly release is always included
+  # in SemVer 2.0.0 selection regardless of release array ordering or pagination.
+  if curl_api "${API_ROOT}/repos/${REPO}/releases/tags/nightly" "$NIGHTLY_JSON" 2>/dev/null; then
+    extract_all_asset_matches "$NIGHTLY_JSON" "$ASSET_PATTERN" >> "$CANDIDATES_FILE"
   fi
+  BIN_MATCH="$(pick_highest_semver_match "$CANDIDATES_FILE" "$OS" "$ARCH")"
 else
   log_info "Resolving latest stable release from ${REPO}..."
   curl_api "${API_ROOT}/repos/${REPO}/releases/latest" "$RELEASE_JSON" \
     || die "Failed to query latest stable release (pass --pre if only pre-releases are published)"
-  BIN_MATCH="$(extract_asset_url "$RELEASE_JSON" "$ASSET_PATTERN")"
+  extract_all_asset_matches "$RELEASE_JSON" "$ASSET_PATTERN" > "$CANDIDATES_FILE"
+  BIN_MATCH="$(pick_highest_semver_match "$CANDIDATES_FILE" "$OS" "$ARCH")"
 fi
 
 [ -n "$BIN_MATCH" ] || die "No binary archive matching ello-binaries_*_${OS}_${ARCH}.tar.gz found in release"
@@ -481,9 +661,12 @@ if [ "$INSTALL_CLI" -eq 1 ] || [ "$INSTALL_SERVER" -eq 1 ]; then
     [ ! -L "$src_bin" ] || die "Refusing symbolic link '${bin_name}' in archive"
     dst_tmp="${INSTALL_DIR}/.${bin_name}.tmp.$$"
     dst_bin="${INSTALL_DIR}/${bin_name}"
+    [ ! -d "$dst_bin" ] || die "Target path '${dst_bin}' is a directory; refusing to overwrite"
+    ACTIVE_BIN_TMP="$dst_tmp"
     cp -f "$src_bin" "$dst_tmp"
     chmod 0755 "$dst_tmp"
     mv -f "$dst_tmp" "$dst_bin"
+    ACTIVE_BIN_TMP=""
     log_info "Installed ${dst_bin}"
   }
 

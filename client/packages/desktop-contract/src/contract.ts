@@ -243,6 +243,11 @@ export interface DesktopInvokeMap {
     [],
     DesktopUpdateStatus
   >;
+  checkForUpdates: DesktopInvokeRoute<
+    'ello:desktop:check-for-updates',
+    [],
+    DesktopUpdateStatus
+  >;
   consumePendingDeepLinks: DesktopInvokeRoute<
     'ello:desktop:consume-deep-links',
     [],
@@ -295,6 +300,10 @@ export interface DesktopEventMap {
   eventDeepLink: DesktopEventRoute<
     'ello:desktop:event:deep-link',
     DesktopDeepLinkEvent
+  >;
+  eventUpdateStatus: DesktopEventRoute<
+    'ello:desktop:event:update-status',
+    DesktopUpdateStatus
   >;
 }
 
@@ -425,6 +434,7 @@ export interface ElloDesktopBridge {
     request: DesktopUnreadBadgeRequest,
   ): Promise<DesktopUnreadBadgeResult>;
   getUpdateStatus?(): Promise<DesktopUpdateStatus>;
+  checkForUpdates?(): Promise<DesktopUpdateStatus>;
   consumePendingDeepLinks?(): Promise<readonly string[]>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
@@ -455,4 +465,5 @@ export interface ElloDesktopBridge {
     listener: (payload: DesktopNavHistoryEvent) => void,
   ): () => void;
   onDeepLink?(listener: (payload: DesktopDeepLinkEvent) => void): () => void;
+  onUpdateStatus?(listener: (payload: DesktopUpdateStatus) => void): () => void;
 }

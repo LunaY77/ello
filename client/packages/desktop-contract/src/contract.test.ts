@@ -119,6 +119,7 @@ describe('@ello/desktop-contract', () => {
     await bridge.resolveBrowserDownload('btab_1', 'dl_abc123', 'allow');
     await bridge.captureBrowserFreezeFrame('btab_1');
     await bridge.getUpdateStatus();
+    await bridge.checkForUpdates();
     await bridge.consumePendingDeepLinks();
 
     expect(invoked).toEqual([
@@ -161,6 +162,10 @@ describe('@ello/desktop-contract', () => {
       },
       {
         channel: DESKTOP_IPC_CHANNELS.getUpdateStatus,
+        args: [],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.checkForUpdates,
         args: [],
       },
       {
@@ -215,5 +220,28 @@ describe('@ello/desktop-contract', () => {
     expect(listeners.get(DESKTOP_IPC_CHANNELS.eventDeepLink)?.size ?? 0).toBe(
       0,
     );
+
+    const updateStatuses: Array<{ latestVersion: string | null }> = [];
+    const unsubUpdateStatus = bridge.onUpdateStatus((payload) => {
+      updateStatuses.push({ latestVersion: payload.latestVersion });
+    });
+    for (const cb of listeners.get(DESKTOP_IPC_CHANNELS.eventUpdateStatus) ??
+      []) {
+      cb(
+        {},
+        {
+          currentVersion: '0.1.0',
+          latestVersion: '0.2.0',
+          updateAvailable: true,
+          releaseUrl: 'https://github.com/LunaY77/ello/releases/tag/v0.2.0',
+          checkedAt: '2026-12-27T01:00:00.000Z',
+        },
+      );
+    }
+    expect(updateStatuses).toEqual([{ latestVersion: '0.2.0' }]);
+    unsubUpdateStatus();
+    expect(
+      listeners.get(DESKTOP_IPC_CHANNELS.eventUpdateStatus)?.size ?? 0,
+    ).toBe(0);
   });
 });

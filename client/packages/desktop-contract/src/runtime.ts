@@ -89,6 +89,7 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
     setUnreadBadge: defineInvokeRoute('ello:desktop:set-unread-badge'),
     setZoomFactor: defineInvokeRoute('ello:desktop:set-zoom-factor'),
     getUpdateStatus: defineInvokeRoute('ello:desktop:get-update-status'),
+    checkForUpdates: defineInvokeRoute('ello:desktop:check-for-updates'),
     consumePendingDeepLinks: defineInvokeRoute(
       'ello:desktop:consume-deep-links',
     ),
@@ -120,6 +121,7 @@ export const DESKTOP_EVENT_ROUTES: Readonly<DesktopEventMap> =
     ),
     eventNavHistory: defineEventRoute('ello:desktop:event:nav-history'),
     eventDeepLink: defineEventRoute('ello:desktop:event:deep-link'),
+    eventUpdateStatus: defineEventRoute('ello:desktop:event:update-status'),
   });
 
 /** 桌面端主进程、Preload 与渲染器共享的全部 IPC 通道常量（唯一事实源）。 */
@@ -162,6 +164,7 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   setUnreadBadge: DESKTOP_INVOKE_ROUTES.setUnreadBadge.channel,
   setZoomFactor: DESKTOP_INVOKE_ROUTES.setZoomFactor.channel,
   getUpdateStatus: DESKTOP_INVOKE_ROUTES.getUpdateStatus.channel,
+  checkForUpdates: DESKTOP_INVOKE_ROUTES.checkForUpdates.channel,
   consumePendingDeepLinks:
     DESKTOP_INVOKE_ROUTES.consumePendingDeepLinks.channel,
   eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
@@ -178,6 +181,7 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   eventNotificationClick: DESKTOP_EVENT_ROUTES.eventNotificationClick.channel,
   eventNavHistory: DESKTOP_EVENT_ROUTES.eventNavHistory.channel,
   eventDeepLink: DESKTOP_EVENT_ROUTES.eventDeepLink.channel,
+  eventUpdateStatus: DESKTOP_EVENT_ROUTES.eventUpdateStatus.channel,
 });
 
 /** Electron 桌面渲染进程允许的最小与最大缩放倍率（对应 12–18px 字号区间及适度裕量）。 */
@@ -301,6 +305,7 @@ export function createElloDesktopBridge(
     setLocale: (locale) => invoke('setLocale', locale),
     setUnreadBadge: (request) => invoke('setUnreadBadge', request),
     getUpdateStatus: () => invoke('getUpdateStatus'),
+    checkForUpdates: () => invoke('checkForUpdates'),
     consumePendingDeepLinks: () => invoke('consumePendingDeepLinks'),
     onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
     onHandoffRequired: (listener) =>
@@ -318,6 +323,7 @@ export function createElloDesktopBridge(
       subscribe('eventNotificationClick', listener),
     onNavHistory: (listener) => subscribe('eventNavHistory', listener),
     onDeepLink: (listener) => subscribe('eventDeepLink', listener),
+    onUpdateStatus: (listener) => subscribe('eventUpdateStatus', listener),
   };
 
   return Object.freeze(bridge);

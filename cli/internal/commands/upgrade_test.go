@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 
 	"github.com/LunaY77/ello/cli/internal/clictx"
 	"github.com/LunaY77/ello/cli/internal/output"
@@ -594,7 +597,7 @@ func TestUpgradeEndToEndReplaceUnixWindowsAndRunningServerGuard(t *testing.T) {
 		goarch:         "arm64",
 		apiBase:        srv.URL,
 		executablePath: unixCLI,
-		isServerActive: func(context.Context, *clictx.Runtime) (bool, string) {
+		isServerActive: func(context.Context, *cobra.Command, *clictx.Runtime) (bool, string) {
 			return true, "pid=4242 url=http://127.0.0.1:18421"
 		},
 	}, "ello upgrade --all"), "ello upgrade --all")
@@ -618,7 +621,7 @@ func TestUpgradeEndToEndReplaceUnixWindowsAndRunningServerGuard(t *testing.T) {
 		goarch:         "arm64",
 		apiBase:        srv.URL,
 		executablePath: unixCLI,
-		isServerActive: func(context.Context, *clictx.Runtime) (bool, string) {
+		isServerActive: func(context.Context, *cobra.Command, *clictx.Runtime) (bool, string) {
 			return false, ""
 		},
 	}, "ello upgrade --all"); err != nil {
@@ -656,7 +659,7 @@ func TestUpgradeEndToEndReplaceUnixWindowsAndRunningServerGuard(t *testing.T) {
 		goarch:         "amd64",
 		apiBase:        srv.URL,
 		executablePath: winCLI,
-		isServerActive: func(context.Context, *clictx.Runtime) (bool, string) {
+		isServerActive: func(context.Context, *cobra.Command, *clictx.Runtime) (bool, string) {
 			return false, ""
 		},
 	}, "ello upgrade --all"); err != nil {
@@ -940,5 +943,394 @@ func TestUpgradeArchiveDirectoryAndErrorCodeHardening(t *testing.T) {
 	}
 	if resolved == hijackPath {
 		t.Fatalf("resolveTargetCLIExecutable must not honor ELLO_UPGRADE_TARGET_BIN (%q)", hijackPath)
+	}
+}
+
+func TestUpgradeRejectsBundledDesktopAppPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_DATA_DIR", filepath.Join(home, ".ello"))
+
+	appBinDir := filepath.Join(home, "Applications", "Ello.app", "Contents", "Resources", "bin", "darwin-arm64")
+	if err := os.MkdirAll(appBinDir, 0o755); err != nil {
+		t.Fatalf("mkdir app bundle bin dir: %v", err)
+	}
+	bundledCLI := filepath.Join(appBinDir, "ello")
+	if err := os.WriteFile(bundledCLI, []byte("signed-app-cli"), 0o755); err != nil {
+		t.Fatalf("write bundled cli: %v", err)
+	}
+
+	tarPayload := buildTestTarGz(t, []struct {
+		name     string
+		typeflag byte
+		linkname string
+		body     []byte
+	}{
+		{name: "ello", typeflag: tar.TypeReg, body: []byte("new-cli")},
+	})
+	tarSum := sha256.Sum256(tarPayload)
+	assetName := "ello-binaries_0.2.0_darwin_arm64.tar.gz"
+	sums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(tarSum[:]), assetName)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/LunaY77/ello/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.2.0",
+				Assets: []githubReleaseAsset{
+					{Name: assetName, BrowserDownloadURL: srv.URL + "/dl/" + assetName},
+					{Name: checksumAssetName, BrowserDownloadURL: srv.URL + "/dl/" + checksumAssetName},
+				},
+			})
+		case "/dl/" + checksumAssetName:
+			_, _ = w.Write([]byte(sums))
+		case "/dl/" + assetName:
+			_, _ = w.Write(tarPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	// 1. Direct path inside Ello.app/Contents/... must be rejected with common.policy_blocked.
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.0")
+	err := rt.HandleError(runUpgrade(context.Background(), nil, rt, upgradeOptions{
+		repo:           defaultUpgradeRepo,
+		goos:           "darwin",
+		goarch:         "arm64",
+		apiBase:        srv.URL,
+		executablePath: bundledCLI,
+	}, "ello upgrade"), "ello upgrade")
+	var exitErr *ExitError
+	if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+		t.Fatalf("expected policy_blocked exit 3 for .app bundle path, got err=%v stderr=%s", err, errBuf.String())
+	}
+	prob := decodeProblemDetail(t, errBuf.String())
+	if prob.Code != output.CodePolicyBlocked {
+		t.Fatalf("expected %s, got %+v", output.CodePolicyBlocked, prob)
+	}
+	gotBytes, _ := os.ReadFile(bundledCLI)
+	if string(gotBytes) != "signed-app-cli" {
+		t.Fatalf("bundled app binary must remain untouched, got %q", string(gotBytes))
+	}
+
+	// 2. Symlink in user bin pointing into Ello.app/Contents/... must ALSO be rejected.
+	if runtime.GOOS != "windows" {
+		symlinkCLI := filepath.Join(home, "ello-link")
+		if err := os.Symlink(bundledCLI, symlinkCLI); err != nil {
+			t.Fatalf("create symlink: %v", err)
+		}
+		outBuf.Reset()
+		errBuf.Reset()
+		err = rt.HandleError(runUpgrade(context.Background(), nil, rt, upgradeOptions{
+			repo:           defaultUpgradeRepo,
+			goos:           "darwin",
+			goarch:         "arm64",
+			apiBase:        srv.URL,
+			executablePath: symlinkCLI,
+		}, "ello upgrade"), "ello upgrade")
+		if !errors.As(err, &exitErr) || exitErr.Code != output.ExitAuth {
+			t.Fatalf("expected policy_blocked exit 3 for symlink to .app bundle, got err=%v", err)
+		}
+	}
+
+	// 3. Packaged Windows resources/bin/win32-x64/ path is also detected.
+	if !isBundledDesktopAppPath(filepath.Join(home, "Ello", "resources", "bin", "win32-x64", "ello.exe")) {
+		t.Fatal("expected packaged resources/bin/win32-x64/ path to be flagged as bundled desktop app binary")
+	}
+}
+
+func TestUpgradeAllRollbackOnSecondBinaryFailure(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_DATA_DIR", filepath.Join(home, ".ello"))
+
+	binDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	cliPath := filepath.Join(binDir, "ello")
+	srvPath := filepath.Join(binDir, "ello-server")
+	if err := os.WriteFile(cliPath, []byte("old-cli-0.1.0"), 0o755); err != nil {
+		t.Fatalf("write old cli: %v", err)
+	}
+	if err := os.WriteFile(srvPath, []byte("old-server-0.1.0"), 0o755); err != nil {
+		t.Fatalf("write old server: %v", err)
+	}
+
+	tarPayload := buildTestTarGz(t, []struct {
+		name     string
+		typeflag byte
+		linkname string
+		body     []byte
+	}{
+		{name: "ello", typeflag: tar.TypeReg, body: []byte("new-cli-0.2.0")},
+		{name: "ello-server", typeflag: tar.TypeReg, body: []byte("new-server-0.2.0")},
+	})
+	tarSum := sha256.Sum256(tarPayload)
+	assetName := "ello-binaries_0.2.0_darwin_arm64.tar.gz"
+	sums := fmt.Sprintf("%s  %s\n", hex.EncodeToString(tarSum[:]), assetName)
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/LunaY77/ello/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(githubRelease{
+				TagName: "v0.2.0",
+				Assets: []githubReleaseAsset{
+					{Name: assetName, BrowserDownloadURL: srv.URL + "/dl/" + assetName},
+					{Name: checksumAssetName, BrowserDownloadURL: srv.URL + "/dl/" + checksumAssetName},
+				},
+			})
+		case "/dl/" + checksumAssetName:
+			_, _ = w.Write([]byte(sums))
+		case "/dl/" + assetName:
+			_, _ = w.Write(tarPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	realCLIPath := cliPath
+	if resolved, rErr := filepath.EvalSymlinks(cliPath); rErr == nil {
+		realCLIPath = resolved
+	}
+
+	// Fail installing the second binary (`ello`) AFTER `ello-server` was already swapped in.
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.0")
+	err := runUpgrade(context.Background(), nil, rt, upgradeOptions{
+		repo:           defaultUpgradeRepo,
+		all:            true,
+		goos:           "darwin",
+		goarch:         "arm64",
+		apiBase:        srv.URL,
+		executablePath: cliPath,
+		isServerActive: func(context.Context, *cobra.Command, *clictx.Runtime) (bool, string) {
+			return false, ""
+		},
+		renameFile: func(oldPath, newPath string) error {
+			if (newPath == cliPath || newPath == realCLIPath) && strings.Contains(filepath.Base(oldPath), ".ello-upgrade-") {
+				return errors.New("simulated EIO replacing cli binary")
+			}
+			return os.Rename(oldPath, newPath)
+		},
+	}, "ello upgrade --all")
+	if err == nil {
+		t.Fatal("expected error when second binary swap fails")
+	}
+
+	gotSrv, _ := os.ReadFile(srvPath)
+	gotCLI, _ := os.ReadFile(cliPath)
+	if string(gotSrv) != "old-server-0.1.0" {
+		t.Fatalf("expected ello-server to roll back to old-server-0.1.0, got %q", string(gotSrv))
+	}
+	if string(gotCLI) != "old-cli-0.1.0" {
+		t.Fatalf("expected ello to remain old-cli-0.1.0, got %q", string(gotCLI))
+	}
+
+	entries, _ := os.ReadDir(binDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".ello-upgrade-") || strings.HasSuffix(e.Name(), ".old") {
+			t.Fatalf("unexpected leftover temp/backup file after rollback: %s", e.Name())
+		}
+	}
+}
+
+func TestUpgradeOldBackupFallbackLockProbeAndCorruptArchives(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_DATA_DIR", filepath.Join(home, ".ello"))
+
+	// 1. Blocked/non-regular `.old` (directory) must NOT be deleted and upgrade falls back to unique `.<pid>.<ts>.old`.
+	winDir := filepath.Join(home, "win-fallback")
+	if err := os.MkdirAll(winDir, 0o755); err != nil {
+		t.Fatalf("mkdir winDir: %v", err)
+	}
+	winCLI := filepath.Join(winDir, "ello.exe")
+	winSrv := filepath.Join(winDir, "ello-server.exe")
+	blockingOldDir := winCLI + ".old"
+	if err := os.MkdirAll(blockingOldDir, 0o755); err != nil {
+		t.Fatalf("mkdir blocking .old dir: %v", err)
+	}
+	if err := os.WriteFile(winCLI, []byte("old-win-cli"), 0o755); err != nil {
+		t.Fatalf("write winCLI: %v", err)
+	}
+	if err := os.WriteFile(winSrv, []byte("old-win-srv"), 0o755); err != nil {
+		t.Fatalf("write winSrv: %v", err)
+	}
+
+	// 1a. Windows lock probe on running ello-server.exe blocks cleanly with CodeResourceBusy before touching files.
+	lockErr := applyExecutableUpgrades(
+		[]executableUpgradeTarget{
+			{Path: winSrv, NewBytes: []byte("new-win-srv"), IsServer: true},
+			{Path: winCLI, NewBytes: []byte("new-win-cli"), IsServer: false},
+		},
+		"windows",
+		nil,
+		func(targetPath string) error {
+			if targetPath == winSrv {
+				return errors.New("ERROR_SHARING_VIOLATION")
+			}
+			return nil
+		},
+	)
+	if lockErr == nil {
+		t.Fatal("expected lock probe to reject locked Windows server executable")
+	}
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{JSONMode: true}, "0.1.0")
+	_ = rt.HandleError(lockErr, "ello upgrade --all")
+	prob := decodeProblemDetail(t, errBuf.String())
+	if prob.Code != output.CodeResourceBusy {
+		t.Fatalf("expected %s on locked Windows server, got %+v", output.CodeResourceBusy, prob)
+	}
+
+	// 1b. With server unlocked, upgrade falls back to unique backup name while keeping the blocking directory intact.
+	if err := applyExecutableUpgrades(
+		[]executableUpgradeTarget{
+			{Path: winSrv, NewBytes: []byte("new-win-srv"), IsServer: true},
+			{Path: winCLI, NewBytes: []byte("new-win-cli"), IsServer: false},
+		},
+		"windows",
+		nil,
+		func(string) error { return nil },
+	); err != nil {
+		t.Fatalf("applyExecutableUpgrades with blocked .old dir failed: %v", err)
+	}
+	fi, err := os.Stat(blockingOldDir)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("blocking non-regular .old directory must never be removed, err=%v", err)
+	}
+	entries, _ := os.ReadDir(winDir)
+	foundUniqueOld := false
+	for _, e := range entries {
+		if isMatchingOldBackupName("ello.exe", e.Name()) && e.Name() != "ello.exe.old" {
+			foundUniqueOld = true
+		}
+	}
+	if !foundUniqueOld {
+		t.Fatalf("expected unique fallback backup ello.exe.<pid>.<ts>.old in %v", entries)
+	}
+
+	// Subsequent cleanup removes only regular unique `.old` backups and still preserves the directory.
+	cleanupStaleOldBackups(winCLI)
+	fi, err = os.Stat(blockingOldDir)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("cleanupStaleOldBackups must preserve non-regular .old dir, err=%v", err)
+	}
+	entries, _ = os.ReadDir(winDir)
+	for _, e := range entries {
+		if isMatchingOldBackupName("ello.exe", e.Name()) && e.Name() != "ello.exe.old" {
+			t.Fatalf("expected unique regular backup %s to be cleaned up", e.Name())
+		}
+	}
+
+	// 2. Truncated/corrupt tar.gz and zip archives fail cleanly with zero writes to target binary.
+	targetBin := filepath.Join(home, "safe-bin", "ello")
+	if err := os.MkdirAll(filepath.Dir(targetBin), 0o755); err != nil {
+		t.Fatalf("mkdir safe-bin: %v", err)
+	}
+	if err := os.WriteFile(targetBin, []byte("original-intact"), 0o755); err != nil {
+		t.Fatalf("write targetBin: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		assetName string
+		payload   []byte
+	}{
+		{"truncated_targz", "ello-binaries_0.2.0_darwin_arm64.tar.gz", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00}},
+		{"truncated_zip", "ello-binaries_0.2.0_windows_amd64.zip", []byte("PK\x03\x04corrupt-truncated")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := extractVerifiedBinaries(tc.payload, tc.assetName, map[string]bool{"ello": true}); err == nil {
+				t.Fatalf("expected corrupt %s archive to fail extraction", tc.name)
+			}
+			got, _ := os.ReadFile(targetBin)
+			if string(got) != "original-intact" {
+				t.Fatalf("corrupt archive must not touch target binary, got %q", string(got))
+			}
+		})
+	}
+}
+
+func TestDetectActiveLocalServerCustomEndpointAndUDS(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ELLO_DATA_DIR", filepath.Join(home, ".ello"))
+
+	healthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(healthSrv.Close)
+
+	// 1. Custom ELLO_URL environment variable detected even without server.json.
+	t.Setenv("ELLO_URL", healthSrv.URL)
+	var outBuf, errBuf bytes.Buffer
+	rt := clictx.NewRuntime(&outBuf, &errBuf, &clictx.GlobalFlags{}, "0.1.0")
+	active, detail := detectActiveLocalServer(context.Background(), nil, rt)
+	if !active || !strings.Contains(detail, healthSrv.URL) {
+		t.Fatalf("expected active server via ELLO_URL %s, got active=%v detail=%q", healthSrv.URL, active, detail)
+	}
+
+	// 2. Explicit --base-url flag takes precedence over stale ELLO_URL.
+	t.Setenv("ELLO_URL", "http://127.0.0.1:1")
+	flags := &clictx.GlobalFlags{BaseURL: healthSrv.URL}
+	rtFlag := clictx.NewRuntime(&outBuf, &errBuf, flags, "0.1.0")
+	cmd := &cobra.Command{Use: "upgrade"}
+	cmd.Flags().StringVar(&flags.BaseURL, "base-url", "", "")
+	if err := cmd.Flags().Set("base-url", healthSrv.URL); err != nil {
+		t.Fatalf("set --base-url flag: %v", err)
+	}
+	active, detail = detectActiveLocalServer(context.Background(), cmd, rtFlag)
+	if !active || !strings.Contains(detail, healthSrv.URL) {
+		t.Fatalf("expected active server via --base-url %s, got active=%v detail=%q", healthSrv.URL, active, detail)
+	}
+
+	// 3. Unix Domain Socket (unix://) /healthz probe (Unix only).
+	if runtime.GOOS != "windows" {
+		// Use a short socket path under os.TempDir() to stay below macOS 104-byte sun_path limit.
+		sockDir, err := os.MkdirTemp("", "ello-uds-")
+		if err != nil {
+			t.Fatalf("mkdirtemp uds: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sockPath := filepath.Join(sockDir, "s.sock")
+		ln, err := net.Listen("unix", sockPath)
+		if err != nil {
+			t.Fatalf("listen unix: %v", err)
+		}
+		udsSrv := &http.Server{
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/healthz" {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+			}),
+		}
+		go func() { _ = udsSrv.Serve(ln) }()
+		t.Cleanup(func() { _ = udsSrv.Close() })
+
+		udsURL := "unix://" + sockPath
+		t.Setenv("ELLO_URL", udsURL)
+		active, detail = detectActiveLocalServer(context.Background(), nil, rt)
+		if !active || !strings.Contains(detail, udsURL) {
+			t.Fatalf("expected active server via UDS %s, got active=%v detail=%q", udsURL, active, detail)
+		}
 	}
 }

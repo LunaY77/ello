@@ -28,6 +28,7 @@ import (
 
 	"github.com/LunaY77/ello/cli/internal/clictx"
 	"github.com/LunaY77/ello/cli/internal/output"
+	"github.com/LunaY77/ello/cli/internal/transport"
 )
 
 const (
@@ -45,10 +46,11 @@ const (
 )
 
 var (
-	githubRepoPattern   = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
-	versionTagSafeRe    = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,128}$`)
-	sha256Hex64Pattern  = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	binaryArchiveNameRe = regexp.MustCompile(`^ello-binaries_(.+)_(darwin|linux|windows)_(amd64|arm64)\.(tar\.gz|zip)$`)
+	githubRepoPattern     = regexp.MustCompile(`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`)
+	versionTagSafeRe      = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,128}$`)
+	sha256Hex64Pattern    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	binaryArchiveNameRe   = regexp.MustCompile(`^ello-binaries_(.+)_(darwin|linux|windows)_(amd64|arm64)\.(tar\.gz|zip)$`)
+	uniqueOldBackupSuffix = regexp.MustCompile(`^\.\d+\.\d+(?:\.\d+)?\.old$`)
 )
 
 type githubReleaseAsset struct {
@@ -109,7 +111,9 @@ type upgradeOptions struct {
 	apiBase        string
 	executablePath string
 	httpClient     *http.Client
-	isServerActive func(ctx context.Context, rt *clictx.Runtime) (bool, string)
+	isServerActive func(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime) (bool, string)
+	renameFile     func(oldPath, newPath string) error
+	probeLocked    func(targetPath string) error
 }
 
 func newUpgradeCmd(rt *clictx.Runtime) *cobra.Command {
@@ -310,7 +314,10 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 	if err != nil {
 		return err
 	}
-	cleanupStaleOldBackup(cliPath)
+	if err := rejectBundledDesktopAppTarget(cliPath); err != nil {
+		return err
+	}
+	cleanupStaleOldBackups(cliPath)
 
 	var serverPath string
 	if opts.all {
@@ -318,13 +325,16 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 		if err := clictx.ValidateLocalFilePath(serverPath); err != nil {
 			return clictx.ValidationErr(err.Error())
 		}
-		cleanupStaleOldBackup(serverPath)
+		if err := rejectBundledDesktopAppTarget(serverPath); err != nil {
+			return err
+		}
+		cleanupStaleOldBackups(serverPath)
 
 		probeActive := opts.isServerActive
 		if probeActive == nil {
 			probeActive = detectActiveLocalServer
 		}
-		if active, activeDetail := probeActive(ctx, rt); active {
+		if active, activeDetail := probeActive(ctx, cmd, rt); active {
 			return clictx.ConflictErr(
 				output.CodeResourceBusy,
 				fmt.Sprintf("Local ello-server is currently running (%s); refusing to overwrite active daemon.", activeDetail),
@@ -384,20 +394,30 @@ func runUpgrade(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime, opt
 		return err
 	}
 
-	updatedPaths := make([]string, 0, 2)
+	targets := make([]executableUpgradeTarget, 0, 2)
 	if opts.all {
 		srvName := binaryFilename("ello-server", goos)
-		if err := replaceExecutableFile(serverPath, extracted[srvName], goos, true); err != nil {
-			return err
-		}
-		updatedPaths = append(updatedPaths, serverPath)
+		targets = append(targets, executableUpgradeTarget{
+			Path:     serverPath,
+			NewBytes: extracted[srvName],
+			IsServer: true,
+		})
 	}
-
 	cliName := binaryFilename("ello", goos)
-	if err := replaceExecutableFile(cliPath, extracted[cliName], goos, false); err != nil {
+	targets = append(targets, executableUpgradeTarget{
+		Path:     cliPath,
+		NewBytes: extracted[cliName],
+		IsServer: false,
+	})
+
+	if err := applyExecutableUpgrades(targets, goos, opts.renameFile, opts.probeLocked); err != nil {
 		return err
 	}
-	updatedPaths = append(updatedPaths, cliPath)
+
+	updatedPaths := make([]string, 0, len(targets))
+	for _, tgt := range targets {
+		updatedPaths = append(updatedPaths, tgt.Path)
+	}
 
 	return rt.WriteResult(cmd, upgradeApplyResponse{
 		OK:              true,
@@ -1143,6 +1163,8 @@ func resolveTargetCLIExecutable(override string) (string, error) {
 		} else {
 			exePath = resolved
 		}
+	} else if realExe, rErr := filepath.EvalSymlinks(exePath); rErr == nil {
+		exePath = realExe
 	}
 	if err := clictx.ValidateLocalFilePath(exePath); err != nil {
 		return "", clictx.ValidationErr(err.Error())
@@ -1157,141 +1179,335 @@ func resolveTargetCLIExecutable(override string) (string, error) {
 	return absExe, nil
 }
 
-func detectActiveLocalServer(ctx context.Context, rt *clictx.Runtime) (bool, string) {
+// isBundledDesktopAppPath reports whether targetPath (or its symlink-resolved
+// real path) resides inside a macOS .app bundle or packaged desktop resources
+// directory where in-place binary replacement would break code signing.
+func isBundledDesktopAppPath(targetPath string) bool {
+	candidates := []string{targetPath}
+	if realFile, err := filepath.EvalSymlinks(targetPath); err == nil && realFile != "" {
+		candidates = append(candidates, realFile)
+	}
+	if realParent, err := filepath.EvalSymlinks(filepath.Dir(targetPath)); err == nil && realParent != "" {
+		candidates = append(candidates, filepath.Join(realParent, filepath.Base(targetPath)))
+	}
+	for _, cand := range candidates {
+		norm := strings.ToLower(filepath.ToSlash(cand))
+		if strings.Contains(norm, ".app/contents/") ||
+			strings.Contains(norm, "/resources/bin/darwin-") ||
+			strings.Contains(norm, "/resources/bin/win32-") ||
+			strings.Contains(norm, "/resources/bin/linux-") {
+			return true
+		}
+	}
+	return false
+}
+
+func rejectBundledDesktopAppTarget(targetPath string) error {
+	if !isBundledDesktopAppPath(targetPath) {
+		return nil
+	}
+	return clictx.AuthErr(
+		output.CodePolicyBlocked,
+		fmt.Sprintf("Refusing in-place upgrade of bundled desktop app binary %s: modifying files inside an app bundle invalidates its code signature.", targetPath),
+		"Update Ello Desktop via the latest release installer, or install standalone CLI binaries into ~/.local/bin using scripts/install.sh (or %LOCALAPPDATA%\\Ello\\bin via scripts/install.ps1).",
+		map[string]any{
+			"reason":      "bundled_desktop_app_binary",
+			"binary_path": targetPath,
+		},
+	)
+}
+
+func detectActiveLocalServer(ctx context.Context, cmd *cobra.Command, rt *clictx.Runtime) (bool, string) {
 	disc := rt.InspectLiveServerDiscovery()
 	if disc.Found && disc.Alive {
 		return true, fmt.Sprintf("pid=%d url=%s", disc.PID, disc.URL)
 	}
-	probeURL := disc.URL
-	if probeURL == "" {
-		probeURL = clictx.DefaultControlPlaneURL
+
+	candidates := make([]string, 0, 3)
+	seen := make(map[string]bool, 3)
+	addCandidate := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		candidates = append(candidates, trimmed)
 	}
-	parsed, err := url.Parse(probeURL)
-	if err != nil || !isLoopbackUpgradeHost(parsed.Hostname()) {
-		return false, ""
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, localServerProbeTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, strings.TrimRight(probeURL, "/")+"/healthz", nil)
-	if err != nil {
-		return false, ""
-	}
-	probeClient := &http.Client{
-		Timeout: localServerProbeTimeout,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	resp, err := probeClient.Do(req)
-	if err != nil {
-		return false, ""
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		return true, fmt.Sprintf("url=%s /healthz=200", probeURL)
+
+	addCandidate(rt.ControlPlaneURL(cmd))
+	addCandidate(disc.URL)
+	addCandidate(clictx.DefaultControlPlaneURL)
+
+	for _, candidate := range candidates {
+		if !transport.IsLocalEndpoint(candidate) {
+			continue
+		}
+		if probeLocalHealthz(ctx, candidate) {
+			return true, fmt.Sprintf("url=%s /healthz=200", candidate)
+		}
 	}
 	return false, ""
 }
 
-// replaceExecutableFile atomically installs newBytes at targetPath with 0755
-// permissions. On Unix it renames a sibling temporary file directly over
-// targetPath; on Windows it rotates an existing `.exe` to `.exe.old` first so
-// the running CLI binary can replace itself without sharing violations.
-func replaceExecutableFile(targetPath string, newBytes []byte, goos string, isServerBinary bool) error {
-	if err := clictx.ValidateLocalFilePath(targetPath); err != nil {
-		return clictx.ValidationErr(err.Error())
-	}
-	absTarget, err := filepath.Abs(targetPath)
-	if err != nil {
-		return clictx.RuntimeErr(output.CodeInternalError, err.Error(), "", nil)
-	}
-	parent := filepath.Dir(absTarget)
-	if err := clictx.AssertSafeParentDirs(parent); err != nil {
-		return clictx.ValidationErr(err.Error())
-	}
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Prepare target directory %s: %v", parent, err), "", nil)
+func probeLocalHealthz(ctx context.Context, endpoint string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, localServerProbeTimeout)
+	defer cancel()
+
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 
-	targetExists := false
-	if fi, statErr := os.Lstat(absTarget); statErr == nil {
-		if err := clictx.AssertNotReparseOrSymlink(absTarget, fi); err != nil {
+	var (
+		probeClient *http.Client
+		probeURL    string
+	)
+	if strings.HasPrefix(strings.ToLower(endpoint), "unix://") {
+		sockPath := strings.TrimSpace(endpoint[len("unix://"):])
+		if sockPath == "" {
+			return false
+		}
+		tr := &http.Transport{
+			DialContext: func(dCtx context.Context, _, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(dCtx, "unix", sockPath)
+			},
+		}
+		defer tr.CloseIdleConnections()
+		probeClient = &http.Client{
+			Transport:     tr,
+			Timeout:       localServerProbeTimeout,
+			CheckRedirect: noRedirect,
+		}
+		probeURL = "http://unix/healthz"
+	} else {
+		probeClient = &http.Client{
+			Timeout:       localServerProbeTimeout,
+			CheckRedirect: noRedirect,
+		}
+		probeURL = strings.TrimRight(endpoint, "/") + "/healthz"
+	}
+
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return false
+	}
+	resp, err := probeClient.Do(req)
+	if err != nil {
+		return false
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+type executableUpgradeTarget struct {
+	Path     string
+	NewBytes []byte
+	IsServer bool
+}
+
+type stagedExecutableTarget struct {
+	absTarget    string
+	tmpPath      string
+	backupPath   string
+	targetExists bool
+	isServer     bool
+}
+
+// applyExecutableUpgrades installs one or two binaries (ello + optional
+// ello-server) transactionally:
+//  1. Validates every path, runs the Windows exclusive-lock probe for running
+//     server executables, and stages all replacement bytes into synced sibling
+//     temp files (`0755`) before modifying any live binary.
+//  2. Rotates each existing target to a safe unique backup path and moves the
+//     staged file into place.
+//  3. Keeps every backup until ALL targets succeed; if any target fails during
+//     commit, rolls back every previously committed target in reverse order so
+//     `ello` and `ello-server` never drift across mismatched versions.
+func applyExecutableUpgrades(
+	targets []executableUpgradeTarget,
+	goos string,
+	renameFn func(oldPath, newPath string) error,
+	probeLockedFn func(targetPath string) error,
+) error {
+	if renameFn == nil {
+		renameFn = os.Rename
+	}
+	if probeLockedFn == nil {
+		probeLockedFn = probeExecutableNotLocked
+	}
+
+	staged := make([]*stagedExecutableTarget, 0, len(targets))
+	cleanupStagedTemps := func() {
+		for _, s := range staged {
+			if s.tmpPath != "" {
+				_ = os.Remove(s.tmpPath)
+				s.tmpPath = ""
+			}
+		}
+	}
+	defer cleanupStagedTemps()
+
+	// Step 1: validate, lock-probe, and stage all replacement binaries to synced temp files.
+	for _, tgt := range targets {
+		if err := clictx.ValidateLocalFilePath(tgt.Path); err != nil {
 			return clictx.ValidationErr(err.Error())
 		}
-		if fi.IsDir() {
-			return clictx.ValidationErr(fmt.Sprintf("Target executable path is a directory: %s", absTarget))
+		absTarget, err := filepath.Abs(tgt.Path)
+		if err != nil {
+			return clictx.RuntimeErr(output.CodeInternalError, err.Error(), "", nil)
 		}
-		targetExists = true
-	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return clictx.RuntimeErr(output.CodeInternalError, statErr.Error(), "", nil)
-	}
-
-	tmpFile, err := os.CreateTemp(parent, ".ello-upgrade-*")
-	if err != nil {
-		return clictx.AuthErr(
-			output.CodeWorkspacePathForbidden,
-			fmt.Sprintf("Cannot write temporary binary in %s: %v", parent, err),
-			fmt.Sprintf("Verify write permissions on %s (avoid sudo if installed in ~/.local/bin).", parent),
-			map[string]any{"dir": parent},
-		)
-	}
-	tmpPath := tmpFile.Name()
-	cleanupTmp := true
-	defer func() {
-		if cleanupTmp {
-			_ = os.Remove(tmpPath)
+		parent := filepath.Dir(absTarget)
+		if err := clictx.AssertSafeParentDirs(parent); err != nil {
+			return clictx.ValidationErr(err.Error())
 		}
-	}()
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Prepare target directory %s: %v", parent, err), "", nil)
+		}
 
-	if _, err := tmpFile.Write(newBytes); err != nil {
-		_ = tmpFile.Close()
-		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Write upgraded binary: %v", err), "", nil)
-	}
-	if err := tmpFile.Sync(); err != nil {
-		_ = tmpFile.Close()
-		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Sync upgraded binary: %v", err), "", nil)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Close upgraded binary: %v", err), "", nil)
-	}
-	if err := os.Chmod(tmpPath, 0o755); err != nil {
-		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Chmod upgraded binary: %v", err), "", nil)
+		targetExists := false
+		if fi, statErr := os.Lstat(absTarget); statErr == nil {
+			if err := clictx.AssertNotReparseOrSymlink(absTarget, fi); err != nil {
+				return clictx.ValidationErr(err.Error())
+			}
+			if fi.IsDir() {
+				return clictx.ValidationErr(fmt.Sprintf("Target executable path is a directory: %s", absTarget))
+			}
+			targetExists = true
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return clictx.RuntimeErr(output.CodeInternalError, statErr.Error(), "", nil)
+		}
+
+		if targetExists && goos == "windows" && tgt.IsServer {
+			if lockErr := probeLockedFn(absTarget); lockErr != nil {
+				return clictx.ConflictErr(
+					output.CodeResourceBusy,
+					fmt.Sprintf("Cannot replace %s because it is locked by a running process: %v", absTarget, lockErr),
+					"Stop ello-server (or quit Ello Desktop) before running 'ello upgrade --all'.",
+					map[string]any{"reason": "file_in_use", "server_path": absTarget},
+				)
+			}
+		}
+
+		tmpFile, err := os.CreateTemp(parent, ".ello-upgrade-*")
+		if err != nil {
+			return clictx.AuthErr(
+				output.CodeWorkspacePathForbidden,
+				fmt.Sprintf("Cannot write temporary binary in %s: %v", parent, err),
+				fmt.Sprintf("Verify write permissions on %s (avoid sudo if installed in ~/.local/bin).", parent),
+				map[string]any{"dir": parent},
+			)
+		}
+		tmpPath := tmpFile.Name()
+		entry := &stagedExecutableTarget{
+			absTarget:    absTarget,
+			tmpPath:      tmpPath,
+			targetExists: targetExists,
+			isServer:     tgt.IsServer,
+		}
+		staged = append(staged, entry)
+
+		if _, err := tmpFile.Write(tgt.NewBytes); err != nil {
+			_ = tmpFile.Close()
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Write upgraded binary: %v", err), "", nil)
+		}
+		if err := tmpFile.Sync(); err != nil {
+			_ = tmpFile.Close()
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Sync upgraded binary: %v", err), "", nil)
+		}
+		if err := tmpFile.Close(); err != nil {
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Close upgraded binary: %v", err), "", nil)
+		}
+		if err := os.Chmod(tmpPath, 0o755); err != nil {
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Chmod upgraded binary: %v", err), "", nil)
+		}
 	}
 
-	if goos == "windows" {
-		oldBackup := absTarget + ".old"
-		cleanupStaleOldBackup(absTarget)
-		if targetExists {
-			if err := os.Rename(absTarget, oldBackup); err != nil {
-				if isServerBinary {
+	// Step 2: rotate originals to safe backup paths and switch every staged binary into place.
+	committed := make([]*stagedExecutableTarget, 0, len(staged))
+	rollbackCommitted := func() {
+		for i := len(committed) - 1; i >= 0; i-- {
+			c := committed[i]
+			if c.targetExists && c.backupPath != "" {
+				_ = os.Remove(c.absTarget)
+				_ = os.Rename(c.backupPath, c.absTarget)
+			} else if !c.targetExists {
+				_ = os.Remove(c.absTarget)
+			}
+		}
+	}
+
+	for _, s := range staged {
+		cleanupStaleOldBackups(s.absTarget)
+		if s.targetExists {
+			backupPath, bErr := allocateUniqueBackupPath(s.absTarget)
+			if bErr != nil {
+				rollbackCommitted()
+				return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Allocate backup path for %s: %v", s.absTarget, bErr), "", nil)
+			}
+			if err := renameFn(s.absTarget, backupPath); err != nil {
+				rollbackCommitted()
+				if goos == "windows" && s.isServer {
 					return clictx.ConflictErr(
 						output.CodeResourceBusy,
-						fmt.Sprintf("Cannot replace %s because it is locked by a running process: %v", absTarget, err),
+						fmt.Sprintf("Cannot replace %s because it is locked by a running process: %v", s.absTarget, err),
 						"Stop ello-server (or quit Ello Desktop) before running 'ello upgrade --all'.",
-						map[string]any{"reason": "file_in_use", "server_path": absTarget},
+						map[string]any{"reason": "file_in_use", "server_path": s.absTarget},
 					)
 				}
-				return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Rotate active Windows executable %s: %v", absTarget, err), "", nil)
+				return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Backup existing executable %s: %v", s.absTarget, err), "", nil)
 			}
+			s.backupPath = backupPath
 		}
-		if err := os.Rename(tmpPath, absTarget); err != nil {
-			if targetExists {
-				_ = os.Rename(oldBackup, absTarget)
+
+		if err := renameFn(s.tmpPath, s.absTarget); err != nil {
+			// Restore current target first if it was rotated out, then roll back prior targets.
+			if s.targetExists && s.backupPath != "" {
+				_ = os.Rename(s.backupPath, s.absTarget)
 			}
-			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Install upgraded Windows executable %s: %v", absTarget, err), "", nil)
+			rollbackCommitted()
+			return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Install upgraded executable %s: %v", s.absTarget, err), "", nil)
 		}
-		cleanupTmp = false
-		if isServerBinary {
-			_ = os.Remove(oldBackup)
-		}
-		return nil
+		s.tmpPath = ""
+		committed = append(committed, s)
 	}
 
-	if err := os.Rename(tmpPath, absTarget); err != nil {
-		return clictx.RuntimeErr(output.CodeInternalError, fmt.Sprintf("Atomically replace %s: %v", absTarget, err), "", nil)
+	// Step 3: remove backups only after ALL targets succeeded.
+	// On Windows the active CLI image cannot be unlinked while running, so its
+	// backup is left for cleanupCurrentExecutableOldBackup() on next startup.
+	for _, c := range committed {
+		if c.backupPath == "" {
+			continue
+		}
+		if goos == "windows" && !c.isServer {
+			continue
+		}
+		_ = os.Remove(c.backupPath)
 	}
-	cleanupTmp = false
 	return nil
+}
+
+// allocateUniqueBackupPath prefers `<absTarget>.old` when unoccupied, and falls
+// back to a unique `<absTarget>.<pid>.<unixnano>.old` sibling when `.old` is
+// blocked by an active process, antivirus scanner, or non-regular entry.
+func allocateUniqueBackupPath(absTarget string) (string, error) {
+	primary := absTarget + ".old"
+	if _, err := os.Lstat(primary); errors.Is(err, os.ErrNotExist) {
+		return primary, nil
+	}
+	pid := os.Getpid()
+	nowNano := time.Now().UnixNano()
+	for attempt := range 64 {
+		var cand string
+		if attempt == 0 {
+			cand = fmt.Sprintf("%s.%d.%d.old", absTarget, pid, nowNano)
+		} else {
+			cand = fmt.Sprintf("%s.%d.%d.%d.old", absTarget, pid, nowNano, attempt)
+		}
+		if _, err := os.Lstat(cand); errors.Is(err, os.ErrNotExist) {
+			return cand, nil
+		}
+	}
+	return "", fmt.Errorf("could not find unused backup filename next to %s", absTarget)
 }
 
 func binaryFilename(stem, goos string) string {
@@ -1301,9 +1517,9 @@ func binaryFilename(stem, goos string) string {
 	return stem
 }
 
-// cleanupCurrentExecutableOldBackup silently removes a leftover `<ello.exe>.old`
-// sibling file created by a prior self-upgrade on Windows, resolving symlinks
-// and verifying parent directory safety before touching the filesystem.
+// cleanupCurrentExecutableOldBackup silently removes leftover `<ello.exe>.old`
+// and `<ello.exe>.<pid>.<ts>.old` sibling files created by prior self-upgrades
+// on Windows, resolving symlinks and verifying directory safety first.
 func cleanupCurrentExecutableOldBackup() {
 	if runtime.GOOS != "windows" {
 		return
@@ -1316,29 +1532,60 @@ func cleanupCurrentExecutableOldBackup() {
 	if err != nil || strings.TrimSpace(realExe) == "" {
 		return
 	}
-	cleanupStaleOldBackup(realExe)
+	cleanupStaleOldBackups(realExe)
 }
 
-func cleanupStaleOldBackup(targetPath string) {
-	oldPath := strings.TrimSpace(targetPath) + ".old"
-	if err := clictx.ValidateLocalFilePath(oldPath); err != nil {
+func isMatchingOldBackupName(targetBase, entryName string) bool {
+	if entryName == targetBase+".old" {
+		return true
+	}
+	if !strings.HasPrefix(entryName, targetBase) {
+		return false
+	}
+	suffix := entryName[len(targetBase):]
+	return uniqueOldBackupSuffix.MatchString(suffix)
+}
+
+func cleanupStaleOldBackups(targetPath string) {
+	trimmed := strings.TrimSpace(targetPath)
+	if trimmed == "" || clictx.ValidateLocalFilePath(trimmed) != nil {
 		return
 	}
-	absOld, err := filepath.Abs(oldPath)
+	absTarget, err := filepath.Abs(trimmed)
 	if err != nil {
 		return
 	}
-	if clictx.AssertSafeParentDirs(filepath.Dir(absOld)) != nil {
+	parent := filepath.Dir(absTarget)
+	if clictx.AssertSafeParentDirs(parent) != nil {
 		return
 	}
-	fi, err := os.Lstat(absOld)
+	realParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		realParent = parent
+	}
+	targetBase := filepath.Base(absTarget)
+	entries, err := os.ReadDir(parent)
 	if err != nil {
 		return
 	}
-	if clictx.AssertNotReparseOrSymlink(absOld, fi) != nil || !fi.Mode().IsRegular() {
-		return
+	for _, entry := range entries {
+		name := entry.Name()
+		if !isMatchingOldBackupName(targetBase, name) {
+			continue
+		}
+		candPath := filepath.Join(parent, name)
+		fi, lErr := os.Lstat(candPath)
+		if lErr != nil {
+			continue
+		}
+		if clictx.AssertNotReparseOrSymlink(candPath, fi) != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if realCand, rErr := filepath.EvalSymlinks(candPath); rErr != nil || filepath.Dir(realCand) != realParent {
+			continue
+		}
+		_ = os.Remove(candPath)
 	}
-	_ = os.Remove(absOld)
 }
 
 type parsedSemver struct {

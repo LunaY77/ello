@@ -101,7 +101,6 @@ import {
   desktopSetUnreadBadge,
   isElectronDesktop,
   closeDesktopBrowserTab,
-  subscribeDesktopDeepLinks,
 } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import {
@@ -331,7 +330,12 @@ function NavHistoryShortcutBridge() {
 export default function RootRoute() {
   useGlobalShortcuts();
   const { locale, pick, t } = useI18n();
-  const { switchProfile, openAddHost } = useConnection();
+  const {
+    switchProfile,
+    openAddHost,
+    pendingRouteDeepLinks,
+    consumePendingRouteDeepLinks,
+  } = useConnection();
   const shell = useShell();
   const queryClient = useQueryClient();
   const location = useLocation();
@@ -377,15 +381,16 @@ export default function RootRoute() {
   }, [pick]);
 
   useEffect(() => {
-    if (!isElectronDesktop()) return undefined;
-    return subscribeDesktopDeepLinks((rawUrl) => {
+    if (!pendingRouteDeepLinks?.length || !consumePendingRouteDeepLinks) return;
+    const queued = consumePendingRouteDeepLinks();
+    for (const rawUrl of queued) {
       let parsed: URL;
       try {
         parsed = new URL(rawUrl);
       } catch {
-        return;
+        continue;
       }
-      if (parsed.protocol !== 'ello:') return;
+      if (parsed.protocol !== 'ello:') continue;
       const target = parsed.hostname.toLowerCase();
       const pathSegments = parsed.pathname
         .split('/')
@@ -393,26 +398,26 @@ export default function RootRoute() {
         .filter(Boolean);
 
       if (target === 'pair') {
-        openAddHost?.();
-        return;
+        openAddHost?.({ initialPairingUri: rawUrl });
+        continue;
       }
       if ((target === 'sessions' || target === 'session') && pathSegments[0]) {
         navigateTo(paths.session.getHref(pathSegments[0]));
-        return;
+        continue;
       }
       if ((target === 'bots' || target === 'bot') && pathSegments[0]) {
         navigateTo(paths.bot.getHref(pathSegments[0]));
-        return;
+        continue;
       }
       if (target === 'settings') {
         navigateTo(paths.settings.getHref(pathSegments[0]));
-        return;
+        continue;
       }
       if (target === 'mission-control') {
         navigateTo(paths.missionControl.getHref());
       }
-    });
-  }, [openAddHost]);
+    }
+  }, [pendingRouteDeepLinks, consumePendingRouteDeepLinks, openAddHost]);
 
   const { sessions: allSessions, isPending: sessionsPending } = useSessions({
     include_home: true,

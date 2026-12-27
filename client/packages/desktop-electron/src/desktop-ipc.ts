@@ -497,6 +497,7 @@ export interface DesktopIpcDependencies {
   onLocaleChanged?: (locale: DesktopLocale) => void;
   onUnreadBadgeChanged?: (badge: DesktopUnreadBadgeResult) => void;
   getUpdateStatus?: () => DesktopUpdateStatus | Promise<DesktopUpdateStatus>;
+  checkForUpdates?: () => DesktopUpdateStatus | Promise<DesktopUpdateStatus>;
   consumePendingDeepLinks?: () => readonly string[];
   /** 渲染进程经主进程代理成功访问本机 `ello-server` 时触发，供主进程按需拉起本机 `HostBridgeClient`。 */
   onLocalServerConnected?: (baseUrl: string) => void;
@@ -640,6 +641,7 @@ export function registerDesktopIpcHandlers(
     onLocaleChanged,
     onUnreadBadgeChanged,
     getUpdateStatus,
+    checkForUpdates,
     consumePendingDeepLinks,
     onLocalServerConnected,
     showNotification,
@@ -1293,6 +1295,26 @@ export function registerDesktopIpcHandlers(
   register(
     DESKTOP_IPC_CHANNELS.getUpdateStatus,
     async (): Promise<DesktopUpdateStatus> => {
+      if (getUpdateStatus) {
+        return await getUpdateStatus();
+      }
+      return {
+        currentVersion: app.getVersion?.() ?? '0.1.0',
+        latestVersion: null,
+        updateAvailable: false,
+        releaseUrl: null,
+        checkedAt: null,
+      };
+    },
+  );
+
+  // 手动触发一次 GitHub Release 更新检测（主进程自带并发防重入折叠）
+  register(
+    DESKTOP_IPC_CHANNELS.checkForUpdates,
+    async (): Promise<DesktopUpdateStatus> => {
+      if (checkForUpdates) {
+        return await checkForUpdates();
+      }
       if (getUpdateStatus) {
         return await getUpdateStatus();
       }

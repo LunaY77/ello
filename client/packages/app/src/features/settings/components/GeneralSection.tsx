@@ -1,4 +1,4 @@
-import { ChevronRight, ExternalLink } from 'lucide-react';
+import { ChevronRight, ExternalLink, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -33,11 +33,13 @@ import type {
   SessionPermissionMode,
 } from '@/lib/api';
 import {
+  desktopCheckForUpdates,
   desktopGetUpdateStatus,
   desktopOpenExternalUrl,
   desktopSetKeepAwake,
   desktopSetQuitHold,
   isElectronDesktop,
+  subscribeDesktopUpdateStatus,
   type DesktopUpdateStatus,
 } from '@/lib/desktop';
 import { describeError, isConflict } from '@/lib/errors';
@@ -92,10 +94,16 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
   const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(
     null,
   );
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   useEffect(() => {
     if (!isElectronDesktop()) return undefined;
     let cancelled = false;
+    const unsubscribe = subscribeDesktopUpdateStatus((next) => {
+      if (!cancelled) {
+        setUpdateStatus(next);
+      }
+    });
     void desktopGetUpdateStatus().then((next) => {
       if (!cancelled && next) {
         setUpdateStatus(next);
@@ -103,8 +111,22 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
     });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
   }, []);
+
+  const handleManualUpdateCheck = async () => {
+    if (checkingUpdates || !isElectronDesktop()) return;
+    setCheckingUpdates(true);
+    try {
+      const next = await desktopCheckForUpdates();
+      if (next) {
+        setUpdateStatus(next);
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
 
   const showShortcutsEntry =
     query.trim().length === 0 ||
@@ -459,6 +481,27 @@ export function GeneralSection({ desktopOverride }: GeneralSectionProps) {
                   {pick({ zh: '已是最新', en: 'Up to date' })}
                 </SettingsStatusBadge>
               ) : null}
+              {isElectronDesktop() && !updateStatus?.updateAvailable && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="general-about-check-updates-btn"
+                  disabled={checkingUpdates}
+                  className="h-7 gap-1.5 text-xs"
+                  onClick={() => void handleManualUpdateCheck()}
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={cn('size-3', checkingUpdates && 'animate-spin')}
+                  />
+                  <span>
+                    {checkingUpdates
+                      ? pick({ zh: '正在检查…', en: 'Checking…' })
+                      : pick({ zh: '检查更新', en: 'Check for updates' })}
+                  </span>
+                </Button>
+              )}
             </div>
           }
         />

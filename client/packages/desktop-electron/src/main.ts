@@ -366,6 +366,12 @@ export function createElloDesktopApp(
   const updateChecker = new DesktopUpdateChecker({
     currentVersion: resolvedAppVersion,
     enabled: options.enableUpdateCheck ?? false,
+    onStatusChanged: (nextStatus) => {
+      windowManager.sendToRenderer(
+        DESKTOP_IPC_CHANNELS.eventUpdateStatus,
+        nextStatus,
+      );
+    },
     onLog: options.onLog,
     ...options.updateCheckerOptions,
   });
@@ -678,6 +684,7 @@ export function createElloDesktopApp(
         trayHandle?.setToolTip?.(badge.windowTitle);
       },
       getUpdateStatus: () => updateChecker.getStatus(),
+      checkForUpdates: () => updateChecker.checkNow(),
       consumePendingDeepLinks: () => {
         rendererSubscribedDeepLinks = true;
         if (pendingDeepLinks.length === 0) {
